@@ -1,0 +1,545 @@
+// Edytor Prezentacje: miniatury, scena 960x540, obiekty (tekst, kształty, obrazy), pokaz slajdów.
+import { Deck, El, ElType, Para, Run, Slide, blankSlide, contentSlide, newDeck, newId, titleSlide } from './model';
+import { esc } from '../io/util';
+import { dialog, download, readAsDataUrl, toast } from '../ui';
+
+const DRAFT_KEY = 'obp.slides.draft.v1';
+const ACCENT = '#dd6b20';
+const FONTS = ['Arial', 'Calibri', 'Georgia', 'Times New Roman', 'Verdana', 'Courier New'];
+const SIZES = [12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 60, 72];
+const DEF_FONT = 'Arial';
+
+const clone = <T>(o: T): T => JSON.parse(JSON.stringify(o));
+const toHex = (c: string) => {
+  const m = c.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+  return m ? '#' + [m[1], m[2], m[3]].map((n) => (+n).toString(16).padStart(2, '0')).join('') : c;
+};
+
+/** Rysuje slajd (w jednostkach 960x540) do kontenera. */
+export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: string) {
+  box.innerHTML = '';
+  box.style.width = deck.w + 'px';
+  box.style.height = deck.h + 'px';
+  box.style.background = slide.bg || '#ffffff';
+  for (const el of slide.els) {
+    const d = document.createElement('div');
+    d.className = 'sel-el ' + el.type;
+    d.dataset.id = el.id;
+    Object.assign(d.style, { left: el.x + 'px', top: el.y + 'px', width: el.w + 'px', height: el.h + 'px' });
+    if (el.type !== 'text' && el.type !== 'image') {
+      d.style.background = el.fill || 'transparent';
+      if (el.line) d.style.border = `${el.lineW ?? 1}px solid ${el.line}`;
+      if (el.type === 'ellipse') d.style.borderRadius = '50%';
+      if (el.type === 'roundRect') d.style.borderRadius = Math.min(el.w, el.h) * 0.16 + 'px';
+    } else if (el.type === 'text') {
+      if (el.fill) d.style.background = el.fill;
+      if (el.line) d.style.border = `${el.lineW ?? 1}px solid ${el.line}`;
+    }
+    if (el.type === 'image') {
+      const img = document.createElement('img');
+      img.src = (el.img && deck.media[el.img]) || '';
+      img.alt = el.alt ?? '';
+      img.draggable = false;
+      d.appendChild(img);
+    } else if (el.id !== skip) {
+      const t = document.createElement('div');
+      t.className = 'txt';
+      t.dataset.anchor = el.anchor ?? 'top';
+      t.innerHTML = parasToHtml(el.paras ?? []);
+      d.appendChild(t);
+    }
+    box.appendChild(d);
+  }
+}
+
+export function parasToHtml(paras: Para[]): string {
+  return paras.map((p) => {
+    const inner = p.runs.map((r) => {
+      const st = [
+        r.b ? 'font-weight:700' : '', r.i ? 'font-style:italic' : '', r.u ? 'text-decoration:underline' : '',
+        r.color ? `color:${r.color}` : '', `font-size:${r.size ?? 18}px`, r.font ? `font-family:'${r.font}'` : '',
+      ].filter(Boolean).join(';');
+      return `<span style="${st}">${esc(r.t) || '&#8203;'}</span>`;
+    }).join('');
+    return `<p class="${p.bullet ? 'bul' : ''}" style="text-align:${p.align ?? 'left'}">${inner || '<span>&#8203;</span>'}</p>`;
+  }).join('');
+}
+
+/** Odczytuje akapity z edytowanego diva (computed style, więc działa też po execCommand). */
+export function htmlToParas(root: HTMLElement): Para[] {
+  const paras: Para[] = [];
+  const blocks: HTMLElement[] = [];
+  const kids = Array.from(root.childNodes);
+  if (!kids.some((k) => k.nodeType === 1 && /^(P|DIV)$/.test((k as HTMLElement).tagName))) blocks.push(root);
+  else for (const k of kids) {
+    if (k.nodeType === 1 && /^(P|DIV)$/.test((k as HTMLElement).tagName)) blocks.push(k as HTMLElement);
+    else if (k.textContent?.trim()) { const p = document.createElement('p'); p.append(k.cloneNode(true)); blocks.push(p); }
+  }
+  for (const b of blocks) {
+    const runs: Run[] = [];
+    const walk = (n: Node) => {
+      if (n.nodeType === 3) {
+        const t = (n.textContent ?? '').replace(/​/g, '');
+        if (!t) return;
+        const el = n.parentElement!;
+        const cs = getComputedStyle(el);
+        const r: Run = { t };
+        if (parseInt(cs.fontWeight, 10) >= 600 || cs.fontWeight === 'bold') r.b = true;
+        if (cs.fontStyle === 'italic') r.i = true;
+        if ((cs.textDecorationLine || cs.textDecoration || '').includes('underline')) r.u = true;
+        if (cs.color) r.color = toHex(cs.color);
+        const fs = parseFloat(cs.fontSize);
+        if (fs) r.size = Math.round(fs * 10) / 10;
+        const ff = (cs.fontFamily || '').split(',')[0].replace(/["']/g, '').trim();
+        if (ff && ff !== DEF_FONT && FONTS.includes(ff)) r.font = ff;
+        const last = runs[runs.length - 1];
+        if (last && JSON.stringify({ ...last, t: '' }) === JSON.stringify({ ...r, t: '' })) last.t += t; else runs.push(r);
+      } else if (n.nodeName === 'BR') {
+        /* pusta linia – ignorujemy, akapit i tak jest osobno */
+      } else n.childNodes.forEach(walk);
+    };
+    b.childNodes.forEach(walk);
+    const al = getComputedStyle(b).textAlign;
+    const p: Para = { runs: runs.length ? runs : [{ t: '', size: 18 }] };
+    if (al === 'center' || al === 'right' || al === 'justify') p.align = al;
+    if (b.classList.contains('bul')) p.bullet = true;
+    paras.push(p);
+  }
+  return paras.length ? paras : [{ runs: [{ t: '', size: 18 }] }];
+}
+
+export async function mountSlides(root: HTMLElement, initial: File | null) {
+  root.innerHTML = `
+  <div class="writer slides">
+    <div class="topbar">
+      <a class="home" href="#/" title="Wróć do pakietu">Office <b>by Paker</b></a>
+      <span class="appname" style="background:${ACCENT}">Prezentacje</span>
+      <input id="title" class="doc-title" value="Prezentacja bez nazwy" spellcheck="false">
+      <div class="spacer"></div>
+      <button class="btn" id="new">Nowa</button>
+      <button class="btn" id="open">Otwórz…</button>
+      <button class="btn" id="play" title="Pokaz slajdów (F5)">▶ Pokaz</button>
+      <div class="dd">
+        <button class="btn primary" id="save" style="background:${ACCENT};border-color:${ACCENT}">Zapisz jako ▾</button>
+        <div class="dd-menu" id="savemenu">
+          <button data-fmt="pptx">Prezentacja PowerPoint (.pptx)</button>
+          <button data-fmt="odp">Prezentacja OpenDocument (.odp)</button>
+        </div>
+      </div>
+      <input type="file" id="fileinput" hidden accept=".pptx,.odp">
+      <input type="file" id="imginput" hidden accept="image/*">
+    </div>
+    <div class="toolbar">
+      <button class="tb" id="undo" title="Cofnij (Ctrl+Z)">↶</button><button class="tb" id="redo" title="Ponów (Ctrl+Y)">↷</button><span class="sep"></span>
+      <select id="layout" title="Nowy slajd"><option value="">＋ Nowy slajd…</option><option value="content">Tytuł i punkty</option><option value="title">Tytułowy</option><option value="blank">Pusty</option></select>
+      <button class="tb txt" id="sl-dup" title="Duplikuj slajd">⧉ slajd</button><button class="tb txt" id="sl-del" title="Usuń slajd">✕ slajd</button>
+      <button class="tb txt" id="sl-up" title="Przesuń slajd w górę">▲</button><button class="tb txt" id="sl-down" title="Przesuń slajd w dół">▼</button>
+      <label class="tb colorbtn" title="Tło slajdu">▭<input type="color" id="bg" value="#ffffff"></label><span class="sep"></span>
+      <button class="tb txt" id="add-text" title="Pole tekstowe">T pole</button>
+      <button class="tb" id="add-rect" title="Prostokąt">▭</button><button class="tb" id="add-round" title="Zaokrąglony prostokąt">▢</button><button class="tb" id="add-ellipse" title="Elipsa">◯</button>
+      <button class="tb txt" id="add-img" title="Wstaw obraz">🖼 obraz</button><span class="sep"></span>
+      <select id="font" title="Czcionka">${FONTS.map((f) => `<option>${f}</option>`).join('')}</select>
+      <select id="size" title="Rozmiar (pt)">${SIZES.map((s) => `<option ${s === 18 ? 'selected' : ''}>${s}</option>`).join('')}</select>
+      <button class="tb" id="bold" title="Pogrubienie (Ctrl+B)"><b>B</b></button><button class="tb" id="italic" title="Pochylenie (Ctrl+I)"><i>I</i></button><button class="tb" id="underline" title="Podkreślenie (Ctrl+U)"><u>U</u></button>
+      <label class="tb colorbtn" title="Kolor tekstu">A<input type="color" id="color" value="#000000"></label>
+      <label class="tb colorbtn hl" title="Wypełnienie obiektu">▇<input type="color" id="fill" value="#dd6b20"></label>
+      <label class="tb colorbtn" title="Obrys obiektu">□<input type="color" id="line" value="#333333"></label><span class="sep"></span>
+      <button class="tb" id="al-left" title="Do lewej">≡</button><button class="tb" id="al-center" title="Wyśrodkuj">☰</button><button class="tb" id="al-right" title="Do prawej">≣</button>
+      <button class="tb" id="bullet" title="Punktory">•≡</button><span class="sep"></span>
+      <button class="tb txt" id="front" title="Na wierzch">▲ wierzch</button><button class="tb txt" id="back" title="Na spód">▼ spód</button>
+      <button class="tb txt" id="el-dup" title="Duplikuj obiekt (Ctrl+D)">⧉ obiekt</button><button class="tb txt" id="el-del" title="Usuń obiekt (Del)">✕ obiekt</button>
+    </div>
+    <div class="slides-main">
+      <div class="thumbs" id="thumbs"></div>
+      <div class="stage-wrap" id="stagewrap"><div class="stage-frame" id="frame"><div class="stage" id="stage"></div><div class="handles" id="handles" hidden></div></div></div>
+    </div>
+    <div class="statusbar"><span id="stats"></span><span class="spacer"></span><span id="saved"></span></div>
+  </div>`;
+
+  const $ = <T extends HTMLElement>(id: string) => root.querySelector<T>('#' + id)!;
+  const stage = $('stage'), frame = $('frame'), handles = $('handles'), thumbs = $('thumbs'), wrap = $('stagewrap');
+  const title = $<HTMLInputElement>('title');
+
+  let deck: Deck = newDeck();
+  let cur = 0;
+  let sel: string | null = null;
+  let editing: string | null = null;
+  let scale = 1;
+  let clip: El | null = null;
+  const undo: string[] = [];
+  const redo: string[] = [];
+  const snap = () => JSON.stringify({ slides: deck.slides, cur });
+
+  const slide = () => deck.slides[cur];
+  const selEl = () => slide().els.find((e) => e.id === sel) ?? null;
+
+  const draftSave = () => {
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ deck, title: title.value })); $('saved').textContent = 'Zapisano roboczo'; } catch { $('saved').textContent = 'Za duży na szkic roboczy'; }
+  };
+  let t: number | undefined;
+  /** Zatwierdza zmianę do historii; wywołuj po każdej zmianie modelu. */
+  function commit(before: string) {
+    if (before === snap()) return;
+    undo.push(before); if (undo.length > 100) undo.shift();
+    redo.length = 0;
+    clearTimeout(t); t = window.setTimeout(draftSave, 600);
+  }
+  const act = (fn: () => void) => { finishEdit(); const b = snap(); fn(); commit(b); render(); };
+
+  function restore(s: string) {
+    const o = JSON.parse(s); deck.slides = o.slides; cur = Math.min(o.cur, deck.slides.length - 1); sel = null; editing = null; render();
+    clearTimeout(t); t = window.setTimeout(draftSave, 600);
+  }
+  function doUndo() { finishEdit(); const p = undo.pop(); if (p === undefined) return; redo.push(snap()); restore(p); }
+  function doRedo() { finishEdit(); const p = redo.pop(); if (p === undefined) return; undo.push(snap()); restore(p); }
+
+  // ---------- render ----------
+  function fit() {
+    const w = wrap.clientWidth - 48, h = wrap.clientHeight - 48;
+    scale = Math.max(0.2, Math.min(w / deck.w, h / deck.h, 1.6));
+    frame.style.width = deck.w * scale + 'px';
+    frame.style.height = deck.h * scale + 'px';
+    stage.style.transform = `scale(${scale})`;
+  }
+  function renderStage() {
+    paintSlide(stage, deck, slide(), editing ?? undefined);
+    if (editing) {
+      const d = stage.querySelector<HTMLElement>(`[data-id="${editing}"]`)!;
+      const el = slide().els.find((e) => e.id === editing)!;
+      const ed = document.createElement('div');
+      ed.className = 'txt editing'; ed.contentEditable = 'true'; ed.dataset.anchor = el.anchor ?? 'top';
+      ed.innerHTML = parasToHtml(el.paras ?? []);
+      d.appendChild(ed);
+      setTimeout(() => { ed.focus(); const r = document.createRange(); r.selectNodeContents(ed); getSelection()?.removeAllRanges(); getSelection()?.addRange(r); }, 0);
+    }
+    drawHandles();
+  }
+  function renderThumbs() {
+    thumbs.innerHTML = '';
+    deck.slides.forEach((s, i) => {
+      const w = document.createElement('div');
+      w.className = 'thumb' + (i === cur ? ' cur' : '');
+      w.draggable = true; w.dataset.i = String(i);
+      const k = 168 / deck.w;
+      const inner = document.createElement('div'); inner.className = 'stage thumbstage';
+      inner.style.transform = `scale(${k})`;
+      paintSlide(inner, deck, s);
+      const box = document.createElement('div'); box.className = 'thumbbox'; box.style.height = deck.h * k + 'px'; box.append(inner);
+      const n = document.createElement('span'); n.className = 'num'; n.textContent = String(i + 1);
+      w.append(n, box);
+      w.addEventListener('click', () => { finishEdit(); cur = i; sel = null; render(); });
+      w.addEventListener('dragstart', (e) => e.dataTransfer?.setData('text/slide', String(i)));
+      w.addEventListener('dragover', (e) => e.preventDefault());
+      w.addEventListener('drop', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        const from = parseInt(e.dataTransfer?.getData('text/slide') ?? '', 10);
+        if (isNaN(from) || from === i) return;
+        act(() => { const [m] = deck.slides.splice(from, 1); deck.slides.splice(i, 0, m); cur = i; });
+      });
+      thumbs.appendChild(w);
+    });
+  }
+  function render() {
+    fit(); renderStage(); renderThumbs(); syncTools();
+    $('stats').textContent = `Slajd ${cur + 1} z ${deck.slides.length}`;
+  }
+  const refreshStageAndThumb = () => { renderStage(); renderThumbs(); syncTools(); };
+
+  const HND = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+  function drawHandles() {
+    const e = selEl();
+    if (!e || editing) { handles.hidden = true; return; }
+    handles.hidden = false;
+    Object.assign(handles.style, { left: e.x * scale + 'px', top: e.y * scale + 'px', width: e.w * scale + 'px', height: e.h * scale + 'px' });
+    handles.innerHTML = HND.map((h) => `<i class="h ${h}" data-h="${h}"></i>`).join('');
+  }
+
+  function syncTools() {
+    const e = selEl();
+    const r = e?.paras?.[0]?.runs[0];
+    const on = (id: string, v: boolean) => $(id).classList.toggle('active', v);
+    on('bold', !!r?.b); on('italic', !!r?.i); on('underline', !!r?.u);
+    on('al-left', !e?.paras?.[0]?.align || e.paras[0].align === 'left'); on('al-center', e?.paras?.[0]?.align === 'center'); on('al-right', e?.paras?.[0]?.align === 'right');
+    on('bullet', !!e?.paras?.[0]?.bullet);
+    if (r) { $<HTMLSelectElement>('size').value = String(r.size ?? 18); $<HTMLSelectElement>('font').value = r.font ?? DEF_FONT; if (r.color) $<HTMLInputElement>('color').value = r.color; }
+    $<HTMLInputElement>('bg').value = slide().bg ?? '#ffffff';
+    if (e?.fill) $<HTMLInputElement>('fill').value = e.fill;
+  }
+
+  // ---------- edycja tekstu ----------
+  function finishEdit() {
+    if (!editing) return;
+    const id = editing; editing = null;
+    const d = stage.querySelector<HTMLElement>(`[data-id="${id}"] .editing`);
+    const el = slide().els.find((e) => e.id === id);
+    if (d && el) {
+      const b = snap();
+      el.paras = htmlToParas(d);
+      commit(b);
+    }
+    renderStage(); renderThumbs();
+  }
+  function startEdit(id: string) {
+    const el = slide().els.find((e) => e.id === id);
+    if (!el || el.type === 'image') return;
+    editing = id; sel = id;
+    if (!el.paras?.length) el.paras = [{ runs: [{ t: '', size: 24 }] }];
+    renderStage();
+  }
+  // Odstępy między akapitami w contenteditable: używamy <p>.
+  try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch { /* ignoruj */ }
+
+  /** Zmienia styl wszystkich przebiegów zaznaczonego obiektu (poza trybem edycji). */
+  function styleAll(fn: (r: Run) => void, pfn?: (p: Para) => void) {
+    const e = selEl(); if (!e) return;
+    act(() => { for (const p of e.paras ?? []) { pfn?.(p); p.runs.forEach(fn); } });
+  }
+  const tool = (id: string, fn: () => void) => $(id).addEventListener('click', fn);
+  root.querySelectorAll<HTMLElement>('.toolbar button').forEach((b) => b.addEventListener('mousedown', (e) => e.preventDefault()));
+
+  function fmtToggle(cmd: string, key: 'b' | 'i' | 'u') {
+    if (editing) { document.execCommand(cmd); return; }
+    const e = selEl(); if (!e) return;
+    const on = !!e.paras?.[0]?.runs[0]?.[key];
+    styleAll((r) => { r[key] = !on || undefined; });
+  }
+  tool('bold', () => fmtToggle('bold', 'b')); tool('italic', () => fmtToggle('italic', 'i')); tool('underline', () => fmtToggle('underline', 'u'));
+  $<HTMLInputElement>('color').addEventListener('input', (ev) => {
+    const v = (ev.target as HTMLInputElement).value;
+    if (editing) { document.execCommand('styleWithCSS', false, 'true'); document.execCommand('foreColor', false, v); } else styleAll((r) => { r.color = v; });
+  });
+  $<HTMLSelectElement>('size').addEventListener('change', (ev) => {
+    const v = parseInt((ev.target as HTMLSelectElement).value, 10);
+    if (editing) { const d = stage.querySelector<HTMLElement>('.editing')!; d.querySelectorAll<HTMLElement>('span').forEach((s) => { s.style.fontSize = v + 'px'; }); return; }
+    styleAll((r) => { r.size = v; });
+  });
+  $<HTMLSelectElement>('font').addEventListener('change', (ev) => {
+    const v = (ev.target as HTMLSelectElement).value;
+    if (editing) { document.execCommand('fontName', false, v); return; }
+    styleAll((r) => { r.font = v === DEF_FONT ? undefined : v; });
+  });
+  const align = (a: Para['align']) => {
+    if (editing) { document.execCommand(a === 'center' ? 'justifyCenter' : a === 'right' ? 'justifyRight' : 'justifyLeft'); return; }
+    styleAll(() => undefined, (p) => { p.align = a === 'left' ? undefined : a; });
+  };
+  tool('al-left', () => align('left')); tool('al-center', () => align('center')); tool('al-right', () => align('right'));
+  tool('bullet', () => {
+    if (editing) {
+      const d = stage.querySelector<HTMLElement>('.editing')!;
+      const sel_ = getSelection(); const node = sel_?.anchorNode;
+      let p = (node?.nodeType === 3 ? node.parentElement : (node as HTMLElement | null))?.closest('p');
+      if (!p || !d.contains(p)) p = d.querySelector('p');
+      if (p) p.classList.toggle('bul');
+      return;
+    }
+    const on = !!selEl()?.paras?.[0]?.bullet;
+    styleAll(() => undefined, (p) => { p.bullet = on ? undefined : true; });
+  });
+  $<HTMLInputElement>('fill').addEventListener('input', (ev) => { const e = selEl(); if (e) act(() => { e.fill = (ev.target as HTMLInputElement).value; }); });
+  $<HTMLInputElement>('line').addEventListener('input', (ev) => { const e = selEl(); if (e) act(() => { e.line = (ev.target as HTMLInputElement).value; e.lineW = e.lineW ?? 2; }); });
+  $<HTMLInputElement>('bg').addEventListener('input', (ev) => act(() => { slide().bg = (ev.target as HTMLInputElement).value; }));
+
+  // ---------- slajdy / obiekty ----------
+  $<HTMLSelectElement>('layout').addEventListener('change', (ev) => {
+    const s = ev.target as HTMLSelectElement; const v = s.value; s.value = '';
+    if (!v) return;
+    act(() => { deck.slides.splice(cur + 1, 0, v === 'title' ? titleSlide() : v === 'blank' ? blankSlide() : contentSlide()); cur++; sel = null; });
+  });
+  tool('sl-dup', () => act(() => { const c = clone(slide()); c.els.forEach((e) => { e.id = newId(); }); deck.slides.splice(cur + 1, 0, c); cur++; }));
+  tool('sl-del', () => act(() => { if (deck.slides.length === 1) deck.slides[0] = blankSlide(); else { deck.slides.splice(cur, 1); cur = Math.min(cur, deck.slides.length - 1); } sel = null; }));
+  tool('sl-up', () => { if (cur > 0) act(() => { [deck.slides[cur - 1], deck.slides[cur]] = [deck.slides[cur], deck.slides[cur - 1]]; cur--; }); });
+  tool('sl-down', () => { if (cur < deck.slides.length - 1) act(() => { [deck.slides[cur + 1], deck.slides[cur]] = [deck.slides[cur], deck.slides[cur + 1]]; cur++; }); });
+
+  function addEl(type: ElType, extra: Partial<El> = {}): El {
+    const base: El = type === 'text'
+      ? { id: newId(), type, x: 300, y: 220, w: 360, h: 80, paras: [{ runs: [{ t: 'Nowy tekst', size: 28 }] }] }
+      : { id: newId(), type, x: 340, y: 195, w: 280, h: 150, fill: ACCENT, anchor: 'middle', paras: [{ runs: [{ t: '', size: 24, color: '#ffffff' }], align: 'center' }] };
+    const e = { ...base, ...extra };
+    act(() => { slide().els.push(e); sel = e.id; });
+    return e;
+  }
+  tool('add-text', () => { const e = addEl('text'); setTimeout(() => startEdit(e.id), 0); });
+  tool('add-rect', () => addEl('rect')); tool('add-round', () => addEl('roundRect')); tool('add-ellipse', () => addEl('ellipse'));
+  tool('add-img', () => $('imginput').click());
+  async function addImage(f: Blob) {
+    const uri = await readAsDataUrl(f);
+    const size = await new Promise<{ w: number; h: number }>((res) => { const im = new Image(); im.onload = () => res({ w: im.naturalWidth, h: im.naturalHeight }); im.onerror = () => res({ w: 400, h: 300 }); im.src = uri; });
+    const k = Math.min(1, 560 / size.w, 400 / size.h);
+    const w = Math.round(size.w * k), h = Math.round(size.h * k);
+    const id = 'm' + newId();
+    deck.media[id] = uri;
+    addEl('image', { x: Math.round((deck.w - w) / 2), y: Math.round((deck.h - h) / 2), w, h, img: id, fill: undefined, paras: undefined });
+  }
+  $<HTMLInputElement>('imginput').addEventListener('change', async (ev) => { const f = (ev.target as HTMLInputElement).files?.[0]; if (f) await addImage(f); (ev.target as HTMLInputElement).value = ''; });
+
+  const delEl = () => { if (sel && !editing) act(() => { slide().els = slide().els.filter((e) => e.id !== sel); sel = null; }); };
+  const dupEl = () => { const e = selEl(); if (e && !editing) act(() => { const c = clone(e); c.id = newId(); c.x += 20; c.y += 20; slide().els.push(c); sel = c.id; }); };
+  tool('el-del', delEl); tool('el-dup', dupEl);
+  tool('front', () => { const e = selEl(); if (e) act(() => { const a = slide().els; a.splice(a.indexOf(e), 1); a.push(e); }); });
+  tool('back', () => { const e = selEl(); if (e) act(() => { const a = slide().els; a.splice(a.indexOf(e), 1); a.unshift(e); }); });
+  tool('undo', doUndo); tool('redo', doRedo);
+
+  // ---------- mysz: zaznaczanie, przesuwanie, zmiana rozmiaru ----------
+  frame.addEventListener('pointerdown', (ev) => {
+    const target = ev.target as HTMLElement;
+    if (editing && target.closest('.editing')) return;
+    const hnd = target.closest<HTMLElement>('[data-h]');
+    const elDom = target.closest<HTMLElement>('.sel-el');
+    if (editing) finishEdit();
+    if (!hnd && !elDom) { sel = null; drawHandles(); syncTools(); return; }
+    const id = hnd ? sel : elDom!.dataset.id!;
+    const e = slide().els.find((x) => x.id === id);
+    if (!e) return;
+    sel = e.id; drawHandles(); syncTools();
+    const before = snap();
+    const sx = ev.clientX, sy = ev.clientY, o = { x: e.x, y: e.y, w: e.w, h: e.h };
+    const mode = hnd?.dataset.h ?? 'move';
+    let moved = false;
+    const mv = (m: PointerEvent) => {
+      const dx = (m.clientX - sx) / scale, dy = (m.clientY - sy) / scale;
+      if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+      moved = true;
+      if (mode === 'move') { e.x = Math.round(o.x + dx); e.y = Math.round(o.y + dy); }
+      else {
+        let { x, y, w, h } = o;
+        if (mode.includes('e')) w = o.w + dx;
+        if (mode.includes('s')) h = o.h + dy;
+        if (mode.includes('w')) { w = o.w - dx; x = o.x + dx; }
+        if (mode.includes('n')) { h = o.h - dy; y = o.y + dy; }
+        if (m.shiftKey && e.type === 'image') { const r = o.w / o.h; if (mode.length === 2 || mode === 'e' || mode === 'w') { h = w / r; } }
+        if (w < 20) { if (mode.includes('w')) x -= 20 - w; w = 20; }
+        if (h < 20) { if (mode.includes('n')) y -= 20 - h; h = 20; }
+        Object.assign(e, { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) });
+      }
+      const d = stage.querySelector<HTMLElement>(`[data-id="${e.id}"]`);
+      if (d) Object.assign(d.style, { left: e.x + 'px', top: e.y + 'px', width: e.w + 'px', height: e.h + 'px' });
+      drawHandles();
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up);
+      if (moved) { commit(before); renderThumbs(); }
+    };
+    window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+    ev.preventDefault();
+  });
+  frame.addEventListener('dblclick', (ev) => {
+    const d = (ev.target as HTMLElement).closest<HTMLElement>('.sel-el');
+    if (d && !editing) startEdit(d.dataset.id!);
+    else if (!d && !editing) { /* dwuklik w tło: nic */ }
+  });
+  // upuszczanie obrazów
+  wrap.addEventListener('dragover', (e) => e.preventDefault());
+  wrap.addEventListener('drop', async (e) => {
+    const f = e.dataTransfer?.files?.[0];
+    if (f?.type.startsWith('image/')) { e.preventDefault(); await addImage(f); }
+  });
+
+  // ---------- klawiatura ----------
+  const onKey = (e: KeyboardEvent) => {
+    if (!root.isConnected) { document.removeEventListener('keydown', onKey); return; }
+    if (show) return;
+    const tag = (e.target as HTMLElement).tagName;
+    const inField = tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
+    const mod = e.ctrlKey || e.metaKey;
+    if (editing) { if (e.key === 'Escape') { finishEdit(); drawHandles(); } return; }
+    if (inField) return;
+    if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); }
+    else if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); doRedo(); }
+    else if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); dupEl(); }
+    else if (mod && e.key.toLowerCase() === 'c') { const s = selEl(); if (s) clip = clone(s); }
+    else if (mod && e.key.toLowerCase() === 'v') { if (clip) { const c = clone(clip); c.id = newId(); c.x += 20; c.y += 20; act(() => { slide().els.push(c); sel = c.id; }); clip = clone(c); } }
+    else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); delEl(); }
+    else if (e.key === 'Enter' && sel) { e.preventDefault(); startEdit(sel); }
+    else if (e.key === 'F5') { e.preventDefault(); play(); }
+    else if (sel && e.key.startsWith('Arrow')) {
+      e.preventDefault();
+      const s = selEl()!, st = e.shiftKey ? 10 : 1, before = snap();
+      if (e.key === 'ArrowLeft') s.x -= st; if (e.key === 'ArrowRight') s.x += st; if (e.key === 'ArrowUp') s.y -= st; if (e.key === 'ArrowDown') s.y += st;
+      commit(before); refreshStageAndThumb();
+    } else if (e.key === 'PageDown' || (!sel && e.key === 'ArrowDown')) { if (cur < deck.slides.length - 1) { cur++; sel = null; render(); } }
+    else if (e.key === 'PageUp' || (!sel && e.key === 'ArrowUp')) { if (cur > 0) { cur--; sel = null; render(); } }
+  };
+  document.addEventListener('keydown', onKey);
+  document.addEventListener('paste', async (e) => {
+    if (!root.isConnected || editing || show) return;
+    const f = Array.from(e.clipboardData?.files ?? []).find((x) => x.type.startsWith('image/'));
+    if (f) { e.preventDefault(); await addImage(f); }
+  });
+  window.addEventListener('resize', () => { if (root.isConnected) { fit(); drawHandles(); } });
+
+  // ---------- pokaz slajdów ----------
+  let show: HTMLElement | null = null;
+  function play(from = cur) {
+    finishEdit();
+    let i = from;
+    show = document.createElement('div'); show.className = 'show';
+    const box = document.createElement('div'); box.className = 'stage showstage';
+    show.append(box); document.body.appendChild(show);
+    const draw = () => {
+      const k = Math.min(innerWidth / deck.w, innerHeight / deck.h);
+      box.style.transform = `translate(-50%,-50%) scale(${k})`;
+      paintSlide(box, deck, deck.slides[i]);
+    };
+    const close = () => { document.removeEventListener('keydown', key, true); window.removeEventListener('resize', draw); show?.remove(); show = null; if (document.fullscreenElement) document.exitFullscreen().catch(() => 0); cur = i; render(); };
+    const next = () => { if (i < deck.slides.length - 1) { i++; draw(); } else close(); };
+    const prev = () => { if (i > 0) { i--; draw(); } };
+    const key = (e: KeyboardEvent) => {
+      e.preventDefault(); e.stopPropagation();
+      if (e.key === 'Escape') close();
+      else if (['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Enter'].includes(e.key)) next();
+      else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace'].includes(e.key)) prev();
+      else if (e.key === 'Home') { i = 0; draw(); } else if (e.key === 'End') { i = deck.slides.length - 1; draw(); }
+    };
+    document.addEventListener('keydown', key, true);
+    window.addEventListener('resize', draw);
+    show.addEventListener('click', (e) => { if (e.clientX < innerWidth / 4) prev(); else next(); });
+    show.requestFullscreen?.().catch(() => 0);
+    draw();
+  }
+  tool('play', () => play());
+
+  // ---------- pliki ----------
+  async function loadFile(f: File) {
+    const ext = f.name.split('.').pop()?.toLowerCase();
+    try {
+      const buf = await f.arrayBuffer();
+      const d = ext === 'odp' ? await (await import('./odp')).importOdp(buf) : await (await import('./pptx')).importPptx(buf);
+      if (!d.slides.length) d.slides.push(blankSlide());
+      deck = d; cur = 0; sel = null; undo.length = 0; redo.length = 0;
+      title.value = f.name.replace(/\.[^.]+$/, '');
+      render(); draftSave(); toast(root, `Otwarto: ${f.name}`);
+    } catch (e) { console.error(e); toast(root, 'Nie udało się otworzyć pliku: ' + (e as Error).message); }
+  }
+  async function save(fmt: 'pptx' | 'odp') {
+    finishEdit();
+    const name = (title.value.trim() || 'Prezentacja').replace(/[\\/:*?"<>|]/g, '_');
+    const data = fmt === 'odp' ? await (await import('./odp')).exportOdp(deck) : await (await import('./pptx')).exportPptx(deck);
+    download(`${name}.${fmt}`, data as BlobPart, fmt === 'odp' ? 'application/vnd.oasis.opendocument.presentation' : 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
+    toast(root, `Zapisano ${name}.${fmt}`);
+  }
+  const menu = $('savemenu');
+  $('save').addEventListener('click', (e) => { e.stopPropagation(); menu.classList.toggle('open'); });
+  document.addEventListener('click', () => menu.classList.remove('open'));
+  menu.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.addEventListener('click', () => save(b.dataset.fmt as 'pptx' | 'odp')));
+  const fileInput = $<HTMLInputElement>('fileinput');
+  $('open').addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) loadFile(f); fileInput.value = ''; });
+  $('new').addEventListener('click', async () => {
+    const r = await dialog(root, 'Nowa prezentacja? Niezapisane zmiany przepadną.', []);
+    if (!r) return;
+    deck = newDeck(); cur = 0; sel = null; undo.length = 0; redo.length = 0; title.value = 'Prezentacja bez nazwy'; render(); draftSave();
+  });
+  title.addEventListener('input', () => { clearTimeout(t); t = window.setTimeout(draftSave, 600); });
+
+  // ---------- start ----------
+  if (initial) await loadFile(initial);
+  else {
+    try {
+      const raw = localStorage.getItem(DRAFT_KEY);
+      if (raw) { const o = JSON.parse(raw); if (o.deck?.slides?.length) { deck = o.deck; title.value = o.title || title.value; } }
+    } catch { /* uszkodzony szkic */ }
+    render();
+  }
+  // hooki do testów e2e
+  (window as unknown as { __slides?: unknown }).__slides = { get deck() { return deck; }, get cur() { return cur; }, play, save };
+}

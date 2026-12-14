@@ -1,0 +1,277 @@
+// Import i eksport ODP (OpenDocument Presentation, ISO/IEC 26300).
+import JSZip from 'jszip';
+import { Deck, El, ElType, Para, Run, Slide, newId } from './model';
+import { bytesToDataUri, colorToHex, dataUriToBytes, esc, extFromMime, mimeFromName } from '../io/util';
+
+const NS = {
+  office: 'urn:oasis:names:tc:opendocument:xmlns:office:1.0',
+  style: 'urn:oasis:names:tc:opendocument:xmlns:style:1.0',
+  text: 'urn:oasis:names:tc:opendocument:xmlns:text:1.0',
+  draw: 'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0',
+  fo: 'urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0',
+  svg: 'urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0',
+  xlink: 'http://www.w3.org/1999/xlink',
+  presentation: 'urn:oasis:names:tc:opendocument:xmlns:presentation:1.0',
+  table: 'urn:oasis:names:tc:opendocument:xmlns:table:1.0',
+};
+const DECL = [
+  `xmlns:office="${NS.office}"`, `xmlns:style="${NS.style}"`, `xmlns:text="${NS.text}"`, `xmlns:draw="${NS.draw}"`, `xmlns:fo="${NS.fo}"`,
+  `xmlns:svg="${NS.svg}"`, `xmlns:xlink="${NS.xlink}"`, `xmlns:presentation="${NS.presentation}"`, 'xmlns:dc="http://purl.org/dc/elements/1.1/"',
+  'xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0"',
+].join(' ');
+
+const cm = (pt: number) => `${((pt * 2.54) / 72).toFixed(3)}cm`;
+
+// ======================= eksport =======================
+export async function exportOdp(deck: Deck): Promise<Uint8Array> {
+  const paraStyles = new Map<string, string>(), textStyles = new Map<string, string>(), gStyles = new Map<string, string>(), pageStyles = new Map<string, string>();
+  const auto: string[] = [];
+  const pics: { name: string; bytes: Uint8Array; mime: string }[] = [];
+  const picOf = new Map<string, string>();
+
+  const hexc = (c?: string) => (c ? `#${colorToHex(c) ?? '000000'}`.toLowerCase() : undefined);
+  const reg = (map: Map<string, string>, prefix: string, k: string, xml: (n: string) => string): string => {
+    let n = map.get(k);
+    if (!n) { n = `${prefix}${map.size + 1}`; map.set(k, n); auto.push(xml(n)); }
+    return n;
+  };
+  const spaces = (t: string) => {
+    let out = '', run = 0;
+    for (const ch of t) {
+      if (ch === ' ') { run++; continue; }
+      if (run) { out += run === 1 ? ' ' : ` <text:s text:c="${run - 1}"/>`; run = 0; }
+      out += ch === '\n' ? '<text:line-break/>' : ch === '\t' ? '<text:tab/>' : esc(ch);
+    }
+    return out + (run ? (run === 1 ? ' ' : ` <text:s text:c="${run - 1}"/>`) : '');
+  };
+  const parasXml = (paras?: Para[]): string => (paras ?? []).map((p) => {
+    const al = p.align === 'center' ? 'center' : p.align === 'right' ? 'end' : p.align === 'justify' ? 'justify' : 'start';
+    const ps = reg(paraStyles, 'P', al, (n) => `<style:style style:name="${n}" style:family="paragraph"><style:paragraph-properties fo:text-align="${al}"/></style:style>`);
+    const spans = p.runs.map((r) => {
+      const props = [r.size ? `fo:font-size="${r.size}pt"` : '', r.b ? 'fo:font-weight="bold"' : '', r.i ? 'fo:font-style="italic"' : '',
+        r.u ? 'style:text-underline-style="solid" style:text-underline-width="auto" style:text-underline-color="font-color"' : '',
+        r.color ? `fo:color="${hexc(r.color)}"` : '', r.font ? `fo:font-family="${esc(r.font)}"` : ''].filter(Boolean).join(' ');
+      if (!props) return spaces(r.t);
+      const tn = reg(textStyles, 'T', props, (n) => `<style:style style:name="${n}" style:family="text"><style:text-properties ${props}/></style:style>`);
+      return `<text:span text:style-name="${tn}">${spaces(r.t)}</text:span>`;
+    }).join('');
+    const para = `<text:p text:style-name="${ps}">${spans}</text:p>`;
+    return p.bullet ? `<text:list text:style-name="L1"><text:list-item>${para}</text:list-item></text:list>` : para;
+  }).join('');
+
+  const pages = deck.slides.map((slide, si) => {
+    const pk = slide.bg ?? '';
+    const ds = pk ? ` draw:style-name="${reg(pageStyles, 'dp', pk, (n) => `<style:style style:name="${n}" style:family="drawing-page"><style:drawing-page-properties draw:background-size="border" draw:fill="solid" draw:fill-color="${hexc(slide.bg)}"/></style:style>`)}"` : '';
+    let z = 0;
+    const els = slide.els.map((el) => {
+      const pos = `svg:x="${cm(el.x)}" svg:y="${cm(el.y)}" svg:width="${cm(el.w)}" svg:height="${cm(el.h)}" draw:z-index="${z++}"`;
+      if (el.type === 'image') {
+        const d = el.img && deck.media[el.img] ? dataUriToBytes(deck.media[el.img]) : null;
+        const ext = d ? extFromMime(d.mime) : null;
+        if (!d || !ext) return '';
+        let name = picOf.get(el.img!);
+        if (!name) { name = `Pictures/img${pics.length + 1}.${ext}`; picOf.set(el.img!, name); pics.push({ name, bytes: d.bytes, mime: d.mime }); }
+        const gs = reg(gStyles, 'gr', 'img', (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="none"/></style:style>`);
+        return `<draw:frame draw:style-name="${gs}" ${pos}><draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/><svg:title>${esc(el.alt ?? '')}</svg:title></draw:frame>`;
+      }
+      const gk = JSON.stringify([el.fill, el.line, el.lineW, el.anchor, el.type]);
+      const gs = reg(gStyles, 'gr', gk, (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${el.line ? 'solid' : 'none'}"${el.line ? ` svg:stroke-color="${hexc(el.line)}" svg:stroke-width="${cm(el.lineW ?? 1)}"` : ''} draw:fill="${el.fill ? 'solid' : 'none'}"${el.fill ? ` draw:fill-color="${hexc(el.fill)}"` : ''} draw:textarea-vertical-align="${el.anchor ?? 'top'}" draw:textarea-horizontal-align="justify" draw:auto-grow-height="false" draw:auto-grow-width="false" fo:padding-top="0.127cm" fo:padding-bottom="0.127cm" fo:padding-left="0.254cm" fo:padding-right="0.254cm" fo:wrap-option="wrap"/></style:style>`);
+      const body = parasXml(el.paras);
+      if (el.type === 'text') return `<draw:frame draw:style-name="${gs}" ${pos}><draw:text-box>${body}</draw:text-box></draw:frame>`;
+      const geo = el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'round-rectangle' : 'rectangle';
+      return `<draw:custom-shape draw:style-name="${gs}" ${pos}>${body}<draw:enhanced-geometry draw:type="${geo}" svg:viewBox="0 0 21600 21600"/></draw:custom-shape>`;
+    }).join('');
+    return `<draw:page draw:name="Slajd${si + 1}"${ds} draw:master-page-name="Default">${els}</draw:page>`;
+  });
+
+  const bullets = Array.from({ length: 10 }, (_, i) => `<text:list-level-style-bullet text:level="${i + 1}" text:bullet-char="•" text:bullet-relative-size="100%"><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="${(0.9 * (i + 1)).toFixed(2)}cm" fo:text-indent="-0.6cm" fo:margin-left="${(0.9 * (i + 1)).toFixed(2)}cm"/></style:list-level-properties><style:text-properties fo:font-family="Arial"/></text:list-level-style-bullet>`).join('');
+  const content = `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${DECL} office:version="1.3"><office:font-face-decls/>` +
+    `<office:automatic-styles>${auto.join('')}<text:list-style style:name="L1">${bullets}</text:list-style></office:automatic-styles>` +
+    `<office:body><office:presentation>${pages.join('')}</office:presentation></office:body></office:document-content>`;
+  const styles = `<?xml version="1.0" encoding="UTF-8"?><office:document-styles ${DECL} office:version="1.3"><office:styles>` +
+    `<style:default-style style:family="graphic"><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="18pt"/></style:default-style>` +
+    `<style:style style:name="standard" style:family="graphic"/></office:styles>` +
+    `<office:automatic-styles><style:page-layout style:name="PM1"><style:page-layout-properties fo:margin-top="0cm" fo:margin-bottom="0cm" fo:margin-left="0cm" fo:margin-right="0cm" fo:page-width="${cm(deck.w)}" fo:page-height="${cm(deck.h)}" style:print-orientation="landscape"/></style:page-layout></office:automatic-styles>` +
+    `<office:master-styles><style:master-page style:name="Default" style:page-layout-name="PM1"/></office:master-styles></office:document-styles>`;
+  const manifest = `<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">` +
+    `<manifest:file-entry manifest:full-path="/" manifest:version="1.3" manifest:media-type="application/vnd.oasis.opendocument.presentation"/>` +
+    `<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>` +
+    pics.map((p) => `<manifest:file-entry manifest:full-path="${p.name}" manifest:media-type="${p.mime}"/>`).join('') + `</manifest:manifest>`;
+  const zip = new JSZip();
+  zip.file('mimetype', 'application/vnd.oasis.opendocument.presentation', { compression: 'STORE' });
+  zip.file('META-INF/manifest.xml', manifest);
+  zip.file('content.xml', content);
+  zip.file('styles.xml', styles);
+  for (const p of pics) zip.file(p.name, p.bytes);
+  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', mimeType: 'application/vnd.oasis.opendocument.presentation' });
+}
+
+// ======================= import =======================
+const A = (el: Element, ns: string, n: string) => el.getAttributeNS(ns, n);
+function kids(el: Element): Element[] {
+  const out: Element[] = [];
+  for (let c = el.firstElementChild; c; c = c.nextElementSibling) out.push(c);
+  return out;
+}
+const toPt = (v: string | null): number | null => {
+  const m = /^(-?[\d.]+)(cm|mm|in|pt|px)$/.exec(v ?? '');
+  if (!m) return null;
+  const n = parseFloat(m[1]);
+  return m[2] === 'cm' ? (n * 72) / 2.54 : m[2] === 'mm' ? (n * 72) / 25.4 : m[2] === 'in' ? n * 72 : m[2] === 'px' ? n * 0.75 : n;
+};
+
+interface St { family: string; parent?: string; run: Partial<Run>; align?: string; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; anchor?: string; bg?: string }
+
+export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
+  const zip = await JSZip.loadAsync(data);
+  const parse = (s: string) => new DOMParser().parseFromString(s, 'application/xml');
+  const cx = await zip.file('content.xml')?.async('string');
+  if (!cx) throw new Error('To nie jest poprawny plik ODP (brak content.xml).');
+  const sx = await zip.file('styles.xml')?.async('string');
+  const content = parse(cx), stylesDoc = sx ? parse(sx) : null;
+  const docs = stylesDoc ? [stylesDoc, content] : [content];
+
+  const styles = new Map<string, St>();
+  for (const d of docs) for (const st of Array.from(d.getElementsByTagNameNS(NS.style, 'style'))) {
+    const name = A(st, NS.style, 'name');
+    if (!name) continue;
+    const s: St = { family: A(st, NS.style, 'family') ?? '', parent: A(st, NS.style, 'parent-style-name') ?? undefined, run: {} };
+    for (const p of kids(st)) {
+      if (p.localName === 'text-properties') {
+        const fs = toPt(A(p, NS.fo, 'font-size')); if (fs) s.run.size = Math.round(fs * 10) / 10;
+        if (A(p, NS.fo, 'font-weight') === 'bold') s.run.b = true;
+        if (A(p, NS.fo, 'font-style') === 'italic') s.run.i = true;
+        const u = A(p, NS.style, 'text-underline-style'); if (u && u !== 'none') s.run.u = true;
+        const c = A(p, NS.fo, 'color'); if (c && /^#[0-9a-f]{6}$/i.test(c)) s.run.color = c.toLowerCase();
+        const ff = A(p, NS.fo, 'font-family') ?? A(p, NS.style, 'font-name'); if (ff) s.run.font = ff.replace(/['"]/g, '').split(',')[0].trim();
+      } else if (p.localName === 'paragraph-properties') {
+        const al = A(p, NS.fo, 'text-align'); if (al) s.align = al;
+      } else if (p.localName === 'graphic-properties') {
+        const f = A(p, NS.draw, 'fill'); if (f) s.fillOn = f !== 'none';
+        const fc = A(p, NS.draw, 'fill-color'); if (fc && /^#[0-9a-f]{6}$/i.test(fc)) s.fill = fc.toLowerCase();
+        const sk = A(p, NS.draw, 'stroke'); if (sk) s.strokeOn = sk !== 'none';
+        const sc = A(p, NS.svg, 'stroke-color'); if (sc && /^#[0-9a-f]{6}$/i.test(sc)) s.stroke = sc.toLowerCase();
+        const sw = toPt(A(p, NS.svg, 'stroke-width')); if (sw) s.strokeW = sw;
+        const an = A(p, NS.draw, 'textarea-vertical-align'); if (an) s.anchor = an;
+      } else if (p.localName === 'drawing-page-properties') {
+        const f = A(p, NS.draw, 'fill'); const fc = A(p, NS.draw, 'fill-color');
+        if (f === 'solid' && fc && /^#[0-9a-f]{6}$/i.test(fc)) s.bg = fc.toLowerCase();
+      }
+    }
+    // style z content.xml nadpisują te ze styles.xml o tej samej nazwie tylko, gdy brak
+    if (!styles.has(name) || d === content) styles.set(name, s);
+  }
+  const chain = (name: string | null): St[] => {
+    const out: St[] = [], seen = new Set<string>();
+    while (name && styles.has(name) && !seen.has(name)) { seen.add(name); const s = styles.get(name)!; out.push(s); name = s.parent ?? null; }
+    return out.reverse(); // od najogólniejszego
+  };
+  const merged = (name: string | null): St => {
+    const r: St = { family: '', run: {} };
+    for (const s of chain(name)) { Object.assign(r.run, s.run); for (const k of ['align', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'anchor', 'bg'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
+    return r;
+  };
+
+  // rozmiar slajdu
+  const deck: Deck = { w: 960, h: 540, slides: [], media: {} };
+  const plp = (stylesDoc ?? content).getElementsByTagNameNS(NS.style, 'page-layout-properties')[0];
+  const pw = toPt(plp ? A(plp, NS.fo, 'page-width') : null), ph = toPt(plp ? A(plp, NS.fo, 'page-height') : null);
+  if (pw && ph) { deck.w = Math.round(pw); deck.h = Math.round(ph); }
+
+  const mediaCache = new Map<string, string>();
+  const addMedia = async (path: string): Promise<string | null> => {
+    if (mediaCache.has(path)) return mediaCache.get(path)!;
+    const mime = mimeFromName(path), f = zip.file(path);
+    if (!mime || !f) return null;
+    const id = `m${Object.keys(deck.media).length + 1}`;
+    deck.media[id] = bytesToDataUri(await f.async('uint8array'), mime);
+    mediaCache.set(path, id);
+    return id;
+  };
+
+  const parasOf = (box: Element, base: Partial<Run>, bulletDefault: boolean): Para[] => {
+    const out: Para[] = [];
+    const flatText = (n: Node, props: Partial<Run>, runs: Run[]) => {
+      for (let x = n.firstChild; x; x = x.nextSibling) {
+        if (x.nodeType === 3) { const t = (x.nodeValue ?? '').replace(/[ \t\r\n]+/g, ' '); if (t) runs.push({ t, ...props }); }
+        else if (x.nodeType === 1) {
+          const e = x as Element;
+          if (e.namespaceURI !== NS.text) continue;
+          if (e.localName === 's') runs.push({ t: ' '.repeat(parseInt(A(e, NS.text, 'c') ?? '1', 10) || 1), ...props });
+          else if (e.localName === 'tab') runs.push({ t: '\t', ...props });
+          else if (e.localName === 'line-break') runs.push({ t: '\n', ...props });
+          else if (e.localName === 'span') flatText(e, { ...props, ...merged(A(e, NS.text, 'style-name')).run }, runs);
+          else flatText(e, props, runs);
+        }
+      }
+    };
+    const para = (p: Element, bullet: boolean) => {
+      const sn = A(p, NS.text, 'style-name');
+      const ms = merged(sn);
+      const runs: Run[] = [];
+      flatText(p, { ...base, ...ms.run }, runs);
+      const al = ms.align;
+      out.push({ runs, align: al === 'center' ? 'center' : al === 'end' || al === 'right' ? 'right' : al === 'justify' ? 'justify' : undefined, bullet: bullet || undefined });
+    };
+    const walk = (el: Element, bullet: boolean) => {
+      for (const c of kids(el)) {
+        if (c.namespaceURI !== NS.text) continue;
+        if (c.localName === 'p' || c.localName === 'h') para(c, bullet);
+        else if (c.localName === 'list') for (const li of kids(c)) walk(li, true);
+        else if (c.localName === 'list-item' || c.localName === 'list-header') walk(c, bullet);
+      }
+    };
+    walk(box, bulletDefault);
+    return out;
+  };
+
+  const pages = Array.from(content.getElementsByTagNameNS(NS.draw, 'page'));
+  for (const page of pages) {
+    const slide: Slide = { els: [] };
+    const ps = merged(A(page, NS.draw, 'style-name'));
+    if (ps.bg && !/^#f{6}$/i.test(ps.bg)) slide.bg = ps.bg;
+    const handle = async (node: Element) => {
+      const ln = node.localName;
+      if (node.namespaceURI !== NS.draw) return;
+      if (ln === 'g') { for (const c of kids(node)) await handle(c); return; }
+      if (!['frame', 'custom-shape', 'rect', 'ellipse'].includes(ln)) return;
+      const x = toPt(A(node, NS.svg, 'x')), y = toPt(A(node, NS.svg, 'y')), w = toPt(A(node, NS.svg, 'width')), h = toPt(A(node, NS.svg, 'height'));
+      if (x === null || y === null || w === null || h === null) return;
+      const gst = merged(A(node, NS.draw, 'style-name') ?? A(node, NS.presentation, 'style-name'));
+      const pst = merged(A(node, NS.presentation, 'style-name'));
+      const base: Partial<Run> = { ...pst.run, ...gst.run };
+      const anchor = (gst.anchor ?? pst.anchor) as El['anchor'] | undefined;
+      const pos = { x, y, w, h };
+      if (ln === 'frame') {
+        const img = kids(node).find((c) => c.localName === 'image');
+        const tb = kids(node).find((c) => c.localName === 'text-box');
+        const tbl = kids(node).find((c) => c.namespaceURI === NS.table && c.localName === 'table');
+        if (img) {
+          const href = A(img, NS.xlink, 'href');
+          const id = href && !href.startsWith('http') ? await addMedia(href) : null;
+          if (id) slide.els.push({ id: newId(), type: 'image', ...pos, img: id, alt: node.getElementsByTagNameNS(NS.svg, 'title')[0]?.textContent ?? '' });
+        } else if (tb) {
+          const paras = parasOf(tb, base, A(node, NS.presentation, 'class') === 'outline');
+          if (paras.some((p) => p.runs.some((r) => r.t.trim())) || gst.fillOn) {
+            slide.els.push({ id: newId(), type: 'text', ...pos, paras, fill: gst.fillOn ? gst.fill : undefined, line: gst.strokeOn ? gst.stroke ?? '#000000' : undefined, lineW: gst.strokeW, anchor: anchor ?? (A(node, NS.presentation, 'class') === 'title' ? 'middle' : 'top') });
+          }
+        } else if (tbl) {
+          const rows = Array.from(tbl.getElementsByTagNameNS(NS.table, 'table-row'));
+          const cols = Array.from(tbl.getElementsByTagNameNS(NS.table, 'table-column')).reduce((n, c) => n + (parseInt(A(c, NS.table, 'number-columns-repeated') ?? '1', 10) || 1), 0) || 1;
+          const rh = h / Math.max(rows.length, 1), cw = w / cols;
+          rows.forEach((row, ri) => kids(row).filter((c) => c.localName === 'table-cell').forEach((cell, ci) => {
+            slide.els.push({ id: newId(), type: 'rect', x: x + ci * cw, y: y + ri * rh, w: cw, h: rh, fill: '#ffffff', line: '#999999', lineW: 1, anchor: 'middle', paras: parasOf(cell, base, false) });
+          }));
+        }
+        return;
+      }
+      const geo = ln === 'ellipse' ? 'ellipse' : kids(node).find((c) => c.localName === 'enhanced-geometry') ? A(kids(node).find((c) => c.localName === 'enhanced-geometry')!, NS.draw, 'type') : 'rectangle';
+      const type: ElType = geo === 'ellipse' ? 'ellipse' : geo === 'round-rectangle' ? 'roundRect' : 'rect';
+      slide.els.push({ id: newId(), type, ...pos, paras: parasOf(node, base, false), fill: gst.fillOn ? gst.fill ?? '#729fcf' : undefined, line: gst.strokeOn ? gst.stroke ?? '#3465a4' : undefined, lineW: gst.strokeW, anchor: anchor ?? 'middle' });
+    };
+    for (const c of kids(page)) await handle(c);
+    deck.slides.push(slide);
+  }
+  if (!deck.slides.length) deck.slides.push({ els: [] });
+  return deck;
+}

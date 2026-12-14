@@ -1,0 +1,369 @@
+// Własny import DOCX -> HTML (dla edytora). Zachowuje wyrównanie, kolory, rozmiary, listy,
+// tabele (z scalaniem komórek), hiperłącza i obrazy.
+import JSZip from 'jszip';
+import { esc, runHtml, RunProps, bytesToDataUri, mimeFromName } from './util';
+
+const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+
+const HIGHLIGHTS: Record<string, string> = {
+  yellow: '#ffff00', green: '#00ff00', cyan: '#00ffff', magenta: '#ff00ff', blue: '#0000ff',
+  red: '#ff0000', darkBlue: '#000080', darkCyan: '#008080', darkGreen: '#008000',
+  darkMagenta: '#800080', darkRed: '#800000', darkYellow: '#808000', darkGray: '#808080',
+  lightGray: '#c0c0c0', black: '#000000', white: '#ffffff',
+};
+
+function kids(el: Element, name?: string): Element[] {
+  const out: Element[] = [];
+  for (let c = el.firstElementChild; c; c = c.nextElementSibling) {
+    if (!name || c.localName === name) out.push(c);
+  }
+  return out;
+}
+function kid(el: Element | null | undefined, name: string): Element | null {
+  if (!el) return null;
+  for (let c = el.firstElementChild; c; c = c.nextElementSibling) if (c.localName === name) return c;
+  return null;
+}
+function wattr(el: Element | null | undefined, name: string, ns = W): string | null {
+  if (!el) return null;
+  return el.getAttributeNS(ns, name) ?? el.getAttribute((ns === W ? 'w:' : 'r:') + name);
+}
+function onOff(el: Element | null): boolean | undefined {
+  if (!el) return undefined;
+  const v = wattr(el, 'val');
+  return !(v === '0' || v === 'false' || v === 'off');
+}
+
+interface StyleDef {
+  id: string; name: string; basedOn?: string; type: string;
+  jc?: string; numId?: string; ilvl?: string; outline?: number; rpr: RunProps;
+}
+interface LevelDef { fmt: string }
+
+export interface DocxImportResult { html: string; }
+
+export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxImportResult> {
+  const zip = await JSZip.loadAsync(data);
+  const read = async (p: string) => zip.file(p)?.async('string') ?? null;
+  const parse = (s: string) => new DOMParser().parseFromString(s, 'application/xml');
+
+  const docXml = await read('word/document.xml');
+  if (!docXml) throw new Error('To nie jest poprawny plik DOCX (brak word/document.xml).');
+  const doc = parse(docXml);
+  const stylesXml = await read('word/styles.xml');
+  const numXml = await read('word/numbering.xml');
+  const relsXml = await read('word/_rels/document.xml.rels');
+
+  // --- relacje
+  const rels = new Map<string, { target: string; mode: string | null }>();
+  if (relsXml) {
+    for (const r of Array.from(parse(relsXml).getElementsByTagName('Relationship'))) {
+      rels.set(r.getAttribute('Id') ?? '', { target: r.getAttribute('Target') ?? '', mode: r.getAttribute('TargetMode') });
+    }
+  }
+
+  // --- style
+  const styles = new Map<string, StyleDef>();
+  if (stylesXml) {
+    for (const s of Array.from(parse(stylesXml).getElementsByTagNameNS(W, 'style'))) {
+      const id = wattr(s, 'styleId') ?? '';
+      const pPr = kid(s, 'pPr');
+      const numPr = kid(pPr, 'numPr');
+      styles.set(id, {
+        id, type: wattr(s, 'type') ?? 'paragraph',
+        name: wattr(kid(s, 'name'), 'val') ?? id,
+        basedOn: wattr(kid(s, 'basedOn'), 'val') ?? undefined,
+        jc: wattr(kid(pPr, 'jc'), 'val') ?? undefined,
+        numId: wattr(kid(numPr, 'numId'), 'val') ?? undefined,
+        ilvl: wattr(kid(numPr, 'ilvl'), 'val') ?? undefined,
+        outline: kid(pPr, 'outlineLvl') ? parseInt(wattr(kid(pPr, 'outlineLvl'), 'val') ?? '9', 10) : undefined,
+        rpr: parseRPr(kid(s, 'rPr')),
+      });
+    }
+  }
+  // Domyślna czcionka/rozmiar dokumentu – nie zapisujemy ich w każdym przebiegu.
+  const defaults: RunProps = {};
+  if (stylesXml) {
+    const sd = parse(stylesXml);
+    const dd = sd.getElementsByTagNameNS(W, 'rPrDefault')[0];
+    Object.assign(defaults, parseRPr(kid(dd ?? null, 'rPr')));
+    for (const st of styles.values()) {
+      if (st.type === 'paragraph' && /^normal$/i.test(st.name)) Object.assign(defaults, st.rpr);
+    }
+  }
+  const chain = (id: string | undefined): StyleDef[] => {
+    const out: StyleDef[] = [];
+    const seen = new Set<string>();
+    while (id && styles.has(id) && !seen.has(id)) {
+      seen.add(id);
+      const s = styles.get(id)!;
+      out.push(s);
+      id = s.basedOn;
+    }
+    return out; // od najbardziej szczegółowego
+  };
+
+  // --- numeracja
+  const numToAbstract = new Map<string, string>();
+  const abstractLevels = new Map<string, Map<number, LevelDef>>();
+  if (numXml) {
+    const nd = parse(numXml);
+    for (const a of Array.from(nd.getElementsByTagNameNS(W, 'abstractNum'))) {
+      const lv = new Map<number, LevelDef>();
+      for (const l of kids(a, 'lvl')) {
+        lv.set(parseInt(wattr(l, 'ilvl') ?? '0', 10), { fmt: wattr(kid(l, 'numFmt'), 'val') ?? 'decimal' });
+      }
+      abstractLevels.set(wattr(a, 'abstractNumId') ?? '', lv);
+    }
+    for (const n of Array.from(nd.getElementsByTagNameNS(W, 'num'))) {
+      const aid = wattr(kid(n, 'abstractNumId'), 'val');
+      if (aid != null) numToAbstract.set(wattr(n, 'numId') ?? '', aid);
+    }
+  }
+  const listIsBullet = (numId: string, ilvl: number): boolean => {
+    const lv = abstractLevels.get(numToAbstract.get(numId) ?? '')?.get(ilvl);
+    return !lv || lv.fmt === 'bullet' || lv.fmt === 'none';
+  };
+
+  function parseRPr(rpr: Element | null): RunProps {
+    const p: RunProps = {};
+    if (!rpr) return p;
+    const b = onOff(kid(rpr, 'b')); if (b !== undefined) p.b = b;
+    const i = onOff(kid(rpr, 'i')); if (i !== undefined) p.i = i;
+    const st = onOff(kid(rpr, 'strike')); if (st !== undefined) p.s = st;
+    const u = kid(rpr, 'u');
+    if (u) p.u = (wattr(u, 'val') ?? 'single') !== 'none';
+    const c = wattr(kid(rpr, 'color'), 'val');
+    if (c && c !== 'auto' && /^[0-9a-f]{6}$/i.test(c)) p.color = '#' + c.toLowerCase();
+    const sz = wattr(kid(rpr, 'sz'), 'val');
+    if (sz && /^\d+$/.test(sz)) p.size = `${parseInt(sz, 10) / 2}pt`;
+    const hl = wattr(kid(rpr, 'highlight'), 'val');
+    if (hl && HIGHLIGHTS[hl]) p.bg = HIGHLIGHTS[hl];
+    else {
+      const fill = wattr(kid(rpr, 'shd'), 'fill');
+      if (fill && fill !== 'auto' && /^[0-9a-f]{6}$/i.test(fill)) p.bg = '#' + fill.toLowerCase();
+    }
+    const f = kid(rpr, 'rFonts');
+    const font = wattr(f, 'ascii') ?? wattr(f, 'hAnsi');
+    if (font) p.font = font;
+    return p;
+  }
+
+  async function imageFor(rid: string): Promise<string | null> {
+    const rel = rels.get(rid);
+    if (!rel || rel.mode === 'External') return null;
+    const path = rel.target.startsWith('/') ? rel.target.slice(1) : 'word/' + rel.target.replace(/^\.\//, '');
+    const mime = mimeFromName(path);
+    const f = zip.file(path);
+    if (!mime || !f) return null;
+    return bytesToDataUri(await f.async('uint8array'), mime);
+  }
+
+  // ---------- konwersja
+  const parHtml = async (p: Element, base: RunProps, headLevel: number): Promise<string> => {
+    return inlineChildren(p, base, headLevel, null);
+  };
+
+  async function inlineChildren(parent: Element, base: RunProps, headLevel: number, link: string | null): Promise<string> {
+    let out = '';
+    for (const c of kids(parent)) {
+      switch (c.localName) {
+        case 'r': out += await runToHtml(c, base, headLevel, link); break;
+        case 'hyperlink': {
+          const rid = wattr(c, 'id', R);
+          const rel = rid ? rels.get(rid) : undefined;
+          const href = rel && rel.mode === 'External' ? rel.target : null;
+          const inner = await inlineChildren(c, base, headLevel, href);
+          out += href ? `<a href="${esc(href)}">${inner}</a>` : inner;
+          break;
+        }
+        case 'ins': case 'smartTag': case 'fldSimple': case 'sdtContent': case 'customXml':
+          out += await inlineChildren(c, base, headLevel, link); break;
+        case 'sdt': { const sc = kid(c, 'sdtContent'); if (sc) out += await inlineChildren(sc, base, headLevel, link); break; }
+        default: break; // del, bookmarkStart, proofErr, pPr itd. pomijamy
+      }
+    }
+    return out;
+  }
+
+  async function runToHtml(r: Element, base: RunProps, headLevel: number, _link: string | null): Promise<string> {
+    const direct = parseRPr(kid(r, 'rPr'));
+    const rstyle = wattr(kid(kid(r, 'rPr'), 'rStyle'), 'val') ?? undefined;
+    let props: RunProps = { ...base };
+    for (const s of chain(rstyle).reverse()) props = { ...props, ...s.rpr };
+    props = { ...props, ...direct };
+    if (headLevel) { delete props.b; delete props.size; delete props.font; }
+    if (props.size && props.size === defaults.size) delete props.size;
+    if (props.font && props.font === defaults.font) delete props.font;
+    if (_link) { delete props.color; delete props.u; }
+    let out = '';
+    let buf = '';
+    const flush = () => { if (buf) { out += runHtml(buf, props); buf = ''; } };
+    const flat: Element[] = [];
+    for (const c of kids(r)) {
+      if (c.localName === 'AlternateContent') {
+        const choice = kid(c, 'Choice') ?? kid(c, 'Fallback');
+        if (choice) flat.push(...kids(choice));
+      } else flat.push(c);
+    }
+    for (const c of flat) {
+      switch (c.localName) {
+        case 't': buf += c.textContent ?? ''; break;
+        case 'tab': buf += '    '; break;
+        case 'noBreakHyphen': buf += '-'; break;
+        case 'br': {
+          const t = wattr(c, 'type');
+          if (t === 'page' || t === 'column') break;
+          flush(); out += '<br>'; break;
+        }
+        case 'drawing': {
+          flush();
+          const blip = c.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/main', 'blip')[0];
+          const rid = blip ? wattr(blip, 'embed', R) : null;
+          const src = rid ? await imageFor(rid) : null;
+          if (src) {
+            const ext = c.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing', 'extent')[0];
+            const cx = ext ? parseInt(ext.getAttribute('cx') ?? '0', 10) : 0;
+            const cy = ext ? parseInt(ext.getAttribute('cy') ?? '0', 10) : 0;
+            const dp = c.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing', 'docPr')[0];
+            const alt = dp?.getAttribute('descr') ?? '';
+            const wh = cx && cy ? ` width="${Math.round(cx / 9525)}" height="${Math.round(cy / 9525)}"` : '';
+            out += `<img src="${src}" alt="${esc(alt)}"${wh}>`;
+          }
+          break;
+        }
+        default: break;
+      }
+    }
+    flush();
+    return out;
+  }
+
+  function paraInfo(p: Element) {
+    const pPr = kid(p, 'pPr');
+    const sid = wattr(kid(pPr, 'pStyle'), 'val') ?? undefined;
+    const ch = chain(sid);
+    let jc = wattr(kid(pPr, 'jc'), 'val');
+    let numId = wattr(kid(kid(pPr, 'numPr'), 'numId'), 'val');
+    let ilvl = wattr(kid(kid(pPr, 'numPr'), 'ilvl'), 'val');
+    let outline: number | undefined = kid(pPr, 'outlineLvl') ? parseInt(wattr(kid(pPr, 'outlineLvl'), 'val') ?? '9', 10) : undefined;
+    for (const s of ch) {
+      if (jc == null && s.jc) jc = s.jc;
+      if (numId == null && s.numId) numId = s.numId;
+      if (ilvl == null && s.ilvl) ilvl = s.ilvl;
+      if (outline == null && s.outline != null) outline = s.outline;
+    }
+    let heading = 0;
+    for (const s of ch) {
+      const m = /^heading\s*([1-9])$/i.exec(s.name) ?? /^Heading([1-9])$/.exec(s.id);
+      if (m) { heading = parseInt(m[1], 10); break; }
+      if (/^title$/i.test(s.name)) { heading = 1; break; }
+      if (/^subtitle$/i.test(s.name)) { heading = 2; break; }
+    }
+    if (!heading && outline != null && outline >= 0 && outline <= 5) heading = outline + 1;
+    let base: RunProps = {};
+    for (const s of ch.reverse()) base = { ...base, ...s.rpr };
+    const align = jc === 'center' ? 'center' : jc === 'right' || jc === 'end' ? 'right' : jc === 'both' || jc === 'distribute' ? 'justify' : null;
+    const quote = ch.some((s) => /^(quote|quotations|block text|block quotation|intense quote)$/i.test(s.name));
+    return {
+      heading: Math.min(heading, 6), align, base, quote,
+      numId: numId && numId !== '0' ? numId : null, ilvl: parseInt(ilvl ?? '0', 10) || 0,
+    };
+  }
+
+  const alignAttr = (a: string | null) => (a ? ` style="text-align:${a}"` : '');
+
+  async function blocks(container: Element): Promise<string> {
+    let out = '';
+    const stack: { level: number; tag: string; numId: string }[] = [];
+    const closeTop = () => { const t = stack.pop()!; out += `</li></${t.tag}>`; };
+    const closeAll = () => { while (stack.length) closeTop(); };
+
+    for (const el of kids(container)) {
+      const name = el.localName;
+      if (name === 'p') {
+        const info = paraInfo(el);
+        const inner = await parHtml(el, info.base, info.heading);
+        if (info.numId && !info.heading) {
+          const tag = listIsBullet(info.numId, info.ilvl) ? 'ul' : 'ol';
+          const L = info.ilvl;
+          while (stack.length && stack[stack.length - 1].level > L) closeTop();
+          const top = stack[stack.length - 1];
+          if (top && top.level === L && (top.numId !== info.numId || top.tag !== tag)) closeTop();
+          const top2 = stack[stack.length - 1];
+          if (!top2 || top2.level < L) {
+            out += `<${tag}>`;
+            stack.push({ level: L, tag, numId: info.numId });
+          } else {
+            out += '</li>';
+          }
+          out += `<li><p${alignAttr(info.align)}>${inner}</p>`;
+          continue;
+        }
+        closeAll();
+        if (info.heading) out += `<h${info.heading}${alignAttr(info.align)}>${inner}</h${info.heading}>`;
+        else if (info.quote) out += `<blockquote><p${alignAttr(info.align)}>${inner}</p></blockquote>`;
+        else out += `<p${alignAttr(info.align)}>${inner}</p>`;
+      } else if (name === 'tbl') {
+        closeAll();
+        out += await tableHtml(el);
+      } else if (name === 'sdt') {
+        closeAll();
+        const sc = kid(el, 'sdtContent');
+        if (sc) out += await blocks(sc);
+      } else if (name === 'sdtContent' || name === 'ins' || name === 'customXml') {
+        closeAll();
+        out += await blocks(el);
+      }
+    }
+    closeAll();
+    return out.replace(/<\/blockquote><blockquote>/g, '');
+  }
+
+  async function tableHtml(tbl: Element): Promise<string> {
+    interface Cell { el: Element; col: number; span: number; rowspan: number; header: boolean }
+    const rows: Cell[][] = [];
+    const open = new Map<number, Cell>(); // kolumna -> komórka rozpoczynająca scalanie w pionie
+    for (const tr of kids(tbl, 'tr')) {
+      const header = onOff(kid(kid(tr, 'trPr'), 'tblHeader')) === true;
+      const row: Cell[] = [];
+      let col = 0;
+      for (const tc of kids(tr, 'tc')) {
+        const tcPr = kid(tc, 'tcPr');
+        const span = parseInt(wattr(kid(tcPr, 'gridSpan'), 'val') ?? '1', 10) || 1;
+        const vm = kid(tcPr, 'vMerge');
+        const vmVal = vm ? wattr(vm, 'val') : null;
+        if (vm && vmVal !== 'restart') {
+          const start = open.get(col);
+          if (start) start.rowspan++;
+        } else {
+          const cell: Cell = { el: tc, col, span, rowspan: 1, header };
+          row.push(cell);
+          if (vm) open.set(col, cell); else open.delete(col);
+        }
+        col += span;
+      }
+      rows.push(row);
+    }
+    let h = '<table><tbody>';
+    for (const row of rows) {
+      h += '<tr>';
+      for (const c of row) {
+        const tag = c.header ? 'th' : 'td';
+        const attrs = (c.span > 1 ? ` colspan="${c.span}"` : '') + (c.rowspan > 1 ? ` rowspan="${c.rowspan}"` : '');
+        let inner = await blocks(c.el);
+        if (!inner) inner = '<p></p>';
+        h += `<${tag}${attrs}>${inner}</${tag}>`;
+      }
+      h += '</tr>';
+    }
+    return h + '</tbody></table>';
+  }
+
+  const body = doc.getElementsByTagNameNS(W, 'body')[0];
+  if (!body) throw new Error('Uszkodzony plik DOCX (brak treści dokumentu).');
+  let html = await blocks(body);
+  if (!html) html = '<p></p>';
+  return { html };
+}

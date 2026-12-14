@@ -1,0 +1,293 @@
+import { Editor } from '@tiptap/core';
+import { createExtensions } from './extensions';
+import { esc } from '../io/util';
+import { toast, dialog, download, readAsDataUrl } from '../ui';
+
+type Fmt = 'docx' | 'odt' | 'html' | 'txt';
+const DRAFT_KEY = 'obp.writer.draft.v1';
+const FONTS = ['Calibri', 'Arial', 'Cambria', 'Courier New', 'Georgia', 'Tahoma', 'Times New Roman', 'Verdana'];
+const SIZES = ['8', '9', '10', '11', '12', '14', '16', '18', '20', '24', '28', '32', '36', '48', '72'];
+const DEFAULT_SIZE = '11';
+
+const btn = (id: string, label: string, title: string, cls = '') =>
+  `<button class="tb ${cls}" id="${id}" title="${title}" type="button">${label}</button>`;
+
+export async function mountWriter(root: HTMLElement, initial: File | null) {
+  root.innerHTML = `
+  <div class="writer">
+    <div class="topbar">
+      <a class="home" href="#/" title="Wróć do pakietu">Office <b>by Paker</b></a>
+      <span class="appname">Dokumenty</span>
+      <input id="title" class="doc-title" value="Dokument bez nazwy" spellcheck="false" title="Nazwa dokumentu">
+      <div class="spacer"></div>
+      <button class="btn" id="new">Nowy</button>
+      <button class="btn" id="open">Otwórz…</button>
+      <div class="dd">
+        <button class="btn primary" id="save">Zapisz jako ▾</button>
+        <div class="dd-menu" id="savemenu">
+          <button data-fmt="docx">Dokument Word (.docx)</button>
+          <button data-fmt="odt">Dokument OpenDocument (.odt)</button>
+          <button data-fmt="html">Strona HTML (.html)</button>
+          <button data-fmt="txt">Zwykły tekst (.txt)</button>
+          <hr><button data-fmt="print">Drukuj / zapisz jako PDF…</button>
+        </div>
+      </div>
+      <input type="file" id="fileinput" hidden accept=".docx,.odt,.txt,.md,.html,.htm">
+      <input type="file" id="imginput" hidden accept="image/png,image/jpeg,image/gif">
+    </div>
+    <div class="toolbar" id="toolbar">
+      ${btn('undo', '↶', 'Cofnij (Ctrl+Z)')}${btn('redo', '↷', 'Ponów (Ctrl+Y)')}
+      <span class="sep"></span>
+      <select id="style" title="Styl akapitu"><option value="p">Tekst</option><option value="1">Nagłówek 1</option><option value="2">Nagłówek 2</option><option value="3">Nagłówek 3</option></select>
+      <select id="font" title="Czcionka"><option value="">Domyślna</option>${FONTS.map((f) => `<option value="${f}">${f}</option>`).join('')}</select>
+      <select id="size" class="narrow" title="Rozmiar (pt)">${SIZES.map((s) => `<option value="${s}">${s}</option>`).join('')}</select>
+      <span class="sep"></span>
+      ${btn('bold', '<b>B</b>', 'Pogrubienie (Ctrl+B)')}${btn('italic', '<i>I</i>', 'Pochylenie (Ctrl+I)')}${btn('underline', '<u>U</u>', 'Podkreślenie (Ctrl+U)')}${btn('strike', '<s>S</s>', 'Przekreślenie')}
+      <label class="tb colorbtn" title="Kolor tekstu">A<input type="color" id="color" value="#000000"></label>
+      <label class="tb colorbtn hl" title="Zakreślenie">▇<input type="color" id="hilite" value="#ffff00"></label>
+      <span class="sep"></span>
+      ${btn('al-left', '≡', 'Do lewej')}${btn('al-center', '☰', 'Wyśrodkuj')}${btn('al-right', '≣', 'Do prawej')}${btn('al-justify', '▤', 'Wyjustuj')}
+      <span class="sep"></span>
+      ${btn('ul', '• —', 'Lista punktowana')}${btn('ol', '1. —', 'Lista numerowana')}${btn('quote', '❝', 'Cytat')}
+      <span class="sep"></span>
+      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
+      <span class="tablegroup" id="tablegroup" hidden>
+        <span class="sep"></span><span class="lbl">Tabela:</span>
+        ${btn('t-row', '+wiersz', 'Dodaj wiersz poniżej', 'txt')}${btn('t-col', '+kolumna', 'Dodaj kolumnę po prawej', 'txt')}
+        ${btn('t-delrow', '−wiersz', 'Usuń wiersz', 'txt')}${btn('t-delcol', '−kolumna', 'Usuń kolumnę', 'txt')}
+        ${btn('t-merge', 'scal', 'Scal zaznaczone komórki', 'txt')}${btn('t-split', 'rozdziel', 'Rozdziel komórkę', 'txt')}
+        ${btn('t-head', 'nagłówek', 'Przełącz wiersz nagłówka', 'txt')}${btn('t-del', 'usuń tabelę', 'Usuń tabelę', 'txt')}
+      </span>
+    </div>
+    <div class="canvas" id="canvas"><div class="sheet" id="sheet"></div></div>
+    <div class="statusbar"><span id="stats"></span><span class="spacer"></span><span id="saved"></span>
+      <label>Powiększenie <input type="range" id="zoom" min="50" max="200" step="10" value="100"> <span id="zoomv">100%</span></label></div>
+  </div>`;
+
+  const $ = <T extends HTMLElement>(id: string) => root.querySelector<T>('#' + id)!;
+  const title = $<HTMLInputElement>('title');
+  let dirty = false;
+  let lastFmt: Fmt = 'docx';
+
+  const editor = new Editor({
+    element: $('sheet'),
+    extensions: createExtensions(),
+    content: '<p></p>',
+    editorProps: {
+      attributes: { class: 'doc', spellcheck: 'true', lang: 'pl' },
+      handlePaste: (_v, ev) => {
+        const f = Array.from(ev.clipboardData?.files ?? []).find((x) => x.type.startsWith('image/'));
+        if (f) { void insertImage(f); return true; }
+        return false;
+      },
+      handleDrop: (_v, ev) => {
+        const f = Array.from((ev as DragEvent).dataTransfer?.files ?? []).find((x) => x.type.startsWith('image/'));
+        if (f) { void insertImage(f); return true; }
+        return false;
+      },
+    },
+  });
+
+  async function insertImage(f: Blob) {
+    editor.chain().focus().setImage({ src: await readAsDataUrl(f) }).run();
+  }
+
+  // ---------- wczytywanie / zapis
+  function setHtml(html: string) {
+    editor.commands.setContent(html, { emitUpdate: true, parseOptions: { preserveWhitespace: 'full' } });
+  }
+  const textToHtml = (t: string) =>
+    t.replace(/\r\n?/g, '\n').split('\n').map((l) => `<p>${esc(l)}</p>`).join('');
+
+  async function openFile(file: File) {
+    const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+    try {
+      if (ext === 'docx') { const { importDocx } = await import('../io/docx-import'); setHtml((await importDocx(await file.arrayBuffer())).html); lastFmt = 'docx'; }
+      else if (ext === 'odt') { const { importOdt } = await import('../io/odt-import'); setHtml((await importOdt(await file.arrayBuffer())).html); lastFmt = 'odt'; }
+      else if (ext === 'html' || ext === 'htm') { setHtml(await file.text()); lastFmt = 'html'; }
+      else if (ext === 'txt' || ext === 'md') { setHtml(textToHtml(await file.text())); lastFmt = 'txt'; }
+      else { toast(root, `Nieobsługiwany format: .${ext}`); return; }
+      title.value = file.name.replace(/\.[^.]+$/, '');
+      editor.commands.setTextSelection(0);
+      dirty = false;
+      toast(root, `Otwarto: ${file.name}`);
+    } catch (e) {
+      toast(root, `Nie udało się otworzyć pliku: ${(e as Error).message}`);
+    }
+  }
+
+  async function save(fmt: Fmt | 'print') {
+    if (fmt === 'print') { window.print(); return; }
+    const name = (title.value.trim() || 'Dokument').replace(/[\\/:*?"<>|]+/g, '_');
+    try {
+      if (fmt === 'docx') {
+        const { exportDocx } = await import('../io/docx-export');
+        download(`${name}.docx`, (await exportDocx(editor.getJSON() as any, name)) as BlobPart, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+      } else if (fmt === 'odt') {
+        const { exportOdt } = await import('../io/odt-export');
+        download(`${name}.odt`, (await exportOdt(editor.getJSON() as any, name)) as BlobPart, 'application/vnd.oasis.opendocument.text');
+      } else if (fmt === 'html') {
+        const html = `<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>${esc(name)}</title><style>body{font-family:Calibri,Arial,sans-serif;max-width:800px;margin:2em auto;line-height:1.5}table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px 8px}img{max-width:100%}</style></head><body>${editor.getHTML()}</body></html>`;
+        download(`${name}.html`, html, 'text/html');
+      } else {
+        download(`${name}.txt`, editor.getText({ blockSeparator: '\n' }), 'text/plain');
+      }
+      lastFmt = fmt; dirty = false;
+      $('saved').textContent = `Zapisano ${new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })}`;
+    } catch (e) {
+      toast(root, `Błąd zapisu: ${(e as Error).message}`);
+    }
+  }
+
+  // ---------- szkic w localStorage
+  let saveTimer: number | undefined;
+  const persistDraft = () => {
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ title: title.value, json: editor.getJSON(), fmt: lastFmt })); } catch { /* za duży lub niedostępny */ }
+  };
+  if (initial) await openFile(initial);
+  else {
+    try {
+      const d = JSON.parse(localStorage.getItem(DRAFT_KEY) ?? 'null');
+      if (d?.json) { editor.commands.setContent(d.json); title.value = d.title || title.value; lastFmt = d.fmt || 'docx'; toast(root, 'Przywrócono ostatnią wersję roboczą'); }
+    } catch { /* ignoruj */ }
+  }
+
+  // ---------- pasek narzędzi
+  const run = (fn: () => unknown) => () => { fn(); editor.view.focus(); };
+  const on = (id: string, fn: () => unknown) => $(id).addEventListener('click', run(fn));
+  on('undo', () => editor.chain().undo().run());
+  on('redo', () => editor.chain().redo().run());
+  on('bold', () => editor.chain().toggleBold().run());
+  on('italic', () => editor.chain().toggleItalic().run());
+  on('underline', () => editor.chain().toggleUnderline().run());
+  on('strike', () => editor.chain().toggleStrike().run());
+  on('al-left', () => editor.chain().setTextAlign('left').run());
+  on('al-center', () => editor.chain().setTextAlign('center').run());
+  on('al-right', () => editor.chain().setTextAlign('right').run());
+  on('al-justify', () => editor.chain().setTextAlign('justify').run());
+  on('ul', () => editor.chain().toggleBulletList().run());
+  on('ol', () => editor.chain().toggleOrderedList().run());
+  on('quote', () => editor.chain().toggleBlockquote().run());
+  on('hr', () => editor.chain().setHorizontalRule().run());
+  on('clear', () => editor.chain().unsetAllMarks().run());
+  on('t-row', () => editor.chain().addRowAfter().run());
+  on('t-col', () => editor.chain().addColumnAfter().run());
+  on('t-delrow', () => editor.chain().deleteRow().run());
+  on('t-delcol', () => editor.chain().deleteColumn().run());
+  on('t-merge', () => editor.chain().mergeCells().run());
+  on('t-split', () => editor.chain().splitCell().run());
+  on('t-head', () => editor.chain().toggleHeaderRow().run());
+  on('t-del', () => editor.chain().deleteTable().run());
+  on('image', () => $<HTMLInputElement>('imginput').click());
+  $<HTMLInputElement>('imginput').addEventListener('change', (e) => {
+    const f = (e.target as HTMLInputElement).files?.[0];
+    if (f) void insertImage(f);
+    (e.target as HTMLInputElement).value = '';
+  });
+  $('link').addEventListener('click', async () => {
+    const prev = editor.getAttributes('link').href ?? 'https://';
+    const r = await dialog(root, 'Łącze', [{ label: 'Adres URL (puste = usuń łącze)', value: prev }]);
+    if (!r) return;
+    const url = r[0].trim();
+    if (!url || url === 'https://') editor.chain().focus().extendMarkRange('link').unsetLink().run();
+    else if (/^(https?:|mailto:|tel:|#)/i.test(url)) editor.chain().focus().extendMarkRange('link').setLink({ href: url }).run();
+    else editor.chain().focus().extendMarkRange('link').setLink({ href: 'https://' + url }).run();
+  });
+  $('table').addEventListener('click', async () => {
+    const r = await dialog(root, 'Wstaw tabelę', [{ label: 'Wiersze', value: '3', type: 'number' }, { label: 'Kolumny', value: '3', type: 'number' }]);
+    if (!r) return;
+    const rows = Math.min(Math.max(parseInt(r[0], 10) || 3, 1), 50);
+    const cols = Math.min(Math.max(parseInt(r[1], 10) || 3, 1), 20);
+    editor.chain().focus().insertTable({ rows, cols, withHeaderRow: true }).run();
+  });
+  $<HTMLSelectElement>('style').addEventListener('change', (e) => {
+    const v = (e.target as HTMLSelectElement).value;
+    const c = editor.chain().focus();
+    if (v === 'p') c.setParagraph().run(); else c.setHeading({ level: Number(v) as 1 | 2 | 3 }).run();
+  });
+  $<HTMLSelectElement>('font').addEventListener('change', (e) => {
+    const v = (e.target as HTMLSelectElement).value;
+    const c = editor.chain().focus();
+    if (v) c.setFontFamily(v).run(); else c.unsetFontFamily().run();
+  });
+  $<HTMLSelectElement>('size').addEventListener('change', (e) => {
+    const v = (e.target as HTMLSelectElement).value;
+    const c = editor.chain().focus();
+    if (v === DEFAULT_SIZE) c.unsetFontSize().run(); else c.setFontSize(`${v}pt`).run();
+  });
+  $<HTMLInputElement>('color').addEventListener('input', (e) => editor.chain().focus().setColor((e.target as HTMLInputElement).value).run());
+  $<HTMLInputElement>('hilite').addEventListener('input', (e) => editor.chain().focus().setHighlight({ color: (e.target as HTMLInputElement).value }).run());
+
+  // ---------- menu pliku
+  const fileInput = $<HTMLInputElement>('fileinput');
+  $('open').addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) void openFile(f); fileInput.value = ''; });
+  $('new').addEventListener('click', () => {
+    if (dirty && !confirm('Są niezapisane zmiany. Utworzyć nowy dokument?')) return;
+    editor.commands.setContent('<p></p>'); title.value = 'Dokument bez nazwy'; dirty = false;
+    try { localStorage.removeItem(DRAFT_KEY); } catch { /* */ }
+  });
+  const menu = $('savemenu');
+  $('save').addEventListener('click', (e) => { e.stopPropagation(); menu.classList.toggle('open'); });
+  document.addEventListener('click', () => menu.classList.remove('open'));
+  menu.querySelectorAll<HTMLButtonElement>('button').forEach((b) =>
+    b.addEventListener('click', () => { menu.classList.remove('open'); void save(b.dataset.fmt as Fmt | 'print'); }),
+  );
+
+  root.addEventListener('dragover', (e) => e.preventDefault());
+  root.addEventListener('drop', (e) => {
+    const f = (e as DragEvent).dataTransfer?.files?.[0];
+    if (f && !f.type.startsWith('image/')) { e.preventDefault(); void openFile(f); }
+  });
+  const onKey = (e: KeyboardEvent) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    if (e.key === 's') { e.preventDefault(); void save(lastFmt); }
+    else if (e.key === 'o') { e.preventDefault(); fileInput.click(); }
+  };
+  document.addEventListener('keydown', onKey);
+  const beforeUnload = (e: BeforeUnloadEvent) => { if (dirty) e.preventDefault(); };
+  window.addEventListener('beforeunload', beforeUnload);
+  window.addEventListener('hashchange', () => {
+    document.removeEventListener('keydown', onKey);
+    window.removeEventListener('beforeunload', beforeUnload);
+    editor.destroy();
+  }, { once: true });
+
+  // ---------- zoom
+  $<HTMLInputElement>('zoom').addEventListener('input', (e) => {
+    const v = (e.target as HTMLInputElement).value;
+    ($('sheet').style as any).zoom = String(Number(v) / 100);
+    $('zoomv').textContent = `${v}%`;
+  });
+
+  // ---------- stan paska narzędzi
+  const active = (id: string, on: boolean) => $(id).classList.toggle('active', on);
+  const refresh = () => {
+    active('bold', editor.isActive('bold')); active('italic', editor.isActive('italic'));
+    active('underline', editor.isActive('underline')); active('strike', editor.isActive('strike'));
+    active('ul', editor.isActive('bulletList')); active('ol', editor.isActive('orderedList'));
+    active('quote', editor.isActive('blockquote')); active('link', editor.isActive('link'));
+    for (const a of ['left', 'center', 'right', 'justify']) active(`al-${a}`, editor.isActive({ textAlign: a }));
+    const lvl = [1, 2, 3].find((l) => editor.isActive('heading', { level: l }));
+    $<HTMLSelectElement>('style').value = lvl ? String(lvl) : 'p';
+    const ts = editor.getAttributes('textStyle');
+    $<HTMLSelectElement>('font').value = FONTS.includes((ts.fontFamily ?? '').replace(/["']/g, '')) ? (ts.fontFamily as string).replace(/["']/g, '') : '';
+    const pt = String(parseFloat(ts.fontSize ?? '') || DEFAULT_SIZE);
+    const sizeSel = $<HTMLSelectElement>('size');
+    if (![...sizeSel.options].some((o) => o.value === pt)) sizeSel.add(new Option(pt, pt));
+    sizeSel.value = pt;
+    $('tablegroup').hidden = !editor.isActive('table');
+    const text = editor.getText({ blockSeparator: ' ' });
+    const words = text.split(/\s+/).filter(Boolean).length;
+    $('stats').textContent = `Słowa: ${words} · Znaki: ${text.length}`;
+  };
+  editor.on('transaction', refresh);
+  editor.on('update', () => {
+    dirty = true;
+    clearTimeout(saveTimer);
+    saveTimer = window.setTimeout(persistDraft, 1500);
+  });
+  title.addEventListener('input', () => { dirty = true; clearTimeout(saveTimer); saveTimer = window.setTimeout(persistDraft, 1500); });
+  refresh();
+  editor.commands.focus('start');
+}

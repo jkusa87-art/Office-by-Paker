@@ -1,0 +1,262 @@
+// Import ODT (OpenDocument Text) -> HTML dla edytora.
+import JSZip from 'jszip';
+import { esc, runHtml, RunProps, bytesToDataUri, mimeFromName } from './util';
+
+const NS_TEXT = 'urn:oasis:names:tc:opendocument:xmlns:text:1.0';
+const NS_STYLE = 'urn:oasis:names:tc:opendocument:xmlns:style:1.0';
+const NS_FO = 'urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0';
+const NS_TABLE = 'urn:oasis:names:tc:opendocument:xmlns:table:1.0';
+const NS_DRAW = 'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0';
+const NS_SVG = 'urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0';
+const NS_XLINK = 'http://www.w3.org/1999/xlink';
+
+interface StyleDef { name: string; family: string; parent?: string; align?: string; run: RunProps }
+
+function kids(el: Element): Element[] {
+  const out: Element[] = [];
+  for (let c = el.firstElementChild; c; c = c.nextElementSibling) out.push(c);
+  return out;
+}
+const is = (el: Element, ns: string, name: string) => el.namespaceURI === ns && el.localName === name;
+
+function toPx(v: string | null): number | null {
+  if (!v) return null;
+  const m = /^([\d.]+)\s*(cm|mm|in|pt|px)$/.exec(v.trim());
+  if (!m) return null;
+  const n = parseFloat(m[1]);
+  switch (m[2]) {
+    case 'cm': return Math.round((n * 96) / 2.54);
+    case 'mm': return Math.round((n * 96) / 25.4);
+    case 'in': return Math.round(n * 96);
+    case 'pt': return Math.round((n * 96) / 72);
+    default: return Math.round(n);
+  }
+}
+
+export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html: string }> {
+  const zip = await JSZip.loadAsync(data);
+  const parse = (s: string) => new DOMParser().parseFromString(s, 'application/xml');
+  const contentStr = await zip.file('content.xml')?.async('string');
+  if (!contentStr) throw new Error('To nie jest poprawny plik ODT (brak content.xml).');
+  const stylesStr = await zip.file('styles.xml')?.async('string');
+  const content = parse(contentStr);
+
+  const styles = new Map<string, StyleDef>();
+  const listKinds = new Map<string, 'ul' | 'ol'>();
+
+  const collect = (root: Document) => {
+    for (const st of Array.from(root.getElementsByTagNameNS(NS_STYLE, 'style'))) {
+      const name = st.getAttributeNS(NS_STYLE, 'name');
+      if (!name) continue;
+      const run: RunProps = {};
+      const tp = kids(st).find((c) => is(c, NS_STYLE, 'text-properties'));
+      if (tp) {
+        const a = (n: string, ns = NS_FO) => tp.getAttributeNS(ns, n);
+        if (a('font-weight') === 'bold' || /^[6-9]00$/.test(a('font-weight') ?? '')) run.b = true;
+        if (a('font-style') === 'italic') run.i = true;
+        const us = a('text-underline-style', NS_STYLE);
+        if (us && us !== 'none') run.u = true;
+        const ls = a('text-line-through-style', NS_STYLE);
+        if (ls && ls !== 'none') run.s = true;
+        const c = a('color');
+        if (c && /^#[0-9a-f]{6}$/i.test(c)) run.color = c.toLowerCase();
+        const bg = a('background-color');
+        if (bg && /^#[0-9a-f]{6}$/i.test(bg)) run.bg = bg.toLowerCase();
+        const fs = a('font-size');
+        if (fs && /^[\d.]+(pt|px)$/.test(fs)) run.size = fs;
+        const ff = a('font-family') ?? a('font-name', NS_STYLE);
+        if (ff) run.font = ff.replace(/['"]/g, '').split(',')[0].trim();
+      }
+      const pp = kids(st).find((c) => is(c, NS_STYLE, 'paragraph-properties'));
+      const align = pp?.getAttributeNS(NS_FO, 'text-align') ?? undefined;
+      styles.set(name, {
+        name, family: st.getAttributeNS(NS_STYLE, 'family') ?? '',
+        parent: st.getAttributeNS(NS_STYLE, 'parent-style-name') ?? undefined, align, run,
+      });
+    }
+    for (const ls of Array.from(root.getElementsByTagNameNS(NS_TEXT, 'list-style'))) {
+      const name = ls.getAttributeNS(NS_STYLE, 'name');
+      const first = kids(ls)[0];
+      if (name && first) listKinds.set(name, first.localName === 'list-level-style-number' ? 'ol' : 'ul');
+    }
+  };
+  collect(content);
+  if (stylesStr) collect(parse(stylesStr));
+
+  const resolveRun = (name: string | null): RunProps => {
+    const list: StyleDef[] = [];
+    const seen = new Set<string>();
+    while (name && styles.has(name) && !seen.has(name)) {
+      seen.add(name);
+      const s = styles.get(name)!;
+      list.push(s);
+      name = s.parent ?? null;
+    }
+    let p: RunProps = {};
+    for (const s of list.reverse()) p = { ...p, ...s.run };
+    return p;
+  };
+  const resolveAlign = (name: string | null): string | null => {
+    const seen = new Set<string>();
+    while (name && styles.has(name) && !seen.has(name)) {
+      seen.add(name);
+      const s = styles.get(name)!;
+      if (s.align) return s.align === 'center' ? 'center' : s.align === 'end' || s.align === 'right' ? 'right' : s.align === 'justify' ? 'justify' : null;
+      name = s.parent ?? null;
+    }
+    return null;
+  };
+
+  const isQuote = (name: string | null): boolean => {
+    const seen = new Set<string>();
+    while (name && !seen.has(name)) {
+      if (/^(Quotations|Block_20_Quotation|Quote)$/i.test(name)) return true;
+      seen.add(name);
+      name = styles.get(name)?.parent ?? null;
+    }
+    return false;
+  };
+
+  const imageData = async (href: string): Promise<string | null> => {
+    const f = zip.file(href);
+    const mime = mimeFromName(href);
+    if (!f || !mime) return null;
+    return bytesToDataUri(await f.async('uint8array'), mime);
+  };
+
+  async function frameHtml(el: Element): Promise<string> {
+    const img = el.getElementsByTagNameNS(NS_DRAW, 'image')[0];
+    const href = img?.getAttributeNS(NS_XLINK, 'href');
+    if (!img || !href || href.startsWith('http')) return '';
+    const src = await imageData(href);
+    if (!src) return '';
+    const w = toPx(el.getAttributeNS(NS_SVG, 'width'));
+    const h = toPx(el.getAttributeNS(NS_SVG, 'height'));
+    const alt = el.getElementsByTagNameNS(NS_SVG, 'title')[0]?.textContent ?? '';
+    return `<img src="${src}" alt="${esc(alt)}"${w && h ? ` width="${w}" height="${h}"` : ''}>`;
+  }
+
+  // ---------- inline
+  async function inline(parent: Element, base: RunProps): Promise<string> {
+    let out = '';
+    for (let node = parent.firstChild; node; node = node.nextSibling) {
+      if (node.nodeType === 3) {
+        const t = (node.nodeValue ?? '').replace(/[ \t\r\n]+/g, ' ');
+        if (t) out += runHtml(t, base);
+        continue;
+      }
+      if (node.nodeType !== 1) continue;
+      const el = node as Element;
+      if (el.namespaceURI === NS_TEXT) {
+        switch (el.localName) {
+          case 'span': {
+            const props = { ...base, ...resolveRun(el.getAttributeNS(NS_TEXT, 'style-name')) };
+            out += await inline(el, props);
+            break;
+          }
+          case 'a': {
+            const href = el.getAttributeNS(NS_XLINK, 'href');
+            const inner = await inline(el, base);
+            out += href && !href.startsWith('#') ? `<a href="${esc(href)}">${inner}</a>` : inner;
+            break;
+          }
+          case 's': out += runHtml(' '.repeat(parseInt(el.getAttributeNS(NS_TEXT, 'c') ?? '1', 10) || 1), base); break;
+          case 'tab': out += runHtml('    ', base); break;
+          case 'line-break': out += '<br>'; break;
+          case 'note': case 'note-body': case 'tracked-changes': break;
+          default: out += await inline(el, base); break; // bookmark-ref, sequence, date itp.
+        }
+      } else if (is(el, NS_DRAW, 'frame')) {
+        out += await frameHtml(el);
+      }
+    }
+    return out;
+  }
+
+  const alignAttr = (a: string | null) => (a ? ` style="text-align:${a}"` : '');
+
+  // ---------- bloki
+  async function blocks(container: Element, listKind: 'ul' | 'ol' = 'ul', inItem = false): Promise<string> {
+    let out = '';
+    for (const el of kids(container)) {
+      if (el.namespaceURI === NS_TEXT) {
+        switch (el.localName) {
+          case 'p': {
+            const sn = el.getAttributeNS(NS_TEXT, 'style-name');
+            const ph = `<p${alignAttr(resolveAlign(sn))}>${await inline(el, resolveRun(sn))}</p>`;
+            out += isQuote(sn) && !inItem ? `<blockquote>${ph}</blockquote>` : ph;
+            break;
+          }
+          case 'h': {
+            const sn = el.getAttributeNS(NS_TEXT, 'style-name');
+            const lvl = Math.min(Math.max(parseInt(el.getAttributeNS(NS_TEXT, 'outline-level') ?? '1', 10) || 1, 1), 6);
+            const run = resolveRun(sn);
+            delete run.b; delete run.size;
+            out += inItem
+              ? `<p>${await inline(el, { ...run, b: true })}</p>`
+              : `<h${lvl}${alignAttr(resolveAlign(sn))}>${await inline(el, run)}</h${lvl}>`;
+            break;
+          }
+          case 'list': {
+            const sn = el.getAttributeNS(NS_TEXT, 'style-name');
+            const kind = (sn && listKinds.get(sn)) || listKind;
+            let h = `<${kind}>`;
+            for (const li of kids(el)) {
+              if (li.localName !== 'list-item' && li.localName !== 'list-header') continue;
+              let inner = await blocks(li, kind, true);
+              if (!inner) inner = '<p></p>';
+              if (!/^<p[ >]/.test(inner)) inner = '<p></p>' + inner;
+              h += `<li>${inner}</li>`;
+            }
+            out += h + `</${kind}>`;
+            break;
+          }
+          case 'section': case 'index-body': case 'table-of-content': case 'alphabetical-index': case 'illustration-index':
+            out += await blocks(el, listKind, inItem); break;
+          default: break;
+        }
+      } else if (is(el, NS_TABLE, 'table')) {
+        out += await table(el);
+      } else if (is(el, NS_DRAW, 'frame')) {
+        const f = await frameHtml(el);
+        if (f) out += `<p>${f}</p>`;
+      }
+    }
+    return out.replace(/<\/blockquote><blockquote>/g, '');
+  }
+
+  async function table(tbl: Element): Promise<string> {
+    let rowsHtml = '';
+    const rowsOf = async (container: Element, header: boolean): Promise<string> => {
+      let h = '';
+      for (const c of kids(container)) {
+        if (is(c, NS_TABLE, 'table-row')) {
+          const reps = Math.min(parseInt(c.getAttributeNS(NS_TABLE, 'number-rows-repeated') ?? '1', 10) || 1, 50);
+          let rowH = '<tr>';
+          for (const cell of kids(c)) {
+            if (!is(cell, NS_TABLE, 'table-cell')) continue;
+            const cs = parseInt(cell.getAttributeNS(NS_TABLE, 'number-columns-spanned') ?? '1', 10) || 1;
+            const rs = parseInt(cell.getAttributeNS(NS_TABLE, 'number-rows-spanned') ?? '1', 10) || 1;
+            const rep = Math.min(parseInt(cell.getAttributeNS(NS_TABLE, 'number-columns-repeated') ?? '1', 10) || 1, 30);
+            let inner = await blocks(cell);
+            if (!inner) inner = '<p></p>';
+            const tag = header ? 'th' : 'td';
+            const attrs = (cs > 1 ? ` colspan="${cs}"` : '') + (rs > 1 ? ` rowspan="${rs}"` : '');
+            for (let i = 0; i < rep; i++) rowH += `<${tag}${attrs}>${inner}</${tag}>`;
+          }
+          rowH += '</tr>';
+          for (let i = 0; i < reps; i++) h += rowH;
+        } else if (is(c, NS_TABLE, 'table-header-rows')) h += await rowsOf(c, true);
+        else if (is(c, NS_TABLE, 'table-rows') || is(c, NS_TABLE, 'table-row-group')) h += await rowsOf(c, header);
+      }
+      return h;
+    };
+    rowsHtml = await rowsOf(tbl, false);
+    return `<table><tbody>${rowsHtml}</tbody></table>`;
+  }
+
+  const body = content.getElementsByTagNameNS('urn:oasis:names:tc:opendocument:xmlns:office:1.0', 'text')[0];
+  if (!body) throw new Error('Uszkodzony plik ODT (brak treści dokumentu).');
+  const html = await blocks(body);
+  return { html: html || '<p></p>' };
+}

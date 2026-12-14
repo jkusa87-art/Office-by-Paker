@@ -1,0 +1,25 @@
+# Office by Paker
+
+Pakiet biurowy z rodziny Paker: **Dokumenty** (gotowe), **Tabele** i **Prezentacje** (kolejne etapy).
+Własny silnik plików – formaty ODF (ODT/ODS/ODP) i OOXML (DOCX/XLSX/PPTX) bez zewnętrznych silników copyleft.
+
+## Uruchomienie
+```
+npm install
+npm run dev        # tryb deweloperski
+npm run build      # wersja webowa w dist/ (serwuj przez HTTP)
+npm test           # testy round-trip DOCX/ODT + zgodność z plikami z LibreOffice
+```
+
+## Co działa (Dokumenty)
+- Otwieranie: DOCX, ODT, HTML, TXT/MD. Zapis: DOCX, ODT, HTML, TXT oraz druk / PDF.
+- Zachowuje: nagłówki, pogrubienie/pochylenie/podkreślenie/przekreślenie, kolor, zakreślenie, czcionkę i rozmiar,
+  wyrównanie, listy (zagnieżdżone, numerowane), tabele ze scalaniem komórek, obrazy, hiperłącza, cytaty.
+- Wersja robocza zapisuje się w przeglądarce i wraca po odświeżeniu.
+
+## Licencje
+Formaty ODF (ISO/IEC 26300) i OOXML są otwarte i nie wymagają licencji na implementację.
+Użyte biblioteki: TipTap/ProseMirror (MIT), docx (MIT), JSZip (MIT lub GPL – wybieramy MIT), Vite (MIT).
+
+## Plan
+1. Dokumenty ✔  2. Tabele (XLSX/ODS/CSV, formuły)  3. Prezentacje (PPTX/ODP)  4. Electron (Windows/Linux), Capacitor (Android), wpis w Menedżerze Paker.

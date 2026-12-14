@@ -1,0 +1,120 @@
+// Wspólne narzędzia dla importerów i eksporterów (bez zależności od przeglądarki).
+
+export function esc(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+export interface RunProps {
+  b?: boolean; i?: boolean; u?: boolean; s?: boolean;
+  color?: string; bg?: string; size?: string; font?: string;
+}
+
+export function runHtml(text: string, p: RunProps): string {
+  let h = esc(text);
+  if (p.b) h = `<strong>${h}</strong>`;
+  if (p.i) h = `<em>${h}</em>`;
+  if (p.u) h = `<u>${h}</u>`;
+  if (p.s) h = `<s>${h}</s>`;
+  const css: string[] = [];
+  if (p.color) css.push(`color:${p.color}`);
+  if (p.size) css.push(`font-size:${p.size}`);
+  if (p.font) css.push(`font-family:"${p.font.replace(/"/g, '')}"`);
+  if (css.length) h = `<span style="${esc(css.join(';'))}">${h}</span>`;
+  if (p.bg) h = `<mark data-color="${esc(p.bg)}" style="background-color:${esc(p.bg)}">${h}</mark>`;
+  return h;
+}
+
+const MIME_BY_EXT: Record<string, string> = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
+  bmp: 'image/bmp', svg: 'image/svg+xml', webp: 'image/webp',
+};
+export function mimeFromName(name: string): string | null {
+  const ext = name.split('.').pop()?.toLowerCase() ?? '';
+  return MIME_BY_EXT[ext] ?? null;
+}
+export function extFromMime(mime: string): string | null {
+  switch (mime) {
+    case 'image/png': return 'png';
+    case 'image/jpeg': return 'jpg';
+    case 'image/gif': return 'gif';
+    case 'image/bmp': return 'bmp';
+    case 'image/svg+xml': return 'svg';
+    case 'image/webp': return 'webp';
+    default: return null;
+  }
+}
+
+export function bytesToDataUri(bytes: Uint8Array, mime: string): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return `data:${mime};base64,${btoa(bin)}`;
+}
+
+export function dataUriToBytes(uri: string): { bytes: Uint8Array; mime: string } | null {
+  const m = /^data:([^;,]+)(;base64)?,([\s\S]*)$/.exec(uri);
+  if (!m) return null;
+  if (m[2]) {
+    const bin = atob(m[3]);
+    const b = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+    return { bytes: b, mime: m[1] };
+  }
+  return { bytes: new TextEncoder().encode(decodeURIComponent(m[3])), mime: m[1] };
+}
+
+/** Rozmiar obrazu w pikselach odczytany z nagłówka (PNG, GIF, JPEG, BMP). */
+export function imageSize(b: Uint8Array): { w: number; h: number } | null {
+  if (b.length > 24 && b[0] === 0x89 && b[1] === 0x50) {
+    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    return { w: dv.getUint32(16), h: dv.getUint32(20) };
+  }
+  if (b.length > 10 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) {
+    return { w: b[6] | (b[7] << 8), h: b[8] | (b[9] << 8) };
+  }
+  if (b.length > 26 && b[0] === 0x42 && b[1] === 0x4d) {
+    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    return { w: dv.getInt32(18, true), h: Math.abs(dv.getInt32(22, true)) };
+  }
+  if (b.length > 4 && b[0] === 0xff && b[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < b.length) {
+      if (b[i] !== 0xff) { i++; continue; }
+      const marker = b[i + 1];
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        return { h: (b[i + 5] << 8) | b[i + 6], w: (b[i + 7] << 8) | b[i + 8] };
+      }
+      i += 2 + ((b[i + 2] << 8) | b[i + 3]);
+    }
+  }
+  return null;
+}
+
+/** Normalizuje kolor CSS (#abc, #aabbcc, rgb(...)) do 'RRGGBB' bez '#'; null gdy nieznany. */
+export function colorToHex(c: string | undefined | null): string | null {
+  if (!c) return null;
+  c = c.trim();
+  let m = /^#([0-9a-f]{6})$/i.exec(c);
+  if (m) return m[1].toUpperCase();
+  m = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(c);
+  if (m) return (m[1] + m[1] + m[2] + m[2] + m[3] + m[3]).toUpperCase();
+  m = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i.exec(c);
+  if (m) return [m[1], m[2], m[3]].map((n) => Math.min(255, +n).toString(16).padStart(2, '0')).join('').toUpperCase();
+  return null;
+}
+
+/** Rozmiar czcionki CSS ('14px', '12pt') -> punkty. */
+export function sizeToPt(s: string | undefined | null): number | null {
+  if (!s) return null;
+  const m = /^([\d.]+)\s*(px|pt)?$/.exec(s.trim());
+  if (!m) return null;
+  const v = parseFloat(m[1]);
+  return m[2] === 'px' ? Math.round(v * 75) / 100 : v;
+}
+
+// Minimalne typy dla JSON-a ProseMirror
+export interface PMMark { type: string; attrs?: Record<string, any> }
+export interface PMNode {
+  type: string; attrs?: Record<string, any>; content?: PMNode[]; marks?: PMMark[]; text?: string;
+}

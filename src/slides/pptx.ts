@@ -1,0 +1,345 @@
+// Import i eksport PPTX (PresentationML) – własna implementacja na JSZip.
+import JSZip from 'jszip';
+import { Deck, El, ElType, EMU, Para, Run, Slide, newId } from './model';
+import { bytesToDataUri, colorToHex, dataUriToBytes, esc, extFromMime, mimeFromName } from '../io/util';
+
+const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+const P = 'http://schemas.openxmlformats.org/presentationml/2006/main';
+const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const NSD = `xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"`;
+const emu = (v: number) => Math.round(v * EMU);
+
+// ======================= eksport =======================
+const THEME = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><a:theme xmlns:a="${A}" name="Office"><a:themeElements>` +
+  `<a:clrScheme name="Office"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="44546A"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2>` +
+  `<a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2><a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4><a:accent5><a:srgbClr val="5B9BD5"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6><a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink></a:clrScheme>` +
+  `<a:fontScheme name="Office"><a:majorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme>` +
+  `<a:fmtScheme name="Office"><a:fillStyleLst>${'<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>'.repeat(3)}</a:fillStyleLst>` +
+  `<a:lnStyleLst>${[6350, 12700, 19050].map((w) => `<a:ln w="${w}"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln>`).join('')}</a:lnStyleLst>` +
+  `<a:effectStyleLst>${'<a:effectStyle><a:effectLst/></a:effectStyle>'.repeat(3)}</a:effectStyleLst><a:bgFillStyleLst>${'<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>'.repeat(3)}</a:bgFillStyleLst></a:fmtScheme>` +
+  `</a:themeElements></a:theme>`;
+
+const EMPTY_TREE = `<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>`;
+
+const MASTER = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldMaster ${NSD}><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg>${EMPTY_TREE}</p:spTree></p:cSld>` +
+  `<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>` +
+  `<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>` +
+  `<p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz="4400"/></a:lvl1pPr></p:titleStyle><p:bodyStyle><a:lvl1pPr><a:defRPr sz="2800"/></a:lvl1pPr></p:bodyStyle><p:otherStyle><a:lvl1pPr><a:defRPr sz="1800"/></a:lvl1pPr></p:otherStyle></p:txStyles></p:sldMaster>`;
+const LAYOUT = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldLayout ${NSD} type="blank" preserve="1"><p:cSld name="Pusty">${EMPTY_TREE}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>`;
+
+const hex = (c?: string) => colorToHex(c) ?? undefined;
+const fillXml = (c?: string) => (c ? `<a:solidFill><a:srgbClr val="${hex(c) ?? '000000'}"/></a:solidFill>` : '<a:noFill/>');
+
+function parasXml(paras: Para[] | undefined): string {
+  const ps = paras?.length ? paras : [{ runs: [] }];
+  return ps.map((p) => {
+    const algn = p.align === 'center' ? 'ctr' : p.align === 'right' ? 'r' : p.align === 'justify' ? 'just' : 'l';
+    const ppr = p.bullet
+      ? `<a:pPr marL="342900" indent="-342900" algn="${algn}"><a:buFont typeface="Arial"/><a:buChar char="•"/></a:pPr>`
+      : `<a:pPr marL="0" indent="0" algn="${algn}"><a:buNone/></a:pPr>`;
+    const runs = p.runs.map((r) => {
+      const attrs = `lang="pl-PL"${r.size ? ` sz="${Math.round(r.size * 100)}"` : ''}${r.b ? ' b="1"' : ''}${r.i ? ' i="1"' : ''}${r.u ? ' u="sng"' : ''} dirty="0"`;
+      const inner = (r.color ? fillXml(r.color) : '') + (r.font ? `<a:latin typeface="${esc(r.font)}"/>` : '');
+      return `<a:r><a:rPr ${attrs}>${inner}</a:rPr><a:t>${esc(r.t)}</a:t></a:r>`;
+    }).join('');
+    const end = `<a:endParaRPr lang="pl-PL"${p.runs[0]?.size ? ` sz="${Math.round(p.runs[0].size! * 100)}"` : ''} dirty="0"/>`;
+    return `<a:p>${ppr}${runs}${end}</a:p>`;
+  }).join('');
+}
+
+export async function exportPptx(deck: Deck): Promise<Uint8Array> {
+  const zip = new JSZip();
+  const slideCount = deck.slides.length;
+  const mediaFiles = new Map<string, { name: string; bytes: Uint8Array; ext: string }>();
+  const mediaOf = (id: string): { name: string; ext: string } | null => {
+    const hit = mediaFiles.get(id);
+    if (hit) return hit;
+    const d = deck.media[id] ? dataUriToBytes(deck.media[id]) : null;
+    const ext = d ? extFromMime(d.mime) : null;
+    if (!d || !ext || ext === 'svg' || ext === 'webp') return null;
+    const f = { name: `image${mediaFiles.size + 1}.${ext}`, bytes: d.bytes, ext };
+    mediaFiles.set(id, f);
+    return f;
+  };
+
+  deck.slides.forEach((slide, si) => {
+    const rels: string[] = [`<Relationship Id="rId1" Type="${R}/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>`];
+    let n = 2;
+    const relOfMedia = new Map<string, string>();
+    let shapes = '';
+    slide.els.forEach((el, i) => {
+      const id = i + 2;
+      const xfrm = `<a:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></a:xfrm>`;
+      if (el.type === 'image') {
+        const m = el.img ? mediaOf(el.img) : null;
+        if (!m) return;
+        let rid = relOfMedia.get(el.img!);
+        if (!rid) { rid = `rId${n++}`; relOfMedia.set(el.img!, rid); rels.push(`<Relationship Id="${rid}" Type="${R}/image" Target="../media/${m.name}"/>`); }
+        shapes += `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="Obraz ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>` +
+          `<p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrm}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
+        return;
+      }
+      const prst = el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'roundRect' : 'rect';
+      const ln = el.line ? `<a:ln w="${emu(el.lineW ?? 1)}">${fillXml(el.line)}</a:ln>` : '<a:ln><a:noFill/></a:ln>';
+      const anchor = el.anchor === 'middle' ? 'ctr' : el.anchor === 'bottom' ? 'b' : 't';
+      shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${el.type === 'text' ? 'Pole tekstowe' : 'Kształt'} ${id}"/><p:cNvSpPr${el.type === 'text' ? ' txBox="1"' : ''}/><p:nvPr/></p:nvSpPr>` +
+        `<p:spPr>${xfrm}<a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>${fillXml(el.fill)}${ln}</p:spPr>` +
+        `<p:txBody><a:bodyPr wrap="square" lIns="91440" tIns="45720" rIns="91440" bIns="45720" rtlCol="0" anchor="${anchor}"><a:noAutofit/></a:bodyPr><a:lstStyle/>${parasXml(el.paras)}</p:txBody></p:sp>`;
+    });
+    const bg = slide.bg ? `<p:bg><p:bgPr>${fillXml(slide.bg)}<a:effectLst/></p:bgPr></p:bg>` : '';
+    zip.file(`ppt/slides/slide${si + 1}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ${NSD}><p:cSld>${bg}${EMPTY_TREE}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`);
+    zip.file(`ppt/slides/_rels/slide${si + 1}.xml.rels`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels.join('')}</Relationships>`);
+  });
+  for (const f of mediaFiles.values()) zip.file(`ppt/media/${f.name}`, f.bytes);
+
+  const exts = new Set([...mediaFiles.values()].map((f) => f.ext));
+  const mimeOf: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp' };
+  zip.file('[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>` +
+    [...exts].map((e) => `<Default Extension="${e}" ContentType="${mimeOf[e]}"/>`).join('') +
+    `<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>` +
+    `<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>` +
+    `<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>` +
+    `<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>` +
+    deck.slides.map((_, i) => `<Override PartName="/ppt/slides/slide${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`).join('') + `</Types>`);
+  zip.file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/officeDocument" Target="ppt/presentation.xml"/></Relationships>`);
+  zip.file('ppt/presentation.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentation ${NSD}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>` +
+    `<p:sldIdLst>${deck.slides.map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${i + 2}"/>`).join('')}</p:sldIdLst><p:sldSz cx="${emu(deck.w)}" cy="${emu(deck.h)}"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`);
+  zip.file('ppt/_rels/presentation.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/slideMaster" Target="slideMasters/slideMaster1.xml"/>` +
+    deck.slides.map((_, i) => `<Relationship Id="rId${i + 2}" Type="${R}/slide" Target="slides/slide${i + 1}.xml"/>`).join('') + `<Relationship Id="rId${slideCount + 2}" Type="${R}/theme" Target="theme/theme1.xml"/></Relationships>`);
+  zip.file('ppt/slideMasters/slideMaster1.xml', MASTER);
+  zip.file('ppt/slideMasters/_rels/slideMaster1.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rId2" Type="${R}/theme" Target="../theme/theme1.xml"/></Relationships>`);
+  zip.file('ppt/slideLayouts/slideLayout1.xml', LAYOUT);
+  zip.file('ppt/slideLayouts/_rels/slideLayout1.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>`);
+  zip.file('ppt/theme/theme1.xml', THEME);
+  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+}
+
+// ======================= import =======================
+function kids(el: Element, name?: string): Element[] {
+  const out: Element[] = [];
+  for (let c = el.firstElementChild; c; c = c.nextElementSibling) if (!name || c.localName === name) out.push(c);
+  return out;
+}
+const kid = (el: Element | null | undefined, name: string): Element | null => (el ? kids(el, name)[0] ?? null : null);
+const attrOf = (el: Element | null | undefined, n: string, ns: string | null = null) => (el ? (ns ? el.getAttributeNS(ns, n) : el.getAttribute(n)) : null);
+
+interface Xf { x: number; y: number; w: number; h: number }
+
+export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> {
+  const zip = await JSZip.loadAsync(data);
+  const read = (p: string) => zip.file(p)?.async('string') ?? Promise.resolve(null);
+  const parse = (s: string) => new DOMParser().parseFromString(s, 'application/xml');
+  const presXml = await read('ppt/presentation.xml');
+  if (!presXml) throw new Error('To nie jest poprawny plik PPTX (brak ppt/presentation.xml).');
+  const pres = parse(presXml);
+  const sz = pres.getElementsByTagNameNS(P, 'sldSz')[0];
+  const deck: Deck = { w: Math.round(parseInt(sz?.getAttribute('cx') ?? '12192000', 10) / EMU), h: Math.round(parseInt(sz?.getAttribute('cy') ?? '6858000', 10) / EMU), slides: [], media: {} };
+
+  const relsOf = async (part: string): Promise<Map<string, { target: string; type: string }>> => {
+    const dir = part.slice(0, part.lastIndexOf('/'));
+    const xml = await read(`${dir}/_rels/${part.slice(part.lastIndexOf('/') + 1)}.rels`);
+    const m = new Map<string, { target: string; type: string }>();
+    if (xml) for (const r of Array.from(parse(xml).getElementsByTagName('Relationship'))) {
+      let t = r.getAttribute('Target') ?? '';
+      if (r.getAttribute('TargetMode') !== 'External') {
+        const parts = (t.startsWith('/') ? t.slice(1) : `${dir}/${t}`).split('/');
+        const out: string[] = [];
+        for (const p of parts) { if (p === '..') out.pop(); else if (p !== '.') out.push(p); }
+        t = out.join('/');
+      }
+      m.set(r.getAttribute('Id') ?? '', { target: t, type: r.getAttribute('Type') ?? '' });
+    }
+    return m;
+  };
+
+  // motyw: kolory
+  const presRels = await relsOf('ppt/presentation.xml');
+  const themePath = [...presRels.values()].find((r) => r.type.endsWith('/theme'))?.target ?? 'ppt/theme/theme1.xml';
+  const themeXml = await read(themePath);
+  const scheme = new Map<string, string>();
+  if (themeXml) {
+    const cs = parse(themeXml).getElementsByTagNameNS(A, 'clrScheme')[0];
+    for (const c of cs ? kids(cs) : []) {
+      const v = kid(c, 'srgbClr')?.getAttribute('val') ?? kid(c, 'sysClr')?.getAttribute('lastClr');
+      if (v) scheme.set(c.localName, '#' + v.toLowerCase());
+    }
+  }
+  const schemeAlias: Record<string, string> = { tx1: 'dk1', bg1: 'lt1', tx2: 'dk2', bg2: 'lt2' };
+  const colorOf = (holder: Element | null | undefined): string | undefined => {
+    const fill = kid(holder, 'solidFill');
+    if (!fill) return undefined;
+    const rgb = kid(fill, 'srgbClr')?.getAttribute('val');
+    if (rgb) return '#' + rgb.toLowerCase();
+    const sc = kid(fill, 'schemeClr')?.getAttribute('val');
+    return sc ? scheme.get(schemeAlias[sc] ?? sc) : undefined;
+  };
+
+  const mediaCache = new Map<string, string>();
+  const addMedia = async (path: string): Promise<string | null> => {
+    if (mediaCache.has(path)) return mediaCache.get(path)!;
+    const mime = mimeFromName(path), f = zip.file(path);
+    if (!mime || !f) return null;
+    const id = `m${Object.keys(deck.media).length + 1}`;
+    deck.media[id] = bytesToDataUri(await f.async('uint8array'), mime);
+    mediaCache.set(path, id);
+    return id;
+  };
+
+  const sldIds = Array.from(pres.getElementsByTagNameNS(P, 'sldId'));
+  for (const sid of sldIds) {
+    const rel = presRels.get(sid.getAttributeNS(R, 'id') ?? sid.getAttribute('r:id') ?? '');
+    if (!rel) continue;
+    const sxml = await read(rel.target);
+    if (!sxml) continue;
+    const sdoc = parse(sxml);
+    const srels = await relsOf(rel.target);
+    const layoutPath = [...srels.values()].find((r) => r.type.endsWith('/slideLayout'))?.target;
+    const layoutDoc = layoutPath && (await read(layoutPath)) ? parse((await read(layoutPath))!) : null;
+    const lrels = layoutPath ? await relsOf(layoutPath) : new Map();
+    const masterPath = [...lrels.values()].find((r: any) => r.type.endsWith('/slideMaster'))?.target as string | undefined;
+    const masterDoc = masterPath && (await read(masterPath)) ? parse((await read(masterPath))!) : null;
+
+    // pozycje placeholderów z layoutu / wzorca
+    const phXf = (doc: Document | null, type: string | null, idx: string | null): Xf | null => {
+      if (!doc) return null;
+      for (const sp of Array.from(doc.getElementsByTagNameNS(P, 'sp'))) {
+        const ph = sp.getElementsByTagNameNS(P, 'ph')[0];
+        if (!ph) continue;
+        const t = ph.getAttribute('type'), i = ph.getAttribute('idx');
+        if ((idx && i === idx) || (!idx && type && t === type) || (type && t === type && !idx)) {
+          const x = xfOf(kid(kid(sp, 'spPr'), 'xfrm'));
+          if (x) return x;
+        }
+      }
+      return null;
+    };
+    const xfOf = (xf: Element | null): Xf | null => {
+      if (!xf) return null;
+      const off = kid(xf, 'off'), ext = kid(xf, 'ext');
+      if (!off || !ext) return null;
+      return { x: parseInt(off.getAttribute('x') ?? '0', 10) / EMU, y: parseInt(off.getAttribute('y') ?? '0', 10) / EMU, w: parseInt(ext.getAttribute('cx') ?? '0', 10) / EMU, h: parseInt(ext.getAttribute('cy') ?? '0', 10) / EMU };
+    };
+    const styleSize = (kind: 'title' | 'body' | 'other'): number | undefined => {
+      const tag = kind === 'title' ? 'titleStyle' : kind === 'body' ? 'bodyStyle' : 'otherStyle';
+      const el = masterDoc?.getElementsByTagNameNS(P, tag)[0];
+      const sz = kid(kid(kid(el ?? null, 'lvl1pPr'), 'defRPr'), 'x') ?? kid(kid(el ?? null, 'lvl1pPr'), 'defRPr');
+      const v = sz?.getAttribute('sz');
+      return v ? parseInt(v, 10) / 100 : undefined;
+    };
+
+    const slide: Slide = { els: [] };
+    // tło
+    const bgOf = (doc: Document | null): string | undefined => {
+      const bgPr = doc?.getElementsByTagNameNS(P, 'bgPr')[0];
+      return bgPr ? colorOf(bgPr) : undefined;
+    };
+    slide.bg = bgOf(sdoc) ?? bgOf(layoutDoc) ?? bgOf(masterDoc);
+    if (slide.bg && /^#f{6}$/i.test(slide.bg)) slide.bg = undefined;
+
+    const parasOf = (tx: Element | null, defSize: number | undefined, bulletDefault: boolean, bold: boolean): Para[] => {
+      const out: Para[] = [];
+      for (const p of kids(tx ?? document.createElement('x'), 'p')) {
+        const pPr = kid(p, 'pPr');
+        const al = pPr?.getAttribute('algn');
+        const bullet = kid(pPr, 'buNone') ? false : kid(pPr, 'buChar') || kid(pPr, 'buAutoNum') ? true : bulletDefault;
+        const dflt = kid(kid(kid(tx, 'lstStyle'), 'lvl1pPr'), 'defRPr');
+        const runs: Run[] = [];
+        const addRun = (rPr: Element | null, t: string) => {
+          const r: Run = { t };
+          const szv = rPr?.getAttribute('sz') ?? dflt?.getAttribute('sz');
+          const size = szv ? parseInt(szv, 10) / 100 : defSize;
+          if (size) r.size = size;
+          const b = rPr?.getAttribute('b'); if (b === '1' || b === 'true' || (b === null && bold)) r.b = true;
+          const i = rPr?.getAttribute('i'); if (i === '1' || i === 'true') r.i = true;
+          const u = rPr?.getAttribute('u'); if (u && u !== 'none') r.u = true;
+          const c = colorOf(rPr) ?? colorOf(dflt); if (c && c !== '#000000') r.color = c;
+          const f = kid(rPr, 'latin')?.getAttribute('typeface'); if (f && !f.startsWith('+')) r.font = f;
+          runs.push(r);
+        };
+        for (const c of kids(p)) {
+          if (c.localName === 'r' || c.localName === 'fld') addRun(kid(c, 'rPr'), kid(c, 't')?.textContent ?? '');
+          else if (c.localName === 'br') addRun(kid(c, 'rPr'), '\n');
+        }
+        out.push({ runs, align: al === 'ctr' ? 'center' : al === 'r' ? 'right' : al === 'just' ? 'justify' : undefined, bullet: bullet || undefined });
+      }
+      return out;
+    };
+
+    const walk = async (tree: Element, tf: { ox: number; oy: number; sx: number; sy: number }) => {
+      for (const node of kids(tree)) {
+        const name = node.localName;
+        if (name === 'grpSp') {
+          const gx = kid(kid(node, 'grpSpPr'), 'xfrm');
+          const off = kid(gx, 'off'), ext = kid(gx, 'ext'), co = kid(gx, 'chOff'), ce = kid(gx, 'chExt');
+          if (off && ext && co && ce) {
+            const g = (e: Element, a: string) => parseInt(e.getAttribute(a) ?? '0', 10) / EMU;
+            const sx = g(ce, 'cx') ? g(ext, 'cx') / g(ce, 'cx') : 1, sy = g(ce, 'cy') ? g(ext, 'cy') / g(ce, 'cy') : 1;
+            await walk(node, { ox: tf.ox + (g(off, 'x') - g(co, 'x') * sx) * tf.sx, oy: tf.oy + (g(off, 'y') - g(co, 'y') * sy) * tf.sy, sx: tf.sx * sx, sy: tf.sy * sy });
+          } else await walk(node, tf);
+          continue;
+        }
+        if (name !== 'sp' && name !== 'pic' && name !== 'graphicFrame') continue;
+        const nv = kid(node, name === 'sp' ? 'nvSpPr' : name === 'pic' ? 'nvPicPr' : 'nvGraphicFramePr');
+        const ph = kid(kid(nv, 'nvPr'), 'ph');
+        const phType = ph?.getAttribute('type') ?? null, phIdx = ph?.getAttribute('idx') ?? null;
+        const spPr = name === 'graphicFrame' ? null : kid(node, 'spPr');
+        let xf = xfOf(name === 'graphicFrame' ? kid(node, 'xfrm') : kid(spPr, 'xfrm'));
+        if (!xf && ph) xf = phXf(layoutDoc, phType, phIdx) ?? phXf(masterDoc, phType ?? (phIdx === '1' ? 'body' : null), null);
+        if (!xf) continue;
+        const pos = { x: tf.ox + xf.x * tf.sx, y: tf.oy + xf.y * tf.sy, w: xf.w * tf.sx, h: xf.h * tf.sy };
+        if (name === 'pic') {
+          const rid = kid(kid(node, 'blipFill'), 'blip')?.getAttributeNS(R, 'embed');
+          const t = rid ? srels.get(rid)?.target : null;
+          const id = t ? await addMedia(t) : null;
+          if (id) slide.els.push({ id: newId(), type: 'image', ...pos, img: id, alt: attrOf(kid(nv, 'cNvPr'), 'descr') ?? '' });
+          continue;
+        }
+        if (name === 'graphicFrame') { // tabela -> siatka prostokątów
+          const tbl = node.getElementsByTagNameNS(A, 'tbl')[0];
+          if (!tbl) { slide.els.push({ id: newId(), type: 'rect', ...pos, fill: '#f1f1f1', line: '#bbbbbb', anchor: 'middle', paras: [{ runs: [{ t: '[Wykres lub obiekt – nieobsługiwany]', size: 14, color: '#777777' }], align: 'center' }] }); continue; }
+          const cols = kids(kid(tbl, 'tblGrid') ?? tbl, 'gridCol').map((c) => parseInt(c.getAttribute('w') ?? '0', 10) / EMU * tf.sx);
+          let y = pos.y;
+          for (const tr of kids(tbl, 'tr')) {
+            const h = parseInt(tr.getAttribute('h') ?? '0', 10) / EMU * tf.sy;
+            let x = pos.x, ci = 0;
+            for (const tc of kids(tr, 'tc')) {
+              const span = parseInt(tc.getAttribute('gridSpan') ?? '1', 10) || 1;
+              const w = cols.slice(ci, ci + span).reduce((a, b) => a + b, 0);
+              if (tc.getAttribute('hMerge') !== '1' && tc.getAttribute('vMerge') !== '1') {
+                const paras = parasOf(kid(tc, 'txBody'), 18, false, false);
+                slide.els.push({ id: newId(), type: 'rect', x, y, w, h, fill: colorOf(kid(tc, 'tcPr')) ?? '#ffffff', line: '#999999', lineW: 1, anchor: 'middle', paras });
+              }
+              x += w; ci += span;
+            }
+            y += h;
+          }
+          continue;
+        }
+        // sp
+        const geom = kid(spPr, 'prstGeom')?.getAttribute('prst');
+        const isTxBox = kid(nv, 'cNvSpPr')?.getAttribute('txBox') === '1';
+        const type: ElType = geom === 'ellipse' ? 'ellipse' : geom === 'roundRect' ? 'roundRect' : isTxBox || ph || !geom || geom === 'rect' && !kid(spPr, 'solidFill') ? 'text' : 'rect';
+        const body = kid(node, 'txBody');
+        const kind: 'title' | 'body' | 'other' = phType === 'title' || phType === 'ctrTitle' ? 'title' : phType === 'body' || (ph && !phType && phIdx !== null && phIdx !== '0') ? 'body' : 'other';
+        const defSize = ph ? styleSize(kind) : styleSize('other') ?? 18;
+        const bodyPr = kid(body, 'bodyPr');
+        const anc = bodyPr?.getAttribute('anchor');
+        const paras = parasOf(body, defSize, kind === 'body' && phType !== 'subTitle', false);
+        const fillEl = kid(spPr, 'solidFill') ? colorOf(spPr) : undefined;
+        const lnEl = kid(spPr, 'ln');
+        const line = kid(lnEl, 'noFill') ? undefined : colorOf(lnEl);
+        const hasText = paras.some((p) => p.runs.some((r) => r.t.trim()));
+        if (type === 'text' && !hasText && !fillEl) continue;
+        slide.els.push({
+          id: newId(), type, ...pos, paras, fill: fillEl, line, lineW: lnEl?.getAttribute('w') ? parseInt(lnEl.getAttribute('w')!, 10) / EMU : 1,
+          anchor: anc === 'ctr' ? 'middle' : anc === 'b' ? 'bottom' : anc === 't' ? 'top' : kind === 'title' ? 'middle' : type === 'text' ? 'top' : 'middle',
+        });
+      }
+    };
+    const tree = sdoc.getElementsByTagNameNS(P, 'spTree')[0];
+    if (tree) await walk(tree, { ox: 0, oy: 0, sx: 1, sy: 1 });
+    deck.slides.push(slide);
+  }
+  if (!deck.slides.length) deck.slides.push({ els: [] });
+  return deck;
+}
