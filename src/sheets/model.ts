@@ -10,6 +10,8 @@ export interface SheetImage { src: string; r: number; c: number; dx: number; dy:
 export interface Cell { v?: number | string | boolean; f?: string; s?: Style; note?: string }
 export interface Merge { r1: number; c1: number; r2: number; c2: number }
 export interface Sheet {
+  foreign?: import('./xlsx-foreign').ForeignObj[]; // zachowywane obiekty XLSX, których nie wyświetlamy
+  origName?: string;               // nazwa w wczytanym pliku (do poprawiania odwołań)
   name: string;
   cells: Record<string, Cell>; // klucz "r,c" (0-based)
   colW: Record<number, number>; // szerokości kolumn w px
@@ -22,7 +24,7 @@ export interface Sheet {
   dv?: import('./rules').Validation[];    // sprawdzanie poprawności danych
   images?: SheetImage[];           // obrazy zakotwiczone w komórce (px)
 }
-export interface Workbook { sheets: Sheet[] }
+export interface Workbook { sheets: Sheet[]; chartNames?: { name: string; ref: string }[] }
 
 export const key = (r: number, c: number) => `${r},${c}`;
 export const newSheet = (name: string): Sheet => ({ name, cells: {}, colW: {}, merges: [] });
