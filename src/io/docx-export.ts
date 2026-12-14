@@ -69,7 +69,8 @@ let CHG_N = 1000;
 let CM: { id: number; author: string; date: Date; children: Paragraph[] }[] = [];
 let CM_IDS = new Map<string, number>();
 // Pola i zakładki: biblioteka wstawia znacznik, a po spakowaniu podmieniamy go na właściwy XML.
-type Mark = { kind: 'field'; instr: string; value: string } | { kind: 'bmStart'; name: string } | { kind: 'bmEnd'; name: string };
+type Mark = { kind: 'field'; instr: string; value: string } | { kind: 'bmStart'; name: string } | { kind: 'bmEnd'; name: string }
+  | { kind: 'chgStart'; tag: 'ins' | 'del'; id: number; author: string; date: string } | { kind: 'chgEnd'; tag: 'ins' | 'del' };
 let MARKS: Mark[] = [];
 let BM: ReturnType<typeof bookmarkEdges> = { start: new Map(), end: new Map() };
 const holder = (m: Mark, opts: Record<string, any> = {}) => new TextRun({ ...opts, break: undefined, text: `\uE001${MARKS.push(m) - 1}\uE001` } as any);
@@ -77,14 +78,18 @@ const holder = (m: Mark, opts: Record<string, any> = {}) => new TextRun({ ...opt
 function fillMarks(xml: string): string {
   const ids = new Map<string, number>();
   const idOf = (name: string) => ids.get(name) ?? ids.set(name, ids.size + 1).get(name)!;
-  return xml.replace(/<w:r>(<w:rPr\/>|<w:rPr>(?:(?!<\/w:rPr>)[\s\S])*<\/w:rPr>)?<w:t(?: [^>]*)?>\uE001(\d+)\uE001<\/w:t><\/w:r>/g, (_all, rPr = '', i) => {
+  const out = xml.replace(/<w:r>(<w:rPr\/>|<w:rPr>(?:(?!<\/w:rPr>)[\s\S])*<\/w:rPr>)?<w:t(?: [^>]*)?>\uE001(\d+)\uE001<\/w:t><\/w:r>/g, (_all, rPr = '', i) => {
     const m = MARKS[Number(i)]!;
     if (m.kind === 'bmStart') return `<w:bookmarkStart w:id="${idOf(m.name)}" w:name="${esc(m.name)}"/>`;
     if (m.kind === 'bmEnd') return `<w:bookmarkEnd w:id="${idOf(m.name)}"/>`;
+    if (m.kind === 'chgStart') return `<w:${m.tag} w:id="${m.id}" w:author="${esc(m.author)}" w:date="${esc(m.date)}">`;
+    if (m.kind === 'chgEnd') return `</w:${m.tag}>`;
     const r = (x: string) => `<w:r>${rPr}${x}</w:r>`;
     return r('<w:fldChar w:fldCharType="begin"/>') + r(`<w:instrText xml:space="preserve"> ${esc(m.instr)} </w:instrText>`) + r('<w:fldChar w:fldCharType="separate"/>') +
       r(`<w:t xml:space="preserve">${esc(m.value)}</w:t>`) + r('<w:fldChar w:fldCharType="end"/>');
   });
+  // w usuniętym fragmencie tekst i kod pola mają własne znaczniki
+  return out.replace(/<w:del [^>]*>[\s\S]*?<\/w:del>/g, (seg) => seg.replace(/<(\/?)w:t([ >])/g, '<$1w:delText$2').replace(/<(\/?)w:instrText([ >])/g, '<$1w:delInstrText$2'));
 }
 
 function inline(nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | ImageRun | FootnoteReferenceRun)[] {
@@ -100,6 +105,10 @@ function inline(nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | Ima
     })()) : null;
     if (cid !== cur) { closeCm(); if (cid !== null) { out.push(new CommentRangeStart(cid)); cur = cid; } }
     for (const name of BM.start.get(n) ?? []) out.push(holder({ kind: 'bmStart', name }));
+    // zmiany śledzone na obrazach, polach i przypisach (tekst ma własne przebiegi w:ins/w:del)
+    const atomChg = n.type !== 'text' && n.type !== 'hardBreak' ? n.marks?.find((m) => m.type === 'deletion') ?? n.marks?.find((m) => m.type === 'insertion') : undefined;
+    const chgTag = atomChg?.type === 'deletion' ? 'del' : 'ins';
+    if (atomChg) out.push(holder({ kind: 'chgStart', tag: chgTag, id: ++CHG_N, author: String(atomChg.attrs?.author || 'Autor'), date: String(atomChg.attrs?.date || new Date().toISOString()) }));
     if (n.type === 'seqField') {
       const label = String(n.attrs?.label ?? 'Rysunek');
       out.push(holder({ kind: 'field', instr: `SEQ ${/\s/.test(label) ? `"${label}"` : label} \\* ARABIC`, value: String(n.attrs?.n ?? 1) }, runOpts({ ...n, text: '' })));
@@ -137,6 +146,7 @@ function inline(nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | Ima
       if (img) out.push(img);
       else if (n.attrs?.alt) out.push(new TextRun({ text: `[${n.attrs.alt}]` }));
     }
+    if (atomChg) out.push(holder({ kind: 'chgEnd', tag: chgTag }));
     for (const name of BM.end.get(n) ?? []) out.push(holder({ kind: 'bmEnd', name }));
   }
   closeCm();

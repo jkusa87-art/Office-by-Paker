@@ -2,6 +2,10 @@
 import { Extension, Mark, type Editor } from '@tiptap/core';
 import { AllSelection, Plugin, PluginKey, TextSelection, type Selection, type Transaction } from '@tiptap/pm/state';
 import { Fragment, Slice, type Node as PMNode, type MarkType } from '@tiptap/pm/model';
+import { NodeSelection } from '@tiptap/pm/state';
+import { CellSelection, TableMap, isInTable, selectedRect } from '@tiptap/pm/tables';
+import { dropPoint } from '@tiptap/pm/transform';
+import type { EditorView } from '@tiptap/pm/view';
 
 const attrs = () => ({ id: { default: '' }, author: { default: '' }, date: { default: '' } });
 const parse = (tag: string) => [{ tag: `span[${tag}]`, getAttrs: (el: HTMLElement | string) => { const e = el as HTMLElement; return { id: e.getAttribute('data-id') ?? '', author: e.getAttribute('data-author') ?? '', date: e.getAttribute('data-date') ?? '' }; } }];
@@ -33,17 +37,18 @@ const textBefore = (doc: PMNode, pos: number, type: MarkType) => { const n = doc
 const textAfter = (doc: PMNode, pos: number, type: MarkType) => { const n = doc.resolve(pos).nodeAfter; return n?.isText ? n.marks.find((m) => m.type === type) ?? null : null; };
 
 /** Oznacza zakres jako usunięty (tekst wstawiony wcześniej w trybie śledzenia jest usuwany naprawdę). Zwraca liczbę realnie usuniętych znaków. */
-function deleteTracked(tr: Transaction, from: number, to: number, st: TrackStorage): number {
+type Stamp = { id: string; date: string };
+function deleteTracked(tr: Transaction, from: number, to: number, st: TrackStorage, group?: Stamp): number {
   const { insertion, deletion } = tr.doc.type.schema.marks;
   const segs: { from: number; to: number; ins: boolean; del: boolean }[] = [];
   tr.doc.nodesBetween(from, to, (n, pos) => {
-    if (!n.isText) return true;
+    if (!n.isInline || n.type.name === 'hardBreak') return true;
     const a = Math.max(from, pos), b = Math.min(to, pos + n.nodeSize);
     if (b > a) segs.push({ from: a, to: b, ins: n.marks.some((m) => m.type === insertion), del: n.marks.some((m) => m.type === deletion) });
     return false;
   });
   const prev = textBefore(tr.doc, from, deletion) ?? textAfter(tr.doc, to, deletion);
-  const id = prev?.attrs.id || newId(); const date = prev?.attrs.date || new Date().toISOString();
+  const id = group?.id ?? (prev?.attrs.id || newId()); const date = group?.date ?? (prev?.attrs.date || new Date().toISOString());
   let removed = 0;
   for (const s of segs.reverse()) {
     if (s.ins) { tr.delete(s.from, s.to); removed += s.to - s.from; }
@@ -81,8 +86,110 @@ export function keepSelectionAsDeleted(editor: Editor) {
   editor.view.dispatch(tr);
 }
 
+// ---------- zaznaczone komórki tabeli i przeciąganie
+const PARA = (tr: Transaction) => tr.doc.type.schema.nodes.paragraph!;
+
+/** Oznacza zawartość komórki jako usuniętą. */
+const stamp = (): Stamp => ({ id: newId(), date: new Date().toISOString() });
+function retireCell(tr: Transaction, cellPos: number, st: TrackStorage, group: Stamp) {
+  const cell = tr.doc.nodeAt(cellPos)!;
+  deleteTracked(tr, cellPos + 1, cellPos + cell.nodeSize - 1, st, group); // jedna operacja = jedna zmiana
+}
+
+/** Dopisuje treść na końcu komórki (pusty ostatni akapit zostaje wypełniony). */
+function appendToCell(tr: Transaction, cellPos: number, content: Fragment) {
+  const cell = tr.doc.nodeAt(cellPos)!;
+  const end = cellPos + cell.nodeSize - 1;
+  const blocks = content.firstChild?.isInline ? Fragment.from(PARA(tr).create(null, content)) : content;
+  if (!blocks.size) return;
+  const last = cell.lastChild!;
+  if (last.isTextblock && !last.content.size) tr.replaceWith(end - last.nodeSize, end, blocks);
+  else if (last.isTextblock && blocks.childCount === 1 && blocks.firstChild!.isTextblock) tr.insert(end - 1, blocks.firstChild!.content);
+  else tr.insert(end, blocks);
+}
+
+/** Pozycje komórek zaznaczenia w kolejności dokumentu. */
+const cellPositions = (sel: CellSelection) => { const out: number[] = []; sel.forEachCell((_n, pos) => out.push(pos)); return out.sort((a, b) => a - b); };
+
+/** Usuwa (śledzone) zawartość zaznaczonych komórek; `put` trafia do pierwszej z nich. Tabela zostaje. */
+function retireCells(tr: Transaction, st: TrackStorage, put?: Fragment) {
+  const sel = tr.selection as CellSelection;
+  const cells = cellPositions(sel);
+  const group = stamp();
+  for (const pos of [...cells].reverse()) retireCell(tr, pos, st, group);
+  const first = tr.mapping.map(cells[0]!, -1);
+  if (put?.size) appendToCell(tr, first, put);
+  const cell = tr.doc.nodeAt(first)!;
+  tr.setSelection(TextSelection.near(tr.doc.resolve(first + cell.nodeSize - 1), -1));
+}
+
+/** Wiersze komórek ze schowka (null, gdy wklejana treść to nie komórki). */
+function sliceRows(slice: Slice): PMNode[][] | null {
+  let f = slice.content;
+  while (f.childCount === 1 && f.firstChild!.type.spec.tableRole === 'table') f = f.firstChild!.content;
+  const role = f.firstChild?.type.spec.tableRole;
+  const cellsOf = (n: PMNode) => { const out: PMNode[] = []; n.forEach((c) => out.push(c)); return out; };
+  if (role === 'row') { const rows: PMNode[][] = []; f.forEach((r) => rows.push(cellsOf(r))); return rows; }
+  if (role === 'cell' || role === 'header_cell') { const row: PMNode[] = []; f.forEach((c) => row.push(c)); return [row]; }
+  return null;
+}
+
+/** Wkleja komórki na komórki: stara treść zostaje jako usunięta, nowa jako wstawiona. Tabela nie rośnie. */
+function pasteCells(view: EditorView, rows: PMNode[][], st: TrackStorage): boolean {
+  const state = view.state;
+  const r = selectedRect(state);
+  const sel = state.selection instanceof CellSelection;
+  const bottom = sel ? r.bottom : Math.min(r.map.height, r.top + rows.length);
+  const right = sel ? r.right : Math.min(r.map.width, r.left + Math.max(...rows.map((x) => x.length)));
+  const targets: { pos: number; content: Fragment }[] = [];
+  const seen = new Set<number>();
+  for (let y = r.top; y < bottom; y++) {
+    const src = rows[(y - r.top) % rows.length]!;
+    for (let x = r.left; x < right; x++) {
+      const rel = (r.map as TableMap).map[y * r.map.width + x]!;
+      if (seen.has(rel) || !src.length) continue;
+      seen.add(rel);
+      targets.push({ pos: r.tableStart + rel, content: freshFragment(src[(x - r.left) % src.length]!.content) });
+    }
+  }
+  const tr = state.tr;
+  const group = stamp();
+  for (const t of targets.sort((a, b) => b.pos - a.pos)) {
+    retireCell(tr, t.pos, st, group);
+    if (t.content.textBetween(0, t.content.size) || t.content.firstChild?.content.size) appendToCell(tr, t.pos, t.content);
+  }
+  view.dispatch(tr.scrollIntoView().setMeta('paste', true));
+  return true;
+}
+
+/** Przeniesienie przeciągnięciem: w starym miejscu zostaje tekst usunięty, w nowym pojawia się wstawiony. */
+function dropMoved(view: EditorView, ev: DragEvent, slice: Slice, st: TrackStorage): boolean {
+  const dragged = (view as unknown as { dragging?: { node?: NodeSelection } }).dragging?.node;
+  const src = dragged ?? view.state.selection;
+  const cells = src instanceof CellSelection;
+  if (!cells && !isTextRange(src) && !(src instanceof NodeSelection && src.node.isInline)) return false;
+  const at = view.posAtCoords({ left: ev.clientX, top: ev.clientY });
+  if (!at) return false;
+  ev.preventDefault();
+  if (!cells && at.pos >= src.from && at.pos <= src.to) return true; // upuszczone na siebie
+  const fresh = new Slice(freshFragment(slice.content), slice.openStart, slice.openEnd);
+  const target = dropPoint(view.state.doc, at.pos, fresh) ?? at.pos;
+  const tr = view.state.tr;
+  if (cells) { const group = stamp(); for (const pos of cellPositions(src as CellSelection).reverse()) retireCell(tr, pos, st, group); }
+  else deleteTracked(tr, src.from, src.to, st);
+  const pos = tr.mapping.map(target);
+  const before = tr.doc.content.size;
+  tr.replaceRange(pos, pos, fresh);
+  const end = pos + tr.doc.content.size - before;
+  tr.setSelection(TextSelection.between(tr.doc.resolve(Math.min(pos, tr.doc.content.size)), tr.doc.resolve(Math.max(0, Math.min(end, tr.doc.content.size)))));
+  view.focus();
+  view.dispatch(tr.setMeta('uiEvent', 'drop'));
+  return true;
+}
+
 export const TrackChanges = Extension.create<object, TrackStorage>({
   name: 'trackChanges',
+  priority: 1000, // przed obsługą klawiszy i schowka z tabel
   addStorage() { return { enabled: false, author: 'Autor' }; },
   addProseMirrorPlugins() {
     const st = this.storage;
@@ -120,15 +227,32 @@ export const TrackChanges = Extension.create<object, TrackStorage>({
       },
       props: {
         handleTextInput(view, from, to, text) {
-          if (!st.enabled || from === to) return false;
+          if (!st.enabled) return false;
+          if (view.state.selection instanceof CellSelection) {
+            const tr = view.state.tr; retireCells(tr, st, Fragment.from(view.state.schema.text(text)));
+            view.dispatch(tr); return true;
+          }
+          if (from === to) return false;
           const tr = view.state.tr; const removed = deleteTracked(tr, from, to, st);
           const at = to - removed;
           tr.insertText(text, at);
           tr.setSelection(TextSelection.create(tr.doc, at + text.length));
           view.dispatch(tr); return true;
         },
+        handleDrop(view, ev, slice, moved) {
+          return st.enabled && moved ? dropMoved(view, ev as DragEvent, slice, st) : false;
+        },
         handlePaste(view, _ev, slice) {
-          if (!st.enabled || !(isTextRange(view.state.selection))) return false;
+          if (!st.enabled) return false;
+          if (isInTable(view.state)) {
+            const rows = sliceRows(slice);
+            if (rows?.length) return pasteCells(view, rows, st);
+          }
+          if (view.state.selection instanceof CellSelection) {
+            const tr = view.state.tr; retireCells(tr, st, freshFragment(slice.content));
+            view.dispatch(tr.scrollIntoView().setMeta('paste', true)); return true;
+          }
+          if (!isTextRange(view.state.selection)) return false;
           const tr = view.state.tr; retireSelection(tr, st);
           tr.replaceSelection(new Slice(freshFragment(slice.content), slice.openStart, slice.openEnd));
           view.dispatch(tr.scrollIntoView().setMeta('paste', true).setMeta('uiEvent', 'paste')); return true;
@@ -136,18 +260,23 @@ export const TrackChanges = Extension.create<object, TrackStorage>({
         handleDOMEvents: {
           cut(view, ev) {
             const e = ev as ClipboardEvent; const sel = view.state.selection;
-            if (!st.enabled || sel.empty || !isTextRange(sel) || !e.clipboardData) return false;
+            if (!st.enabled || sel.empty || !(isTextRange(sel) || sel instanceof CellSelection) || !e.clipboardData) return false;
             const { dom, text } = view.serializeForClipboard(sel.content());
             e.clipboardData.clearData();
             e.clipboardData.setData('text/html', dom.innerHTML); e.clipboardData.setData('text/plain', text);
             e.preventDefault();
-            const tr = view.state.tr; deleteTracked(tr, sel.from, sel.to, st);
-            tr.setSelection(TextSelection.near(tr.doc.resolve(tr.mapping.map(sel.from, -1))));
+            const tr = view.state.tr;
+            if (sel instanceof CellSelection) retireCells(tr, st);
+            else { deleteTracked(tr, sel.from, sel.to, st); tr.setSelection(TextSelection.near(tr.doc.resolve(tr.mapping.map(sel.from, -1)))); }
             view.dispatch(tr.setMeta('uiEvent', 'cut')); return true;
           },
         },
         handleKeyDown(view, ev) {
           if (!st.enabled || (ev.key !== 'Backspace' && ev.key !== 'Delete') || ev.ctrlKey || ev.metaKey || ev.altKey) return false;
+          if (view.state.selection instanceof CellSelection) {
+            const tr = view.state.tr; retireCells(tr, st);
+            view.dispatch(tr); ev.preventDefault(); return true;
+          }
           const { from, to, empty, $from } = view.state.selection;
           let a = from, b = to;
           if (empty) {
@@ -169,12 +298,12 @@ export interface Change { id: string; kind: 'ins' | 'del'; author: string; date:
 export function listChanges(doc: PMNode): Change[] {
   const out = new Map<string, Change>();
   doc.descendants((n, pos) => {
-    if (!n.isText) return true;
+    if (!n.isInline) return true;
     for (const m of n.marks) {
       const kind = m.type.name === 'insertion' ? 'ins' : m.type.name === 'deletion' ? 'del' : null; if (!kind) continue;
       const k = kind + m.attrs.id;
       const c = out.get(k) ?? out.set(k, { id: m.attrs.id, kind, author: m.attrs.author, date: m.attrs.date, text: '', ranges: [] }).get(k)!;
-      c.text += n.text; c.ranges.push([pos, pos + n.nodeSize]);
+      c.text += n.isText ? n.text : n.type.name === 'image' ? '[obraz]' : n.type.name === 'footnote' ? '[przypis]' : n.textContent || n.type.spec.leafText?.(n) || ''; c.ranges.push([pos, pos + n.nodeSize]);
     }
     return false;
   });
