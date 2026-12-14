@@ -16,7 +16,7 @@ const NS = {
 };
 const DECL = [
   `xmlns:office="${NS.office}"`, `xmlns:style="${NS.style}"`, `xmlns:text="${NS.text}"`, `xmlns:draw="${NS.draw}"`, `xmlns:fo="${NS.fo}"`,
-  `xmlns:svg="${NS.svg}"`, `xmlns:xlink="${NS.xlink}"`, `xmlns:presentation="${NS.presentation}"`, 'xmlns:dc="http://purl.org/dc/elements/1.1/"',
+  'xmlns:smil="urn:oasis:names:tc:opendocument:xmlns:smil-compatible:1.0"', `xmlns:svg="${NS.svg}"`, `xmlns:xlink="${NS.xlink}"`, `xmlns:presentation="${NS.presentation}"`, 'xmlns:dc="http://purl.org/dc/elements/1.1/"',
   'xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0"',
 ].join(' ');
 
@@ -60,8 +60,9 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
   }).join('');
 
   const pages = deck.slides.map((slide, si) => {
-    const pk = slide.bg ?? '';
-    const ds = pk ? ` draw:style-name="${reg(pageStyles, 'dp', pk, (n) => `<style:style style:name="${n}" style:family="drawing-page"><style:drawing-page-properties draw:background-size="border" draw:fill="solid" draw:fill-color="${hexc(slide.bg)}"/></style:style>`)}"` : '';
+    const pk = (slide.bg ?? '') + '|' + (slide.transition ?? '');
+    const TR = { fade: 'smil:type="fade" smil:subtype="crossfade"', push: 'smil:type="pushWipe" smil:subtype="fromRight"', zoom: 'smil:type="irisWipe" smil:subtype="rectangle"' } as const;
+    const ds = pk !== '|' ? ` draw:style-name="${reg(pageStyles, 'dp', pk, (n) => `<style:style style:name="${n}" style:family="drawing-page"><style:drawing-page-properties${slide.bg ? ` draw:background-size="border" draw:fill="solid" draw:fill-color="${hexc(slide.bg)}"` : ''}${slide.transition ? ` presentation:transition-type="manual" presentation:transition-speed="medium" ${TR[slide.transition]}` : ''}/></style:style>`)}"` : '';
     let z = 0;
     const els = slide.els.map((el) => {
       const pos = `svg:x="${cm(el.x)}" svg:y="${cm(el.y)}" svg:width="${cm(el.w)}" svg:height="${cm(el.h)}" draw:z-index="${z++}"`;
@@ -81,7 +82,8 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       const geo = el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'round-rectangle' : 'rectangle';
       return `<draw:custom-shape draw:style-name="${gs}" ${pos}>${body}<draw:enhanced-geometry draw:type="${geo}" svg:viewBox="0 0 21600 21600"/></draw:custom-shape>`;
     }).join('');
-    return `<draw:page draw:name="Slajd${si + 1}"${ds} draw:master-page-name="Default">${els}</draw:page>`;
+    const notes = slide.notes?.trim() ? `<presentation:notes><draw:page-thumbnail draw:layer="layout" svg:width="14.8cm" svg:height="8.3cm" svg:x="3.1cm" svg:y="2.2cm" draw:page-number="${si + 1}" presentation:class="page"/><draw:frame presentation:class="notes" svg:width="16.8cm" svg:height="11.8cm" svg:x="2.1cm" svg:y="13.4cm"><draw:text-box>${slide.notes.split('\n').map((l) => `<text:p>${spaces(l)}</text:p>`).join('')}</draw:text-box></draw:frame></presentation:notes>` : '';
+    return `<draw:page draw:name="Slajd${si + 1}"${ds} draw:master-page-name="Default">${els}${notes}</draw:page>`;
   });
 
   const bullets = Array.from({ length: 10 }, (_, i) => `<text:list-level-style-bullet text:level="${i + 1}" text:bullet-char="•" text:bullet-relative-size="100%"><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="${(0.9 * (i + 1)).toFixed(2)}cm" fo:text-indent="-0.6cm" fo:margin-left="${(0.9 * (i + 1)).toFixed(2)}cm"/></style:list-level-properties><style:text-properties fo:font-family="Arial"/></text:list-level-style-bullet>`).join('');
@@ -120,7 +122,7 @@ const toPt = (v: string | null): number | null => {
   return m[2] === 'cm' ? (n * 72) / 2.54 : m[2] === 'mm' ? (n * 72) / 25.4 : m[2] === 'in' ? n * 72 : m[2] === 'px' ? n * 0.75 : n;
 };
 
-interface St { family: string; parent?: string; run: Partial<Run>; align?: string; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; anchor?: string; bg?: string }
+interface St { family: string; parent?: string; run: Partial<Run>; align?: string; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom' }
 
 export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
@@ -156,6 +158,10 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       } else if (p.localName === 'drawing-page-properties') {
         const f = A(p, NS.draw, 'fill'); const fc = A(p, NS.draw, 'fill-color');
         if (f === 'solid' && fc && /^#[0-9a-f]{6}$/i.test(fc)) s.bg = fc.toLowerCase();
+        const sm = p.getAttributeNS('urn:oasis:names:tc:opendocument:xmlns:smil-compatible:1.0', 'type') ?? '', ts = A(p, NS.presentation, 'transition-style') ?? '';
+        if (/^fade$/i.test(sm) || /fade/.test(ts)) s.trans = 'fade';
+        else if (/push|slide/i.test(sm) || /move|uncover|roll|stripes|wipe/.test(ts)) s.trans = 'push';
+        else if (/iris|zoom|clock|star|heart|fan|ellipse/i.test(sm) || /open|close|zoom|dissolve/.test(ts)) s.trans = 'zoom';
       }
     }
     // style z content.xml nadpisują te ze styles.xml o tej samej nazwie tylko, gdy brak
@@ -168,7 +174,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   };
   const merged = (name: string | null): St => {
     const r: St = { family: '', run: {} };
-    for (const s of chain(name)) { Object.assign(r.run, s.run); for (const k of ['align', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'anchor', 'bg'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
+    for (const s of chain(name)) { Object.assign(r.run, s.run); for (const k of ['align', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'anchor', 'bg', 'trans'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
     return r;
   };
 
@@ -230,6 +236,13 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     const slide: Slide = { els: [] };
     const ps = merged(A(page, NS.draw, 'style-name'));
     if (ps.bg && !/^#f{6}$/i.test(ps.bg)) slide.bg = ps.bg;
+    if ((ps as any).trans) slide.transition = (ps as any).trans;
+    const nt = kids(page).find((k) => k.namespaceURI === NS.presentation && k.localName === 'notes');
+    if (nt) {
+      const box = Array.from(nt.getElementsByTagNameNS(NS.draw, 'frame')).find((f) => A(f, NS.presentation, 'class') === 'notes') ?? nt;
+      const txt = Array.from(box.getElementsByTagNameNS(NS.text, 'p')).map((p2) => p2.textContent ?? '').join('\n').trim();
+      if (txt) slide.notes = txt;
+    }
     const handle = async (node: Element) => {
       const ln = node.localName;
       if (node.namespaceURI !== NS.draw) return;
