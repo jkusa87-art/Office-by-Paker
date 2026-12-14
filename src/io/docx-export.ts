@@ -1,6 +1,6 @@
 // Eksport JSON-a ProseMirror -> DOCX (biblioteka `docx`, licencja MIT).
 import {
-  AlignmentType, BorderStyle, Document, ExternalHyperlink, FootnoteReferenceRun, Footer, Header, HeadingLevel, ImageRun, LevelFormat,
+  AlignmentType, BorderStyle, CommentRangeEnd, CommentRangeStart, CommentReference, Document, ExternalHyperlink, FootnoteReferenceRun, Footer, Header, HeadingLevel, ImageRun, LevelFormat,
   PageNumber, PageOrientation, Packer, Paragraph, TabStopType, ShadingType, Table, TableCell, TableRow, TextRun, UnderlineType, WidthType,
 } from 'docx';
 import { PageSetup, defaultPage, contentCm, cmToTwip } from './page';
@@ -63,10 +63,21 @@ function runOpts(node: PMNode, extra: Record<string, any> = {}) {
 
 let FN: Record<number, { children: Paragraph[] }> = {};
 let FN_N = 0;
+let CM: { id: number; author: string; date: Date; children: Paragraph[] }[] = [];
+let CM_IDS = new Map<string, number>();
 
 function inline(nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | ImageRun | FootnoteReferenceRun)[] {
-  const out: (TextRun | ExternalHyperlink | ImageRun | FootnoteReferenceRun)[] = [];
+  const out: (TextRun | ExternalHyperlink | ImageRun | FootnoteReferenceRun | CommentRangeStart | CommentRangeEnd)[] = [];
+  let cur: number | null = null;
+  const closeCm = () => { if (cur !== null) { out.push(new CommentRangeEnd(cur)); out.push(new TextRun({ children: [new CommentReference(cur)] })); cur = null; } };
   for (const n of nodes ?? []) {
+    const cm = n.type === 'text' ? n.marks?.find((m) => m.type === 'comment') : undefined;
+    const cid = cm ? (CM_IDS.get(String(cm.attrs?.id)) ?? (() => {
+      const id = CM.length; CM_IDS.set(String(cm.attrs?.id), id);
+      CM.push({ id, author: String(cm.attrs?.author || 'Autor'), date: cm.attrs?.date ? new Date(String(cm.attrs.date)) : new Date(), children: [new Paragraph({ children: [new TextRun({ text: String(cm.attrs?.text ?? '') })] })] });
+      return id;
+    })()) : null;
+    if (cid !== cur) { closeCm(); if (cid !== null) { out.push(new CommentRangeStart(cid)); cur = cid; } }
     if (n.type === 'text') {
       const link = n.marks?.find((m) => m.type === 'link');
       const parts = (n.text ?? '').split('\n');
@@ -93,7 +104,8 @@ function inline(nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | Ima
       else if (n.attrs?.alt) out.push(new TextRun({ text: `[${n.attrs.alt}]` }));
     }
   }
-  return out;
+  closeCm();
+  return out as any;
 }
 
 function imageRun(n: PMNode): ImageRun | null {
@@ -240,7 +252,7 @@ function hfParagraph(text: string, withNum: boolean, numRight: boolean, width: n
 
 export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = defaultPage()): Document {
   CONTENT_WIDTH_DXA = cmToTwip(contentCm(page));
-  FN = {}; FN_N = 0;
+  FN = {}; FN_N = 0; CM = []; CM_IDS = new Map();
   json = expandToc(json);
   const ctx: Ctx = { olCount: 0, numbering: [], inQuote: false };
   let children: Block[] = spaceTables((json.content ?? []).flatMap((n) => block(n, ctx)));
@@ -261,6 +273,7 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
     creator: 'Office by Paker',
     title,
     ...(() => { return Object.keys(FN).length ? { footnotes: FN } : {}; })(),
+    ...(CM.length ? { comments: { children: CM } } : {}),
     numbering: { config: [bullets, ...ctx.numbering] },
     styles: {
       default: { document: { run: { font: 'Calibri', size: 22 }, paragraph: { spacing: { after: 120, line: 276 } } } },

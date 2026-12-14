@@ -60,7 +60,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       <span class="sep"></span>
       ${btn('ul', '• —', 'Lista punktowana')}${btn('ol', '1. —', 'Lista numerowana')}${btn('quote', '❝', 'Cytat')}
       <span class="sep"></span>
-      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
+      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('cmt', '💬', 'Dodaj komentarz do zaznaczenia (Ctrl+Alt+M)')}${btn('cmtpanel', 'Komentarze', 'Pokaż/ukryj panel komentarzy', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
       <span class="tablegroup" id="tablegroup" hidden>
         <span class="sep"></span><span class="lbl">Tabela:</span>
         ${btn('t-row', '+wiersz', 'Dodaj wiersz poniżej', 'txt')}${btn('t-col', '+kolumna', 'Dodaj kolumnę po prawej', 'txt')}
@@ -69,7 +69,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
         ${btn('t-head', 'nagłówek', 'Przełącz wiersz nagłówka', 'txt')}${btn('t-del', 'usuń tabelę', 'Usuń tabelę', 'txt')}
       </span>
     </div>
-    <div class="canvas" id="canvas"><div class="sheet" id="sheet"><div class="pg-hd" id="pghd"></div><div class="pg-ft" id="pgft"></div><div class="fnlist" id="fnlist"></div></div></div>
+    <div class="canvas" id="canvas"><aside class="cmtpanel" id="cmtlist" hidden></aside><div class="sheet" id="sheet"><div class="pg-hd" id="pghd"></div><div class="pg-ft" id="pgft"></div><div class="fnlist" id="fnlist"></div></div></div>
     <div class="statusbar"><span id="stats" class="statlink" title="Liczba słów (Ctrl+Shift+C)"></span><span class="spacer"></span><span id="saved"></span>
       <label>Powiększenie <input type="range" id="zoom" min="50" max="200" step="10" value="100"> <span id="zoomv">100%</span></label></div>
   </div>`;
@@ -198,6 +198,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   on('bold', () => editor.chain().toggleBold().run());
   on('italic', () => editor.chain().toggleItalic().run());
   on('underline', () => editor.chain().toggleUnderline().run());
+  document.addEventListener('keydown', (e) => { if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'm') { e.preventDefault(); addComment(); } });
   on('toc', () => {
     let has = false; editor.state.doc.descendants((n) => { if (n.type.name === 'toc') has = true; });
     if (has) { toast(root, 'Spis treści już jest w dokumencie — odświeża się sam.'); return; }
@@ -210,6 +211,64 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       editor.chain().focus().insertContent({ type: 'footnote', attrs: { text: t } }).run();
     });
   });
+  // ---------- komentarze
+  const cmtMarks = () => {
+    const out: { id: string; from: number; to: number; text: string; author: string; date: string }[] = [];
+    editor.state.doc.descendants((n, pos) => {
+      for (const m of n.marks) if (m.type.name === 'comment') {
+        const ex = out.find((o) => o.id === m.attrs.id && o.to === pos);
+        if (ex) ex.to = pos + n.nodeSize; else out.push({ id: m.attrs.id, from: pos, to: pos + n.nodeSize, text: m.attrs.text, author: m.attrs.author, date: m.attrs.date });
+      }
+    });
+    return out;
+  };
+  const removeComment = (id: string) => {
+    const tr = editor.state.tr; const mt = editor.schema.marks.comment;
+    for (const o of cmtMarks().filter((x) => x.id === id)) tr.removeMark(o.from, o.to, mt);
+    editor.view.dispatch(tr);
+  };
+  let cmtOpen = false;
+  const renderComments = () => {
+    const list = cmtMarks(); const seen = new Set<string>(); const uniq = list.filter((o) => !seen.has(o.id) && seen.add(o.id));
+    const el = $('cmtlist');
+    el.hidden = !(cmtOpen || uniq.length) ? true : !cmtOpen && !uniq.length;
+    if (!cmtOpen && !uniq.length) { el.hidden = true; return; }
+    el.hidden = !cmtOpen;
+    el.innerHTML = `<div class="cmt-h">Komentarze (${uniq.length})</div>` + (uniq.map((o) => `<div class="cmt-i" data-id="${esc(o.id)}"><div class="cmt-a">${esc(o.author || 'Autor')}${o.date ? ' · ' + esc(new Date(o.date).toLocaleDateString('pl-PL')) : ''}</div><div class="cmt-q">„${esc(editor.state.doc.textBetween(o.from, Math.min(o.to, o.from + 60), ' '))}”</div><div class="cmt-t">${esc(o.text)}</div><div class="cmt-b"><button data-a="edit">Edytuj</button><button data-a="del">Usuń</button></div></div>`).join('') || '<div class="cmt-e">Brak komentarzy. Zaznacz tekst i kliknij 💬.</div>');
+  };
+  editor.on('update', renderComments);
+  $('cmtlist').addEventListener('click', (e) => {
+    const t = e.target as HTMLElement; const item = t.closest<HTMLElement>('.cmt-i'); if (!item) return;
+    const id = item.dataset.id!; const o = cmtMarks().find((x) => x.id === id); if (!o) return;
+    const a = t.closest<HTMLElement>('button')?.dataset.a;
+    if (a === 'del') { removeComment(id); return; }
+    if (a === 'edit') { editComment(o); return; }
+    editor.chain().focus().setTextSelection({ from: o.from, to: o.to }).scrollIntoView().run();
+  });
+  function editComment(o: { id: string; from: number; to: number; text: string; author: string; date: string }) {
+    void dialog(root, 'Komentarz (puste = usuń)', [{ label: 'Treść', value: o.text }]).then((r) => {
+      if (r == null) return; const t = r[0].trim();
+      if (!t) { removeComment(o.id); return; }
+      const tr = editor.state.tr; const mt = editor.schema.marks.comment;
+      for (const x of cmtMarks().filter((m) => m.id === o.id)) { tr.removeMark(x.from, x.to, mt); tr.addMark(x.from, x.to, mt.create({ id: o.id, text: t, author: o.author, date: o.date })); }
+      editor.view.dispatch(tr);
+    });
+  }
+  const addComment = () => {
+    const { from, to, empty } = editor.state.selection;
+    if (empty) { toast(root, 'Zaznacz fragment tekstu, który chcesz skomentować.'); return; }
+    let author = ''; try { author = localStorage.getItem('obp.author') ?? ''; } catch { /* brak */ }
+    void dialog(root, 'Nowy komentarz', [{ label: 'Treść komentarza', value: '' }, { label: 'Autor', value: author || 'Autor' }]).then((r) => {
+      const t = r?.[0]?.trim(); if (!t) return;
+      const au = (r![1] ?? '').trim() || 'Autor'; try { localStorage.setItem('obp.author', au); } catch { /* brak */ }
+      const mt = editor.schema.marks.comment;
+      editor.view.dispatch(editor.state.tr.addMark(from, to, mt.create({ id: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), text: t, author: au, date: new Date().toISOString() })));
+      cmtOpen = true; renderComments();
+    });
+  };
+  on('cmt', addComment);
+  on('cmtpanel', () => { cmtOpen = !cmtOpen; renderComments(); });
+  renderComments();
   on('strike', () => editor.chain().toggleStrike().run());
   on('sup', () => editor.chain().toggleSuperscript().run());
   on('sub', () => editor.chain().toggleSubscript().run());
