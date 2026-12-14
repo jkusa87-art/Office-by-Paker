@@ -11,7 +11,7 @@ const PL: Record<string, string> = {
   'SUMA': 'SUM', 'ŚREDNIA': 'AVERAGE', 'ILE.LICZB': 'COUNT', 'ILE.NIEPUSTYCH': 'COUNTA', 'JEŻELI': 'IF',
   'JEŻELI.BŁĄD': 'IFERROR', 'ZAOKR': 'ROUND', 'PIERWIASTEK': 'SQRT', 'DŁ': 'LEN', 'LITERY.WIELKIE': 'UPPER',
   'LITERY.MAŁE': 'LOWER', 'DZIŚ': 'TODAY', 'TERAZ': 'NOW', 'LUB': 'OR', 'ORAZ': 'AND', 'NIE': 'NOT',
-  'SUMA.JEŻELI': 'SUMIF', 'ILE.JEŻELI': 'COUNTIF', 'ZŁĄCZ.TEKSTY': 'CONCATENATE', 'MEDIANA': 'MEDIAN',
+  'SUMA.JEŻELI': 'SUMIF', 'ILE.JEŻELI': 'COUNTIF', 'ZŁĄCZ.TEKSTY': 'CONCATENATE', 'MEDIANA': 'MEDIAN', 'FILTRUJ': 'FILTER', 'SORTUJ': 'SORT', 'UNIKATOWE': 'UNIQUE', 'SEKWENCJA': 'SEQUENCE',
   'WYSZUKAJ.PIONOWO': 'VLOOKUP', 'LEWY': 'LEFT', 'PRAWY': 'RIGHT', 'FRAGMENT.TEKSTU': 'MID',
   'USUŃ.ZBĘDNE.ODSTĘPY': 'TRIM', 'MOD': 'MOD', 'ZAOKR.W.GÓRĘ': 'ROUNDUP', 'ZAOKR.W.DÓŁ': 'ROUNDDOWN',
   'SUMA.ILOCZYNÓW': 'SUMPRODUCT', 'SUMA.WARUNKÓW': 'SUMIFS', 'ILE.WARUNKÓW': 'COUNTIFS', 'ŚREDNIA.WARUNKÓW': 'AVERAGEIFS', 'ŚREDNIA.JEŻELI': 'AVERAGEIF',
@@ -152,7 +152,34 @@ export class Evaluator {
   private memo = new Map<string, Val>();
   private stack = new Set<string>();
   private asts = new Map<string, Node | Err>();
+  private spills = new Map<number, Map<string, Val>>();
+  private building = new Set<number>();
   constructor(private wb: Workbook) {}
+
+  /** Wyniki tablicowe (FILTER/SORT/UNIQUE/SEQUENCE) rozlewane na sąsiednie puste komórki. */
+  private spillOf(si: number): Map<string, Val> {
+    let m = this.spills.get(si);
+    if (m) return m;
+    m = new Map(); this.spills.set(si, m); this.building.add(si);
+    const sh = this.wb.sheets[si];
+    for (const k of Object.keys(sh.cells)) {
+      const cell = sh.cells[k];
+      if (cell.f === undefined || !/^\s*(FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA)\s*\(/i.test(cell.f)) continue;
+      const [r0, c0] = k.split(',').map(Number);
+      try {
+        const ast = parseFormula(cell.f);
+        const out = this.ev(ast, si);
+        if (!Array.isArray(out)) continue;
+        out.forEach((row, i) => row.forEach((v, j) => {
+          if (i === 0 && j === 0) return;
+          const kk = `${r0 + i},${c0 + j}`;
+          if (!sh.cells[kk] || (sh.cells[kk].v === undefined && sh.cells[kk].f === undefined)) m!.set(kk, v);
+        }));
+      } catch { /* pomiń */ }
+    }
+    this.building.delete(si);
+    return m;
+  }
 
   private sheetIdx(name: string | undefined, cur: number): number {
     if (!name) return cur;
@@ -165,7 +192,7 @@ export class Evaluator {
     if (this.memo.has(k)) return this.memo.get(k)!;
     const cell = getCell(this.wb.sheets[si], r, c);
     let v: Val;
-    if (!cell) v = null;
+    if (!cell || (cell.f === undefined && cell.v === undefined)) v = this.building.has(si) ? null : (this.spillOf(si).get(`${r},${c}`) ?? null);
     else if (cell.f !== undefined) {
       if (this.stack.has(k)) return new Err('#CYKL!');
       this.stack.add(k);
@@ -190,6 +217,7 @@ export class Evaluator {
   private ev(n: Node, si: number): Val | Val[][] {
     switch (n.t) {
       case 'num': case 'str': case 'bool': return n.v;
+      case 'val' as never: return (n as unknown as { v: Val }).v;
       case 'ref': {
         const s = this.sheetIdx(n.sheet, si);
         if (s < 0) return new Err('#ADR!');
@@ -209,7 +237,14 @@ export class Evaluator {
       case 'un': { const a = this.num(this.ev(n.a, si)); return isErr(a) ? a : -a; }
       case 'pct': { const a = this.num(this.ev(n.a, si)); return isErr(a) ? a : a / 100; }
       case 'bin': {
-        const a = this.scalar(this.ev(n.a, si)), b = this.scalar(this.ev(n.b, si));
+        const ra = this.ev(n.a, si), rb = this.ev(n.b, si);
+        if ((Array.isArray(ra) && (ra.length > 1 || ra[0].length > 1)) || (Array.isArray(rb) && (rb.length > 1 || rb[0].length > 1))) {
+          const A = Array.isArray(ra) ? ra : [[ra]], B = Array.isArray(rb) ? rb : [[rb]];
+          const R = Math.max(A.length, B.length), C = Math.max(A[0].length, B[0].length);
+          const at = (M: Val[][], i: number, j: number) => M[M.length === 1 ? 0 : i]?.[M[0].length === 1 ? 0 : j] ?? null;
+          return Array.from({ length: R }, (_, i) => Array.from({ length: C }, (_, j) => this.scalar(this.ev({ t: 'bin', op: n.op, a: { t: 'val', v: at(A, i, j) }, b: { t: 'val', v: at(B, i, j) } } as unknown as Node, si))));
+        }
+        const a = this.scalar(ra), b = this.scalar(rb);
         if (isErr(a)) return a;
         if (isErr(b)) return b;
         if (n.op === '&') return this.str(a) + this.str(b);
@@ -488,6 +523,30 @@ export class Evaluator {
         if (type === 0) { const i = t.findIndex((v) => criterion(key)(v)); return i < 0 ? new Err('#N/D!') : i + 1; }
         let at = -1; for (let i = 0; i < t.length; i++) { const v = t[i]; if (typeof v !== typeof key) continue; if (type > 0 ? (v as number) <= (key as number) : (v as number) >= (key as number)) at = i; else if (type > 0) break; }
         return at < 0 ? new Err('#N/D!') : at + 1;
+      }
+      case 'SEQUENCE': {
+        const R = n(0, 1), C = n(1, 1), st = n(2, 1), sp = n(3, 1); const e = bad(R, C, st, sp); if (e) return e;
+        if (typeof R !== 'number' || typeof C !== 'number' || typeof st !== 'number' || typeof sp !== 'number') return new Err('#WARTOŚĆ!');
+        if (R < 1 || C < 1) return new Err('#WARTOŚĆ!');
+        return Array.from({ length: R }, (_, i) => Array.from({ length: C }, (_, j) => st + (i * C + j) * sp));
+      }
+      case 'UNIQUE': {
+        const a = rng(0); const seen = new Set<string>(); const out: Val[][] = [];
+        for (const row of a) { const k = JSON.stringify(row); if (!seen.has(k)) { seen.add(k); out.push(row); } }
+        return out;
+      }
+      case 'FILTER': {
+        const a = rng(0), inc = rng(1); const byRow = inc.length === a.length || inc[0].length !== a[0].length;
+        let out: Val[][];
+        if (byRow) { const f = inc.flat(); out = a.filter((_, i) => f[i] !== 0 && f[i] !== false && f[i] !== null && f[i] !== ''); }
+        else { const f = inc[0]; const cols = f.map((x, j) => (x !== 0 && x !== false && x !== null && x !== '' ? j : -1)).filter((j) => j >= 0); out = a.map((row) => cols.map((j) => row[j])); }
+        if (!out.length || !out[0].length) return args[2] ? this.scalar(this.ev(args[2], si)) : new Err('#N/D!');
+        return out;
+      }
+      case 'SORT': {
+        const a = rng(0); const col = (n(1, 1) as number) - 1; const desc = (n(2, 1) as number) === -1;
+        const cmp = (x: Val, y: Val) => (typeof x === 'number' && typeof y === 'number' ? x - y : String(x ?? '').localeCompare(String(y ?? ''), 'pl'));
+        return [...a].sort((r1, r2) => (desc ? -1 : 1) * cmp(r1[col], r2[col]));
       }
       case 'XLOOKUP': {
         const key = arg(0); const look = rng(1).flat(); const ret = rng(2);

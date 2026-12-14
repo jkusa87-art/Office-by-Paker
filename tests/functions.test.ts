@@ -92,3 +92,20 @@ describe('tabela przestawna', () => {
     expect(buildPivot(d, { rowField: 0, colField: null, valField: 2, fn: 'count' })[2][1]).toBe(3);
   });
 });
+
+describe('tablice rozlewane', () => {
+  it('SORT/FILTER/UNIQUE/SEQUENCE', () => {
+    const wb = newWorkbook(); const sh = wb.sheets[0];
+    [[3, 'a'], [1, 'b'], [3, 'c'], [2, 'd']].forEach(([n, t], i) => { setCell(sh, i, 0, { v: n as number }); setCell(sh, i, 1, { v: t as string }); });
+    setCell(sh, 0, 3, { f: 'SORT(A1:B4)' });
+    setCell(sh, 0, 5, { f: 'UNIQUE(A1:A4)' });
+    setCell(sh, 0, 6, { f: 'FILTER(A1:B4;A1:A4>2)' });
+    setCell(sh, 0, 9, { f: 'SEQUENCE(2;2)' });
+    const ev = new Evaluator(wb);
+    expect([0, 1, 2, 3].map((r) => ev.value(0, r, 3))).toEqual([1, 2, 3, 3]);
+    expect(ev.value(0, 3, 4)).toBe('c');
+    expect([0, 1, 2].map((r) => ev.value(0, r, 5))).toEqual([3, 1, 2]);
+    expect([ev.value(0, 0, 7), ev.value(0, 1, 7)]).toEqual(['a', 'c']);
+    expect(ev.value(0, 1, 10)).toBe(4);
+  });
+});
