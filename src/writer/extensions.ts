@@ -1,0 +1,17 @@
+import StarterKit from '@tiptap/starter-kit';
+import { TextStyleKit } from '@tiptap/extension-text-style';
+import TextAlign from '@tiptap/extension-text-align';
+import Highlight from '@tiptap/extension-highlight';
+import Image from '@tiptap/extension-image';
+import { TableKit } from '@tiptap/extension-table';
+
+export function createExtensions() {
+  return [
+    StarterKit.configure({ link: { openOnClick: false, autolink: true } }),
+    TextStyleKit,
+    TextAlign.configure({ types: ['heading', 'paragraph'] }),
+    Highlight.configure({ multicolor: true }),
+    Image.configure({ inline: true, allowBase64: true }),
+    TableKit.configure({ table: { resizable: false } }),
+  ];
+}

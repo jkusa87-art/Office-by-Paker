@@ -1,0 +1,57 @@
+// Ekran startowy pakietu: wybór edytora albo otwarcie pliku (edytor dobierany po rozszerzeniu).
+const APPS = [
+  { id: 'dokumenty', name: 'Dokumenty', tag: 'pisz i formatuj', color: '#2b6cb0', icon: 'writer', ready: true, exts: ['docx', 'odt', 'txt', 'html', 'htm', 'md'], desc: 'Edytor tekstu: DOCX, ODT, TXT, HTML' },
+  { id: 'tabele', name: 'Tabele', tag: 'policzy wszystko', color: '#2f855a', icon: 'calc', ready: true, exts: ['xlsx', 'ods', 'csv'], desc: 'Arkusze: XLSX, ODS, CSV' },
+  { id: 'prezentacje', name: 'Prezentacje', tag: 'pokaże wszystko', color: '#dd6b20', icon: 'impress', ready: true, exts: ['pptx', 'odp'], desc: 'Slajdy: PPTX, ODP' },
+];
+
+export function mountLauncher(root: HTMLElement, open: (file: File | null, target: string) => void) {
+  root.innerHTML = `
+  <div class="launcher">
+    <header>
+      <h1>Office by Paker</h1>
+      <p>Pakiet biurowy zgodny z Microsoft Office i LibreOffice</p>
+    </header>
+    <div class="tiles">
+      ${APPS.map((a) => `
+        <button class="tile ${a.ready ? '' : 'soon'}" data-app="${a.id}" style="--c:${a.color}">
+          <img class="ico" src="icons/office_${a.icon}_128x128.png" alt="" width="72" height="72">
+          <strong>${a.name} by Paker</strong>
+          <em>${a.tag}</em>
+          <small>${a.desc}</small>
+          ${a.ready ? '' : '<span class="badge">wkrótce</span>'}
+        </button>`).join('')}
+    </div>
+    <div class="openrow">
+      <button id="openfile" class="btn primary">Otwórz plik…</button>
+      <span class="hint">albo przeciągnij tu plik (DOCX, ODT, XLSX, ODS, PPTX, ODP) – otwiera się lokalnie, nic nie jest wysyłane</span>
+    </div>
+    <p class="msg" id="msg"></p>
+    <input type="file" id="fileinput" hidden accept=".docx,.odt,.txt,.html,.htm,.md,.xlsx,.ods,.csv,.pptx,.odp">
+  </div>`;
+
+  const msg = root.querySelector<HTMLElement>('#msg')!;
+  const input = root.querySelector<HTMLInputElement>('#fileinput')!;
+  const handle = (file: File) => {
+    const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+    const app = APPS.find((a) => a.exts.includes(ext));
+    if (!app) { msg.textContent = `Nieobsługiwany format: .${ext}`; return; }
+    if (!app.ready) { msg.textContent = `${app.name} będą dostępne wkrótce – plik .${ext} otworzy się tam.`; return; }
+    open(file, app.id);
+  };
+  root.querySelectorAll<HTMLButtonElement>('.tile').forEach((t) =>
+    t.addEventListener('click', () => {
+      const app = APPS.find((a) => a.id === t.dataset.app)!;
+      if (!app.ready) { msg.textContent = `${app.name} będą dostępne wkrótce.`; return; }
+      open(null, app.id);
+    }),
+  );
+  root.querySelector('#openfile')!.addEventListener('click', () => input.click());
+  input.addEventListener('change', () => { if (input.files?.[0]) handle(input.files[0]); });
+  root.addEventListener('dragover', (e) => e.preventDefault());
+  root.addEventListener('drop', (e) => {
+    e.preventDefault();
+    const f = (e as DragEvent).dataTransfer?.files?.[0];
+    if (f) handle(f);
+  });
+}

@@ -1,0 +1,63 @@
+// Model danych arkusza i pomocnicze funkcje adresowania komórek.
+export interface Style {
+  b?: boolean; i?: boolean; u?: boolean;
+  color?: string; bg?: string; align?: 'left' | 'center' | 'right'; fmt?: string;
+}
+export interface Cell { v?: number | string | boolean; f?: string; s?: Style }
+export interface Merge { r1: number; c1: number; r2: number; c2: number }
+export interface Sheet {
+  name: string;
+  cells: Record<string, Cell>; // klucz "r,c" (0-based)
+  colW: Record<number, number>; // szerokości kolumn w px
+  merges: Merge[];
+}
+export interface Workbook { sheets: Sheet[] }
+
+export const key = (r: number, c: number) => `${r},${c}`;
+export const newSheet = (name: string): Sheet => ({ name, cells: {}, colW: {}, merges: [] });
+export const newWorkbook = (): Workbook => ({ sheets: [newSheet('Arkusz1')] });
+
+export function colName(c: number): string {
+  let s = '';
+  for (let n = c + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
+  return s;
+}
+export function colIndex(name: string): number {
+  let n = 0;
+  for (const ch of name.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n - 1;
+}
+export const addr = (r: number, c: number) => `${colName(c)}${r + 1}`;
+export function parseAddr(a: string): { r: number; c: number } | null {
+  const m = /^\$?([A-Za-z]{1,3})\$?(\d+)$/.exec(a.trim());
+  return m ? { c: colIndex(m[1]), r: parseInt(m[2], 10) - 1 } : null;
+}
+
+export function getCell(sh: Sheet, r: number, c: number): Cell | undefined { return sh.cells[key(r, c)]; }
+export function setCell(sh: Sheet, r: number, c: number, cell: Cell | undefined) {
+  if (!cell || (cell.v === undefined && cell.f === undefined && !cell.s)) delete sh.cells[key(r, c)];
+  else sh.cells[key(r, c)] = cell;
+}
+export function usedRange(sh: Sheet): { rows: number; cols: number } {
+  let rows = 0, cols = 0;
+  for (const k of Object.keys(sh.cells)) {
+    const [r, c] = k.split(',').map(Number);
+    if (r + 1 > rows) rows = r + 1;
+    if (c + 1 > cols) cols = c + 1;
+  }
+  return { rows, cols };
+}
+
+/** Tekst wpisany przez użytkownika -> komórka (liczba, wartość logiczna, formuła, tekst). */
+export function parseInput(text: string, prev?: Cell): Cell | undefined {
+  const s = prev?.s;
+  if (text === '') return s ? { s } : undefined;
+  if (text.startsWith('=') && text.length > 1) return { f: text.slice(1), s };
+  const t = text.trim();
+  if (/^[+-]?(\d+([.,]\d*)?|[.,]\d+)(e[+-]?\d+)?$/i.test(t)) return { v: parseFloat(t.replace(',', '.')), s };
+  const pct = /^([+-]?\d+([.,]\d+)?)\s*%$/.exec(t);
+  if (pct) return { v: parseFloat(pct[1].replace(',', '.')) / 100, s: { ...s, fmt: s?.fmt ?? '0%' } };
+  if (/^(true|prawda)$/i.test(t)) return { v: true, s };
+  if (/^(false|fałsz)$/i.test(t)) return { v: false, s };
+  return { v: text, s };
+}

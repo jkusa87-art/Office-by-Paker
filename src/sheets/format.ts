@@ -1,0 +1,79 @@
+// Formatowanie wartości komórek wg kodów w stylu Excela (ogólny, 0,00, #,##0, 0%, daty, teksty w cudzysłowie).
+import { Err, Val, isErr } from './formula';
+
+export interface Fmt {
+  kind: 'general' | 'num' | 'date';
+  dec: number; thousands: boolean; pct: boolean; prefix: string; suffix: string; date: string;
+}
+
+export function parseFmt(code: string | undefined): Fmt {
+  const base: Fmt = { kind: 'general', dec: 0, thousands: false, pct: false, prefix: '', suffix: '', date: '' };
+  if (!code || /^general$/i.test(code) || code === '@') return base;
+  // wytnij cytowane teksty
+  const plain = code.replace(/"([^"]*)"|\\(.)/g, '\u0001').replace(/\[[^\]]*\]/g, '');
+  if (/[dmyhs]/i.test(plain.replace(/\u0001/g, '')) && !/[0#]/.test(plain)) {
+    return { ...base, kind: 'date', date: code.replace(/\[[^\]]*\]/g, '') };
+  }
+  const m = /^([^0#]*)([0#][0#,]*)(?:\.([0#]+))?([^0#]*)$/.exec(plain);
+  if (!m) return base;
+  const first = code.search(/[0#]/);
+  const lastNum = Math.max(code.lastIndexOf('0'), code.lastIndexOf('#'));
+  const strip = (s: string) => s.replace(/"([^"]*)"/g, '$1').replace(/\\(.)/g, '$1').replace(/\[[^\]]*\]/g, '').replace(/%/g, '');
+  return {
+    kind: 'num', dec: (m[3] ?? '').length, thousands: m[2].includes(','), pct: code.includes('%'),
+    prefix: strip(code.slice(0, first)), suffix: strip(code.slice(lastNum + 1)), date: '',
+  };
+}
+
+const pad = (n: number, w = 2) => String(n).padStart(w, '0');
+export function serialToDate(n: number): Date { return new Date(Math.round((n - 25569) * 86400000)); }
+export function dateToSerial(d: Date): number { return d.getTime() / 86400000 + 25569; }
+
+function fmtDate(v: number, code: string): string {
+  const d = serialToDate(v);
+  const Y = d.getUTCFullYear(), M = d.getUTCMonth() + 1, D = d.getUTCDate(), h = d.getUTCHours(), mi = d.getUTCMinutes(), s = d.getUTCSeconds();
+  return code.replace(/"([^"]*)"|yyyy|yy|mm|m|dd|d|hh|h|ss|s/gi, (tok: string, lit: string | undefined, off: number, whole: string) => {
+    if (lit !== undefined) return lit;
+    const t = tok.toLowerCase();
+    switch (t) {
+      case 'yyyy': return String(Y);
+      case 'yy': return pad(Y % 100);
+      case 'dd': return pad(D);
+      case 'd': return String(D);
+      case 'hh': return pad(h);
+      case 'h': return String(h);
+      case 'ss': return pad(s);
+      case 's': return String(s);
+      default: { // m / mm: minuty tuż obok ':' w pobliżu godzin, w innym wypadku miesiąc
+        const isMin = whole[off - 1] === ':' || whole[off + tok.length] === ':';
+        const v = isMin ? mi : M;
+        return t === 'mm' ? pad(v) : String(v);
+      }
+    }
+  });
+}
+
+function general(n: number): string {
+  if (!Number.isFinite(n)) return '#LICZBA!';
+  if (n === 0) return '0';
+  const abs = Math.abs(n);
+  if (abs >= 1e11 || abs < 1e-9) return n.toExponential(5).replace(/\.?0+e/, 'E').replace('e', 'E').replace('.', ',');
+  return String(parseFloat(n.toPrecision(10))).replace('.', ',');
+}
+
+export function formatValue(v: Val, code?: string): string {
+  if (v === null || v === undefined) return '';
+  if (isErr(v)) return (v as Err).code;
+  if (typeof v === 'boolean') return v ? 'PRAWDA' : 'FAŁSZ';
+  if (typeof v === 'string') return v;
+  const f = parseFmt(code);
+  if (f.kind === 'general') return general(v);
+  if (f.kind === 'date') return fmtDate(v, f.date);
+  let x = f.pct ? v * 100 : v;
+  const neg = x < 0;
+  x = Math.abs(x);
+  let s = x.toFixed(f.dec);
+  if (f.thousands) { const [i, d] = s.split('.'); s = i.replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + (d ? '.' + d : ''); }
+  s = s.replace('.', ',');
+  return (neg && Number(x.toFixed(f.dec)) !== 0 ? '-' : '') + f.prefix + s + (f.pct ? '%' : '') + f.suffix;
+}

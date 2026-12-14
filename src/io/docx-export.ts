@@ -1,0 +1,256 @@
+// Eksport JSON-a ProseMirror -> DOCX (biblioteka `docx`, licencja MIT).
+import {
+  AlignmentType, BorderStyle, Document, ExternalHyperlink, HeadingLevel, ImageRun, LevelFormat,
+  Packer, Paragraph, ShadingType, Table, TableCell, TableRow, TextRun, UnderlineType, WidthType,
+} from 'docx';
+import { PMNode, colorToHex, dataUriToBytes, imageSize, sizeToPt } from './util';
+
+type Block = Paragraph | Table;
+const CONTENT_WIDTH_DXA = 9026; // A4 przy marginesach 2,54 cm
+const MAX_IMG_PX = 600;
+
+const HEADINGS = [
+  HeadingLevel.HEADING_1, HeadingLevel.HEADING_2, HeadingLevel.HEADING_3,
+  HeadingLevel.HEADING_4, HeadingLevel.HEADING_5, HeadingLevel.HEADING_6,
+];
+
+interface Ctx {
+  olCount: number;
+  numbering: any[];
+  inQuote: boolean;
+}
+
+function alignOf(attrs?: Record<string, any>) {
+  switch (attrs?.textAlign) {
+    case 'center': return AlignmentType.CENTER;
+    case 'right': return AlignmentType.RIGHT;
+    case 'justify': return AlignmentType.JUSTIFIED;
+    default: return undefined;
+  }
+}
+
+function runOpts(node: PMNode, extra: Record<string, any> = {}) {
+  const o: Record<string, any> = { text: node.text ?? '', ...extra };
+  for (const m of node.marks ?? []) {
+    switch (m.type) {
+      case 'bold': o.bold = true; break;
+      case 'italic': o.italics = true; break;
+      case 'underline': o.underline = { type: UnderlineType.SINGLE }; break;
+      case 'strike': o.strike = true; break;
+      case 'code': o.font = 'Courier New'; break;
+      case 'highlight': {
+        const c = colorToHex(m.attrs?.color) ?? 'FFFF00';
+        o.shading = { type: ShadingType.CLEAR, fill: c, color: 'auto' };
+        break;
+      }
+      case 'textStyle': {
+        const c = colorToHex(m.attrs?.color);
+        if (c) o.color = c;
+        const pt = sizeToPt(m.attrs?.fontSize);
+        if (pt) o.size = Math.round(pt * 2);
+        const ff = m.attrs?.fontFamily as string | undefined;
+        if (ff) o.font = ff.split(',')[0].replace(/["']/g, '').trim();
+        break;
+      }
+      default: break;
+    }
+  }
+  return o;
+}
+
+function inline(nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | ImageRun)[] {
+  const out: (TextRun | ExternalHyperlink | ImageRun)[] = [];
+  for (const n of nodes ?? []) {
+    if (n.type === 'text') {
+      const link = n.marks?.find((m) => m.type === 'link');
+      const parts = (n.text ?? '').split('\n');
+      parts.forEach((part, idx) => {
+        const opts = runOpts({ ...n, text: part }, idx > 0 ? { break: 1 } : {});
+        if (link?.attrs?.href) {
+          out.push(new ExternalHyperlink({
+            link: link.attrs.href,
+            children: [new TextRun({ ...opts, color: opts.color ?? '0563C1', underline: opts.underline ?? { type: UnderlineType.SINGLE } })],
+          }));
+        } else {
+          out.push(new TextRun(opts as any));
+        }
+      });
+    } else if (n.type === 'hardBreak') {
+      out.push(new TextRun({ break: 1 }));
+    } else if (n.type === 'image') {
+      const img = imageRun(n);
+      if (img) out.push(img);
+      else if (n.attrs?.alt) out.push(new TextRun({ text: `[${n.attrs.alt}]` }));
+    }
+  }
+  return out;
+}
+
+function imageRun(n: PMNode): ImageRun | null {
+  const src = n.attrs?.src as string | undefined;
+  if (!src) return null;
+  const d = dataUriToBytes(src);
+  if (!d) return null;
+  const type = d.mime === 'image/png' ? 'png' : d.mime === 'image/jpeg' ? 'jpg' : d.mime === 'image/gif' ? 'gif' : d.mime === 'image/bmp' ? 'bmp' : null;
+  if (!type) return null;
+  const nat = imageSize(d.bytes) ?? { w: 300, h: 200 };
+  let w = Number(n.attrs?.width) || nat.w;
+  let h = Number(n.attrs?.height) || (Number(n.attrs?.width) ? Math.round((Number(n.attrs!.width) * nat.h) / nat.w) : nat.h);
+  if (w > MAX_IMG_PX) { h = Math.round((h * MAX_IMG_PX) / w); w = MAX_IMG_PX; }
+  return new ImageRun({ type, data: d.bytes, transformation: { width: w, height: h }, altText: { name: 'obraz', description: n.attrs?.alt ?? '', title: n.attrs?.title ?? '' } } as any);
+}
+
+function paragraph(node: PMNode, ctx: Ctx, extra: Record<string, any> = {}): Paragraph {
+  const base: Record<string, any> = { children: inline(node.content), alignment: alignOf(node.attrs), ...extra };
+  if (ctx.inQuote && !base.style) base.style = 'Quote';
+  return new Paragraph(base as any);
+}
+
+function listBlocks(node: PMNode, ctx: Ctx, level: number, ref: string | null): Block[] {
+  const ordered = node.type === 'orderedList';
+  const reference = ordered ? (ref ?? `ol-${++ctx.olCount}`) : 'bullets';
+  if (ordered && !ref) {
+    ctx.numbering.push({
+      reference,
+      levels: Array.from({ length: 9 }, (_, i) => ({
+        level: i,
+        format: [LevelFormat.DECIMAL, LevelFormat.LOWER_LETTER, LevelFormat.LOWER_ROMAN][i % 3],
+        text: `%${i + 1}.`,
+        alignment: AlignmentType.LEFT,
+        style: { paragraph: { indent: { left: 720 * (i + 1), hanging: 360 } } },
+      })),
+    });
+  }
+  const out: Block[] = [];
+  for (const item of node.content ?? []) {
+    for (const child of item.content ?? []) {
+      if (child.type === 'bulletList' || child.type === 'orderedList') {
+        out.push(...listBlocks(child, ctx, Math.min(level + 1, 8), null));
+      } else if (child.type === 'paragraph') {
+        out.push(paragraph(child, ctx, { numbering: { reference, level } }));
+      } else {
+        out.push(...block(child, ctx));
+      }
+    }
+  }
+  return out;
+}
+
+function tableBlock(node: PMNode, ctx: Ctx): Table {
+  const rowsN = node.content ?? [];
+  const cols = Math.max(1, (rowsN[0]?.content ?? []).reduce((s, c) => s + (Number(c.attrs?.colspan) || 1), 0));
+  const colW = Math.floor(CONTENT_WIDTH_DXA / cols);
+  const border = { style: BorderStyle.SINGLE, size: 4, color: '999999' };
+  const borders = { top: border, bottom: border, left: border, right: border };
+  const rows = rowsN.map(
+    (tr) =>
+      new TableRow({
+        tableHeader: (tr.content ?? []).every((c) => c.type === 'tableHeader') && (tr.content ?? []).length > 0,
+        children: (tr.content ?? []).map((tc) => {
+          const colspan = Number(tc.attrs?.colspan) || 1;
+          const rowspan = Number(tc.attrs?.rowspan) || 1;
+          let children = spaceTables((tc.content ?? []).flatMap((b) => block(b, ctx)));
+          if (!children.length) children = [new Paragraph({})];
+          return new TableCell({
+            children,
+            columnSpan: colspan > 1 ? colspan : undefined,
+            rowSpan: rowspan > 1 ? rowspan : undefined,
+            width: { size: colW * colspan, type: WidthType.DXA },
+            borders,
+            shading: tc.type === 'tableHeader' ? { type: ShadingType.CLEAR, fill: 'EEEEEE', color: 'auto' } : undefined,
+            margins: { top: 60, bottom: 60, left: 100, right: 100 },
+          });
+        }),
+      }),
+  );
+  return new Table({
+    rows,
+    width: { size: CONTENT_WIDTH_DXA, type: WidthType.DXA },
+    columnWidths: Array.from({ length: cols }, () => colW),
+  });
+}
+
+// Word wymaga akapitu na końcu komórki/dokumentu i między sąsiednimi tabelami.
+function spaceTables(blocks: Block[]): Block[] {
+  const out: Block[] = [];
+  blocks.forEach((b, i) => {
+    out.push(b);
+    if (b instanceof Table && (i === blocks.length - 1 || blocks[i + 1] instanceof Table)) out.push(new Paragraph({}));
+  });
+  return out;
+}
+
+function block(node: PMNode, ctx: Ctx): Block[] {
+  switch (node.type) {
+    case 'paragraph': return [paragraph(node, ctx)];
+    case 'heading': {
+      const lvl = Math.min(Math.max(Number(node.attrs?.level) || 1, 1), 6);
+      return [paragraph(node, ctx, { heading: HEADINGS[lvl - 1] })];
+    }
+    case 'bulletList': case 'orderedList': return listBlocks(node, ctx, 0, null);
+    case 'blockquote': {
+      const prev = ctx.inQuote;
+      ctx.inQuote = true;
+      const r = (node.content ?? []).flatMap((c) => block(c, ctx));
+      ctx.inQuote = prev;
+      return r;
+    }
+    case 'codeBlock': {
+      const text = (node.content ?? []).map((c) => c.text ?? '').join('');
+      return text.split('\n').map(
+        (line) =>
+          new Paragraph({
+            children: [new TextRun({ text: line, font: 'Courier New', size: 20 })],
+            shading: { type: ShadingType.CLEAR, fill: 'F2F2F2', color: 'auto' },
+          }),
+      );
+    }
+    case 'horizontalRule':
+      return [new Paragraph({ border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: '999999', space: 1 } } })];
+    case 'table': return [tableBlock(node, ctx)];
+    case 'image': return [new Paragraph({ children: inline([node]), alignment: alignOf(node.attrs) })];
+    default:
+      return (node.content ?? []).flatMap((c) => block(c, ctx));
+  }
+}
+
+export function buildDocx(json: PMNode, title = 'Dokument'): Document {
+  const ctx: Ctx = { olCount: 0, numbering: [], inQuote: false };
+  let children: Block[] = spaceTables((json.content ?? []).flatMap((n) => block(n, ctx)));
+  if (!children.length) children = [new Paragraph({})];
+  const bullets = {
+    reference: 'bullets',
+    levels: Array.from({ length: 9 }, (_, i) => ({
+      level: i, format: LevelFormat.BULLET, text: ['•', '◦', '▪'][i % 3], alignment: AlignmentType.LEFT,
+      style: { paragraph: { indent: { left: 720 * (i + 1), hanging: 360 } } },
+    })),
+  };
+  const heading = (n: number, size: number, before = 240) => ({
+    id: `Heading${n}`, name: `heading ${n}`, basedOn: 'Normal', next: 'Normal', quickFormat: true,
+    run: { size, bold: true, font: 'Calibri' },
+    paragraph: { spacing: { before, after: 120 }, keepNext: true, outlineLevel: n - 1 },
+  });
+  return new Document({
+    creator: 'Office by Paker',
+    title,
+    numbering: { config: [bullets, ...ctx.numbering] },
+    styles: {
+      default: { document: { run: { font: 'Calibri', size: 22 }, paragraph: { spacing: { after: 120, line: 276 } } } },
+      paragraphStyles: [
+        { id: 'Quote', name: 'Quote', basedOn: 'Normal', next: 'Normal', quickFormat: true,
+          paragraph: { indent: { left: 720 }, border: { left: { style: BorderStyle.SINGLE, size: 12, color: 'AAAAAA', space: 8 } } } },
+        heading(1, 40, 360), heading(2, 32), heading(3, 28), heading(4, 24), heading(5, 22), heading(6, 22)],
+    },
+    sections: [
+      {
+        properties: { page: { size: { width: 11906, height: 16838 }, margin: { top: 1440, bottom: 1440, left: 1440, right: 1440 } } },
+        children,
+      },
+    ],
+  });
+}
+
+export async function exportDocx(json: PMNode, title?: string): Promise<Uint8Array> {
+  const buf = await Packer.toArrayBuffer(buildDocx(json, title));
+  return new Uint8Array(buf);
+}
