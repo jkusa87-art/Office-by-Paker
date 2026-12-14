@@ -1,7 +1,7 @@
 // Edytor Prezentacje: miniatury, scena 960x540, obiekty (tekst, kształty, obrazy), pokaz slajdów.
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
-import { Deck, El, ElType, Para, Run, Slide, blankSlide, contentSlide, newDeck, newId, titleSlide } from './model';
+import { Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, pictureSlide, sectionSlide, titleSlide, twoColSlide } from './model';
 import { esc } from '../io/util';
 import { mountAiPanel } from '../ai/panel';
 import { extractSlides } from '../ai/core';
@@ -138,7 +138,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     </div>
     <div class="toolbar">
       <button class="tb" id="undo" title="Cofnij (Ctrl+Z)">↶</button><button class="tb" id="redo" title="Ponów (Ctrl+Y)">↷</button><span class="sep"></span>
-      <select id="layout" title="Nowy slajd"><option value="">＋ Nowy slajd…</option><option value="content">Tytuł i punkty</option><option value="title">Tytułowy</option><option value="blank">Pusty</option></select>
+      <select id="layout" title="Nowy slajd"><option value="">＋ Nowy slajd…</option><option value="content">Tytuł i punkty</option><option value="title">Tytułowy</option><option value="two">Dwie kolumny</option><option value="picture">Obraz i opis</option><option value="section">Nagłówek sekcji</option><option value="blank">Pusty</option></select>
+      <select id="theme" title="Motyw (kolory całej prezentacji)"><option value="">🎨 Motyw…</option>${THEMES.map((t) => `<option value="${t.id}">${t.name}</option>`).join('')}</select>
       <button class="tb txt" id="sl-dup" title="Duplikuj slajd">⧉ slajd</button><button class="tb txt" id="sl-del" title="Usuń slajd">✕ slajd</button>
       <button class="tb txt" id="sl-up" title="Przesuń slajd w górę">▲</button><button class="tb txt" id="sl-down" title="Przesuń slajd w dół">▼</button>
       <label class="tb colorbtn" title="Tło slajdu">▭<input type="color" id="bg" value="#ffffff"></label>
@@ -352,7 +353,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   $<HTMLSelectElement>('layout').addEventListener('change', (ev) => {
     const s = ev.target as HTMLSelectElement; const v = s.value; s.value = '';
     if (!v) return;
-    act(() => { deck.slides.splice(cur + 1, 0, v === 'title' ? titleSlide() : v === 'blank' ? blankSlide() : contentSlide()); cur++; sel = null; });
+    act(() => { const ns = v === 'title' ? titleSlide() : v === 'blank' ? blankSlide() : v === 'two' ? twoColSlide() : v === 'picture' ? pictureSlide() : v === 'section' ? sectionSlide() : contentSlide(); const th = deck.slides[cur]?.bg ? THEMES.find((t) => t.bg === deck.slides[cur].bg) : undefined; deck.slides.splice(cur + 1, 0, ns); if (th) applyTheme({ ...deck, slides: [ns] }, th); cur++; sel = null; });
+  });
+  $<HTMLSelectElement>('theme').addEventListener('change', (ev) => {
+    const s = ev.target as HTMLSelectElement; const t = THEMES.find((x) => x.id === s.value); s.value = '';
+    if (t) act(() => applyTheme(deck, t));
   });
   tool('sl-dup', () => act(() => { const c = clone(slide()); c.els.forEach((e) => { e.id = newId(); }); deck.slides.splice(cur + 1, 0, c); cur++; }));
   tool('sl-del', () => act(() => { if (deck.slides.length === 1) deck.slides[0] = blankSlide(); else { deck.slides.splice(cur, 1); cur = Math.min(cur, deck.slides.length - 1); } sel = null; }));
