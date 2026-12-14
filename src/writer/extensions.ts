@@ -8,6 +8,7 @@ import { FindExtension } from './find';
 import Superscript from '@tiptap/extension-superscript';
 import Subscript from '@tiptap/extension-subscript';
 import { Footnote, Toc, Comment } from './nodes';
+import { Deletion, Insertion, TrackChanges } from './track';
 
 export function createExtensions() {
   return [
@@ -23,5 +24,8 @@ export function createExtensions() {
     Footnote,
     Toc,
     Comment,
+    Insertion,
+    Deletion,
+    TrackChanges,
   ];
 }

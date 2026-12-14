@@ -2,6 +2,7 @@ import { Editor } from '@tiptap/core';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { createExtensions } from './extensions';
+import { listChanges, resolveChanges } from './track';
 import { esc } from '../io/util';
 import { toast, dialog, download, readAsDataUrl } from '../ui';
 import { mountAiPanel } from '../ai/panel';
@@ -60,7 +61,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       <span class="sep"></span>
       ${btn('ul', '• —', 'Lista punktowana')}${btn('ol', '1. —', 'Lista numerowana')}${btn('quote', '❝', 'Cytat')}
       <span class="sep"></span>
-      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('cmt', '💬', 'Dodaj komentarz do zaznaczenia (Ctrl+Alt+M)')}${btn('cmtpanel', 'Komentarze', 'Pokaż/ukryj panel komentarzy', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
+      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('cmt', '💬', 'Dodaj komentarz do zaznaczenia (Ctrl+Alt+M)')}${btn('cmtpanel', 'Komentarze', 'Pokaż/ukryj panel komentarzy i zmian', 'txt')}${btn('track', 'Śledź zmiany', 'Rejestruj wstawienia i usunięcia (Ctrl+Shift+E)', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
       <span class="tablegroup" id="tablegroup" hidden>
         <span class="sep"></span><span class="lbl">Tabela:</span>
         ${btn('t-row', '+wiersz', 'Dodaj wiersz poniżej', 'txt')}${btn('t-col', '+kolumna', 'Dodaj kolumnę po prawej', 'txt')}
@@ -163,7 +164,12 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
         download(`${name}.docx`, (await exportDocx(editor.getJSON() as any, name, page)) as BlobPart, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
       } else if (fmt === 'odt') {
         const { exportOdt } = await import('../io/odt-export');
-        download(`${name}.odt`, (await exportOdt(editor.getJSON() as any, name, page)) as BlobPart, 'application/vnd.oasis.opendocument.text');
+        let odtJson: any = editor.getJSON();
+        if (listChanges(editor.state.doc).length) {
+          const strip = (n: any): any => (n.content ? { ...n, content: n.content.filter((c: any) => !(c.marks ?? []).some((m: any) => m.type === 'deletion')).map(strip) } : n);
+          odtJson = strip(odtJson); toast(root, 'ODT nie zapisuje śledzonych zmian — zapisano wersję ze zmianami zaakceptowanymi. Do zapisu ze zmianami użyj DOCX.');
+        }
+        download(`${name}.odt`, (await exportOdt(odtJson, name, page)) as BlobPart, 'application/vnd.oasis.opendocument.text');
       } else if (fmt === 'html') {
         const html = `<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>${esc(name)}</title><style>body{font-family:Calibri,Arial,sans-serif;max-width:800px;margin:2em auto;line-height:1.5}table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px 8px}img{max-width:100%}</style></head><body>${staticToc(editor.getHTML())}</body></html>`;
         download(`${name}.html`, html, 'text/html');
@@ -234,11 +240,22 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     el.hidden = !(cmtOpen || uniq.length) ? true : !cmtOpen && !uniq.length;
     if (!cmtOpen && !uniq.length) { el.hidden = true; return; }
     el.hidden = !cmtOpen;
-    el.innerHTML = `<div class="cmt-h">Komentarze (${uniq.length})</div>` + (uniq.map((o) => `<div class="cmt-i" data-id="${esc(o.id)}"><div class="cmt-a">${esc(o.author || 'Autor')}${o.date ? ' · ' + esc(new Date(o.date).toLocaleDateString('pl-PL')) : ''}</div><div class="cmt-q">„${esc(editor.state.doc.textBetween(o.from, Math.min(o.to, o.from + 60), ' '))}”</div><div class="cmt-t">${esc(o.text)}</div><div class="cmt-b"><button data-a="edit">Edytuj</button><button data-a="del">Usuń</button></div></div>`).join('') || '<div class="cmt-e">Brak komentarzy. Zaznacz tekst i kliknij 💬.</div>');
+    const chs = listChanges(editor.state.doc);
+    const chHtml = `<div class="cmt-h" style="margin-top:12px">Zmiany (${chs.length})</div>` + (chs.length ? `<div class="cmt-b"><button data-a="acc-all">Akceptuj wszystkie</button><button data-a="rej-all">Odrzuć wszystkie</button></div>` : '<div class="cmt-e">Brak śledzonych zmian. Włącz „Śledź zmiany”, aby je rejestrować.</div>') +
+      chs.map((c) => `<div class="cmt-i chg-i ${c.kind}" data-k="${esc(c.kind + c.id)}"><div class="cmt-a">${c.kind === 'ins' ? 'Wstawiono' : 'Usunięto'} · ${esc(c.author || 'Autor')}${c.date ? ' · ' + esc(new Date(c.date).toLocaleDateString('pl-PL')) : ''}</div><div class="cmt-t">„${esc(c.text.slice(0, 80))}”</div><div class="cmt-b"><button data-a="acc">Akceptuj</button><button data-a="rej">Odrzuć</button></div></div>`).join('');
+    el.innerHTML = `<div class="cmt-h">Komentarze (${uniq.length})</div>` + (uniq.map((o) => `<div class="cmt-i" data-id="${esc(o.id)}"><div class="cmt-a">${esc(o.author || 'Autor')}${o.date ? ' · ' + esc(new Date(o.date).toLocaleDateString('pl-PL')) : ''}</div><div class="cmt-q">„${esc(editor.state.doc.textBetween(o.from, Math.min(o.to, o.from + 60), ' '))}”</div><div class="cmt-t">${esc(o.text)}</div><div class="cmt-b"><button data-a="edit">Edytuj</button><button data-a="del">Usuń</button></div></div>`).join('') || '<div class="cmt-e">Brak komentarzy. Zaznacz tekst i kliknij 💬.</div>') + chHtml;
   };
   editor.on('update', renderComments);
   $('cmtlist').addEventListener('click', (e) => {
-    const t = e.target as HTMLElement; const item = t.closest<HTMLElement>('.cmt-i'); if (!item) return;
+    const t = e.target as HTMLElement; const act = t.closest<HTMLElement>('button')?.dataset.a;
+    if (act === 'acc-all' || act === 'rej-all') { resolveChanges(editor, null, act === 'acc-all'); return; }
+    const item = t.closest<HTMLElement>('.cmt-i'); if (!item) return;
+    if (item.dataset.k) {
+      if (act === 'acc' || act === 'rej') { resolveChanges(editor, [item.dataset.k], act === 'acc'); return; }
+      const c = listChanges(editor.state.doc).find((x) => x.kind + x.id === item.dataset.k);
+      if (c) editor.chain().focus().setTextSelection({ from: c.ranges[0][0], to: c.ranges[c.ranges.length - 1][1] }).scrollIntoView().run();
+      return;
+    }
     const id = item.dataset.id!; const o = cmtMarks().find((x) => x.id === id); if (!o) return;
     const a = t.closest<HTMLElement>('button')?.dataset.a;
     if (a === 'del') { removeComment(id); return; }
@@ -267,6 +284,15 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     });
   };
   on('cmt', addComment);
+  const trackSt = () => (editor.storage as any).trackChanges as { enabled: boolean; author: string };
+  const toggleTrack = () => {
+    const s = trackSt(); s.enabled = !s.enabled;
+    if (s.enabled) { try { s.author = localStorage.getItem('obp.author') || 'Autor'; } catch { s.author = 'Autor'; } cmtOpen = true; }
+    $('track').classList.toggle('active', s.enabled); renderComments();
+    toast(root, s.enabled ? `Śledzenie zmian włączone (autor: ${s.author}).` : 'Śledzenie zmian wyłączone.');
+  };
+  on('track', toggleTrack);
+  document.addEventListener('keydown', (e) => { if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'e') { e.preventDefault(); toggleTrack(); } });
   on('cmtpanel', () => { cmtOpen = !cmtOpen; renderComments(); });
   renderComments();
   on('strike', () => editor.chain().toggleStrike().run());
