@@ -76,3 +76,12 @@ describe('strony parzyste i nieparzyste', () => {
     expect(r.page?.diffEven).toBe(true); expect(r.page?.headerEven).toBe('Parzysta'); expect(r.page?.footerEven).toBe('Stopka P'); expect(r.page?.header).toBe('Nieparzysta');
   });
 });
+
+import { expandToc as xt } from '../src/io/util';
+describe('spis ilustracji', () => {
+  it('rozwija się do akapitów', () => {
+    const doc = { type: 'doc', content: [{ type: 'lof' }, { type: 'paragraph', content: [{ type: 'text', text: 'Rysunek 1: Wykres' }] }, { type: 'paragraph', content: [{ type: 'text', text: 'Zwykły' }] }] } as never;
+    const out = xt(doc) as { content: { content: { text: string }[] }[] };
+    expect(out.content.map((p) => p.content?.[0]?.text)).toEqual(['Spis ilustracji', 'Rysunek 1: Wykres', 'Rysunek 1: Wykres', 'Zwykły']);
+  });
+});

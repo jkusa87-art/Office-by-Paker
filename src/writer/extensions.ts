@@ -7,7 +7,7 @@ import { TableKit } from '@tiptap/extension-table';
 import { FindExtension } from './find';
 import Superscript from '@tiptap/extension-superscript';
 import Subscript from '@tiptap/extension-subscript';
-import { Footnote, Toc, Comment } from './nodes';
+import { Footnote, Toc, Lof, Comment } from './nodes';
 import { Deletion, Insertion, TrackChanges } from './track';
 
 export function createExtensions() {
@@ -23,6 +23,7 @@ export function createExtensions() {
     Subscript,
     Footnote,
     Toc,
+    Lof,
     Comment,
     Insertion,
     Deletion,

@@ -31,6 +31,28 @@ export const Toc = Node.create({
   },
 });
 
+export const CAPTION_RE = /^(Rysunek|Tabela|Ilustracja)\s+(\d+)\b/;
+
+/** Spis ilustracji: żywa lista akapitów zaczynających się od „Rysunek N”. */
+export const Lof = Node.create({
+  name: 'lof', group: 'block', atom: true, selectable: true, draggable: true,
+  parseHTML() { return [{ tag: 'div[data-lof]' }]; },
+  renderHTML() { return ['div', { 'data-lof': '', class: 'toc' }]; },
+  addNodeView() {
+    return ({ editor }) => {
+      const dom = document.createElement('div');
+      dom.className = 'toc'; dom.setAttribute('data-lof', ''); dom.contentEditable = 'false';
+      const render = () => {
+        const items: string[] = [];
+        editor.state.doc.descendants((n) => { if (n.type.name === 'paragraph' && CAPTION_RE.test(n.textContent.trim())) items.push(`<div class="toc-i">${esc(n.textContent.trim())}</div>`); });
+        dom.innerHTML = '<div class="toc-t">Spis ilustracji</div>' + (items.join('') || '<div class="toc-e">(brak podpisów — użyj przycisku „Podpis”)</div>');
+      };
+      render(); editor.on('update', render);
+      return { dom, destroy: () => { editor.off('update', render); } };
+    };
+  },
+});
+
 /** Komentarz do zaznaczonego fragmentu: treść i autor w atrybutach znacznika. */
 export const Comment = Mark.create({
   name: 'comment', inclusive: false, excludes: '',
