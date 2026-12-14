@@ -1,6 +1,6 @@
 // Import i eksport PPTX (PresentationML) – własna implementacja na JSZip.
 import JSZip from 'jszip';
-import { Deck, El, ElType, EMU, Para, Run, Slide, newId } from './model';
+import { isLine, Deck, El, ElType, EMU, Para, Run, Slide, newId } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, esc, extFromMime, mimeFromName } from '../io/util';
 
 const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
@@ -80,7 +80,14 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
           `<p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrm}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
         return;
       }
-      const prst = el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'roundRect' : 'rect';
+      if (isLine(el.type)) {
+        const fl = `${el.fh ? ' flipH="1"' : ''}${el.fv ? ' flipV="1"' : ''}`;
+        const xf2 = `<a:xfrm${fl}><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></a:xfrm>`;
+        shapes += `<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="${id}" name="${el.type === 'arrow' ? 'Strzałka' : 'Linia'} ${id}"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>` +
+          `<p:spPr>${xf2}<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="${emu(el.lineW ?? 3)}">${fillXml(el.line ?? '#333333')}${el.type === 'arrow' ? '<a:tailEnd type="triangle"/>' : ''}</a:ln></p:spPr></p:cxnSp>`;
+        return;
+      }
+      const prst = el.type === 'triangle' ? 'triangle' : el.type === 'diamond' ? 'diamond' : el.type === 'rightArrow' ? 'rightArrow' : el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'roundRect' : 'rect';
       const ln = el.line ? `<a:ln w="${emu(el.lineW ?? 1)}">${fillXml(el.line)}</a:ln>` : '<a:ln><a:noFill/></a:ln>';
       const anchor = el.anchor === 'middle' ? 'ctr' : el.anchor === 'bottom' ? 'b' : 't';
       shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${el.type === 'text' ? 'Pole tekstowe' : 'Kształt'} ${id}"/><p:cNvSpPr${el.type === 'text' ? ' txBox="1"' : ''}/><p:nvPr/></p:nvSpPr>` +
@@ -142,7 +149,7 @@ function kids(el: Element, name?: string): Element[] {
 const kid = (el: Element | null | undefined, name: string): Element | null => (el ? kids(el, name)[0] ?? null : null);
 const attrOf = (el: Element | null | undefined, n: string, ns: string | null = null) => (el ? (ns ? el.getAttributeNS(ns, n) : el.getAttribute(n)) : null);
 
-interface Xf { x: number; y: number; w: number; h: number }
+interface Xf { fh?: boolean; fv?: boolean; x: number; y: number; w: number; h: number }
 
 export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
@@ -236,7 +243,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       if (!xf) return null;
       const off = kid(xf, 'off'), ext = kid(xf, 'ext');
       if (!off || !ext) return null;
-      return { x: parseInt(off.getAttribute('x') ?? '0', 10) / EMU, y: parseInt(off.getAttribute('y') ?? '0', 10) / EMU, w: parseInt(ext.getAttribute('cx') ?? '0', 10) / EMU, h: parseInt(ext.getAttribute('cy') ?? '0', 10) / EMU };
+      return { fh: xf.getAttribute('flipH') === '1', fv: xf.getAttribute('flipV') === '1', x: parseInt(off.getAttribute('x') ?? '0', 10) / EMU, y: parseInt(off.getAttribute('y') ?? '0', 10) / EMU, w: parseInt(ext.getAttribute('cx') ?? '0', 10) / EMU, h: parseInt(ext.getAttribute('cy') ?? '0', 10) / EMU };
     };
     const styleSize = (kind: 'title' | 'body' | 'other'): number | undefined => {
       const tag = kind === 'title' ? 'titleStyle' : kind === 'body' ? 'bodyStyle' : 'otherStyle';
@@ -315,6 +322,12 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           } else await walk(node, tf);
           continue;
         }
+        if (name === 'cxnSp') {
+          const spc = kid(node, 'spPr'); const xc = xfOf(kid(spc, 'xfrm')); if (!xc) continue;
+          const lnc = kid(spc, 'ln'); const arrow = !!lnc && (['tailEnd', 'headEnd'] as const).some((t) => { const e = kid(lnc, t); return e && e.getAttribute('type') && e.getAttribute('type') !== 'none'; });
+          slide.els.push({ id: newId(), type: arrow ? 'arrow' : 'line', x: tf.ox + xc.x * tf.sx, y: tf.oy + xc.y * tf.sy, w: xc.w * tf.sx, h: xc.h * tf.sy, line: colorOf(lnc) ?? '#333333', lineW: lnc?.getAttribute('w') ? parseInt(lnc.getAttribute('w')!, 10) / EMU : 1, fh: xc.fh || undefined, fv: xc.fv || undefined });
+          continue;
+        }
         if (name !== 'sp' && name !== 'pic' && name !== 'graphicFrame') continue;
         const nv = kid(node, name === 'sp' ? 'nvSpPr' : name === 'pic' ? 'nvPicPr' : 'nvGraphicFramePr');
         const ph = kid(kid(nv, 'nvPr'), 'ph');
@@ -355,7 +368,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         // sp
         const geom = kid(spPr, 'prstGeom')?.getAttribute('prst');
         const isTxBox = kid(nv, 'cNvSpPr')?.getAttribute('txBox') === '1';
-        const type: ElType = geom === 'ellipse' ? 'ellipse' : geom === 'roundRect' ? 'roundRect' : isTxBox || ph || !geom || geom === 'rect' && !kid(spPr, 'solidFill') ? 'text' : 'rect';
+        const type: ElType = geom === 'triangle' ? 'triangle' : geom === 'diamond' ? 'diamond' : geom === 'rightArrow' ? 'rightArrow' : geom === 'ellipse' ? 'ellipse' : geom === 'roundRect' ? 'roundRect' : isTxBox || ph || !geom || geom === 'rect' && !kid(spPr, 'solidFill') ? 'text' : 'rect';
         const body = kid(node, 'txBody');
         const kind: 'title' | 'body' | 'other' = phType === 'title' || phType === 'ctrTitle' ? 'title' : phType === 'body' || (ph && !phType && phIdx !== null && phIdx !== '0') ? 'body' : 'other';
         const defSize = ph ? styleSize(kind) : styleSize('other') ?? 18;

@@ -56,3 +56,17 @@ describe('motywy i układy', () => {
     expect(d.slides[3].els[1].fill).toBe(THEMES[1].accent);
   });
 });
+
+describe('kształty i linie', () => {
+  const mk = () => { const d = nd(); d.slides[0].els = [
+    { id: 'a', type: 'arrow', x: 100, y: 100, w: 200, h: 80, line: '#ff0000', lineW: 3, fv: true },
+    { id: 'b', type: 'line', x: 50, y: 300, w: 300, h: 0, line: '#00aa00', lineW: 2 },
+    { id: 'c', type: 'triangle', x: 400, y: 100, w: 120, h: 100, fill: '#0000ff', paras: [{ runs: [{ t: '' }] }] },
+    { id: 'd', type: 'diamond', x: 500, y: 300, w: 100, h: 100, fill: '#00ffff', paras: [{ runs: [{ t: '' }] }] },
+    { id: 'e', type: 'rightArrow', x: 600, y: 100, w: 150, h: 80, fill: '#ffaa00', paras: [{ runs: [{ t: '' }] }] }]; return d; };
+  const chk = (d: ReturnType<typeof nd>) => { const e = d.slides[0].els; const ty = (t: string) => e.find((x) => x.type === t);
+    expect(e.map((x) => x.type).sort()).toEqual(['arrow', 'diamond', 'line', 'rightArrow', 'triangle']);
+    expect(ty('arrow')!.fv).toBe(true); expect(Math.round(ty('arrow')!.w)).toBe(200); expect(Math.round(ty('arrow')!.h)).toBe(80); expect(ty('arrow')!.line).toBe('#ff0000'); };
+  it('PPTX', async () => chk(await importPptx(await exportPptx(mk()))));
+  it('ODP', async () => chk(await importOdp(await exportOdp(mk()))));
+});

@@ -1,11 +1,12 @@
 // Model prezentacji. Współrzędne w punktach (1 pt = 12700 EMU); slajd 16:9 to 960 x 540.
 export interface Run { t: string; b?: boolean; i?: boolean; u?: boolean; color?: string; size?: number; font?: string }
 export interface Para { runs: Run[]; align?: 'left' | 'center' | 'right' | 'justify'; bullet?: boolean }
-export type ElType = 'text' | 'rect' | 'ellipse' | 'roundRect' | 'image';
+export type ElType = 'text' | 'rect' | 'ellipse' | 'roundRect' | 'image' | 'triangle' | 'diamond' | 'rightArrow' | 'line' | 'arrow';
+export const isLine = (t: ElType) => t === 'line' || t === 'arrow';
 export interface El {
   id: string; type: ElType; x: number; y: number; w: number; h: number;
   paras?: Para[]; fill?: string; line?: string; lineW?: number; anchor?: 'top' | 'middle' | 'bottom';
-  img?: string; alt?: string;
+  img?: string; alt?: string; fh?: boolean; fv?: boolean;
 }
 export type Transition = 'fade' | 'push' | 'zoom';
 export interface Slide { bg?: string; els: El[]; notes?: string; transition?: Transition }
