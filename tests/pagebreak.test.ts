@@ -11,6 +11,10 @@ const p = (t: string) => ({ type: 'paragraph', content: [{ type: 'text', text: t
 const doc = { type: 'doc', content: [p('Strona pierwsza'), { type: 'pageBreak' }, p('Strona druga')] };
 const shape = /Strona pierwsza<\/p><div data-page-break[^>]*><\/div><p[^>]*>(<span[^>]*>)?Strona druga/;
 
+// jsdom nie liczy układu, a focus() przewija do kursora z opóźnieniem
+const rect = { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
+for (const proto of [Text.prototype, Range.prototype] as any[]) { proto.getClientRects = () => [rect]; proto.getBoundingClientRect = () => rect; }
+
 describe('podział strony', () => {
   it('po wstawieniu kursor ląduje w nowym akapicie za podziałem', () => {
     const el = document.createElement('div'); document.body.appendChild(el);
@@ -19,6 +23,7 @@ describe('podział strony', () => {
     expect(ed.getHTML()).toMatch(/^<p>Ala<\/p><div data-page-break[^>]*><\/div><p>1Ola<\/p>/);
     ed.commands.setTextSelection(ed.state.doc.content.size - 7); insertPageBreak(ed); ed.commands.insertContent('2');
     expect(ed.getHTML()).toMatch(/<\/ul><div data-page-break[^>]*><\/div><p>2<\/p>/);
+    return new Promise<void>((done) => setTimeout(() => { ed.destroy(); done(); }, 100));
   });
   it('DOCX w obie strony, bez dodatkowych akapitów', async () => {
     const { html } = await importDocx(await exportDocx(doc as never, 't'));
