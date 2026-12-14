@@ -2,7 +2,7 @@ import { Editor } from '@tiptap/core';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { createExtensions } from './extensions';
-import { listChanges, resolveChanges } from './track';
+import { listChanges, resolveChanges, keepSelectionAsDeleted } from './track';
 import { esc } from '../io/util';
 import { toast, dialog, download, readAsDataUrl } from '../ui';
 import { mountAiPanel } from '../ai/panel';
@@ -120,7 +120,9 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   });
 
   async function insertImage(f: Blob) {
-    editor.chain().focus().setImage({ src: await readAsDataUrl(f) }).run();
+    const src = await readAsDataUrl(f);
+    keepSelectionAsDeleted(editor);
+    editor.chain().focus().setImage({ src }).run();
   }
 
   // ---------- wczytywanie / zapis
