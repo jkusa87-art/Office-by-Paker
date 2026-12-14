@@ -224,3 +224,4 @@ button { font: inherit; cursor: pointer; }
 .cmt-b { margin-top: 6px; display: flex; gap: 6px; } .cmt-b button { border: 1px solid var(--line); background: #f5f7fa; border-radius: 6px; padding: 2px 8px; cursor: pointer; font: inherit; font-size: 12px; }
 .cmt-e { color: #778; }
 @media print { .cmtpanel { display: none; } .cmt { background: none; border: 0; } }
+.modal label.chk{flex-direction:row;align-items:center;gap:8px}.modal label.chk input{width:auto}.modal [hidden]{display:none!important}

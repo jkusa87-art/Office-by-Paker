@@ -406,8 +406,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       const n = (e: Element | null, a: string) => { const v = wattr(e, a); return v == null ? undefined : twipToCm(parseInt(v, 10)); };
       const w = n(sz, 'w'), h = n(sz, 'h');
       if (w && h) {
-        const textOf = async (kind: 'header' | 'footer') => {
-          const ref = Array.from(sp.getElementsByTagNameNS(W, kind + 'Reference')).find((r) => (wattr(r, 'type') ?? 'default') === 'default');
+        const textOf = async (kind: 'header' | 'footer', which = 'default') => {
+          const ref = Array.from(sp.getElementsByTagNameNS(W, kind + 'Reference')).find((r) => (wattr(r, 'type') ?? 'default') === which);
           const rid = ref ? (ref.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') ?? '') : '';
           const tgt = rels.get(rid)?.target;
           if (!tgt) return { text: '', num: false, right: false };
@@ -421,11 +421,14 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           return { text, num, right };
         };
         const hd = await textOf('header'), ft = await textOf('footer');
+        const diffFirst = !!kid(sp, 'titlePg') && onOff(kid(sp, 'titlePg')) !== false;
+        const hf1 = diffFirst ? await textOf('header', 'first') : { text: '' }, ff1 = diffFirst ? await textOf('footer', 'first') : { text: '' };
         page = normalizePage({
           w, h, landscape: wattr(sz, 'orient') === 'landscape',
           mt: n(mar, 'top'), mb: n(mar, 'bottom'), ml: n(mar, 'left'), mr: n(mar, 'right'),
           header: hd.num ? hd.text.replace(/\s*·?\s*$/, '') : hd.text, footer: ft.num ? ft.text.replace(/\s*·?\s*$/, '') : ft.text,
           num: ft.num ? (ft.right ? 'footer-right' : 'footer-center') : hd.num ? 'header-right' : 'none',
+          diffFirst, headerFirst: hf1.text, footerFirst: ff1.text,
         });
       }
     }
