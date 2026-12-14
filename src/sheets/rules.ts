@@ -138,3 +138,56 @@ export function readRules(sheetDoc: Document, stylesDoc: Document | null, sh: Sh
     }
   }
 }
+
+// ---------- ODS
+const odsLit = (s: string | undefined) => (num(s) !== null ? String(num(s)) : `"${(s ?? '').replace(/"/g, '""')}"`);
+const ODS_OPS: Record<string, string> = { gt: '>', lt: '<', ge: '>=', le: '<=', eq: '=', ne: '!=' };
+const ODS_BACK: Record<string, CondOp> = { '>': 'gt', '<': 'lt', '>=': 'ge', '<=': 'le', '=': 'eq', '!=': 'ne' };
+
+export function condToOds(g: CondRule): string {
+  const tl = addr(g.r1, g.c1);
+  switch (g.op) {
+    case 'between': return `between(${odsLit(g.v1)},${odsLit(g.v2)})`;
+    case 'contains': return `contains-text(${odsLit(g.v1 ?? '').startsWith('"') ? odsLit(g.v1) : `"${g.v1}"`})`;
+    case 'empty': return `formula-is(LEN(TRIM([.${tl}]))=0)`;
+    case 'notempty': return `formula-is(LEN(TRIM([.${tl}]))>0)`;
+    default: return `cell-content()${ODS_OPS[g.op]}${odsLit(g.v1)}`;
+  }
+}
+export function condFromOds(v: string): Pick<CondRule, 'op' | 'v1' | 'v2'> | null {
+  let m = /^between\((.+?),(.+)\)$/.exec(v); if (m) return { op: 'between', v1: unlit(m[1]), v2: unlit(m[2]) };
+  m = /^contains-text\((.*)\)$/.exec(v); if (m) return { op: 'contains', v1: unlit(m[1]) };
+  m = /^formula-is\(LEN\(TRIM\(\[\.[A-Za-z$0-9]+\]\)\)=0\)$/.exec(v); if (m) return { op: 'empty' };
+  m = /^formula-is\(LEN\(TRIM\(\[\.[A-Za-z$0-9]+\]\)\)>0\)$/.exec(v); if (m) return { op: 'notempty' };
+  m = /^cell-content\(\)(>=|<=|!=|>|<|=)(.+)$/.exec(v); if (m) return { op: ODS_BACK[m[1]], v1: unlit(m[2]) };
+  return null;
+}
+export function dvToOds(g: Validation): string {
+  if (g.kind === 'list') return `of:cell-content-is-in-list(${(g.items ?? []).map((x) => `"${x.replace(/"/g, '""')}"`).join(';')})`;
+  const t = g.kind === 'whole' ? 'cell-content-is-whole-number()' : 'cell-content-is-decimal-number()';
+  const c = g.min != null && g.max != null ? `cell-content-is-between(${g.min},${g.max})` : g.min != null ? `cell-content-is-greater-than-or-equal-to(${g.min})` : g.max != null ? `cell-content-is-less-than-or-equal-to(${g.max})` : '';
+  return `of:${t}${c ? ' and ' + c : ''}`;
+}
+export function dvFromOds(cond: string): Omit<Validation, 'r1' | 'c1' | 'r2' | 'c2'> | null {
+  let m = /cell-content-is-in-list\((.*)\)/.exec(cond);
+  if (m) return { kind: 'list', items: Array.from(m[1].matchAll(/"((?:[^"]|"")*)"/g)).map((x) => x[1].replace(/""/g, '"')) };
+  const kind = /cell-content-is-whole-number\(\)/.test(cond) ? 'whole' : /cell-content-is-decimal-number\(\)/.test(cond) ? 'decimal' : null;
+  if (!kind) return null;
+  const out: Omit<Validation, 'r1' | 'c1' | 'r2' | 'c2'> = { kind };
+  m = /cell-content-is-between\(([^,;)]+)[,;]([^)]+)\)/.exec(cond); if (m) { out.min = num(m[1]) ?? undefined; out.max = num(m[2]) ?? undefined; }
+  m = /greater-than-or-equal-to\(([^)]+)\)/.exec(cond); if (m) out.min = num(m[1]) ?? undefined;
+  m = /less-than-or-equal-to\(([^)]+)\)/.exec(cond); if (m) out.max = num(m[1]) ?? undefined;
+  return out;
+}
+/** Zbiór komórek → prostokąty (cały obszar, jeśli jest pełny, inaczej pojedyncze komórki). */
+export function cellsToRects(cells: [number, number][]): Rect[] {
+  if (!cells.length) return [];
+  const r1 = Math.min(...cells.map((x) => x[0])), r2 = Math.max(...cells.map((x) => x[0])), c1 = Math.min(...cells.map((x) => x[1])), c2 = Math.max(...cells.map((x) => x[1]));
+  if ((r2 - r1 + 1) * (c2 - c1 + 1) === new Set(cells.map((x) => x.join(','))).size) return [{ r1, c1, r2, c2 }];
+  return cells.map(([r, c]) => ({ r1: r, c1: c, r2: r, c2: c }));
+}
+export const parseOdsRange = (s: string): Rect | null => {
+  const m = /^(?:\$?(?:'[^']+'|[^.\s]+))?\.(\$?[A-Za-z]+\$?\d+)(?::(?:\$?(?:'[^']+'|[^.\s]+)?)?\.?(\$?[A-Za-z]+\$?\d+))?$/.exec(s);
+  if (!m) return null; const a = parseAddr(m[1]), b = parseAddr(m[2] ?? m[1]);
+  return a && b ? { r1: Math.min(a.r, b.r), c1: Math.min(a.c, b.c), r2: Math.max(a.r, b.r), c2: Math.max(a.c, b.c) } : null;
+};

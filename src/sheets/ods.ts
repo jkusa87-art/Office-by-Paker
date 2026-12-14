@@ -1,6 +1,7 @@
 // Import i eksport ODS (OpenDocument Spreadsheet, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { Cell, Sheet, SheetImage, Style, Workbook, key, newSheet } from './model';
+import { Cell, Sheet, SheetImage, Style, Workbook, addr, key, newSheet } from './model';
+import { CondRule, cellsToRects, condFromOds, condToOds, dvFromOds, dvToOds, parseOdsRange } from './rules';
 import { Err, Evaluator, isErr, mapRefs } from './formula';
 import { parseFmt, dateToSerial } from './format';
 import { bytesToDataUri, dataUriToBytes, esc, mimeFromName } from '../io/util';
@@ -19,7 +20,7 @@ const NS = {
 const NS_DECL = [
   `xmlns:office="${NS.office}"`, `xmlns:style="${NS.style}"`, `xmlns:text="${NS.text}"`, `xmlns:table="${NS.table}"`,
   `xmlns:fo="${NS.fo}"`, `xmlns:number="${NS.number}"`, 'xmlns:dc="http://purl.org/dc/elements/1.1/"',
-  'xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0"', `xmlns:draw="${NS.draw}"`, `xmlns:svg="${NS.svg}"`, `xmlns:xlink="${NS.xlink}"`, 'xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2"',
+  'xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0"', 'xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0"', `xmlns:draw="${NS.draw}"`, `xmlns:svg="${NS.svg}"`, `xmlns:xlink="${NS.xlink}"`, 'xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2"',
 ].join(' ');
 
 function mapOutsideStrings(s: string, fn: (part: string) => string): string {
@@ -174,6 +175,8 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
     return ps.map(flat).join('\n');
   };
 
+  const dvCond = new Map<string, string>();
+  for (const v of Array.from(doc.getElementsByTagNameNS(NS.table, 'content-validation'))) dvCond.set(A(v, NS.table, 'name') ?? '', A(v, NS.table, 'condition') ?? '');
   const wb: Workbook = { sheets: [] };
   for (const t of Array.from(doc.getElementsByTagNameNS(NS.table, 'table'))) {
     if (t.parentElement?.localName === 'table-cell') continue;
@@ -191,6 +194,7 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
     };
     walkCols(t);
 
+    const dvCells = new Map<string, [number, number][]>();
     let r = 0;
     const pendingImgs: { r: number; c: number; fr: Element }[] = [];
     const walkRows = (parent: Element) => {
@@ -208,6 +212,8 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
           if (ce.localName !== 'table-cell') continue;
           for (const fr of kids(ce)) if (fr.localName === 'frame') pendingImgs.push({ r, c, fr });
           const rep = Math.min(parseInt(A(ce, NS.table, 'number-columns-repeated') ?? '1', 10) || 1, 200);
+          const dvn = A(ce, NS.table, 'content-validation-name');
+          if (dvn) { const L = dvCells.get(dvn) ?? dvCells.set(dvn, []).get(dvn)!; for (let i = 0; i < rep; i++) for (let k = 0; k < Math.min(rowRep, 200); k++) L.push([r + k, c + i]); }
           const vt = A(ce, NS.office, 'value-type');
           const formula = A(ce, NS.table, 'formula');
           const style = cellStyles.get(A(ce, NS.table, 'style-name') ?? '');
@@ -243,6 +249,21 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       }
     };
     walkRows(t);
+    for (const [nm, cells2] of dvCells) {
+      const d = dvFromOds(dvCond.get(nm) ?? ''); if (!d) continue;
+      for (const rc of cellsToRects(cells2)) (sh.dv ??= []).push({ ...rc, ...d });
+    }
+    for (const cfs of Array.from(t.getElementsByTagNameNS('urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0', 'conditional-format'))) {
+      const CE = 'urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0';
+      for (const rg of (cfs.getAttributeNS(CE, 'target-range-address') ?? '').split(/\s+/)) {
+        const g = parseOdsRange(rg); if (!g) continue;
+        for (const cd of Array.from(cfs.getElementsByTagNameNS(CE, 'condition'))) {
+          const rule = condFromOds(cd.getAttributeNS(CE, 'value') ?? ''); if (!rule) continue;
+          const st = cellStyles.get(cd.getAttributeNS(CE, 'apply-style-name') ?? '') ?? {};
+          (sh.cf ??= []).push({ ...g, ...rule, color: st.color, bg: st.bg, b: st.b } as CondRule);
+        }
+      }
+    }
     // obrazy: w komórce (przesunięcie względem komórki) lub w table:shapes (położenie bezwzględne)
     const shapes = kids(t).find((k) => k.localName === 'shapes');
     if (shapes) for (const fr of kids(shapes)) if (fr.localName === 'frame') pendingImgs.push({ r: -1, c: -1, fr });
@@ -351,8 +372,17 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     return id;
   };
 
+  const dvDefs: string[] = []; const condStyleXml: string[] = [];
   const tables = wb.sheets.map((sh, si) => {
     let maxR = -1, maxC = -1;
+    for (const g of [...(sh.dv ?? [])]) { maxR = Math.max(maxR, Math.min(g.r2, 5000)); maxC = Math.max(maxC, Math.min(g.c2, 200)); }
+    const sq = /^[A-Za-z0-9_]+$/.test(sh.name) ? sh.name : `'${sh.name.replace(/'/g, "''")}'`;
+    const dvName = new Map<string, string>();
+    for (const g of sh.dv ?? []) {
+      const nm = `val${dvDefs.length + 1}`;
+      dvDefs.push(`<table:content-validation table:name="${nm}" table:condition="${esc(dvToOds(g))}" table:allow-empty-cell="true"${g.kind === 'list' ? ' table:display-list="unsorted"' : ''} table:base-cell-address="${sq}.${addr(g.r1, g.c1)}"><table:error-message table:message-type="stop" table:display="true"/></table:content-validation>`);
+      for (let r = g.r1; r <= Math.min(g.r2, maxR); r++) for (let c = g.c1; c <= Math.min(g.c2, maxC); c++) dvName.set(key(r, c), nm);
+    }
     for (const k of Object.keys(sh.cells)) { const [r, c] = k.split(',').map(Number); maxR = Math.max(maxR, r); maxC = Math.max(maxC, c); }
     for (const m of sh.merges) { maxR = Math.max(maxR, m.r2); maxC = Math.max(maxC, m.c2); }
     for (const c of Object.keys(sh.colW)) maxC = Math.max(maxC, Number(c));
@@ -383,12 +413,13 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         if (covered.has(k)) { flushGap(); x += '<table:covered-table-cell/>'; continue; }
         const cell = sh.cells[k];
         const fr = frames.get(k)?.join('') ?? '';
-        if (!cell && !fr) { gap++; continue; }
-        if (!cell) { flushGap(); x += `<table:table-cell>${fr}</table:table-cell>`; continue; }
+        const dvn = dvName.get(k); const dva = dvn ? ` table:content-validation-name="${dvn}"` : '';
+        if (!cell && !fr && !dvn) { gap++; continue; }
+        if (!cell) { flushGap(); x += `<table:table-cell${dva}>${fr}</table:table-cell>`; continue; }
         flushGap();
         const st = cellStyle(cell.s);
         const sp = master.get(k);
-        const attrs = (st ? ` table:style-name="${st}"` : '') + (sp ? `${sp.cs > 1 ? ` table:number-columns-spanned="${sp.cs}"` : ''}${sp.rs > 1 ? ` table:number-rows-spanned="${sp.rs}"` : ''}` : '');
+        const attrs = dva + (st ? ` table:style-name="${st}"` : '') + (sp ? `${sp.cs > 1 ? ` table:number-columns-spanned="${sp.cs}"` : ''}${sp.rs > 1 ? ` table:number-rows-spanned="${sp.rs}"` : ''}` : '');
         const f = cell.f !== undefined ? ` table:formula="${esc(excelToOdf(cell.f))}"` : '';
         const v = cell.f !== undefined ? ev.value(si, r, c) : cell.v ?? null;
         const pct = cell.s?.fmt && parseFmt(cell.s.fmt).pct;
@@ -401,12 +432,21 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       flushGap();
       x += '</table:table-row>';
     }
+    if (sh.cf?.length) {
+      x += '<calcext:conditional-formats>';
+      for (const g of sh.cf) {
+        const sn = `ConditionalStyle_${condStyleXml.length + 1}`;
+        condStyleXml.push(`<style:style style:name="${sn}" style:family="table-cell" style:parent-style-name="Default"><style:text-properties${g.b ? ' fo:font-weight="bold"' : ''}${g.color ? ` fo:color="${g.color}"` : ''}/>${g.bg ? `<style:table-cell-properties fo:background-color="${g.bg}"/>` : ''}</style:style>`);
+        x += `<calcext:conditional-format calcext:target-range-address="${sq}.${addr(g.r1, g.c1)}:${sq}.${addr(g.r2, g.c2)}"><calcext:condition calcext:apply-style-name="${sn}" calcext:value="${esc(condToOds(g))}" calcext:base-cell-address="${sq}.${addr(g.r1, g.c1)}"/></calcext:conditional-format>`;
+      }
+      x += '</calcext:conditional-formats>';
+    }
     return x + '</table:table>';
   });
 
   const content = `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${NS_DECL} office:version="1.3"><office:font-face-decls/>` +
-    `<office:automatic-styles>${colStyleXml.join('')}${rowStyleXml.join('')}${dataStyleXml.join('')}${cellStyleXml.join('')}<style:style style:name="gr1" style:family="graphic"><style:graphic-properties style:protect="size" fo:border="none" fo:padding="0cm"/></style:style></office:automatic-styles>` +
-    `<office:body><office:spreadsheet>${tables.join('')}</office:spreadsheet></office:body></office:document-content>`;
+    `<office:automatic-styles>${colStyleXml.join('')}${rowStyleXml.join('')}${dataStyleXml.join('')}${cellStyleXml.join('')}${condStyleXml.join('')}<style:style style:name="gr1" style:family="graphic"><style:graphic-properties style:protect="size" fo:border="none" fo:padding="0cm"/></style:style></office:automatic-styles>` +
+    `<office:body><office:spreadsheet>${dvDefs.length ? `<table:content-validations>${dvDefs.join('')}</table:content-validations>` : ''}${tables.join('')}</office:spreadsheet></office:body></office:document-content>`;
   const styles = `<?xml version="1.0" encoding="UTF-8"?><office:document-styles ${NS_DECL} office:version="1.3"><office:styles>` +
     `<style:default-style style:family="table-cell"><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="11pt"/></style:default-style>` +
     `<style:style style:name="Default" style:family="table-cell"/></office:styles></office:document-styles>`;
