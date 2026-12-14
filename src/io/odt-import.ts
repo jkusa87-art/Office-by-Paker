@@ -1,5 +1,6 @@
 // Import ODT (OpenDocument Text) -> HTML dla edytora.
 import JSZip from 'jszip';
+import { ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
 import { esc, runHtml, RunProps, bytesToDataUri, mimeFromName } from './util';
 
 const NS_TEXT = 'urn:oasis:names:tc:opendocument:xmlns:text:1.0';
@@ -10,7 +11,7 @@ const NS_DRAW = 'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0';
 const NS_SVG = 'urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0';
 const NS_XLINK = 'http://www.w3.org/1999/xlink';
 
-interface StyleDef { breakBefore?: boolean; name: string; family: string; parent?: string; align?: string; run: RunProps }
+interface StyleDef { para: ParaFmt; breakBefore?: boolean; name: string; family: string; parent?: string; align?: string; run: RunProps }
 
 function kids(el: Element): Element[] {
   const out: Element[] = [];
@@ -34,6 +35,32 @@ function toPx(v: string | null): number | null {
 }
 
 import { PageSetup, normalizePage } from './page';
+
+/** Odstępy (pt), interlinia i wcięcia (cm) zapisane w style:paragraph-properties. */
+function odtPara(pp: Element | undefined): ParaFmt {
+  const f: ParaFmt = {};
+  if (!pp) return f;
+  const cm = (v: string | null): number | null => {
+    const m = /^(-?[\d.]+)\s*(cm|mm|in|pt|pc|px)$/.exec((v ?? '').trim());
+    if (!m) return null;
+    return parseFloat(m[1]) * ({ cm: 1, mm: 0.1, in: 2.54, pt: 2.54 / 72, pc: 2.54 / 6, px: 2.54 / 96 } as Record<string, number>)[m[2]];
+  };
+  const pt = (v: number) => Math.round((v / 2.54) * 72 * 10) / 10;
+  const side = (n: string) => cm(pp.getAttributeNS(NS_FO, `margin-${n}`) || pp.getAttributeNS(NS_FO, 'margin'));
+  const top = side('top'), bottom = side('bottom'), left = side('left'), right = side('right'), first = cm(pp.getAttributeNS(NS_FO, 'text-indent'));
+  if (top != null) f.spaceBefore = pt(top);
+  if (bottom != null) f.spaceAfter = pt(bottom);
+  if (left != null) f.indentLeft = left;
+  if (right != null) f.indentRight = right;
+  if (first != null) f.indentFirst = first;
+  const lh = pp.getAttributeNS(NS_FO, 'line-height');
+  const atLeast = cm(pp.getAttributeNS(NS_STYLE, 'line-height-at-least'));
+  if (lh?.endsWith('%')) f.lineHeight = String(Math.round(parseFloat(lh)) / 100);
+  else if (lh === 'normal') f.lineHeight = '1';
+  else if (cm(lh ?? null) != null) f.lineHeight = `${pt(cm(lh)!)}pt`;
+  else if (atLeast != null) f.lineHeight = `min${pt(atLeast)}pt`;
+  return f;
+}
 
 export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html: string; page?: PageSetup }> {
   const zip = await JSZip.loadAsync(data);
@@ -74,6 +101,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       const pp = kids(st).find((c) => is(c, NS_STYLE, 'paragraph-properties'));
       const align = pp?.getAttributeNS(NS_FO, 'text-align') ?? undefined;
       styles.set(name, {
+        para: odtPara(pp),
         name, family: st.getAttributeNS(NS_STYLE, 'family') ?? '',
         parent: st.getAttributeNS(NS_STYLE, 'parent-style-name') ?? undefined, align, run,
         breakBefore: pp?.getAttributeNS(NS_FO, 'break-before') === 'page',
@@ -100,6 +128,28 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     let p: RunProps = {};
     for (const s of list.reverse()) p = { ...p, ...s.run };
     return p;
+  };
+  const defPara = [content, ...(stylesStr ? [parse(stylesStr)] : [])]
+    .flatMap((d) => Array.from(d.getElementsByTagNameNS(NS_STYLE, 'default-style')))
+    .filter((s) => s.getAttributeNS(NS_STYLE, 'family') === 'paragraph')
+    .map((s) => odtPara(kids(s).find((c) => is(c, NS_STYLE, 'paragraph-properties'))))
+    .reduce((a, b) => ({ ...a, ...b }), {} as ParaFmt);
+  /** Atrybuty data-* z formatowaniem akapitu; w listach liczy się tylko styl nadany wprost. */
+  const paraAttr = (name: string | null, kind: ParaKind, inItem: boolean, quote = false): string => {
+    let f: ParaFmt = {};
+    const seen = new Set<string>();
+    let cur = name;
+    while (cur && styles.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      f = { ...styles.get(cur)!.para, ...f };
+      if (inItem) break;
+      cur = styles.get(cur)!.parent ?? null;
+    }
+    if (inItem) { delete f.indentLeft; delete f.indentRight; delete f.indentFirst; }
+    else f = { spaceBefore: 0, spaceAfter: 0, lineHeight: '1', indentLeft: 0, indentRight: 0, indentFirst: 0, ...defPara, ...f };
+    const def = paraDefaults(kind);
+    if (quote) def.indentLeft = 1;
+    return paraData(diffPara(f, def));
   };
   const resolveAlign = (name: string | null): string | null => {
     const seen = new Set<string>();
@@ -237,9 +287,10 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             const pr = resolveRun(sn);
             if (named) { delete pr.b; delete pr.size; delete pr.color; }
             const body = await inline(el, pr);
-            const ph = `<p${named ? ` data-pstyle="${named}"` : ''}${alignAttr(resolveAlign(sn))}>${body}</p>`;
+            const quote = isQuote(sn) && !inItem;
+            const ph = `<p${named ? ` data-pstyle="${named}"` : ''}${alignAttr(resolveAlign(sn))}${paraAttr(sn, named ?? 'p', inItem, quote)}>${body}</p>`;
             if (sn && styles.get(sn)?.breakBefore && !inItem) { out += '<div data-page-break></div>'; if (!body) break; }
-            out += isQuote(sn) && !inItem ? `<blockquote>${ph}</blockquote>` : ph;
+            out += quote ? `<blockquote>${ph}</blockquote>` : ph;
             break;
           }
           case 'h': {
@@ -250,7 +301,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             delete run.b; delete run.size;
             out += inItem
               ? `<p>${await inline(el, { ...run, b: true })}</p>`
-              : `<h${lvl}${alignAttr(resolveAlign(sn))}>${await inline(el, run)}</h${lvl}>`;
+              : `<h${lvl}${alignAttr(resolveAlign(sn))}${paraAttr(sn, `h${lvl}` as ParaKind, false)}>${await inline(el, run)}</h${lvl}>`;
             break;
           }
           case 'list': {
