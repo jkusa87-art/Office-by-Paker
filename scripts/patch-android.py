@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""Dopisuje do AndroidManifest.xml filtr „Otwórz za pomocą” dla DOCX/XLSX/PPTX/ODT/ODS/ODP oraz podpis wydaniowy w Gradle."""
+import os, re, sys
+MIMES = [
+ 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+ 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+ 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+ 'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet',
+ 'application/vnd.oasis.opendocument.presentation', 'text/csv', 'text/plain',
+]
+p = 'android/app/src/main/AndroidManifest.xml'
+s = open(p, encoding='utf-8').read()
+flt = '            <intent-filter>\n                <action android:name="android.intent.action.VIEW" />\n                <category android:name="android.intent.category.DEFAULT" />\n                <category android:name="android.intent.category.BROWSABLE" />\n                <data android:scheme="content" />\n                <data android:scheme="file" />\n' + ''.join(f'                <data android:mimeType="{m}" />\n' for m in MIMES) + '            </intent-filter>\n'
+i = s.index('</activity>')
+s = s[:i] + flt + '        ' + s[i:]
+open(p, 'w', encoding='utf-8').write(s)
+
+# podpis wydaniowy (gdy dostępny keystore z sekretów)
+ks = os.environ.get('KEYSTORE_PATH')
+if ks:
+    g = 'android/app/build.gradle'
+    t = open(g, encoding='utf-8').read()
+    sign = f'''
+    signingConfigs {{
+        release {{
+            storeFile file("{ks}")
+            storePassword System.getenv("KEYSTORE_PASSWORD")
+            keyAlias System.getenv("KEY_ALIAS")
+            keyPassword System.getenv("KEYSTORE_PASSWORD")
+        }}
+    }}
+'''
+    t = t.replace('    buildTypes {', sign + '    buildTypes {', 1)
+    t = re.sub(r'(buildTypes\s*\{\s*release\s*\{)', r'\1\n            signingConfig signingConfigs.release', t, count=1)
+    open(g, 'w', encoding='utf-8').write(t)
+print('Manifest i podpis zaktualizowane')

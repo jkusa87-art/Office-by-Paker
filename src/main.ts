@@ -1,5 +1,6 @@
 import './style.css';
 import { mountLauncher } from './launcher';
+import { initNativeOpen } from './native';
 
 const app = document.getElementById('app')!;
 
@@ -32,3 +33,8 @@ async function route() {
 
 window.addEventListener('hashchange', route);
 route();
+// pliki przekazane przez system (Otwórz za pomocą / skojarzenie plików)
+void initNativeOpen((file, target) => {
+  pending = file;
+  if (location.hash === `#/${target}`) void route(); else location.hash = `#/${target}`;
+});

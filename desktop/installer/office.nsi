@@ -156,6 +156,21 @@ Section "Program" SecMain
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\App Paths\${EXE}" "" "$INSTDIR\${EXE}"
   CreateShortCut "$SMPROGRAMS\Office by Paker.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\${EXE}" 0 SW_SHOWNORMAL "" "$(M_SHORTCUT)"
 
+  ; „Otwórz za pomocą” dla formatów pakietu (nie przejmujemy domyślnych skojarzeń)
+  WriteRegStr HKLM "Software\Classes\PakerOffice.Document" "" "Dokument Office by Paker"
+  WriteRegStr HKLM "Software\Classes\PakerOffice.Document\DefaultIcon" "" "$INSTDIR\${EXE},0"
+  WriteRegStr HKLM "Software\Classes\PakerOffice.Document\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
+  !macro OpenWith EXT
+    WriteRegStr HKLM "Software\Classes\.${EXT}\OpenWithProgids" "PakerOffice.Document" ""
+  !macroend
+  !insertmacro OpenWith docx
+  !insertmacro OpenWith odt
+  !insertmacro OpenWith xlsx
+  !insertmacro OpenWith ods
+  !insertmacro OpenWith pptx
+  !insertmacro OpenWith odp
+  WriteRegStr HKLM "Software\Classes\Applications\${EXE}\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
+
   WriteRegStr HKLM "${UNINSTKEY}" "DisplayName" "${APPNAME}"
   WriteRegStr HKLM "${UNINSTKEY}" "DisplayIcon" "$INSTDIR\${EXE},0"
   WriteRegStr HKLM "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
@@ -200,6 +215,17 @@ Section "Uninstall"
   nsExec::Exec 'taskkill /im "${EXE}" /f'
   Sleep 300
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\App Paths\${EXE}"
+  DeleteRegKey HKLM "Software\Classes\PakerOffice.Document"
+  DeleteRegKey HKLM "Software\Classes\Applications\${EXE}"
+  !macro OpenWithDel EXT
+    DeleteRegValue HKLM "Software\Classes\.${EXT}\OpenWithProgids" "PakerOffice.Document"
+  !macroend
+  !insertmacro OpenWithDel docx
+  !insertmacro OpenWithDel odt
+  !insertmacro OpenWithDel xlsx
+  !insertmacro OpenWithDel ods
+  !insertmacro OpenWithDel pptx
+  !insertmacro OpenWithDel odp
   DeleteRegKey HKLM "Software\Paker\Office"
   Delete "$SMPROGRAMS\Office by Paker.lnk"
   ${un.GetFileName} "$INSTDIR" $0
