@@ -2,7 +2,7 @@
 import { mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
-import { isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, pictureSlide, sectionSlide, titleSlide, twoColSlide } from './model';
+import { isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide } from './model';
 import { esc } from '../io/util';
 import { mountAiPanel } from '../ai/panel';
 import { extractSlides } from '../ai/core';
@@ -25,10 +25,12 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
   box.innerHTML = '';
   box.style.width = deck.w + 'px';
   box.style.height = deck.h + 'px';
-  box.style.background = slide.bg || '#ffffff';
-  for (const el of slide.els) {
+  box.style.background = slideBg(deck, slide);
+  const num = deck.slides.indexOf(slide) + 1;
+  const under = slide !== deck.master && !slide.hideMaster ? deck.master?.els ?? [] : [];
+  for (const el of [...under, ...slide.els]) {
     const d = document.createElement('div');
-    d.className = 'sel-el ' + el.type;
+    d.className = 'sel-el ' + el.type + (under.includes(el) ? ' mst' : '');
     d.dataset.id = el.id;
     Object.assign(d.style, { left: el.x + 'px', top: el.y + 'px', width: el.w + 'px', height: el.h + 'px' });
     if (isLine(el.type) || el.type === 'triangle' || el.type === 'diamond' || el.type === 'rightArrow') {
@@ -66,6 +68,7 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       t.className = 'txt';
       t.dataset.anchor = el.anchor ?? 'top';
       t.innerHTML = parasToHtml(el.paras ?? []);
+      if (num) t.innerHTML = t.innerHTML.split(NUM_FIELD).join(String(num));
       d.appendChild(t);
     }
     box.appendChild(d);
@@ -158,6 +161,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       <select id="theme" title="Motyw (kolory całej prezentacji)"><option value="">🎨 Motyw…</option>${THEMES.map((t) => `<option value="${t.id}">${t.name}</option>`).join('')}</select>
       <button class="tb txt" id="sl-dup" title="Duplikuj slajd">⧉ slajd</button><button class="tb txt" id="sl-del" title="Usuń slajd">✕ slajd</button>
       <button class="tb txt" id="sl-up" title="Przesuń slajd w górę">▲</button><button class="tb txt" id="sl-down" title="Przesuń slajd w dół">▼</button>
+      <button class="tb txt" id="master" title="Slajd wzorcowy: tło i obiekty widoczne na wszystkich slajdach">▦ Wzorzec</button>
       <label class="tb colorbtn" title="Tło slajdu">▭<input type="color" id="bg" value="#ffffff"></label>
       <select id="trans" title="Przejście do tego slajdu w pokazie"><option value="">Przejście: brak</option><option value="fade">Zanikanie</option><option value="push">Przesunięcie</option><option value="zoom">Powiększenie</option></select><button class="tb txt" id="trans-all" title="Zastosuj to przejście do wszystkich slajdów">wszystkie</button><span class="sep"></span>
       <button class="tb txt" id="add-text" title="Pole tekstowe">T pole</button>
@@ -176,7 +180,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     </div>
     <div class="slides-main">
       <div class="thumbs" id="thumbs"></div>
-      <div class="stage-col"><div class="stage-wrap" id="stagewrap"><div class="stage-frame" id="frame"><div class="stage" id="stage"></div><div class="handles" id="handles" hidden></div></div></div><div class="notes-pane"><label for="notes">Notatki prelegenta</label><textarea id="notes" rows="3" placeholder="Notatki do tego slajdu (widoczne w widoku prowadzącego, zapisują się w PPTX)"></textarea></div></div>
+      <div class="stage-col"><div class="master-bar" id="masterbar" hidden>Edytujesz <b>slajd wzorcowy</b> – obiekty i tło pojawią się na wszystkich slajdach. <button class="btn" id="master-close">Zakończ</button></div><div class="stage-wrap" id="stagewrap"><div class="stage-frame" id="frame"><div class="stage" id="stage"></div><div class="handles" id="handles" hidden></div></div></div><div class="notes-pane"><label for="notes">Notatki prelegenta</label><textarea id="notes" rows="3" placeholder="Notatki do tego slajdu (widoczne w widoku prowadzącego, zapisują się w PPTX)"></textarea></div></div>
     </div>
     <div class="statusbar"><span id="stats"></span><span class="spacer"></span><span id="saved"></span></div>
   </div>`;
@@ -193,9 +197,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   let clip: El | null = null;
   const undo: string[] = [];
   const redo: string[] = [];
-  const snap = () => JSON.stringify({ slides: deck.slides, cur });
+  let masterMode = false;
+  const collapsed = new Set<string>();
+  const snap = () => JSON.stringify({ slides: deck.slides, master: deck.master, cur });
 
-  const slide = () => deck.slides[cur];
+  const slide = () => (masterMode ? (deck.master ??= { els: [] }) : deck.slides[cur]);
   let syncMetaFn: () => void = () => {};
   const selEl = () => slide().els.find((e) => e.id === sel) ?? null;
 
@@ -213,7 +219,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const act = (fn: () => void) => { finishEdit(); const b = snap(); fn(); commit(b); render(); };
 
   function restore(s: string) {
-    const o = JSON.parse(s); deck.slides = o.slides; cur = Math.min(o.cur, deck.slides.length - 1); sel = null; editing = null; render();
+    const o = JSON.parse(s); deck.slides = o.slides; deck.master = o.master; cur = Math.min(o.cur, deck.slides.length - 1); sel = null; editing = null; render();
     clearTimeout(t); t = window.setTimeout(draftSave, 600);
   }
   function doUndo() { finishEdit(); const p = undo.pop(); if (p === undefined) return; redo.push(snap()); restore(p); }
@@ -240,19 +246,48 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     }
     drawHandles();
   }
+  const thumbBox = (s: Slide) => {
+    const k = 168 / deck.w;
+    const inner = document.createElement('div'); inner.className = 'stage thumbstage';
+    inner.style.transform = `scale(${k})`;
+    paintSlide(inner, deck, s);
+    const box = document.createElement('div'); box.className = 'thumbbox'; box.style.height = deck.h * k + 'px'; box.append(inner);
+    return box;
+  };
+  function sectionHead(id: string, name: string, count: number, first: boolean, last: boolean) {
+    const h = document.createElement('div');
+    h.className = 'sec-head'; h.dataset.sec = id;
+    h.innerHTML = `<button type="button" data-a="fold" title="Zwiń / rozwiń">${collapsed.has(id) ? '▸' : '▾'}</button><span title="Dwuklik zmienia nazwę">${esc(name)} (${count})</span>` +
+      `<button type="button" data-a="up" title="Przesuń sekcję w górę"${first ? ' disabled' : ''}>▲</button><button type="button" data-a="down" title="Przesuń sekcję w dół"${last ? ' disabled' : ''}>▼</button><button type="button" data-a="del" title="Usuń sekcję (slajdy zostają)">✕</button>`;
+    h.addEventListener('click', (e) => {
+      const a = (e.target as HTMLElement).closest('button')?.dataset.a;
+      if (a === 'fold') { if (!collapsed.delete(id)) collapsed.add(id); renderThumbs(); }
+      else if (a === 'up' || a === 'down') act(() => { cur = moveSection(deck, id, a === 'up' ? -1 : 1); sel = null; });
+      else if (a === 'del') act(() => removeSection(deck, id));
+    });
+    h.querySelector('span')!.addEventListener('dblclick', () => void askSectionName(name).then((n) => { if (n) act(() => renameSection(deck, id, n)); }));
+    return h;
+  }
+  const askSectionName = async (value: string) => (await dialog(root, 'Sekcja', [{ label: 'Nazwa sekcji', value }]))?.[0]?.trim();
   function renderThumbs() {
     thumbs.innerHTML = '';
+    if (masterMode) {
+      const w = document.createElement('div'); w.className = 'thumb cur';
+      const n = document.createElement('span'); n.className = 'num'; n.textContent = 'Wzorzec';
+      w.append(n, thumbBox(slide()));
+      thumbs.appendChild(w);
+      return;
+    }
+    const runs = sectionRuns(deck);
     deck.slides.forEach((s, i) => {
+      const r = runs.findIndex((x) => x.from === i);
+      if (r >= 0 && s.section) thumbs.appendChild(sectionHead(s.section.id, s.section.name, runs[r].to - runs[r].from, r === 0, r === runs.length - 1));
+      if (s.section && collapsed.has(s.section.id)) return;
       const w = document.createElement('div');
       w.className = 'thumb' + (i === cur ? ' cur' : '');
       w.draggable = true; w.dataset.i = String(i);
-      const k = 168 / deck.w;
-      const inner = document.createElement('div'); inner.className = 'stage thumbstage';
-      inner.style.transform = `scale(${k})`;
-      paintSlide(inner, deck, s);
-      const box = document.createElement('div'); box.className = 'thumbbox'; box.style.height = deck.h * k + 'px'; box.append(inner);
       const n = document.createElement('span'); n.className = 'num'; n.textContent = String(i + 1);
-      w.append(n, box);
+      w.append(n, thumbBox(s));
       w.addEventListener('click', () => { finishEdit(); cur = i; sel = null; render(); });
       w.addEventListener('dragstart', (e) => e.dataTransfer?.setData('text/slide', String(i)));
       w.addEventListener('dragover', (e) => e.preventDefault());
@@ -260,14 +295,14 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         e.preventDefault(); e.stopPropagation();
         const from = parseInt(e.dataTransfer?.getData('text/slide') ?? '', 10);
         if (isNaN(from) || from === i) return;
-        act(() => { const [m] = deck.slides.splice(from, 1); deck.slides.splice(i, 0, m); cur = i; });
+        act(() => { const sec = deck.slides[i].section; const [m] = deck.slides.splice(from, 1); m.section = sec; deck.slides.splice(i, 0, m); cur = i; });
       });
       thumbs.appendChild(w);
     });
   }
   function render() {
     fit(); renderStage(); renderThumbs(); syncTools(); syncMetaFn();
-    $('stats').textContent = `Slajd ${cur + 1} z ${deck.slides.length}`;
+    $('stats').textContent = masterMode ? 'Slajd wzorcowy' : `Slajd ${cur + 1} z ${deck.slides.length}`;
   }
   const refreshStageAndThumb = () => { renderStage(); renderThumbs(); syncTools(); };
 
@@ -288,7 +323,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     on('al-left', !e?.paras?.[0]?.align || e.paras[0].align === 'left'); on('al-center', e?.paras?.[0]?.align === 'center'); on('al-right', e?.paras?.[0]?.align === 'right');
     on('bullet', !!e?.paras?.[0]?.bullet);
     if (r) { $<HTMLSelectElement>('size').value = String(r.size ?? 18); $<HTMLSelectElement>('font').value = r.font ?? DEF_FONT; if (r.color) $<HTMLInputElement>('color').value = r.color; }
-    $<HTMLInputElement>('bg').value = slide().bg ?? '#ffffff';
+    $<HTMLInputElement>('bg').value = slideBg(deck, slide());
     if (e?.fill) $<HTMLInputElement>('fill').value = e.fill;
   }
 
@@ -363,13 +398,18 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   });
   $<HTMLInputElement>('fill').addEventListener('input', (ev) => { const e = selEl(); if (e) act(() => { e.fill = (ev.target as HTMLInputElement).value; }); });
   $<HTMLInputElement>('line').addEventListener('input', (ev) => { const e = selEl(); if (e) act(() => { e.line = (ev.target as HTMLInputElement).value; e.lineW = e.lineW ?? 2; }); });
-  $<HTMLInputElement>('bg').addEventListener('input', (ev) => act(() => { slide().bg = (ev.target as HTMLInputElement).value; }));
+  $<HTMLInputElement>('bg').addEventListener('input', (ev) => act(() => {
+    const v = (ev.target as HTMLInputElement).value, old = slide().bg;
+    // slajdy z tłem identycznym jak dotychczasowe tło wzorca idą za wzorcem
+    if (masterMode && old) for (const s of deck.slides) if (s.bg === old) delete s.bg;
+    slide().bg = v;
+  }));
 
   // ---------- slajdy / obiekty ----------
   $<HTMLSelectElement>('layout').addEventListener('change', (ev) => {
     const s = ev.target as HTMLSelectElement; const v = s.value; s.value = '';
     if (!v) return;
-    act(() => { const ns = v === 'title' ? titleSlide() : v === 'blank' ? blankSlide() : v === 'two' ? twoColSlide() : v === 'picture' ? pictureSlide() : v === 'section' ? sectionSlide() : contentSlide(); const th = deck.slides[cur]?.bg ? THEMES.find((t) => t.bg === deck.slides[cur].bg) : undefined; deck.slides.splice(cur + 1, 0, ns); if (th) applyTheme({ ...deck, slides: [ns] }, th); cur++; sel = null; });
+    act(() => { const ns = v === 'title' ? titleSlide() : v === 'blank' ? blankSlide() : v === 'two' ? twoColSlide() : v === 'picture' ? pictureSlide() : v === 'section' ? sectionSlide() : contentSlide(); const bg = slideBg(deck, deck.slides[cur]); const th = THEMES.find((t) => t.bg === bg && (bg !== '#ffffff' || !!deck.slides[cur].bg)); ns.section = deck.slides[cur].section; deck.slides.splice(cur + 1, 0, ns); if (th) applyTheme({ ...deck, slides: [ns] }, th); cur++; sel = null; });
   });
   $<HTMLSelectElement>('theme').addEventListener('change', (ev) => {
     const s = ev.target as HTMLSelectElement; const t = THEMES.find((x) => x.id === s.value); s.value = '';
@@ -377,8 +417,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   });
   tool('sl-dup', () => act(() => { const c = clone(slide()); c.els.forEach((e) => { e.id = newId(); }); deck.slides.splice(cur + 1, 0, c); cur++; }));
   tool('sl-del', () => act(() => { if (deck.slides.length === 1) deck.slides[0] = blankSlide(); else { deck.slides.splice(cur, 1); cur = Math.min(cur, deck.slides.length - 1); } sel = null; }));
-  tool('sl-up', () => { if (cur > 0) act(() => { [deck.slides[cur - 1], deck.slides[cur]] = [deck.slides[cur], deck.slides[cur - 1]]; cur--; }); });
-  tool('sl-down', () => { if (cur < deck.slides.length - 1) act(() => { [deck.slides[cur + 1], deck.slides[cur]] = [deck.slides[cur], deck.slides[cur + 1]]; cur++; }); });
+  tool('sl-up', () => { if (cur > 0) act(() => { deck.slides[cur].section = deck.slides[cur - 1].section; [deck.slides[cur - 1], deck.slides[cur]] = [deck.slides[cur], deck.slides[cur - 1]]; cur--; }); });
+  tool('sl-down', () => { if (cur < deck.slides.length - 1) act(() => { deck.slides[cur].section = deck.slides[cur + 1].section; [deck.slides[cur + 1], deck.slides[cur]] = [deck.slides[cur], deck.slides[cur + 1]]; cur++; }); });
 
   function addEl(type: ElType, extra: Partial<El> = {}): El {
     const base: El = type === 'text'
@@ -503,7 +543,23 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
 
   // ---------- notatki i przejścia ----------
   const notesEl = $<HTMLTextAreaElement>('notes'), transEl = $<HTMLSelectElement>('trans');
-  const syncMeta = () => { notesEl.value = slide()?.notes ?? ''; transEl.value = slide()?.transition ?? ''; };
+  const syncMeta = () => {
+    notesEl.value = slide()?.notes ?? ''; transEl.value = slide()?.transition ?? '';
+    for (const id of ['layout', 'sl-dup', 'sl-del', 'sl-up', 'sl-down', 'trans', 'trans-all']) ($(id) as HTMLButtonElement).disabled = masterMode;
+    notesEl.closest<HTMLElement>('.notes-pane')!.hidden = masterMode;
+    $('masterbar').hidden = !masterMode; $('master').classList.toggle('active', masterMode);
+  };
+  function setMaster(on: boolean) {
+    if (on === masterMode) return;
+    finishEdit(); sel = null; masterMode = on;
+    if (!on && deck.master && !deck.master.els.length && !deck.master.bg) delete deck.master;
+    render();
+  }
+  tool('master', () => setMaster(!masterMode)); tool('master-close', () => setMaster(false));
+  const insertNum = () => addEl('text', { x: deck.w - 100, y: deck.h - 50, w: 80, h: 34, paras: [{ runs: [{ t: NUM_FIELD, size: 16, color: '#718096' }], align: 'right' }] });
+  const newSection = () => void askSectionName('Nowa sekcja').then((n) => { if (n) act(() => { addSection(deck, cur, n); }); });
+  const curSection = () => (masterMode ? undefined : deck.slides[cur].section);
+  const inMaster = { disabled: () => masterMode };
   let notesBefore = '';
   notesEl.addEventListener('focus', () => { notesBefore = snap(); });
   notesEl.addEventListener('input', () => { slide().notes = notesEl.value || undefined; clearTimeout(t); t = window.setTimeout(draftSave, 600); });
@@ -516,7 +572,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   // ---------- pokaz slajdów ----------
   let show: HTMLElement | null = null;
   function play(from = cur, presenter = false) {
-    finishEdit();
+    finishEdit(); setMaster(false);
     let i = from;
     show = document.createElement('div'); show.className = 'show' + (presenter ? ' presenter' : '');
     const box = document.createElement('div'); box.className = 'stage showstage';
@@ -578,7 +634,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (ext === 'pptm' || ext === 'potx' || ext === 'ppsx' || ext === 'ppsm') toast(root, ext === 'pptm' || ext === 'ppsm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym PPTX.' : 'Plik otwarty jako prezentacja.');
       const d = ext === 'odp' ? await (await import('./odp')).importOdp(buf) : await (await import('./pptx')).importPptx(buf);
       if (!d.slides.length) d.slides.push(blankSlide());
-      deck = d; cur = 0; sel = null; undo.length = 0; redo.length = 0;
+      deck = d; cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0;
       title.value = f.name.replace(/\.[^.]+$/, '');
       render(); draftSave(); void addRecent(f, 'prezentacje'); toast(root, `Otwarto: ${f.name}`);
     } catch (e) { console.error(e); toast(root, 'Nie udało się otworzyć pliku: ' + (e as Error).message); }
@@ -622,12 +678,18 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ['Wstaw', [
       item('Pole tekstowe', press('add-text')), item('Obraz…', press('add-img')), '-',
       item('Prostokąt', press('add-rect')), item('Zaokrąglony prostokąt', press('add-round')), item('Elipsa', press('add-ellipse')), item('Trójkąt', press('add-tri')), item('Romb', press('add-dia')),
-      item('Strzałka blokowa', press('add-rarr')), item('Linia', press('add-line')), item('Strzałka', press('add-arrow')),
+      item('Strzałka blokowa', press('add-rarr')), item('Linia', press('add-line')), item('Strzałka', press('add-arrow')), '-',
+      item('Numer slajdu', () => void insertNum()),
     ]],
     ['Slajd', [
       item('Nowy: tytuł i punkty', choose('layout', 'content')), item('Nowy: tytułowy', choose('layout', 'title')), item('Nowy: dwie kolumny', choose('layout', 'two')),
       item('Nowy: obraz i opis', choose('layout', 'picture')), item('Nowy: nagłówek sekcji', choose('layout', 'section')), item('Nowy: pusty', choose('layout', 'blank')), '-',
-      item('Duplikuj slajd', press('sl-dup')), item('Usuń slajd', press('sl-del')), item('Przesuń w górę', press('sl-up')), item('Przesuń w dół', press('sl-down')),
+      item('Duplikuj slajd', press('sl-dup')), item('Usuń slajd', press('sl-del')), item('Przesuń w górę', press('sl-up')), item('Przesuń w dół', press('sl-down')), '-',
+      item('Slajd wzorcowy', press('master'), '', { checked: () => masterMode }),
+      item('Ukryj wzorzec na tym slajdzie', () => act(() => { const s = slide(); if (s.hideMaster) delete s.hideMaster; else s.hideMaster = true; }), '', { checked: () => !!slide().hideMaster, disabled: () => masterMode }), '-',
+      item('Nowa sekcja od tego slajdu…', newSection, '', inMaster),
+      item('Zmień nazwę sekcji…', () => { const s = curSection(); if (s) void askSectionName(s.name).then((n) => { if (n) act(() => renameSection(deck, s.id, n)); }); }, '', { disabled: () => !curSection() }),
+      item('Usuń sekcję', () => { const s = curSection(); if (s) act(() => removeSection(deck, s.id)); }, '', { disabled: () => !curSection() }),
     ]],
     ['Format', [
       item('Pogrubienie', press('bold'), 'Ctrl+B', picked), item('Pochylenie', press('italic'), 'Ctrl+I', picked), item('Podkreślenie', press('underline'), 'Ctrl+U', picked), item('Punktory', press('bullet'), '', picked), '-',
@@ -649,7 +711,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   $('new').addEventListener('click', async () => {
     const r = await dialog(root, 'Nowa prezentacja? Niezapisane zmiany przepadną.', []);
     if (!r) return;
-    deck = newDeck(); cur = 0; sel = null; undo.length = 0; redo.length = 0; title.value = 'Prezentacja bez nazwy'; render(); draftSave();
+    deck = newDeck(); cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0; title.value = 'Prezentacja bez nazwy'; render(); draftSave();
   });
   title.addEventListener('input', () => { clearTimeout(t); t = window.setTimeout(draftSave, 600); });
 
@@ -675,11 +737,13 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ],
     actions: [
       { label: 'Dodaj jako slajdy', show: (a) => extractSlides(a).length > 0, run: (a) => act(() => {
+        masterMode = false;
         const list = extractSlides(a);
         list.forEach((s, i) => {
           const sl = contentSlide();
           sl.els[0].paras = [{ runs: [{ t: s.title, size: 40, b: true }] }];
           sl.els[1].paras = (s.bullets.length ? s.bullets : ['']).map((b) => ({ runs: [{ t: b, size: 26 }], bullet: true }));
+          sl.section = deck.slides[cur].section;
           deck.slides.splice(cur + 1 + i, 0, sl);
         });
         cur += 1; sel = null;
