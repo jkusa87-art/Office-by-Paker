@@ -443,6 +443,8 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       <div class="grid4">${num('pg-mt', 'Góra', page.mt)}${num('pg-mb', 'Dół', page.mb)}${num('pg-ml', 'Lewy', page.ml)}${num('pg-mr', 'Prawy', page.mr)}</div>
       <label>Nagłówek (tekst)<input id="pg-hd" type="text" value="${esc(page.header)}" placeholder="np. Raport kwartalny"></label>
       <label>Stopka (tekst)<input id="pg-ft" type="text" value="${esc(page.footer)}" placeholder="np. Poufne"></label>
+      <label class="chk"><input id="pg-de" type="checkbox" ${page.diffEven ? 'checked' : ''}> Inny nagłówek i stopka na stronach parzystych</label>
+      <div class="grid2" id="pg-evenrow" ${page.diffEven ? '' : 'hidden'}><label>Nagłówek stron parzystych<input id="pg-hde" type="text" value="${esc(page.headerEven)}"></label><label>Stopka stron parzystych<input id="pg-fte" type="text" value="${esc(page.footerEven)}"></label></div>
       <label class="chk"><input id="pg-df" type="checkbox" ${page.diffFirst ? 'checked' : ''}> Inny nagłówek i stopka na pierwszej stronie</label>
       <div class="grid2" id="pg-firstrow" ${page.diffFirst ? '' : 'hidden'}><label>Nagłówek 1. strony<input id="pg-hd1" type="text" value="${esc(page.headerFirst)}"></label><label>Stopka 1. strony<input id="pg-ft1" type="text" value="${esc(page.footerFirst)}"></label></div>
       <label>Numer strony<select id="pg-num"><option value="none">Brak</option><option value="footer-center">W stopce, środek</option><option value="footer-right">W stopce, po prawej</option><option value="header-right">W nagłówku, po prawej</option></select></label>
@@ -450,6 +452,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     root.appendChild(wrap);
     const g = <T extends HTMLElement>(id: string) => wrap.querySelector<T>('#' + id)!;
     g<HTMLSelectElement>('pg-num').value = page.num;
+    g<HTMLInputElement>('pg-de').addEventListener('change', () => { g('pg-evenrow').hidden = !g<HTMLInputElement>('pg-de').checked; });
     g<HTMLInputElement>('pg-df').addEventListener('change', () => { g('pg-firstrow').hidden = !g<HTMLInputElement>('pg-df').checked; });
     const close = () => { wrap.remove(); editor.view.focus(); };
     wrap.querySelector('[data-x=cancel]')!.addEventListener('click', close);
@@ -465,6 +468,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
         mt: v('pg-mt'), mb: v('pg-mb'), ml: v('pg-ml'), mr: v('pg-mr'),
         header: g<HTMLInputElement>('pg-hd').value.trim(), footer: g<HTMLInputElement>('pg-ft').value.trim(),
         num: g<HTMLSelectElement>('pg-num').value as PageSetup['num'],
+        diffEven: g<HTMLInputElement>('pg-de').checked, headerEven: g<HTMLInputElement>('pg-hde').value.trim(), footerEven: g<HTMLInputElement>('pg-fte').value.trim(),
         diffFirst: g<HTMLInputElement>('pg-df').checked, headerFirst: g<HTMLInputElement>('pg-hd1').value.trim(), footerFirst: g<HTMLInputElement>('pg-ft1').value.trim(),
       });
       applyPage(); dirty = true; persistDraft(); close();

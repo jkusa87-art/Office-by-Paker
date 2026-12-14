@@ -428,12 +428,16 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         };
         const hd = await textOf('header'), ft = await textOf('footer');
         const diffFirst = !!kid(sp, 'titlePg') && onOff(kid(sp, 'titlePg')) !== false;
+        const setX = await read('word/settings.xml'); const diffEven = !!setX && /<w:evenAndOddHeaders(?![^>]*w:val="(0|false)")/.test(setX);
+        const none = { text: '', num: false, right: false };
+        const he = diffEven ? await textOf('header', 'even') : none, fe = diffEven ? await textOf('footer', 'even') : none;
         const hf1 = diffFirst ? await textOf('header', 'first') : { text: '' }, ff1 = diffFirst ? await textOf('footer', 'first') : { text: '' };
         page = normalizePage({
           w, h, landscape: wattr(sz, 'orient') === 'landscape',
           mt: n(mar, 'top'), mb: n(mar, 'bottom'), ml: n(mar, 'left'), mr: n(mar, 'right'),
           header: hd.num ? hd.text.replace(/\s*·?\s*$/, '') : hd.text, footer: ft.num ? ft.text.replace(/\s*·?\s*$/, '') : ft.text,
           num: ft.num ? (ft.right ? 'footer-right' : 'footer-center') : hd.num ? 'header-right' : 'none',
+          diffEven, headerEven: he.num ? he.text.replace(/\s*·?\s*$/, '') : he.text, footerEven: fe.num ? fe.text.replace(/\s*·?\s*$/, '') : fe.text,
           diffFirst, headerFirst: hf1.text, footerFirst: ff1.text,
         });
       }

@@ -61,3 +61,18 @@ describe('inna pierwsza strona i komentarze ODT', () => {
     expect(r.html).toMatch(/data-comment-id[^>]*>ma kota<\/span>/);
   });
 });
+
+describe('strony parzyste i nieparzyste', () => {
+  const p = { ...defaultPage(), header: 'Nieparzysta', footer: 'Stopka N', diffEven: true, headerEven: 'Parzysta', footerEven: 'Stopka P', num: 'footer-center' as const };
+  const long: any = { type: 'doc', content: Array.from({ length: 130 }, (_, i) => ({ type: 'paragraph', content: [{ type: 'text', text: 'Akapit ' + i }] })) };
+  it('DOCX', async () => {
+    const b = await exportDocx(long, 't', p); writeFileSync('/tmp/obp/even.docx', b);
+    const r = await importDocx(b);
+    expect(r.page?.diffEven).toBe(true); expect(r.page?.headerEven).toBe('Parzysta'); expect(r.page?.footerEven).toBe('Stopka P'); expect(r.page?.header).toBe('Nieparzysta');
+  });
+  it('ODT', async () => {
+    const b = await exportOdt(long, 't', p); writeFileSync('/tmp/obp/even.odt', b);
+    const r = await importOdt(b);
+    expect(r.page?.diffEven).toBe(true); expect(r.page?.headerEven).toBe('Parzysta'); expect(r.page?.footerEven).toBe('Stopka P'); expect(r.page?.header).toBe('Nieparzysta');
+  });
+});
