@@ -10,6 +10,8 @@ import { mdToHtml } from '../ai/core';
 import { mountFindBar } from '../findbar';
 import { mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { insertPageBreak } from './nodes';
+import { mergeDocument, previewMeta, readData, type MergeData } from './mailmerge';
+import { TITLE_PAGES, insertTitlePage } from './titlepage';
 import { CAPTION_LABELS, addBookmark, bookmarkName, fullText, insertCaption, insertRef, listBookmarks, refTargets, removeBookmark } from './fields';
 import { changeIndent, currentPara, setPara } from './paragraph';
 import { PARA_KEYS, ParaFmt, parseLine } from '../io/para';
@@ -71,7 +73,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       <span class="sep"></span>
       ${btn('ul', '• —', 'Lista punktowana')}${btn('ol', '1. —', 'Lista numerowana')}${btn('quote', '❝', 'Cytat')}
       <span class="sep"></span>
-      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('cap', 'Podpis', 'Wstaw numerowany podpis (Rysunek, Tabela, Ilustracja)', 'txt')}${btn('lof', 'Spis ilustr.', 'Wstaw spis ilustracji z podpisów', 'txt')}${btn('bm', 'Zakładki', 'Dodaj zakładkę lub przejdź do niej', 'txt')}${btn('xref', 'Odsyłacz', 'Wstaw odsyłacz do nagłówka, podpisu lub zakładki', 'txt')}${btn('bib', 'Bibliografia', 'Wstaw sekcję bibliografii', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('cmt', '💬', 'Dodaj komentarz do zaznaczenia (Ctrl+Alt+M)')}${btn('cmtpanel', 'Komentarze', 'Pokaż/ukryj panel komentarzy i zmian', 'txt')}${btn('author', '👤', 'Ustaw imię autora (komentarze i zmiany)')}${btn('track', 'Śledź zmiany', 'Rejestruj wstawienia i usunięcia (Ctrl+Shift+E)', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
+      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('cap', 'Podpis', 'Wstaw numerowany podpis (Rysunek, Tabela, Ilustracja)', 'txt')}${btn('lof', 'Spis ilustr.', 'Wstaw spis ilustracji z podpisów', 'txt')}${btn('bm', 'Zakładki', 'Dodaj zakładkę lub przejdź do niej', 'txt')}${btn('xref', 'Odsyłacz', 'Wstaw odsyłacz do nagłówka, podpisu lub zakładki', 'txt')}${btn('bib', 'Bibliografia', 'Wstaw sekcję bibliografii', 'txt')}${btn('titlepage', 'Tytułowa', 'Wstaw stronę tytułową', 'txt')}${btn('merge', 'Seryjna', 'Korespondencja seryjna', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('cmt', '💬', 'Dodaj komentarz do zaznaczenia (Ctrl+Alt+M)')}${btn('cmtpanel', 'Komentarze', 'Pokaż/ukryj panel komentarzy i zmian', 'txt')}${btn('author', '👤', 'Ustaw imię autora (komentarze i zmiany)')}${btn('track', 'Śledź zmiany', 'Rejestruj wstawienia i usunięcia (Ctrl+Shift+E)', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
       <span class="tablegroup" id="tablegroup" hidden>
         <span class="sep"></span><span class="lbl">Tabela:</span>
         ${btn('t-row', '+wiersz', 'Dodaj wiersz poniżej', 'txt')}${btn('t-col', '+kolumna', 'Dodaj kolumnę po prawej', 'txt')}
@@ -79,6 +81,16 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
         ${btn('t-merge', 'scal', 'Scal zaznaczone komórki', 'txt')}${btn('t-split', 'rozdziel', 'Rozdziel komórkę', 'txt')}
         ${btn('t-head', 'nagłówek', 'Przełącz wiersz nagłówka', 'txt')}${btn('t-del', 'usuń tabelę', 'Usuń tabelę', 'txt')}
       </span>
+    </div>
+    <div class="merge-bar" id="mergebar" hidden>
+      <b>Korespondencja seryjna</b>
+      <button type="button" class="btn" id="mm-load">Wczytaj dane (CSV, XLSX, ODS)…</button><span id="mm-name">brak danych</span>
+      <button type="button" class="btn" id="mm-field">Wstaw pole…</button>
+      <label><input type="checkbox" id="mm-prev"> Podgląd</label>
+      <button type="button" class="btn" id="mm-first" title="Poprzedni rekord">◀</button><span id="mm-pos">–</span><button type="button" class="btn" id="mm-next" title="Następny rekord">▶</button>
+      <button type="button" class="btn primary" id="mm-docx">Scal do .docx</button><button type="button" class="btn" id="mm-odt">Scal do .odt</button>
+      <button type="button" class="btn" id="mm-close" title="Zamknij">✕</button>
+      <input type="file" id="mm-file" hidden accept=".csv,.tsv,.txt,.xlsx,.xlsm,.ods">
     </div>
     <div class="canvas" id="canvas"><aside class="cmtpanel" id="cmtlist" hidden></aside><div class="sheet" id="sheet"><div class="pg-hd" id="pghd"></div><div class="pg-ft" id="pgft"></div><div class="fnlist" id="fnlist"></div></div></div>
     <div class="statusbar"><span id="stats" class="statlink" title="Liczba słów (Ctrl+Shift+C)"></span><span class="spacer"></span><span id="saved"></span>
@@ -106,7 +118,16 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     hd.style.cssText = `top:${Math.max(4, cmToPx(page.mt) - 30)}px;left:${cmToPx(page.ml)}px;right:${cmToPx(page.mr)}px`;
     ft.style.cssText = `bottom:${Math.max(4, cmToPx(page.mb) - 30)}px;left:${cmToPx(page.ml)}px;right:${cmToPx(page.mr)}px`;
     hd.className = 'pg-hd' + (hdNum ? ' r' : ''); ft.className = 'pg-ft' + (page.num === 'footer-right' ? ' r' : '');
-    pageStyle.textContent = `@media print { @page { size:${pageW(page)}cm ${pageH(page)}cm; margin:${page.mt}cm ${page.mr}cm ${page.mb}cm ${page.ml}cm; } .pg-hd,.pg-ft { position:fixed !important; left:0 !important; right:0 !important; } .pg-hd { top:0 !important; } .pg-ft { bottom:0 !important; } .pgn::after { content:counter(page); } .pgn { font-size:0; } .pgn::after { font-size:9pt; } }`;
+    const doc = $('sheet').querySelector<HTMLElement>('.doc');
+    if (doc) { doc.style.columnCount = page.cols > 1 ? String(page.cols) : ''; doc.style.columnGap = page.cols > 1 ? cmToPx(page.colGap) + 'px' : ''; }
+    const wm = page.watermark;
+    const pw = cmToPx(pageW(page)), ph = cmToPx(pageH(page));
+    const size = Math.min(96, (pw * 1.1) / Math.max(4, wm.length * 0.62));
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${pw}" height="${ph}"><text x="50%" y="50%" text-anchor="middle" dominant-baseline="middle" transform="rotate(-45 ${pw / 2} ${ph / 2})" font-family="Calibri,Arial,sans-serif" font-size="${size}" fill="#808080" fill-opacity="0.22">${esc(wm)}</text></svg>`;
+    s.backgroundImage = wm ? `url("data:image/svg+xml,${encodeURIComponent(svg)}")` : '';
+    s.backgroundRepeat = 'repeat-y'; s.backgroundSize = `${pw}px ${ph}px`;
+    const wmPrint = wm ? ` #sheet { background-image:none !important; } body::after { content:"${wm.replace(/[\\"]/g, '\\$&')}"; position:fixed; left:0; right:0; top:45%; text-align:center; transform:rotate(-45deg); font:${size}px Calibri,Arial,sans-serif; color:rgba(128,128,128,.25); pointer-events:none; white-space:nowrap; }` : '';
+    pageStyle.textContent = `@media print {${wmPrint} @page { size:${pageW(page)}cm ${pageH(page)}cm; margin:${page.mt}cm ${page.mr}cm ${page.mb}cm ${page.ml}cm; } .pg-hd,.pg-ft { position:fixed !important; left:0 !important; right:0 !important; } .pg-hd { top:0 !important; } .pg-ft { bottom:0 !important; } .pgn::after { content:counter(page); } .pgn { font-size:0; } .pgn::after { font-size:9pt; } }`;
   }
   applyPage();
 
@@ -128,6 +149,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       },
     },
   });
+  applyPage(); // teraz istnieje już treść (kolumny)
 
   async function insertImage(f: Blob) {
     const src = await readAsDataUrl(f);
@@ -252,6 +274,67 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       insertRef(editor, targets[Number(i)]!);
     });
   };
+  const pickTitlePage = () => sheet(root, 'Strona tytułowa', `<div class="tpls">${TITLE_PAGES.map((t) => `<button type="button" data-v="${t.id}"><b>${t.name}</b><span>${t.desc}</span></button>`).join('')}</div>`, (id) => {
+    let author = ''; try { author = localStorage.getItem('obp.author') ?? ''; } catch { /* brak */ }
+    void dialog(root, 'Strona tytułowa', [
+      { label: 'Tytuł', value: title.value === 'Dokument bez nazwy' ? '' : title.value }, { label: 'Podtytuł', value: '' }, { label: 'Autor', value: author },
+      { label: 'Firma / uczelnia', value: '' }, { label: 'Miejsce i data', value: new Date().toLocaleDateString('pl-PL') },
+    ]).then((r) => {
+      if (!r) return;
+      const [t, subtitle, au, org, date] = r.map((x) => (x ?? '').trim());
+      insertTitlePage(editor, id, { title: t || 'Tytuł dokumentu', subtitle, author: au, org, date });
+      // pierwsza strona bez nagłówka, stopki i numeru
+      if ((page.header || page.footer || page.num !== 'none') && !page.diffFirst) { page = { ...page, diffFirst: true, headerFirst: '', footerFirst: '' }; applyPage(); }
+      dirty = true; persistDraft();
+    });
+  });
+  on('titlepage', () => pickTitlePage());
+
+  let merge: MergeData = { fields: [], rows: [] };
+  let mergeRow = 0;
+  const mbar = $('mergebar');
+  const showPreview = () => {
+    const on = $<HTMLInputElement>('mm-prev').checked && merge.rows.length > 0;
+    mergeRow = Math.max(0, Math.min(mergeRow, merge.rows.length - 1));
+    editor.view.dispatch(editor.state.tr.setMeta(previewMeta, on ? merge.rows[mergeRow]! : null));
+    $('mm-pos').textContent = merge.rows.length ? `${mergeRow + 1} / ${merge.rows.length}` : '–';
+  };
+  on('merge', () => { mbar.hidden = !mbar.hidden; if (mbar.hidden) { $<HTMLInputElement>('mm-prev').checked = false; showPreview(); } });
+  $('mm-close').addEventListener('click', () => { mbar.hidden = true; $<HTMLInputElement>('mm-prev').checked = false; showPreview(); });
+  $('mm-load').addEventListener('click', () => $<HTMLInputElement>('mm-file').click());
+  $<HTMLInputElement>('mm-file').addEventListener('change', async (e) => {
+    const input = e.target as HTMLInputElement, f = input.files?.[0]; input.value = '';
+    if (!f) return;
+    try {
+      const data = await readData(f);
+      if (!data.fields.length || !data.rows.length) { toast(root, 'Plik nie ma danych. Pierwszy wiersz to nazwy pól, kolejne to rekordy.'); return; }
+      merge = data; mergeRow = 0;
+      $('mm-name').textContent = `${f.name} (${data.rows.length})`;
+      showPreview();
+      toast(root, `Wczytano rekordów: ${data.rows.length}. Teraz wstaw pola w treści.`);
+    } catch (err) { toast(root, `Nie udało się wczytać danych: ${(err as Error).message}`); }
+  });
+  $('mm-field').addEventListener('click', () => {
+    const put = (name: string) => editor.chain().focus().insertContent({ type: 'mergeField', attrs: { name } }).run();
+    if (!merge.fields.length) { void dialog(root, 'Pole korespondencji', [{ label: 'Nazwa pola (nagłówek kolumny)', value: '' }]).then((r) => { const n = r?.[0]?.trim(); if (n) put(n); }); return; }
+    sheet(root, 'Wstaw pole', `<div class="tpls">${merge.fields.map((f, i) => `<button type="button" data-v="${i}"><b>«${esc(f)}»</b><span>${esc((merge.rows[0]?.[f] ?? '').slice(0, 60))}</span></button>`).join('')}</div>`, (i) => { put(merge.fields[Number(i)]!); showPreview(); });
+  });
+  $('mm-prev').addEventListener('change', showPreview);
+  $('mm-first').addEventListener('click', () => { mergeRow--; showPreview(); });
+  $('mm-next').addEventListener('click', () => { mergeRow++; showPreview(); });
+  const saveMerged = async (fmt: 'docx' | 'odt') => {
+    if (!merge.rows.length) { toast(root, 'Najpierw wczytaj dane (CSV, XLSX lub ODS).'); return; }
+    const name = (title.value.trim() || 'Dokument').replace(/[\\/:*?"<>|]+/g, '_') + ' - seryjnie';
+    const doc: any = mergeDocument(editor.getJSON() as any, merge.rows);
+    try {
+      if (fmt === 'docx') { const { exportDocx } = await import('../io/docx-export'); download(`${name}.docx`, (await exportDocx(doc, name, page)) as BlobPart, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'); }
+      else { const { exportOdt } = await import('../io/odt-export'); download(`${name}.odt`, (await exportOdt(doc, name, page)) as BlobPart, 'application/vnd.oasis.opendocument.text'); }
+      toast(root, `Scalono rekordów: ${merge.rows.length}.`);
+    } catch (err) { toast(root, `Błąd scalania: ${(err as Error).message}`); }
+  };
+  $('mm-docx').addEventListener('click', () => void saveMerged('docx'));
+  $('mm-odt').addEventListener('click', () => void saveMerged('odt'));
+
   on('xref', () => pickRef());
   on('bm', () => showBookmarks());
   on('lof', () => {
@@ -501,7 +584,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       item('Podział strony', () => { insertPageBreak(editor); }, 'Ctrl+Enter', { disabled: () => editor.isActive('table') }), '-',
       item('Obraz…', press('image')), item('Tabela…', press('table')), item('Łącze…', press('link')), item('Linia pozioma', press('hr')), '-',
       item('Komentarz', press('cmt'), 'Ctrl+Alt+M'), item('Przypis dolny…', press('fn')), item('Podpis…', press('cap')), item('Zakładki…', press('bm')), item('Odsyłacz…', press('xref')), '-',
-      item('Spis treści', press('toc')), item('Spis ilustracji', press('lof')), item('Bibliografia', press('bib')), '-',
+      item('Strona tytułowa…', press('titlepage')), item('Spis treści', press('toc')), item('Spis ilustracji', press('lof')), item('Bibliografia', press('bib')), '-',
       item('Znak specjalny…', () => sheet(root, 'Znak specjalny', `<div class="chargrid">${CHARS.map((c) => `<button type="button" data-v="${c}">${c}</button>`).join('')}</div>`, (c) => editor.chain().focus().insertContent({ type: 'text', text: c }).run())),
       item('Dzisiejsza data', () => { editor.chain().focus().insertContent({ type: 'text', text: new Date().toLocaleDateString('pl-PL') }).run(); }),
       item('Nagłówek i stopka…', press('pagesetup')),
@@ -529,6 +612,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       item('Scal komórki', press('t-merge'), '', inTable), item('Rozdziel komórkę', press('t-split'), '', inTable), item('Wiersz nagłówka', press('t-head'), '', inTable),
     ]],
     ['Narzędzia', [
+      item('Korespondencja seryjna…', press('merge')), item('Kolumny i znak wodny…', press('pagesetup')), '-',
       item('Liczba słów…', press('stats'), 'Ctrl+Shift+C'),
       item('Sprawdzanie pisowni', () => { editor.view.dom.spellcheck = !editor.view.dom.spellcheck; }, '', { checked: () => editor.view.dom.spellcheck }),
       item('Autokorekta', () => toggleAutoCorrect(autoSt()), '', { checked: () => autoSt().enabled }),
@@ -635,11 +719,14 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       <div class="grid2" id="pg-evenrow" ${page.diffEven ? '' : 'hidden'}><label>Nagłówek stron parzystych<input id="pg-hde" type="text" value="${esc(page.headerEven)}"></label><label>Stopka stron parzystych<input id="pg-fte" type="text" value="${esc(page.footerEven)}"></label></div>
       <label class="chk"><input id="pg-df" type="checkbox" ${page.diffFirst ? 'checked' : ''}> Inny nagłówek i stopka na pierwszej stronie</label>
       <div class="grid2" id="pg-firstrow" ${page.diffFirst ? '' : 'hidden'}><label>Nagłówek 1. strony<input id="pg-hd1" type="text" value="${esc(page.headerFirst)}"></label><label>Stopka 1. strony<input id="pg-ft1" type="text" value="${esc(page.footerFirst)}"></label></div>
+      <div class="grid2"><label>Kolumny tekstu<select id="pg-cols"><option value="1">Jedna</option><option value="2">Dwie</option><option value="3">Trzy</option></select></label>${num('pg-gap', 'Odstęp kolumn (cm)', page.colGap)}</div>
+      <label>Znak wodny<input id="pg-wm" type="text" maxlength="60" list="pg-wmlist" value="${esc(page.watermark)}" placeholder="brak"><datalist id="pg-wmlist"><option value="POUFNE"><option value="PROJEKT"><option value="KOPIA"><option value="WZÓR"></datalist></label>
       <label>Numer strony<select id="pg-num"><option value="none">Brak</option><option value="footer-center">W stopce, środek</option><option value="footer-right">W stopce, po prawej</option><option value="header-right">W nagłówku, po prawej</option></select></label>
       <div class="row"><button type="button" class="btn" data-x="reset">Domyślne</button><span class="spacer"></span><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">OK</button></div></form>`;
     root.appendChild(wrap);
     const g = <T extends HTMLElement>(id: string) => wrap.querySelector<T>('#' + id)!;
     g<HTMLSelectElement>('pg-num').value = page.num;
+    g<HTMLSelectElement>('pg-cols').value = String(page.cols);
     g<HTMLInputElement>('pg-de').addEventListener('change', () => { g('pg-evenrow').hidden = !g<HTMLInputElement>('pg-de').checked; });
     g<HTMLInputElement>('pg-df').addEventListener('change', () => { g('pg-firstrow').hidden = !g<HTMLInputElement>('pg-df').checked; });
     const close = () => { wrap.remove(); editor.view.focus(); };
@@ -656,6 +743,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
         mt: v('pg-mt'), mb: v('pg-mb'), ml: v('pg-ml'), mr: v('pg-mr'),
         header: g<HTMLInputElement>('pg-hd').value.trim(), footer: g<HTMLInputElement>('pg-ft').value.trim(),
         num: g<HTMLSelectElement>('pg-num').value as PageSetup['num'],
+        cols: Number(g<HTMLSelectElement>('pg-cols').value), colGap: v('pg-gap'), watermark: g<HTMLInputElement>('pg-wm').value,
         diffEven: g<HTMLInputElement>('pg-de').checked, headerEven: g<HTMLInputElement>('pg-hde').value.trim(), footerEven: g<HTMLInputElement>('pg-fte').value.trim(),
         diffFirst: g<HTMLInputElement>('pg-df').checked, headerFirst: g<HTMLInputElement>('pg-hd1').value.trim(), footerFirst: g<HTMLInputElement>('pg-ft1').value.trim(),
       });

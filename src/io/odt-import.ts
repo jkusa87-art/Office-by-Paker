@@ -256,6 +256,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             break;
           }
           case 's': out += inBookmarks(runHtml(' '.repeat(parseInt(el.getAttributeNS(NS_TEXT, 'c') ?? '1', 10) || 1), base)); break;
+          case 'database-display': { const f = el.getAttributeNS(NS_TEXT, 'column-name') ?? ''; if (f) out += inBookmarks(`<span data-merge="${esc(f)}">«${esc(f)}»</span>`); break; }
           case 'bookmark-start': { const n = el.getAttributeNS(NS_TEXT, 'name'); if (n) openBm.add(n); break; }
           case 'bookmark-end': openBm.delete(el.getAttributeNS(NS_TEXT, 'name') ?? ''); break;
           case 'sequence': out += inBookmarks(`<span data-seq="${esc(el.getAttributeNS(NS_TEXT, 'name') ?? 'Rysunek')}">${parseInt(el.textContent ?? '', 10) || 1}</span>`); break;
@@ -387,7 +388,9 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         const hfText = (kind: string) => {
           const el = mp && Array.from(mp.children).find((c) => c.localName === kind);
           if (!el) return { text: '', num: false, right: false };
-          const txt = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+          const plain = el.cloneNode(true) as Element;
+          for (const sh of Array.from(plain.getElementsByTagName('*')).filter((e) => e.localName === 'custom-shape')) sh.remove();
+          const txt = (plain.textContent ?? '').replace(/\s+/g, ' ').trim();
           const num = el.getElementsByTagNameNS(NS_TEXT, 'page-number').length > 0;
           const right = el.getElementsByTagNameNS(NS_TEXT, 'tab').length > 0;
           // numer strony ma w treści zastępcze „1” — odetnij
@@ -399,7 +402,13 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         const diffEven = !!mp && Array.from(mp.children).some((c) => c.localName === 'header-left' || c.localName === 'footer-left');
         const h1 = hfText('header-first'), f1 = hfText('footer-first');
         const diffFirst = !!mp && Array.from(mp.children).some((c) => c.localName === 'header-first' || c.localName === 'footer-first');
+        const colEl = Array.from(pp.children).find((c) => c.localName === 'columns');
+        const wmEl = mp && Array.from(mp.getElementsByTagName('*')).find((e) => e.localName === 'custom-shape' && /WaterMark/i.test(e.getAttribute('draw:name') ?? ''));
+        const gap = colEl?.getAttributeNS(NS_FO, 'column-gap') ?? '';
         if (w && h) page = normalizePage({
+          cols: parseInt(colEl?.getAttributeNS(NS_FO, 'column-count') ?? '1', 10) || 1,
+          colGap: gap ? parseFloat(gap) * (gap.endsWith('mm') ? 0.1 : gap.endsWith('in') ? 2.54 : gap.endsWith('pt') ? 2.54 / 72 : 1) : undefined,
+          watermark: wmEl?.textContent ?? '',
           w, h, landscape: pp.getAttributeNS(NS_STYLE, 'print-orientation') === 'landscape',
           mt: len('margin-top'), mb: len('margin-bottom'), ml: len('margin-left'), mr: len('margin-right'),
           header: hd.text, footer: ft.text, diffEven, headerEven: hL.text, footerEven: fL.text, diffFirst, headerFirst: h1.text, footerFirst: f1.text,
@@ -408,5 +417,15 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       }
     }
   } catch { /* strona domyślna */ }
-  return { html: html || '<p></p>', page };
+  // sekcja z kolumnami po stronie tytułowej
+  let out = html || '<p></p>';
+  const secCols = page && page.cols === 1 ? Array.from(content.getElementsByTagNameNS(NS_STYLE, 'section-properties'))
+    .flatMap((s) => Array.from(s.children).filter((c) => c.localName === 'columns'))
+    .find((c) => Number(c.getAttributeNS(NS_FO, 'column-count')) > 1) : undefined;
+  if (secCols && out.includes('<div data-page-break></div>')) {
+    const gap = secCols.getAttributeNS(NS_FO, 'column-gap') ?? '';
+    page = normalizePage({ ...page!, cols: Number(secCols.getAttributeNS(NS_FO, 'column-count')), colGap: gap ? parseFloat(gap) * (gap.endsWith('mm') ? 0.1 : gap.endsWith('in') ? 2.54 : 1) : page!.colGap });
+    out = out.replace('<div data-page-break></div>', '<div data-page-break data-title></div>');
+  }
+  return { html: out, page };
 }

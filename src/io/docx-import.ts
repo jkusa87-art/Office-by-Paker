@@ -228,10 +228,11 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   };
   const inBookmarks = (html: string) => (html ? [...openBm.values()].reduce((h, name) => `<span data-bm="${esc(name)}">${h}</span>`, html) : '');
   /** SEQ i REF zamieniamy na nasze pola; inne pola zostają zwykłym tekstem (wynik). */
-  const ownField = (instr: string) => /^\s*(SEQ|REF)\s/i.test(instr);
+  const ownField = (instr: string) => /^\s*(SEQ|REF|MERGEFIELD)\s/i.test(instr);
   const fieldHtml = (instr: string, result: string): string => {
-    const m = /^\s*(SEQ|REF)\s+(?:"([^"]+)"|(\S+))/i.exec(instr)!;
+    const m = /^\s*(SEQ|REF|MERGEFIELD)\s+(?:"([^"]+)"|(\S+))/i.exec(instr)!;
     const arg = m[2] ?? m[3];
+    if (m[1].toUpperCase() === 'MERGEFIELD') return `<span data-merge="${esc(arg)}">«${esc(arg)}»</span>`;
     return m[1].toUpperCase() === 'SEQ'
       ? `<span data-seq="${esc(arg)}">${parseInt(result, 10) || 1}</span>`
       : `<span data-xref="${esc(arg)}">${esc(result)}</span>`;
@@ -402,6 +403,13 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
 
   const alignAttr = (a: string | null) => (a ? ` style="text-align:${a}"` : '');
 
+  // strona tytułowa: pierwsza sekcja ma jedną kolumnę, dalsze kilka
+  const colsOf = (s: Element) => parseInt(wattr(kid(s, 'cols'), 'num') ?? '1', 10) || 1;
+  const allSects = Array.from(doc.getElementsByTagNameNS(W, 'sectPr'));
+  const lastSect = allSects[allSects.length - 1];
+  const titleSect = allSects.length === 2 && colsOf(allSects[0]!) === 1 && colsOf(lastSect!) > 1 &&
+    allSects[0]!.parentElement?.localName === 'pPr' && wattr(kid(lastSect!, 'type'), 'val') !== 'continuous' ? allSects[0]! : null;
+
   async function blocks(container: Element): Promise<string> {
     let out = '';
     const stack: { level: number; tag: string; numId: string }[] = [];
@@ -416,6 +424,12 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         const ps = info.pstyle ? ` data-pstyle="${info.pstyle}"` : '';
         const before = onOff(kid(kid(el, 'pPr'), 'pageBreakBefore')) === true;
         if (before) inner = PB + inner;
+        if (titleSect && titleSect.parentElement === kid(el, 'pPr')) {
+          closeAll();
+          if (inner) out += `<p${ps}>${inner}</p>`;
+          out += '<div data-page-break data-title></div>';
+          continue;
+        }
         // podział strony dzieli akapit; w listach i komórkach go pomijamy
         if (inner.includes(PB) && !info.numId && container.localName !== 'tc') {
           closeAll();
@@ -521,26 +535,29 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       const n = (e: Element | null, a: string) => { const v = wattr(e, a); return v == null ? undefined : twipToCm(parseInt(v, 10)); };
       const w = n(sz, 'w'), h = n(sz, 'h');
       if (w && h) {
-        const textOf = async (kind: 'header' | 'footer', which = 'default') => {
-          const ref = Array.from(sp.getElementsByTagNameNS(W, kind + 'Reference')).find((r) => (wattr(r, 'type') ?? 'default') === which);
+        const textOf = async (kind: 'header' | 'footer', which = 'default', from: Element = sp) => {
+          const ref = Array.from(from.getElementsByTagNameNS(W, kind + 'Reference')).find((r) => (wattr(r, 'type') ?? 'default') === which);
           const rid = ref ? (ref.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') ?? '') : '';
           const tgt = rels.get(rid)?.target;
-          if (!tgt) return { text: '', num: false, right: false };
+          if (!tgt) return { text: '', num: false, right: false, wm: '' };
           const x = await read('word/' + tgt.replace(/^\/?(word\/)?/, ''));
-          if (!x) return { text: '', num: false, right: false };
+          if (!x) return { text: '', num: false, right: false, wm: '' };
           const d = parse(x);
           const paras = Array.from(d.getElementsByTagNameNS(W, 'p'));
           const text = paras.map((p) => Array.from(p.getElementsByTagNameNS(W, 't')).map((t) => t.textContent ?? '').join('')).join(' ').replace(/[\s·|–-]+$/, '').trim();
           const num = /<w:fldSimple[^>]*PAGE|<w:instrText[^>]*>\s*PAGE|w:fldChar/.test(x) && /PAGE/.test(x);
           const right = /<w:tab\/>|<w:tabs>|w:jc w:val="(right|end)"/.test(x);
-          return { text, num, right };
+          const wm = /<v:textpath\b[^>]*\sstring="([^"]*)"/.exec(x)?.[1] ?? '';
+          return { text, num, right, wm: wm.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&') };
         };
+        const cols = kid(sp, 'cols');
         const hd = await textOf('header'), ft = await textOf('footer');
-        const diffFirst = !!kid(sp, 'titlePg') && onOff(kid(sp, 'titlePg')) !== false;
+        const first = titleSect ?? sp;
+        const diffFirst = !!kid(first, 'titlePg') && onOff(kid(first, 'titlePg')) !== false;
         const setX = await read('word/settings.xml'); const diffEven = !!setX && /<w:evenAndOddHeaders(?![^>]*w:val="(0|false)")/.test(setX);
         const none = { text: '', num: false, right: false };
         const he = diffEven ? await textOf('header', 'even') : none, fe = diffEven ? await textOf('footer', 'even') : none;
-        const hf1 = diffFirst ? await textOf('header', 'first') : { text: '' }, ff1 = diffFirst ? await textOf('footer', 'first') : { text: '' };
+        const hf1 = diffFirst ? await textOf('header', 'first', first) : { text: '' }, ff1 = diffFirst ? await textOf('footer', 'first', first) : { text: '' };
         page = normalizePage({
           w, h, landscape: wattr(sz, 'orient') === 'landscape',
           mt: n(mar, 'top'), mb: n(mar, 'bottom'), ml: n(mar, 'left'), mr: n(mar, 'right'),
@@ -548,6 +565,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           num: ft.num ? (ft.right ? 'footer-right' : 'footer-center') : hd.num ? 'header-right' : 'none',
           diffEven, headerEven: he.num ? he.text.replace(/\s*·?\s*$/, '') : he.text, footerEven: fe.num ? fe.text.replace(/\s*·?\s*$/, '') : fe.text,
           diffFirst, headerFirst: hf1.text, footerFirst: ff1.text,
+          cols: parseInt(wattr(cols, 'num') ?? '1', 10) || 1, colGap: cols && wattr(cols, 'space') != null ? n(cols, 'space') : undefined,
+          watermark: hd.wm,
         });
       }
     }
