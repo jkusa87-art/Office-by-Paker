@@ -202,6 +202,10 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     return `<img src="${src}" alt="${esc(alt)}"${w && h ? ` width="${w}" height="${h}"` : ''}>`;
   }
 
+  // zakładki mogą zaczynać się w jednym akapicie, a kończyć w innym
+  const openBm = new Set<string>();
+  const inBookmarks = (html: string) => (html ? [...openBm].reduce((h, name) => `<span data-bm="${esc(name)}">${h}</span>`, html) : '');
+
   // ---------- inline
   async function inline(parent: Element, base: RunProps): Promise<string> {
     let out = '';
@@ -233,7 +237,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       }
       if (node.nodeType === 3) {
         const t = (node.nodeValue ?? '').replace(/[ \t\r\n]+/g, ' ');
-        if (t) out += runHtml(t, base);
+        if (t) out += inBookmarks(runHtml(t, base));
         continue;
       }
       if (node.nodeType !== 1) continue;
@@ -251,7 +255,11 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             out += href && !href.startsWith('#') ? `<a href="${esc(href)}">${inner}</a>` : inner;
             break;
           }
-          case 's': out += runHtml(' '.repeat(parseInt(el.getAttributeNS(NS_TEXT, 'c') ?? '1', 10) || 1), base); break;
+          case 's': out += inBookmarks(runHtml(' '.repeat(parseInt(el.getAttributeNS(NS_TEXT, 'c') ?? '1', 10) || 1), base)); break;
+          case 'bookmark-start': { const n = el.getAttributeNS(NS_TEXT, 'name'); if (n) openBm.add(n); break; }
+          case 'bookmark-end': openBm.delete(el.getAttributeNS(NS_TEXT, 'name') ?? ''); break;
+          case 'sequence': out += inBookmarks(`<span data-seq="${esc(el.getAttributeNS(NS_TEXT, 'name') ?? 'Rysunek')}">${parseInt(el.textContent ?? '', 10) || 1}</span>`); break;
+          case 'bookmark-ref': out += inBookmarks(`<span data-xref="${esc(el.getAttributeNS(NS_TEXT, 'ref-name') ?? '')}">${esc(el.textContent ?? '')}</span>`); break;
           case 'tab': out += runHtml('    ', base); break;
           case 'line-break': out += '<br>'; break;
           case 'change-start': { const id = el.getAttributeNS(NS_TEXT, 'change-id'); const c = chg(id); if (c && c.kind === 'insertion') { out += `<span data-ins ${chgAttr(id!, c)}>`; openChg++; } break; }
@@ -264,7 +272,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             break;
           }
           case 'note-body': case 'tracked-changes': break;
-          default: out += await inline(el, base); break; // bookmark-ref, sequence, date itp.
+          default: out += await inline(el, base); break; // date itp.
         }
       } else if (is(el, NS_DRAW, 'frame')) {
         out += await frameHtml(el);

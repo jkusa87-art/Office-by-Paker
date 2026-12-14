@@ -1,0 +1,159 @@
+// Pola dokumentu: automatyczny numer podpisu (SEQ), zakładki i odsyłacze (REF).
+// Numery i teksty odsyłaczy są trzymane w atrybutach i odświeżane po każdej zmianie.
+import { Extension, Mark, Node, type Editor } from '@tiptap/core';
+import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state';
+import type { Node as PMNode } from '@tiptap/pm/model';
+
+export const CAPTION_LABELS = ['Rysunek', 'Tabela', 'Ilustracja'];
+export const MISSING = 'Błąd: brak zakładki';
+
+export const SeqField = Node.create({
+  name: 'seqField', group: 'inline', inline: true, atom: true, selectable: true,
+  addAttributes() { return { label: { default: 'Rysunek', rendered: false }, n: { default: 1, rendered: false } }; },
+  parseHTML() { return [{ tag: 'span[data-seq]', getAttrs: (el) => ({ label: (el as HTMLElement).getAttribute('data-seq'), n: Number((el as HTMLElement).textContent) || 1 }) }]; },
+  renderHTML({ node }) { return ['span', { 'data-seq': node.attrs.label, class: 'seq' }, String(node.attrs.n)]; },
+  renderText({ node }) { return String(node.attrs.n); },
+});
+
+export const XRef = Node.create({
+  name: 'xref', group: 'inline', inline: true, atom: true, selectable: true,
+  addAttributes() { return { target: { default: '', rendered: false }, text: { default: '', rendered: false } }; },
+  parseHTML() { return [{ tag: 'span[data-xref]', getAttrs: (el) => ({ target: (el as HTMLElement).getAttribute('data-xref'), text: (el as HTMLElement).textContent ?? '' }) }]; },
+  renderHTML({ node }) { return ['span', { 'data-xref': node.attrs.target, class: 'xref', title: 'Odsyłacz (Ctrl+klik: przejdź)' }, node.attrs.text || MISSING]; },
+  renderText({ node }) { return node.attrs.text || MISSING; },
+});
+
+export const Bookmark = Mark.create({
+  name: 'bookmark', inclusive: false, excludes: '',
+  addAttributes() { return { name: { default: '', rendered: false } }; },
+  parseHTML() { return [{ tag: 'span[data-bm]', getAttrs: (el) => ({ name: (el as HTMLElement).getAttribute('data-bm') }) }]; },
+  renderHTML({ mark }) { return ['span', { 'data-bm': mark.attrs.name, class: 'bm' }, 0]; },
+});
+
+const leaf = (n: PMNode) => (n.type.name === 'seqField' ? String(n.attrs.n) : n.type.name === 'xref' ? n.attrs.text : '');
+/** Tekst bloku razem z numerami podpisów i odsyłaczami. */
+export const fullText = (n: PMNode): string => n.textBetween(0, n.content.size, ' ', leaf);
+
+const deleted = (n: PMNode) => n.marks.some((m) => m.type.name === 'deletion');
+
+export interface BookmarkInfo { name: string; from: number; to: number; text: string }
+export function listBookmarks(doc: PMNode): BookmarkInfo[] {
+  const out = new Map<string, BookmarkInfo>();
+  doc.descendants((n, pos) => {
+    if (!n.isInline) return true;
+    for (const m of n.marks) {
+      if (m.type.name !== 'bookmark') continue;
+      const t = deleted(n) ? '' : n.isText ? n.text! : leaf(n);
+      const b = out.get(m.attrs.name);
+      if (!b) out.set(m.attrs.name, { name: m.attrs.name, from: pos, to: pos + n.nodeSize, text: t });
+      else { if (pos > b.to) b.text += ' '; b.text += t; b.to = pos + n.nodeSize; }
+    }
+    return false;
+  });
+  return [...out.values()];
+}
+
+/** Numeruje podpisy i odświeża odsyłacze. Zwraca null, gdy nic się nie zmieniło. */
+function refresh(state: EditorState): Transaction | null {
+  const tr = state.tr;
+  const count = new Map<string, number>();
+  let fields = false;
+  state.doc.descendants((n, pos) => {
+    if (n.type.name === 'xref') fields = true;
+    if (n.type.name !== 'seqField' || deleted(n)) return true;
+    fields = true;
+    const v = (count.get(n.attrs.label) ?? 0) + 1;
+    count.set(n.attrs.label, v);
+    if (v !== n.attrs.n) tr.setNodeMarkup(pos, undefined, { ...n.attrs, n: v }, n.marks);
+    return false;
+  });
+  if (!fields) return null;
+  const marks = new Map(listBookmarks(tr.doc).map((b) => [b.name, b.text]));
+  tr.doc.descendants((n, pos) => {
+    if (n.type.name !== 'xref') return true;
+    const text = marks.get(n.attrs.target) ?? MISSING;
+    if (text !== n.attrs.text) tr.setNodeMarkup(pos, undefined, { ...n.attrs, text }, n.marks);
+    return false;
+  });
+  // 'track-skip': automatyczne przeliczenie nie jest śledzoną zmianą
+  return tr.docChanged ? tr.setMeta('track-skip', true).setMeta('addToHistory', false) : null;
+}
+
+export const Fields = Extension.create({
+  name: 'fields',
+  onCreate() { if (this.editor.isDestroyed) return; const tr = refresh(this.editor.state); if (tr) this.editor.view.dispatch(tr); },
+  addProseMirrorPlugins() {
+    return [new Plugin({
+      key: new PluginKey('fields'),
+      appendTransaction: (trs, _old, state) => (trs.some((t) => t.docChanged) ? refresh(state) : null),
+      props: {
+        handleClickOn: (view, _pos, node, _nodePos, ev) => {
+          if (node.type.name !== 'xref' || !(ev.ctrlKey || ev.metaKey)) return false;
+          const b = listBookmarks(view.state.doc).find((x) => x.name === node.attrs.target);
+          if (b) view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, b.from, b.to)).scrollIntoView());
+          return true;
+        },
+      },
+    })];
+  },
+});
+
+/** Nazwa zakładki zgodna z Wordem: litery, cyfry i _, zaczyna się od litery, do 40 znaków. */
+export const bookmarkName = (s: string): string => s.trim().replace(/\s+/g, '_').replace(/[^\p{L}\p{N}_]/gu, '').replace(/^[\p{N}_]+/u, '').slice(0, 40);
+
+export function addBookmark(editor: Editor, name: string, from: number, to: number) {
+  const type = editor.schema.marks.bookmark!;
+  const tr = editor.state.tr;
+  const old = listBookmarks(tr.doc).find((b) => b.name === name);
+  if (old) tr.removeMark(old.from, old.to, type.create({ name }));
+  editor.view.dispatch(tr.addMark(from, to, type.create({ name })));
+}
+export function removeBookmark(editor: Editor, name: string) {
+  const b = listBookmarks(editor.state.doc).find((x) => x.name === name);
+  if (b) editor.view.dispatch(editor.state.tr.removeMark(b.from, b.to, editor.schema.marks.bookmark!.create({ name })));
+}
+
+export interface RefTarget { kind: 'bookmark' | 'heading' | 'caption'; title: string; name?: string; from: number; to: number }
+/** Wszystko, do czego można wstawić odsyłacz: zakładki, nagłówki i podpisy. */
+export function refTargets(doc: PMNode): RefTarget[] {
+  const out: RefTarget[] = listBookmarks(doc).filter((b) => !b.name.startsWith('_')).map((b) => ({ kind: 'bookmark' as const, title: `${b.name}: ${b.text}`, name: b.name, from: b.from, to: b.to }));
+  doc.descendants((n, pos) => {
+    if (!n.isTextblock) return true;
+    if (!n.content.size) return false;
+    const start = pos + 1, end = pos + n.nodeSize - 1;
+    if (n.type.name === 'heading') out.push({ kind: 'heading', title: fullText(n), from: start, to: end });
+    let numEnd = 0;
+    n.forEach((c, off) => { if (!numEnd && c.type.name === 'seqField') numEnd = start + off + c.nodeSize; });
+    if (numEnd) {
+      out.push({ kind: 'caption', title: doc.textBetween(start, numEnd, ' ', leaf), from: start, to: numEnd });
+      if (end > numEnd) out.push({ kind: 'caption', title: fullText(n), from: start, to: end });
+    }
+    return false;
+  });
+  return out;
+}
+
+/** Wstawia odsyłacz; dla nagłówka i podpisu zakłada w razie potrzeby ukrytą zakładkę. */
+export function insertRef(editor: Editor, t: RefTarget) {
+  let name = t.name ?? listBookmarks(editor.state.doc).find((b) => b.from === t.from && b.to === t.to)?.name;
+  const at = editor.state.selection.to;
+  if (!name) {
+    name = '_Ref' + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36);
+    addBookmark(editor, name, t.from, t.to);
+  }
+  editor.chain().focus().insertContentAt(at, { type: 'xref', attrs: { target: name } }).run();
+}
+
+/** Podpis pod bieżącym blokiem (dla tabeli – nad nią, jak w Wordzie). */
+export function insertCaption(editor: Editor, label: string) {
+  const { $from, $to } = editor.state.selection;
+  const above = label === 'Tabela' && editor.isActive('table');
+  const pos = above ? $from.before(1) : $to.depth ? $to.after(1) : $to.pos;
+  const marks = [{ type: 'italic' }];
+  editor.chain().focus().insertContentAt(pos, { type: 'paragraph', attrs: { textAlign: 'center' }, content: [
+    { type: 'text', text: `${label} `, marks }, { type: 'seqField', attrs: { label }, marks }, { type: 'text', text: ': ', marks },
+  ] }).run();
+  // kursor na końcu nowego podpisu
+  const node = editor.state.doc.nodeAt(pos);
+  if (node) editor.commands.setTextSelection(pos + node.nodeSize - 1);
+}

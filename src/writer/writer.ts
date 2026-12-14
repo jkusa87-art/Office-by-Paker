@@ -10,6 +10,7 @@ import { mdToHtml } from '../ai/core';
 import { mountFindBar } from '../findbar';
 import { mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { insertPageBreak } from './nodes';
+import { CAPTION_LABELS, addBookmark, bookmarkName, fullText, insertCaption, insertRef, listBookmarks, refTargets, removeBookmark } from './fields';
 import { changeIndent, currentPara, setPara } from './paragraph';
 import { PARA_KEYS, ParaFmt, parseLine } from '../io/para';
 import { TEMPLATES } from './templates';
@@ -70,7 +71,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       <span class="sep"></span>
       ${btn('ul', '• —', 'Lista punktowana')}${btn('ol', '1. —', 'Lista numerowana')}${btn('quote', '❝', 'Cytat')}
       <span class="sep"></span>
-      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('cap', 'Podpis', 'Wstaw podpis „Rysunek N:” pod zaznaczonym blokiem', 'txt')}${btn('lof', 'Spis ilustr.', 'Wstaw spis ilustracji z podpisów', 'txt')}${btn('bib', 'Bibliografia', 'Wstaw sekcję bibliografii', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('cmt', '💬', 'Dodaj komentarz do zaznaczenia (Ctrl+Alt+M)')}${btn('cmtpanel', 'Komentarze', 'Pokaż/ukryj panel komentarzy i zmian', 'txt')}${btn('author', '👤', 'Ustaw imię autora (komentarze i zmiany)')}${btn('track', 'Śledź zmiany', 'Rejestruj wstawienia i usunięcia (Ctrl+Shift+E)', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
+      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('cap', 'Podpis', 'Wstaw numerowany podpis (Rysunek, Tabela, Ilustracja)', 'txt')}${btn('lof', 'Spis ilustr.', 'Wstaw spis ilustracji z podpisów', 'txt')}${btn('bm', 'Zakładki', 'Dodaj zakładkę lub przejdź do niej', 'txt')}${btn('xref', 'Odsyłacz', 'Wstaw odsyłacz do nagłówka, podpisu lub zakładki', 'txt')}${btn('bib', 'Bibliografia', 'Wstaw sekcję bibliografii', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('cmt', '💬', 'Dodaj komentarz do zaznaczenia (Ctrl+Alt+M)')}${btn('cmtpanel', 'Komentarze', 'Pokaż/ukryj panel komentarzy i zmian', 'txt')}${btn('author', '👤', 'Ustaw imię autora (komentarze i zmiany)')}${btn('track', 'Śledź zmiany', 'Rejestruj wstawienia i usunięcia (Ctrl+Shift+E)', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
       <span class="tablegroup" id="tablegroup" hidden>
         <span class="sep"></span><span class="lbl">Tabela:</span>
         ${btn('t-row', '+wiersz', 'Dodaj wiersz poniżej', 'txt')}${btn('t-col', '+kolumna', 'Dodaj kolumnę po prawej', 'txt')}
@@ -218,12 +219,41 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     editor.chain().focus().insertContent({ type: 'toc' }).run();
     toast(root, 'Wstawiono spis treści. Aktualizuje się automatycznie po zmianie nagłówków.');
   });
-  on('cap', () => {
-    let n = 0; editor.state.doc.descendants((nd) => { if (nd.type.name === 'paragraph' && /^Rysunek\s+\d+\b/.test(nd.textContent.trim())) n++; });
-    const { $to } = editor.state.selection; const pos = $to.depth ? $to.after(1) : $to.pos;
-    editor.chain().focus().insertContentAt(pos, { type: 'paragraph', attrs: { textAlign: 'center' }, content: [{ type: 'text', text: `Rysunek ${n + 1}: `, marks: [{ type: 'italic' }] }] }).run();
-    toast(root, 'Wstawiono podpis. Dopisz opis; spis ilustracji zaktualizuje się sam.');
+  const pickCaption = () => sheet(root, 'Wstaw podpis', `<div class="tpls">${CAPTION_LABELS.map((l) => `<button type="button" data-v="${l}"><b>${l}</b><span>numerowany automatycznie</span></button>`).join('')}</div>`, (label) => {
+    insertCaption(editor, label);
+    toast(root, 'Wstawiono podpis. Dopisz opis – numeracja i spis ilustracji aktualizują się same.');
   });
+  on('cap', () => pickCaption());
+  const askBookmark = async () => {
+    const { from, to, empty, $from } = editor.state.selection;
+    const range = empty ? [$from.start(), $from.end()] : [from, to];
+    if (range[0] === range[1] || !$from.parent.isTextblock) { toast(root, 'Zaznacz tekst, który ma być zakładką.'); return; }
+    const r = await dialog(root, 'Nowa zakładka', [{ label: 'Nazwa (litery, cyfry, _)', value: '' }]);
+    const name = bookmarkName(r?.[0] ?? '');
+    if (!name) { if (r) toast(root, 'Nazwa zakładki musi zaczynać się od litery.'); return; }
+    addBookmark(editor, name, range[0], range[1]);
+    toast(root, `Dodano zakładkę „${name}”.`);
+  };
+  const showBookmarks = () => {
+    const list = listBookmarks(editor.state.doc).filter((b) => !b.name.startsWith('_'));
+    sheet(root, 'Zakładki', `<div class="tpls"><button type="button" data-v="+"><b>＋ Dodaj zakładkę…</b><span>z zaznaczenia lub bieżącego akapitu</span></button>${list.map((b) => `<button type="button" data-v="go:${esc(b.name)}"><b>${esc(b.name)}</b><span>${esc(b.text.slice(0, 80))}</span></button><button type="button" data-v="del:${esc(b.name)}"><span>✕ usuń „${esc(b.name)}”</span></button>`).join('')}</div>`, (v) => {
+      if (v === '+') { void askBookmark(); return; }
+      const name = v.slice(v.indexOf(':') + 1);
+      if (v.startsWith('del:')) { removeBookmark(editor, name); return; }
+      const b = listBookmarks(editor.state.doc).find((x) => x.name === name);
+      if (b) editor.chain().focus().setTextSelection({ from: b.from, to: b.to }).scrollIntoView().run();
+    });
+  };
+  const pickRef = () => {
+    const targets = refTargets(editor.state.doc);
+    if (!targets.length) { toast(root, 'Nie ma jeszcze do czego się odwołać – dodaj nagłówek, podpis albo zakładkę.'); return; }
+    const kinds = { bookmark: 'zakładka', heading: 'nagłówek', caption: 'podpis' };
+    sheet(root, 'Wstaw odsyłacz', `<div class="tpls">${targets.map((t, i) => `<button type="button" data-v="${i}"><b>${esc(t.title.slice(0, 90))}</b><span>${kinds[t.kind]}</span></button>`).join('')}</div>`, (i) => {
+      insertRef(editor, targets[Number(i)]!);
+    });
+  };
+  on('xref', () => pickRef());
+  on('bm', () => showBookmarks());
   on('lof', () => {
     let has = false; editor.state.doc.descendants((nd) => { if (nd.type.name === 'lof') has = true; });
     if (has) { toast(root, 'Spis ilustracji już jest w dokumencie.'); return; }
@@ -470,7 +500,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     ['Wstaw', [
       item('Podział strony', () => { insertPageBreak(editor); }, 'Ctrl+Enter', { disabled: () => editor.isActive('table') }), '-',
       item('Obraz…', press('image')), item('Tabela…', press('table')), item('Łącze…', press('link')), item('Linia pozioma', press('hr')), '-',
-      item('Komentarz', press('cmt'), 'Ctrl+Alt+M'), item('Przypis dolny…', press('fn')), item('Podpis rysunku', press('cap')), '-',
+      item('Komentarz', press('cmt'), 'Ctrl+Alt+M'), item('Przypis dolny…', press('fn')), item('Podpis…', press('cap')), item('Zakładki…', press('bm')), item('Odsyłacz…', press('xref')), '-',
       item('Spis treści', press('toc')), item('Spis ilustracji', press('lof')), item('Bibliografia', press('bib')), '-',
       item('Znak specjalny…', () => sheet(root, 'Znak specjalny', `<div class="chargrid">${CHARS.map((c) => `<button type="button" data-v="${c}">${c}</button>`).join('')}</div>`, (c) => editor.chain().focus().insertContent({ type: 'text', text: c }).run())),
       item('Dzisiejsza data', () => { editor.chain().focus().insertContent({ type: 'text', text: new Date().toLocaleDateString('pl-PL') }).run(); }),
@@ -548,9 +578,9 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   // ---------- przypisy i spis treści w widoku
   function staticToc(html: string) {
     const items: string[] = [];
-    editor.state.doc.descendants((n) => { if (n.type.name === 'heading' && n.textContent.trim()) items.push(`<p style="margin-left:${(n.attrs.level - 1) * 1.2}em">${esc(n.textContent.trim())}</p>`); });
+    editor.state.doc.descendants((n) => { if (n.type.name === 'heading' && fullText(n).trim()) items.push(`<p style="margin-left:${(n.attrs.level - 1) * 1.2}em">${esc(fullText(n).trim())}</p>`); });
     const caps: string[] = [];
-    editor.state.doc.descendants((n) => { if (n.type.name === 'paragraph' && /^(Rysunek|Tabela|Ilustracja)\s+\d+\b/.test(n.textContent.trim())) caps.push(`<p>${esc(n.textContent.trim())}</p>`); });
+    editor.state.doc.descendants((n) => { if (n.type.name === 'paragraph' && /^(Rysunek|Tabela|Ilustracja)\s+\d+\b/.test(fullText(n).trim())) caps.push(`<p>${esc(fullText(n).trim())}</p>`); });
     html = html.replace(/<div data-lof="[^"]*" class="toc"><\/div>/g, `<p><strong>Spis ilustracji</strong></p>${caps.join('')}`);
     return html.replace(/<div data-toc="[^"]*" class="toc"><\/div>/g, `<p><strong>Spis treści</strong></p>${items.join('')}`);
   }
