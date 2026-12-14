@@ -1,5 +1,6 @@
 // Eksport JSON-a ProseMirror -> ODT (OpenDocument Text, ISO/IEC 26300). Własny zapis na JSZip.
 import JSZip from 'jszip';
+import { parseLine } from './para';
 import { expandToc, PMNode, PMMark, colorToHex, dataUriToBytes, esc, extFromMime, imageSize, sizeToPt } from './util';
 import { PageSetup, defaultPage, contentCm, pageW, pageH } from './page';
 
@@ -181,9 +182,25 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
   return out;
 }
 
-function para(n: PMNode, ctx: Ctx, parent: string): string {
+/** fo:* dla odstępów, interlinii i wcięć (w listach wcięcie daje styl listy). */
+function paraProps(a: Record<string, any> | undefined, withIndent: boolean): string {
+  const out: string[] = [];
+  const pt = (v: number) => `${((v * 2.54) / 72).toFixed(3)}cm`;
+  if (a?.spaceBefore != null) out.push(`fo:margin-top="${pt(a.spaceBefore)}"`);
+  if (a?.spaceAfter != null) out.push(`fo:margin-bottom="${pt(a.spaceAfter)}"`);
+  const l = a?.lineHeight ? parseLine(String(a.lineHeight)) : null;
+  if (l) out.push(l.mode === 'auto' ? `fo:line-height="${Math.round(l.n * 100)}%"` : l.mode === 'exact' ? `fo:line-height="${pt(l.n)}"` : `style:line-height-at-least="${pt(l.n)}"`);
+  if (withIndent) {
+    if (a?.indentLeft != null) out.push(`fo:margin-left="${a.indentLeft}cm"`);
+    if (a?.indentRight != null) out.push(`fo:margin-right="${a.indentRight}cm"`);
+    if (a?.indentFirst != null) out.push(`fo:text-indent="${a.indentFirst}cm"`);
+  }
+  return out.join(' ');
+}
+
+function para(n: PMNode, ctx: Ctx, parent: string, inList = false): string {
   const named = n.attrs?.pstyle === 'title' ? 'Title' : n.attrs?.pstyle === 'subtitle' ? 'Subtitle' : parent;
-  const style = ctx.paraStyle(named, n.attrs?.textAlign);
+  const style = ctx.paraStyle(named, n.attrs?.textAlign, paraProps(n.attrs, !inList));
   return `<text:p text:style-name="${style}">${inline(n.content, ctx)}</text:p>`;
 }
 
@@ -192,7 +209,7 @@ function list(n: PMNode, ctx: Ctx): string {
   let h = `<text:list text:style-name="${style}">`;
   for (const item of n.content ?? []) {
     h += '<text:list-item>';
-    for (const c of item.content ?? []) h += block(c, ctx, 'Standard');
+    for (const c of item.content ?? []) h += c.type === 'paragraph' ? para(c, ctx, 'Standard', true) : block(c, ctx, 'Standard');
     h += '</text:list-item>';
   }
   return h + '</text:list>';
@@ -240,7 +257,7 @@ function block(n: PMNode, ctx: Ctx, parent = 'Standard'): string {
     case 'paragraph': return para(n, ctx, parent);
     case 'heading': {
       const lvl = Math.min(Math.max(Number(n.attrs?.level) || 1, 1), 6);
-      const style = ctx.paraStyle(`Heading_20_${lvl}`, n.attrs?.textAlign);
+      const style = ctx.paraStyle(`Heading_20_${lvl}`, n.attrs?.textAlign, paraProps(n.attrs, true));
       return `<text:h text:style-name="${style}" text:outline-level="${lvl}">${inline(n.content, ctx)}</text:h>`;
     }
     case 'bulletList': case 'orderedList': return list(n, ctx);
@@ -287,6 +304,7 @@ const odtFirst = (pg: PageSetup, kind: 'header' | 'footer'): string =>
 const STYLES_XML = (pg: PageSetup): string => {
   const head = (n: number, size: number) =>
     `<style:style style:name="Heading_20_${n}" style:display-name="Heading ${n}" style:family="paragraph" style:parent-style-name="Heading" style:next-style-name="Standard" style:default-outline-level="${n}" style:class="text">` +
+    (n === 1 ? '<style:paragraph-properties fo:margin-top="0.635cm"/>' : '') +
     `<style:text-properties fo:font-size="${size}pt" fo:font-weight="bold"/></style:style>`;
   return (
     `<?xml version="1.0" encoding="UTF-8"?><office:document-styles ${NS} office:version="1.3">` +
@@ -298,8 +316,8 @@ const STYLES_XML = (pg: PageSetup): string => {
     `<style:style style:name="Standard" style:family="paragraph" style:class="text"/>` +
     `<style:style style:name="Heading" style:family="paragraph" style:parent-style-name="Standard" style:next-style-name="Standard" style:class="text"><style:paragraph-properties fo:margin-top="0.423cm" fo:margin-bottom="0.212cm" fo:keep-with-next="always"/></style:style>` +
     head(1, 20) + head(2, 16) + head(3, 14) + head(4, 12) + head(5, 11) + head(6, 11) +
- `<style:style style:name="Title" style:family="paragraph" style:parent-style-name="Standard" style:class="chapter"><style:text-properties fo:font-size="26pt" fo:font-weight="bold"/></style:style>` +
-    `<style:style style:name="Subtitle" style:family="paragraph" style:parent-style-name="Standard" style:class="chapter"><style:text-properties fo:font-size="14pt" fo:color="#555555"/></style:style>` +
+ `<style:style style:name="Title" style:family="paragraph" style:parent-style-name="Standard" style:class="chapter"><style:paragraph-properties fo:margin-bottom="0.282cm"/><style:text-properties fo:font-size="26pt" fo:font-weight="bold"/></style:style>` +
+    `<style:style style:name="Subtitle" style:family="paragraph" style:parent-style-name="Standard" style:class="chapter"><style:paragraph-properties fo:margin-bottom="0.353cm"/><style:text-properties fo:font-size="14pt" fo:color="#555555"/></style:style>` +
     `<style:style style:name="Quotations" style:display-name="Quotations" style:family="paragraph" style:parent-style-name="Standard" style:class="html"><style:paragraph-properties fo:margin-left="1cm" fo:margin-right="0cm" fo:border-left="1.5pt solid #aaaaaa" fo:padding-left="0.3cm"/></style:style>` +
     `<style:style style:name="Preformatted_20_Text" style:display-name="Preformatted Text" style:family="paragraph" style:parent-style-name="Standard" style:class="html"><style:paragraph-properties fo:margin-bottom="0cm" fo:background-color="#f2f2f2"/><style:text-properties fo:font-family="'Courier New'" fo:font-size="10pt"/></style:style>` +
     `<style:style style:name="Horizontal_20_Line" style:display-name="Horizontal Line" style:family="paragraph" style:parent-style-name="Standard" style:class="html"><style:paragraph-properties fo:margin-top="0cm" fo:margin-bottom="0.2cm" fo:border-bottom="0.5pt solid #999999" fo:padding="0cm"/></style:style>` +

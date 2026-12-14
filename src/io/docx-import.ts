@@ -1,6 +1,7 @@
 // Własny import DOCX -> HTML (dla edytora). Zachowuje wyrównanie, kolory, rozmiary, listy,
 // tabele (z scalaniem komórek), hiperłącza i obrazy.
 import JSZip from 'jszip';
+import { ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
 import { esc, runHtml, RunProps, bytesToDataUri, mimeFromName } from './util';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -36,10 +37,39 @@ function onOff(el: Element | null): boolean | undefined {
 }
 
 interface StyleDef {
+  ppr: RawPara; isDefault: boolean;
   id: string; name: string; basedOn?: string; type: string;
   jc?: string; numId?: string; ilvl?: string; outline?: number; rpr: RunProps;
 }
 interface LevelDef { fmt: string }
+
+/** Surowe wartości w:spacing i w:ind (twipy), łączone po kolei: domyślne → style → akapit. */
+interface RawPara { before?: number; after?: number; line?: number; lineRule?: string; left?: number; right?: number; first?: number }
+
+function rawPara(pPr: Element | null): RawPara {
+  const r: RawPara = {};
+  const num = (el: Element | null, ...names: string[]) => {
+    for (const n of names) { const v = wattr(el, n); if (v != null && /^-?\d+(\.\d+)?$/.test(v)) return Number(v); }
+    return undefined;
+  };
+  const sp = kid(pPr, 'spacing'), ind = kid(pPr, 'ind');
+  const set = <K extends keyof RawPara>(k: K, v: RawPara[K] | undefined) => { if (v !== undefined) r[k] = v; };
+  set('before', num(sp, 'before')); set('after', num(sp, 'after')); set('line', num(sp, 'line'));
+  set('lineRule', wattr(sp, 'lineRule') ?? undefined);
+  set('left', num(ind, 'left', 'start')); set('right', num(ind, 'right', 'end'));
+  const hanging = num(ind, 'hanging');
+  set('first', hanging !== undefined ? -hanging : num(ind, 'firstLine'));
+  return r;
+}
+
+/** `full` = wartości skuteczne (braki to zera Worda); inaczej tylko to, co zapisane wprost. */
+function paraFmtOf(r: RawPara, full: boolean): ParaFmt {
+  const pt = (v: number | undefined) => (v === undefined ? (full ? 0 : null) : v / 20);
+  const cm = (v: number | undefined) => (v === undefined ? (full ? 0 : null) : twipToCm(v));
+  const line = r.line === undefined ? (full ? '1' : null)
+    : r.lineRule === 'exact' ? `${r.line / 20}pt` : r.lineRule === 'atLeast' ? `min${r.line / 20}pt` : String(Math.round((r.line / 240) * 100) / 100);
+  return { spaceBefore: pt(r.before), spaceAfter: pt(r.after), lineHeight: line, indentLeft: cm(r.left), indentRight: cm(r.right), indentFirst: cm(r.first) };
+}
 
 export interface DocxImportResult { html: string; page?: PageSetup; }
 
@@ -95,6 +125,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       const pPr = kid(s, 'pPr');
       const numPr = kid(pPr, 'numPr');
       styles.set(id, {
+        ppr: rawPara(pPr), isDefault: ['1', 'true', 'on'].includes(wattr(s, 'default') ?? ''),
         id, type: wattr(s, 'type') ?? 'paragraph',
         name: wattr(kid(s, 'name'), 'val') ?? id,
         basedOn: wattr(kid(s, 'basedOn'), 'val') ?? undefined,
@@ -116,6 +147,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       if (st.type === 'paragraph' && /^normal$/i.test(st.name)) Object.assign(defaults, st.rpr);
     }
   }
+  const paraBase: RawPara = stylesXml ? rawPara(kid(parse(stylesXml).getElementsByTagNameNS(W, 'pPrDefault')[0] ?? null, 'pPr')) : {};
+  const defaultStyle = Array.from(styles.values()).find((s) => s.type === 'paragraph' && s.isDefault)?.id;
   const chain = (id: string | undefined): StyleDef[] => {
     const out: StyleDef[] = [];
     const seen = new Set<string>();
@@ -303,12 +336,25 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       if (/^subtitle$/i.test(s.name)) { pstyle = 'subtitle'; break; }
     }
     if (!heading && !pstyle && outline != null && outline >= 0 && outline <= 5) heading = outline + 1;
+    const isList = !!numId && numId !== '0' && !heading;
+    const direct = rawPara(pPr);
+    // w listach bierzemy tylko odstępy zapisane wprost (układ list daje edytor)
+    let raw: RawPara = { ...direct, left: undefined, right: undefined, first: undefined };
+    if (!isList) {
+      raw = { ...paraBase };
+      for (const s of (sid ? [...ch] : chain(defaultStyle)).reverse()) raw = { ...raw, ...s.ppr };
+      raw = { ...raw, ...direct };
+    }
+    const quoteStyle = ch.some((s) => /^(quote|quotations|block text|block quotation|intense quote)$/i.test(s.name));
+    const kind: ParaKind = heading ? (`h${Math.min(heading, 6)}` as ParaKind) : pstyle ?? 'p';
+    const def = paraDefaults(kind);
+    if (quoteStyle) def.indentLeft = 1.27;
+    const fmt = paraData(diffPara(paraFmtOf(raw, !isList), def));
     let base: RunProps = {};
-    for (const s of ch.reverse()) base = { ...base, ...s.rpr };
+    for (const s of [...ch].reverse()) base = { ...base, ...s.rpr };
     const align = jc === 'center' ? 'center' : jc === 'right' || jc === 'end' ? 'right' : jc === 'both' || jc === 'distribute' ? 'justify' : null;
-    const quote = ch.some((s) => /^(quote|quotations|block text|block quotation|intense quote)$/i.test(s.name));
     return {
-      heading: Math.min(heading, 6), pstyle, align, base, quote,
+      heading: Math.min(heading, 6), pstyle, align, base, quote: quoteStyle, fmt,
       numId: numId && numId !== '0' ? numId : null, ilvl: parseInt(ilvl ?? '0', 10) || 0,
     };
   }
@@ -335,9 +381,9 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           inner.split(PB).forEach((part, i) => {
             if (i) out += '<div data-page-break></div>';
             if (!part) return;
-            if (info.heading) out += `<h${info.heading}${alignAttr(info.align)}>${part}</h${info.heading}>`;
-            else if (info.quote) out += `<blockquote><p${alignAttr(info.align)}>${part}</p></blockquote>`;
-            else out += `<p${ps}${alignAttr(info.align)}>${part}</p>`;
+            if (info.heading) out += `<h${info.heading}${alignAttr(info.align)}${info.fmt}>${part}</h${info.heading}>`;
+            else if (info.quote) out += `<blockquote><p${alignAttr(info.align)}${info.fmt}>${part}</p></blockquote>`;
+            else out += `<p${ps}${alignAttr(info.align)}${info.fmt}>${part}</p>`;
           });
           continue;
         }
@@ -355,13 +401,13 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           } else {
             out += '</li>';
           }
-          out += `<li><p${alignAttr(info.align)}>${inner}</p>`;
+          out += `<li><p${alignAttr(info.align)}${info.fmt}>${inner}</p>`;
           continue;
         }
         closeAll();
-        if (info.heading) out += `<h${info.heading}${alignAttr(info.align)}>${inner}</h${info.heading}>`;
-        else if (info.quote) out += `<blockquote><p${alignAttr(info.align)}>${inner}</p></blockquote>`;
-        else out += `<p${ps}${alignAttr(info.align)}>${inner}</p>`;
+        if (info.heading) out += `<h${info.heading}${alignAttr(info.align)}${info.fmt}>${inner}</h${info.heading}>`;
+        else if (info.quote) out += `<blockquote><p${alignAttr(info.align)}${info.fmt}>${inner}</p></blockquote>`;
+        else out += `<p${ps}${alignAttr(info.align)}${info.fmt}>${inner}</p>`;
       } else if (name === 'tbl') {
         closeAll();
         out += await tableHtml(el);

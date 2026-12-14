@@ -43,7 +43,7 @@ button { font: inherit; cursor: pointer; }
 .canvas { flex:1; overflow:auto; padding:26px 12px 60px; }
 .sheet { width:794px; max-width:100%; min-height:1123px; margin:0 auto; background:#fff; box-shadow:0 2px 14px rgba(0,0,0,.15); padding:96px; }
 .doc { outline:none; min-height:900px; font-family: Calibri, Carlito, "Segoe UI", Arial, sans-serif; font-size:11pt; line-height:1.15; }
-.doc p { margin:0 0 8pt; } .doc h1 { font-size:20pt; margin:18pt 0 6pt; } .doc h2 { font-size:16pt; margin:14pt 0 6pt; } .doc h3 { font-size:14pt; margin:12pt 0 6pt; } .doc h4,.doc h5,.doc h6 { font-size:12pt; margin:10pt 0 4pt; }
+.doc p { margin:0 0 6pt; line-height:1.38; } .doc h1 { font-size:20pt; margin:18pt 0 6pt; } .doc h2 { font-size:16pt; margin:14pt 0 6pt; } .doc h3 { font-size:14pt; margin:12pt 0 6pt; } .doc h4,.doc h5,.doc h6 { font-size:12pt; margin:10pt 0 4pt; }
 .doc ul, .doc ol { margin:0 0 8pt; padding-left:28pt; } .doc li > p { margin:0 0 2pt; }
 .doc blockquote { margin:0 0 8pt 24pt; padding-left:10pt; border-left:3px solid #cbd5e0; color:#4a5568; }
 .doc a { color:#0563c1; text-decoration:underline; } .doc mark { border-radius:2px; padding:0 1px; }
