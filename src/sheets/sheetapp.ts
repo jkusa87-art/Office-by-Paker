@@ -5,6 +5,7 @@ import { Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, ne
 import { Evaluator, adjustFormula, isErr, normalizeFormula, shiftFormula } from './formula';
 import { formatValue } from './format';
 import { esc } from '../io/util';
+import { CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt } from './rules';
 import { dialog, download, printHtml, toast } from '../ui';
 import { mountAiPanel } from '../ai/panel';
 import { ChartDef, ChartType, chartSvg, readChartData } from './chart';
@@ -58,7 +59,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       <button class="tb txt" id="sortasc" title="Sortuj rosnąco wg pierwszej kolumny zaznaczenia">A→Z</button><button class="tb txt" id="sortdesc" title="Sortuj malejąco">Z→A</button><span class="sep"></span>
       <select id="mkchart" title="Wstaw wykres z zaznaczonych danych"><option value="">📊 Wykres…</option><option value="column">Kolumnowy</option><option value="line">Liniowy</option><option value="pie">Kołowy</option></select>
       <button class="tb txt" id="freeze" title="Zamroź / odmroź wiersze nad i kolumny przed aktywną komórką">❄ Zamroź</button><span class="sep"></span>
-      <button class="tb txt" id="fmtcells" title="Formatuj komórki: czcionka, obramowania, zawijanie">Formatuj…</button><button class="tb txt" id="addrow" title="Wstaw wiersz nad zaznaczeniem">+wiersz</button><button class="tb txt" id="addcol" title="Wstaw kolumnę przed zaznaczeniem">+kolumna</button>
+      <button class="tb txt" id="cfbtn" title="Formatowanie warunkowe: koloruj komórki według reguł">Warunkowe</button><button class="tb txt" id="dvbtn" title="Poprawność danych: lista rozwijana, zakres liczb">Poprawność</button><button class="tb txt" id="fmtcells" title="Formatuj komórki: czcionka, obramowania, zawijanie">Formatuj…</button><button class="tb txt" id="addrow" title="Wstaw wiersz nad zaznaczeniem">+wiersz</button><button class="tb txt" id="addcol" title="Wstaw kolumnę przed zaznaczeniem">+kolumna</button>
       <button class="tb txt" id="delrow" title="Usuń zaznaczone wiersze">−wiersz</button><button class="tb txt" id="delcol" title="Usuń zaznaczone kolumny">−kolumna</button>
     </div>
     <div class="fxbar"><input id="cellname" readonly value="A1"><span class="fx">fx</span><input id="fx" spellcheck="false" autocomplete="off"></div>
@@ -184,8 +185,9 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
           if (r === frozenRows - 1) cls.push('frz-b'); if (c === frozenCols - 1) cls.push('frz-r');
           if (r < frozenRows && c < frozenCols) cls.push('frz-x');
         }
-        if (s?.b) st.push('font-weight:700'); if (s?.i) st.push('font-style:italic'); if (s?.u) st.push('text-decoration:underline');
-        if (s?.color) st.push(`color:${s.color}`); if (s?.bg) st.push(`background:${s.bg}`);
+        const cr = sheet().cf?.length ? condFor(sheet(), r, c, v) : undefined;
+        if (s?.b || cr?.b) st.push('font-weight:700'); if (s?.i) st.push('font-style:italic'); if (s?.u) st.push('text-decoration:underline');
+        if (cr?.color || s?.color) st.push(`color:${cr?.color ?? s?.color}`); if (cr?.bg || s?.bg) st.push(`background:${cr?.bg ?? s?.bg}`);
         if (s?.font) st.push(`font-family:'${s.font.replace(/'/g, '')}',Calibri,Carlito,Arial,sans-serif`);
         if (s?.size) st.push(`font-size:${s.size}pt`);
         if (s?.bd) for (const [ch, side] of [['t', 'top'], ['b', 'bottom'], ['l', 'left'], ['r', 'right']] as const) if (s.bd.includes(ch)) st.push(`border-${side}:1px solid #111`);
@@ -350,7 +352,9 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const { r, c } = editing;
     const text = editor.value;
     editing = null; editor.hidden = true;
-    if (text !== rawOf(r, c)) {
+    const dv = validationAt(sheet(), r, c); const bad = dv && text !== rawOf(r, c) ? validateInput(dv, text) : null;
+    if (bad) { toast(root, 'Niedozwolona wartość. ' + bad); render(); }
+    else if (text !== rawOf(r, c)) {
       change(() => setCell(sheet(), r, c, parseUser(text, getCell(sheet(), r, c))));
     } else render();
     wrap.focus();
@@ -626,6 +630,66 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   }
   click('fmtcells', formatDialog);
 
+  // ---------- formatowanie warunkowe i poprawność danych
+  const modal = (html: string) => {
+    const bg = document.createElement('div'); bg.className = 'modal-bg';
+    bg.innerHTML = `<form class="modal wide">${html}</form>`; root.appendChild(bg);
+    const close = () => { bg.remove(); wrap.focus(); };
+    bg.addEventListener('mousedown', (e) => { if (e.target === bg) close(); });
+    bg.querySelector('[data-x=cancel]')?.addEventListener('click', close);
+    return { bg, close, g: <T extends HTMLElement>(id: string) => bg.querySelector<T>('#' + id)! };
+  };
+  const rangeLabel = (g: { r1: number; c1: number; r2: number; c2: number }) => `${addr(g.r1, g.c1)}${g.r1 === g.r2 && g.c1 === g.c2 ? '' : ':' + addr(g.r2, g.c2)}`;
+  function condDialog() {
+    const { r1, r2, c1, c2 } = range();
+    const render2 = () => (sheet().cf ?? []).map((g, i) => `<div class="rule-i"><span class="sw" style="background:${g.bg ?? '#fff'};color:${g.color ?? '#000'};font-weight:${g.b ? 700 : 400}">Aa</span> ${esc(rangeLabel(g))}: ${esc(OP_LABEL[g.op])}${['empty', 'notempty'].includes(g.op) ? '' : ' ' + esc(g.v1 ?? '')}${g.op === 'between' ? ' i ' + esc(g.v2 ?? '') : ''}<button type="button" class="btn" data-del="${i}">Usuń</button></div>`).join('') || '<div class="cmt-e">Brak reguł w tym arkuszu.</div>';
+    const m = modal(`<h3>Formatowanie warunkowe</h3><div id="cf-list" class="rule-list">${render2()}</div>
+      <div class="lbl2">Nowa reguła dla zaznaczenia ${esc(rangeLabel({ r1, c1, r2, c2 }))}</div>
+      <div class="grid2"><label>Gdy wartość jest<select id="cf-op">${(Object.keys(OP_LABEL) as CondOp[]).map((o) => `<option value="${o}">${OP_LABEL[o]}</option>`).join('')}</select></label>
+      <label>Wartość<input id="cf-v1" type="text"></label></div>
+      <div class="grid2"><label id="cf-v2l" hidden>i<input id="cf-v2" type="text"></label></div>
+      <div class="grid3"><label>Kolor tekstu<input id="cf-color" type="color" value="#9c0006"></label><label>Kolor tła<input id="cf-bg" type="color" value="#ffc7ce"></label><label class="chk"><input id="cf-b" type="checkbox"> Pogrubienie</label></div>
+      <div class="row"><span class="spacer"></span><button type="button" class="btn" data-x="cancel">Zamknij</button><button class="btn primary">Dodaj regułę</button></div>`);
+    const upd = () => { const o = m.g<HTMLSelectElement>('cf-op').value; m.g('cf-v1').hidden = ['empty', 'notempty'].includes(o); m.g('cf-v2l').hidden = o !== 'between'; };
+    m.g('cf-op').addEventListener('change', upd); upd();
+    m.bg.addEventListener('click', (e) => { const d = (e.target as HTMLElement).dataset.del; if (d == null) return; change(() => { sheet().cf!.splice(+d, 1); if (!sheet().cf!.length) delete sheet().cf; }); m.g('cf-list').innerHTML = render2(); });
+    m.bg.querySelector('form')!.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const op = m.g<HTMLSelectElement>('cf-op').value as CondOp;
+      const rule: CondRule = { r1, c1, r2, c2, op, v1: m.g<HTMLInputElement>('cf-v1').value, v2: m.g<HTMLInputElement>('cf-v2').value, color: m.g<HTMLInputElement>('cf-color').value, bg: m.g<HTMLInputElement>('cf-bg').value, b: m.g<HTMLInputElement>('cf-b').checked || undefined };
+      change(() => { (sheet().cf ??= []).push(rule); });
+      m.g('cf-list').innerHTML = render2();
+    });
+  }
+  function dvDialog() {
+    const { r1, r2, c1, c2 } = range(); const cur = validationAt(sheet(), r1, c1);
+    const m = modal(`<h3>Poprawność danych — ${esc(rangeLabel({ r1, c1, r2, c2 }))}</h3>
+      <label>Zezwalaj na<select id="dv-kind"><option value="none">Dowolną wartość</option><option value="list" ${cur?.kind === 'list' ? 'selected' : ''}>Listę (rozwijana)</option><option value="whole" ${cur?.kind === 'whole' ? 'selected' : ''}>Liczbę całkowitą</option><option value="decimal" ${cur?.kind === 'decimal' ? 'selected' : ''}>Liczbę dziesiętną</option></select></label>
+      <label id="dv-il">Elementy listy (po przecinku)<input id="dv-items" type="text" value="${esc((cur?.items ?? []).join(', '))}" placeholder="np. Tak, Nie, Może"></label>
+      <div class="grid2" id="dv-nl"><label>Minimum<input id="dv-min" type="text" value="${cur?.min ?? ''}"></label><label>Maksimum<input id="dv-max" type="text" value="${cur?.max ?? ''}"></label></div>
+      <div class="row"><span class="spacer"></span><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">OK</button></div>`);
+    const upd = () => { const k = m.g<HTMLSelectElement>('dv-kind').value; m.g('dv-il').hidden = k !== 'list'; m.g('dv-nl').hidden = k !== 'whole' && k !== 'decimal'; };
+    m.g('dv-kind').addEventListener('change', upd); upd();
+    m.bg.querySelector('form')!.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const k = m.g<HTMLSelectElement>('dv-kind').value; const n = (id: string) => { const t = m.g<HTMLInputElement>(id).value.trim().replace(',', '.'); return t !== '' && isFinite(Number(t)) ? Number(t) : undefined; };
+      change(() => {
+        const rest = (sheet().dv ?? []).filter((g) => !(g.r1 >= r1 && g.r2 <= r2 && g.c1 >= c1 && g.c2 <= c2));
+        if (k === 'list') { const items = m.g<HTMLInputElement>('dv-items').value.split(',').map((x) => x.trim()).filter(Boolean); if (items.length) rest.push({ r1, c1, r2, c2, kind: 'list', items }); }
+        else if (k === 'whole' || k === 'decimal') rest.push({ r1, c1, r2, c2, kind: k, min: n('dv-min'), max: n('dv-max') } as Validation);
+        sheet().dv = rest.length ? rest : undefined; if (!rest.length) delete sheet().dv;
+      });
+      m.close();
+    });
+  }
+  click('cfbtn', condDialog); click('dvbtn', dvDialog);
+  // lista rozwijana: podpowiedzi w polu edycji
+  const dl = document.createElement('datalist'); dl.id = 'dvlist'; root.appendChild(dl);
+  editor.addEventListener('focus', () => {
+    if (!editing) return; const dv = validationAt(sheet(), editing.r, editing.c);
+    if (dv?.kind === 'list') { dl.innerHTML = (dv.items ?? []).map((x) => `<option value="${esc(x)}">`).join(''); editor.setAttribute('list', 'dvlist'); } else editor.removeAttribute('list');
+  });
+
   // ---------- filtr wg wartości (ukrywanie wierszy)
   function filterByCell() {
     const sh = sheet(); const rowHas = (r: number) => Object.keys(sh.cells).some((k) => { const [rr] = k.split(',').map(Number); return rr === r && (sh.cells[k].v !== undefined || sh.cells[k].f !== undefined); });
@@ -671,6 +735,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       ['Wyczyść zawartość', clearContents],
       '-',
       ['Formatuj komórki…', formatDialog],
+      ['Formatowanie warunkowe…', condDialog],
+      ['Poprawność danych…', dvDialog],
       ['Sortuj A → Z', () => sortSel(false)],
       ['Sortuj Z → A', () => sortSel(true)],
       ['Filtruj wg wartości tej komórki', filterByCell],
@@ -712,6 +778,13 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       for (const [r0, x] of Object.entries(sh.rowH)) { const v = Number(r0); const nv = delta > 0 ? (v >= index ? v + delta : v) : v < index ? v : v >= index - delta ? v + delta : null; if (nv !== null) w[nv] = x; }
       sh.rowH = w;
     }
+    if (axis === 'row' && sh.hidden) {
+      const hh: Record<number, true> = {};
+      for (const r0 of Object.keys(sh.hidden)) { const v = Number(r0); const nv = delta > 0 ? (v >= index ? v + delta : v) : v < index ? v : v >= index - delta ? v + delta : null; if (nv !== null) hh[nv] = true; }
+      sh.hidden = hh;
+    }
+    if (sh.cf) sh.cf = sh.cf.flatMap((g) => { const n = shiftRect(g, axis, index, delta); return n ? [{ ...g, ...n }] : []; });
+    if (sh.dv) sh.dv = sh.dv.flatMap((g) => { const n = shiftRect(g, axis, index, delta); return n ? [{ ...g, ...n }] : []; });
     sh.merges = sh.merges.flatMap((m) => {
       const lo = axis === 'row' ? m.r1 : m.c1, hi = axis === 'row' ? m.r2 : m.c2;
       let nlo = lo, nhi = hi;

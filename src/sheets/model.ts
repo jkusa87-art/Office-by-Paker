@@ -18,6 +18,8 @@ export interface Sheet {
   freeze?: { rows: number; cols: number };
   rowH?: Record<number, number>;   // wysokości wierszy w px (domyślnie 24)
   hidden?: Record<number, true>;   // ukryte wiersze (np. po filtrowaniu)
+  cf?: import('./rules').CondRule[];      // formatowanie warunkowe
+  dv?: import('./rules').Validation[];    // sprawdzanie poprawności danych
   images?: SheetImage[];           // obrazy zakotwiczone w komórce (px)
 }
 export interface Workbook { sheets: Sheet[] }
