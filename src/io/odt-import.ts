@@ -167,7 +167,13 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           case 's': out += runHtml(' '.repeat(parseInt(el.getAttributeNS(NS_TEXT, 'c') ?? '1', 10) || 1), base); break;
           case 'tab': out += runHtml('    ', base); break;
           case 'line-break': out += '<br>'; break;
-          case 'note': case 'note-body': case 'tracked-changes': break;
+          case 'note': {
+            const body = Array.from(el.children).find((c) => c.localName === 'note-body');
+            const txt = (body?.textContent ?? '').replace(/\s+/g, ' ').trim();
+            if (el.getAttributeNS(NS_TEXT, 'note-class') === 'endnote') out += `<sup data-footnote="${esc(txt)}"></sup>`; else out += `<sup data-footnote="${esc(txt)}"></sup>`;
+            break;
+          }
+          case 'note-body': case 'tracked-changes': break;
           default: out += await inline(el, base); break; // bookmark-ref, sequence, date itp.
         }
       } else if (is(el, NS_DRAW, 'frame')) {

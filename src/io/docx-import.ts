@@ -57,6 +57,17 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const numXml = await read('word/numbering.xml');
   const relsXml = await read('word/_rels/document.xml.rels');
 
+  const footnotes = new Map<string, string>();
+  const fnXml = await read('word/footnotes.xml');
+  if (fnXml) {
+    for (const f of Array.from(parse(fnXml).getElementsByTagNameNS(W, 'footnote'))) {
+      const t = wattr(f, 'type');
+      if (t === 'separator' || t === 'continuationSeparator' || t === 'continuationNotice') continue;
+      const txt = Array.from(f.getElementsByTagNameNS(W, 't')).map((x) => x.textContent ?? '').join('').trim();
+      footnotes.set(wattr(f, 'id') ?? '', txt);
+    }
+  }
+
   // --- relacje
   const rels = new Map<string, { target: string; mode: string | null }>();
   if (relsXml) {
@@ -215,6 +226,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         case 't': buf += c.textContent ?? ''; break;
         case 'tab': buf += '    '; break;
         case 'noBreakHyphen': buf += '-'; break;
+        case 'footnoteReference': { flush(); out += `<sup data-footnote="${esc(footnotes.get(wattr(c, 'id') ?? '') ?? '')}"></sup>`; break; }
         case 'br': {
           const t = wattr(c, 'type');
           if (t === 'page' || t === 'column') break;

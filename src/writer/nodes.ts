@@ -1,0 +1,32 @@
+import { Node } from '@tiptap/core';
+import { esc } from '../io/util';
+
+/** Przypis dolny: znacznik w tekście (numer liczony automatycznie), treść w atrybucie. */
+export const Footnote = Node.create({
+  name: 'footnote', group: 'inline', inline: true, atom: true, selectable: true,
+  addAttributes() { return { text: { default: '' } }; },
+  parseHTML() { return [{ tag: 'sup[data-footnote]', getAttrs: (el) => ({ text: (el as HTMLElement).getAttribute('data-footnote') ?? '' }) }]; },
+  renderHTML({ node }) { return ['sup', { 'data-footnote': node.attrs.text, class: 'fn', title: node.attrs.text }]; },
+});
+
+/** Spis treści: żywy, odświeża się przy każdej zmianie nagłówków. Przy zapisie zamienia się w zwykłe akapity. */
+export const Toc = Node.create({
+  name: 'toc', group: 'block', atom: true, selectable: true, draggable: true,
+  parseHTML() { return [{ tag: 'div[data-toc]' }]; },
+  renderHTML() { return ['div', { 'data-toc': '', class: 'toc' }]; },
+  addNodeView() {
+    return ({ editor }) => {
+      const dom = document.createElement('div');
+      dom.className = 'toc'; dom.setAttribute('data-toc', ''); dom.contentEditable = 'false';
+      const render = () => {
+        const items: string[] = [];
+        editor.state.doc.descendants((n) => {
+          if (n.type.name === 'heading' && n.textContent.trim()) items.push(`<div class="toc-i l${n.attrs.level}">${esc(n.textContent.trim())}</div>`);
+        });
+        dom.innerHTML = '<div class="toc-t">Spis treści</div>' + (items.join('') || '<div class="toc-e">(brak nagłówków — ustaw styl „Nagłówek 1–3”)</div>');
+      };
+      render(); editor.on('update', render);
+      return { dom, destroy: () => { editor.off('update', render); } };
+    };
+  },
+});

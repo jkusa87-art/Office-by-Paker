@@ -60,7 +60,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       <span class="sep"></span>
       ${btn('ul', '• —', 'Lista punktowana')}${btn('ol', '1. —', 'Lista numerowana')}${btn('quote', '❝', 'Cytat')}
       <span class="sep"></span>
-      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
+      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
       <span class="tablegroup" id="tablegroup" hidden>
         <span class="sep"></span><span class="lbl">Tabela:</span>
         ${btn('t-row', '+wiersz', 'Dodaj wiersz poniżej', 'txt')}${btn('t-col', '+kolumna', 'Dodaj kolumnę po prawej', 'txt')}
@@ -69,8 +69,8 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
         ${btn('t-head', 'nagłówek', 'Przełącz wiersz nagłówka', 'txt')}${btn('t-del', 'usuń tabelę', 'Usuń tabelę', 'txt')}
       </span>
     </div>
-    <div class="canvas" id="canvas"><div class="sheet" id="sheet"><div class="pg-hd" id="pghd"></div><div class="pg-ft" id="pgft"></div></div></div>
-    <div class="statusbar"><span id="stats"></span><span class="spacer"></span><span id="saved"></span>
+    <div class="canvas" id="canvas"><div class="sheet" id="sheet"><div class="pg-hd" id="pghd"></div><div class="pg-ft" id="pgft"></div><div class="fnlist" id="fnlist"></div></div></div>
+    <div class="statusbar"><span id="stats" class="statlink" title="Liczba słów (Ctrl+Shift+C)"></span><span class="spacer"></span><span id="saved"></span>
       <label>Powiększenie <input type="range" id="zoom" min="50" max="200" step="10" value="100"> <span id="zoomv">100%</span></label></div>
   </div>`;
 
@@ -165,7 +165,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
         const { exportOdt } = await import('../io/odt-export');
         download(`${name}.odt`, (await exportOdt(editor.getJSON() as any, name, page)) as BlobPart, 'application/vnd.oasis.opendocument.text');
       } else if (fmt === 'html') {
-        const html = `<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>${esc(name)}</title><style>body{font-family:Calibri,Arial,sans-serif;max-width:800px;margin:2em auto;line-height:1.5}table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px 8px}img{max-width:100%}</style></head><body>${editor.getHTML()}</body></html>`;
+        const html = `<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>${esc(name)}</title><style>body{font-family:Calibri,Arial,sans-serif;max-width:800px;margin:2em auto;line-height:1.5}table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px 8px}img{max-width:100%}</style></head><body>${staticToc(editor.getHTML())}</body></html>`;
         download(`${name}.html`, html, 'text/html');
       } else {
         download(`${name}.txt`, editor.getText({ blockSeparator: '\n' }), 'text/plain');
@@ -199,11 +199,16 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   on('italic', () => editor.chain().toggleItalic().run());
   on('underline', () => editor.chain().toggleUnderline().run());
   on('toc', () => {
-    const items: string[] = [];
-    editor.state.doc.descendants((n) => { if (n.type.name === 'heading' && n.textContent.trim()) items.push(`<li><p>${'\u00a0\u00a0\u00a0'.repeat(Math.max(0, (n.attrs.level as number) - 1))}${esc(n.textContent.trim())}</p></li>`); });
-    if (!items.length) { toast(root, 'Brak nagłówków – ustaw styl „Nagłówek 1–3” w tytułach rozdziałów.'); return; }
-    editor.chain().focus().insertContent(`<p><strong>Spis treści</strong></p><ul>${items.join('')}</ul>`).run();
-    toast(root, 'Wstawiono spis treści. Po zmianach w nagłówkach wstaw go ponownie.');
+    let has = false; editor.state.doc.descendants((n) => { if (n.type.name === 'toc') has = true; });
+    if (has) { toast(root, 'Spis treści już jest w dokumencie — odświeża się sam.'); return; }
+    editor.chain().focus().insertContent({ type: 'toc' }).run();
+    toast(root, 'Wstawiono spis treści. Aktualizuje się automatycznie po zmianie nagłówków.');
+  });
+  on('fn', () => {
+    void dialog(root, 'Przypis dolny', [{ label: 'Treść przypisu', value: '' }]).then((r) => {
+      const t = r?.[0]?.trim(); if (!t) return;
+      editor.chain().focus().insertContent({ type: 'footnote', attrs: { text: t } }).run();
+    });
   });
   on('strike', () => editor.chain().toggleStrike().run());
   on('sup', () => editor.chain().toggleSuperscript().run());
@@ -299,6 +304,47 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     window.removeEventListener('beforeunload', beforeUnload);
     editor.destroy();
   }, { once: true });
+
+  // ---------- przypisy i spis treści w widoku
+  function staticToc(html: string) {
+    const items: string[] = [];
+    editor.state.doc.descendants((n) => { if (n.type.name === 'heading' && n.textContent.trim()) items.push(`<p style="margin-left:${(n.attrs.level - 1) * 1.2}em">${esc(n.textContent.trim())}</p>`); });
+    return html.replace(/<div data-toc="[^"]*" class="toc"><\/div>/g, `<p><strong>Spis treści</strong></p>${items.join('')}`);
+  }
+  const renderFootnotes = () => {
+    const list: string[] = [];
+    editor.state.doc.descendants((n) => { if (n.type.name === 'footnote') list.push(String(n.attrs.text)); });
+    $('fnlist').innerHTML = list.length ? '<hr>' + list.map((t, i) => `<div class="fni"><sup>${i + 1}</sup> ${esc(t)}</div>`).join('') : '';
+  };
+  editor.on('update', renderFootnotes); renderFootnotes();
+  $('sheet').addEventListener('click', (e) => {
+    const el = (e.target as HTMLElement).closest('.fn'); if (!el) return;
+    const pos = editor.view.posAtDOM(el, 0);
+    const node = editor.state.doc.nodeAt(pos);
+    if (!node || node.type.name !== 'footnote') return;
+    void dialog(root, 'Przypis dolny (puste = usuń)', [{ label: 'Treść przypisu', value: String(node.attrs.text) }]).then((r) => {
+      if (r == null) return;
+      const t = r[0].trim();
+      const tr = editor.state.tr;
+      if (!t) tr.delete(pos, pos + node.nodeSize); else tr.setNodeMarkup(pos, undefined, { text: t });
+      editor.view.dispatch(tr);
+    });
+  });
+
+  // ---------- liczba słów
+  const showCounts = () => {
+    const text = editor.getText({ blockSeparator: '\n' });
+    const words = (text.match(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu) ?? []).length;
+    let paras = 0; editor.state.doc.descendants((n) => { if (n.isTextblock && n.textContent.trim()) paras++; return true; });
+    const noSp = text.replace(/\s/g, '').length;
+    const wrap = document.createElement('div'); wrap.className = 'modal-bg';
+    wrap.innerHTML = `<div class="modal"><h3>Liczba słów</h3><table class="counts"><tr><td>Słowa</td><td>${words}</td></tr><tr><td>Znaki ze spacjami</td><td>${text.replace(/\n/g, '').length}</td></tr><tr><td>Znaki bez spacji</td><td>${noSp}</td></tr><tr><td>Akapity</td><td>${paras}</td></tr><tr><td>Strony (szac.)</td><td>${Math.max(1, Math.round(words / 450 * 10) / 10)}</td></tr></table><div class="row"><button class="btn primary" data-x="ok">OK</button></div></div>`;
+    root.appendChild(wrap);
+    const close = () => { wrap.remove(); editor.view.focus(); };
+    wrap.querySelector('[data-x=ok]')!.addEventListener('click', close);
+    wrap.addEventListener('mousedown', (e) => { if (e.target === wrap) close(); });
+  };
+  $('stats').addEventListener('click', showCounts);
 
   // ---------- układ strony
   $('pagesetup').addEventListener('click', () => {
@@ -396,12 +442,15 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   });
   root.querySelector('#ai')!.addEventListener('click', () => ai.toggle());
 
-  const find = mountFindBar(root, writerFindAdapter(editor));
+  const fadapter = writerFindAdapter(editor);
+  const find = mountFindBar(root, fadapter);
   root.querySelector('#find')?.addEventListener('click', () => find.open(false));
   const onFindKey = (e: KeyboardEvent) => {
     if (!(e.ctrlKey || e.metaKey) || !root.isConnected) return;
     const k = e.key.toLowerCase();
     if (k === 'f' || k === 'h') { e.preventDefault(); find.open(k === 'h'); }
+    else if (k === 'g') { e.preventDefault(); const r = fadapter.step(e.shiftKey ? -1 : 1); if (!r.total) find.open(false); }
+    else if (k === 'c' && e.shiftKey) { e.preventDefault(); showCounts(); }
   };
   window.addEventListener('keydown', onFindKey);
   window.addEventListener('hashchange', () => window.removeEventListener('keydown', onFindKey), { once: true });
