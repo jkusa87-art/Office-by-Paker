@@ -148,6 +148,8 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
+export const ARRAY_FN = /^\s*(FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA)\s*\(/i;
+
 export class Evaluator {
   private memo = new Map<string, Val>();
   private stack = new Set<string>();
@@ -157,14 +159,14 @@ export class Evaluator {
   constructor(private wb: Workbook) {}
 
   /** Wyniki tablicowe (FILTER/SORT/UNIQUE/SEQUENCE) rozlewane na sąsiednie puste komórki. */
-  private spillOf(si: number): Map<string, Val> {
+  spillOf(si: number): Map<string, Val> {
     let m = this.spills.get(si);
     if (m) return m;
     m = new Map(); this.spills.set(si, m); this.building.add(si);
     const sh = this.wb.sheets[si];
     for (const k of Object.keys(sh.cells)) {
       const cell = sh.cells[k];
-      if (cell.f === undefined || !/^\s*(FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA)\s*\(/i.test(cell.f)) continue;
+      if (cell.f === undefined || !ARRAY_FN.test(cell.f)) continue;
       const [r0, c0] = k.split(',').map(Number);
       try {
         const ast = parseFormula(cell.f);
@@ -207,6 +209,16 @@ export class Evaluator {
     } else v = cell.v ?? null;
     this.memo.set(k, v);
     return v;
+  }
+
+  /** Rozmiar [wiersze, kolumny] wyniku tablicowego formuły w komórce (lub null). */
+  arrayDims(si: number, r: number, c: number): [number, number] | null {
+    const cell = getCell(this.wb.sheets[si], r, c);
+    if (!cell?.f || !ARRAY_FN.test(cell.f)) return null;
+    try {
+      const out = this.ev(parseFormula(cell.f), si);
+      return Array.isArray(out) && (out.length > 1 || out[0].length > 1) ? [out.length, out[0].length] : null;
+    } catch { return null; }
   }
 
   private scalar(v: Val | Val[][]): Val {

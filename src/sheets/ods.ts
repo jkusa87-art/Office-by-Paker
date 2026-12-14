@@ -424,7 +424,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       dvDefs.push(`<table:content-validation table:name="${nm}" table:condition="${esc(dvToOds(g))}" table:allow-empty-cell="true"${g.kind === 'list' ? ' table:display-list="unsorted"' : ''} table:base-cell-address="${sq}.${addr(g.r1, g.c1)}"><table:error-message table:message-type="stop" table:display="true"/></table:content-validation>`);
       for (let r = g.r1; r <= Math.min(g.r2, maxR); r++) for (let c = g.c1; c <= Math.min(g.c2, maxC); c++) dvName.set(key(r, c), nm);
     }
-    for (const k of Object.keys(sh.cells)) { const [r, c] = k.split(',').map(Number); maxR = Math.max(maxR, r); maxC = Math.max(maxC, c); }
+    for (const k of [...Object.keys(sh.cells), ...ev.spillOf(si).keys()]) { const [r, c] = k.split(',').map(Number); maxR = Math.max(maxR, r); maxC = Math.max(maxC, c); }
     for (const m of sh.merges) { maxR = Math.max(maxR, m.r2); maxC = Math.max(maxC, m.c2); }
     for (const c of Object.keys(sh.colW)) maxC = Math.max(maxC, Number(c));
     for (const r0 of Object.keys(sh.rowH ?? {})) maxR = Math.max(maxR, Number(r0));
@@ -464,6 +464,9 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     }
     if (shapes.length) x += `<table:shapes>${shapes.join('')}</table:shapes>`;
     for (let c = 0; c <= maxC; c++) x += `<table:table-column${sh.colW[c] ? ` table:style-name="${colStyle(sh.colW[c])}"` : ''}/>`;
+    const spillV = ev.spillOf(si);
+    const arrDims = new Map<string, [number, number]>();
+    for (const [k, cell] of Object.entries(sh.cells)) { if (cell.f === undefined) continue; const [r0, c0] = k.split(',').map(Number); const d = ev.arrayDims(si, r0, c0); if (d) arrDims.set(k, d); }
     for (let r = 0; r <= maxR; r++) {
       x += `<table:table-row${sh.hidden?.[r] ? ' table:visibility="collapse"' : ''}${sh.rowH?.[r] ? ` table:style-name="${rowStyle(sh.rowH[r])}"` : ''}>`;
       let gap = 0;
@@ -472,6 +475,13 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         const k = key(r, c);
         if (covered.has(k)) { flushGap(); x += '<table:covered-table-cell/>'; continue; }
         const cell = sh.cells[k];
+        if (!cell && spillV.has(k)) {
+          flushGap(); const sv = spillV.get(k);
+          if (typeof sv === 'number') x += `<table:covered-table-cell office:value-type="float" office:value="${sv}"><text:p>${sv}</text:p></table:covered-table-cell>`;
+          else if (typeof sv === 'string') x += `<table:covered-table-cell office:value-type="string" office:string-value="${esc(sv)}"><text:p>${esc(sv)}</text:p></table:covered-table-cell>`;
+          else x += '<table:covered-table-cell/>';
+          continue;
+        }
         const fr = frames.get(k)?.join('') ?? '';
         const dvn = dvName.get(k); const dva = dvn ? ` table:content-validation-name="${dvn}"` : '';
         if (!cell && !fr && !dvn) { gap++; continue; }
@@ -480,7 +490,8 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         const st = cellStyle(cell.s);
         const sp = master.get(k);
         const attrs = dva + (st ? ` table:style-name="${st}"` : '') + (sp ? `${sp.cs > 1 ? ` table:number-columns-spanned="${sp.cs}"` : ''}${sp.rs > 1 ? ` table:number-rows-spanned="${sp.rs}"` : ''}` : '');
-        const f = cell.f !== undefined ? ` table:formula="${esc(excelToOdf(cell.f))}"` : '';
+        const ad = arrDims.get(k);
+        const f = cell.f !== undefined ? ` table:formula="${esc(excelToOdf(cell.f))}"${ad ? ` table:number-matrix-rows-spanned="${ad[0]}" table:number-matrix-columns-spanned="${ad[1]}"` : ''}` : '';
         const v = cell.f !== undefined ? ev.value(si, r, c) : cell.v ?? null;
         const pct = cell.s?.fmt && parseFmt(cell.s.fmt).pct;
         if (v === null) x += fr ? `<table:table-cell${attrs}${f}>${fr}</table:table-cell>` : `<table:table-cell${attrs}${f}/>`;
