@@ -278,3 +278,7 @@ table.keys td { padding:3px 14px 3px 0; }
 .merge-bar label { display:flex; gap:4px; align-items:center; }
 @media print { .merge-bar { display:none !important; } .mfield { background:none; } }
 .doc > :has(~ .pagebreak[data-title]), .doc > .pagebreak[data-title] { column-span:all; }
+
+.getapp { display:flex; gap:18px; align-items:center; justify-content:center; flex-wrap:wrap; margin:26px auto 8px; padding:16px 22px; max-width:520px; background:#fff; border:1px solid var(--line); border-radius:12px; text-align:left; }
+.getapp > div { flex:1 1 220px; } .getapp h2 { margin:0 0 4px; font-size:17px; } .getapp p { margin:6px 0; } .getapp a.btn { display:inline-block; text-decoration:none; }
+@media (max-width: 640px), (pointer: coarse) { .getapp img, .getapp .qrhint { display:none; } .getapp { text-align:center; } }
