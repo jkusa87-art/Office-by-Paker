@@ -164,10 +164,13 @@ Section "Program" SecMain
     WriteRegStr HKLM "Software\Classes\.${EXT}\OpenWithProgids" "PakerOffice.Document" ""
   !macroend
   !insertmacro OpenWith docx
+  !insertmacro OpenWith docm
   !insertmacro OpenWith odt
   !insertmacro OpenWith xlsx
+  !insertmacro OpenWith xlsm
   !insertmacro OpenWith ods
   !insertmacro OpenWith pptx
+  !insertmacro OpenWith pptm
   !insertmacro OpenWith odp
   WriteRegStr HKLM "Software\Classes\Applications\${EXE}\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
 
@@ -221,10 +224,13 @@ Section "Uninstall"
     DeleteRegValue HKLM "Software\Classes\.${EXT}\OpenWithProgids" "PakerOffice.Document"
   !macroend
   !insertmacro OpenWithDel docx
+  !insertmacro OpenWithDel docm
   !insertmacro OpenWithDel odt
   !insertmacro OpenWithDel xlsx
+  !insertmacro OpenWithDel xlsm
   !insertmacro OpenWithDel ods
   !insertmacro OpenWithDel pptx
+  !insertmacro OpenWithDel pptm
   !insertmacro OpenWithDel odp
   DeleteRegKey HKLM "Software\Paker\Office"
   Delete "$SMPROGRAMS\Office by Paker.lnk"

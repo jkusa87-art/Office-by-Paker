@@ -6,7 +6,8 @@ MIMES = [
  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
  'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet',
- 'application/vnd.oasis.opendocument.presentation', 'text/csv', 'text/plain',
+ 'application/vnd.oasis.opendocument.presentation', 'application/vnd.ms-word.document.macroEnabled.12', 'application/vnd.ms-excel.sheet.macroEnabled.12',
+ 'application/vnd.ms-powerpoint.presentation.macroEnabled.12', 'text/csv', 'text/plain',
 ]
 p = 'android/app/src/main/AndroidManifest.xml'
 s = open(p, encoding='utf-8').read()

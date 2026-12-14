@@ -1,8 +1,8 @@
 // Ekran startowy pakietu: wybór edytora albo otwarcie pliku (edytor dobierany po rozszerzeniu).
 const APPS = [
-  { id: 'dokumenty', name: 'Dokumenty', tag: 'pisz i formatuj', color: '#2b6cb0', icon: 'writer', ready: true, exts: ['docx', 'odt', 'txt', 'html', 'htm', 'md'], desc: 'Edytor tekstu: DOCX, ODT, TXT, HTML' },
-  { id: 'tabele', name: 'Tabele', tag: 'policzy wszystko', color: '#2f855a', icon: 'calc', ready: true, exts: ['xlsx', 'ods', 'csv'], desc: 'Arkusze: XLSX, ODS, CSV' },
-  { id: 'prezentacje', name: 'Prezentacje', tag: 'pokaże wszystko', color: '#dd6b20', icon: 'impress', ready: true, exts: ['pptx', 'odp'], desc: 'Slajdy: PPTX, ODP' },
+  { id: 'dokumenty', name: 'Dokumenty', tag: 'pisz i formatuj', color: '#2b6cb0', icon: 'writer', ready: true, exts: ['docx', 'docm', 'dotx', 'odt', 'txt', 'html', 'htm', 'md'], desc: 'Edytor tekstu: DOCX, ODT, TXT, HTML' },
+  { id: 'tabele', name: 'Tabele', tag: 'policzy wszystko', color: '#2f855a', icon: 'calc', ready: true, exts: ['xlsx', 'xlsm', 'xltx', 'ods', 'csv'], desc: 'Arkusze: XLSX, ODS, CSV' },
+  { id: 'prezentacje', name: 'Prezentacje', tag: 'pokaże wszystko', color: '#dd6b20', icon: 'impress', ready: true, exts: ['pptx', 'pptm', 'potx', 'ppsx', 'odp'], desc: 'Slajdy: PPTX, ODP' },
 ];
 
 export function mountLauncher(root: HTMLElement, open: (file: File | null, target: string) => void) {
@@ -27,7 +27,7 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
       <span class="hint">albo przeciągnij tu plik (DOCX, ODT, XLSX, ODS, PPTX, ODP) – otwiera się lokalnie, nic nie jest wysyłane</span>
     </div>
     <p class="msg" id="msg"></p>
-    <input type="file" id="fileinput" hidden accept=".docx,.odt,.txt,.html,.htm,.md,.xlsx,.ods,.csv,.pptx,.odp">
+    <input type="file" id="fileinput" hidden accept=".docx,.docm,.dotx,.odt,.txt,.html,.htm,.md,.xlsx,.xlsm,.xltx,.ods,.csv,.pptx,.pptm,.potx,.ppsx,.odp">
   </div>`;
 
   const msg = root.querySelector<HTMLElement>('#msg')!;

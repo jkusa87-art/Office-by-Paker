@@ -1,11 +1,14 @@
 // Interfejs edytora Tabele: siatka z wirtualnym przewijaniem, edycja, formuły, formatowanie, zakładki.
+import { readMaybeEncrypted } from '../io/unlock';
 import { Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange } from './model';
 import { Evaluator, adjustFormula, isErr, normalizeFormula, shiftFormula } from './formula';
 import { formatValue } from './format';
 import { esc } from '../io/util';
-import { dialog, download, toast } from '../ui';
+import { dialog, download, printHtml, toast } from '../ui';
+import { mountAiPanel } from '../ai/panel';
+import { extractFormula, extractTable } from '../ai/core';
 
-type Fmt = 'xlsx' | 'ods' | 'csv';
+type Fmt = 'xlsx' | 'ods' | 'csv' | 'pdf';
 const DRAFT_KEY = 'obp.sheets.draft.v1';
 const ROW_H = 24, HEAD_H = 24, ROWHEAD_W = 48, DEF_COL_W = 96, MAX_ROWS = 100000, MAX_COLS = 200;
 const FORMATS: [string, string][] = [
@@ -23,17 +26,21 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       <span class="appname" style="background:#2f855a">Tabele</span>
       <input id="title" class="doc-title" value="Skoroszyt bez nazwy" spellcheck="false">
       <div class="spacer"></div>
+      <button class="btn" id="ai" title="Asystent AI (własny klucz API)">✨ Asystent</button>
       <button class="btn" id="new">Nowy</button>
       <button class="btn" id="open">Otwórz…</button>
+      <button class="btn" id="merge" title="Połącz wiele plików CSV/XLSX/ODS w jeden arkusz">Scal pliki…</button>
       <div class="dd">
         <button class="btn primary" id="save" style="background:#2f855a;border-color:#2f855a">Zapisz jako ▾</button>
         <div class="dd-menu" id="savemenu">
           <button data-fmt="xlsx">Skoroszyt Excel (.xlsx)</button>
           <button data-fmt="ods">Arkusz OpenDocument (.ods)</button>
           <button data-fmt="csv">Tekst CSV (.csv) – bieżący arkusz</button>
+          <hr><button data-fmt="pdf">Drukuj / zapisz jako PDF…</button>
         </div>
       </div>
-      <input type="file" id="fileinput" hidden accept=".xlsx,.ods,.csv,.tsv,.txt">
+      <input type="file" id="mergeinput" hidden multiple accept=".xlsx,.xlsm,.ods,.csv,.tsv,.txt">
+      <input type="file" id="fileinput" hidden accept=".xlsx,.xlsm,.xltx,.ods,.csv,.tsv,.txt">
     </div>
     <div class="toolbar">
       <button class="tb" id="undo" title="Cofnij (Ctrl+Z)">↶</button><button class="tb" id="redo" title="Ponów (Ctrl+Y)">↷</button><span class="sep"></span>
@@ -296,7 +303,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
   }
   wrap.addEventListener('scroll', () => { if (!editing) requestAnimationFrame(render); else placeEditor(); });
-  new ResizeObserver(() => render()).observe(wrap);
+  const ro = new ResizeObserver(() => { if (!wrap.isConnected) { ro.disconnect(); return; } render(); });
+  ro.observe(wrap);
 
   // ---------- klawiatura
   function forEachSel(fn: (r: number, c: number) => void) {
@@ -523,8 +531,11 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   async function openFile(file: File) {
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
     try {
-      if (ext === 'xlsx') { const { importXlsx } = await import('./xlsx'); wb = await importXlsx(await file.arrayBuffer()); lastFmt = 'xlsx'; }
-      else if (ext === 'ods') { const { importOds } = await import('./ods'); wb = await importOds(await file.arrayBuffer()); lastFmt = 'ods'; }
+      const dec = (ext === 'xlsx' || ext === 'xlsm' || ext === 'xltx' || ext === 'xltm' || ext === 'ods') ? await readMaybeEncrypted(root, file) : null;
+      if ((ext === 'xlsx' || ext === 'xlsm' || ext === 'xltx' || ext === 'xltm' || ext === 'ods') && !dec) return;
+      if (ext === 'xlsm' || ext === 'xltx' || ext === 'xltm') toast(root, ext === 'xlsm' || ext === 'xltm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym XLSX.' : 'Szablon otwarty jako skoroszyt.');
+      if (ext === 'xlsx' || ext === 'xlsm' || ext === 'xltx' || ext === 'xltm') { const { importXlsx } = await import('./xlsx'); wb = await importXlsx(dec!); lastFmt = 'xlsx'; }
+      else if (ext === 'ods') { const { importOds } = await import('./ods'); wb = await importOds(dec!); lastFmt = 'ods'; }
       else if (ext === 'csv' || ext === 'tsv' || ext === 'txt') { const { importCsv } = await import('./csv'); wb = { sheets: [importCsv(await file.text(), file.name.replace(/\.[^.]+$/, '').slice(0, 31))] }; lastFmt = 'csv'; }
       else { toast(root, `Nieobsługiwany format: .${ext}`); return; }
       title.value = file.name.replace(/\.[^.]+$/, '');
@@ -533,7 +544,53 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       toast(root, `Otwarto: ${file.name}`);
     } catch (e) { toast(root, `Nie udało się otworzyć pliku: ${(e as Error).message}`); }
   }
+  async function mergeFiles(files: File[]) {
+    try {
+      const { mergeSheets } = await import('./merge');
+      const parts = [];
+      for (const f of files) {
+        const ext = f.name.split('.').pop()?.toLowerCase() ?? '';
+        const base = f.name.replace(/\.[^.]+$/, '');
+        if (ext === 'csv' || ext === 'tsv' || ext === 'txt') { const { importCsv } = await import('./csv'); parts.push({ name: base, sheet: importCsv(await f.text(), base.slice(0, 31)) }); }
+        else if (ext === 'xlsx' || ext === 'xlsm') { const { importXlsx } = await import('./xlsx'); parts.push({ name: base, sheet: (await importXlsx(await f.arrayBuffer())).sheets[0] }); }
+        else if (ext === 'ods') { const { importOds } = await import('./ods'); parts.push({ name: base, sheet: (await importOds(await f.arrayBuffer())).sheets[0] }); }
+      }
+      if (parts.length < 2) { toast(root, 'Wybierz co najmniej dwa pliki (CSV, XLSX lub ODS).'); return; }
+      const merged = mergeSheets(parts, 'Scalone');
+      let nm = 'Scalone', k = 2; while (wb.sheets.some((s) => s.name === nm)) nm = `Scalone ${k++}`;
+      merged.name = nm;
+      change(() => { wb.sheets.push(merged); si = wb.sheets.length - 1; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; });
+      renderTabs();
+      toast(root, `Scalono ${parts.length} plików w nowym arkuszu „${nm}”. Pierwsza kolumna wskazuje plik źródłowy.`);
+    } catch (e) { toast(root, `Nie udało się scalić: ${(e as Error).message}`); }
+  }
+  async function printSheets() {
+    const parts = wb.sheets.map((sh, i) => {
+      const u = usedRange(sh);
+      if (!u.rows || !u.cols) return '';
+      const covered = new Set<string>(), spans = new Map<string, { cs: number; rs: number }>();
+      for (const m of sh.merges) { spans.set(key(m.r1, m.c1), { cs: m.c2 - m.c1 + 1, rs: m.r2 - m.r1 + 1 }); for (let r = m.r1; r <= m.r2; r++) for (let c = m.c1; c <= m.c2; c++) if (r !== m.r1 || c !== m.c1) covered.add(key(r, c)); }
+      let h = `<h2 class="pt-title">${esc(sh.name)}</h2><table class="pt"><tbody>`;
+      for (let r = 0; r < u.rows; r++) {
+        h += '<tr>';
+        for (let c = 0; c < u.cols; c++) {
+          const k = key(r, c); if (covered.has(k)) continue;
+          const cell = sh.cells[k]; const v = cell ? ev.value(i, r, c) : null; const s = cell?.s;
+          const align = s?.align ?? (typeof v === 'number' ? 'right' : typeof v === 'boolean' ? 'center' : 'left');
+          const st = [`text-align:${align}`, `min-width:${Math.round((sh.colW[c] ?? 90) * 0.75)}pt`];
+          if (s?.b) st.push('font-weight:700'); if (s?.i) st.push('font-style:italic'); if (s?.u) st.push('text-decoration:underline');
+          if (s?.color) st.push(`color:${s.color}`); if (s?.bg) st.push(`background:${s.bg}`);
+          const sp = spans.get(k);
+          h += `<td style="${st.join(';')}"${sp ? ` colspan="${sp.cs}" rowspan="${sp.rs}"` : ''}>${esc(formatValue(v, s?.fmt))}</td>`;
+        }
+        h += '</tr>';
+      }
+      return h + '</tbody></table>';
+    }).filter(Boolean);
+    await printHtml(parts.join(''), 'size:A4 landscape; margin:12mm', `${baseName()}.pdf`);
+  }
   async function save(fmt: Fmt) {
+    if (fmt === 'pdf') { await printSheets(); return; }
     try {
       if (fmt === 'xlsx') { const { exportXlsx } = await import('./xlsx'); download(`${baseName()}.xlsx`, (await exportXlsx(wb)) as BlobPart, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); }
       else if (fmt === 'ods') { const { exportOds } = await import('./ods'); download(`${baseName()}.ods`, (await exportOds(wb)) as BlobPart, 'application/vnd.oasis.opendocument.spreadsheet'); }
@@ -542,6 +599,9 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       $('saved').textContent = `Zapisano ${new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })}`;
     } catch (e) { toast(root, `Błąd zapisu: ${(e as Error).message}`); }
   }
+  const mergeInput = $<HTMLInputElement>('mergeinput');
+  $('merge').addEventListener('click', () => mergeInput.click());
+  mergeInput.addEventListener('change', () => { const fs = [...(mergeInput.files ?? [])]; mergeInput.value = ''; if (fs.length) void mergeFiles(fs); });
   const fileInput = $<HTMLInputElement>('fileinput');
   $('open').addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) void openFile(f); fileInput.value = ''; });
@@ -573,4 +633,35 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   }
   void parseAddr;
   renderTabs(); render(); wrap.focus();
+
+  const gridText = (r1: number, r2: number, c1: number, c2: number, max = 400) => {
+    const lines: string[] = [];
+    for (let r = r1; r <= Math.min(r2, r1 + max - 1); r++) {
+      const row: string[] = [];
+      for (let c = c1; c <= c2; c++) { const cell = getCell(sheet(), r, c); row.push(cell?.f ? `=${cell.f.replace(/^=/, '')}` : cell?.v === undefined ? '' : String(cell.v)); }
+      lines.push(row.join('\t'));
+    }
+    return `(kolumny od ${colName(c1)}, wiersze od ${r1 + 1}; pierwsza linia to wiersz ${r1 + 1})\n` + lines.join('\n');
+  };
+  const ai = mountAiPanel(root, {
+    app: 'tabele',
+    system: 'Jesteś asystentem w arkuszu kalkulacyjnym (jak Excel). Odpowiadaj po polsku, zwięźle. Gdy użytkownik prosi o formułę, podaj ją w osobnej linii zaczynającej się od "=", używając angielskich nazw funkcji i przecinków (np. =SUM(A1:A10), =IF(B2>5,"tak","nie"), =VLOOKUP(...)), z adresami komórek pasującymi do danych; potem krótko wyjaśnij. Gdy prosisz o dane tabelaryczne, zwróć tabelę w Markdownie.',
+    placeholder: 'Np. „Napisz formułę sumującą kolumnę B, jeśli A to Ania”',
+    context: () => {
+      const { r1, r2, c1, c2 } = range();
+      const u = usedRange(sheet());
+      const one = r1 === r2 && c1 === c2;
+      return { selection: one ? '' : gridText(r1, r2, c1, c2), document: gridText(0, Math.max(0, u.rows - 1), 0, Math.max(0, u.cols - 1)) + `\n(aktywna komórka: ${addr(sel.ar, sel.ac)})` };
+    },
+    quick: [
+      { label: 'Napisz formułę', prompt: 'Napisz formułę do aktywnej komórki, która: ' },
+      { label: 'Wyjaśnij formuły', prompt: 'Wyjaśnij prosto, co robią formuły w tych danych.' },
+      { label: 'Podsumuj dane', prompt: 'Podsumuj te dane: najważniejsze wnioski, wartości skrajne i zauważone problemy.' },
+    ],
+    actions: [
+      { label: 'Wstaw formułę do aktywnej komórki', show: (a) => !!extractFormula(a), run: (a) => { const f = extractFormula(a)!; change(() => setCell(sheet(), sel.ar, sel.ac, parseUser(f, getCell(sheet(), sel.ar, sel.ac)))); } },
+      { label: 'Wstaw tabelę od aktywnej komórki', show: (a) => !!extractTable(a), run: (a) => { const t = extractTable(a)!; change(() => t.forEach((row, i) => row.forEach((v, j) => setCell(sheet(), sel.ar + i, sel.ac + j, parseUser(v, getCell(sheet(), sel.ar + i, sel.ac + j)))))); } },
+    ],
+  });
+  root.querySelector('#ai')!.addEventListener('click', () => ai.toggle());
 }

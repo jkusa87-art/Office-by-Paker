@@ -53,3 +53,23 @@ export const readAsDataUrl = (f: Blob) => new Promise<string>((res, rej) => {
   r.onerror = () => rej(r.error);
   r.readAsDataURL(f);
 });
+
+/**
+ * Drukuje / zapisuje do PDF dowolną zawartość HTML (jako osobny „arkusz druku”), z własnym rozmiarem strony.
+ * W aplikacji desktopowej zapisuje PDF bezpośrednio (okno „Zapisz jako”), w przeglądarce otwiera okno drukowania.
+ */
+export async function printHtml(html: string, pageCss: string, fileName = 'dokument.pdf') {
+  const root = document.createElement('div');
+  root.id = 'print-root';
+  root.innerHTML = html;
+  const st = document.createElement('style');
+  st.id = 'print-style';
+  st.textContent = `@page { ${pageCss} } @media print { body > #app { display:none !important; } #print-root { display:block !important; } html,body { height:auto !important; overflow:visible !important; background:#fff !important; } }`;
+  document.head.appendChild(st);
+  document.body.appendChild(root);
+  try {
+    const bridge = (window as unknown as { paker?: { savePdf?: (name: string) => Promise<boolean> } }).paker;
+    if (bridge?.savePdf) await bridge.savePdf(fileName);
+    else { window.print(); await new Promise((r) => setTimeout(r, 300)); }
+  } finally { root.remove(); st.remove(); }
+}
