@@ -58,6 +58,8 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         if (us && us !== 'none') run.u = true;
         const ls = a('text-line-through-style', NS_STYLE);
         if (ls && ls !== 'none') run.s = true;
+        const tpos = a('text-position', NS_STYLE);
+        if (tpos?.startsWith('super')) run.sup = true; else if (tpos?.startsWith('sub')) run.sub = true;
         const c = a('color');
         if (c && /^#[0-9a-f]{6}$/i.test(c)) run.color = c.toLowerCase();
         const bg = a('background-color');

@@ -1,0 +1,95 @@
+import { Extension, type Editor } from '@tiptap/core';
+import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
+import { Decoration, DecorationSet } from '@tiptap/pm/view';
+import type { Node as PMNode } from '@tiptap/pm/model';
+import { FindAdapter, FindOpts, makeRegex } from '../findbar';
+
+interface Hit { from: number; to: number }
+interface FState { q: string; o: FindOpts; hits: Hit[]; cur: number; deco: DecorationSet }
+const key = new PluginKey<FState>('find');
+
+function collect(doc: PMNode, q: string, o: FindOpts): Hit[] {
+  const re = makeRegex(q, o); const hits: Hit[] = [];
+  if (!re) return hits;
+  doc.descendants((node, pos) => {
+    if (!node.isTextblock) return true;
+    let text = ''; const map: number[] = [];
+    node.descendants((n, p) => {
+      if (n.isText) { for (let i = 0; i < n.text!.length; i++) { map.push(pos + 1 + p + i); } text += n.text; }
+      else if (n.isLeaf) { map.push(pos + 1 + p); text += '\u0001'; }
+    });
+    re.lastIndex = 0;
+    for (let m = re.exec(text); m; m = re.exec(text)) {
+      if (!m[0].length) { re.lastIndex++; continue; }
+      hits.push({ from: map[m.index], to: map[m.index + m[0].length - 1] + 1 });
+    }
+    return false;
+  });
+  return hits;
+}
+const decorate = (doc: PMNode, hits: Hit[], cur: number) =>
+  DecorationSet.create(doc, hits.map((h, i) => Decoration.inline(h.from, h.to, { class: i === cur ? 'find-hit find-cur' : 'find-hit' })));
+
+export const FindExtension = Extension.create({
+  name: 'find',
+  addProseMirrorPlugins() {
+    return [new Plugin<FState>({
+      key,
+      state: {
+        init: () => ({ q: '', o: { matchCase: false, whole: false }, hits: [], cur: 0, deco: DecorationSet.empty }),
+        apply(tr, st) {
+          const meta = tr.getMeta(key) as Partial<FState> | undefined;
+          let { q, o, cur } = st;
+          if (meta) { if (meta.q !== undefined) q = meta.q; if (meta.o) o = meta.o; if (meta.cur !== undefined) cur = meta.cur; }
+          if (!meta && !tr.docChanged) return st;
+          const hits = q ? collect(tr.doc, q, o) : [];
+          cur = hits.length ? Math.max(0, Math.min(cur, hits.length - 1)) : 0;
+          return { q, o, hits, cur, deco: decorate(tr.doc, hits, cur) };
+        },
+      },
+      props: { decorations: (s) => key.getState(s)?.deco ?? DecorationSet.empty },
+    })];
+  },
+});
+
+export function writerFindAdapter(editor: Editor): FindAdapter {
+  const st = () => key.getState(editor.state)!;
+  const goto = (cur: number) => {
+    const s = st(); if (!s.hits.length) return;
+    const h = s.hits[cur];
+    const tr = editor.state.tr.setMeta(key, { cur }).setSelection(TextSelection.create(editor.state.doc, h.from, h.to)).scrollIntoView();
+    editor.view.dispatch(tr);
+  };
+  const info = () => { const s = st(); return { index: s.hits.length ? s.cur + 1 : 0, total: s.hits.length }; };
+  return {
+    seed: () => { const { from, to } = editor.state.selection; return from !== to ? editor.state.doc.textBetween(from, to, ' ') : ''; },
+    search(q, o) {
+      // zaczynamy od trafienia najbliższego kursorowi
+      editor.view.dispatch(editor.state.tr.setMeta(key, { q, o, cur: 0 }));
+      const s = st(); const pos = editor.state.selection.from;
+      const i = s.hits.findIndex((h) => h.from >= pos);
+      if (s.hits.length) editor.view.dispatch(editor.state.tr.setMeta(key, { cur: i < 0 ? 0 : i }));
+      return s.hits.length;
+    },
+    step(dir) {
+      const s = st(); if (!s.hits.length) return { index: 0, total: 0 };
+      goto((s.cur + (s.hits.length === 0 ? 0 : dir) + s.hits.length) % s.hits.length);
+      return info();
+    },
+    replaceCurrent(r) {
+      const s = st(); if (!s.hits.length) return { index: 0, total: 0 };
+      const h = s.hits[s.cur];
+      editor.view.dispatch(editor.state.tr.insertText(r, h.from, h.to));
+      const n = st(); if (n.hits.length) goto(Math.min(s.cur, n.hits.length - 1));
+      return info();
+    },
+    replaceAll(r) {
+      const s = st(); if (!s.hits.length) return 0;
+      const tr = editor.state.tr;
+      for (const h of [...s.hits].reverse()) tr.insertText(r, h.from, h.to);
+      editor.view.dispatch(tr);
+      return s.hits.length;
+    },
+    clear() { editor.view.dispatch(editor.state.tr.setMeta(key, { q: '', cur: 0 })); },
+  };
+}

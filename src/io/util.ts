@@ -5,7 +5,7 @@ export function esc(s: string): string {
 }
 
 export interface RunProps {
-  b?: boolean; i?: boolean; u?: boolean; s?: boolean;
+  b?: boolean; i?: boolean; u?: boolean; s?: boolean; sup?: boolean; sub?: boolean;
   color?: string; bg?: string; size?: string; font?: string;
 }
 
@@ -15,6 +15,8 @@ export function runHtml(text: string, p: RunProps): string {
   if (p.i) h = `<em>${h}</em>`;
   if (p.u) h = `<u>${h}</u>`;
   if (p.s) h = `<s>${h}</s>`;
+  if (p.sup) h = `<sup>${h}</sup>`;
+  if (p.sub) h = `<sub>${h}</sub>`;
   const css: string[] = [];
   if (p.color) css.push(`color:${p.color}`);
   if (p.size) css.push(`font-size:${p.size}`);

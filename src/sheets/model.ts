@@ -10,6 +10,8 @@ export interface Sheet {
   cells: Record<string, Cell>; // klucz "r,c" (0-based)
   colW: Record<number, number>; // szerokości kolumn w px
   merges: Merge[];
+  charts?: import('./chart').ChartDef[];
+  freeze?: { rows: number; cols: number };
 }
 export interface Workbook { sheets: Sheet[] }
 

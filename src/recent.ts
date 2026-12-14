@@ -1,0 +1,34 @@
+// Ostatnio otwarte pliki: kopie w IndexedDB przeglądarki (tylko na tym urządzeniu).
+export interface RecentItem { id: string; name: string; target: string; ts: number; size: number }
+const DB = 'obp-recent', STORE = 'files', MAX_ITEMS = 12, MAX_BYTES = 25 * 1024 * 1024;
+
+const open = (): Promise<IDBDatabase> => new Promise((res, rej) => {
+  const rq = indexedDB.open(DB, 1);
+  rq.onupgradeneeded = () => rq.result.createObjectStore(STORE, { keyPath: 'id' });
+  rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error);
+});
+const done = (tx: IDBTransaction) => new Promise<void>((res, rej) => { tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error); });
+const all = (db: IDBDatabase) => new Promise<(RecentItem & { data: Blob })[]>((res, rej) => { const r = db.transaction(STORE).objectStore(STORE).getAll(); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+
+export async function addRecent(file: File, target: string): Promise<void> {
+  try {
+    if (!('indexedDB' in globalThis) || file.size > MAX_BYTES) return;
+    const buf = await file.arrayBuffer();
+    const db = await open();
+    const items = await all(db);
+    const id = `${target}:${file.name}`;
+    const tx = db.transaction(STORE, 'readwrite'); const st = tx.objectStore(STORE);
+    st.put({ id, name: file.name, target, ts: Date.now(), size: file.size, data: new Blob([buf]) });
+    items.filter((i) => i.id !== id).sort((a, b) => b.ts - a.ts).slice(MAX_ITEMS - 1).forEach((i) => st.delete(i.id));
+    await done(tx); db.close();
+  } catch { /* tryb prywatny / brak miejsca – to tylko wygoda */ }
+}
+export async function listRecent(): Promise<RecentItem[]> {
+  try { const db = await open(); const l = await all(db); db.close(); return l.map(({ data: _d, ...m }) => m).sort((a, b) => b.ts - a.ts); } catch { return []; }
+}
+export async function getRecent(id: string): Promise<File | null> {
+  try { const db = await open(); const l = await all(db); db.close(); const i = l.find((x) => x.id === id); return i ? new File([i.data], i.name) : null; } catch { return null; }
+}
+export async function removeRecent(id?: string): Promise<void> {
+  try { const db = await open(); const tx = db.transaction(STORE, 'readwrite'); id ? tx.objectStore(STORE).delete(id) : tx.objectStore(STORE).clear(); await done(tx); db.close(); } catch { /* */ }
+}

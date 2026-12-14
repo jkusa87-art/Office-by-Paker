@@ -7,7 +7,8 @@ export interface El {
   paras?: Para[]; fill?: string; line?: string; lineW?: number; anchor?: 'top' | 'middle' | 'bottom';
   img?: string; alt?: string;
 }
-export interface Slide { bg?: string; els: El[] }
+export type Transition = 'fade' | 'push' | 'zoom';
+export interface Slide { bg?: string; els: El[]; notes?: string; transition?: Transition }
 export interface Deck { w: number; h: number; slides: Slide[]; media: Record<string, string> }
 
 export const EMU = 12700;

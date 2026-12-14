@@ -1,4 +1,5 @@
 // Interfejs edytora Tabele: siatka z wirtualnym przewijaniem, edycja, formuły, formatowanie, zakładki.
+import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange } from './model';
 import { Evaluator, adjustFormula, isErr, normalizeFormula, shiftFormula } from './formula';
@@ -6,6 +7,8 @@ import { formatValue } from './format';
 import { esc } from '../io/util';
 import { dialog, download, printHtml, toast } from '../ui';
 import { mountAiPanel } from '../ai/panel';
+import { ChartDef, ChartType, chartSvg, readChartData } from './chart';
+import { mountFindBar, makeRegex, type FindOpts } from '../findbar';
 import { extractFormula, extractTable } from '../ai/core';
 
 type Fmt = 'xlsx' | 'ods' | 'csv' | 'pdf';
@@ -26,10 +29,11 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       <span class="appname" style="background:#2f855a">Tabele</span>
       <input id="title" class="doc-title" value="Skoroszyt bez nazwy" spellcheck="false">
       <div class="spacer"></div>
+      <button class="btn" id="find" title="Znajdź i zamień (Ctrl+F / Ctrl+H)">🔍 Znajdź</button>
       <button class="btn" id="ai" title="Asystent AI (własny klucz API)">✨ Asystent</button>
       <button class="btn" id="new">Nowy</button>
       <button class="btn" id="open">Otwórz…</button>
-      <button class="btn" id="merge" title="Połącz wiele plików CSV/XLSX/ODS w jeden arkusz">Scal pliki…</button>
+      <button class="btn" id="mergefiles" title="Połącz wiele plików CSV/XLSX/ODS w jeden arkusz">Scal pliki…</button>
       <div class="dd">
         <button class="btn primary" id="save" style="background:#2f855a;border-color:#2f855a">Zapisz jako ▾</button>
         <div class="dd-menu" id="savemenu">
@@ -52,11 +56,13 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       <select id="numfmt" title="Format liczb">${FORMATS.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select><span class="sep"></span>
       <button class="tb txt" id="sum" title="Autosuma">Σ Suma</button>
       <button class="tb txt" id="sortasc" title="Sortuj rosnąco wg pierwszej kolumny zaznaczenia">A→Z</button><button class="tb txt" id="sortdesc" title="Sortuj malejąco">Z→A</button><span class="sep"></span>
+      <select id="mkchart" title="Wstaw wykres z zaznaczonych danych"><option value="">📊 Wykres…</option><option value="column">Kolumnowy</option><option value="line">Liniowy</option><option value="pie">Kołowy</option></select>
+      <button class="tb txt" id="freeze" title="Zamroź / odmroź wiersze nad i kolumny przed aktywną komórką">❄ Zamroź</button><span class="sep"></span>
       <button class="tb txt" id="addrow" title="Wstaw wiersz nad zaznaczeniem">+wiersz</button><button class="tb txt" id="addcol" title="Wstaw kolumnę przed zaznaczeniem">+kolumna</button>
       <button class="tb txt" id="delrow" title="Usuń zaznaczone wiersze">−wiersz</button><button class="tb txt" id="delcol" title="Usuń zaznaczone kolumny">−kolumna</button>
     </div>
     <div class="fxbar"><input id="cellname" readonly value="A1"><span class="fx">fx</span><input id="fx" spellcheck="false" autocomplete="off"></div>
-    <div class="grid-wrap" id="gridwrap" tabindex="0"><div class="grid-spacer" id="spacer"><table class="grid" id="grid"></table><input id="editor" class="cell-editor" hidden spellcheck="false" autocomplete="off"></div></div>
+    <div class="grid-wrap" id="gridwrap" tabindex="0"><div class="grid-spacer" id="spacer"><table class="grid" id="grid"></table><div id="charts" class="charts"></div><input id="editor" class="cell-editor" hidden spellcheck="false" autocomplete="off"></div></div>
     <div class="tabs" id="tabs"></div>
     <div class="statusbar"><span id="stats"></span><span class="spacer"></span><span id="saved"></span></div>
   </div>`;
@@ -120,8 +126,13 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     spacer.style.width = totalW + 'px';
     spacer.style.height = HEAD_H + rows * ROW_H + 'px';
     const top = wrap.scrollTop, h = wrap.clientHeight || 600;
-    const first = Math.max(0, Math.floor(top / ROW_H) - 3);
+    const fz = sheet().freeze ?? { rows: 0, cols: 0 };
+    const frozenRows = Math.min(fz.rows, rows), frozenCols = Math.min(fz.cols, cols);
+    const first = Math.max(frozenRows, Math.floor(top / ROW_H) - 3);
     const last = Math.min(rows - 1, Math.ceil((top + h) / ROW_H) + 3);
+    const rowList: number[] = [];
+    for (let r = 0; r < frozenRows; r++) rowList.push(r);
+    for (let r = first; r <= last; r++) rowList.push(r);
     const { r1, r2, c1, c2 } = range();
     const cov = covered();
     const masters = new Map<string, { rs: number; cs: number }>();
@@ -129,11 +140,12 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     let html = '<colgroup><col style="width:' + ROWHEAD_W + 'px">';
     for (let c = 0; c < cols; c++) html += `<col style="width:${colW(c)}px">`;
     html += '</colgroup><thead><tr><th class="corner" data-all="1"></th>';
-    for (let c = 0; c < cols; c++) html += `<th class="ch${c >= c1 && c <= c2 ? ' on' : ''}" data-ch="${c}">${colName(c)}<i class="rz" data-rz="${c}"></i></th>`;
+    for (let c = 0; c < cols; c++) html += `<th class="ch${c >= c1 && c <= c2 ? ' on' : ''}${c < (sheet().freeze?.cols ?? 0) ? ' fzc' : ''}" data-ch="${c}"${c < (sheet().freeze?.cols ?? 0) ? ` style="left:${colX(c)}px"` : ''}>${colName(c)}<i class="rz" data-rz="${c}"></i></th>`;
     html += '</tr></thead><tbody>';
-    html += `<tr style="height:${first * ROW_H}px" class="pad"><td colspan="${cols + 1}"></td></tr>`;
-    for (let r = first; r <= last; r++) {
-      html += `<tr style="height:${ROW_H}px"><th class="rh${r >= r1 && r <= r2 ? ' on' : ''}" data-rh="${r}">${r + 1}</th>`;
+    html += `<tr style="height:${Math.max(0, first - frozenRows) * ROW_H}px" class="pad"><td colspan="${cols + 1}"></td></tr>`;
+    for (const r of rowList) {
+      const fzr = r < frozenRows;
+      html += `<tr style="height:${ROW_H}px"><th class="rh${r >= r1 && r <= r2 ? ' on' : ''}${fzr ? ' fzr' : ''}" data-rh="${r}"${fzr ? ` style="top:${HEAD_H + r * ROW_H}px"` : ''}>${r + 1}</th>`;
       for (let c = 0; c < cols; c++) {
         const k = key(r, c);
         if (cov.has(k)) continue;
@@ -146,6 +158,11 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         if (isErr(v)) cls.push('err');
         const align = s?.align ?? (typeof v === 'number' ? 'right' : typeof v === 'boolean' ? 'center' : 'left');
         const st = [`text-align:${align}`];
+        if (r < frozenRows || c < frozenCols) {
+          cls.push('frz'); if (r < frozenRows) st.push(`top:${HEAD_H + r * ROW_H}px`); if (c < frozenCols) st.push(`left:${colX(c)}px`);
+          if (r === frozenRows - 1) cls.push('frz-b'); if (c === frozenCols - 1) cls.push('frz-r');
+          if (r < frozenRows && c < frozenCols) cls.push('frz-x');
+        }
         if (s?.b) st.push('font-weight:700'); if (s?.i) st.push('font-style:italic'); if (s?.u) st.push('text-decoration:underline');
         if (s?.color) st.push(`color:${s.color}`); if (s?.bg) st.push(`background:${s.bg}`);
         const mg = masters.get(k);
@@ -158,6 +175,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     gridEl.innerHTML = html;
     placeEditor();
     updateBars();
+    renderCharts();
   }
   function placeEditor() {
     if (!editing) { editor.hidden = true; return; }
@@ -208,6 +226,69 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     }
     $('stats').textContent = n > 1 ? `Suma: ${formatValue(sum)} · Średnia: ${formatValue(sum / n)} · Liczba: ${cnt}` : cnt > 1 ? `Liczba: ${cnt}` : '';
   }
+
+  // ---------- wykresy (warstwa nad siatką)
+  const chartLayer = $('charts');
+  let chartSig = '';
+  const chartData = (d: ChartDef) => readChartData((r, c) => (getCell(sheet(), r, c) ? ev.value(si, r, c) : null), d);
+  function renderCharts() {
+    const list = sheet().charts ?? [];
+    const datas = list.map(chartData);
+    const sig = si + JSON.stringify(list) + JSON.stringify(datas);
+    if (sig === chartSig) return;
+    chartSig = sig;
+    chartLayer.innerHTML = list.map((d, i) => `<div class="chart-box" data-id="${d.id}" style="left:${d.x}px;top:${d.y}px;width:${d.w}px;height:${d.h}px">
+      <div class="chart-head" title="Przeciągnij, aby przesunąć; dwukrotne kliknięcie zmienia tytuł"><span>${esc(d.title || 'Wykres')}</span><span class="spacer"></span>
+        <button data-t="column" title="Kolumnowy" class="${d.type === 'column' ? 'on' : ''}">▥</button><button data-t="line" title="Liniowy" class="${d.type === 'line' ? 'on' : ''}">⌇</button><button data-t="pie" title="Kołowy" class="${d.type === 'pie' ? 'on' : ''}">◔</button><button data-x="1" title="Usuń wykres">✕</button></div>
+      <div class="chart-body">${chartSvg(d, datas[i], d.w, d.h - 26)}</div><i class="chart-rz"></i></div>`).join('');
+  }
+  const chartOf = (el: HTMLElement) => sheet().charts?.find((c) => c.id === el.closest<HTMLElement>('.chart-box')?.dataset.id);
+  chartLayer.addEventListener('mousedown', (e) => {
+    const t = e.target as HTMLElement, box = t.closest<HTMLElement>('.chart-box'); const d = chartOf(t);
+    if (!box || !d || t.closest('button')) return;
+    const resize = t.classList.contains('chart-rz');
+    if (!resize && !t.closest('.chart-head')) return;
+    e.preventDefault();
+    const sx = e.clientX, sy = e.clientY, ox = d.x, oy = d.y, ow = d.w, oh = d.h; let moved = false;
+    const mv = (ev2: MouseEvent) => {
+      moved = true; const dx = ev2.clientX - sx, dy = ev2.clientY - sy;
+      if (resize) { d.w = Math.max(200, ow + dx); d.h = Math.max(140, oh + dy); } else { d.x = Math.max(ROWHEAD_W, ox + dx); d.y = Math.max(HEAD_H, oy + dy); }
+      chartSig = ''; renderCharts();
+    };
+    const up = () => {
+      document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up);
+      if (moved) { const nx = d.x, ny = d.y, nw = d.w, nh = d.h; d.x = ox; d.y = oy; d.w = ow; d.h = oh; change(() => { d.x = nx; d.y = ny; d.w = nw; d.h = nh; }); }
+    };
+    document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+  });
+  chartLayer.addEventListener('click', (e) => {
+    const t = e.target as HTMLElement, d = chartOf(t); const b = t.closest<HTMLElement>('button');
+    if (!d || !b) return;
+    if (b.dataset.x) change(() => { sheet().charts = (sheet().charts ?? []).filter((c) => c !== d); });
+    else if (b.dataset.t) change(() => { d.type = b.dataset.t as ChartType; });
+  });
+  chartLayer.addEventListener('dblclick', async (e) => {
+    const t = e.target as HTMLElement, d = chartOf(t);
+    if (!d || !t.closest('.chart-head') || t.closest('button')) return;
+    const r = await dialog(root, 'Tytuł wykresu', [{ label: 'Tytuł', value: d.title }]);
+    if (r) change(() => { d.title = r[0]; });
+  });
+  $<HTMLSelectElement>('mkchart').addEventListener('change', (e) => {
+    const sel2 = e.target as HTMLSelectElement; const type = sel2.value as ChartType; sel2.value = '';
+    if (!type) return;
+    let { r1, r2, c1, c2 } = range();
+    if (r1 === r2 && c1 === c2) { // pojedyncza komórka: weź obszar danych wokół niej
+      const has = (r: number, c: number) => r >= 0 && c >= 0 && !!getCell(sheet(), r, c);
+      if (!has(r1, c1)) { toast(root, 'Zaznacz zakres danych (np. nagłówki i liczby), potem wstaw wykres.'); return; }
+      while (has(r1 - 1, c1)) r1--; while (has(r2 + 1, c1)) r2++;
+      while (has(r1, c1 - 1)) c1--; while (has(r1, c2 + 1)) c2++;
+      for (let r = r1; r <= r2; r++) while (has(r, c2 + 1)) c2++;
+    }
+    const d: ChartDef = { id: 'ch' + Date.now().toString(36), type, title: '', r1, c1, r2, c2, x: Math.max(colX(c2 + 1) + 20, wrap.scrollLeft + ROWHEAD_W + 20), y: Math.max(HEAD_H + 16, wrap.scrollTop + HEAD_H + 16), w: 440, h: 300 };
+    if (!chartData(d).series.length) { toast(root, 'W zaznaczeniu nie ma liczb do narysowania.'); return; }
+    change(() => { (sheet().charts ??= []).push(d); });
+    wrap.focus();
+  });
 
   // ---------- zaznaczanie
   function select(r: number, c: number, extend = false) {
@@ -460,6 +541,14 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     });
     change(() => rows.forEach((row, i) => row.cells.forEach((cell, j) => setCell(sheet(), r1 + i, c1 + j, cell))));
   };
+  click('freeze', () => {
+    const sh = sheet();
+    if (sh.freeze && (sh.freeze.rows || sh.freeze.cols)) { change(() => { sh.freeze = undefined; }); toast(root, 'Odmrożono wiersze i kolumny'); return; }
+    if (!sel.ar && !sel.ac) { toast(root, 'Zaznacz komórkę pod wierszami i na prawo od kolumn, które mają zostać zamrożone (np. B2 zamraża wiersz 1 i kolumnę A).'); return; }
+    change(() => { sh.freeze = { rows: sel.ar, cols: sel.ac }; });
+    toast(root, `Zamrożono: ${sel.ar} wier. i ${sel.ac} kol.`);
+  });
+
   click('sortasc', () => sortSel(false)); click('sortdesc', () => sortSel(true));
 
   function shiftAxis(axis: 'row' | 'col', index: number, delta: number) {
@@ -541,6 +630,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       title.value = file.name.replace(/\.[^.]+$/, '');
       si = 0; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; undoStack = []; redoStack = []; ev = new Evaluator(wb); dirty = false;
       wrap.scrollTop = 0; renderTabs(); render();
+      void addRecent(file, 'tabele');
       toast(root, `Otwarto: ${file.name}`);
     } catch (e) { toast(root, `Nie udało się otworzyć pliku: ${(e as Error).message}`); }
   }
@@ -585,7 +675,12 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         }
         h += '</tr>';
       }
-      return h + '</tbody></table>';
+      h += '</tbody></table>';
+      for (const ch of sh.charts ?? []) {
+        const d = readChartData((r, c) => (getCell(sh, r, c) ? ev.value(i, r, c) : null), ch);
+        h += `<div style="margin-top:10pt;break-inside:avoid">${chartSvg(ch, d, 520, 320)}</div>`;
+      }
+      return h;
     }).filter(Boolean);
     await printHtml(parts.join(''), 'size:A4 landscape; margin:12mm', `${baseName()}.pdf`);
   }
@@ -600,7 +695,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     } catch (e) { toast(root, `Błąd zapisu: ${(e as Error).message}`); }
   }
   const mergeInput = $<HTMLInputElement>('mergeinput');
-  $('merge').addEventListener('click', () => mergeInput.click());
+  $('mergefiles').addEventListener('click', () => mergeInput.click());
   mergeInput.addEventListener('change', () => { const fs = [...(mergeInput.files ?? [])]; mergeInput.value = ''; if (fs.length) void mergeFiles(fs); });
   const fileInput = $<HTMLInputElement>('fileinput');
   $('open').addEventListener('click', () => fileInput.click());
@@ -664,4 +759,40 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     ],
   });
   root.querySelector('#ai')!.addEventListener('click', () => ai.toggle());
+
+  // ---------- znajdź i zamień (bieżący arkusz)
+  let fq = '', fo: FindOpts = { matchCase: false, whole: false }, fhits: [number, number][] = [], fcur = 0;
+  const fscan = () => {
+    const re = makeRegex(fq, fo); fhits = [];
+    if (!re) return;
+    const keys = Object.keys(sheet().cells).map((k) => k.split(',').map(Number) as [number, number]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    for (const [r, c] of keys) { re.lastIndex = 0; if (re.test(rawOf(r, c))) fhits.push([r, c]); }
+  };
+  const fgo = (i: number) => { if (fhits.length) { fcur = i; select(fhits[i][0], fhits[i][1]); } };
+  const finfo = () => ({ index: fhits.length ? fcur + 1 : 0, total: fhits.length });
+  const find = mountFindBar(root, {
+    seed: () => { const t = rawOf(sel.ar, sel.ac); return sel.ar === sel.fr && sel.ac === sel.fc && !t.startsWith('=') ? t : ''; },
+    search(q, o) { fq = q; fo = o; fscan(); const i = fhits.findIndex(([r, c]) => r > sel.ar || (r === sel.ar && c >= sel.ac)); fcur = i < 0 ? 0 : i; return fhits.length; },
+    step(dir) { if (!fhits.length) return { index: 0, total: 0 }; fgo((fcur + (fq ? dir : 0) + fhits.length) % fhits.length); return finfo(); },
+    replaceCurrent(rep) {
+      if (!fhits.length) return { index: 0, total: 0 };
+      const [r, c] = fhits[fcur], re = makeRegex(fq, fo)!;
+      change(() => setCell(sheet(), r, c, parseUser(rawOf(r, c).replace(re, () => rep), getCell(sheet(), r, c))));
+      fscan(); if (fhits.length) fgo(Math.min(fcur, fhits.length - 1)); return finfo();
+    },
+    replaceAll(rep) {
+      fscan(); const n = fhits.length; if (!n) return 0; const re = makeRegex(fq, fo)!;
+      change(() => { for (const [r, c] of fhits) setCell(sheet(), r, c, parseUser(rawOf(r, c).replace(re, () => rep), getCell(sheet(), r, c))); });
+      fscan(); return n;
+    },
+    clear() { fq = ''; fhits = []; wrap.focus(); },
+  });
+  root.querySelector('#find')?.addEventListener('click', () => find.open(false));
+  const onFindKey = (e: KeyboardEvent) => {
+    if (!(e.ctrlKey || e.metaKey) || !root.isConnected || editing) return;
+    const k = e.key.toLowerCase();
+    if (k === 'f' || k === 'h') { e.preventDefault(); find.open(k === 'h'); }
+  };
+  window.addEventListener('keydown', onFindKey);
+  window.addEventListener('hashchange', () => window.removeEventListener('keydown', onFindKey), { once: true });
 }

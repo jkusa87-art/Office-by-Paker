@@ -38,6 +38,8 @@ class Ctx {
         case 'italic': props.push('fo:font-style="italic"'); break;
         case 'underline': props.push('style:text-underline-style="solid" style:text-underline-width="auto" style:text-underline-color="font-color"'); break;
         case 'strike': props.push('style:text-line-through-style="solid"'); break;
+        case 'superscript': props.push('style:text-position="super 58%"'); break;
+        case 'subscript': props.push('style:text-position="sub 58%"'); break;
         case 'code': props.push('fo:font-family="\'Courier New\'"'); break;
         case 'link': link = m.attrs?.href ?? null; break;
         case 'highlight': props.push(`fo:background-color="#${colorToHex(m.attrs?.color) ?? 'FFFF00'}"`); break;

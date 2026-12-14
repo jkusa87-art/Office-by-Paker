@@ -132,6 +132,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     const b = onOff(kid(rpr, 'b')); if (b !== undefined) p.b = b;
     const i = onOff(kid(rpr, 'i')); if (i !== undefined) p.i = i;
     const st = onOff(kid(rpr, 'strike')); if (st !== undefined) p.s = st;
+    const va = wattr(kid(rpr, 'vertAlign'), 'val'); if (va === 'superscript') p.sup = true; else if (va === 'subscript') p.sub = true;
     const u = kid(rpr, 'u');
     if (u) p.u = (wattr(u, 'val') ?? 'single') !== 'none';
     const c = wattr(kid(rpr, 'color'), 'val');

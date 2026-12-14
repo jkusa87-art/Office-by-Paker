@@ -1,4 +1,5 @@
 // Edytor Prezentacje: miniatury, scena 960x540, obiekty (tekst, kształty, obrazy), pokaz slajdów.
+import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { Deck, El, ElType, Para, Run, Slide, blankSlide, contentSlide, newDeck, newId, titleSlide } from './model';
 import { esc } from '../io/util';
@@ -122,6 +123,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       <button class="btn" id="ai" title="Asystent AI (własny klucz API)">✨ Asystent</button>
       <button class="btn" id="new">Nowa</button>
       <button class="btn" id="open">Otwórz…</button>
+      <button class="btn" id="presenter" title="Widok prowadzącego: bieżący i następny slajd, notatki, zegar">🎤 Prowadzący</button>
       <button class="btn" id="play" title="Pokaz slajdów (F5)">▶ Pokaz</button>
       <div class="dd">
         <button class="btn primary" id="save" style="background:${ACCENT};border-color:${ACCENT}">Zapisz jako ▾</button>
@@ -139,7 +141,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       <select id="layout" title="Nowy slajd"><option value="">＋ Nowy slajd…</option><option value="content">Tytuł i punkty</option><option value="title">Tytułowy</option><option value="blank">Pusty</option></select>
       <button class="tb txt" id="sl-dup" title="Duplikuj slajd">⧉ slajd</button><button class="tb txt" id="sl-del" title="Usuń slajd">✕ slajd</button>
       <button class="tb txt" id="sl-up" title="Przesuń slajd w górę">▲</button><button class="tb txt" id="sl-down" title="Przesuń slajd w dół">▼</button>
-      <label class="tb colorbtn" title="Tło slajdu">▭<input type="color" id="bg" value="#ffffff"></label><span class="sep"></span>
+      <label class="tb colorbtn" title="Tło slajdu">▭<input type="color" id="bg" value="#ffffff"></label>
+      <select id="trans" title="Przejście do tego slajdu w pokazie"><option value="">Przejście: brak</option><option value="fade">Zanikanie</option><option value="push">Przesunięcie</option><option value="zoom">Powiększenie</option></select><button class="tb txt" id="trans-all" title="Zastosuj to przejście do wszystkich slajdów">wszystkie</button><span class="sep"></span>
       <button class="tb txt" id="add-text" title="Pole tekstowe">T pole</button>
       <button class="tb" id="add-rect" title="Prostokąt">▭</button><button class="tb" id="add-round" title="Zaokrąglony prostokąt">▢</button><button class="tb" id="add-ellipse" title="Elipsa">◯</button>
       <button class="tb txt" id="add-img" title="Wstaw obraz">🖼 obraz</button><span class="sep"></span>
@@ -156,7 +159,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     </div>
     <div class="slides-main">
       <div class="thumbs" id="thumbs"></div>
-      <div class="stage-wrap" id="stagewrap"><div class="stage-frame" id="frame"><div class="stage" id="stage"></div><div class="handles" id="handles" hidden></div></div></div>
+      <div class="stage-col"><div class="stage-wrap" id="stagewrap"><div class="stage-frame" id="frame"><div class="stage" id="stage"></div><div class="handles" id="handles" hidden></div></div></div><div class="notes-pane"><label for="notes">Notatki prelegenta</label><textarea id="notes" rows="3" placeholder="Notatki do tego slajdu (widoczne w widoku prowadzącego, zapisują się w PPTX)"></textarea></div></div>
     </div>
     <div class="statusbar"><span id="stats"></span><span class="spacer"></span><span id="saved"></span></div>
   </div>`;
@@ -176,6 +179,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const snap = () => JSON.stringify({ slides: deck.slides, cur });
 
   const slide = () => deck.slides[cur];
+  let syncMetaFn: () => void = () => {};
   const selEl = () => slide().els.find((e) => e.id === sel) ?? null;
 
   const draftSave = () => {
@@ -245,7 +249,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     });
   }
   function render() {
-    fit(); renderStage(); renderThumbs(); syncTools();
+    fit(); renderStage(); renderThumbs(); syncTools(); syncMetaFn();
     $('stats').textContent = `Slajd ${cur + 1} z ${deck.slides.length}`;
   }
   const refreshStageAndThumb = () => { renderStage(); renderThumbs(); syncTools(); };
@@ -472,20 +476,56 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   });
   window.addEventListener('resize', () => { if (root.isConnected) { fit(); drawHandles(); } });
 
+  // ---------- notatki i przejścia ----------
+  const notesEl = $<HTMLTextAreaElement>('notes'), transEl = $<HTMLSelectElement>('trans');
+  const syncMeta = () => { notesEl.value = slide()?.notes ?? ''; transEl.value = slide()?.transition ?? ''; };
+  let notesBefore = '';
+  notesEl.addEventListener('focus', () => { notesBefore = snap(); });
+  notesEl.addEventListener('input', () => { slide().notes = notesEl.value || undefined; clearTimeout(t); t = window.setTimeout(draftSave, 600); });
+  notesEl.addEventListener('blur', () => { if (notesBefore) commit(notesBefore); notesBefore = ''; });
+  notesEl.addEventListener('keydown', (e) => e.stopPropagation());
+  transEl.addEventListener('change', () => { const v = (transEl.value || undefined) as Slide['transition']; act(() => { slide().transition = v; }); });
+  $('trans-all').addEventListener('click', () => { const v = (transEl.value || undefined) as Slide['transition']; act(() => { deck.slides.forEach((s) => { s.transition = v; }); }); toast(root, v ? 'Przejście zastosowane do wszystkich slajdów' : 'Usunięto przejścia ze wszystkich slajdów'); });
+  syncMetaFn = syncMeta; syncMeta();
+
   // ---------- pokaz slajdów ----------
   let show: HTMLElement | null = null;
-  function play(from = cur) {
+  function play(from = cur, presenter = false) {
     finishEdit();
     let i = from;
-    show = document.createElement('div'); show.className = 'show';
+    show = document.createElement('div'); show.className = 'show' + (presenter ? ' presenter' : '');
     const box = document.createElement('div'); box.className = 'stage showstage';
-    show.append(box); document.body.appendChild(show);
+    let nextBox: HTMLElement | null = null, notesBox: HTMLElement | null = null, countEl: HTMLElement | null = null, timerEl: HTMLElement | null = null, mainEl: HTMLElement | null = null, nextWrap: HTMLElement | null = null;
+    let timer = 0;
+    if (presenter) {
+      show.innerHTML = '<div class="pv-main"></div><aside class="pv-side"><div class="pv-label">Następny slajd</div><div class="pv-next"><div class="stage pv-nstage"></div></div><div class="pv-info"><span class="pv-count"></span><span class="pv-timer">00:00</span></div><div class="pv-label">Notatki</div><div class="pv-notes"></div><div class="pv-help">← → zmiana slajdu · Esc koniec</div></aside>';
+      mainEl = show.querySelector('.pv-main'); mainEl!.append(box);
+      nextBox = show.querySelector('.pv-nstage'); nextWrap = show.querySelector('.pv-next'); notesBox = show.querySelector('.pv-notes'); countEl = show.querySelector('.pv-count'); timerEl = show.querySelector('.pv-timer');
+      const t0 = Date.now();
+      timer = window.setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000); timerEl!.textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; }, 1000);
+    } else show.append(box);
+    document.body.appendChild(show);
+    let first = true;
     const draw = () => {
-      const k = Math.min(innerWidth / deck.w, innerHeight / deck.h);
-      box.style.transform = `translate(-50%,-50%) scale(${k})`;
+      if (presenter && mainEl) {
+        const k = Math.min(mainEl.clientWidth / deck.w, mainEl.clientHeight / deck.h) * 0.96;
+        box.style.transform = `translate(-50%,-50%) scale(${k})`;
+        const nk = nextWrap!.clientWidth / deck.w; nextBox!.style.transform = `scale(${nk})`; nextWrap!.style.height = deck.h * nk + 'px';
+        nextBox!.style.width = deck.w + 'px'; nextBox!.style.height = deck.h + 'px';
+        if (i < deck.slides.length - 1) paintSlide(nextBox!, deck, deck.slides[i + 1]); else nextBox!.innerHTML = '<div class="pv-end">Koniec pokazu</div>';
+        notesBox!.textContent = deck.slides[i].notes?.trim() || '(brak notatek do tego slajdu)';
+        countEl!.textContent = `Slajd ${i + 1} z ${deck.slides.length}`;
+      } else {
+        const k = Math.min(innerWidth / deck.w, innerHeight / deck.h);
+        box.style.transform = `translate(-50%,-50%) scale(${k})`;
+      }
       paintSlide(box, deck, deck.slides[i]);
+      const tr = deck.slides[i].transition;
+      box.classList.remove('tr-fade', 'tr-push', 'tr-zoom'); void box.offsetWidth;
+      if (tr && !first) box.classList.add('tr-' + tr);
+      first = false;
     };
-    const close = () => { document.removeEventListener('keydown', key, true); window.removeEventListener('resize', draw); show?.remove(); show = null; if (document.fullscreenElement) document.exitFullscreen().catch(() => 0); cur = i; render(); };
+    const close = () => { clearInterval(timer); document.removeEventListener('keydown', key, true); window.removeEventListener('resize', draw); show?.remove(); show = null; if (document.fullscreenElement) document.exitFullscreen().catch(() => 0); cur = i; render(); };
     const next = () => { if (i < deck.slides.length - 1) { i++; draw(); } else close(); };
     const prev = () => { if (i > 0) { i--; draw(); } };
     const key = (e: KeyboardEvent) => {
@@ -501,6 +541,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     show.requestFullscreen?.().catch(() => 0);
     draw();
   }
+  $('presenter').addEventListener('click', () => play(cur, true));
   tool('play', () => play());
 
   // ---------- pliki ----------
@@ -514,7 +555,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (!d.slides.length) d.slides.push(blankSlide());
       deck = d; cur = 0; sel = null; undo.length = 0; redo.length = 0;
       title.value = f.name.replace(/\.[^.]+$/, '');
-      render(); draftSave(); toast(root, `Otwarto: ${f.name}`);
+      render(); draftSave(); void addRecent(f, 'prezentacje'); toast(root, `Otwarto: ${f.name}`);
     } catch (e) { console.error(e); toast(root, 'Nie udało się otworzyć pliku: ' + (e as Error).message); }
   }
   async function printSlides() {
