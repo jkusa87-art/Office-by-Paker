@@ -10,7 +10,7 @@ const NS_DRAW = 'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0';
 const NS_SVG = 'urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0';
 const NS_XLINK = 'http://www.w3.org/1999/xlink';
 
-interface StyleDef { name: string; family: string; parent?: string; align?: string; run: RunProps }
+interface StyleDef { breakBefore?: boolean; name: string; family: string; parent?: string; align?: string; run: RunProps }
 
 function kids(el: Element): Element[] {
   const out: Element[] = [];
@@ -76,6 +76,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       styles.set(name, {
         name, family: st.getAttributeNS(NS_STYLE, 'family') ?? '',
         parent: st.getAttributeNS(NS_STYLE, 'parent-style-name') ?? undefined, align, run,
+        breakBefore: pp?.getAttributeNS(NS_FO, 'break-before') === 'page',
       });
     }
     for (const ls of Array.from(root.getElementsByTagNameNS(NS_TEXT, 'list-style'))) {
@@ -221,7 +222,9 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         switch (el.localName) {
           case 'p': {
             const sn = el.getAttributeNS(NS_TEXT, 'style-name');
-            const ph = `<p${alignAttr(resolveAlign(sn))}>${await inline(el, resolveRun(sn))}</p>`;
+            const body = await inline(el, resolveRun(sn));
+            const ph = `<p${alignAttr(resolveAlign(sn))}>${body}</p>`;
+            if (sn && styles.get(sn)?.breakBefore && !inItem) { out += '<div data-page-break></div>'; if (!body) break; }
             out += isQuote(sn) && !inItem ? `<blockquote>${ph}</blockquote>` : ph;
             break;
           }
@@ -229,6 +232,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             const sn = el.getAttributeNS(NS_TEXT, 'style-name');
             const lvl = Math.min(Math.max(parseInt(el.getAttributeNS(NS_TEXT, 'outline-level') ?? '1', 10) || 1, 1), 6);
             const run = resolveRun(sn);
+            if (sn && styles.get(sn)?.breakBefore && !inItem) out += '<div data-page-break></div>';
             delete run.b; delete run.size;
             out += inItem
               ? `<p>${await inline(el, { ...run, b: true })}</p>`

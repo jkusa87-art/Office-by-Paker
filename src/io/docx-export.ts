@@ -1,5 +1,5 @@
 // Eksport JSON-a ProseMirror -> DOCX (biblioteka `docx`, licencja MIT).
-import {
+import { PageBreak,
   AlignmentType, BorderStyle, CommentRangeEnd, CommentRangeStart, CommentReference, DeletedTextRun, InsertedTextRun, Document, ExternalHyperlink, FootnoteReferenceRun, Footer, Header, HeadingLevel, ImageRun, LevelFormat,
   PageNumber, PageOrientation, Packer, Paragraph, TabStopType, ShadingType, Table, TableCell, TableRow, TextRun, UnderlineType, WidthType,
 } from 'docx';
@@ -232,6 +232,7 @@ function block(node: PMNode, ctx: Ctx): Block[] {
           }),
       );
     }
+    case 'pageBreak': return [new Paragraph({ children: [new PageBreak()] })];
     case 'horizontalRule':
       return [new Paragraph({ border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: '999999', space: 1 } } })];
     case 'table': return [tableBlock(node, ctx)];

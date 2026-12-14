@@ -19,7 +19,7 @@ export function dialog(root: HTMLElement, title: string, fields: { label: string
       <div class="row"><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">OK</button></div></form>`;
     root.appendChild(wrap);
     const form = wrap.querySelector('form')!;
-    (form.querySelector('input') as HTMLInputElement).focus();
+    (form.querySelector<HTMLElement>('input') ?? form.querySelector<HTMLElement>('.primary'))?.focus();
     const done = (v: string[] | null) => { wrap.remove(); resolve(v); };
     form.addEventListener('submit', (e) => { e.preventDefault(); done(fields.map((_, i) => (form.elements.namedItem(`f${i}`) as HTMLInputElement).value)); });
     wrap.querySelector('[data-x=cancel]')!.addEventListener('click', () => done(null));
