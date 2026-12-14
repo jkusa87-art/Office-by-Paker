@@ -6,6 +6,23 @@ const APPS = [
   { id: 'prezentacje', name: 'Prezentacje', tag: 'pokaże wszystko', color: '#dd6b20', icon: 'impress', ready: true, exts: ['pptx', 'pptm', 'potx', 'ppsx', 'odp'], desc: 'Slajdy: PPTX, ODP' },
 ];
 
+const REL = 'https://github.com/jkusa87-art/Office-by-Paker/releases/latest';
+/** Sekcję „Pobierz” pokazujemy tylko na stronie WWW, nie w aplikacji na komputer ani telefon. */
+const isWeb = () => {
+  const w = window as unknown as { paker?: unknown; Capacitor?: { isNativePlatform?: () => boolean } };
+  return !w.paker && !w.Capacitor?.isNativePlatform?.();
+};
+const getSection = () => `
+    <section class="getapp">
+      <img src="icons/qr-android.svg" alt="Kod QR do pobrania aplikacji na Androida" width="148" height="148">
+      <div>
+        <h2>Pobierz na telefon</h2>
+        <p class="qrhint">Zeskanuj kod aparatem telefonu z Androidem.</p>
+        <p><a class="btn primary" href="${REL}/download/Office-Android.apk">Pobierz APK (Android)</a></p>
+        <p><small>Na komputer: <a href="${REL}/download/Office-Windows.exe">Windows</a> · <a href="${REL}/download/Office-Linux.AppImage">Linux</a></small></p>
+      </div>
+    </section>`;
+
 export function mountLauncher(root: HTMLElement, open: (file: File | null, target: string) => void) {
   root.innerHTML = `
   <div class="launcher">
@@ -29,6 +46,7 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
     </div>
     <section class="recent" id="recent" hidden><div class="rhead"><h2>Ostatnie pliki</h2><button class="btn small" id="rclear">Wyczyść listę</button></div><div class="rlist"></div></section>
     <p class="msg" id="msg"></p>
+    ${isWeb() ? getSection() : ''}
     <input type="file" id="fileinput" hidden accept=".docx,.docm,.dotx,.odt,.txt,.html,.htm,.md,.xlsx,.xlsm,.xltx,.ods,.csv,.pptx,.pptm,.potx,.ppsx,.odp">
   </div>`;
 
