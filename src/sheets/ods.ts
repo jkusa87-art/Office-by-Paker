@@ -29,6 +29,12 @@ function mapOutsideStrings(s: string, fn: (part: string) => string): string {
 }
 
 // ---------- konwersja formuł ----------
+function odsBorders(s: Style): string {
+  const line = `${s.bw === 'thick' ? '2.49pt' : s.bw === 'medium' ? '1.76pt' : '0.74pt'} solid ${s.bc ?? '#000000'}`;
+  if (s.bd!.length === 4) return ` fo:border="${line}"`;
+  return ([['t', 'top'], ['b', 'bottom'], ['l', 'left'], ['r', 'right']] as const).filter(([ch]) => s.bd!.includes(ch)).map(([, n]) => ` fo:border-${n}="${line}"`).join('');
+}
+
 export function odfToExcel(f: string): string {
   f = f.replace(/^(of:|oooc:|ooow:)?=/, '');
   return mapOutsideStrings(f, (part) =>
@@ -143,7 +149,18 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
           for (const [ch, n] of [['t', 'border-top'], ['b', 'border-bottom'], ['l', 'border-left'], ['r', 'border-right']] as const) {
             const v = A(p, NS.fo, n); if (v !== null ? on(n) : all) bd += ch;
           }
-          if (bd) s.bd = bd;
+          if (bd) {
+            s.bd = bd;
+            for (const n of ['border', 'border-top', 'border-bottom', 'border-left', 'border-right']) {
+              const v = on(n) ? A(p, NS.fo, n)! : '';
+              const m = /([\d.]+)(pt|cm|mm|in)/.exec(v);
+              if (m) {
+                const pt = parseFloat(m[1]) * ({ pt: 1, cm: 28.35, mm: 2.835, in: 72 }[m[2] as 'pt']);
+                if (pt >= 2.2) s.bw = 'thick'; else if (pt >= 1.2) s.bw ??= 'medium';
+              }
+              const col = /#[0-9a-f]{6}/i.exec(v)?.[0].toLowerCase(); if (col && col !== '#000000') s.bc = col;
+            }
+          }
           const va = A(p, NS.style, 'vertical-align'); if (va === 'middle' || va === 'top' || va === 'bottom') s.va = va;
           if (A(p, NS.fo, 'wrap-option') === 'wrap') s.wrap = true;
         } else if (p.localName === 'paragraph-properties') {
@@ -390,7 +407,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     const tp = [s.font ? `style:font-name="${esc(s.font)}" fo:font-family="${esc(s.font)}"` : '', s.size ? `fo:font-size="${s.size}pt"` : '', s.b ? 'fo:font-weight="bold"' : '', s.i ? 'fo:font-style="italic"' : '', s.u ? 'style:text-underline-style="solid" style:text-underline-width="auto" style:text-underline-color="font-color"' : '', s.color ? `fo:color="${s.color}"` : ''].filter(Boolean).join(' ');
     cellStyleXml.push(
       `<style:style style:name="${id}" style:family="table-cell" style:parent-style-name="Default"${ds}>` +
-      ((s.bg || s.bd || s.va || s.wrap) ? `<style:table-cell-properties${s.bg ? ` fo:background-color="${s.bg}"` : ''}${s.bd ? (s.bd.length === 4 ? ' fo:border="0.74pt solid #000000"' : [['t', 'top'], ['b', 'bottom'], ['l', 'left'], ['r', 'right']].filter(([ch]) => s.bd!.includes(ch)).map(([, n]) => ` fo:border-${n}="0.74pt solid #000000"`).join('')) : ''}${s.va ? ` style:vertical-align="${s.va}"` : ''}${s.wrap ? ' fo:wrap-option="wrap"' : ''}/>` : '') +
+      ((s.bg || s.bd || s.va || s.wrap) ? `<style:table-cell-properties${s.bg ? ` fo:background-color="${s.bg}"` : ''}${s.bd ? odsBorders(s) : ''}${s.va ? ` style:vertical-align="${s.va}"` : ''}${s.wrap ? ' fo:wrap-option="wrap"' : ''}/>` : '') +
       (s.align ? `<style:paragraph-properties fo:text-align="${s.align === 'right' ? 'end' : s.align === 'left' ? 'start' : 'center'}"/>` : '') +
       (tp ? `<style:text-properties ${tp}/>` : '') + `</style:style>`);
     return id;

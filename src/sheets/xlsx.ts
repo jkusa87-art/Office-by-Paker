@@ -62,9 +62,15 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       sz: parseFloat(kid(f, 'sz')?.getAttribute('val') ?? '') || undefined,
     }));
     const borders = kids(kid(sd.documentElement, 'borders') ?? sd.documentElement, 'border').map((b) => {
-      let bd = '';
-      for (const [ch, n] of [['l', 'left'], ['r', 'right'], ['t', 'top'], ['b', 'bottom']] as const) { const st = kid(b, n)?.getAttribute('style'); if (st && st !== 'none') bd += ch; }
-      return bd;
+      let bd = '', bw: Style['bw'], bc: string | undefined;
+      for (const [ch, n] of [['l', 'left'], ['r', 'right'], ['t', 'top'], ['b', 'bottom']] as const) {
+        const side = kid(b, n), st = side?.getAttribute('style');
+        if (!side || !st || st === 'none') continue;
+        bd += ch;
+        if (st === 'thick') bw = 'thick'; else if (/^medium/.test(st)) bw ??= 'medium';
+        const col = rgb(kid(side, 'color')); if (col && col !== '#000000') bc = col;
+      }
+      return { bd, bw, bc };
     });
     const fills = kids(kid(sd.documentElement, 'fills') ?? sd.documentElement, 'fill').map((f) => {
       const pf = kid(f, 'patternFill');
@@ -78,7 +84,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       if (f?.color && f.color !== '#000000') st.color = f.color;
       if (f?.name && f.name !== 'Calibri') st.font = f.name;
       if (f?.sz && f.sz !== 11) st.size = f.sz;
-      const bdr = borders[parseInt(xf.getAttribute('borderId') ?? '0', 10)]; if (bdr) st.bd = bdr;
+      const bdr = borders[parseInt(xf.getAttribute('borderId') ?? '0', 10)]; if (bdr?.bd) { st.bd = bdr.bd; if (bdr.bw) st.bw = bdr.bw; if (bdr.bc) st.bc = bdr.bc; }
       const alEl = kid(xf, 'alignment');
       const vv = alEl?.getAttribute('vertical'); if (vv === 'top') st.va = 'top'; else if (vv === 'center') st.va = 'middle'; else if (vv === 'bottom' && alEl?.hasAttribute('vertical')) st.va = 'bottom';
       if (alEl?.getAttribute('wrapText') === '1' || alEl?.getAttribute('wrapText') === 'true') st.wrap = true;
@@ -212,7 +218,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
 
   const styleId = (s?: Style): number => {
     if (!s) return 0;
-    const k = JSON.stringify([s.b, s.i, s.u, s.color, s.bg, s.align, s.fmt, s.font, s.size, s.bd, s.va, s.wrap]);
+    const k = JSON.stringify([s.b, s.i, s.u, s.color, s.bg, s.align, s.fmt, s.font, s.size, s.bd, s.bw, s.bc, s.va, s.wrap]);
     const hit = xfKey.get(k);
     if (hit !== undefined) return hit;
     let fid = 0;
@@ -236,11 +242,12 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
     }
     let bi = 0;
     if (s.bd) {
-      if (!borderIdx.has(s.bd)) {
-        const side = (ch: string, n: string) => (s.bd!.includes(ch) ? `<${n} style="thin"><color auto="1"/></${n}>` : `<${n}/>`);
-        borderIdx.set(s.bd, borders.length); borders.push(`<border>${side('l', 'left')}${side('r', 'right')}${side('t', 'top')}${side('b', 'bottom')}<diagonal/></border>`);
+      const bk = `${s.bd}|${s.bw ?? ''}|${s.bc ?? ''}`;
+      if (!borderIdx.has(bk)) {
+        const side = (ch: string, n: string) => (s.bd!.includes(ch) ? `<${n} style="${s.bw ?? 'thin'}">${s.bc ? `<color rgb="FF${s.bc.slice(1).toUpperCase()}"/>` : '<color auto="1"/>'}</${n}>` : `<${n}/>`);
+        borderIdx.set(bk, borders.length); borders.push(`<border>${side('l', 'left')}${side('r', 'right')}${side('t', 'top')}${side('b', 'bottom')}<diagonal/></border>`);
       }
-      bi = borderIdx.get(s.bd)!;
+      bi = borderIdx.get(bk)!;
     }
     const av = [s.align ? `horizontal="${s.align}"` : '', s.va ? `vertical="${s.va === 'middle' ? 'center' : s.va}"` : '', s.wrap ? 'wrapText="1"' : ''].filter(Boolean).join(' ');
     const align = av ? `<alignment ${av}/>` : '';

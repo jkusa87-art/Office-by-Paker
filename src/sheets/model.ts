@@ -4,6 +4,7 @@ export interface Style {
   color?: string; bg?: string; align?: 'left' | 'center' | 'right'; fmt?: string;
   font?: string; size?: number;            // krój i rozmiar (pt)
   bd?: string;                             // obramowania: litery t, b, l, r
+  bw?: 'medium' | 'thick'; bc?: string;    // grubość i kolor linii (brak = cienka, czarna)
   va?: 'top' | 'middle' | 'bottom'; wrap?: boolean;
 }
 export interface SheetImage { src: string; r: number; c: number; dx: number; dy: number; w: number; h: number }
