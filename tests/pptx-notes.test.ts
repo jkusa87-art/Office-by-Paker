@@ -21,3 +21,16 @@ describe('notatki i przejścia w PPTX', () => {
     expect(Object.keys(z.files).some((f) => f.includes('notes'))).toBe(false);
   });
 });
+
+import { exportOdp, importOdp } from '../src/slides/odp';
+describe('notatki i przejścia w ODP', () => {
+  it('zapis i odczyt', async () => {
+    const d = newDeck(); d.slides.push(contentSlide(), contentSlide());
+    d.slides[0].notes = 'Powitaj salę.\nPokaż agendę.'; d.slides[0].transition = 'fade'; d.slides[1].transition = 'push'; d.slides[2].transition = 'zoom'; d.slides[2].bg = '#112233';
+    const bytes = await exportOdp(d); writeFileSync('/tmp/obp/notes_test.odp', bytes);
+    const back = await importOdp(bytes);
+    expect(back.slides[0].notes).toBe('Powitaj salę.\nPokaż agendę.');
+    expect(back.slides.map((s) => s.transition)).toEqual(['fade', 'push', 'zoom']);
+    expect(back.slides[2].bg).toBe('#112233'); expect(back.slides[1].notes).toBeUndefined();
+  });
+});
