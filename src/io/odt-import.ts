@@ -304,12 +304,14 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           return { text, num, right };
         };
         const hd = hfText('header'), ft = hfText('footer');
+        const hL = hfText('header-left'), fL = hfText('footer-left');
+        const diffEven = !!mp && Array.from(mp.children).some((c) => c.localName === 'header-left' || c.localName === 'footer-left');
         const h1 = hfText('header-first'), f1 = hfText('footer-first');
         const diffFirst = !!mp && Array.from(mp.children).some((c) => c.localName === 'header-first' || c.localName === 'footer-first');
         if (w && h) page = normalizePage({
           w, h, landscape: pp.getAttributeNS(NS_STYLE, 'print-orientation') === 'landscape',
           mt: len('margin-top'), mb: len('margin-bottom'), ml: len('margin-left'), mr: len('margin-right'),
-          header: hd.text, footer: ft.text, diffFirst, headerFirst: h1.text, footerFirst: f1.text,
+          header: hd.text, footer: ft.text, diffEven, headerEven: hL.text, footerEven: fL.text, diffFirst, headerFirst: h1.text, footerFirst: f1.text,
           num: ft.num ? (ft.right ? 'footer-right' : 'footer-center') : hd.num ? 'header-right' : 'none',
         });
       }

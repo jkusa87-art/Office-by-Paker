@@ -239,8 +239,8 @@ const listLevels = (kind: 'bullet' | 'number') =>
     return `<text:list-level-style-number text:level="${lvl}" style:num-suffix="." style:num-format="${fmt}">${props}</text:list-level-style-number>`;
   }).join('');
 
-function odtHf(pg: PageSetup, kind: 'header' | 'footer'): string {
-  const text = kind === 'header' ? pg.header : pg.footer;
+function odtHf(pg: PageSetup, kind: 'header' | 'footer', even = false): string {
+  const text = even ? (kind === 'header' ? pg.headerEven : pg.footerEven) : kind === 'header' ? pg.header : pg.footer;
   const numHere = kind === 'header' ? pg.num === 'header-right' : (pg.num === 'footer-center' || pg.num === 'footer-right');
   if (!text && !numHere) return '';
   const right = pg.num === (kind === 'header' ? 'header-right' : 'footer-right');
@@ -248,7 +248,8 @@ function odtHf(pg: PageSetup, kind: 'header' | 'footer'): string {
   let inner: string, style: string;
   if (numHere && right) { inner = `${esc(text)}<text:tab/>${num}`; style = 'HFRight'; }
   else { inner = numHere ? `${text ? esc(text) + '  ·  ' : ''}${num}` : esc(text); style = 'HFCenter'; }
-  return `<style:${kind}><text:p text:style-name="${style}">${inner}</text:p></style:${kind}>`;
+  const tag = even ? `${kind}-left` : kind;
+  return `<style:${tag}><text:p text:style-name="${style}">${inner}</text:p></style:${tag}>`;
 }
 
 const odtFirst = (pg: PageSetup, kind: 'header' | 'footer'): string =>
@@ -275,7 +276,7 @@ const STYLES_XML = (pg: PageSetup): string => {
     `</office:styles>` +
     `<office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="${pageW(pg)}cm" fo:page-height="${pageH(pg)}cm" style:print-orientation="${pg.landscape ? 'landscape' : 'portrait'}" fo:margin-top="${pg.mt}cm" fo:margin-bottom="${pg.mb}cm" fo:margin-left="${pg.ml}cm" fo:margin-right="${pg.mr}cm"/>` +
     `<style:header-style><style:header-footer-properties fo:min-height="0cm" fo:margin-bottom="0.3cm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="0cm" fo:margin-top="0.3cm"/></style:footer-style></style:page-layout></office:automatic-styles>` +
-    `<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1">${odtHf(pg, 'header')}${odtFirst(pg, 'header')}${odtHf(pg, 'footer')}${odtFirst(pg, 'footer')}</style:master-page></office:master-styles>` +
+    `<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1">${odtHf(pg, 'header')}${pg.diffEven ? odtHf(pg, 'header', true) || '<style:header-left><text:p text:style-name="HFCenter"/></style:header-left>' : ''}${odtFirst(pg, 'header')}${odtHf(pg, 'footer')}${pg.diffEven ? odtHf(pg, 'footer', true) || '<style:footer-left><text:p text:style-name="HFCenter"/></style:footer-left>' : ''}${odtFirst(pg, 'footer')}</style:master-page></office:master-styles>` +
     `</office:document-styles>`
   );
 };

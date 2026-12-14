@@ -276,6 +276,7 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
   });
   return new Document({
     creator: 'Office by Paker',
+    ...(page.diffEven ? { evenAndOddHeaderAndFooters: true } : {}),
     title,
     ...(() => { return Object.keys(FN).length ? { footnotes: FN } : {}; })(),
     ...(CM.length ? { comments: { children: CM } } : {}),
@@ -296,12 +297,14 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
             margin: { top: cmToTwip(page.mt), bottom: cmToTwip(page.mb), left: cmToTwip(page.ml), right: cmToTwip(page.mr), header: 709, footer: 709 },
           },
         },
-        ...((page.header || page.num === 'header-right' || page.diffFirst) ? { headers: {
+        ...((page.header || page.num === 'header-right' || page.diffFirst || page.diffEven) ? { headers: {
           default: new Header({ children: [hfParagraph(page.header, page.num === 'header-right', page.num === 'header-right', CONTENT_WIDTH_DXA)] }),
+          ...(page.diffEven ? { even: new Header({ children: [hfParagraph(page.headerEven, page.num === 'header-right', page.num === 'header-right', CONTENT_WIDTH_DXA)] }) } : {}),
           ...(page.diffFirst ? { first: new Header({ children: [hfParagraph(page.headerFirst, false, false, CONTENT_WIDTH_DXA)] }) } : {}),
         } } : {}),
-        ...((page.footer || page.num === 'footer-center' || page.num === 'footer-right' || page.diffFirst) ? { footers: {
+        ...((page.footer || page.num === 'footer-center' || page.num === 'footer-right' || page.diffFirst || page.diffEven) ? { footers: {
           default: new Footer({ children: [hfParagraph(page.footer, page.num === 'footer-center' || page.num === 'footer-right', page.num === 'footer-right', CONTENT_WIDTH_DXA)] }),
+          ...(page.diffEven ? { even: new Footer({ children: [hfParagraph(page.footerEven, page.num === 'footer-center' || page.num === 'footer-right', page.num === 'footer-right', CONTENT_WIDTH_DXA)] }) } : {}),
           ...(page.diffFirst ? { first: new Footer({ children: [hfParagraph(page.footerFirst, false, false, CONTENT_WIDTH_DXA)] }) } : {}),
         } } : {}),
         children,
