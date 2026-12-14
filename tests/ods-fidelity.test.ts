@@ -23,3 +23,21 @@ describe.skipIf(!existsSync(f))('Oferty.ods – wierność', () => {
     expect(wb2.sheets[0].rowH).toEqual(s0.rowH);
   });
 });
+
+import { importXlsx, exportXlsx } from '../src/sheets/xlsx';
+describe.skipIf(!existsSync(f))('Oferty.ods → XLSX', () => {
+  it('zapis do XLSX zachowuje obraz, ramki, czcionki, wysokości, ukryte wiersze', async () => {
+    const wb = await importOds(readFileSync(f));
+    wb.sheets[0].hidden = { 13: true };
+    const x = await exportXlsx(wb); writeFileSync('/tmp/ods/rt.xlsx', x);
+    const wb2 = await importXlsx(x);
+    const a = wb.sheets[0], b = wb2.sheets[0];
+    expect(b.images?.length).toBe(1);
+    expect(Math.abs(b.images![0].w - a.images![0].w)).toBeLessThan(2);
+    expect(Object.values(b.cells).filter((c) => c.s?.bd).length).toBe(Object.values(a.cells).filter((c) => c.s?.bd).length);
+    expect(new Set(Object.values(b.cells).map((c) => c.s?.font).filter(Boolean)).has('Times New Roman')).toBe(true);
+    expect(Object.keys(b.rowH ?? {}).length).toBeGreaterThan(5);
+    expect(b.hidden).toEqual({ 13: true });
+    expect(Object.values(b.cells).some((c) => c.s?.wrap)).toBe(true);
+  });
+});

@@ -58,7 +58,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       <button class="tb txt" id="sortasc" title="Sortuj rosnąco wg pierwszej kolumny zaznaczenia">A→Z</button><button class="tb txt" id="sortdesc" title="Sortuj malejąco">Z→A</button><span class="sep"></span>
       <select id="mkchart" title="Wstaw wykres z zaznaczonych danych"><option value="">📊 Wykres…</option><option value="column">Kolumnowy</option><option value="line">Liniowy</option><option value="pie">Kołowy</option></select>
       <button class="tb txt" id="freeze" title="Zamroź / odmroź wiersze nad i kolumny przed aktywną komórką">❄ Zamroź</button><span class="sep"></span>
-      <button class="tb txt" id="addrow" title="Wstaw wiersz nad zaznaczeniem">+wiersz</button><button class="tb txt" id="addcol" title="Wstaw kolumnę przed zaznaczeniem">+kolumna</button>
+      <button class="tb txt" id="fmtcells" title="Formatuj komórki: czcionka, obramowania, zawijanie">Formatuj…</button><button class="tb txt" id="addrow" title="Wstaw wiersz nad zaznaczeniem">+wiersz</button><button class="tb txt" id="addcol" title="Wstaw kolumnę przed zaznaczeniem">+kolumna</button>
       <button class="tb txt" id="delrow" title="Usuń zaznaczone wiersze">−wiersz</button><button class="tb txt" id="delcol" title="Usuń zaznaczone kolumny">−kolumna</button>
     </div>
     <div class="fxbar"><input id="cellname" readonly value="A1"><span class="fx">fx</span><input id="fx" spellcheck="false" autocomplete="off"></div>
@@ -92,14 +92,15 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const colX = (c: number) => { let x = ROWHEAD_W; for (let i = 0; i < c; i++) x += colW(i); return x; };
   // wysokości wierszy: domyślnie ROW_H; arkusze z własnymi wysokościami liczą sumy prefiksowe
   let offs: number[] | null = null, offsKey = '';
-  const rowHt = (r: number) => sheet().rowH?.[r] ?? ROW_H;
+  const rowHt = (r: number) => (sheet().hidden?.[r] ? 0 : sheet().rowH?.[r] ?? ROW_H);
   const prefix = (): number[] | null => {
-    const rh = sheet().rowH;
-    if (!rh || !Object.keys(rh).length) return null;
-    const n = dims().rows + 2, k = si + ':' + n + ':' + JSON.stringify(rh).length + ':' + Object.keys(rh).length;
+    const rh = sheet().rowH, hid = sheet().hidden;
+    const nh = Object.keys(hid ?? {}).length;
+    if ((!rh || !Object.keys(rh).length) && !nh) return null;
+    const n = dims().rows + 2, k = si + ':' + n + ':' + JSON.stringify(rh ?? {}).length + ':' + Object.keys(rh ?? {}).length + ':' + nh + ':' + Object.keys(hid ?? {}).reduce((s, x) => s + +x, 0);
     if (offs && offsKey === k) return offs;
     const a = new Array<number>(n + 1); a[0] = 0;
-    for (let i = 0; i < n; i++) a[i + 1] = a[i] + (rh[i] ?? ROW_H);
+    for (let i = 0; i < n; i++) a[i + 1] = a[i] + (hid?.[i] ? 0 : rh?.[i] ?? ROW_H);
     offs = a; offsKey = k; return a;
   };
   const rowY = (r: number): number => { const p = prefix(); return p ? (r < p.length ? p[r] : p[p.length - 1] + (r - p.length + 1) * ROW_H) : r * ROW_H; };
@@ -151,7 +152,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const last = Math.min(rows - 1, rowAt(top + h) + 3);
     const rowList: number[] = [];
     for (let r = 0; r < frozenRows; r++) rowList.push(r);
-    for (let r = first; r <= last; r++) rowList.push(r);
+    for (let r = first; r <= last; r++) if (rowHt(r) > 0) rowList.push(r);
     const { r1, r2, c1, c2 } = range();
     const cov = covered();
     const masters = new Map<string, { rs: number; cs: number }>();
@@ -585,6 +586,107 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   });
 
   click('sortasc', () => sortSel(false)); click('sortdesc', () => sortSel(true));
+
+  // ---------- formatowanie komórek (okno)
+  const FONT_LIST = ['Calibri', 'Arial', 'Cambria', 'Courier New', 'Georgia', 'Tahoma', 'Times New Roman', 'Verdana'];
+  function formatDialog() {
+    const cur = getCell(sheet(), sel.ar, sel.ac)?.s ?? {};
+    const bg = document.createElement('div'); bg.className = 'modal-bg';
+    bg.innerHTML = `<form class="modal wide"><h3>Formatuj komórki</h3>
+      <div class="grid2"><label>Czcionka<select id="fc-font"><option value="">(bez zmian)</option>${FONT_LIST.map((f) => `<option ${f === cur.font ? 'selected' : ''}>${f}</option>`).join('')}</select></label>
+      <label>Rozmiar (pt)<input id="fc-size" type="number" min="6" max="72" step="any" value="${cur.size ?? ''}" placeholder="bez zmian"></label></div>
+      <div class="grid2"><label>Obramowanie<select id="fc-bd"><option value="">(bez zmian)</option><option value="all">Wszystkie krawędzie</option><option value="outer">Tylko zewnętrzne</option><option value="top">Góra</option><option value="bottom">Dół</option><option value="left">Lewa</option><option value="right">Prawa</option><option value="none">Brak obramowania</option></select></label>
+      <label>Pozycja w pionie<select id="fc-va"><option value="">(bez zmian)</option><option value="top">Do góry</option><option value="middle">Środek</option><option value="bottom">Do dołu</option></select></label></div>
+      <div class="grid2"><label>Zawijanie tekstu<select id="fc-wrap"><option value="">(bez zmian)</option><option value="on">Włącz</option><option value="off">Wyłącz</option></select></label>
+      <label>Kolor tła<select id="fc-bgc"><option value="">(bez zmian)</option><option value="none">Brak</option></select></label></div>
+      <div class="row"><span class="spacer"></span><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">OK</button></div></form>`;
+    root.appendChild(bg);
+    const g = <T extends HTMLElement>(id: string) => bg.querySelector<T>('#' + id)!;
+    const close = () => { bg.remove(); wrap.focus(); };
+    bg.querySelector('[data-x=cancel]')!.addEventListener('click', close);
+    bg.addEventListener('mousedown', (e) => { if (e.target === bg) close(); });
+    bg.querySelector('form')!.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const font = g<HTMLSelectElement>('fc-font').value, size = parseFloat(g<HTMLInputElement>('fc-size').value), bd = g<HTMLSelectElement>('fc-bd').value;
+      const va = g<HTMLSelectElement>('fc-va').value as Style['va'] | '', wr = g<HTMLSelectElement>('fc-wrap').value, bgc = g<HTMLSelectElement>('fc-bgc').value;
+      const { r1, r2, c1, c2 } = range();
+      change(() => forEachSel((r, c) => {
+        const cell = getCell(sheet(), r, c) ?? {};
+        const s: Style = { ...cell.s };
+        if (font) s.font = font; if (size > 0) s.size = size;
+        if (va) s.va = va; if (wr) s.wrap = wr === 'on' ? true : undefined; if (bgc === 'none') delete s.bg;
+        const add = (ch: string) => { if (!(s.bd ?? '').includes(ch)) s.bd = (s.bd ?? '') + ch; };
+        if (bd === 'none') delete s.bd; else if (bd === 'all') s.bd = 'tblr';
+        else if (bd === 'outer') { if (r === r1) add('t'); if (r === r2) add('b'); if (c === c1) add('l'); if (c === c2) add('r'); }
+        else if (bd === 'top' && r === r1) add('t'); else if (bd === 'bottom' && r === r2) add('b'); else if (bd === 'left' && c === c1) add('l'); else if (bd === 'right' && c === c2) add('r');
+        setCell(sheet(), r, c, { ...cell, s: Object.keys(s).length ? s : undefined });
+      }));
+      close();
+    });
+  }
+  click('fmtcells', formatDialog);
+
+  // ---------- filtr wg wartości (ukrywanie wierszy)
+  function filterByCell() {
+    const sh = sheet(); const rowHas = (r: number) => Object.keys(sh.cells).some((k) => { const [rr] = k.split(',').map(Number); return rr === r && (sh.cells[k].v !== undefined || sh.cells[k].f !== undefined); });
+    let top = sel.ar, bottom = sel.ar;
+    while (top > 0 && rowHas(top - 1)) top--;
+    while (rowHas(bottom + 1)) bottom++;
+    if (sel.ar === top) { toast(root, 'Zaznacz komórkę pod nagłówkiem (w wierszu z danymi), po której filtrować.'); return; }
+    const txt = (r: number) => formatValue(ev.value(si, r, sel.ac), getCell(sh, r, sel.ac)?.s?.fmt);
+    const want = txt(sel.ar);
+    change(() => { sh.hidden ??= {}; for (let r = top + 1; r <= bottom; r++) { if (txt(r) === want) delete sh.hidden[r]; else sh.hidden[r] = true; } if (!Object.keys(sh.hidden).length) delete sh.hidden; });
+    toast(root, `Filtr: tylko „${want || '(puste)'}”. Wiersze ukryte: ${Object.keys(sheet().hidden ?? {}).length}.`);
+  }
+  const clearFilter = () => { if (!Object.keys(sheet().hidden ?? {}).length) return; change(() => { delete sheet().hidden; }); toast(root, 'Pokazano wszystkie wiersze.'); };
+
+  // ---------- menu prawego przycisku
+  let menuEl: HTMLElement | null = null;
+  const closeCtx = () => { menuEl?.remove(); menuEl = null; };
+  async function pasteFrom(text: string) {
+    const { r1, c1 } = range();
+    change(() => {
+      const lines = text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n');
+      lines.forEach((line, i) => line.split('\t').forEach((val, j) => setCell(sheet(), r1 + i, c1 + j, parseUser(val, getCell(sheet(), r1 + i, c1 + j)))));
+      sel = { ar: r1, ac: c1, fr: r1 + lines.length - 1, fc: c1 + lines[0].split('\t').length - 1 };
+    });
+  }
+  const clearContents = () => change(() => forEachSel((r, c) => { const cell = getCell(sheet(), r, c); if (cell) setCell(sheet(), r, c, cell.s ? { s: cell.s } : undefined); }));
+  gridEl.addEventListener('contextmenu', (e) => {
+    const td = (e.target as HTMLElement).closest<HTMLElement>('td.c'); if (!td) return;
+    e.preventDefault(); closeCtx();
+    const r = +td.dataset.r!, c = +td.dataset.c!;
+    const { r1, r2, c1, c2 } = range();
+    if (!(r >= r1 && r <= r2 && c >= c1 && c <= c2)) { sel = { ar: r, ac: c, fr: r, fc: c }; render(); }
+    const items: ([string, () => void] | '-')[] = [
+      ['Wytnij', () => { wrap.focus(); document.execCommand('cut'); }],
+      ['Kopiuj', () => { wrap.focus(); document.execCommand('copy'); }],
+      ['Wklej', async () => { try { await pasteFrom(await navigator.clipboard.readText()); } catch { toast(root, 'Przeglądarka zablokowała odczyt schowka — użyj Ctrl+V.'); } }],
+      ['Wklej tylko wartości', async () => { try { await pasteFrom(await navigator.clipboard.readText()); } catch { toast(root, 'Przeglądarka zablokowała odczyt schowka — użyj Ctrl+V.'); } }],
+      '-',
+      ['Wstaw wiersz powyżej', () => $('addrow').click()],
+      ['Wstaw kolumnę z lewej', () => $('addcol').click()],
+      ['Usuń wiersz', () => $('delrow').click()],
+      ['Usuń kolumnę', () => $('delcol').click()],
+      ['Wyczyść zawartość', clearContents],
+      '-',
+      ['Formatuj komórki…', formatDialog],
+      ['Sortuj A → Z', () => sortSel(false)],
+      ['Sortuj Z → A', () => sortSel(true)],
+      ['Filtruj wg wartości tej komórki', filterByCell],
+      ...(Object.keys(sheet().hidden ?? {}).length ? ([['Pokaż wszystkie wiersze', clearFilter]] as [string, () => void][]) : []),
+    ];
+    menuEl = document.createElement('div'); menuEl.className = 'ctxmenu';
+    menuEl.innerHTML = items.map((it, i) => (it === '-' ? '<hr>' : `<button data-i="${i}" type="button">${esc(it[0])}</button>`)).join('');
+    document.body.appendChild(menuEl);
+    const mw = menuEl.offsetWidth, mh = menuEl.offsetHeight;
+    menuEl.style.left = Math.min(e.clientX, innerWidth - mw - 6) + 'px'; menuEl.style.top = Math.min(e.clientY, innerHeight - mh - 6) + 'px';
+    menuEl.addEventListener('click', (ev) => { const b = (ev.target as HTMLElement).closest<HTMLElement>('button'); if (!b) return; const it = items[+b.dataset.i!]; closeCtx(); if (it !== '-') void it[1](); });
+    const away = (ev: Event) => { if (menuEl && !menuEl.contains(ev.target as Node)) { closeCtx(); document.removeEventListener('mousedown', away, true); } };
+    document.addEventListener('mousedown', away, true);
+    window.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeCtx(); }, { once: true });
+  });
+  wrap.addEventListener('scroll', closeCtx);
 
   function shiftAxis(axis: 'row' | 'col', index: number, delta: number) {
     const sh = sheet();

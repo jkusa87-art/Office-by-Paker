@@ -208,3 +208,8 @@ button { font: inherit; cursor: pointer; }
 /* Obrazy w arkuszu */
 .sheet-imgs { position:absolute; left:0; top:0; width:0; height:0; z-index:1; pointer-events:none; } .sheet-img { position:absolute; user-select:none; }
 @media print { .sheet-imgs { display:block; } }
+
+/* Menu prawego przycisku */
+.ctxmenu { position:fixed; z-index:60; min-width:240px; background:#fff; border:1px solid var(--line); border-radius:10px; box-shadow:0 10px 30px rgba(0,0,0,.2); padding:5px; }
+.ctxmenu button { display:block; width:100%; text-align:left; background:none; border:0; padding:7px 12px; border-radius:6px; font:inherit; font-size:13.5px; cursor:pointer; color:var(--ink); } .ctxmenu button:hover { background:#edf2f7; }
+.ctxmenu hr { border:0; border-top:1px solid var(--line); margin:4px 2px; }

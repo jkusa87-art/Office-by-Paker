@@ -56,7 +56,14 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       i: !!kid(f, 'i') && kid(f, 'i')!.getAttribute('val') !== '0',
       u: !!kid(f, 'u') && kid(f, 'u')!.getAttribute('val') !== 'none',
       color: rgb(kid(f, 'color')),
+      name: kid(f, 'name')?.getAttribute('val') ?? undefined,
+      sz: parseFloat(kid(f, 'sz')?.getAttribute('val') ?? '') || undefined,
     }));
+    const borders = kids(kid(sd.documentElement, 'borders') ?? sd.documentElement, 'border').map((b) => {
+      let bd = '';
+      for (const [ch, n] of [['l', 'left'], ['r', 'right'], ['t', 'top'], ['b', 'bottom']] as const) { const st = kid(b, n)?.getAttribute('style'); if (st && st !== 'none') bd += ch; }
+      return bd;
+    });
     const fills = kids(kid(sd.documentElement, 'fills') ?? sd.documentElement, 'fill').map((f) => {
       const pf = kid(f, 'patternFill');
       return pf && pf.getAttribute('patternType') === 'solid' ? rgb(kid(pf, 'fgColor')) : undefined;
@@ -67,6 +74,12 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       const f = fonts[parseInt(xf.getAttribute('fontId') ?? '0', 10)];
       if (f?.b) st.b = true; if (f?.i) st.i = true; if (f?.u) st.u = true;
       if (f?.color && f.color !== '#000000') st.color = f.color;
+      if (f?.name && f.name !== 'Calibri') st.font = f.name;
+      if (f?.sz && f.sz !== 11) st.size = f.sz;
+      const bdr = borders[parseInt(xf.getAttribute('borderId') ?? '0', 10)]; if (bdr) st.bd = bdr;
+      const alEl = kid(xf, 'alignment');
+      const vv = alEl?.getAttribute('vertical'); if (vv === 'top') st.va = 'top'; else if (vv === 'center') st.va = 'middle'; else if (vv === 'bottom' && alEl?.hasAttribute('vertical')) st.va = 'bottom';
+      if (alEl?.getAttribute('wrapText') === '1' || alEl?.getAttribute('wrapText') === 'true') st.wrap = true;
       const bg = fills[parseInt(xf.getAttribute('fillId') ?? '0', 10)];
       if (bg) st.bg = bg;
       const id = parseInt(xf.getAttribute('numFmtId') ?? '0', 10);
@@ -98,6 +111,12 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       if (!w) continue;
       const min = parseInt(col.getAttribute('min') ?? '1', 10), max = Math.min(parseInt(col.getAttribute('max') ?? '1', 10), 200);
       for (let c = min; c <= max; c++) sh.colW[c - 1] = Math.round(w * 7 + 5);
+    }
+    for (const row of Array.from(doc.getElementsByTagNameNS(S_NS, 'row'))) {
+      const rr = parseInt(row.getAttribute('r') ?? '0', 10) - 1; if (rr < 0) continue;
+      const ht = parseFloat(row.getAttribute('ht') ?? '');
+      if (ht && row.getAttribute('customHeight') !== '0' && Math.abs(ht - 18) > 0.5 && Math.abs(ht - 15) > 0.5) (sh.rowH ??= {})[rr] = Math.round((ht * 96) / 72);
+      if (row.getAttribute('hidden') === '1' || row.getAttribute('hidden') === 'true') (sh.hidden ??= {})[rr] = true;
     }
     const pane = doc.getElementsByTagNameNS(S_NS, 'pane')[0];
     if (pane && pane.getAttribute('state')?.startsWith('frozen')) {
@@ -152,20 +171,21 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
   const numFmts = new Map<string, number>();
   const xfs: string[] = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'];
   const xfKey = new Map<string, number>([['', 0]]);
-  const fontIdx = new Map<string, number>(), fillIdx = new Map<string, number>();
+  const fontIdx = new Map<string, number>(), fillIdx = new Map<string, number>(), borderIdx = new Map<string, number>();
+  const borders: string[] = ['<border><left/><right/><top/><bottom/><diagonal/></border>'];
   const BUILTIN_REV: Record<string, number> = { '0': 1, '0.00': 2, '#,##0': 3, '#,##0.00': 4, '0%': 9, '0.00%': 10 };
 
   const styleId = (s?: Style): number => {
     if (!s) return 0;
-    const k = JSON.stringify([s.b, s.i, s.u, s.color, s.bg, s.align, s.fmt]);
+    const k = JSON.stringify([s.b, s.i, s.u, s.color, s.bg, s.align, s.fmt, s.font, s.size, s.bd, s.va, s.wrap]);
     const hit = xfKey.get(k);
     if (hit !== undefined) return hit;
     let fid = 0;
-    if (s.b || s.i || s.u || s.color) {
-      const fk = `${s.b}|${s.i}|${s.u}|${s.color}`;
+    if (s.b || s.i || s.u || s.color || s.font || s.size) {
+      const fk = `${s.b}|${s.i}|${s.u}|${s.color}|${s.font}|${s.size}`;
       if (!fontIdx.has(fk)) {
         fontIdx.set(fk, fonts.length);
-        fonts.push(`<font>${s.b ? '<b/>' : ''}${s.i ? '<i/>' : ''}${s.u ? '<u/>' : ''}<sz val="11"/>${s.color ? `<color rgb="FF${s.color.slice(1).toUpperCase()}"/>` : ''}<name val="Calibri"/></font>`);
+        fonts.push(`<font>${s.b ? '<b/>' : ''}${s.i ? '<i/>' : ''}${s.u ? '<u/>' : ''}<sz val="${s.size ?? 11}"/>${s.color ? `<color rgb="FF${s.color.slice(1).toUpperCase()}"/>` : ''}<name val="${esc(s.font ?? 'Calibri')}"/></font>`);
       }
       fid = fontIdx.get(fk)!;
     }
@@ -179,8 +199,17 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
       nf = BUILTIN_REV[s.fmt] ?? 0;
       if (!nf) { if (!numFmts.has(s.fmt)) numFmts.set(s.fmt, 164 + numFmts.size); nf = numFmts.get(s.fmt)!; }
     }
-    const align = s.align ? `<alignment horizontal="${s.align}"/>` : '';
-    xfs.push(`<xf numFmtId="${nf}" fontId="${fid}" fillId="${fl}" borderId="0" xfId="0"${nf ? ' applyNumberFormat="1"' : ''}${fid ? ' applyFont="1"' : ''}${fl ? ' applyFill="1"' : ''}${align ? ' applyAlignment="1">' + align + '</xf>' : '/>'}`);
+    let bi = 0;
+    if (s.bd) {
+      if (!borderIdx.has(s.bd)) {
+        const side = (ch: string, n: string) => (s.bd!.includes(ch) ? `<${n} style="thin"><color auto="1"/></${n}>` : `<${n}/>`);
+        borderIdx.set(s.bd, borders.length); borders.push(`<border>${side('l', 'left')}${side('r', 'right')}${side('t', 'top')}${side('b', 'bottom')}<diagonal/></border>`);
+      }
+      bi = borderIdx.get(s.bd)!;
+    }
+    const av = [s.align ? `horizontal="${s.align}"` : '', s.va ? `vertical="${s.va === 'middle' ? 'center' : s.va}"` : '', s.wrap ? 'wrapText="1"' : ''].filter(Boolean).join(' ');
+    const align = av ? `<alignment ${av}/>` : '';
+    xfs.push(`<xf numFmtId="${nf}" fontId="${fid}" fillId="${fl}" borderId="${bi}" xfId="0"${nf ? ' applyNumberFormat="1"' : ''}${fid ? ' applyFont="1"' : ''}${fl ? ' applyFill="1"' : ''}${bi ? ' applyBorder="1"' : ''}${align ? ' applyAlignment="1">' + align + '</xf>' : '/>'}`);
     xfKey.set(k, xfs.length - 1);
     return xfs.length - 1;
   };
@@ -189,7 +218,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
   const sstIdx = new Map<string, number>();
   const sstOf = (s: string) => { let i = sstIdx.get(s); if (i === undefined) { i = sst.length; sst.push(s); sstIdx.set(s, i); } return i; };
 
-  const chartCounter = { chart: 0, drawing: 0 }; const chartCt: string[] = []; const chartZip = new JSZip(); const hasDrawing: boolean[] = [];
+  const chartCounter = { chart: 0, drawing: 0, media: 0 }; const chartCt: string[] = []; const chartZip = new JSZip(); const hasDrawing: boolean[] = [];
   const sheetXmls = wb.sheets.map((sh, si) => {
     hasDrawing[si] = writeSheetCharts(chartZip, sh, si, (r, c) => (sh.cells[`${r},${c}`] ? ev.value(si, r, c) : null), chartCounter, chartCt);
     const byRow = new Map<number, [number, Cell][]>();
@@ -198,6 +227,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
       if (!byRow.has(r)) byRow.set(r, []);
       byRow.get(r)!.push([c, cell]);
     }
+    for (const r0 of Object.keys(sh.rowH ?? {}).concat(Object.keys(sh.hidden ?? {}))) if (!byRow.has(+r0)) byRow.set(+r0, []);
     const rows = [...byRow.keys()].sort((a, b) => a - b).map((r) => {
       const cells = byRow.get(r)!.sort((a, b) => a[0] - b[0]).map(([c, cell]) => {
         const ref = addr(r, c);
@@ -215,7 +245,8 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
         if (typeof cell.v === 'boolean') return `<c r="${ref}"${sAttr} t="b"><v>${cell.v ? 1 : 0}</v></c>`;
         return `<c r="${ref}"${sAttr} t="s"><v>${sstOf(cell.v)}</v></c>`;
       });
-      return `<row r="${r + 1}">${cells.join('')}</row>`;
+      const rowAttr = (sh.rowH?.[r] ? ` ht="${((sh.rowH[r] * 72) / 96).toFixed(2)}" customHeight="1"` : '') + (sh.hidden?.[r] ? ' hidden="1"' : '');
+      return `<row r="${r + 1}"${rowAttr}>${cells.join('')}</row>`;
     });
     const cols = Object.entries(sh.colW).map(([c, w]) => `<col min="${+c + 1}" max="${+c + 1}" width="${((w - 5) / 7).toFixed(2)}" customWidth="1"/>`).join('');
     const merges = sh.merges.map((m: Merge) => `<mergeCell ref="${addr(m.r1, m.c1)}:${addr(m.r2, m.c2)}"/>`).join('');
@@ -228,7 +259,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
   const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="${S_NS}">` +
     (numFmts.size ? `<numFmts count="${numFmts.size}">${[...numFmts].map(([code, id]) => `<numFmt numFmtId="${id}" formatCode="${esc(code)}"/>`).join('')}</numFmts>` : '') +
     `<fonts count="${fonts.length}">${fonts.join('')}</fonts><fills count="${fills.length}">${fills.join('')}</fills>` +
-    `<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>` +
+    `<borders count="${borders.length}">${borders.join('')}</borders>` +
     `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
     `<cellXfs count="${xfs.length}">${xfs.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
   const sstXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><sst xmlns="${S_NS}" count="${sst.length}" uniqueCount="${sst.length}">${sst.map((s) => `<si><t xml:space="preserve">${esc(s)}</t></si>`).join('')}</sst>`;

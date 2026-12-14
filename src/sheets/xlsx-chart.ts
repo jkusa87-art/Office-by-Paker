@@ -2,6 +2,7 @@
 import type JSZip from 'jszip';
 import { ChartData, ChartDef, ChartType, PALETTE, readChartData } from './chart';
 import { Sheet, addr, colName, parseAddr } from './model';
+import { bytesToDataUri, dataUriToBytes, mimeFromName } from '../io/util';
 
 const C_NS = 'http://schemas.openxmlformats.org/drawingml/2006/chart', A_NS = 'http://schemas.openxmlformats.org/drawingml/2006/main';
 const XDR = 'http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing', R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -46,10 +47,11 @@ function chartXml(d: ChartDef, data: ChartData, sheetName: string): string {
 }
 
 /** Dodaje do archiwum rysunki i wykresy arkusza; zwraca id relacji `drawing` albo null. */
-export function writeSheetCharts(zip: JSZip, sh: Sheet, sheetIdx: number, getVal: (r: number, c: number) => unknown, counter: { chart: number; drawing: number }, ctParts: string[]): boolean {
+export function writeSheetCharts(zip: JSZip, sh: Sheet, sheetIdx: number, getVal: (r: number, c: number) => unknown, counter: { chart: number; drawing: number; media: number }, ctParts: string[]): boolean {
   const list = sh.charts ?? [];
   const usable = list.map((d) => ({ d, data: readChartData(getVal, d) })).filter((x) => x.data.series.length);
-  if (!usable.length) return false;
+  const pics = (sh.images ?? []).map((im) => ({ im, d: dataUriToBytes(im.src) })).filter((x) => !!x.d) as { im: NonNullable<Sheet['images']>[number]; d: { bytes: Uint8Array; mime: string } }[];
+  if (!usable.length && !pics.length) return false;
   const dn = ++counter.drawing;
   const anchors: string[] = [], rels: string[] = [];
   usable.forEach(({ d, data }, i) => {
@@ -59,6 +61,14 @@ export function writeSheetCharts(zip: JSZip, sh: Sheet, sheetIdx: number, getVal
     rels.push(`<Relationship Id="rId${i + 1}" Type="${R_NS}/chart" Target="../charts/chart${cn}.xml"/>`);
     const f = pxToCell(sh, d.x, d.y);
     anchors.push(`<xdr:oneCellAnchor><xdr:from><xdr:col>${f.c}</xdr:col><xdr:colOff>${f.co}</xdr:colOff><xdr:row>${f.r}</xdr:row><xdr:rowOff>${f.ro}</xdr:rowOff></xdr:from><xdr:ext cx="${Math.round(d.w * EMU)}" cy="${Math.round(d.h * EMU)}"/><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="${i + 2}" name="Wykres ${i + 1}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="${C_NS}"><c:chart xmlns:c="${C_NS}" r:id="rId${i + 1}"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor>`);
+  });
+  pics.forEach(({ im, d }, k) => {
+    const mn = ++counter.media; const ext = d.mime.split('/')[1].replace('jpeg', 'jpg');
+    zip.file(`xl/media/image${mn}.${ext}`, d.bytes);
+    const ctd = `<Default Extension="${ext}" ContentType="${d.mime}"/>`; if (!ctParts.includes(ctd)) ctParts.push(ctd);
+    const rid = `rId${usable.length + k + 1}`;
+    rels.push(`<Relationship Id="${rid}" Type="${R_NS}/image" Target="../media/image${mn}.${ext}"/>`);
+    anchors.push(`<xdr:oneCellAnchor><xdr:from><xdr:col>${im.c}</xdr:col><xdr:colOff>${Math.round(im.dx * EMU)}</xdr:colOff><xdr:row>${im.r}</xdr:row><xdr:rowOff>${Math.round(im.dy * EMU)}</xdr:rowOff></xdr:from><xdr:ext cx="${Math.round(im.w * EMU)}" cy="${Math.round(im.h * EMU)}"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${usable.length + k + 2}" name="Obraz ${k + 1}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${Math.round(im.w * EMU)}" cy="${Math.round(im.h * EMU)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor>`);
   });
   zip.file(`xl/drawings/drawing${dn}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><xdr:wsDr xmlns:xdr="${XDR}" xmlns:a="${A_NS}" xmlns:r="${R_NS}">${anchors.join('')}</xdr:wsDr>`);
   zip.file(`xl/drawings/_rels/drawing${dn}.xml.rels`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels.join('')}</Relationships>`);
@@ -94,6 +104,20 @@ export async function readSheetCharts(zip: JSZip, sheetPath: string, sheetDoc: D
   const dxml = await zip.file(drawPath)?.async('string'); if (!dxml) return;
   const drels = await relsOf(drawPath);
   for (const anc of byLocal(parse(dxml), 'oneCellAnchor').concat(byLocal(parse(dxml), 'twoCellAnchor'))) {
+    const pic = byLocal(anc, 'pic')[0];
+    if (pic) {
+      const blip = byLocal(pic, 'blip')[0]; const mpath = drels.get(blip?.getAttributeNS(R_NS, 'embed') ?? blip?.getAttribute('r:embed') ?? '');
+      const mime = mpath ? mimeFromName(mpath) : null; const bytes = mpath && mime ? await zip.file(mpath)?.async('uint8array') : null;
+      if (bytes && mime) {
+        const n1 = (e: Element | undefined, n: string) => parseInt(byLocal(e ?? anc, n)[0]?.textContent ?? '0', 10);
+        const fr = byLocal(anc, 'from')[0]; let w = 0, h = 0;
+        const ex = byLocal(anc, 'ext')[0];
+        if (ex?.getAttribute('cx')) { w = Math.round(+ex.getAttribute('cx')! / EMU); h = Math.round(+ex.getAttribute('cy')! / EMU); }
+        else { const to = byLocal(anc, 'to')[0]; if (to) { const a1 = cellToPx(sh, n1(fr, 'col'), n1(fr, 'row'), n1(fr, 'colOff'), n1(fr, 'rowOff')), a2 = cellToPx(sh, n1(to, 'col'), n1(to, 'row'), n1(to, 'colOff'), n1(to, 'rowOff')); w = Math.round(a2.x - a1.x); h = Math.round(a2.y - a1.y); } }
+        if (w > 0 && h > 0) (sh.images ??= []).push({ src: bytesToDataUri(bytes, mime), r: n1(fr, 'row'), c: n1(fr, 'col'), dx: Math.round(n1(fr, 'colOff') / EMU), dy: Math.round(n1(fr, 'rowOff') / EMU), w, h });
+      }
+      continue;
+    }
     const ch = byLocal(anc, 'chart')[0]; if (!ch) continue;
     const cpath = drels.get(ch.getAttributeNS(R_NS, 'id') ?? ch.getAttribute('r:id') ?? ''); if (!cpath) continue;
     const cxml = await zip.file(cpath)?.async('string'); if (!cxml) continue;
