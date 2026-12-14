@@ -1,7 +1,10 @@
 import { Editor } from '@tiptap/core';
+import { readMaybeEncrypted } from '../io/unlock';
 import { createExtensions } from './extensions';
 import { esc } from '../io/util';
 import { toast, dialog, download, readAsDataUrl } from '../ui';
+import { mountAiPanel } from '../ai/panel';
+import { mdToHtml } from '../ai/core';
 
 type Fmt = 'docx' | 'odt' | 'html' | 'txt';
 const DRAFT_KEY = 'obp.writer.draft.v1';
@@ -20,6 +23,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       <span class="appname">Dokumenty</span>
       <input id="title" class="doc-title" value="Dokument bez nazwy" spellcheck="false" title="Nazwa dokumentu">
       <div class="spacer"></div>
+      <button class="btn" id="ai" title="Asystent AI (własny klucz API)">✨ Asystent</button>
       <button class="btn" id="new">Nowy</button>
       <button class="btn" id="open">Otwórz…</button>
       <div class="dd">
@@ -32,7 +36,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
           <hr><button data-fmt="print">Drukuj / zapisz jako PDF…</button>
         </div>
       </div>
-      <input type="file" id="fileinput" hidden accept=".docx,.odt,.txt,.md,.html,.htm">
+      <input type="file" id="fileinput" hidden accept=".docx,.docm,.dotx,.odt,.txt,.md,.html,.htm">
       <input type="file" id="imginput" hidden accept="image/png,image/jpeg,image/gif">
     </div>
     <div class="toolbar" id="toolbar">
@@ -102,8 +106,11 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   async function openFile(file: File) {
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
     try {
-      if (ext === 'docx') { const { importDocx } = await import('../io/docx-import'); setHtml((await importDocx(await file.arrayBuffer())).html); lastFmt = 'docx'; }
-      else if (ext === 'odt') { const { importOdt } = await import('../io/odt-import'); setHtml((await importOdt(await file.arrayBuffer())).html); lastFmt = 'odt'; }
+      const dec = (ext === 'docx' || ext === 'docm' || ext === 'dotx' || ext === 'dotm' || ext === 'odt') ? await readMaybeEncrypted(root, file) : null;
+      if ((ext === 'docx' || ext === 'docm' || ext === 'dotx' || ext === 'dotm' || ext === 'odt') && !dec) return;
+      if (ext === 'docm' || ext === 'dotx' || ext === 'dotm') { toast(root, ext === 'docm' || ext === 'dotm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym DOCX.' : 'Szablon otwarty jako dokument.'); }
+      if (ext === 'docx' || ext === 'docm' || ext === 'dotx' || ext === 'dotm') { const { importDocx } = await import('../io/docx-import'); setHtml((await importDocx(dec!)).html); lastFmt = 'docx'; }
+      else if (ext === 'odt') { const { importOdt } = await import('../io/odt-import'); setHtml((await importOdt(dec!)).html); lastFmt = 'odt'; }
       else if (ext === 'html' || ext === 'htm') { setHtml(await file.text()); lastFmt = 'html'; }
       else if (ext === 'txt' || ext === 'md') { setHtml(textToHtml(await file.text())); lastFmt = 'txt'; }
       else { toast(root, `Nieobsługiwany format: .${ext}`); return; }
@@ -117,7 +124,11 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   }
 
   async function save(fmt: Fmt | 'print') {
-    if (fmt === 'print') { window.print(); return; }
+    if (fmt === 'print') {
+      const bridge = (window as unknown as { paker?: { savePdf?: (n: string) => Promise<boolean> } }).paker;
+      if (bridge?.savePdf) await bridge.savePdf(`${(title.value.trim() || "Dokument").replace(/[\\/:*?"<>|]+/g, "_")}.pdf`); else window.print();
+      return;
+    }
     const name = (title.value.trim() || 'Dokument').replace(/[\\/:*?"<>|]+/g, '_');
     try {
       if (fmt === 'docx') {
@@ -290,4 +301,26 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   title.addEventListener('input', () => { dirty = true; clearTimeout(saveTimer); saveTimer = window.setTimeout(persistDraft, 1500); });
   refresh();
   editor.commands.focus('start');
+
+  const ai = mountAiPanel(root, {
+    app: 'dokumenty',
+    system: 'Jesteś asystentem w edytorze tekstu. Odpowiadaj po polsku (chyba że prosi o inny język), zwięźle. Gdy użytkownik prosi o napisanie lub poprawienie tekstu, podaj od razu sam gotowy tekst, bez wstępów i komentarzy, ewentualnie w prostym Markdownie (nagłówki #, listy -, **pogrubienie**).',
+    placeholder: 'Np. „Streść w 3 punktach”, „Napisz uprzejmy e-mail…” (Ctrl+Enter wysyła)',
+    context: () => {
+      const { from, to } = editor.state.selection;
+      return { selection: from !== to ? editor.state.doc.textBetween(from, to, '\n') : '', document: editor.getText({ blockSeparator: '\n' }) };
+    },
+    quick: [
+      { label: 'Streść', prompt: 'Streść ten tekst w kilku zwięzłych punktach.' },
+      { label: 'Popraw język', prompt: 'Popraw błędy językowe i styl, zachowując sens. Zwróć sam poprawiony tekst.' },
+      { label: 'Skróć', prompt: 'Skróć ten tekst o połowę, zachowując najważniejsze informacje. Zwróć sam tekst.' },
+      { label: 'Rozwiń', prompt: 'Rozwiń ten tekst, dodając szczegóły i przykłady. Zwróć sam tekst.' },
+      { label: 'Na angielski', prompt: 'Przetłumacz ten tekst na angielski. Zwróć sam tłumaczenie.' },
+    ],
+    actions: [
+      { label: 'Wstaw / zamień zaznaczenie', run: (a) => { editor.chain().focus().insertContent(mdToHtml(a)).run(); } },
+      { label: 'Dodaj na końcu', run: (a) => { editor.chain().focus('end').insertContent(mdToHtml(a)).run(); } },
+    ],
+  });
+  root.querySelector('#ai')!.addEventListener('click', () => ai.toggle());
 }

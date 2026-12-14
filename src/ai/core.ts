@@ -1,0 +1,116 @@
+// Asystent AI: klient trzech rodzajów API (własny klucz użytkownika) i pomocnicze parsery odpowiedzi.
+export type Provider = 'openai' | 'anthropic' | 'gemini';
+export interface AiSettings { provider: Provider; baseUrl: string; model: string; key: string; consent: boolean }
+export interface Msg { role: 'user' | 'assistant'; text: string }
+
+export const DEFAULTS: Record<Provider, { label: string; baseUrl: string; model: string; hint: string }> = {
+  openai: { label: 'OpenAI i zgodne (też lokalne: Ollama, LM Studio)', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', hint: 'Dla lokalnego modelu wpisz np. http://localhost:11434/v1 (Ollama) i dowolny klucz.' },
+  anthropic: { label: 'Claude (Anthropic)', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-5-5', hint: 'Klucz z console.anthropic.com.' },
+  gemini: { label: 'Gemini (Google)', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.0-flash', hint: 'Klucz z aistudio.google.com.' },
+};
+export const defaultSettings = (): AiSettings => ({ provider: 'openai', baseUrl: DEFAULTS.openai.baseUrl, model: DEFAULTS.openai.model, key: '', consent: false });
+
+export function buildRequest(s: AiSettings, system: string, msgs: Msg[]): { url: string; headers: Record<string, string>; body: unknown } {
+  const base = s.baseUrl.replace(/\/+$/, '');
+  if (s.provider === 'anthropic') {
+    return {
+      url: `${base}/messages`,
+      headers: { 'content-type': 'application/json', 'x-api-key': s.key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
+      body: { model: s.model, max_tokens: 4096, system, messages: msgs.map((m) => ({ role: m.role, content: m.text })) },
+    };
+  }
+  if (s.provider === 'gemini') {
+    return {
+      url: `${base}/models/${encodeURIComponent(s.model)}:generateContent`,
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': s.key },
+      body: { systemInstruction: { parts: [{ text: system }] }, contents: msgs.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.text }] })) },
+    };
+  }
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (s.key) headers.authorization = `Bearer ${s.key}`;
+  return { url: `${base}/chat/completions`, headers, body: { model: s.model, messages: [{ role: 'system', content: system }, ...msgs.map((m) => ({ role: m.role, content: m.text }))] } };
+}
+
+export function parseResponse(p: Provider, j: any): string {
+  if (p === 'anthropic') return (j?.content ?? []).map((c: any) => c?.text ?? '').join('');
+  if (p === 'gemini') return (j?.candidates?.[0]?.content?.parts ?? []).map((c: any) => c?.text ?? '').join('');
+  const c = j?.choices?.[0]?.message?.content;
+  return typeof c === 'string' ? c : Array.isArray(c) ? c.map((x: any) => x?.text ?? '').join('') : '';
+}
+
+export async function ask(s: AiSettings, system: string, msgs: Msg[], signal?: AbortSignal): Promise<string> {
+  if (!s.consent) throw new Error('Najpierw zaznacz zgodę na wysyłanie treści do wybranego dostawcy.');
+  if (!s.key && s.provider !== 'openai') throw new Error('Podaj klucz API w ustawieniach asystenta.');
+  const r = buildRequest(s, system, msgs);
+  let res: Response;
+  try { res = await fetch(r.url, { method: 'POST', headers: r.headers, body: JSON.stringify(r.body), signal }); }
+  catch (e) {
+    if ((e as Error).name === 'AbortError') throw e;
+    throw new Error(`Brak połączenia z ${new URL(r.url).host}. Sprawdź adres, internet i (dla modeli lokalnych) czy serwer zezwala na dostęp z przeglądarki (np. OLLAMA_ORIGINS=*).`);
+  }
+  const text = await res.text();
+  let j: any = null; try { j = JSON.parse(text); } catch { /* nie JSON */ }
+  if (!res.ok) throw new Error(`Błąd ${res.status}: ${j?.error?.message ?? j?.error ?? text.slice(0, 200)}`);
+  const out = parseResponse(s.provider, j).trim();
+  if (!out) throw new Error('Pusta odpowiedź modelu.');
+  return out;
+}
+
+// ---------- pomocnicze: przekształcanie odpowiedzi ----------
+const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const inline = (t: string) => esc(t).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*])\*(?!\s)(.+?)\*(?!\*)/g, '$1<em>$2</em>').replace(/`([^`]+)`/g, '<code>$1</code>');
+
+/** Prosty Markdown → HTML (nagłówki, listy, pogrubienie/pochylenie, akapity). */
+export function mdToHtml(md: string): string {
+  const out: string[] = [];
+  let list: 'ul' | 'ol' | null = null;
+  const close = () => { if (list) { out.push(`</${list}>`); list = null; } };
+  for (const raw of md.replace(/```[a-z]*\n?/gi, '').split('\n')) {
+    const line = raw.trimEnd();
+    let m: RegExpExecArray | null;
+    if (!line.trim()) { close(); continue; }
+    if ((m = /^(#{1,6})\s+(.*)$/.exec(line))) { close(); const n = Math.min(m[1].length, 3); out.push(`<h${n}>${inline(m[2])}</h${n}>`); }
+    else if ((m = /^\s*[-*•]\s+(.*)$/.exec(line))) { if (list !== 'ul') { close(); out.push('<ul>'); list = 'ul'; } out.push(`<li><p>${inline(m[1])}</p></li>`); }
+    else if ((m = /^\s*\d+[.)]\s+(.*)$/.exec(line))) { if (list !== 'ol') { close(); out.push('<ol>'); list = 'ol'; } out.push(`<li><p>${inline(m[1])}</p></li>`); }
+    else { close(); out.push(`<p>${inline(line)}</p>`); }
+  }
+  close();
+  return out.join('');
+}
+
+/** Wyciąga formułę arkusza (pierwsza linia zaczynająca się od „=”, także z bloku kodu). */
+export function extractFormula(answer: string): string | null {
+  for (const l of answer.replace(/`/g, '').split('\n')) { const t = l.trim(); const i = t.indexOf('='); if (t.startsWith('=')) return t; if (i > 0 && i < 4 && /^[A-Za-z]{1,3}\d*\s*:?\s*=/.test(t)) return t.slice(t.indexOf('=')); }
+  return null;
+}
+
+/** Tabela z odpowiedzi (Markdown | a | b | albo TSV/CSV) → wiersze komórek. */
+export function extractTable(answer: string): string[][] | null {
+  const lines = answer.replace(/```[a-z]*\n?/gi, '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const md = lines.filter((l) => l.startsWith('|') && l.endsWith('|'));
+  let rows: string[][] = [];
+  if (md.length >= 2) rows = md.filter((l) => !/^\|[\s:|-]+\|$/.test(l)).map((l) => l.slice(1, -1).split('|').map((c) => c.trim()));
+  else {
+    const tab = lines.filter((l) => l.includes('\t'));
+    if (tab.length >= 2) rows = tab.map((l) => l.split('\t'));
+    else { const csv = lines.filter((l) => (l.match(/[;,]/g) ?? []).length >= 1 && !/[.!?]$/.test(l)); if (csv.length >= 2) rows = csv.map((l) => l.split(/[;,]/).map((c) => c.trim())); }
+  }
+  return rows.length >= 2 ? rows : null;
+}
+
+/** Odpowiedź → plan slajdu: pierwsza linia jako tytuł, reszta jako punkty. */
+export function extractSlides(answer: string): { title: string; bullets: string[] }[] {
+  const slides: { title: string; bullets: string[] }[] = [];
+  let cur: { title: string; bullets: string[] } | null = null;
+  const clean = (t: string) => t.replace(/\*\*|__|`/g, '').trim();
+  for (const raw of answer.replace(/```[a-z]*\n?/gi, '').split('\n')) {
+    const l = raw.trimEnd(); if (!l.trim()) continue;
+    let m: RegExpExecArray | null;
+    if ((m = /^\s*#{1,6}\s+(.*)$/.exec(l)) || (m = /^\s*(?:slajd|slide)\s*\d*\s*[:.-]\s*(.*)$/i.exec(l)) || (m = /^\s*\d+[.)]\s+\*\*(.+?)\*\*:?\s*$/.exec(l))) { cur = { title: clean(m[1]), bullets: [] }; slides.push(cur); }
+    else if ((m = /^\s*[-*•]\s+(.*)$/.exec(l)) || (m = /^\s*\d+[.)]\s+(.*)$/.exec(l))) { if (!cur) { cur = { title: 'Slajd', bullets: [] }; slides.push(cur); } cur.bullets.push(clean(m[1])); }
+    else if (!cur) { cur = { title: clean(l), bullets: [] }; slides.push(cur); }
+    else if (!cur.bullets.length && slides.length === 1 && false) { /* nieużywane */ }
+    else cur.bullets.push(clean(l));
+  }
+  return slides;
+}

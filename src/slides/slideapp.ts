@@ -1,7 +1,10 @@
 // Edytor Prezentacje: miniatury, scena 960x540, obiekty (tekst, kształty, obrazy), pokaz slajdów.
+import { readMaybeEncrypted } from '../io/unlock';
 import { Deck, El, ElType, Para, Run, Slide, blankSlide, contentSlide, newDeck, newId, titleSlide } from './model';
 import { esc } from '../io/util';
-import { dialog, download, readAsDataUrl, toast } from '../ui';
+import { mountAiPanel } from '../ai/panel';
+import { extractSlides } from '../ai/core';
+import { dialog, download, printHtml, readAsDataUrl, toast } from '../ui';
 
 const DRAFT_KEY = 'obp.slides.draft.v1';
 const ACCENT = '#dd6b20';
@@ -116,6 +119,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       <span class="appname" style="background:${ACCENT}">Prezentacje</span>
       <input id="title" class="doc-title" value="Prezentacja bez nazwy" spellcheck="false">
       <div class="spacer"></div>
+      <button class="btn" id="ai" title="Asystent AI (własny klucz API)">✨ Asystent</button>
       <button class="btn" id="new">Nowa</button>
       <button class="btn" id="open">Otwórz…</button>
       <button class="btn" id="play" title="Pokaz slajdów (F5)">▶ Pokaz</button>
@@ -124,9 +128,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         <div class="dd-menu" id="savemenu">
           <button data-fmt="pptx">Prezentacja PowerPoint (.pptx)</button>
           <button data-fmt="odp">Prezentacja OpenDocument (.odp)</button>
+          <hr><button data-fmt="pdf">Drukuj / zapisz jako PDF…</button>
         </div>
       </div>
-      <input type="file" id="fileinput" hidden accept=".pptx,.odp">
+      <input type="file" id="fileinput" hidden accept=".pptx,.pptm,.potx,.ppsx,.ppsm,.odp">
       <input type="file" id="imginput" hidden accept="image/*">
     </div>
     <div class="toolbar">
@@ -502,7 +507,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   async function loadFile(f: File) {
     const ext = f.name.split('.').pop()?.toLowerCase();
     try {
-      const buf = await f.arrayBuffer();
+      const buf = await readMaybeEncrypted(root, f);
+      if (!buf) return;
+      if (ext === 'pptm' || ext === 'potx' || ext === 'ppsx' || ext === 'ppsm') toast(root, ext === 'pptm' || ext === 'ppsm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym PPTX.' : 'Plik otwarty jako prezentacja.');
       const d = ext === 'odp' ? await (await import('./odp')).importOdp(buf) : await (await import('./pptx')).importPptx(buf);
       if (!d.slides.length) d.slides.push(blankSlide());
       deck = d; cur = 0; sel = null; undo.length = 0; redo.length = 0;
@@ -510,8 +517,19 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       render(); draftSave(); toast(root, `Otwarto: ${f.name}`);
     } catch (e) { console.error(e); toast(root, 'Nie udało się otworzyć pliku: ' + (e as Error).message); }
   }
-  async function save(fmt: 'pptx' | 'odp') {
+  async function printSlides() {
+    const k = 1280 / deck.w; // 13,333 cala przy 96 dpi
+    const pages = deck.slides.map((sl) => {
+      const box = document.createElement('div'); box.className = 'pslide';
+      paintSlide(box, deck, sl);
+      box.style.zoom = String(k);
+      return box.outerHTML;
+    }).join('');
+    await printHtml(pages, `size:${(deck.w / 72).toFixed(3)}in ${(deck.h / 72).toFixed(3)}in; margin:0`, `${(title.value.trim() || 'Prezentacja')}.pdf`);
+  }
+  async function save(fmt: 'pptx' | 'odp' | 'pdf') {
     finishEdit();
+    if (fmt === 'pdf') { await printSlides(); return; }
     const name = (title.value.trim() || 'Prezentacja').replace(/[\\/:*?"<>|]/g, '_');
     const data = fmt === 'odp' ? await (await import('./odp')).exportOdp(deck) : await (await import('./pptx')).exportPptx(deck);
     download(`${name}.${fmt}`, data as BlobPart, fmt === 'odp' ? 'application/vnd.oasis.opendocument.presentation' : 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
@@ -520,7 +538,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const menu = $('savemenu');
   $('save').addEventListener('click', (e) => { e.stopPropagation(); menu.classList.toggle('open'); });
   document.addEventListener('click', () => menu.classList.remove('open'));
-  menu.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.addEventListener('click', () => save(b.dataset.fmt as 'pptx' | 'odp')));
+  menu.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.addEventListener('click', () => save(b.dataset.fmt as 'pptx' | 'odp' | 'pdf')));
   const fileInput = $<HTMLInputElement>('fileinput');
   $('open').addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) loadFile(f); fileInput.value = ''; });
@@ -540,6 +558,31 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     } catch { /* uszkodzony szkic */ }
     render();
   }
+  const slideText = (s: Slide) => s.els.filter((e) => e.paras).map((e) => (e.paras ?? []).map((p) => (p.bullet ? '- ' : '') + p.runs.map((r) => r.t).join('')).join('\n')).filter(Boolean).join('\n');
+  const ai = mountAiPanel(root, {
+    app: 'prezentacje',
+    system: 'Jesteś asystentem w edytorze prezentacji. Odpowiadaj po polsku, zwięźle. Gdy proszą o plan lub treść slajdów, zwróć je w formacie: "## Tytuł slajdu" a pod nim punkty zaczynające się od "- " (maks. 5 krótkich punktów na slajd), bez dodatkowych komentarzy.',
+    placeholder: 'Np. „Zaproponuj 5 slajdów o energii słonecznej”',
+    context: () => ({ selection: slideText(slide()), document: deck.slides.map((s, i) => `Slajd ${i + 1}:\n${slideText(s)}`).join('\n\n') }),
+    quick: [
+      { label: 'Plan prezentacji', prompt: 'Zaproponuj plan prezentacji na temat: ' },
+      { label: 'Skróć punkty', prompt: 'Skróć i uporządkuj punkty tego slajdu. Zwróć jako "## Tytuł" i listę punktów.' },
+      { label: 'Notatki prelegenta', prompt: 'Napisz krótkie notatki prelegenta do tego slajdu.' },
+    ],
+    actions: [
+      { label: 'Dodaj jako slajdy', show: (a) => extractSlides(a).length > 0, run: (a) => act(() => {
+        const list = extractSlides(a);
+        list.forEach((s, i) => {
+          const sl = contentSlide();
+          sl.els[0].paras = [{ runs: [{ t: s.title, size: 40, b: true }] }];
+          sl.els[1].paras = (s.bullets.length ? s.bullets : ['']).map((b) => ({ runs: [{ t: b, size: 26 }], bullet: true }));
+          deck.slides.splice(cur + 1 + i, 0, sl);
+        });
+        cur += 1; sel = null;
+      }) },
+    ],
+  });
+  root.querySelector('#ai')!.addEventListener('click', () => ai.toggle());
   // hooki do testów e2e
   (window as unknown as { __slides?: unknown }).__slides = { get deck() { return deck; }, get cur() { return cur; }, play, save };
 }

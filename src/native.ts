@@ -1,9 +1,9 @@
 // Otwieranie plików przekazanych przez system: Electron (argument wiersza poleceń / "Otwórz za pomocą") i Android (intent VIEW).
 export type Target = 'dokumenty' | 'tabele' | 'prezentacje';
 const MAP: Record<string, Target> = {
-  docx: 'dokumenty', odt: 'dokumenty', txt: 'dokumenty', html: 'dokumenty', htm: 'dokumenty', md: 'dokumenty',
-  xlsx: 'tabele', ods: 'tabele', csv: 'tabele', tsv: 'tabele',
-  pptx: 'prezentacje', odp: 'prezentacje',
+  docx: 'dokumenty', docm: 'dokumenty', dotx: 'dokumenty', dotm: 'dokumenty', odt: 'dokumenty', txt: 'dokumenty', html: 'dokumenty', htm: 'dokumenty', md: 'dokumenty',
+  xlsx: 'tabele', xlsm: 'tabele', xltx: 'tabele', xltm: 'tabele', ods: 'tabele', csv: 'tabele', tsv: 'tabele',
+  pptx: 'prezentacje', pptm: 'prezentacje', potx: 'prezentacje', ppsx: 'prezentacje', ppsm: 'prezentacje', odp: 'prezentacje',
 };
 export const targetForExt = (ext: string): Target | null => MAP[ext.toLowerCase()] ?? null;
 

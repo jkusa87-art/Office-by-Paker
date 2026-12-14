@@ -1,10 +1,10 @@
-const { app, BrowserWindow, Menu, shell, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, shell, ipcMain, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
 let win = null;
 const OK_URL = /^(https?:|mailto:)/i;
-const EXTS = /\.(docx|odt|txt|html?|md|xlsx|ods|csv|tsv|pptx|odp)$/i;
+const EXTS = /\.(docx|docm|dotx|odt|txt|html?|md|xlsx|xlsm|xltx|ods|csv|tsv|pptx|pptm|potx|ppsx|odp)$/i;
 
 // Plik przekazany w wierszu poleceń (dwuklik, „Otwórz za pomocą”).
 function fileFromArgs(argv) {
@@ -28,6 +28,14 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   const initial = fileFromArgs(process.argv);
   ipcMain.handle('initial-file', () => (initial ? readFile(initial) : null));
+  ipcMain.handle('save-pdf', async (e, name) => {
+    const safe = String(name || 'dokument.pdf').replace(/[^\w.\- ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+/g, '_');
+    const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('documents'), safe.endsWith('.pdf') ? safe : safe + '.pdf'), filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+    if (r.canceled || !r.filePath) return false;
+    const data = await win.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true });
+    fs.writeFileSync(r.filePath, data);
+    return true;
+  });
   app.on('second-instance', (e, argv) => {
     if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
     const f = fileFromArgs(argv);
