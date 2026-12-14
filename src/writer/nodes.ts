@@ -1,4 +1,4 @@
-import { Node, Mark, type Editor } from '@tiptap/core';
+import { Extension, Node, Mark, type Editor } from '@tiptap/core';
 import { TextSelection } from '@tiptap/pm/state';
 import { esc } from '../io/util';
 
@@ -90,3 +90,15 @@ export function insertPageBreak(editor: Editor): boolean {
     return true;
   }).scrollIntoView().run();
 }
+
+/** Styl „Tytuł” / „Podtytuł” jako cecha akapitu (nie trafia do spisu treści). */
+export const ParaStyle = Extension.create({
+  name: 'paraStyle',
+  addGlobalAttributes() {
+    return [{ types: ['paragraph'], attributes: { pstyle: {
+      default: null, keepOnSplit: false,
+      parseHTML: (el) => el.getAttribute('data-pstyle'),
+      renderHTML: (a) => (a.pstyle ? { 'data-pstyle': a.pstyle } : {}),
+    } } }];
+  },
+});

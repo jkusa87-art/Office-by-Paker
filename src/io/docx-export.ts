@@ -130,6 +130,8 @@ function imageRun(n: PMNode): ImageRun | null {
 function paragraph(node: PMNode, ctx: Ctx, extra: Record<string, any> = {}): Paragraph {
   const base: Record<string, any> = { children: inline(node.content), alignment: alignOf(node.attrs), ...extra };
   if (ctx.inQuote && !base.style) base.style = 'Quote';
+  if (node.attrs?.pstyle === 'title') base.style = 'Title';
+  if (node.attrs?.pstyle === 'subtitle') base.style = 'Subtitle';
   return new Paragraph(base as any);
 }
 
@@ -283,8 +285,12 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
     ...(CM.length ? { comments: { children: CM } } : {}),
     numbering: { config: [bullets, ...ctx.numbering] },
     styles: {
-      default: { document: { run: { font: 'Calibri', size: 22 }, paragraph: { spacing: { after: 120, line: 276 } } } },
+      default: {
+        document: { run: { font: 'Calibri', size: 22 }, paragraph: { spacing: { after: 120, line: 276 } } },
+        title: { run: { size: 52, bold: true }, paragraph: { spacing: { after: 160 } } },
+      },
       paragraphStyles: [
+        { id: 'Subtitle', name: 'Subtitle', basedOn: 'Normal', next: 'Normal', quickFormat: true, run: { size: 28, color: '555555' }, paragraph: { spacing: { after: 200 } } },
         { id: 'Quote', name: 'Quote', basedOn: 'Normal', next: 'Normal', quickFormat: true,
           paragraph: { indent: { left: 720 }, border: { left: { style: BorderStyle.SINGLE, size: 12, color: 'AAAAAA', space: 8 } } } },
         heading(1, 40, 360), heading(2, 32), heading(3, 28), heading(4, 24), heading(5, 22), heading(6, 22)],

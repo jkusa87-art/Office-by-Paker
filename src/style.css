@@ -258,3 +258,9 @@ table.keys td { padding:3px 14px 3px 0; }
 .writer.draft .sheet { padding:16px 24px !important; box-shadow:none !important; min-height:0 !important; }
 @media print { .menubar, .menupop { display:none !important; } .pagebreak { height:0; margin:0; border:0; break-after:page; page-break-after:always; } .pagebreak::after { content:none; } }
 @media (max-width: 600px) { .topbar > .btn:not(#play) { display:none; } }
+.doc p[data-pstyle=title] { font-size:26pt; font-weight:700; line-height:1.2; margin:0 0 .35em; }
+.doc p[data-pstyle=subtitle] { font-size:14pt; color:#555; margin:0 0 .8em; }
+.tpls { display:grid; gap:6px; }
+.tpls button { display:flex; flex-direction:column; text-align:left; gap:2px; padding:9px 12px; border:1px solid var(--line); border-radius:8px; background:#fff; font:inherit; cursor:pointer; }
+.tpls button:hover { background:#edf2f7; }
+.tpls span { font-size:12px; color:#718096; }

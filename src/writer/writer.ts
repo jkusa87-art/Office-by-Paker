@@ -10,6 +10,8 @@ import { mdToHtml } from '../ai/core';
 import { mountFindBar } from '../findbar';
 import { mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { insertPageBreak } from './nodes';
+import { TEMPLATES } from './templates';
+import { toggleAutoCorrect } from './autocorrect';
 import { writerFindAdapter } from './find';
 import { PageSetup, PAPERS, defaultPage, normalizePage, paperName, pageW, pageH, cmToPx } from '../io/page';
 
@@ -51,7 +53,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     <div class="toolbar" id="toolbar">
       ${btn('undo', '↶', 'Cofnij (Ctrl+Z)')}${btn('redo', '↷', 'Ponów (Ctrl+Y)')}
       <span class="sep"></span>
-      <select id="style" title="Styl akapitu"><option value="p">Tekst</option><option value="1">Nagłówek 1</option><option value="2">Nagłówek 2</option><option value="3">Nagłówek 3</option></select>
+      <select id="style" title="Styl akapitu"><option value="p">Tekst</option><option value="title">Tytuł</option><option value="subtitle">Podtytuł</option><option value="1">Nagłówek 1</option><option value="2">Nagłówek 2</option><option value="3">Nagłówek 3</option></select>
       <select id="font" title="Czcionka"><option value="">Domyślna</option>${FONTS.map((f) => `<option value="${f}">${f}</option>`).join('')}</select>
       <select id="size" class="narrow" title="Rozmiar (pt)">${SIZES.map((s) => `<option value="${s}">${s}</option>`).join('')}</select>
       <span class="sep"></span>
@@ -171,7 +173,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
         const odtJson: any = editor.getJSON();
         download(`${name}.odt`, (await exportOdt(odtJson, name, page)) as BlobPart, 'application/vnd.oasis.opendocument.text');
       } else if (fmt === 'html') {
-        const html = `<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>${esc(name)}</title><style>body{font-family:Calibri,Arial,sans-serif;max-width:800px;margin:2em auto;line-height:1.5}table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px 8px}img{max-width:100%}</style></head><body>${staticToc(editor.getHTML())}</body></html>`;
+        const html = `<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>${esc(name)}</title><style>body{font-family:Calibri,Arial,sans-serif;max-width:800px;margin:2em auto;line-height:1.5}p[data-pstyle=title]{font-size:26pt;font-weight:700}p[data-pstyle=subtitle]{font-size:14pt;color:#555}table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px 8px}img{max-width:100%}</style></head><body>${staticToc(editor.getHTML())}</body></html>`;
         download(`${name}.html`, html, 'text/html');
       } else {
         download(`${name}.txt`, editor.getText({ blockSeparator: '\n' }), 'text/plain');
@@ -367,7 +369,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   $<HTMLSelectElement>('style').addEventListener('change', (e) => {
     const v = (e.target as HTMLSelectElement).value;
     const c = editor.chain().focus();
-    if (v === 'p') c.setParagraph().run(); else c.setHeading({ level: Number(v) as 1 | 2 | 3 }).run();
+    if (v === 'p' || v === 'title' || v === 'subtitle') c.setParagraph().updateAttributes('paragraph', { pstyle: v === 'p' ? null : v }).run(); else c.setHeading({ level: Number(v) as 1 | 2 | 3 }).run();
   });
   $<HTMLSelectElement>('font').addEventListener('change', (e) => {
     const v = (e.target as HTMLSelectElement).value;
@@ -396,9 +398,15 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   const mark = (name: string, attrs?: Record<string, unknown>) => ({ checked: () => editor.isActive(name, attrs) });
   const chain = (f: (c: ReturnType<typeof editor.chain>) => { run: () => boolean }) => () => { f(editor.chain().focus()).run(); };
   const CHARS = '§ ° ± × ÷ ≈ ≠ ≤ ≥ → ← ↑ ↓ • … – — „ ” « » € £ ¥ © ® ™ ½ ¼ ¾ ² ³ µ Ω π Σ √ ∞ ✓ ✗ ★ ☎ ✉ № ‰'.split(' ');
+  const autoSt = () => (editor.storage as unknown as { autoCorrect: { enabled: boolean } }).autoCorrect;
+  const pickTemplate = () => sheet(root, 'Nowy z szablonu', `<div class="tpls">${TEMPLATES.map((x) => `<button type="button" data-v="${x.id}"><b>${esc(x.name)}</b><span>${esc(x.desc)}</span></button>`).join('')}</div>`, (id) => {
+    const tpl = TEMPLATES.find((x) => x.id === id);
+    if (!tpl || (dirty && !confirm('Są niezapisane zmiany. Utworzyć dokument z szablonu?'))) return;
+    page = defaultPage(); applyPage(); setHtml(tpl.html); title.value = tpl.name; dirty = false;
+  });
   mountMenuBar(root.querySelector('.toolbar')!, [
     ['Plik', [
-      item('Nowy', press('new')), item('Otwórz…', press('open'), 'Ctrl+O'), item('Zapisz', () => void save(lastFmt), 'Ctrl+S'), '-',
+      item('Nowy', press('new')), item('Nowy z szablonu…', () => pickTemplate()), item('Otwórz…', press('open'), 'Ctrl+O'), item('Zapisz', () => void save(lastFmt), 'Ctrl+S'), '-',
       item('Zapisz jako Word (.docx)', () => void save('docx')), item('Zapisz jako OpenDocument (.odt)', () => void save('odt')),
       item('Zapisz jako stronę HTML', () => void save('html')), item('Zapisz jako tekst (.txt)', () => void save('txt')), '-',
       item('Układ strony…', press('pagesetup')), item('Drukuj / zapisz jako PDF…', () => void save('print'), 'Ctrl+P'),
@@ -436,7 +444,9 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       item('Wyczyść formatowanie', press('clear')),
     ]],
     ['Style', [
-      item('Tekst', chain((c) => c.setParagraph()), '', mark('paragraph')),
+      item('Tekst', chain((c) => c.setParagraph().updateAttributes('paragraph', { pstyle: null })), '', { checked: () => editor.isActive('paragraph') && !editor.getAttributes('paragraph').pstyle }),
+      item('Tytuł', chain((c) => c.setParagraph().updateAttributes('paragraph', { pstyle: 'title' })), '', mark('paragraph', { pstyle: 'title' })),
+      item('Podtytuł', chain((c) => c.setParagraph().updateAttributes('paragraph', { pstyle: 'subtitle' })), '', mark('paragraph', { pstyle: 'subtitle' })),
       ...[1, 2, 3].map((level) => item(`Nagłówek ${level}`, chain((c) => c.setHeading({ level: level as 1 | 2 | 3 })), `Ctrl+Alt+${level}`, mark('heading', { level }))),
       '-', item('Cytat', press('quote'), '', mark('blockquote')), item('Tekst wstępnie sformatowany', chain((c) => c.toggleCodeBlock()), '', mark('codeBlock')),
     ]],
@@ -450,6 +460,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     ['Narzędzia', [
       item('Liczba słów…', press('stats'), 'Ctrl+Shift+C'),
       item('Sprawdzanie pisowni', () => { editor.view.dom.spellcheck = !editor.view.dom.spellcheck; }, '', { checked: () => editor.view.dom.spellcheck }),
+      item('Autokorekta', () => toggleAutoCorrect(autoSt()), '', { checked: () => autoSt().enabled }),
       item('Imię autora…', press('author')), item('Asystent AI…', press('ai')),
     ]],
     ['Pomoc', [
@@ -597,7 +608,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     active('quote', editor.isActive('blockquote')); active('link', editor.isActive('link'));
     for (const a of ['left', 'center', 'right', 'justify']) active(`al-${a}`, editor.isActive({ textAlign: a }));
     const lvl = [1, 2, 3].find((l) => editor.isActive('heading', { level: l }));
-    $<HTMLSelectElement>('style').value = lvl ? String(lvl) : 'p';
+    $<HTMLSelectElement>('style').value = lvl ? String(lvl) : (editor.getAttributes('paragraph').pstyle ?? 'p');
     const ts = editor.getAttributes('textStyle');
     $<HTMLSelectElement>('font').value = FONTS.includes((ts.fontFamily ?? '').replace(/["']/g, '')) ? (ts.fontFamily as string).replace(/["']/g, '') : '';
     const pt = String(parseFloat(ts.fontSize ?? '') || DEFAULT_SIZE);

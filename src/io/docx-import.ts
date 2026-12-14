@@ -295,19 +295,20 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       if (outline == null && s.outline != null) outline = s.outline;
     }
     let heading = 0;
+    let pstyle: 'title' | 'subtitle' | null = null;
     for (const s of ch) {
       const m = /^heading\s*([1-9])$/i.exec(s.name) ?? /^Heading([1-9])$/.exec(s.id);
       if (m) { heading = parseInt(m[1], 10); break; }
-      if (/^title$/i.test(s.name)) { heading = 1; break; }
-      if (/^subtitle$/i.test(s.name)) { heading = 2; break; }
+      if (/^title$/i.test(s.name)) { pstyle = 'title'; break; }
+      if (/^subtitle$/i.test(s.name)) { pstyle = 'subtitle'; break; }
     }
-    if (!heading && outline != null && outline >= 0 && outline <= 5) heading = outline + 1;
+    if (!heading && !pstyle && outline != null && outline >= 0 && outline <= 5) heading = outline + 1;
     let base: RunProps = {};
     for (const s of ch.reverse()) base = { ...base, ...s.rpr };
     const align = jc === 'center' ? 'center' : jc === 'right' || jc === 'end' ? 'right' : jc === 'both' || jc === 'distribute' ? 'justify' : null;
     const quote = ch.some((s) => /^(quote|quotations|block text|block quotation|intense quote)$/i.test(s.name));
     return {
-      heading: Math.min(heading, 6), align, base, quote,
+      heading: Math.min(heading, 6), pstyle, align, base, quote,
       numId: numId && numId !== '0' ? numId : null, ilvl: parseInt(ilvl ?? '0', 10) || 0,
     };
   }
@@ -324,7 +325,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       const name = el.localName;
       if (name === 'p') {
         const info = paraInfo(el);
-        let inner = await parHtml(el, info.base, info.heading);
+        let inner = await parHtml(el, info.base, info.heading || (info.pstyle ? 1 : 0));
+        const ps = info.pstyle ? ` data-pstyle="${info.pstyle}"` : '';
         const before = onOff(kid(kid(el, 'pPr'), 'pageBreakBefore')) === true;
         if (before) inner = PB + inner;
         // podział strony dzieli akapit; w listach i komórkach go pomijamy
@@ -335,7 +337,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
             if (!part) return;
             if (info.heading) out += `<h${info.heading}${alignAttr(info.align)}>${part}</h${info.heading}>`;
             else if (info.quote) out += `<blockquote><p${alignAttr(info.align)}>${part}</p></blockquote>`;
-            else out += `<p${alignAttr(info.align)}>${part}</p>`;
+            else out += `<p${ps}${alignAttr(info.align)}>${part}</p>`;
           });
           continue;
         }
@@ -359,7 +361,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         closeAll();
         if (info.heading) out += `<h${info.heading}${alignAttr(info.align)}>${inner}</h${info.heading}>`;
         else if (info.quote) out += `<blockquote><p${alignAttr(info.align)}>${inner}</p></blockquote>`;
-        else out += `<p${alignAttr(info.align)}>${inner}</p>`;
+        else out += `<p${ps}${alignAttr(info.align)}>${inner}</p>`;
       } else if (name === 'tbl') {
         closeAll();
         out += await tableHtml(el);

@@ -7,7 +7,8 @@ import { TableKit } from '@tiptap/extension-table';
 import { FindExtension } from './find';
 import Superscript from '@tiptap/extension-superscript';
 import Subscript from '@tiptap/extension-subscript';
-import { Footnote, Toc, Lof, Comment, PageBreak } from './nodes';
+import { Footnote, Toc, Lof, Comment, PageBreak, ParaStyle } from './nodes';
+import { AutoCorrect } from './autocorrect';
 import { Deletion, Insertion, TrackChanges } from './track';
 
 export function createExtensions() {
@@ -26,6 +27,8 @@ export function createExtensions() {
     Lof,
     Comment,
     PageBreak,
+    ParaStyle,
+    AutoCorrect,
     Insertion,
     Deletion,
     TrackChanges,

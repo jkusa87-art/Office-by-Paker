@@ -122,6 +122,17 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     return false;
   };
 
+  const namedStyle = (name: string | null): 'title' | 'subtitle' | null => {
+    const seen = new Set<string>();
+    while (name && !seen.has(name)) {
+      if (name === 'Title') return 'title';
+      if (name === 'Subtitle') return 'subtitle';
+      seen.add(name);
+      name = styles.get(name)?.parent ?? null;
+    }
+    return null;
+  };
+
   const imageData = async (href: string): Promise<string | null> => {
     const f = zip.file(href);
     const mime = mimeFromName(href);
@@ -222,8 +233,11 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         switch (el.localName) {
           case 'p': {
             const sn = el.getAttributeNS(NS_TEXT, 'style-name');
-            const body = await inline(el, resolveRun(sn));
-            const ph = `<p${alignAttr(resolveAlign(sn))}>${body}</p>`;
+            const named = namedStyle(sn);
+            const pr = resolveRun(sn);
+            if (named) { delete pr.b; delete pr.size; delete pr.color; }
+            const body = await inline(el, pr);
+            const ph = `<p${named ? ` data-pstyle="${named}"` : ''}${alignAttr(resolveAlign(sn))}>${body}</p>`;
             if (sn && styles.get(sn)?.breakBefore && !inItem) { out += '<div data-page-break></div>'; if (!body) break; }
             out += isQuote(sn) && !inItem ? `<blockquote>${ph}</blockquote>` : ph;
             break;

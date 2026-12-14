@@ -182,7 +182,8 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
 }
 
 function para(n: PMNode, ctx: Ctx, parent: string): string {
-  const style = ctx.paraStyle(parent, n.attrs?.textAlign);
+  const named = n.attrs?.pstyle === 'title' ? 'Title' : n.attrs?.pstyle === 'subtitle' ? 'Subtitle' : parent;
+  const style = ctx.paraStyle(named, n.attrs?.textAlign);
   return `<text:p text:style-name="${style}">${inline(n.content, ctx)}</text:p>`;
 }
 
@@ -297,6 +298,8 @@ const STYLES_XML = (pg: PageSetup): string => {
     `<style:style style:name="Standard" style:family="paragraph" style:class="text"/>` +
     `<style:style style:name="Heading" style:family="paragraph" style:parent-style-name="Standard" style:next-style-name="Standard" style:class="text"><style:paragraph-properties fo:margin-top="0.423cm" fo:margin-bottom="0.212cm" fo:keep-with-next="always"/></style:style>` +
     head(1, 20) + head(2, 16) + head(3, 14) + head(4, 12) + head(5, 11) + head(6, 11) +
+ `<style:style style:name="Title" style:family="paragraph" style:parent-style-name="Standard" style:class="chapter"><style:text-properties fo:font-size="26pt" fo:font-weight="bold"/></style:style>` +
+    `<style:style style:name="Subtitle" style:family="paragraph" style:parent-style-name="Standard" style:class="chapter"><style:text-properties fo:font-size="14pt" fo:color="#555555"/></style:style>` +
     `<style:style style:name="Quotations" style:display-name="Quotations" style:family="paragraph" style:parent-style-name="Standard" style:class="html"><style:paragraph-properties fo:margin-left="1cm" fo:margin-right="0cm" fo:border-left="1.5pt solid #aaaaaa" fo:padding-left="0.3cm"/></style:style>` +
     `<style:style style:name="Preformatted_20_Text" style:display-name="Preformatted Text" style:family="paragraph" style:parent-style-name="Standard" style:class="html"><style:paragraph-properties fo:margin-bottom="0cm" fo:background-color="#f2f2f2"/><style:text-properties fo:font-family="'Courier New'" fo:font-size="10pt"/></style:style>` +
     `<style:style style:name="Horizontal_20_Line" style:display-name="Horizontal Line" style:family="paragraph" style:parent-style-name="Standard" style:class="html"><style:paragraph-properties fo:margin-top="0cm" fo:margin-bottom="0.2cm" fo:border-bottom="0.5pt solid #999999" fo:padding="0cm"/></style:style>` +
