@@ -1,0 +1,25 @@
+{
+  "name": "office-by-paker",
+  "version": "0.1.0",
+  "description": "Office by Paker — dokumenty, tabele i prezentacje",
+  "main": "main.js",
+  "author": "jkusa87-art",
+  "license": "MIT",
+  "scripts": {
+    "start": "node sync.js && electron .",
+    "sync": "node sync.js",
+    "dist": "node sync.js && electron-builder --linux AppImage",
+    "dist:win": "node sync.js && electron-builder --win dir"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "io.github.jkusa87art.office",
+    "productName": "Office by Paker",
+    "files": ["main.js", "app/**/*", "build/icon.png", "icon.png"],
+    "win": { "target": "dir", "icon": "build/icon.ico" },
+    "linux": { "target": ["AppImage"], "icon": "icon.png", "category": "Office", "artifactName": "Office-Linux.${ext}" }
+  }
+}
