@@ -8,6 +8,7 @@ import { mountAiPanel } from '../ai/panel';
 import { mdToHtml } from '../ai/core';
 import { mountFindBar } from '../findbar';
 import { writerFindAdapter } from './find';
+import { PageSetup, PAPERS, defaultPage, normalizePage, paperName, pageW, pageH, cmToPx } from '../io/page';
 
 type Fmt = 'docx' | 'odt' | 'html' | 'txt';
 const DRAFT_KEY = 'obp.writer.draft.v1';
@@ -26,6 +27,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       <span class="appname">Dokumenty</span>
       <input id="title" class="doc-title" value="Dokument bez nazwy" spellcheck="false" title="Nazwa dokumentu">
       <div class="spacer"></div>
+      <button class="btn" id="pagesetup" title="Układ strony: marginesy, orientacja, rozmiar, nagłówek i stopka">📄 Układ strony</button>
       <button class="btn" id="find" title="Znajdź i zamień (Ctrl+F / Ctrl+H)">🔍 Znajdź</button>
       <button class="btn" id="ai" title="Asystent AI (własny klucz API)">✨ Asystent</button>
       <button class="btn" id="new">Nowy</button>
@@ -67,7 +69,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
         ${btn('t-head', 'nagłówek', 'Przełącz wiersz nagłówka', 'txt')}${btn('t-del', 'usuń tabelę', 'Usuń tabelę', 'txt')}
       </span>
     </div>
-    <div class="canvas" id="canvas"><div class="sheet" id="sheet"></div></div>
+    <div class="canvas" id="canvas"><div class="sheet" id="sheet"><div class="pg-hd" id="pghd"></div><div class="pg-ft" id="pgft"></div></div></div>
     <div class="statusbar"><span id="stats"></span><span class="spacer"></span><span id="saved"></span>
       <label>Powiększenie <input type="range" id="zoom" min="50" max="200" step="10" value="100"> <span id="zoomv">100%</span></label></div>
   </div>`;
@@ -76,9 +78,29 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   const title = $<HTMLInputElement>('title');
   let dirty = false;
   let lastFmt: Fmt = 'docx';
+  let page: PageSetup = defaultPage();
+  const pageStyle = document.createElement('style'); pageStyle.id = 'obp-page-style'; document.head.appendChild(pageStyle);
+  const hfHtml = (t: string, numHere: boolean, right: boolean) => {
+    const n = '<span class="pgn">1</span>';
+    if (numHere && right) return `<span>${esc(t)}</span><span>${n}</span>`;
+    return `<span class="mid">${numHere ? (t ? esc(t) + '  ·  ' : '') + n : esc(t)}</span>`;
+  };
+  function applyPage() {
+    const s = $('sheet').style;
+    s.width = cmToPx(pageW(page)) + 'px'; s.minHeight = cmToPx(pageH(page)) + 'px';
+    s.padding = `${cmToPx(page.mt)}px ${cmToPx(page.mr)}px ${cmToPx(page.mb)}px ${cmToPx(page.ml)}px`;
+    const hdNum = page.num === 'header-right', ftNum = page.num === 'footer-center' || page.num === 'footer-right';
+    const hd = $('pghd'), ft = $('pgft');
+    hd.innerHTML = page.header || hdNum ? hfHtml(page.header, hdNum, true) : ''; ft.innerHTML = page.footer || ftNum ? hfHtml(page.footer, ftNum, page.num === 'footer-right') : '';
+    hd.style.cssText = `top:${Math.max(4, cmToPx(page.mt) - 30)}px;left:${cmToPx(page.ml)}px;right:${cmToPx(page.mr)}px`;
+    ft.style.cssText = `bottom:${Math.max(4, cmToPx(page.mb) - 30)}px;left:${cmToPx(page.ml)}px;right:${cmToPx(page.mr)}px`;
+    hd.className = 'pg-hd' + (hdNum ? ' r' : ''); ft.className = 'pg-ft' + (page.num === 'footer-right' ? ' r' : '');
+    pageStyle.textContent = `@media print { @page { size:${pageW(page)}cm ${pageH(page)}cm; margin:${page.mt}cm ${page.mr}cm ${page.mb}cm ${page.ml}cm; } .pg-hd,.pg-ft { position:fixed !important; left:0 !important; right:0 !important; } .pg-hd { top:0 !important; } .pg-ft { bottom:0 !important; } .pgn::after { content:counter(page); } .pgn { font-size:0; } .pgn::after { font-size:9pt; } }`;
+  }
+  applyPage();
 
   const editor = new Editor({
-    element: $('sheet'),
+    element: $('sheet').appendChild(document.createElement('div')),
     extensions: createExtensions(),
     content: '<p></p>',
     editorProps: {
@@ -113,10 +135,10 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       const dec = (ext === 'docx' || ext === 'docm' || ext === 'dotx' || ext === 'dotm' || ext === 'odt') ? await readMaybeEncrypted(root, file) : null;
       if ((ext === 'docx' || ext === 'docm' || ext === 'dotx' || ext === 'dotm' || ext === 'odt') && !dec) return;
       if (ext === 'docm' || ext === 'dotx' || ext === 'dotm') { toast(root, ext === 'docm' || ext === 'dotm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym DOCX.' : 'Szablon otwarty jako dokument.'); }
-      if (ext === 'docx' || ext === 'docm' || ext === 'dotx' || ext === 'dotm') { const { importDocx } = await import('../io/docx-import'); setHtml((await importDocx(dec!)).html); lastFmt = 'docx'; }
-      else if (ext === 'odt') { const { importOdt } = await import('../io/odt-import'); setHtml((await importOdt(dec!)).html); lastFmt = 'odt'; }
-      else if (ext === 'html' || ext === 'htm') { setHtml(await file.text()); lastFmt = 'html'; }
-      else if (ext === 'txt' || ext === 'md') { setHtml(textToHtml(await file.text())); lastFmt = 'txt'; }
+      if (ext === 'docx' || ext === 'docm' || ext === 'dotx' || ext === 'dotm') { const { importDocx } = await import('../io/docx-import'); const r = await importDocx(dec!); setHtml(r.html); page = r.page ?? defaultPage(); applyPage(); lastFmt = 'docx'; }
+      else if (ext === 'odt') { const { importOdt } = await import('../io/odt-import'); const r = await importOdt(dec!); setHtml(r.html); page = r.page ?? defaultPage(); applyPage(); lastFmt = 'odt'; }
+      else if (ext === 'html' || ext === 'htm') { page = defaultPage(); applyPage(); setHtml(await file.text()); lastFmt = 'html'; }
+      else if (ext === 'txt' || ext === 'md') { page = defaultPage(); applyPage(); setHtml(textToHtml(await file.text())); lastFmt = 'txt'; }
       else { toast(root, `Nieobsługiwany format: .${ext}`); return; }
       title.value = file.name.replace(/\.[^.]+$/, '');
       editor.commands.setTextSelection(0);
@@ -138,10 +160,10 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     try {
       if (fmt === 'docx') {
         const { exportDocx } = await import('../io/docx-export');
-        download(`${name}.docx`, (await exportDocx(editor.getJSON() as any, name)) as BlobPart, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+        download(`${name}.docx`, (await exportDocx(editor.getJSON() as any, name, page)) as BlobPart, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
       } else if (fmt === 'odt') {
         const { exportOdt } = await import('../io/odt-export');
-        download(`${name}.odt`, (await exportOdt(editor.getJSON() as any, name)) as BlobPart, 'application/vnd.oasis.opendocument.text');
+        download(`${name}.odt`, (await exportOdt(editor.getJSON() as any, name, page)) as BlobPart, 'application/vnd.oasis.opendocument.text');
       } else if (fmt === 'html') {
         const html = `<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>${esc(name)}</title><style>body{font-family:Calibri,Arial,sans-serif;max-width:800px;margin:2em auto;line-height:1.5}table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px 8px}img{max-width:100%}</style></head><body>${editor.getHTML()}</body></html>`;
         download(`${name}.html`, html, 'text/html');
@@ -158,13 +180,13 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   // ---------- szkic w localStorage
   let saveTimer: number | undefined;
   const persistDraft = () => {
-    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ title: title.value, json: editor.getJSON(), fmt: lastFmt })); } catch { /* za duży lub niedostępny */ }
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ title: title.value, json: editor.getJSON(), fmt: lastFmt, page })); } catch { /* za duży lub niedostępny */ }
   };
   if (initial) await openFile(initial);
   else {
     try {
       const d = JSON.parse(localStorage.getItem(DRAFT_KEY) ?? 'null');
-      if (d?.json) { editor.commands.setContent(d.json); title.value = d.title || title.value; lastFmt = d.fmt || 'docx'; toast(root, 'Przywrócono ostatnią wersję roboczą'); }
+      if (d?.json) { editor.commands.setContent(d.json); title.value = d.title || title.value; lastFmt = d.fmt || 'docx'; if (d.page) { page = normalizePage(d.page); applyPage(); } toast(root, 'Przywrócono ostatnią wersję roboczą'); }
     } catch { /* ignoruj */ }
   }
 
@@ -249,7 +271,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) void openFile(f); fileInput.value = ''; });
   $('new').addEventListener('click', () => {
     if (dirty && !confirm('Są niezapisane zmiany. Utworzyć nowy dokument?')) return;
-    editor.commands.setContent('<p></p>'); title.value = 'Dokument bez nazwy'; dirty = false;
+    editor.commands.setContent('<p></p>'); title.value = 'Dokument bez nazwy'; dirty = false; page = defaultPage(); applyPage();
     try { localStorage.removeItem(DRAFT_KEY); } catch { /* */ }
   });
   const menu = $('savemenu');
@@ -277,6 +299,42 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     window.removeEventListener('beforeunload', beforeUnload);
     editor.destroy();
   }, { once: true });
+
+  // ---------- układ strony
+  $('pagesetup').addEventListener('click', () => {
+    const wrap = document.createElement('div'); wrap.className = 'modal-bg';
+    const pn = paperName(page);
+    const num = (id: string, label: string, v: number) => `<label>${label}<input id="${id}" type="number" step="any" min="0" max="10" value="${v}"></label>`;
+    wrap.innerHTML = `<form class="modal wide"><h3>Układ strony</h3>
+      <div class="grid2"><label>Rozmiar papieru<select id="pg-paper">${Object.entries(PAPERS).map(([k, v]) => `<option value="${k}" ${k === pn ? 'selected' : ''}>${v.label}</option>`).join('')}${pn === 'custom' ? `<option value="custom" selected>Własny (${page.w} × ${page.h} cm)</option>` : ''}</select></label>
+      <label>Orientacja<select id="pg-orient"><option value="p" ${page.landscape ? '' : 'selected'}>Pionowa</option><option value="l" ${page.landscape ? 'selected' : ''}>Pozioma</option></select></label></div>
+      <div class="lbl2">Marginesy (cm)</div>
+      <div class="grid4">${num('pg-mt', 'Góra', page.mt)}${num('pg-mb', 'Dół', page.mb)}${num('pg-ml', 'Lewy', page.ml)}${num('pg-mr', 'Prawy', page.mr)}</div>
+      <label>Nagłówek (tekst)<input id="pg-hd" type="text" value="${esc(page.header)}" placeholder="np. Raport kwartalny"></label>
+      <label>Stopka (tekst)<input id="pg-ft" type="text" value="${esc(page.footer)}" placeholder="np. Poufne"></label>
+      <label>Numer strony<select id="pg-num"><option value="none">Brak</option><option value="footer-center">W stopce, środek</option><option value="footer-right">W stopce, po prawej</option><option value="header-right">W nagłówku, po prawej</option></select></label>
+      <div class="row"><button type="button" class="btn" data-x="reset">Domyślne</button><span class="spacer"></span><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">OK</button></div></form>`;
+    root.appendChild(wrap);
+    const g = <T extends HTMLElement>(id: string) => wrap.querySelector<T>('#' + id)!;
+    g<HTMLSelectElement>('pg-num').value = page.num;
+    const close = () => { wrap.remove(); editor.view.focus(); };
+    wrap.querySelector('[data-x=cancel]')!.addEventListener('click', close);
+    wrap.addEventListener('mousedown', (e) => { if (e.target === wrap) close(); });
+    wrap.querySelector('[data-x=reset]')!.addEventListener('click', () => { page = defaultPage(); applyPage(); dirty = true; persistDraft(); close(); });
+    wrap.querySelector('form')!.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const paper = g<HTMLSelectElement>('pg-paper').value;
+      const dims = paper === 'custom' ? { w: page.w, h: page.h } : PAPERS[paper];
+      const v = (id: string) => Math.min(10, Math.max(0, parseFloat(g<HTMLInputElement>(id).value.replace(',', '.')) || 0));
+      page = normalizePage({
+        w: dims.w, h: dims.h, landscape: g<HTMLSelectElement>('pg-orient').value === 'l',
+        mt: v('pg-mt'), mb: v('pg-mb'), ml: v('pg-ml'), mr: v('pg-mr'),
+        header: g<HTMLInputElement>('pg-hd').value.trim(), footer: g<HTMLInputElement>('pg-ft').value.trim(),
+        num: g<HTMLSelectElement>('pg-num').value as PageSetup['num'],
+      });
+      applyPage(); dirty = true; persistDraft(); close();
+    });
+  });
 
   // ---------- zoom
   $<HTMLInputElement>('zoom').addEventListener('input', (e) => {

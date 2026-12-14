@@ -33,7 +33,9 @@ function toPx(v: string | null): number | null {
   }
 }
 
-export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html: string }> {
+import { PageSetup, normalizePage } from './page';
+
+export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html: string; page?: PageSetup }> {
   const zip = await JSZip.loadAsync(data);
   const parse = (s: string) => new DOMParser().parseFromString(s, 'application/xml');
   const contentStr = await zip.file('content.xml')?.async('string');
@@ -260,5 +262,36 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   const body = content.getElementsByTagNameNS('urn:oasis:names:tc:opendocument:xmlns:office:1.0', 'text')[0];
   if (!body) throw new Error('Uszkodzony plik ODT (brak treści dokumentu).');
   const html = await blocks(body);
-  return { html: html || '<p></p>' };
+  let page: PageSetup | undefined;
+  try {
+    if (stylesStr) {
+      const sd = parse(stylesStr);
+      const mp = sd.getElementsByTagNameNS(NS_STYLE, 'master-page')[0];
+      const lname = mp?.getAttributeNS(NS_STYLE, 'page-layout-name');
+      const pl = Array.from(sd.getElementsByTagNameNS(NS_STYLE, 'page-layout')).find((l) => l.getAttributeNS(NS_STYLE, 'name') === lname);
+      const pp = pl && Array.from(pl.children).find((c) => c.localName === 'page-layout-properties');
+      if (pp) {
+        const len = (n: string) => { const v = pp.getAttributeNS(NS_FO, n); if (!v) return undefined; const m = /^([\d.]+)(cm|mm|in|pt)?$/.exec(v); if (!m) return undefined; const x = parseFloat(m[1]); return m[2] === 'mm' ? x / 10 : m[2] === 'in' ? x * 2.54 : m[2] === 'pt' ? x * 2.54 / 72 : x; };
+        const w = len('page-width'), h = len('page-height');
+        const hfText = (kind: string) => {
+          const el = mp && Array.from(mp.children).find((c) => c.localName === kind);
+          if (!el) return { text: '', num: false, right: false };
+          const txt = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+          const num = el.getElementsByTagNameNS(NS_TEXT, 'page-number').length > 0;
+          const right = el.getElementsByTagNameNS(NS_TEXT, 'tab').length > 0;
+          // numer strony ma w treści zastępcze „1” — odetnij
+          const text = num ? txt.replace(/\s*[·|–-]*\s*1$/, '').replace(/^1$/, '').trim() : txt;
+          return { text, num, right };
+        };
+        const hd = hfText('header'), ft = hfText('footer');
+        if (w && h) page = normalizePage({
+          w, h, landscape: pp.getAttributeNS(NS_STYLE, 'print-orientation') === 'landscape',
+          mt: len('margin-top'), mb: len('margin-bottom'), ml: len('margin-left'), mr: len('margin-right'),
+          header: hd.text, footer: ft.text,
+          num: ft.num ? (ft.right ? 'footer-right' : 'footer-center') : hd.num ? 'header-right' : 'none',
+        });
+      }
+    }
+  } catch { /* strona domyślna */ }
+  return { html: html || '<p></p>', page };
 }

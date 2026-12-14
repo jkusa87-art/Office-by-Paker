@@ -41,7 +41,9 @@ interface StyleDef {
 }
 interface LevelDef { fmt: string }
 
-export interface DocxImportResult { html: string; }
+export interface DocxImportResult { html: string; page?: PageSetup; }
+
+import { PageSetup, normalizePage, twipToCm } from './page';
 
 export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxImportResult> {
   const zip = await JSZip.loadAsync(data);
@@ -366,5 +368,39 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   if (!body) throw new Error('Uszkodzony plik DOCX (brak treści dokumentu).');
   let html = await blocks(body);
   if (!html) html = '<p></p>';
-  return { html };
+  // --- ustawienia strony (ostatnia sekcja dokumentu)
+  let page: PageSetup | undefined;
+  try {
+    const sects = Array.from(doc.getElementsByTagNameNS(W, 'sectPr'));
+    const sp = sects[sects.length - 1];
+    if (sp) {
+      const sz = kid(sp, 'pgSz'); const mar = kid(sp, 'pgMar');
+      const n = (e: Element | null, a: string) => { const v = wattr(e, a); return v == null ? undefined : twipToCm(parseInt(v, 10)); };
+      const w = n(sz, 'w'), h = n(sz, 'h');
+      if (w && h) {
+        const textOf = async (kind: 'header' | 'footer') => {
+          const ref = Array.from(sp.getElementsByTagNameNS(W, kind + 'Reference')).find((r) => (wattr(r, 'type') ?? 'default') === 'default');
+          const rid = ref ? (ref.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') ?? '') : '';
+          const tgt = rels.get(rid)?.target;
+          if (!tgt) return { text: '', num: false, right: false };
+          const x = await read('word/' + tgt.replace(/^\/?(word\/)?/, ''));
+          if (!x) return { text: '', num: false, right: false };
+          const d = parse(x);
+          const paras = Array.from(d.getElementsByTagNameNS(W, 'p'));
+          const text = paras.map((p) => Array.from(p.getElementsByTagNameNS(W, 't')).map((t) => t.textContent ?? '').join('')).join(' ').replace(/[\s·|–-]+$/, '').trim();
+          const num = /<w:fldSimple[^>]*PAGE|<w:instrText[^>]*>\s*PAGE|w:fldChar/.test(x) && /PAGE/.test(x);
+          const right = /<w:tab\/>|<w:tabs>|w:jc w:val="(right|end)"/.test(x);
+          return { text, num, right };
+        };
+        const hd = await textOf('header'), ft = await textOf('footer');
+        page = normalizePage({
+          w, h, landscape: wattr(sz, 'orient') === 'landscape',
+          mt: n(mar, 'top'), mb: n(mar, 'bottom'), ml: n(mar, 'left'), mr: n(mar, 'right'),
+          header: hd.num ? hd.text.replace(/\s*·?\s*$/, '') : hd.text, footer: ft.num ? ft.text.replace(/\s*·?\s*$/, '') : ft.text,
+          num: ft.num ? (ft.right ? 'footer-right' : 'footer-center') : hd.num ? 'header-right' : 'none',
+        });
+      }
+    }
+  } catch { /* strona domyślna */ }
+  return { html, page };
 }

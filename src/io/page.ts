@@ -1,0 +1,49 @@
+// Ustawienia strony dokumentu (wspólne dla edytora, DOCX i ODT). Wymiary w centymetrach.
+export type PageNum = 'none' | 'footer-center' | 'footer-right' | 'header-right';
+
+export interface PageSetup {
+  w: number; h: number;            // wymiary w orientacji pionowej (cm)
+  landscape: boolean;
+  mt: number; mb: number; ml: number; mr: number; // marginesy (cm)
+  header: string; footer: string;
+  num: PageNum;
+}
+
+export const PAPERS: Record<string, { w: number; h: number; label: string }> = {
+  A4: { w: 21, h: 29.7, label: 'A4 (21 × 29,7 cm)' },
+  A5: { w: 14.8, h: 21, label: 'A5 (14,8 × 21 cm)' },
+  A3: { w: 29.7, h: 42, label: 'A3 (29,7 × 42 cm)' },
+  Letter: { w: 21.59, h: 27.94, label: 'Letter (21,6 × 27,9 cm)' },
+  Legal: { w: 21.59, h: 35.56, label: 'Legal (21,6 × 35,6 cm)' },
+};
+
+export const defaultPage = (): PageSetup => ({
+  w: 21, h: 29.7, landscape: false, mt: 2.54, mb: 2.54, ml: 2.54, mr: 2.54, header: '', footer: '', num: 'none',
+});
+
+export const pageW = (p: PageSetup) => (p.landscape ? p.h : p.w);
+export const pageH = (p: PageSetup) => (p.landscape ? p.w : p.h);
+export const contentCm = (p: PageSetup) => Math.max(2, pageW(p) - p.ml - p.mr);
+export const cmToTwip = (c: number) => Math.round((c / 2.54) * 1440);
+export const twipToCm = (t: number) => (t / 1440) * 2.54;
+export const cmToPx = (c: number) => (c / 2.54) * 96;
+
+export const paperName = (p: PageSetup): string => {
+  for (const [k, v] of Object.entries(PAPERS)) if (Math.abs(v.w - p.w) < 0.1 && Math.abs(v.h - p.h) < 0.1) return k;
+  return 'custom';
+};
+
+/** Normalizuje stronę odczytaną z pliku (wymiary zawsze w pionie, sensowne zakresy). */
+export function normalizePage(p: Partial<PageSetup> & { w: number; h: number }): PageSetup {
+  const d = defaultPage();
+  let { w, h } = p; let landscape = !!p.landscape;
+  if (w > h) { [w, h] = [h, w]; landscape = true; }
+  const m = (v: number | undefined, def: number) => (v == null || !isFinite(v) || v < 0 || v > 15 ? def : v);
+  const out: PageSetup = {
+    ...d, ...p, w, h, landscape,
+    mt: m(p.mt, d.mt), mb: m(p.mb, d.mb), ml: m(p.ml, d.ml), mr: m(p.mr, d.mr),
+    header: p.header ?? '', footer: p.footer ?? '', num: p.num ?? 'none',
+  };
+  if (pageW(out) - out.ml - out.mr < 2) { out.ml = d.ml; out.mr = d.mr; }
+  return out;
+}

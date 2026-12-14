@@ -1,6 +1,7 @@
 // Eksport JSON-a ProseMirror -> ODT (OpenDocument Text, ISO/IEC 26300). Własny zapis na JSZip.
 import JSZip from 'jszip';
 import { PMNode, PMMark, colorToHex, dataUriToBytes, esc, extFromMime, imageSize, sizeToPt } from './util';
+import { PageSetup, defaultPage, contentCm, pageW, pageH } from './page';
 
 const NS = [
   'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"',
@@ -17,7 +18,7 @@ const NS = [
 
 const PX_TO_CM = 2.54 / 96;
 const cm = (px: number) => `${(px * PX_TO_CM).toFixed(3)}cm`;
-const PAGE_CONTENT_CM = 16;
+let PAGE_CONTENT_CM = 16;
 
 class Ctx {
   textStyles = new Map<string, string>(); // klucz -> nazwa
@@ -223,7 +224,19 @@ const listLevels = (kind: 'bullet' | 'number') =>
     return `<text:list-level-style-number text:level="${lvl}" style:num-suffix="." style:num-format="${fmt}">${props}</text:list-level-style-number>`;
   }).join('');
 
-const STYLES_XML = (): string => {
+function odtHf(pg: PageSetup, kind: 'header' | 'footer'): string {
+  const text = kind === 'header' ? pg.header : pg.footer;
+  const numHere = kind === 'header' ? pg.num === 'header-right' : (pg.num === 'footer-center' || pg.num === 'footer-right');
+  if (!text && !numHere) return '';
+  const right = pg.num === (kind === 'header' ? 'header-right' : 'footer-right');
+  const num = '<text:page-number text:select-page="current">1</text:page-number>';
+  let inner: string, style: string;
+  if (numHere && right) { inner = `${esc(text)}<text:tab/>${num}`; style = 'HFRight'; }
+  else { inner = numHere ? `${text ? esc(text) + '  ·  ' : ''}${num}` : esc(text); style = 'HFCenter'; }
+  return `<style:${kind}><text:p text:style-name="${style}">${inner}</text:p></style:${kind}>`;
+}
+
+const STYLES_XML = (pg: PageSetup): string => {
   const head = (n: number, size: number) =>
     `<style:style style:name="Heading_20_${n}" style:display-name="Heading ${n}" style:family="paragraph" style:parent-style-name="Heading" style:next-style-name="Standard" style:default-outline-level="${n}" style:class="text">` +
     `<style:text-properties fo:font-size="${size}pt" fo:font-weight="bold"/></style:style>`;
@@ -231,6 +244,8 @@ const STYLES_XML = (): string => {
     `<?xml version="1.0" encoding="UTF-8"?><office:document-styles ${NS} office:version="1.3">` +
     `<office:font-face-decls/>` +
     `<office:styles>` +
+    `<style:style style:name="HFCenter" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/><style:text-properties fo:font-size="10pt" fo:color="#555555"/></style:style>` +
+    `<style:style style:name="HFRight" style:family="paragraph"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="${contentCm(pg).toFixed(2)}cm" style:type="right"/></style:tab-stops></style:paragraph-properties><style:text-properties fo:font-size="10pt" fo:color="#555555"/></style:style>` +
     `<style:default-style style:family="paragraph"><style:paragraph-properties fo:margin-bottom="0.212cm" fo:line-height="115%"/><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="11pt" fo:language="pl" fo:country="PL"/></style:default-style>` +
     `<style:style style:name="Standard" style:family="paragraph" style:class="text"/>` +
     `<style:style style:name="Heading" style:family="paragraph" style:parent-style-name="Standard" style:next-style-name="Standard" style:class="text"><style:paragraph-properties fo:margin-top="0.423cm" fo:margin-bottom="0.212cm" fo:keep-with-next="always"/></style:style>` +
@@ -240,13 +255,15 @@ const STYLES_XML = (): string => {
     `<style:style style:name="Horizontal_20_Line" style:display-name="Horizontal Line" style:family="paragraph" style:parent-style-name="Standard" style:class="html"><style:paragraph-properties fo:margin-top="0cm" fo:margin-bottom="0.2cm" fo:border-bottom="0.5pt solid #999999" fo:padding="0cm"/></style:style>` +
     `<style:style style:name="Table_20_Heading" style:display-name="Table Heading" style:family="paragraph" style:parent-style-name="Standard" style:class="extra"><style:text-properties fo:font-weight="bold"/></style:style>` +
     `</office:styles>` +
-    `<office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm" style:print-orientation="portrait" fo:margin-top="2.54cm" fo:margin-bottom="2.54cm" fo:margin-left="2.54cm" fo:margin-right="2.54cm"/></style:page-layout></office:automatic-styles>` +
-    `<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/></office:master-styles>` +
+    `<office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="${pageW(pg)}cm" fo:page-height="${pageH(pg)}cm" style:print-orientation="${pg.landscape ? 'landscape' : 'portrait'}" fo:margin-top="${pg.mt}cm" fo:margin-bottom="${pg.mb}cm" fo:margin-left="${pg.ml}cm" fo:margin-right="${pg.mr}cm"/>` +
+    `<style:header-style><style:header-footer-properties fo:min-height="0cm" fo:margin-bottom="0.3cm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="0cm" fo:margin-top="0.3cm"/></style:footer-style></style:page-layout></office:automatic-styles>` +
+    `<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1">${odtHf(pg, 'header')}${odtHf(pg, 'footer')}</style:master-page></office:master-styles>` +
     `</office:document-styles>`
   );
 };
 
-export async function exportOdt(json: PMNode, title = 'Dokument'): Promise<Uint8Array> {
+export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetup = defaultPage()): Promise<Uint8Array> {
+  PAGE_CONTENT_CM = contentCm(page);
   const ctx = new Ctx();
   const bodyXml = (json.content ?? []).map((n) => block(n, ctx)).join('') || '<text:p text:style-name="Standard"/>';
   const content =
@@ -281,7 +298,7 @@ export async function exportOdt(json: PMNode, title = 'Dokument'): Promise<Uint8
   zip.file('mimetype', 'application/vnd.oasis.opendocument.text', { compression: 'STORE' }); // musi być pierwszy i nieskompresowany
   zip.file('META-INF/manifest.xml', manifest);
   zip.file('content.xml', content);
-  zip.file('styles.xml', STYLES_XML());
+  zip.file('styles.xml', STYLES_XML(page));
   zip.file('meta.xml', meta);
   for (const p of ctx.pictures) zip.file(p.name, p.bytes);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', mimeType: 'application/vnd.oasis.opendocument.text' });
