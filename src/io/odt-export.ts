@@ -1,7 +1,7 @@
 // Eksport JSON-a ProseMirror -> ODT (OpenDocument Text, ISO/IEC 26300). Własny zapis na JSZip.
 import JSZip from 'jszip';
 import { parseLine } from './para';
-import { expandToc, PMNode, PMMark, colorToHex, dataUriToBytes, esc, extFromMime, imageSize, sizeToPt } from './util';
+import { bookmarkEdges, expandToc, PMNode, PMMark, colorToHex, dataUriToBytes, esc, extFromMime, imageSize, sizeToPt } from './util';
 import { PageSetup, defaultPage, contentCm, pageW, pageH } from './page';
 
 const NS = [
@@ -31,6 +31,8 @@ class Ctx {
   tableStyleXml: string[] = [];
   frameN = 0;
   regions: string[] = [];
+  bm: ReturnType<typeof bookmarkEdges> = { start: new Map(), end: new Map() };
+  sequences = new Set<string>();
   chgN = 0;
   chgIds = new Map<string, string>();
 
@@ -166,7 +168,17 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
     const insM = n.type === 'text' ? n.marks?.find((m) => m.type === 'insertion') : undefined;
     const iid = insM ? region(insM, 'insertion') : null;
     if (iid !== curIns) { closeIns(); if (iid) { out += `<text:change-start text:change-id="${iid}"/>`; curIns = iid; } }
-    if (n.type === 'text') {
+    for (const name of ctx.bm.start.get(n) ?? []) out += `<text:bookmark-start text:name="${esc(name)}"/>`;
+    if (n.type === 'seqField' || n.type === 'xref') {
+      const { style } = ctx.textStyle(n.marks ?? []);
+      let seg: string;
+      if (n.type === 'seqField') {
+        const label = String(n.attrs?.label ?? 'Rysunek'), v = Number(n.attrs?.n) || 1;
+        ctx.sequences.add(label);
+        seg = `<text:sequence text:ref-name="ref${esc(label)}${v - 1}" text:name="${esc(label)}" text:formula="ooow:${esc(label)}+1" style:num-format="1">${v}</text:sequence>`;
+      } else seg = `<text:bookmark-ref text:reference-format="text" text:ref-name="${esc(String(n.attrs?.target))}">${spaces(String(n.attrs?.text ?? ''))}</text:bookmark-ref>`;
+      out += style ? `<text:span text:style-name="${style}">${seg}</text:span>` : seg;
+    } else if (n.type === 'text') {
       const { style, link } = ctx.textStyle(n.marks ?? []);
       let seg = spaces(n.text ?? '');
       if (style) seg = `<text:span text:style-name="${style}">${seg}</text:span>`;
@@ -175,6 +187,7 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
     } else if (n.type === 'hardBreak') out += '<text:line-break/>';
     else if (n.type === 'image') out += frame(n, ctx);
     else if (n.type === 'footnote') { const id = ++FN_N; out += `<text:note text:id="ftn${id}" text:note-class="footnote"><text:note-citation>${id}</text:note-citation><text:note-body><text:p text:style-name="Standard">${spaces(String(n.attrs?.text ?? ''))}</text:p></text:note-body></text:note>`; }
+    for (const name of ctx.bm.end.get(n) ?? []) out += `<text:bookmark-end text:name="${esc(name)}"/>`;
     i++;
   }
   closeIns();
@@ -333,6 +346,7 @@ const STYLES_XML = (pg: PageSetup): string => {
 export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetup = defaultPage()): Promise<Uint8Array> {
   PAGE_CONTENT_CM = contentCm(page); FN_N = 0; json = expandToc(json);
   const ctx = new Ctx();
+  ctx.bm = bookmarkEdges(json);
   const bodyXml = (json.content ?? []).map((n) => block(n, ctx)).join('') || '<text:p text:style-name="Standard"/>';
   const content =
     `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${NS} office:version="1.3">` +
@@ -345,7 +359,7 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
     `<text:list-style style:name="L1">${listLevels('bullet')}</text:list-style>` +
     `<text:list-style style:name="L2">${listLevels('number')}</text:list-style>` +
     `</office:automatic-styles>` +
-    `<office:body><office:text>${ctx.regions.length ? `<text:tracked-changes text:track-changes="false">${ctx.regions.join('')}</text:tracked-changes>` : ''}${bodyXml}</office:text></office:body></office:document-content>`;
+    `<office:body><office:text>${ctx.regions.length ? `<text:tracked-changes text:track-changes="false">${ctx.regions.join('')}</text:tracked-changes>` : ''}${ctx.sequences.size ? `<text:sequence-decls>${[...ctx.sequences].map((s) => `<text:sequence-decl text:display-outline-level="0" text:name="${esc(s)}"/>`).join('')}</text:sequence-decls>` : ''}${bodyXml}</office:text></office:body></office:document-content>`;
 
   const manifest =
     `<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">` +

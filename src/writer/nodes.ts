@@ -1,6 +1,7 @@
 import { Extension, Node, Mark, type Editor } from '@tiptap/core';
 import { TextSelection } from '@tiptap/pm/state';
 import { esc } from '../io/util';
+import { fullText } from './fields';
 
 /** Przypis dolny: znacznik w tekście (numer liczony automatycznie), treść w atrybucie. */
 export const Footnote = Node.create({
@@ -22,7 +23,7 @@ export const Toc = Node.create({
       const render = () => {
         const items: string[] = [];
         editor.state.doc.descendants((n) => {
-          if (n.type.name === 'heading' && n.textContent.trim()) items.push(`<div class="toc-i l${n.attrs.level}">${esc(n.textContent.trim())}</div>`);
+          if (n.type.name === 'heading' && fullText(n).trim()) items.push(`<div class="toc-i l${n.attrs.level}">${esc(fullText(n).trim())}</div>`);
         });
         dom.innerHTML = '<div class="toc-t">Spis treści</div>' + (items.join('') || '<div class="toc-e">(brak nagłówków — ustaw styl „Nagłówek 1–3”)</div>');
       };
@@ -45,7 +46,7 @@ export const Lof = Node.create({
       dom.className = 'toc'; dom.setAttribute('data-lof', ''); dom.contentEditable = 'false';
       const render = () => {
         const items: string[] = [];
-        editor.state.doc.descendants((n) => { if (n.type.name === 'paragraph' && CAPTION_RE.test(n.textContent.trim())) items.push(`<div class="toc-i">${esc(n.textContent.trim())}</div>`); });
+        editor.state.doc.descendants((n) => { if (n.type.name === 'paragraph' && CAPTION_RE.test(fullText(n).trim())) items.push(`<div class="toc-i">${esc(fullText(n).trim())}</div>`); });
         dom.innerHTML = '<div class="toc-t">Spis ilustracji</div>' + (items.join('') || '<div class="toc-e">(brak podpisów — użyj przycisku „Podpis”)</div>');
       };
       render(); editor.on('update', render);

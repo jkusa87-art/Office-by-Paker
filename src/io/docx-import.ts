@@ -218,6 +218,25 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     return bytesToDataUri(await f.async('uint8array'), mime);
   }
 
+  // zakładki i pola mogą zaczynać się w jednym akapicie, a kończyć w innym
+  const openBm = new Map<string, string>();
+  const openFields: { instr: string; result: string; separated: boolean }[] = [];
+  const bookmark = (c: Element) => {
+    const id = wattr(c, 'id') ?? '';
+    if (c.localName === 'bookmarkEnd') openBm.delete(id);
+    else { const name = wattr(c, 'name'); if (name && name !== '_GoBack') openBm.set(id, name); }
+  };
+  const inBookmarks = (html: string) => (html ? [...openBm.values()].reduce((h, name) => `<span data-bm="${esc(name)}">${h}</span>`, html) : '');
+  /** SEQ i REF zamieniamy na nasze pola; inne pola zostają zwykłym tekstem (wynik). */
+  const ownField = (instr: string) => /^\s*(SEQ|REF)\s/i.test(instr);
+  const fieldHtml = (instr: string, result: string): string => {
+    const m = /^\s*(SEQ|REF)\s+(?:"([^"]+)"|(\S+))/i.exec(instr)!;
+    const arg = m[2] ?? m[3];
+    return m[1].toUpperCase() === 'SEQ'
+      ? `<span data-seq="${esc(arg)}">${parseInt(result, 10) || 1}</span>`
+      : `<span data-xref="${esc(arg)}">${esc(result)}</span>`;
+  };
+
   // ---------- konwersja
   const parHtml = async (p: Element, base: RunProps, headLevel: number): Promise<string> => {
     return inlineChildren(p, base, headLevel, null);
@@ -234,7 +253,24 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           break;
         }
         case 'commentRangeEnd': { const id = wattr(c, 'id') ?? ''; const i = open.indexOf(id); if (i >= 0) { open.splice(i, 1); out += '</span>'; } break; }
-        case 'r': out += await runToHtml(c, base, headLevel, link); break;
+        case 'r': {
+          const fc = wattr(kid(c, 'fldChar'), 'fldCharType');
+          const it = kid(c, 'instrText');
+          if (fc === 'begin') { openFields.push({ instr: '', result: '', separated: false }); break; }
+          const top = openFields[openFields.length - 1];
+          if (it && top && !top.separated) { top.instr += it.textContent ?? ''; break; }
+          if (fc === 'separate') { if (top) top.separated = true; break; }
+          if (fc === 'end') {
+            const f = openFields.pop();
+            if (f && ownField(f.instr)) out += inBookmarks(fieldHtml(f.instr, f.result));
+            break;
+          }
+          const own = openFields.find((f) => ownField(f.instr));
+          if (own) { if (own.separated) own.result += kids(c, 't').map((t) => t.textContent ?? '').join(''); break; }
+          out += inBookmarks(await runToHtml(c, base, headLevel, link));
+          break;
+        }
+        case 'bookmarkStart': case 'bookmarkEnd': bookmark(c); break;
         case 'hyperlink': {
           const rid = wattr(c, 'id', R);
           const rel = rid ? rels.get(rid) : undefined;
@@ -249,10 +285,15 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           out += inner ? `<span data-${c.localName} ${attr}>${inner}</span>` : '';
           break;
         }
-        case 'smartTag': case 'fldSimple': case 'sdtContent': case 'customXml':
+        case 'fldSimple': {
+          const instr = wattr(c, 'instr') ?? '';
+          if (ownField(instr)) { out += inBookmarks(fieldHtml(instr, Array.from(c.getElementsByTagNameNS(W, 't')).map((t) => t.textContent ?? '').join(''))); break; }
+          out += await inlineChildren(c, base, headLevel, link); break;
+        }
+        case 'smartTag': case 'sdtContent': case 'customXml':
           out += await inlineChildren(c, base, headLevel, link); break;
         case 'sdt': { const sc = kid(c, 'sdtContent'); if (sc) out += await inlineChildren(sc, base, headLevel, link); break; }
-        default: break; // del, bookmarkStart, proofErr, pPr itd. pomijamy
+        default: break; // proofErr, pPr itd. pomijamy
       }
     }
     return out + '</span>'.repeat(open.length);
@@ -408,6 +449,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         if (info.heading) out += `<h${info.heading}${alignAttr(info.align)}${info.fmt}>${inner}</h${info.heading}>`;
         else if (info.quote) out += `<blockquote><p${alignAttr(info.align)}${info.fmt}>${inner}</p></blockquote>`;
         else out += `<p${ps}${alignAttr(info.align)}${info.fmt}>${inner}</p>`;
+      } else if (name === 'bookmarkStart' || name === 'bookmarkEnd') {
+        bookmark(el);
       } else if (name === 'tbl') {
         closeAll();
         out += await tableHtml(el);

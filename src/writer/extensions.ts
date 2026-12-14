@@ -8,6 +8,7 @@ import { FindExtension } from './find';
 import Superscript from '@tiptap/extension-superscript';
 import Subscript from '@tiptap/extension-subscript';
 import { Footnote, Toc, Lof, Comment, PageBreak, ParaStyle } from './nodes';
+import { Bookmark, Fields, SeqField, XRef } from './fields';
 import { ParaFormat } from './paragraph';
 import { AutoCorrect } from './autocorrect';
 import { Deletion, Insertion, TrackChanges } from './track';
@@ -30,6 +31,10 @@ export function createExtensions() {
     PageBreak,
     ParaStyle,
     ParaFormat,
+    SeqField,
+    XRef,
+    Bookmark,
+    Fields,
     AutoCorrect,
     Insertion,
     Deletion,

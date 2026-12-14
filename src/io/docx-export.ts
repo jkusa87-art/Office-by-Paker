@@ -5,7 +5,8 @@ import { PageBreak,
 } from 'docx';
 import { PageSetup, defaultPage, contentCm, cmToTwip } from './page';
 import { parseLine } from './para';
-import { expandToc, PMNode, colorToHex, dataUriToBytes, imageSize, sizeToPt } from './util';
+import JSZip from 'jszip';
+import { bookmarkEdges, esc, expandToc, PMNode, colorToHex, dataUriToBytes, imageSize, sizeToPt } from './util';
 
 type Block = Paragraph | Table;
 let CONTENT_WIDTH_DXA = 9026; // domyślnie A4 przy marginesach 2,54 cm; ustawiane przy eksporcie
@@ -67,6 +68,24 @@ let FN_N = 0;
 let CHG_N = 1000;
 let CM: { id: number; author: string; date: Date; children: Paragraph[] }[] = [];
 let CM_IDS = new Map<string, number>();
+// Pola i zakładki: biblioteka wstawia znacznik, a po spakowaniu podmieniamy go na właściwy XML.
+type Mark = { kind: 'field'; instr: string; value: string } | { kind: 'bmStart'; name: string } | { kind: 'bmEnd'; name: string };
+let MARKS: Mark[] = [];
+let BM: ReturnType<typeof bookmarkEdges> = { start: new Map(), end: new Map() };
+const holder = (m: Mark, opts: Record<string, any> = {}) => new TextRun({ ...opts, break: undefined, text: `\uE001${MARKS.push(m) - 1}\uE001` } as any);
+
+function fillMarks(xml: string): string {
+  const ids = new Map<string, number>();
+  const idOf = (name: string) => ids.get(name) ?? ids.set(name, ids.size + 1).get(name)!;
+  return xml.replace(/<w:r>(<w:rPr\/>|<w:rPr>(?:(?!<\/w:rPr>)[\s\S])*<\/w:rPr>)?<w:t(?: [^>]*)?>\uE001(\d+)\uE001<\/w:t><\/w:r>/g, (_all, rPr = '', i) => {
+    const m = MARKS[Number(i)]!;
+    if (m.kind === 'bmStart') return `<w:bookmarkStart w:id="${idOf(m.name)}" w:name="${esc(m.name)}"/>`;
+    if (m.kind === 'bmEnd') return `<w:bookmarkEnd w:id="${idOf(m.name)}"/>`;
+    const r = (x: string) => `<w:r>${rPr}${x}</w:r>`;
+    return r('<w:fldChar w:fldCharType="begin"/>') + r(`<w:instrText xml:space="preserve"> ${esc(m.instr)} </w:instrText>`) + r('<w:fldChar w:fldCharType="separate"/>') +
+      r(`<w:t xml:space="preserve">${esc(m.value)}</w:t>`) + r('<w:fldChar w:fldCharType="end"/>');
+  });
+}
 
 function inline(nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | ImageRun | FootnoteReferenceRun)[] {
   const out: (TextRun | ExternalHyperlink | ImageRun | FootnoteReferenceRun | CommentRangeStart | CommentRangeEnd)[] = [];
@@ -80,7 +99,13 @@ function inline(nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | Ima
       return id;
     })()) : null;
     if (cid !== cur) { closeCm(); if (cid !== null) { out.push(new CommentRangeStart(cid)); cur = cid; } }
-    if (n.type === 'text') {
+    for (const name of BM.start.get(n) ?? []) out.push(holder({ kind: 'bmStart', name }));
+    if (n.type === 'seqField') {
+      const label = String(n.attrs?.label ?? 'Rysunek');
+      out.push(holder({ kind: 'field', instr: `SEQ ${/\s/.test(label) ? `"${label}"` : label} \\* ARABIC`, value: String(n.attrs?.n ?? 1) }, runOpts({ ...n, text: '' })));
+    } else if (n.type === 'xref') {
+      out.push(holder({ kind: 'field', instr: `REF ${n.attrs?.target} \\h`, value: String(n.attrs?.text ?? '') }, runOpts({ ...n, text: '' })));
+    } else if (n.type === 'text') {
       const link = n.marks?.find((m) => m.type === 'link');
       const parts = (n.text ?? '').split('\n');
       parts.forEach((part, idx) => {
@@ -109,6 +134,7 @@ function inline(nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | Ima
       if (img) out.push(img);
       else if (n.attrs?.alt) out.push(new TextRun({ text: `[${n.attrs.alt}]` }));
     }
+    for (const name of BM.end.get(n) ?? []) out.push(holder({ kind: 'bmEnd', name }));
   }
   closeCm();
   return out as any;
@@ -279,6 +305,7 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
   CONTENT_WIDTH_DXA = cmToTwip(contentCm(page));
   FN = {}; FN_N = 0; CM = []; CM_IDS = new Map();
   json = expandToc(json);
+  MARKS = []; BM = bookmarkEdges(json);
   const ctx: Ctx = { olCount: 0, numbering: [], inQuote: false };
   let children: Block[] = spaceTables((json.content ?? []).flatMap((n) => block(n, ctx)));
   if (!children.length) children = [new Paragraph({})];
@@ -339,5 +366,8 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
 
 export async function exportDocx(json: PMNode, title?: string, page?: PageSetup): Promise<Uint8Array> {
   const buf = await Packer.toArrayBuffer(buildDocx(json, title, page));
-  return new Uint8Array(buf);
+  if (!MARKS.length) return new Uint8Array(buf);
+  const zip = await JSZip.loadAsync(buf);
+  zip.file('word/document.xml', fillMarks(await zip.file('word/document.xml')!.async('string')));
+  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }

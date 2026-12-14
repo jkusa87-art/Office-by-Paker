@@ -124,7 +124,7 @@ export interface PMNode {
 /** Zamienia żywy spis treści na zwykłe akapity (formaty plików nie znają naszego węzła). */
 export function expandToc(json: PMNode): PMNode {
   const heads: { level: number; text: string }[] = [];
-  const text = (n: PMNode): string => (n.type === 'text' ? n.text ?? '' : (n.content ?? []).map(text).join(''));
+  const text = (n: PMNode): string => (n.type === 'text' ? n.text ?? '' : n.type === 'seqField' ? String(n.attrs?.n ?? 1) : n.type === 'xref' ? String(n.attrs?.text ?? '') : (n.content ?? []).map(text).join(''));
   const walk = (n: PMNode) => { if (n.type === 'heading' && text(n).trim()) heads.push({ level: Number(n.attrs?.level) || 1, text: text(n).trim() }); (n.content ?? []).forEach(walk); };
   walk(json);
   const caps: string[] = [];
@@ -144,4 +144,16 @@ export function expandToc(json: PMNode): PMNode {
     return [{ ...n, content: n.content.flatMap(fix) }];
   };
   return fix(json)[0];
+}
+
+/** Pierwszy i ostatni element każdej zakładki (mogą leżeć w różnych akapitach). */
+export function bookmarkEdges(json: PMNode): { start: Map<PMNode, string[]>; end: Map<PMNode, string[]> } {
+  const first = new Map<string, PMNode>(), last = new Map<string, PMNode>();
+  const walk = (n: PMNode) => {
+    for (const m of n.marks ?? []) if (m.type === 'bookmark' && m.attrs?.name) { if (!first.has(m.attrs.name)) first.set(m.attrs.name, n); last.set(m.attrs.name, n); }
+    (n.content ?? []).forEach(walk);
+  };
+  walk(json);
+  const by = (src: Map<string, PMNode>) => { const out = new Map<PMNode, string[]>(); for (const [name, n] of src) out.set(n, [...(out.get(n) ?? []), name]); return out; };
+  return { start: by(first), end: by(last) };
 }
