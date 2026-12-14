@@ -192,7 +192,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         if (cr?.color || s?.color) st.push(`color:${cr?.color ?? s?.color}`); if (cr?.bg || s?.bg) st.push(`background:${cr?.bg ?? s?.bg}`);
         if (s?.font) st.push(`font-family:'${s.font.replace(/'/g, '')}',Calibri,Carlito,Arial,sans-serif`);
         if (s?.size) st.push(`font-size:${s.size}pt`);
-        if (s?.bd) for (const [ch, side] of [['t', 'top'], ['b', 'bottom'], ['l', 'left'], ['r', 'right']] as const) if (s.bd.includes(ch)) st.push(`border-${side}:1px solid #111`);
+        if (s?.bd) for (const [ch, side] of [['t', 'top'], ['b', 'bottom'], ['l', 'left'], ['r', 'right']] as const) if (s.bd.includes(ch)) st.push(`border-${side}:${s.bw === 'thick' ? 3 : s.bw === 'medium' ? 2 : 1}px solid ${s.bc ?? '#111'}`);
         if (s?.va) st.push(`vertical-align:${s.va}`);
         if (s?.wrap) st.push('white-space:pre-wrap;word-break:break-word;line-height:1.15;padding:0 2px');
         if (sheet().rowH?.[r]) st.push(`height:${rht}px`);
@@ -608,6 +608,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       <label>Rozmiar (pt)<input id="fc-size" type="number" min="6" max="72" step="any" value="${cur.size ?? ''}" placeholder="bez zmian"></label></div>
       <div class="grid2"><label>Obramowanie<select id="fc-bd"><option value="">(bez zmian)</option><option value="all">Wszystkie krawędzie</option><option value="outer">Tylko zewnętrzne</option><option value="top">Góra</option><option value="bottom">Dół</option><option value="left">Lewa</option><option value="right">Prawa</option><option value="none">Brak obramowania</option></select></label>
       <label>Pozycja w pionie<select id="fc-va"><option value="">(bez zmian)</option><option value="top">Do góry</option><option value="middle">Środek</option><option value="bottom">Do dołu</option></select></label></div>
+      <div class="grid2"><label>Grubość linii<select id="fc-bw"><option value="">(bez zmian)</option><option value="thin">Cienka</option><option value="medium">Średnia</option><option value="thick">Gruba</option></select></label>
+      <label>Kolor linii<select id="fc-bc"><option value="">(bez zmian)</option><option value="#000000">Czarny</option><option value="#808080">Szary</option><option value="#c00000">Czerwony</option><option value="#2f855a">Zielony</option><option value="#2b6cb0">Niebieski</option></select></label></div>
       <div class="grid2"><label>Zawijanie tekstu<select id="fc-wrap"><option value="">(bez zmian)</option><option value="on">Włącz</option><option value="off">Wyłącz</option></select></label>
       <label>Kolor tła<select id="fc-bgc"><option value="">(bez zmian)</option><option value="none">Brak</option></select></label></div>
       <div class="row"><span class="spacer"></span><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">OK</button></div></form>`;
@@ -620,6 +622,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       e.preventDefault();
       const font = g<HTMLSelectElement>('fc-font').value, size = parseFloat(g<HTMLInputElement>('fc-size').value), bd = g<HTMLSelectElement>('fc-bd').value;
       const va = g<HTMLSelectElement>('fc-va').value as Style['va'] | '', wr = g<HTMLSelectElement>('fc-wrap').value, bgc = g<HTMLSelectElement>('fc-bgc').value;
+      const bw = g<HTMLSelectElement>('fc-bw').value, bc = g<HTMLSelectElement>('fc-bc').value;
       const { r1, r2, c1, c2 } = range();
       change(() => forEachSel((r, c) => {
         const cell = getCell(sheet(), r, c) ?? {};
@@ -630,6 +633,9 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         if (bd === 'none') delete s.bd; else if (bd === 'all') s.bd = 'tblr';
         else if (bd === 'outer') { if (r === r1) add('t'); if (r === r2) add('b'); if (c === c1) add('l'); if (c === c2) add('r'); }
         else if (bd === 'top' && r === r1) add('t'); else if (bd === 'bottom' && r === r2) add('b'); else if (bd === 'left' && c === c1) add('l'); else if (bd === 'right' && c === c2) add('r');
+        if (bw) s.bw = bw === 'thin' ? undefined : (bw as Style['bw']);
+        if (bc) s.bc = bc === '#000000' ? undefined : bc;
+        if (!s.bd) { delete s.bw; delete s.bc; }
         setCell(sheet(), r, c, { ...cell, s: Object.keys(s).length ? s : undefined });
       }));
       close();
