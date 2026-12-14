@@ -208,7 +208,13 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           out += href ? `<a href="${esc(href)}">${inner}</a>` : inner;
           break;
         }
-        case 'ins': case 'smartTag': case 'fldSimple': case 'sdtContent': case 'customXml':
+        case 'ins': case 'del': {
+          const attr = `data-id="t${esc(wattr(c, 'id') ?? '')}" data-author="${esc(wattr(c, 'author') ?? '')}" data-date="${esc(wattr(c, 'date') ?? '')}"`;
+          const inner = await inlineChildren(c, base, headLevel, link);
+          out += inner ? `<span data-${c.localName} ${attr}>${inner}</span>` : '';
+          break;
+        }
+        case 'smartTag': case 'fldSimple': case 'sdtContent': case 'customXml':
           out += await inlineChildren(c, base, headLevel, link); break;
         case 'sdt': { const sc = kid(c, 'sdtContent'); if (sc) out += await inlineChildren(sc, base, headLevel, link); break; }
         default: break; // del, bookmarkStart, proofErr, pPr itd. pomijamy
@@ -239,7 +245,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     }
     for (const c of flat) {
       switch (c.localName) {
-        case 't': buf += c.textContent ?? ''; break;
+        case 't': case 'delText': buf += c.textContent ?? ''; break;
         case 'tab': buf += '    '; break;
         case 'noBreakHyphen': buf += '-'; break;
         case 'footnoteReference': { flush(); out += `<sup data-footnote="${esc(footnotes.get(wattr(c, 'id') ?? '') ?? '')}"></sup>`; break; }

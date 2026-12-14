@@ -228,3 +228,8 @@ button { font: inherit; cursor: pointer; }
 .rule-list { max-height: 160px; overflow: auto; margin-bottom: 8px; } .rule-i { display:flex; align-items:center; gap:8px; padding:4px 0; border-bottom:1px solid var(--line); font-size:13px; } .rule-i .btn { margin-left:auto; padding:2px 8px; }
 .rule-i .sw { display:inline-block; padding:1px 8px; border:1px solid #ccc; border-radius:4px; }
 .grid3 { display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; align-items:end; } .modal input[type=color] { width:100%; height:32px; padding:2px; }
+.chg-ins { color:#1a7f37; text-decoration:underline; background:rgba(26,127,55,.08); }
+.chg-del { color:#c0392b; text-decoration:line-through; background:rgba(192,57,43,.08); }
+.chg-i.ins { border-left-color:#1a7f37; } .chg-i.del { border-left-color:#c0392b; }
+.tb.active { background:#dbeafe; }
+@media print { .chg-ins, .chg-del { background:none; } }

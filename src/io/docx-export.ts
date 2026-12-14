@@ -1,6 +1,6 @@
 // Eksport JSON-a ProseMirror -> DOCX (biblioteka `docx`, licencja MIT).
 import {
-  AlignmentType, BorderStyle, CommentRangeEnd, CommentRangeStart, CommentReference, Document, ExternalHyperlink, FootnoteReferenceRun, Footer, Header, HeadingLevel, ImageRun, LevelFormat,
+  AlignmentType, BorderStyle, CommentRangeEnd, CommentRangeStart, CommentReference, DeletedTextRun, InsertedTextRun, Document, ExternalHyperlink, FootnoteReferenceRun, Footer, Header, HeadingLevel, ImageRun, LevelFormat,
   PageNumber, PageOrientation, Packer, Paragraph, TabStopType, ShadingType, Table, TableCell, TableRow, TextRun, UnderlineType, WidthType,
 } from 'docx';
 import { PageSetup, defaultPage, contentCm, cmToTwip } from './page';
@@ -63,6 +63,7 @@ function runOpts(node: PMNode, extra: Record<string, any> = {}) {
 
 let FN: Record<number, { children: Paragraph[] }> = {};
 let FN_N = 0;
+let CHG_N = 1000;
 let CM: { id: number; author: string; date: Date; children: Paragraph[] }[] = [];
 let CM_IDS = new Map<string, number>();
 
@@ -89,7 +90,11 @@ function inline(nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | Ima
             children: [new TextRun({ ...opts, color: opts.color ?? '0563C1', underline: opts.underline ?? { type: UnderlineType.SINGLE } })],
           }));
         } else {
-          out.push(new TextRun(opts as any));
+          const ins = n.marks?.find((m) => m.type === 'insertion'), del = n.marks?.find((m) => m.type === 'deletion');
+          const chg = (m: any) => ({ id: ++CHG_N, author: String(m.attrs?.author || 'Autor'), date: String(m.attrs?.date || new Date().toISOString()) });
+          if (del) out.push(new DeletedTextRun({ ...opts, ...chg(del) } as any) as any);
+          else if (ins) out.push(new InsertedTextRun({ ...opts, ...chg(ins) } as any) as any);
+          else out.push(new TextRun(opts as any));
         }
       });
     } else if (n.type === 'footnote') {
