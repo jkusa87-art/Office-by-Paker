@@ -1,0 +1,64 @@
+import { Extension, type Editor } from '@tiptap/core';
+import { PARA_DATA, PARA_KEYS, ParaFmt, ParaKind, paraCss, paraDefaults } from '../io/para';
+
+const INDENT_STEP = 1.25; // cm
+
+export const ParaFormat = Extension.create({
+  name: 'paraFormat',
+  addGlobalAttributes() {
+    const attributes: Record<string, any> = {};
+    for (const k of PARA_KEYS) {
+      attributes[k] = {
+        default: null, keepOnSplit: true,
+        parseHTML: (el: HTMLElement) => {
+          const v = el.getAttribute(PARA_DATA[k]);
+          if (v == null || v === '') return null;
+          return k === 'lineHeight' ? v : isFinite(Number(v)) ? Number(v) : null;
+        },
+        renderHTML: (a: Record<string, any>) => (a[k] == null ? {} : { [PARA_DATA[k]]: String(a[k]), style: paraCss(k, a[k]) }),
+      };
+    }
+    return [{ types: ['paragraph', 'heading'], attributes }];
+  },
+  addKeyboardShortcuts() {
+    return {
+      'Mod-]': () => changeIndent(this.editor, 1),
+      'Mod-[': () => changeIndent(this.editor, -1),
+    };
+  },
+});
+
+/** Ustawia cechy wszystkich akapitów i nagłówków w zaznaczeniu. `fn` zwraca zmiany dla danego bloku. */
+export function setPara(editor: Editor, fn: (attrs: Record<string, any>) => ParaFmt): boolean {
+  return editor.commands.command(({ tr, state, dispatch }) => {
+    const { from, to } = state.selection;
+    state.doc.nodesBetween(from, to, (node, pos) => {
+      if (node.type.name !== 'paragraph' && node.type.name !== 'heading') return true;
+      if (dispatch) tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...fn(node.attrs) });
+      return false;
+    });
+    return true;
+  });
+}
+
+/** Cechy pierwszego akapitu w zaznaczeniu, z uzupełnionymi wartościami domyślnymi. */
+export function currentPara(editor: Editor): Required<{ [K in keyof ParaFmt]: NonNullable<ParaFmt[K]> }> {
+  const { $from } = editor.state.selection;
+  const node = $from.parent;
+  const kind: ParaKind = node.type.name === 'heading' ? (`h${node.attrs.level}` as ParaKind) : ((node.attrs.pstyle as ParaKind) ?? 'p');
+  const d = paraDefaults(kind);
+  for (const k of PARA_KEYS) if (node.attrs[k] != null) (d as any)[k] = node.attrs[k];
+  return d;
+}
+
+/** Zwiększa lub zmniejsza wcięcie; w listach przenosi punkt o poziom. */
+export function changeIndent(editor: Editor, dir: 1 | -1): boolean {
+  if (editor.isActive('listItem')) {
+    if (dir > 0) editor.commands.sinkListItem('listItem'); else editor.commands.liftListItem('listItem');
+    return true;
+  }
+  return setPara(editor, (a) => {
+    const v = Math.min(12, Math.max(0, Math.round(((a.indentLeft ?? 0) + dir * INDENT_STEP) * 100) / 100));
+    return { indentLeft: v || null };
+  });
+}

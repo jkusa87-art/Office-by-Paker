@@ -8,6 +8,7 @@ import { FindExtension } from './find';
 import Superscript from '@tiptap/extension-superscript';
 import Subscript from '@tiptap/extension-subscript';
 import { Footnote, Toc, Lof, Comment, PageBreak, ParaStyle } from './nodes';
+import { ParaFormat } from './paragraph';
 import { AutoCorrect } from './autocorrect';
 import { Deletion, Insertion, TrackChanges } from './track';
 
@@ -28,6 +29,7 @@ export function createExtensions() {
     Comment,
     PageBreak,
     ParaStyle,
+    ParaFormat,
     AutoCorrect,
     Insertion,
     Deletion,

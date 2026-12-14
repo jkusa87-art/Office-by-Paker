@@ -10,6 +10,8 @@ import { mdToHtml } from '../ai/core';
 import { mountFindBar } from '../findbar';
 import { mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { insertPageBreak } from './nodes';
+import { changeIndent, currentPara, setPara } from './paragraph';
+import { PARA_KEYS, ParaFmt, parseLine } from '../io/para';
 import { TEMPLATES } from './templates';
 import { toggleAutoCorrect } from './autocorrect';
 import { writerFindAdapter } from './find';
@@ -20,6 +22,7 @@ const DRAFT_KEY = 'obp.writer.draft.v1';
 const FONTS = ['Calibri', 'Arial', 'Cambria', 'Courier New', 'Georgia', 'Tahoma', 'Times New Roman', 'Verdana'];
 const SIZES = ['8', '9', '10', '11', '12', '14', '16', '18', '20', '24', '28', '32', '36', '48', '72'];
 const DEFAULT_SIZE = '11';
+const SPACINGS = ['1', '1.15', '1.5', '2', '2.5', '3'];
 
 const btn = (id: string, label: string, title: string, cls = '') =>
   `<button class="tb ${cls}" id="${id}" title="${title}" type="button">${label}</button>`;
@@ -62,6 +65,8 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       <label class="tb colorbtn hl" title="Zakreślenie">▇<input type="color" id="hilite" value="#ffff00"></label>
       <span class="sep"></span>
       ${btn('al-left', '≡', 'Do lewej')}${btn('al-center', '☰', 'Wyśrodkuj')}${btn('al-right', '≣', 'Do prawej')}${btn('al-justify', '▤', 'Wyjustuj')}
+      <select id="lh" class="narrow" title="Interlinia"><option value="">↕ auto</option>${SPACINGS.map((v) => `<option value="${v}">↕ ${v.replace('.', ',')}</option>`).join('')}</select>
+      ${btn('outdent', '⇤', 'Zmniejsz wcięcie (Ctrl+[)')}${btn('indent', '⇥', 'Zwiększ wcięcie (Ctrl+])')}${btn('para', '¶', 'Akapit: odstępy, interlinia, wcięcia…')}
       <span class="sep"></span>
       ${btn('ul', '• —', 'Lista punktowana')}${btn('ol', '1. —', 'Lista numerowana')}${btn('quote', '❝', 'Cytat')}
       <span class="sep"></span>
@@ -331,6 +336,41 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   on('al-center', () => editor.chain().setTextAlign('center').run());
   on('al-right', () => editor.chain().setTextAlign('right').run());
   on('al-justify', () => editor.chain().setTextAlign('justify').run());
+  on('indent', () => changeIndent(editor, 1));
+  on('outdent', () => changeIndent(editor, -1));
+  $<HTMLSelectElement>('lh').addEventListener('change', (e) => {
+    const v = (e.target as HTMLSelectElement).value;
+    setPara(editor, () => ({ lineHeight: v || null }));
+    editor.view.focus();
+  });
+  const syncLh = () => { const v = String(editor.state.selection.$from.parent.attrs.lineHeight ?? ''); $<HTMLSelectElement>('lh').value = SPACINGS.includes(v) ? v : ''; };
+  editor.on('selectionUpdate', syncLh); editor.on('update', syncLh);
+  const paraDialog = async () => {
+    const c = currentPara(editor);
+    const pl = (v: number) => String(v).replace('.', ',');
+    const r = await dialog(root, 'Akapit', [
+      { label: 'Odstęp przed (pt)', value: pl(c.spaceBefore) }, { label: 'Odstęp po (pt)', value: pl(c.spaceAfter) },
+      { label: 'Interlinia (np. 1,5 · 14pt dokładnie · min14pt)', value: c.lineHeight.replace('.', ',') },
+      { label: 'Wcięcie z lewej (cm)', value: pl(c.indentLeft) }, { label: 'Wcięcie z prawej (cm)', value: pl(c.indentRight) },
+      { label: 'Pierwszy wiersz (cm, ujemne = wysunięcie)', value: pl(c.indentFirst) },
+    ]);
+    if (!r) return;
+    const before = [c.spaceBefore, c.spaceAfter, c.lineHeight, c.indentLeft, c.indentRight, c.indentFirst];
+    const limits: [number, number][] = [[0, 300], [0, 300], [0, 0], [0, 15], [0, 15], [-10, 15]];
+    const change: ParaFmt = {};
+    for (let i = 0; i < PARA_KEYS.length; i++) {
+      const k = PARA_KEYS[i];
+      const raw = r[i].trim().replace(',', '.').replace(/\s+/g, '');
+      if (raw === String(before[i]).replace(',', '.')) continue; // bez zmian – nie nadpisujemy
+      if (!raw) { change[k] = null; continue; }
+      if (k === 'lineHeight') { if (parseLine(raw)) change[k] = raw; else toast(root, `Nieprawidłowa interlinia: ${r[i]}`); continue; }
+      const n = Number(raw);
+      if (isFinite(n)) (change as any)[k] = Math.min(limits[i][1], Math.max(limits[i][0], n));
+    }
+    if (Object.keys(change).length) setPara(editor, () => change);
+    editor.view.focus();
+  };
+  on('para', () => void paraDialog());
   on('ul', () => editor.chain().toggleBulletList().run());
   on('ol', () => editor.chain().toggleOrderedList().run());
   on('quote', () => editor.chain().toggleBlockquote().run());
@@ -440,6 +480,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       item('Pogrubienie', press('bold'), 'Ctrl+B', mark('bold')), item('Pochylenie', press('italic'), 'Ctrl+I', mark('italic')), item('Podkreślenie', press('underline'), 'Ctrl+U', mark('underline')),
       item('Przekreślenie', press('strike'), '', mark('strike')), item('Indeks górny', press('sup'), 'Ctrl+.', mark('superscript')), item('Indeks dolny', press('sub'), 'Ctrl+,', mark('subscript')), '-',
       item('Wyrównaj do lewej', press('al-left')), item('Wyśrodkuj', press('al-center')), item('Wyrównaj do prawej', press('al-right')), item('Wyjustuj', press('al-justify')), '-',
+      item('Akapit…', press('para')), item('Zwiększ wcięcie', press('indent'), 'Ctrl+]'), item('Zmniejsz wcięcie', press('outdent'), 'Ctrl+['), '-',
       item('Lista punktowana', press('ul'), '', mark('bulletList')), item('Lista numerowana', press('ol'), '', mark('orderedList')), '-',
       item('Wyczyść formatowanie', press('clear')),
     ]],

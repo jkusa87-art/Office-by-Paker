@@ -4,6 +4,7 @@ import { PageBreak,
   PageNumber, PageOrientation, Packer, Paragraph, TabStopType, ShadingType, Table, TableCell, TableRow, TextRun, UnderlineType, WidthType,
 } from 'docx';
 import { PageSetup, defaultPage, contentCm, cmToTwip } from './page';
+import { parseLine } from './para';
 import { expandToc, PMNode, colorToHex, dataUriToBytes, imageSize, sizeToPt } from './util';
 
 type Block = Paragraph | Table;
@@ -132,7 +133,23 @@ function paragraph(node: PMNode, ctx: Ctx, extra: Record<string, any> = {}): Par
   if (ctx.inQuote && !base.style) base.style = 'Quote';
   if (node.attrs?.pstyle === 'title') base.style = 'Title';
   if (node.attrs?.pstyle === 'subtitle') base.style = 'Subtitle';
+  Object.assign(base, paraProps(node.attrs, !base.numbering));
   return new Paragraph(base as any);
+}
+
+/** Odstępy, interlinia i wcięcia zapisane bezpośrednio w akapicie (w listach wcięcie daje numeracja). */
+function paraProps(a: Record<string, any> | undefined, withIndent: boolean): Record<string, any> {
+  const spacing: Record<string, any> = {}, indent: Record<string, any> = {};
+  if (a?.spaceBefore != null) spacing.before = Math.round(a.spaceBefore * 20);
+  if (a?.spaceAfter != null) spacing.after = Math.round(a.spaceAfter * 20);
+  const l = a?.lineHeight ? parseLine(String(a.lineHeight)) : null;
+  if (l) { spacing.line = Math.round(l.n * (l.mode === 'auto' ? 240 : 20)); spacing.lineRule = l.mode; }
+  if (withIndent) {
+    if (a?.indentLeft != null) indent.left = cmToTwip(a.indentLeft);
+    if (a?.indentRight != null) indent.right = cmToTwip(a.indentRight);
+    if (a?.indentFirst != null) { if (a.indentFirst < 0) indent.hanging = cmToTwip(-a.indentFirst); else indent.firstLine = cmToTwip(a.indentFirst); }
+  }
+  return { ...(Object.keys(spacing).length ? { spacing } : {}), ...(Object.keys(indent).length ? { indent } : {}) };
 }
 
 function listBlocks(node: PMNode, ctx: Ctx, level: number, ref: string | null): Block[] {
@@ -286,7 +303,7 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
     numbering: { config: [bullets, ...ctx.numbering] },
     styles: {
       default: {
-        document: { run: { font: 'Calibri', size: 22 }, paragraph: { spacing: { after: 120, line: 276 } } },
+        document: { run: { font: 'Calibri', size: 22 }, paragraph: { spacing: { after: 120, line: 276, lineRule: 'auto' } } },
         title: { run: { size: 52, bold: true }, paragraph: { spacing: { after: 160 } } },
       },
       paragraphStyles: [
