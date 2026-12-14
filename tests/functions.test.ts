@@ -123,3 +123,9 @@ describe('tablice w plikach', () => {
     expect([0, 1, 2].map((r) => ev.value(0, r, 2))).toEqual([1, 2, 3]);
   });
 });
+
+describe('notatki komórek', () => {
+  const mk = () => { const wb = newWorkbook(); setCell(wb.sheets[0], 1, 1, { v: 5, note: 'Uwaga\nlinia 2' }); setCell(wb.sheets[0], 3, 0, { note: 'sama notatka' }); return wb; };
+  it('XLSX', async () => { const wb = await importXlsx(await exportXlsx(mk())); expect(wb.sheets[0].cells['1,1'].note).toBe('Uwaga\nlinia 2'); expect(wb.sheets[0].cells['3,0'].note).toBe('sama notatka'); expect(wb.sheets[0].cells['1,1'].v).toBe(5); });
+  it('ODS', async () => { const wb = await importOds(await exportOds(mk())); expect(wb.sheets[0].cells['1,1'].note).toBe('Uwaga\nlinia 2'); expect(wb.sheets[0].cells['3,0'].note).toBe('sama notatka'); expect(wb.sheets[0].cells['1,1'].v).toBe(5); });
+});

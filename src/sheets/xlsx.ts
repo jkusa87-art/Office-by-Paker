@@ -132,6 +132,21 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     }
     const sharedF = new Map<string, { f: string; r: number; c: number }>();
     const arrayRefs: string[] = [];
+    // notatki (comments)
+    const cmts = new Map<string, string>();
+    try {
+      const dir = target.slice(0, target.lastIndexOf('/') + 1), base = target.slice(target.lastIndexOf('/') + 1);
+      const rx = await read(`${dir}_rels/${base}.rels`);
+      if (rx) for (const rel of Array.from(parse(rx).getElementsByTagName('Relationship'))) {
+        if (!(rel.getAttribute('Type') ?? '').endsWith('/comments')) continue;
+        let t = rel.getAttribute('Target') ?? ''; t = t.startsWith('/') ? t.slice(1) : (dir + t).split('/').reduce<string[]>((a, p) => { if (p === '..') a.pop(); else if (p !== '.') a.push(p); return a; }, []).join('/');
+        const cx = await read(t); if (!cx) continue;
+        for (const cm of Array.from(parse(cx).getElementsByTagNameNS(S_NS, 'comment'))) {
+          const txt = Array.from(cm.getElementsByTagNameNS(S_NS, 't')).map((z) => z.textContent ?? '').join('').trim();
+          if (txt) cmts.set(cm.getAttribute('ref') ?? '', txt);
+        }
+      }
+    } catch { /* notatki opcjonalne */ }
     for (const cEl of Array.from(doc.getElementsByTagNameNS(S_NS, 'c'))) {
       const a = parseAddr(cEl.getAttribute('r') ?? '');
       if (!a) continue;
@@ -162,6 +177,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       }
       if (cell.v !== undefined || cell.f !== undefined || cell.s) sh.cells[key(a.r, a.c)] = cell;
     }
+    for (const [ref, txt] of cmts) { const a = parseAddr(ref); if (!a) continue; const k = key(a.r, a.c); (sh.cells[k] ??= {}).note = txt; }
     // zbuforowane wartości rozlanej tablicy usuwamy – silnik rozleje je sam
     for (const ref of arrayRefs) {
       const [p, q] = ref.split(':').map((z) => parseAddr(z)); if (!p || !q) continue;
@@ -297,8 +313,23 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
     wb.sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('') +
     `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>${chartCt.join('')}</Types>`;
 
+  const ctExtra: string[] = []; let needVml = false;
   const zip = chartZip;
-  zip.file('[Content_Types].xml', ct);
+  for (let si = 0; si < wb.sheets.length; si++) {
+    const notes = Object.entries(wb.sheets[si].cells).filter(([, c]) => c.note).map(([k, c]) => { const [r, cc] = k.split(',').map(Number); return { r, c: cc, ref: addr(r, cc), t: c.note! }; });
+    if (!notes.length) continue;
+    const n1 = si + 1;
+    zip.file(`xl/comments${n1}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><comments xmlns="${S_NS}"><authors><author>Paker</author></authors><commentList>${notes.map((n) => `<comment ref="${n.ref}" authorId="0"><text><r><t xml:space="preserve">${esc(n.t)}</t></r></text></comment>`).join('')}</commentList></comments>`);
+    zip.file(`xl/drawings/vmlDrawing${n1}.vml`, `<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="${n1}"/></o:shapelayout><v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>${notes.map((n, i) => `<v:shape id="_x0000_s${n1 * 1000 + i + 1}" type="#_x0000_t202" style="position:absolute;margin-left:80pt;margin-top:2pt;width:140pt;height:60pt;z-index:${i + 1};visibility:hidden" fillcolor="#ffffe1" o:insetmode="auto"><v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/><v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>${n.c + 1}, 15, ${n.r}, 2, ${n.c + 3}, 15, ${n.r + 3}, 16</x:Anchor><x:AutoFill>False</x:AutoFill><x:Row>${n.r}</x:Row><x:Column>${n.c}</x:Column></x:ClientData></v:shape>`).join('')}</xml>`);
+    const relPath = `xl/worksheets/_rels/sheet${n1}.xml.rels`;
+    const add = `<Relationship Id="rId90" Type="${R_NS}/comments" Target="../comments${n1}.xml"/><Relationship Id="rId91" Type="${R_NS}/vmlDrawing" Target="../drawings/vmlDrawing${n1}.vml"/>`;
+    const ex = await zip.file(relPath)?.async('string');
+    zip.file(relPath, ex ? ex.replace('</Relationships>', add + '</Relationships>') : `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${add}</Relationships>`);
+    sheetXmls[si] = sheetXmls[si].replace('</worksheet>', '<legacyDrawing r:id="rId91"/></worksheet>');
+    ctExtra.push(`<Override PartName="/xl/comments${n1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"/>`);
+    needVml = true;
+  }
+  zip.file('[Content_Types].xml', ct.replace('<Default Extension="xml"', (needVml ? '<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>' : '') + '<Default Extension="xml"').replace('</Types>', ctExtra.join('') + '</Types>'));
   zip.file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R_NS}/officeDocument" Target="xl/workbook.xml"/></Relationships>`);
   zip.file('xl/workbook.xml', wbXml);
   zip.file('xl/_rels/workbook.xml.rels', wbRels);

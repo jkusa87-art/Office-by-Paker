@@ -65,6 +65,7 @@ button { font: inherit; cursor: pointer; }
 .modal input { padding:8px 10px; border:1px solid var(--line); border-radius:8px; font:inherit; color:var(--ink); } .modal .row { display:flex; justify-content:flex-end; gap:8px; }
 
 @media (max-width: 860px) { .sheet { padding:28px 18px; min-height:80vh; } .topbar { flex-wrap:wrap; } .doc-title { min-width:120px; flex:1; } }
+td.c.hasnote { position:relative; } td.c.hasnote::after { content:''; position:absolute; top:0; right:0; border-style:solid; border-width:0 8px 8px 0; border-color:transparent #e53e3e transparent transparent; }
 @media print {
   html, body, #app, .writer, .canvas { height:auto !important; overflow:visible !important; background:#fff !important; }
   .topbar, .toolbar, .statusbar, .toast { display:none !important; }
