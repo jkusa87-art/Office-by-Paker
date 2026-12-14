@@ -103,6 +103,9 @@ function inline(nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | Ima
     if (n.type === 'seqField') {
       const label = String(n.attrs?.label ?? 'Rysunek');
       out.push(holder({ kind: 'field', instr: `SEQ ${/\s/.test(label) ? `"${label}"` : label} \\* ARABIC`, value: String(n.attrs?.n ?? 1) }, runOpts({ ...n, text: '' })));
+    } else if (n.type === 'mergeField') {
+      const f = String(n.attrs?.name ?? '');
+      out.push(holder({ kind: 'field', instr: `MERGEFIELD ${/\s/.test(f) ? `"${f}"` : f}`, value: `«${f}»` }, runOpts({ ...n, text: '' })));
     } else if (n.type === 'xref') {
       out.push(holder({ kind: 'field', instr: `REF ${n.attrs?.target} \\h`, value: String(n.attrs?.text ?? '') }, runOpts({ ...n, text: '' })));
     } else if (n.type === 'text') {
@@ -307,7 +310,11 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
   json = expandToc(json);
   MARKS = []; BM = bookmarkEdges(json);
   const ctx: Ctx = { olCount: 0, numbering: [], inQuote: false };
-  let children: Block[] = spaceTables((json.content ?? []).flatMap((n) => block(n, ctx)));
+  // strona tytułowa przy kilku kolumnach to osobna, jednokolumnowa sekcja
+  const all = json.content ?? [];
+  const cut = page.cols > 1 ? all.findIndex((n) => n.type === 'pageBreak' && n.attrs?.title) : -1;
+  const titleChildren: Block[] = cut > 0 ? spaceTables(all.slice(0, cut).flatMap((n) => block(n, ctx))) : [];
+  let children: Block[] = spaceTables((cut > 0 ? all.slice(cut + 1) : all).flatMap((n) => block(n, ctx)));
   if (!children.length) children = [new Paragraph({})];
   const bullets = {
     reference: 'bullets',
@@ -321,7 +328,7 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
     run: { size, bold: true, font: 'Calibri' },
     paragraph: { spacing: { before, after: 120 }, keepNext: true, outlineLevel: n - 1 },
   });
-  return new Document({
+  const doc = (sections: any[]) => new Document({
     creator: 'Office by Paker',
     ...(page.diffEven ? { evenAndOddHeaderAndFooters: true } : {}),
     title,
@@ -339,7 +346,9 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
           paragraph: { indent: { left: 720 }, border: { left: { style: BorderStyle.SINGLE, size: 12, color: 'AAAAAA', space: 8 } } } },
         heading(1, 40, 360), heading(2, 32), heading(3, 28), heading(4, 24), heading(5, 22), heading(6, 22)],
     },
-    sections: [
+    sections,
+  });
+  const main: any =
       {
         properties: {
           ...(page.diffFirst ? { titlePage: true } : {}),
@@ -347,8 +356,9 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
             size: { width: cmToTwip(page.w), height: cmToTwip(page.h), orientation: page.landscape ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT },
             margin: { top: cmToTwip(page.mt), bottom: cmToTwip(page.mb), left: cmToTwip(page.ml), right: cmToTwip(page.mr), header: 709, footer: 709 },
           },
+          ...(page.cols > 1 ? { column: { count: page.cols, space: cmToTwip(page.colGap), equalWidth: true } } : {}),
         },
-        ...((page.header || page.num === 'header-right' || page.diffFirst || page.diffEven) ? { headers: {
+        ...((page.header || page.num === 'header-right' || page.diffFirst || page.diffEven || page.watermark) ? { headers: {
           default: new Header({ children: [hfParagraph(page.header, page.num === 'header-right', page.num === 'header-right', CONTENT_WIDTH_DXA)] }),
           ...(page.diffEven ? { even: new Header({ children: [hfParagraph(page.headerEven, page.num === 'header-right', page.num === 'header-right', CONTENT_WIDTH_DXA)] }) } : {}),
           ...(page.diffFirst ? { first: new Header({ children: [hfParagraph(page.headerFirst, false, false, CONTENT_WIDTH_DXA)] }) } : {}),
@@ -359,15 +369,39 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
           ...(page.diffFirst ? { first: new Footer({ children: [hfParagraph(page.footerFirst, false, false, CONTENT_WIDTH_DXA)] }) } : {}),
         } } : {}),
         children,
-      },
-    ],
-  });
+      };
+  if (!titleChildren.length) return doc([main]);
+  const { column, titlePage, ...rest } = main.properties;
+  const noFirst = (h?: Record<string, unknown>) => (h ? Object.fromEntries(Object.entries(h).filter(([k]) => k !== 'first')) : undefined);
+  return doc([
+    { ...main, properties: { ...rest, ...(titlePage ? { titlePage } : {}) }, children: titleChildren },
+    { properties: { ...rest, column, type: 'nextPage' }, headers: noFirst(main.headers), footers: noFirst(main.footers), children },
+  ]);
+}
+
+const watermarkRun = (text: string, i: number) =>
+  `<w:r><w:pict><v:shapetype id="_x0000_t136" coordsize="21600,21600" o:spt="136" adj="10800" path="m@7,l@8,m@5,21600l@6,21600e"><v:path textpathok="t"/><v:textpath on="t" fitshape="t"/></v:shapetype>` +
+  `<v:shape id="PowerPlusWaterMarkObject${i}" o:spid="_x0000_s${2049 + i}" type="#_x0000_t136" style="position:absolute;margin-left:0;margin-top:0;width:460pt;height:115pt;rotation:315;z-index:-251655168;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin" o:allowincell="f" fillcolor="silver" stroked="f"><v:fill opacity=".5"/>` +
+  `<v:textpath style="font-family:&quot;Calibri&quot;;font-size:1pt" string="${esc(text)}"/></v:shape></w:pict></w:r>`;
+
+/** Znak wodny trafia do każdego nagłówka (tak zapisuje go Word). */
+async function addWatermark(zip: JSZip, text: string) {
+  let i = 0;
+  for (const name of Object.keys(zip.files).filter((f) => /^word\/header\d*\.xml$/.test(f))) {
+    let xml = await zip.file(name)!.async('string');
+    if (!/xmlns:v=/.test(xml)) xml = xml.replace('<w:hdr ', '<w:hdr xmlns:v="urn:schemas-microsoft-com:vml" ');
+    if (!/xmlns:o=/.test(xml)) xml = xml.replace('<w:hdr ', '<w:hdr xmlns:o="urn:schemas-microsoft-com:office:office" ');
+    const run = watermarkRun(text, ++i);
+    xml = xml.replace(/<w:p(\s[^>]*)?\/>/, '<w:p$1></w:p>').replace(/(<w:p(?:\s[^>]*)?>)(<w:pPr\/>|<w:pPr>[\s\S]*?<\/w:pPr>)?/, (_m, p, pr = '') => p + pr + run);
+    zip.file(name, xml);
+  }
 }
 
 export async function exportDocx(json: PMNode, title?: string, page?: PageSetup): Promise<Uint8Array> {
   const buf = await Packer.toArrayBuffer(buildDocx(json, title, page));
-  if (!MARKS.length) return new Uint8Array(buf);
+  if (!MARKS.length && !page?.watermark) return new Uint8Array(buf);
   const zip = await JSZip.loadAsync(buf);
-  zip.file('word/document.xml', fillMarks(await zip.file('word/document.xml')!.async('string')));
+  if (MARKS.length) zip.file('word/document.xml', fillMarks(await zip.file('word/document.xml')!.async('string')));
+  if (page?.watermark) await addWatermark(zip, page.watermark);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }

@@ -178,6 +178,11 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
         seg = `<text:sequence text:ref-name="ref${esc(label)}${v - 1}" text:name="${esc(label)}" text:formula="ooow:${esc(label)}+1" style:num-format="1">${v}</text:sequence>`;
       } else seg = `<text:bookmark-ref text:reference-format="text" text:ref-name="${esc(String(n.attrs?.target))}">${spaces(String(n.attrs?.text ?? ''))}</text:bookmark-ref>`;
       out += style ? `<text:span text:style-name="${style}">${seg}</text:span>` : seg;
+    } else if (n.type === 'mergeField') {
+      const { style } = ctx.textStyle(n.marks ?? []);
+      const f = esc(String(n.attrs?.name ?? ''));
+      const seg = `<text:database-display text:database-name="" text:table-name="dane" text:table-type="table" text:column-name="${f}">«${f}»</text:database-display>`;
+      out += style ? `<text:span text:style-name="${style}">${seg}</text:span>` : seg;
     } else if (n.type === 'text') {
       const { style, link } = ctx.textStyle(n.marks ?? []);
       let seg = spaces(n.text ?? '');
@@ -298,6 +303,24 @@ const listLevels = (kind: 'bullet' | 'number') =>
     return `<text:list-level-style-number text:level="${lvl}" style:num-suffix="." style:num-format="${fmt}">${props}</text:list-level-style-number>`;
   }).join('');
 
+// znak wodny: kształt z tekstem (jak „Format → Znak wodny” w LibreOffice), obrócony o 45° na środku strony
+function odtWatermark(pg: PageSetup): string {
+  if (!pg.watermark) return '';
+  const w = 16, h = 4, a = Math.PI / 4;
+  const cx = (pageW(pg) - pg.ml - pg.mr) / 2, cy = (pageH(pg) - pg.mt - pg.mb) / 2;
+  const x = cx - (w / 2) * Math.cos(a) - (h / 2) * Math.sin(a), y = cy + (w / 2) * Math.sin(a) - (h / 2) * Math.cos(a);
+  return `<draw:custom-shape text:anchor-type="paragraph" draw:z-index="0" draw:name="PowerPlusWaterMarkObject" draw:style-name="obpWM" svg:width="${w}cm" svg:height="${h}cm" draw:transform="rotate (${a.toFixed(6)}) translate (${x.toFixed(3)}cm ${y.toFixed(3)}cm)">` +
+    `<text:p>${esc(pg.watermark)}</text:p><draw:enhanced-geometry svg:viewBox="0 0 21600 21600" draw:text-path="true" draw:type="fontwork-plain-text" draw:text-path-mode="shape" draw:text-path-scale="path" draw:text-path-same-letter-heights="false" draw:text-areas="0 0 21600 21600" draw:modifiers="10800" draw:enhanced-path="M 0 0 L 21600 0 N M 0 21600 L 21600 21600 N"/></draw:custom-shape>`;
+}
+
+/** Wstawia znak wodny do pierwszego akapitu każdego nagłówka (tworząc nagłówek, gdy go brak). */
+function withWatermark(xml: string, pg: PageSetup, tag: string): string {
+  const wm = odtWatermark(pg);
+  if (!wm) return xml;
+  if (!xml) return `<style:${tag}><text:p text:style-name="HFCenter">${wm}</text:p></style:${tag}>`;
+  return xml.replace(/<text:p([^>]*?)\/>/, `<text:p$1>${wm}</text:p>`).replace(new RegExp(`(<style:${tag}><text:p[^>]*>)(?!<draw:)`), `$1${wm}`);
+}
+
 function odtHf(pg: PageSetup, kind: 'header' | 'footer', even = false): string {
   const text = even ? (kind === 'header' ? pg.headerEven : pg.footerEven) : kind === 'header' ? pg.header : pg.footer;
   const numHere = kind === 'header' ? pg.num === 'header-right' : (pg.num === 'footer-center' || pg.num === 'footer-right');
@@ -336,9 +359,11 @@ const STYLES_XML = (pg: PageSetup): string => {
     `<style:style style:name="Horizontal_20_Line" style:display-name="Horizontal Line" style:family="paragraph" style:parent-style-name="Standard" style:class="html"><style:paragraph-properties fo:margin-top="0cm" fo:margin-bottom="0.2cm" fo:border-bottom="0.5pt solid #999999" fo:padding="0cm"/></style:style>` +
     `<style:style style:name="Table_20_Heading" style:display-name="Table Heading" style:family="paragraph" style:parent-style-name="Standard" style:class="extra"><style:text-properties fo:font-weight="bold"/></style:style>` +
     `</office:styles>` +
-    `<office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="${pageW(pg)}cm" fo:page-height="${pageH(pg)}cm" style:print-orientation="${pg.landscape ? 'landscape' : 'portrait'}" fo:margin-top="${pg.mt}cm" fo:margin-bottom="${pg.mb}cm" fo:margin-left="${pg.ml}cm" fo:margin-right="${pg.mr}cm"/>` +
+    `<office:automatic-styles>` +
+    (pg.watermark ? `<style:style style:name="obpWM" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="solid" draw:fill-color="#c0c0c0" draw:opacity="50%" draw:auto-grow-height="false" draw:auto-grow-width="false" fo:min-width="16cm" fo:min-height="4cm" style:wrap="run-through" style:run-through="background" style:number-wrapped-paragraphs="no-limit" style:vertical-pos="middle" style:vertical-rel="page-content" style:horizontal-pos="center" style:horizontal-rel="page-content"/></style:style>` : '') +
+    `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="${pageW(pg)}cm" fo:page-height="${pageH(pg)}cm" style:print-orientation="${pg.landscape ? 'landscape' : 'portrait'}" fo:margin-top="${pg.mt}cm" fo:margin-bottom="${pg.mb}cm" fo:margin-left="${pg.ml}cm" fo:margin-right="${pg.mr}cm">${pg.cols > 1 ? `<style:columns fo:column-count="${pg.cols}" fo:column-gap="${pg.colGap}cm"/>` : ''}</style:page-layout-properties>` +
     `<style:header-style><style:header-footer-properties fo:min-height="0cm" fo:margin-bottom="0.3cm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="0cm" fo:margin-top="0.3cm"/></style:footer-style></style:page-layout></office:automatic-styles>` +
-    `<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1">${odtHf(pg, 'header')}${pg.diffEven ? odtHf(pg, 'header', true) || '<style:header-left><text:p text:style-name="HFCenter"/></style:header-left>' : ''}${odtFirst(pg, 'header')}${odtHf(pg, 'footer')}${pg.diffEven ? odtHf(pg, 'footer', true) || '<style:footer-left><text:p text:style-name="HFCenter"/></style:footer-left>' : ''}${odtFirst(pg, 'footer')}</style:master-page></office:master-styles>` +
+    `<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1">${withWatermark(odtHf(pg, 'header'), pg, 'header')}${pg.diffEven ? withWatermark(odtHf(pg, 'header', true) || '<style:header-left><text:p text:style-name="HFCenter"/></style:header-left>', pg, 'header-left') : ''}${pg.diffFirst ? withWatermark(odtFirst(pg, 'header'), pg, 'header-first') : ''}${odtHf(pg, 'footer')}${pg.diffEven ? odtHf(pg, 'footer', true) || '<style:footer-left><text:p text:style-name="HFCenter"/></style:footer-left>' : ''}${odtFirst(pg, 'footer')}</style:master-page></office:master-styles>` +
     `</office:document-styles>`
   );
 };
@@ -347,7 +372,12 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
   PAGE_CONTENT_CM = contentCm(page); FN_N = 0; json = expandToc(json);
   const ctx = new Ctx();
   ctx.bm = bookmarkEdges(json);
-  const bodyXml = (json.content ?? []).map((n) => block(n, ctx)).join('') || '<text:p text:style-name="Standard"/>';
+  // strona tytułowa przy kilku kolumnach: kolumny dostaje tylko sekcja z treścią, nie cała strona
+  const all = json.content ?? [];
+  const cut = page.cols > 1 ? all.findIndex((n) => n.type === 'pageBreak' && n.attrs?.title) : -1;
+  const xml = (list: PMNode[]) => list.map((n) => block(n, ctx)).join('');
+  const bodyXml = (cut > 0 ? `${xml(all.slice(0, cut + 1))}<text:section text:style-name="obpCols" text:name="Treść">${xml(all.slice(cut + 1)) || '<text:p text:style-name="Standard"/>'}</text:section>` : xml(all)) || '<text:p text:style-name="Standard"/>';
+  const colsStyle = cut > 0 ? `<style:style style:name="obpCols" style:family="section"><style:section-properties><style:columns fo:column-count="${page.cols}" fo:column-gap="${page.colGap}cm"/></style:section-properties></style:style>` : '';
   const content =
     `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${NS} office:version="1.3">` +
     `<office:font-face-decls/>` +
@@ -358,7 +388,7 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
     `<style:style style:name="fr1" style:family="graphic"><style:graphic-properties style:vertical-pos="top" style:vertical-rel="baseline" style:horizontal-pos="center" style:horizontal-rel="paragraph" fo:padding="0cm" fo:border="none"/></style:style>` +
     `<text:list-style style:name="L1">${listLevels('bullet')}</text:list-style>` +
     `<text:list-style style:name="L2">${listLevels('number')}</text:list-style>` +
-    `</office:automatic-styles>` +
+    `${colsStyle}</office:automatic-styles>` +
     `<office:body><office:text>${ctx.regions.length ? `<text:tracked-changes text:track-changes="false">${ctx.regions.join('')}</text:tracked-changes>` : ''}${ctx.sequences.size ? `<text:sequence-decls>${[...ctx.sequences].map((s) => `<text:sequence-decl text:display-outline-level="0" text:name="${esc(s)}"/>`).join('')}</text:sequence-decls>` : ''}${bodyXml}</office:text></office:body></office:document-content>`;
 
   const manifest =
@@ -380,7 +410,7 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
   zip.file('mimetype', 'application/vnd.oasis.opendocument.text', { compression: 'STORE' }); // musi być pierwszy i nieskompresowany
   zip.file('META-INF/manifest.xml', manifest);
   zip.file('content.xml', content);
-  zip.file('styles.xml', STYLES_XML(page));
+  zip.file('styles.xml', STYLES_XML(cut > 0 ? { ...page, cols: 1 } : page));
   zip.file('meta.xml', meta);
   for (const p of ctx.pictures) zip.file(p.name, p.bytes);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', mimeType: 'application/vnd.oasis.opendocument.text' });
