@@ -62,7 +62,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       <button class="tb txt" id="delrow" title="Usuń zaznaczone wiersze">−wiersz</button><button class="tb txt" id="delcol" title="Usuń zaznaczone kolumny">−kolumna</button>
     </div>
     <div class="fxbar"><input id="cellname" readonly value="A1"><span class="fx">fx</span><input id="fx" spellcheck="false" autocomplete="off"></div>
-    <div class="grid-wrap" id="gridwrap" tabindex="0"><div class="grid-spacer" id="spacer"><table class="grid" id="grid"></table><div id="charts" class="charts"></div><input id="editor" class="cell-editor" hidden spellcheck="false" autocomplete="off"></div></div>
+    <div class="grid-wrap" id="gridwrap" tabindex="0"><div class="grid-spacer" id="spacer"><table class="grid" id="grid"></table><div id="images" class="sheet-imgs"></div><div id="charts" class="charts"></div><input id="editor" class="cell-editor" hidden spellcheck="false" autocomplete="off"></div></div>
     <div class="tabs" id="tabs"></div>
     <div class="statusbar"><span id="stats"></span><span class="spacer"></span><span id="saved"></span></div>
   </div>`;
@@ -90,6 +90,25 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const colW = (c: number) => sheet().colW[c] ?? DEF_COL_W;
   const dims = () => { const u = usedRange(sheet()); return { rows: Math.min(Math.max(u.rows + 40, 100, sel.fr + 20), MAX_ROWS), cols: Math.min(Math.max(u.cols + 4, 26, sel.fc + 3), MAX_COLS) }; };
   const colX = (c: number) => { let x = ROWHEAD_W; for (let i = 0; i < c; i++) x += colW(i); return x; };
+  // wysokości wierszy: domyślnie ROW_H; arkusze z własnymi wysokościami liczą sumy prefiksowe
+  let offs: number[] | null = null, offsKey = '';
+  const rowHt = (r: number) => sheet().rowH?.[r] ?? ROW_H;
+  const prefix = (): number[] | null => {
+    const rh = sheet().rowH;
+    if (!rh || !Object.keys(rh).length) return null;
+    const n = dims().rows + 2, k = si + ':' + n + ':' + JSON.stringify(rh).length + ':' + Object.keys(rh).length;
+    if (offs && offsKey === k) return offs;
+    const a = new Array<number>(n + 1); a[0] = 0;
+    for (let i = 0; i < n; i++) a[i + 1] = a[i] + (rh[i] ?? ROW_H);
+    offs = a; offsKey = k; return a;
+  };
+  const rowY = (r: number): number => { const p = prefix(); return p ? (r < p.length ? p[r] : p[p.length - 1] + (r - p.length + 1) * ROW_H) : r * ROW_H; };
+  const rowAt = (y: number): number => {
+    const p = prefix(); if (!p) return Math.max(0, Math.floor(y / ROW_H));
+    let lo = 0, hi = p.length - 1;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (p[m] <= y) lo = m; else hi = m - 1; }
+    return lo;
+  };
 
   // ---------- zmiany z historią
   const snapshot = () => JSON.stringify(wb);
@@ -124,12 +143,12 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const spacer = $('spacer');
     let totalW = ROWHEAD_W; for (let c = 0; c < cols; c++) totalW += colW(c);
     spacer.style.width = totalW + 'px';
-    spacer.style.height = HEAD_H + rows * ROW_H + 'px';
+    spacer.style.height = HEAD_H + rowY(rows) + 'px';
     const top = wrap.scrollTop, h = wrap.clientHeight || 600;
     const fz = sheet().freeze ?? { rows: 0, cols: 0 };
     const frozenRows = Math.min(fz.rows, rows), frozenCols = Math.min(fz.cols, cols);
-    const first = Math.max(frozenRows, Math.floor(top / ROW_H) - 3);
-    const last = Math.min(rows - 1, Math.ceil((top + h) / ROW_H) + 3);
+    const first = Math.max(frozenRows, rowAt(top) - 3);
+    const last = Math.min(rows - 1, rowAt(top + h) + 3);
     const rowList: number[] = [];
     for (let r = 0; r < frozenRows; r++) rowList.push(r);
     for (let r = first; r <= last; r++) rowList.push(r);
@@ -142,10 +161,11 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     html += '</colgroup><thead><tr><th class="corner" data-all="1"></th>';
     for (let c = 0; c < cols; c++) html += `<th class="ch${c >= c1 && c <= c2 ? ' on' : ''}${c < (sheet().freeze?.cols ?? 0) ? ' fzc' : ''}" data-ch="${c}"${c < (sheet().freeze?.cols ?? 0) ? ` style="left:${colX(c)}px"` : ''}>${colName(c)}<i class="rz" data-rz="${c}"></i></th>`;
     html += '</tr></thead><tbody>';
-    html += `<tr style="height:${Math.max(0, first - frozenRows) * ROW_H}px" class="pad"><td colspan="${cols + 1}"></td></tr>`;
+    html += `<tr style="height:${Math.max(0, rowY(first) - rowY(frozenRows))}px" class="pad"><td colspan="${cols + 1}"></td></tr>`;
     for (const r of rowList) {
       const fzr = r < frozenRows;
-      html += `<tr style="height:${ROW_H}px"><th class="rh${r >= r1 && r <= r2 ? ' on' : ''}${fzr ? ' fzr' : ''}" data-rh="${r}"${fzr ? ` style="top:${HEAD_H + r * ROW_H}px"` : ''}>${r + 1}</th>`;
+      const rht = rowHt(r);
+      html += `<tr style="height:${rht}px"><th class="rh${r >= r1 && r <= r2 ? ' on' : ''}${fzr ? ' fzr' : ''}" data-rh="${r}"${fzr ? ` style="top:${HEAD_H + rowY(r)}px"` : ''}>${r + 1}</th>`;
       for (let c = 0; c < cols; c++) {
         const k = key(r, c);
         if (cov.has(k)) continue;
@@ -159,37 +179,44 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         const align = s?.align ?? (typeof v === 'number' ? 'right' : typeof v === 'boolean' ? 'center' : 'left');
         const st = [`text-align:${align}`];
         if (r < frozenRows || c < frozenCols) {
-          cls.push('frz'); if (r < frozenRows) st.push(`top:${HEAD_H + r * ROW_H}px`); if (c < frozenCols) st.push(`left:${colX(c)}px`);
+          cls.push('frz'); if (r < frozenRows) st.push(`top:${HEAD_H + rowY(r)}px`); if (c < frozenCols) st.push(`left:${colX(c)}px`);
           if (r === frozenRows - 1) cls.push('frz-b'); if (c === frozenCols - 1) cls.push('frz-r');
           if (r < frozenRows && c < frozenCols) cls.push('frz-x');
         }
         if (s?.b) st.push('font-weight:700'); if (s?.i) st.push('font-style:italic'); if (s?.u) st.push('text-decoration:underline');
         if (s?.color) st.push(`color:${s.color}`); if (s?.bg) st.push(`background:${s.bg}`);
+        if (s?.font) st.push(`font-family:'${s.font.replace(/'/g, '')}',Calibri,Carlito,Arial,sans-serif`);
+        if (s?.size) st.push(`font-size:${s.size}pt`);
+        if (s?.bd) for (const [ch, side] of [['t', 'top'], ['b', 'bottom'], ['l', 'left'], ['r', 'right']] as const) if (s.bd.includes(ch)) st.push(`border-${side}:1px solid #111`);
+        if (s?.va) st.push(`vertical-align:${s.va}`);
+        if (s?.wrap) st.push('white-space:pre-wrap;word-break:break-word;line-height:1.15;padding:0 2px');
+        if (sheet().rowH?.[r]) st.push(`height:${rht}px`);
         const mg = masters.get(k);
         const span = mg ? `${mg.cs > 1 ? ` colspan="${mg.cs}"` : ''}${mg.rs > 1 ? ` rowspan="${mg.rs}"` : ''}` : '';
         html += `<td class="${cls.join(' ')}" data-r="${r}" data-c="${c}" style="${st.join(';')}"${span}>${esc(formatValue(v, s?.fmt))}</td>`;
       }
       html += '</tr>';
     }
-    html += `<tr style="height:${Math.max(0, rows - 1 - last) * ROW_H}px" class="pad"><td colspan="${cols + 1}"></td></tr></tbody>`;
+    html += `<tr style="height:${Math.max(0, rowY(rows) - rowY(last + 1))}px" class="pad"><td colspan="${cols + 1}"></td></tr></tbody>`;
     gridEl.innerHTML = html;
     placeEditor();
     updateBars();
     renderCharts();
+    renderImages();
   }
   function placeEditor() {
     if (!editing) { editor.hidden = true; return; }
     const m = sheet().merges.find((x) => x.r1 === editing!.r && x.c1 === editing!.c);
     editor.hidden = false;
     editor.style.left = colX(editing.c) + 'px';
-    editor.style.top = HEAD_H + editing.r * ROW_H + 'px';
+    editor.style.top = HEAD_H + rowY(editing.r) + 'px';
     editor.style.width = Math.max(colW(editing.c), 140) + (m ? 0 : 0) + 'px';
-    editor.style.height = ROW_H + 'px';
+    editor.style.height = rowHt(editing.r) + 'px';
   }
   function scrollTo(r: number, c: number) {
-    const y = HEAD_H + r * ROW_H;
+    const y = HEAD_H + rowY(r), rh = rowHt(r);
     if (y - HEAD_H < wrap.scrollTop) wrap.scrollTop = y - HEAD_H;
-    else if (y + ROW_H > wrap.scrollTop + wrap.clientHeight - 20) wrap.scrollTop = y + ROW_H - wrap.clientHeight + 24;
+    else if (y + rh > wrap.scrollTop + wrap.clientHeight - 20) wrap.scrollTop = y + rh - wrap.clientHeight + 24;
     const x = colX(c);
     if (x - ROWHEAD_W < wrap.scrollLeft) wrap.scrollLeft = x - ROWHEAD_W;
     else if (x + colW(c) > wrap.scrollLeft + wrap.clientWidth) wrap.scrollLeft = x + colW(c) - wrap.clientWidth + 20;
@@ -228,6 +255,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   }
 
   // ---------- wykresy (warstwa nad siatką)
+  const imageLayer = $('images');
   const chartLayer = $('charts');
   let chartSig = '';
   const chartData = (d: ChartDef) => readChartData((r, c) => (getCell(sheet(), r, c) ? ev.value(si, r, c) : null), d);
@@ -241,6 +269,13 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       <div class="chart-head" title="Przeciągnij, aby przesunąć; dwukrotne kliknięcie zmienia tytuł"><span>${esc(d.title || 'Wykres')}</span><span class="spacer"></span>
         <button data-t="column" title="Kolumnowy" class="${d.type === 'column' ? 'on' : ''}">▥</button><button data-t="line" title="Liniowy" class="${d.type === 'line' ? 'on' : ''}">⌇</button><button data-t="pie" title="Kołowy" class="${d.type === 'pie' ? 'on' : ''}">◔</button><button data-x="1" title="Usuń wykres">✕</button></div>
       <div class="chart-body">${chartSvg(d, datas[i], d.w, d.h - 26)}</div><i class="chart-rz"></i></div>`).join('');
+  }
+  let imgSig = '';
+  function renderImages() {
+    const list = sheet().images ?? [];
+    const sig = si + ':' + list.length + ':' + prefix()?.length + ':' + list.map((i) => `${i.r},${i.c},${i.dx},${i.dy},${i.w},${i.h},${i.src.length}`).join('|') + JSON.stringify(sheet().colW) + (offsKey);
+    if (sig === imgSig) return; imgSig = sig;
+    imageLayer.innerHTML = list.map((im) => `<img class="sheet-img" src="${im.src}" draggable="false" style="left:${colX(im.c) + im.dx}px;top:${HEAD_H + rowY(im.r) + im.dy}px;width:${im.w}px;height:${im.h}px">`).join('');
   }
   const chartOf = (el: HTMLElement) => sheet().charts?.find((c) => c.id === el.closest<HTMLElement>('.chart-box')?.dataset.id);
   chartLayer.addEventListener('mousedown', (e) => {
@@ -569,6 +604,11 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       const w: Record<number, number> = {};
       for (const [c, x] of Object.entries(sh.colW)) { const v = Number(c); const nv = delta > 0 ? (v >= index ? v + delta : v) : v < index ? v : v >= index - delta ? v + delta : null; if (nv !== null) w[nv] = x; }
       sh.colW = w;
+    }
+    if (axis === 'row' && sh.rowH) {
+      const w: Record<number, number> = {};
+      for (const [r0, x] of Object.entries(sh.rowH)) { const v = Number(r0); const nv = delta > 0 ? (v >= index ? v + delta : v) : v < index ? v : v >= index - delta ? v + delta : null; if (nv !== null) w[nv] = x; }
+      sh.rowH = w;
     }
     sh.merges = sh.merges.flatMap((m) => {
       const lo = axis === 'row' ? m.r1 : m.c1, hi = axis === 'row' ? m.r2 : m.c2;

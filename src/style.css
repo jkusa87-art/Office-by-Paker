@@ -204,3 +204,7 @@ button { font: inherit; cursor: pointer; }
 .statlink { cursor:pointer; } .statlink:hover { text-decoration:underline; }
 .counts { width:100%; border-collapse:collapse; } .counts td { padding:5px 2px; border-bottom:1px solid var(--line); } .counts td:last-child { text-align:right; font-weight:600; }
 @media print { .toc { border:0; background:none; padding:0; } .fnlist { break-inside:avoid; } }
+
+/* Obrazy w arkuszu */
+.sheet-imgs { position:absolute; left:0; top:0; width:0; height:0; z-index:1; pointer-events:none; } .sheet-img { position:absolute; user-select:none; }
+@media print { .sheet-imgs { display:block; } }
