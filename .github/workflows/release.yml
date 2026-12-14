@@ -1,0 +1,66 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag wydania, do którego dołączyć pliki'
+        default: 'v0.1.0'
+permissions:
+  contents: write
+jobs:
+  desktop-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Testy i build
+        run: |
+          npm ci
+          npm test
+          npm run build
+      - name: Build AppImage
+        working-directory: desktop
+        run: |
+          npm install
+          npm run dist -- --publish never
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          files: desktop/dist/Office-Linux.AppImage
+  desktop-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Build webapp
+        run: |
+          npm ci
+          npm run build
+      - name: Build app folder
+        working-directory: desktop
+        run: |
+          npm install
+          npm run dist:win -- --publish never
+      - name: Build installer (NSIS)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+          $v = node -p "require('./desktop/package.json').version"
+          Push-Location desktop\installer
+          & "C:\Program Files (x86)\NSIS\makensis.exe" /DVERSION=$v /DSRCDIR=..\dist\win-unpacked office.nsi
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
+          Pop-Location
+          Copy-Item "desktop\installer\Office-Setup-$v.exe" Office-Windows.exe
+          Copy-Item "desktop\installer\Office-Setup-$v.exe" "Office-Setup-$v.exe"   # nazwa z wersją – dla Menedżera Paker
+      - uses: actions/upload-artifact@v4
+        with: { name: windows-installer, path: Office-Windows.exe }
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          files: |
+            Office-Windows.exe
+            Office-Setup-*.exe
