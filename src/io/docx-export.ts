@@ -1,10 +1,10 @@
 // Eksport JSON-a ProseMirror -> DOCX (biblioteka `docx`, licencja MIT).
 import {
-  AlignmentType, BorderStyle, Document, ExternalHyperlink, Footer, Header, HeadingLevel, ImageRun, LevelFormat,
+  AlignmentType, BorderStyle, Document, ExternalHyperlink, FootnoteReferenceRun, Footer, Header, HeadingLevel, ImageRun, LevelFormat,
   PageNumber, PageOrientation, Packer, Paragraph, TabStopType, ShadingType, Table, TableCell, TableRow, TextRun, UnderlineType, WidthType,
 } from 'docx';
 import { PageSetup, defaultPage, contentCm, cmToTwip } from './page';
-import { PMNode, colorToHex, dataUriToBytes, imageSize, sizeToPt } from './util';
+import { expandToc, PMNode, colorToHex, dataUriToBytes, imageSize, sizeToPt } from './util';
 
 type Block = Paragraph | Table;
 let CONTENT_WIDTH_DXA = 9026; // domyślnie A4 przy marginesach 2,54 cm; ustawiane przy eksporcie
@@ -61,8 +61,11 @@ function runOpts(node: PMNode, extra: Record<string, any> = {}) {
   return o;
 }
 
-function inline(nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | ImageRun)[] {
-  const out: (TextRun | ExternalHyperlink | ImageRun)[] = [];
+let FN: Record<number, { children: Paragraph[] }> = {};
+let FN_N = 0;
+
+function inline(nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | ImageRun | FootnoteReferenceRun)[] {
+  const out: (TextRun | ExternalHyperlink | ImageRun | FootnoteReferenceRun)[] = [];
   for (const n of nodes ?? []) {
     if (n.type === 'text') {
       const link = n.marks?.find((m) => m.type === 'link');
@@ -78,6 +81,10 @@ function inline(nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | Ima
           out.push(new TextRun(opts as any));
         }
       });
+    } else if (n.type === 'footnote') {
+      const id = ++FN_N;
+      FN[id] = { children: [new Paragraph({ children: [new TextRun({ text: String(n.attrs?.text ?? ''), size: 20 })] })] };
+      out.push(new FootnoteReferenceRun(id));
     } else if (n.type === 'hardBreak') {
       out.push(new TextRun({ break: 1 }));
     } else if (n.type === 'image') {
@@ -233,6 +240,8 @@ function hfParagraph(text: string, withNum: boolean, numRight: boolean, width: n
 
 export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = defaultPage()): Document {
   CONTENT_WIDTH_DXA = cmToTwip(contentCm(page));
+  FN = {}; FN_N = 0;
+  json = expandToc(json);
   const ctx: Ctx = { olCount: 0, numbering: [], inQuote: false };
   let children: Block[] = spaceTables((json.content ?? []).flatMap((n) => block(n, ctx)));
   if (!children.length) children = [new Paragraph({})];
@@ -251,6 +260,7 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
   return new Document({
     creator: 'Office by Paker',
     title,
+    ...(() => { return Object.keys(FN).length ? { footnotes: FN } : {}; })(),
     numbering: { config: [bullets, ...ctx.numbering] },
     styles: {
       default: { document: { run: { font: 'Calibri', size: 22 }, paragraph: { spacing: { after: 120, line: 276 } } } },

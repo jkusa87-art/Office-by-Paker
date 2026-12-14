@@ -1,6 +1,6 @@
 // Eksport JSON-a ProseMirror -> ODT (OpenDocument Text, ISO/IEC 26300). Własny zapis na JSZip.
 import JSZip from 'jszip';
-import { PMNode, PMMark, colorToHex, dataUriToBytes, esc, extFromMime, imageSize, sizeToPt } from './util';
+import { expandToc, PMNode, PMMark, colorToHex, dataUriToBytes, esc, extFromMime, imageSize, sizeToPt } from './util';
 import { PageSetup, defaultPage, contentCm, pageW, pageH } from './page';
 
 const NS = [
@@ -120,6 +120,8 @@ function frame(n: PMNode, ctx: Ctx): string {
   );
 }
 
+let FN_N = 0;
+
 function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
   let out = '';
   let i = 0;
@@ -134,6 +136,7 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
       out += seg;
     } else if (n.type === 'hardBreak') out += '<text:line-break/>';
     else if (n.type === 'image') out += frame(n, ctx);
+    else if (n.type === 'footnote') { const id = ++FN_N; out += `<text:note text:id="ftn${id}" text:note-class="footnote"><text:note-citation>${id}</text:note-citation><text:note-body><text:p text:style-name="Standard">${spaces(String(n.attrs?.text ?? ''))}</text:p></text:note-body></text:note>`; }
     i++;
   }
   return out;
@@ -263,7 +266,7 @@ const STYLES_XML = (pg: PageSetup): string => {
 };
 
 export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetup = defaultPage()): Promise<Uint8Array> {
-  PAGE_CONTENT_CM = contentCm(page);
+  PAGE_CONTENT_CM = contentCm(page); FN_N = 0; json = expandToc(json);
   const ctx = new Ctx();
   const bodyXml = (json.content ?? []).map((n) => block(n, ctx)).join('') || '<text:p text:style-name="Standard"/>';
   const content =
