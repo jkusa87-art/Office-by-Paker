@@ -27,3 +27,20 @@ describe('reguły arkusza', () => {
     expect(b.dv![0]).toMatchObject({ kind: 'list', items: ['Tak', 'Nie'] }); expect(b.dv![1]).toMatchObject({ kind: 'whole', min: 1, max: 5 });
   });
 });
+
+import { exportOds, importOds } from '../src/sheets/ods';
+describe('ODS: reguły', () => {
+  it('zapis i odczyt', async () => {
+    const wb = newWorkbook(); const sh = wb.sheets[0]; sh.name = 'Moje dane';
+    sh.cells['0,0'] = { v: 5 };
+    sh.cf = [{ r1: 0, c1: 0, r2: 9, c2: 0, op: 'between', v1: '10', v2: '100', bg: '#ffc7ce', color: '#9c0006', b: true }, { r1: 0, c1: 1, r2: 9, c2: 1, op: 'contains', v1: 'x' }, { r1: 0, c1: 2, r2: 0, c2: 2, op: 'empty', bg: '#ffff00' }, { r1: 0, c1: 5, r2: 4, c2: 5, op: 'gt', v1: '7', bg: '#00ff00' }];
+    sh.dv = [{ r1: 0, c1: 3, r2: 9, c2: 3, kind: 'list', items: ['Tak', 'Nie'] }, { r1: 0, c1: 4, r2: 9, c2: 4, kind: 'whole', min: 1, max: 5 }];
+    const x = await exportOds(wb); (await import('node:fs')).writeFileSync('/tmp/obp/rules.ods', x);
+    const b = (await importOds(x)).sheets[0];
+    expect(b.cf?.length).toBe(4);
+    expect(b.cf![0]).toMatchObject({ op: 'between', v1: '10', v2: '100', bg: '#ffc7ce', color: '#9c0006', b: true });
+    expect(b.cf![1]).toMatchObject({ op: 'contains', v1: 'x' }); expect(b.cf![2].op).toBe('empty'); expect(b.cf![3]).toMatchObject({ op: 'gt', v1: '7' });
+    expect(b.dv).toHaveLength(2);
+    expect(b.dv![0]).toMatchObject({ kind: 'list', items: ['Tak', 'Nie'], r1: 0, r2: 9, c1: 3 }); expect(b.dv![1]).toMatchObject({ kind: 'whole', min: 1, max: 5 });
+  });
+});
