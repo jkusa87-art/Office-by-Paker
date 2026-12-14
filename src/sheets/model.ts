@@ -17,6 +17,7 @@ export interface Sheet {
   charts?: import('./chart').ChartDef[];
   freeze?: { rows: number; cols: number };
   rowH?: Record<number, number>;   // wysokości wierszy w px (domyślnie 24)
+  hidden?: Record<number, true>;   // ukryte wiersze (np. po filtrowaniu)
   images?: SheetImage[];           // obrazy zakotwiczone w komórce (px)
 }
 export interface Workbook { sheets: Sheet[] }

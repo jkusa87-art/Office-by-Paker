@@ -199,6 +199,7 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
         if (row.localName !== 'table-row') continue;
         const rowRep = Math.min(parseInt(A(row, NS.table, 'number-rows-repeated') ?? '1', 10) || 1, 1000);
         const rh = rowHeight.get(A(row, NS.table, 'style-name') ?? '');
+        if (A(row, NS.table, 'visibility') === 'collapse' || A(row, NS.table, 'visibility') === 'filter') { sh.hidden ??= {}; for (let k = 0; k < rowRep; k++) sh.hidden[r + k] = true; }
         if (rh) { sh.rowH ??= {}; for (let k = 0; k < rowRep; k++) sh.rowH[r + k] = Math.round(rh); }
         const cells: { c: number; cell: Cell; rs: number; cs: number }[] = [];
         let c = 0;
@@ -374,7 +375,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     let x = `<table:table table:name="${esc(sh.name)}">`;
     for (let c = 0; c <= maxC; c++) x += `<table:table-column${sh.colW[c] ? ` table:style-name="${colStyle(sh.colW[c])}"` : ''}/>`;
     for (let r = 0; r <= maxR; r++) {
-      x += `<table:table-row${sh.rowH?.[r] ? ` table:style-name="${rowStyle(sh.rowH[r])}"` : ''}>`;
+      x += `<table:table-row${sh.hidden?.[r] ? ' table:visibility="collapse"' : ''}${sh.rowH?.[r] ? ` table:style-name="${rowStyle(sh.rowH[r])}"` : ''}>`;
       let gap = 0;
       const flushGap = () => { if (gap) { x += `<table:table-cell${gap > 1 ? ` table:number-columns-repeated="${gap}"` : ''}/>`; gap = 0; } };
       for (let c = 0; c <= maxC; c++) {
