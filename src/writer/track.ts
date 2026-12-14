@@ -1,7 +1,7 @@
 // Śledzenie zmian: znaczniki wstawień i usunięć, tryb rejestrowania oraz akceptowanie/odrzucanie.
 import { Extension, Mark, type Editor } from '@tiptap/core';
-import { Plugin, PluginKey, TextSelection, type Transaction } from '@tiptap/pm/state';
-import type { Node as PMNode, MarkType } from '@tiptap/pm/model';
+import { AllSelection, Plugin, PluginKey, TextSelection, type Selection, type Transaction } from '@tiptap/pm/state';
+import { Fragment, Slice, type Node as PMNode, type MarkType } from '@tiptap/pm/model';
 
 const attrs = () => ({ id: { default: '' }, author: { default: '' }, date: { default: '' } });
 const parse = (tag: string) => [{ tag: `span[${tag}]`, getAttrs: (el: HTMLElement | string) => { const e = el as HTMLElement; return { id: e.getAttribute('data-id') ?? '', author: e.getAttribute('data-author') ?? '', date: e.getAttribute('data-date') ?? '' }; } }];
@@ -52,6 +52,35 @@ function deleteTracked(tr: Transaction, from: number, to: number, st: TrackStora
   return removed;
 }
 
+const isTextRange = (s: Selection) => s instanceof TextSelection || s instanceof AllSelection;
+
+/** Przed podmianą zaznaczenia: stary tekst zostaje jako usunięty, a kursor ląduje za nim. */
+function retireSelection(tr: Transaction, st: TrackStorage) {
+  const { from, to, empty } = tr.selection;
+  if (empty || !isTextRange(tr.selection)) return;
+  deleteTracked(tr, from, to, st);
+  tr.setSelection(TextSelection.near(tr.doc.resolve(tr.mapping.map(to, -1)), -1));
+}
+
+/** Wstawiany fragment nie przenosi starych znaczników: usunięty tekst odpada, reszta liczy się jako nowa wstawka. */
+function freshFragment(f: Fragment): Fragment {
+  const out: PMNode[] = [];
+  f.forEach((n) => {
+    if (n.marks.some((m) => m.type.name === 'deletion')) return;
+    const c = n.isText ? n : n.copy(freshFragment(n.content));
+    out.push(c.mark(c.marks.filter((m) => m.type.name !== 'insertion')));
+  });
+  return Fragment.fromArray(out);
+}
+
+/** Dla wstawek spoza schowka tekstowego (np. obraz): zachowuje zaznaczony tekst jako usunięty. */
+export function keepSelectionAsDeleted(editor: Editor) {
+  const st = (editor.storage as unknown as { trackChanges: TrackStorage }).trackChanges;
+  if (!st.enabled) return;
+  const tr = editor.state.tr; retireSelection(tr, st);
+  editor.view.dispatch(tr);
+}
+
 export const TrackChanges = Extension.create<object, TrackStorage>({
   name: 'trackChanges',
   addStorage() { return { enabled: false, author: 'Autor' }; },
@@ -97,6 +126,25 @@ export const TrackChanges = Extension.create<object, TrackStorage>({
           tr.insertText(text, at);
           tr.setSelection(TextSelection.create(tr.doc, at + text.length));
           view.dispatch(tr); return true;
+        },
+        handlePaste(view, _ev, slice) {
+          if (!st.enabled || !(isTextRange(view.state.selection))) return false;
+          const tr = view.state.tr; retireSelection(tr, st);
+          tr.replaceSelection(new Slice(freshFragment(slice.content), slice.openStart, slice.openEnd));
+          view.dispatch(tr.scrollIntoView().setMeta('paste', true).setMeta('uiEvent', 'paste')); return true;
+        },
+        handleDOMEvents: {
+          cut(view, ev) {
+            const e = ev as ClipboardEvent; const sel = view.state.selection;
+            if (!st.enabled || sel.empty || !isTextRange(sel) || !e.clipboardData) return false;
+            const { dom, text } = view.serializeForClipboard(sel.content());
+            e.clipboardData.clearData();
+            e.clipboardData.setData('text/html', dom.innerHTML); e.clipboardData.setData('text/plain', text);
+            e.preventDefault();
+            const tr = view.state.tr; deleteTracked(tr, sel.from, sel.to, st);
+            tr.setSelection(TextSelection.near(tr.doc.resolve(tr.mapping.map(sel.from, -1))));
+            view.dispatch(tr.setMeta('uiEvent', 'cut')); return true;
+          },
         },
         handleKeyDown(view, ev) {
           if (!st.enabled || (ev.key !== 'Backspace' && ev.key !== 'Delete') || ev.ctrlKey || ev.metaKey || ev.altKey) return false;

@@ -8,6 +8,9 @@ import { importDocx } from '../src/io/docx-import';
 const mk = (html: string) => { const el = document.createElement('div'); document.body.appendChild(el); return new Editor({ element: el, extensions: createExtensions(), content: html }); };
 const press = (ed: Editor, key: string) => { const ev = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }); ed.view.someProp('handleKeyDown', (f: any) => f(ed.view, ev)); };
 
+// jsdom nie ma ClipboardEvent, a ProseMirror tworzy go w pasteText/pasteHTML
+(globalThis as any).ClipboardEvent ??= class extends Event {};
+
 describe('śledzenie zmian', () => {
   it('wstawianie i usuwanie są rejestrowane; akceptacja/odrzucenie', () => {
     const ed = mk('<p>Ala ma kota</p>'); const st = (ed.storage as any).trackChanges; st.enabled = true; st.author = 'Jan';
@@ -35,6 +38,34 @@ describe('śledzenie zmian', () => {
     ed.view.someProp('handleTextInput', (f: any) => f(ed.view, 1, 4, 'X'));
     const ch = listChanges(ed.state.doc);
     expect(ch.find((c) => c.kind === 'del')?.text).toBe('abc'); expect(ch.find((c) => c.kind === 'ins')?.text).toBe('X');
+  });
+  it('wklejenie na zaznaczenie zachowuje stary tekst jako usunięty', () => {
+    const ed = mk('<p>abc def</p>'); (ed.storage as any).trackChanges.enabled = true;
+    ed.commands.setTextSelection({ from: 1, to: 4 });
+    ed.view.pasteText('XY');
+    const ch = listChanges(ed.state.doc);
+    expect(ch.map((c) => c.kind + ':' + c.text).sort()).toEqual(['del:abc', 'ins:XY']);
+    expect(ed.getText()).toBe('abcXY def');
+    resolveChanges(ed, null, true); expect(ed.getText()).toBe('XY def');
+  });
+  it('wklejony fragment nie przenosi usuniętego tekstu ani cudzych znaczników', () => {
+    const ed = mk('<p>abc</p>'); const st = (ed.storage as any).trackChanges; st.enabled = true; st.author = 'Jan';
+    ed.commands.setTextSelection(4);
+    ed.view.pasteHTML('<p><span data-ins data-author="Ewa">nowe</span><span data-del data-author="Ewa">stare</span></p>');
+    const ch = listChanges(ed.state.doc);
+    expect(ch.map((c) => [c.kind, c.author, c.text])).toEqual([['ins', 'Jan', 'nowe']]);
+    expect(ed.getText()).toBe('abcnowe');
+  });
+  it('wycięcie zostawia tekst jako usunięty i trafia do schowka', () => {
+    const ed = mk('<p>abc def</p>'); (ed.storage as any).trackChanges.enabled = true;
+    ed.commands.setTextSelection({ from: 1, to: 4 });
+    const data: Record<string, string> = {};
+    const ev = new Event('cut', { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, 'clipboardData', { value: { clearData() {}, setData: (k: string, v: string) => { data[k] = v; } } });
+    ed.view.dom.dispatchEvent(ev);
+    expect(data['text/plain']).toBe('abc');
+    expect(listChanges(ed.state.doc).map((c) => c.kind + ':' + c.text)).toEqual(['del:abc']);
+    expect(ed.getText()).toBe('abc def');
   });
 });
 
