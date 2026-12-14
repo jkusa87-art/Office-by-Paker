@@ -2,7 +2,11 @@
 export interface Style {
   b?: boolean; i?: boolean; u?: boolean;
   color?: string; bg?: string; align?: 'left' | 'center' | 'right'; fmt?: string;
+  font?: string; size?: number;            // krój i rozmiar (pt)
+  bd?: string;                             // obramowania: litery t, b, l, r
+  va?: 'top' | 'middle' | 'bottom'; wrap?: boolean;
 }
+export interface SheetImage { src: string; r: number; c: number; dx: number; dy: number; w: number; h: number }
 export interface Cell { v?: number | string | boolean; f?: string; s?: Style }
 export interface Merge { r1: number; c1: number; r2: number; c2: number }
 export interface Sheet {
@@ -12,6 +16,8 @@ export interface Sheet {
   merges: Merge[];
   charts?: import('./chart').ChartDef[];
   freeze?: { rows: number; cols: number };
+  rowH?: Record<number, number>;   // wysokości wierszy w px (domyślnie 24)
+  images?: SheetImage[];           // obrazy zakotwiczone w komórce (px)
 }
 export interface Workbook { sheets: Sheet[] }
 

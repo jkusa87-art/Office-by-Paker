@@ -1,9 +1,9 @@
 // Import i eksport ODS (OpenDocument Spreadsheet, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { Cell, Sheet, Style, Workbook, key, newSheet } from './model';
+import { Cell, Sheet, SheetImage, Style, Workbook, key, newSheet } from './model';
 import { Err, Evaluator, isErr, mapRefs } from './formula';
 import { parseFmt, dateToSerial } from './format';
-import { esc } from '../io/util';
+import { bytesToDataUri, dataUriToBytes, esc, mimeFromName } from '../io/util';
 
 const NS = {
   office: 'urn:oasis:names:tc:opendocument:xmlns:office:1.0',
@@ -12,11 +12,14 @@ const NS = {
   table: 'urn:oasis:names:tc:opendocument:xmlns:table:1.0',
   fo: 'urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0',
   number: 'urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0',
+  draw: 'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0',
+  svg: 'urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0',
+  xlink: 'http://www.w3.org/1999/xlink',
 };
 const NS_DECL = [
   `xmlns:office="${NS.office}"`, `xmlns:style="${NS.style}"`, `xmlns:text="${NS.text}"`, `xmlns:table="${NS.table}"`,
   `xmlns:fo="${NS.fo}"`, `xmlns:number="${NS.number}"`, 'xmlns:dc="http://purl.org/dc/elements/1.1/"',
-  'xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0"', 'xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2"',
+  'xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0"', `xmlns:draw="${NS.draw}"`, `xmlns:svg="${NS.svg}"`, `xmlns:xlink="${NS.xlink}"`, 'xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2"',
 ].join(' ');
 
 function mapOutsideStrings(s: string, fn: (part: string) => string): string {
@@ -108,11 +111,16 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
   }
   const cellStyles = new Map<string, Style>();
   const colWidth = new Map<string, number>();
+  const rowHeight = new Map<string, number>();
   for (const st of docs.flatMap((d) => Array.from(d.getElementsByTagNameNS(NS.style, 'style')))) {
     const name = A(st, NS.style, 'name');
     if (!name) continue;
     const fam = A(st, NS.style, 'family');
-    if (fam === 'table-column') {
+    if (fam === 'table-row') {
+      const p = kids(st).find((k) => k.localName === 'table-row-properties');
+      const h = cmToPx(p ? A(p, NS.style, 'row-height') : null);
+      if (h) rowHeight.set(name, h);
+    } else if (fam === 'table-column') {
       const p = kids(st).find((k) => k.localName === 'table-column-properties');
       const w = cmToPx(p ? A(p, NS.style, 'column-width') : null);
       if (w) colWidth.set(name, w);
@@ -124,8 +132,18 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
           if (A(p, NS.fo, 'font-style') === 'italic') s.i = true;
           const u = A(p, NS.style, 'text-underline-style'); if (u && u !== 'none') s.u = true;
           const c = A(p, NS.fo, 'color'); if (c && /^#[0-9a-f]{6}$/i.test(c)) s.color = c.toLowerCase();
+          const fn = A(p, NS.style, 'font-name') ?? A(p, NS.fo, 'font-family'); if (fn) s.font = fn.replace(/^['"]|['"]$/g, '');
+          const fs = /^([\d.]+)pt$/.exec(A(p, NS.fo, 'font-size') ?? ''); if (fs) s.size = parseFloat(fs[1]);
         } else if (p.localName === 'table-cell-properties') {
           const bg = A(p, NS.fo, 'background-color'); if (bg && /^#[0-9a-f]{6}$/i.test(bg)) s.bg = bg.toLowerCase();
+          const on = (n: string) => { const v = A(p, NS.fo, n); return !!v && v !== 'none' && !/^0(\.0+)?(pt|cm|mm|in)\b/.test(v); };
+          const all = on('border'); let bd = '';
+          for (const [ch, n] of [['t', 'border-top'], ['b', 'border-bottom'], ['l', 'border-left'], ['r', 'border-right']] as const) {
+            const v = A(p, NS.fo, n); if (v !== null ? on(n) : all) bd += ch;
+          }
+          if (bd) s.bd = bd;
+          const va = A(p, NS.style, 'vertical-align'); if (va === 'middle' || va === 'top' || va === 'bottom') s.va = va;
+          if (A(p, NS.fo, 'wrap-option') === 'wrap') s.wrap = true;
         } else if (p.localName === 'paragraph-properties') {
           const al = A(p, NS.fo, 'text-align');
           if (al === 'center') s.align = 'center'; else if (al === 'end' || al === 'right') s.align = 'right'; else if (al === 'start' || al === 'left') s.align = 'left';
@@ -174,16 +192,20 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
     walkCols(t);
 
     let r = 0;
+    const pendingImgs: { r: number; c: number; fr: Element }[] = [];
     const walkRows = (parent: Element) => {
       for (const row of kids(parent)) {
         if (row.localName === 'table-row-group' || row.localName === 'table-header-rows' || row.localName === 'table-rows') { walkRows(row); continue; }
         if (row.localName !== 'table-row') continue;
         const rowRep = Math.min(parseInt(A(row, NS.table, 'number-rows-repeated') ?? '1', 10) || 1, 1000);
+        const rh = rowHeight.get(A(row, NS.table, 'style-name') ?? '');
+        if (rh) { sh.rowH ??= {}; for (let k = 0; k < rowRep; k++) sh.rowH[r + k] = Math.round(rh); }
         const cells: { c: number; cell: Cell; rs: number; cs: number }[] = [];
         let c = 0;
         for (const ce of kids(row)) {
           if (ce.localName === 'covered-table-cell') { c += parseInt(A(ce, NS.table, 'number-columns-repeated') ?? '1', 10) || 1; continue; }
           if (ce.localName !== 'table-cell') continue;
+          for (const fr of kids(ce)) if (fr.localName === 'frame') pendingImgs.push({ r, c, fr });
           const rep = Math.min(parseInt(A(ce, NS.table, 'number-columns-repeated') ?? '1', 10) || 1, 200);
           const vt = A(ce, NS.office, 'value-type');
           const formula = A(ce, NS.table, 'formula');
@@ -220,6 +242,28 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       }
     };
     walkRows(t);
+    // obrazy: w komórce (przesunięcie względem komórki) lub w table:shapes (położenie bezwzględne)
+    const shapes = kids(t).find((k) => k.localName === 'shapes');
+    if (shapes) for (const fr of kids(shapes)) if (fr.localName === 'frame') pendingImgs.push({ r: -1, c: -1, fr });
+    for (const p of pendingImgs) {
+      const img = kids(p.fr).find((k) => k.localName === 'image');
+      const href = img ? A(img, NS.xlink, 'href') : null;
+      const file = href && !/^(https?:|data:)/.test(href) ? zip.file(href) : null;
+      if (!file) continue;
+      const bytes = await file.async('uint8array');
+      const mime = mimeFromName(href!);
+      if (!mime) continue;
+      const px = (n: string) => cmToPx(A(p.fr, NS.svg, n)) ?? 0;
+      let { r: ar, c: ac } = p; let dx = px('x'), dy = px('y');
+      if (ar < 0) { // położenie bezwzględne -> komórka
+        let y = 0; ar = 0; while (y + (sh.rowH?.[ar] ?? 24) <= dy && ar < 5000) { y += sh.rowH?.[ar] ?? 24; ar++; }
+        let x = 0; ac = 0; while (x + (sh.colW[ac] ?? 96) <= dx && ac < 500) { x += sh.colW[ac] ?? 96; ac++; }
+        dx -= x; dy -= y;
+      }
+      const w = px('width'), h = px('height');
+      if (!w || !h) continue;
+      (sh.images ??= []).push({ src: bytesToDataUri(bytes, mime), r: ar, c: ac, dx, dy, w, h } as SheetImage);
+    }
   }
   if (!wb.sheets.length) wb.sheets.push(newSheet('Arkusz1'));
   return wb;
@@ -279,14 +323,24 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     id = `ce${styleIds.size + 1}`;
     styleIds.set(k, id);
     const ds = s.fmt && s.fmt !== 'General' ? ` style:data-style-name="${dataStyle(s.fmt)}"` : '';
-    const tp = [s.b ? 'fo:font-weight="bold"' : '', s.i ? 'fo:font-style="italic"' : '', s.u ? 'style:text-underline-style="solid" style:text-underline-width="auto" style:text-underline-color="font-color"' : '', s.color ? `fo:color="${s.color}"` : ''].filter(Boolean).join(' ');
+    const tp = [s.font ? `style:font-name="${esc(s.font)}" fo:font-family="${esc(s.font)}"` : '', s.size ? `fo:font-size="${s.size}pt"` : '', s.b ? 'fo:font-weight="bold"' : '', s.i ? 'fo:font-style="italic"' : '', s.u ? 'style:text-underline-style="solid" style:text-underline-width="auto" style:text-underline-color="font-color"' : '', s.color ? `fo:color="${s.color}"` : ''].filter(Boolean).join(' ');
     cellStyleXml.push(
       `<style:style style:name="${id}" style:family="table-cell" style:parent-style-name="Default"${ds}>` +
-      (s.bg ? `<style:table-cell-properties fo:background-color="${s.bg}"/>` : '') +
+      ((s.bg || s.bd || s.va || s.wrap) ? `<style:table-cell-properties${s.bg ? ` fo:background-color="${s.bg}"` : ''}${s.bd ? (s.bd.length === 4 ? ' fo:border="0.74pt solid #000000"' : [['t', 'top'], ['b', 'bottom'], ['l', 'left'], ['r', 'right']].filter(([ch]) => s.bd!.includes(ch)).map(([, n]) => ` fo:border-${n}="0.74pt solid #000000"`).join('')) : ''}${s.va ? ` style:vertical-align="${s.va}"` : ''}${s.wrap ? ' fo:wrap-option="wrap"' : ''}/>` : '') +
       (s.align ? `<style:paragraph-properties fo:text-align="${s.align === 'right' ? 'end' : s.align === 'left' ? 'start' : 'center'}"/>` : '') +
       (tp ? `<style:text-properties ${tp}/>` : '') + `</style:style>`);
     return id;
   };
+  const rowIds = new Map<number, string>(); const rowStyleXml: string[] = [];
+  const rowStyle = (h: number): string => {
+    let id = rowIds.get(h);
+    if (id) return id;
+    id = `ro${rowIds.size + 1}`; rowIds.set(h, id);
+    rowStyleXml.push(`<style:style style:name="${id}" style:family="table-row"><style:table-row-properties style:row-height="${((h * 2.54) / 96).toFixed(3)}cm" fo:break-before="auto" style:use-optimal-row-height="false"/></style:style>`);
+    return id;
+  };
+  const pictures: { name: string; bytes: Uint8Array; mime: string }[] = [];
+  const cm2 = (px: number) => ((px * 2.54) / 96).toFixed(3) + 'cm';
   const colStyle = (w: number): string => {
     let id = colIds.get(w);
     if (id) return id;
@@ -301,6 +355,16 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     for (const k of Object.keys(sh.cells)) { const [r, c] = k.split(',').map(Number); maxR = Math.max(maxR, r); maxC = Math.max(maxC, c); }
     for (const m of sh.merges) { maxR = Math.max(maxR, m.r2); maxC = Math.max(maxC, m.c2); }
     for (const c of Object.keys(sh.colW)) maxC = Math.max(maxC, Number(c));
+    for (const r0 of Object.keys(sh.rowH ?? {})) maxR = Math.max(maxR, Number(r0));
+    for (const im of sh.images ?? []) { maxR = Math.max(maxR, im.r); maxC = Math.max(maxC, im.c); }
+    const frames = new Map<string, string[]>();
+    for (const im of sh.images ?? []) {
+      const d = dataUriToBytes(im.src); if (!d) continue;
+      const ext = d.mime.split('/')[1].replace('jpeg', 'jpg'); const name = `Pictures/img${pictures.length + 1}.${ext}`;
+      pictures.push({ name, bytes: d.bytes, mime: d.mime });
+      const k = key(im.r, im.c);
+      (frames.get(k) ?? frames.set(k, []).get(k)!).push(`<draw:frame draw:style-name="gr1" draw:name="obraz${pictures.length}" svg:x="${cm2(im.dx)}" svg:y="${cm2(im.dy)}" svg:width="${cm2(im.w)}" svg:height="${cm2(im.h)}"><draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>`);
+    }
     const covered = new Set<string>();
     const master = new Map<string, { rs: number; cs: number }>();
     for (const m of sh.merges) {
@@ -310,14 +374,16 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     let x = `<table:table table:name="${esc(sh.name)}">`;
     for (let c = 0; c <= maxC; c++) x += `<table:table-column${sh.colW[c] ? ` table:style-name="${colStyle(sh.colW[c])}"` : ''}/>`;
     for (let r = 0; r <= maxR; r++) {
-      x += '<table:table-row>';
+      x += `<table:table-row${sh.rowH?.[r] ? ` table:style-name="${rowStyle(sh.rowH[r])}"` : ''}>`;
       let gap = 0;
       const flushGap = () => { if (gap) { x += `<table:table-cell${gap > 1 ? ` table:number-columns-repeated="${gap}"` : ''}/>`; gap = 0; } };
       for (let c = 0; c <= maxC; c++) {
         const k = key(r, c);
         if (covered.has(k)) { flushGap(); x += '<table:covered-table-cell/>'; continue; }
         const cell = sh.cells[k];
-        if (!cell) { gap++; continue; }
+        const fr = frames.get(k)?.join('') ?? '';
+        if (!cell && !fr) { gap++; continue; }
+        if (!cell) { flushGap(); x += `<table:table-cell>${fr}</table:table-cell>`; continue; }
         flushGap();
         const st = cellStyle(cell.s);
         const sp = master.get(k);
@@ -325,10 +391,10 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         const f = cell.f !== undefined ? ` table:formula="${esc(excelToOdf(cell.f))}"` : '';
         const v = cell.f !== undefined ? ev.value(si, r, c) : cell.v ?? null;
         const pct = cell.s?.fmt && parseFmt(cell.s.fmt).pct;
-        if (v === null) x += `<table:table-cell${attrs}${f}/>`;
-        else if (isErr(v)) x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value=""><text:p>${esc((v as Err).code)}</text:p></table:table-cell>`;
-        else if (typeof v === 'number') x += `<table:table-cell${attrs}${f} office:value-type="${pct ? 'percentage' : 'float'}" office:value="${v}"><text:p>${v}</text:p></table:table-cell>`;
-        else if (typeof v === 'boolean') x += `<table:table-cell${attrs}${f} office:value-type="boolean" office:boolean-value="${v}"><text:p>${v ? 'TRUE' : 'FALSE'}</text:p></table:table-cell>`;
+        if (v === null) x += fr ? `<table:table-cell${attrs}${f}>${fr}</table:table-cell>` : `<table:table-cell${attrs}${f}/>`;
+        else if (isErr(v)) x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value=""><text:p>${esc((v as Err).code)}</text:p>${fr}</table:table-cell>`;
+        else if (typeof v === 'number') x += `<table:table-cell${attrs}${f} office:value-type="${pct ? 'percentage' : 'float'}" office:value="${v}"><text:p>${v}</text:p>${fr}</table:table-cell>`;
+        else if (typeof v === 'boolean') x += `<table:table-cell${attrs}${f} office:value-type="boolean" office:boolean-value="${v}"><text:p>${v ? 'TRUE' : 'FALSE'}</text:p>${fr}</table:table-cell>`;
         else x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value="${esc(v)}"><text:p>${esc(v).replace(/\n/g, '</text:p><text:p>')}</text:p></table:table-cell>`;
       }
       flushGap();
@@ -338,18 +404,19 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
   });
 
   const content = `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${NS_DECL} office:version="1.3"><office:font-face-decls/>` +
-    `<office:automatic-styles>${colStyleXml.join('')}${dataStyleXml.join('')}${cellStyleXml.join('')}</office:automatic-styles>` +
+    `<office:automatic-styles>${colStyleXml.join('')}${rowStyleXml.join('')}${dataStyleXml.join('')}${cellStyleXml.join('')}<style:style style:name="gr1" style:family="graphic"><style:graphic-properties style:protect="size" fo:border="none" fo:padding="0cm"/></style:style></office:automatic-styles>` +
     `<office:body><office:spreadsheet>${tables.join('')}</office:spreadsheet></office:body></office:document-content>`;
   const styles = `<?xml version="1.0" encoding="UTF-8"?><office:document-styles ${NS_DECL} office:version="1.3"><office:styles>` +
     `<style:default-style style:family="table-cell"><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="11pt"/></style:default-style>` +
     `<style:style style:name="Default" style:family="table-cell"/></office:styles></office:document-styles>`;
   const manifest = `<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">` +
     `<manifest:file-entry manifest:full-path="/" manifest:version="1.3" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/>` +
-    `<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/></manifest:manifest>`;
+    `<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>${pictures.map((p) => `<manifest:file-entry manifest:full-path="${p.name}" manifest:media-type="${p.mime}"/>`).join('')}</manifest:manifest>`;
   const zip = new JSZip();
   zip.file('mimetype', 'application/vnd.oasis.opendocument.spreadsheet', { compression: 'STORE' });
   zip.file('META-INF/manifest.xml', manifest);
   zip.file('content.xml', content);
   zip.file('styles.xml', styles);
+  for (const p of pictures) zip.file(p.name, p.bytes);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', mimeType: 'application/vnd.oasis.opendocument.spreadsheet' });
 }
