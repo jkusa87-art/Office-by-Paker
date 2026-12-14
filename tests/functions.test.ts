@@ -78,3 +78,17 @@ describe('wpisywanie po polsku', () => {
     expect(normalizeFormula('JEŻELI(A1>1;"tak";"nie")').toUpperCase()).toContain('IF(');
   });
 });
+
+import { buildPivot } from '../src/sheets/pivot';
+describe('tabela przestawna', () => {
+  const d = [['Owoc', 'Region', 'Ilość'], ['jabłko', 'N', 3], ['gruszka', 'S', 5], ['jabłko', 'S', 7], ['jabłko', 'N', 2]];
+  it('suma wg jednego pola', () => {
+    expect(buildPivot(d, { rowField: 0, colField: null, valField: 2, fn: 'sum' })).toEqual([['Owoc', 'Suma: Ilość'], ['gruszka', 5], ['jabłko', 12], ['Razem', 17]]);
+  });
+  it('dwa pola, liczba i średnia', () => {
+    const r = buildPivot(d, { rowField: 0, colField: 1, valField: 2, fn: 'sum' });
+    expect(r[0].slice(1)).toEqual(['N', 'S', 'Razem']); expect(r[2]).toEqual(['jabłko', 5, 7, 12]); expect(r[3]).toEqual(['Razem', 5, 12, 17]);
+    expect(buildPivot(d, { rowField: 0, colField: null, valField: 2, fn: 'avg' })[2][1]).toBe(4);
+    expect(buildPivot(d, { rowField: 0, colField: null, valField: 2, fn: 'count' })[2][1]).toBe(3);
+  });
+});
