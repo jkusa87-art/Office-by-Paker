@@ -29,6 +29,9 @@ class Ctx {
   tableN = 0;
   tableStyleXml: string[] = [];
   frameN = 0;
+  regions: string[] = [];
+  chgN = 0;
+  chgIds = new Map<string, string>();
 
   textStyle(marks: PMMark[]): { style: string | null; link: string | null } {
     const props: string[] = [];
@@ -127,6 +130,18 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
   let i = 0;
   const list = nodes ?? [];
   let cur: string | null = null;
+  let curIns: string | null = null;
+  const chgDate = (m: PMMark) => esc(String(m.attrs?.date || new Date().toISOString()).replace(/Z$/, '').replace(/\.\d+$/, ''));
+  const region = (m: PMMark, kind: 'insertion' | 'deletion', delText = '') => {
+    const key = `${kind}:${String(m.attrs?.id || '')}`;
+    let id = ctx.chgIds.get(key);
+    if (!id) {
+      id = `ct${++ctx.chgN}`; ctx.chgIds.set(key, id);
+      ctx.regions.push(`<text:changed-region text:id="${id}"><text:${kind}><office:change-info><dc:creator>${esc(String(m.attrs?.author || 'Autor'))}</dc:creator><dc:date>${chgDate(m)}</dc:date></office:change-info>${kind === 'deletion' ? `<text:p text:style-name="Standard">${spaces(delText)}</text:p>` : ''}</text:${kind}></text:changed-region>`);
+    }
+    return id;
+  };
+  const closeIns = () => { if (curIns !== null) { out += `<text:change-end text:change-id="${curIns}"/>`; curIns = null; } };
   const closeCm = () => { if (cur !== null) { out += `<office:annotation-end office:name="${esc(cur)}"/>`; cur = null; } };
   while (i < list.length) {
     const n = list[i];
@@ -139,6 +154,17 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
         cur = cid;
       }
     }
+    const delM = n.type === 'text' ? n.marks?.find((m) => m.type === 'deletion') : undefined;
+    if (delM) {
+      closeIns();
+      let txt = ''; const did = String(delM.attrs?.id || '');
+      while (i < list.length && list[i].type === 'text' && list[i].marks?.some((m) => m.type === 'deletion' && String(m.attrs?.id || '') === did)) { txt += list[i].text ?? ''; i++; }
+      out += `<text:change text:change-id="${region(delM, 'deletion', txt)}"/>`;
+      continue;
+    }
+    const insM = n.type === 'text' ? n.marks?.find((m) => m.type === 'insertion') : undefined;
+    const iid = insM ? region(insM, 'insertion') : null;
+    if (iid !== curIns) { closeIns(); if (iid) { out += `<text:change-start text:change-id="${iid}"/>`; curIns = iid; } }
     if (n.type === 'text') {
       const { style, link } = ctx.textStyle(n.marks ?? []);
       let seg = spaces(n.text ?? '');
@@ -150,6 +176,7 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
     else if (n.type === 'footnote') { const id = ++FN_N; out += `<text:note text:id="ftn${id}" text:note-class="footnote"><text:note-citation>${id}</text:note-citation><text:note-body><text:p text:style-name="Standard">${spaces(String(n.attrs?.text ?? ''))}</text:p></text:note-body></text:note>`; }
     i++;
   }
+  closeIns();
   closeCm();
   return out;
 }
@@ -296,7 +323,7 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
     `<text:list-style style:name="L1">${listLevels('bullet')}</text:list-style>` +
     `<text:list-style style:name="L2">${listLevels('number')}</text:list-style>` +
     `</office:automatic-styles>` +
-    `<office:body><office:text>${bodyXml}</office:text></office:body></office:document-content>`;
+    `<office:body><office:text>${ctx.regions.length ? `<text:tracked-changes text:track-changes="false">${ctx.regions.join('')}</text:tracked-changes>` : ''}${bodyXml}</office:text></office:body></office:document-content>`;
 
   const manifest =
     `<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">` +
