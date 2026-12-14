@@ -1,0 +1,80 @@
+import { describe, it, expect } from 'vitest';
+import { Evaluator, isErr } from '../src/sheets/formula';
+import { newWorkbook, setCell, key } from '../src/sheets/model';
+
+function sheetWith(rows: (string | number | null)[][]) {
+  const wb = newWorkbook(); const sh = wb.sheets[0];
+  rows.forEach((r, i) => r.forEach((v, j) => { if (v !== null) sh.cells[key(i, j)] = { v }; }));
+  return { wb, sh };
+}
+const run = (f: string, rows: (string | number | null)[][] = []) => {
+  const { wb, sh } = sheetWith(rows); sh.cells[key(20, 0)] = { f }; const ev = new Evaluator(wb); const v = ev.value(0, 20, 0); return isErr(v) ? v.code : v;
+};
+const data = [['Owoc', 'Ilość', 'Cena'], ['jabłko', 3, 2], ['gruszka', 5, 3], ['jabłko', 7, 4], ['śliwka', 2, 5]];
+
+describe('funkcje arkusza', () => {
+  it('wyszukiwanie', () => {
+    expect(run('INDEX(A2:C5,2,3)', data)).toBe(3);
+    expect(run('MATCH("gruszka",A2:A5,0)', data)).toBe(2);
+    expect(run('XLOOKUP("śliwka",A2:A5,B2:B5)', data)).toBe(2);
+    expect(run('XLOOKUP("x",A2:A5,B2:B5,"brak")', data)).toBe('brak');
+    expect(run('HLOOKUP("Ilość",A1:C5,3,FALSE)', data)).toBe(5);
+    expect(run('CHOOSE(2,"a","b","c")')).toBe('b');
+  });
+  it('warunkowe i statystyka', () => {
+    expect(run('SUMIFS(B2:B5,A2:A5,"jabłko",C2:C5,">2")', data)).toBe(7);
+    expect(run('COUNTIFS(A2:A5,"jabłko",B2:B5,">=3")', data)).toBe(2);
+    expect(run('AVERAGEIFS(B2:B5,A2:A5,"jabłko")', data)).toBe(5);
+    expect(run('MAXIFS(B2:B5,A2:A5,"jabłko")', data)).toBe(7);
+    expect(run('SUMPRODUCT(B2:B5,C2:C5)', data)).toBe(3 * 2 + 5 * 3 + 7 * 4 + 2 * 5);
+    expect(run('LARGE(B2:B5,2)', data)).toBe(5); expect(run('SMALL(B2:B5,1)', data)).toBe(2);
+    expect(run('RANK(5,B2:B5)', data)).toBe(2);
+    expect(run('STDEV(B2:B5)', data)).toBeCloseTo(2.2174, 3);
+    expect(run('MODE(A1:A3)', [[1], [2], [2]])).toBe(2);
+    expect(run('SLOPE(B2:B5,C2:C5)', data)).toBeCloseTo(-0.1, 5);
+    expect(run('PERCENTILE(B2:B5,0.5)', data)).toBe(4);
+  });
+  it('tekst', () => {
+    expect(run('FIND("a","Ala")')).toBe(3); expect(run('SEARCH("A","Ala")')).toBe(1);
+    expect(run('SUBSTITUTE("a-b-c","-","+")')).toBe('a+b+c'); expect(run('SUBSTITUTE("a-b-c","-","+",2)')).toBe('a-b+c');
+    expect(run('PROPER("ala ma KOTA")')).toBe('Ala Ma Kota'); expect(run('REPT("ab",3)')).toBe('ababab');
+    expect(run('TEXTJOIN(", ",TRUE,"a","","b")')).toBe('a, b'); expect(run('REPLACE("abcdef",2,3,"X")')).toBe('aXef');
+    expect(run('TEXT(1234.5,"0.00")')).toMatch(/1234[.,]50/); expect(run('VALUE("12,5")')).toBe(12.5);
+    expect(run('EXACT("a","A")')).toBe(false);
+  });
+  it('logika i informacja', () => {
+    expect(run('IFS(1>2,"a",2>1,"b")')).toBe('b'); expect(run('SWITCH(2,1,"x",2,"y","z")')).toBe('y');
+    expect(run('IFNA(NA(),"ok")')).toBe('ok'); expect(run('ISNUMBER(5)')).toBe(true); expect(run('ISTEXT(5)')).toBe(false);
+    expect(run('ISERROR(1/0)')).toBe(true); expect(run('XOR(TRUE,FALSE)')).toBe(true);
+  });
+  it('daty', () => {
+    expect(run('DATE(2026,12,14)')).toBe(46370); expect(run('YEAR(46370)')).toBe(2026); expect(run('MONTH(46370)')).toBe(12); expect(run('DAY(46370)')).toBe(14);
+    expect(run('WEEKDAY(46370,2)')).toBe(1); // poniedziałek
+    expect(run('EDATE(DATE(2026,1,31),1)')).toBe(46081); // 28.02.2026
+    expect(run('EOMONTH(DATE(2026,2,10),0)')).toBe(46081);
+    expect(run('DAYS(DATE(2026,12,14),DATE(2026,12,1))')).toBe(13); expect(run('DATEDIF(DATE(2020,1,15),DATE(2026,3,10),"Y")')).toBe(6);
+  });
+  it('matematyka i finanse', () => {
+    expect(run('TRUNC(-3.78,1)')).toBe(-3.7); expect(run('CEILING(2.1,0.5)')).toBe(2.5); expect(run('FLOOR(2.9,0.5)')).toBe(2.5);
+    expect(run('GCD(12,18)')).toBe(6); expect(run('LCM(4,6)')).toBe(12); expect(run('FACT(5)')).toBe(120); expect(run('EVEN(3)')).toBe(4); expect(run('ODD(2)')).toBe(3);
+    expect(run('LOG(100)')).toBe(2); expect(run('PRODUCT(2,3,4)')).toBe(24);
+    expect(run('PMT(0.01,12,1000)') as number).toBeCloseTo(-88.8488, 3);
+    expect(run('FV(0.01,12,-100)') as number).toBeCloseTo(1268.25, 2);
+    expect(run('PV(0.01,12,-100)') as number).toBeCloseTo(1125.51, 2);
+    expect(run('NPV(0.1,100,100)') as number).toBeCloseTo(173.55, 2);
+  });
+  it('polskie nazwy', () => {
+    expect(run('SUMA.WARUNKÓW(B2:B5;A2:A5;"jabłko")'.replace(/;/g, ','), data)).toBe(10);
+    expect(run('INDEKS(A2:C5,2,3)', data)).toBe(3); expect(run('PODAJ.POZYCJĘ("gruszka",A2:A5,0)', data)).toBe(2);
+    expect(run('Z.WIELKIEJ.LITERY("ala")')).toBe('Ala'); expect(run('ROK(46370)')).toBe(2026);
+  });
+});
+
+import { normalizeFormula } from '../src/sheets/formula';
+describe('wpisywanie po polsku', () => {
+  it('średniki i polskie nazwy', () => {
+    const f = normalizeFormula('SUMA.WARUNKÓW(B2:B5;A2:A5;"jabłko")');
+    expect(run(f.replace(/^=/, ''), data)).toBe(10);
+    expect(normalizeFormula('JEŻELI(A1>1;"tak";"nie")').toUpperCase()).toContain('IF(');
+  });
+});
