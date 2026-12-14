@@ -1,4 +1,5 @@
 // Import i eksport XLSX (Office Open XML SpreadsheetML) – własna implementacja na JSZip.
+import { writeSheetCharts, readSheetCharts } from './xlsx-chart';
 import JSZip from 'jszip';
 import { Cell, Merge, Sheet, Style, Workbook, addr, colIndex, colName, key, newSheet, parseAddr } from './model';
 import { Err, Evaluator, isErr, shiftFormula } from './formula';
@@ -98,6 +99,12 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       const min = parseInt(col.getAttribute('min') ?? '1', 10), max = Math.min(parseInt(col.getAttribute('max') ?? '1', 10), 200);
       for (let c = min; c <= max; c++) sh.colW[c - 1] = Math.round(w * 7 + 5);
     }
+    const pane = doc.getElementsByTagNameNS(S_NS, 'pane')[0];
+    if (pane && pane.getAttribute('state')?.startsWith('frozen')) {
+      const fr = parseInt(pane.getAttribute('ySplit') ?? '0', 10) || 0, fc = parseInt(pane.getAttribute('xSplit') ?? '0', 10) || 0;
+      if (fr || fc) sh.freeze = { rows: fr, cols: fc };
+    }
+    try { await readSheetCharts(zip, target, doc, sh); } catch { /* uszkodzony wykres nie blokuje otwarcia */ }
     for (const m of Array.from(doc.getElementsByTagNameNS(S_NS, 'mergeCell'))) {
       const [a, b] = (m.getAttribute('ref') ?? '').split(':').map((x) => parseAddr(x));
       if (a && b) sh.merges.push({ r1: a.r, c1: a.c, r2: b.r, c2: b.c });
@@ -182,7 +189,9 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
   const sstIdx = new Map<string, number>();
   const sstOf = (s: string) => { let i = sstIdx.get(s); if (i === undefined) { i = sst.length; sst.push(s); sstIdx.set(s, i); } return i; };
 
+  const chartCounter = { chart: 0, drawing: 0 }; const chartCt: string[] = []; const chartZip = new JSZip(); const hasDrawing: boolean[] = [];
   const sheetXmls = wb.sheets.map((sh, si) => {
+    hasDrawing[si] = writeSheetCharts(chartZip, sh, si, (r, c) => (sh.cells[`${r},${c}`] ? ev.value(si, r, c) : null), chartCounter, chartCt);
     const byRow = new Map<number, [number, Cell][]>();
     for (const [k, cell] of Object.entries(sh.cells)) {
       const [r, c] = k.split(',').map(Number);
@@ -211,9 +220,9 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
     const cols = Object.entries(sh.colW).map(([c, w]) => `<col min="${+c + 1}" max="${+c + 1}" width="${((w - 5) / 7).toFixed(2)}" customWidth="1"/>`).join('');
     const merges = sh.merges.map((m: Merge) => `<mergeCell ref="${addr(m.r1, m.c1)}:${addr(m.r2, m.c2)}"/>`).join('');
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="${S_NS}" xmlns:r="${R_NS}">` +
-      `<sheetViews><sheetView workbookViewId="0"${si === 0 ? ' tabSelected="1"' : ''}/></sheetViews><sheetFormatPr defaultRowHeight="15"/>` +
+      `<sheetViews><sheetView workbookViewId="0"${si === 0 ? ' tabSelected="1"' : ''}>${sh.freeze && (sh.freeze.rows || sh.freeze.cols) ? `<pane${sh.freeze.cols ? ` xSplit="${sh.freeze.cols}"` : ''}${sh.freeze.rows ? ` ySplit="${sh.freeze.rows}"` : ''} topLeftCell="${addr(sh.freeze.rows, sh.freeze.cols)}" activePane="${sh.freeze.rows && sh.freeze.cols ? 'bottomRight' : sh.freeze.rows ? 'bottomLeft' : 'topRight'}" state="frozen"/>` : ''}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>` +
       (cols ? `<cols>${cols}</cols>` : '') + `<sheetData>${rows.join('')}</sheetData>` +
-      (merges ? `<mergeCells count="${sh.merges.length}">${merges}</mergeCells>` : '') + `</worksheet>`;
+      (merges ? `<mergeCells count="${sh.merges.length}">${merges}</mergeCells>` : '') + (hasDrawing[si] ? '<drawing r:id="rId1"/>' : '') + `</worksheet>`;
   });
 
   const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="${S_NS}">` +
@@ -232,9 +241,9 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
   const ct = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>` +
     `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>` +
     wb.sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('') +
-    `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>`;
+    `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>${chartCt.join('')}</Types>`;
 
-  const zip = new JSZip();
+  const zip = chartZip;
   zip.file('[Content_Types].xml', ct);
   zip.file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R_NS}/officeDocument" Target="xl/workbook.xml"/></Relationships>`);
   zip.file('xl/workbook.xml', wbXml);

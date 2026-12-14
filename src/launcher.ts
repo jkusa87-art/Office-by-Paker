@@ -1,3 +1,4 @@
+import { getRecent, listRecent, removeRecent } from './recent';
 // Ekran startowy pakietu: wybór edytora albo otwarcie pliku (edytor dobierany po rozszerzeniu).
 const APPS = [
   { id: 'dokumenty', name: 'Dokumenty', tag: 'pisz i formatuj', color: '#2b6cb0', icon: 'writer', ready: true, exts: ['docx', 'docm', 'dotx', 'odt', 'txt', 'html', 'htm', 'md'], desc: 'Edytor tekstu: DOCX, ODT, TXT, HTML' },
@@ -26,6 +27,7 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
       <button id="openfile" class="btn primary">Otwórz plik…</button>
       <span class="hint">albo przeciągnij tu plik (DOCX, ODT, XLSX, ODS, PPTX, ODP) – otwiera się lokalnie, nic nie jest wysyłane</span>
     </div>
+    <section class="recent" id="recent" hidden><div class="rhead"><h2>Ostatnie pliki</h2><button class="btn small" id="rclear">Wyczyść listę</button></div><div class="rlist"></div></section>
     <p class="msg" id="msg"></p>
     <input type="file" id="fileinput" hidden accept=".docx,.docm,.dotx,.odt,.txt,.html,.htm,.md,.xlsx,.xlsm,.xltx,.ods,.csv,.pptx,.pptm,.potx,.ppsx,.odp">
   </div>`;
@@ -54,4 +56,21 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
     const f = (e as DragEvent).dataTransfer?.files?.[0];
     if (f) handle(f);
   });
+
+  // ostatnie pliki
+  const sec = root.querySelector<HTMLElement>('#recent')!, list = sec.querySelector<HTMLElement>('.rlist')!;
+  const ICON: Record<string, string> = { dokumenty: 'writer', tabele: 'calc', prezentacje: 'impress' };
+  const fmtDate = (t: number) => new Date(t).toLocaleString('pl-PL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const esc = (x: string) => x.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+  void listRecent().then((items) => {
+    if (!items.length) return;
+    sec.hidden = false;
+    list.innerHTML = items.map((i) => `<button class="ritem" data-id="${esc(i.id)}" title="${esc(i.name)}"><img src="icons/office_${ICON[i.target] ?? 'writer'}_64x64.png" alt="" width="32" height="32"><span><strong>${esc(i.name)}</strong><small>${fmtDate(i.ts)} · ${Math.max(1, Math.round(i.size / 1024))} KB</small></span></button>`).join('');
+  });
+  list.addEventListener('click', async (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('.ritem'); if (!b) return;
+    const f = await getRecent(b.dataset.id!);
+    if (f) handle(f); else msg.textContent = 'Nie udało się odczytać pliku z listy.';
+  });
+  sec.querySelector('#rclear')!.addEventListener('click', async () => { await removeRecent(); sec.hidden = true; });
 }

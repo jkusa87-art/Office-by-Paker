@@ -37,6 +37,8 @@ function runOpts(node: PMNode, extra: Record<string, any> = {}) {
       case 'italic': o.italics = true; break;
       case 'underline': o.underline = { type: UnderlineType.SINGLE }; break;
       case 'strike': o.strike = true; break;
+      case 'superscript': o.superScript = true; break;
+      case 'subscript': o.subScript = true; break;
       case 'code': o.font = 'Courier New'; break;
       case 'highlight': {
         const c = colorToHex(m.attrs?.color) ?? 'FFFF00';

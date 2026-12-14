@@ -1,10 +1,13 @@
 import { Editor } from '@tiptap/core';
+import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { createExtensions } from './extensions';
 import { esc } from '../io/util';
 import { toast, dialog, download, readAsDataUrl } from '../ui';
 import { mountAiPanel } from '../ai/panel';
 import { mdToHtml } from '../ai/core';
+import { mountFindBar } from '../findbar';
+import { writerFindAdapter } from './find';
 
 type Fmt = 'docx' | 'odt' | 'html' | 'txt';
 const DRAFT_KEY = 'obp.writer.draft.v1';
@@ -23,6 +26,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       <span class="appname">Dokumenty</span>
       <input id="title" class="doc-title" value="Dokument bez nazwy" spellcheck="false" title="Nazwa dokumentu">
       <div class="spacer"></div>
+      <button class="btn" id="find" title="Znajdź i zamień (Ctrl+F / Ctrl+H)">🔍 Znajdź</button>
       <button class="btn" id="ai" title="Asystent AI (własny klucz API)">✨ Asystent</button>
       <button class="btn" id="new">Nowy</button>
       <button class="btn" id="open">Otwórz…</button>
@@ -46,7 +50,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       <select id="font" title="Czcionka"><option value="">Domyślna</option>${FONTS.map((f) => `<option value="${f}">${f}</option>`).join('')}</select>
       <select id="size" class="narrow" title="Rozmiar (pt)">${SIZES.map((s) => `<option value="${s}">${s}</option>`).join('')}</select>
       <span class="sep"></span>
-      ${btn('bold', '<b>B</b>', 'Pogrubienie (Ctrl+B)')}${btn('italic', '<i>I</i>', 'Pochylenie (Ctrl+I)')}${btn('underline', '<u>U</u>', 'Podkreślenie (Ctrl+U)')}${btn('strike', '<s>S</s>', 'Przekreślenie')}
+      ${btn('bold', '<b>B</b>', 'Pogrubienie (Ctrl+B)')}${btn('italic', '<i>I</i>', 'Pochylenie (Ctrl+I)')}${btn('underline', '<u>U</u>', 'Podkreślenie (Ctrl+U)')}${btn('strike', '<s>S</s>', 'Przekreślenie')}${btn('sup', 'x<sup>2</sup>', 'Indeks górny (Ctrl+.)')}${btn('sub', 'x<sub>2</sub>', 'Indeks dolny (Ctrl+,)')}
       <label class="tb colorbtn" title="Kolor tekstu">A<input type="color" id="color" value="#000000"></label>
       <label class="tb colorbtn hl" title="Zakreślenie">▇<input type="color" id="hilite" value="#ffff00"></label>
       <span class="sep"></span>
@@ -54,7 +58,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       <span class="sep"></span>
       ${btn('ul', '• —', 'Lista punktowana')}${btn('ol', '1. —', 'Lista numerowana')}${btn('quote', '❝', 'Cytat')}
       <span class="sep"></span>
-      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
+      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
       <span class="tablegroup" id="tablegroup" hidden>
         <span class="sep"></span><span class="lbl">Tabela:</span>
         ${btn('t-row', '+wiersz', 'Dodaj wiersz poniżej', 'txt')}${btn('t-col', '+kolumna', 'Dodaj kolumnę po prawej', 'txt')}
@@ -117,6 +121,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       title.value = file.name.replace(/\.[^.]+$/, '');
       editor.commands.setTextSelection(0);
       dirty = false;
+      void addRecent(file, 'dokumenty');
       toast(root, `Otwarto: ${file.name}`);
     } catch (e) {
       toast(root, `Nie udało się otworzyć pliku: ${(e as Error).message}`);
@@ -171,7 +176,16 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   on('bold', () => editor.chain().toggleBold().run());
   on('italic', () => editor.chain().toggleItalic().run());
   on('underline', () => editor.chain().toggleUnderline().run());
+  on('toc', () => {
+    const items: string[] = [];
+    editor.state.doc.descendants((n) => { if (n.type.name === 'heading' && n.textContent.trim()) items.push(`<li><p>${'\u00a0\u00a0\u00a0'.repeat(Math.max(0, (n.attrs.level as number) - 1))}${esc(n.textContent.trim())}</p></li>`); });
+    if (!items.length) { toast(root, 'Brak nagłówków – ustaw styl „Nagłówek 1–3” w tytułach rozdziałów.'); return; }
+    editor.chain().focus().insertContent(`<p><strong>Spis treści</strong></p><ul>${items.join('')}</ul>`).run();
+    toast(root, 'Wstawiono spis treści. Po zmianach w nagłówkach wstaw go ponownie.');
+  });
   on('strike', () => editor.chain().toggleStrike().run());
+  on('sup', () => editor.chain().toggleSuperscript().run());
+  on('sub', () => editor.chain().toggleSubscript().run());
   on('al-left', () => editor.chain().setTextAlign('left').run());
   on('al-center', () => editor.chain().setTextAlign('center').run());
   on('al-right', () => editor.chain().setTextAlign('right').run());
@@ -275,7 +289,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   const active = (id: string, on: boolean) => $(id).classList.toggle('active', on);
   const refresh = () => {
     active('bold', editor.isActive('bold')); active('italic', editor.isActive('italic'));
-    active('underline', editor.isActive('underline')); active('strike', editor.isActive('strike'));
+    active('underline', editor.isActive('underline')); active('strike', editor.isActive('strike')); active('sup', editor.isActive('superscript')); active('sub', editor.isActive('subscript'));
     active('ul', editor.isActive('bulletList')); active('ol', editor.isActive('orderedList'));
     active('quote', editor.isActive('blockquote')); active('link', editor.isActive('link'));
     for (const a of ['left', 'center', 'right', 'justify']) active(`al-${a}`, editor.isActive({ textAlign: a }));
@@ -323,4 +337,14 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     ],
   });
   root.querySelector('#ai')!.addEventListener('click', () => ai.toggle());
+
+  const find = mountFindBar(root, writerFindAdapter(editor));
+  root.querySelector('#find')?.addEventListener('click', () => find.open(false));
+  const onFindKey = (e: KeyboardEvent) => {
+    if (!(e.ctrlKey || e.metaKey) || !root.isConnected) return;
+    const k = e.key.toLowerCase();
+    if (k === 'f' || k === 'h') { e.preventDefault(); find.open(k === 'h'); }
+  };
+  window.addEventListener('keydown', onFindKey);
+  window.addEventListener('hashchange', () => window.removeEventListener('keydown', onFindKey), { once: true });
 }

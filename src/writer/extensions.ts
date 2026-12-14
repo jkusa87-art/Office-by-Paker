@@ -4,6 +4,9 @@ import TextAlign from '@tiptap/extension-text-align';
 import Highlight from '@tiptap/extension-highlight';
 import Image from '@tiptap/extension-image';
 import { TableKit } from '@tiptap/extension-table';
+import { FindExtension } from './find';
+import Superscript from '@tiptap/extension-superscript';
+import Subscript from '@tiptap/extension-subscript';
 
 export function createExtensions() {
   return [
@@ -13,5 +16,8 @@ export function createExtensions() {
     Highlight.configure({ multicolor: true }),
     Image.configure({ inline: true, allowBase64: true }),
     TableKit.configure({ table: { resizable: false } }),
+    FindExtension,
+    Superscript,
+    Subscript,
   ];
 }

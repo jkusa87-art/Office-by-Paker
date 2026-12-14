@@ -1,0 +1,96 @@
+// Wykresy arkusza: dane z zakresu komórek → SVG (kolumnowy, liniowy, kołowy).
+export type ChartType = 'column' | 'line' | 'pie';
+export interface ChartDef { id: string; type: ChartType; title: string; r1: number; c1: number; r2: number; c2: number; x: number; y: number; w: number; h: number }
+export interface ChartData { cats: string[]; series: { name: string; vals: number[]; col?: number }[]; meta?: { catCol: number | null; headerRow: boolean; firstData: number } }
+
+export const PALETTE = ['#2b6cb0', '#dd6b20', '#2f855a', '#b83280', '#805ad5', '#d69e2e', '#319795', '#e53e3e'];
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+
+/** Z zakresu wyciąga kategorie (pierwsza kolumna tekstowa) i serie (kolumny liczbowe; nagłówek, jeśli tekst). */
+export function readChartData(get: (r: number, c: number) => unknown, d: Pick<ChartDef, 'r1' | 'c1' | 'r2' | 'c2'>): ChartData {
+  const isNum = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
+  const txt = (v: unknown) => (v === null || v === undefined ? '' : String(v));
+  let { r1, c1 } = d; const { r2, c2 } = d;
+  const rowsN = r2 - r1 + 1;
+  // pierwsza kolumna jako kategorie, jeśli większość to tekst
+  let textCells = 0, total = 0;
+  for (let r = r1; r <= r2; r++) { const v = get(r, c1); if (v !== null && v !== undefined && v !== '') { total++; if (!isNum(v)) textCells++; } }
+  const catCol = total > 0 && textCells * 2 >= total && c2 > c1;
+  if (catCol) c1++;
+  // pierwszy wiersz jako nagłówki, jeśli w kolumnach danych jest tekst
+  let headerRow = false;
+  for (let c = c1; c <= c2; c++) { const v = get(r1, c); if (v !== null && v !== undefined && v !== '' && !isNum(v)) headerRow = true; }
+  const firstData = headerRow && rowsN > 1 ? r1 + 1 : r1;
+  const cats: string[] = [];
+  for (let r = firstData; r <= r2; r++) cats.push(catCol ? txt(get(r, d.c1)) : String(r - firstData + 1));
+  const series: ChartData['series'] = [];
+  for (let c = c1; c <= c2; c++) {
+    const vals: number[] = []; let any = false;
+    for (let r = firstData; r <= r2; r++) { const v = get(r, c); if (isNum(v)) { vals.push(v as number); any = true; } else vals.push(0); }
+    if (any) series.push({ col: c, name: headerRow ? txt(get(r1, c)) || `Seria ${series.length + 1}` : `Seria ${series.length + 1}`, vals });
+  }
+  void r1;
+  return { cats, series, meta: { catCol: catCol ? d.c1 : null, headerRow, firstData } };
+}
+
+function niceMax(v: number): { max: number; step: number } {
+  if (v <= 0) return { max: 1, step: 0.25 };
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  for (const m of [1, 2, 2.5, 5, 10]) if (v <= m * p) return { max: m * p, step: (m * p) / 5 };
+  return { max: 10 * p, step: 2 * p };
+}
+const fmt = (n: number) => (Math.abs(n) >= 1e6 ? (n / 1e6).toFixed(1) + ' mln' : Math.abs(n) >= 1e4 ? Math.round(n).toLocaleString('pl-PL') : String(Math.round(n * 100) / 100).replace('.', ','));
+
+export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData, w: number, h: number): string {
+  const { cats, series } = data;
+  const head = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" font-family="Segoe UI, Arial, sans-serif"><rect width="${w}" height="${h}" fill="#fff"/>`;
+  const title = def.title ? `<text x="${w / 2}" y="20" text-anchor="middle" font-size="14" font-weight="600" fill="#2d3748">${esc(def.title)}</text>` : '';
+  if (!series.length || !cats.length) return head + title + `<text x="${w / 2}" y="${h / 2}" text-anchor="middle" font-size="12" fill="#718096">Brak danych liczbowych w zakresie</text></svg>`;
+  const legendH = series.length > 1 || def.type === 'pie' ? 22 : 0;
+  const top = def.title ? 32 : 12, bottom = 28 + legendH;
+  let body = '';
+  if (def.type === 'pie') {
+    const vals = series[0].vals.map((v) => Math.max(0, v)); const sum = vals.reduce((a, b) => a + b, 0) || 1;
+    const cx = w * 0.36, cy = top + (h - top - 12) / 2, rad = Math.max(20, Math.min(cx - 14, (h - top - 16) / 2));
+    let a0 = -Math.PI / 2;
+    vals.forEach((v, i) => {
+      const a1 = a0 + (v / sum) * Math.PI * 2, large = a1 - a0 > Math.PI ? 1 : 0;
+      const p = [cx + rad * Math.cos(a0), cy + rad * Math.sin(a0), cx + rad * Math.cos(a1), cy + rad * Math.sin(a1)];
+      if (v / sum > 0.9999) body += `<circle cx="${cx}" cy="${cy}" r="${rad}" fill="${PALETTE[i % PALETTE.length]}"/>`;
+      else if (v > 0) body += `<path d="M${cx},${cy} L${p[0]},${p[1]} A${rad},${rad} 0 ${large} 1 ${p[2]},${p[3]} Z" fill="${PALETTE[i % PALETTE.length]}" stroke="#fff" stroke-width="1.5"/>`;
+      a0 = a1;
+    });
+    const lx = w * 0.36 + rad + 20; let ly = top + 10;
+    cats.slice(0, 12).forEach((c, i) => {
+      body += `<rect x="${lx}" y="${ly - 9}" width="10" height="10" fill="${PALETTE[i % PALETTE.length]}"/><text x="${lx + 15}" y="${ly}" font-size="11" fill="#2d3748">${esc(c.slice(0, 18))} (${Math.round((vals[i] / sum) * 100)}%)</text>`; ly += 16;
+    });
+    return head + title + body + '</svg>';
+  }
+  const left = 46, right = 12, pw = w - left - right, ph = h - top - bottom;
+  const all = series.flatMap((s) => s.vals); const vmax = Math.max(0, ...all), vmin = Math.min(0, ...all);
+  const { max, step } = niceMax(vmax || 1); const min = vmin < 0 ? -niceMax(-vmin).max : 0;
+  const y = (v: number) => top + ph - ((v - min) / (max - min)) * ph;
+  for (let v = min; v <= max + 1e-9; v += step) body += `<line x1="${left}" x2="${w - right}" y1="${y(v)}" y2="${y(v)}" stroke="#e2e8f0"/><text x="${left - 6}" y="${y(v) + 4}" text-anchor="end" font-size="10" fill="#718096">${fmt(v)}</text>`;
+  body += `<line x1="${left}" x2="${w - right}" y1="${y(0)}" y2="${y(0)}" stroke="#a0aec0"/>`;
+  const n = cats.length, band = pw / n;
+  const every = Math.ceil(n / Math.max(1, Math.floor(pw / 46)));
+  cats.forEach((c, i) => { if (i % every === 0) body += `<text x="${left + band * (i + 0.5)}" y="${top + ph + 14}" text-anchor="middle" font-size="10" fill="#4a5568">${esc(c.slice(0, 12))}</text>`; });
+  if (def.type === 'column') {
+    const gw = band * 0.76, bw = gw / series.length;
+    series.forEach((s, k) => s.vals.forEach((v, i) => {
+      const x = left + band * i + (band - gw) / 2 + bw * k, y0 = y(0), y1 = y(v);
+      body += `<rect x="${x.toFixed(1)}" y="${Math.min(y0, y1).toFixed(1)}" width="${Math.max(1, bw - 1).toFixed(1)}" height="${Math.abs(y0 - y1).toFixed(1)}" fill="${PALETTE[k % PALETTE.length]}"><title>${esc(s.name)}: ${esc(cats[i])} = ${v}</title></rect>`;
+    }));
+  } else {
+    series.forEach((s, k) => {
+      const pts = s.vals.map((v, i) => `${(left + band * (i + 0.5)).toFixed(1)},${y(v).toFixed(1)}`);
+      body += `<polyline points="${pts.join(' ')}" fill="none" stroke="${PALETTE[k % PALETTE.length]}" stroke-width="2.2" stroke-linejoin="round"/>`;
+      s.vals.forEach((v, i) => { body += `<circle cx="${(left + band * (i + 0.5)).toFixed(1)}" cy="${y(v).toFixed(1)}" r="3" fill="${PALETTE[k % PALETTE.length]}"><title>${esc(s.name)}: ${esc(cats[i])} = ${v}</title></circle>`; });
+    });
+  }
+  if (series.length > 1) {
+    let lx = left; const ly = h - 12;
+    series.forEach((s, k) => { body += `<rect x="${lx}" y="${ly - 9}" width="10" height="10" fill="${PALETTE[k % PALETTE.length]}"/><text x="${lx + 14}" y="${ly}" font-size="11" fill="#2d3748">${esc(s.name.slice(0, 16))}</text>`; lx += 24 + Math.min(16, s.name.length) * 6.2; });
+  }
+  return head + title + body + '</svg>';
+}

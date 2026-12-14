@@ -1,0 +1,65 @@
+// Wspólny pasek „Znajdź i zamień" (Dokumenty, Tabele). Edytor podaje tylko adapter wyszukiwania.
+export interface FindOpts { matchCase: boolean; whole: boolean }
+export interface FindAdapter {
+  /** Ustawia wyszukiwanie i zwraca liczbę trafień. */
+  search(q: string, o: FindOpts): number;
+  /** Przechodzi do następnego/poprzedniego trafienia; zwraca numer (od 1) i liczbę trafień. */
+  step(dir: 1 | -1): { index: number; total: number };
+  replaceCurrent(r: string): { index: number; total: number };
+  replaceAll(r: string): number;
+  clear(): void;
+  /** Co wpisać na starcie (np. zaznaczony tekst). */
+  seed?(): string;
+}
+
+export function makeRegex(q: string, o: FindOpts): RegExp | null {
+  if (!q) return null;
+  const esc = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const w = o.whole ? `(?<![\\p{L}\\p{N}_])${esc}(?![\\p{L}\\p{N}_])` : esc;
+  return new RegExp(w, o.matchCase ? 'gu' : 'giu');
+}
+
+export function mountFindBar(root: HTMLElement, ad: FindAdapter) {
+  const el = document.createElement('div');
+  el.className = 'findbar';
+  el.hidden = true;
+  el.innerHTML = `
+    <div class="fb-row"><input class="fb-q" placeholder="Znajdź" spellcheck="false" aria-label="Znajdź">
+      <span class="fb-count" aria-live="polite"></span>
+      <button class="tb" data-a="prev" title="Poprzednie (Shift+Enter)">↑</button><button class="tb" data-a="next" title="Następne (Enter)">↓</button>
+      <button class="tb fb-tg" data-a="case" title="Rozróżniaj wielkość liter">Aa</button><button class="tb fb-tg" data-a="whole" title="Tylko całe wyrazy">„ab”</button>
+      <button class="tb" data-a="close" title="Zamknij (Esc)">✕</button></div>
+    <div class="fb-row fb-rep"><input class="fb-r" placeholder="Zamień na" spellcheck="false" aria-label="Zamień na">
+      <button class="btn small" data-a="rep">Zamień</button><button class="btn small" data-a="repall">Zamień wszystko</button></div>`;
+  root.appendChild(el);
+  const q = el.querySelector<HTMLInputElement>('.fb-q')!, r = el.querySelector<HTMLInputElement>('.fb-r')!;
+  const cnt = el.querySelector<HTMLElement>('.fb-count')!;
+  const o: FindOpts = { matchCase: false, whole: false };
+  const show = (x: { index: number; total: number }) => { cnt.textContent = !q.value ? '' : x.total ? `${x.index}/${x.total}` : 'brak'; };
+  const run = (jump = true) => { const n = ad.search(q.value, o); show(n ? (jump ? ad.step(1) : { index: 1, total: n }) : { index: 0, total: 0 }); };
+  q.addEventListener('input', () => run());
+  q.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); show(ad.step(e.shiftKey ? -1 : 1)); } if (e.key === 'Escape') close(); });
+  r.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); show(ad.replaceCurrent(r.value)); } if (e.key === 'Escape') close(); });
+  el.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-a]'); if (!b) return;
+    const a = b.dataset.a;
+    if (a === 'next') show(ad.step(1)); else if (a === 'prev') show(ad.step(-1));
+    else if (a === 'close') close();
+    else if (a === 'case') { o.matchCase = !o.matchCase; b.classList.toggle('on', o.matchCase); run(false); }
+    else if (a === 'whole') { o.whole = !o.whole; b.classList.toggle('on', o.whole); run(false); }
+    else if (a === 'rep') show(ad.replaceCurrent(r.value));
+    else if (a === 'repall') { const n = ad.replaceAll(r.value); cnt.textContent = n ? `zamieniono: ${n}` : 'brak'; }
+  });
+  function close() { el.hidden = true; ad.clear(); }
+  return {
+    open(withReplace = false) {
+      el.hidden = false;
+      el.classList.toggle('with-rep', withReplace);
+      const s = ad.seed?.() ?? '';
+      if (s && !s.includes('\n')) q.value = s;
+      (withReplace && q.value ? r : q).focus(); q.select();
+      if (q.value) run(false);
+    },
+    close,
+  };
+}
