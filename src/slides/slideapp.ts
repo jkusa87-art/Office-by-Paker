@@ -1,7 +1,7 @@
 // Edytor Prezentacje: miniatury, scena 960x540, obiekty (tekst, kształty, obrazy), pokaz slajdów.
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
-import { Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, pictureSlide, sectionSlide, titleSlide, twoColSlide } from './model';
+import { isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, pictureSlide, sectionSlide, titleSlide, twoColSlide } from './model';
 import { esc } from '../io/util';
 import { mountAiPanel } from '../ai/panel';
 import { extractSlides } from '../ai/core';
@@ -30,7 +30,22 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
     d.className = 'sel-el ' + el.type;
     d.dataset.id = el.id;
     Object.assign(d.style, { left: el.x + 'px', top: el.y + 'px', width: el.w + 'px', height: el.h + 'px' });
-    if (el.type !== 'text' && el.type !== 'image') {
+    if (isLine(el.type) || el.type === 'triangle' || el.type === 'diamond' || el.type === 'rightArrow') {
+      const W = el.w, H = el.h, ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg'); svg.setAttribute('width', String(W)); svg.setAttribute('height', String(H)); svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+      svg.style.cssText = 'position:absolute;left:0;top:0;overflow:visible;pointer-events:none';
+      const sw = el.lineW ?? (isLine(el.type) ? 3 : 1); const col = el.line ?? (isLine(el.type) ? '#333333' : undefined);
+      if (isLine(el.type)) {
+        const x1 = el.fh ? W : 0, x2 = el.fh ? 0 : W, y1 = el.fv ? H : 0, y2 = el.fv ? 0 : H;
+        if (el.type === 'arrow') svg.innerHTML = `<defs><marker id="mk${el.id}" markerWidth="4" markerHeight="4" refX="3.2" refY="2" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L4,2 L0,4 z" fill="${col}"/></marker></defs>`;
+        svg.innerHTML += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="${sw}"${el.type === 'arrow' ? ` marker-end="url(#mk${el.id})"` : ''}/>`;
+        d.style.minHeight = '12px'; d.style.minWidth = '12px';
+      } else {
+        const pts = el.type === 'triangle' ? [[W / 2, 0], [W, H], [0, H]] : el.type === 'diamond' ? [[W / 2, 0], [W, H / 2], [W / 2, H], [0, H / 2]] : [[0, H * 0.25], [W * 0.6, H * 0.25], [W * 0.6, 0], [W, H / 2], [W * 0.6, H], [W * 0.6, H * 0.75], [0, H * 0.75]];
+        svg.innerHTML = `<polygon points="${pts.map((p) => p.join(',')).join(' ')}" fill="${el.fill || 'none'}" ${col ? `stroke="${col}" stroke-width="${sw}"` : ''}/>`;
+      }
+      d.appendChild(svg);
+    } else if (el.type !== 'text' && el.type !== 'image') {
       d.style.background = el.fill || 'transparent';
       if (el.line) d.style.border = `${el.lineW ?? 1}px solid ${el.line}`;
       if (el.type === 'ellipse') d.style.borderRadius = '50%';
@@ -45,7 +60,7 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       img.alt = el.alt ?? '';
       img.draggable = false;
       d.appendChild(img);
-    } else if (el.id !== skip) {
+    } else if (el.id !== skip && !isLine(el.type)) {
       const t = document.createElement('div');
       t.className = 'txt';
       t.dataset.anchor = el.anchor ?? 'top';
@@ -145,7 +160,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       <label class="tb colorbtn" title="Tło slajdu">▭<input type="color" id="bg" value="#ffffff"></label>
       <select id="trans" title="Przejście do tego slajdu w pokazie"><option value="">Przejście: brak</option><option value="fade">Zanikanie</option><option value="push">Przesunięcie</option><option value="zoom">Powiększenie</option></select><button class="tb txt" id="trans-all" title="Zastosuj to przejście do wszystkich slajdów">wszystkie</button><span class="sep"></span>
       <button class="tb txt" id="add-text" title="Pole tekstowe">T pole</button>
-      <button class="tb" id="add-rect" title="Prostokąt">▭</button><button class="tb" id="add-round" title="Zaokrąglony prostokąt">▢</button><button class="tb" id="add-ellipse" title="Elipsa">◯</button>
+      <button class="tb" id="add-rect" title="Prostokąt">▭</button><button class="tb" id="add-round" title="Zaokrąglony prostokąt">▢</button><button class="tb" id="add-ellipse" title="Elipsa">◯</button><button class="tb" id="add-tri" title="Trójkąt">△</button><button class="tb" id="add-dia" title="Romb">◇</button><button class="tb" id="add-rarr" title="Strzałka blokowa">⇨</button><button class="tb" id="add-line" title="Linia">╱</button><button class="tb" id="add-arrow" title="Strzałka">↗</button><button class="tb txt" id="flip" title="Odwróć linię/kształt w pionie">⇅</button>
       <button class="tb txt" id="add-img" title="Wstaw obraz">🖼 obraz</button><span class="sep"></span>
       <select id="font" title="Czcionka">${FONTS.map((f) => `<option>${f}</option>`).join('')}</select>
       <select id="size" title="Rozmiar (pt)">${SIZES.map((s) => `<option ${s === 18 ? 'selected' : ''}>${s}</option>`).join('')}</select>
@@ -374,6 +389,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   }
   tool('add-text', () => { const e = addEl('text'); setTimeout(() => startEdit(e.id), 0); });
   tool('add-rect', () => addEl('rect')); tool('add-round', () => addEl('roundRect')); tool('add-ellipse', () => addEl('ellipse'));
+  tool('add-tri', () => addEl('triangle')); tool('add-dia', () => addEl('diamond')); tool('add-rarr', () => addEl('rightArrow'));
+  tool('add-line', () => addEl('line', { x: 300, y: 270, w: 300, h: 0, line: '#333333', lineW: 3, fill: undefined, paras: undefined }));
+  tool('add-arrow', () => addEl('arrow', { x: 300, y: 270, w: 300, h: 0, line: '#333333', lineW: 3, fill: undefined, paras: undefined }));
+  tool('flip', () => { const e = selEl(); if (e) act(() => { e.fv = !e.fv; }); });
   tool('add-img', () => $('imginput').click());
   async function addImage(f: Blob) {
     const uri = await readAsDataUrl(f);

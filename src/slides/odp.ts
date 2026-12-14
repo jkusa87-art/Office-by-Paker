@@ -1,6 +1,6 @@
 // Import i eksport ODP (OpenDocument Presentation, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { Deck, El, ElType, Para, Run, Slide, newId } from './model';
+import { isLine, Deck, El, ElType, Para, Run, Slide, newId } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, esc, extFromMime, mimeFromName } from '../io/util';
 
 const NS = {
@@ -75,11 +75,16 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         const gs = reg(gStyles, 'gr', 'img', (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="none"/></style:style>`);
         return `<draw:frame draw:style-name="${gs}" ${pos}><draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/><svg:title>${esc(el.alt ?? '')}</svg:title></draw:frame>`;
       }
+      if (isLine(el.type)) {
+        const ls = reg(gStyles, 'gr', 'ln' + el.type + el.line + el.lineW, (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="solid" svg:stroke-color="${hexc(el.line ?? '#333333')}" svg:stroke-width="${cm(el.lineW ?? 3)}"${el.type === 'arrow' ? ' draw:marker-end="Arrow" draw:marker-end-width="0.35cm" draw:marker-end-center="false"' : ''}/></style:style>`);
+        const xa = el.fh ? el.x + el.w : el.x, xb = el.fh ? el.x : el.x + el.w, ya = el.fv ? el.y + el.h : el.y, yb = el.fv ? el.y : el.y + el.h;
+        return `<draw:line draw:style-name="${ls}" svg:x1="${cm(xa)}" svg:y1="${cm(ya)}" svg:x2="${cm(xb)}" svg:y2="${cm(yb)}" draw:z-index="${z - 1}"/>`;
+      }
       const gk = JSON.stringify([el.fill, el.line, el.lineW, el.anchor, el.type]);
       const gs = reg(gStyles, 'gr', gk, (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${el.line ? 'solid' : 'none'}"${el.line ? ` svg:stroke-color="${hexc(el.line)}" svg:stroke-width="${cm(el.lineW ?? 1)}"` : ''} draw:fill="${el.fill ? 'solid' : 'none'}"${el.fill ? ` draw:fill-color="${hexc(el.fill)}"` : ''} draw:textarea-vertical-align="${el.anchor ?? 'top'}" draw:textarea-horizontal-align="justify" draw:auto-grow-height="false" draw:auto-grow-width="false" fo:padding-top="0.127cm" fo:padding-bottom="0.127cm" fo:padding-left="0.254cm" fo:padding-right="0.254cm" fo:wrap-option="wrap"/></style:style>`);
       const body = parasXml(el.paras);
       if (el.type === 'text') return `<draw:frame draw:style-name="${gs}" ${pos}><draw:text-box>${body}</draw:text-box></draw:frame>`;
-      const geo = el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'round-rectangle' : 'rectangle';
+      const geo = el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'round-rectangle' : el.type === 'triangle' ? 'isosceles-triangle' : el.type === 'diamond' ? 'diamond' : el.type === 'rightArrow' ? 'right-arrow' : 'rectangle';
       return `<draw:custom-shape draw:style-name="${gs}" ${pos}>${body}<draw:enhanced-geometry draw:type="${geo}" svg:viewBox="0 0 21600 21600"/></draw:custom-shape>`;
     }).join('');
     const notes = slide.notes?.trim() ? `<presentation:notes><draw:page-thumbnail draw:layer="layout" svg:width="14.8cm" svg:height="8.3cm" svg:x="3.1cm" svg:y="2.2cm" draw:page-number="${si + 1}" presentation:class="page"/><draw:frame presentation:class="notes" svg:width="16.8cm" svg:height="11.8cm" svg:x="2.1cm" svg:y="13.4cm"><draw:text-box>${slide.notes.split('\n').map((l) => `<text:p>${spaces(l)}</text:p>`).join('')}</draw:text-box></draw:frame></presentation:notes>` : '';
@@ -92,7 +97,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     `<office:body><office:presentation>${pages.join('')}</office:presentation></office:body></office:document-content>`;
   const styles = `<?xml version="1.0" encoding="UTF-8"?><office:document-styles ${DECL} office:version="1.3"><office:styles>` +
     `<style:default-style style:family="graphic"><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="18pt"/></style:default-style>` +
-    `<style:style style:name="standard" style:family="graphic"/></office:styles>` +
+    `<draw:marker draw:name="Arrow" svg:viewBox="0 0 20 30" svg:d="m10 0-10 30h20z"/><style:style style:name="standard" style:family="graphic"/></office:styles>` +
     `<office:automatic-styles><style:page-layout style:name="PM1"><style:page-layout-properties fo:margin-top="0cm" fo:margin-bottom="0cm" fo:margin-left="0cm" fo:margin-right="0cm" fo:page-width="${cm(deck.w)}" fo:page-height="${cm(deck.h)}" style:print-orientation="landscape"/></style:page-layout></office:automatic-styles>` +
     `<office:master-styles><style:master-page style:name="Default" style:page-layout-name="PM1"/></office:master-styles></office:document-styles>`;
   const manifest = `<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">` +
@@ -122,7 +127,7 @@ const toPt = (v: string | null): number | null => {
   return m[2] === 'cm' ? (n * 72) / 2.54 : m[2] === 'mm' ? (n * 72) / 25.4 : m[2] === 'in' ? n * 72 : m[2] === 'px' ? n * 0.75 : n;
 };
 
-interface St { family: string; parent?: string; run: Partial<Run>; align?: string; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom' }
+interface St { family: string; parent?: string; run: Partial<Run>; align?: string; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; arrow?: boolean; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom' }
 
 export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
@@ -154,6 +159,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const sk = A(p, NS.draw, 'stroke'); if (sk) s.strokeOn = sk !== 'none';
         const sc = A(p, NS.svg, 'stroke-color'); if (sc && /^#[0-9a-f]{6}$/i.test(sc)) s.stroke = sc.toLowerCase();
         const sw = toPt(A(p, NS.svg, 'stroke-width')); if (sw) s.strokeW = sw;
+        const me = A(p, NS.draw, 'marker-end'); if (me) s.arrow = true;
         const an = A(p, NS.draw, 'textarea-vertical-align'); if (an) s.anchor = an;
       } else if (p.localName === 'drawing-page-properties') {
         const f = A(p, NS.draw, 'fill'); const fc = A(p, NS.draw, 'fill-color');
@@ -174,7 +180,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   };
   const merged = (name: string | null): St => {
     const r: St = { family: '', run: {} };
-    for (const s of chain(name)) { Object.assign(r.run, s.run); for (const k of ['align', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'anchor', 'bg', 'trans'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
+    for (const s of chain(name)) { Object.assign(r.run, s.run); for (const k of ['align', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'arrow', 'anchor', 'bg', 'trans'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
     return r;
   };
 
@@ -247,6 +253,13 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       const ln = node.localName;
       if (node.namespaceURI !== NS.draw) return;
       if (ln === 'g') { for (const c of kids(node)) await handle(c); return; }
+      if (ln === 'line') {
+        const x1 = toPt(A(node, NS.svg, 'x1')), y1 = toPt(A(node, NS.svg, 'y1')), x2 = toPt(A(node, NS.svg, 'x2')), y2 = toPt(A(node, NS.svg, 'y2'));
+        if (x1 === null || y1 === null || x2 === null || y2 === null) return;
+        const lst = merged(A(node, NS.draw, 'style-name'));
+        slide.els.push({ id: newId(), type: lst.arrow ? 'arrow' : 'line', x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), line: lst.stroke ?? '#333333', lineW: lst.strokeW ?? 1, fh: x2 < x1 || undefined, fv: y2 < y1 || undefined });
+        return;
+      }
       if (!['frame', 'custom-shape', 'rect', 'ellipse'].includes(ln)) return;
       const x = toPt(A(node, NS.svg, 'x')), y = toPt(A(node, NS.svg, 'y')), w = toPt(A(node, NS.svg, 'width')), h = toPt(A(node, NS.svg, 'height'));
       if (x === null || y === null || w === null || h === null) return;
@@ -279,7 +292,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         return;
       }
       const geo = ln === 'ellipse' ? 'ellipse' : kids(node).find((c) => c.localName === 'enhanced-geometry') ? A(kids(node).find((c) => c.localName === 'enhanced-geometry')!, NS.draw, 'type') : 'rectangle';
-      const type: ElType = geo === 'ellipse' ? 'ellipse' : geo === 'round-rectangle' ? 'roundRect' : 'rect';
+      const type: ElType = geo === 'isosceles-triangle' ? 'triangle' : geo === 'diamond' ? 'diamond' : geo === 'right-arrow' ? 'rightArrow' : geo === 'ellipse' ? 'ellipse' : geo === 'round-rectangle' ? 'roundRect' : 'rect';
       slide.els.push({ id: newId(), type, ...pos, paras: parasOf(node, base, false), fill: gst.fillOn ? gst.fill ?? '#729fcf' : undefined, line: gst.strokeOn ? gst.stroke ?? '#3465a4' : undefined, lineW: gst.strokeW, anchor: anchor ?? 'middle' });
     };
     for (const c of kids(page)) await handle(c);
