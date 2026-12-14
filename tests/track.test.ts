@@ -37,3 +37,17 @@ describe('śledzenie zmian', () => {
     expect(ch.find((c) => c.kind === 'del')?.text).toBe('abc'); expect(ch.find((c) => c.kind === 'ins')?.text).toBe('X');
   });
 });
+
+import { exportOdt } from '../src/io/odt-export';
+import { importOdt } from '../src/io/odt-import';
+describe('zmiany śledzone w ODT', () => {
+  it('round trip', async () => {
+    const m = (t: string, id: string) => ({ type: t, attrs: { id, author: 'Jan', date: '2026-12-14T10:00:00' } });
+    const doc = { type: 'doc', content: [{ type: 'paragraph', content: [
+      { type: 'text', text: 'Ala ' }, { type: 'text', text: 'ma ', marks: [m('insertion', 'a1')] }, { type: 'text', text: 'kota', marks: [m('deletion', 'd1')] }, { type: 'text', text: ' psa.' }] }] };
+    const bytes = await exportOdt(doc as never, 'T');
+    const { html } = await importOdt(bytes);
+    expect(html).toMatch(/<span data-ins[^>]*data-author="Jan"[^>]*>ma <\/span>/);
+    expect(html).toMatch(/<span data-del[^>]*>kota<\/span>/);
+  });
+});

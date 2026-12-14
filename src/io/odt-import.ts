@@ -144,6 +144,17 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   async function inline(parent: Element, base: RunProps): Promise<string> {
     let out = '';
     const openCm: string[] = [];
+    let openChg = 0;
+    const odoc = parent.ownerDocument;
+    const chg = (id: string | null) => {
+      const r = Array.from(odoc.getElementsByTagNameNS(NS_TEXT, 'changed-region')).find((x) => x.getAttributeNS(NS_TEXT, 'id') === id);
+      if (!r) return null;
+      const k = Array.from(r.children).find((c) => c.localName === 'insertion' || c.localName === 'deletion'); if (!k) return null;
+      const ci = k.getElementsByTagNameNS('urn:oasis:names:tc:opendocument:xmlns:office:1.0', 'change-info')[0];
+      const DC = 'http://purl.org/dc/elements/1.1/';
+      return { kind: k.localName as 'insertion' | 'deletion', author: ci?.getElementsByTagNameNS(DC, 'creator')[0]?.textContent ?? '', date: ci?.getElementsByTagNameNS(DC, 'date')[0]?.textContent ?? '', text: Array.from(k.getElementsByTagNameNS(NS_TEXT, 'p')).map((p) => p.textContent ?? '').join('\n') };
+    };
+    const chgAttr = (id: string, c: { author: string; date: string }) => `data-id="o${esc(id)}" data-author="${esc(c.author)}" data-date="${esc(c.date)}"`;
     for (let node = parent.firstChild; node; node = node.nextSibling) {
       if (node.nodeType === 1 && (node as Element).namespaceURI === 'urn:oasis:names:tc:opendocument:xmlns:office:1.0') {
         const oe = node as Element;
@@ -181,6 +192,9 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           case 's': out += runHtml(' '.repeat(parseInt(el.getAttributeNS(NS_TEXT, 'c') ?? '1', 10) || 1), base); break;
           case 'tab': out += runHtml('    ', base); break;
           case 'line-break': out += '<br>'; break;
+          case 'change-start': { const id = el.getAttributeNS(NS_TEXT, 'change-id'); const c = chg(id); if (c && c.kind === 'insertion') { out += `<span data-ins ${chgAttr(id!, c)}>`; openChg++; } break; }
+          case 'change-end': { const c = chg(el.getAttributeNS(NS_TEXT, 'change-id')); if (c && c.kind === 'insertion' && openChg > 0) { out += '</span>'; openChg--; } break; }
+          case 'change': { const id = el.getAttributeNS(NS_TEXT, 'change-id'); const c = chg(id); if (c && c.kind === 'deletion' && c.text) out += `<span data-del ${chgAttr(id!, c)}>${runHtml(c.text.replace(/\s+/g, ' '), base)}</span>`; break; }
           case 'note': {
             const body = Array.from(el.children).find((c) => c.localName === 'note-body');
             const txt = (body?.textContent ?? '').replace(/\s+/g, ' ').trim();
@@ -194,7 +208,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         out += await frameHtml(el);
       }
     }
-    return out + '</span>'.repeat(openCm.length);
+    return out + '</span>'.repeat(openCm.length + openChg);
   }
 
   const alignAttr = (a: string | null) => (a ? ` style="text-align:${a}"` : '');

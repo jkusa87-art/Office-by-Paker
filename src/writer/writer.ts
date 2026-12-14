@@ -61,7 +61,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       <span class="sep"></span>
       ${btn('ul', '• —', 'Lista punktowana')}${btn('ol', '1. —', 'Lista numerowana')}${btn('quote', '❝', 'Cytat')}
       <span class="sep"></span>
-      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('cap', 'Podpis', 'Wstaw podpis „Rysunek N:” pod zaznaczonym blokiem', 'txt')}${btn('lof', 'Spis ilustr.', 'Wstaw spis ilustracji z podpisów', 'txt')}${btn('bib', 'Bibliografia', 'Wstaw sekcję bibliografii', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('cmt', '💬', 'Dodaj komentarz do zaznaczenia (Ctrl+Alt+M)')}${btn('cmtpanel', 'Komentarze', 'Pokaż/ukryj panel komentarzy i zmian', 'txt')}${btn('track', 'Śledź zmiany', 'Rejestruj wstawienia i usunięcia (Ctrl+Shift+E)', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
+      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('cap', 'Podpis', 'Wstaw podpis „Rysunek N:” pod zaznaczonym blokiem', 'txt')}${btn('lof', 'Spis ilustr.', 'Wstaw spis ilustracji z podpisów', 'txt')}${btn('bib', 'Bibliografia', 'Wstaw sekcję bibliografii', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('cmt', '💬', 'Dodaj komentarz do zaznaczenia (Ctrl+Alt+M)')}${btn('cmtpanel', 'Komentarze', 'Pokaż/ukryj panel komentarzy i zmian', 'txt')}${btn('author', '👤', 'Ustaw imię autora (komentarze i zmiany)')}${btn('track', 'Śledź zmiany', 'Rejestruj wstawienia i usunięcia (Ctrl+Shift+E)', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
       <span class="tablegroup" id="tablegroup" hidden>
         <span class="sep"></span><span class="lbl">Tabela:</span>
         ${btn('t-row', '+wiersz', 'Dodaj wiersz poniżej', 'txt')}${btn('t-col', '+kolumna', 'Dodaj kolumnę po prawej', 'txt')}
@@ -164,11 +164,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
         download(`${name}.docx`, (await exportDocx(editor.getJSON() as any, name, page)) as BlobPart, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
       } else if (fmt === 'odt') {
         const { exportOdt } = await import('../io/odt-export');
-        let odtJson: any = editor.getJSON();
-        if (listChanges(editor.state.doc).length) {
-          const strip = (n: any): any => (n.content ? { ...n, content: n.content.filter((c: any) => !(c.marks ?? []).some((m: any) => m.type === 'deletion')).map(strip) } : n);
-          odtJson = strip(odtJson); toast(root, 'ODT nie zapisuje śledzonych zmian — zapisano wersję ze zmianami zaakceptowanymi. Do zapisu ze zmianami użyj DOCX.');
-        }
+        const odtJson: any = editor.getJSON();
         download(`${name}.odt`, (await exportOdt(odtJson, name, page)) as BlobPart, 'application/vnd.oasis.opendocument.text');
       } else if (fmt === 'html') {
         const html = `<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>${esc(name)}</title><style>body{font-family:Calibri,Arial,sans-serif;max-width:800px;margin:2em auto;line-height:1.5}table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px 8px}img{max-width:100%}</style></head><body>${staticToc(editor.getHTML())}</body></html>`;
@@ -302,6 +298,15 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     });
   };
   on('cmt', addComment);
+  on('author', () => {
+    let au = ''; try { au = localStorage.getItem('obp.author') ?? ''; } catch { /* brak */ }
+    void dialog(root, 'Autor komentarzy i zmian', [{ label: 'Imię i nazwisko', value: au || 'Autor' }]).then((r) => {
+      const n = r?.[0]?.trim(); if (!n) return;
+      try { localStorage.setItem('obp.author', n); } catch { /* brak */ }
+      const s = trackSt(); if (s) s.author = n;
+      toast(root, `Autor: ${n}.`);
+    });
+  });
   const trackSt = () => (editor.storage as any).trackChanges as { enabled: boolean; author: string };
   const toggleTrack = () => {
     const s = trackSt(); s.enabled = !s.enabled;
