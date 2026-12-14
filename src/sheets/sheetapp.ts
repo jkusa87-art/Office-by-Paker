@@ -197,7 +197,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         if (sheet().rowH?.[r]) st.push(`height:${rht}px`);
         const mg = masters.get(k);
         const span = mg ? `${mg.cs > 1 ? ` colspan="${mg.cs}"` : ''}${mg.rs > 1 ? ` rowspan="${mg.rs}"` : ''}` : '';
-        html += `<td class="${cls.join(' ')}" data-r="${r}" data-c="${c}" style="${st.join(';')}"${span}>${esc(formatValue(v, s?.fmt))}</td>`;
+        const nt = sheet().cells[k]?.note; if (nt) cls.push('hasnote');
+        html += `<td class="${cls.join(' ')}"${nt ? ` title="${esc(nt)}"` : ''} data-r="${r}" data-c="${c}" style="${st.join(';')}"${span}>${esc(formatValue(v, s?.fmt))}</td>`;
       }
       html += '</tr>';
     }
@@ -683,6 +684,19 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       m.close();
     });
   }
+  function noteDialog() {
+    const cur = getCell(sheet(), sel.ar, sel.ac)?.note ?? '';
+    const m = modal(`<h3>Notatka — ${esc(addr(sel.ar, sel.ac))}</h3>
+      <label>Treść notatki<textarea id="nt-t" rows="5" style="width:100%">${esc(cur)}</textarea></label>
+      <div class="row">${cur ? '<button type="button" class="btn" data-x="del">Usuń notatkę</button>' : ''}<span class="spacer"></span><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">OK</button></div>`);
+    const apply = (t: string) => change(() => {
+      const sh = sheet(); const k = key(sel.ar, sel.ac); const ce = sh.cells[k] ?? {};
+      if (t) ce.note = t; else delete ce.note;
+      setCell(sh, sel.ar, sel.ac, ce);
+    });
+    m.bg.querySelector('form')!.addEventListener('submit', (e) => { e.preventDefault(); apply(m.g<HTMLTextAreaElement>('nt-t').value.trim()); m.close(); });
+    m.bg.querySelector('[data-x=del]')?.addEventListener('click', () => { apply(''); m.close(); });
+  }
   function pivotDialog() {
     const { r1, r2, c1, c2 } = range();
     if (r2 - r1 < 1 || c2 - c1 < 1) { toast(root, 'Zaznacz dane z nagłówkami (min. 2 wiersze i 2 kolumny), np. całą tabelę.'); return; }
@@ -760,6 +774,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       ['Usuń kolumnę', () => $('delcol').click()],
       ['Wyczyść zawartość', clearContents],
       '-',
+      [sheet().cells[key(sel.ar, sel.ac)]?.note ? 'Edytuj notatkę…' : 'Dodaj notatkę…', noteDialog],
       ['Formatuj komórki…', formatDialog],
       ['Formatowanie warunkowe…', condDialog],
       ['Tabela przestawna…', pivotDialog],

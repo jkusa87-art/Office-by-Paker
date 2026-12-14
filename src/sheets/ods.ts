@@ -230,7 +230,9 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
           } else if (vt === 'string') cell.v = A(ce, NS.office, 'string-value') ?? textOf(ce);
           else if (!vt) { const tx = textOf(ce); if (tx) cell.v = tx; }
           if (formula) cell.f = odfToExcel(formula);
-          const has = cell.v !== undefined || cell.f !== undefined || cell.s;
+          const ann = kids(ce).find((z) => z.localName === 'annotation');
+          if (ann) { const nt = Array.from(ann.getElementsByTagNameNS(NS.text, 'p')).map((p) => p.textContent ?? '').join('\n').trim(); if (nt) cell.note = nt; }
+          const has = cell.v !== undefined || cell.f !== undefined || cell.s || cell.note;
           const cs = parseInt(A(ce, NS.table, 'number-columns-spanned') ?? '1', 10) || 1;
           const rs = parseInt(A(ce, NS.table, 'number-rows-spanned') ?? '1', 10) || 1;
           if (has) {
@@ -490,6 +492,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         const st = cellStyle(cell.s);
         const sp = master.get(k);
         const attrs = dva + (st ? ` table:style-name="${st}"` : '') + (sp ? `${sp.cs > 1 ? ` table:number-columns-spanned="${sp.cs}"` : ''}${sp.rs > 1 ? ` table:number-rows-spanned="${sp.rs}"` : ''}` : '');
+        const startLen = x.length;
         const ad = arrDims.get(k);
         const f = cell.f !== undefined ? ` table:formula="${esc(excelToOdf(cell.f))}"${ad ? ` table:number-matrix-rows-spanned="${ad[0]}" table:number-matrix-columns-spanned="${ad[1]}"` : ''}` : '';
         const v = cell.f !== undefined ? ev.value(si, r, c) : cell.v ?? null;
@@ -499,6 +502,11 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         else if (typeof v === 'number') x += `<table:table-cell${attrs}${f} office:value-type="${pct ? 'percentage' : 'float'}" office:value="${v}"><text:p>${v}</text:p>${fr}</table:table-cell>`;
         else if (typeof v === 'boolean') x += `<table:table-cell${attrs}${f} office:value-type="boolean" office:boolean-value="${v}"><text:p>${v ? 'TRUE' : 'FALSE'}</text:p>${fr}</table:table-cell>`;
         else x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value="${esc(v)}"><text:p>${esc(v).replace(/\n/g, '</text:p><text:p>')}</text:p></table:table-cell>`;
+        if (cell.note) {
+          const piece = x.slice(startLen); const ann = `<office:annotation><dc:creator>Paker</dc:creator>${cell.note.split('\n').map((l) => `<text:p>${esc(l)}</text:p>`).join('')}</office:annotation>`;
+          const i = piece.indexOf('>'); const head = piece.slice(0, i + 1);
+          x = x.slice(0, startLen) + (head.endsWith('/>') ? head.slice(0, -2) + '>' + ann + '</table:table-cell>' + piece.slice(i + 1) : head + ann + piece.slice(i + 1));
+        }
       }
       flushGap();
       x += '</table:table-row>';

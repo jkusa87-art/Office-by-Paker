@@ -7,7 +7,7 @@ export interface Style {
   va?: 'top' | 'middle' | 'bottom'; wrap?: boolean;
 }
 export interface SheetImage { src: string; r: number; c: number; dx: number; dy: number; w: number; h: number }
-export interface Cell { v?: number | string | boolean; f?: string; s?: Style }
+export interface Cell { v?: number | string | boolean; f?: string; s?: Style; note?: string }
 export interface Merge { r1: number; c1: number; r2: number; c2: number }
 export interface Sheet {
   name: string;
@@ -46,7 +46,7 @@ export function parseAddr(a: string): { r: number; c: number } | null {
 
 export function getCell(sh: Sheet, r: number, c: number): Cell | undefined { return sh.cells[key(r, c)]; }
 export function setCell(sh: Sheet, r: number, c: number, cell: Cell | undefined) {
-  if (!cell || (cell.v === undefined && cell.f === undefined && !cell.s)) delete sh.cells[key(r, c)];
+  if (!cell || (cell.v === undefined && cell.f === undefined && !cell.s && !cell.note)) delete sh.cells[key(r, c)];
   else sh.cells[key(r, c)] = cell;
 }
 export function usedRange(sh: Sheet): { rows: number; cols: number } {
