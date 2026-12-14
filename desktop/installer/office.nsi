@@ -160,18 +160,33 @@ Section "Program" SecMain
   WriteRegStr HKLM "Software\Classes\PakerOffice.Document" "" "Dokument Office by Paker"
   WriteRegStr HKLM "Software\Classes\PakerOffice.Document\DefaultIcon" "" "$INSTDIR\${EXE},0"
   WriteRegStr HKLM "Software\Classes\PakerOffice.Document\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
-  !macro OpenWith EXT
-    WriteRegStr HKLM "Software\Classes\.${EXT}\OpenWithProgids" "PakerOffice.Document" ""
+  WriteRegStr HKLM "Software\Classes\PakerOffice.Document\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" "" "{00000000-0000-0000-0000-000000000000}"
+  ; ikony typów plików (bez podglądu zawartości dokumentu)
+  SetOutPath "$INSTDIR\icons"
+  File "icons\file_docx.ico"
+  File "icons\file_odt.ico"
+  File "icons\file_xlsx.ico"
+  File "icons\file_ods.ico"
+  File "icons\file_pptx.ico"
+  File "icons\file_odp.ico"
+  SetOutPath "$INSTDIR"
+  !macro OpenWith EXT ICON
+    WriteRegStr HKLM "Software\Classes\PakerOffice.${EXT}" "" "Dokument Office by Paker (.${EXT})"
+    WriteRegStr HKLM "Software\Classes\PakerOffice.${EXT}\DefaultIcon" "" "$INSTDIR\icons\file_${ICON}.ico"
+    WriteRegStr HKLM "Software\Classes\PakerOffice.${EXT}\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
+    ; pusty dostawca miniatur: Eksplorator pokazuje naszą ikonę zamiast podglądu dokumentu
+    WriteRegStr HKLM "Software\Classes\PakerOffice.${EXT}\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" "" "{00000000-0000-0000-0000-000000000000}"
+    WriteRegStr HKLM "Software\Classes\.${EXT}\OpenWithProgids" "PakerOffice.${EXT}" ""
   !macroend
-  !insertmacro OpenWith docx
-  !insertmacro OpenWith docm
-  !insertmacro OpenWith odt
-  !insertmacro OpenWith xlsx
-  !insertmacro OpenWith xlsm
-  !insertmacro OpenWith ods
-  !insertmacro OpenWith pptx
-  !insertmacro OpenWith pptm
-  !insertmacro OpenWith odp
+  !insertmacro OpenWith docx docx
+  !insertmacro OpenWith docm docx
+  !insertmacro OpenWith odt odt
+  !insertmacro OpenWith xlsx xlsx
+  !insertmacro OpenWith xlsm xlsx
+  !insertmacro OpenWith ods ods
+  !insertmacro OpenWith pptx pptx
+  !insertmacro OpenWith pptm pptx
+  !insertmacro OpenWith odp odp
   WriteRegStr HKLM "Software\Classes\Applications\${EXE}\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
 
   WriteRegStr HKLM "${UNINSTKEY}" "DisplayName" "${APPNAME}"
@@ -222,6 +237,8 @@ Section "Uninstall"
   DeleteRegKey HKLM "Software\Classes\Applications\${EXE}"
   !macro OpenWithDel EXT
     DeleteRegValue HKLM "Software\Classes\.${EXT}\OpenWithProgids" "PakerOffice.Document"
+    DeleteRegValue HKLM "Software\Classes\.${EXT}\OpenWithProgids" "PakerOffice.${EXT}"
+    DeleteRegKey HKLM "Software\Classes\PakerOffice.${EXT}"
   !macroend
   !insertmacro OpenWithDel docx
   !insertmacro OpenWithDel docm
