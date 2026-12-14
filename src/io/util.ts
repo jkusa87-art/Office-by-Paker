@@ -127,12 +127,19 @@ export function expandToc(json: PMNode): PMNode {
   const text = (n: PMNode): string => (n.type === 'text' ? n.text ?? '' : (n.content ?? []).map(text).join(''));
   const walk = (n: PMNode) => { if (n.type === 'heading' && text(n).trim()) heads.push({ level: Number(n.attrs?.level) || 1, text: text(n).trim() }); (n.content ?? []).forEach(walk); };
   walk(json);
+  const caps: string[] = [];
+  const walkC = (n: PMNode) => { if (n.type === 'paragraph' && /^(Rysunek|Tabela|Ilustracja)\s+\d+\b/.test(text(n).trim())) caps.push(text(n).trim()); (n.content ?? []).forEach(walkC); };
+  walkC(json);
   const make = (): PMNode[] => [
     { type: 'paragraph', content: [{ type: 'text', text: 'Spis treści', marks: [{ type: 'bold' }] }] },
     ...heads.map((h) => ({ type: 'paragraph', content: [{ type: 'text', text: '\u00a0\u00a0\u00a0'.repeat(h.level - 1) + h.text }] } as PMNode)),
   ];
   const fix = (n: PMNode): PMNode[] => {
     if (n.type === 'toc') return make();
+    if (n.type === 'lof') return [
+      { type: 'paragraph', content: [{ type: 'text', text: 'Spis ilustracji', marks: [{ type: 'bold' }] }] },
+      ...caps.map((t) => ({ type: 'paragraph', content: [{ type: 'text', text: t }] } as PMNode)),
+    ];
     if (!n.content) return [n];
     return [{ ...n, content: n.content.flatMap(fix) }];
   };

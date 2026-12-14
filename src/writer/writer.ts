@@ -61,7 +61,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       <span class="sep"></span>
       ${btn('ul', '• —', 'Lista punktowana')}${btn('ol', '1. —', 'Lista numerowana')}${btn('quote', '❝', 'Cytat')}
       <span class="sep"></span>
-      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('cmt', '💬', 'Dodaj komentarz do zaznaczenia (Ctrl+Alt+M)')}${btn('cmtpanel', 'Komentarze', 'Pokaż/ukryj panel komentarzy i zmian', 'txt')}${btn('track', 'Śledź zmiany', 'Rejestruj wstawienia i usunięcia (Ctrl+Shift+E)', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
+      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('cap', 'Podpis', 'Wstaw podpis „Rysunek N:” pod zaznaczonym blokiem', 'txt')}${btn('lof', 'Spis ilustr.', 'Wstaw spis ilustracji z podpisów', 'txt')}${btn('bib', 'Bibliografia', 'Wstaw sekcję bibliografii', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('cmt', '💬', 'Dodaj komentarz do zaznaczenia (Ctrl+Alt+M)')}${btn('cmtpanel', 'Komentarze', 'Pokaż/ukryj panel komentarzy i zmian', 'txt')}${btn('track', 'Śledź zmiany', 'Rejestruj wstawienia i usunięcia (Ctrl+Shift+E)', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
       <span class="tablegroup" id="tablegroup" hidden>
         <span class="sep"></span><span class="lbl">Tabela:</span>
         ${btn('t-row', '+wiersz', 'Dodaj wiersz poniżej', 'txt')}${btn('t-col', '+kolumna', 'Dodaj kolumnę po prawej', 'txt')}
@@ -210,6 +210,24 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     if (has) { toast(root, 'Spis treści już jest w dokumencie — odświeża się sam.'); return; }
     editor.chain().focus().insertContent({ type: 'toc' }).run();
     toast(root, 'Wstawiono spis treści. Aktualizuje się automatycznie po zmianie nagłówków.');
+  });
+  on('cap', () => {
+    let n = 0; editor.state.doc.descendants((nd) => { if (nd.type.name === 'paragraph' && /^Rysunek\s+\d+\b/.test(nd.textContent.trim())) n++; });
+    const { $to } = editor.state.selection; const pos = $to.depth ? $to.after(1) : $to.pos;
+    editor.chain().focus().insertContentAt(pos, { type: 'paragraph', attrs: { textAlign: 'center' }, content: [{ type: 'text', text: `Rysunek ${n + 1}: `, marks: [{ type: 'italic' }] }] }).run();
+    toast(root, 'Wstawiono podpis. Dopisz opis; spis ilustracji zaktualizuje się sam.');
+  });
+  on('lof', () => {
+    let has = false; editor.state.doc.descendants((nd) => { if (nd.type.name === 'lof') has = true; });
+    if (has) { toast(root, 'Spis ilustracji już jest w dokumencie.'); return; }
+    editor.chain().focus().insertContent({ type: 'lof' }).run();
+  });
+  on('bib', () => {
+    editor.chain().focus().insertContent([
+      { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Bibliografia' }] },
+      { type: 'orderedList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Autor, Tytuł, Wydawnictwo, rok.' }] }] }] },
+    ]).run();
+    toast(root, 'Wstawiono bibliografię. Pozycje możesz uzupełniać i sortować ręcznie.');
   });
   on('fn', () => {
     void dialog(root, 'Przypis dolny', [{ label: 'Treść przypisu', value: '' }]).then((r) => {
@@ -394,6 +412,9 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   function staticToc(html: string) {
     const items: string[] = [];
     editor.state.doc.descendants((n) => { if (n.type.name === 'heading' && n.textContent.trim()) items.push(`<p style="margin-left:${(n.attrs.level - 1) * 1.2}em">${esc(n.textContent.trim())}</p>`); });
+    const caps: string[] = [];
+    editor.state.doc.descendants((n) => { if (n.type.name === 'paragraph' && /^(Rysunek|Tabela|Ilustracja)\s+\d+\b/.test(n.textContent.trim())) caps.push(`<p>${esc(n.textContent.trim())}</p>`); });
+    html = html.replace(/<div data-lof="[^"]*" class="toc"><\/div>/g, `<p><strong>Spis ilustracji</strong></p>${caps.join('')}`);
     return html.replace(/<div data-toc="[^"]*" class="toc"><\/div>/g, `<p><strong>Spis treści</strong></p>${items.join('')}`);
   }
   const renderFootnotes = () => {
