@@ -1,0 +1,29 @@
+import { describe, it, expect } from 'vitest';
+import { exportXlsx, importXlsx } from '../src/sheets/xlsx';
+import { newWorkbook } from '../src/sheets/model';
+import { condFor, validateInput, shiftRect } from '../src/sheets/rules';
+
+describe('reguły arkusza', () => {
+  it('ocena reguł', () => {
+    const sh: any = { cf: [{ r1: 0, c1: 0, r2: 5, c2: 0, op: 'gt', v1: '10', bg: '#ff0000' }, { r1: 0, c1: 1, r2: 5, c2: 1, op: 'contains', v1: 'ab' }] };
+    expect(condFor(sh, 1, 0, 11)).toBeTruthy(); expect(condFor(sh, 1, 0, 9)).toBeUndefined(); expect(condFor(sh, 1, 1, 'xABy')).toBeTruthy();
+    expect(validateInput({ r1: 0, c1: 0, r2: 0, c2: 0, kind: 'list', items: ['Tak', 'Nie'] }, 'tak')).toBeNull();
+    expect(validateInput({ r1: 0, c1: 0, r2: 0, c2: 0, kind: 'list', items: ['Tak', 'Nie'] }, 'Może')).toBeTruthy();
+    expect(validateInput({ r1: 0, c1: 0, r2: 0, c2: 0, kind: 'whole', min: 1, max: 5 }, '7')).toBeTruthy();
+    expect(validateInput({ r1: 0, c1: 0, r2: 0, c2: 0, kind: 'whole', min: 1, max: 5 }, '3')).toBeNull();
+    expect(shiftRect({ r1: 2, c1: 0, r2: 4, c2: 0 }, 'row', 1, 2)).toMatchObject({ r1: 4, r2: 6 });
+  });
+  it('XLSX: zapis i odczyt reguł', async () => {
+    const wb = newWorkbook(); const sh = wb.sheets[0];
+    sh.cells['0,0'] = { v: 5 }; sh.cells['1,0'] = { v: 50 };
+    sh.cf = [{ r1: 0, c1: 0, r2: 9, c2: 0, op: 'between', v1: '10', v2: '100', bg: '#ffc7ce', color: '#9c0006', b: true }, { r1: 0, c1: 1, r2: 9, c2: 1, op: 'contains', v1: 'x' }, { r1: 0, c1: 2, r2: 0, c2: 2, op: 'empty', bg: '#ffff00' }];
+    sh.dv = [{ r1: 0, c1: 3, r2: 9, c2: 3, kind: 'list', items: ['Tak', 'Nie'] }, { r1: 0, c1: 4, r2: 9, c2: 4, kind: 'whole', min: 1, max: 5 }];
+    const x = await exportXlsx(wb);
+    (await import('node:fs')).writeFileSync('/tmp/obp/rules.xlsx', x);
+    const b = (await importXlsx(x)).sheets[0];
+    expect(b.cf?.length).toBe(3);
+    expect(b.cf![0]).toMatchObject({ op: 'between', v1: '10', v2: '100', bg: '#ffc7ce', color: '#9c0006', b: true });
+    expect(b.cf![1]).toMatchObject({ op: 'contains', v1: 'x' }); expect(b.cf![2].op).toBe('empty');
+    expect(b.dv![0]).toMatchObject({ kind: 'list', items: ['Tak', 'Nie'] }); expect(b.dv![1]).toMatchObject({ kind: 'whole', min: 1, max: 5 });
+  });
+});
