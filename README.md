@@ -1,6 +1,6 @@
 # Office by Paker
 
-Pakiet biurowy z rodziny Paker: **Dokumenty** (gotowe), **Tabele** i **Prezentacje** (kolejne etapy).
+Pakiet biurowy z rodziny Paker: **Dokumenty**, **Tabele** i **Prezentacje** – wszystkie działają w przeglądarce, pliki są przetwarzane lokalnie.
 Własny silnik plików – formaty ODF (ODT/ODS/ODP) i OOXML (DOCX/XLSX/PPTX) bez zewnętrznych silników copyleft.
 
 ## Uruchomienie
@@ -22,4 +22,4 @@ Formaty ODF (ISO/IEC 26300) i OOXML są otwarte i nie wymagają licencji na impl
 Użyte biblioteki: TipTap/ProseMirror (MIT), docx (MIT), JSZip (MIT lub GPL – wybieramy MIT), Vite (MIT).
 
 ## Plan
-1. Dokumenty ✔  2. Tabele (XLSX/ODS/CSV, formuły)  3. Prezentacje (PPTX/ODP)  4. Electron (Windows/Linux), Capacitor (Android), wpis w Menedżerze Paker.
+1. Dokumenty ✔  2. Tabele ✔  3. Prezentacje ✔  4. Electron (Windows/Linux), Capacitor (Android), wpis w Menedżerze Paker.
