@@ -5,6 +5,7 @@ import { Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, ne
 import { Evaluator, adjustFormula, isErr, normalizeFormula, shiftFormula } from './formula';
 import { formatValue } from './format';
 import { esc } from '../io/util';
+import { PIVOT_LABEL, PivotFn, buildPivot } from './pivot';
 import { CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt } from './rules';
 import { dialog, download, printHtml, toast } from '../ui';
 import { mountAiPanel } from '../ai/panel';
@@ -59,7 +60,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       <button class="tb txt" id="sortasc" title="Sortuj rosnąco wg pierwszej kolumny zaznaczenia">A→Z</button><button class="tb txt" id="sortdesc" title="Sortuj malejąco">Z→A</button><span class="sep"></span>
       <select id="mkchart" title="Wstaw wykres z zaznaczonych danych"><option value="">📊 Wykres…</option><option value="column">Kolumnowy</option><option value="line">Liniowy</option><option value="pie">Kołowy</option></select>
       <button class="tb txt" id="freeze" title="Zamroź / odmroź wiersze nad i kolumny przed aktywną komórką">❄ Zamroź</button><span class="sep"></span>
-      <button class="tb txt" id="cfbtn" title="Formatowanie warunkowe: koloruj komórki według reguł">Warunkowe</button><button class="tb txt" id="dvbtn" title="Poprawność danych: lista rozwijana, zakres liczb">Poprawność</button><button class="tb txt" id="fmtcells" title="Formatuj komórki: czcionka, obramowania, zawijanie">Formatuj…</button><button class="tb txt" id="addrow" title="Wstaw wiersz nad zaznaczeniem">+wiersz</button><button class="tb txt" id="addcol" title="Wstaw kolumnę przed zaznaczeniem">+kolumna</button>
+      <button class="tb txt" id="pivotbtn" title="Tabela przestawna z zaznaczonych danych (pierwszy wiersz = nagłówki)">Przestawna</button><button class="tb txt" id="cfbtn" title="Formatowanie warunkowe: koloruj komórki według reguł">Warunkowe</button><button class="tb txt" id="dvbtn" title="Poprawność danych: lista rozwijana, zakres liczb">Poprawność</button><button class="tb txt" id="fmtcells" title="Formatuj komórki: czcionka, obramowania, zawijanie">Formatuj…</button><button class="tb txt" id="addrow" title="Wstaw wiersz nad zaznaczeniem">+wiersz</button><button class="tb txt" id="addcol" title="Wstaw kolumnę przed zaznaczeniem">+kolumna</button>
       <button class="tb txt" id="delrow" title="Usuń zaznaczone wiersze">−wiersz</button><button class="tb txt" id="delcol" title="Usuń zaznaczone kolumny">−kolumna</button>
     </div>
     <div class="fxbar"><input id="cellname" readonly value="A1"><span class="fx">fx</span><input id="fx" spellcheck="false" autocomplete="off"></div>
@@ -682,6 +683,31 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       m.close();
     });
   }
+  function pivotDialog() {
+    const { r1, r2, c1, c2 } = range();
+    if (r2 - r1 < 1 || c2 - c1 < 1) { toast(root, 'Zaznacz dane z nagłówkami (min. 2 wiersze i 2 kolumny), np. całą tabelę.'); return; }
+    const heads: string[] = []; for (let c = c1; c <= c2; c++) heads.push(String(ev.value(si, r1, c) ?? `Kolumna ${colName(c)}`));
+    const opts = (sel: number, none = false) => (none ? '<option value="-1">(brak)</option>' : '') + heads.map((h, i) => `<option value="${i}" ${i === sel ? 'selected' : ''}>${esc(h)}</option>`).join('');
+    const m = modal(`<h3>Tabela przestawna — ${esc(rangeLabel({ r1, c1, r2, c2 }))}</h3>
+      <div class="grid2"><label>Wiersze (grupuj wg)<select id="pv-row">${opts(0)}</select></label><label>Kolumny (opcjonalnie)<select id="pv-col">${opts(0, true)}</select></label></div>
+      <div class="grid2"><label>Wartości<select id="pv-val">${opts(Math.min(1, heads.length - 1))}</select></label><label>Funkcja<select id="pv-fn">${(Object.keys(PIVOT_LABEL) as PivotFn[]).map((f) => `<option value="${f}">${PIVOT_LABEL[f]}</option>`).join('')}</select></label></div>
+      <p class="cmt-e">Wynik trafi do nowego arkusza jako tabela wartości (odśwież, tworząc ją ponownie po zmianie danych).</p>
+      <div class="row"><span class="spacer"></span><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">Utwórz</button></div>`);
+    m.bg.querySelector('form')!.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const colV = +m.g<HTMLSelectElement>('pv-col').value;
+      const rows: unknown[][] = []; for (let r = r1; r <= r2; r++) { const row: unknown[] = []; for (let c = c1; c <= c2; c++) row.push(getCell(sheet(), r, c) ? ev.value(si, r, c) : null); rows.push(row); }
+      const res = buildPivot(rows, { rowField: +m.g<HTMLSelectElement>('pv-row').value, colField: colV < 0 ? null : colV, valField: +m.g<HTMLSelectElement>('pv-val').value, fn: m.g<HTMLSelectElement>('pv-fn').value as PivotFn });
+      change(() => {
+        let n = 1; while (wb.sheets.some((s) => s.name === `Przestawna${n}`)) n++;
+        const ns = newSheet(`Przestawna${n}`);
+        res.forEach((row, r) => row.forEach((v, c) => { if (v !== null) ns.cells[key(r, c)] = { v, s: r === 0 || c === 0 || r === res.length - 1 || c === row.length - 1 ? { b: true, ...(r === 0 ? { bg: '#e2e8f0' } : {}) } : undefined }; }));
+        ns.colW[0] = 200; wb.sheets.push(ns); si = wb.sheets.length - 1; sel = { ar: 0, ac: 0, fr: 0, fc: 0 };
+      });
+      renderTabs(); m.close();
+    });
+  }
+  click('pivotbtn', pivotDialog);
   click('cfbtn', condDialog); click('dvbtn', dvDialog);
   // lista rozwijana: podpowiedzi w polu edycji
   const dl = document.createElement('datalist'); dl.id = 'dvlist'; root.appendChild(dl);
@@ -736,6 +762,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       '-',
       ['Formatuj komórki…', formatDialog],
       ['Formatowanie warunkowe…', condDialog],
+      ['Tabela przestawna…', pivotDialog],
       ['Poprawność danych…', dvDialog],
       ['Sortuj A → Z', () => sortSel(false)],
       ['Sortuj Z → A', () => sortSel(true)],
