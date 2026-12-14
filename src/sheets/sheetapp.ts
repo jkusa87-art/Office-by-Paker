@@ -173,7 +173,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         const k = key(r, c);
         if (cov.has(k)) continue;
         const cell = sheet().cells[k];
-        const v = cell ? ev.value(si, r, c) : null;
+        const v = ev.value(si, r, c);
         const s = cell?.s;
         const cls = ['c'];
         if (r >= r1 && r <= r2 && c >= c1 && c <= c2) cls.push('sel');
@@ -696,7 +696,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     m.bg.querySelector('form')!.addEventListener('submit', (e) => {
       e.preventDefault();
       const colV = +m.g<HTMLSelectElement>('pv-col').value;
-      const rows: unknown[][] = []; for (let r = r1; r <= r2; r++) { const row: unknown[] = []; for (let c = c1; c <= c2; c++) row.push(getCell(sheet(), r, c) ? ev.value(si, r, c) : null); rows.push(row); }
+      const rows: unknown[][] = []; for (let r = r1; r <= r2; r++) { const row: unknown[] = []; for (let c = c1; c <= c2; c++) row.push(ev.value(si, r, c)); rows.push(row); }
       const res = buildPivot(rows, { rowField: +m.g<HTMLSelectElement>('pv-row').value, colField: colV < 0 ? null : colV, valField: +m.g<HTMLSelectElement>('pv-val').value, fn: m.g<HTMLSelectElement>('pv-fn').value as PivotFn });
       change(() => {
         let n = 1; while (wb.sheets.some((s) => s.name === `Przestawna${n}`)) n++;
