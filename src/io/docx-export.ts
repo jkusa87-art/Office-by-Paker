@@ -1,12 +1,13 @@
 // Eksport JSON-a ProseMirror -> DOCX (biblioteka `docx`, licencja MIT).
 import {
-  AlignmentType, BorderStyle, Document, ExternalHyperlink, HeadingLevel, ImageRun, LevelFormat,
-  Packer, Paragraph, ShadingType, Table, TableCell, TableRow, TextRun, UnderlineType, WidthType,
+  AlignmentType, BorderStyle, Document, ExternalHyperlink, Footer, Header, HeadingLevel, ImageRun, LevelFormat,
+  PageNumber, PageOrientation, Packer, Paragraph, TabStopType, ShadingType, Table, TableCell, TableRow, TextRun, UnderlineType, WidthType,
 } from 'docx';
+import { PageSetup, defaultPage, contentCm, cmToTwip } from './page';
 import { PMNode, colorToHex, dataUriToBytes, imageSize, sizeToPt } from './util';
 
 type Block = Paragraph | Table;
-const CONTENT_WIDTH_DXA = 9026; // A4 przy marginesach 2,54 cm
+let CONTENT_WIDTH_DXA = 9026; // domyślnie A4 przy marginesach 2,54 cm; ustawiane przy eksporcie
 const MAX_IMG_PX = 600;
 
 const HEADINGS = [
@@ -216,7 +217,22 @@ function block(node: PMNode, ctx: Ctx): Block[] {
   }
 }
 
-export function buildDocx(json: PMNode, title = 'Dokument'): Document {
+function hfParagraph(text: string, withNum: boolean, numRight: boolean, width: number): Paragraph {
+  const kids: (TextRun)[] = [];
+  const run = (t: string) => new TextRun({ text: t, size: 20, color: '555555' });
+  const num = () => new TextRun({ children: [PageNumber.CURRENT], size: 20, color: '555555' });
+  if (withNum && numRight) {
+    if (text) kids.push(run(text));
+    kids.push(new TextRun({ children: ['\t'], size: 20 }), num());
+    return new Paragraph({ tabStops: [{ type: TabStopType.RIGHT, position: width }], children: kids });
+  }
+  if (text) kids.push(run(text));
+  if (withNum) { if (text) kids.push(run('  ·  ')); kids.push(num()); }
+  return new Paragraph({ alignment: AlignmentType.CENTER, children: kids });
+}
+
+export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = defaultPage()): Document {
+  CONTENT_WIDTH_DXA = cmToTwip(contentCm(page));
   const ctx: Ctx = { olCount: 0, numbering: [], inQuote: false };
   let children: Block[] = spaceTables((json.content ?? []).flatMap((n) => block(n, ctx)));
   if (!children.length) children = [new Paragraph({})];
@@ -245,14 +261,21 @@ export function buildDocx(json: PMNode, title = 'Dokument'): Document {
     },
     sections: [
       {
-        properties: { page: { size: { width: 11906, height: 16838 }, margin: { top: 1440, bottom: 1440, left: 1440, right: 1440 } } },
+        properties: {
+          page: {
+            size: { width: cmToTwip(page.w), height: cmToTwip(page.h), orientation: page.landscape ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT },
+            margin: { top: cmToTwip(page.mt), bottom: cmToTwip(page.mb), left: cmToTwip(page.ml), right: cmToTwip(page.mr), header: 709, footer: 709 },
+          },
+        },
+        ...((page.header || page.num === 'header-right') ? { headers: { default: new Header({ children: [hfParagraph(page.header, page.num === 'header-right', page.num === 'header-right', CONTENT_WIDTH_DXA)] }) } } : {}),
+        ...((page.footer || page.num === 'footer-center' || page.num === 'footer-right') ? { footers: { default: new Footer({ children: [hfParagraph(page.footer, page.num === 'footer-center' || page.num === 'footer-right', page.num === 'footer-right', CONTENT_WIDTH_DXA)] }) } } : {}),
         children,
       },
     ],
   });
 }
 
-export async function exportDocx(json: PMNode, title?: string): Promise<Uint8Array> {
-  const buf = await Packer.toArrayBuffer(buildDocx(json, title));
+export async function exportDocx(json: PMNode, title?: string, page?: PageSetup): Promise<Uint8Array> {
+  const buf = await Packer.toArrayBuffer(buildDocx(json, title, page));
   return new Uint8Array(buf);
 }
