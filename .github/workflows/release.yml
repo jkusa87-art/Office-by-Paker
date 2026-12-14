@@ -6,7 +6,7 @@ on:
     inputs:
       tag:
         description: 'Tag wydania, do którego dołączyć pliki'
-        default: 'v0.1.1'
+        default: 'v0.1.2'
 permissions:
   contents: write
 jobs:
@@ -23,16 +23,27 @@ jobs:
           npm ci
           npm run build
       - name: Projekt Android (Capacitor)
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
           npx cap add android
           npx cap sync android
           cp -r android-res/. android/app/src/main/res/
+          if [ -n "$KEYSTORE_B64" ]; then echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"; export KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"; fi
+          python3 scripts/patch-android.py
           rm -f android/app/src/main/res/mipmap-*/ic_launcher_foreground.webp android/app/src/main/res/mipmap-*/ic_launcher.webp android/app/src/main/res/mipmap-*/ic_launcher_round.webp
       - name: Build APK
         working-directory: android
-        run: ./gradlew assembleDebug --no-daemon
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          if [ -n "${{ secrets.KEYSTORE_B64 }}" ]; then ./gradlew assembleRelease --no-daemon; else ./gradlew assembleDebug --no-daemon; fi
       - name: Rename
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk Office-Android.apk
+        run: |
+          if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then cp android/app/build/outputs/apk/release/app-release.apk Office-Android.apk; else cp android/app/build/outputs/apk/debug/app-debug.apk Office-Android.apk; fi
       - uses: actions/upload-artifact@v4
         with: { name: apk, path: Office-Android.apk }
       - uses: softprops/action-gh-release@v2
