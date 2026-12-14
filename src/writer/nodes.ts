@@ -1,4 +1,5 @@
-import { Node, Mark } from '@tiptap/core';
+import { Node, Mark, type Editor } from '@tiptap/core';
+import { TextSelection } from '@tiptap/pm/state';
 import { esc } from '../io/util';
 
 /** Przypis dolny: znacznik w tekście (numer liczony automatycznie), treść w atrybucie. */
@@ -66,3 +67,26 @@ export const Comment = Mark.create({
     return ['span', { 'data-comment-id': mark.attrs.id, 'data-comment': mark.attrs.text, 'data-author': mark.attrs.author, 'data-date': mark.attrs.date, class: 'cmt', title: `${mark.attrs.author ? mark.attrs.author + ': ' : ''}${mark.attrs.text}` }, 0];
   },
 });
+
+/** Ręczny podział strony (Ctrl+Enter). */
+export const PageBreak = Node.create({
+  name: 'pageBreak', group: 'block', atom: true, selectable: true, priority: 1000,
+  parseHTML() { return [{ tag: 'div[data-page-break]' }]; },
+  renderHTML() { return ['div', { 'data-page-break': '', class: 'pagebreak' }]; },
+  addKeyboardShortcuts() { return { 'Mod-Enter': () => insertPageBreak(this.editor) }; },
+});
+
+/** Dzieli akapit w miejscu kursora i wstawia między części podział strony. */
+export function insertPageBreak(editor: Editor): boolean {
+  if (editor.isActive('table')) return true; // w komórce tabeli podział strony nie ma sensu
+  return editor.chain().focus().deleteSelection().splitBlock().command(({ tr, state }) => {
+    const { pageBreak, paragraph } = state.schema.nodes;
+    const { $from } = tr.selection;
+    if ($from.depth === 1) { tr.insert($from.before(1), pageBreak!.create()); return true; }
+    // lista lub cytat: podział i nowy akapit za całym blokiem
+    const pos = $from.after(1);
+    tr.insert(pos, [pageBreak!.create(), paragraph!.create()]);
+    tr.setSelection(TextSelection.create(tr.doc, pos + 2));
+    return true;
+  }).scrollIntoView().run();
+}

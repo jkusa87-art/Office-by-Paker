@@ -45,6 +45,8 @@ export interface DocxImportResult { html: string; page?: PageSetup; }
 
 import { PageSetup, normalizePage, twipToCm } from './page';
 
+const PB = '\uE000PB\uE000'; // chwilowy znacznik podziału strony
+
 export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxImportResult> {
   const zip = await JSZip.loadAsync(data);
   const read = async (p: string) => zip.file(p)?.async('string') ?? null;
@@ -251,7 +253,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         case 'footnoteReference': { flush(); out += `<sup data-footnote="${esc(footnotes.get(wattr(c, 'id') ?? '') ?? '')}"></sup>`; break; }
         case 'br': {
           const t = wattr(c, 'type');
-          if (t === 'page' || t === 'column') break;
+          if (t === 'page') { flush(); out += PB; break; }
+          if (t === 'column') break;
           flush(); out += '<br>'; break;
         }
         case 'drawing': {
@@ -321,7 +324,22 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       const name = el.localName;
       if (name === 'p') {
         const info = paraInfo(el);
-        const inner = await parHtml(el, info.base, info.heading);
+        let inner = await parHtml(el, info.base, info.heading);
+        const before = onOff(kid(kid(el, 'pPr'), 'pageBreakBefore')) === true;
+        if (before) inner = PB + inner;
+        // podział strony dzieli akapit; w listach i komórkach go pomijamy
+        if (inner.includes(PB) && !info.numId && container.localName !== 'tc') {
+          closeAll();
+          inner.split(PB).forEach((part, i) => {
+            if (i) out += '<div data-page-break></div>';
+            if (!part) return;
+            if (info.heading) out += `<h${info.heading}${alignAttr(info.align)}>${part}</h${info.heading}>`;
+            else if (info.quote) out += `<blockquote><p${alignAttr(info.align)}>${part}</p></blockquote>`;
+            else out += `<p${alignAttr(info.align)}>${part}</p>`;
+          });
+          continue;
+        }
+        inner = inner.split(PB).join('');
         if (info.numId && !info.heading) {
           const tag = listIsBullet(info.numId, info.ilvl) ? 'ul' : 'ol';
           const L = info.ilvl;

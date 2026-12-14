@@ -8,6 +8,8 @@ import { toast, dialog, download, readAsDataUrl } from '../ui';
 import { mountAiPanel } from '../ai/panel';
 import { mdToHtml } from '../ai/core';
 import { mountFindBar } from '../findbar';
+import { mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
+import { insertPageBreak } from './nodes';
 import { writerFindAdapter } from './find';
 import { PageSetup, PAPERS, defaultPage, normalizePage, paperName, pageW, pageH, cmToPx } from '../io/page';
 
@@ -379,6 +381,82 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   });
   $<HTMLInputElement>('color').addEventListener('input', (e) => editor.chain().focus().setColor((e.target as HTMLInputElement).value).run());
   $<HTMLInputElement>('hilite').addEventListener('input', (e) => editor.chain().focus().setHighlight({ color: (e.target as HTMLInputElement).value }).run());
+
+  // ---------- pasek menu
+  const press = (id: string) => () => $(id).click();
+  const zoomBy = (v: number | null) => { const z = $<HTMLInputElement>('zoom'); z.value = String(v === null ? 100 : Number(z.value) + v); z.dispatchEvent(new Event('input')); };
+  const paste = async (plain: boolean) => {
+    editor.commands.focus();
+    try {
+      if (!plain) for (const it of await navigator.clipboard.read()) if (it.types.includes('text/html')) { editor.view.pasteHTML(await (await it.getType('text/html')).text()); return; }
+      editor.view.pasteText(await navigator.clipboard.readText());
+    } catch { toast(root, 'Nie udało się odczytać schowka — użyj Ctrl+V.'); }
+  };
+  const inTable = { disabled: () => !editor.isActive('table') };
+  const mark = (name: string, attrs?: Record<string, unknown>) => ({ checked: () => editor.isActive(name, attrs) });
+  const chain = (f: (c: ReturnType<typeof editor.chain>) => { run: () => boolean }) => () => { f(editor.chain().focus()).run(); };
+  const CHARS = '§ ° ± × ÷ ≈ ≠ ≤ ≥ → ← ↑ ↓ • … – — „ ” « » € £ ¥ © ® ™ ½ ¼ ¾ ² ³ µ Ω π Σ √ ∞ ✓ ✗ ★ ☎ ✉ № ‰'.split(' ');
+  mountMenuBar(root.querySelector('.toolbar')!, [
+    ['Plik', [
+      item('Nowy', press('new')), item('Otwórz…', press('open'), 'Ctrl+O'), item('Zapisz', () => void save(lastFmt), 'Ctrl+S'), '-',
+      item('Zapisz jako Word (.docx)', () => void save('docx')), item('Zapisz jako OpenDocument (.odt)', () => void save('odt')),
+      item('Zapisz jako stronę HTML', () => void save('html')), item('Zapisz jako tekst (.txt)', () => void save('txt')), '-',
+      item('Układ strony…', press('pagesetup')), item('Drukuj / zapisz jako PDF…', () => void save('print'), 'Ctrl+P'),
+    ]],
+    ['Edycja', [
+      item('Cofnij', press('undo'), 'Ctrl+Z'), item('Ponów', press('redo'), 'Ctrl+Y'), '-',
+      item('Wytnij', () => { editor.commands.focus(); document.execCommand('cut'); }, 'Ctrl+X'), item('Kopiuj', () => { editor.commands.focus(); document.execCommand('copy'); }, 'Ctrl+C'),
+      item('Wklej', () => void paste(false), 'Ctrl+V'), item('Wklej bez formatowania', () => void paste(true), 'Ctrl+Shift+V'),
+      item('Zaznacz wszystko', chain((c) => c.selectAll()), 'Ctrl+A'), '-',
+      item('Znajdź i zamień…', press('find'), 'Ctrl+H'), '-',
+      item('Śledź zmiany', press('track'), 'Ctrl+Shift+E', { checked: () => trackSt().enabled }),
+      item('Akceptuj wszystkie zmiany', () => { resolveChanges(editor, null, true); renderComments(); }),
+      item('Odrzuć wszystkie zmiany', () => { resolveChanges(editor, null, false); renderComments(); }),
+    ]],
+    ['Widok', [
+      item('Widok roboczy (bez marginesów)', () => root.querySelector('.writer')!.classList.toggle('draft'), '', { checked: () => !!root.querySelector('.writer.draft') }),
+      item('Komentarze i zmiany', press('cmtpanel')), '-',
+      item('Powiększ', () => zoomBy(10)), item('Pomniejsz', () => zoomBy(-10)), item('Rozmiar 100%', () => zoomBy(null)), '-',
+      item('Pełny ekran', () => { void (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()); }, 'F11'),
+    ]],
+    ['Wstaw', [
+      item('Podział strony', () => { insertPageBreak(editor); }, 'Ctrl+Enter', { disabled: () => editor.isActive('table') }), '-',
+      item('Obraz…', press('image')), item('Tabela…', press('table')), item('Łącze…', press('link')), item('Linia pozioma', press('hr')), '-',
+      item('Komentarz', press('cmt'), 'Ctrl+Alt+M'), item('Przypis dolny…', press('fn')), item('Podpis rysunku', press('cap')), '-',
+      item('Spis treści', press('toc')), item('Spis ilustracji', press('lof')), item('Bibliografia', press('bib')), '-',
+      item('Znak specjalny…', () => sheet(root, 'Znak specjalny', `<div class="chargrid">${CHARS.map((c) => `<button type="button" data-v="${c}">${c}</button>`).join('')}</div>`, (c) => editor.chain().focus().insertContent({ type: 'text', text: c }).run())),
+      item('Dzisiejsza data', () => { editor.chain().focus().insertContent({ type: 'text', text: new Date().toLocaleDateString('pl-PL') }).run(); }),
+      item('Nagłówek i stopka…', press('pagesetup')),
+    ]],
+    ['Format', [
+      item('Pogrubienie', press('bold'), 'Ctrl+B', mark('bold')), item('Pochylenie', press('italic'), 'Ctrl+I', mark('italic')), item('Podkreślenie', press('underline'), 'Ctrl+U', mark('underline')),
+      item('Przekreślenie', press('strike'), '', mark('strike')), item('Indeks górny', press('sup'), 'Ctrl+.', mark('superscript')), item('Indeks dolny', press('sub'), 'Ctrl+,', mark('subscript')), '-',
+      item('Wyrównaj do lewej', press('al-left')), item('Wyśrodkuj', press('al-center')), item('Wyrównaj do prawej', press('al-right')), item('Wyjustuj', press('al-justify')), '-',
+      item('Lista punktowana', press('ul'), '', mark('bulletList')), item('Lista numerowana', press('ol'), '', mark('orderedList')), '-',
+      item('Wyczyść formatowanie', press('clear')),
+    ]],
+    ['Style', [
+      item('Tekst', chain((c) => c.setParagraph()), '', mark('paragraph')),
+      ...[1, 2, 3].map((level) => item(`Nagłówek ${level}`, chain((c) => c.setHeading({ level: level as 1 | 2 | 3 })), `Ctrl+Alt+${level}`, mark('heading', { level }))),
+      '-', item('Cytat', press('quote'), '', mark('blockquote')), item('Tekst wstępnie sformatowany', chain((c) => c.toggleCodeBlock()), '', mark('codeBlock')),
+    ]],
+    ['Tabela', [
+      item('Wstaw tabelę…', press('table')), '-',
+      item('Wiersz powyżej', chain((c) => c.addRowBefore()), '', inTable), item('Wiersz poniżej', press('t-row'), '', inTable),
+      item('Kolumna z lewej', chain((c) => c.addColumnBefore()), '', inTable), item('Kolumna z prawej', press('t-col'), '', inTable), '-',
+      item('Usuń wiersz', press('t-delrow'), '', inTable), item('Usuń kolumnę', press('t-delcol'), '', inTable), item('Usuń tabelę', press('t-del'), '', inTable), '-',
+      item('Scal komórki', press('t-merge'), '', inTable), item('Rozdziel komórkę', press('t-split'), '', inTable), item('Wiersz nagłówka', press('t-head'), '', inTable),
+    ]],
+    ['Narzędzia', [
+      item('Liczba słów…', press('stats'), 'Ctrl+Shift+C'),
+      item('Sprawdzanie pisowni', () => { editor.view.dom.spellcheck = !editor.view.dom.spellcheck; }, '', { checked: () => editor.view.dom.spellcheck }),
+      item('Imię autora…', press('author')), item('Asystent AI…', press('ai')),
+    ]],
+    ['Pomoc', [
+      item('Skróty klawiszowe', () => sheet(root, 'Skróty klawiszowe', shortcutsTable([['Ctrl+S', 'Zapisz'], ['Ctrl+O', 'Otwórz'], ['Ctrl+Enter', 'Podział strony'], ['Ctrl+Alt+1–3', 'Nagłówki'], ['Ctrl+F / Ctrl+H', 'Znajdź / zamień'], ['Ctrl+Alt+M', 'Komentarz'], ['Ctrl+Shift+E', 'Śledź zmiany'], ['Ctrl+Shift+C', 'Liczba słów']]))),
+      item('Sprawdź nową wersję', openSite),
+    ]],
+  ]);
 
   // ---------- menu pliku
   const fileInput = $<HTMLInputElement>('fileinput');

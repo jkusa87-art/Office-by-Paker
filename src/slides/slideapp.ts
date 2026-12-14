@@ -1,4 +1,5 @@
 // Edytor Prezentacje: miniatury, scena 960x540, obiekty (tekst, kształty, obrazy), pokaz slajdów.
+import { mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, pictureSlide, sectionSlide, titleSlide, twoColSlide } from './model';
@@ -604,6 +605,44 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   $('save').addEventListener('click', (e) => { e.stopPropagation(); menu.classList.toggle('open'); });
   document.addEventListener('click', () => menu.classList.remove('open'));
   menu.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.addEventListener('click', () => save(b.dataset.fmt as 'pptx' | 'odp' | 'pdf')));
+  // ---------- pasek menu
+  const press = (id: string) => () => $(id).click();
+  const choose = (id: string, v: string) => () => { const s = $<HTMLSelectElement>(id); s.value = v; s.dispatchEvent(new Event('change')); };
+  const picked = { disabled: () => !selEl() };
+  mountMenuBar(root.querySelector('.toolbar')!, [
+    ['Plik', [
+      item('Nowa', press('new')), item('Otwórz…', press('open'), 'Ctrl+O'), '-',
+      item('Zapisz jako PowerPoint (.pptx)', () => void save('pptx')), item('Zapisz jako OpenDocument (.odp)', () => void save('odp')), '-',
+      item('Drukuj / zapisz jako PDF…', () => void save('pdf')),
+    ]],
+    ['Edycja', [
+      item('Cofnij', press('undo'), 'Ctrl+Z'), item('Ponów', press('redo'), 'Ctrl+Y'), '-',
+      item('Duplikuj obiekt', press('el-dup'), 'Ctrl+D', picked), item('Usuń obiekt', press('el-del'), 'Del', picked),
+    ]],
+    ['Wstaw', [
+      item('Pole tekstowe', press('add-text')), item('Obraz…', press('add-img')), '-',
+      item('Prostokąt', press('add-rect')), item('Zaokrąglony prostokąt', press('add-round')), item('Elipsa', press('add-ellipse')), item('Trójkąt', press('add-tri')), item('Romb', press('add-dia')),
+      item('Strzałka blokowa', press('add-rarr')), item('Linia', press('add-line')), item('Strzałka', press('add-arrow')),
+    ]],
+    ['Slajd', [
+      item('Nowy: tytuł i punkty', choose('layout', 'content')), item('Nowy: tytułowy', choose('layout', 'title')), item('Nowy: dwie kolumny', choose('layout', 'two')),
+      item('Nowy: obraz i opis', choose('layout', 'picture')), item('Nowy: nagłówek sekcji', choose('layout', 'section')), item('Nowy: pusty', choose('layout', 'blank')), '-',
+      item('Duplikuj slajd', press('sl-dup')), item('Usuń slajd', press('sl-del')), item('Przesuń w górę', press('sl-up')), item('Przesuń w dół', press('sl-down')),
+    ]],
+    ['Format', [
+      item('Pogrubienie', press('bold'), 'Ctrl+B', picked), item('Pochylenie', press('italic'), 'Ctrl+I', picked), item('Podkreślenie', press('underline'), 'Ctrl+U', picked), item('Punktory', press('bullet'), '', picked), '-',
+      item('Na wierzch', press('front'), '', picked), item('Na spód', press('back'), '', picked), item('Odwróć w pionie', press('flip'), '', picked), '-',
+      ...THEMES.map((t) => item(`Motyw: ${t.name}`, choose('theme', t.id))),
+    ]],
+    ['Pokaz', [
+      item('Rozpocznij od bieżącego slajdu', press('play'), 'F5'), item('Rozpocznij od początku', () => play(0)), item('Widok prowadzącego', press('presenter')),
+    ]],
+    ['Pomoc', [
+      item('Skróty klawiszowe', () => sheet(root, 'Skróty klawiszowe', shortcutsTable([['F5', 'Pokaz slajdów'], ['Ctrl+D', 'Duplikuj obiekt'], ['Del', 'Usuń obiekt'], ['Enter', 'Edytuj tekst'], ['Strzałki', 'Przesuń obiekt (z Shift szybciej)']]))),
+      item('Asystent AI…', press('ai')), item('Sprawdź nową wersję', openSite),
+    ]],
+  ]);
+
   const fileInput = $<HTMLInputElement>('fileinput');
   $('open').addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) loadFile(f); fileInput.value = ''; });

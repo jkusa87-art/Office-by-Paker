@@ -248,6 +248,7 @@ function block(n: PMNode, ctx: Ctx, parent = 'Standard'): string {
       const text = (n.content ?? []).map((c) => c.text ?? '').join('');
       return text.split('\n').map((l) => `<text:p text:style-name="Preformatted_20_Text">${spaces(l)}</text:p>`).join('');
     }
+    case 'pageBreak': return `<text:p text:style-name="${ctx.paraStyle('Standard', null, 'fo:break-before="page"')}"/>`;
     case 'horizontalRule': return '<text:p text:style-name="Horizontal_20_Line"/>';
     case 'table': return table(n, ctx);
     case 'image': return `<text:p text:style-name="Standard">${frame(n, ctx)}</text:p>`;

@@ -1,4 +1,5 @@
 // Interfejs edytora Tabele: siatka z wirtualnym przewijaniem, edycja, formuły, formatowanie, zakładki.
+import { mountMenuBar, item, sheet as sheetBox, shortcutsTable, openSite } from '../menubar';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange } from './model';
@@ -956,6 +957,49 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       $('saved').textContent = `Zapisano ${new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })}`;
     } catch (e) { toast(root, `Błąd zapisu: ${(e as Error).message}`); }
   }
+  // ---------- pasek menu
+  const press = (id: string) => () => root.querySelector<HTMLElement>('#' + id)?.click();
+  const chartType = (v: string) => () => { const s = $<HTMLSelectElement>('mkchart'); s.value = v; s.dispatchEvent(new Event('change')); };
+  const readClip = async () => { try { await pasteFrom(await navigator.clipboard.readText()); } catch { toast(root, 'Przeglądarka zablokowała odczyt schowka — użyj Ctrl+V.'); } };
+  mountMenuBar(root.querySelector('.toolbar')!, [
+    ['Plik', [
+      item('Nowy', press('new')), item('Otwórz…', press('open'), 'Ctrl+O'), item('Scal pliki…', press('mergefiles')), '-',
+      item('Zapisz', () => void save(lastFmt), 'Ctrl+S'), item('Zapisz jako Excel (.xlsx)', () => void save('xlsx')), item('Zapisz jako OpenDocument (.ods)', () => void save('ods')), item('Zapisz arkusz jako CSV', () => void save('csv')), '-',
+      item('Drukuj / zapisz jako PDF…', () => void save('pdf'), 'Ctrl+P'),
+    ]],
+    ['Edycja', [
+      item('Cofnij', press('undo'), 'Ctrl+Z'), item('Ponów', press('redo'), 'Ctrl+Y'), '-',
+      item('Wytnij', () => { wrap.focus(); document.execCommand('cut'); }, 'Ctrl+X'), item('Kopiuj', () => { wrap.focus(); document.execCommand('copy'); }, 'Ctrl+C'), item('Wklej', () => void readClip(), 'Ctrl+V'),
+      item('Wyczyść zawartość', () => clearContents(), 'Del'), '-',
+      item('Znajdź i zamień…', press('find'), 'Ctrl+H'),
+    ]],
+    ['Widok', [
+      item('Zamroź / odmroź okienka', press('freeze')), item('Pokaż wszystkie wiersze', () => clearFilter()), '-',
+      item('Pełny ekran', () => { void (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()); }, 'F11'),
+    ]],
+    ['Wstaw', [
+      item('Wiersz powyżej', press('addrow')), item('Kolumna z lewej', press('addcol')), item('Nowy arkusz', press('addsheet')), '-',
+      item('Wykres kolumnowy', chartType('column')), item('Wykres liniowy', chartType('line')), item('Wykres kołowy', chartType('pie')), '-',
+      item('Tabela przestawna…', () => pivotDialog()), item('Notatka…', () => noteDialog()), item('Autosuma', press('sum')),
+    ]],
+    ['Format', [
+      item('Komórki…', () => formatDialog()), '-', item('Pogrubienie', press('bold'), 'Ctrl+B'), item('Pochylenie', press('italic'), 'Ctrl+I'), item('Podkreślenie', press('underline'), 'Ctrl+U'), '-',
+      item('Wyrównaj do lewej', press('al-left')), item('Wyśrodkuj', press('al-center')), item('Wyrównaj do prawej', press('al-right')), item('Scal / rozdziel komórki', press('merge')), '-',
+      item('Formatowanie warunkowe…', () => condDialog()),
+    ]],
+    ['Arkusz', [
+      item('Usuń wiersz', press('delrow')), item('Usuń kolumnę', press('delcol')), item('Usuń arkusz', press('delsheet'), '', { disabled: () => wb.sheets.length < 2 }),
+    ]],
+    ['Dane', [
+      item('Sortuj A → Z', press('sortasc')), item('Sortuj Z → A', press('sortdesc')), item('Filtruj wg wartości komórki', () => filterByCell()), item('Poprawność danych…', () => dvDialog()),
+    ]],
+    ['Pomoc', [
+      item('Asystent AI…', press('ai')),
+      item('Skróty klawiszowe', () => sheetBox(root, 'Skróty klawiszowe', shortcutsTable([['Ctrl+S', 'Zapisz'], ['Ctrl+O', 'Otwórz'], ['F2 / Enter', 'Edytuj komórkę'], ['Ctrl+C / X / V', 'Kopiuj, wytnij, wklej'], ['Ctrl+Z / Y', 'Cofnij, ponów'], ['Del', 'Wyczyść zawartość']]))),
+      item('Sprawdź nową wersję', openSite),
+    ]],
+  ]);
+
   const mergeInput = $<HTMLInputElement>('mergeinput');
   $('mergefiles').addEventListener('click', () => mergeInput.click());
   mergeInput.addEventListener('change', () => { const fs = [...(mergeInput.files ?? [])]; mergeInput.value = ''; if (fs.length) void mergeFiles(fs); });
