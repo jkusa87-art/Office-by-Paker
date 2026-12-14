@@ -72,8 +72,10 @@ export const Comment = Mark.create({
 /** Ręczny podział strony (Ctrl+Enter). */
 export const PageBreak = Node.create({
   name: 'pageBreak', group: 'block', atom: true, selectable: true, priority: 1000,
-  parseHTML() { return [{ tag: 'div[data-page-break]' }]; },
-  renderHTML() { return ['div', { 'data-page-break': '', class: 'pagebreak' }]; },
+  // title: koniec strony tytułowej (przy kilku kolumnach strona tytułowa zostaje jednokolumnowa)
+  addAttributes() { return { title: { default: false, rendered: false } }; },
+  parseHTML() { return [{ tag: 'div[data-page-break]', getAttrs: (el) => ({ title: (el as HTMLElement).hasAttribute('data-title') }) }]; },
+  renderHTML({ node }) { return ['div', { 'data-page-break': '', class: 'pagebreak', ...(node.attrs.title ? { 'data-title': '' } : {}) }]; },
   addKeyboardShortcuts() { return { 'Mod-Enter': () => insertPageBreak(this.editor) }; },
 });
 

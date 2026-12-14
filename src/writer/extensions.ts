@@ -9,6 +9,7 @@ import Superscript from '@tiptap/extension-superscript';
 import Subscript from '@tiptap/extension-subscript';
 import { Footnote, Toc, Lof, Comment, PageBreak, ParaStyle } from './nodes';
 import { Bookmark, Fields, SeqField, XRef } from './fields';
+import { MergeField } from './mailmerge';
 import { ParaFormat } from './paragraph';
 import { AutoCorrect } from './autocorrect';
 import { Deletion, Insertion, TrackChanges } from './track';
@@ -35,6 +36,7 @@ export function createExtensions() {
     XRef,
     Bookmark,
     Fields,
+    MergeField,
     AutoCorrect,
     Insertion,
     Deletion,

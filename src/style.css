@@ -272,3 +272,9 @@ table.keys td { padding:3px 14px 3px 0; }
 
 .doc .seq, .doc .xref { background:#edf2f7; border-radius:2px; } .doc .xref { cursor:pointer; }
 @media print { .doc .seq, .doc .xref { background:none; } }
+
+.mfield { background:#fefcbf; border-radius:2px; }
+.merge-bar { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:6px 10px; border-bottom:1px solid var(--line); background:#fffbeb; font-size:13px; } .merge-bar[hidden] { display:none; }
+.merge-bar label { display:flex; gap:4px; align-items:center; }
+@media print { .merge-bar { display:none !important; } .mfield { background:none; } }
+.doc > :has(~ .pagebreak[data-title]), .doc > .pagebreak[data-title] { column-span:all; }
