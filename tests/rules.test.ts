@@ -44,3 +44,19 @@ describe('ODS: reguły', () => {
     expect(b.dv![0]).toMatchObject({ kind: 'list', items: ['Tak', 'Nie'], r1: 0, r2: 9, c1: 3 }); expect(b.dv![1]).toMatchObject({ kind: 'whole', min: 1, max: 5 });
   });
 });
+
+describe('ODS: wykresy i zamrożone panele', () => {
+  it('zapis i odczyt', async () => {
+    const wb = newWorkbook(); const sh = wb.sheets[0];
+    sh.cells['0,0'] = { v: 'Owoc' }; sh.cells['0,1'] = { v: 'Ilość' };
+    ['jabłko', 'gruszka', 'śliwka'].forEach((n, i) => { sh.cells[`${i + 1},0`] = { v: n }; sh.cells[`${i + 1},1`] = { v: (i + 1) * 3 }; });
+    sh.charts = [{ id: 'a', type: 'pie', title: 'Owoce', r1: 0, c1: 0, r2: 3, c2: 1, x: 300, y: 80, w: 400, h: 260 }];
+    sh.freeze = { rows: 1, cols: 1 };
+    const x = await exportOds(wb); (await import('node:fs')).writeFileSync('/tmp/obp/chart.ods', x);
+    const b = (await importOds(x)).sheets[0];
+    expect(b.freeze).toEqual({ rows: 1, cols: 1 });
+    expect(b.charts?.length).toBe(1);
+    expect(b.charts![0]).toMatchObject({ type: 'pie', title: 'Owoce', r1: 0, c1: 0, r2: 3, c2: 1 });
+    expect(Math.abs(b.charts![0].x - 300)).toBeLessThan(2); expect(Math.abs(b.charts![0].w - 400)).toBeLessThan(2);
+  });
+});

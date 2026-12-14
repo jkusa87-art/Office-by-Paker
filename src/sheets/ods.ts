@@ -1,6 +1,7 @@
 // Import i eksport ODS (OpenDocument Spreadsheet, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { Cell, Sheet, SheetImage, Style, Workbook, addr, key, newSheet } from './model';
+import { Cell, Sheet, SheetImage, Style, Workbook, addr, key, newSheet, parseAddr } from './model';
+import { ChartDef, ChartType, readChartData } from './chart';
 import { CondRule, cellsToRects, condFromOds, condToOds, dvFromOds, dvToOds, parseOdsRange } from './rules';
 import { Err, Evaluator, isErr, mapRefs } from './formula';
 import { parseFmt, dateToSerial } from './format';
@@ -20,7 +21,7 @@ const NS = {
 const NS_DECL = [
   `xmlns:office="${NS.office}"`, `xmlns:style="${NS.style}"`, `xmlns:text="${NS.text}"`, `xmlns:table="${NS.table}"`,
   `xmlns:fo="${NS.fo}"`, `xmlns:number="${NS.number}"`, 'xmlns:dc="http://purl.org/dc/elements/1.1/"',
-  'xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0"', 'xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0"', `xmlns:draw="${NS.draw}"`, `xmlns:svg="${NS.svg}"`, `xmlns:xlink="${NS.xlink}"`, 'xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2"',
+  'xmlns:chart="urn:oasis:names:tc:opendocument:xmlns:chart:1.0"', 'xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0"', 'xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0"', 'xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0"', `xmlns:draw="${NS.draw}"`, `xmlns:svg="${NS.svg}"`, `xmlns:xlink="${NS.xlink}"`, 'xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2"',
 ].join(' ');
 
 function mapOutsideStrings(s: string, fn: (part: string) => string): string {
@@ -268,6 +269,31 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
     const shapes = kids(t).find((k) => k.localName === 'shapes');
     if (shapes) for (const fr of kids(shapes)) if (fr.localName === 'frame') pendingImgs.push({ r: -1, c: -1, fr });
     for (const p of pendingImgs) {
+      const obj = kids(p.fr).find((k) => k.localName === 'object');
+      if (obj) {
+        try {
+          const href = (A(obj, NS.xlink, 'href') ?? '').replace(/^\.\//, '').replace(/\/$/, '');
+          const cx = await zip.file(`${href}/content.xml`)?.async('string'); if (!cx) continue;
+          const cd = new DOMParser().parseFromString(cx, 'application/xml'); const CH = 'urn:oasis:names:tc:opendocument:xmlns:chart:1.0';
+          const chart = cd.getElementsByTagNameNS(CH, 'chart')[0]; const plot = cd.getElementsByTagNameNS(CH, 'plot-area')[0]; if (!chart || !plot) continue;
+          const cls = chart.getAttributeNS(CH, 'class') ?? '';
+          const type: ChartType = /circle|ring/.test(cls) ? 'pie' : /line|area/.test(cls) ? 'line' : 'column';
+          const addrs = [plot.getAttributeNS(NS.table, 'cell-range-address'), ...Array.from(cd.getElementsByTagNameNS(CH, 'series')).map((s) => s.getAttributeNS(CH, 'values-cell-range-address'))].filter(Boolean) as string[];
+          let r1 = 1e9, c1 = 1e9, r2 = -1, c2 = -1;
+          for (const a of addrs) for (const part of a.split(/\s+/)) { const g = parseOdsRange(part); if (g) { r1 = Math.min(r1, g.r1); c1 = Math.min(c1, g.c1); r2 = Math.max(r2, g.r2); c2 = Math.max(c2, g.c2); } }
+          if (r2 < 0) continue;
+          if (!plot.getAttributeNS(NS.table, 'cell-range-address')) { // zakres z serii: dołącz kolumnę kategorii i nagłówek
+            const cat = cd.getElementsByTagNameNS(CH, 'categories')[0]?.getAttributeNS(NS.table, 'cell-range-address'); const g = cat ? parseOdsRange(cat) : null;
+            if (g) { c1 = Math.min(c1, g.c1); r1 = Math.min(r1, g.r1 - 1); }
+          }
+          const title = Array.from(chart.children).find((k) => k.localName === 'title')?.textContent?.trim() ?? '';
+          const px2 = (n: string) => cmToPx(A(p.fr, NS.svg, n)) ?? 0;
+          let x = px2('x') + 48, y = px2('y') + 24;
+          if (p.r >= 0) { let ox = 0; for (let i = 0; i < p.c; i++) ox += sh.colW[i] ?? 96; let oy = 0; for (let i = 0; i < p.r; i++) oy += sh.rowH?.[i] ?? 24; x += ox; y += oy; }
+          (sh.charts ??= []).push({ id: 'ch' + Math.random().toString(36).slice(2, 8), type, title, r1: Math.max(0, r1), c1, r2, c2, x, y, w: Math.max(200, px2('width')), h: Math.max(140, px2('height')) });
+        } catch { /* uszkodzony wykres nie blokuje */ }
+        continue;
+      }
       const img = kids(p.fr).find((k) => k.localName === 'image');
       const href = img ? A(img, NS.xlink, 'href') : null;
       const file = href && !/^(https?:|data:)/.test(href) ? zip.file(href) : null;
@@ -287,6 +313,20 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       (sh.images ??= []).push({ src: bytesToDataUri(bytes, mime), r: ar, c: ac, dx, dy, w, h } as SheetImage);
     }
   }
+  try {
+    const setXml = await zip.file('settings.xml')?.async('string');
+    if (setXml) {
+      const sd = new DOMParser().parseFromString(setXml, 'application/xml'); const CF = 'urn:oasis:names:tc:opendocument:xmlns:config:1.0';
+      for (const e of Array.from(sd.getElementsByTagNameNS(CF, 'config-item-map-entry'))) {
+        const nm = e.getAttributeNS(CF, 'name'); const sh = wb.sheets.find((s) => s.name === nm); if (!sh) continue;
+        const get = (n: string) => { const it = Array.from(e.children).find((k) => k.localName === 'config-item' && k.getAttributeNS(CF, 'name') === n); return it ? parseInt(it.textContent ?? '0', 10) || 0 : 0; };
+        if (get('HorizontalSplitMode') === 2 || get('VerticalSplitMode') === 2) {
+          const cols = get('HorizontalSplitMode') === 2 ? get('HorizontalSplitPosition') : 0, rows = get('VerticalSplitMode') === 2 ? get('VerticalSplitPosition') : 0;
+          if (cols || rows) sh.freeze = { rows, cols };
+        }
+      }
+    }
+  } catch { /* brak ustawień widoku */ }
   if (!wb.sheets.length) wb.sheets.push(newSheet('Arkusz1'));
   return wb;
 }
@@ -373,6 +413,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
   };
 
   const dvDefs: string[] = []; const condStyleXml: string[] = [];
+  const chartObjs: { name: string; xml: string }[] = [];
   const tables = wb.sheets.map((sh, si) => {
     let maxR = -1, maxC = -1;
     for (const g of [...(sh.dv ?? [])]) { maxR = Math.max(maxR, Math.min(g.r2, 5000)); maxC = Math.max(maxC, Math.min(g.c2, 200)); }
@@ -403,6 +444,25 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       for (let r = m.r1; r <= m.r2; r++) for (let c = m.c1; c <= m.c2; c++) if (r !== m.r1 || c !== m.c1) covered.add(key(r, c));
     }
     let x = `<table:table table:name="${esc(sh.name)}">`;
+    const shapes: string[] = [];
+    for (const d of sh.charts ?? []) {
+      const data = readChartData((r, c) => (sh.cells[key(r, c)] ? ev.value(si, r, c) : null), d); if (!data.series.length) continue;
+      const nm = `Object ${chartObjs.length + 1}`; const meta = data.meta!;
+      const sref = (r: number, c: number) => `${sq}.${addr(r, c)}`;
+      const cls = d.type === 'pie' ? 'chart:circle' : d.type === 'line' ? 'chart:line' : 'chart:bar';
+      const ser = data.series.map((s, i) => `<chart:series chart:values-cell-range-address="${sref(meta.firstData, s.col ?? d.c1 + i)}:${sref(d.r2, s.col ?? d.c1 + i)}"${meta.headerRow ? ` chart:label-cell-address="${sref(meta.firstData - 1, s.col ?? d.c1 + i)}"` : ''} chart:class="${cls}"/>`).join('');
+      const cat = meta.catCol !== null ? `<chart:categories table:cell-range-address="${sref(meta.firstData, meta.catCol)}:${sref(d.r2, meta.catCol)}"/>` : '';
+      const cells = (vals: string[]) => vals.map((v) => `<table:table-cell office:value-type="string"><text:p>${esc(v)}</text:p></table:table-cell>`).join('');
+      const rowsX = data.cats.map((cv, i) => `<table:table-row><table:table-cell office:value-type="string"><text:p>${esc(cv)}</text:p></table:table-cell>${data.series.map((s) => `<table:table-cell office:value-type="float" office:value="${s.vals[i]}"><text:p>${s.vals[i]}</text:p></table:table-cell>`).join('')}</table:table-row>`).join('');
+      const w = cm2(d.w), h = cm2(d.h);
+      chartObjs.push({ name: nm, xml: `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${NS_DECL} office:version="1.3"><office:automatic-styles/><office:body><office:chart><chart:chart svg:width="${w}" svg:height="${h}" chart:class="${cls}">` +
+        `${d.title ? `<chart:title><text:p>${esc(d.title)}</text:p></chart:title>` : ''}${d.type === 'pie' || data.series.length > 1 ? '<chart:legend chart:legend-position="bottom"/>' : ''}` +
+        `<chart:plot-area chart:data-source-has-labels="${meta.headerRow && meta.catCol !== null ? 'both' : meta.headerRow ? 'row' : meta.catCol !== null ? 'column' : 'none'}" table:cell-range-address="${sref(d.r1, d.c1)}:${sref(d.r2, d.c2)}">` +
+        `<chart:axis chart:dimension="x" chart:name="primary-x">${cat}</chart:axis><chart:axis chart:dimension="y" chart:name="primary-y"/>${ser}</chart:plot-area>` +
+        `<table:table table:name="local-table"><table:table-header-rows><table:table-row><table:table-cell/>${cells(data.series.map((s) => s.name))}</table:table-row></table:table-header-rows><table:table-rows>${rowsX}</table:table-rows></table:table></chart:chart></office:chart></office:body></office:document-content>` });
+      shapes.push(`<draw:frame draw:style-name="gr1" draw:name="wykres${chartObjs.length}" svg:x="${cm2(d.x - 48)}" svg:y="${cm2(d.y - 24)}" svg:width="${w}" svg:height="${h}"><draw:object xlink:href="./${nm}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>`);
+    }
+    if (shapes.length) x += `<table:shapes>${shapes.join('')}</table:shapes>`;
     for (let c = 0; c <= maxC; c++) x += `<table:table-column${sh.colW[c] ? ` table:style-name="${colStyle(sh.colW[c])}"` : ''}/>`;
     for (let r = 0; r <= maxR; r++) {
       x += `<table:table-row${sh.hidden?.[r] ? ' table:visibility="collapse"' : ''}${sh.rowH?.[r] ? ` table:style-name="${rowStyle(sh.rowH[r])}"` : ''}>`;
@@ -452,12 +512,19 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     `<style:style style:name="Default" style:family="table-cell"/></office:styles></office:document-styles>`;
   const manifest = `<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">` +
     `<manifest:file-entry manifest:full-path="/" manifest:version="1.3" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/>` +
-    `<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>${pictures.map((p) => `<manifest:file-entry manifest:full-path="${p.name}" manifest:media-type="${p.mime}"/>`).join('')}</manifest:manifest>`;
+    `<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>${pictures.map((p) => `<manifest:file-entry manifest:full-path="${p.name}" manifest:media-type="${p.mime}"/>`).join('')}${chartObjs.map((o) => `<manifest:file-entry manifest:full-path="${o.name}/" manifest:media-type="application/vnd.oasis.opendocument.chart"/><manifest:file-entry manifest:full-path="${o.name}/content.xml" manifest:media-type="text/xml"/>`).join('')}<manifest:file-entry manifest:full-path="settings.xml" manifest:media-type="text/xml"/></manifest:manifest>`;
   const zip = new JSZip();
   zip.file('mimetype', 'application/vnd.oasis.opendocument.spreadsheet', { compression: 'STORE' });
   zip.file('META-INF/manifest.xml', manifest);
   zip.file('content.xml', content);
   zip.file('styles.xml', styles);
+  for (const o of chartObjs) zip.file(`${o.name}/content.xml`, o.xml);
+  const item = (n: string, t: string, v: string | number) => `<config:config-item config:name="${n}" config:type="${t}">${v}</config:config-item>`;
+  const tabs = wb.sheets.map((s) => {
+    const fz = s.freeze && (s.freeze.rows || s.freeze.cols) ? s.freeze : null;
+    return `<config:config-item-map-entry config:name="${esc(s.name)}">${fz ? item('HorizontalSplitMode', 'short', fz.cols ? 2 : 0) + item('VerticalSplitMode', 'short', fz.rows ? 2 : 0) + item('HorizontalSplitPosition', 'int', fz.cols) + item('VerticalSplitPosition', 'int', fz.rows) + item('ActiveSplitRange', 'short', fz.rows && fz.cols ? 3 : fz.rows ? 2 : 1) + item('PositionLeft', 'int', 0) + item('PositionRight', 'int', fz.cols) + item('PositionTop', 'int', 0) + item('PositionBottom', 'int', fz.rows) : ''}</config:config-item-map-entry>`;
+  }).join('');
+  zip.file('settings.xml', `<?xml version="1.0" encoding="UTF-8"?><office:document-settings ${NS_DECL} office:version="1.3"><office:settings><config:config-item-set config:name="ooo:view-settings"><config:config-item-map-indexed config:name="Views"><config:config-item-map-entry>${item('ViewId', 'string', 'view1')}<config:config-item-map-named config:name="Tables">${tabs}</config:config-item-map-named></config:config-item-map-entry></config:config-item-map-indexed></config:config-item-set></office:settings></office:document-settings>`);
   for (const p of pictures) zip.file(p.name, p.bytes);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', mimeType: 'application/vnd.oasis.opendocument.spreadsheet' });
 }
