@@ -2,7 +2,7 @@
 import { writeSheetCharts, readSheetCharts } from './xlsx-chart';
 import JSZip from 'jszip';
 import { Cell, Merge, Sheet, Style, Workbook, addr, colIndex, colName, key, newSheet, parseAddr } from './model';
-import { Err, Evaluator, isErr, shiftFormula } from './formula';
+import { ARRAY_FN, Err, Evaluator, isErr, shiftFormula } from './formula';
 import { esc } from '../io/util';
 import { readRules, writeRules } from './rules';
 
@@ -131,6 +131,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       if (a && b) sh.merges.push({ r1: a.r, c1: a.c, r2: b.r, c2: b.c });
     }
     const sharedF = new Map<string, { f: string; r: number; c: number }>();
+    const arrayRefs: string[] = [];
     for (const cEl of Array.from(doc.getElementsByTagNameNS(S_NS, 'c'))) {
       const a = parseAddr(cEl.getAttribute('r') ?? '');
       if (!a) continue;
@@ -155,9 +156,20 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
           if (f) sharedF.set(si, { f, r: a.r, c: a.c });
           else { const m = sharedF.get(si); if (m) f = shiftFormula(m.f, a.r - m.r, a.c - m.c); }
         }
+        f = f.replace(/_xlfn\._xlws\./g, '').replace(/_xlfn\./g, '');
         if (f) cell.f = f;
+        if (f && ARRAY_FN.test(f) && fEl.getAttribute('ref')) arrayRefs.push(fEl.getAttribute('ref')!);
       }
       if (cell.v !== undefined || cell.f !== undefined || cell.s) sh.cells[key(a.r, a.c)] = cell;
+    }
+    // zbuforowane wartości rozlanej tablicy usuwamy – silnik rozleje je sam
+    for (const ref of arrayRefs) {
+      const [p, q] = ref.split(':').map((z) => parseAddr(z)); if (!p || !q) continue;
+      for (let r = p.r; r <= q.r; r++) for (let c = p.c; c <= q.c; c++) {
+        if (r === p.r && c === p.c) continue;
+        const k = key(r, c), ce = sh.cells[k];
+        if (ce && ce.f === undefined) { if (ce.s) delete ce.v; else delete sh.cells[k]; }
+      }
     }
   }
   if (!wb.sheets.length) wb.sheets.push(newSheet('Arkusz1'));
@@ -225,7 +237,15 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
   const sheetXmls = wb.sheets.map((sh, si) => {
     hasDrawing[si] = writeSheetCharts(chartZip, sh, si, (r, c) => (sh.cells[`${r},${c}`] ? ev.value(si, r, c) : null), chartCounter, chartCt);
     const byRow = new Map<number, [number, Cell][]>();
+    const arrRef = new Map<string, string>();
+    const allCells: [string, Cell][] = Object.entries(sh.cells);
     for (const [k, cell] of Object.entries(sh.cells)) {
+      if (cell.f === undefined) continue;
+      const [r, c] = k.split(',').map(Number); const d = ev.arrayDims(si, r, c);
+      if (d) arrRef.set(k, `${addr(r, c)}:${addr(r + d[0] - 1, c + d[1] - 1)}`);
+    }
+    for (const [k, v] of ev.spillOf(si)) if (!sh.cells[k]) allCells.push([k, v === null || isErr(v) ? {} : { v: v as Cell['v'] }]);
+    for (const [k, cell] of allCells) {
       const [r, c] = k.split(',').map(Number);
       if (!byRow.has(r)) byRow.set(r, []);
       byRow.get(r)!.push([c, cell]);
@@ -237,7 +257,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
         const sAttr = cell.s ? ` s="${styleId(cell.s)}"` : '';
         if (cell.f !== undefined) {
           const v = ev.value(si, r, c);
-          const f = `<f>${esc(cell.f)}</f>`;
+          const aref = arrRef.get(key(r, c)); const ft = cell.f.replace(/\b(FILTER|SORT)\(/g, '_xlfn._xlws.$1(').replace(/\b(UNIQUE|SEQUENCE)\(/g, '_xlfn.$1('); const f = aref ? `<f t="array" ref="${aref}">${esc(ft)}</f>` : `<f>${esc(ft)}</f>`;
           if (isErr(v)) return `<c r="${ref}"${sAttr} t="e">${f}<v>${esc((v as Err).code)}</v></c>`;
           if (typeof v === 'string') return `<c r="${ref}"${sAttr} t="str">${f}<v>${esc(v)}</v></c>`;
           if (typeof v === 'boolean') return `<c r="${ref}"${sAttr} t="b">${f}<v>${v ? 1 : 0}</v></c>`;

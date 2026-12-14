@@ -109,3 +109,17 @@ describe('tablice rozlewane', () => {
     expect(ev.value(0, 1, 10)).toBe(4);
   });
 });
+
+import { exportXlsx, importXlsx } from '../src/sheets/xlsx';
+import { exportOds, importOds } from '../src/sheets/ods';
+describe('tablice w plikach', () => {
+  const mk = () => { const wb = newWorkbook(); const sh = wb.sheets[0]; [3, 1, 2].forEach((n, i) => setCell(sh, i, 0, { v: n })); setCell(sh, 0, 2, { f: 'SORT(A1:A3)' }); return wb; };
+  it('XLSX round trip', async () => {
+    const wb = await importXlsx(await exportXlsx(mk())); const ev = new Evaluator(wb);
+    expect([0, 1, 2].map((r) => ev.value(0, r, 2))).toEqual([1, 2, 3]);
+  });
+  it('ODS round trip', async () => {
+    const wb = await importOds(await exportOds(mk())); const ev = new Evaluator(wb);
+    expect([0, 1, 2].map((r) => ev.value(0, r, 2))).toEqual([1, 2, 3]);
+  });
+});
