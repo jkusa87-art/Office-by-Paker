@@ -68,6 +68,15 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     }
   }
 
+  const comments = new Map<string, { text: string; author: string; date: string }>();
+  const cmXml = await read('word/comments.xml');
+  if (cmXml) {
+    for (const c of Array.from(parse(cmXml).getElementsByTagNameNS(W, 'comment'))) {
+      const txt = Array.from(c.getElementsByTagNameNS(W, 'p')).map((p) => Array.from(p.getElementsByTagNameNS(W, 't')).map((x) => x.textContent ?? '').join('')).join('\n').trim();
+      comments.set(wattr(c, 'id') ?? '', { text: txt, author: wattr(c, 'author') ?? '', date: wattr(c, 'date') ?? '' });
+    }
+  }
+
   // --- relacje
   const rels = new Map<string, { target: string; mode: string | null }>();
   if (relsXml) {
@@ -181,8 +190,15 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
 
   async function inlineChildren(parent: Element, base: RunProps, headLevel: number, link: string | null): Promise<string> {
     let out = '';
+    const open: string[] = [];
     for (const c of kids(parent)) {
       switch (c.localName) {
+        case 'commentRangeStart': {
+          const id = wattr(c, 'id') ?? ''; const cm = comments.get(id);
+          if (cm && cm.text) { out += `<span data-comment-id="c${esc(id)}" data-comment="${esc(cm.text)}" data-author="${esc(cm.author)}" data-date="${esc(cm.date)}">`; open.push(id); }
+          break;
+        }
+        case 'commentRangeEnd': { const id = wattr(c, 'id') ?? ''; const i = open.indexOf(id); if (i >= 0) { open.splice(i, 1); out += '</span>'; } break; }
         case 'r': out += await runToHtml(c, base, headLevel, link); break;
         case 'hyperlink': {
           const rid = wattr(c, 'id', R);
@@ -198,7 +214,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         default: break; // del, bookmarkStart, proofErr, pPr itd. pomijamy
       }
     }
-    return out;
+    return out + '</span>'.repeat(open.length);
   }
 
   async function runToHtml(r: Element, base: RunProps, headLevel: number, _link: string | null): Promise<string> {

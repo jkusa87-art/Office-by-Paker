@@ -213,3 +213,14 @@ button { font: inherit; cursor: pointer; }
 .ctxmenu { position:fixed; z-index:60; min-width:240px; background:#fff; border:1px solid var(--line); border-radius:10px; box-shadow:0 10px 30px rgba(0,0,0,.2); padding:5px; }
 .ctxmenu button { display:block; width:100%; text-align:left; background:none; border:0; padding:7px 12px; border-radius:6px; font:inherit; font-size:13.5px; cursor:pointer; color:var(--ink); } .ctxmenu button:hover { background:#edf2f7; }
 .ctxmenu hr { border:0; border-top:1px solid var(--line); margin:4px 2px; }
+
+/* Komentarze */
+.cmt { background: rgba(255, 213, 79, .35); border-bottom: 2px solid #f0b400; cursor: pointer; }
+.cmtpanel { position: fixed; right: 12px; top: 120px; width: 270px; max-height: calc(100vh - 150px); overflow: auto; background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.14); padding: 10px; z-index: 20; font-size: 13px; }
+.cmtpanel[hidden] { display: none; }
+.cmt-h { font-weight: 700; margin-bottom: 8px; }
+.cmt-i { border: 1px solid var(--line); border-left: 4px solid #f0b400; border-radius: 8px; padding: 8px; margin-bottom: 8px; cursor: pointer; }
+.cmt-a { font-size: 11.5px; color: #667; } .cmt-q { color: #556; font-style: italic; margin: 3px 0; } .cmt-t { white-space: pre-wrap; }
+.cmt-b { margin-top: 6px; display: flex; gap: 6px; } .cmt-b button { border: 1px solid var(--line); background: #f5f7fa; border-radius: 6px; padding: 2px 8px; cursor: pointer; font: inherit; font-size: 12px; }
+.cmt-e { color: #778; }
+@media print { .cmtpanel { display: none; } .cmt { background: none; border: 0; } }

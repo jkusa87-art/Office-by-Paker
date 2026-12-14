@@ -1,4 +1,4 @@
-import { Node } from '@tiptap/core';
+import { Node, Mark } from '@tiptap/core';
 import { esc } from '../io/util';
 
 /** Przypis dolny: znacznik w tekście (numer liczony automatycznie), treść w atrybucie. */
@@ -28,5 +28,19 @@ export const Toc = Node.create({
       render(); editor.on('update', render);
       return { dom, destroy: () => { editor.off('update', render); } };
     };
+  },
+});
+
+/** Komentarz do zaznaczonego fragmentu: treść i autor w atrybutach znacznika. */
+export const Comment = Mark.create({
+  name: 'comment', inclusive: false, excludes: '',
+  addAttributes() {
+    return { id: { default: '' }, text: { default: '' }, author: { default: '' }, date: { default: '' } };
+  },
+  parseHTML() {
+    return [{ tag: 'span[data-comment-id]', getAttrs: (el) => { const e = el as HTMLElement; return { id: e.getAttribute('data-comment-id') ?? '', text: e.getAttribute('data-comment') ?? '', author: e.getAttribute('data-author') ?? '', date: e.getAttribute('data-date') ?? '' }; } }];
+  },
+  renderHTML({ mark }) {
+    return ['span', { 'data-comment-id': mark.attrs.id, 'data-comment': mark.attrs.text, 'data-author': mark.attrs.author, 'data-date': mark.attrs.date, class: 'cmt', title: `${mark.attrs.author ? mark.attrs.author + ': ' : ''}${mark.attrs.text}` }, 0];
   },
 });
