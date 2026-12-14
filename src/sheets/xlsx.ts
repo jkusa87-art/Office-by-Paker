@@ -1,5 +1,6 @@
 // Import i eksport XLSX (Office Open XML SpreadsheetML) – własna implementacja na JSZip.
 import { writeSheetCharts, readSheetCharts } from './xlsx-chart';
+import { renameRefs } from './xlsx-foreign';
 import JSZip from 'jszip';
 import { Cell, Merge, Sheet, Style, Workbook, addr, colIndex, colName, key, newSheet, parseAddr } from './model';
 import { ARRAY_FN, Err, Evaluator, isErr, shiftFormula } from './formula';
@@ -97,6 +98,9 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   };
 
   const wb: Workbook = { sheets: [] };
+  // wykresy nowego typu (cx) odwołują się do ukrytych nazw _xlchart.* ze skoroszytu
+  const chartNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: d.textContent ?? '' })).filter((d) => d.name.startsWith('_xlchart.'));
+  if (chartNames.length) wb.chartNames = chartNames;
   for (const sEl of Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'sheet'))) {
     const name = sEl.getAttribute('name') ?? `Arkusz${wb.sheets.length + 1}`;
     const rid = sEl.getAttributeNS(R_NS, 'id') ?? sEl.getAttribute('r:id') ?? '';
@@ -104,6 +108,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     target = target.startsWith('/') ? target.slice(1) : 'xl/' + target;
     const xml = await read(target);
     const sh = newSheet(name);
+    sh.origName = name;
     wb.sheets.push(sh);
     if (!xml) continue;
     const doc = parse(xml);
@@ -250,8 +255,10 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
 
   const chartCounter = { chart: 0, drawing: 0, media: 0 }; const chartCt: string[] = []; const chartZip = new JSZip(); const hasDrawing: boolean[] = [];
   const rules = writeRules(wb.sheets);
+  const keep = { n: 0 };
+  const renames = new Map(wb.sheets.filter((s) => s.origName && s.origName !== s.name).map((s) => [s.origName!, s.name]));
   const sheetXmls = wb.sheets.map((sh, si) => {
-    hasDrawing[si] = writeSheetCharts(chartZip, sh, si, (r, c) => (sh.cells[`${r},${c}`] ? ev.value(si, r, c) : null), chartCounter, chartCt);
+    hasDrawing[si] = writeSheetCharts(chartZip, sh, si, (r, c) => (sh.cells[`${r},${c}`] ? ev.value(si, r, c) : null), chartCounter, chartCt, keep, renames);
     const byRow = new Map<number, [number, Cell][]>();
     const arrRef = new Map<string, string>();
     const allCells: [string, Cell][] = Object.entries(sh.cells);
@@ -303,7 +310,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
     `<cellXfs count="${xfs.length}">${xfs.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>${rules.dxfs}</styleSheet>`;
   const sstXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><sst xmlns="${S_NS}" count="${sst.length}" uniqueCount="${sst.length}">${sst.map((s) => `<si><t xml:space="preserve">${esc(s)}</t></si>`).join('')}</sst>`;
   const safeName = (n: string) => esc(n.replace(/[\\/?*[\]:]/g, '_').slice(0, 31));
-  const wbXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="${S_NS}" xmlns:r="${R_NS}"><bookViews><workbookView/></bookViews><sheets>${wb.sheets.map((s, i) => `<sheet name="${safeName(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`;
+  const wbXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="${S_NS}" xmlns:r="${R_NS}"><bookViews><workbookView/></bookViews><sheets>${wb.sheets.map((s, i) => `<sheet name="${safeName(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>${wb.chartNames?.length ? `<definedNames>${wb.chartNames.map((d) => `<definedName name="${esc(d.name)}" hidden="1">${renameRefs(`<f>${esc(d.ref)}</f>`, renames).slice(3, -4)}</definedName>`).join('')}</definedNames>` : ''}</workbook>`;
   const n = wb.sheets.length;
   const wbRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
     wb.sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${R_NS}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('') +

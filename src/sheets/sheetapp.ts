@@ -267,13 +267,15 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   function renderCharts() {
     const list = sheet().charts ?? [];
     const datas = list.map(chartData);
-    const sig = si + JSON.stringify(list) + JSON.stringify(datas);
+    const foreign = sheet().foreign ?? [];
+    const sig = si + JSON.stringify(list) + JSON.stringify(datas) + foreign.map((f) => `${f.label}@${f.x},${f.y},${f.w},${f.h}`).join('|');
     if (sig === chartSig) return;
     chartSig = sig;
     chartLayer.innerHTML = list.map((d, i) => `<div class="chart-box" data-id="${d.id}" style="left:${d.x}px;top:${d.y}px;width:${d.w}px;height:${d.h}px">
       <div class="chart-head" title="Przeciągnij, aby przesunąć; dwukrotne kliknięcie zmienia tytuł"><span>${esc(d.title || 'Wykres')}</span><span class="spacer"></span>
         <button data-t="column" title="Kolumnowy" class="${d.type === 'column' ? 'on' : ''}">▥</button><button data-t="line" title="Liniowy" class="${d.type === 'line' ? 'on' : ''}">⌇</button><button data-t="pie" title="Kołowy" class="${d.type === 'pie' ? 'on' : ''}">◔</button><button data-x="1" title="Usuń wykres">✕</button></div>
-      <div class="chart-body">${chartSvg(d, datas[i], d.w, d.h - 26)}</div><i class="chart-rz"></i></div>`).join('');
+      <div class="chart-body">${chartSvg(d, datas[i], d.w, d.h - 26)}</div><i class="chart-rz"></i></div>`).join('')
+      + foreign.map((f, i) => `<div class="foreign-box" style="left:${f.x}px;top:${f.y}px;width:${f.w}px;height:${f.h}px"><button data-fx="${i}" title="Usuń z pliku">✕</button><b>${esc(f.label)}</b><span>Nie można go tu wyświetlić. Zostanie zachowany przy zapisie do XLSX.</span></div>`).join('');
   }
   let imgSig = '';
   function renderImages() {
@@ -302,6 +304,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
   });
   chartLayer.addEventListener('click', (e) => {
+    const fx = (e.target as HTMLElement).dataset.fx;
+    if (fx !== undefined) { change(() => { sheet().foreign = (sheet().foreign ?? []).filter((_, i) => i !== Number(fx)); }); return; }
     const t = e.target as HTMLElement, d = chartOf(t); const b = t.closest<HTMLElement>('button');
     if (!d || !b) return;
     if (b.dataset.x) change(() => { sheet().charts = (sheet().charts ?? []).filter((c) => c !== d); });
@@ -947,6 +951,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       if (fmt === 'xlsx') { const { exportXlsx } = await import('./xlsx'); download(`${baseName()}.xlsx`, (await exportXlsx(wb)) as BlobPart, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); }
       else if (fmt === 'ods') { const { exportOds } = await import('./ods'); download(`${baseName()}.ods`, (await exportOds(wb)) as BlobPart, 'application/vnd.oasis.opendocument.spreadsheet'); }
       else { const { exportCsv } = await import('./csv'); download(`${baseName()}.csv`, exportCsv(wb, si), 'text/csv;charset=utf-8'); }
+      if (fmt !== 'xlsx' && wb.sheets.some((s) => s.foreign?.length)) toast(root, 'Uwaga: nieobsługiwane wykresy i kształty zapisują się tylko w XLSX.');
       lastFmt = fmt; dirty = false;
       $('saved').textContent = `Zapisano ${new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })}`;
     } catch (e) { toast(root, `Błąd zapisu: ${(e as Error).message}`); }
