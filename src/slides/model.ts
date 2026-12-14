@@ -9,8 +9,14 @@ export interface El {
   img?: string; alt?: string; fh?: boolean; fv?: boolean;
 }
 export type Transition = 'fade' | 'push' | 'zoom';
-export interface Slide { bg?: string; els: El[]; notes?: string; transition?: Transition }
-export interface Deck { w: number; h: number; slides: Slide[]; media: Record<string, string> }
+/** Sekcja: kolejne slajdy z tym samym `id`. */
+export interface Section { id: string; name: string }
+export interface Slide { bg?: string; els: El[]; notes?: string; transition?: Transition; section?: Section; hideMaster?: boolean }
+/** `master` – slajd wzorcowy: tło i obiekty widoczne na wszystkich slajdach. */
+export interface Deck { w: number; h: number; slides: Slide[]; media: Record<string, string>; master?: Slide }
+
+/** Znacznik numeru slajdu w tekście. */
+export const NUM_FIELD = '‹#›';
 
 export const EMU = 12700;
 export const DEF_SIZE = 18;
@@ -37,6 +43,44 @@ export function contentSlide(): Slide {
   };
 }
 export const blankSlide = (): Slide => ({ els: [] });
+
+export const slideBg = (deck: Deck, s: Slide): string => s.bg || deck.master?.bg || '#ffffff';
+
+/** Zakłada nową sekcję od slajdu `at` do końca dotychczasowej. */
+export function addSection(deck: Deck, at: number, name: string): Section {
+  const sec = { id: newId(), name }, old = deck.slides[at]?.section?.id;
+  for (let i = at; i < deck.slides.length && deck.slides[i].section?.id === old; i++) deck.slides[i].section = sec;
+  return sec;
+}
+export function renameSection(deck: Deck, id: string, name: string) {
+  for (const s of deck.slides) if (s.section?.id === id) s.section = { id, name };
+}
+/** Usuwa sekcję; jej slajdy przechodzą do poprzedniej. */
+export function removeSection(deck: Deck, id: string) {
+  const first = deck.slides.findIndex((s) => s.section?.id === id);
+  if (first < 0) return;
+  const prev = first > 0 ? deck.slides[first - 1].section : undefined;
+  for (const s of deck.slides) if (s.section?.id === id) { if (prev) s.section = prev; else delete s.section; }
+}
+/** Kolejne grupy slajdów należących do tej samej sekcji. */
+export function sectionRuns(deck: Deck): { section?: Section; from: number; to: number }[] {
+  const out: { section?: Section; from: number; to: number }[] = [];
+  deck.slides.forEach((s, i) => {
+    const last = out[out.length - 1];
+    if (last && last.section?.id === s.section?.id) last.to = i + 1; else out.push({ section: s.section, from: i, to: i + 1 });
+  });
+  return out;
+}
+/** Przesuwa całą sekcję przed poprzednią (-1) lub za następną (+1). Zwraca nowy indeks jej pierwszego slajdu. */
+export function moveSection(deck: Deck, id: string, dir: 1 | -1): number {
+  const runs = sectionRuns(deck);
+  const i = runs.findIndex((r) => r.section?.id === id), j = i + dir;
+  if (i < 0 || j < 0 || j >= runs.length) return runs[i]?.from ?? 0;
+  const groups = runs.map((r) => deck.slides.slice(r.from, r.to));
+  [groups[i], groups[j]] = [groups[j], groups[i]];
+  deck.slides = groups.flat();
+  return deck.slides.findIndex((s) => s.section?.id === id);
+}
 
 export const plain = (el: El): string => (el.paras ?? []).map((p) => p.runs.map((r) => r.t).join('')).join('\n');
 
@@ -73,7 +117,7 @@ export const THEMES: Theme[] = [
 
 /** Stosuje motyw do całej prezentacji: tło, kolory tytułów i tekstu, kolory wypełnień ozdobnych. */
 export function applyTheme(deck: Deck, t: Theme) {
-  for (const s of deck.slides) {
+  for (const s of deck.master ? [...deck.slides, deck.master] : deck.slides) {
     s.bg = t.bg;
     s.els.forEach((e) => {
       if (e.type === 'image') return;

@@ -1,6 +1,6 @@
 // Import i eksport PPTX (PresentationML) – własna implementacja na JSZip.
 import JSZip from 'jszip';
-import { isLine, Deck, El, ElType, EMU, Para, Run, Slide, newId } from './model';
+import { isLine, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, esc, extFromMime, mimeFromName } from '../io/util';
 
 const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
@@ -27,10 +27,13 @@ const MASTER = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldMas
   `<p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz="4400"/></a:lvl1pPr></p:titleStyle><p:bodyStyle><a:lvl1pPr><a:defRPr sz="2800"/></a:lvl1pPr></p:bodyStyle><p:otherStyle><a:lvl1pPr><a:defRPr sz="1800"/></a:lvl1pPr></p:otherStyle></p:txStyles></p:sldMaster>`;
 const LAYOUT = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldLayout ${NSD} type="blank" preserve="1"><p:cSld name="Pusty">${EMPTY_TREE}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>`;
 
+const P14 = 'http://schemas.microsoft.com/office/powerpoint/2010/main';
+const SLDNUM = '{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}';
+
 const hex = (c?: string) => colorToHex(c) ?? undefined;
 const fillXml = (c?: string) => (c ? `<a:solidFill><a:srgbClr val="${hex(c) ?? '000000'}"/></a:solidFill>` : '<a:noFill/>');
 
-function parasXml(paras: Para[] | undefined): string {
+function parasXml(paras: Para[] | undefined, num: number): string {
   const ps = paras?.length ? paras : [{ runs: [] }];
   return ps.map((p) => {
     const algn = p.align === 'center' ? 'ctr' : p.align === 'right' ? 'r' : p.align === 'justify' ? 'just' : 'l';
@@ -40,7 +43,8 @@ function parasXml(paras: Para[] | undefined): string {
     const runs = p.runs.map((r) => {
       const attrs = `lang="pl-PL"${r.size ? ` sz="${Math.round(r.size * 100)}"` : ''}${r.b ? ' b="1"' : ''}${r.i ? ' i="1"' : ''}${r.u ? ' u="sng"' : ''} dirty="0"`;
       const inner = (r.color ? fillXml(r.color) : '') + (r.font ? `<a:latin typeface="${esc(r.font)}"/>` : '');
-      return `<a:r><a:rPr ${attrs}>${inner}</a:rPr><a:t>${esc(r.t)}</a:t></a:r>`;
+      const rPr = `<a:rPr ${attrs}>${inner}</a:rPr>`;
+      return r.t.split(NUM_FIELD).map((t) => (t ? `<a:r>${rPr}<a:t>${esc(t)}</a:t></a:r>` : '')).join(`<a:fld id="${SLDNUM}" type="slidenum">${rPr}<a:t>${num}</a:t></a:fld>`);
     }).join('');
     const end = `<a:endParaRPr lang="pl-PL"${p.runs[0]?.size ? ` sz="${Math.round(p.runs[0].size! * 100)}"` : ''} dirty="0"/>`;
     return `<a:p>${ppr}${runs}${end}</a:p>`;
@@ -63,12 +67,12 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
   };
   let notesCount = 0; const notesIdx: number[] = [];
 
-  deck.slides.forEach((slide, si) => {
-    const rels: string[] = [`<Relationship Id="rId1" Type="${R}/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>`];
-    let n = 2;
+  /** Kształty slajdu lub wzorca; dopisuje do `rels` relacje do obrazów. */
+  const shapesOf = (els: El[], rels: string[], num: number): string => {
     const relOfMedia = new Map<string, string>();
+    let n = rels.length + 1;
     let shapes = '';
-    slide.els.forEach((el, i) => {
+    els.forEach((el, i) => {
       const id = i + 2;
       const xfrm = `<a:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></a:xfrm>`;
       if (el.type === 'image') {
@@ -92,11 +96,18 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
       const anchor = el.anchor === 'middle' ? 'ctr' : el.anchor === 'bottom' ? 'b' : 't';
       shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${el.type === 'text' ? 'Pole tekstowe' : 'Kształt'} ${id}"/><p:cNvSpPr${el.type === 'text' ? ' txBox="1"' : ''}/><p:nvPr/></p:nvSpPr>` +
         `<p:spPr>${xfrm}<a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>${fillXml(el.fill)}${ln}</p:spPr>` +
-        `<p:txBody><a:bodyPr wrap="square" lIns="91440" tIns="45720" rIns="91440" bIns="45720" rtlCol="0" anchor="${anchor}"><a:noAutofit/></a:bodyPr><a:lstStyle/>${parasXml(el.paras)}</p:txBody></p:sp>`;
+        `<p:txBody><a:bodyPr wrap="square" lIns="91440" tIns="45720" rIns="91440" bIns="45720" rtlCol="0" anchor="${anchor}"><a:noAutofit/></a:bodyPr><a:lstStyle/>${parasXml(el.paras, num)}</p:txBody></p:sp>`;
     });
-    const bg = slide.bg ? `<p:bg><p:bgPr>${fillXml(slide.bg)}<a:effectLst/></p:bgPr></p:bg>` : '';
+    return shapes;
+  };
+  const bgXml = (c?: string) => (c ? `<p:bg><p:bgPr>${fillXml(c)}<a:effectLst/></p:bgPr></p:bg>` : '');
+
+  deck.slides.forEach((slide, si) => {
+    const rels: string[] = [`<Relationship Id="rId1" Type="${R}/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>`];
+    const shapes = shapesOf(slide.els, rels, si + 1);
+    const bg = bgXml(slide.bg);
     const trans = slide.transition ? `<p:transition spd="med">${slide.transition === 'fade' ? '<p:fade/>' : slide.transition === 'push' ? '<p:push dir="l"/>' : '<p:zoom dir="in"/>'}</p:transition>` : '';
-    zip.file(`ppt/slides/slide${si + 1}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ${NSD}><p:cSld>${bg}${EMPTY_TREE}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>${trans}</p:sld>`);
+    zip.file(`ppt/slides/slide${si + 1}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ${NSD}${slide.hideMaster ? ' showMasterSp="0"' : ''}><p:cSld>${bg}${EMPTY_TREE}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>${trans}</p:sld>`);
     if (slide.notes?.trim()) {
       const nn = ++notesCount;
       rels.push(`<Relationship Id="rIdN1" Type="${R}/notesSlide" Target="../notesSlides/notesSlide${nn}.xml"/>`);
@@ -106,6 +117,18 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
     }
     zip.file(`ppt/slides/_rels/slide${si + 1}.xml.rels`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels.join('')}</Relationships>`);
   });
+  // wzorzec slajdów (przed zapisem obrazów, bo może dodać własne)
+  const masterRels = [
+    `<Relationship Id="rId1" Type="${R}/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>`,
+    `<Relationship Id="rId2" Type="${R}/theme" Target="../theme/theme1.xml"/>`,
+  ];
+  let master = MASTER;
+  if (deck.master) {
+    const tree = shapesOf(deck.master.els, masterRels, 1);
+    if (tree) master = master.replace(`${EMPTY_TREE}</p:spTree>`, () => `${EMPTY_TREE}${tree}</p:spTree>`);
+    const bg = bgXml(deck.master.bg);
+    if (bg) master = master.replace(/<p:bg>.*?<\/p:bg>/, () => bg);
+  }
   for (const f of mediaFiles.values()) zip.file(`ppt/media/${f.name}`, f.bytes);
 
   const exts = new Set([...mediaFiles.values()].map((f) => f.ext));
@@ -120,11 +143,11 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
     (notesIdx.length ? `<Override PartName="/ppt/notesMasters/notesMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml"/><Override PartName="/ppt/theme/theme2.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>` + notesIdx.map((n) => `<Override PartName="/ppt/notesSlides/notesSlide${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>`).join('') : '') + `</Types>`);
   zip.file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/officeDocument" Target="ppt/presentation.xml"/></Relationships>`);
   zip.file('ppt/presentation.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentation ${NSD}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>${notesIdx.length ? `<p:notesMasterIdLst><p:notesMasterId r:id="rIdNM"/></p:notesMasterIdLst>` : ''}` +
-    `<p:sldIdLst>${deck.slides.map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${i + 2}"/>`).join('')}</p:sldIdLst><p:sldSz cx="${emu(deck.w)}" cy="${emu(deck.h)}"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`);
+    `<p:sldIdLst>${deck.slides.map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${i + 2}"/>`).join('')}</p:sldIdLst><p:sldSz cx="${emu(deck.w)}" cy="${emu(deck.h)}"/><p:notesSz cx="6858000" cy="9144000"/>${sectionsXml(deck)}</p:presentation>`);
   zip.file('ppt/_rels/presentation.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/slideMaster" Target="slideMasters/slideMaster1.xml"/>` +
     deck.slides.map((_, i) => `<Relationship Id="rId${i + 2}" Type="${R}/slide" Target="slides/slide${i + 1}.xml"/>`).join('') + `<Relationship Id="rId${slideCount + 2}" Type="${R}/theme" Target="theme/theme1.xml"/>${notesIdx.length ? `<Relationship Id="rIdNM" Type="${R}/notesMaster" Target="notesMasters/notesMaster1.xml"/>` : ''}</Relationships>`);
-  zip.file('ppt/slideMasters/slideMaster1.xml', MASTER);
-  zip.file('ppt/slideMasters/_rels/slideMaster1.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rId2" Type="${R}/theme" Target="../theme/theme1.xml"/></Relationships>`);
+  zip.file('ppt/slideMasters/slideMaster1.xml', master);
+  zip.file('ppt/slideMasters/_rels/slideMaster1.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${masterRels.join('')}</Relationships>`);
   zip.file('ppt/slideLayouts/slideLayout1.xml', LAYOUT);
   zip.file('ppt/slideLayouts/_rels/slideLayout1.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>`);
   zip.file('ppt/theme/theme1.xml', THEME);
@@ -138,6 +161,16 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
       `<p:notesStyle><a:lvl1pPr marL="0" algn="l" defTabSz="914400" rtl="0" eaLnBrk="1" latinLnBrk="0" hangingPunct="1"><a:defRPr sz="1200" kern="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/><a:ea typeface="+mn-ea"/><a:cs typeface="+mn-cs"/></a:defRPr></a:lvl1pPr></p:notesStyle></p:notesMaster>`);
   }
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+}
+
+/** Sekcje w formacie PowerPointa 2010+; muszą obejmować wszystkie slajdy. */
+function sectionsXml(deck: Deck): string {
+  if (!deck.slides.some((s) => s.section)) return '';
+  const guid = (i: number) => `{4F424B50-0000-4000-8000-${String(i + 1).padStart(12, '0')}}`;
+  return `<p:extLst><p:ext uri="{521415D9-36F7-43E2-AB2F-B90AF26B5E84}"><p14:sectionLst xmlns:p14="${P14}">` +
+    sectionRuns(deck).map((r, i) => `<p14:section name="${esc(r.section?.name ?? 'Sekcja domyślna')}" id="${guid(i)}"><p14:sldIdLst>` +
+      Array.from({ length: r.to - r.from }, (_, k) => `<p14:sldId id="${256 + r.from + k}"/>`).join('') + '</p14:sldIdLst></p14:section>').join('') +
+    '</p14:sectionLst></p:ext></p:extLst>';
 }
 
 // ======================= import =======================
@@ -212,6 +245,12 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
   };
 
   const sldIds = Array.from(pres.getElementsByTagNameNS(P, 'sldId'));
+  const sectionOf = new Map<string, Section>();
+  for (const sec of Array.from(pres.getElementsByTagNameNS(P14, 'section'))) {
+    const section = { id: newId(), name: sec.getAttribute('name') ?? 'Sekcja' };
+    for (const x of Array.from(sec.getElementsByTagNameNS(P14, 'sldId'))) sectionOf.set(x.getAttribute('id') ?? '', section);
+  }
+  let deckMasterPath: string | undefined;
   for (const sid of sldIds) {
     const rel = presRels.get(sid.getAttributeNS(R, 'id') ?? sid.getAttribute('r:id') ?? '');
     if (!rel) continue;
@@ -254,6 +293,9 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     };
 
     const slide: Slide = { els: [] };
+    const section = sectionOf.get(sid.getAttribute('id') ?? '');
+    if (section) slide.section = section;
+    if ([sdoc, layoutDoc].some((d) => d?.documentElement.getAttribute('showMasterSp') === '0')) slide.hideMaster = true;
     // tło
     const bgOf = (doc: Document | null): string | undefined => {
       const bgPr = doc?.getElementsByTagNameNS(P, 'bgPr')[0];
@@ -277,8 +319,13 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         }
       }
     }
-    slide.bg = bgOf(sdoc) ?? bgOf(layoutDoc) ?? bgOf(masterDoc);
-    if (slide.bg && /^#f{6}$/i.test(slide.bg)) slide.bg = undefined;
+    const white = (c?: string) => !!c && /^#f{6}$/i.test(c);
+    const firstMaster = !deckMasterPath && !!masterDoc;
+    if (firstMaster) deckMasterPath = masterPath;
+    const ownMaster = !!deckMasterPath && masterPath === deckMasterPath;
+    const masterBg = bgOf(masterDoc);
+    slide.bg = bgOf(sdoc) ?? bgOf(layoutDoc) ?? (ownMaster ? undefined : masterBg);
+    if (white(slide.bg) && (!masterBg || white(masterBg))) slide.bg = undefined;
 
     const parasOf = (tx: Element | null, defSize: number | undefined, bulletDefault: boolean, bold: boolean): Para[] => {
       const out: Para[] = [];
@@ -301,7 +348,8 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           runs.push(r);
         };
         for (const c of kids(p)) {
-          if (c.localName === 'r' || c.localName === 'fld') addRun(kid(c, 'rPr'), kid(c, 't')?.textContent ?? '');
+          if (c.localName === 'fld' && c.getAttribute('type') === 'slidenum') addRun(kid(c, 'rPr'), NUM_FIELD);
+          else if (c.localName === 'r' || c.localName === 'fld') addRun(kid(c, 'rPr'), kid(c, 't')?.textContent ?? '');
           else if (c.localName === 'br') addRun(kid(c, 'rPr'), '\n');
         }
         out.push({ runs, align: al === 'ctr' ? 'center' : al === 'r' ? 'right' : al === 'just' ? 'justify' : undefined, bullet: bullet || undefined });
@@ -309,7 +357,9 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       return out;
     };
 
-    const walk = async (tree: Element, tf: { ox: number; oy: number; sx: number; sy: number }) => {
+    type Tf = { ox: number; oy: number; sx: number; sy: number };
+    /** `master` – czytamy wzorzec: bez symboli zastępczych. */
+    const walk = async (tree: Element, tf: Tf, els: El[], rels: Map<string, { target: string; type: string }>, master = false) => {
       for (const node of kids(tree)) {
         const name = node.localName;
         if (name === 'grpSp') {
@@ -318,14 +368,14 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           if (off && ext && co && ce) {
             const g = (e: Element, a: string) => parseInt(e.getAttribute(a) ?? '0', 10) / EMU;
             const sx = g(ce, 'cx') ? g(ext, 'cx') / g(ce, 'cx') : 1, sy = g(ce, 'cy') ? g(ext, 'cy') / g(ce, 'cy') : 1;
-            await walk(node, { ox: tf.ox + (g(off, 'x') - g(co, 'x') * sx) * tf.sx, oy: tf.oy + (g(off, 'y') - g(co, 'y') * sy) * tf.sy, sx: tf.sx * sx, sy: tf.sy * sy });
-          } else await walk(node, tf);
+            await walk(node, { ox: tf.ox + (g(off, 'x') - g(co, 'x') * sx) * tf.sx, oy: tf.oy + (g(off, 'y') - g(co, 'y') * sy) * tf.sy, sx: tf.sx * sx, sy: tf.sy * sy }, els, rels, master);
+          } else await walk(node, tf, els, rels, master);
           continue;
         }
         if (name === 'cxnSp') {
           const spc = kid(node, 'spPr'); const xc = xfOf(kid(spc, 'xfrm')); if (!xc) continue;
           const lnc = kid(spc, 'ln'); const arrow = !!lnc && (['tailEnd', 'headEnd'] as const).some((t) => { const e = kid(lnc, t); return e && e.getAttribute('type') && e.getAttribute('type') !== 'none'; });
-          slide.els.push({ id: newId(), type: arrow ? 'arrow' : 'line', x: tf.ox + xc.x * tf.sx, y: tf.oy + xc.y * tf.sy, w: xc.w * tf.sx, h: xc.h * tf.sy, line: colorOf(lnc) ?? '#333333', lineW: lnc?.getAttribute('w') ? parseInt(lnc.getAttribute('w')!, 10) / EMU : 1, fh: xc.fh || undefined, fv: xc.fv || undefined });
+          els.push({ id: newId(), type: arrow ? 'arrow' : 'line', x: tf.ox + xc.x * tf.sx, y: tf.oy + xc.y * tf.sy, w: xc.w * tf.sx, h: xc.h * tf.sy, line: colorOf(lnc) ?? '#333333', lineW: lnc?.getAttribute('w') ? parseInt(lnc.getAttribute('w')!, 10) / EMU : 1, fh: xc.fh || undefined, fv: xc.fv || undefined });
           continue;
         }
         if (name !== 'sp' && name !== 'pic' && name !== 'graphicFrame') continue;
@@ -333,20 +383,21 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const ph = kid(kid(nv, 'nvPr'), 'ph');
         const phType = ph?.getAttribute('type') ?? null, phIdx = ph?.getAttribute('idx') ?? null;
         const spPr = name === 'graphicFrame' ? null : kid(node, 'spPr');
+        if (master && ph) continue;
         let xf = xfOf(name === 'graphicFrame' ? kid(node, 'xfrm') : kid(spPr, 'xfrm'));
         if (!xf && ph) xf = phXf(layoutDoc, phType, phIdx) ?? phXf(masterDoc, phType ?? (phIdx === '1' ? 'body' : null), null);
         if (!xf) continue;
         const pos = { x: tf.ox + xf.x * tf.sx, y: tf.oy + xf.y * tf.sy, w: xf.w * tf.sx, h: xf.h * tf.sy };
         if (name === 'pic') {
           const rid = kid(kid(node, 'blipFill'), 'blip')?.getAttributeNS(R, 'embed');
-          const t = rid ? srels.get(rid)?.target : null;
+          const t = rid ? rels.get(rid)?.target : null;
           const id = t ? await addMedia(t) : null;
-          if (id) slide.els.push({ id: newId(), type: 'image', ...pos, img: id, alt: attrOf(kid(nv, 'cNvPr'), 'descr') ?? '' });
+          if (id) els.push({ id: newId(), type: 'image', ...pos, img: id, alt: attrOf(kid(nv, 'cNvPr'), 'descr') ?? '' });
           continue;
         }
         if (name === 'graphicFrame') { // tabela -> siatka prostokątów
           const tbl = node.getElementsByTagNameNS(A, 'tbl')[0];
-          if (!tbl) { slide.els.push({ id: newId(), type: 'rect', ...pos, fill: '#f1f1f1', line: '#bbbbbb', anchor: 'middle', paras: [{ runs: [{ t: '[Wykres lub obiekt – nieobsługiwany]', size: 14, color: '#777777' }], align: 'center' }] }); continue; }
+          if (!tbl) { els.push({ id: newId(), type: 'rect', ...pos, fill: '#f1f1f1', line: '#bbbbbb', anchor: 'middle', paras: [{ runs: [{ t: '[Wykres lub obiekt – nieobsługiwany]', size: 14, color: '#777777' }], align: 'center' }] }); continue; }
           const cols = kids(kid(tbl, 'tblGrid') ?? tbl, 'gridCol').map((c) => parseInt(c.getAttribute('w') ?? '0', 10) / EMU * tf.sx);
           let y = pos.y;
           for (const tr of kids(tbl, 'tr')) {
@@ -357,7 +408,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
               const w = cols.slice(ci, ci + span).reduce((a, b) => a + b, 0);
               if (tc.getAttribute('hMerge') !== '1' && tc.getAttribute('vMerge') !== '1') {
                 const paras = parasOf(kid(tc, 'txBody'), 18, false, false);
-                slide.els.push({ id: newId(), type: 'rect', x, y, w, h, fill: colorOf(kid(tc, 'tcPr')) ?? '#ffffff', line: '#999999', lineW: 1, anchor: 'middle', paras });
+                els.push({ id: newId(), type: 'rect', x, y, w, h, fill: colorOf(kid(tc, 'tcPr')) ?? '#ffffff', line: '#999999', lineW: 1, anchor: 'middle', paras });
               }
               x += w; ci += span;
             }
@@ -380,14 +431,21 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const line = kid(lnEl, 'noFill') ? undefined : colorOf(lnEl);
         const hasText = paras.some((p) => p.runs.some((r) => r.t.trim()));
         if (type === 'text' && !hasText && !fillEl) continue;
-        slide.els.push({
+        els.push({
           id: newId(), type, ...pos, paras, fill: fillEl, line, lineW: lnEl?.getAttribute('w') ? parseInt(lnEl.getAttribute('w')!, 10) / EMU : 1,
           anchor: anc === 'ctr' ? 'middle' : anc === 'b' ? 'bottom' : anc === 't' ? 'top' : kind === 'title' ? 'middle' : type === 'text' ? 'top' : 'middle',
         });
       }
     };
     const tree = sdoc.getElementsByTagNameNS(P, 'spTree')[0];
-    if (tree) await walk(tree, { ox: 0, oy: 0, sx: 1, sy: 1 });
+    if (tree) await walk(tree, { ox: 0, oy: 0, sx: 1, sy: 1 }, slide.els, srels);
+    if (firstMaster) {
+      const master: Slide = { els: [] };
+      if (masterBg && !white(masterBg)) master.bg = masterBg;
+      const mtree = masterDoc!.getElementsByTagNameNS(P, 'spTree')[0];
+      if (mtree) await walk(mtree, { ox: 0, oy: 0, sx: 1, sy: 1 }, master.els, await relsOf(masterPath!), true);
+      if (master.els.length || master.bg) deck.master = master;
+    }
     deck.slides.push(slide);
   }
   if (!deck.slides.length) deck.slides.push({ els: [] });
