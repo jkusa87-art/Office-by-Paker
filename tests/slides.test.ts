@@ -44,3 +44,15 @@ describe('prezentacje', () => {
   it('PPTX round-trip', async () => { const b = await exportPptx(sample()); mkdirSync('/tmp/obp', { recursive: true }); writeFileSync('/tmp/obp/test.pptx', b); check(await importPptx(b)); });
   it('ODP round-trip', async () => { const b = await exportOdp(sample()); writeFileSync('/tmp/obp/test.odp', b); check(await importOdp(b)); });
 });
+
+import { THEMES, applyTheme, newDeck as nd, twoColSlide, pictureSlide, sectionSlide } from '../src/slides/model';
+describe('motywy i układy', () => {
+  it('motyw koloruje tło i tekst', () => {
+    const d = nd(); d.slides.push(twoColSlide(), pictureSlide(), sectionSlide());
+    applyTheme(d, THEMES[1]);
+    expect(d.slides.every((s) => s.bg === THEMES[1].bg)).toBe(true);
+    const t = d.slides[1].els[0].paras![0].runs[0]; expect(t.color).toBe(THEMES[1].title);
+    expect(d.slides[1].els[1].paras![0].runs[0].color).toBe(THEMES[1].text);
+    expect(d.slides[3].els[1].fill).toBe(THEMES[1].accent);
+  });
+});
