@@ -27,12 +27,24 @@ export function dialog(root: HTMLElement, title: string, fields: { label: string
   });
 }
 
+const isNative = () => !!(window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.();
+
+/** Zapis pliku: w przeglądarce/Electronie pobieranie, w aplikacji na Androidzie – arkusz „Udostępnij” (Zapisz na dysku, Drive, e-mail…). */
 export function download(name: string, data: BlobPart, mime: string) {
-  const url = URL.createObjectURL(new Blob([data], { type: mime }));
+  const blob = new Blob([data], { type: mime });
+  if (isNative()) { void nativeSave(name, blob); return; }
+  const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+async function nativeSave(name: string, blob: Blob) {
+  const [{ Filesystem, Directory }, { Share }] = await Promise.all([import('@capacitor/filesystem'), import('@capacitor/share')]);
+  const b64 = (await readAsDataUrl(blob)).split(',')[1] ?? '';
+  const r = await Filesystem.writeFile({ path: name, data: b64, directory: Directory.Cache });
+  await Share.share({ title: name, url: r.uri, dialogTitle: 'Zapisz lub wyślij plik' });
 }
 
 export const readAsDataUrl = (f: Blob) => new Promise<string>((res, rej) => {

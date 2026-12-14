@@ -1,0 +1,6 @@
+{
+  "appId": "io.github.jkusa87art.office",
+  "appName": "Office by Paker",
+  "webDir": "dist",
+  "android": { "allowMixedContent": false }
+}
