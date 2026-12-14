@@ -1,6 +1,6 @@
 {
   "name": "office-by-paker",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Office by Paker — dokumenty, tabele i prezentacje",
   "main": "main.js",
   "author": "jkusa87-art",
@@ -18,7 +18,7 @@
   "build": {
     "appId": "io.github.jkusa87art.office",
     "productName": "Office by Paker",
-    "files": ["main.js", "app/**/*", "build/icon.png", "icon.png"],
+    "files": ["main.js", "preload.js", "app/**/*", "build/icon.png", "icon.png"],
     "win": { "target": "dir", "icon": "build/icon.ico" },
     "linux": { "target": ["AppImage"], "icon": "icon.png", "category": "Office", "artifactName": "Office-Linux.${ext}" }
   }

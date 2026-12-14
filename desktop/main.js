@@ -19,6 +19,11 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.loadFile(path.join(__dirname, 'app', 'index.html'));
+  // Strona ostrzega o niezapisanych zmianach (beforeunload); w Electronie bez tej obsługi okno w ogóle się nie zamyka.
+  win.webContents.on('will-prevent-unload', (e) => {
+    const r = dialog.showMessageBoxSync(win, { type: 'question', buttons: ['Zamknij bez zapisywania', 'Wróć do pliku'], defaultId: 1, cancelId: 1, title: 'Office by Paker', message: 'Masz niezapisane zmiany.', detail: 'Jeśli zamkniesz program teraz, zmiany zostaną utracone.' });
+    if (r === 0) e.preventDefault();
+  });
   win.webContents.setWindowOpenHandler(({ url }) => { if (OK_URL.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (OK_URL.test(url)) shell.openExternal(url); } });
 }
