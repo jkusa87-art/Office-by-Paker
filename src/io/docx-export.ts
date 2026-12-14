@@ -285,13 +285,20 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
     sections: [
       {
         properties: {
+          ...(page.diffFirst ? { titlePage: true } : {}),
           page: {
             size: { width: cmToTwip(page.w), height: cmToTwip(page.h), orientation: page.landscape ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT },
             margin: { top: cmToTwip(page.mt), bottom: cmToTwip(page.mb), left: cmToTwip(page.ml), right: cmToTwip(page.mr), header: 709, footer: 709 },
           },
         },
-        ...((page.header || page.num === 'header-right') ? { headers: { default: new Header({ children: [hfParagraph(page.header, page.num === 'header-right', page.num === 'header-right', CONTENT_WIDTH_DXA)] }) } } : {}),
-        ...((page.footer || page.num === 'footer-center' || page.num === 'footer-right') ? { footers: { default: new Footer({ children: [hfParagraph(page.footer, page.num === 'footer-center' || page.num === 'footer-right', page.num === 'footer-right', CONTENT_WIDTH_DXA)] }) } } : {}),
+        ...((page.header || page.num === 'header-right' || page.diffFirst) ? { headers: {
+          default: new Header({ children: [hfParagraph(page.header, page.num === 'header-right', page.num === 'header-right', CONTENT_WIDTH_DXA)] }),
+          ...(page.diffFirst ? { first: new Header({ children: [hfParagraph(page.headerFirst, false, false, CONTENT_WIDTH_DXA)] }) } : {}),
+        } } : {}),
+        ...((page.footer || page.num === 'footer-center' || page.num === 'footer-right' || page.diffFirst) ? { footers: {
+          default: new Footer({ children: [hfParagraph(page.footer, page.num === 'footer-center' || page.num === 'footer-right', page.num === 'footer-right', CONTENT_WIDTH_DXA)] }),
+          ...(page.diffFirst ? { first: new Footer({ children: [hfParagraph(page.footerFirst, false, false, CONTENT_WIDTH_DXA)] }) } : {}),
+        } } : {}),
         children,
       },
     ],

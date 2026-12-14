@@ -143,7 +143,21 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   // ---------- inline
   async function inline(parent: Element, base: RunProps): Promise<string> {
     let out = '';
+    const openCm: string[] = [];
     for (let node = parent.firstChild; node; node = node.nextSibling) {
+      if (node.nodeType === 1 && (node as Element).namespaceURI === 'urn:oasis:names:tc:opendocument:xmlns:office:1.0') {
+        const oe = node as Element;
+        const nm = oe.getAttributeNS('urn:oasis:names:tc:opendocument:xmlns:office:1.0', 'name') ?? '';
+        if (oe.localName === 'annotation') {
+          const txt = Array.from(oe.getElementsByTagNameNS(NS_TEXT, 'p')).map((p) => p.textContent ?? '').join('\n').trim();
+          const au = oe.getElementsByTagNameNS('http://purl.org/dc/elements/1.1/', 'creator')[0]?.textContent ?? '';
+          const dt = oe.getElementsByTagNameNS('http://purl.org/dc/elements/1.1/', 'date')[0]?.textContent ?? '';
+          if (txt) { out += `<span data-comment-id="c${esc(nm)}" data-comment="${esc(txt)}" data-author="${esc(au)}" data-date="${esc(dt)}">`; openCm.push(nm); }
+        } else if (oe.localName === 'annotation-end') {
+          const i = openCm.indexOf(nm); if (i >= 0) { openCm.splice(i, 1); out += '</span>'; }
+        }
+        continue;
+      }
       if (node.nodeType === 3) {
         const t = (node.nodeValue ?? '').replace(/[ \t\r\n]+/g, ' ');
         if (t) out += runHtml(t, base);
@@ -180,7 +194,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         out += await frameHtml(el);
       }
     }
-    return out;
+    return out + '</span>'.repeat(openCm.length);
   }
 
   const alignAttr = (a: string | null) => (a ? ` style="text-align:${a}"` : '');
@@ -290,10 +304,12 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           return { text, num, right };
         };
         const hd = hfText('header'), ft = hfText('footer');
+        const h1 = hfText('header-first'), f1 = hfText('footer-first');
+        const diffFirst = !!mp && Array.from(mp.children).some((c) => c.localName === 'header-first' || c.localName === 'footer-first');
         if (w && h) page = normalizePage({
           w, h, landscape: pp.getAttributeNS(NS_STYLE, 'print-orientation') === 'landscape',
           mt: len('margin-top'), mb: len('margin-bottom'), ml: len('margin-left'), mr: len('margin-right'),
-          header: hd.text, footer: ft.text,
+          header: hd.text, footer: ft.text, diffFirst, headerFirst: h1.text, footerFirst: f1.text,
           num: ft.num ? (ft.right ? 'footer-right' : 'footer-center') : hd.num ? 'header-right' : 'none',
         });
       }

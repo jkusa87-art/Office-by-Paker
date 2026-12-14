@@ -126,8 +126,19 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
   let out = '';
   let i = 0;
   const list = nodes ?? [];
+  let cur: string | null = null;
+  const closeCm = () => { if (cur !== null) { out += `<office:annotation-end office:name="${esc(cur)}"/>`; cur = null; } };
   while (i < list.length) {
     const n = list[i];
+    const cm = n.type === 'text' ? n.marks?.find((m) => m.type === 'comment') : undefined;
+    const cid = cm ? String(cm.attrs?.id || 'c') : null;
+    if (cid !== cur) {
+      closeCm();
+      if (cm && cid) {
+        out += `<office:annotation office:name="${esc(cid)}"><dc:creator>${esc(String(cm.attrs?.author || 'Autor'))}</dc:creator><dc:date>${esc(String(cm.attrs?.date || new Date().toISOString()).replace(/Z$/, '').replace(/\.\d+$/, ''))}</dc:date><text:p>${spaces(String(cm.attrs?.text ?? ''))}</text:p></office:annotation>`;
+        cur = cid;
+      }
+    }
     if (n.type === 'text') {
       const { style, link } = ctx.textStyle(n.marks ?? []);
       let seg = spaces(n.text ?? '');
@@ -139,6 +150,7 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
     else if (n.type === 'footnote') { const id = ++FN_N; out += `<text:note text:id="ftn${id}" text:note-class="footnote"><text:note-citation>${id}</text:note-citation><text:note-body><text:p text:style-name="Standard">${spaces(String(n.attrs?.text ?? ''))}</text:p></text:note-body></text:note>`; }
     i++;
   }
+  closeCm();
   return out;
 }
 
@@ -239,6 +251,9 @@ function odtHf(pg: PageSetup, kind: 'header' | 'footer'): string {
   return `<style:${kind}><text:p text:style-name="${style}">${inner}</text:p></style:${kind}>`;
 }
 
+const odtFirst = (pg: PageSetup, kind: 'header' | 'footer'): string =>
+  pg.diffFirst ? `<style:${kind}-first><text:p text:style-name="HFCenter">${esc(kind === 'header' ? pg.headerFirst : pg.footerFirst)}</text:p></style:${kind}-first>` : '';
+
 const STYLES_XML = (pg: PageSetup): string => {
   const head = (n: number, size: number) =>
     `<style:style style:name="Heading_20_${n}" style:display-name="Heading ${n}" style:family="paragraph" style:parent-style-name="Heading" style:next-style-name="Standard" style:default-outline-level="${n}" style:class="text">` +
@@ -260,7 +275,7 @@ const STYLES_XML = (pg: PageSetup): string => {
     `</office:styles>` +
     `<office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="${pageW(pg)}cm" fo:page-height="${pageH(pg)}cm" style:print-orientation="${pg.landscape ? 'landscape' : 'portrait'}" fo:margin-top="${pg.mt}cm" fo:margin-bottom="${pg.mb}cm" fo:margin-left="${pg.ml}cm" fo:margin-right="${pg.mr}cm"/>` +
     `<style:header-style><style:header-footer-properties fo:min-height="0cm" fo:margin-bottom="0.3cm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="0cm" fo:margin-top="0.3cm"/></style:footer-style></style:page-layout></office:automatic-styles>` +
-    `<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1">${odtHf(pg, 'header')}${odtHf(pg, 'footer')}</style:master-page></office:master-styles>` +
+    `<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1">${odtHf(pg, 'header')}${odtFirst(pg, 'header')}${odtHf(pg, 'footer')}${odtFirst(pg, 'footer')}</style:master-page></office:master-styles>` +
     `</office:document-styles>`
   );
 };

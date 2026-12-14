@@ -38,3 +38,26 @@ describe('układ strony', () => {
     expect(Object.keys(z.files).some((f) => /header|footer/.test(f))).toBe(false);
   });
 });
+
+describe('inna pierwsza strona i komentarze ODT', () => {
+  const p = { ...defaultPage(), header: 'Zwykły nagłówek', footer: 'Stopka', diffFirst: true, headerFirst: 'Strona tytułowa', footerFirst: 'Pierwsza stopka', num: 'footer-center' as const };
+  const long: any = { type: 'doc', content: Array.from({ length: 70 }, (_, i) => ({ type: 'paragraph', content: [{ type: 'text', text: 'Akapit ' + i }] })) };
+  it('DOCX', async () => {
+    const b = await exportDocx(long, 't', p); writeFileSync('/tmp/obp/first.docx', b);
+    const r = await importDocx(b);
+    expect(r.page?.diffFirst).toBe(true); expect(r.page?.headerFirst).toBe('Strona tytułowa'); expect(r.page?.footerFirst).toBe('Pierwsza stopka'); expect(r.page?.header).toBe('Zwykły nagłówek');
+  });
+  it('ODT', async () => {
+    const b = await exportOdt(long, 't', p); writeFileSync('/tmp/obp/first.odt', b);
+    const r = await importOdt(b);
+    expect(r.page?.diffFirst).toBe(true); expect(r.page?.headerFirst).toBe('Strona tytułowa'); expect(r.page?.footerFirst).toBe('Pierwsza stopka'); expect(r.page?.header).toBe('Zwykły nagłówek');
+  });
+  it('komentarz ODT', async () => {
+    const mark = { type: 'comment', attrs: { id: 'c9', text: 'Do poprawy', author: 'Ewa', date: '2026-12-14T10:00:00.000Z' } };
+    const d: any = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Ala ' }, { type: 'text', text: 'ma kota', marks: [mark] }, { type: 'text', text: ' i psa' }] }] };
+    const b = await exportOdt(d, 't', defaultPage()); writeFileSync('/tmp/obp/cmt.odt', b);
+    const r = await importOdt(b);
+    expect(r.html).toContain('data-comment="Do poprawy"'); expect(r.html).toContain('data-author="Ewa"');
+    expect(r.html).toMatch(/data-comment-id[^>]*>ma kota<\/span>/);
+  });
+});

@@ -6,6 +6,7 @@ export interface PageSetup {
   landscape: boolean;
   mt: number; mb: number; ml: number; mr: number; // marginesy (cm)
   header: string; footer: string;
+  diffFirst: boolean; headerFirst: string; footerFirst: string; // inny nagłówek/stopka na pierwszej stronie
   num: PageNum;
 }
 
@@ -18,7 +19,7 @@ export const PAPERS: Record<string, { w: number; h: number; label: string }> = {
 };
 
 export const defaultPage = (): PageSetup => ({
-  w: 21, h: 29.7, landscape: false, mt: 2.54, mb: 2.54, ml: 2.54, mr: 2.54, header: '', footer: '', num: 'none',
+  w: 21, h: 29.7, landscape: false, mt: 2.54, mb: 2.54, ml: 2.54, mr: 2.54, header: '', footer: '', diffFirst: false, headerFirst: '', footerFirst: '', num: 'none',
 });
 
 export const pageW = (p: PageSetup) => (p.landscape ? p.h : p.w);
@@ -43,6 +44,7 @@ export function normalizePage(p: Partial<PageSetup> & { w: number; h: number }):
     ...d, ...p, w, h, landscape,
     mt: m(p.mt, d.mt), mb: m(p.mb, d.mb), ml: m(p.ml, d.ml), mr: m(p.mr, d.mr),
     header: p.header ?? '', footer: p.footer ?? '', num: p.num ?? 'none',
+    diffFirst: !!p.diffFirst, headerFirst: p.headerFirst ?? '', footerFirst: p.footerFirst ?? '',
   };
   if (pageW(out) - out.ml - out.mr < 2) { out.ml = d.ml; out.mr = d.mr; }
   return out;

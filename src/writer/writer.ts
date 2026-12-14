@@ -417,11 +417,14 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       <div class="grid4">${num('pg-mt', 'Góra', page.mt)}${num('pg-mb', 'Dół', page.mb)}${num('pg-ml', 'Lewy', page.ml)}${num('pg-mr', 'Prawy', page.mr)}</div>
       <label>Nagłówek (tekst)<input id="pg-hd" type="text" value="${esc(page.header)}" placeholder="np. Raport kwartalny"></label>
       <label>Stopka (tekst)<input id="pg-ft" type="text" value="${esc(page.footer)}" placeholder="np. Poufne"></label>
+      <label class="chk"><input id="pg-df" type="checkbox" ${page.diffFirst ? 'checked' : ''}> Inny nagłówek i stopka na pierwszej stronie</label>
+      <div class="grid2" id="pg-firstrow" ${page.diffFirst ? '' : 'hidden'}><label>Nagłówek 1. strony<input id="pg-hd1" type="text" value="${esc(page.headerFirst)}"></label><label>Stopka 1. strony<input id="pg-ft1" type="text" value="${esc(page.footerFirst)}"></label></div>
       <label>Numer strony<select id="pg-num"><option value="none">Brak</option><option value="footer-center">W stopce, środek</option><option value="footer-right">W stopce, po prawej</option><option value="header-right">W nagłówku, po prawej</option></select></label>
       <div class="row"><button type="button" class="btn" data-x="reset">Domyślne</button><span class="spacer"></span><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">OK</button></div></form>`;
     root.appendChild(wrap);
     const g = <T extends HTMLElement>(id: string) => wrap.querySelector<T>('#' + id)!;
     g<HTMLSelectElement>('pg-num').value = page.num;
+    g<HTMLInputElement>('pg-df').addEventListener('change', () => { g('pg-firstrow').hidden = !g<HTMLInputElement>('pg-df').checked; });
     const close = () => { wrap.remove(); editor.view.focus(); };
     wrap.querySelector('[data-x=cancel]')!.addEventListener('click', close);
     wrap.addEventListener('mousedown', (e) => { if (e.target === wrap) close(); });
@@ -436,6 +439,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
         mt: v('pg-mt'), mb: v('pg-mb'), ml: v('pg-ml'), mr: v('pg-mr'),
         header: g<HTMLInputElement>('pg-hd').value.trim(), footer: g<HTMLInputElement>('pg-ft').value.trim(),
         num: g<HTMLSelectElement>('pg-num').value as PageSetup['num'],
+        diffFirst: g<HTMLInputElement>('pg-df').checked, headerFirst: g<HTMLInputElement>('pg-hd1').value.trim(), footerFirst: g<HTMLInputElement>('pg-ft1').value.trim(),
       });
       applyPage(); dirty = true; persistDraft(); close();
     });
