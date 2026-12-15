@@ -84,6 +84,22 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
           `<p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrm}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
         return;
       }
+      if (el.type === 'table' && el.cells?.length) {
+        const rows = el.cells.length, cols = el.cells[0].length;
+        const cw = el.colW?.length === cols ? el.colW : Array(cols).fill(1 / cols);
+        const fs = Math.round((el.fs ?? 18) * 100);
+        const bd = (tag: string) => `<a:${tag} w="${emu(el.lineW ?? 1)}">${fillXml(el.line ?? '#999999')}</a:${tag}>`;
+        const grid = cw.map((f) => `<a:gridCol w="${emu(el.w * f)}"/>`).join('');
+        const trs = el.cells.map((row, ri) => {
+          const head = !!el.hdr && ri === 0;
+          return `<a:tr h="${emu(el.h / rows)}">` + row.map((t) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${t.split('\n').map((ln) => `<a:p><a:r><a:rPr lang="pl-PL" sz="${fs}"${head ? ' b="1"' : ''}>${fillXml(head ? '#ffffff' : '#222222')}</a:rPr><a:t>${esc(ln)}</a:t></a:r></a:p>`).join('')}</a:txBody><a:tcPr anchor="ctr">${bd('lnL')}${bd('lnR')}${bd('lnT')}${bd('lnB')}${fillXml(head ? el.fill ?? '#2b6cb0' : '#ffffff')}</a:tcPr></a:tc>`).join('') + '</a:tr>';
+        }).join('');
+        shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="Tabela ${id}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>` +
+          `<p:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></p:xfrm>` +
+          `<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr${el.hdr ? ' firstRow="1"' : ''}/><a:tblGrid>${grid}</a:tblGrid>${trs}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
+        void rows;
+        return;
+      }
       if (isLine(el.type)) {
         const fl = `${el.fh ? ' flipH="1"' : ''}${el.fv ? ' flipV="1"' : ''}`;
         const xf2 = `<a:xfrm${fl}><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></a:xfrm>`;
@@ -399,21 +415,28 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const tbl = node.getElementsByTagNameNS(A, 'tbl')[0];
           if (!tbl) { els.push({ id: newId(), type: 'rect', ...pos, fill: '#f1f1f1', line: '#bbbbbb', anchor: 'middle', paras: [{ runs: [{ t: '[Wykres lub obiekt – nieobsługiwany]', size: 14, color: '#777777' }], align: 'center' }] }); continue; }
           const cols = kids(kid(tbl, 'tblGrid') ?? tbl, 'gridCol').map((c) => parseInt(c.getAttribute('w') ?? '0', 10) / EMU * tf.sx);
-          let y = pos.y;
-          for (const tr of kids(tbl, 'tr')) {
-            const h = parseInt(tr.getAttribute('h') ?? '0', 10) / EMU * tf.sy;
-            let x = pos.x, ci = 0;
+          const rowsT = kids(tbl, 'tr');
+          const total = cols.reduce((a, b) => a + b, 0) || 1;
+          const cells: string[][] = [];
+          let hgt = 0, firstFill: string | undefined, bodyFill = false, fs0 = 0, lineC: string | undefined;
+          rowsT.forEach((tr, ri) => {
+            hgt += parseInt(tr.getAttribute('h') ?? '0', 10) / EMU * tf.sy;
+            const row: string[] = [];
             for (const tc of kids(tr, 'tc')) {
-              const span = parseInt(tc.getAttribute('gridSpan') ?? '1', 10) || 1;
-              const w = cols.slice(ci, ci + span).reduce((a, b) => a + b, 0);
-              if (tc.getAttribute('hMerge') !== '1' && tc.getAttribute('vMerge') !== '1') {
-                const paras = parasOf(kid(tc, 'txBody'), 18, false, false);
-                els.push({ id: newId(), type: 'rect', x, y, w, h, fill: colorOf(kid(tc, 'tcPr')) ?? '#ffffff', line: '#999999', lineW: 1, anchor: 'middle', paras });
-              }
-              x += w; ci += span;
+              const paras = parasOf(kid(tc, 'txBody'), 18, false, false);
+              row.push(paras.map((p) => p.runs.map((r) => r.t).join('')).join('\n'));
+              const r0 = paras[0]?.runs[0]; if (r0?.size && !fs0) fs0 = r0.size;
+              const tcPr = kid(tc, 'tcPr');
+              if (ri === 0 && !firstFill) firstFill = colorOf(tcPr);
+              const ln = kid(tcPr, 'lnL'); if (ln && !lineC) lineC = colorOf(ln);
             }
-            y += h;
-          }
+            while (row.length < cols.length) row.push('');
+            cells.push(row);
+          });
+          void bodyFill;
+          if (!cells.length) continue;
+          const hdr = tbl.getElementsByTagNameNS(A, 'tblPr')[0]?.getAttribute('firstRow') === '1';
+          els.push({ id: newId(), type: 'table', ...pos, h: hgt || pos.h, cells, colW: cols.map((c) => c / total), fs: fs0 || 18, hdr, fill: firstFill ?? '#2b6cb0', line: lineC ?? '#999999', lineW: 1 });
           continue;
         }
         // sp
