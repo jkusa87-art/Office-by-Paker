@@ -121,7 +121,7 @@ function frame(n: PMNode, ctx: Ctx): string {
   ctx.pictures.push({ name, bytes: d.bytes, mime: d.mime });
   ctx.frameN++;
   return (
-    `<draw:frame draw:style-name="fr1" draw:name="Obraz${ctx.frameN}" text:anchor-type="as-char" svg:width="${cm(w)}" svg:height="${cm(h)}">` +
+    `<draw:frame draw:style-name="${n.attrs?.wrap === 'left' ? 'frL' : n.attrs?.wrap === 'right' ? 'frR' : 'fr1'}" draw:name="Obraz${ctx.frameN}" text:anchor-type="${n.attrs?.wrap === 'left' || n.attrs?.wrap === 'right' ? 'paragraph' : 'as-char'}" svg:width="${cm(w)}" svg:height="${cm(h)}">` +
     `<draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/>` +
     `<svg:title>${esc(n.attrs?.alt ?? '')}</svg:title></draw:frame>`
   );
@@ -398,6 +398,8 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
     ctx.textStyleXml.join('') + ctx.paraStyleXml.join('') + ctx.tableStyleXml.join('') +
     `<style:style style:name="CellD" style:family="table-cell"><style:table-cell-properties fo:padding="0.1cm" fo:border="0.5pt solid #999999"/></style:style>` +
     `<style:style style:name="CellH" style:family="table-cell"><style:table-cell-properties fo:padding="0.1cm" fo:border="0.5pt solid #999999" fo:background-color="#eeeeee"/></style:style>` +
+    `<style:style style:name="frL" style:family="graphic"><style:graphic-properties style:wrap="parallel" style:run-through="foreground" style:number-wrapped-paragraphs="no-limit" style:vertical-pos="top" style:vertical-rel="paragraph" style:horizontal-pos="left" style:horizontal-rel="paragraph" fo:margin-right="0.25cm" fo:margin-top="0.1cm" fo:margin-bottom="0.1cm" fo:padding="0cm" fo:border="none"/></style:style>` +
+    `<style:style style:name="frR" style:family="graphic"><style:graphic-properties style:wrap="parallel" style:run-through="foreground" style:number-wrapped-paragraphs="no-limit" style:vertical-pos="top" style:vertical-rel="paragraph" style:horizontal-pos="right" style:horizontal-rel="paragraph" fo:margin-left="0.25cm" fo:margin-top="0.1cm" fo:margin-bottom="0.1cm" fo:padding="0cm" fo:border="none"/></style:style>` +
     `<style:style style:name="fr1" style:family="graphic"><style:graphic-properties style:vertical-pos="top" style:vertical-rel="baseline" style:horizontal-pos="center" style:horizontal-rel="paragraph" fo:padding="0cm" fo:border="none"/></style:style>` +
     `<text:list-style style:name="L1">${listLevels('bullet')}</text:list-style>` +
     `<text:list-style style:name="L2">${listLevels('number')}</text:list-style>` +
