@@ -1,6 +1,6 @@
 // Eksport JSON-a ProseMirror -> DOCX (biblioteka `docx`, licencja MIT).
 import { PageBreak,
-  AlignmentType, BorderStyle, CommentRangeEnd, CommentRangeStart, CommentReference, DeletedTextRun, InsertedTextRun, Document, ExternalHyperlink, FootnoteReferenceRun, Footer, Header, HeadingLevel, ImageRun, LevelFormat,
+  AlignmentType, BorderStyle, CommentRangeEnd, CommentRangeStart, CommentReference, DeletedTextRun, InsertedTextRun, Document, ExternalHyperlink, FootnoteReferenceRun, Footer, Header, HeadingLevel, HorizontalPositionAlign, HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType, TextWrappingSide, ImageRun, LevelFormat,
   PageNumber, PageOrientation, Packer, Paragraph, TabStopType, ShadingType, Table, TableCell, TableRow, TextRun, UnderlineType, WidthType,
 } from 'docx';
 import { PageSetup, defaultPage, contentCm, cmToTwip } from './page';
@@ -164,7 +164,15 @@ function imageRun(n: PMNode): ImageRun | null {
   let w = Number(n.attrs?.width) || nat.w;
   let h = Number(n.attrs?.height) || (Number(n.attrs?.width) ? Math.round((Number(n.attrs!.width) * nat.h) / nat.w) : nat.h);
   if (w > MAX_IMG_PX) { h = Math.round((h * MAX_IMG_PX) / w); w = MAX_IMG_PX; }
-  return new ImageRun({ type, data: d.bytes, transformation: { width: w, height: h }, altText: { name: 'obraz', description: n.attrs?.alt ?? '', title: n.attrs?.title ?? '' } } as any);
+  const wrap = n.attrs?.wrap === 'left' || n.attrs?.wrap === 'right' ? n.attrs.wrap : null;
+  const floating = wrap ? {
+    horizontalPosition: { relative: HorizontalPositionRelativeFrom.COLUMN, align: wrap === 'left' ? HorizontalPositionAlign.LEFT : HorizontalPositionAlign.RIGHT },
+    verticalPosition: { relative: VerticalPositionRelativeFrom.PARAGRAPH, offset: 0 },
+    wrap: { type: TextWrappingType.SQUARE, side: TextWrappingSide.BOTH_SIDES },
+    margins: { top: 50800, bottom: 50800, left: 127000, right: 127000 },
+    allowOverlap: false,
+  } : undefined;
+  return new ImageRun({ type, data: d.bytes, transformation: { width: w, height: h }, ...(floating ? { floating } : {}), altText: { name: 'obraz', description: n.attrs?.alt ?? '', title: n.attrs?.title ?? '' } } as any);
 }
 
 function paragraph(node: PMNode, ctx: Ctx, extra: Record<string, any> = {}): Paragraph {
