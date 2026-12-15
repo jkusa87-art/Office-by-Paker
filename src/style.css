@@ -299,3 +299,9 @@ table.keys td { padding:3px 14px 3px 0; }
 
 .sel-el.msel { outline:2px dashed #dd6b20; outline-offset:1px; }
 .toolbar select.narrow { min-width:78px; }
+
+.eq { display:inline-block; padding:0 2px; font-family:'Cambria Math','STIX Two Math',serif; cursor:pointer; vertical-align:middle; }
+.eq-f { display:inline-flex; flex-direction:column; align-items:center; vertical-align:middle; margin:0 2px; }
+.eq-n { border-bottom:1px solid currentColor; padding:0 3px; line-height:1.15; }
+.eq-d { padding:0 3px; line-height:1.15; }
+.eq-r { display:inline-flex; align-items:stretch; } .eq-rc { border-top:1px solid currentColor; padding:0 2px; margin-left:1px; }

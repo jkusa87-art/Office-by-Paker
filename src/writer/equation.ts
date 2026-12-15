@@ -1,0 +1,111 @@
+/** Równania w zapisie liniowym: a/b (ułamek), x^2, x_i, sqrt(x), alpha, pi, <=, >=, !=, +-, inf, sum, int. */
+export type Eq =
+  | { k: 'seq'; c: Eq[] } | { k: 't'; s: string } | { k: 'grp'; c: Eq[] }
+  | { k: 'f'; n: Eq; d: Eq } | { k: 'sup'; b: Eq; e: Eq } | { k: 'sub'; b: Eq; e: Eq } | { k: 'rad'; c: Eq[] };
+
+const SYM: Record<string, string> = {
+  alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', theta: 'θ', lambda: 'λ', mu: 'μ', pi: 'π', rho: 'ρ', sigma: 'σ', tau: 'τ', phi: 'φ', omega: 'ω',
+  Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Pi: 'Π', Sigma: 'Σ', Phi: 'Φ', Omega: 'Ω',
+  inf: '∞', infty: '∞', sum: '∑', int: '∫', prod: '∏', times: '×', cdot: '·', approx: '≈', deg: '°', partial: '∂', nabla: '∇',
+};
+const OPS: [string, string][] = [['<=', '≤'], ['>=', '≥'], ['!=', '≠'], ['+-', '±'], ['->', '→'], ['=>', '⇒']];
+
+export function parseEq(src: string): Eq {
+  let i = 0;
+  const peek = () => src[i];
+  const skipWs = () => { while (i < src.length && src[i] === ' ') i++; };
+  const seq = (): Eq[] => {
+    const out: Eq[] = [];
+    while (i < src.length && peek() !== ')') {
+      if (peek() === ' ') { i++; continue; }
+      out.push(frac());
+    }
+    return out;
+  };
+  const unwrap = (e: Eq): Eq => (e.k === 'grp' ? { k: 'seq', c: e.c } : e);
+  const frac = (): Eq => {
+    let l = script();
+    while (peek() === '/') { i++; skipWs(); const r = script(); l = { k: 'f', n: unwrap(l), d: unwrap(r) }; }
+    return l;
+  };
+  const script = (): Eq => {
+    let b = atom();
+    while (peek() === '^' || peek() === '_') {
+      const op = src[i++]; skipWs();
+      const a = unwrap(atom());
+      b = op === '^' ? { k: 'sup', b, e: a } : { k: 'sub', b, e: a };
+    }
+    return b;
+  };
+  const atom = (): Eq => {
+    if (i >= src.length) return { k: 't', s: '' };
+    const ch = src[i];
+    if (ch === '(') { i++; const c = seq(); if (peek() === ')') i++; return { k: 'grp', c }; }
+    if (ch === ')') { i++; return { k: 't', s: ')' }; }
+    for (const [a, b] of OPS) if (src.startsWith(a, i)) { i += a.length; return { k: 't', s: b }; }
+    if (/[A-Za-z]/.test(ch)) {
+      let w = ''; while (i < src.length && /[A-Za-z]/.test(src[i])) w += src[i++];
+      if (w === 'sqrt' && peek() === '(') { i++; const c = seq(); if (peek() === ')') i++; return { k: 'rad', c }; }
+      if (SYM[w]) return { k: 't', s: SYM[w] };
+      // słowo = funkcja (sin, log…) zostaje w całości, pojedyncze litery to zmienne
+      if (/^(sin|cos|tan|tg|ctg|log|ln|lim|exp|max|min)$/.test(w)) return { k: 't', s: w };
+      i -= w.length - 1; return { k: 't', s: w[0] };
+    }
+    if (/[0-9.,]/.test(ch)) { let w = ''; while (i < src.length && /[0-9.,]/.test(src[i])) w += src[i++]; return { k: 't', s: w }; }
+    i++; return { k: 't', s: ch };
+  };
+  return { k: 'seq', c: seq() };
+}
+
+const e = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+export function eqHtml(x: Eq): string {
+  switch (x.k) {
+    case 'seq': return x.c.map(eqHtml).join('');
+    case 't': return /^[A-Za-zα-ωΑ-Ω]$/.test(x.s) ? `<i>${e(x.s)}</i>` : e(x.s);
+    case 'grp': return '(' + x.c.map(eqHtml).join('') + ')';
+    case 'f': return `<span class="eq-f"><span class="eq-n">${eqHtml(x.n)}</span><span class="eq-d">${eqHtml(x.d)}</span></span>`;
+    case 'sup': return eqHtml(x.b) + `<sup>${eqHtml(x.e)}</sup>`;
+    case 'sub': return eqHtml(x.b) + `<sub>${eqHtml(x.e)}</sub>`;
+    case 'rad': return `<span class="eq-r">√<span class="eq-rc">${x.c.map(eqHtml).join('')}</span></span>`;
+  }
+}
+
+/** Zapis liniowy w postaci „czystego tekstu” (do ODT, wyszukiwania itp.). */
+export function eqPlain(src: string): string {
+  const p = (x: Eq): string => {
+    switch (x.k) {
+      case 'seq': return x.c.map(p).join('');
+      case 't': return x.s;
+      case 'grp': return '(' + x.c.map(p).join('') + ')';
+      case 'f': return `${p(x.n)}/${p(x.d)}`;
+      case 'sup': return `${p(x.b)}^${p(x.e)}`;
+      case 'sub': return `${p(x.b)}_${p(x.e)}`;
+      case 'rad': return '√(' + x.c.map(p).join('') + ')';
+    }
+  };
+  return p(parseEq(src));
+}
+
+/** OMML (Word) -> zapis liniowy. */
+export function ommlToLinear(el: Element): string {
+  const kid = (n: Element, name: string) => Array.from(n.children).find((c) => c.localName === name);
+  const lin = (n: Element | undefined): string => (n ? Array.from(n.children).map(one).join('') : '');
+  const g = (s: string) => (/^(.|\d[\d.,]*)$/.test(s) || s === '' ? s : `(${s})`);
+  const one = (n: Element): string => {
+    switch (n.localName) {
+      case 't': return n.textContent ?? '';
+      case 'r': return Array.from(n.children).map(one).join('');
+      case 'f': return `${g(lin(kid(n, 'num')))}/${g(lin(kid(n, 'den')))}`;
+      case 'sSup': return `${g(lin(kid(n, 'e')))}^${g(lin(kid(n, 'sup')))}`;
+      case 'sSub': return `${g(lin(kid(n, 'e')))}_${g(lin(kid(n, 'sub')))}`;
+      case 'sSubSup': return `${g(lin(kid(n, 'e')))}_${g(lin(kid(n, 'sub')))}^${g(lin(kid(n, 'sup')))}`;
+      case 'rad': return `sqrt(${lin(kid(n, 'e'))})`;
+      case 'd': return '(' + Array.from(n.children).filter((c) => c.localName === 'e').map(lin).join(',') + ')';
+      case 'e': case 'num': case 'den': case 'sup': case 'sub': case 'oMath': return lin(n);
+      case 'nary': return (kid(kid(n, 'naryPr') ?? n, 'chr')?.getAttribute('m:val') ?? '∑') + lin(kid(n, 'e'));
+      default: return Array.from(n.children).filter((c) => !/Pr$/.test(c.localName)).map(one).join('');
+    }
+  };
+  return lin(el);
+}
