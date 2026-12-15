@@ -256,7 +256,13 @@ function table(n: PMNode, ctx: Ctx): string {
       const cs = Number(tc.attrs?.colspan) || 1;
       const rs = Number(tc.attrs?.rowspan) || 1;
       const attrs = (cs > 1 ? ` table:number-columns-spanned="${cs}"` : '') + (rs > 1 ? ` table:number-rows-spanned="${rs}"` : '');
-      const cstyle = tc.type === 'tableHeader' ? 'CellH' : 'CellD';
+      let cstyle = tc.type === 'tableHeader' ? 'CellH' : 'CellD';
+      const cbg = tc.attrs?.bg && /^#[0-9a-f]{6}$/i.test(tc.attrs.bg) ? tc.attrs.bg.toLowerCase() : null, cnb = tc.attrs?.bd === 'none';
+      if (cbg || cnb) {
+        const nm = `CellX${[...ctx.secStyles].filter((x) => x.includes('CellX')).length + 1}`;
+        ctx.secStyles.add(`<style:style style:name="${nm}" style:family="table-cell"><style:table-cell-properties fo:padding="0.1cm" fo:border="${cnb ? 'none' : '0.5pt solid #999999'}"${cbg ? ` fo:background-color="${cbg}"` : tc.type === 'tableHeader' ? ' fo:background-color="#eeeeee"' : ''}/></style:style>`);
+        cstyle = nm;
+      }
       let inner = '';
       for (const c of tc.content ?? []) inner += block(c, ctx, tc.type === 'tableHeader' ? 'Table_20_Heading' : 'Standard');
       if (!inner) inner = '<text:p text:style-name="Standard"/>';

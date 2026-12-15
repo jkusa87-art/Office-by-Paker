@@ -533,7 +533,12 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       h += '<tr>';
       for (const c of row) {
         const tag = c.header ? 'th' : 'td';
-        const attrs = (c.span > 1 ? ` colspan="${c.span}"` : '') + (c.rowspan > 1 ? ` rowspan="${c.rowspan}"` : '');
+        const tcp = kid(c.el, 'tcPr');
+        const fillV = wattr(kid(tcp, 'shd'), 'fill');
+        const bdr = kid(tcp, 'tcBorders');
+        const noBd = !!bdr && ['top', 'left', 'bottom', 'right'].every((k) => ['nil', 'none'].includes(wattr(kid(bdr, k), 'val') ?? ''));
+        const attrs = (c.span > 1 ? ` colspan="${c.span}"` : '') + (c.rowspan > 1 ? ` rowspan="${c.rowspan}"` : '')
+          + (fillV && /^[0-9a-f]{6}$/i.test(fillV) && !(c.header && fillV.toUpperCase() === 'EEEEEE') ? ` data-bg="#${fillV.toLowerCase()}"` : '') + (noBd ? ' data-bd="none"' : '');
         let inner = await blocks(c.el);
         if (!inner) inner = '<p></p>';
         h += `<${tag}${attrs}>${inner}</${tag}>`;
