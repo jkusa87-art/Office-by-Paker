@@ -62,7 +62,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       <button class="tb txt" id="sortasc" title="Sortuj rosnąco wg pierwszej kolumny zaznaczenia">A→Z</button><button class="tb txt" id="sortdesc" title="Sortuj malejąco">Z→A</button><span class="sep"></span>
       <select id="mkchart" title="Wstaw wykres z zaznaczonych danych"><option value="">📊 Wykres…</option><option value="column">Kolumnowy</option><option value="line">Liniowy</option><option value="pie">Kołowy</option><option value="bar">Słupkowy (poziomy)</option><option value="area">Warstwowy</option><option value="scatter">Punktowy (XY)</option></select>
       <button class="tb txt" id="freeze" title="Zamroź / odmroź wiersze nad i kolumny przed aktywną komórką">❄ Zamroź</button><span class="sep"></span>
-      <button class="tb txt" id="pivotbtn" title="Tabela przestawna z zaznaczonych danych (pierwszy wiersz = nagłówki)">Przestawna</button><button class="tb txt" id="cfbtn" title="Formatowanie warunkowe: koloruj komórki według reguł">Warunkowe</button><button class="tb txt" id="dvbtn" title="Poprawność danych: lista rozwijana, zakres liczb">Poprawność</button><button class="tb txt" id="fmtcells" title="Formatuj komórki: czcionka, obramowania, zawijanie">Formatuj…</button><button class="tb txt" id="addrow" title="Wstaw wiersz nad zaznaczeniem">+wiersz</button><button class="tb txt" id="addcol" title="Wstaw kolumnę przed zaznaczeniem">+kolumna</button>
+      <button class="tb txt" id="pivotbtn" title="Tabela przestawna z zaznaczonych danych (pierwszy wiersz = nagłówki)">Przestawna</button><button class="tb txt" id="cfbtn" title="Formatowanie warunkowe: koloruj komórki według reguł">Warunkowe</button><button class="tb txt" id="dvbtn" title="Poprawność danych: lista rozwijana, zakres liczb">Poprawność</button><button class="tb txt" id="painter" title="Kopiuj formatowanie: kliknij, a potem zaznacz komórki do sformatowania (dwukrotne kliknięcie – wielokrotnie)">🖌 Pędzel</button><button class="tb txt" id="fmtcells" title="Formatuj komórki: czcionka, obramowania, zawijanie">Formatuj…</button><button class="tb txt" id="addrow" title="Wstaw wiersz nad zaznaczeniem">+wiersz</button><button class="tb txt" id="addcol" title="Wstaw kolumnę przed zaznaczeniem">+kolumna</button>
       <button class="tb txt" id="delrow" title="Usuń zaznaczone wiersze">−wiersz</button><button class="tb txt" id="delcol" title="Usuń zaznaczone kolumny">−kolumna</button>
     </div>
     <div class="fxbar"><input id="cellname" readonly value="A1"><span class="fx">fx</span><input id="fx" spellcheck="false" autocomplete="off"></div>
@@ -623,6 +623,19 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if (e.buttons === 0) { dragging = false; return; }
     const td = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('td.c');
     if (td) { const r = Number(td.dataset.r), c = Number(td.dataset.c); if (r !== sel.fr || c !== sel.fc) { sel.fr = r; sel.fc = c; render(); } }
+  });
+  let painter: Style | null | undefined; let painterSticky = false;
+  const painterBtn = $('painter');
+  const painterOff = () => { painter = undefined; painterSticky = false; painterBtn.classList.remove('on'); };
+  painterBtn.addEventListener('click', () => { if (painter !== undefined) { painterOff(); return; } painter = { ...(getCell(sheet(), sel.ar, sel.ac)?.s ?? {}) }; painterBtn.classList.add('on'); toast(root, 'Zaznacz komórki, które mają dostać to formatowanie.'); wrap.focus(); });
+  painterBtn.addEventListener('dblclick', () => { painterSticky = true; });
+  document.addEventListener('mouseup', () => {
+    if (painter === undefined || !dragging) return;
+    const ps = painter;
+    setTimeout(() => {
+      if (!painterSticky) painterOff();
+      change(() => forEachSel((r, c) => { const cell = getCell(sheet(), r, c) ?? {}; setCell(sheet(), r, c, { ...cell, s: Object.keys(ps ?? {}).length ? { ...ps } : undefined }); }));
+    }, 0);
   });
   const stopDrag = () => { dragging = false; };
   document.addEventListener('mouseup', stopDrag);
