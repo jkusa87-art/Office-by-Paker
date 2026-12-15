@@ -131,3 +131,26 @@ export function setColumns(editor: Editor, count: number, gap = 1.25) {
   if (slice.content.firstChild?.type.name === 'pageBreak') return;
   editor.view.dispatch(state.tr.replaceWith(from, to, state.schema.nodes.columns!.create({ count, gap }, slice.content)));
 }
+
+
+/** Tło i obramowanie komórek tabeli (atrybuty `bg` – kolor #rrggbb, `bd` – 'none' = bez obramowania). */
+export const CellFormat = Extension.create({
+  name: 'cellFormat',
+  addGlobalAttributes() {
+    return [{
+      types: ['tableCell', 'tableHeader'],
+      attributes: {
+        bg: {
+          default: null,
+          parseHTML: (el: HTMLElement) => el.getAttribute('data-bg') || null,
+          renderHTML: (a: Record<string, any>) => (a.bg ? { 'data-bg': a.bg, style: `background-color:${a.bg}` } : {}),
+        },
+        bd: {
+          default: null,
+          parseHTML: (el: HTMLElement) => el.getAttribute('data-bd') || null,
+          renderHTML: (a: Record<string, any>) => (a.bd === 'none' ? { 'data-bd': 'none', style: 'border-color:transparent' } : {}),
+        },
+      },
+    }];
+  },
+});
