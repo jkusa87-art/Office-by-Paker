@@ -1,0 +1,90 @@
+// Kreator prezentacji: temat, liczba slajdów, styl → gotowy zestaw slajdów (AI lub szkic). Mikrofony przy polach i tryb głosowy.
+import { toast } from '../ui';
+import { ask, loadAiSettings } from '../ai/core';
+import { listen, speak, stopListening, stopSpeaking, speechInSupported, pickBest, norm } from '../speech';
+import { toNum } from '../voicecmd';
+
+export interface SlideSpec { title: string; bullets: string[]; notes?: string }
+export interface DeckSpec { title: string; subtitle: string; slides: SlideSpec[]; themeId: string }
+
+export function openSlideWizard(root: HTMLElement, themes: { id: string; name: string }[], apply: (d: DeckSpec) => void) {
+  const bg = document.createElement('div'); bg.className = 'modal-bg';
+  bg.innerHTML = `<form class="modal wide wiz"><h3>🎞 Kreator prezentacji</h3>
+    <div class="wiz-voice"><button type="button" class="btn" data-x="voice">🎙 Kreator głosowy</button><span class="wiz-vstat"></span></div>
+    <p class="wiz-q">Temat prezentacji</p><div class="wiz-f"><input id="p-topic" placeholder="np. Oferta serwisu komputerowego"></div>
+    <p class="wiz-q">Ile slajdów z treścią? <small>(3–15, bez slajdu tytułowego)</small></p><div class="wiz-f"><input id="p-n" type="number" min="1" max="20" value="6"></div>
+    <p class="wiz-q">Dla kogo i w jakim stylu?</p><div class="wiz-f"><select id="p-tone"><option value="biznesowy, rzeczowy">Biznesowy</option><option value="edukacyjny, przystępny">Edukacyjny</option><option value="luźny, przyjazny">Luźny</option><option value="formalny, urzędowy">Formalny</option></select></div>
+    <p class="wiz-q">Co koniecznie uwzględnić? <small>(opcjonalnie: punkty, dane, uwagi)</small></p><div class="wiz-f"><textarea id="p-det" rows="3"></textarea></div>
+    <p class="wiz-q">Motyw kolorystyczny</p><div class="wiz-f"><select id="p-theme"><option value="">Bez zmiany</option>${themes.map((t) => `<option value="${t.id}">${t.name}</option>`).join('')}</select></div>
+    <p class="wiz-q">Notatki prelegenta</p><div class="wiz-f"><select id="p-notes"><option value="y">Dodaj do każdego slajdu</option><option value="n">Bez notatek</option></select></div>
+    <p class="wiz-note">„Z AI” wymaga klucza w ustawieniach asystenta. „Szkic” tworzy slajdy z Twoich punktów (jeden slajd na linię w polu „Co uwzględnić”) lub puste.</p>
+    <div class="row"><button type="button" class="btn" data-x="cancel">Anuluj</button><span class="spacer"></span><button type="button" class="btn" data-x="draft">Szkic bez AI</button><button type="button" class="btn primary" data-x="ai">✨ Generuj z AI</button></div></form>`;
+  root.appendChild(bg);
+  const g = <T extends HTMLElement>(id: string) => bg.querySelector<T>('#' + id)!;
+  const btn = (x: string) => bg.querySelector<HTMLButtonElement>(`[data-x=${x}]`)!;
+  const vstat = bg.querySelector<HTMLElement>('.wiz-vstat')!;
+  bg.addEventListener('submit', (e) => e.preventDefault());
+  const vals = () => ({ topic: g<HTMLInputElement>('p-topic').value.trim(), n: Math.max(1, Math.min(20, Number(g<HTMLInputElement>('p-n').value) || 6)), tone: g<HTMLSelectElement>('p-tone').value, det: g<HTMLTextAreaElement>('p-det').value.trim(), themeId: g<HTMLSelectElement>('p-theme').value, notes: g<HTMLSelectElement>('p-notes').value === 'y' });
+
+  function draft(): DeckSpec {
+    const v = vals(); const pts = v.det.split('\n').map((x) => x.trim()).filter(Boolean);
+    const slides: SlideSpec[] = Array.from({ length: v.n }, (_, i) => ({ title: pts[i] ?? `Slajd ${i + 1}`, bullets: [''] }));
+    return { title: v.topic || 'Tytuł prezentacji', subtitle: '', slides, themeId: v.themeId };
+  }
+  async function viaAi(): Promise<DeckSpec | null> {
+    const s = loadAiSettings(); const v = vals();
+    if (!v.topic) { toast(root, 'Podaj temat prezentacji.'); return null; }
+    if (!s.consent || (!s.key && s.provider !== 'openai')) { toast(root, 'Najpierw skonfiguruj Asystenta AI (✨ Asystent → ⚙) albo użyj „Szkic bez AI”.'); return null; }
+    const out = await ask(s, 'Projektujesz prezentacje po polsku. Zwróć WYŁĄCZNIE JSON (bez komentarzy i bloku kodu): {"title":"","subtitle":"","slides":[{"title":"","bullets":["",""],"notes":""}]}. Każdy slajd ma krótki tytuł (do 7 słów) i 3–5 zwięzłych punktów (do 12 słów). "notes" to 2–3 zdania tego, co powiedzieć prelegentowi' + (v.notes ? '' : ' (pozostaw puste)') + '. Nie wymyślaj liczb ani faktów, których nie znasz; w takim miejscu napisz ogólnie.', [{ role: 'user', text: `Temat: ${v.topic}\nLiczba slajdów z treścią: ${v.n}\nStyl: ${v.tone}\nUwzględnić: ${v.det || '(dowolnie)'}` }]);
+    const j = JSON.parse(out.replace(/^```(?:json)?|```$/gim, '').trim()) as { title?: string; subtitle?: string; slides?: SlideSpec[] };
+    if (!j.slides?.length) throw new Error('Asystent nie zwrócił slajdów.');
+    return { title: j.title || v.topic, subtitle: j.subtitle ?? '', slides: j.slides.map((x) => ({ title: String(x.title ?? ''), bullets: (x.bullets ?? []).map(String), notes: v.notes ? x.notes : undefined })), themeId: v.themeId };
+  }
+  const finish = (d: DeckSpec) => { stopVoice(); bg.remove(); apply(d); };
+  btn('cancel').addEventListener('click', () => { stopVoice(); bg.remove(); });
+  btn('draft').addEventListener('click', () => finish(draft()));
+  async function goAi() {
+    btn('ai').disabled = true; btn('ai').textContent = 'Generuję…';
+    try { const d = await viaAi(); if (d) finish(d); } catch (e) { toast(root, (e as Error).message); }
+    btn('ai').disabled = false; btn('ai').textContent = '✨ Generuj z AI';
+  }
+  btn('ai').addEventListener('click', () => void goAi());
+
+  function fillSpoken(id: string, said: string) {
+    if (id === 'p-tone') { const n = norm(said); g<HTMLSelectElement>('p-tone').selectedIndex = /edukac|szkol|ucz/.test(n) ? 1 : /lu[zs]n|przyjazn|nieformal/.test(n) ? 2 : /formaln|urzed|oficjal/.test(n) ? 3 : 0; return; }
+    if (id === 'p-n') { const k = (/\d+/.exec(said)?.[0]) ?? String(toNum(norm(said).split(' ').find((w) => toNum(w) !== null) ?? '') ?? ''); if (k) g<HTMLInputElement>('p-n').value = k; return; }
+    if (id === 'p-theme') { const t = pickBest(said, themes.map((x) => ({ value: x.id, keys: x.name }))); if (t) g<HTMLSelectElement>('p-theme').value = t; return; }
+    if (id === 'p-notes') { g<HTMLSelectElement>('p-notes').value = /nie|bez/.test(norm(said)) ? 'n' : 'y'; return; }
+    const el = g<HTMLInputElement & HTMLTextAreaElement>(id); const t = said.trim().replace(/[.!?]$/, '');
+    el.value = el.tagName === 'TEXTAREA' && el.value ? el.value + '\n' + t : t;
+  }
+  async function micFor(id: string, b: HTMLButtonElement) {
+    if (b.classList.contains('rec')) { stopListening(); return; }
+    b.classList.add('rec'); b.textContent = '⏺';
+    try { const said = await listen(); if (said) fillSpoken(id, said); else toast(root, 'Nic nie usłyszałem.'); } catch (e) { toast(root, (e as Error).message); }
+    b.classList.remove('rec'); b.textContent = '🎤';
+  }
+  for (const id of ['p-topic', 'p-n', 'p-tone', 'p-det', 'p-theme', 'p-notes']) {
+    const w = g(id).parentElement!; const mb = document.createElement('button'); mb.type = 'button'; mb.className = 'wiz-mic'; mb.textContent = '🎤'; mb.title = 'Powiedz zamiast pisać';
+    if (!speechInSupported()) { mb.disabled = true; mb.title = 'Rozpoznawanie mowy niedostępne w tej przeglądarce'; }
+    mb.addEventListener('click', () => void micFor(id, mb)); w.appendChild(mb);
+  }
+  let voiceOn = false;
+  const stopVoice = () => { voiceOn = false; stopListening(); stopSpeaking(); vstat.textContent = ''; btn('voice').textContent = '🎙 Kreator głosowy'; };
+  async function ask1(q: string): Promise<string> {
+    vstat.textContent = '🔊 ' + q; await speak(q); if (!voiceOn) return '';
+    for (let i = 0; i < 2; i++) { vstat.textContent = '🎤 Słucham… ' + q; const said = await listen(); if (!voiceOn) return ''; if (said) { vstat.textContent = `Usłyszałem: „${said}”`; return said; } }
+    return '';
+  }
+  btn('voice').addEventListener('click', async () => {
+    if (voiceOn) { stopVoice(); return; }
+    if (!speechInSupported()) { toast(root, 'Ta przeglądarka nie obsługuje rozpoznawania mowy. Użyj Chrome lub Edge.'); return; }
+    voiceOn = true; btn('voice').textContent = '⏹ Zatrzymaj';
+    try {
+      const flow: [string, string][] = [['p-topic', 'O czym ma być prezentacja?'], ['p-n', 'Ile slajdów z treścią przygotować?'], ['p-tone', 'Jaki ma być styl: biznesowy, edukacyjny, luźny czy formalny?'], ['p-det', 'Co koniecznie uwzględnić? Możesz powiedzieć: nic.'], ['p-notes', 'Czy dodać notatki prelegenta do slajdów?']];
+      for (const [id, q] of flow) { const said = await ask1(q); if (!voiceOn) return; if (said && !/^(nic|pomin|nie wiem)$/.test(norm(said))) fillSpoken(id, said); }
+      if (!vals().topic) { toast(root, 'Nie podano tematu.'); stopVoice(); return; }
+      stopVoice(); await speak('Tworzę prezentację.'); void goAi();
+    } catch (e) { toast(root, (e as Error).message); stopVoice(); }
+  });
+}
