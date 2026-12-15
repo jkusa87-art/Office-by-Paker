@@ -408,7 +408,14 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       const st = masterDoc?.getElementsByTagNameNS(P, tag)[0];
       return kid(st ?? null, 'lvl1pPr')?.getAttribute('algn') ?? null;
     };
-    const parasOf = (tx: Element | null, defSize: number | undefined, bulletDefault: boolean, bold: boolean, dAl: string | null = null): Para[] => {
+    /** Kolor tekstu z <p:style><a:fontRef> (np. biały w kształtach z PowerPointa). */
+    const fontRefColor = (node: Element): string | undefined => {
+      const fr = kid(kid(node, 'style'), 'fontRef'); const v = (kid(fr, 'schemeClr') ?? kid(fr, 'srgbClr'))?.getAttribute('val');
+      if (!v) return undefined;
+      if (v === 'lt1' || v === 'bg1') return '#ffffff';
+      return /^[0-9a-f]{6}$/i.test(v) ? '#' + v.toLowerCase() : undefined;
+    };
+    const parasOf = (tx: Element | null, defSize: number | undefined, bulletDefault: boolean, bold: boolean, dAl: string | null = null, dfc?: string): Para[] => {
       const out: Para[] = [];
       for (const p of kids(tx ?? document.createElement('x'), 'p')) {
         const pPr = kid(p, 'pPr');
@@ -424,7 +431,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const b = rPr?.getAttribute('b'); if (b === '1' || b === 'true' || (b === null && bold)) r.b = true;
           const i = rPr?.getAttribute('i'); if (i === '1' || i === 'true') r.i = true;
           const u = rPr?.getAttribute('u'); if (u && u !== 'none') r.u = true;
-          const c = colorOf(rPr) ?? colorOf(dflt); if (c && c !== '#000000') r.color = c;
+          const c = colorOf(rPr) ?? colorOf(dflt) ?? dfc; if (c && c !== '#000000') r.color = c;
           const f = kid(rPr, 'latin')?.getAttribute('typeface'); if (f && !f.startsWith('+')) r.font = f;
           runs.push(r);
         };
@@ -523,7 +530,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const defSize = ph ? styleSize(kind) : styleSize('other') ?? 18;
         const bodyPr = kid(body, 'bodyPr');
         const anc = bodyPr?.getAttribute('anchor');
-        const paras = parasOf(body, defSize, kind === 'body' && phType !== 'subTitle', false, ph ? phAlgn(phType, phIdx, kind) : null);
+        const paras = parasOf(body, defSize, kind === 'body' && phType !== 'subTitle', false, ph ? phAlgn(phType, phIdx, kind) : null, fontRefColor(node));
         const fillEl = kid(spPr, 'solidFill') ? colorOf(spPr) : undefined;
         const lnEl = kid(spPr, 'ln');
         const line = kid(lnEl, 'noFill') ? undefined : colorOf(lnEl);
