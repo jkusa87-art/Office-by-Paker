@@ -296,7 +296,8 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
           const cd = new DOMParser().parseFromString(cx, 'application/xml'); const CH = 'urn:oasis:names:tc:opendocument:xmlns:chart:1.0';
           const chart = cd.getElementsByTagNameNS(CH, 'chart')[0]; const plot = cd.getElementsByTagNameNS(CH, 'plot-area')[0]; if (!chart || !plot) continue;
           const cls = chart.getAttributeNS(CH, 'class') ?? '';
-          const type: ChartType = /circle|ring/.test(cls) ? 'pie' : /line|area/.test(cls) ? 'line' : 'column';
+          const vert = Array.from(cd.getElementsByTagNameNS(NS.style, 'chart-properties')).some((e) => e.getAttributeNS(CH, 'vertical') === 'true');
+          const type: ChartType = /circle|ring/.test(cls) ? 'pie' : /area/.test(cls) ? 'area' : /scatter/.test(cls) ? 'scatter' : /line/.test(cls) ? 'line' : vert ? 'bar' : 'column';
           const addrs = [plot.getAttributeNS(NS.table, 'cell-range-address'), ...Array.from(cd.getElementsByTagNameNS(CH, 'series')).map((s) => s.getAttributeNS(CH, 'values-cell-range-address'))].filter(Boolean) as string[];
           let r1 = 1e9, c1 = 1e9, r2 = -1, c2 = -1;
           for (const a of addrs) for (const part of a.split(/\s+/)) { const g = parseOdsRange(part); if (g) { r1 = Math.min(r1, g.r1); c1 = Math.min(c1, g.c1); r2 = Math.max(r2, g.r2); c2 = Math.max(c2, g.c2); } }
@@ -468,15 +469,15 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       const data = readChartData((r, c) => (sh.cells[key(r, c)] ? ev.value(si, r, c) : null), d); if (!data.series.length) continue;
       const nm = `Object ${chartObjs.length + 1}`; const meta = data.meta!;
       const sref = (r: number, c: number) => `${sq}.${addr(r, c)}`;
-      const cls = d.type === 'pie' ? 'chart:circle' : d.type === 'line' ? 'chart:line' : 'chart:bar';
+      const cls = d.type === 'pie' ? 'chart:circle' : d.type === 'line' ? 'chart:line' : d.type === 'area' ? 'chart:area' : d.type === 'scatter' ? 'chart:scatter' : 'chart:bar';
       const ser = data.series.map((s, i) => `<chart:series chart:values-cell-range-address="${sref(meta.firstData, s.col ?? d.c1 + i)}:${sref(d.r2, s.col ?? d.c1 + i)}"${meta.headerRow ? ` chart:label-cell-address="${sref(meta.firstData - 1, s.col ?? d.c1 + i)}"` : ''} chart:class="${cls}"/>`).join('');
       const cat = meta.catCol !== null ? `<chart:categories table:cell-range-address="${sref(meta.firstData, meta.catCol)}:${sref(d.r2, meta.catCol)}"/>` : '';
       const cells = (vals: string[]) => vals.map((v) => `<table:table-cell office:value-type="string"><text:p>${esc(v)}</text:p></table:table-cell>`).join('');
       const rowsX = data.cats.map((cv, i) => `<table:table-row><table:table-cell office:value-type="string"><text:p>${esc(cv)}</text:p></table:table-cell>${data.series.map((s) => `<table:table-cell office:value-type="float" office:value="${s.vals[i]}"><text:p>${s.vals[i]}</text:p></table:table-cell>`).join('')}</table:table-row>`).join('');
       const w = cm2(d.w), h = cm2(d.h);
-      chartObjs.push({ name: nm, xml: `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${NS_DECL} office:version="1.3"><office:automatic-styles/><office:body><office:chart><chart:chart svg:width="${w}" svg:height="${h}" chart:class="${cls}">` +
+      chartObjs.push({ name: nm, xml: `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${NS_DECL} office:version="1.3"><office:automatic-styles>${d.type === 'bar' ? '<style:style style:name="chv" style:family="chart"><style:chart-properties chart:vertical="true"/></style:style>' : ''}</office:automatic-styles><office:body><office:chart><chart:chart svg:width="${w}" svg:height="${h}" chart:class="${cls}">` +
         `${d.title ? `<chart:title><text:p>${esc(d.title)}</text:p></chart:title>` : ''}${d.type === 'pie' || data.series.length > 1 ? '<chart:legend chart:legend-position="bottom"/>' : ''}` +
-        `<chart:plot-area chart:data-source-has-labels="${meta.headerRow && meta.catCol !== null ? 'both' : meta.headerRow ? 'row' : meta.catCol !== null ? 'column' : 'none'}" table:cell-range-address="${sref(d.r1, d.c1)}:${sref(d.r2, d.c2)}">` +
+        `<chart:plot-area${d.type === 'bar' ? ' chart:style-name="chv"' : ''} chart:data-source-has-labels="${meta.headerRow && meta.catCol !== null ? 'both' : meta.headerRow ? 'row' : meta.catCol !== null ? 'column' : 'none'}" table:cell-range-address="${sref(d.r1, d.c1)}:${sref(d.r2, d.c2)}">` +
         `<chart:axis chart:dimension="x" chart:name="primary-x">${cat}</chart:axis><chart:axis chart:dimension="y" chart:name="primary-y"/>${ser}</chart:plot-area>` +
         `<table:table table:name="local-table"><table:table-header-rows><table:table-row><table:table-cell/>${cells(data.series.map((s) => s.name))}</table:table-row></table:table-header-rows><table:table-rows>${rowsX}</table:table-rows></table:table></chart:chart></office:chart></office:body></office:document-content>` });
       shapes.push(`<draw:frame draw:style-name="gr1" draw:name="wykres${chartObjs.length}" svg:x="${cm2(d.x - 48)}" svg:y="${cm2(d.y - 24)}" svg:width="${w}" svg:height="${h}"><draw:object xlink:href="./${nm}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>`);
