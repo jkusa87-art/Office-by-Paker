@@ -26,7 +26,7 @@ const PL: Record<string, string> = {
   'ZNAK.LICZBY': 'SIGN', 'LICZBA.CAŁK': 'TRUNC', 'SILNIA': 'FACT', 'NWD': 'GCD', 'NWW': 'LCM', 'ZAOKR.DO.WIELOKR': 'MROUND', 'PARZYSTE': 'EVEN', 'NIEPARZYSTE': 'ODD', 'STOPNIE': 'DEGREES', 'RADIANY': 'RADIANS',
   'ARCSIN': 'ASIN', 'ARCCOS': 'ACOS', 'ARCTG': 'ATAN', 'TG': 'TAN', 'PRAWDA': 'TRUE', 'FAŁSZ': 'FALSE', 'XLOOKUP': 'XLOOKUP', 'WYSZUKAJ.X': 'XLOOKUP', 'MAKS.WARUNKÓW': 'MAXIFS', 'MIN.WARUNKÓW': 'MINIFS',
   'MIN': 'MIN', 'MAX': 'MAX', 'ZAOKR.W.GÓRĘ.DO.WIELOKR': 'CEILING', 'ZAOKR.W.DÓŁ.DO.WIELOKR': 'FLOOR', 'STDEV.S': 'STDEV', 'STDEV.P': 'STDEVP', 'VAR.S': 'VAR', 'VAR.P': 'VARP',
-  'CAŁKOWITA': 'INT', 'POTĘGA': 'POWER', 'ILE.PUSTYCH': 'COUNTBLANK',
+  'CAŁKOWITA': 'INT', 'POTĘGA': 'POWER', 'ILE.PUSTYCH': 'COUNTBLANK', 'ZMIENNA': 'LET',
 };
 
 // ---------------- tokenizer ----------------
@@ -157,6 +157,7 @@ export class Evaluator {
   private spills = new Map<number, Map<string, Val>>();
   private building = new Set<number>();
   private nameAsts = new Map<string, Node>();
+  private scope: Map<string, Val | Val[][]>[] = [];
   constructor(private wb: Workbook) {}
 
   /** Wyniki tablicowe (FILTER/SORT/UNIQUE/SEQUENCE) rozlewane na sąsiednie puste komórki. */
@@ -199,11 +200,13 @@ export class Evaluator {
     else if (cell.f !== undefined) {
       if (this.stack.has(k)) return new Err('#CYKL!');
       this.stack.add(k);
+      const savedScope = this.scope; this.scope = [];
       try {
         let ast = this.asts.get(cell.f);
         if (!ast) { try { ast = parseFormula(cell.f); } catch (e) { ast = e instanceof Err ? e : new Err('#BŁĄD!'); } this.asts.set(cell.f, ast); }
         v = isErr(ast) ? ast : this.scalar(this.ev(ast, si));
       } catch (e) { v = e instanceof Err ? e : new Err('#BŁĄD!'); }
+      this.scope = savedScope;
       // nieobsługiwana funkcja z pliku: pokaż wartość zapisaną w pliku (cache)
       if (isErr(v) && v.code === '#NAZWA?' && cell.v !== undefined) v = cell.v;
       this.stack.delete(k);
@@ -232,6 +235,7 @@ export class Evaluator {
       case 'num': case 'str': case 'bool': return n.v;
       case 'val' as never: return (n as unknown as { v: Val }).v;
       case 'name': {
+        for (let i = this.scope.length - 1; i >= 0; i--) { const sv = this.scope[i].get(n.name.toLowerCase()); if (sv !== undefined) return sv; }
         const d = this.wb.names?.find((x) => x.name.toLowerCase() === n.name.toLowerCase());
         if (!d) return new Err('#NAZWA?');
         let nd = this.nameAsts.get(d.ref);
@@ -326,6 +330,19 @@ export class Evaluator {
     const arg = (i: number): Val => this.scalar(this.ev(args[i], si));
     const n = (i: number, d = 0): number | Err => (args[i] ? this.num(this.ev(args[i], si)) : d);
     switch (name) {
+      case 'LET': {
+        if (args.length < 3 || args.length % 2 === 0) return new Err('#ARG!');
+        const frame = new Map<string, Val | Val[][]>();
+        this.scope.push(frame);
+        try {
+          for (let i = 0; i + 1 < args.length; i += 2) {
+            const nm = args[i];
+            if (nm.t !== 'name') return new Err('#ARG!');
+            frame.set(nm.name.toLowerCase(), this.ev(args[i + 1], si));
+          }
+          return this.ev(args[args.length - 1], si);
+        } finally { this.scope.pop(); }
+      }
       case 'SUM': { const x = nums(); return firstErr(x) ?? (x as number[]).reduce((a, b) => a + b, 0); }
       case 'AVERAGE': { const x = nums(); return firstErr(x) ?? (x.length ? (x as number[]).reduce((a, b) => a + b, 0) / x.length : new Err('#DZIEL/0!')); }
       case 'MIN': { const x = nums(); return firstErr(x) ?? (x.length ? Math.min(...(x as number[])) : 0); }
@@ -716,5 +733,29 @@ export function normalizeFormula(src: string): string {
       .replace(/;/g, ',')
       .replace(/[\p{L}_][\p{L}\p{N}_.]*(?=\()/gu, (id) => PL[id.toUpperCase()] ?? id.toUpperCase())
       .replace(/\b(PRAWDA|FAŁSZ)\b/giu, (w) => (w.toUpperCase() === 'PRAWDA' ? 'TRUE' : 'FALSE'));
+  }).join('');
+}
+
+/** Dla Excela: LET(x,..) -> _xlfn.LET(_xlpm.x,..) (nazwy zmiennych dostają prefiks _xlpm.). */
+export function xlLet(f: string): string {
+  if (!/\bLET\s*\(/i.test(f)) return f;
+  let toks: Tok[];
+  try { toks = tokenize(f); } catch { return f; }
+  const names = new Set<string>();
+  const stack: { let: boolean; arg: number }[] = [];
+  toks.forEach((t, i) => {
+    if (t.t === 'lp') stack.push({ let: toks[i - 1]?.t === 'id' && /^LET$/i.test(toks[i - 1].v), arg: 0 });
+    else if (t.t === 'rp') stack.pop();
+    else if (t.t === 'sep' && stack.length) stack[stack.length - 1].arg++;
+    else if (t.t === 'id' && stack.length) { const top = stack[stack.length - 1]; if (top.let && top.arg % 2 === 0 && toks[i + 1]?.t === 'sep') names.add(t.v.toLowerCase()); }
+  });
+  return toks.map((t, i) => {
+    if (t.t === 'str') return '"' + t.v.replace(/"/g, '""') + '"';
+    if (t.t === 'sep') return ',';
+    if (t.t === 'id') {
+      if (toks[i + 1]?.t === 'lp') return /^LET$/i.test(t.v) ? '_xlfn.LET' : t.v;
+      if (names.has(t.v.toLowerCase())) return '_xlpm.' + t.v;
+    }
+    return t.v;
   }).join('');
 }
