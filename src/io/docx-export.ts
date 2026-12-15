@@ -323,9 +323,25 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
   // strona tytułowa przy kilku kolumnach to osobna, jednokolumnowa sekcja
   const all = json.content ?? [];
   const cut = page.cols > 1 ? all.findIndex((n) => n.type === 'pageBreak' && n.attrs?.title) : -1;
-  const titleChildren: Block[] = cut > 0 ? spaceTables(all.slice(0, cut).flatMap((n) => block(n, ctx))) : [];
-  let children: Block[] = spaceTables((cut > 0 ? all.slice(cut + 1) : all).flatMap((n) => block(n, ctx)));
-  if (!children.length) children = [new Paragraph({})];
+  // sekcje: strona tytułowa, zwykły tekst (kolumny strony) i fragmenty z własnymi kolumnami
+  const segs: { cols: number; gap: number; children: Block[]; type: 'nextPage' | 'continuous' }[] = [];
+  const addSeg = (nodes: PMNode[], cols: number, gap: number, type: 'nextPage' | 'continuous') => {
+    const children = spaceTables(nodes.flatMap((n) => block(n, ctx)));
+    if (children.length) segs.push({ cols, gap, children, type });
+  };
+  if (cut > 0) addSeg(all.slice(0, cut), 1, page.colGap, 'nextPage');
+  let run: PMNode[] = [];
+  const flush = (type: 'nextPage' | 'continuous') => { if (run.length) addSeg(run, page.cols, page.colGap, type); run = []; };
+  for (const n of cut > 0 ? all.slice(cut + 1) : all) {
+    if (n.type === 'columns') { flush(segs.length && cut > 0 && segs.length === 1 ? 'nextPage' : 'continuous'); addSeg(n.content ?? [], Number(n.attrs?.count) || 2, Number(n.attrs?.gap) || page.colGap, cut > 0 && segs.length === 1 ? 'nextPage' : 'continuous'); }
+    else run.push(n);
+  }
+  flush(cut > 0 && segs.length === 1 ? 'nextPage' : 'continuous');
+  // ostatnia sekcja dokumentu wyznacza kolumny strony, więc po fragmencie z własnymi kolumnami dokładamy pusty akapit
+  if (segs.length && (all[all.length - 1] as PMNode).type === 'columns') segs.push({ cols: page.cols, gap: page.colGap, children: [new Paragraph({})], type: 'continuous' });
+  if (!segs.length) segs.push({ cols: page.cols, gap: page.colGap, children: [new Paragraph({})], type: 'nextPage' });
+  const children = segs[0]!.children;
+  const titleChildren: Block[] = [];
   const bullets = {
     reference: 'bullets',
     levels: Array.from({ length: 9 }, (_, i) => ({
@@ -366,7 +382,7 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
             size: { width: cmToTwip(page.w), height: cmToTwip(page.h), orientation: page.landscape ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT },
             margin: { top: cmToTwip(page.mt), bottom: cmToTwip(page.mb), left: cmToTwip(page.ml), right: cmToTwip(page.mr), header: 709, footer: 709 },
           },
-          ...(page.cols > 1 ? { column: { count: page.cols, space: cmToTwip(page.colGap), equalWidth: true } } : {}),
+          ...(segs[0]!.cols > 1 ? { column: { count: segs[0]!.cols, space: cmToTwip(segs[0]!.gap), equalWidth: true } } : {}),
         },
         ...((page.header || page.num === 'header-right' || page.diffFirst || page.diffEven || page.watermark) ? { headers: {
           default: new Header({ children: [hfParagraph(page.header, page.num === 'header-right', page.num === 'header-right', CONTENT_WIDTH_DXA)] }),
@@ -380,13 +396,12 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
         } } : {}),
         children,
       };
-  if (!titleChildren.length) return doc([main]);
-  const { column, titlePage, ...rest } = main.properties;
+  if (segs.length === 1) return doc([main]);
+  const { column: _c, titlePage, ...rest } = main.properties;
   const noFirst = (h?: Record<string, unknown>) => (h ? Object.fromEntries(Object.entries(h).filter(([k]) => k !== 'first')) : undefined);
-  return doc([
-    { ...main, properties: { ...rest, ...(titlePage ? { titlePage } : {}) }, children: titleChildren },
-    { properties: { ...rest, column, type: 'nextPage' }, headers: noFirst(main.headers), footers: noFirst(main.footers), children },
-  ]);
+  return doc(segs.map((s, i) => i === 0
+    ? { ...main, properties: { ...main.properties, column: undefined, ...(s.cols > 1 ? { column: { count: s.cols, space: cmToTwip(s.gap), equalWidth: true } } : {}) }, children: s.children }
+    : { properties: { ...rest, column: { count: s.cols, space: cmToTwip(s.gap), equalWidth: true }, type: s.type }, headers: noFirst(main.headers), footers: noFirst(main.footers), children: s.children }));
 }
 
 const watermarkRun = (text: string, i: number) =>

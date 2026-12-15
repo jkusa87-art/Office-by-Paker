@@ -9,7 +9,7 @@ import { mountAiPanel } from '../ai/panel';
 import { mdToHtml } from '../ai/core';
 import { mountFindBar } from '../findbar';
 import { mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
-import { insertPageBreak } from './nodes';
+import { insertPageBreak, setColumns } from './nodes';
 import { mergeDocument, previewMeta, readData, type MergeData } from './mailmerge';
 import { TITLE_PAGES, insertTitlePage } from './titlepage';
 import { CAPTION_LABELS, addBookmark, bookmarkName, fullText, insertCaption, insertRef, listBookmarks, refTargets, removeBookmark } from './fields';
@@ -73,7 +73,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       <span class="sep"></span>
       ${btn('ul', '• —', 'Lista punktowana')}${btn('ol', '1. —', 'Lista numerowana')}${btn('quote', '❝', 'Cytat')}
       <span class="sep"></span>
-      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('cap', 'Podpis', 'Wstaw numerowany podpis (Rysunek, Tabela, Ilustracja)', 'txt')}${btn('lof', 'Spis ilustr.', 'Wstaw spis ilustracji z podpisów', 'txt')}${btn('bm', 'Zakładki', 'Dodaj zakładkę lub przejdź do niej', 'txt')}${btn('xref', 'Odsyłacz', 'Wstaw odsyłacz do nagłówka, podpisu lub zakładki', 'txt')}${btn('bib', 'Bibliografia', 'Wstaw sekcję bibliografii', 'txt')}${btn('titlepage', 'Tytułowa', 'Wstaw stronę tytułową', 'txt')}${btn('merge', 'Seryjna', 'Korespondencja seryjna', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('cmt', '💬', 'Dodaj komentarz do zaznaczenia (Ctrl+Alt+M)')}${btn('cmtpanel', 'Komentarze', 'Pokaż/ukryj panel komentarzy i zmian', 'txt')}${btn('author', '👤', 'Ustaw imię autora (komentarze i zmiany)')}${btn('track', 'Śledź zmiany', 'Rejestruj wstawienia i usunięcia (Ctrl+Shift+E)', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
+      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('cap', 'Podpis', 'Wstaw numerowany podpis (Rysunek, Tabela, Ilustracja)', 'txt')}${btn('lof', 'Spis ilustr.', 'Wstaw spis ilustracji z podpisów', 'txt')}${btn('bm', 'Zakładki', 'Dodaj zakładkę lub przejdź do niej', 'txt')}${btn('xref', 'Odsyłacz', 'Wstaw odsyłacz do nagłówka, podpisu lub zakładki', 'txt')}${btn('bib', 'Bibliografia', 'Wstaw sekcję bibliografii', 'txt')}${btn('secCols', 'Kolumny', 'Ustaw kolumny dla zaznaczonych akapitów', 'txt')}${btn('titlepage', 'Tytułowa', 'Wstaw stronę tytułową', 'txt')}${btn('merge', 'Seryjna', 'Korespondencja seryjna', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('cmt', '💬', 'Dodaj komentarz do zaznaczenia (Ctrl+Alt+M)')}${btn('cmtpanel', 'Komentarze', 'Pokaż/ukryj panel komentarzy i zmian', 'txt')}${btn('author', '👤', 'Ustaw imię autora (komentarze i zmiany)')}${btn('track', 'Śledź zmiany', 'Rejestruj wstawienia i usunięcia (Ctrl+Shift+E)', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
       <span class="tablegroup" id="tablegroup" hidden>
         <span class="sep"></span><span class="lbl">Tabela:</span>
         ${btn('t-row', '+wiersz', 'Dodaj wiersz poniżej', 'txt')}${btn('t-col', '+kolumna', 'Dodaj kolumnę po prawej', 'txt')}
@@ -335,6 +335,10 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   $('mm-docx').addEventListener('click', () => void saveMerged('docx'));
   $('mm-odt').addEventListener('click', () => void saveMerged('odt'));
 
+  on('secCols', () => sheet(root, 'Kolumny zaznaczonych akapitów', `<div class="tpls">${[['1', 'Jedna', 'zdejmij kolumny z tego fragmentu'], ['2', 'Dwie', 'fragment w dwóch kolumnach'], ['3', 'Trzy', 'fragment w trzech kolumnach']].map(([v, n, d]) => `<button type="button" data-v="${v}"><b>${n}</b><span>${d}</span></button>`).join('')}</div>`, (v) => {
+    setColumns(editor, Number(v), page.colGap);
+    toast(root, Number(v) > 1 ? 'Zaznaczone akapity są teraz w kolumnach.' : 'Usunięto kolumny z fragmentu.');
+  }));
   on('xref', () => pickRef());
   on('bm', () => showBookmarks());
   on('lof', () => {
@@ -612,7 +616,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       item('Scal komórki', press('t-merge'), '', inTable), item('Rozdziel komórkę', press('t-split'), '', inTable), item('Wiersz nagłówka', press('t-head'), '', inTable),
     ]],
     ['Narzędzia', [
-      item('Korespondencja seryjna…', press('merge')), item('Kolumny i znak wodny…', press('pagesetup')), '-',
+      item('Korespondencja seryjna…', press('merge')), item('Kolumny zaznaczenia…', press('secCols')), item('Kolumny i znak wodny…', press('pagesetup')), '-',
       item('Liczba słów…', press('stats'), 'Ctrl+Shift+C'),
       item('Sprawdzanie pisowni', () => { editor.view.dom.spellcheck = !editor.view.dom.spellcheck; }, '', { checked: () => editor.view.dom.spellcheck }),
       item('Autokorekta', () => toggleAutoCorrect(autoSt()), '', { checked: () => autoSt().enabled }),

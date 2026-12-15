@@ -105,3 +105,29 @@ export const ParaStyle = Extension.create({
     } } }];
   },
 });
+
+/** Fragment tekstu składany w kolumnach (w Wordzie: sekcja ciągła, w LibreOffice: sekcja z kolumnami). */
+export const Columns = Node.create({
+  name: 'columns', group: 'block', content: 'block+', defining: true, isolating: true,
+  addAttributes() { return { count: { default: 2, rendered: false }, gap: { default: 1.25, rendered: false } }; },
+  parseHTML() { return [{ tag: 'div[data-columns]', getAttrs: (el) => { const e = el as HTMLElement; return { count: Math.min(3, Math.max(1, Number(e.getAttribute('data-count')) || 2)), gap: Number(e.getAttribute('data-gap')) || 1.25 }; } }]; },
+  renderHTML({ node }) { return ['div', { 'data-columns': '', 'data-count': node.attrs.count, 'data-gap': node.attrs.gap, class: 'cols-sec', style: `column-count:${node.attrs.count};column-gap:${node.attrs.gap}cm` }, 0]; },
+});
+
+/** Ustawia kolumny dla zaznaczonych bloków (1 = zdejmuje sekcję kolumnową). */
+export function setColumns(editor: Editor, count: number, gap = 1.25) {
+  const { state } = editor; const { $from, $to } = state.selection;
+  for (let d = $from.depth; d > 0; d--) {
+    const n = $from.node(d);
+    if (n.type.name !== 'columns') continue;
+    const pos = $from.before(d);
+    const tr = state.tr;
+    if (count <= 1) tr.replaceWith(pos, pos + n.nodeSize, n.content); else tr.setNodeMarkup(pos, undefined, { count, gap });
+    editor.view.dispatch(tr); return;
+  }
+  if (count <= 1) return;
+  const from = $from.before(1), to = $to.after(1);
+  const slice = state.doc.slice(from, to);
+  if (slice.content.firstChild?.type.name === 'pageBreak') return;
+  editor.view.dispatch(state.tr.replaceWith(from, to, state.schema.nodes.columns!.create({ count, gap }, slice.content)));
+}
