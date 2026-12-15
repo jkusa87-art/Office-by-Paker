@@ -2,7 +2,7 @@
 import type { Editor } from '@tiptap/core';
 import { dialog, toast } from '../ui';
 import { esc } from '../io/util';
-import { listen, stopListening, speechInSupported, norm } from '../speech';
+import { createVoice, toNum } from '../voicecmd';
 import { fillFieldsDialog, nextField } from './formfields';
 
 const TKEY = 'obp.tpls.v1';
@@ -35,35 +35,64 @@ export function openTemplates(root: HTMLElement, editor: Editor) {
   root.appendChild(bg); draw();
 }
 
-// ---------- dyktowanie
-let dictating = false;
-export const isDictating = () => dictating;
-export async function toggleDictation(root: HTMLElement, editor: Editor, onState?: (on: boolean) => void) {
-  if (dictating) { dictating = false; stopListening(); onState?.(false); return; }
-  if (!speechInSupported()) { toast(root, 'Ta przeglądarka nie obsługuje rozpoznawania mowy. Użyj Chrome lub Edge.'); return; }
-  dictating = true; onState?.(true); toast(root, 'Dyktuj. Komendy: „nowy akapit”, „kropka”, „przecinek”, „pytajnik”, „koniec dyktowania”.');
-  let capNext = true; let empty = 0;
-  while (dictating) {
-    let said = '';
-    try { said = await listen(); } catch (e) { toast(root, (e as Error).message); break; }
-    if (!dictating) break;
-    if (!said) { if (++empty > 6) { toast(root, 'Dyktowanie zatrzymane (cisza).'); break; } continue; }
-    empty = 0;
-    const n = norm(said);
-    if (/koniec dyktowania|zakoncz dyktowanie|stop dyktowanie/.test(n)) break;
-    if (/^(nowy akapit|enter|nowa linia)$/.test(n)) { editor.chain().focus().enter().run(); capNext = true; continue; }
-    if (/^(cofnij|anuluj)$/.test(n)) { editor.commands.undo(); continue; }
-    if (/^(pogrubienie|pogrub)$/.test(n)) { editor.chain().focus().toggleBold().run(); continue; }
-    // znaki interpunkcyjne wypowiedziane słowami
-    let t = said.replace(/\b(kropka)\b/gi, '.').replace(/\b(przecinek)\b/gi, ',').replace(/\b(pytajnik|znak zapytania)\b/gi, '?').replace(/\b(wykrzyknik)\b/gi, '!').replace(/\b(dwukropek)\b/gi, ':').replace(/\b(średnik)\b/gi, ';').replace(/\b(myślnik)\b/gi, '–')
-      .replace(/\s+([.,?!:;])/g, '$1').trim();
-    if (capNext && t) t = t.charAt(0).toUpperCase() + t.slice(1);
-    const before = editor.state.doc.textBetween(Math.max(0, editor.state.selection.from - 1), editor.state.selection.from);
-    const sep = before && !/\s/.test(before) && !/^[.,?!:;]/.test(t) ? ' ' : '';
-    editor.chain().focus().insertContent(sep + t).run();
-    capNext = /[.?!]$/.test(t);
+// ---------- dyktowanie i polecenia głosowe
+export interface WriterHooks { save(): void; print(): void; wizard(): void; find(): void; signature(): void }
+const COLORS: Record<string, string> = { czerwony: '#c53030', zielony: '#2f855a', niebieski: '#2b6cb0', czarny: '#000000', szary: '#718096', pomaranczowy: '#c05621', fioletowy: '#6b46c1' };
+function writerCommand(editor: Editor, n: string, h: WriterHooks): boolean {
+  const c = editor.chain().focus(); let m: RegExpExecArray | null;
+  if (/^(nowy akapit|enter|nowa linia|nastepna linia)$/.test(n)) { c.enter().run(); return true; }
+  if (/^(cofnij|anuluj)$/.test(n)) { editor.commands.undo(); return true; }
+  if (/^(ponow|przywroc)$/.test(n)) { editor.commands.redo(); return true; }
+  if (/^(pogrub|pogrubienie|pogrubiony)$/.test(n)) { c.toggleBold().run(); return true; }
+  if (/^(pochyl|pochylenie|kursywa|pochylony)$/.test(n)) { c.toggleItalic().run(); return true; }
+  if (/^(podkresl|podkreslenie)$/.test(n)) { c.toggleUnderline().run(); return true; }
+  if (/^(przekresl|przekreslenie)$/.test(n)) { c.toggleStrike().run(); return true; }
+  if ((m = /^(?:naglowek|tytul) ?(1|2|3|jeden|dwa|trzy)?$/.exec(n))) { const lv = toNum(m[1] ?? '1') ?? 1; c.toggleHeading({ level: Math.min(3, Math.max(1, lv)) as 1 | 2 | 3 }).run(); return true; }
+  if (/^(zwykly tekst|akapit|normalny tekst)$/.test(n)) { c.setParagraph().run(); return true; }
+  if (/^(wysrodkuj|do srodka|srodek)$/.test(n)) { c.setTextAlign('center').run(); return true; }
+  if (/^(do lewej|wyrownaj do lewej)$/.test(n)) { c.setTextAlign('left').run(); return true; }
+  if (/^(do prawej|wyrownaj do prawej)$/.test(n)) { c.setTextAlign('right').run(); return true; }
+  if (/^(wyjustuj|justuj|do obu stron)$/.test(n)) { c.setTextAlign('justify').run(); return true; }
+  if (/^(lista punktowana|wypunktowanie|punkty|lista z punktami)$/.test(n)) { c.toggleBulletList().run(); return true; }
+  if (/^(lista numerowana|numeracja|lista z numerami)$/.test(n)) { c.toggleOrderedList().run(); return true; }
+  if (/^(nowa strona|podzial strony)$/.test(n)) { c.insertContent('<div data-page-break class="pagebreak"></div>').run(); return true; }
+  if (/^(zaznacz wszystko|zaznacz caly tekst)$/.test(n)) { editor.commands.selectAll(); return true; }
+  if (/^(usun|skasuj|usun zaznaczenie)$/.test(n)) { c.deleteSelection().run(); return true; }
+  if (/^(usun ostatnie slowo|skasuj ostatnie slowo)$/.test(n)) { const { from } = editor.state.selection; const t = editor.state.doc.textBetween(Math.max(0, from - 60), from, ' '); const w = /\S+\s*$/.exec(t); if (w) c.deleteRange({ from: from - w[0].length, to: from }).run(); return true; }
+  if ((m = /^(?:wstaw )?tabel[ae] (\w+) na (\w+)$/.exec(n))) { const r = toNum(m[1]), k = toNum(m[2]); if (r && k) { c.insertTable({ rows: r, cols: k, withHeaderRow: true }).run(); return true; } }
+  if (/^(wstaw date|dzisiejsza data|data)$/.test(n)) { c.insertContent(new Date().toLocaleDateString('pl-PL', { day: 'numeric', month: 'long', year: 'numeric' }) + ' r.').run(); return true; }
+  if ((m = /^kolor (?:tekstu |czcionki )?(\w+)$/.exec(n)) && COLORS[m[1]]) { c.setColor(COLORS[m[1]]).run(); return true; }
+  if (/^(podpis|wstaw podpis)$/.test(n)) { h.signature(); return true; }
+  if (/^(zapisz|zapisz dokument)$/.test(n)) { h.save(); return true; }
+  if (/^(drukuj|wydrukuj)$/.test(n)) { h.print(); return true; }
+  if (/^(kreator|kreator dokumentu|uruchom kreator)$/.test(n)) { h.wizard(); return true; }
+  if (/^(szukaj|znajdz|wyszukaj)$/.test(n)) { h.find(); return true; }
+  if (/^(nastepne pole|dalej pole|pole)$/.test(n)) { nextField(editor); return true; }
+  return false;
+}
+let voice: ReturnType<typeof createVoice> | null = null;
+let capNext = true;
+export const isDictating = () => !!voice?.isOn();
+export function toggleDictation(root: HTMLElement, editor: Editor, onState?: (on: boolean) => void, hooks?: WriterHooks) {
+  const hk: WriterHooks = hooks ?? { save() {}, print() {}, wizard() {}, find() {}, signature() {} };
+  if (voice?.isOn()) return voice.toggle();
+  {
+    voice = createVoice({
+      root, onState: (on) => { if (on) capNext = true; onState?.(on); },
+      hint: 'Mów, a tekst się wpisze. Polecenia: „nowy akapit”, „pogrub”, „nagłówek 1”, „wyśrodkuj”, „lista punktowana”, „tabela 3 na 4”, „cofnij”, „zapisz”, „koniec”.',
+      command: (n) => { const r = writerCommand(editor, n, hk); if (r && /^(nowy akapit|enter|nowa linia|nastepna linia|nowa strona|podzial strony)$/.test(n)) capNext = true; return r; },
+      text: (said) => {
+        let t = said.replace(/\b(kropka)\b/gi, '.').replace(/\b(przecinek)\b/gi, ',').replace(/\b(pytajnik|znak zapytania)\b/gi, '?').replace(/\b(wykrzyknik)\b/gi, '!').replace(/\b(dwukropek)\b/gi, ':').replace(/\b(średnik)\b/gi, ';').replace(/\b(myślnik)\b/gi, '–')
+          .replace(/\s+([.,?!:;])/g, '$1').trim();
+        if (capNext && t) t = t.charAt(0).toUpperCase() + t.slice(1);
+        const before = editor.state.doc.textBetween(Math.max(0, editor.state.selection.from - 1), editor.state.selection.from);
+        const sep = before && !/\s/.test(before) && !/^[.,?!:;]/.test(t) ? ' ' : '';
+        editor.chain().focus().insertContent(sep + t).run();
+        capNext = /[.?!]$/.test(t);
+      },
+    });
   }
-  dictating = false; stopListening(); onState?.(false);
+  return voice.toggle();
 }
 
 // ---------- podpis odręczny

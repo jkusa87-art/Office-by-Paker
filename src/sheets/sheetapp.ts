@@ -8,6 +8,7 @@ import { formatValue } from './format';
 import { esc } from '../io/util';
 import { showCtxMenu } from '../ctxpopup';
 import { openTableWizard, type TableSpec } from './wizard';
+import { createVoice, toNum } from '../voicecmd';
 import { PIVOT_LABEL, PivotFn, buildPivot } from './pivot';
 import { Sparkline, sparkSvg, ColorScale, scaleColor, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt } from './rules';
 import { dialog, download, printHtml, toast } from '../ui';
@@ -63,7 +64,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       <button class="tb txt" id="sortasc" title="Sortuj rosnąco wg pierwszej kolumny zaznaczenia">A→Z</button><button class="tb txt" id="sortdesc" title="Sortuj malejąco">Z→A</button><span class="sep"></span>
       <select id="mkchart" title="Wstaw wykres z zaznaczonych danych"><option value="">📊 Wykres…</option><option value="column">Kolumnowy</option><option value="line">Liniowy</option><option value="pie">Kołowy</option><option value="bar">Słupkowy (poziomy)</option><option value="area">Warstwowy</option><option value="scatter">Punktowy (XY)</option></select>
       <button class="tb txt" id="freeze" title="Zamroź / odmroź wiersze nad i kolumny przed aktywną komórką">❄ Zamroź</button><span class="sep"></span>
-      <button class="tb txt" id="pivotbtn" title="Tabela przestawna z zaznaczonych danych (pierwszy wiersz = nagłówki)">Przestawna</button><button class="tb txt" id="cfbtn" title="Formatowanie warunkowe: koloruj komórki według reguł">Warunkowe</button><button class="tb txt" id="dvbtn" title="Poprawność danych: lista rozwijana, zakres liczb">Poprawność</button><button class="tb txt" id="tblwiz" title="Kreator tabeli: powiedz lub opisz, jaką tabelę stworzyć">📋 Kreator</button><button class="tb txt" id="painter" title="Kopiuj formatowanie: kliknij, a potem zaznacz komórki do sformatowania (dwukrotne kliknięcie – wielokrotnie)">🖌 Pędzel</button><button class="tb txt" id="fmtcells" title="Formatuj komórki: czcionka, obramowania, zawijanie">Formatuj…</button><button class="tb txt" id="addrow" title="Wstaw wiersz nad zaznaczeniem">+wiersz</button><button class="tb txt" id="addcol" title="Wstaw kolumnę przed zaznaczeniem">+kolumna</button>
+      <button class="tb txt" id="pivotbtn" title="Tabela przestawna z zaznaczonych danych (pierwszy wiersz = nagłówki)">Przestawna</button><button class="tb txt" id="cfbtn" title="Formatowanie warunkowe: koloruj komórki według reguł">Warunkowe</button><button class="tb txt" id="dvbtn" title="Poprawność danych: lista rozwijana, zakres liczb">Poprawność</button><button class="tb txt" id="voice" title="Wpisywanie danych i polecenia głosowe">🎙 Głos</button><button class="tb txt" id="tblwiz" title="Kreator tabeli: powiedz lub opisz, jaką tabelę stworzyć">📋 Kreator</button><button class="tb txt" id="painter" title="Kopiuj formatowanie: kliknij, a potem zaznacz komórki do sformatowania (dwukrotne kliknięcie – wielokrotnie)">🖌 Pędzel</button><button class="tb txt" id="fmtcells" title="Formatuj komórki: czcionka, obramowania, zawijanie">Formatuj…</button><button class="tb txt" id="addrow" title="Wstaw wiersz nad zaznaczeniem">+wiersz</button><button class="tb txt" id="addcol" title="Wstaw kolumnę przed zaznaczeniem">+kolumna</button>
       <button class="tb txt" id="delrow" title="Usuń zaznaczone wiersze">−wiersz</button><button class="tb txt" id="delcol" title="Usuń zaznaczone kolumny">−kolumna</button>
     </div>
     <div class="fxbar"><input id="cellname" readonly value="A1"><span class="fx">fx</span><input id="fx" spellcheck="false" autocomplete="off"></div>
@@ -681,6 +682,61 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     });
     renderTabs(); toast(root, 'Tabela gotowa. Wpisz dane lub popraw nagłówki ręcznie.');
   }
+
+  // ---------- polecenia głosowe i wpisywanie danych głosem
+  const BG: Record<string, string> = { czerwony: '#fed7d7', zielony: '#c6f6d5', zolty: '#fefcbf', niebieski: '#bee3f8', szary: '#e2e8f0', pomaranczowy: '#feebc8', fioletowy: '#e9d8fd' };
+  const colFromName = (t: string) => { let c = 0; for (const ch of t.toUpperCase()) c = c * 26 + ch.charCodeAt(0) - 64; return c - 1; };
+  function sheetCommand(n: string): boolean {
+    let m: RegExpExecArray | null; const click = (id: string) => { $(id).click(); return true; };
+    if ((m = /^(?:idz|przejdz|skocz|wroc) do ([a-z]{1,2}) ?(\d{1,6})$/.exec(n))) { select(Number(m[2]) - 1, colFromName(m[1])); return true; }
+    if ((m = /^zaznacz (?:od )?([a-z]{1,2}) ?(\d{1,6}) do ([a-z]{1,2}) ?(\d{1,6})$/.exec(n))) { sel = { ar: Number(m[2]) - 1, ac: colFromName(m[1]), fr: Number(m[4]) - 1, fc: colFromName(m[3]) }; render(); return true; }
+    if (/^(nastepna kolumna|w prawo|tab|dalej)$/.test(n)) { select(sel.ar, sel.ac + 1); return true; }
+    if (/^(poprzednia kolumna|w lewo)$/.test(n)) { select(sel.ar, Math.max(0, sel.ac - 1)); return true; }
+    if (/^(nastepny wiersz|w dol|enter|nizej)$/.test(n)) { select(sel.ar + 1, sel.ac); return true; }
+    if (/^(w gore|wyzej|poprzedni wiersz)$/.test(n)) { select(Math.max(0, sel.ar - 1), sel.ac); return true; }
+    if (/^(cofnij|anuluj)$/.test(n)) return click('undo');
+    if (/^(ponow|przywroc)$/.test(n)) return click('redo');
+    if (/^(pogrub|pogrubienie)$/.test(n)) return click('bold');
+    if (/^(pochyl|kursywa|pochylenie)$/.test(n)) return click('italic');
+    if (/^(podkresl|podkreslenie)$/.test(n)) return click('underline');
+    if (/^(suma|autosuma|zsumuj)$/.test(n)) return click('sum');
+    if (/^(sortuj rosnaco|sortuj od a do z)$/.test(n)) return click('sortasc');
+    if (/^(sortuj malejaco|sortuj od z do a)$/.test(n)) return click('sortdesc');
+    if (/^(wstaw wiersz|dodaj wiersz)$/.test(n)) return click('addrow');
+    if (/^(usun wiersz)$/.test(n)) return click('delrow');
+    if (/^(wstaw kolumne|dodaj kolumne)$/.test(n)) return click('addcol');
+    if (/^(usun kolumne)$/.test(n)) return click('delcol');
+    if (/^(scal|scal komorki|rozdziel komorki)$/.test(n)) return click('merge');
+    if (/^(do lewej|wyrownaj do lewej)$/.test(n)) return click('al-left');
+    if (/^(wysrodkuj|do srodka)$/.test(n)) return click('al-center');
+    if (/^(do prawej|wyrownaj do prawej)$/.test(n)) return click('al-right');
+    if (/^(zamroz|zamroz wiersz|odmroz)$/.test(n)) return click('freeze');
+    if (/^(obramowanie|ramka|dodaj obramowanie|wszystkie krawedzie)$/.test(n)) { styleSel((st) => { st.bd = 'tblr'; }); return true; }
+    if (/^(bez obramowania|usun obramowanie)$/.test(n)) { styleSel((st) => { delete st.bd; }); return true; }
+    if ((m = /^kolor tla (\w+)$/.exec(n)) && BG[m[1]]) { styleSel((st) => { st.bg = BG[m![1]]; }); return true; }
+    if (/^(bez tla|usun tlo)$/.test(n)) { styleSel((st) => { delete st.bg; }); return true; }
+    if (/^(waluta|format waluty|zlotowki)$/.test(n)) { styleSel((st) => { st.fmt = '#,##0.00 "zł"'; }); return true; }
+    if (/^(procent|format procentowy)$/.test(n)) { styleSel((st) => { st.fmt = '0%'; }); return true; }
+    if (/^(data|format daty)$/.test(n)) { styleSel((st) => { st.fmt = 'dd.mm.yyyy'; }); return true; }
+    if ((m = /^wykres (kolumnowy|liniowy|kolowy|slupkowy|warstwowy)$/.exec(n))) { chartType({ kolumnowy: 'column', liniowy: 'line', kolowy: 'pie', slupkowy: 'bar', warstwowy: 'area' }[m[1]]!)(); return true; }
+    if (/^(wyczysc|usun zawartosc|wyczysc komorki)$/.test(n)) { clearContents(); return true; }
+    if (/^(kreator|kreator tabeli|stworz tabele|nowa tabela)$/.test(n)) return click('tblwiz');
+    if (/^(zapisz|zapisz plik)$/.test(n)) return click('save');
+    if ((m = /^(?:szerokosc kolumny|kolumna) (\d{2,3})$/.exec(n))) { const w = Number(m[1]); change(() => { for (let c = range().c1; c <= range().c2; c++) sheet().colW[c] = w; }); return true; }
+    void toNum;
+    return false;
+  }
+  const sheetVoice = createVoice({
+    root, onState: (on) => root.querySelector('#voice')?.classList.toggle('rec', on),
+    hint: 'Mów dane do aktywnej komórki (każda wypowiedź = jedna komórka, potem w dół). Polecenia: „idź do B7”, „następna kolumna”, „pogrub”, „suma”, „obramowanie”, „kolor tła żółty”, „wykres kolumnowy”, „kreator tabeli”, „cofnij”, „koniec”.',
+    command: (n) => sheetCommand(n),
+    text: (said) => {
+      const t = said.trim().replace(/[.!?]$/, ''); const num = /^-?\d+([ ,.]\d+)*$/.test(t) ? t.replace(/\s/g, '') : t;
+      change(() => setCell(sheet(), sel.ar, sel.ac, parseUser(num, getCell(sheet(), sel.ar, sel.ac))));
+      select(sel.ar + 1, sel.ac);
+    },
+  });
+  $('voice').addEventListener('click', () => void sheetVoice.toggle());
 
   // ---------- mysz
   let dragging = false;
