@@ -14,9 +14,11 @@ describe('znajdź i zamień: wyrażenia regularne', () => {
     expect(ad.search('(\\d+)-(\\d+)', o)).toBe(2);
     ad.replaceAll('$2/$1');
     expect(ed.getText()).toBe('nr 34/12 oraz 6/5');
+    ed.destroy();
   });
   it('zwykły tekst nadal dosłowny', () => {
     const ed = new Editor({ extensions: createExtensions(), content: '<p>a.b axb</p>' });
     expect(writerFindAdapter(ed).search('a.b', { matchCase: false, whole: false })).toBe(1);
+    ed.destroy();
   });
 });
