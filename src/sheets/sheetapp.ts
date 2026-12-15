@@ -7,6 +7,7 @@ import { Evaluator, adjustFormula, isErr, normalizeFormula, shiftFormula } from 
 import { formatValue } from './format';
 import { esc } from '../io/util';
 import { showCtxMenu } from '../ctxpopup';
+import { openTableWizard, type TableSpec } from './wizard';
 import { PIVOT_LABEL, PivotFn, buildPivot } from './pivot';
 import { Sparkline, sparkSvg, ColorScale, scaleColor, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt } from './rules';
 import { dialog, download, printHtml, toast } from '../ui';
@@ -62,7 +63,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       <button class="tb txt" id="sortasc" title="Sortuj rosnąco wg pierwszej kolumny zaznaczenia">A→Z</button><button class="tb txt" id="sortdesc" title="Sortuj malejąco">Z→A</button><span class="sep"></span>
       <select id="mkchart" title="Wstaw wykres z zaznaczonych danych"><option value="">📊 Wykres…</option><option value="column">Kolumnowy</option><option value="line">Liniowy</option><option value="pie">Kołowy</option><option value="bar">Słupkowy (poziomy)</option><option value="area">Warstwowy</option><option value="scatter">Punktowy (XY)</option></select>
       <button class="tb txt" id="freeze" title="Zamroź / odmroź wiersze nad i kolumny przed aktywną komórką">❄ Zamroź</button><span class="sep"></span>
-      <button class="tb txt" id="pivotbtn" title="Tabela przestawna z zaznaczonych danych (pierwszy wiersz = nagłówki)">Przestawna</button><button class="tb txt" id="cfbtn" title="Formatowanie warunkowe: koloruj komórki według reguł">Warunkowe</button><button class="tb txt" id="dvbtn" title="Poprawność danych: lista rozwijana, zakres liczb">Poprawność</button><button class="tb txt" id="painter" title="Kopiuj formatowanie: kliknij, a potem zaznacz komórki do sformatowania (dwukrotne kliknięcie – wielokrotnie)">🖌 Pędzel</button><button class="tb txt" id="fmtcells" title="Formatuj komórki: czcionka, obramowania, zawijanie">Formatuj…</button><button class="tb txt" id="addrow" title="Wstaw wiersz nad zaznaczeniem">+wiersz</button><button class="tb txt" id="addcol" title="Wstaw kolumnę przed zaznaczeniem">+kolumna</button>
+      <button class="tb txt" id="pivotbtn" title="Tabela przestawna z zaznaczonych danych (pierwszy wiersz = nagłówki)">Przestawna</button><button class="tb txt" id="cfbtn" title="Formatowanie warunkowe: koloruj komórki według reguł">Warunkowe</button><button class="tb txt" id="dvbtn" title="Poprawność danych: lista rozwijana, zakres liczb">Poprawność</button><button class="tb txt" id="tblwiz" title="Kreator tabeli: powiedz lub opisz, jaką tabelę stworzyć">📋 Kreator</button><button class="tb txt" id="painter" title="Kopiuj formatowanie: kliknij, a potem zaznacz komórki do sformatowania (dwukrotne kliknięcie – wielokrotnie)">🖌 Pędzel</button><button class="tb txt" id="fmtcells" title="Formatuj komórki: czcionka, obramowania, zawijanie">Formatuj…</button><button class="tb txt" id="addrow" title="Wstaw wiersz nad zaznaczeniem">+wiersz</button><button class="tb txt" id="addcol" title="Wstaw kolumnę przed zaznaczeniem">+kolumna</button>
       <button class="tb txt" id="delrow" title="Usuń zaznaczone wiersze">−wiersz</button><button class="tb txt" id="delcol" title="Usuń zaznaczone kolumny">−kolumna</button>
     </div>
     <div class="fxbar"><input id="cellname" readonly value="A1"><span class="fx">fx</span><input id="fx" spellcheck="false" autocomplete="off"></div>
@@ -640,6 +641,47 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     inp.click();
   }
 
+  // ---------- kreator tabeli: budowanie arkusza
+  function buildFromSpec(sp: TableSpec) {
+    const empty = Object.keys(sheet().cells).length === 0;
+    change(() => {
+      if (!empty) {
+        let nm = sp.title.replace(/[\\/?*[\]:]/g, ' ').slice(0, 28) || 'Tabela'; let k = 2; const base = nm;
+        while (wb.sheets.some((x) => x.name === nm)) nm = `${base} ${k++}`;
+        wb.sheets.push(newSheet(nm)); si = wb.sheets.length - 1;
+      }
+      const sh = sheet(); const top = sp.title ? 2 : 0; const nC = sp.cols.length;
+      const FM: Record<string, string | undefined> = { money: '#,##0.00 "zł"', date: 'dd.mm.yyyy', percent: '0%', num: '0', text: undefined };
+      const bd = sp.borders ? 'tblr' : undefined;
+      if (sp.title) setCell(sh, 0, 0, { v: sp.title, s: { b: true, size: 14 } });
+      sp.cols.forEach((c, j) => {
+        setCell(sh, top, j, { v: c.name, s: { b: true, color: '#ffffff', bg: sp.header, align: 'center', va: 'middle', wrap: true, bd } });
+        sh.colW[j] = Math.max(80, Math.min(280, Math.round(c.name.length * 9 + 36)));
+      });
+      const nRows = sp.rows.length + sp.emptyRows;
+      for (let i = 0; i < nRows; i++) for (let j = 0; j < nC; j++) {
+        const v = sp.rows[i]?.[j]; const c = sp.cols[j];
+        const s: Style = { ...(FM[c.kind] ? { fmt: FM[c.kind] } : {}), ...(bd ? { bd } : {}), ...(c.kind === 'text' ? {} : { align: 'right' as const }) };
+        if (c.kind === 'date') s.align = 'center';
+        const cell: Cell = { s: Object.keys(s).length ? s : undefined };
+        if (v !== undefined && v !== '') cell.v = v;
+        if (cell.v !== undefined || cell.s) setCell(sh, top + 1 + i, j, cell);
+      }
+      if (sp.cols.some((c) => c.sum)) {
+        const r = top + 1 + nRows;
+        setCell(sh, r, 0, { v: 'Razem', s: { b: true, bg: '#edf2f7', ...(bd ? { bd } : {}) } });
+        sp.cols.forEach((c, j) => {
+          if (j === 0 && !c.sum) return;
+          const cl = colName(j);
+          setCell(sh, r, j, c.sum && nRows ? { f: `SUM(${cl}${top + 2}:${cl}${top + 1 + nRows})`, s: { b: true, bg: '#edf2f7', fmt: FM[c.kind], align: 'right', ...(bd ? { bd } : {}) } } : { s: { b: true, bg: '#edf2f7', ...(bd ? { bd } : {}) } });
+        });
+      }
+      sh.freeze = { rows: top + 1, cols: 0 };
+      sel = { ar: top + 1, ac: 0, fr: top + 1, fc: 0 };
+    });
+    renderTabs(); toast(root, 'Tabela gotowa. Wpisz dane lub popraw nagłówki ręcznie.');
+  }
+
   // ---------- mysz
   let dragging = false;
   gridEl.addEventListener('mousedown', (e) => {
@@ -681,6 +723,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if (td) { const r = Number(td.dataset.r), c = Number(td.dataset.c); if (r !== sel.fr || c !== sel.fc) { sel.fr = r; sel.fc = c; render(); } }
   });
   let painter: Style | null | undefined; let painterSticky = false;
+  $('tblwiz').addEventListener('click', () => openTableWizard(root, buildFromSpec));
   const painterBtn = $('painter');
   const painterOff = () => { painter = undefined; painterSticky = false; painterBtn.classList.remove('on'); };
   painterBtn.addEventListener('click', () => { if (painter !== undefined) { painterOff(); return; } painter = { ...(getCell(sheet(), sel.ar, sel.ac)?.s ?? {}) }; painterBtn.classList.add('on'); toast(root, 'Zaznacz komórki, które mają dostać to formatowanie.'); wrap.focus(); });
@@ -1338,7 +1381,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       item('Pełny ekran', () => { void (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()); }, 'F11'),
     ]],
     ['Wstaw', [
-      item('Wiersz powyżej', press('addrow')), item('Kolumna z lewej', press('addcol')), item('Nowy arkusz', press('addsheet')), '-',
+      item('Wiersz powyżej', press('addrow')), item('Kolumna z lewej', press('addcol')), item('Nowy arkusz', press('addsheet')), item('Kreator tabeli…', () => openTableWizard(root, buildFromSpec)), '-',
       item('Wykres kolumnowy', chartType('column')), item('Wykres liniowy', chartType('line')), item('Wykres kołowy', chartType('pie')), item('Wykres słupkowy (poziomy)', chartType('bar')), item('Wykres warstwowy', chartType('area')), item('Wykres punktowy (XY)', chartType('scatter')), '-',
       item('Obraz…', () => insertImage()), item('Tabela przestawna…', () => pivotDialog()), item('Notatka…', () => noteDialog()), item('Autosuma', press('sum')),
     ]],
