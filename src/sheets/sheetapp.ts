@@ -7,7 +7,7 @@ import { Evaluator, adjustFormula, isErr, normalizeFormula, shiftFormula } from 
 import { formatValue } from './format';
 import { esc } from '../io/util';
 import { PIVOT_LABEL, PivotFn, buildPivot } from './pivot';
-import { CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt } from './rules';
+import { ColorScale, scaleColor, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt } from './rules';
 import { dialog, download, printHtml, toast } from '../ui';
 import { mountAiPanel } from '../ai/panel';
 import { ChartDef, ChartType, chartSvg, readChartData } from './chart';
@@ -143,6 +143,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     return s;
   };
   function render() {
+    scaleCache.clear();
     const { rows, cols } = dims();
     const spacer = $('spacer');
     let totalW = ROWHEAD_W; for (let c = 0; c < cols; c++) totalW += colW(c);
@@ -188,6 +189,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
           if (r < frozenRows && c < frozenCols) cls.push('frz-x');
         }
         const cr = sheet().cf?.length ? condFor(sheet(), r, c, v) : undefined;
+        const sc = typeof v === 'number' ? sheet().scales?.find((g) => inRect(g, r, c)) : undefined;
+        if (sc) { const [lo, hi] = scaleRange(sc); st.push(`background:${scaleColor(sc.colors, v as number, lo, hi)}`); }
         if (s?.b || cr?.b) st.push('font-weight:700'); if (s?.i) st.push('font-style:italic'); if (s?.u) st.push('text-decoration:underline');
         if (cr?.color || s?.color) st.push(`color:${cr?.color ?? s?.color}`); if (cr?.bg || s?.bg) st.push(`background:${cr?.bg ?? s?.bg}`);
         if (s?.font) st.push(`font-family:'${s.font.replace(/'/g, '')}',Calibri,Carlito,Arial,sans-serif`);
@@ -228,6 +231,13 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     else if (x + colW(c) > wrap.scrollLeft + wrap.clientWidth) wrap.scrollLeft = x + colW(c) - wrap.clientWidth + 20;
   }
 
+  const scaleCache = new Map<ColorScale, [number, number]>();
+  const scaleRange = (g: ColorScale): [number, number] => {
+    let x = scaleCache.get(g); if (x) return x;
+    let lo = Infinity, hi = -Infinity;
+    for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) { const v = ev.value(si, r, c); if (typeof v === 'number') { if (v < lo) lo = v; if (v > hi) hi = v; } }
+    x = [lo, hi]; scaleCache.set(g, x); return x;
+  };
   const rawOf = (r: number, c: number): string => {
     const cell = getCell(sheet(), r, c);
     if (!cell) return '';
@@ -653,6 +663,23 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     return { bg, close, g: <T extends HTMLElement>(id: string) => bg.querySelector<T>('#' + id)! };
   };
   const rangeLabel = (g: { r1: number; c1: number; r2: number; c2: number }) => `${addr(g.r1, g.c1)}${g.r1 === g.r2 && g.c1 === g.c2 ? '' : ':' + addr(g.r2, g.c2)}`;
+  const SCALES: [string, string[] | null][] = [
+    ['Biały → zielony', ['#ffffff', '#63be7b']], ['Zielony → biały', ['#63be7b', '#ffffff']],
+    ['Czerwony → żółty → zielony', ['#f8696b', '#ffeb84', '#63be7b']], ['Zielony → żółty → czerwony', ['#63be7b', '#ffeb84', '#f8696b']],
+    ['Biały → niebieski', ['#ffffff', '#5a8ac6']], ['Usuń skale z zaznaczenia', null],
+  ];
+  async function scaleDialog() {
+    const g = range();
+    const r = await dialog(root, 'Skala kolorów', [{ label: `Zakres ${rangeLabel(g)} — wybierz skalę`, value: SCALES[2][0], options: SCALES.map((x) => x[0]) }]);
+    if (!r) return;
+    const pick = SCALES.find((x) => x[0] === r[0]); if (!pick) return;
+    change(() => {
+      const sh = sheet();
+      sh.scales = (sh.scales ?? []).filter((x) => !(x.r1 <= g.r2 && x.r2 >= g.r1 && x.c1 <= g.c2 && x.c2 >= g.c1));
+      if (pick[1]) sh.scales.push({ r1: g.r1, c1: g.c1, r2: g.r2, c2: g.c2, colors: pick[1] });
+      if (!sh.scales.length) delete sh.scales;
+    });
+  }
   function condDialog() {
     const { r1, r2, c1, c2 } = range();
     const render2 = () => (sheet().cf ?? []).map((g, i) => `<div class="rule-i"><span class="sw" style="background:${g.bg ?? '#fff'};color:${g.color ?? '#000'};font-weight:${g.b ? 700 : 400}">Aa</span> ${esc(rangeLabel(g))}: ${esc(OP_LABEL[g.op])}${['empty', 'notempty'].includes(g.op) ? '' : ' ' + esc(g.v1 ?? '')}${g.op === 'between' ? ' i ' + esc(g.v2 ?? '') : ''}<button type="button" class="btn" data-del="${i}">Usuń</button></div>`).join('') || '<div class="cmt-e">Brak reguł w tym arkuszu.</div>';
@@ -810,7 +837,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       '-',
       [sheet().cells[key(sel.ar, sel.ac)]?.note ? 'Edytuj notatkę…' : 'Dodaj notatkę…', noteDialog],
       ['Formatuj komórki…', formatDialog],
-      ['Formatowanie warunkowe…', condDialog],
+      ['Formatowanie warunkowe…', condDialog], ['Skala kolorów…', scaleDialog],
       ['Tabela przestawna…', pivotDialog],
       ['Poprawność danych…', dvDialog],
       ['Sortuj A → Z', () => sortSel(false)],
@@ -862,6 +889,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       sh.hidden = hh;
     }
     if (sh.cf) sh.cf = sh.cf.flatMap((g) => { const n = shiftRect(g, axis, index, delta); return n ? [{ ...g, ...n }] : []; });
+    if (sh.scales) sh.scales = sh.scales.flatMap((g) => { const n = shiftRect(g, axis, index, delta); return n ? [{ ...g, ...n }] : []; });
     if (sh.dv) sh.dv = sh.dv.flatMap((g) => { const n = shiftRect(g, axis, index, delta); return n ? [{ ...g, ...n }] : []; });
     sh.merges = sh.merges.flatMap((m) => {
       const lo = axis === 'row' ? m.r1 : m.c1, hi = axis === 'row' ? m.r2 : m.c2;
@@ -1016,7 +1044,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     ['Format', [
       item('Komórki…', () => formatDialog()), '-', item('Pogrubienie', press('bold'), 'Ctrl+B'), item('Pochylenie', press('italic'), 'Ctrl+I'), item('Podkreślenie', press('underline'), 'Ctrl+U'), '-',
       item('Wyrównaj do lewej', press('al-left')), item('Wyśrodkuj', press('al-center')), item('Wyrównaj do prawej', press('al-right')), item('Scal / rozdziel komórki', press('merge')), '-',
-      item('Formatowanie warunkowe…', () => condDialog()),
+      item('Formatowanie warunkowe…', () => condDialog()), item('Skala kolorów…', () => void scaleDialog()),
     ]],
     ['Arkusz', [
       item('Usuń wiersz', press('delrow')), item('Usuń kolumnę', press('delcol')), item('Usuń arkusz', press('delsheet'), '', { disabled: () => wb.sheets.length < 2 }),
