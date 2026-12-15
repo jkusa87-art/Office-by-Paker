@@ -75,7 +75,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
     els.forEach((el, i) => {
       const id = i + 2;
       const xfrm = `<a:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></a:xfrm>`;
-      if (el.type === 'image') {
+      if (el.type === 'image' || (el.type === 'chart' && el.img)) {
         const m = el.img ? mediaOf(el.img) : null;
         if (!m) return;
         let rid = relOfMedia.get(el.img!);

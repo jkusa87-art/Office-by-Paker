@@ -10,12 +10,12 @@ export function toast(root: HTMLElement, text: string) {
 }
 
 /** Prosty modal z polami tekstowymi – zastępuje prompt(). */
-export function dialog(root: HTMLElement, title: string, fields: { label: string; value: string; type?: string }[]): Promise<string[] | null> {
+export function dialog(root: HTMLElement, title: string, fields: { label: string; value: string; type?: string; options?: string[] }[]): Promise<string[] | null> {
   return new Promise((resolve) => {
     const wrap = document.createElement('div');
     wrap.className = 'modal-bg';
     wrap.innerHTML = `<form class="modal"><h3>${esc(title)}</h3>
-      ${fields.map((f, i) => `<label>${esc(f.label)}<input name="f${i}" type="${f.type ?? 'text'}" value="${esc(f.value)}"></label>`).join('')}
+      ${fields.map((f, i) => f.options ? `<label>${esc(f.label)}<select name="f${i}">${f.options.map((o) => `<option${o === f.value ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select></label>` : f.type === 'textarea' ? `<label>${esc(f.label)}<textarea name="f${i}" rows="7" style="width:100%;font-family:monospace">${esc(f.value)}</textarea></label>` : `<label>${esc(f.label)}<input name="f${i}" type="${f.type ?? 'text'}" value="${esc(f.value)}"></label>`).join('')}
       <div class="row"><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">OK</button></div></form>`;
     root.appendChild(wrap);
     const form = wrap.querySelector('form')!;
