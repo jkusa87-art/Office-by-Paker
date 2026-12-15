@@ -38,7 +38,7 @@ button { font: inherit; cursor: pointer; }
 .sep { width:1px; height:22px; background:var(--line); margin:0 5px; }
 .colorbtn { position:relative; cursor:pointer; font-weight:700; border-bottom:3px solid currentColor; } .colorbtn.hl { color:#d69e2e; border-bottom:0; }
 .colorbtn input { position:absolute; inset:0; opacity:0; cursor:pointer; width:100%; height:100%; padding:0; border:0; }
-.tablegroup { display:inline-flex; align-items:center; gap:2px; } .tablegroup[hidden] { display:none; } .lbl { font-size:12px; color:var(--muted); margin-right:4px; }
+.tablegroup { display:inline-flex; align-items:center; gap:2px; } .tablegroup[hidden] { display:inline-flex; visibility:hidden; } .lbl { font-size:12px; color:var(--muted); margin-right:4px; }
 
 .canvas { flex:1; overflow:auto; padding:26px 12px 60px; }
 .sheet { width:794px; max-width:100%; min-height:1123px; margin:0 auto; background:#fff; box-shadow:0 2px 14px rgba(0,0,0,.15); padding:96px; }
