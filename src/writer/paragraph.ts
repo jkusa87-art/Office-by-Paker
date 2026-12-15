@@ -18,7 +18,9 @@ export const ParaFormat = Extension.create({
         renderHTML: (a: Record<string, any>) => (a[k] == null ? {} : { [PARA_DATA[k]]: String(a[k]), style: paraCss(k, a[k]) }),
       };
     }
-    return [{ types: ['paragraph', 'heading'], attributes }];
+    return [{ types: ['paragraph', 'heading'], attributes }, { types: ['paragraph'], attributes: {
+      sname: { default: null, keepOnSplit: true, parseHTML: (el: HTMLElement) => el.getAttribute('data-sname') || null, renderHTML: (a: Record<string, any>) => (a.sname ? { 'data-sname': String(a.sname) } : {}) },
+    } }];
   },
   addKeyboardShortcuts() {
     return {

@@ -27,6 +27,12 @@ class Ctx {
   textStyleXml: string[] = [];
   paraStyles = new Map<string, string>();
   paraStyleXml: string[] = [];
+  namedStyles = new Map<string, string>();
+  namedStyle(sname: string, props: string): string {
+    const id = sname.replace(/[^\p{L}\p{N}]/gu, (ch) => (ch === ' ' ? '_20_' : '')) || 'Styl';
+    if (!this.namedStyles.has(id)) this.namedStyles.set(id, `<style:style style:name="${id}" style:display-name="${sname.replace(/[&<>"]/g, '')}" style:family="paragraph" style:parent-style-name="Standard" style:class="text">${props ? `<style:paragraph-properties ${props}/>` : ''}</style:style>`);
+    return id;
+  }
   pictures: { name: string; bytes: Uint8Array; mime: string }[] = [];
   tableN = 0;
   tableStyleXml: string[] = [];
@@ -222,7 +228,8 @@ function paraProps(a: Record<string, any> | undefined, withIndent: boolean): str
 }
 
 function para(n: PMNode, ctx: Ctx, parent: string, inList = false): string {
-  const named = n.attrs?.pstyle === 'title' ? 'Title' : n.attrs?.pstyle === 'subtitle' ? 'Subtitle' : parent;
+  let named = n.attrs?.pstyle === 'title' ? 'Title' : n.attrs?.pstyle === 'subtitle' ? 'Subtitle' : parent;
+  if (typeof n.attrs?.sname === 'string' && n.attrs.sname && named === parent && parent === 'Standard' && !inList) named = ctx.namedStyle(n.attrs.sname, paraProps(n.attrs, true));
   const style = ctx.paraStyle(named, n.attrs?.textAlign, paraProps(n.attrs, !inList));
   return `<text:p text:style-name="${style}">${inline(n.content, ctx)}</text:p>`;
 }
@@ -360,7 +367,7 @@ function odtHf(pg: PageSetup, kind: 'header' | 'footer', even = false): string {
 const odtFirst = (pg: PageSetup, kind: 'header' | 'footer'): string =>
   pg.diffFirst ? `<style:${kind}-first><text:p text:style-name="HFCenter">${esc(kind === 'header' ? pg.headerFirst : pg.footerFirst)}</text:p></style:${kind}-first>` : '';
 
-const STYLES_XML = (pg: PageSetup): string => {
+const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
   const head = (n: number, size: number) =>
     `<style:style style:name="Heading_20_${n}" style:display-name="Heading ${n}" style:family="paragraph" style:parent-style-name="Heading" style:next-style-name="Standard" style:default-outline-level="${n}" style:class="text">` +
     (n === 1 ? '<style:paragraph-properties fo:margin-top="0.635cm"/>' : '') +
@@ -381,7 +388,7 @@ const STYLES_XML = (pg: PageSetup): string => {
     `<style:style style:name="Preformatted_20_Text" style:display-name="Preformatted Text" style:family="paragraph" style:parent-style-name="Standard" style:class="html"><style:paragraph-properties fo:margin-bottom="0cm" fo:background-color="#f2f2f2"/><style:text-properties fo:font-family="'Courier New'" fo:font-size="10pt"/></style:style>` +
     `<style:style style:name="Horizontal_20_Line" style:display-name="Horizontal Line" style:family="paragraph" style:parent-style-name="Standard" style:class="html"><style:paragraph-properties fo:margin-top="0cm" fo:margin-bottom="0.2cm" fo:border-bottom="0.5pt solid #999999" fo:padding="0cm"/></style:style>` +
     `<style:style style:name="Table_20_Heading" style:display-name="Table Heading" style:family="paragraph" style:parent-style-name="Standard" style:class="extra"><style:text-properties fo:font-weight="bold"/></style:style>` +
-    `</office:styles>` +
+    named.join('') + `</office:styles>` +
     `<office:automatic-styles>` +
     (pg.watermark ? `<style:style style:name="obpWM" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="solid" draw:fill-color="#c0c0c0" draw:opacity="50%" draw:auto-grow-height="false" draw:auto-grow-width="false" fo:min-width="16cm" fo:min-height="4cm" style:wrap="run-through" style:run-through="background" style:number-wrapped-paragraphs="no-limit" style:vertical-pos="middle" style:vertical-rel="page-content" style:horizontal-pos="center" style:horizontal-rel="page-content"/></style:style>` : '') +
     `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="${pageW(pg)}cm" fo:page-height="${pageH(pg)}cm" style:print-orientation="${pg.landscape ? 'landscape' : 'portrait'}" fo:margin-top="${pg.mt}cm" fo:margin-bottom="${pg.mb}cm" fo:margin-left="${pg.ml}cm" fo:margin-right="${pg.mr}cm">${pg.cols > 1 ? `<style:columns fo:column-count="${pg.cols}" fo:column-gap="${pg.colGap}cm"/>` : ''}</style:page-layout-properties>` +
@@ -437,7 +444,7 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
   zip.file('mimetype', 'application/vnd.oasis.opendocument.text', { compression: 'STORE' }); // musi być pierwszy i nieskompresowany
   zip.file('META-INF/manifest.xml', manifest);
   zip.file('content.xml', content);
-  zip.file('styles.xml', STYLES_XML(cut > 0 ? { ...page, cols: 1 } : page));
+  zip.file('styles.xml', STYLES_XML(cut > 0 ? { ...page, cols: 1 } : page, [...ctx.namedStyles.values()]));
   zip.file('meta.xml', meta);
   for (const p of ctx.pictures) zip.file(p.name, p.bytes);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', mimeType: 'application/vnd.oasis.opendocument.text' });
