@@ -227,6 +227,7 @@ function tableBlock(node: PMNode, ctx: Ctx): Table {
   const colW = Math.floor(CONTENT_WIDTH_DXA / cols);
   const border = { style: BorderStyle.SINGLE, size: 4, color: '999999' };
   const borders = { top: border, bottom: border, left: border, right: border };
+  const noBorder = { style: BorderStyle.NONE, size: 0, color: 'auto' };
   const rows = rowsN.map(
     (tr) =>
       new TableRow({
@@ -241,8 +242,8 @@ function tableBlock(node: PMNode, ctx: Ctx): Table {
             columnSpan: colspan > 1 ? colspan : undefined,
             rowSpan: rowspan > 1 ? rowspan : undefined,
             width: { size: colW * colspan, type: WidthType.DXA },
-            borders,
-            shading: tc.type === 'tableHeader' ? { type: ShadingType.CLEAR, fill: 'EEEEEE', color: 'auto' } : undefined,
+            borders: tc.attrs?.bd === 'none' ? { top: noBorder, bottom: noBorder, left: noBorder, right: noBorder } : borders,
+            shading: tc.attrs?.bg && /^#[0-9a-f]{6}$/i.test(tc.attrs.bg) ? { type: ShadingType.CLEAR, fill: tc.attrs.bg.slice(1).toUpperCase(), color: 'auto' } : tc.type === 'tableHeader' ? { type: ShadingType.CLEAR, fill: 'EEEEEE', color: 'auto' } : undefined,
             margins: { top: 60, bottom: 60, left: 100, right: 100 },
           });
         }),

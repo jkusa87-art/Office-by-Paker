@@ -71,12 +71,17 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   const content = parse(contentStr);
 
   const styles = new Map<string, StyleDef>();
+  const cellStyles = new Map<string, { bg?: string; bd?: boolean }>();
   const listKinds = new Map<string, 'ul' | 'ol'>();
 
   const collect = (root: Document) => {
     for (const st of Array.from(root.getElementsByTagNameNS(NS_STYLE, 'style'))) {
       const name = st.getAttributeNS(NS_STYLE, 'name');
       if (!name) continue;
+      if (st.getAttributeNS(NS_STYLE, 'family') === 'table-cell') {
+        const cp = kids(st).find((c) => is(c, NS_STYLE, 'table-cell-properties'));
+        if (cp) { const b = cp.getAttributeNS(NS_FO, 'background-color'); cellStyles.set(name, { bg: b && /^#[0-9a-f]{6}$/i.test(b) ? b.toLowerCase() : undefined, bd: cp.getAttributeNS(NS_FO, 'border') === 'none' }); }
+      }
       const run: RunProps = {};
       const tp = kids(st).find((c) => is(c, NS_STYLE, 'text-properties'));
       if (tp) {
@@ -370,7 +375,9 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             let inner = await blocks(cell);
             if (!inner) inner = '<p></p>';
             const tag = header ? 'th' : 'td';
-            const attrs = (cs > 1 ? ` colspan="${cs}"` : '') + (rs > 1 ? ` rowspan="${rs}"` : '');
+            const csn = cell.getAttributeNS(NS_TABLE, 'style-name') ?? '';
+            const cst = csn === 'CellD' || csn === 'CellH' ? undefined : cellStyles.get(csn);
+            const attrs = (cs > 1 ? ` colspan="${cs}"` : '') + (rs > 1 ? ` rowspan="${rs}"` : '') + (cst?.bg && !(header && cst.bg === '#eeeeee') ? ` data-bg="${cst.bg}"` : '') + (cst?.bd ? ' data-bd="none"' : '');
             for (let i = 0; i < rep; i++) rowH += `<${tag}${attrs}>${inner}</${tag}>`;
           }
           rowH += '</tr>';
