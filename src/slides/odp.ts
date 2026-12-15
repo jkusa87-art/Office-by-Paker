@@ -18,13 +18,14 @@ const NS_OBP = 'urn:paker:office';
 const DECL = [
   `xmlns:obp="${NS_OBP}"`,
   `xmlns:office="${NS.office}"`, `xmlns:style="${NS.style}"`, `xmlns:text="${NS.text}"`, `xmlns:draw="${NS.draw}"`, `xmlns:fo="${NS.fo}"`, `xmlns:table="${NS.table}"`,
-  'xmlns:smil="urn:oasis:names:tc:opendocument:xmlns:smil-compatible:1.0"', `xmlns:svg="${NS.svg}"`, `xmlns:xlink="${NS.xlink}"`, `xmlns:presentation="${NS.presentation}"`, 'xmlns:dc="http://purl.org/dc/elements/1.1/"',
+  'xmlns:anim="urn:oasis:names:tc:opendocument:xmlns:animation:1.0"', 'xmlns:smil="urn:oasis:names:tc:opendocument:xmlns:smil-compatible:1.0"', `xmlns:svg="${NS.svg}"`, `xmlns:xlink="${NS.xlink}"`, `xmlns:presentation="${NS.presentation}"`, 'xmlns:dc="http://purl.org/dc/elements/1.1/"',
   'xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0"',
 ].join(' ');
 
 const cm = (pt: number) => `${((pt * 2.54) / 72).toFixed(3)}cm`;
 
 // ======================= eksport =======================
+const animId = (el: El) => 'a' + el.id.replace(/[^A-Za-z0-9]/g, '');
 export async function exportOdp(deck: Deck): Promise<Uint8Array> {
   const pics: { name: string; bytes: Uint8Array; mime: string }[] = [];
   const picOf = new Map<string, string>();
@@ -67,6 +68,9 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
   const elsXml = (els: El[]) => {
     let z = 0;
     return els.map((el) => {
+      const s = one(el); return el.anim && s ? s.replace(/^<(draw:[a-z-]+)/, `<$1 xml:id="${animId(el)}" draw:id="${animId(el)}"`) : s;
+    }).join('');
+    function one(el: El): string {
       const pos = `svg:x="${cm(el.x)}" svg:y="${cm(el.y)}" svg:width="${cm(el.w)}" svg:height="${cm(el.h)}" draw:z-index="${z++}"`;
       if (el.type === 'image' || (el.type === 'chart' && el.img)) {
         const d = el.img && deck.media[el.img] ? dataUriToBytes(deck.media[el.img]) : null;
@@ -102,7 +106,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       if (el.type === 'text') return `<draw:frame draw:style-name="${gs}" ${pos}><draw:text-box>${body}</draw:text-box></draw:frame>`;
       const geo = el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'round-rectangle' : el.type === 'triangle' ? 'isosceles-triangle' : el.type === 'diamond' ? 'diamond' : el.type === 'rightArrow' ? 'right-arrow' : 'rectangle';
       return `<draw:custom-shape draw:style-name="${gs}" ${pos}>${body}<draw:enhanced-geometry draw:type="${geo}" svg:viewBox="0 0 21600 21600"/></draw:custom-shape>`;
-    }).join('');
+    }
   };
   const pageStyle = (bg?: string, transition?: Slide['transition'], hide?: boolean): string => {
     const pk = (bg ?? '') + '|' + (transition ?? '') + (hide ? '|h' : '');
@@ -121,8 +125,22 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     const ds = main.pageStyle(slide.bg, slide.transition, slide.hideMaster);
     const sec = slide.section ? ` obp:section="${esc(slide.section.name)}" obp:section-id="${esc(slide.section.id)}"` : '';
     const els = main.elsXml(slide.els);
+    const PRESET: Record<string, string> = {
+      appear: 'presentation:preset-id="ooo-entrance-appear"',
+      fade: 'presentation:preset-id="ooo-entrance-fade-in"',
+      wipe: 'presentation:preset-id="ooo-entrance-wipe" presentation:preset-sub-type="from-left"',
+    };
+    const FILTER: Record<string, string> = {
+      fade: '<anim:transitionFilter smil:dur="0.5s" smil:targetElement="@" smil:type="fade" smil:subtype="crossfade"/>',
+      wipe: '<anim:transitionFilter smil:dur="0.5s" smil:targetElement="@" smil:type="barWipe" smil:subtype="leftToRight"/>',
+    };
+    const animEls = slide.els.filter((e) => e.anim && PRESET[e.anim]);
+    const timing = animEls.length ? `<anim:par smil:dur="indefinite" smil:restart="never" presentation:node-type="timing-root"><anim:seq smil:dur="indefinite" presentation:node-type="main-sequence">${animEls.map((e) => {
+      const id = animId(e);
+      return `<anim:par smil:begin="next" smil:fill="hold"><anim:par smil:begin="0s" smil:fill="hold"><anim:par smil:begin="0s" smil:fill="hold" presentation:node-type="on-click" presentation:preset-class="entrance" ${PRESET[e.anim!]}><anim:set smil:begin="0s" smil:dur="0.001s" smil:fill="hold" smil:targetElement="${id}" smil:attributeName="visibility" smil:to="visible"/>${(FILTER[e.anim!] ?? '').replace('@', id)}</anim:par></anim:par></anim:par>`;
+    }).join('')}</anim:seq></anim:par>` : '';
     const notes = slide.notes?.trim() ? `<presentation:notes><draw:page-thumbnail draw:layer="layout" svg:width="14.8cm" svg:height="8.3cm" svg:x="3.1cm" svg:y="2.2cm" draw:page-number="${si + 1}" presentation:class="page"/><draw:frame presentation:class="notes" svg:width="16.8cm" svg:height="11.8cm" svg:x="2.1cm" svg:y="13.4cm"><draw:text-box>${slide.notes.split('\n').map((l) => `<text:p>${spaces(l)}</text:p>`).join('')}</draw:text-box></draw:frame></presentation:notes>` : '';
-    return `<draw:page draw:name="Slajd${si + 1}"${ds}${sec} draw:master-page-name="Default">${els}${notes}</draw:page>`;
+    return `<draw:page draw:name="Slajd${si + 1}"${ds}${sec} draw:master-page-name="Default">${els}${timing}${notes}</draw:page>`;
   });
 
   const content = `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${DECL} office:version="1.3"><office:font-face-decls/>` +
@@ -358,7 +376,21 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       const txt = Array.from(box.getElementsByTagNameNS(NS.text, 'p')).map((p2) => p2.textContent ?? '').join('\n').trim();
       if (txt) slide.notes = txt;
     }
-    for (const c of kids(page)) await handle(c, slide.els);
+    const byId = new Map<string, El>();
+    for (const c of kids(page)) {
+      const n0 = slide.els.length; await handle(c, slide.els);
+      const xid = c.getAttributeNS('http://www.w3.org/XML/1998/namespace', 'id') || c.getAttributeNS(NS.draw, 'id');
+      if (xid && slide.els.length > n0) byId.set(xid, slide.els[slide.els.length - 1]);
+    }
+    const NS_ANIM = 'urn:oasis:names:tc:opendocument:xmlns:animation:1.0', NS_SMIL = 'urn:oasis:names:tc:opendocument:xmlns:smil-compatible:1.0';
+    for (const pr of Array.from(page.getElementsByTagNameNS(NS_ANIM, 'par'))) {
+      if (A(pr, NS.presentation, 'preset-class') !== 'entrance') continue;
+      const pid = A(pr, NS.presentation, 'preset-id') ?? '';
+      const kind = /appear$/.test(pid) ? 'appear' : /fade-in$/.test(pid) ? 'fade' : /wipe$/.test(pid) ? 'wipe' : null;
+      const tgt = pr.getElementsByTagNameNS(NS_ANIM, 'set')[0]?.getAttributeNS(NS_SMIL, 'targetElement');
+      const el = tgt ? byId.get(tgt) : undefined;
+      if (kind && el) el.anim = kind;
+    }
     deck.slides.push(slide);
   }
   if (!deck.slides.length) deck.slides.push({ els: [] });
