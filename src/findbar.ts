@@ -1,5 +1,5 @@
 // Wspólny pasek „Znajdź i zamień" (Dokumenty, Tabele). Edytor podaje tylko adapter wyszukiwania.
-export interface FindOpts { matchCase: boolean; whole: boolean }
+export interface FindOpts { matchCase: boolean; whole: boolean; regex?: boolean }
 export interface FindAdapter {
   /** Ustawia wyszukiwanie i zwraca liczbę trafień. */
   search(q: string, o: FindOpts): number;
@@ -14,9 +14,18 @@ export interface FindAdapter {
 
 export function makeRegex(q: string, o: FindOpts): RegExp | null {
   if (!q) return null;
-  const esc = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const esc = o.regex ? `(?:${q})` : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const w = o.whole ? `(?<![\\p{L}\\p{N}_])${esc}(?![\\p{L}\\p{N}_])` : esc;
-  return new RegExp(w, o.matchCase ? 'gu' : 'giu');
+  try { return new RegExp(w, o.matchCase ? 'gu' : 'giu'); } catch { return null; }
+}
+
+/** Tekst zamiany dla jednego trafienia; w trybie wyrażeń regularnych obsługuje $1, $2, $&. */
+export function expandRepl(q: string, o: FindOpts, matched: string, rep: string): string {
+  if (!o.regex) return rep;
+  const re = makeRegex(q, { ...o, whole: false });
+  if (!re) return rep;
+  const one = new RegExp(re.source, re.flags.replace('g', ''));
+  return matched.replace(one, rep);
 }
 
 export function mountFindBar(root: HTMLElement, ad: FindAdapter) {
@@ -27,7 +36,7 @@ export function mountFindBar(root: HTMLElement, ad: FindAdapter) {
     <div class="fb-row"><input class="fb-q" placeholder="Znajdź" spellcheck="false" aria-label="Znajdź">
       <span class="fb-count" aria-live="polite"></span>
       <button class="tb" data-a="prev" title="Poprzednie (Shift+Enter)">↑</button><button class="tb" data-a="next" title="Następne (Enter)">↓</button>
-      <button class="tb fb-tg" data-a="case" title="Rozróżniaj wielkość liter">Aa</button><button class="tb fb-tg" data-a="whole" title="Tylko całe wyrazy">„ab”</button>
+      <button class="tb fb-tg" data-a="case" title="Rozróżniaj wielkość liter">Aa</button><button class="tb fb-tg" data-a="whole" title="Tylko całe wyrazy">„ab”</button><button class="tb fb-tg" data-a="regex" title="Wyrażenia regularne (w zamianie: $1, $2…)">.*</button>
       <button class="tb" data-a="close" title="Zamknij (Esc)">✕</button></div>
     <div class="fb-row fb-rep"><input class="fb-r" placeholder="Zamień na" spellcheck="false" aria-label="Zamień na">
       <button class="btn small" data-a="rep">Zamień</button><button class="btn small" data-a="repall">Zamień wszystko</button></div>`;
@@ -47,6 +56,7 @@ export function mountFindBar(root: HTMLElement, ad: FindAdapter) {
     else if (a === 'close') close();
     else if (a === 'case') { o.matchCase = !o.matchCase; b.classList.toggle('on', o.matchCase); run(false); }
     else if (a === 'whole') { o.whole = !o.whole; b.classList.toggle('on', o.whole); run(false); }
+    else if (a === 'regex') { o.regex = !o.regex; b.classList.toggle('on', !!o.regex); run(false); }
     else if (a === 'rep') show(ad.replaceCurrent(r.value));
     else if (a === 'repall') { const n = ad.replaceAll(r.value); cnt.textContent = n ? `zamieniono: ${n}` : 'brak'; }
   });

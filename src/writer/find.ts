@@ -2,7 +2,7 @@ import { Extension, type Editor } from '@tiptap/core';
 import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import type { Node as PMNode } from '@tiptap/pm/model';
-import { FindAdapter, FindOpts, makeRegex } from '../findbar';
+import { FindAdapter, FindOpts, makeRegex, expandRepl } from '../findbar';
 
 interface Hit { from: number; to: number }
 interface FState { q: string; o: FindOpts; hits: Hit[]; cur: number; deco: DecorationSet }
@@ -79,14 +79,14 @@ export function writerFindAdapter(editor: Editor): FindAdapter {
     replaceCurrent(r) {
       const s = st(); if (!s.hits.length) return { index: 0, total: 0 };
       const h = s.hits[s.cur];
-      editor.view.dispatch(editor.state.tr.insertText(r, h.from, h.to));
+      editor.view.dispatch(editor.state.tr.insertText(expandRepl(s.q, s.o, editor.state.doc.textBetween(h.from, h.to), r), h.from, h.to));
       const n = st(); if (n.hits.length) goto(Math.min(s.cur, n.hits.length - 1));
       return info();
     },
     replaceAll(r) {
       const s = st(); if (!s.hits.length) return 0;
       const tr = editor.state.tr;
-      for (const h of [...s.hits].reverse()) tr.insertText(r, h.from, h.to);
+      for (const h of [...s.hits].reverse()) tr.insertText(expandRepl(s.q, s.o, editor.state.doc.textBetween(h.from, h.to), r), h.from, h.to);
       editor.view.dispatch(tr);
       return s.hits.length;
     },

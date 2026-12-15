@@ -11,7 +11,7 @@ import { CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, val
 import { dialog, download, printHtml, toast } from '../ui';
 import { mountAiPanel } from '../ai/panel';
 import { ChartDef, ChartType, chartSvg, readChartData } from './chart';
-import { mountFindBar, makeRegex, type FindOpts } from '../findbar';
+import { mountFindBar, makeRegex, expandRepl, type FindOpts } from '../findbar';
 import { extractFormula, extractTable } from '../ai/core';
 
 type Fmt = 'xlsx' | 'ods' | 'csv' | 'pdf';
@@ -1114,12 +1114,12 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     replaceCurrent(rep) {
       if (!fhits.length) return { index: 0, total: 0 };
       const [r, c] = fhits[fcur], re = makeRegex(fq, fo)!;
-      change(() => setCell(sheet(), r, c, parseUser(rawOf(r, c).replace(re, () => rep), getCell(sheet(), r, c))));
+      change(() => setCell(sheet(), r, c, parseUser(rawOf(r, c).replace(re, (m: string) => expandRepl(fq, fo, m, rep)), getCell(sheet(), r, c))));
       fscan(); if (fhits.length) fgo(Math.min(fcur, fhits.length - 1)); return finfo();
     },
     replaceAll(rep) {
       fscan(); const n = fhits.length; if (!n) return 0; const re = makeRegex(fq, fo)!;
-      change(() => { for (const [r, c] of fhits) setCell(sheet(), r, c, parseUser(rawOf(r, c).replace(re, () => rep), getCell(sheet(), r, c))); });
+      change(() => { for (const [r, c] of fhits) setCell(sheet(), r, c, parseUser(rawOf(r, c).replace(re, (m: string) => expandRepl(fq, fo, m, rep)), getCell(sheet(), r, c))); });
       fscan(); return n;
     },
     clear() { fq = ''; fhits = []; wrap.focus(); },
