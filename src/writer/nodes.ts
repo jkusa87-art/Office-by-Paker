@@ -6,9 +6,9 @@ import { fullText } from './fields';
 /** Przypis dolny: znacznik w tekście (numer liczony automatycznie), treść w atrybucie. */
 export const Footnote = Node.create({
   name: 'footnote', group: 'inline', inline: true, atom: true, selectable: true,
-  addAttributes() { return { text: { default: '' } }; },
-  parseHTML() { return [{ tag: 'sup[data-footnote]', getAttrs: (el) => ({ text: (el as HTMLElement).getAttribute('data-footnote') ?? '' }) }]; },
-  renderHTML({ node }) { return ['sup', { 'data-footnote': node.attrs.text, class: 'fn', title: node.attrs.text }]; },
+  addAttributes() { return { text: { default: '' }, kind: { default: 'foot' } }; },
+  parseHTML() { return [{ tag: 'sup[data-footnote]', priority: 1000, getAttrs: (el) => ({ text: (el as HTMLElement).getAttribute('data-footnote') ?? '', kind: (el as HTMLElement).getAttribute('data-kind') === 'end' ? 'end' : 'foot' }) }]; },
+  renderHTML({ node }) { return ['sup', { 'data-footnote': node.attrs.text, ...(node.attrs.kind === 'end' ? { 'data-kind': 'end' } : {}), class: node.attrs.kind === 'end' ? 'fn en' : 'fn', title: node.attrs.text }]; },
 });
 
 /** Spis treści: żywy, odświeża się przy każdej zmianie nagłówków. Przy zapisie zamienia się w zwykłe akapity. */

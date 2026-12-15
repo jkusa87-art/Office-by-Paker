@@ -89,6 +89,15 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const numXml = await read('word/numbering.xml');
   const relsXml = await read('word/_rels/document.xml.rels');
 
+  const endnotes = new Map<string, string>();
+  const enXml = await read('word/endnotes.xml');
+  if (enXml) {
+    for (const f of Array.from(parse(enXml).getElementsByTagNameNS(W, 'endnote'))) {
+      const t = wattr(f, 'type');
+      if (t === 'separator' || t === 'continuationSeparator' || t === 'continuationNotice') continue;
+      endnotes.set(wattr(f, 'id') ?? '', Array.from(f.getElementsByTagNameNS(W, 't')).map((x) => x.textContent ?? '').join('').trim());
+    }
+  }
   const footnotes = new Map<string, string>();
   const fnXml = await read('word/footnotes.xml');
   if (fnXml) {
@@ -325,6 +334,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         case 't': case 'delText': buf += c.textContent ?? ''; break;
         case 'tab': buf += '    '; break;
         case 'noBreakHyphen': buf += '-'; break;
+        case 'endnoteReference': { flush(); out += `<sup data-footnote="${esc(endnotes.get(wattr(c, 'id') ?? '') ?? '')}" data-kind="end"></sup>`; break; }
         case 'footnoteReference': { flush(); out += `<sup data-footnote="${esc(footnotes.get(wattr(c, 'id') ?? '') ?? '')}"></sup>`; break; }
         case 'br': {
           const t = wattr(c, 'type');

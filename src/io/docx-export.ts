@@ -1,6 +1,6 @@
 // Eksport JSON-a ProseMirror -> DOCX (biblioteka `docx`, licencja MIT).
 import { PageBreak,
-  AlignmentType, BorderStyle, CommentRangeEnd, CommentRangeStart, CommentReference, DeletedTextRun, InsertedTextRun, Document, ExternalHyperlink, FootnoteReferenceRun, Footer, Header, HeadingLevel, HorizontalPositionAlign, HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType, TextWrappingSide, ImageRun, LevelFormat,
+  AlignmentType, BorderStyle, CommentRangeEnd, CommentRangeStart, CommentReference, DeletedTextRun, InsertedTextRun, Document, ExternalHyperlink, FootnoteReferenceRun, EndnoteReferenceRun, Footer, Header, HeadingLevel, HorizontalPositionAlign, HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType, TextWrappingSide, ImageRun, LevelFormat,
   PageNumber, PageOrientation, Packer, Paragraph, TabStopType, ShadingType, Table, TableCell, TableRow, TextRun, UnderlineType, WidthType,
 } from 'docx';
 import { PageSetup, defaultPage, contentCm, cmToTwip } from './page';
@@ -65,6 +65,8 @@ function runOpts(node: PMNode, extra: Record<string, any> = {}) {
 
 let FN: Record<number, { children: Paragraph[] }> = {};
 let FN_N = 0;
+let EN: Record<number, { children: Paragraph[] }> = {};
+let EN_N = 0;
 let CHG_N = 1000;
 let CM: { id: number; author: string; date: Date; children: Paragraph[] }[] = [];
 let CM_IDS = new Map<string, number>();
@@ -135,6 +137,10 @@ function inline(nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | Ima
           else out.push(new TextRun(opts as any));
         }
       });
+    } else if (n.type === 'footnote' && n.attrs?.kind === 'end') {
+      const id = ++EN_N;
+      EN[id] = { children: [new Paragraph({ children: [new TextRun({ text: String(n.attrs?.text ?? ''), size: 20 })] })] };
+      out.push(new EndnoteReferenceRun(id) as any);
     } else if (n.type === 'footnote') {
       const id = ++FN_N;
       FN[id] = { children: [new Paragraph({ children: [new TextRun({ text: String(n.attrs?.text ?? ''), size: 20 })] })] };
@@ -325,7 +331,7 @@ function hfParagraph(text: string, withNum: boolean, numRight: boolean, width: n
 
 export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = defaultPage()): Document {
   CONTENT_WIDTH_DXA = cmToTwip(contentCm(page));
-  FN = {}; FN_N = 0; CM = []; CM_IDS = new Map();
+  FN = {}; FN_N = 0; EN = {}; EN_N = 0; CM = []; CM_IDS = new Map();
   json = expandToc(json);
   MARKS = []; BM = bookmarkEdges(json);
   const ctx: Ctx = { olCount: 0, numbering: [], inQuote: false };
@@ -368,6 +374,7 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
     ...(page.diffEven ? { evenAndOddHeaderAndFooters: true } : {}),
     title,
     ...(() => { return Object.keys(FN).length ? { footnotes: FN } : {}; })(),
+    ...(() => { return Object.keys(EN).length ? { endnotes: EN } : {}; })(),
     ...(CM.length ? { comments: { children: CM } } : {}),
     numbering: { config: [bullets, ...ctx.numbering] },
     styles: {
