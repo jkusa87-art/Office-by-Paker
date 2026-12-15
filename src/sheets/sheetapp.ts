@@ -6,6 +6,7 @@ import { Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, ne
 import { Evaluator, adjustFormula, isErr, normalizeFormula, shiftFormula } from './formula';
 import { formatValue } from './format';
 import { esc } from '../io/util';
+import { showCtxMenu } from '../ctxpopup';
 import { PIVOT_LABEL, PivotFn, buildPivot } from './pivot';
 import { Sparkline, sparkSvg, ColorScale, scaleColor, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt } from './rules';
 import { dialog, download, printHtml, toast } from '../ui';
@@ -302,6 +303,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const sig = si + ':' + list.length + ':' + prefix()?.length + ':' + list.map((i) => `${i.r},${i.c},${i.dx},${i.dy},${i.w},${i.h},${i.src.length}`).join('|') + JSON.stringify(sheet().colW) + (offsKey);
     if (sig === imgSig) return; imgSig = sig;
     imageLayer.innerHTML = list.map((im) => `<img class="sheet-img" src="${im.src}" draggable="false" style="left:${colX(im.c) + im.dx}px;top:${HEAD_H + rowY(im.r) + im.dy}px;width:${im.w}px;height:${im.h}px">`).join('');
+    try { placeImgSel(); } catch { /* przed inicjalizacją */ }
   }
   const chartOf = (el: HTMLElement) => sheet().charts?.find((c) => c.id === el.closest<HTMLElement>('.chart-box')?.dataset.id);
   chartLayer.addEventListener('mousedown', (e) => {
@@ -404,6 +406,123 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     else if (e.key === 'Escape') { e.preventDefault(); editing = null; fx.value = rawOf(sel.ar, sel.ac); wrap.focus(); }
   });
 
+  // ---------- obrazy: zaznaczanie, przesuwanie, zmiana rozmiaru, usuwanie
+  type SImg = NonNullable<Sheet['images']>[number];
+  let selImg: SImg | null = null;
+  const imgBox = document.createElement('div'); imgBox.className = 'sheet-imgsel'; imgBox.hidden = true;
+  imgBox.innerHTML = '<i class="sih" data-d="se"></i><i class="sih" data-d="sw"></i><i class="sih" data-d="ne"></i><i class="sih" data-d="nw"></i>';
+  imageLayer.parentElement!.appendChild(imgBox);
+  const colAt = (x: number): number => { let c = 0, cx = ROWHEAD_W; while (c < MAX_COLS && cx + colW(c) <= x) { cx += colW(c); c++; } return c; };
+  const imgRect = (im: SImg) => ({ x: colX(im.c) + im.dx, y: HEAD_H + rowY(im.r) + im.dy, w: im.w, h: im.h });
+  function placeImgSel() {
+    if (!selImg || !(sheet().images ?? []).includes(selImg)) { selImg = null; imgBox.hidden = true; return; }
+    const b = imgRect(selImg);
+    imgBox.hidden = false; Object.assign(imgBox.style, { left: b.x + 'px', top: b.y + 'px', width: b.w + 'px', height: b.h + 'px' });
+  }
+  const origin = () => imageLayer.getBoundingClientRect();
+  const imgAt = (e: MouseEvent): SImg | null => {
+    const o = origin(), x = e.clientX - o.left, y = e.clientY - o.top;
+    const list = sheet().images ?? [];
+    for (let i = list.length - 1; i >= 0; i--) { const b = imgRect(list[i]); if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return list[i]; }
+    return null;
+  };
+  function commitImg(im: SImg, x: number, y: number, w: number, h: number) {
+    const c = colAt(Math.max(ROWHEAD_W, x)), r = rowAt(Math.max(0, y - HEAD_H));
+    change(() => { im.c = c; im.r = r; im.dx = Math.round(x - colX(c)); im.dy = Math.round(y - HEAD_H - rowY(r)); im.w = Math.round(w); im.h = Math.round(h); });
+    imgSig = ''; renderImages(); placeImgSel();
+  }
+  gridEl.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    const t = e.target as HTMLElement;
+    const hit = imgAt(e);
+    if (!hit) { if (selImg) { selImg = null; placeImgSel(); } return; }
+    e.preventDefault(); e.stopPropagation(); wrap.focus();
+    selImg = hit; placeImgSel();
+    const el = imageLayer.children[(sheet().images ?? []).indexOf(hit)] as HTMLElement | undefined;
+    const b0 = imgRect(hit), sx = e.clientX, sy = e.clientY, ratio = hit.h / hit.w;
+    let nb = { ...b0 };
+    const mv = (m: MouseEvent) => {
+      const dx = m.clientX - sx, dy = m.clientY - sy;
+      nb = { ...b0, x: b0.x + dx, y: b0.y + dy };
+      nb.x = Math.max(ROWHEAD_W, nb.x); nb.y = Math.max(HEAD_H, nb.y);
+      if (el) { el.style.left = nb.x + 'px'; el.style.top = nb.y + 'px'; }
+      Object.assign(imgBox.style, { left: nb.x + 'px', top: nb.y + 'px' });
+    };
+    const up = () => {
+      document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up);
+      if (nb.x !== b0.x || nb.y !== b0.y) commitImg(hit, nb.x, nb.y, nb.w, nb.h);
+    };
+    document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+    void t; void ratio;
+  }, true);
+  imgBox.addEventListener('mousedown', (e) => {
+    const h = (e.target as HTMLElement).closest<HTMLElement>('.sih'); const im = selImg;
+    if (!h || !im) return;
+    e.preventDefault(); e.stopPropagation();
+    const b0 = imgRect(im), sx = e.clientX, ratio = im.h / im.w, d = h.dataset.d!;
+    const el = imageLayer.children[(sheet().images ?? []).indexOf(im)] as HTMLElement | undefined;
+    let nb = { ...b0 };
+    const mv = (m: MouseEvent) => {
+      const dx = (m.clientX - sx) * (d.endsWith('e') ? 1 : -1);
+      const w = Math.max(24, b0.w + dx), hh = w * ratio;
+      nb = { x: d.endsWith('w') ? b0.x + b0.w - w : b0.x, y: d.startsWith('n') ? b0.y + b0.h - hh : b0.y, w, h: hh };
+      if (el) Object.assign(el.style, { left: nb.x + 'px', top: nb.y + 'px', width: nb.w + 'px', height: nb.h + 'px' });
+      Object.assign(imgBox.style, { left: nb.x + 'px', top: nb.y + 'px', width: nb.w + 'px', height: nb.h + 'px' });
+    };
+    const up = () => {
+      document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up);
+      if (nb.w !== b0.w) commitImg(im, nb.x, nb.y, nb.w, nb.h);
+    };
+    document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+  });
+  wrap.addEventListener('keydown', (e) => {
+    if (!selImg || editing) return;
+    const im = selImg;
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault(); e.stopImmediatePropagation();
+      change(() => { sheet().images = (sheet().images ?? []).filter((x) => x !== im); if (!sheet().images!.length) delete sheet().images; });
+      selImg = null; imgSig = ''; renderImages(); placeImgSel();
+    } else if (e.key === 'Escape') { e.stopImmediatePropagation(); selImg = null; placeImgSel(); }
+    else if (e.key.startsWith('Arrow')) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      const st = e.shiftKey ? 10 : 1, b = imgRect(im);
+      const nx = b.x + (e.key === 'ArrowLeft' ? -st : e.key === 'ArrowRight' ? st : 0), ny = b.y + (e.key === 'ArrowUp' ? -st : e.key === 'ArrowDown' ? st : 0);
+      commitImg(im, Math.max(ROWHEAD_W, nx), Math.max(HEAD_H, ny), b.w, b.h);
+    }
+  }, true);
+  gridEl.addEventListener('contextmenu', (e) => {
+    const im = imgAt(e); if (!im) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    selImg = im; placeImgSel(); wrap.focus();
+    const b = imgRect(im);
+    const scale = (f: number) => () => commitImg(im, b.x, b.y, b.w * f, b.h * f);
+    showCtxMenu(e.clientX, e.clientY, [
+      ['Rozmiar 50%', scale(0.5)], ['Rozmiar 100% (bieżący)', () => placeImgSel()], ['Rozmiar 150%', scale(1.5)], ['Rozmiar 200%', scale(2)],
+      ['Rozmiar oryginalny', () => { const i = new Image(); i.onload = () => commitImg(im, b.x, b.y, i.naturalWidth || b.w, i.naturalHeight || b.h); i.src = im.src; }],
+      '-',
+      ['Usuń obraz', () => { change(() => { sheet().images = (sheet().images ?? []).filter((x) => x !== im); if (!sheet().images!.length) delete sheet().images; }); selImg = null; imgSig = ''; renderImages(); placeImgSel(); }],
+    ]);
+  }, true);
+
+  function insertImage() {
+    if (sheet().protect) { toast(root, 'Arkusz jest chroniony.'); return; }
+    const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
+    inp.onchange = () => {
+      const f = inp.files?.[0]; if (!f) return;
+      const rd = new FileReader();
+      rd.onload = () => {
+        const src = String(rd.result), img = new Image();
+        img.onload = () => {
+          let w = img.naturalWidth || 200, h = img.naturalHeight || 100; if (w > 400) { h = Math.round(h * 400 / w); w = 400; }
+          change(() => { (sheet().images ??= []).push({ src, r: sel.ar, c: sel.ac, dx: 0, dy: 0, w, h }); });
+          imgSig = ''; renderImages(); selImg = sheet().images![sheet().images!.length - 1]; placeImgSel();
+        };
+        img.src = src;
+      };
+      rd.readAsDataURL(f);
+    };
+    inp.click();
+  }
   // ---------- mysz
   let dragging = false;
   gridEl.addEventListener('mousedown', (e) => {
@@ -422,6 +541,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       e.preventDefault();
       wrap.focus();
       if (e.shiftKey) { sel.fr = r; sel.fc = c; render(); } else { sel = { ar: r, ac: c, fr: r, fc: c }; render(); }
+      // render() odbudowuje komórki, więc zdarzenie dblclick nie trafia w <td> – podwójne kliknięcie łapiemy tu
+      if (e.detail === 2 && !e.shiftKey) { startEdit(r, c); return; }
       dragging = true;
       return;
     }
@@ -431,9 +552,11 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if (rh) { const r = Number(rh.dataset.rh); sel = e.shiftKey ? { ...sel, fr: r, fc: dims().cols - 1 } : { ar: r, ac: 0, fr: r, fc: dims().cols - 1 }; render(); return; }
     if (t.closest('[data-all]')) { sel = { ar: 0, ac: 0, fr: dims().rows - 1, fc: dims().cols - 1 }; render(); }
   });
-  gridEl.addEventListener('mouseover', (e) => {
+  // zaznaczanie przeciąganiem: pozycję komórki ustalamy z punktu pod kursorem (render odbudowuje <td>)
+  document.addEventListener('mousemove', (e) => {
     if (!dragging) return;
-    const td = (e.target as HTMLElement).closest<HTMLElement>('td.c');
+    if (e.buttons === 0) { dragging = false; return; }
+    const td = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('td.c');
     if (td) { const r = Number(td.dataset.r), c = Number(td.dataset.c); if (r !== sel.fr || c !== sel.fc) { sel.fr = r; sel.fc = c; render(); } }
   });
   const stopDrag = () => { dragging = false; };
@@ -1079,7 +1202,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     ['Wstaw', [
       item('Wiersz powyżej', press('addrow')), item('Kolumna z lewej', press('addcol')), item('Nowy arkusz', press('addsheet')), '-',
       item('Wykres kolumnowy', chartType('column')), item('Wykres liniowy', chartType('line')), item('Wykres kołowy', chartType('pie')), item('Wykres słupkowy (poziomy)', chartType('bar')), item('Wykres warstwowy', chartType('area')), item('Wykres punktowy (XY)', chartType('scatter')), '-',
-      item('Tabela przestawna…', () => pivotDialog()), item('Notatka…', () => noteDialog()), item('Autosuma', press('sum')),
+      item('Obraz…', () => insertImage()), item('Tabela przestawna…', () => pivotDialog()), item('Notatka…', () => noteDialog()), item('Autosuma', press('sum')),
     ]],
     ['Format', [
       item('Komórki…', () => formatDialog()), '-', item('Pogrubienie', press('bold'), 'Ctrl+B'), item('Pochylenie', press('italic'), 'Ctrl+I'), item('Podkreślenie', press('underline'), 'Ctrl+U'), '-',
