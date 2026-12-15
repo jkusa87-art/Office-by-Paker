@@ -10,6 +10,7 @@ import { mdToHtml } from '../ai/core';
 import { mountFindBar } from '../findbar';
 import { mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { mountContextMenu } from './ctxmenu';
+import { mountImageResize } from './imgresize';
 import { insertPageBreak, setColumns } from './nodes';
 import { mergeDocument, previewMeta, readData, type MergeData } from './mailmerge';
 import { TITLE_PAGES, insertTitlePage } from './titlepage';
@@ -666,6 +667,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     if (!tpl || (dirty && !confirm('Są niezapisane zmiany. Utworzyć dokument z szablonu?'))) return;
     page = defaultPage(); applyPage(); setHtml(tpl.html); title.value = tpl.name; dirty = false;
   });
+  mountImageResize(editor, () => PAGE_PX);
   mountContextMenu(editor, { root, pageW: PAGE_PX, paste, press: (id) => press(id === 'caption' ? 'cap' : id)(), addComment });
   mountMenuBar(root.querySelector('.toolbar')!, [
     ['Plik', [
