@@ -107,6 +107,8 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   // wykresy nowego typu (cx) odwołują się do ukrytych nazw _xlchart.* ze skoroszytu
   const chartNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: d.textContent ?? '' })).filter((d) => d.name.startsWith('_xlchart.'));
   if (chartNames.length) wb.chartNames = chartNames;
+  const userNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).filter((d) => !d.getAttribute('hidden') && !d.hasAttribute('localSheetId')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: (d.textContent ?? '').trim() })).filter((d) => d.name && !d.name.startsWith('_') && /^((?:'[^']+'|[\p{L}_][\p{L}\p{N}_ .]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(d.ref));
+  if (userNames.length) wb.names = userNames;
   for (const sEl of Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'sheet'))) {
     const name = sEl.getAttribute('name') ?? `Arkusz${wb.sheets.length + 1}`;
     const rid = sEl.getAttributeNS(R_NS, 'id') ?? sEl.getAttribute('r:id') ?? '';
@@ -120,8 +122,9 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     const doc = parse(xml);
     for (const col of Array.from(doc.getElementsByTagNameNS(S_NS, 'col'))) {
       const w = parseFloat(col.getAttribute('width') ?? '');
-      if (!w) continue;
       const min = parseInt(col.getAttribute('min') ?? '1', 10), max = Math.min(parseInt(col.getAttribute('max') ?? '1', 10), 200);
+      if (col.getAttribute('hidden') === '1' || col.getAttribute('hidden') === 'true') for (let c = min; c <= max; c++) (sh.hiddenCols ??= {})[c - 1] = true;
+      if (!w) continue;
       for (let c = min; c <= max; c++) sh.colW[c - 1] = Math.round(w * 7 + 5);
     }
     for (const row of Array.from(doc.getElementsByTagNameNS(S_NS, 'row'))) {
@@ -301,7 +304,8 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
       const rowAttr = (sh.rowH?.[r] ? ` ht="${((sh.rowH[r] * 72) / 96).toFixed(2)}" customHeight="1"` : '') + (sh.hidden?.[r] ? ' hidden="1"' : '');
       return `<row r="${r + 1}"${rowAttr}>${cells.join('')}</row>`;
     });
-    const cols = Object.entries(sh.colW).map(([c, w]) => `<col min="${+c + 1}" max="${+c + 1}" width="${((w - 5) / 7).toFixed(2)}" customWidth="1"/>`).join('');
+    const colIdx = [...new Set([...Object.keys(sh.colW), ...Object.keys(sh.hiddenCols ?? {})].map(Number))].sort((a, b) => a - b);
+    const cols = colIdx.map((c) => `<col min="${c + 1}" max="${c + 1}" width="${(((sh.colW[c] ?? 96) - 5) / 7).toFixed(2)}" customWidth="1"${sh.hiddenCols?.[c] ? ' hidden="1"' : ''}/>`).join('');
     const merges = sh.merges.map((m: Merge) => `<mergeCell ref="${addr(m.r1, m.c1)}:${addr(m.r2, m.c2)}"/>`).join('');
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="${S_NS}" xmlns:r="${R_NS}">` +
       `<sheetViews><sheetView workbookViewId="0"${si === 0 ? ' tabSelected="1"' : ''}>${sh.freeze && (sh.freeze.rows || sh.freeze.cols) ? `<pane${sh.freeze.cols ? ` xSplit="${sh.freeze.cols}"` : ''}${sh.freeze.rows ? ` ySplit="${sh.freeze.rows}"` : ''} topLeftCell="${addr(sh.freeze.rows, sh.freeze.cols)}" activePane="${sh.freeze.rows && sh.freeze.cols ? 'bottomRight' : sh.freeze.rows ? 'bottomLeft' : 'topRight'}" state="frozen"/>` : ''}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>` +
@@ -317,7 +321,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
     `<cellXfs count="${xfs.length}">${xfs.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>${rules.dxfs}</styleSheet>`;
   const sstXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><sst xmlns="${S_NS}" count="${sst.length}" uniqueCount="${sst.length}">${sst.map((s) => `<si><t xml:space="preserve">${esc(s)}</t></si>`).join('')}</sst>`;
   const safeName = (n: string) => esc(n.replace(/[\\/?*[\]:]/g, '_').slice(0, 31));
-  const wbXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="${S_NS}" xmlns:r="${R_NS}"><bookViews><workbookView/></bookViews><sheets>${wb.sheets.map((s, i) => `<sheet name="${safeName(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>${wb.chartNames?.length ? `<definedNames>${wb.chartNames.map((d) => `<definedName name="${esc(d.name)}" hidden="1">${renameRefs(`<f>${esc(d.ref)}</f>`, renames).slice(3, -4)}</definedName>`).join('')}</definedNames>` : ''}</workbook>`;
+  const wbXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="${S_NS}" xmlns:r="${R_NS}"><bookViews><workbookView/></bookViews><sheets>${wb.sheets.map((s, i) => `<sheet name="${safeName(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>${wb.chartNames?.length || wb.names?.length ? `<definedNames>${(wb.names ?? []).map((d) => `<definedName name="${esc(d.name)}">${esc(d.ref)}</definedName>`).join('')}${(wb.chartNames ?? []).map((d) => `<definedName name="${esc(d.name)}" hidden="1">${renameRefs(`<f>${esc(d.ref)}</f>`, renames).slice(3, -4)}</definedName>`).join('')}</definedNames>` : ''}</workbook>`;
   const n = wb.sheets.length;
   const wbRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
     wb.sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${R_NS}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('') +

@@ -21,11 +21,12 @@ export interface Sheet {
   freeze?: { rows: number; cols: number };
   rowH?: Record<number, number>;   // wysokości wierszy w px (domyślnie 24)
   hidden?: Record<number, true>;   // ukryte wiersze (np. po filtrowaniu)
+  hiddenCols?: Record<number, true>; // ukryte kolumny
   cf?: import('./rules').CondRule[];      // formatowanie warunkowe
   dv?: import('./rules').Validation[];    // sprawdzanie poprawności danych
   images?: SheetImage[];           // obrazy zakotwiczone w komórce (px)
 }
-export interface Workbook { sheets: Sheet[]; chartNames?: { name: string; ref: string }[] }
+export interface Workbook { sheets: Sheet[]; chartNames?: { name: string; ref: string }[]; names?: { name: string; ref: string }[] }
 
 export const key = (r: number, c: number) => `${r},${c}`;
 export const newSheet = (name: string): Sheet => ({ name, cells: {}, colW: {}, merges: [] });
