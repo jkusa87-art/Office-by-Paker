@@ -1,12 +1,31 @@
 // Model prezentacji. Współrzędne w punktach (1 pt = 12700 EMU); slajd 16:9 to 960 x 540.
 export interface Run { t: string; b?: boolean; i?: boolean; u?: boolean; color?: string; size?: number; font?: string }
 export interface Para { runs: Run[]; align?: 'left' | 'center' | 'right' | 'justify'; bullet?: boolean }
-export type ElType = 'text' | 'rect' | 'ellipse' | 'roundRect' | 'image' | 'triangle' | 'diamond' | 'rightArrow' | 'line' | 'arrow';
+export type ElType = 'text' | 'rect' | 'ellipse' | 'roundRect' | 'image' | 'triangle' | 'diamond' | 'rightArrow' | 'line' | 'arrow' | 'table';
 export const isLine = (t: ElType) => t === 'line' || t === 'arrow';
 export interface El {
   id: string; type: ElType; x: number; y: number; w: number; h: number;
   paras?: Para[]; fill?: string; line?: string; lineW?: number; anchor?: 'top' | 'middle' | 'bottom';
   img?: string; alt?: string; fh?: boolean; fv?: boolean;
+  /** tabela: tekst komórek, względne szerokości kolumn (suma 1), rozmiar czcionki, wiersz nagłówka */
+  cells?: string[][]; colW?: number[]; fs?: number; hdr?: boolean;
+}
+
+/** Nowa tabela rows×cols (pierwszy wiersz jako nagłówek). */
+export function makeTable(rows: number, cols: number, x = 180, y = 150, w = 600): El {
+  const cells = Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => (r === 0 ? `Kolumna ${c + 1}` : '')));
+  return { id: newId(), type: 'table', x, y, w, h: rows * 40, cells, colW: Array(cols).fill(1 / cols), fs: 18, hdr: true, fill: '#2b6cb0', line: '#999999', lineW: 1 };
+}
+
+/** Dodaje/usuwa wiersz lub kolumnę tabeli (na pozycji `at`, domyślnie na końcu). */
+export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol', at?: number) {
+  const c = el.cells; if (!c) return;
+  const rows = c.length, cols = c[0]?.length ?? 0;
+  const rh = el.h / Math.max(rows, 1);
+  if (op === 'addRow') { c.splice(at ?? rows, 0, Array(cols).fill('')); el.h = rh * c.length; }
+  else if (op === 'delRow' && rows > 1) { c.splice(at ?? rows - 1, 1); el.h = rh * c.length; }
+  else if (op === 'addCol') { const i = at ?? cols; c.forEach((r) => r.splice(i, 0, '')); el.colW = Array(cols + 1).fill(1 / (cols + 1)); }
+  else if (op === 'delCol' && cols > 1) { const i = at ?? cols - 1; c.forEach((r) => r.splice(i, 1)); el.colW = Array(cols - 1).fill(1 / (cols - 1)); }
 }
 export type Transition = 'fade' | 'push' | 'zoom';
 /** Sekcja: kolejne slajdy z tym samym `id`. */
