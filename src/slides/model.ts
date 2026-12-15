@@ -9,6 +9,8 @@ export interface El {
   img?: string; alt?: string; fh?: boolean; fv?: boolean;
   /** tabela: tekst komórek, względne szerokości kolumn (suma 1), rozmiar czcionki, wiersz nagłówka */
   cells?: string[][]; colW?: number[]; fs?: number; hdr?: boolean;
+  /** identyfikator grupy – obiekty o tym samym `grp` zaznaczają się i przesuwają razem */
+  grp?: string;
 }
 
 /** Nowa tabela rows×cols (pierwszy wiersz jako nagłówek). */
