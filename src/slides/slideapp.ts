@@ -382,6 +382,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
 
   function syncTools() {
     const e = selEl();
+    $('tblgrp').style.display = e?.type === 'table' ? '' : 'none';
     const r = e?.paras?.[0]?.runs[0];
     const on = (id: string, v: boolean) => $(id).classList.toggle('active', v);
     on('bold', !!r?.b); on('italic', !!r?.i); on('underline', !!r?.u);
