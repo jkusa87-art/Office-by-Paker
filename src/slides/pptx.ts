@@ -19,6 +19,37 @@ const THEME = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><a:theme x
   `<a:effectStyleLst>${'<a:effectStyle><a:effectLst/></a:effectStyle>'.repeat(3)}</a:effectStyleLst><a:bgFillStyleLst>${'<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>'.repeat(3)}</a:bgFillStyleLst></a:fmtScheme>` +
   `</a:themeElements></a:theme>`;
 
+/** Wykres PowerPointa (c:chart) -> dane wykresu prezentacji. */
+function parseChartXml(doc: Document): NonNullable<El['ch']> | null {
+  const C = 'http://schemas.openxmlformats.org/drawingml/2006/chart';
+  const plot = doc.getElementsByTagNameNS(C, 'plotArea')[0]; if (!plot) return null;
+  let kind: Element | null = null;
+  for (const c of Array.from(plot.children)) if (/(bar|line|pie|doughnut|area|scatter)Chart$/.test(c.localName) && !/3D$/.test(c.localName)) { kind = c; break; }
+  if (!kind) return null;
+  const nm = kind.localName.replace(/Chart$/, '');
+  const type: NonNullable<El['ch']>['type'] = nm === 'bar' ? (Array.from(kind.children).find((e) => e.localName === 'barDir')?.getAttribute('val') === 'bar' ? 'bar' : 'column') : nm === 'doughnut' ? 'pie' : (nm as 'line' | 'pie' | 'area' | 'scatter');
+  const pts = (el: Element | undefined): string[] => {
+    if (!el) return [];
+    const out: string[] = [];
+    for (const pt of Array.from(el.getElementsByTagNameNS(C, 'pt'))) { const i = parseInt(pt.getAttribute('idx') ?? '0', 10); out[i] = pt.getElementsByTagNameNS(C, 'v')[0]?.textContent ?? ''; }
+    return Array.from(out, (v) => v ?? '');
+  };
+  const first = (el: Element, n: string) => Array.from(el.children).find((e) => e.localName === n);
+  const sers = Array.from(kind.children).filter((e) => e.localName === 'ser');
+  if (!sers.length) return null;
+  const cats = pts(first(sers[0], nm === 'scatter' ? 'xVal' : 'cat'));
+  const series = sers.map((sr, i) => {
+    const name = first(sr, 'tx')?.getElementsByTagNameNS(C, 'v')[0]?.textContent ?? `Seria ${i + 1}`;
+    const vals = pts(first(sr, nm === 'scatter' ? 'yVal' : 'val')).map((v) => parseFloat(v) || 0);
+    return { name, vals };
+  });
+  const n = Math.max(cats.length, ...series.map((x) => x.vals.length));
+  for (let i = 0; i < n; i++) if (cats[i] === undefined) cats[i] = String(i + 1);
+  series.forEach((x) => { while (x.vals.length < n) x.vals.push(0); });
+  const title = Array.from(doc.getElementsByTagNameNS(C, 'chart')[0]?.children ?? []).find((e) => e.localName === 'title')?.textContent?.trim() ?? '';
+  return { type, title, cats, series };
+}
+
 /** Animacje wejścia (po kliknięciu) w kolejności obiektów; identyfikator kształtu = indeks + 2. */
 function timingXml(els: El[]): string {
   let id = 2; const nid = () => ++id;
@@ -360,11 +391,28 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     slide.bg = bgOf(sdoc) ?? bgOf(layoutDoc) ?? (ownMaster ? undefined : masterBg);
     if (white(slide.bg) && (!masterBg || white(masterBg))) slide.bg = undefined;
 
-    const parasOf = (tx: Element | null, defSize: number | undefined, bulletDefault: boolean, bold: boolean): Para[] => {
+    /** Domyślne wyrównanie symbolu zastępczego: układ -> wzorzec (lstStyle) -> style tekstu wzorca. */
+    const phAlgn = (type: string | null, idx: string | null, kind: 'title' | 'body' | 'other'): string | null => {
+      for (const doc of [layoutDoc, masterDoc]) {
+        if (!doc) continue;
+        for (const sp of Array.from(doc.getElementsByTagNameNS(P, 'sp'))) {
+          const ph = sp.getElementsByTagNameNS(P, 'ph')[0]; if (!ph) continue;
+          const t = ph.getAttribute('type'), i = ph.getAttribute('idx');
+          if ((idx && i === idx) || (!idx && type && t === type)) {
+            const al = kid(kid(kid(kid(sp, 'txBody'), 'lstStyle'), 'lvl1pPr'), 'x')?.getAttribute('algn') ?? kid(kid(kid(sp, 'txBody'), 'lstStyle'), 'lvl1pPr')?.getAttribute('algn');
+            if (al) return al;
+          }
+        }
+      }
+      const tag = kind === 'title' ? 'titleStyle' : kind === 'body' ? 'bodyStyle' : 'otherStyle';
+      const st = masterDoc?.getElementsByTagNameNS(P, tag)[0];
+      return kid(st ?? null, 'lvl1pPr')?.getAttribute('algn') ?? null;
+    };
+    const parasOf = (tx: Element | null, defSize: number | undefined, bulletDefault: boolean, bold: boolean, dAl: string | null = null): Para[] => {
       const out: Para[] = [];
       for (const p of kids(tx ?? document.createElement('x'), 'p')) {
         const pPr = kid(p, 'pPr');
-        const al = pPr?.getAttribute('algn');
+        const al = pPr?.getAttribute('algn') ?? dAl;
         const bullet = kid(pPr, 'buNone') ? false : kid(pPr, 'buChar') || kid(pPr, 'buAutoNum') ? true : bulletDefault;
         const dflt = kid(kid(kid(tx, 'lstStyle'), 'lvl1pPr'), 'defRPr');
         const runs: Run[] = [];
@@ -433,6 +481,13 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         }
         if (name === 'graphicFrame') { // tabela -> siatka prostokątów
           const tbl = node.getElementsByTagNameNS(A, 'tbl')[0];
+          if (!tbl) {
+            const crid = node.getElementsByTagName('c:chart')[0]?.getAttributeNS(R, 'id') ?? node.getElementsByTagName('c:chart')[0]?.getAttribute('r:id');
+            const ct = crid ? rels.get(crid)?.target : null;
+            const cx = ct ? await read(ct) : null;
+            const ch = cx ? parseChartXml(parse(cx)) : null;
+            if (ch) { els.push({ id: newId(), type: 'chart', ...pos, ch }); continue; }
+          }
           if (!tbl) { els.push({ id: newId(), type: 'rect', ...pos, fill: '#f1f1f1', line: '#bbbbbb', anchor: 'middle', paras: [{ runs: [{ t: '[Wykres lub obiekt – nieobsługiwany]', size: 14, color: '#777777' }], align: 'center' }] }); continue; }
           const cols = kids(kid(tbl, 'tblGrid') ?? tbl, 'gridCol').map((c) => parseInt(c.getAttribute('w') ?? '0', 10) / EMU * tf.sx);
           const rowsT = kids(tbl, 'tr');
@@ -468,7 +523,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const defSize = ph ? styleSize(kind) : styleSize('other') ?? 18;
         const bodyPr = kid(body, 'bodyPr');
         const anc = bodyPr?.getAttribute('anchor');
-        const paras = parasOf(body, defSize, kind === 'body' && phType !== 'subTitle', false);
+        const paras = parasOf(body, defSize, kind === 'body' && phType !== 'subTitle', false, ph ? phAlgn(phType, phIdx, kind) : null);
         const fillEl = kid(spPr, 'solidFill') ? colorOf(spPr) : undefined;
         const lnEl = kid(spPr, 'ln');
         const line = kid(lnEl, 'noFill') ? undefined : colorOf(lnEl);
