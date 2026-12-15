@@ -116,7 +116,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
 
   // ---------- zmiany z historią
   const snapshot = () => JSON.stringify(wb);
-  function change(fn: () => void) {
+  function change(fn: () => void, force = false) {
+    if (!force && sheet().protect) { toast(root, 'Arkusz jest chroniony. Wybierz Dane → Chroń / odblokuj arkusz.'); render(); return; }
     undoStack.push(snapshot());
     if (undoStack.length > 100) undoStack.shift();
     redoStack = [];
@@ -356,6 +357,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
 
   // ---------- edycja
   function startEdit(r: number, c: number, initialText?: string) {
+    if (sheet().protect) { toast(root, 'Arkusz jest chroniony. Wybierz Dane → Chroń / odblokuj arkusz.'); return; }
     editing = { r, c, orig: rawOf(r, c) };
     editor.value = initialText ?? editing.orig;
     placeEditor();
@@ -1050,7 +1052,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       item('Usuń wiersz', press('delrow')), item('Usuń kolumnę', press('delcol')), item('Usuń arkusz', press('delsheet'), '', { disabled: () => wb.sheets.length < 2 }),
     ]],
     ['Dane', [
-      item('Sortuj A → Z', press('sortasc')), item('Sortuj Z → A', press('sortdesc')), item('Filtruj wg wartości komórki', () => filterByCell()), item('Poprawność danych…', () => dvDialog()), item('Nazwane zakresy…', () => void namesDialog()),
+      item('Sortuj A → Z', press('sortasc')), item('Sortuj Z → A', press('sortdesc')), item('Filtruj wg wartości komórki', () => filterByCell()), item('Poprawność danych…', () => dvDialog()), item('Chroń / odblokuj arkusz', () => { change(() => { sheet().protect = !sheet().protect; }, true); toast(root, sheet().protect ? 'Arkusz chroniony przed edycją.' : 'Ochrona zdjęta.'); }), item('Nazwane zakresy…', () => void namesDialog()),
     ]],
     ['Pomoc', [
       item('Asystent AI…', press('ai')),
