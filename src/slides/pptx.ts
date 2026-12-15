@@ -19,6 +19,22 @@ const THEME = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><a:theme x
   `<a:effectStyleLst>${'<a:effectStyle><a:effectLst/></a:effectStyle>'.repeat(3)}</a:effectStyleLst><a:bgFillStyleLst>${'<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>'.repeat(3)}</a:bgFillStyleLst></a:fmtScheme>` +
   `</a:themeElements></a:theme>`;
 
+/** Animacje wejścia (po kliknięciu) w kolejności obiektów; identyfikator kształtu = indeks + 2. */
+function timingXml(els: El[]): string {
+  let id = 2; const nid = () => ++id;
+  const steps = els.map((el, i) => ({ el, spid: i + 2 })).filter((x) => x.el.anim).map(({ el, spid }) => {
+    const a = el.anim!;
+    const tgt = `<p:tgtEl><p:spTgt spid="${spid}"/></p:tgtEl>`;
+    const preset = a === 'appear' ? 1 : a === 'fade' ? 10 : 22;
+    const sub = a === 'wipe' ? 8 : 0;
+    const i1 = nid(), i2 = nid(), i3 = nid(), i4 = nid(), i5 = nid();
+    const set = `<p:set><p:cBhvr><p:cTn id="${i4}" dur="1" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst></p:cTn>${tgt}<p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="visible"/></p:to></p:set>`;
+    const eff = a === 'appear' ? '' : `<p:animEffect transition="in" filter="${a === 'fade' ? 'fade' : 'wipe(left)'}"><p:cBhvr><p:cTn id="${i5}" dur="500"/>${tgt}</p:cBhvr></p:animEffect>`;
+    return `<p:par><p:cTn id="${i1}" fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="${i2}" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="${i3}" presetID="${preset}" presetClass="entr" presetSubtype="${sub}" fill="hold" grpId="0" nodeType="clickEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>${set}${eff}</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>`;
+  });
+  if (!steps.length) return '';
+  return `<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst><p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst>${steps.join('')}</p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst><p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>`;
+}
 const EMPTY_TREE = `<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>`;
 
 const MASTER = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldMaster ${NSD}><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg>${EMPTY_TREE}</p:spTree></p:cSld>` +
@@ -123,7 +139,8 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
     const shapes = shapesOf(slide.els, rels, si + 1);
     const bg = bgXml(slide.bg);
     const trans = slide.transition ? `<p:transition spd="med">${slide.transition === 'fade' ? '<p:fade/>' : slide.transition === 'push' ? '<p:push dir="l"/>' : '<p:zoom dir="in"/>'}</p:transition>` : '';
-    zip.file(`ppt/slides/slide${si + 1}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ${NSD}${slide.hideMaster ? ' showMasterSp="0"' : ''}><p:cSld>${bg}${EMPTY_TREE}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>${trans}</p:sld>`);
+    const timing = timingXml(slide.els);
+    zip.file(`ppt/slides/slide${si + 1}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ${NSD}${slide.hideMaster ? ' showMasterSp="0"' : ''}><p:cSld>${bg}${EMPTY_TREE}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>${trans}${timing}</p:sld>`);
     if (slide.notes?.trim()) {
       const nn = ++notesCount;
       rels.push(`<Relationship Id="rIdN1" Type="${R}/notesSlide" Target="../notesSlides/notesSlide${nn}.xml"/>`);
@@ -375,6 +392,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
 
     type Tf = { ox: number; oy: number; sx: number; sy: number };
     /** `master` – czytamy wzorzec: bez symboli zastępczych. */
+    let curSpid = '';
     const walk = async (tree: Element, tf: Tf, els: El[], rels: Map<string, { target: string; type: string }>, master = false) => {
       for (const node of kids(tree)) {
         const name = node.localName;
@@ -389,6 +407,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           continue;
         }
         if (name === 'cxnSp') {
+          curSpid = kid(kid(node, 'nvCxnSpPr'), 'cNvPr')?.getAttribute('id') ?? '';
           const spc = kid(node, 'spPr'); const xc = xfOf(kid(spc, 'xfrm')); if (!xc) continue;
           const lnc = kid(spc, 'ln'); const arrow = !!lnc && (['tailEnd', 'headEnd'] as const).some((t) => { const e = kid(lnc, t); return e && e.getAttribute('type') && e.getAttribute('type') !== 'none'; });
           els.push({ id: newId(), type: arrow ? 'arrow' : 'line', x: tf.ox + xc.x * tf.sx, y: tf.oy + xc.y * tf.sy, w: xc.w * tf.sx, h: xc.h * tf.sy, line: colorOf(lnc) ?? '#333333', lineW: lnc?.getAttribute('w') ? parseInt(lnc.getAttribute('w')!, 10) / EMU : 1, fh: xc.fh || undefined, fv: xc.fv || undefined });
@@ -396,6 +415,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         }
         if (name !== 'sp' && name !== 'pic' && name !== 'graphicFrame') continue;
         const nv = kid(node, name === 'sp' ? 'nvSpPr' : name === 'pic' ? 'nvPicPr' : 'nvGraphicFramePr');
+        curSpid = kid(nv, 'cNvPr')?.getAttribute('id') ?? '';
         const ph = kid(kid(nv, 'nvPr'), 'ph');
         const phType = ph?.getAttribute('type') ?? null, phIdx = ph?.getAttribute('idx') ?? null;
         const spPr = name === 'graphicFrame' ? null : kid(node, 'spPr');
@@ -461,7 +481,18 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       }
     };
     const tree = sdoc.getElementsByTagNameNS(P, 'spTree')[0];
+    const spOf = new Map<string, El>();
+    const push0 = slide.els.push.bind(slide.els);
+    slide.els.push = (...x: El[]) => { for (const e of x) if (curSpid && !spOf.has(curSpid)) spOf.set(curSpid, e); return push0(...x); };
     if (tree) await walk(tree, { ox: 0, oy: 0, sx: 1, sy: 1 }, slide.els, srels);
+    slide.els.push = push0;
+    for (const ctn of Array.from(sdoc.getElementsByTagNameNS(P, 'cTn'))) {
+      if (ctn.getAttribute('presetClass') !== 'entr') continue;
+      const spid = ctn.getElementsByTagNameNS(P, 'spTgt')[0]?.getAttribute('spid');
+      const el = spid ? spOf.get(spid) : undefined; if (!el) continue;
+      const pid = ctn.getAttribute('presetID');
+      el.anim = pid === '1' ? 'appear' : pid === '22' ? 'wipe' : 'fade';
+    }
     if (firstMaster) {
       const master: Slide = { els: [] };
       if (masterBg && !white(masterBg)) master.bg = masterBg;

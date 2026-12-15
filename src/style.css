@@ -305,3 +305,7 @@ table.keys td { padding:3px 14px 3px 0; }
 .eq-n { border-bottom:1px solid currentColor; padding:0 3px; line-height:1.15; }
 .eq-d { padding:0 3px; line-height:1.15; }
 .eq-r { display:inline-flex; align-items:stretch; } .eq-rc { border-top:1px solid currentColor; padding:0 2px; margin-left:1px; }
+
+@keyframes anFade { from { opacity:0 } to { opacity:1 } }
+@keyframes anWipe { from { clip-path:inset(0 100% 0 0) } to { clip-path:inset(0 0 0 0) } }
+.an-fade { animation:anFade .5s ease; } .an-wipe { animation:anWipe .5s ease; }
