@@ -278,6 +278,8 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       const CE = 'urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0';
       for (const rg of (cfs.getAttributeNS(CE, 'target-range-address') ?? '').split(/\s+/)) {
         const g = parseOdsRange(rg); if (!g) continue;
+        const entries = Array.from(cfs.getElementsByTagNameNS(CE, 'color-scale-entry')).map((e) => e.getAttributeNS(CE, 'color') ?? '').filter((c) => /^#[0-9a-f]{6}$/i.test(c)).map((c) => c.toLowerCase());
+        if (entries.length === 2 || entries.length === 3) (sh.scales ??= []).push({ ...g, colors: entries });
         for (const cd of Array.from(cfs.getElementsByTagNameNS(CE, 'condition'))) {
           const rule = condFromOds(cd.getAttributeNS(CE, 'value') ?? ''); if (!rule) continue;
           const st = cellStyles.get(cd.getAttributeNS(CE, 'apply-style-name') ?? '') ?? {};
@@ -537,9 +539,13 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       flushGap();
       x += '</table:table-row>';
     }
-    if (sh.cf?.length) {
+    if (sh.cf?.length || sh.scales?.length) {
       x += '<calcext:conditional-formats>';
-      for (const g of sh.cf) {
+      for (const g of sh.scales ?? []) {
+        const types = g.colors.length === 3 ? ['minimum', 'percentile', 'maximum'] : ['minimum', 'maximum'];
+        x += `<calcext:conditional-format calcext:target-range-address="${sq}.${addr(g.r1, g.c1)}:${sq}.${addr(g.r2, g.c2)}"><calcext:color-scale>${g.colors.map((c, i) => `<calcext:color-scale-entry calcext:value="${types[i] === 'percentile' ? 50 : 0}" calcext:type="${types[i]}" calcext:color="${c}"/>`).join('')}</calcext:color-scale></calcext:conditional-format>`;
+      }
+      for (const g of sh.cf ?? []) {
         const sn = `ConditionalStyle_${condStyleXml.length + 1}`;
         condStyleXml.push(`<style:style style:name="${sn}" style:family="table-cell" style:parent-style-name="Default"><style:text-properties${g.b ? ' fo:font-weight="bold"' : ''}${g.color ? ` fo:color="${g.color}"` : ''}/>${g.bg ? `<style:table-cell-properties fo:background-color="${g.bg}"/>` : ''}</style:style>`);
         x += `<calcext:conditional-format calcext:target-range-address="${sq}.${addr(g.r1, g.c1)}:${sq}.${addr(g.r2, g.c2)}"><calcext:condition calcext:apply-style-name="${sn}" calcext:value="${esc(condToOds(g))}" calcext:base-cell-address="${sq}.${addr(g.r1, g.c1)}"/></calcext:conditional-format>`;
