@@ -220,7 +220,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       <button class="tb txt" id="sl-up" title="Przesuń slajd w górę">▲</button><button class="tb txt" id="sl-down" title="Przesuń slajd w dół">▼</button>
       <button class="tb txt" id="master" title="Slajd wzorcowy: tło i obiekty widoczne na wszystkich slajdach">▦ Wzorzec</button>
       <label class="tb colorbtn" title="Tło slajdu">▭<input type="color" id="bg" value="#ffffff"></label>
-      <select id="trans" title="Przejście do tego slajdu w pokazie"><option value="">Przejście: brak</option><option value="fade">Zanikanie</option><option value="push">Przesunięcie</option><option value="zoom">Powiększenie</option></select><button class="tb txt" id="trans-all" title="Zastosuj to przejście do wszystkich slajdów">wszystkie</button><span class="sep"></span>
+      <select id="trans" title="Przejście do tego slajdu w pokazie"><option value="">Przejście: brak</option><option value="fade">Zanikanie</option><option value="push">Przesunięcie</option><option value="zoom">Powiększenie</option></select><button class="tb txt" id="trans-all" title="Zastosuj to przejście do wszystkich slajdów">wszystkie</button><select id="anim" title="Animacja wejścia zaznaczonego obiektu (pojawia się po kliknięciu w pokazie, w kolejności obiektów)"><option value="">Animacja: brak</option><option value="appear">Pojawienie</option><option value="fade">Zanikanie</option><option value="wipe">Wsuwanie z lewej</option></select><span class="sep"></span>
       <button class="tb txt" id="add-text" title="Pole tekstowe">T pole</button>
       <button class="tb" id="add-rect" title="Prostokąt">▭</button><button class="tb" id="add-round" title="Zaokrąglony prostokąt">▢</button><button class="tb" id="add-ellipse" title="Elipsa">◯</button><button class="tb" id="add-tri" title="Trójkąt">△</button><button class="tb" id="add-dia" title="Romb">◇</button><button class="tb" id="add-rarr" title="Strzałka blokowa">⇨</button><button class="tb" id="add-line" title="Linia">╱</button><button class="tb" id="add-arrow" title="Strzałka">↗</button><button class="tb txt" id="flip" title="Odwróć linię/kształt w pionie">⇅</button>
       <button class="tb txt" id="add-img" title="Wstaw obraz">🖼 obraz</button><span class="sep"></span>
@@ -382,6 +382,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
 
   function syncTools() {
     const e = selEl();
+    $<HTMLSelectElement>('anim').value = e?.anim ?? ''; ($('anim') as HTMLSelectElement).disabled = !e;
     $('tblgrp').style.display = e?.type === 'table' ? '' : 'none';
     const r = e?.paras?.[0]?.runs[0];
     const on = (id: string, v: boolean) => $(id).classList.toggle('active', v);
@@ -723,6 +724,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   notesEl.addEventListener('blur', () => { if (notesBefore) commit(notesBefore); notesBefore = ''; });
   notesEl.addEventListener('keydown', (e) => e.stopPropagation());
   transEl.addEventListener('change', () => { const v = (transEl.value || undefined) as Slide['transition']; act(() => { slide().transition = v; }); });
+  $('anim').addEventListener('change', () => { const v = ($('anim') as HTMLSelectElement).value as El['anim'] || undefined; act(() => { for (const e of selEls()) { if (v) e.anim = v; else delete e.anim; } }); });
   $('trans-all').addEventListener('click', () => { const v = (transEl.value || undefined) as Slide['transition']; act(() => { deck.slides.forEach((s) => { s.transition = v; }); }); toast(root, v ? 'Przejście zastosowane do wszystkich slajdów' : 'Usunięto przejścia ze wszystkich slajdów'); });
   syncMetaFn = syncMeta; syncMeta();
 
@@ -744,7 +746,17 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     } else show.append(box);
     document.body.appendChild(show);
     let first = true;
-    const draw = () => {
+    let step = 0; // ile animowanych obiektów już się pojawiło na bieżącym slajdzie
+    const animEls = () => deck.slides[i].els.filter((e) => e.anim);
+    const applyAnim = (animate: boolean) => {
+      animEls().forEach((e, k) => {
+        const d = box.querySelector<HTMLElement>(`[data-id="${e.id}"]`); if (!d) return;
+        if (k >= step) { d.style.visibility = 'hidden'; return; }
+        if (animate && k === step - 1 && e.anim !== 'appear') { d.classList.add('an-' + e.anim); }
+      });
+    };
+    const draw = (fromPrev = false) => {
+      step = fromPrev ? animEls().length : 0;
       if (presenter && mainEl) {
         const k = Math.min(mainEl.clientWidth / deck.w, mainEl.clientHeight / deck.h) * 0.96;
         box.style.transform = `translate(-50%,-50%) scale(${k})`;
@@ -762,10 +774,17 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       box.classList.remove('tr-fade', 'tr-push', 'tr-zoom'); void box.offsetWidth;
       if (tr && !first) box.classList.add('tr-' + tr);
       first = false;
+      applyAnim(false);
     };
-    const close = () => { clearInterval(timer); document.removeEventListener('keydown', key, true); window.removeEventListener('resize', draw); show?.remove(); show = null; if (document.fullscreenElement) document.exitFullscreen().catch(() => 0); cur = i; render(); };
-    const next = () => { if (i < deck.slides.length - 1) { i++; draw(); } else close(); };
-    const prev = () => { if (i > 0) { i--; draw(); } };
+    const close = () => { clearInterval(timer); document.removeEventListener('keydown', key, true); window.removeEventListener('resize', resizeH); show?.remove(); show = null; if (document.fullscreenElement) document.exitFullscreen().catch(() => 0); cur = i; render(); };
+    const next = () => {
+      if (step < animEls().length) { step++; paintSlide(box, deck, deck.slides[i]); applyAnim(true); return; }
+      if (i < deck.slides.length - 1) { i++; draw(); } else close();
+    };
+    const prev = () => {
+      if (step > 0 && animEls().length) { step--; paintSlide(box, deck, deck.slides[i]); applyAnim(false); return; }
+      if (i > 0) { i--; draw(true); }
+    };
     const key = (e: KeyboardEvent) => {
       e.preventDefault(); e.stopPropagation();
       if (e.key === 'Escape') close();
@@ -774,7 +793,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       else if (e.key === 'Home') { i = 0; draw(); } else if (e.key === 'End') { i = deck.slides.length - 1; draw(); }
     };
     document.addEventListener('keydown', key, true);
-    window.addEventListener('resize', draw);
+    const resizeH = () => { const st = step; draw(); step = st; paintSlide(box, deck, deck.slides[i]); applyAnim(false); };
+    window.addEventListener('resize', resizeH);
     show.addEventListener('click', (e) => { if (e.clientX < innerWidth / 4) prev(); else next(); });
     show.requestFullscreen?.().catch(() => 0);
     draw();
