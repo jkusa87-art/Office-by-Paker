@@ -25,6 +25,7 @@ export interface Sheet {
   cf?: import('./rules').CondRule[];      // formatowanie warunkowe
   scales?: import('./rules').ColorScale[]; // skale kolorów (formatowanie warunkowe)
   dv?: import('./rules').Validation[];    // sprawdzanie poprawności danych
+  protect?: boolean;               // ochrona arkusza (blokada edycji)
   images?: SheetImage[];           // obrazy zakotwiczone w komórce (px)
 }
 export interface Workbook { sheets: Sheet[]; chartNames?: { name: string; ref: string }[]; names?: { name: string; ref: string }[] }
