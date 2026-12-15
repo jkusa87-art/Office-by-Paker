@@ -309,3 +309,9 @@ table.keys td { padding:3px 14px 3px 0; }
 @keyframes anFade { from { opacity:0 } to { opacity:1 } }
 @keyframes anWipe { from { clip-path:inset(0 100% 0 0) } to { clip-path:inset(0 0 0 0) } }
 .an-fade { animation:anFade .5s ease; } .an-wipe { animation:anWipe .5s ease; }
+
+.pgmarks { position:absolute; left:0; right:0; top:0; height:0; pointer-events:none; z-index:0; }
+.pgm { position:absolute; left:0; right:0; border-top:1px dashed #b8c4d4; }
+.pgm span { position:absolute; right:6px; top:2px; font-size:9px; color:#9aa8bb; }
+.writer.draft .pgmarks { display:none; }
+@media print { .pgmarks { display:none !important; } }
