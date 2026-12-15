@@ -31,6 +31,7 @@ export function buildRequest(s: AiSettings, system: string, msgs: Msg[]): { url:
   return { url: `${base}/chat/completions`, headers, body: { model: s.model, messages: [{ role: 'system', content: system }, ...msgs.map((m) => ({ role: m.role, content: m.text }))] } };
 }
 
+export const loadAiSettings = (): AiSettings => { try { return { ...defaultSettings(), ...JSON.parse(localStorage.getItem('obp.ai.v1') ?? '{}') }; } catch { return defaultSettings(); } };
 export interface ImgIn { mime: string; b64: string }
 /** Jak ask(), ale z obrazami dołączonymi do ostatniej wiadomości użytkownika (zdjęcie/skan pisma). */
 export async function askVision(s: AiSettings, system: string, text: string, imgs: ImgIn[], signal?: AbortSignal): Promise<string> {

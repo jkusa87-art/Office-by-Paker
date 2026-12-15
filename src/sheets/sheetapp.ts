@@ -13,7 +13,7 @@ import { dialog, download, printHtml, toast } from '../ui';
 import { mountAiPanel } from '../ai/panel';
 import { ChartDef, ChartType, chartSvg, readChartData } from './chart';
 import { mountFindBar, makeRegex, expandRepl, type FindOpts } from '../findbar';
-import { extractFormula, extractTable } from '../ai/core';
+import { extractFormula, extractTable, askVision, loadAiSettings } from '../ai/core';
 
 type Fmt = 'xlsx' | 'ods' | 'csv' | 'pdf';
 const DRAFT_KEY = 'obp.sheets.draft.v1';
@@ -582,6 +582,62 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         setCell(sheet(), r, c, nc);
       }
     }
+  }
+
+  // ---------- czyszczenie danych i zdjęcie tabeli
+  function removeDuplicates() {
+    const { r1, r2, c1, c2 } = range();
+    if (r1 === r2) { toast(root, 'Zaznacz zakres z kilkoma wierszami (razem z kolumnami, po których porównujemy).'); return; }
+    const seen = new Set<string>(); const keep: Record<number, Cell | undefined>[] = []; let removed = 0;
+    for (let r = r1; r <= r2; r++) {
+      const row: Record<number, Cell | undefined> = {}; const kk: string[] = [];
+      for (let c = c1; c <= c2; c++) { const cell = getCell(sheet(), r, c); row[c] = cell; kk.push(String(rawOf(r, c)).trim().toLowerCase()); }
+      const k = kk.join('\u0001'); if (kk.every((x) => x === '')) { keep.push(row); continue; }
+      if (seen.has(k)) { removed++; continue; } seen.add(k); keep.push(row);
+    }
+    if (!removed) { toast(root, 'Nie znaleziono duplikatów.'); return; }
+    change(() => {
+      for (let i = 0; i < r2 - r1 + 1; i++) for (let c = c1; c <= c2; c++) setCell(sheet(), r1 + i, c, i < keep.length ? keep[i][c] : undefined);
+    });
+    toast(root, `Usunięto duplikatów: ${removed}.`);
+  }
+  async function cleanText() {
+    const r = await dialog(root, 'Oczyść tekst w zaznaczeniu', [{ label: 'Wielkość liter', value: 'bez zmian', options: ['bez zmian', 'WIELKIE', 'małe', 'Każde Słowo Wielką'] }, { label: 'Usuń zbędne spacje (początek, koniec, podwójne)', value: 'tak', options: ['tak', 'nie'] }]);
+    if (!r) return; let n = 0;
+    change(() => forEachSel((rr, cc) => {
+      const cell = getCell(sheet(), rr, cc); if (!cell || cell.f !== undefined || typeof cell.v !== 'string') return;
+      let t = cell.v; if (r[1] === 'tak') t = t.replace(/\s+/g, ' ').trim();
+      if (r[0] === 'WIELKIE') t = t.toLocaleUpperCase('pl'); else if (r[0] === 'małe') t = t.toLocaleLowerCase('pl'); else if (r[0].startsWith('Każde')) t = t.toLocaleLowerCase('pl').replace(/(^|\s|-)(\p{L})/gu, (_m, a: string, b: string) => a + b.toLocaleUpperCase('pl'));
+      if (t !== cell.v) { setCell(sheet(), rr, cc, { ...cell, v: t }); n++; }
+    }));
+    toast(root, `Zmieniono komórek: ${n}.`);
+  }
+  function highlightDuplicates() {
+    const { r1, r2, c1, c2 } = range(); const count = new Map<string, number>();
+    forEachSel((r, c) => { const v = String(rawOf(r, c)).trim().toLowerCase(); if (v) count.set(v, (count.get(v) ?? 0) + 1); });
+    let n = 0;
+    change(() => forEachSel((r, c) => { const v = String(rawOf(r, c)).trim().toLowerCase(); if (v && (count.get(v) ?? 0) > 1) { const cell = getCell(sheet(), r, c) ?? {}; setCell(sheet(), r, c, { ...cell, s: { ...cell.s, bg: '#fed7d7' } }); n++; } }));
+    void r1; void r2; void c1; void c2; toast(root, n ? `Podświetlono powtórzone komórki: ${n}.` : 'Brak powtórzeń.');
+  }
+  function photoToSheet() {
+    const s = loadAiSettings();
+    if (!s.consent || (!s.key && s.provider !== 'openai')) { toast(root, 'Najpierw skonfiguruj Asystenta AI (✨ Asystent → ⚙).'); return; }
+    const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
+    inp.onchange = async () => {
+      const file = inp.files?.[0]; if (!file) return;
+      toast(root, 'Odczytuję tabelę ze zdjęcia…');
+      try {
+        const url = URL.createObjectURL(file); const im = new Image();
+        await new Promise<void>((ok) => { im.onload = () => ok(); im.onerror = () => ok(); im.src = url; });
+        const k = Math.min(1, 1800 / Math.max(im.naturalWidth || 1, im.naturalHeight || 1)); const cv = document.createElement('canvas');
+        cv.width = Math.round((im.naturalWidth || 1) * k); cv.height = Math.round((im.naturalHeight || 1) * k); cv.getContext('2d')!.drawImage(im, 0, 0, cv.width, cv.height); URL.revokeObjectURL(url);
+        const out = await askVision(s, 'Odczytujesz tabele ze zdjęć i skanów. Zwróć WYŁĄCZNIE tabelę w formacie Markdown (| a | b |), bez komentarzy. Zachowaj liczby dokładnie tak, jak są na zdjęciu; nieczytelne komórki zostaw puste.', 'Odczytaj tabelę z tego zdjęcia.', [{ mime: 'image/jpeg', b64: cv.toDataURL('image/jpeg', 0.88).split(',')[1] }]);
+        const t = extractTable(out); if (!t) { toast(root, 'Nie udało się odczytać tabeli ze zdjęcia.'); return; }
+        change(() => t.forEach((ro, i) => ro.forEach((v, j) => setCell(sheet(), sel.ar + i, sel.ac + j, parseUser(v, undefined)))));
+        toast(root, `Wstawiono tabelę: ${t.length} wierszy.`);
+      } catch (e) { toast(root, (e as Error).message); }
+    };
+    inp.click();
   }
 
   // ---------- mysz
@@ -1295,7 +1351,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       item('Usuń wiersz', press('delrow')), item('Usuń kolumnę', press('delcol')), item('Usuń arkusz', press('delsheet'), '', { disabled: () => wb.sheets.length < 2 }),
     ]],
     ['Dane', [
-      item('Sortuj A → Z', press('sortasc')), item('Sortuj Z → A', press('sortdesc')), item('Filtruj wg wartości komórki', () => filterByCell()), item('Poprawność danych…', () => dvDialog()), item('Chroń / odblokuj arkusz', () => { change(() => { sheet().protect = !sheet().protect; }, true); toast(root, sheet().protect ? 'Arkusz chroniony przed edycją.' : 'Ochrona zdjęta.'); }), item('Nazwane zakresy…', () => void namesDialog()),
+      item('Sortuj A → Z', press('sortasc')), item('Sortuj Z → A', press('sortdesc')), item('Filtruj wg wartości komórki', () => filterByCell()), item('Poprawność danych…', () => dvDialog()), item('Chroń / odblokuj arkusz', () => { change(() => { sheet().protect = !sheet().protect; }, true); toast(root, sheet().protect ? 'Arkusz chroniony przed edycją.' : 'Ochrona zdjęta.'); }), item('Nazwane zakresy…', () => void namesDialog()), '-', item('Usuń duplikaty (zaznaczenie)', removeDuplicates), item('Podświetl powtórzenia', highlightDuplicates), item('Oczyść tekst…', () => void cleanText()), item('Tabela ze zdjęcia (AI)…', photoToSheet),
     ]],
     ['Pomoc', [
       item('Asystent AI…', press('ai')),
