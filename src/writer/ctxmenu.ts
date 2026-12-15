@@ -1,3 +1,4 @@
+import { isPhone } from '../mobile';
 // Menu kontekstowe (prawy przycisk myszy) w Dokumentach: tekst, łącza, tabele i obrazy.
 import type { Editor } from '@tiptap/core';
 import { NodeSelection, TextSelection } from '@tiptap/pm/state';
@@ -198,6 +199,7 @@ export function mountContextMenu(editor: Editor, h: CtxHelpers) {
   };
 
   editor.view.dom.addEventListener('contextmenu', (e) => {
+    if (isPhone()) return; // długie przytrzymanie ma zaznaczać tekst
     e.preventDefault(); close();
     const target = e.target as HTMLElement;
     const imgEl = target.closest('img');

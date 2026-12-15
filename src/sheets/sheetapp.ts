@@ -1,4 +1,5 @@
 // Interfejs edytora Tabele: siatka z wirtualnym przewijaniem, edycja, formuły, formatowanie, zakładki.
+import { mountMobile, saveActions, isPhone } from '../mobile';
 import { mountMenuBar, item, sheet as sheetBox, shortcutsTable, openSite } from '../menubar';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
@@ -759,6 +760,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       if (editing) commitEdit('none');
       e.preventDefault();
       wrap.focus();
+      // na telefonie drugie dotknięcie zaznaczonej komórki otwiera edycję (jak w aplikacjach Google i Microsoft)
+      if (isPhone() && !e.shiftKey && painter === undefined && sel.ar === r && sel.ac === c && sel.fr === r && sel.fc === c) { startEdit(r, c); return; }
       if (e.shiftKey) { sel.fr = r; sel.fc = c; render(); } else { sel = { ar: r, ac: c, fr: r, fc: c }; render(); }
       // render() odbudowuje komórki, więc zdarzenie dblclick nie trafia w <td> – podwójne kliknięcie łapiemy tu
       if (e.detail === 2 && !e.shiftKey) { startEdit(r, c); return; }
@@ -1559,5 +1562,20 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if (k === 'f' || k === 'h') { e.preventDefault(); find.open(k === 'h'); }
   };
   window.addEventListener('keydown', onFindKey);
+
+  const mpress = (id: string) => () => $(id).click();
+  const chart = (type: string) => () => { const s = $<HTMLSelectElement>('mkchart'); s.value = type; s.dispatchEvent(new Event('change')); };
+  mountMobile(root, {
+    bar: [
+      { id: 'bold', label: '<b>B</b>', title: 'Pogrubienie' }, { id: 'italic', label: '<i>I</i>', title: 'Pochylenie' },
+      { color: 'color', label: 'A', title: 'Kolor tekstu' }, { color: 'fill', label: '🪣', title: 'Wypełnienie' },
+      { run: () => { const a = getCell(sheet(), sel.ar, sel.ac)?.s?.align; mpress(a === 'center' ? 'al-right' : a === 'right' ? 'al-left' : 'al-center')(); }, label: '≡', title: 'Wyrównanie (kolejne dotknięcia: środek, prawo, lewo)' },
+      { id: 'sum', label: 'Σ', title: 'Suma' },
+      { select: 'numfmt', title: 'Format liczb' },
+    ],
+    extra: [{ id: 'voice', label: '🎤', title: 'Wpisywanie głosem' }],
+    insert: [['Wstaw', null], ['Wiersz', mpress('addrow')], ['Kolumnę', mpress('addcol')], ['📊 Wykres kolumnowy', chart('column')], ['🥧 Wykres kołowy', chart('pie')], ['📈 Wykres liniowy', chart('line')]],
+    more: [['Plik', null], ['📄 Nowy skoroszyt', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ...saveActions(root), ['Edycja', null], ['🔍 Znajdź i zamień', mpress('find')], ['Dane', null], ['A→Z Sortuj rosnąco', mpress('sortasc')], ['Z→A Sortuj malejąco', mpress('sortdesc')], ['Usuń wiersz', mpress('delrow')], ['Usuń kolumnę', mpress('delcol')], ['Narzędzia', null], ['📋 Kreator tabeli', mpress('tblwiz')], ['✨ Asystent AI', mpress('ai')]],
+  });
   window.addEventListener('hashchange', () => window.removeEventListener('keydown', onFindKey), { once: true });
 }

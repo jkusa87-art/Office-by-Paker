@@ -1,4 +1,5 @@
 // Edytor Prezentacje: miniatury, scena 960x540, obiekty (tekst, kształty, obrazy), pokaz slajdów.
+import { mountMobile, saveActions, isPhone } from '../mobile';
 import { mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
@@ -292,7 +293,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
 
   // ---------- render ----------
   function fit() {
-    const w = wrap.clientWidth - 48, h = wrap.clientHeight - 48;
+    const pad = isPhone() ? 16 : 48;
+    const w = wrap.clientWidth - pad, h = wrap.clientHeight - pad;
     scale = Math.max(0.2, Math.min(w / deck.w, h / deck.h, 1.6));
     frame.style.width = deck.w * scale + 'px';
     frame.style.height = deck.h * scale + 'px';
@@ -627,6 +629,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       const mates = e.grp ? slide().els.filter((x) => x.grp === e.grp) : [];
       multi = new Set(mates.length > 1 ? mates.map((x) => x.id) : []);
     }
+    const wasSel = sel === e.id;
     sel = e.id; drawHandles(); syncTools();
     const before = snap();
     const sx = ev.clientX, sy = ev.clientY, o = { x: e.x, y: e.y, w: e.w, h: e.h };
@@ -658,6 +661,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const up = () => {
       window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up);
       if (moved) { commit(before); renderThumbs(); }
+      else if (wasSel && !hnd && isPhone() && !editing) startEdit(e.id); // drugie dotknięcie = pisanie
     };
     window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
     ev.preventDefault();
@@ -712,6 +716,23 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (f) { e.preventDefault(); await addImage(f); }
   });
   window.addEventListener('resize', () => { if (root.isConnected) { fit(); drawHandles(); } });
+
+  const mpress = (id: string) => () => $(id).click();
+  const newSlide = (layout: string) => () => { const s = $<HTMLSelectElement>('layout'); s.value = layout; s.dispatchEvent(new Event('change')); };
+  mountMobile(root, {
+    bar: [
+      { run: newSlide('content'), label: '＋▭', title: 'Nowy slajd' }, { id: 'add-text', label: 'T', title: 'Pole tekstowe' }, { id: 'add-img', label: '🖼', title: 'Obraz' },
+      { id: 'bold', label: '<b>B</b>', title: 'Pogrubienie' }, { id: 'italic', label: '<i>I</i>', title: 'Pochylenie' },
+      { step: 'size', dir: -1, label: 'A−', title: 'Mniejsza czcionka' }, { step: 'size', dir: 1, label: 'A+', title: 'Większa czcionka' },
+      { color: 'color', label: 'A', title: 'Kolor tekstu' },
+      { run: () => { const a = selEl()?.paras?.[0]?.align; mpress(a === 'center' ? 'al-right' : a === 'right' ? 'al-left' : 'al-center')(); }, label: '≡', title: 'Wyrównanie' },
+      { id: 'bullet', label: '•≡', title: 'Punktory' },
+      { run: mpress('el-del'), label: '🗑', title: 'Usuń obiekt', when: () => !!selEl() },
+    ],
+    extra: [{ id: 'play', label: '▶', title: 'Pokaz slajdów' }],
+    insert: [['Wstaw', null], ['Slajd: tytuł i punkty', newSlide('content')], ['Slajd tytułowy', newSlide('title')], ['Pusty slajd', newSlide('blank')], ['T Pole tekstowe', mpress('add-text')], ['🖼 Obraz', mpress('add-img')], ['▦ Tabela', mpress('add-table')], ['📊 Wykres', mpress('add-chart')]],
+    more: [['Plik', null], ['📄 Nowa prezentacja', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ...saveActions(root), ['Slajd', null], ['Duplikuj slajd', mpress('sl-dup')], ['Usuń slajd', mpress('sl-del')], ['Notatki prelegenta', () => { root.querySelector('.writer')!.classList.toggle('m-notes'); window.dispatchEvent(new Event('resize')); }], ['Narzędzia', null], ['🎙 Polecenia głosowe', mpress('voice')], ['🎞 Kreator prezentacji', mpress('slwiz')], ['✨ Asystent AI', mpress('ai')]],
+  });
 
   // ---------- notatki i przejścia ----------
   const notesEl = $<HTMLTextAreaElement>('notes'), transEl = $<HTMLSelectElement>('trans');
