@@ -6,6 +6,9 @@ import { ask, defaultSettings, type AiSettings } from '../ai/core';
 import { mdToHtml } from '../ai/core';
 import { DOC_TYPES, type WizCtx } from './doctemplates';
 import { nextField, fillFieldsDialog } from './formfields';
+import { listen, speak, stopListening, stopSpeaking, speechInSupported, pickBest, parseSpokenDate, norm } from '../speech';
+
+const TYPE_KEYS: Record<string, string> = { list: 'list', 'umowa-auto': 'samochod auto pojazd samochodu kupna sprzedazy', 'odwolanie-decyzja': 'odwolanie decyzja decyzji urzad administracyjna', 'odwolanie-sad': 'sad sadu pismo pozew sadowe', wypowiedzenie: 'wypowiedzenie umowy abonament', reklamacja: 'reklamacja reklamacje towar', pelnomocnictwo: 'pelnomocnictwo upowaznienie', podanie: 'podanie wniosek prosba', wezwanie: 'wezwanie zaplaty dlug naleznosc', 'umowa-najmu': 'najem najmu mieszkanie wynajem', 'umowa-zlecenie': 'zlecenie zlecenia', oswiadczenie: 'oswiadczenie', rezygnacja: 'praca pracy rezygnacja etat', inny: 'inny inne' };
 
 const loadAi = (): AiSettings => { try { return { ...defaultSettings(), ...JSON.parse(localStorage.getItem('obp.ai.v1') ?? '{}') }; } catch { return defaultSettings(); } };
 const todayPl = (d = new Date()) => d.toLocaleDateString('pl-PL', { day: 'numeric', month: 'long', year: 'numeric' }) + ' r.';
@@ -15,6 +18,7 @@ const lines = (t: string) => t.split('\n').map((x) => x.trim()).filter(Boolean);
 export function openWizard(root: HTMLElement, editor: Editor) {
   const bg = document.createElement('div'); bg.className = 'modal-bg';
   bg.innerHTML = `<form class="modal wide wiz"><h3>📝 Kreator dokumentu <span class="wiz-step"></span></h3>
+    <div class="wiz-voice"><button type="button" class="btn" data-x="voice" title="Kreator zada pytania na głos, a Ty odpowiadasz do mikrofonu">🎙 Kreator głosowy</button><span class="wiz-vstat"></span></div>
     <section data-s="1"><p class="wiz-q">Jaki dokument chcesz przygotować?</p>
       <select id="w-type">${DOC_TYPES.map((t) => `<option value="${t.id}">${esc(t.label)}</option>`).join('')}</select>
       <p class="wiz-q">Do kogo jest skierowany? <small>(np. Sąd Rejonowy w Kielcach, Urząd Miasta, ciocia Ania, Jan Kowalski)</small></p>
@@ -95,6 +99,89 @@ export function openWizard(root: HTMLElement, editor: Editor) {
       toast(root, (e as Error).message + ' Możesz użyć „Z szablonu”.');
     }
   });
+
+  // ---------- mikrofony przy polach i kreator głosowy
+  const vstat = bg.querySelector<HTMLElement>('.wiz-vstat')!;
+  const setSel = (id: string, v: string) => { const el = g<HTMLSelectElement>(id); el.value = v; el.dispatchEvent(new Event('change')); };
+  const typeOpts = DOC_TYPES.map((t) => ({ value: t.id, keys: t.label + ' ' + (TYPE_KEYS[t.id] ?? '') }));
+  const SKIP = /^(pomin|pomijam|nie|brak|dalej|nic|nie wiem)\b/;
+  /** Wstawia wypowiedź do pola o podanym id. Zwraca true, gdy coś wpisano. */
+  function applySpoken(id: string, said: string): boolean {
+    const t = said.trim(); if (!t) return false;
+    if (id === 'w-type') { const v = pickBest(t, typeOpts); if (!v) return false; setSel('w-type', v); return true; }
+    if (id === 'w-tone') { const n = norm(t); setSel('w-tone', /nieformal|swobod|luzn|zwyk|prywat/.test(n) ? 'n' : 'f'); return true; }
+    if (id === 'w-date') {
+      const n = norm(t);
+      if (/dzis|obecn/.test(n)) { setSel('w-date', 'today'); return true; }
+      if (SKIP.test(n) || /bez daty|nie wiem/.test(n)) { setSel('w-date', 'none'); return true; }
+      const d = parseSpokenDate(t); if (!d) return false;
+      setSel('w-date', 'pick'); g<HTMLInputElement>('w-dpick').value = d; return true;
+    }
+    const el = g<HTMLInputElement & HTMLTextAreaElement>(id);
+    const cap = t.charAt(0).toUpperCase() + t.slice(1);
+    el.value = el.tagName === 'TEXTAREA' && el.value.trim() ? el.value.trimEnd() + (id === 'w-from' ? '\n' : ' ') + t : (id === 'w-topic' ? cap : t.replace(/[.!?]$/, ''));
+    return true;
+  }
+  async function micFor(id: string, b: HTMLButtonElement) {
+    if (b.classList.contains('rec')) { stopListening(); return; }
+    b.classList.add('rec'); b.textContent = '⏺';
+    try { const said = await listen(); if (said) { if (!applySpoken(id, said)) toast(root, `Nie rozpoznałem: „${said}”. Wybierz z listy lub spróbuj jeszcze raz.`); } else toast(root, 'Nic nie usłyszałem.'); }
+    catch (e) { toast(root, (e as Error).message); }
+    b.classList.remove('rec'); b.textContent = '🎤';
+  }
+  for (const id of ['w-type', 'w-to', 'w-tone', 'w-place', 'w-date', 'w-from', 'w-topic', 'w-att']) {
+    const el = g(id); const w = document.createElement('div'); w.className = 'wiz-f'; el.parentElement!.insertBefore(w, el); w.appendChild(el);
+    const mb = document.createElement('button'); mb.type = 'button'; mb.className = 'wiz-mic'; mb.textContent = '🎤'; mb.title = 'Powiedz zamiast pisać';
+    if (!speechInSupported()) { mb.disabled = true; mb.title = 'Rozpoznawanie mowy niedostępne w tej przeglądarce'; }
+    mb.addEventListener('click', () => void micFor(id, mb)); w.appendChild(mb);
+  }
+  let voiceOn = false;
+  const stopVoice = () => { voiceOn = false; stopListening(); stopSpeaking(); vstat.textContent = ''; btn('voice').textContent = '🎙 Kreator głosowy'; };
+  async function ask1(q: string): Promise<string> {
+    vstat.textContent = '🔊 ' + q; await speak(q); if (!voiceOn) return '';
+    for (let i = 0; i < 2; i++) {
+      vstat.textContent = '🎤 Słucham… ' + q;
+      const said = await listen(); if (!voiceOn) return '';
+      if (said) { vstat.textContent = `Usłyszałem: „${said}”`; return said; }
+    }
+    return '';
+  }
+  btn('voice').addEventListener('click', async () => {
+    if (voiceOn) { stopVoice(); return; }
+    if (!speechInSupported()) { toast(root, 'Ta przeglądarka nie obsługuje rozpoznawania mowy. Użyj Chrome lub Edge albo wypełnij pola ręcznie.'); return; }
+    voiceOn = true; btn('voice').textContent = '⏹ Zatrzymaj';
+    try {
+      const flow: { step: number; id: string; q: string; multi?: boolean }[] = [
+        { step: 1, id: 'w-type', q: 'Jaki dokument chcesz przygotować? Na przykład umowa kupna-sprzedaży samochodu, odwołanie, reklamacja albo list.' },
+        { step: 1, id: 'w-to', q: 'Do kogo ma być skierowany dokument?' },
+        { step: 1, id: 'w-tone', q: 'Czy pismo ma być formalne, czy swobodne?' },
+        { step: 2, id: 'w-place', q: 'Z jakiej miejscowości piszesz?' },
+        { step: 2, id: 'w-date', q: 'Jaką datę wpisać? Powiedz: dzisiejsza, bez daty, albo na przykład: 20 grudnia.' },
+        { step: 2, id: 'w-from', q: 'Podaj swoje imię, nazwisko i adres, albo powiedz: pomiń.' },
+        { step: 3, id: 'w-topic', q: 'Opisz własnymi słowami, czego ma dotyczyć dokument i co ma zawierać.', multi: true },
+        { step: 3, id: 'w-att', q: 'Czy będą załączniki? Wymień je albo powiedz: nie.' },
+      ];
+      for (const it of flow) {
+        if (!voiceOn) return;
+        step = it.step; show();
+        let said = await ask1(it.q); if (!voiceOn) return;
+        if (said && SKIP.test(norm(said)) && it.id !== 'w-date') continue;
+        if (said && !applySpoken(it.id, said)) { said = await ask1('Nie zrozumiałem. Powiedz jeszcze raz.'); if (said && !SKIP.test(norm(said))) applySpoken(it.id, said); }
+        if (it.multi && said) for (let k = 0; k < 4 && voiceOn; k++) {
+          const more = await ask1('Czy chcesz coś dodać? Powiedz: dodaj, albo: dalej.'); if (!more || !/dodaj|tak|jeszcze/.test(norm(more))) break;
+          const add = await ask1('Słucham.'); if (add) applySpoken(it.id, add);
+        }
+      }
+      if (!voiceOn) return;
+      step = N; show(); stopVoice();
+      const s = loadAi(); const useAi = s.consent && (s.key || s.provider === 'openai');
+      await speak(useAi ? 'Dziękuję. Generuję dokument.' : 'Dziękuję. Generuję dokument z szablonu.');
+      btn(useAi ? 'ai' : 'tpl').click();
+    } catch (e) { toast(root, (e as Error).message); stopVoice(); }
+  });
+  const baseClose = close;
+  bg.querySelector('[data-x=cancel]')!.addEventListener('click', stopVoice);
+  void baseClose;
   show();
   g('w-type').focus();
 }
