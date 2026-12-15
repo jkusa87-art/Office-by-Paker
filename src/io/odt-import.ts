@@ -284,12 +284,25 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
 
   const alignAttr = (a: string | null) => (a ? ` style="text-align:${a}"` : '');
 
+  const tc: { v: { count: number; gap: number } | null } = { v: null };
+
   // ---------- bloki
   async function blocks(container: Element, listKind: 'ul' | 'ol' = 'ul', inItem = false): Promise<string> {
     let out = '';
     for (const el of kids(container)) {
       if (el.namespaceURI === NS_TEXT) {
         switch (el.localName) {
+          case 'section': {
+            const sc = Array.from(content.getElementsByTagNameNS(NS_STYLE, 'style')).find((s) => s.getAttributeNS(NS_STYLE, 'name') === el.getAttributeNS(NS_TEXT, 'style-name'));
+            const col = sc && Array.from(sc.getElementsByTagNameNS(NS_STYLE, 'columns'))[0];
+            const count = Number(col?.getAttributeNS(NS_FO, 'column-count')) || 1;
+            const g = col?.getAttributeNS(NS_FO, 'column-gap') ?? '';
+            const gap = g ? parseFloat(g) * (g.endsWith('mm') ? 0.1 : g.endsWith('in') ? 2.54 : 1) : 1.25;
+            const inner = await blocks(el, listKind, inItem);
+            if (count > 1 && !el.nextElementSibling && out.endsWith('<div data-page-break></div>')) { tc.v = { count, gap }; out += inner; }
+            else out += count > 1 ? `<div data-columns data-count="${count}" data-gap="${gap}">${inner}</div>` : inner;
+            break;
+          }
           case 'p': {
             const sn = el.getAttributeNS(NS_TEXT, 'style-name');
             const named = namedStyle(sn);
@@ -419,12 +432,9 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   } catch { /* strona domyślna */ }
   // sekcja z kolumnami po stronie tytułowej
   let out = html || '<p></p>';
-  const secCols = page && page.cols === 1 ? Array.from(content.getElementsByTagNameNS(NS_STYLE, 'section-properties'))
-    .flatMap((s) => Array.from(s.children).filter((c) => c.localName === 'columns'))
-    .find((c) => Number(c.getAttributeNS(NS_FO, 'column-count')) > 1) : undefined;
-  if (secCols && out.includes('<div data-page-break></div>')) {
-    const gap = secCols.getAttributeNS(NS_FO, 'column-gap') ?? '';
-    page = normalizePage({ ...page!, cols: Number(secCols.getAttributeNS(NS_FO, 'column-count')), colGap: gap ? parseFloat(gap) * (gap.endsWith('mm') ? 0.1 : gap.endsWith('in') ? 2.54 : 1) : page!.colGap });
+  const titleCols = tc.v;
+  if (titleCols && page && out.includes('<div data-page-break></div>')) {
+    page = normalizePage({ ...page, cols: titleCols.count, colGap: titleCols.gap });
     out = out.replace('<div data-page-break></div>', '<div data-page-break data-title></div>');
   }
   return { html: out, page };

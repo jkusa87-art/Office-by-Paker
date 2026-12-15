@@ -407,8 +407,26 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const colsOf = (s: Element) => parseInt(wattr(kid(s, 'cols'), 'num') ?? '1', 10) || 1;
   const allSects = Array.from(doc.getElementsByTagNameNS(W, 'sectPr'));
   const lastSect = allSects[allSects.length - 1];
-  const titleSect = allSects.length === 2 && colsOf(allSects[0]!) === 1 && colsOf(lastSect!) > 1 &&
-    allSects[0]!.parentElement?.localName === 'pPr' && wattr(kid(lastSect!, 'type'), 'val') !== 'continuous' ? allSects[0]! : null;
+  const titleSect = allSects.length >= 2 && colsOf(allSects[0]!) === 1 && colsOf(lastSect!) > 1 &&
+    allSects[0]!.parentElement?.localName === 'pPr' && wattr(kid(allSects[1]!, 'type'), 'val') !== 'continuous' ? allSects[0]! : null;
+  const gapOf = (s: Element) => { const g = wattr(kid(s, 'cols'), 'space'); return g ? Math.round(parseInt(g, 10) / 56.69) / 10 : 1.25; };
+  const marker = (s: Element) => `\u0001${colsOf(s)}:${gapOf(s)}\u0001`;
+
+  /** Sekcje o innej liczbie kolumn niż reszta dokumentu stają się węzłami „columns”. */
+  function wrapSections(h: string, pageCols: number): string {
+    if (!h.includes('\u0001')) return h;
+    const parts = h.split('\u0001'); // [html, marker, html, marker, ..., html]
+    let out = '';
+    for (let i = 0; i < parts.length; i += 2) {
+      const seg = parts[i] ?? '';
+      const m = i + 1 < parts.length ? /^(\d+):([\d.]+)$/.exec(parts[i + 1]!) : null;
+      const cols = m ? Number(m[1]) : pageCols;
+      if (!m && seg === '<p></p>' && out.endsWith('</div>')) continue; // pusty akapit dodany przy zapisie
+      if (!seg.trim()) { out += seg; continue; }
+      out += cols !== pageCols ? `<div data-columns data-count="${Math.min(3, cols)}" data-gap="${m ? m[2] : 1.25}">${seg}</div>` : seg;
+    }
+    return out;
+  }
 
   async function blocks(container: Element): Promise<string> {
     let out = '';
@@ -416,9 +434,13 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     const closeTop = () => { const t = stack.pop()!; out += `</li></${t.tag}>`; };
     const closeAll = () => { while (stack.length) closeTop(); };
 
+    let pendingSect: Element | null = null;
     for (const el of kids(container)) {
       const name = el.localName;
+      if (pendingSect) { closeAll(); out += marker(pendingSect); pendingSect = null; }
       if (name === 'p') {
+        const sect = container.localName === 'body' ? kid(kid(el, 'pPr'), 'sectPr') : null;
+        if (sect && sect !== titleSect) pendingSect = sect;
         const info = paraInfo(el);
         let inner = await parHtml(el, info.base, info.heading || (info.pstyle ? 1 : 0));
         const ps = info.pstyle ? ` data-pstyle="${info.pstyle}"` : '';
@@ -524,6 +546,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const body = doc.getElementsByTagNameNS(W, 'body')[0];
   if (!body) throw new Error('Uszkodzony plik DOCX (brak treści dokumentu).');
   let html = await blocks(body);
+  html = wrapSections(html, lastSect ? colsOf(lastSect) : 1);
   if (!html) html = '<p></p>';
   // --- ustawienia strony (ostatnia sekcja dokumentu)
   let page: PageSetup | undefined;

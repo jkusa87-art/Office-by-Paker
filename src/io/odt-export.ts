@@ -33,6 +33,7 @@ class Ctx {
   regions: string[] = [];
   bm: ReturnType<typeof bookmarkEdges> = { start: new Map(), end: new Map() };
   sequences = new Set<string>();
+  secStyles = new Set<string>();
   chgN = 0;
   chgIds = new Map<string, string>();
 
@@ -284,6 +285,12 @@ function block(n: PMNode, ctx: Ctx, parent = 'Standard'): string {
       const text = (n.content ?? []).map((c) => c.text ?? '').join('');
       return text.split('\n').map((l) => `<text:p text:style-name="Preformatted_20_Text">${spaces(l)}</text:p>`).join('');
     }
+    case 'columns': {
+      const count = Math.min(3, Math.max(1, Number(n.attrs?.count) || 2)), gap = Number(n.attrs?.gap) || 1.25;
+      const name = `obpCols${count}_${String(gap).replace('.', '_')}`;
+      ctx.secStyles.add(`<style:style style:name="${name}" style:family="section"><style:section-properties><style:columns fo:column-count="${count}" fo:column-gap="${gap}cm"/></style:section-properties></style:style>`);
+      return `<text:section text:style-name="${name}" text:name="Kolumny${ctx.secStyles.size}">${(n.content ?? []).map((c) => block(c, ctx, parent)).join('')}</text:section>`;
+    }
     case 'pageBreak': return `<text:p text:style-name="${ctx.paraStyle('Standard', null, 'fo:break-before="page"')}"/>`;
     case 'horizontalRule': return '<text:p text:style-name="Horizontal_20_Line"/>';
     case 'table': return table(n, ctx);
@@ -388,7 +395,7 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
     `<style:style style:name="fr1" style:family="graphic"><style:graphic-properties style:vertical-pos="top" style:vertical-rel="baseline" style:horizontal-pos="center" style:horizontal-rel="paragraph" fo:padding="0cm" fo:border="none"/></style:style>` +
     `<text:list-style style:name="L1">${listLevels('bullet')}</text:list-style>` +
     `<text:list-style style:name="L2">${listLevels('number')}</text:list-style>` +
-    `${colsStyle}</office:automatic-styles>` +
+    `${colsStyle}${[...ctx.secStyles].join('')}</office:automatic-styles>` +
     `<office:body><office:text>${ctx.regions.length ? `<text:tracked-changes text:track-changes="false">${ctx.regions.join('')}</text:tracked-changes>` : ''}${ctx.sequences.size ? `<text:sequence-decls>${[...ctx.sequences].map((s) => `<text:sequence-decl text:display-outline-level="0" text:name="${esc(s)}"/>`).join('')}</text:sequence-decls>` : ''}${bodyXml}</office:text></office:body></office:document-content>`;
 
   const manifest =
