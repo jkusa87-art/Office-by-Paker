@@ -172,7 +172,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     for (const r of rowList) {
       const fzr = r < frozenRows;
       const rht = rowHt(r);
-      html += `<tr style="height:${rht}px"><th class="rh${r >= r1 && r <= r2 ? ' on' : ''}${fzr ? ' fzr' : ''}" data-rh="${r}"${fzr ? ` style="top:${HEAD_H + rowY(r)}px"` : ''}>${r + 1}</th>`;
+      html += `<tr style="height:${rht}px"><th class="rh${r >= r1 && r <= r2 ? ' on' : ''}${fzr ? ' fzr' : ''}" data-rh="${r}"${fzr ? ` style="top:${HEAD_H + rowY(r)}px"` : ''}>${r + 1}<i class="rrz" data-rrz="${r}"></i></th>`;
       for (let c = 0; c < cols; c++) {
         const k = key(r, c);
         if (cov.has(k)) continue;
@@ -182,6 +182,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         const cls = ['c'];
         if (r >= r1 && r <= r2 && c >= c1 && c <= c2) cls.push('sel');
         if (r === sel.ar && c === sel.ac) cls.push('act');
+        if (r === r2 && c === c2) cls.push('fh');
         if (isErr(v)) cls.push('err');
         const align = s?.align ?? (typeof v === 'number' ? 'right' : typeof v === 'boolean' ? 'center' : 'left');
         const st = [`text-align:${align}`];
@@ -523,12 +524,76 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     };
     inp.click();
   }
+  // ---------- zmiana wysokości wiersza, autodopasowanie kolumny, uchwyt wypełniania
+  function startRowResize(e: MouseEvent, r: number) {
+    e.preventDefault(); e.stopPropagation();
+    const y0 = e.clientY, h0 = rowHt(r) || ROW_H;
+    const mv = (m: MouseEvent) => { (sheet().rowH ??= {})[r] = Math.max(10, Math.round(h0 + m.clientY - y0)); offs = null; offsKey = ''; render(); };
+    const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); dirty = true; persistSoon(); };
+    document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+  }
+  function autofitCol(c: number) {
+    const cv = document.createElement('canvas').getContext('2d')!; let best = 40;
+    const rows = dims().rows;
+    for (let r = 0; r < Math.min(rows, 5000); r++) {
+      const cell = getCell(sheet(), r, c); if (!cell) continue;
+      const st = cell.s; cv.font = `${st?.i ? 'italic ' : ''}${st?.b ? 'bold ' : ''}${Math.round((st?.size ?? 11) * 4 / 3)}px ${st?.font ?? 'Calibri'}, Arial, sans-serif`;
+      const txt = formatValue(ev.value(si, r, c), st?.fmt);
+      for (const ln of txt.split('\n')) best = Math.max(best, cv.measureText(ln).width + 14);
+    }
+    change(() => { sheet().colW[c] = Math.min(600, Math.round(best)); });
+  }
+  function startFillDrag(e: MouseEvent) {
+    e.preventDefault(); e.stopPropagation(); wrap.focus();
+    const src = range(); let tr = src.r2, tc = src.c2;
+    const mv = (m: MouseEvent) => {
+      const td = document.elementFromPoint(m.clientX, m.clientY)?.closest<HTMLElement>('td.c'); if (!td) return;
+      const r = Number(td.dataset.r), c = Number(td.dataset.c);
+      if (Math.abs(r - src.r2) >= Math.abs(c - src.c2) || (r > src.r2 && c <= src.c2)) { tr = Math.max(src.r2, r); tc = src.c2; } else { tc = Math.max(src.c2, c); tr = src.r2; }
+      if (sel.fr !== tr || sel.fc !== tc) { sel = { ar: src.r1, ac: src.c1, fr: tr, fc: tc }; render(); }
+    };
+    const up = () => {
+      document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up);
+      if (tr === src.r2 && tc === src.c2) return;
+      change(() => autoFill(src, tr, tc));
+    };
+    document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+  }
+  function autoFill(src: { r1: number; r2: number; c1: number; c2: number }, tr: number, tc: number) {
+    const down = tr > src.r2;
+    const n = down ? src.r2 - src.r1 + 1 : src.c2 - src.c1 + 1;
+    const lines = down ? src.c2 - src.c1 + 1 : src.r2 - src.r1 + 1;
+    for (let li = 0; li < lines; li++) {
+      const at = (k: number) => down ? [src.r1 + k, src.c1 + li] : [src.r1 + li, src.c1 + k];
+      const cells = Array.from({ length: n }, (_, k) => { const [r, c] = at(k); return getCell(sheet(), r, c); });
+      const nums = cells.map((x) => (x && x.f === undefined && typeof x.v === 'number' ? x.v : null));
+      const allNum = n >= 2 && nums.every((x) => x !== null);
+      const step = allNum ? ((nums[n - 1] as number) - (nums[0] as number)) / (n - 1) : 0;
+      const m0 = n === 1 && cells[0] && cells[0].f === undefined && typeof cells[0].v === 'string' ? /^(.*?)(\d+)$/.exec(cells[0].v) : null;
+      const total = (down ? tr - src.r2 : tc - src.c2);
+      for (let k = 1; k <= total; k++) {
+        const [r, c] = down ? [src.r2 + k, src.c1 + li] : [src.r1 + li, src.c2 + k];
+        const base = cells[(k - 1) % n];
+        let nc: Cell | undefined;
+        if (!base) nc = undefined;
+        else if (allNum) nc = { ...base, s: base.s ? { ...base.s } : undefined, v: (nums[n - 1] as number) + step * k };
+        else if (m0) nc = { ...base, s: base.s ? { ...base.s } : undefined, v: m0[1] + String(parseInt(m0[2], 10) + k).padStart(m0[2].length, '0') };
+        else { const off = down ? src.r2 + k - (src.r1 + ((k - 1) % n)) : 0, offc = down ? 0 : src.c2 + k - (src.c1 + ((k - 1) % n)); nc = cloneShift(base, off, offc); }
+        setCell(sheet(), r, c, nc);
+      }
+    }
+  }
+
   // ---------- mysz
   let dragging = false;
   gridEl.addEventListener('mousedown', (e) => {
     const t = e.target as HTMLElement;
     const rz = t.closest<HTMLElement>('[data-rz]');
     if (rz) { startResize(e, Number(rz.dataset.rz)); return; }
+    const rrz = t.closest<HTMLElement>('[data-rrz]');
+    if (rrz) { startRowResize(e, Number(rrz.dataset.rrz)); return; }
+    const fhTd = t.closest<HTMLElement>('td.c.fh');
+    if (fhTd && !editing) { const b = fhTd.getBoundingClientRect(); if (e.clientX >= b.right - 9 && e.clientY >= b.bottom - 9) { startFillDrag(e); return; } }
     const td = t.closest<HTMLElement>('td.c');
     if (td) {
       const r = Number(td.dataset.r), c = Number(td.dataset.c);
@@ -562,6 +627,10 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const stopDrag = () => { dragging = false; };
   document.addEventListener('mouseup', stopDrag);
   gridEl.addEventListener('dblclick', (e) => {
+    const rzd = (e.target as HTMLElement).closest<HTMLElement>('[data-rz]');
+    if (rzd) { autofitCol(Number(rzd.dataset.rz)); return; }
+    const rrd = (e.target as HTMLElement).closest<HTMLElement>('[data-rrz]');
+    if (rrd) { change(() => { delete sheet().rowH?.[Number(rrd.dataset.rrz)]; }); return; }
     const td = (e.target as HTMLElement).closest<HTMLElement>('td.c');
     if (td) startEdit(Number(td.dataset.r), Number(td.dataset.c));
   });
