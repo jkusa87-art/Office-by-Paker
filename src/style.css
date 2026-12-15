@@ -315,3 +315,12 @@ table.keys td { padding:3px 14px 3px 0; }
 .pgm span { position:absolute; right:6px; top:2px; font-size:9px; color:#9aa8bb; }
 .writer.draft .pgmarks { display:none; }
 @media print { .pgmarks { display:none !important; } }
+
+.imgbox { position:fixed; z-index:40; pointer-events:none; outline:2px solid #2b6cb0; }
+.imgbox[hidden] { display:none; }
+.imgh { position:absolute; width:12px; height:12px; background:#fff; border:2px solid #2b6cb0; border-radius:3px; pointer-events:auto; box-sizing:border-box; }
+.imgh[data-d=nw] { left:-7px; top:-7px; cursor:nwse-resize; } .imgh[data-d=ne] { right:-7px; top:-7px; cursor:nesw-resize; }
+.imgh[data-d=sw] { left:-7px; bottom:-7px; cursor:nesw-resize; } .imgh[data-d=se] { right:-7px; bottom:-7px; cursor:nwse-resize; }
+.imgtip { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); background:rgba(0,0,0,.65); color:#fff; font-size:12px; padding:1px 6px; border-radius:4px; }
+.imgtip:empty { display:none; }
+@media print { .imgbox { display:none !important; } }
