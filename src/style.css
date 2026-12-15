@@ -324,3 +324,8 @@ table.keys td { padding:3px 14px 3px 0; }
 .imgtip { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); background:rgba(0,0,0,.65); color:#fff; font-size:12px; padding:1px 6px; border-radius:4px; }
 .imgtip:empty { display:none; }
 @media print { .imgbox { display:none !important; } }
+.sheet-imgsel { position:absolute; z-index:6; outline:2px solid #2b6cb0; pointer-events:none; }
+.sheet-imgsel[hidden] { display:none; }
+.sheet-imgsel .sih { position:absolute; width:11px; height:11px; background:#fff; border:2px solid #2b6cb0; border-radius:3px; pointer-events:auto; box-sizing:border-box; }
+.sih[data-d=se] { right:-6px; bottom:-6px; cursor:nwse-resize; } .sih[data-d=sw] { left:-6px; bottom:-6px; cursor:nesw-resize; }
+.sih[data-d=ne] { right:-6px; top:-6px; cursor:nesw-resize; } .sih[data-d=nw] { left:-6px; top:-6px; cursor:nwse-resize; }
