@@ -8,6 +8,8 @@ import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
 import { extractSlides } from '../ai/core';
+import { openSlideWizard, type DeckSpec } from './wizard';
+import { createVoice } from '../voicecmd';
 import { dialog, download, printHtml, readAsDataUrl, toast } from '../ui';
 
 const DRAFT_KEY = 'obp.slides.draft.v1';
@@ -197,7 +199,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       <span class="appname" style="background:${ACCENT}">Prezentacje</span>
       <input id="title" class="doc-title" value="Prezentacja bez nazwy" spellcheck="false">
       <div class="spacer"></div>
-      <button class="btn" id="ai" title="Asystent AI (własny klucz API)">✨ Asystent</button>
+      <button class="btn" id="voice" title="Polecenia głosowe i dyktowanie punktów">🎙 Głos</button><button class="btn" id="slwiz" title="Kreator prezentacji: temat, liczba slajdów, styl">🎞 Kreator</button><button class="btn" id="ai" title="Asystent AI (własny klucz API)">✨ Asystent</button>
       <button class="btn" id="new">Nowa</button>
       <button class="btn" id="open">Otwórz…</button>
       <button class="btn" id="presenter" title="Widok prowadzącego: bieżący i następny slajd, notatki, zegar">🎤 Prowadzący</button>
@@ -953,6 +955,56 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     } catch { /* uszkodzony szkic */ }
     render();
   }
+  // ---------- kreator prezentacji i polecenia głosowe
+  function buildFromSpec(d: DeckSpec) {
+    act(() => {
+      masterMode = false;
+      const only = deck.slides.length === 1 && deck.slides[0].els.every((e) => !e.paras || /^(Tytuł prezentacji|Podtytuł|Tytuł|Kliknij|)$/.test((e.paras ?? []).map((p) => p.runs.map((r) => r.t).join('')).join('').trim()));
+      const ts = titleSlide();
+      ts.els[0].paras = [{ runs: [{ t: d.title, size: 54, b: true }], align: 'center' }];
+      ts.els[1].paras = [{ runs: [{ t: d.subtitle || ' ', size: 28, color: '#666666' }], align: 'center' }];
+      const list: Slide[] = [ts, ...d.slides.map((x) => {
+        const sl = contentSlide();
+        sl.els[0].paras = [{ runs: [{ t: x.title, size: 40, b: true }] }];
+        sl.els[1].paras = (x.bullets.length ? x.bullets : ['']).map((b) => ({ runs: [{ t: b, size: 26 }], bullet: true }));
+        if (x.notes) sl.notes = x.notes;
+        return sl;
+      })];
+      if (only) { deck.slides.splice(0, 1, ...list); cur = 0; } else { deck.slides.splice(cur + 1, 0, ...list); cur += 1; }
+      sel = null;
+      const th = THEMES.find((t) => t.id === d.themeId); if (th) applyTheme(deck, th);
+    });
+    toast(root, 'Prezentacja gotowa. Popraw teksty ręcznie lub poproś asystenta o zmiany.');
+  }
+  const wizBtn = root.querySelector('#slwiz'); wizBtn?.addEventListener('click', () => openSlideWizard(root, THEMES.map((t) => ({ id: t.id, name: t.name })), buildFromSpec));
+  const setTitle = (txt: string) => act(() => { const e = slide().els.find((x) => x.paras); if (e) e.paras = [{ ...(e.paras?.[0] ?? { runs: [] }), runs: [{ ...(e.paras?.[0]?.runs[0] ?? { t: '' }), t: txt }] }]; });
+  const addBullet = (txt: string) => act(() => { const e = slide().els.filter((x) => x.paras)[1] ?? slide().els.find((x) => x.paras); if (!e) return; const ps = (e.paras ?? []).filter((p) => p.runs.map((r) => r.t).join('').trim()); e.paras = [...ps, { runs: [{ t: txt, size: 26 }], bullet: true }]; });
+  const slVoice = createVoice({
+    root, onState: (on) => root.querySelector('#voice')?.classList.toggle('rec', on),
+    hint: 'Polecenia: „następny slajd”, „poprzedni slajd”, „nowy slajd”, „tytuł …”, „punkt …”, „duplikuj slajd”, „usuń slajd”, „motyw …”, „pokaz”, „cofnij”, „koniec”.',
+    command: (n, said) => {
+      let m: RegExpExecArray | null;
+      if (/^(nastepny slajd|dalej|nastepny)$/.test(n)) { cur = Math.min(deck.slides.length - 1, cur + 1); sel = null; render(); return true; }
+      if (/^(poprzedni slajd|wstecz|poprzedni)$/.test(n)) { cur = Math.max(0, cur - 1); sel = null; render(); return true; }
+      if (/^(pierwszy slajd)$/.test(n)) { cur = 0; sel = null; render(); return true; }
+      if (/^(ostatni slajd)$/.test(n)) { cur = deck.slides.length - 1; sel = null; render(); return true; }
+      if (/^(nowy slajd|dodaj slajd)$/.test(n)) { act(() => { const ns = contentSlide(); ns.section = deck.slides[cur].section; deck.slides.splice(cur + 1, 0, ns); cur++; sel = null; }); return true; }
+      if (/^(duplikuj slajd|kopiuj slajd)$/.test(n)) { $('sl-dup').click(); return true; }
+      if (/^(usun slajd|skasuj slajd)$/.test(n)) { if (deck.slides.length > 1) act(() => { deck.slides.splice(cur, 1); cur = Math.min(cur, deck.slides.length - 1); sel = null; }); return true; }
+      if (/^(pokaz|uruchom pokaz|rozpocznij pokaz|odtworz)$/.test(n)) { play(0); return true; }
+      if (/^(cofnij|anuluj)$/.test(n)) { $('undo').click(); return true; }
+      if (/^(ponow|przywroc)$/.test(n)) { $('redo').click(); return true; }
+      if (/^(kreator|kreator prezentacji|stworz prezentacje)$/.test(n)) { openSlideWizard(root, THEMES.map((t) => ({ id: t.id, name: t.name })), buildFromSpec); return true; }
+      if ((m = /^motyw (.+)$/.exec(n))) { const th = THEMES.find((t) => norm2(t.name).includes(m![1]) || m![1].includes(norm2(t.name))); if (th) { act(() => applyTheme(deck, th)); return true; } }
+      if ((m = /^tytul (.+)$/.exec(n))) { setTitle(said.replace(/^\S+\s+/, '')); return true; }
+      if ((m = /^(?:punkt|dodaj punkt|wypunktowanie) (.+)$/.exec(n))) { addBullet(said.replace(/^(?:dodaj\s+)?\S+\s+/i, '').replace(/^punkt\s+/i, '')); return true; }
+      return false;
+    },
+    text: (said) => addBullet(said.trim().replace(/[.!?]$/, '')),
+  });
+  const norm2 = (t: string) => t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ł/g, 'l');
+  root.querySelector('#voice')?.addEventListener('click', () => void slVoice.toggle());
+
   const slideText = (s: Slide) => s.els.filter((e) => e.paras).map((e) => (e.paras ?? []).map((p) => (p.bullet ? '- ' : '') + p.runs.map((r) => r.t).join('')).join('\n')).filter(Boolean).join('\n');
   const ai = mountAiPanel(root, {
     app: 'prezentacje',
