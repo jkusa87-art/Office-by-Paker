@@ -12,6 +12,10 @@ MIMES = [
 p = 'android/app/src/main/AndroidManifest.xml'
 s = open(p, encoding='utf-8').read()
 flt = '            <intent-filter>\n                <action android:name="android.intent.action.VIEW" />\n                <category android:name="android.intent.category.DEFAULT" />\n                <category android:name="android.intent.category.BROWSABLE" />\n                <data android:scheme="content" />\n                <data android:scheme="file" />\n' + ''.join(f'                <data android:mimeType="{m}" />\n' for m in MIMES) + '            </intent-filter>\n'
+# mikrofon (polecenia głosowe i dyktowanie): bez tych wpisów WebView odmawia nagrywania
+for perm in ('RECORD_AUDIO', 'MODIFY_AUDIO_SETTINGS'):
+    if f'android.permission.{perm}' not in s:
+        s = s.replace('</manifest>', f'    <uses-permission android:name="android.permission.{perm}" />\n</manifest>')
 i = s.index('</activity>')
 s = s[:i] + flt + '        ' + s[i:]
 open(p, 'w', encoding='utf-8').write(s)
