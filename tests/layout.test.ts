@@ -84,3 +84,29 @@ describe('strona tytułowa przy dwóch kolumnach', () => {
     });
   }
 });
+
+describe('kolumny dla fragmentu', () => {
+  const doc = (tail: boolean) => ({ type: 'doc', content: [
+    { type: 'paragraph', content: [{ type: 'text', text: 'Wstęp przed kolumnami' }] },
+    { type: 'columns', attrs: { count: 3, gap: 0.7 }, content: Array.from({ length: 40 }, (_, i) => ({ type: 'paragraph', content: [{ type: 'text', text: `Wiersz ${i} lorem ipsum dolor sit amet` }] })) },
+    ...(tail ? [{ type: 'paragraph', content: [{ type: 'text', text: 'Zakończenie' }] }] : []),
+  ] });
+  for (const [fmt, exp, imp] of [['docx', exportDocx, importDocx], ['odt', exportOdt, importOdt]] as const) {
+    for (const tail of [true, false]) {
+      it(`${fmt}: sekcja z 3 kolumnami (${tail ? 'z tekstem po niej' : 'na końcu dokumentu'})`, async () => {
+        const bytes = await exp(make(doc(tail)).getJSON() as any, 'T', defaultPage());
+        writeFileSync(`/tmp/obp/sec${tail ? 'T' : 'F'}.${fmt}`, bytes);
+        const r = await imp(bytes);
+        expect(r.page?.cols ?? 1).toBe(1);
+        const nodes = make(r.html).getJSON().content!;
+        const col = nodes.filter((n) => n.type === 'columns');
+        expect(col).toHaveLength(1);
+        expect(col[0]!.attrs).toMatchObject({ count: 3 });
+        expect(col[0]!.attrs!.gap).toBeCloseTo(0.7, 1);
+        expect(col[0]!.content).toHaveLength(40);
+        expect(nodes.filter((n) => n.type === 'paragraph' && n.content)).toHaveLength(tail ? 2 : 1);
+        expect(nodes[nodes.length - 1]!.type).toBe(tail ? 'paragraph' : 'columns');
+      });
+    }
+  }
+});
