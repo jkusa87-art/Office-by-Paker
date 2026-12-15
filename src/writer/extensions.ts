@@ -12,6 +12,7 @@ import { Bookmark, Fields, SeqField, XRef } from './fields';
 import { MergeField } from './mailmerge';
 import { ParaFormat } from './paragraph';
 import { AutoCorrect } from './autocorrect';
+import { FormFields } from './formfields';
 import { Deletion, Insertion, TrackChanges } from './track';
 
 export function createExtensions() {
@@ -43,6 +44,7 @@ export function createExtensions() {
     ListStyle,
     MergeField,
     AutoCorrect,
+    FormFields,
     Insertion,
     Deletion,
     TrackChanges,
