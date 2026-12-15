@@ -1,16 +1,27 @@
 // Rozpoznawanie i synteza mowy przeglądarki (Web Speech API). Wymaga mikrofonu; w części przeglądarek/aplikacji może być niedostępne.
 type SR = { lang: string; interimResults: boolean; maxAlternatives: number; continuous: boolean; start(): void; stop(): void; abort(): void; onresult: ((e: any) => void) | null; onerror: ((e: any) => void) | null; onend: (() => void) | null };
 const Ctor = (): (new () => SR) | null => (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition ?? null;
-export const speechInSupported = () => !!Ctor();
+const canRec = () => typeof navigator.mediaDevices?.getUserMedia === 'function' && !!(window as any).MediaRecorder;
+export const speechInSupported = () => !!Ctor() || canRec();
 export const speechOutSupported = () => 'speechSynthesis' in window;
 
 let active: SR | null = null;
-export function stopListening() { try { active?.abort(); } catch { /* nic */ } active = null; }
+export function stopListening() { try { active?.abort(); } catch { /* nic */ } active = null; abortRec = true; recStop?.(); }
 
 /** Nasłuchuje jednej wypowiedzi i zwraca rozpoznany tekst ('' gdy nic nie powiedziano). Rzuca błąd z czytelnym komunikatem. */
-export function listen(lang = 'pl-PL'): Promise<string> {
-  const C = Ctor();
-  if (!C) return Promise.reject(new Error('Ta przeglądarka nie obsługuje rozpoznawania mowy. Użyj Chrome lub Edge albo wpisz tekst ręcznie.'));
+export async function listen(lang = 'pl-PL'): Promise<string> {
+  const flag = (() => { try { return localStorage.getItem('obp.sr.fallback') === '1'; } catch { return false; } })();
+  if (!Ctor() || flag) { if (canRec()) return listenRec(); throw new Error('Ta przeglądarka nie obsługuje rozpoznawania mowy. Użyj Chrome lub Edge albo wpisz tekst ręcznie.'); }
+  try { return await listenNative(lang); }
+  catch (e) {
+    // W aplikacji desktopowej (Electron) rozpoznawanie Google nie działa: przechodzimy na nagrywanie + własną transkrypcję.
+    if ((e as Error & { code?: string }).code && /network|service-not-allowed/.test((e as Error & { code?: string }).code!) && canRec()) { try { localStorage.setItem('obp.sr.fallback', '1'); } catch { /* nic */ } return listenRec(); }
+    throw e;
+  }
+}
+
+function listenNative(lang: string): Promise<string> {
+  const C = Ctor()!;
   stopListening();
   return new Promise((resolve, reject) => {
     const r = new C(); active = r; r.lang = lang; r.interimResults = false; r.maxAlternatives = 1; r.continuous = false;
@@ -18,11 +29,94 @@ export function listen(lang = 'pl-PL'): Promise<string> {
     r.onresult = (e) => { got = Array.from(e.results as ArrayLike<any>).map((x) => x[0]?.transcript ?? '').join(' ').trim(); };
     r.onerror = (e) => {
       const m: Record<string, string> = { 'not-allowed': 'Brak zgody na mikrofon. Zezwól na dostęp do mikrofonu w ustawieniach przeglądarki.', 'service-not-allowed': 'Rozpoznawanie mowy jest zablokowane w tej przeglądarce.', network: 'Rozpoznawanie mowy wymaga połączenia z internetem.', 'audio-capture': 'Nie znaleziono mikrofonu.' };
-      if (e.error !== 'no-speech' && e.error !== 'aborted') fail = new Error(m[e.error] ?? `Błąd rozpoznawania mowy: ${e.error}`);
+      if (e.error !== 'no-speech' && e.error !== 'aborted') { fail = new Error(m[e.error] ?? `Błąd rozpoznawania mowy: ${e.error}`); (fail as Error & { code?: string }).code = e.error; }
     };
     r.onend = () => { if (active === r) active = null; fail ? reject(fail) : resolve(got); };
     try { r.start(); } catch (e) { reject(e as Error); }
   });
+}
+
+// ---- Zapasowe rozpoznawanie: nagranie z mikrofonu (z wykrywaniem ciszy) + transkrypcja przez Whisper (klucz AI) lub lokalnie w przeglądarce.
+let pill: HTMLElement | null = null;
+function status(t: string) {
+  if (!t) { pill?.remove(); pill = null; return; }
+  if (!pill) { pill = document.createElement('div'); pill.style.cssText = 'position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#1f2937;color:#fff;padding:8px 16px;border-radius:20px;font:14px system-ui;z-index:99999;box-shadow:0 4px 16px #0005;pointer-events:none'; document.body.appendChild(pill); }
+  pill.textContent = t;
+}
+let recStop: (() => void) | null = null;
+let abortRec = false;
+async function listenRec(): Promise<string> {
+  abortRec = false;
+  let stream: MediaStream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+  catch { throw new Error('Brak zgody na mikrofon albo nie znaleziono mikrofonu. Sprawdź ustawienia prywatności systemu (Mikrofon).'); }
+  const AC = (window as any).AudioContext ?? (window as any).webkitAudioContext;
+  const ctx = new AC(); const an = ctx.createAnalyser(); an.fftSize = 1024; ctx.createMediaStreamSource(stream).connect(an);
+  const buf = new Float32Array(an.fftSize);
+  const mr = new MediaRecorder(stream); const chunks: Blob[] = []; mr.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  const done = new Promise<void>((r) => { mr.onstop = () => r(); });
+  mr.start(); status('🎤 Mów… (nagrywam)');
+  const t0 = Date.now(); let heard = false, lastVoice = Date.now(); let base = 0, nb = 0;
+  await new Promise<void>((res) => {
+    recStop = res;
+    const tick = () => {
+      if (abortRec) return res();
+      an.getFloatTimeDomainData(buf); let sum = 0; for (const v of buf) sum += v * v; const rms = Math.sqrt(sum / buf.length);
+      if (Date.now() - t0 < 400) { base += rms; nb++; }
+      const thr = Math.max(0.008, (nb ? base / nb : 0) * 2.5);
+      if (rms > thr) { heard = true; lastVoice = Date.now(); }
+      const el = Date.now() - t0;
+      if ((heard && Date.now() - lastVoice > 1300) || (!heard && el > 9000) || el > 30000) return res();
+      setTimeout(tick, 80);
+    };
+    tick();
+  });
+  recStop = null; try { mr.stop(); } catch { /* nic */ } await done; stream.getTracks().forEach((t) => t.stop()); void ctx.close();
+  if (abortRec || !heard) { status(''); return ''; }
+  status('⏳ Rozpoznaję…');
+  try { return (await transcribe(new Blob(chunks, { type: mr.mimeType || 'audio/webm' }))).trim(); }
+  finally { status(''); }
+}
+
+async function transcribe(blob: Blob): Promise<string> {
+  let s: { provider: string; baseUrl: string; model: string; key: string; consent: boolean } | null = null;
+  try { s = JSON.parse(localStorage.getItem('obp.ai.v1') ?? 'null'); } catch { /* nic */ }
+  if (s?.consent && s.key) {
+    try {
+      const base = s.baseUrl.replace(/\/+$/, '');
+      if (s.provider === 'gemini') {
+        const b64 = await new Promise<string>((r) => { const f = new FileReader(); f.onload = () => r(String(f.result).split(',')[1]); f.readAsDataURL(blob); });
+        const res = await fetch(`${base}/models/${encodeURIComponent(s.model)}:generateContent`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': s.key }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ inline_data: { mime_type: blob.type.split(';')[0], data: b64 } }, { text: 'Przepisz dokładnie, co zostało powiedziane po polsku. Zwróć tylko tekst, bez komentarzy. Jeśli nic nie słychać, zwróć pusty tekst.' }] }] }) });
+        if (res.ok) { const j = await res.json(); return (j?.candidates?.[0]?.content?.parts ?? []).map((c: { text?: string }) => c.text ?? '').join(''); }
+      } else if (s.provider === 'openai') {
+        const fd = new FormData(); fd.append('file', blob, 'mowa.webm'); fd.append('model', 'whisper-1'); fd.append('language', 'pl');
+        const res = await fetch(`${base}/audio/transcriptions`, { method: 'POST', headers: { authorization: `Bearer ${s.key}` }, body: fd });
+        if (res.ok) { const j = await res.json(); return String(j.text ?? ''); }
+      }
+    } catch { /* spróbujemy lokalnie */ }
+  }
+  return transcribeLocal(blob);
+}
+
+let asr: Promise<(a: Float32Array, o: object) => Promise<{ text: string }>> | null = null;
+async function transcribeLocal(blob: Blob): Promise<string> {
+  const AC = (window as any).AudioContext ?? (window as any).webkitAudioContext;
+  const c = new AC(); const dec = await c.decodeAudioData(await blob.arrayBuffer()); void c.close();
+  const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(dec.duration * 16000)), 16000);
+  const src = off.createBufferSource(); src.buffer = dec; src.connect(off.destination); src.start();
+  const pcm = (await off.startRendering()).getChannelData(0);
+  if (!asr) {
+    status('⏳ Pierwsze użycie: pobieram model rozpoznawania mowy (ok. 80 MB)…');
+    asr = (async () => {
+      const mod = await (new Function('u', 'return import(u)') as (u: string) => Promise<any>)('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3/+esm');
+      return await mod.pipeline('automatic-speech-recognition', 'Xenova/whisper-base', { dtype: 'q8', progress_callback: (p: { status?: string; progress?: number }) => { if (p.status === 'progress' && p.progress != null) status(`⏳ Pobieram model mowy… ${Math.round(p.progress)}%`); } });
+    })();
+    asr.catch(() => { asr = null; });
+  }
+  let pipe; try { pipe = await asr; } catch { throw new Error('Nie udało się pobrać modelu rozpoznawania mowy (potrzebny internet przy pierwszym użyciu). Możesz też podać klucz OpenAI/Gemini w ustawieniach Asystenta AI.'); }
+  status('⏳ Rozpoznaję…');
+  const out = await pipe(pcm, { language: 'polish', task: 'transcribe' });
+  return out.text ?? '';
 }
 
 export function speak(text: string, lang = 'pl-PL'): Promise<void> {
