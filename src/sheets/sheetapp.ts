@@ -7,7 +7,7 @@ import { Evaluator, adjustFormula, isErr, normalizeFormula, shiftFormula } from 
 import { formatValue } from './format';
 import { esc } from '../io/util';
 import { PIVOT_LABEL, PivotFn, buildPivot } from './pivot';
-import { ColorScale, scaleColor, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt } from './rules';
+import { Sparkline, sparkSvg, ColorScale, scaleColor, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt } from './rules';
 import { dialog, download, printHtml, toast } from '../ui';
 import { mountAiPanel } from '../ai/panel';
 import { ChartDef, ChartType, chartSvg, readChartData } from './chart';
@@ -197,6 +197,13 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         if (s?.font) st.push(`font-family:'${s.font.replace(/'/g, '')}',Calibri,Carlito,Arial,sans-serif`);
         if (s?.size) st.push(`font-size:${s.size}pt`);
         if (s?.bd) for (const [ch, side] of [['t', 'top'], ['b', 'bottom'], ['l', 'left'], ['r', 'right']] as const) if (s.bd.includes(ch)) st.push(`border-${side}:${s.bw === 'thick' ? 3 : s.bw === 'medium' ? 2 : 1}px solid ${s.bc ?? '#111'}`);
+        const sp = sheet().spark?.find((x) => x.r1 === r && x.c1 === c);
+        if (sp) {
+          const vals: (number | null)[] = [];
+          for (let rr = sp.src.r1; rr <= sp.src.r2; rr++) for (let cc = sp.src.c1; cc <= sp.src.c2; cc++) { const x = ev.value(si, rr, cc); vals.push(typeof x === 'number' ? x : null); }
+          const svg = sparkSvg(vals, sp.type, sp.color);
+          if (svg) st.push(`background-image:url("data:image/svg+xml,${encodeURIComponent(svg)}");background-repeat:no-repeat;background-size:calc(100% - 6px) 70%;background-position:center`);
+        }
         if (s?.va) st.push(`vertical-align:${s.va}`);
         if (s?.wrap) st.push('white-space:pre-wrap;word-break:break-word;line-height:1.15;padding:0 2px');
         if (sheet().rowH?.[r]) st.push(`height:${rht}px`);
@@ -670,6 +677,36 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     ['Czerwony → żółty → zielony', ['#f8696b', '#ffeb84', '#63be7b']], ['Zielony → żółty → czerwony', ['#63be7b', '#ffeb84', '#f8696b']],
     ['Biały → niebieski', ['#ffffff', '#5a8ac6']], ['Usuń skale z zaznaczenia', null],
   ];
+  async function sparkDialog() {
+    const g = range();
+    const r = await dialog(root, 'Minigrafy', [
+      { label: `Zakres docelowy ${rangeLabel(g)} — zakres danych (np. A1:F5)`, value: '' },
+      { label: 'Rodzaj', value: 'Liniowy', options: ['Liniowy', 'Słupkowy', 'Usuń minigrafy'] },
+      { label: 'Kolor', value: '#2b6cb0', type: 'color' },
+    ]);
+    if (!r) return;
+    const inG = (x: Sparkline) => x.r1 >= g.r1 && x.r1 <= g.r2 && x.c1 >= g.c1 && x.c1 <= g.c2;
+    if (r[1] === 'Usuń minigrafy') { change(() => { const sh = sheet(); sh.spark = (sh.spark ?? []).filter((x) => !inG(x)); if (!sh.spark.length) delete sh.spark; }); return; }
+    const m = /^\s*\$?([A-Za-z]+)\$?(\d+)\s*(?::\s*\$?([A-Za-z]+)\$?(\d+))?\s*$/.exec(r[0]);
+    const a = m && parseAddr(m[1] + m[2]), b = m && parseAddr((m[3] ?? m[1]) + (m[4] ?? m[2]));
+    if (!a || !b) { toast(root, 'Podaj zakres danych, np. A1:F5.'); return; }
+    const src = { r1: Math.min(a.r, b.r), c1: Math.min(a.c, b.c), r2: Math.max(a.r, b.r), c2: Math.max(a.c, b.c) };
+    const nr = g.r2 - g.r1 + 1, nc = g.c2 - g.c1 + 1, sr = src.r2 - src.r1 + 1, sc = src.c2 - src.c1 + 1;
+    const out: Sparkline[] = [];
+    const type = r[1] === 'Słupkowy' ? 'column' : 'line';
+    for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) {
+      let s2 = src;
+      if (nr * nc > 1) {
+        if (nc === 1 && sr === nr) s2 = { ...src, r1: src.r1 + i, r2: src.r1 + i };
+        else if (nr === 1 && sc === nc) s2 = { ...src, c1: src.c1 + j, c2: src.c1 + j };
+        else if (nc === 1 && sc === nr) s2 = { ...src, c1: src.c1 + i, c2: src.c1 + i };
+        else if (nr === 1 && sr === nc) s2 = { ...src, r1: src.r1 + j, r2: src.r1 + j };
+        else { toast(root, 'Rozmiar zakresu danych nie pasuje do zaznaczonych komórek.'); return; }
+      }
+      out.push({ r1: g.r1 + i, c1: g.c1 + j, r2: g.r1 + i, c2: g.c1 + j, src: s2, type, color: r[2] || '#2b6cb0' });
+    }
+    change(() => { const sh = sheet(); sh.spark = [...(sh.spark ?? []).filter((x) => !inG(x)), ...out]; });
+  }
   async function scaleDialog() {
     const g = range();
     const r = await dialog(root, 'Skala kolorów', [{ label: `Zakres ${rangeLabel(g)} — wybierz skalę`, value: SCALES[2][0], options: SCALES.map((x) => x[0]) }]);
@@ -892,6 +929,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     }
     if (sh.cf) sh.cf = sh.cf.flatMap((g) => { const n = shiftRect(g, axis, index, delta); return n ? [{ ...g, ...n }] : []; });
     if (sh.scales) sh.scales = sh.scales.flatMap((g) => { const n = shiftRect(g, axis, index, delta); return n ? [{ ...g, ...n }] : []; });
+    if (sh.spark) sh.spark = sh.spark.flatMap((g) => { const n = shiftRect(g, axis, index, delta); const sr = shiftRect(g.src, axis, index, delta); return n && sr ? [{ ...g, ...n, src: sr }] : []; });
     if (sh.dv) sh.dv = sh.dv.flatMap((g) => { const n = shiftRect(g, axis, index, delta); return n ? [{ ...g, ...n }] : []; });
     sh.merges = sh.merges.flatMap((m) => {
       const lo = axis === 'row' ? m.r1 : m.c1, hi = axis === 'row' ? m.r2 : m.c2;
@@ -1046,7 +1084,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     ['Format', [
       item('Komórki…', () => formatDialog()), '-', item('Pogrubienie', press('bold'), 'Ctrl+B'), item('Pochylenie', press('italic'), 'Ctrl+I'), item('Podkreślenie', press('underline'), 'Ctrl+U'), '-',
       item('Wyrównaj do lewej', press('al-left')), item('Wyśrodkuj', press('al-center')), item('Wyrównaj do prawej', press('al-right')), item('Scal / rozdziel komórki', press('merge')), '-',
-      item('Formatowanie warunkowe…', () => condDialog()), item('Skala kolorów…', () => void scaleDialog()),
+      item('Formatowanie warunkowe…', () => condDialog()), item('Skala kolorów…', () => void scaleDialog()), item('Minigrafy…', () => void sparkDialog()),
     ]],
     ['Arkusz', [
       item('Usuń wiersz', press('delrow')), item('Usuń kolumnę', press('delcol')), item('Usuń arkusz', press('delsheet'), '', { disabled: () => wb.sheets.length < 2 }),

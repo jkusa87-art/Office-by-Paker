@@ -8,6 +8,25 @@ export interface Rect { r1: number; c1: number; r2: number; c2: number }
 export interface CondRule extends Rect { op: CondOp; v1?: string; v2?: string; color?: string; bg?: string; b?: boolean }
 /** Skala kolorów: 2 lub 3 kolory (od najmniejszej do największej wartości w zakresie). */
 export interface ColorScale extends Rect { colors: string[] }
+/** Minigraf: komórka docelowa (r1,c1=r2,c2) pokazuje dane z zakresu src. */
+export interface Sparkline extends Rect { src: Rect; type: 'line' | 'column'; color: string }
+export function sparkSvg(vals: (number | null)[], type: 'line' | 'column', color: string): string {
+  const nums = vals.filter((x): x is number => typeof x === 'number'); if (!nums.length) return '';
+  const hi = Math.max(...nums);
+  const mn = type === 'column' ? Math.min(0, ...nums) : Math.min(...nums);
+  const span = hi - mn || 1; const W = 100, H = 24, n = vals.length;
+  const y = (v: number) => (H - 2 - ((v - mn) / span) * (H - 4)).toFixed(1);
+  let body = '';
+  if (type === 'column') {
+    const bw = W / n; const y0 = y(0);
+    vals.forEach((v, i) => { if (typeof v !== 'number') return; const yy = y(v); const top = Math.min(+yy, +y0), h = Math.max(1, Math.abs(+yy - +y0)); body += `<rect x="${(i * bw + bw * 0.15).toFixed(1)}" y="${top}" width="${(bw * 0.7).toFixed(1)}" height="${h}" fill="${color}"/>`; });
+  } else {
+    const pts = vals.map((v, i) => (typeof v === 'number' ? `${(n === 1 ? W / 2 : (i / (n - 1)) * (W - 4) + 2).toFixed(1)},${y(v)}` : '')).filter(Boolean).join(' ');
+    body = `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`;
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${body}</svg>`;
+}
+
 export interface Validation extends Rect { kind: 'list' | 'whole' | 'decimal'; items?: string[]; min?: number; max?: number }
 
 export const OP_LABEL: Record<CondOp, string> = {
