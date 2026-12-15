@@ -11,7 +11,7 @@ import { saveAsTemplate, openTemplates, toggleDictation, signatureDialog, isDict
 import { nextField, fillFieldsDialog } from './formfields';
 import { mdToHtml } from '../ai/core';
 import { mountFindBar } from '../findbar';
-import { mountMobile, saveActions } from '../mobile';
+import { mountMobile } from '../mobile';
 import { compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { mountContextMenu } from './ctxmenu';
 import { mountImageResize } from './imgresize';
@@ -146,7 +146,8 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   let pgCount = 1;
   const updateMarks = () => {
     const mt = cmToPx(page.mt), mb = cmToPx(page.mb), C = cmToPx(pageH(page)) - mt - mb;
-    const total = $('sheet').scrollHeight; let html = '', k = 1;
+    const sheetEl = $('sheet'); if (!sheetEl) return; // widok już zamknięty
+    const total = sheetEl.scrollHeight; let html = '', k = 1;
     pgCount = 1;
     if (C > 100) for (let y = mt + C; y < total - mb - 8; y += C, k++) { html += `<div class="pgm" style="top:${Math.round(y)}px"><span>strona ${k + 1}</span></div>`; pgCount = k + 1; }
     pgMarks.innerHTML = html;
@@ -964,6 +965,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   const mpress = (id: string) => () => $(id).click();
   const mInTable = () => editor.isActive('table');
   mountMobile(root, {
+    save: () => void save(lastFmt),
     // Kolejność i działy jak w Dokumentach Google.
     bar: [
       { id: 'bold', label: '<b>B</b>', title: 'Pogrubienie' }, { id: 'italic', label: '<i>I</i>', title: 'Pochylenie' }, { id: 'underline', label: '<u>U</u>', title: 'Podkreślenie' },
@@ -978,7 +980,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     extra: [{ id: 'voice', label: '🎤', title: 'Pisanie głosowe' }],
     insert: [['Wstaw', null], ['🖼 Obraz', mpress('image')], ['▦ Tabela', mpress('table')], ['🔗 Link', mpress('link')], ['— Linia pozioma', mpress('hr')], ['💬 Komentarz', mpress('cmt')], ['📑 Spis treści', mpress('toc')], ['🔖 Zakładka', mpress('bm')], ['¹ Przypis', mpress('fn')], ['π Równanie', mpress('eq')]],
     more: [
-      ['Plik', null], ['📄 Nowy dokument', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ...saveActions(root), ['📐 Ustawienia strony', mpress('pagesetup')],
+      ['Plik', null], ['📄 Nowy dokument', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['📐 Ustawienia strony', mpress('pagesetup')],
       ['Edycja', null], ['Zaznacz wszystko', () => editor.chain().focus().selectAll().run()], ['🔍 Znajdź i zamień', mpress('find')],
       ['Formatuj', null], ['¶ Akapit: odstępy i wcięcia', mpress('para')], ['⇥ Zwiększ wcięcie', mpress('indent')], ['⇤ Zmniejsz wcięcie', mpress('outdent')], ['S̶ Przekreślenie', mpress('strike')], ['Tx Wyczyść formatowanie', mpress('clear')],
       ['Narzędzia', null], ['🔢 Liczba słów', mpress('stats')], ['🎤 Pisanie głosowe', mpress('voice')], ['📝 Kreator dokumentu', mpress('wizard')], ['✨ Asystent AI', mpress('ai')],
