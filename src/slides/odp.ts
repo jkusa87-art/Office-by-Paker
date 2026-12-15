@@ -68,7 +68,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     let z = 0;
     return els.map((el) => {
       const pos = `svg:x="${cm(el.x)}" svg:y="${cm(el.y)}" svg:width="${cm(el.w)}" svg:height="${cm(el.h)}" draw:z-index="${z++}"`;
-      if (el.type === 'image') {
+      if (el.type === 'image' || (el.type === 'chart' && el.img)) {
         const d = el.img && deck.media[el.img] ? dataUriToBytes(deck.media[el.img]) : null;
         const ext = d ? extFromMime(d.mime) : null;
         if (!d || !ext) return '';
