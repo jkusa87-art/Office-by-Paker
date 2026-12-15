@@ -2,6 +2,9 @@
 import JSZip from 'jszip';
 import { isLine, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, esc, extFromMime, mimeFromName } from '../io/util';
+import { slideChartXml } from '../sheets/xlsx-chart';
+import { exportXlsx } from '../sheets/xlsx';
+import { newWorkbook, setCell } from '../sheets/model';
 
 const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
 const P = 'http://schemas.openxmlformats.org/presentationml/2006/main';
@@ -113,6 +116,16 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
     return f;
   };
   let notesCount = 0; const notesIdx: number[] = [];
+  // wykresy z danymi: osadzony skoroszyt + część wykresu (edytowalne w PowerPoincie)
+  const chartBin = new Map<El, Uint8Array>();
+  for (const sl of deck.slides) for (const e of sl.els) {
+    if (e.type !== 'chart' || !e.ch?.series.length || !e.ch.cats.length) continue;
+    const wb = newWorkbook(); const sh = wb.sheets[0]; sh.name = 'Sheet1';
+    e.ch.series.forEach((sr, i) => { setCell(sh, 0, i + 1, { v: sr.name }); sr.vals.forEach((v, r) => setCell(sh, r + 1, i + 1, { v })); });
+    e.ch.cats.forEach((c, r) => setCell(sh, r + 1, 0, { v: c }));
+    chartBin.set(e, await exportXlsx(wb));
+  }
+  let chartN = 0; const chartParts: number[] = [];
 
   /** Kształty slajdu lub wzorca; dopisuje do `rels` relacje do obrazów. */
   const shapesOf = (els: El[], rels: string[], num: number): string => {
@@ -122,6 +135,15 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
     els.forEach((el, i) => {
       const id = i + 2;
       const xfrm = `<a:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></a:xfrm>`;
+      if (el.type === 'chart' && chartBin.has(el)) {
+        const k = ++chartN; chartParts.push(k);
+        zip.file(`ppt/charts/chart${k}.xml`, slideChartXml(el.ch!));
+        zip.file(`ppt/embeddings/Microsoft_Excel_Sheet${k}.xlsx`, chartBin.get(el)!);
+        zip.file(`ppt/charts/_rels/chart${k}.xml.rels`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/package" Target="../embeddings/Microsoft_Excel_Sheet${k}.xlsx"/></Relationships>`);
+        const rid = `rId${n++}`; rels.push(`<Relationship Id="${rid}" Type="${R}/chart" Target="../charts/chart${k}.xml"/>`);
+        shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="Wykres ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="${rid}"/></a:graphicData></a:graphic></p:graphicFrame>`;
+        return;
+      }
       if (el.type === 'image' || (el.type === 'chart' && el.img)) {
         const m = el.img ? mediaOf(el.img) : null;
         if (!m) return;
@@ -198,7 +220,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
   const exts = new Set([...mediaFiles.values()].map((f) => f.ext));
   const mimeOf: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp' };
   zip.file('[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>` +
-    [...exts].map((e) => `<Default Extension="${e}" ContentType="${mimeOf[e]}"/>`).join('') +
+    [...exts].map((e) => `<Default Extension="${e}" ContentType="${mimeOf[e]}"/>`).join('') + (chartParts.length ? '<Default Extension="xlsx" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/>' + chartParts.map((k) => `<Override PartName="/ppt/charts/chart${k}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`).join('') : '') +
     `<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>` +
     `<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>` +
     `<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>` +

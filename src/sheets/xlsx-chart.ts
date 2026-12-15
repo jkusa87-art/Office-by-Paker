@@ -52,6 +52,14 @@ function chartXml(d: ChartDef, data: ChartData, sheetName: string): string {
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><c:chartSpace xmlns:c="${C_NS}" xmlns:a="${A_NS}" xmlns:r="${R_NS}"><c:roundedCorners val="0"/><c:chart>${title}<c:autoTitleDeleted val="${d.title ? 0 : 1}"/><c:plotArea><c:layout/>${plot}${axes}</c:plotArea>${data.series.length > 1 || d.type === 'pie' ? '<c:legend><c:legendPos val="b"/><c:overlay val="0"/></c:legend>' : ''}<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart></c:chartSpace>`;
 }
 
+/** Wykres prezentacji (dane własne) -> XML wykresu z odwołaniami do osadzonego arkusza „Sheet1”. */
+export function slideChartXml(ch: { type: ChartDef['type']; title: string; cats: string[]; series: { name: string; vals: number[] }[] }): string {
+  const n = ch.cats.length;
+  const d = { id: 'x', type: ch.type, title: ch.title, r1: 0, c1: 0, r2: n, c2: ch.series.length, x: 0, y: 0, w: 0, h: 0 } as ChartDef;
+  const data: ChartData = { cats: ch.cats, series: ch.series.map((s, i) => ({ ...s, col: i + 1 })), meta: { catCol: 0, headerRow: true, firstData: 1 } };
+  return chartXml(d, data, 'Sheet1').replace('</c:chartSpace>', '<c:externalData r:id="rId1"><c:autoUpdate val="0"/></c:externalData></c:chartSpace>');
+}
+
 /** Dodaje do archiwum rysunki i wykresy arkusza; zwraca id relacji `drawing` albo null. */
 export function writeSheetCharts(zip: JSZip, sh: Sheet, sheetIdx: number, getVal: (r: number, c: number) => unknown, counter: { chart: number; drawing: number; media: number }, ctParts: string[], keep: ForeignCounter = { n: 0 }, renames: Map<string, string> = new Map()): boolean {
   const list = sh.charts ?? [];
