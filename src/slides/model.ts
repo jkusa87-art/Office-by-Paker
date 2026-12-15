@@ -11,6 +11,8 @@ export interface El {
   cells?: string[][]; colW?: number[]; fs?: number; hdr?: boolean;
   /** identyfikator grupy – obiekty o tym samym `grp` zaznaczają się i przesuwają razem */
   grp?: string;
+  /** animacja wejścia w pokazie (kolejne kliknięcia, w kolejności obiektów na slajdzie) */
+  anim?: 'appear' | 'fade' | 'wipe';
   /** wykres: dane i typ (obraz PNG w `img` służy do eksportu) */
   ch?: { type: 'column' | 'line' | 'pie' | 'bar' | 'area' | 'scatter'; title: string; cats: string[]; series: { name: string; vals: number[] }[] };
 }
