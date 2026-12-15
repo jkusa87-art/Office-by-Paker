@@ -8,14 +8,18 @@ export const speechOutSupported = () => 'speechSynthesis' in window;
 let active: SR | null = null;
 export function stopListening() { try { active?.abort(); } catch { /* nic */ } active = null; abortRec = true; recStop?.(); }
 
+// Po nieudanej próbie rozpoznawania przeglądarki do końca sesji nagrywamy i rozpoznajemy sami.
+let useRec = false;
+
 /** Nasłuchuje jednej wypowiedzi i zwraca rozpoznany tekst ('' gdy nic nie powiedziano). Rzuca błąd z czytelnym komunikatem. */
 export async function listen(lang = 'pl-PL'): Promise<string> {
-  const flag = (() => { try { return localStorage.getItem('obp.sr.fallback') === '1'; } catch { return false; } })();
-  if (!Ctor() || flag) { if (canRec()) return listenRec(); throw new Error('Ta przeglądarka nie obsługuje rozpoznawania mowy. Użyj Chrome lub Edge albo wpisz tekst ręcznie.'); }
+  // W aplikacji desktopowej (Electron) rozpoznawanie przeglądarki nie działa, więc od razu nagrywamy.
+  if (canRec() && (useRec || !Ctor() || !!(window as any).paker)) return listenRec();
+  if (!Ctor()) throw new Error('Ta przeglądarka nie obsługuje rozpoznawania mowy. Użyj Chrome lub Edge albo wpisz tekst ręcznie.');
   try { return await listenNative(lang); }
   catch (e) {
-    // W aplikacji desktopowej (Electron) rozpoznawanie Google nie działa: przechodzimy na nagrywanie + własną transkrypcję.
-    if ((e as Error & { code?: string }).code && /network|service-not-allowed/.test((e as Error & { code?: string }).code!) && canRec()) { try { localStorage.setItem('obp.sr.fallback', '1'); } catch { /* nic */ } return listenRec(); }
+    const code = (e as Error & { code?: string }).code;
+    if (code && /network|service-not-allowed/.test(code) && canRec()) { useRec = true; return listenRec(); }
     throw e;
   }
 }
@@ -52,18 +56,20 @@ async function listenRec(): Promise<string> {
   catch { throw new Error('Brak zgody na mikrofon albo nie znaleziono mikrofonu. Sprawdź ustawienia prywatności systemu (Mikrofon).'); }
   const AC = (window as any).AudioContext ?? (window as any).webkitAudioContext;
   const ctx = new AC(); const an = ctx.createAnalyser(); an.fftSize = 1024; ctx.createMediaStreamSource(stream).connect(an);
+  void ctx.resume?.();
   const buf = new Float32Array(an.fftSize);
   const mr = new MediaRecorder(stream); const chunks: Blob[] = []; mr.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
   const done = new Promise<void>((r) => { mr.onstop = () => r(); });
   mr.start(); status('🎤 Mów… (nagrywam)');
-  const t0 = Date.now(); let heard = false, lastVoice = Date.now(); let base = 0, nb = 0;
+  const t0 = Date.now(); let heard = false, lastVoice = Date.now(); let floor = Infinity;
   await new Promise<void>((res) => {
     recStop = res;
     const tick = () => {
       if (abortRec) return res();
       an.getFloatTimeDomainData(buf); let sum = 0; for (const v of buf) sum += v * v; const rms = Math.sqrt(sum / buf.length);
-      if (Date.now() - t0 < 400) { base += rms; nb++; }
-      const thr = Math.max(0.008, (nb ? base / nb : 0) * 2.5);
+      // Poziom tła to najcichszy dotąd fragment; limit progu sprawia, że słychać też kogoś, kto mówi od pierwszej chwili.
+      if (rms > 0) floor = Math.min(floor, rms);
+      const thr = Math.min(0.03, Math.max(0.008, (floor === Infinity ? 0 : floor) * 2.5));
       if (rms > thr) { heard = true; lastVoice = Date.now(); }
       const el = Date.now() - t0;
       if ((heard && Date.now() - lastVoice > 1300) || (!heard && el > 9000) || el > 30000) return res();
@@ -74,9 +80,12 @@ async function listenRec(): Promise<string> {
   recStop = null; try { mr.stop(); } catch { /* nic */ } await done; stream.getTracks().forEach((t) => t.stop()); void ctx.close();
   if (abortRec || !heard) { status(''); return ''; }
   status('⏳ Rozpoznaję…');
-  try { return (await transcribe(new Blob(chunks, { type: mr.mimeType || 'audio/webm' }))).trim(); }
+  try { return clean(await transcribe(new Blob(chunks, { type: mr.mimeType || 'audio/webm' }))); }
   finally { status(''); }
 }
+
+// Modele mowy opisują odgłosy w nawiasach („[muzyka]”, „*kaszel*”): to nie są wypowiedziane słowa.
+const clean = (t: string) => t.replace(/\[[^\]]*\]|\*[^*]*\*/g, ' ').replace(/^\s*\([^)]*\)\s*$/, '').replace(/\s+/g, ' ').trim();
 
 async function transcribe(blob: Blob): Promise<string> {
   let s: { provider: string; baseUrl: string; model: string; key: string; consent: boolean } | null = null;
