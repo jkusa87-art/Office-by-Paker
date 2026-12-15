@@ -25,6 +25,7 @@ export interface Sheet {
   cf?: import('./rules').CondRule[];      // formatowanie warunkowe
   scales?: import('./rules').ColorScale[]; // skale kolorów (formatowanie warunkowe)
   dv?: import('./rules').Validation[];    // sprawdzanie poprawności danych
+  spark?: import('./rules').Sparkline[];  // minigrafy w komórkach
   protect?: boolean;               // ochrona arkusza (blokada edycji)
   images?: SheetImage[];           // obrazy zakotwiczone w komórce (px)
 }
