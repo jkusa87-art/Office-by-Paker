@@ -333,3 +333,4 @@ table.keys td { padding:3px 14px 3px 0; }
 .grid th .rrz { position:absolute; left:0; bottom:-3px; width:100%; height:7px; cursor:row-resize; z-index:4; }
 .grid td.fh.sel::after, .grid td.fh.act::after { content:""; position:absolute; right:0; bottom:0; width:7px; height:7px; background:#2f855a; border:1px solid #fff; cursor:crosshair; z-index:2; }
 .grid td.fh:not(.frz) { position:relative; }
+.tb.on { background:#bee3f8; }
