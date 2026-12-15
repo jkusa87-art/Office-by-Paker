@@ -63,3 +63,32 @@ export function sheet(root: HTMLElement, title: string, html: string, pick?: (v:
 
 export const shortcutsTable = (rows: [string, string][]) => `<table class="keys">${rows.map(([k, d]) => `<tr><td><kbd>${esc(k)}</kbd></td><td>${esc(d)}</td></tr>`).join('')}</table>`;
 export const openSite = () => window.open('https://github.com/jkusa87-art/Office-by-Paker/releases/latest', '_blank', 'noopener');
+
+// ---------- krótki pasek narzędzi (jak w Dokumentach Google): jeden rząd podstaw, reszta w menu
+const ALL_KEY = 'obp.toolbar.all';
+const readAll = () => { try { return localStorage.getItem(ALL_KEY) === '1'; } catch { return false; } };
+
+/** Zostawia na pasku przyciski `keep` i grupy kontekstowe; resztę (oraz przyciski `top` z górnej belki) chowa. */
+export function compactToolbar(root: HTMLElement, keep: string[], top: string[]) {
+  const app = root.querySelector<HTMLElement>('.writer')!;
+  const bar = app.querySelector<HTMLElement>('.toolbar')!;
+  const set = new Set(keep);
+  let pending: Element | null = null, shown = false;
+  for (const el of Array.from(bar.children)) {
+    if (el.classList.contains('sep')) { if (pending || !shown) el.classList.add('tb-extra'); else pending = el; continue; }
+    const id = el.id || el.querySelector('input')?.id || '';
+    if (el.classList.contains('tablegroup') || el.classList.contains('tablegrp')) continue;
+    if (set.has(id)) { shown = true; pending = null; } else el.classList.add('tb-extra');
+  }
+  pending?.classList.add('tb-extra');
+  for (const id of top) app.querySelector('.topbar #' + id)?.classList.add('tb-extra');
+  app.classList.toggle('all-tools', readAll());
+}
+
+/** Pozycja menu „Widok”: przywraca wszystkie przyciski na pasku (wybór zapamiętany). */
+export const allToolsItem = (root: HTMLElement): MenuItem => item('Wszystkie przyciski na pasku', () => {
+  const on = !readAll();
+  try { localStorage.setItem(ALL_KEY, on ? '1' : '0'); } catch { /* bez zapamiętania */ }
+  root.querySelector('.writer')!.classList.toggle('all-tools', on);
+  window.dispatchEvent(new Event('resize'));
+}, '', { checked: () => !!root.querySelector('.writer.all-tools') });

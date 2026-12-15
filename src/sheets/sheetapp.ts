@@ -1,6 +1,6 @@
 // Interfejs edytora Tabele: siatka z wirtualnym przewijaniem, edycja, formuły, formatowanie, zakładki.
 import { mountMobile, saveActions, isPhone } from '../mobile';
-import { mountMenuBar, item, sheet as sheetBox, shortcutsTable, openSite } from '../menubar';
+import { compactToolbar, allToolsItem, mountMenuBar, item, sheet as sheetBox, shortcutsTable, openSite } from '../menubar';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange } from './model';
@@ -1436,6 +1436,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       item('Znajdź i zamień…', press('find'), 'Ctrl+H'),
     ]],
     ['Widok', [
+      allToolsItem(root),
       item('Zamroź / odmroź okienka', press('freeze')), item('Ukryj zaznaczone kolumny', () => hideCols()), item('Ukryj zaznaczone wiersze', () => hideRows()), item('Pokaż wszystkie kolumny', () => showCols()), item('Pokaż wszystkie wiersze', () => clearFilter()), '-',
       item('Pełny ekran', () => { void (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()); }, 'F11'),
     ]],
@@ -1461,6 +1462,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       item('Sprawdź nową wersję', openSite),
     ]],
   ]);
+
+  compactToolbar(root, ['undo', 'redo', 'numfmt', 'bold', 'italic', 'underline', 'color', 'fill', 'al-left', 'al-center', 'al-right', 'merge', 'sum', 'mkchart', 'painter', 'voice', 'tblwiz'], ['find', 'new', 'open', 'mergefiles']);
 
   const mergeInput = $<HTMLInputElement>('mergeinput');
   $('mergefiles').addEventListener('click', () => mergeInput.click());
