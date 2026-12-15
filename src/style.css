@@ -296,3 +296,5 @@ table.keys td { padding:3px 14px 3px 0; }
 .doc ol[data-ls=legal] li::before { content:counters(lg, ".") "."; position:absolute; left:-34pt; width:30pt; text-align:right; }
 .doc ol[data-ls=outline] { list-style-type:upper-roman; } .doc ol[data-ls=outline] ol { list-style-type:upper-alpha; }
 .doc ol[data-ls=outline] ol ol { list-style-type:decimal; } .doc ol[data-ls=outline] ol ol ol { list-style-type:lower-alpha; }
+
+.sel-el.msel { outline:2px dashed #dd6b20; outline-offset:1px; }

@@ -207,6 +207,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       <label class="tb colorbtn" title="Obrys obiektu">□<input type="color" id="line" value="#333333"></label><span class="sep"></span>
       <button class="tb" id="al-left" title="Do lewej">≡</button><button class="tb" id="al-center" title="Wyśrodkuj">☰</button><button class="tb" id="al-right" title="Do prawej">≣</button>
       <button class="tb" id="bullet" title="Punktory">•≡</button><span class="sep"></span>
+      <button class="tb" id="al-l" title="Wyrównaj obiekty do lewej (Shift+klik zaznacza kilka)">⇤</button><button class="tb" id="al-c" title="Wyśrodkuj poziomo">⇹</button><button class="tb" id="al-r" title="Wyrównaj do prawej">⇥</button><button class="tb" id="al-t" title="Wyrównaj do góry">⤒</button><button class="tb" id="al-m" title="Wyśrodkuj pionowo">⇕</button><button class="tb" id="al-b" title="Wyrównaj do dołu">⤓</button><button class="tb txt" id="dist-h" title="Rozmieść poziomo (min. 3 obiekty)">↔ rozmieść</button><button class="tb txt" id="dist-v" title="Rozmieść pionowo (min. 3 obiekty)">↕ rozmieść</button><button class="tb txt" id="grp" title="Grupuj zaznaczone obiekty">grupuj</button><button class="tb txt" id="ungrp" title="Rozgrupuj">rozgrupuj</button><span class="sep"></span>
       <button class="tb txt" id="front" title="Na wierzch">▲ wierzch</button><button class="tb txt" id="back" title="Na spód">▼ spód</button>
       <button class="tb txt" id="add-table" title="Wstaw tabelę">▦ tabela</button><span class="tablegrp" id="tblgrp"><button class="tb txt" id="tb-rowp" title="Dodaj wiersz (pod aktywną komórką)">+wiersz</button><button class="tb txt" id="tb-rowm" title="Usuń wiersz">−wiersz</button><button class="tb txt" id="tb-colp" title="Dodaj kolumnę (za aktywną komórką)">+kolumna</button><button class="tb txt" id="tb-colm" title="Usuń kolumnę">−kolumna</button></span>
       <button class="tb txt" id="el-dup" title="Duplikuj obiekt (Ctrl+D)">⧉ obiekt</button><button class="tb txt" id="el-del" title="Usuń obiekt (Del)">✕ obiekt</button>
@@ -225,6 +226,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   let deck: Deck = newDeck();
   let cur = 0;
   let sel: string | null = null;
+  let multi = new Set<string>(); // zaznaczenie wielu obiektów (Shift+klik, grupy)
+  const selIds = (): string[] => (multi.size > 1 ? [...multi] : sel ? [sel] : []);
+  const selEls = () => slide().els.filter((e) => selIds().includes(e.id));
   let editing: string | null = null;
   let scale = 1;
   let clip: El | null = null;
@@ -252,7 +256,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const act = (fn: () => void) => { finishEdit(); const b = snap(); fn(); commit(b); render(); };
 
   function restore(s: string) {
-    const o = JSON.parse(s); deck.slides = o.slides; deck.master = o.master; cur = Math.min(o.cur, deck.slides.length - 1); sel = null; editing = null; render();
+    const o = JSON.parse(s); deck.slides = o.slides; deck.master = o.master; cur = Math.min(o.cur, deck.slides.length - 1); sel = null; multi.clear(); editing = null; render();
     clearTimeout(t); t = window.setTimeout(draftSave, 600);
   }
   function doUndo() { finishEdit(); const p = undo.pop(); if (p === undefined) return; redo.push(snap()); restore(p); }
@@ -341,8 +345,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
 
   const HND = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
   function drawHandles() {
+    if (multi.size) multi = new Set([...multi].filter((id) => slide().els.some((x) => x.id === id)));
     const e = selEl();
-    if (!e || editing) { handles.hidden = true; return; }
+    stage.querySelectorAll('.msel').forEach((n) => n.classList.remove('msel'));
+    if (multi.size > 1) multi.forEach((id) => stage.querySelector(`[data-id="${id}"]`)?.classList.add('msel'));
+    if (!e || editing || multi.size > 1) { handles.hidden = true; return; }
     handles.hidden = false;
     Object.assign(handles.style, { left: e.x * scale + 'px', top: e.y * scale + 'px', width: e.w * scale + 'px', height: e.h * scale + 'px' });
     handles.innerHTML = HND.map((h) => `<i class="h ${h}" data-h="${h}"></i>`).join('');
@@ -508,11 +515,36 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   }
   $<HTMLInputElement>('imginput').addEventListener('change', async (ev) => { const f = (ev.target as HTMLInputElement).files?.[0]; if (f) await addImage(f); (ev.target as HTMLInputElement).value = ''; });
 
-  const delEl = () => { if (sel && !editing) act(() => { slide().els = slide().els.filter((e) => e.id !== sel); sel = null; }); };
-  const dupEl = () => { const e = selEl(); if (e && !editing) act(() => { const c = clone(e); c.id = newId(); c.x += 20; c.y += 20; slide().els.push(c); sel = c.id; }); };
+  const delEl = () => { if (sel && !editing) act(() => { const ids = selIds(); slide().els = slide().els.filter((e) => !ids.includes(e.id)); sel = null; multi.clear(); }); };
+  const dupEl = () => { if (selEl() && !editing) act(() => {
+    const gmap = new Map<string, string>(); const ids: string[] = [];
+    for (const e of selEls()) { const c = clone(e); c.id = newId(); c.x += 20; c.y += 20; if (c.grp) { if (!gmap.has(c.grp)) gmap.set(c.grp, 'g' + newId()); c.grp = gmap.get(c.grp); } slide().els.push(c); ids.push(c.id); }
+    sel = ids[ids.length - 1]; multi = new Set(ids.length > 1 ? ids : []);
+  }); };
   tool('el-del', delEl); tool('el-dup', dupEl);
-  tool('front', () => { const e = selEl(); if (e) act(() => { const a = slide().els; a.splice(a.indexOf(e), 1); a.push(e); }); });
-  tool('back', () => { const e = selEl(); if (e) act(() => { const a = slide().els; a.splice(a.indexOf(e), 1); a.unshift(e); }); });
+  tool('front', () => { const l = selEls(); if (l.length) act(() => { const a = slide().els; slide().els = [...a.filter((x) => !l.includes(x)), ...l]; }); });
+  tool('back', () => { const l = selEls(); if (l.length) act(() => { const a = slide().els; slide().els = [...l, ...a.filter((x) => !l.includes(x))]; }); });
+  // wyrównanie / rozmieszczenie / grupowanie
+  const alignEls = (mode: 'l' | 'c' | 'r' | 't' | 'm' | 'b') => {
+    const l = selEls(); if (!l.length) return;
+    const box = l.length > 1 ? { x1: Math.min(...l.map((e) => e.x)), y1: Math.min(...l.map((e) => e.y)), x2: Math.max(...l.map((e) => e.x + e.w)), y2: Math.max(...l.map((e) => e.y + e.h)) } : { x1: 0, y1: 0, x2: deck.w, y2: deck.h };
+    act(() => { for (const e of l) {
+      if (mode === 'l') e.x = box.x1; else if (mode === 'r') e.x = box.x2 - e.w; else if (mode === 'c') e.x = Math.round((box.x1 + box.x2 - e.w) / 2);
+      else if (mode === 't') e.y = box.y1; else if (mode === 'b') e.y = box.y2 - e.h; else e.y = Math.round((box.y1 + box.y2 - e.h) / 2);
+    } });
+  };
+  const distribute = (axis: 'h' | 'v') => {
+    const l = selEls(); if (l.length < 3) { toast(root, 'Zaznacz co najmniej 3 obiekty (Shift+klik)'); return; }
+    const k = axis === 'h' ? 'x' : 'y', sz = axis === 'h' ? 'w' : 'h';
+    const sorted = [...l].sort((a, b) => a[k] - b[k]);
+    const total = sorted[sorted.length - 1][k] + sorted[sorted.length - 1][sz] - sorted[0][k];
+    const gap = (total - sorted.reduce((a, e) => a + e[sz], 0)) / (sorted.length - 1);
+    act(() => { let pos = sorted[0][k]; for (const e of sorted) { e[k] = Math.round(pos); pos += e[sz] + gap; } });
+  };
+  const groupEls = () => { const l = selEls(); if (l.length < 2) { toast(root, 'Zaznacz co najmniej 2 obiekty (Shift+klik)'); return; } const g = 'g' + newId(); act(() => { l.forEach((e) => { e.grp = g; }); }); multi = new Set(l.map((e) => e.id)); drawHandles(); };
+  const ungroupEls = () => { const l = selEls(); if (!l.some((e) => e.grp)) return; act(() => { l.forEach((e) => { delete e.grp; }); multi.clear(); }); };
+  for (const [id, m] of [['al-l', 'l'], ['al-c', 'c'], ['al-r', 'r'], ['al-t', 't'], ['al-m', 'm'], ['al-b', 'b']] as const) tool(id, () => alignEls(m));
+  tool('dist-h', () => distribute('h')); tool('dist-v', () => distribute('v')); tool('grp', groupEls); tool('ungrp', ungroupEls);
   tool('undo', doUndo); tool('redo', doRedo);
 
   // ---------- mysz: zaznaczanie, przesuwanie, zmiana rozmiaru ----------
@@ -522,20 +554,32 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const hnd = target.closest<HTMLElement>('[data-h]');
     const elDom = target.closest<HTMLElement>('.sel-el');
     if (editing) finishEdit();
-    if (!hnd && !elDom) { sel = null; drawHandles(); syncTools(); return; }
+    if (!hnd && !elDom) { sel = null; multi.clear(); drawHandles(); syncTools(); return; }
     const id = hnd ? sel : elDom!.dataset.id!;
     const e = slide().els.find((x) => x.id === id);
     if (!e) return;
+    if (!hnd && ev.shiftKey) {
+      if (!multi.size && sel) multi.add(sel);
+      if (multi.has(e.id)) multi.delete(e.id); else multi.add(e.id);
+      sel = multi.size ? [...multi][multi.size - 1] : null; drawHandles(); syncTools(); ev.preventDefault(); return;
+    }
+    if (!hnd && !(multi.size > 1 && multi.has(e.id))) {
+      const mates = e.grp ? slide().els.filter((x) => x.grp === e.grp) : [];
+      multi = new Set(mates.length > 1 ? mates.map((x) => x.id) : []);
+    }
     sel = e.id; drawHandles(); syncTools();
     const before = snap();
     const sx = ev.clientX, sy = ev.clientY, o = { x: e.x, y: e.y, w: e.w, h: e.h };
+    const mates = multi.size > 1 && !hnd ? slide().els.filter((x) => multi.has(x.id)).map((x) => ({ x, ox: x.x, oy: x.y })) : [];
     const mode = hnd?.dataset.h ?? 'move';
     let moved = false;
     const mv = (m: PointerEvent) => {
       const dx = (m.clientX - sx) / scale, dy = (m.clientY - sy) / scale;
       if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
       moved = true;
-      if (mode === 'move') { e.x = Math.round(o.x + dx); e.y = Math.round(o.y + dy); }
+      if (mode === 'move' && mates.length) {
+        for (const m2 of mates) { m2.x.x = Math.round(m2.ox + dx); m2.x.y = Math.round(m2.oy + dy); const dd = stage.querySelector<HTMLElement>(`[data-id="${m2.x.id}"]`); if (dd) Object.assign(dd.style, { left: m2.x.x + 'px', top: m2.x.y + 'px' }); }
+      } else if (mode === 'move') { e.x = Math.round(o.x + dx); e.y = Math.round(o.y + dy); }
       else {
         let { x, y, w, h } = o;
         if (mode.includes('e')) w = o.w + dx;
@@ -586,6 +630,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (inField) return;
     if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); }
     else if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); doRedo(); }
+    else if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); multi = new Set(slide().els.map((x) => x.id)); sel = [...multi][0] ?? null; renderStage(); }
     else if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); dupEl(); }
     else if (mod && e.key.toLowerCase() === 'c') { const s = selEl(); if (s) clip = clone(s); }
     else if (mod && e.key.toLowerCase() === 'v') { if (clip) { const c = clone(clip); c.id = newId(); c.x += 20; c.y += 20; act(() => { slide().els.push(c); sel = c.id; }); clip = clone(c); } }
@@ -594,8 +639,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     else if (e.key === 'F5') { e.preventDefault(); play(); }
     else if (sel && e.key.startsWith('Arrow')) {
       e.preventDefault();
-      const s = selEl()!, st = e.shiftKey ? 10 : 1, before = snap();
-      if (e.key === 'ArrowLeft') s.x -= st; if (e.key === 'ArrowRight') s.x += st; if (e.key === 'ArrowUp') s.y -= st; if (e.key === 'ArrowDown') s.y += st;
+      const st = e.shiftKey ? 10 : 1, before = snap();
+      for (const s of selEls()) { if (e.key === 'ArrowLeft') s.x -= st; if (e.key === 'ArrowRight') s.x += st; if (e.key === 'ArrowUp') s.y -= st; if (e.key === 'ArrowDown') s.y += st; }
       commit(before); refreshStageAndThumb();
     } else if (e.key === 'PageDown' || (!sel && e.key === 'ArrowDown')) { if (cur < deck.slides.length - 1) { cur++; sel = null; render(); } }
     else if (e.key === 'PageUp' || (!sel && e.key === 'ArrowUp')) { if (cur > 0) { cur--; sel = null; render(); } }
