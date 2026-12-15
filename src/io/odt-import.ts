@@ -278,7 +278,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           case 'note': {
             const body = Array.from(el.children).find((c) => c.localName === 'note-body');
             const txt = (body?.textContent ?? '').replace(/\s+/g, ' ').trim();
-            if (el.getAttributeNS(NS_TEXT, 'note-class') === 'endnote') out += `<sup data-footnote="${esc(txt)}"></sup>`; else out += `<sup data-footnote="${esc(txt)}"></sup>`;
+            if (el.getAttributeNS(NS_TEXT, 'note-class') === 'endnote') out += `<sup data-footnote="${esc(txt)}" data-kind="end"></sup>`; else out += `<sup data-footnote="${esc(txt)}"></sup>`;
             break;
           }
           case 'note-body': case 'tracked-changes': break;
