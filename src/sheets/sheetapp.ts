@@ -59,7 +59,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       <select id="numfmt" title="Format liczb">${FORMATS.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select><span class="sep"></span>
       <button class="tb txt" id="sum" title="Autosuma">Σ Suma</button>
       <button class="tb txt" id="sortasc" title="Sortuj rosnąco wg pierwszej kolumny zaznaczenia">A→Z</button><button class="tb txt" id="sortdesc" title="Sortuj malejąco">Z→A</button><span class="sep"></span>
-      <select id="mkchart" title="Wstaw wykres z zaznaczonych danych"><option value="">📊 Wykres…</option><option value="column">Kolumnowy</option><option value="line">Liniowy</option><option value="pie">Kołowy</option></select>
+      <select id="mkchart" title="Wstaw wykres z zaznaczonych danych"><option value="">📊 Wykres…</option><option value="column">Kolumnowy</option><option value="line">Liniowy</option><option value="pie">Kołowy</option><option value="bar">Słupkowy (poziomy)</option><option value="area">Warstwowy</option><option value="scatter">Punktowy (XY)</option></select>
       <button class="tb txt" id="freeze" title="Zamroź / odmroź wiersze nad i kolumny przed aktywną komórką">❄ Zamroź</button><span class="sep"></span>
       <button class="tb txt" id="pivotbtn" title="Tabela przestawna z zaznaczonych danych (pierwszy wiersz = nagłówki)">Przestawna</button><button class="tb txt" id="cfbtn" title="Formatowanie warunkowe: koloruj komórki według reguł">Warunkowe</button><button class="tb txt" id="dvbtn" title="Poprawność danych: lista rozwijana, zakres liczb">Poprawność</button><button class="tb txt" id="fmtcells" title="Formatuj komórki: czcionka, obramowania, zawijanie">Formatuj…</button><button class="tb txt" id="addrow" title="Wstaw wiersz nad zaznaczeniem">+wiersz</button><button class="tb txt" id="addcol" title="Wstaw kolumnę przed zaznaczeniem">+kolumna</button>
       <button class="tb txt" id="delrow" title="Usuń zaznaczone wiersze">−wiersz</button><button class="tb txt" id="delcol" title="Usuń zaznaczone kolumny">−kolumna</button>
@@ -274,7 +274,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     chartSig = sig;
     chartLayer.innerHTML = list.map((d, i) => `<div class="chart-box" data-id="${d.id}" style="left:${d.x}px;top:${d.y}px;width:${d.w}px;height:${d.h}px">
       <div class="chart-head" title="Przeciągnij, aby przesunąć; dwukrotne kliknięcie zmienia tytuł"><span>${esc(d.title || 'Wykres')}</span><span class="spacer"></span>
-        <button data-t="column" title="Kolumnowy" class="${d.type === 'column' ? 'on' : ''}">▥</button><button data-t="line" title="Liniowy" class="${d.type === 'line' ? 'on' : ''}">⌇</button><button data-t="pie" title="Kołowy" class="${d.type === 'pie' ? 'on' : ''}">◔</button><button data-x="1" title="Usuń wykres">✕</button></div>
+        <button data-t="column" title="Kolumnowy" class="${d.type === 'column' ? 'on' : ''}">▥</button><button data-t="line" title="Liniowy" class="${d.type === 'line' ? 'on' : ''}">⌇</button><button data-t="pie" title="Kołowy" class="${d.type === 'pie' ? 'on' : ''}">◔</button><button data-t="bar" title="Słupkowy poziomy" class="${d.type === 'bar' ? 'on' : ''}">☰</button><button data-t="area" title="Warstwowy" class="${d.type === 'area' ? 'on' : ''}">◭</button><button data-t="scatter" title="Punktowy XY" class="${d.type === 'scatter' ? 'on' : ''}">⁘</button><button data-x="1" title="Usuń wykres">✕</button></div>
       <div class="chart-body">${chartSvg(d, datas[i], d.w, d.h - 26)}</div><i class="chart-rz"></i></div>`).join('')
       + foreign.map((f, i) => `<div class="foreign-box" style="left:${f.x}px;top:${f.y}px;width:${f.w}px;height:${f.h}px"><button data-fx="${i}" title="Usuń z pliku">✕</button><b>${esc(f.label)}</b><span>Nie można go tu wyświetlić. Zostanie zachowany przy zapisie do XLSX.</span></div>`).join('');
   }
@@ -985,7 +985,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     ]],
     ['Wstaw', [
       item('Wiersz powyżej', press('addrow')), item('Kolumna z lewej', press('addcol')), item('Nowy arkusz', press('addsheet')), '-',
-      item('Wykres kolumnowy', chartType('column')), item('Wykres liniowy', chartType('line')), item('Wykres kołowy', chartType('pie')), '-',
+      item('Wykres kolumnowy', chartType('column')), item('Wykres liniowy', chartType('line')), item('Wykres kołowy', chartType('pie')), item('Wykres słupkowy (poziomy)', chartType('bar')), item('Wykres warstwowy', chartType('area')), item('Wykres punktowy (XY)', chartType('scatter')), '-',
       item('Tabela przestawna…', () => pivotDialog()), item('Notatka…', () => noteDialog()), item('Autosuma', press('sum')),
     ]],
     ['Format', [
