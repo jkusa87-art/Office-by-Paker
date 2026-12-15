@@ -206,7 +206,8 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
         if (c.localName === 'table-column') {
           const rep = Math.min(parseInt(A(c, NS.table, 'number-columns-repeated') ?? '1', 10) || 1, 200);
           const w = colWidth.get(A(c, NS.table, 'style-name') ?? '');
-          for (let i = 0; i < rep; i++) { if (w) sh.colW[col] = w; col++; }
+          const vis = A(c, NS.table, 'visibility');
+          for (let i = 0; i < rep; i++) { if (w) sh.colW[col] = w; if (vis === 'collapse' || vis === 'filter') (sh.hiddenCols ??= {})[col] = true; col++; }
         } else if (c.localName === 'table-column-group' || c.localName === 'table-header-columns' || c.localName === 'table-columns') walkCols(c);
       }
     };
@@ -347,6 +348,13 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       }
     }
   } catch { /* brak ustawień widoku */ }
+  for (const nr of Array.from(doc.getElementsByTagNameNS(NS.table, 'named-range'))) {
+    const nm = A(nr, NS.table, 'name'); const ra = A(nr, NS.table, 'cell-range-address');
+    if (!nm || !ra) continue;
+    const parts = ra.replace(/\$/g, '').split(':').map((x) => { const i = x.lastIndexOf('.'); return { sh: x.slice(0, i).replace(/^'|'$/g, ''), a: x.slice(i + 1) }; });
+    const sn = parts[0].sh || wb.sheets[0]?.name; if (!sn) continue;
+    (wb.names ??= []).push({ name: nm, ref: `'${sn.replace(/'/g, "''")}'!${parts[0].a}${parts[1] ? ':' + parts[1].a : ''}` });
+  }
   if (!wb.sheets.length) wb.sheets.push(newSheet('Arkusz1'));
   return wb;
 }
@@ -483,7 +491,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       shapes.push(`<draw:frame draw:style-name="gr1" draw:name="wykres${chartObjs.length}" svg:x="${cm2(d.x - 48)}" svg:y="${cm2(d.y - 24)}" svg:width="${w}" svg:height="${h}"><draw:object xlink:href="./${nm}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>`);
     }
     if (shapes.length) x += `<table:shapes>${shapes.join('')}</table:shapes>`;
-    for (let c = 0; c <= maxC; c++) x += `<table:table-column${sh.colW[c] ? ` table:style-name="${colStyle(sh.colW[c])}"` : ''}/>`;
+    for (let c = 0; c <= maxC; c++) x += `<table:table-column${sh.colW[c] ? ` table:style-name="${colStyle(sh.colW[c])}"` : ''}${sh.hiddenCols?.[c] ? ' table:visibility="collapse"' : ''}/>`;
     const spillV = ev.spillOf(si);
     const arrDims = new Map<string, [number, number]>();
     for (const [k, cell] of Object.entries(sh.cells)) { if (cell.f === undefined) continue; const [r0, c0] = k.split(',').map(Number); const d = ev.arrayDims(si, r0, c0); if (d) arrDims.set(k, d); }
@@ -543,7 +551,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
 
   const content = `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${NS_DECL} office:version="1.3"><office:font-face-decls/>` +
     `<office:automatic-styles>${colStyleXml.join('')}${rowStyleXml.join('')}${dataStyleXml.join('')}${cellStyleXml.join('')}${condStyleXml.join('')}<style:style style:name="gr1" style:family="graphic"><style:graphic-properties style:protect="size" fo:border="none" fo:padding="0cm"/></style:style></office:automatic-styles>` +
-    `<office:body><office:spreadsheet>${dvDefs.length ? `<table:content-validations>${dvDefs.join('')}</table:content-validations>` : ''}${tables.join('')}</office:spreadsheet></office:body></office:document-content>`;
+    `<office:body><office:spreadsheet>${dvDefs.length ? `<table:content-validations>${dvDefs.join('')}</table:content-validations>` : ''}${tables.join('')}${wb.names?.length ? `<table:named-expressions>${wb.names.map((d) => { const m = /^(?:'((?:[^']|'')+)'|([^!]+))!(.+)$/.exec(d.ref); const sn = m ? (m[1] ?? m[2]).replace(/''/g, "'") : wb.sheets[0].name; const rg = (m ? m[3] : d.ref).split(':').map((x) => '$' + sn + '.' + x.replace(/\$/g, '').replace(/^([A-Za-z]+)(\d+)$/, '$$$1$$$2')); return `<table:named-range table:name="${esc(d.name)}" table:base-cell-address="${rg[0]}" table:cell-range-address="${rg.join(':')}"/>`; }).join('')}</table:named-expressions>` : ''}</office:spreadsheet></office:body></office:document-content>`;
   const styles = `<?xml version="1.0" encoding="UTF-8"?><office:document-styles ${NS_DECL} office:version="1.3"><office:styles>` +
     `<style:default-style style:family="table-cell"><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="11pt"/></style:default-style>` +
     `<style:style style:name="Default" style:family="table-cell"/></office:styles></office:document-styles>`;
