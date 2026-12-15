@@ -90,7 +90,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   };
   const sheet = (): Sheet => wb.sheets[si];
   const range = () => ({ r1: Math.min(sel.ar, sel.fr), r2: Math.max(sel.ar, sel.fr), c1: Math.min(sel.ac, sel.fc), c2: Math.max(sel.ac, sel.fc) });
-  const colW = (c: number) => sheet().colW[c] ?? DEF_COL_W;
+  const colW = (c: number) => (sheet().hiddenCols?.[c] ? 0 : sheet().colW[c] ?? DEF_COL_W);
   const dims = () => { const u = usedRange(sheet()); return { rows: Math.min(Math.max(u.rows + 40, 100, sel.fr + 20), MAX_ROWS), cols: Math.min(Math.max(u.cols + 4, 26, sel.fc + 3), MAX_COLS) }; };
   const colX = (c: number) => { let x = ROWHEAD_W; for (let i = 0; i < c; i++) x += colW(i); return x; };
   // wysokości wierszy: domyślnie ROW_H; arkusze z własnymi wysokościami liczą sumy prefiksowe
@@ -161,7 +161,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const masters = new Map<string, { rs: number; cs: number }>();
     for (const m of sheet().merges) masters.set(key(m.r1, m.c1), { rs: m.r2 - m.r1 + 1, cs: m.c2 - m.c1 + 1 });
     let html = '<colgroup><col style="width:' + ROWHEAD_W + 'px">';
-    for (let c = 0; c < cols; c++) html += `<col style="width:${colW(c)}px">`;
+    for (let c = 0; c < cols; c++) html += `<col style="width:${colW(c)}px${sheet().hiddenCols?.[c] ? ';visibility:collapse' : ''}">`;
     html += '</colgroup><thead><tr><th class="corner" data-all="1"></th>';
     for (let c = 0; c < cols; c++) html += `<th class="ch${c >= c1 && c <= c2 ? ' on' : ''}${c < (sheet().freeze?.cols ?? 0) ? ' fzc' : ''}" data-ch="${c}"${c < (sheet().freeze?.cols ?? 0) ? ` style="left:${colX(c)}px"` : ''}>${colName(c)}<i class="rz" data-rz="${c}"></i></th>`;
     html += '</tr></thead><tbody>';
@@ -753,6 +753,29 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     change(() => { sh.hidden ??= {}; for (let r = top + 1; r <= bottom; r++) { if (txt(r) === want) delete sh.hidden[r]; else sh.hidden[r] = true; } if (!Object.keys(sh.hidden).length) delete sh.hidden; });
     toast(root, `Filtr: tylko „${want || '(puste)'}”. Wiersze ukryte: ${Object.keys(sheet().hidden ?? {}).length}.`);
   }
+  const selRange = () => ({ r1: Math.min(sel.ar, sel.fr), r2: Math.max(sel.ar, sel.fr), c1: Math.min(sel.ac, sel.fc), c2: Math.max(sel.ac, sel.fc) });
+  const hideCols = () => { const g = selRange(); change(() => { const sh = sheet(); sh.hiddenCols ??= {}; for (let c = g.c1; c <= g.c2; c++) sh.hiddenCols[c] = true; }); toast(root, 'Ukryto kolumny. Odkryjesz je: Widok → Pokaż wszystkie kolumny.'); };
+  const showCols = () => { if (!Object.keys(sheet().hiddenCols ?? {}).length) return; change(() => { delete sheet().hiddenCols; }); toast(root, 'Pokazano wszystkie kolumny.'); };
+  const hideRows = () => { const g = selRange(); change(() => { const sh = sheet(); sh.hidden ??= {}; for (let r = g.r1; r <= g.r2; r++) sh.hidden[r] = true; }); };
+  async function namesDialog() {
+    const g = selRange(); const sn = sheet().name;
+    const ref = `'${sn.replace(/'/g, "''")}'!$${colName(g.c1)}$${g.r1 + 1}` + (g.r1 !== g.r2 || g.c1 !== g.c2 ? `:$${colName(g.c2)}$${g.r2 + 1}` : '');
+    const cur = wb.names ?? [];
+    const r = await dialog(root, 'Nazwane zakresy', [
+      { label: `Istniejące: ${cur.length ? cur.map((n) => `${n.name} = ${n.ref}`).join('; ') : '(brak)'}`, value: 'Dodaj lub zmień', options: ['Dodaj lub zmień', 'Usuń'] },
+      { label: 'Nazwa (litery, cyfry, _ ; np. Przychody)', value: '' },
+      { label: 'Zakres (domyślnie bieżące zaznaczenie)', value: ref },
+    ]);
+    if (!r) return;
+    const name = r[1].trim();
+    if (!name) return;
+    if (r[0] === 'Usuń') { change(() => { wb.names = cur.filter((n) => n.name.toLowerCase() !== name.toLowerCase()); if (!wb.names.length) delete wb.names; }); return; }
+    if (!/^[\p{L}_][\p{L}\p{N}_.]*$/u.test(name) || /^[A-Za-z]{1,3}\d+$/.test(name)) { toast(root, 'Niepoprawna nazwa (nie może wyglądać jak adres komórki, np. A1).'); return; }
+    const z = r[2].trim();
+    if (!/^((?:'[^']+'|[\p{L}_][\p{L}\p{N}_ .]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(z)) { toast(root, 'Niepoprawny zakres (np. Arkusz1!A1:B5).'); return; }
+    change(() => { wb.names = [...cur.filter((n) => n.name.toLowerCase() !== name.toLowerCase()), { name, ref: z }]; });
+    toast(root, `Zapisano nazwę „${name}”. Użyj jej w formułach, np. =SUMA(${name}).`);
+  }
   const clearFilter = () => { if (!Object.keys(sheet().hidden ?? {}).length) return; change(() => { delete sheet().hidden; }); toast(root, 'Pokazano wszystkie wiersze.'); };
 
   // ---------- menu prawego przycisku
@@ -793,6 +816,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       ['Sortuj A → Z', () => sortSel(false)],
       ['Sortuj Z → A', () => sortSel(true)],
       ['Filtruj wg wartości tej komórki', filterByCell],
+      ['Ukryj kolumny', hideCols],
+      ...(Object.keys(sheet().hiddenCols ?? {}).length ? ([['Pokaż wszystkie kolumny', showCols]] as [string, () => void][]) : []),
       ...(Object.keys(sheet().hidden ?? {}).length ? ([['Pokaż wszystkie wiersze', clearFilter]] as [string, () => void][]) : []),
     ];
     menuEl = document.createElement('div'); menuEl.className = 'ctxmenu';
@@ -980,7 +1005,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       item('Znajdź i zamień…', press('find'), 'Ctrl+H'),
     ]],
     ['Widok', [
-      item('Zamroź / odmroź okienka', press('freeze')), item('Pokaż wszystkie wiersze', () => clearFilter()), '-',
+      item('Zamroź / odmroź okienka', press('freeze')), item('Ukryj zaznaczone kolumny', () => hideCols()), item('Ukryj zaznaczone wiersze', () => hideRows()), item('Pokaż wszystkie kolumny', () => showCols()), item('Pokaż wszystkie wiersze', () => clearFilter()), '-',
       item('Pełny ekran', () => { void (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()); }, 'F11'),
     ]],
     ['Wstaw', [
@@ -997,7 +1022,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       item('Usuń wiersz', press('delrow')), item('Usuń kolumnę', press('delcol')), item('Usuń arkusz', press('delsheet'), '', { disabled: () => wb.sheets.length < 2 }),
     ]],
     ['Dane', [
-      item('Sortuj A → Z', press('sortasc')), item('Sortuj Z → A', press('sortdesc')), item('Filtruj wg wartości komórki', () => filterByCell()), item('Poprawność danych…', () => dvDialog()),
+      item('Sortuj A → Z', press('sortasc')), item('Sortuj Z → A', press('sortdesc')), item('Filtruj wg wartości komórki', () => filterByCell()), item('Poprawność danych…', () => dvDialog()), item('Nazwane zakresy…', () => void namesDialog()),
     ]],
     ['Pomoc', [
       item('Asystent AI…', press('ai')),

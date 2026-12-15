@@ -69,7 +69,7 @@ export type Node =
   | { t: 'ref'; sheet?: string; r: number; c: number }
   | { t: 'range'; sheet?: string; r1: number; c1: number; r2: number; c2: number }
   | { t: 'bin'; op: string; a: Node; b: Node } | { t: 'un'; op: string; a: Node }
-  | { t: 'pct'; a: Node } | { t: 'fn'; name: string; args: Node[] };
+  | { t: 'pct'; a: Node } | { t: 'fn'; name: string; args: Node[] } | { t: 'name'; name: string };
 
 function parseRef(v: string): Node {
   let sheet: string | undefined;
@@ -116,7 +116,7 @@ export function parseFormula(src: string): Node {
         }
         if (up === 'TRUE' || up === 'PRAWDA') return { t: 'bool', v: true };
         if (up === 'FALSE' || up === 'FAŁSZ') return { t: 'bool', v: false };
-        throw new Err('#NAZWA?');
+        return { t: 'name', name: tk.v };
       }
       case 'op':
         if (tk.v === '-' || tk.v === '+') { const a = unaryOperand(); return tk.v === '-' ? { t: 'un', op: '-', a } : a; }
@@ -156,6 +156,7 @@ export class Evaluator {
   private asts = new Map<string, Node | Err>();
   private spills = new Map<number, Map<string, Val>>();
   private building = new Set<number>();
+  private nameAsts = new Map<string, Node>();
   constructor(private wb: Workbook) {}
 
   /** Wyniki tablicowe (FILTER/SORT/UNIQUE/SEQUENCE) rozlewane na sąsiednie puste komórki. */
@@ -230,6 +231,14 @@ export class Evaluator {
     switch (n.t) {
       case 'num': case 'str': case 'bool': return n.v;
       case 'val' as never: return (n as unknown as { v: Val }).v;
+      case 'name': {
+        const d = this.wb.names?.find((x) => x.name.toLowerCase() === n.name.toLowerCase());
+        if (!d) return new Err('#NAZWA?');
+        let nd = this.nameAsts.get(d.ref);
+        if (!nd) { try { nd = parseFormula(d.ref); } catch { nd = new Err('#ADR!') as unknown as Node; } this.nameAsts.set(d.ref, nd); }
+        if (nd instanceof Err) return nd;
+        return this.ev(nd, si);
+      }
       case 'ref': {
         const s = this.sheetIdx(n.sheet, si);
         if (s < 0) return new Err('#ADR!');
