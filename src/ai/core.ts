@@ -31,6 +31,34 @@ export function buildRequest(s: AiSettings, system: string, msgs: Msg[]): { url:
   return { url: `${base}/chat/completions`, headers, body: { model: s.model, messages: [{ role: 'system', content: system }, ...msgs.map((m) => ({ role: m.role, content: m.text }))] } };
 }
 
+export interface ImgIn { mime: string; b64: string }
+/** Jak ask(), ale z obrazami dołączonymi do ostatniej wiadomości użytkownika (zdjęcie/skan pisma). */
+export async function askVision(s: AiSettings, system: string, text: string, imgs: ImgIn[], signal?: AbortSignal): Promise<string> {
+  if (!s.consent) throw new Error('Najpierw zaznacz zgodę na wysyłanie treści do wybranego dostawcy.');
+  if (!s.key && s.provider !== 'openai') throw new Error('Podaj klucz API w ustawieniach asystenta.');
+  const base = s.baseUrl.replace(/\/+$/, '');
+  let url: string, headers: Record<string, string>, body: unknown;
+  if (s.provider === 'anthropic') {
+    url = `${base}/messages`;
+    headers = { 'content-type': 'application/json', 'x-api-key': s.key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' };
+    body = { model: s.model, max_tokens: 4096, system, messages: [{ role: 'user', content: [...imgs.map((i) => ({ type: 'image', source: { type: 'base64', media_type: i.mime, data: i.b64 } })), { type: 'text', text }] }] };
+  } else if (s.provider === 'gemini') {
+    url = `${base}/models/${encodeURIComponent(s.model)}:generateContent`;
+    headers = { 'content-type': 'application/json', 'x-goog-api-key': s.key };
+    body = { systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [...imgs.map((i) => ({ inline_data: { mime_type: i.mime, data: i.b64 } })), { text }] }] };
+  } else {
+    url = `${base}/chat/completions`; headers = { 'content-type': 'application/json' }; if (s.key) headers.authorization = `Bearer ${s.key}`;
+    body = { model: s.model, messages: [{ role: 'system', content: system }, { role: 'user', content: [...imgs.map((i) => ({ type: 'image_url', image_url: { url: `data:${i.mime};base64,${i.b64}` } })), { type: 'text', text }] }] };
+  }
+  let res: Response;
+  try { res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal }); }
+  catch (e) { if ((e as Error).name === 'AbortError') throw e; throw new Error(`Brak połączenia z ${new URL(url).host}.`); }
+  const raw = await res.text(); let j: any = null; try { j = JSON.parse(raw); } catch { /* nie JSON */ }
+  if (!res.ok) throw new Error(`Błąd ${res.status}: ${j?.error?.message ?? j?.error ?? raw.slice(0, 200)}`);
+  const out = parseResponse(s.provider, j).trim(); if (!out) throw new Error('Pusta odpowiedź modelu.');
+  return out;
+}
+
 export function parseResponse(p: Provider, j: any): string {
   if (p === 'anthropic') return (j?.content ?? []).map((c: any) => c?.text ?? '').join('');
   if (p === 'gemini') return (j?.candidates?.[0]?.content?.parts ?? []).map((c: any) => c?.text ?? '').join('');

@@ -2,7 +2,7 @@
 import type { Editor } from '@tiptap/core';
 import { esc } from '../io/util';
 import { toast } from '../ui';
-import { ask, defaultSettings, type AiSettings } from '../ai/core';
+import { ask, askVision, defaultSettings, type AiSettings, type ImgIn } from '../ai/core';
 import { mdToHtml } from '../ai/core';
 import { DOC_TYPES, type WizCtx } from './doctemplates';
 import { nextField, fillFieldsDialog } from './formfields';
@@ -33,6 +33,8 @@ export function openWizard(root: HTMLElement, editor: Editor) {
       <textarea id="w-from" rows="3"></textarea></section>
     <section data-s="3" hidden><p class="wiz-q">Czego dotyczy dokument? Opisz własnymi słowami</p>
       <textarea id="w-topic" rows="6" placeholder="Np. samochód Opel Astra 2012 sprzedaję za 15 000 zł, kupujący odbiera dziś…"></textarea>
+      <p class="wiz-q">📷 Pismo, na które odpowiadasz <small>(opcjonalnie: zdjęcie lub skan — asystent odczyta je i przygotuje odpowiedź)</small></p>
+      <input id="w-img" type="file" accept="image/*"><small class="wiz-imgst"></small>
       <p class="wiz-q">Załączniki <small>(opcjonalnie, po przecinku: np. kopia decyzji, dowód zakupu)</small></p>
       <input id="w-att"></section>
     <section data-s="4" hidden><p class="wiz-q">Gotowe do wygenerowania.</p>
@@ -80,6 +82,18 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     const n = nextField(editor);
     if (n) { toast(root, `Dokument gotowy. Do uzupełnienia: ${n} pól.`); fillFieldsDialog(root, editor, toast); } else toast(root, 'Dokument gotowy.');
   }
+  let pic: ImgIn | null = null;
+  g<HTMLInputElement>('w-img').addEventListener('change', async () => {
+    const file = g<HTMLInputElement>('w-img').files?.[0]; const st = bg.querySelector<HTMLElement>('.wiz-imgst')!;
+    if (!file) { pic = null; st.textContent = ''; return; }
+    // zmniejsz do ok. 1600 px, żeby nie wysyłać ogromnych plików
+    const url = URL.createObjectURL(file); const im = new Image();
+    await new Promise<void>((ok) => { im.onload = () => ok(); im.onerror = () => ok(); im.src = url; });
+    const k = Math.min(1, 1600 / Math.max(im.naturalWidth || 1, im.naturalHeight || 1)); const cv = document.createElement('canvas');
+    cv.width = Math.round((im.naturalWidth || 1) * k); cv.height = Math.round((im.naturalHeight || 1) * k); cv.getContext('2d')!.drawImage(im, 0, 0, cv.width, cv.height); URL.revokeObjectURL(url);
+    pic = { mime: 'image/jpeg', b64: cv.toDataURL('image/jpeg', 0.85).split(',')[1] };
+    st.textContent = `Dołączono: ${file.name}. Użyj „Generuj z AI” — szablon nie odczyta zdjęcia.`;
+  });
   btn('tpl').addEventListener('click', () => {
     const type = g<HTMLSelectElement>('w-type').value; const c = ctx();
     insert(assemble(c, DOC_TYPES.find((t) => t.id === type)!.body(c), type));
@@ -92,7 +106,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     const system = 'Jesteś ekspertem od pism i dokumentów w Polsce. Piszesz po polsku, poprawnym, naturalnym językiem, w stylu ' + (c.formal ? 'formalnym' : 'swobodnym') + '. Zwróć WYŁĄCZNIE treść dokumentu w Markdown: najpierw tytuł (linia zaczynająca się od „# ”, pomiń dla zwykłego listu), potem treść i formułę zakończenia. NIE pisz nagłówka z miejscowością, datą, danymi nadawcy ani adresata, NIE pisz podpisu ani listy załączników – program doda je sam. Nie wymyślaj faktów, kwot, numerów, dat ani danych osobowych: każdą brakującą daną zapisz jako pole w formacie [wpisz: opis]. Powołuj się na przepisy tylko wtedy, gdy jesteś ich pewien. Bez komentarzy poza dokumentem.';
     const prompt = `Rodzaj dokumentu: ${dt.ai}.\nAdresat: ${c.to || '(nie podano)'}.\nMiejscowość: ${c.place || '(brak)'}; data: ${c.date}.\nOpis sprawy od użytkownika: ${c.topic || '(brak — zaproponuj ogólny wzór z polami [wpisz: …])'}.\nZałączniki: ${g<HTMLInputElement>('w-att').value || 'brak'}.`;
     try {
-      const out = await ask(s, system, [{ role: 'user', text: prompt }]);
+      const out = pic ? await askVision(s, system + ' Na załączonym zdjęciu jest pismo, na które użytkownik odpowiada: odczytaj je (nadawcę, sygnaturę, daty, żądania, terminy) i przygotuj odpowiedź zgodną z jego treścią i opisem użytkownika. Powołaj się w odpowiedzi na znak sprawy i datę pisma, jeśli są czytelne.', prompt, [pic]) : await ask(s, system, [{ role: 'user', text: prompt }]);
       insert(assemble(c, out, type));
     } catch (e) {
       btn('ai').disabled = false; btn('ai').textContent = '✨ Generuj z AI';
