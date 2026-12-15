@@ -29,3 +29,36 @@ describe('LET', () => {
     expect(wb.sheets[0].cells['0,1'].f).toBe('LET(x,A1*2,y,x+1,x*y)');
   });
 });
+
+describe('LAMBDA i funkcje pochodne', () => {
+  const run = (f: string, setup?: (sh: any) => void) => {
+    const wb = newWorkbook(); const sh = wb.sheets[0];
+    [[1, 2, 3], [4, 5, 6]].forEach((r, i) => r.forEach((v, j) => setCell(sh, i, j, { v })));
+    setup?.(sh); setCell(sh, 5, 0, { f }); const ev = new Evaluator(wb);
+    return { ev, wb };
+  };
+  it('wywołanie bezpośrednie', () => { expect(run('LAMBDA(x,y,x+y)(3,4)').ev.value(0, 5, 0)).toBe(7); });
+  it('LAMBDA w LET', () => { expect(run('LET(f,LAMBDA(x,x*2),f(5)+f(1))').ev.value(0, 5, 0)).toBe(12); });
+  it('REDUCE', () => { expect(run('REDUCE(0,A1:C2,LAMBDA(a,v,a+v))').ev.value(0, 5, 0)).toBe(21); });
+  it('MAP (rozlew)', () => {
+    const { ev } = run('MAP(A1:C2,LAMBDA(v,v*10))');
+    expect(ev.value(0, 5, 0)).toBe(10); expect(ev.value(0, 5, 2)).toBe(30); expect(ev.value(0, 6, 1)).toBe(50);
+  });
+  it('SCAN, BYROW, BYCOL, MAKEARRAY', () => {
+    expect(run('SCAN(0,A1:C1,LAMBDA(a,v,a+v))').ev.value(0, 5, 2)).toBe(6);
+    const b = run('BYROW(A1:C2,LAMBDA(r,SUM(r)))').ev; expect(b.value(0, 5, 0)).toBe(6); expect(b.value(0, 6, 0)).toBe(15);
+    expect(run('BYCOL(A1:C2,LAMBDA(c,MAX(c)))').ev.value(0, 5, 2)).toBe(6);
+    expect(run('MAKEARRAY(2,2,LAMBDA(i,j,i*10+j))').ev.value(0, 6, 1)).toBe(22);
+  });
+  it('błędy', () => {
+    expect(String(run('LAMBDA(x,x)(1,2)').ev.value(0, 5, 0))).toBe('#ARG!');
+    expect(String(run('LAMBDA(x,x)').ev.value(0, 5, 0))).toBe('#ARG!');
+  });
+  it('XLSX', async () => {
+    expect(xlLet('LAMBDA(x,y,x+y)(3,4)')).toBe('_xlfn.LAMBDA(_xlpm.x,_xlpm.y,_xlpm.x+_xlpm.y)(3,4)');
+    const { wb } = run('REDUCE(0,A1:C2,LAMBDA(a,v,a+v))');
+    const back = await importXlsx(await exportXlsx(wb));
+    expect(back.sheets[0].cells['5,0'].f).toBe('REDUCE(0,A1:C2,LAMBDA(a,v,a+v))');
+    expect(new Evaluator(back).value(0, 5, 0)).toBe(21);
+  });
+});

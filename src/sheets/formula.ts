@@ -5,6 +5,7 @@ import { formatValue } from './format';
 
 export class Err { constructor(public code: string) {} toString() { return this.code; } }
 export type Val = number | string | boolean | null | Err;
+export class Lambda { constructor(public params: string[], public body: Node) {} }
 export const isErr = (v: unknown): v is Err => v instanceof Err;
 
 const PL: Record<string, string> = {
@@ -112,7 +113,14 @@ export function parseFormula(src: string): Node {
               if (n?.t !== 'sep') throw new Err('#BŁĄD!');
             }
           }
-          return { t: 'fn', name: PL[up] ?? up, args };
+          let fnNode: Node = { t: 'fn', name: PL[up] ?? up, args };
+          while (peek()?.t === 'lp') { // wywołanie wyniku: LAMBDA(x,x+1)(5)
+            next(); const a2: Node[] = [];
+            if (peek()?.t === 'rp') next();
+            else for (;;) { a2.push(expr(1)); const n2 = next(); if (n2?.t === 'rp') break; if (n2?.t !== 'sep') throw new Err('#BŁĄD!'); }
+            fnNode = { t: 'fn', name: '@CALL', args: [fnNode, ...a2] };
+          }
+          return fnNode;
         }
         if (up === 'TRUE' || up === 'PRAWDA') return { t: 'bool', v: true };
         if (up === 'FALSE' || up === 'FAŁSZ') return { t: 'bool', v: false };
@@ -148,7 +156,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA)\s*\(/i;
+export const ARRAY_FN = /^\s*(FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY)\s*\(/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -205,6 +213,7 @@ export class Evaluator {
         let ast = this.asts.get(cell.f);
         if (!ast) { try { ast = parseFormula(cell.f); } catch (e) { ast = e instanceof Err ? e : new Err('#BŁĄD!'); } this.asts.set(cell.f, ast); }
         v = isErr(ast) ? ast : this.scalar(this.ev(ast, si));
+        if ((v as unknown) instanceof Lambda) v = new Err('#ARG!');
       } catch (e) { v = e instanceof Err ? e : new Err('#BŁĄD!'); }
       this.scope = savedScope;
       // nieobsługiwana funkcja z pliku: pokaż wartość zapisaną w pliku (cache)
@@ -223,6 +232,19 @@ export class Evaluator {
       const out = this.ev(parseFormula(cell.f), si);
       return Array.isArray(out) && (out.length > 1 || out[0].length > 1) ? [out.length, out[0].length] : null;
     } catch { return null; }
+  }
+
+  private lookup(k: string): Val | Val[][] | undefined {
+    for (let i = this.scope.length - 1; i >= 0; i--) { const v = this.scope[i].get(k); if (v !== undefined) return v; }
+    return undefined;
+  }
+  private invoke(lam: Lambda, vals: (Val | Val[][])[], si: number): Val | Val[][] {
+    if (vals.length !== lam.params.length) return new Err('#ARG!');
+    if (this.scope.length > 200) return new Err('#CYKL!');
+    const frame = new Map<string, Val | Val[][]>();
+    lam.params.forEach((p, i) => frame.set(p, vals[i]));
+    this.scope.push(frame);
+    try { return this.ev(lam.body, si); } finally { this.scope.pop(); }
   }
 
   private scalar(v: Val | Val[][]): Val {
@@ -329,7 +351,45 @@ export class Evaluator {
     const firstErr = (xs: (number | Err)[]) => xs.find(isErr) as Err | undefined;
     const arg = (i: number): Val => this.scalar(this.ev(args[i], si));
     const n = (i: number, d = 0): number | Err => (args[i] ? this.num(this.ev(args[i], si)) : d);
+    if (this.scope.length) {
+      const lam = this.lookup(name.toLowerCase());
+      if (lam instanceof Lambda) return this.invoke(lam, args.map((a) => this.ev(a, si)), si);
+    }
     switch (name) {
+      case 'LAMBDA': {
+        if (!args.length) return new Err('#ARG!');
+        const ps: string[] = [];
+        for (const a of args.slice(0, -1)) { if (a.t !== 'name') return new Err('#ARG!'); ps.push(a.name.toLowerCase()); }
+        return new Lambda(ps, args[args.length - 1]) as unknown as Val;
+      }
+      case '@CALL': {
+        const lam = this.ev(args[0], si);
+        if (!(lam instanceof Lambda)) return new Err('#NAZWA?');
+        return this.invoke(lam, args.slice(1).map((a) => this.ev(a, si)), si);
+      }
+      case 'MAP': case 'SCAN': case 'BYROW': case 'BYCOL': case 'REDUCE': case 'MAKEARRAY': {
+        const lam = this.ev(args[args.length - 1], si);
+        if (!(lam instanceof Lambda)) return new Err('#ARG!');
+        const M = (a: Node): Val[][] => { const v = this.ev(a, si); return Array.isArray(v) ? v : [[v]]; };
+        const sc = (v: Val | Val[][]): Val => this.scalar(v);
+        if (name === 'MAP') {
+          const arrs = args.slice(0, -1).map(M); if (!arrs.length) return new Err('#ARG!');
+          return arrs[0].map((row, i) => row.map((_, j) => sc(this.invoke(lam, arrs.map((m) => m[i]?.[j] ?? null), si))));
+        }
+        if (name === 'BYROW') return M(args[0]).map((row) => [sc(this.invoke(lam, [[row]], si))]);
+        if (name === 'BYCOL') { const m = M(args[0]); return [m[0].map((_, j) => sc(this.invoke(lam, [m.map((r) => [r[j]])], si)))]; }
+        if (name === 'MAKEARRAY') {
+          const R = this.num(this.ev(args[0], si)), C = this.num(this.ev(args[1], si));
+          if (isErr(R) || isErr(C) || R < 1 || C < 1 || R * C > 100000) return new Err('#ARG!');
+          return Array.from({ length: R }, (_, i) => Array.from({ length: C }, (_, j) => sc(this.invoke(lam, [i + 1, j + 1], si))));
+        }
+        // REDUCE / SCAN: (początek; tablica; funkcja)
+        if (args.length !== 3) return new Err('#ARG!');
+        let acc = sc(this.ev(args[0], si));
+        const m = M(args[1]);
+        if (name === 'REDUCE') { for (const v of m.flat()) { acc = sc(this.invoke(lam, [acc, v], si)); if (isErr(acc)) return acc; } return acc; }
+        return m.map((row) => row.map((v) => (acc = sc(this.invoke(lam, [acc, v], si)))));
+      }
       case 'LET': {
         if (args.length < 3 || args.length % 2 === 0) return new Err('#ARG!');
         const frame = new Map<string, Val | Val[][]>();
@@ -736,24 +796,30 @@ export function normalizeFormula(src: string): string {
   }).join('');
 }
 
-/** Dla Excela: LET(x,..) -> _xlfn.LET(_xlpm.x,..) (nazwy zmiennych dostają prefiks _xlpm.). */
+/** Dla Excela: LET/LAMBDA -> _xlfn.* i parametry z prefiksem _xlpm. */
+const XL_FN = /^(LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY)$/i;
 export function xlLet(f: string): string {
-  if (!/\bLET\s*\(/i.test(f)) return f;
+  if (!/\b(LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY)\s*\(/i.test(f)) return f;
   let toks: Tok[];
   try { toks = tokenize(f); } catch { return f; }
   const names = new Set<string>();
-  const stack: { let: boolean; arg: number }[] = [];
+  const stack: { kind: 'let' | 'lambda' | 'other'; arg: number }[] = [];
   toks.forEach((t, i) => {
-    if (t.t === 'lp') stack.push({ let: toks[i - 1]?.t === 'id' && /^LET$/i.test(toks[i - 1].v), arg: 0 });
+    if (t.t === 'lp') { const p = toks[i - 1]; stack.push({ kind: p?.t === 'id' && /^LET$/i.test(p.v) ? 'let' : p?.t === 'id' && /^LAMBDA$/i.test(p.v) ? 'lambda' : 'other', arg: 0 }); }
     else if (t.t === 'rp') stack.pop();
     else if (t.t === 'sep' && stack.length) stack[stack.length - 1].arg++;
-    else if (t.t === 'id' && stack.length) { const top = stack[stack.length - 1]; if (top.let && top.arg % 2 === 0 && toks[i + 1]?.t === 'sep') names.add(t.v.toLowerCase()); }
+    else if (t.t === 'id' && stack.length) {
+      const top = stack[stack.length - 1]; const prev = toks[i - 1], next = toks[i + 1];
+      const whole = (prev?.t === 'lp' || prev?.t === 'sep') && (next?.t === 'sep' || next?.t === 'rp');
+      if (top.kind === 'let' && top.arg % 2 === 0 && next?.t === 'sep') names.add(t.v.toLowerCase());
+      else if (top.kind === 'lambda' && whole && next?.t === 'sep') names.add(t.v.toLowerCase());
+    }
   });
   return toks.map((t, i) => {
     if (t.t === 'str') return '"' + t.v.replace(/"/g, '""') + '"';
     if (t.t === 'sep') return ',';
     if (t.t === 'id') {
-      if (toks[i + 1]?.t === 'lp') return /^LET$/i.test(t.v) ? '_xlfn.LET' : t.v;
+      if (toks[i + 1]?.t === 'lp') return XL_FN.test(t.v) ? '_xlfn.' + t.v.toUpperCase() : names.has(t.v.toLowerCase()) ? '_xlpm.' + t.v : t.v;
       if (names.has(t.v.toLowerCase())) return '_xlpm.' + t.v;
     }
     return t.v;
