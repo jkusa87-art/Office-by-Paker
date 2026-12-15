@@ -154,3 +154,22 @@ export const CellFormat = Extension.create({
     }];
   },
 });
+
+
+/** Obtaczanie tekstu wokół obrazu: `wrap` = 'left' | 'right' (obraz pływający) albo null (w tekście). */
+export const ImageWrap = Extension.create({
+  name: 'imageWrap',
+  addGlobalAttributes() {
+    return [{
+      types: ['image'],
+      attributes: {
+        wrap: {
+          default: null,
+          parseHTML: (el: HTMLElement) => el.getAttribute('data-wrap') || null,
+          renderHTML: (a: Record<string, any>) => (a.wrap === 'left' || a.wrap === 'right'
+            ? { 'data-wrap': a.wrap, style: `float:${a.wrap};margin:${a.wrap === 'left' ? '4px 14px 4px 0' : '4px 0 4px 14px'}` } : {}),
+        },
+      },
+    }];
+  },
+});

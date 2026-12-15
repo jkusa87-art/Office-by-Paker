@@ -289,3 +289,4 @@ table.keys td { padding:3px 14px 3px 0; }
 .sl-table td { padding:4px 8px; vertical-align:middle; word-break:break-word; outline:none; }
 .sl-table.editing td:focus { box-shadow: inset 0 0 0 2px #dd6b20; }
 .sel-el.table { cursor:move; }
+#imggroup[hidden] { display:none; }

@@ -30,6 +30,7 @@ const SPACINGS = ['1', '1.15', '1.5', '2', '2.5', '3'];
 const btn = (id: string, label: string, title: string, cls = '') =>
   `<button class="tb ${cls}" id="${id}" title="${title}" type="button">${label}</button>`;
 
+const PAGE_PX = 600; // szerokość obszaru tekstu w px (≈ A4 z marginesami)
 export async function mountWriter(root: HTMLElement, initial: File | null) {
   root.innerHTML = `
   <div class="writer">
@@ -74,6 +75,10 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       ${btn('ul', '• —', 'Lista punktowana')}${btn('ol', '1. —', 'Lista numerowana')}${btn('quote', '❝', 'Cytat')}
       <span class="sep"></span>
       ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('cap', 'Podpis', 'Wstaw numerowany podpis (Rysunek, Tabela, Ilustracja)', 'txt')}${btn('lof', 'Spis ilustr.', 'Wstaw spis ilustracji z podpisów', 'txt')}${btn('bm', 'Zakładki', 'Dodaj zakładkę lub przejdź do niej', 'txt')}${btn('xref', 'Odsyłacz', 'Wstaw odsyłacz do nagłówka, podpisu lub zakładki', 'txt')}${btn('bib', 'Bibliografia', 'Wstaw sekcję bibliografii', 'txt')}${btn('secCols', 'Kolumny', 'Ustaw kolumny dla zaznaczonych akapitów', 'txt')}${btn('titlepage', 'Tytułowa', 'Wstaw stronę tytułową', 'txt')}${btn('merge', 'Seryjna', 'Korespondencja seryjna', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('cmt', '💬', 'Dodaj komentarz do zaznaczenia (Ctrl+Alt+M)')}${btn('cmtpanel', 'Komentarze', 'Pokaż/ukryj panel komentarzy i zmian', 'txt')}${btn('author', '👤', 'Ustaw imię autora (komentarze i zmiany)')}${btn('track', 'Śledź zmiany', 'Rejestruj wstawienia i usunięcia (Ctrl+Shift+E)', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
+      <span class="tablegroup" id="imggroup" hidden>
+        <span class="sep"></span><span class="lbl">Obraz:</span>
+        ${btn('i-s', '25%', 'Szerokość 25% strony', 'txt')}${btn('i-m', '50%', 'Szerokość 50% strony', 'txt')}${btn('i-l', '100%', 'Pełna szerokość', 'txt')}${btn('i-inl', 'w tekście', 'Obraz w linii tekstu', 'txt')}${btn('i-left', '◧ obtocz', 'Obraz po lewej, tekst opływa', 'txt')}${btn('i-right', 'obtocz ◨', 'Obraz po prawej, tekst opływa', 'txt')}
+      </span>
       <span class="tablegroup" id="tablegroup" hidden>
         <span class="sep"></span><span class="lbl">Tabela:</span>
         ${btn('t-row', '+wiersz', 'Dodaj wiersz poniżej', 'txt')}${btn('t-col', '+kolumna', 'Dodaj kolumnę po prawej', 'txt')}
@@ -502,6 +507,11 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   $<HTMLInputElement>('t-bg').addEventListener('input', (e) => { editor.chain().focus().setCellAttribute('bg', (e.target as HTMLInputElement).value).run(); });
   on('t-nobg', () => editor.chain().focus().setCellAttribute('bg', null).run());
   on('t-bd', () => { const a = editor.getAttributes('tableCell').bd ?? editor.getAttributes('tableHeader').bd; editor.chain().focus().setCellAttribute('bd', a === 'none' ? null : 'none').run(); });
+  const imgW = (frac: number) => { const w = Math.round(PAGE_PX * frac); editor.chain().focus().updateAttributes('image', { width: w, height: null }).run(); };
+  on('i-s', () => imgW(0.25)); on('i-m', () => imgW(0.5)); on('i-l', () => imgW(1));
+  on('i-inl', () => editor.chain().focus().updateAttributes('image', { wrap: null }).run());
+  on('i-left', () => editor.chain().focus().updateAttributes('image', { wrap: 'left' }).run());
+  on('i-right', () => editor.chain().focus().updateAttributes('image', { wrap: 'right' }).run());
   on('t-head', () => editor.chain().toggleHeaderRow().run());
   on('t-del', () => editor.chain().deleteTable().run());
   on('image', () => $<HTMLInputElement>('imginput').click());
@@ -782,6 +792,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     if (![...sizeSel.options].some((o) => o.value === pt)) sizeSel.add(new Option(pt, pt));
     sizeSel.value = pt;
     $('tablegroup').hidden = !editor.isActive('table');
+    $('imggroup').hidden = !editor.isActive('image');
     const text = editor.getText({ blockSeparator: ' ' });
     const words = text.split(/\s+/).filter(Boolean).length;
     $('stats').textContent = `Słowa: ${words} · Znaki: ${text.length}`;

@@ -204,7 +204,11 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     const w = toPx(el.getAttributeNS(NS_SVG, 'width'));
     const h = toPx(el.getAttributeNS(NS_SVG, 'height'));
     const alt = el.getElementsByTagNameNS(NS_SVG, 'title')[0]?.textContent ?? '';
-    return `<img src="${src}" alt="${esc(alt)}"${w && h ? ` width="${w}" height="${h}"` : ''}>`;
+    const sn = el.getAttributeNS(NS_DRAW, 'style-name');
+    const gp = sn ? Array.from(content.getElementsByTagNameNS(NS_STYLE, 'style')).find((x) => x.getAttributeNS(NS_STYLE, 'name') === sn)?.getElementsByTagNameNS(NS_STYLE, 'graphic-properties')[0] : null;
+    const wrapA = gp && el.getAttributeNS(NS_TEXT, 'anchor-type') !== 'as-char' && /^(parallel|dynamic|left|right)$/.test(gp.getAttributeNS(NS_STYLE, 'wrap') ?? '')
+      ? ((gp.getAttributeNS(NS_STYLE, 'horizontal-pos') ?? '') === 'right' || gp.getAttributeNS(NS_STYLE, 'wrap') === 'left' ? 'right' : 'left') : '';
+    return `<img src="${src}" alt="${esc(alt)}"${w && h ? ` width="${w}" height="${h}"` : ''}${wrapA ? ` data-wrap="${wrapA}"` : ''}>`;
   }
 
   // zakładki mogą zaczynać się w jednym akapicie, a kończyć w innym

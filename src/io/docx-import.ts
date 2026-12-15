@@ -344,7 +344,16 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
             const dp = c.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing', 'docPr')[0];
             const alt = dp?.getAttribute('descr') ?? '';
             const wh = cx && cy ? ` width="${Math.round(cx / 9525)}" height="${Math.round(cy / 9525)}"` : '';
-            out += `<img src="${src}" alt="${esc(alt)}"${wh}>`;
+            const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
+            const anc = c.getElementsByTagNameNS(WP, 'anchor')[0];
+            let wrapA = '';
+            if (anc && /^(wrapSquare|wrapTight|wrapThrough)$/.test(Array.from(anc.children).map((x) => x.localName).find((n) => n.startsWith('wrap')) ?? '')) {
+              const ph = anc.getElementsByTagNameNS(WP, 'positionH')[0];
+              const al = ph?.getElementsByTagNameNS(WP, 'align')[0]?.textContent;
+              const off = parseInt(ph?.getElementsByTagNameNS(WP, 'posOffset')[0]?.textContent ?? '0', 10);
+              wrapA = al === 'right' || (al !== 'left' && off > 2000000) ? 'right' : 'left';
+            }
+            out += `<img src="${src}" alt="${esc(alt)}"${wh}${wrapA ? ` data-wrap="${wrapA}"` : ''}>`;
           }
           break;
         }
