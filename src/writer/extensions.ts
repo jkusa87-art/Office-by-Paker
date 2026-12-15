@@ -7,7 +7,7 @@ import { TableKit } from '@tiptap/extension-table';
 import { FindExtension } from './find';
 import Superscript from '@tiptap/extension-superscript';
 import Subscript from '@tiptap/extension-subscript';
-import { Footnote, Toc, Lof, Columns, CellFormat, ImageWrap, Comment, PageBreak, ParaStyle } from './nodes';
+import { Footnote, Toc, Lof, Columns, CellFormat, ImageWrap, ListStyle, Comment, PageBreak, ParaStyle } from './nodes';
 import { Bookmark, Fields, SeqField, XRef } from './fields';
 import { MergeField } from './mailmerge';
 import { ParaFormat } from './paragraph';
@@ -39,6 +39,7 @@ export function createExtensions() {
     Columns,
     CellFormat,
     ImageWrap,
+    ListStyle,
     MergeField,
     AutoCorrect,
     Insertion,

@@ -553,6 +553,10 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     sel.innerHTML = '<option value="">Moje style…</option>' + loadStyles().map((x, i) => `<option value="${i}">${esc(x.name)}</option>`).join('');
   }
   fillStyles();
+  function setListStyle(ls: string | null) {
+    if (!editor.isActive('orderedList')) editor.chain().focus().toggleOrderedList().run();
+    editor.chain().focus().updateAttributes('orderedList', { ls }).run();
+  }
   async function saveMyStyle() {
     const r = await dialog(root, 'Zapisz styl z zaznaczenia', [{ label: 'Nazwa stylu', value: '' }]);
     const name = r?.[0]?.trim(); if (!name) return;
@@ -662,7 +666,8 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       item('Przekreślenie', press('strike'), '', mark('strike')), item('Indeks górny', press('sup'), 'Ctrl+.', mark('superscript')), item('Indeks dolny', press('sub'), 'Ctrl+,', mark('subscript')), '-',
       item('Wyrównaj do lewej', press('al-left')), item('Wyśrodkuj', press('al-center')), item('Wyrównaj do prawej', press('al-right')), item('Wyjustuj', press('al-justify')), '-',
       item('Akapit…', press('para')), item('Zwiększ wcięcie', press('indent'), 'Ctrl+]'), item('Zmniejsz wcięcie', press('outdent'), 'Ctrl+['), '-',
-      item('Lista punktowana', press('ul'), '', mark('bulletList')), item('Lista numerowana', press('ol'), '', mark('orderedList')), '-',
+      item('Lista punktowana', press('ul'), '', mark('bulletList')), item('Lista numerowana', press('ol'), '', mark('orderedList')),
+      item('Numeracja: 1. a. i.', () => setListStyle(null)), item('Numeracja wielopoziomowa: 1. 1.1. 1.1.1.', () => setListStyle('legal')), item('Numeracja konspektu: I. A. 1. a.', () => setListStyle('outline')), '-',
       item('Wyczyść formatowanie', press('clear')),
     ]],
     ['Style', [

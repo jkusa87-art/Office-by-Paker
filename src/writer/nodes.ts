@@ -173,3 +173,27 @@ export const ImageWrap = Extension.create({
     }];
   },
 });
+
+
+/** Styl numeracji listy numerowanej: null (1. a. i.), 'legal' (1. 1.1. 1.1.1.), 'outline' (I. A. 1. a.) + Tab/Shift+Tab zmieniają poziom. */
+export const ListStyle = Extension.create({
+  name: 'listStyle',
+  addGlobalAttributes() {
+    return [{
+      types: ['orderedList'],
+      attributes: {
+        ls: {
+          default: null,
+          parseHTML: (el: HTMLElement) => (['legal', 'outline'].includes(el.getAttribute('data-ls') ?? '') ? el.getAttribute('data-ls') : null),
+          renderHTML: (a: Record<string, any>) => (a.ls ? { 'data-ls': a.ls } : {}),
+        },
+      },
+    }];
+  },
+  addKeyboardShortcuts() {
+    return {
+      Tab: () => (this.editor.isActive('listItem') ? this.editor.commands.sinkListItem('listItem') || true : false),
+      'Shift-Tab': () => (this.editor.isActive('listItem') ? this.editor.commands.liftListItem('listItem') || true : false),
+    };
+  },
+});
