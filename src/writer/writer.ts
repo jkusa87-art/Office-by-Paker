@@ -74,7 +74,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       <span class="sep"></span>
       ${btn('ul', '• —', 'Lista punktowana')}${btn('ol', '1. —', 'Lista numerowana')}${btn('quote', '❝', 'Cytat')}
       <span class="sep"></span>
-      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('cap', 'Podpis', 'Wstaw numerowany podpis (Rysunek, Tabela, Ilustracja)', 'txt')}${btn('lof', 'Spis ilustr.', 'Wstaw spis ilustracji z podpisów', 'txt')}${btn('bm', 'Zakładki', 'Dodaj zakładkę lub przejdź do niej', 'txt')}${btn('xref', 'Odsyłacz', 'Wstaw odsyłacz do nagłówka, podpisu lub zakładki', 'txt')}${btn('bib', 'Bibliografia', 'Wstaw sekcję bibliografii', 'txt')}${btn('secCols', 'Kolumny', 'Ustaw kolumny dla zaznaczonych akapitów', 'txt')}${btn('titlepage', 'Tytułowa', 'Wstaw stronę tytułową', 'txt')}${btn('merge', 'Seryjna', 'Korespondencja seryjna', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('en', 'Przyp. końc.', 'Wstaw przypis końcowy (na końcu dokumentu)', 'txt')}${btn('cmt', '💬', 'Dodaj komentarz do zaznaczenia (Ctrl+Alt+M)')}${btn('cmtpanel', 'Komentarze', 'Pokaż/ukryj panel komentarzy i zmian', 'txt')}${btn('author', '👤', 'Ustaw imię autora (komentarze i zmiany)')}${btn('track', 'Śledź zmiany', 'Rejestruj wstawienia i usunięcia (Ctrl+Shift+E)', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
+      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('cap', 'Podpis', 'Wstaw numerowany podpis (Rysunek, Tabela, Ilustracja)', 'txt')}${btn('lof', 'Spis ilustr.', 'Wstaw spis ilustracji z podpisów', 'txt')}${btn('bm', 'Zakładki', 'Dodaj zakładkę lub przejdź do niej', 'txt')}${btn('xref', 'Odsyłacz', 'Wstaw odsyłacz do nagłówka, podpisu lub zakładki', 'txt')}${btn('bib', 'Bibliografia', 'Wstaw sekcję bibliografii', 'txt')}${btn('secCols', 'Kolumny', 'Ustaw kolumny dla zaznaczonych akapitów', 'txt')}${btn('titlepage', 'Tytułowa', 'Wstaw stronę tytułową', 'txt')}${btn('merge', 'Seryjna', 'Korespondencja seryjna', 'txt')}${btn('eq', 'Równanie', 'Wstaw równanie (np. a/b, x^2, sqrt(x), alpha)', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('en', 'Przyp. końc.', 'Wstaw przypis końcowy (na końcu dokumentu)', 'txt')}${btn('cmt', '💬', 'Dodaj komentarz do zaznaczenia (Ctrl+Alt+M)')}${btn('cmtpanel', 'Komentarze', 'Pokaż/ukryj panel komentarzy i zmian', 'txt')}${btn('author', '👤', 'Ustaw imię autora (komentarze i zmiany)')}${btn('track', 'Śledź zmiany', 'Rejestruj wstawienia i usunięcia (Ctrl+Shift+E)', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
       <span class="tablegroup" id="imggroup" hidden>
         <span class="sep"></span><span class="lbl">Obraz:</span>
         ${btn('i-s', '25%', 'Szerokość 25% strony', 'txt')}${btn('i-m', '50%', 'Szerokość 50% strony', 'txt')}${btn('i-l', '100%', 'Pełna szerokość', 'txt')}${btn('i-inl', 'w tekście', 'Obraz w linii tekstu', 'txt')}${btn('i-left', '◧ obtocz', 'Obraz po lewej, tekst opływa', 'txt')}${btn('i-right', 'obtocz ◨', 'Obraz po prawej, tekst opływa', 'txt')}
@@ -363,6 +363,29 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       const t = r?.[0]?.trim(); if (!t) return;
       editor.chain().focus().insertContent({ type: 'footnote', attrs: { text: t, kind: 'end' } }).run();
     });
+  });
+  const EQ_HINT = 'Zapis: a/b ułamek, x^2 potęga, x_i indeks, sqrt(x) pierwiastek, alpha pi sigma… litery greckie, <= >= != +-';
+  const editEq = (pos: number | null, cur: string) => {
+    void dialog(root, 'Równanie', [{ label: EQ_HINT, value: cur }]).then((r) => {
+      if (r == null) return;
+      const t = r[0].trim();
+      if (pos == null) { if (t) editor.chain().focus().insertContent({ type: 'equation', attrs: { src: t } }).run(); return; }
+      const node = editor.state.doc.nodeAt(pos); if (!node) return;
+      const tr = editor.state.tr;
+      if (!t) tr.delete(pos, pos + node.nodeSize); else tr.setNodeMarkup(pos, undefined, { src: t });
+      editor.view.dispatch(tr);
+    });
+  };
+  on('eq', () => {
+    const sel = editor.state.selection as any;
+    if (sel.node?.type.name === 'equation') editEq(sel.from, String(sel.node.attrs.src));
+    else editEq(null, '');
+  });
+  $('sheet').addEventListener('dblclick', (e) => {
+    const el = (e.target as HTMLElement).closest('.eq'); if (!el) return;
+    const pos = editor.view.posAtDOM(el, 0);
+    const node = editor.state.doc.nodeAt(pos);
+    if (node?.type.name === 'equation') editEq(pos, String(node.attrs.src));
   });
   on('fn', () => {
     void dialog(root, 'Przypis dolny', [{ label: 'Treść przypisu', value: '' }]).then((r) => {
@@ -655,7 +678,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     ['Wstaw', [
       item('Podział strony', () => { insertPageBreak(editor); }, 'Ctrl+Enter', { disabled: () => editor.isActive('table') }), '-',
       item('Obraz…', press('image')), item('Tabela…', press('table')), item('Łącze…', press('link')), item('Linia pozioma', press('hr')), '-',
-      item('Komentarz', press('cmt'), 'Ctrl+Alt+M'), item('Przypis dolny…', press('fn')), item('Przypis końcowy…', press('en')), item('Podpis…', press('cap')), item('Zakładki…', press('bm')), item('Odsyłacz…', press('xref')), '-',
+      item('Komentarz', press('cmt'), 'Ctrl+Alt+M'), item('Równanie…', press('eq')), item('Przypis dolny…', press('fn')), item('Przypis końcowy…', press('en')), item('Podpis…', press('cap')), item('Zakładki…', press('bm')), item('Odsyłacz…', press('xref')), '-',
       item('Strona tytułowa…', press('titlepage')), item('Spis treści', press('toc')), item('Spis ilustracji', press('lof')), item('Bibliografia', press('bib')), '-',
       item('Znak specjalny…', () => sheet(root, 'Znak specjalny', `<div class="chargrid">${CHARS.map((c) => `<button type="button" data-v="${c}">${c}</button>`).join('')}</div>`, (c) => editor.chain().focus().insertContent({ type: 'text', text: c }).run())),
       item('Dzisiejsza data', () => { editor.chain().focus().insertContent({ type: 'text', text: new Date().toLocaleDateString('pl-PL') }).run(); }),

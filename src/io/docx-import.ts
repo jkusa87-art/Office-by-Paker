@@ -1,6 +1,7 @@
 // Własny import DOCX -> HTML (dla edytora). Zachowuje wyrównanie, kolory, rozmiary, listy,
 // tabele (z scalaniem komórek), hiperłącza i obrazy.
 import JSZip from 'jszip';
+import { ommlToLinear } from '../writer/equation';
 import { ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
 import { esc, runHtml, RunProps, bytesToDataUri, mimeFromName } from './util';
 
@@ -288,6 +289,11 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           break;
         }
         case 'bookmarkStart': case 'bookmarkEnd': bookmark(c); break;
+        case 'oMath': case 'oMathPara': {
+          const maths = c.localName === 'oMath' ? [c] : Array.from(c.children).filter((m) => m.localName === 'oMath');
+          for (const m of maths) out += `<span data-eq="${esc(ommlToLinear(m))}" class="eq"></span>`;
+          break;
+        }
         case 'hyperlink': {
           const rid = wattr(c, 'id', R);
           const rel = rid ? rels.get(rid) : undefined;

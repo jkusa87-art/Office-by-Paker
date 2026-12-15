@@ -1,4 +1,5 @@
 // Eksport JSON-a ProseMirror -> ODT (OpenDocument Text, ISO/IEC 26300). Własny zapis na JSZip.
+import { eqPlain } from '../writer/equation';
 import JSZip from 'jszip';
 import { parseLine } from './para';
 import { bookmarkEdges, expandToc, PMNode, PMMark, colorToHex, dataUriToBytes, esc, extFromMime, imageSize, sizeToPt } from './util';
@@ -193,6 +194,7 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
       out += seg;
     } else if (n.type === 'hardBreak') out += '<text:line-break/>';
     else if (n.type === 'image') out += frame(n, ctx);
+    else if (n.type === 'equation') out += spaces(eqPlain(String(n.attrs?.src ?? '')));
     else if (n.type === 'footnote' && n.attrs?.kind === 'end') { const id = ++EN_N; out += `<text:note text:id="edn${id}" text:note-class="endnote"><text:note-citation>${id}</text:note-citation><text:note-body><text:p text:style-name="Standard">${spaces(String(n.attrs?.text ?? ''))}</text:p></text:note-body></text:note>`; }
     else if (n.type === 'footnote') { const id = ++FN_N; out += `<text:note text:id="ftn${id}" text:note-class="footnote"><text:note-citation>${id}</text:note-citation><text:note-body><text:p text:style-name="Standard">${spaces(String(n.attrs?.text ?? ''))}</text:p></text:note-body></text:note>`; }
     for (const name of ctx.bm.end.get(n) ?? []) out += `<text:bookmark-end text:name="${esc(name)}"/>`;
