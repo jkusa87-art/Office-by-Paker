@@ -608,7 +608,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     const { from, to, empty } = editor.state.selection;
     const $f = editor.state.selection.$from;
     const a = empty ? $f.start() : from, b = empty ? $f.end() : to;
-    const blank: Record<string, any> = { spaceBefore: null, spaceAfter: null, lineHeight: null, indentLeft: null, indentRight: null, indentFirst: null, ...st.attrs };
+    const blank: Record<string, any> = { sname: st.name, spaceBefore: null, spaceAfter: null, lineHeight: null, indentLeft: null, indentRight: null, indentFirst: null, ...st.attrs };
     const c = editor.chain().focus();
     c.updateAttributes('paragraph', blank).updateAttributes('heading', blank);
     c.setTextAlign(st.align ?? 'left');
