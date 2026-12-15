@@ -213,8 +213,8 @@ function listBlocks(node: PMNode, ctx: Ctx, level: number, ref: string | null): 
       reference,
       levels: Array.from({ length: 9 }, (_, i) => ({
         level: i,
-        format: [LevelFormat.DECIMAL, LevelFormat.LOWER_LETTER, LevelFormat.LOWER_ROMAN][i % 3],
-        text: `%${i + 1}.`,
+        format: node.attrs?.ls === 'outline' ? [LevelFormat.UPPER_ROMAN, LevelFormat.UPPER_LETTER, LevelFormat.DECIMAL, LevelFormat.LOWER_LETTER][i % 4] : node.attrs?.ls === 'legal' ? LevelFormat.DECIMAL : [LevelFormat.DECIMAL, LevelFormat.LOWER_LETTER, LevelFormat.LOWER_ROMAN][i % 3],
+        text: node.attrs?.ls === 'legal' ? Array.from({ length: i + 1 }, (_, k) => `%${k + 1}`).join('.') + '.' : `%${i + 1}.`,
         alignment: AlignmentType.LEFT,
         style: { paragraph: { indent: { left: 720 * (i + 1), hanging: 360 } } },
       })),
@@ -224,7 +224,7 @@ function listBlocks(node: PMNode, ctx: Ctx, level: number, ref: string | null): 
   for (const item of node.content ?? []) {
     for (const child of item.content ?? []) {
       if (child.type === 'bulletList' || child.type === 'orderedList') {
-        out.push(...listBlocks(child, ctx, Math.min(level + 1, 8), null));
+        out.push(...listBlocks(child, ctx, Math.min(level + 1, 8), ordered && child.type === 'orderedList' ? reference : null));
       } else if (child.type === 'paragraph') {
         out.push(paragraph(child, ctx, { numbering: { reference, level } }));
       } else {

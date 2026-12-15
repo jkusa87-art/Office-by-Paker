@@ -73,6 +73,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   const styles = new Map<string, StyleDef>();
   const cellStyles = new Map<string, { bg?: string; bd?: boolean }>();
   const listKinds = new Map<string, 'ul' | 'ol'>();
+  const listLsMap = new Map<string, string>();
 
   const collect = (root: Document) => {
     for (const st of Array.from(root.getElementsByTagNameNS(NS_STYLE, 'style'))) {
@@ -116,6 +117,10 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       const name = ls.getAttributeNS(NS_STYLE, 'name');
       const first = kids(ls)[0];
       if (name && first) listKinds.set(name, first.localName === 'list-level-style-number' ? 'ol' : 'ul');
+      if (name && first?.localName === 'list-level-style-number') {
+        if (first.getAttributeNS(NS_STYLE, 'num-format') === 'I') listLsMap.set(name, 'outline');
+        else if (parseInt(kids(ls)[1]?.getAttributeNS(NS_TEXT, 'display-levels') ?? '1', 10) > 1) listLsMap.set(name, 'legal');
+      }
     }
   };
   collect(content);
@@ -338,7 +343,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           case 'list': {
             const sn = el.getAttributeNS(NS_TEXT, 'style-name');
             const kind = (sn && listKinds.get(sn)) || listKind;
-            let h = `<${kind}>`;
+            let h = `<${kind}${kind === 'ol' && sn && listLsMap.has(sn) ? ` data-ls="${listLsMap.get(sn)}"` : ''}>`;
             for (const li of kids(el)) {
               if (li.localName !== 'list-item' && li.localName !== 'list-header') continue;
               let inner = await blocks(li, kind, true);
