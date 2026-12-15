@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { writeFileSync } from 'node:fs';
 import { newWorkbook, setCell } from '../src/sheets/model';
 import { exportXlsx, importXlsx } from '../src/sheets/xlsx';
+import { exportOds, importOds } from '../src/sheets/ods';
 import { sparkSvg } from '../src/sheets/rules';
 
 describe('minigrafy', () => {
@@ -19,5 +20,12 @@ describe('minigrafy', () => {
     const b = await exportXlsx(mk()); writeFileSync('/tmp/w/spark.xlsx', b);
     const wb = await importXlsx(b);
     expect(wb.sheets[0].spark).toEqual(mk().sheets[0].spark);
+  });
+  it('ODS round-trip minigrafów i ochrony', async () => {
+    const w = mk(); w.sheets[0].protect = true;
+    const b = await exportOds(w); writeFileSync('/tmp/w/spark.ods', b);
+    const wb = await importOds(b);
+    expect(wb.sheets[0].spark).toEqual(mk().sheets[0].spark);
+    expect(wb.sheets[0].protect).toBe(true);
   });
 });
