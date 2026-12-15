@@ -290,3 +290,9 @@ table.keys td { padding:3px 14px 3px 0; }
 .sl-table.editing td:focus { box-shadow: inset 0 0 0 2px #dd6b20; }
 .sel-el.table { cursor:move; }
 #imggroup[hidden] { display:none; }
+
+.doc ol[data-ls=legal], .doc ol[data-ls=legal] ol { list-style:none; counter-reset:lg; padding-left:34pt; }
+.doc ol[data-ls=legal] li { counter-increment:lg; position:relative; }
+.doc ol[data-ls=legal] li::before { content:counters(lg, ".") "."; position:absolute; left:-34pt; width:30pt; text-align:right; }
+.doc ol[data-ls=outline] { list-style-type:upper-roman; } .doc ol[data-ls=outline] ol { list-style-type:upper-alpha; }
+.doc ol[data-ls=outline] ol ol { list-style-type:decimal; } .doc ol[data-ls=outline] ol ol ol { list-style-type:lower-alpha; }

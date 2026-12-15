@@ -41,7 +41,7 @@ interface StyleDef {
   id: string; name: string; basedOn?: string; type: string;
   jc?: string; numId?: string; ilvl?: string; outline?: number; rpr: RunProps;
 }
-interface LevelDef { fmt: string }
+interface LevelDef { fmt: string; text?: string }
 
 /** Surowe wartości w:spacing i w:ind (twipy), łączone po kolei: domyślne → style → akapit. */
 interface RawPara { before?: number; after?: number; line?: number; lineRule?: string; left?: number; right?: number; first?: number }
@@ -178,7 +178,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     for (const a of Array.from(nd.getElementsByTagNameNS(W, 'abstractNum'))) {
       const lv = new Map<number, LevelDef>();
       for (const l of kids(a, 'lvl')) {
-        lv.set(parseInt(wattr(l, 'ilvl') ?? '0', 10), { fmt: wattr(kid(l, 'numFmt'), 'val') ?? 'decimal' });
+        lv.set(parseInt(wattr(l, 'ilvl') ?? '0', 10), { fmt: wattr(kid(l, 'numFmt'), 'val') ?? 'decimal', text: wattr(kid(l, 'lvlText'), 'val') ?? '' });
       }
       abstractLevels.set(wattr(a, 'abstractNumId') ?? '', lv);
     }
@@ -187,6 +187,13 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       if (aid != null) numToAbstract.set(wattr(n, 'numId') ?? '', aid);
     }
   }
+  const listLs = (numId: string): string => {
+    const lv = abstractLevels.get(numToAbstract.get(numId) ?? '');
+    if (!lv) return '';
+    if (lv.get(0)?.fmt === 'upperRoman') return ' data-ls="outline"';
+    if (/%1\.%2/.test(lv.get(1)?.text ?? '')) return ' data-ls="legal"';
+    return '';
+  };
   const listIsBullet = (numId: string, ilvl: number): boolean => {
     const lv = abstractLevels.get(numToAbstract.get(numId) ?? '')?.get(ilvl);
     return !lv || lv.fmt === 'bullet' || lv.fmt === 'none';
@@ -492,7 +499,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           if (top && top.level === L && (top.numId !== info.numId || top.tag !== tag)) closeTop();
           const top2 = stack[stack.length - 1];
           if (!top2 || top2.level < L) {
-            out += `<${tag}>`;
+            out += `<${tag}${tag === 'ol' && L === 0 ? listLs(info.numId) : ''}>`;
             stack.push({ level: L, tag, numId: info.numId });
           } else {
             out += '</li>';
