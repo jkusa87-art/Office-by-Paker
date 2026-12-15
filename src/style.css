@@ -334,3 +334,8 @@ table.keys td { padding:3px 14px 3px 0; }
 .grid td.fh.sel::after, .grid td.fh.act::after { content:""; position:absolute; right:0; bottom:0; width:7px; height:7px; background:#2f855a; border:1px solid #fff; cursor:crosshair; z-index:2; }
 .grid td.fh:not(.frz) { position:relative; }
 .tb.on { background:#bee3f8; }
+
+.form-field { background:#fff3bf; border-bottom:1px dashed #d69e2e; border-radius:2px; }
+@media print { .form-field { background:none; border:0; } }
+
+.wiz .wiz-q { margin:12px 0 4px; font-weight:600; } .wiz .wiz-q small { font-weight:400; color:#718096; } .wiz input, .wiz select, .wiz textarea { width:100%; box-sizing:border-box; } .wiz .wiz-step { font-weight:400; color:#718096; font-size:.8em; } .wiz .wiz-note { color:#718096; font-size:.9em; } .wiz .row { margin-top:14px; display:flex; gap:8px; }

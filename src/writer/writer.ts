@@ -6,6 +6,8 @@ import { listChanges, resolveChanges, keepSelectionAsDeleted } from './track';
 import { esc } from '../io/util';
 import { toast, dialog, download, readAsDataUrl } from '../ui';
 import { mountAiPanel } from '../ai/panel';
+import { openWizard } from './wizard';
+import { nextField } from './formfields';
 import { mdToHtml } from '../ai/core';
 import { mountFindBar } from '../findbar';
 import { mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
@@ -43,7 +45,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       <div class="spacer"></div>
       <button class="btn" id="pagesetup" title="Układ strony: marginesy, orientacja, rozmiar, nagłówek i stopka">📄 Układ strony</button>
       <button class="btn" id="find" title="Znajdź i zamień (Ctrl+F / Ctrl+H)">🔍 Znajdź</button>
-      <button class="btn" id="ai" title="Asystent AI (własny klucz API)">✨ Asystent</button>
+      <button class="btn" id="wizard" title="Kreator dokumentu: list, umowa, odwołanie… krok po kroku">📝 Kreator</button><button class="btn" id="ai" title="Asystent AI (własny klucz API)">✨ Asystent</button>
       <button class="btn" id="new">Nowy</button>
       <button class="btn" id="open">Otwórz…</button>
       <div class="dd">
@@ -730,7 +732,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       item('Liczba słów…', press('stats'), 'Ctrl+Shift+C'),
       item('Sprawdzanie pisowni', () => { editor.view.dom.spellcheck = !editor.view.dom.spellcheck; }, '', { checked: () => editor.view.dom.spellcheck }),
       item('Autokorekta', () => toggleAutoCorrect(autoSt()), '', { checked: () => autoSt().enabled }),
-      item('Imię autora…', press('author')), item('Asystent AI…', press('ai')),
+      item('Imię autora…', press('author')), item('Asystent AI…', press('ai')), '-', item('Kreator dokumentu…', () => openWizard(root, editor)), item('Następne pole do uzupełnienia', () => { if (!nextField(editor)) toast(root, 'Brak pól do uzupełnienia.'); }, 'F4'),
     ]],
     ['Pomoc', [
       item('Skróty klawiszowe', () => sheet(root, 'Skróty klawiszowe', shortcutsTable([['Ctrl+S', 'Zapisz'], ['Ctrl+O', 'Otwórz'], ['Ctrl+Enter', 'Podział strony'], ['Ctrl+Alt+1–3', 'Nagłówki'], ['Ctrl+F / Ctrl+H', 'Znajdź / zamień'], ['Ctrl+Alt+M', 'Komentarz'], ['Ctrl+Shift+E', 'Śledź zmiany'], ['Ctrl+Shift+C', 'Liczba słów']]))),
@@ -927,6 +929,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     ],
   });
   root.querySelector('#ai')!.addEventListener('click', () => ai.toggle());
+  root.querySelector('#wizard')!.addEventListener('click', () => openWizard(root, editor));
 
   const fadapter = writerFindAdapter(editor);
   const find = mountFindBar(root, fadapter);
