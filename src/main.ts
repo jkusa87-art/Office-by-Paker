@@ -9,6 +9,8 @@ let pending: File | null = null;
 export const takePending = (): File | null => { const f = pending; pending = null; return f; };
 
 async function route() {
+  // uchwyty obrazu wiszą na <body>, więc nie znikają razem z widokiem dokumentu
+  document.querySelectorAll('.imgbox').forEach((e) => e.remove());
   const hash = location.hash.replace(/^#\/?/, '');
   if (hash.startsWith('dokumenty')) {
     app.innerHTML = '';

@@ -16,6 +16,12 @@ flt = '            <intent-filter>\n                <action android:name="androi
 for perm in ('RECORD_AUDIO', 'MODIFY_AUDIO_SETTINGS'):
     if f'android.permission.{perm}' not in s:
         s = s.replace('</manifest>', f'    <uses-permission android:name="android.permission.{perm}" />\n</manifest>')
+# zapis do folderu Documents na Androidzie 10 i starszych (od 11 zgoda nie jest potrzebna)
+for perm in ('READ_EXTERNAL_STORAGE', 'WRITE_EXTERNAL_STORAGE'):
+    if f'android.permission.{perm}' not in s:
+        s = s.replace('</manifest>', f'    <uses-permission android:name="android.permission.{perm}" android:maxSdkVersion="29" />\n</manifest>')
+if 'requestLegacyExternalStorage' not in s:
+    s = s.replace('<application', '<application\n        android:requestLegacyExternalStorage="true"', 1)
 i = s.index('</activity>')
 s = s[:i] + flt + '        ' + s[i:]
 open(p, 'w', encoding='utf-8').write(s)
