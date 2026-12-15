@@ -27,9 +27,9 @@ export function dialog(root: HTMLElement, title: string, fields: { label: string
   });
 }
 
-const isNative = () => !!(window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.();
+export const isNative = () => !!(window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.();
 
-/** Zapis pliku: w przeglądarce/Electronie pobieranie, w aplikacji na Androidzie – arkusz „Udostępnij” (Zapisz na dysku, Drive, e-mail…). */
+/** Zapis pliku: w przeglądarce/Electronie pobieranie, w aplikacji na Androidzie – do folderu Documents/Office by Paker w telefonie. */
 export function download(name: string, data: BlobPart, mime: string) {
   const blob = new Blob([data], { type: mime });
   if (isNative()) { void nativeSave(name, blob); return; }
@@ -43,8 +43,28 @@ export function download(name: string, data: BlobPart, mime: string) {
 async function nativeSave(name: string, blob: Blob) {
   const [{ Filesystem, Directory }, { Share }] = await Promise.all([import('@capacitor/filesystem'), import('@capacitor/share')]);
   const b64 = (await readAsDataUrl(blob)).split(',')[1] ?? '';
-  const r = await Filesystem.writeFile({ path: name, data: b64, directory: Directory.Cache });
-  await Share.share({ title: name, url: r.uri, dialogTitle: 'Zapisz lub wyślij plik' });
+  const share = async () => {
+    try {
+      const r = await Filesystem.writeFile({ path: name, data: b64, directory: Directory.Cache });
+      await Share.share({ title: name, url: r.uri, dialogTitle: 'Wyślij plik' });
+    } catch { /* użytkownik zamknął okno udostępniania */ }
+  };
+  try {
+    await Filesystem.writeFile({ path: `Office by Paker/${name}`, data: b64, directory: Directory.Documents, recursive: true });
+    savedBar(`Zapisano w telefonie: Documents/Office by Paker/${name}`, share);
+  } catch {
+    savedBar('Nie udało się zapisać w folderze Documents. Zapisz przez „Udostępnij”.', share);
+    await share();
+  }
+}
+
+function savedBar(text: string, share: () => void) {
+  document.querySelector('.savedbar')?.remove();
+  const bar = document.createElement('div'); bar.className = 'savedbar';
+  const t = document.createElement('span'); t.textContent = text;
+  const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Udostępnij'; b.addEventListener('click', () => { bar.remove(); share(); });
+  bar.append(t, b); document.body.appendChild(bar);
+  setTimeout(() => bar.remove(), 8000);
 }
 
 export const readAsDataUrl = (f: Blob) => new Promise<string>((res, rej) => {

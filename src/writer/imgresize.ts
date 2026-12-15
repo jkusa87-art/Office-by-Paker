@@ -11,6 +11,7 @@ export function mountImageResize(editor: Editor, maxW: () => number) {
   let dragging = false;
 
   const imgEl = (): HTMLImageElement | null => {
+    if (editor.isDestroyed) return null; // po wyjściu z dokumentu
     const s = editor.state.selection;
     if (!(s instanceof NodeSelection) || s.node.type.name !== 'image') return null;
     const dom = editor.view.nodeDOM(s.from);

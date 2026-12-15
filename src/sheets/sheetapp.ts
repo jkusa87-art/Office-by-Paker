@@ -1,5 +1,5 @@
 // Interfejs edytora Tabele: siatka z wirtualnym przewijaniem, edycja, formuły, formatowanie, zakładki.
-import { mountMobile, saveActions, isPhone } from '../mobile';
+import { mountMobile, isPhone } from '../mobile';
 import { compactToolbar, allToolsItem, mountMenuBar, item, sheet as sheetBox, shortcutsTable, openSite } from '../menubar';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
@@ -1569,6 +1569,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const mpress = (id: string) => () => $(id).click();
   const chart = (type: string) => () => { const s = $<HTMLSelectElement>('mkchart'); s.value = type; s.dispatchEvent(new Event('change')); };
   mountMobile(root, {
+    save: () => void save(lastFmt),
     bar: [
       { id: 'bold', label: '<b>B</b>', title: 'Pogrubienie' }, { id: 'italic', label: '<i>I</i>', title: 'Pochylenie' },
       { color: 'color', label: 'A', title: 'Kolor tekstu' }, { color: 'fill', label: '🪣', title: 'Wypełnienie' },
@@ -1578,7 +1579,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     ],
     extra: [{ id: 'voice', label: '🎤', title: 'Wpisywanie głosem' }],
     insert: [['Wstaw', null], ['Wiersz', mpress('addrow')], ['Kolumnę', mpress('addcol')], ['📊 Wykres kolumnowy', chart('column')], ['🥧 Wykres kołowy', chart('pie')], ['📈 Wykres liniowy', chart('line')]],
-    more: [['Plik', null], ['📄 Nowy skoroszyt', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ...saveActions(root), ['Edycja', null], ['🔍 Znajdź i zamień', mpress('find')], ['Dane', null], ['A→Z Sortuj rosnąco', mpress('sortasc')], ['Z→A Sortuj malejąco', mpress('sortdesc')], ['Usuń wiersz', mpress('delrow')], ['Usuń kolumnę', mpress('delcol')], ['Narzędzia', null], ['📋 Kreator tabeli', mpress('tblwiz')], ['✨ Asystent AI', mpress('ai')]],
+    more: [['Plik', null], ['📄 Nowy skoroszyt', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['Edycja', null], ['🔍 Znajdź i zamień', mpress('find')], ['Dane', null], ['A→Z Sortuj rosnąco', mpress('sortasc')], ['Z→A Sortuj malejąco', mpress('sortdesc')], ['Usuń wiersz', mpress('delrow')], ['Usuń kolumnę', mpress('delcol')], ['Narzędzia', null], ['📋 Kreator tabeli', mpress('tblwiz')], ['✨ Asystent AI', mpress('ai')]],
   });
   window.addEventListener('hashchange', () => window.removeEventListener('keydown', onFindKey), { once: true });
 }

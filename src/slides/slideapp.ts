@@ -1,5 +1,5 @@
 // Edytor Prezentacje: miniatury, scena 960x540, obiekty (tekst, kształty, obrazy), pokaz slajdów.
-import { mountMobile, saveActions, isPhone } from '../mobile';
+import { mountMobile, isPhone } from '../mobile';
 import { compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
@@ -720,6 +720,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const mpress = (id: string) => () => $(id).click();
   const newSlide = (layout: string) => () => { const s = $<HTMLSelectElement>('layout'); s.value = layout; s.dispatchEvent(new Event('change')); };
   mountMobile(root, {
+    save: () => void save(lastFmt),
     bar: [
       { run: newSlide('content'), label: '＋▭', title: 'Nowy slajd' }, { id: 'add-text', label: 'T', title: 'Pole tekstowe' }, { id: 'add-img', label: '🖼', title: 'Obraz' },
       { id: 'bold', label: '<b>B</b>', title: 'Pogrubienie' }, { id: 'italic', label: '<i>I</i>', title: 'Pochylenie' },
@@ -731,7 +732,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ],
     extra: [{ id: 'play', label: '▶', title: 'Pokaz slajdów' }],
     insert: [['Wstaw', null], ['Slajd: tytuł i punkty', newSlide('content')], ['Slajd tytułowy', newSlide('title')], ['Pusty slajd', newSlide('blank')], ['T Pole tekstowe', mpress('add-text')], ['🖼 Obraz', mpress('add-img')], ['▦ Tabela', mpress('add-table')], ['📊 Wykres', mpress('add-chart')]],
-    more: [['Plik', null], ['📄 Nowa prezentacja', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ...saveActions(root), ['Slajd', null], ['Duplikuj slajd', mpress('sl-dup')], ['Usuń slajd', mpress('sl-del')], ['Notatki prelegenta', () => { root.querySelector('.writer')!.classList.toggle('m-notes'); window.dispatchEvent(new Event('resize')); }], ['Narzędzia', null], ['🎙 Polecenia głosowe', mpress('voice')], ['🎞 Kreator prezentacji', mpress('slwiz')], ['✨ Asystent AI', mpress('ai')]],
+    more: [['Plik', null], ['📄 Nowa prezentacja', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['Slajd', null], ['Duplikuj slajd', mpress('sl-dup')], ['Usuń slajd', mpress('sl-del')], ['Notatki prelegenta', () => { root.querySelector('.writer')!.classList.toggle('m-notes'); window.dispatchEvent(new Event('resize')); }], ['Narzędzia', null], ['🎙 Polecenia głosowe', mpress('voice')], ['🎞 Kreator prezentacji', mpress('slwiz')], ['✨ Asystent AI', mpress('ai')]],
   });
 
   // ---------- notatki i przejścia ----------
@@ -844,6 +845,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       const buf = await readMaybeEncrypted(root, f);
       if (!buf) return;
       if (ext === 'pptm' || ext === 'potx' || ext === 'ppsx' || ext === 'ppsm') toast(root, ext === 'pptm' || ext === 'ppsm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym PPTX.' : 'Plik otwarty jako prezentacja.');
+      lastFmt = ext === 'odp' ? 'odp' : 'pptx';
       const d = ext === 'odp' ? await (await import('./odp')).importOdp(buf) : await (await import('./pptx')).importPptx(buf);
       if (!d.slides.length) d.slides.push(blankSlide());
       for (const sl of d.slides) for (const e of sl.els) if (e.type === 'chart' && e.ch && !e.img) { const png = await rasterizeChart(e); if (png) { const mid = 'm' + newId(); d.media[mid] = png; e.img = mid; } }
@@ -862,7 +864,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     }).join('');
     await printHtml(pages, `size:${(deck.w / 72).toFixed(3)}in ${(deck.h / 72).toFixed(3)}in; margin:0`, `${(title.value.trim() || 'Prezentacja')}.pdf`);
   }
+  let lastFmt: 'pptx' | 'odp' = 'pptx';
   async function save(fmt: 'pptx' | 'odp' | 'pdf') {
+    if (fmt !== 'pdf') lastFmt = fmt;
     finishEdit();
     if (fmt === 'pdf') { await printSlides(); return; }
     const name = (title.value.trim() || 'Prezentacja').replace(/[\\/:*?"<>|]/g, '_');
