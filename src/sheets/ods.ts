@@ -6,6 +6,8 @@ import { CondRule, cellsToRects, condFromOds, condToOds, dvFromOds, dvToOds, par
 import { Err, Evaluator, isErr, mapRefs } from './formula';
 import { parseFmt, dateToSerial } from './format';
 import { bytesToDataUri, dataUriToBytes, esc, mimeFromName } from '../io/util';
+let sparkN = 0;
+const sparkGuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
 const NS = {
   office: 'urn:oasis:names:tc:opendocument:xmlns:office:1.0',
@@ -200,6 +202,22 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
     if (t.parentElement?.localName === 'table-cell') continue;
     const sh: Sheet = newSheet(A(t, NS.table, 'name') ?? `Arkusz${wb.sheets.length + 1}`);
     if (A(t, NS.table, 'protected') === 'true') sh.protect = true;
+    try {
+      const CE0 = 'urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0';
+      for (const g of Array.from(t.getElementsByTagNameNS(CE0, 'sparkline-group'))) {
+        const type = g.getAttributeNS(CE0, 'type') === 'column' ? 'column' : 'line';
+        const color = g.getAttributeNS(CE0, 'color-series') || '#2b6cb0';
+        for (const sp of Array.from(g.getElementsByTagNameNS(CE0, 'sparkline'))) {
+          const ref = (x: string) => /\$?([A-Z]+)\$?(\d+)$/.exec(x);
+          const ca = ref(sp.getAttributeNS(CE0, 'cell-address') ?? '');
+          const dr = (sp.getAttributeNS(CE0, 'data-range') ?? '').split(':').map(ref);
+          if (!ca || !dr[0]) continue;
+          const T = parseAddr(ca[1] + ca[2]), a = parseAddr(dr[0][1] + dr[0][2]), b2 = dr[1] ? parseAddr(dr[1][1] + dr[1][2]) : a;
+          if (!T || !a || !b2) continue;
+          (sh.spark ??= []).push({ r1: T.r, c1: T.c, r2: T.r, c2: T.c, type, color: color.toLowerCase(), src: { r1: Math.min(a.r, b2.r), c1: Math.min(a.c, b2.c), r2: Math.max(a.r, b2.r), c2: Math.max(a.c, b2.c) } });
+        }
+      }
+    } catch { /* opcjonalne */ }
     wb.sheets.push(sh);
     let col = 0;
     const walkCols = (parent: Element) => {
@@ -552,6 +570,16 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         x += `<calcext:conditional-format calcext:target-range-address="${sq}.${addr(g.r1, g.c1)}:${sq}.${addr(g.r2, g.c2)}"><calcext:condition calcext:apply-style-name="${sn}" calcext:value="${esc(condToOds(g))}" calcext:base-cell-address="${sq}.${addr(g.r1, g.c1)}"/></calcext:conditional-format>`;
       }
       x += '</calcext:conditional-formats>';
+    }
+    if (sh.spark?.length) {
+      x += '<calcext:sparkline-groups>';
+      const gs = new Map<string, typeof sh.spark>();
+      for (const g of sh.spark) { const k = g.type + g.color; gs.set(k, [...(gs.get(k) ?? []), g]); }
+      for (const l of gs.values()) {
+        x += `<calcext:sparkline-group calcext:id="{${sparkGuid(++sparkN)}}" calcext:type="${l[0].type}" calcext:line-width="${l[0].type === 'line' ? '1.25pt' : '0.75pt'}" calcext:display-empty-cells-as="gap" calcext:min-axis-type="individual" calcext:max-axis-type="individual" calcext:color-series="${l[0].color}"><calcext:sparklines>` +
+          l.map((g) => `<calcext:sparkline calcext:cell-address="${sq}.${addr(g.r1, g.c1)}" calcext:data-range="${sq}.${addr(g.src.r1, g.src.c1)}${g.src.r1 === g.src.r2 && g.src.c1 === g.src.c2 ? '' : ':' + sq + '.' + addr(g.src.r2, g.src.c2)}"/>`).join('') + '</calcext:sparklines></calcext:sparkline-group>';
+      }
+      x += '</calcext:sparkline-groups>';
     }
     return x + '</table:table>';
   });
