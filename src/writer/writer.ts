@@ -7,6 +7,7 @@ import { esc } from '../io/util';
 import { toast, dialog, download, readAsDataUrl } from '../ui';
 import { mountAiPanel } from '../ai/panel';
 import { openWizard } from './wizard';
+import { saveAsTemplate, openTemplates, toggleDictation, signatureDialog, isDictating } from './extras';
 import { nextField, fillFieldsDialog } from './formfields';
 import { mdToHtml } from '../ai/core';
 import { mountFindBar } from '../findbar';
@@ -732,7 +733,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       item('Liczba słów…', press('stats'), 'Ctrl+Shift+C'),
       item('Sprawdzanie pisowni', () => { editor.view.dom.spellcheck = !editor.view.dom.spellcheck; }, '', { checked: () => editor.view.dom.spellcheck }),
       item('Autokorekta', () => toggleAutoCorrect(autoSt()), '', { checked: () => autoSt().enabled }),
-      item('Imię autora…', press('author')), item('Asystent AI…', press('ai')), '-', item('Kreator dokumentu…', () => openWizard(root, editor)), item('Wypełnij pola…', () => fillFieldsDialog(root, editor, toast)), item('Następne pole do uzupełnienia', () => { if (!nextField(editor)) toast(root, 'Brak pól do uzupełnienia.'); }, 'F4'),
+      item('Imię autora…', press('author')), item('Asystent AI…', press('ai')), '-', item('Kreator dokumentu…', () => openWizard(root, editor)), item('Dyktowanie głosem', () => void toggleDictation(root, editor, (on) => root.querySelector('#wizard')?.classList.toggle('rec', on)), 'Ctrl+Shift+D', { checked: () => isDictating() }), item('Wstaw podpis odręczny…', () => signatureDialog(root, editor)), item('Moje wzory…', () => openTemplates(root, editor)), item('Zapisz jako wzór…', () => void saveAsTemplate(root, editor)), item('Wypełnij pola…', () => fillFieldsDialog(root, editor, toast)), item('Następne pole do uzupełnienia', () => { if (!nextField(editor)) toast(root, 'Brak pól do uzupełnienia.'); }, 'F4'),
     ]],
     ['Pomoc', [
       item('Skróty klawiszowe', () => sheet(root, 'Skróty klawiszowe', shortcutsTable([['Ctrl+S', 'Zapisz'], ['Ctrl+O', 'Otwórz'], ['Ctrl+Enter', 'Podział strony'], ['Ctrl+Alt+1–3', 'Nagłówki'], ['Ctrl+F / Ctrl+H', 'Znajdź / zamień'], ['Ctrl+Alt+M', 'Komentarz'], ['Ctrl+Shift+E', 'Śledź zmiany'], ['Ctrl+Shift+C', 'Liczba słów']]))),
@@ -921,6 +922,9 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       { label: 'Popraw język', prompt: 'Popraw błędy językowe i styl, zachowując sens. Zwróć sam poprawiony tekst.' },
       { label: 'Skróć', prompt: 'Skróć ten tekst o połowę, zachowując najważniejsze informacje. Zwróć sam tekst.' },
       { label: 'Rozwiń', prompt: 'Rozwiń ten tekst, dodając szczegóły i przykłady. Zwróć sam tekst.' },
+      { label: 'Uprzejmiej', prompt: 'Przepisz ten tekst w bardziej uprzejmym, kulturalnym tonie, zachowując sens. Zwróć sam tekst.' },
+      { label: 'Stanowczo', prompt: 'Przepisz ten tekst w bardziej stanowczym, konkretnym tonie, nadal grzecznie. Zwróć sam tekst.' },
+      { label: 'Prościej', prompt: 'Przepisz ten tekst prostszym językiem, krótkimi zdaniami, bez żargonu. Zwróć sam tekst.' },
       { label: 'Na angielski', prompt: 'Przetłumacz ten tekst na angielski. Zwróć sam tłumaczenie.' },
     ],
     actions: [
@@ -937,7 +941,8 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   const onFindKey = (e: KeyboardEvent) => {
     if (!(e.ctrlKey || e.metaKey) || !root.isConnected) return;
     const k = e.key.toLowerCase();
-    if (k === 'f' || k === 'h') { e.preventDefault(); find.open(k === 'h'); }
+    if (k === 'd' && e.shiftKey) { e.preventDefault(); void toggleDictation(root, editor, (on) => root.querySelector('#wizard')?.classList.toggle('rec', on)); }
+    else if (k === 'f' || k === 'h') { e.preventDefault(); find.open(k === 'h'); }
     else if (k === 'g') { e.preventDefault(); const r = fadapter.step(e.shiftKey ? -1 : 1); if (!r.total) find.open(false); }
     else if (k === 'c' && e.shiftKey) { e.preventDefault(); showCounts(); }
   };
