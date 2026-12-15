@@ -62,3 +62,15 @@ describe('LAMBDA i funkcje pochodne', () => {
     expect(new Evaluator(back).value(0, 5, 0)).toBe(21);
   });
 });
+
+import { describe as d2, it as i2, expect as e2 } from 'vitest';
+import { newWorkbook as nw2, setCell as sc2 } from '../src/sheets/model';
+import { Evaluator as Ev2 } from '../src/sheets/formula';
+d2('polskie nazwy funkcji', () => {
+  i2('REDUKUJ i MAPUJ', () => {
+    const wb = nw2(); const sh = wb.sheets[0];
+    [1, 2, 3].forEach((v, i) => sc2(sh, i, 0, { v }));
+    sc2(sh, 0, 2, { f: 'REDUKUJ(0,A1:A3,LAMBDA(a,b,a+b))' });
+    e2(new Ev2(wb).value(0, 0, 2)).toBe(6);
+  });
+});
