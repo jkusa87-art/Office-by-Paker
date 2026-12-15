@@ -424,7 +424,9 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     const kind: ParaKind = heading ? (`h${Math.min(heading, 6)}` as ParaKind) : pstyle ?? 'p';
     const def = paraDefaults(kind);
     if (quoteStyle) def.indentLeft = 1.27;
-    const fmt = paraData(diffPara(paraFmtOf(raw, !isList), def));
+    let fmt = paraData(diffPara(paraFmtOf(raw, !isList), def));
+    const own = sid ? ch[0] : undefined;
+    if (own && !heading && !pstyle && !quoteStyle && own.name && !/^(normal|default paragraph font|list paragraph|body text|standardowy|akapit z listą)$/i.test(own.name)) fmt += ` data-sname="${own.name.replace(/[&"<>]/g, '')}"`;
     let base: RunProps = {};
     for (const s of [...ch].reverse()) base = { ...base, ...s.rpr };
     const align = jc === 'center' ? 'center' : jc === 'right' || jc === 'end' ? 'right' : jc === 'both' || jc === 'distribute' ? 'justify' : null;

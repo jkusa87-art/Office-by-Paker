@@ -11,7 +11,7 @@ const NS_DRAW = 'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0';
 const NS_SVG = 'urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0';
 const NS_XLINK = 'http://www.w3.org/1999/xlink';
 
-interface StyleDef { para: ParaFmt; breakBefore?: boolean; name: string; family: string; parent?: string; align?: string; run: RunProps }
+interface StyleDef { para: ParaFmt; breakBefore?: boolean; name: string; family: string; display?: string; auto?: boolean; parent?: string; align?: string; run: RunProps }
 
 function kids(el: Element): Element[] {
   const out: Element[] = [];
@@ -109,7 +109,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       const align = pp?.getAttributeNS(NS_FO, 'text-align') ?? undefined;
       styles.set(name, {
         para: odtPara(pp),
-        name, family: st.getAttributeNS(NS_STYLE, 'family') ?? '',
+        name, display: st.getAttributeNS(NS_STYLE, 'display-name') ?? undefined, auto: (st.parentNode as Element | null)?.localName === 'automatic-styles', family: st.getAttributeNS(NS_STYLE, 'family') ?? '',
         parent: st.getAttributeNS(NS_STYLE, 'parent-style-name') ?? undefined, align, run,
         breakBefore: pp?.getAttributeNS(NS_FO, 'break-before') === 'page',
       });
@@ -161,6 +161,16 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     const def = paraDefaults(kind);
     if (quote) def.indentLeft = 1;
     return paraData(diffPara(f, def));
+  };
+  const snameAttr = (name: string | null, named: unknown, inItem: boolean, quote: boolean): string => {
+    if (!name || named || inItem || quote) return '';
+    let sd = styles.get(name);
+    const seen = new Set<string>();
+    while (sd?.auto && sd.parent && !seen.has(sd.name)) { seen.add(sd.name); sd = styles.get(sd.parent); }
+    if (!sd || sd.auto) return '';
+    const dn = (sd.display ?? sd.name).replace(/_20_/g, ' ');
+    if (/^(standard|default|text body|body text|list paragraph|list contents|table contents|preformatted|heading|title|subtitle|quotations|header|footer|caption|index|contents|footnote|endnote|bibliography|table heading|horizontal line|first line indent|text body indent)/i.test(dn)) return '';
+    return ` data-sname="${dn.replace(/[&"<>]/g, '')}"`;
   };
   const resolveAlign = (name: string | null): string | null => {
     const seen = new Set<string>();
@@ -325,7 +335,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             if (named) { delete pr.b; delete pr.size; delete pr.color; }
             const body = await inline(el, pr);
             const quote = isQuote(sn) && !inItem;
-            const ph = `<p${named ? ` data-pstyle="${named}"` : ''}${alignAttr(resolveAlign(sn))}${paraAttr(sn, named ?? 'p', inItem, quote)}>${body}</p>`;
+            const ph = `<p${named ? ` data-pstyle="${named}"` : ''}${snameAttr(sn, named, inItem, quote)}${alignAttr(resolveAlign(sn))}${paraAttr(sn, named ?? 'p', inItem, quote)}>${body}</p>`;
             if (sn && styles.get(sn)?.breakBefore && !inItem) { out += '<div data-page-break></div>'; if (!body) break; }
             out += quote ? `<blockquote>${ph}</blockquote>` : ph;
             break;

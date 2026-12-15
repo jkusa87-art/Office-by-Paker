@@ -22,6 +22,7 @@ interface Ctx {
   olCount: number;
   numbering: any[];
   inQuote: boolean;
+  styles?: Map<string, Record<string, any>>;
 }
 
 function alignOf(attrs?: Record<string, any>) {
@@ -202,6 +203,15 @@ function paragraph(node: PMNode, ctx: Ctx, extra: Record<string, any> = {}): Par
   if (node.attrs?.pstyle === 'title') base.style = 'Title';
   if (node.attrs?.pstyle === 'subtitle') base.style = 'Subtitle';
   Object.assign(base, paraProps(node.attrs, !base.numbering));
+  const sn = typeof node.attrs?.sname === 'string' ? node.attrs.sname : '';
+  if (sn && node.type === 'paragraph' && !base.style && !base.numbering) {
+    const id = 'S_' + sn.replace(/[^\p{L}\p{N}]/gu, '');
+    if (id.length > 2) {
+      base.style = id;
+      if (!ctx.styles) ctx.styles = new Map();
+      if (!ctx.styles.has(id)) ctx.styles.set(id, { id, name: sn, basedOn: 'Normal', next: id, quickFormat: true, ...(paraProps(node.attrs, true).spacing ? { paragraph: paraProps(node.attrs, true) } : paraProps(node.attrs, true).indent ? { paragraph: paraProps(node.attrs, true) } : {}) });
+    }
+  }
   return new Paragraph(base as any);
 }
 
@@ -401,7 +411,7 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
         { id: 'Subtitle', name: 'Subtitle', basedOn: 'Normal', next: 'Normal', quickFormat: true, run: { size: 28, color: '555555' }, paragraph: { spacing: { after: 200 } } },
         { id: 'Quote', name: 'Quote', basedOn: 'Normal', next: 'Normal', quickFormat: true,
           paragraph: { indent: { left: 720 }, border: { left: { style: BorderStyle.SINGLE, size: 12, color: 'AAAAAA', space: 8 } } } },
-        heading(1, 40, 360), heading(2, 32), heading(3, 28), heading(4, 24), heading(5, 22), heading(6, 22)],
+        heading(1, 40, 360), heading(2, 32), heading(3, 28), heading(4, 24), heading(5, 22), heading(6, 22), ...((ctx.styles ? [...ctx.styles.values()] : []) as any[])],
     },
     sections,
   });
