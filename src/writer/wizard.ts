@@ -6,7 +6,7 @@ import { ask, askVision, defaultSettings, type AiSettings, type ImgIn } from '..
 import { mdToHtml } from '../ai/core';
 import { DOC_TYPES, type WizCtx } from './doctemplates';
 import { nextField, fillFieldsDialog } from './formfields';
-import { listen, speak, stopListening, stopSpeaking, speechInSupported, pickBest, parseSpokenDate, norm } from '../speech';
+import { listen, speak, stopListening, stopSpeaking, speechInSupported, pickBest, parseSpokenDate, norm, askUntilNext, splitNext, NEXT_INTRO } from '../speech';
 
 const TYPE_KEYS: Record<string, string> = { list: 'list', 'umowa-auto': 'samochod auto pojazd samochodu kupna sprzedazy', 'odwolanie-decyzja': 'odwolanie decyzja decyzji urzad administracyjna', 'odwolanie-sad': 'sad sadu pismo pozew sadowe', wypowiedzenie: 'wypowiedzenie umowy abonament', reklamacja: 'reklamacja reklamacje towar', pelnomocnictwo: 'pelnomocnictwo upowaznienie', podanie: 'podanie wniosek prosba', wezwanie: 'wezwanie zaplaty dlug naleznosc', 'umowa-najmu': 'najem najmu mieszkanie wynajem', 'umowa-zlecenie': 'zlecenie zlecenia', oswiadczenie: 'oswiadczenie', rezygnacja: 'praca pracy rezygnacja etat', inny: 'inny inne' };
 
@@ -118,7 +118,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
   const vstat = bg.querySelector<HTMLElement>('.wiz-vstat')!;
   const setSel = (id: string, v: string) => { const el = g<HTMLSelectElement>(id); el.value = v; el.dispatchEvent(new Event('change')); };
   const typeOpts = DOC_TYPES.map((t) => ({ value: t.id, keys: t.label + ' ' + (TYPE_KEYS[t.id] ?? '') }));
-  const SKIP = /^(pomin|pomijam|nie|brak|dalej|nic|nie wiem)\b/;
+  const SKIP = /^(pomin|pomijam|nie|brak|dalej|nic|nie wiem|nie ma)$/;
   /** Wstawia wypowiedź do pola o podanym id. Zwraca true, gdy coś wpisano. */
   function applySpoken(id: string, said: string): boolean {
     const t = said.trim(); if (!t) return false;
@@ -139,7 +139,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
   async function micFor(id: string, b: HTMLButtonElement) {
     if (b.classList.contains('rec')) { stopListening(); return; }
     b.classList.add('rec'); b.textContent = '⏺';
-    try { const said = await listen(); if (said) { if (!applySpoken(id, said)) toast(root, `Nie rozpoznałem: „${said}”. Wybierz z listy lub spróbuj jeszcze raz.`); } else toast(root, 'Nic nie usłyszałem.'); }
+    try { const said = await listen(); if (said) { if (!applySpoken(id, splitNext(said).text || said)) toast(root, `Nie rozpoznałem: „${said}”. Wybierz z listy lub spróbuj jeszcze raz.`); } else toast(root, 'Nic nie usłyszałem.'); }
     catch (e) { toast(root, (e as Error).message); }
     b.classList.remove('rec'); b.textContent = '🎤';
   }
@@ -151,40 +151,30 @@ export function openWizard(root: HTMLElement, editor: Editor) {
   }
   let voiceOn = false;
   const stopVoice = () => { voiceOn = false; stopListening(); stopSpeaking(); vstat.textContent = ''; btn('voice').textContent = '🎙 Kreator głosowy'; };
-  async function ask1(q: string): Promise<string> {
-    vstat.textContent = '🔊 ' + q; await speak(q); if (!voiceOn) return '';
-    for (let i = 0; i < 2; i++) {
-      vstat.textContent = '🎤 Słucham… ' + q;
-      const said = await listen(); if (!voiceOn) return '';
-      if (said) { vstat.textContent = `Usłyszałem: „${said}”`; return said; }
-    }
-    return '';
-  }
+  const ask1 = (q: string) => askUntilNext(q, { alive: () => voiceOn, status: (t) => { vstat.textContent = t; } });
   btn('voice').addEventListener('click', async () => {
     if (voiceOn) { stopVoice(); return; }
     if (!speechInSupported()) { toast(root, 'Ta przeglądarka nie obsługuje rozpoznawania mowy. Użyj Chrome lub Edge albo wypełnij pola ręcznie.'); return; }
     voiceOn = true; btn('voice').textContent = '⏹ Zatrzymaj';
     try {
-      const flow: { step: number; id: string; q: string; multi?: boolean }[] = [
+      const flow: { step: number; id: string; q: string }[] = [
         { step: 1, id: 'w-type', q: 'Jaki dokument chcesz przygotować? Na przykład umowa kupna-sprzedaży samochodu, odwołanie, reklamacja albo list.' },
         { step: 1, id: 'w-to', q: 'Do kogo ma być skierowany dokument?' },
         { step: 1, id: 'w-tone', q: 'Czy pismo ma być formalne, czy swobodne?' },
         { step: 2, id: 'w-place', q: 'Z jakiej miejscowości piszesz?' },
         { step: 2, id: 'w-date', q: 'Jaką datę wpisać? Powiedz: dzisiejsza, bez daty, albo na przykład: 20 grudnia.' },
-        { step: 2, id: 'w-from', q: 'Podaj swoje imię, nazwisko i adres, albo powiedz: pomiń.' },
-        { step: 3, id: 'w-topic', q: 'Opisz własnymi słowami, czego ma dotyczyć dokument i co ma zawierać.', multi: true },
-        { step: 3, id: 'w-att', q: 'Czy będą załączniki? Wymień je albo powiedz: nie.' },
+        { step: 2, id: 'w-from', q: 'Podaj swoje imię, nazwisko i adres i powiedz: dalej. Albo powiedz samo: dalej, aby pominąć.' },
+        { step: 3, id: 'w-topic', q: 'Opisz własnymi słowami, czego ma dotyczyć dokument. Mów, ile potrzebujesz, a na koniec powiedz: dalej.' },
+        { step: 3, id: 'w-att', q: 'Jakie będą załączniki? Wymień je, albo powiedz samo: dalej, jeśli ich nie ma.' },
       ];
+      await speak(NEXT_INTRO);
       for (const it of flow) {
         if (!voiceOn) return;
         step = it.step; show();
-        let said = await ask1(it.q); if (!voiceOn) return;
-        if (said && SKIP.test(norm(said)) && it.id !== 'w-date') continue;
-        if (said && !applySpoken(it.id, said)) { said = await ask1('Nie zrozumiałem. Powiedz jeszcze raz.'); if (said && !SKIP.test(norm(said))) applySpoken(it.id, said); }
-        if (it.multi && said) for (let k = 0; k < 4 && voiceOn; k++) {
-          const more = await ask1('Czy chcesz coś dodać? Powiedz: dodaj, albo: dalej.'); if (!more || !/dodaj|tak|jeszcze/.test(norm(more))) break;
-          const add = await ask1('Słucham.'); if (add) applySpoken(it.id, add);
-        }
+        // przerwa w mówieniu: w adresie to nowa linia, w załącznikach kolejna pozycja
+        const sep = it.id === 'w-from' ? '\n' : it.id === 'w-att' ? ', ' : ' ';
+        const apply = async (q: string) => { const said = (await ask1(q)).join(sep); if (!voiceOn || !said || (SKIP.test(norm(said)) && it.id !== 'w-date')) return true; return applySpoken(it.id, said); };
+        if (!await apply(it.q) && voiceOn) await apply('Nie zrozumiałem. Powiedz jeszcze raz.');
       }
       if (!voiceOn) return;
       step = N; show(); stopVoice();
