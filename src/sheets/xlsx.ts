@@ -3,7 +3,7 @@ import { writeSheetCharts, readSheetCharts } from './xlsx-chart';
 import { renameRefs } from './xlsx-foreign';
 import JSZip from 'jszip';
 import { Cell, Merge, Sheet, Style, Workbook, addr, colIndex, colName, key, newSheet, parseAddr } from './model';
-import { ARRAY_FN, Err, Evaluator, isErr, shiftFormula } from './formula';
+import { ARRAY_FN, Err, Evaluator, isErr, shiftFormula, xlLet } from './formula';
 import { esc } from '../io/util';
 import { readRules, writeRules } from './rules';
 
@@ -185,7 +185,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
           if (f) sharedF.set(si, { f, r: a.r, c: a.c });
           else { const m = sharedF.get(si); if (m) f = shiftFormula(m.f, a.r - m.r, a.c - m.c); }
         }
-        f = f.replace(/_xlfn\._xlws\./g, '').replace(/_xlfn\./g, '');
+        f = f.replace(/_xlfn\._xlws\./g, '').replace(/_xlfn\./g, '').replace(/_xlpm\./g, '');
         if (f) cell.f = f;
         if (f && ARRAY_FN.test(f) && fEl.getAttribute('ref')) arrayRefs.push(fEl.getAttribute('ref')!);
       }
@@ -290,7 +290,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
         const sAttr = cell.s ? ` s="${styleId(cell.s)}"` : '';
         if (cell.f !== undefined) {
           const v = ev.value(si, r, c);
-          const aref = arrRef.get(key(r, c)); const ft = cell.f.replace(/\b(FILTER|SORT)\(/g, '_xlfn._xlws.$1(').replace(/\b(UNIQUE|SEQUENCE)\(/g, '_xlfn.$1('); const f = aref ? `<f t="array" ref="${aref}">${esc(ft)}</f>` : `<f>${esc(ft)}</f>`;
+          const aref = arrRef.get(key(r, c)); const ft = xlLet(cell.f).replace(/\b(FILTER|SORT)\(/g, '_xlfn._xlws.$1(').replace(/\b(UNIQUE|SEQUENCE)\(/g, '_xlfn.$1('); const f = aref ? `<f t="array" ref="${aref}">${esc(ft)}</f>` : `<f>${esc(ft)}</f>`;
           if (isErr(v)) return `<c r="${ref}"${sAttr} t="e">${f}<v>${esc((v as Err).code)}</v></c>`;
           if (typeof v === 'string') return `<c r="${ref}"${sAttr} t="str">${f}<v>${esc(v)}</v></c>`;
           if (typeof v === 'boolean') return `<c r="${ref}"${sAttr} t="b">${f}<v>${v ? 1 : 0}</v></c>`;
