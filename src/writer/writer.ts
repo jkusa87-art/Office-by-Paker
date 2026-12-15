@@ -12,7 +12,7 @@ import { nextField, fillFieldsDialog } from './formfields';
 import { mdToHtml } from '../ai/core';
 import { mountFindBar } from '../findbar';
 import { mountMobile, saveActions } from '../mobile';
-import { mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
+import { compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { mountContextMenu } from './ctxmenu';
 import { mountImageResize } from './imgresize';
 import { insertPageBreak, setColumns } from './nodes';
@@ -592,6 +592,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   const saveStyles = (l: MyStyle[]) => { try { localStorage.setItem(STYLES_KEY, JSON.stringify(l)); } catch { /* brak miejsca */ } fillStyles(); };
   function fillStyles() {
     const sel = $<HTMLSelectElement>('mystyle');
+    sel.classList.toggle('tb-extra', !loadStyles().length); // lista pojawia się po zapisaniu własnego stylu
     sel.innerHTML = '<option value="">Moje style…</option>' + loadStyles().map((x, i) => `<option value="${i}">${esc(x.name)}</option>`).join('');
   }
   fillStyles();
@@ -691,6 +692,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       item('Odrzuć wszystkie zmiany', () => { resolveChanges(editor, null, false); renderComments(); }),
     ]],
     ['Widok', [
+      allToolsItem(root),
       item('Widok roboczy (bez marginesów)', () => root.querySelector('.writer')!.classList.toggle('draft'), '', { checked: () => !!root.querySelector('.writer.draft') }),
       item('Komentarze i zmiany', press('cmtpanel')), '-',
       item('Powiększ', () => zoomBy(10)), item('Pomniejsz', () => zoomBy(-10)), item('Rozmiar 100%', () => zoomBy(null)), '-',
@@ -741,6 +743,11 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       item('Sprawdź nową wersję', openSite),
     ]],
   ]);
+
+  // kolejność jak w Dokumentach Google: łącze, komentarz, obraz i tabela przed wyrównaniem
+  for (const id of ['link', 'cmt', 'image', 'table']) $('al-left').before($(id));
+  $('al-left').before(Object.assign(document.createElement('span'), { className: 'sep' }));
+  compactToolbar(root, ['undo', 'redo', 'style', 'mystyle', 'font', 'size', 'bold', 'italic', 'underline', 'color', 'hilite', 'link', 'cmt', 'image', 'table', 'al-left', 'al-center', 'al-right', 'al-justify', 'lh', 'ul', 'ol', 'outdent', 'indent', 'clear'], ['pagesetup', 'find', 'new', 'open']);
 
   // ---------- menu pliku
   const fileInput = $<HTMLInputElement>('fileinput');

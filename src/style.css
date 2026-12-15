@@ -346,6 +346,8 @@ table.keys td { padding:3px 14px 3px 0; }
 
 #wizard.rec, #voice.rec, .tb.rec { background:#fed7d7; } .tpl-row { display:flex; gap:8px; align-items:center; padding:6px 0; border-bottom:1px solid #e2e8f0; } .tpl-row span { flex:1; } .tpl-row small { display:block; color:#718096; }
 
+.writer:not(.all-tools):not(.mobile) .tb-extra, .writer:not(.all-tools) .toolbar .tablegroup[hidden] { display:none; }
+
 /* ---------- prosty widok na telefon ---------- */
 .m-actions, .m-bar, .m-back { display:none; }
 .writer.mobile { height:100vh; height:100dvh; }

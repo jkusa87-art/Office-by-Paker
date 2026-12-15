@@ -1,6 +1,6 @@
 // Edytor Prezentacje: miniatury, scena 960x540, obiekty (tekst, kształty, obrazy), pokaz slajdów.
 import { mountMobile, saveActions, isPhone } from '../mobile';
-import { mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
+import { compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { chartSvg } from '../sheets/chart';
@@ -927,6 +927,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Cofnij', press('undo'), 'Ctrl+Z'), item('Ponów', press('redo'), 'Ctrl+Y'), '-',
       item('Duplikuj obiekt', press('el-dup'), 'Ctrl+D', picked), item('Usuń obiekt', press('el-del'), 'Del', picked),
     ]],
+    ['Widok', [allToolsItem(root)]],
     ['Wstaw', [
       item('Pole tekstowe', press('add-text')), item('Obraz…', press('add-img')), item('Tabela…', press('add-table')), item('Wykres…', press('add-chart')), '-',
       item('Prostokąt', press('add-rect')), item('Zaokrąglony prostokąt', press('add-round')), item('Elipsa', press('add-ellipse')), item('Trójkąt', press('add-tri')), item('Romb', press('add-dia')),
@@ -948,6 +949,13 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Na wierzch', press('front'), '', picked), item('Na spód', press('back'), '', picked), item('Odwróć w pionie', press('flip'), '', picked), '-',
       ...THEMES.map((t) => item(`Motyw: ${t.name}`, choose('theme', t.id))),
     ]],
+    ['Ułóż', [
+      item('Wyrównaj do lewej', press('al-l'), '', picked), item('Wyśrodkuj w poziomie', press('al-c'), '', picked), item('Wyrównaj do prawej', press('al-r'), '', picked),
+      item('Wyrównaj do góry', press('al-t'), '', picked), item('Wyśrodkuj w pionie', press('al-m'), '', picked), item('Wyrównaj do dołu', press('al-b'), '', picked), '-',
+      item('Rozmieść poziomo', press('dist-h'), '', picked), item('Rozmieść pionowo', press('dist-v'), '', picked), item('Grupuj', press('grp'), '', picked), item('Rozgrupuj', press('ungrp'), '', picked), '-',
+      item('Animacja: brak', choose('anim', ''), '', picked), item('Animacja: pojawienie', choose('anim', 'appear'), '', picked), item('Animacja: zanikanie', choose('anim', 'fade'), '', picked), item('Animacja: wsuwanie z lewej', choose('anim', 'wipe'), '', picked), '-',
+      item('Przejście tego slajdu do wszystkich', press('trans-all')),
+    ]],
     ['Pokaz', [
       item('Rozpocznij od bieżącego slajdu', press('play'), 'F5'), item('Rozpocznij od początku', () => play(0)), item('Widok prowadzącego', press('presenter')),
     ]],
@@ -956,6 +964,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Asystent AI…', press('ai')), item('Sprawdź nową wersję', openSite),
     ]],
   ]);
+
+  compactToolbar(root, ['undo', 'redo', 'layout', 'theme', 'bg', 'trans', 'add-text', 'add-img', 'add-rect', 'add-ellipse', 'add-arrow', 'font', 'size', 'bold', 'italic', 'underline', 'color', 'fill', 'line', 'al-left', 'al-center', 'al-right', 'bullet'], ['new', 'open', 'presenter']);
 
   const fileInput = $<HTMLInputElement>('fileinput');
   $('open').addEventListener('click', () => fileInput.click());
