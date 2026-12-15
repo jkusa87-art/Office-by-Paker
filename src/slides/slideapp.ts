@@ -5,6 +5,7 @@ import { readMaybeEncrypted } from '../io/unlock';
 import { chartSvg } from '../sheets/chart';
 import { makeTable, tableEdit, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide } from './model';
 import { esc } from '../io/util';
+import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
 import { extractSlides } from '../ai/core';
 import { dialog, download, printHtml, readAsDataUrl, toast } from '../ui';
@@ -351,6 +352,17 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       const n = document.createElement('span'); n.className = 'num'; n.textContent = String(i + 1);
       w.append(n, thumbBox(s));
       w.addEventListener('click', () => { finishEdit(); cur = i; sel = null; render(); });
+      w.addEventListener('contextmenu', (e) => {
+        e.preventDefault(); if (cur !== i) { finishEdit(); cur = i; sel = null; render(); }
+        showCtxMenu(e.clientX, e.clientY, [
+          ['Duplikuj slajd', () => $('sl-dup').click()], ['Usuń slajd', () => $('sl-del').click()], '-',
+          ['Przesuń w górę', () => $('sl-up').click()], ['Przesuń w dół', () => $('sl-down').click()], '-',
+          ['Nowy slajd: tytuł i punkty', () => act(() => { deck.slides.splice(i + 1, 0, contentSlide()); cur = i + 1; sel = null; })],
+          ['Nowy slajd: pusty', () => act(() => { deck.slides.splice(i + 1, 0, blankSlide()); cur = i + 1; sel = null; })], '-',
+          [deck.slides[i].hideMaster ? 'Pokaż wzorzec na tym slajdzie' : 'Ukryj wzorzec na tym slajdzie', () => act(() => { const s = slide(); if (s.hideMaster) delete s.hideMaster; else s.hideMaster = true; })],
+          ['Rozpocznij pokaz od tego slajdu', () => $('play').click()],
+        ]);
+      });
       w.addEventListener('dragstart', (e) => e.dataTransfer?.setData('text/slide', String(i)));
       w.addEventListener('dragover', (e) => e.preventDefault());
       w.addEventListener('drop', (e) => {
@@ -843,6 +855,45 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const press = (id: string) => () => $(id).click();
   const choose = (id: string, v: string) => () => { const s = $<HTMLSelectElement>(id); s.value = v; s.dispatchEvent(new Event('change')); };
   const picked = { disabled: () => !selEl() };
+  // ---- menu kontekstowe obszaru slajdu
+  frame.addEventListener('contextmenu', (ev) => {
+    const target = ev.target as HTMLElement;
+    if (editing && target.closest('.editing')) return; // zwykłe menu przeglądarki przy edycji tekstu
+    ev.preventDefault();
+    const hit = target.closest<HTMLElement>('.sel-el');
+    if (hit && !selIds().includes(hit.dataset.id!)) { sel = hit.dataset.id!; multi.clear(); drawHandles(); syncTools(); }
+    const e = hit ? selEl() : null;
+    const paste = () => { if (clip) { const c = clone(clip); c.id = newId(); c.x += 20; c.y += 20; act(() => { slide().els.push(c); sel = c.id; }); clip = clone(c); } };
+    const move = (d: -1 | 1) => act(() => { const a = slide().els; const l = selEls(); const idx = a.indexOf(l[d < 0 ? 0 : l.length - 1]); const to = idx + d; if (to < 0 || to >= a.length) return; const x = a.splice(idx, 1)[0]; a.splice(to, 0, x); });
+    if (!e) {
+      return showCtxMenu(ev.clientX, ev.clientY, [
+        ['Wklej', paste], '-',
+        ['Pole tekstowe', () => $('add-text').click()], ['Obraz…', () => $('add-img').click()], ['Tabela…', () => $('add-table').click()], ['Wykres…', () => $('add-chart').click()], '-',
+        ['Prostokąt', () => $('add-rect').click()], ['Elipsa', () => $('add-ellipse').click()], ['Strzałka', () => $('add-arrow').click()], '-',
+        ['Tło slajdu…', () => $('bg').click()], ['Duplikuj slajd', () => $('sl-dup').click()], ['Usuń slajd', () => $('sl-del').click()],
+      ]);
+    }
+    const items: CtxEntry[] = [
+      ['Wytnij', () => { clip = clone(e); delEl(); }], ['Kopiuj', () => { clip = clone(e); }], ['Wklej', paste], ['Duplikuj', () => $('el-dup').click()], '-',
+    ];
+    if (e.type === 'text' || e.type === 'rect' || e.type === 'roundRect' || e.type === 'ellipse' || e.type === 'triangle' || e.type === 'diamond') items.push(['Pogrubienie', () => $('bold').click()], ['Pochylenie', () => $('italic').click()], ['Podkreślenie', () => $('underline').click()], '-');
+    items.push(
+      ['Na wierzch', () => $('front').click()], ['Na spód', () => $('back').click()], ['O jeden do przodu', () => move(1)], ['O jeden do tyłu', () => move(-1)], '-',
+      ['Wyrównaj do lewej', () => $('al-l').click()], ['Wyśrodkuj w poziomie', () => $('al-c').click()], ['Wyrównaj do prawej', () => $('al-r').click()],
+      ['Wyrównaj do góry', () => $('al-t').click()], ['Wyśrodkuj w pionie', () => $('al-m').click()], ['Wyrównaj do dołu', () => $('al-b').click()], '-',
+    );
+    if (multi.size > 1) items.push(['Grupuj', () => $('grp').click()]);
+    if (e.grp) items.push(['Rozgrupuj', () => $('ungrp').click()]);
+    items.push(
+      ['Odwróć w pionie', () => $('flip').click()], '-',
+      ['Animacja: brak', () => act(() => { for (const x of selEls()) delete x.anim; })], ['Animacja: pojawienie się', () => act(() => { for (const x of selEls()) x.anim = 'appear'; })],
+      ['Animacja: zanik', () => act(() => { for (const x of selEls()) x.anim = 'fade'; })], ['Animacja: wycieranie', () => act(() => { for (const x of selEls()) x.anim = 'wipe'; })], '-',
+    );
+    if (e.type === 'image' || e.type === 'chart') items.push(['Tekst alternatywny…', async () => { const r = await dialog(root, 'Tekst alternatywny', [{ label: 'Opis dla czytników ekranu', value: e.alt ?? '' }]); if (r) act(() => { e.alt = r[0].trim() || undefined; }); }]);
+    if (e.type === 'table') items.push(['Dodaj wiersz', () => $('tb-rowp').click()], ['Usuń wiersz', () => $('tb-rowm').click()], ['Dodaj kolumnę', () => $('tb-colp').click()], ['Usuń kolumnę', () => $('tb-colm').click()], '-');
+    items.push(['Usuń', delEl]);
+    showCtxMenu(ev.clientX, ev.clientY, items);
+  });
   mountMenuBar(root.querySelector('.toolbar')!, [
     ['Plik', [
       item('Nowa', press('new')), item('Otwórz…', press('open'), 'Ctrl+O'), '-',
