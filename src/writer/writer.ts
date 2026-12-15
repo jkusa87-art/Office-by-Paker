@@ -60,7 +60,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     <div class="toolbar" id="toolbar">
       ${btn('undo', '↶', 'Cofnij (Ctrl+Z)')}${btn('redo', '↷', 'Ponów (Ctrl+Y)')}
       <span class="sep"></span>
-      <select id="style" title="Styl akapitu"><option value="p">Tekst</option><option value="title">Tytuł</option><option value="subtitle">Podtytuł</option><option value="1">Nagłówek 1</option><option value="2">Nagłówek 2</option><option value="3">Nagłówek 3</option></select>
+      <select id="style" title="Styl akapitu"><option value="p">Tekst</option><option value="title">Tytuł</option><option value="subtitle">Podtytuł</option><option value="1">Nagłówek 1</option><option value="2">Nagłówek 2</option><option value="3">Nagłówek 3</option></select><select id="mystyle" title="Moje style akapitów (Style → Zapisz styl z zaznaczenia…)"><option value="">Moje style…</option></select>
       <select id="font" title="Czcionka"><option value="">Domyślna</option>${FONTS.map((f) => `<option value="${f}">${f}</option>`).join('')}</select>
       <select id="size" class="narrow" title="Rozmiar (pt)">${SIZES.map((s) => `<option value="${s}">${s}</option>`).join('')}</select>
       <span class="sep"></span>
@@ -536,6 +536,51 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     const cols = Math.min(Math.max(parseInt(r[1], 10) || 3, 1), 20);
     editor.chain().focus().insertTable({ rows, cols, withHeaderRow: true }).run();
   });
+
+  // ---------- własne style akapitów (formatowanie zapamiętane z zaznaczenia)
+  interface MyStyle { name: string; attrs: Record<string, any>; align?: string; b?: boolean; i?: boolean; u?: boolean; color?: string; font?: string; size?: string }
+  const STYLES_KEY = 'obp-my-styles';
+  const loadStyles = (): MyStyle[] => { try { return JSON.parse(localStorage.getItem(STYLES_KEY) ?? '[]'); } catch { return []; } };
+  const saveStyles = (l: MyStyle[]) => { try { localStorage.setItem(STYLES_KEY, JSON.stringify(l)); } catch { /* brak miejsca */ } fillStyles(); };
+  function fillStyles() {
+    const sel = $<HTMLSelectElement>('mystyle');
+    sel.innerHTML = '<option value="">Moje style…</option>' + loadStyles().map((x, i) => `<option value="${i}">${esc(x.name)}</option>`).join('');
+  }
+  fillStyles();
+  async function saveMyStyle() {
+    const r = await dialog(root, 'Zapisz styl z zaznaczenia', [{ label: 'Nazwa stylu', value: '' }]);
+    const name = r?.[0]?.trim(); if (!name) return;
+    const pa = editor.isActive('heading') ? editor.getAttributes('heading') : editor.getAttributes('paragraph');
+    const attrs: Record<string, any> = {};
+    for (const k of ['spaceBefore', 'spaceAfter', 'lineHeight', 'indentLeft', 'indentRight', 'indentFirst']) if (pa[k] != null) attrs[k] = pa[k];
+    const ts = editor.getAttributes('textStyle');
+    const st: MyStyle = { name, attrs, align: pa.textAlign && pa.textAlign !== 'left' ? pa.textAlign : undefined, b: editor.isActive('bold') || undefined, i: editor.isActive('italic') || undefined, u: editor.isActive('underline') || undefined, color: ts.color || undefined, font: ts.fontFamily || undefined, size: ts.fontSize || undefined };
+    const l = loadStyles().filter((x) => x.name !== name); l.push(st); saveStyles(l);
+    toast(root, `Zapisano styl „${name}”`);
+  }
+  function applyMyStyle(st: MyStyle) {
+    const { from, to, empty } = editor.state.selection;
+    const $f = editor.state.selection.$from;
+    const a = empty ? $f.start() : from, b = empty ? $f.end() : to;
+    const blank: Record<string, any> = { spaceBefore: null, spaceAfter: null, lineHeight: null, indentLeft: null, indentRight: null, indentFirst: null, ...st.attrs };
+    const c = editor.chain().focus();
+    c.updateAttributes('paragraph', blank).updateAttributes('heading', blank);
+    c.setTextAlign(st.align ?? 'left');
+    c.setTextSelection({ from: a, to: Math.max(a, b) });
+    st.b ? c.setBold() : c.unsetBold(); st.i ? c.setItalic() : c.unsetItalic(); st.u ? c.setUnderline() : c.unsetUnderline();
+    st.color ? c.setColor(st.color) : c.unsetColor(); st.font ? c.setFontFamily(st.font) : c.unsetFontFamily(); st.size ? c.setFontSize(st.size) : c.unsetFontSize();
+    c.setTextSelection(empty ? from : { from, to }).run();
+  }
+  $<HTMLSelectElement>('mystyle').addEventListener('change', (e) => {
+    const sel = e.target as HTMLSelectElement; const st = loadStyles()[Number(sel.value)]; sel.value = '';
+    if (st) applyMyStyle(st);
+  });
+  async function deleteMyStyle() {
+    const l = loadStyles(); if (!l.length) { toast(root, 'Brak własnych stylów'); return; }
+    const r = await dialog(root, 'Usuń własny styl', [{ label: `Nazwa stylu (${l.map((x) => x.name).join(', ')})`, value: '' }]);
+    const name = r?.[0]?.trim(); if (!name) return;
+    saveStyles(l.filter((x) => x.name !== name));
+  }
   $<HTMLSelectElement>('style').addEventListener('change', (e) => {
     const v = (e.target as HTMLSelectElement).value;
     const c = editor.chain().focus();
@@ -619,6 +664,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       item('Tytuł', chain((c) => c.setParagraph().updateAttributes('paragraph', { pstyle: 'title' })), '', mark('paragraph', { pstyle: 'title' })),
       item('Podtytuł', chain((c) => c.setParagraph().updateAttributes('paragraph', { pstyle: 'subtitle' })), '', mark('paragraph', { pstyle: 'subtitle' })),
       ...[1, 2, 3].map((level) => item(`Nagłówek ${level}`, chain((c) => c.setHeading({ level: level as 1 | 2 | 3 })), `Ctrl+Alt+${level}`, mark('heading', { level }))),
+      '-', item('Zapisz styl z zaznaczenia…', () => void saveMyStyle()), item('Usuń własny styl…', () => void deleteMyStyle()),
       '-', item('Cytat', press('quote'), '', mark('blockquote')), item('Tekst wstępnie sformatowany', chain((c) => c.toggleCodeBlock()), '', mark('codeBlock')),
     ]],
     ['Tabela', [
