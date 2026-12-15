@@ -343,3 +343,5 @@ table.keys td { padding:3px 14px 3px 0; }
 .fillfields .ff-list { max-height:55vh; overflow:auto; display:grid; gap:8px; } .fillfields label { display:grid; gap:2px; font-weight:600; } .fillfields label small { font-weight:400; color:#718096; } .fillfields input { width:100%; box-sizing:border-box; }
 
 .wiz .wiz-voice { display:flex; align-items:center; gap:10px; margin:2px 0 6px; } .wiz .wiz-vstat { color:#2b6cb0; font-size:.9em; } .wiz .wiz-f { display:flex; gap:6px; align-items:flex-start; } .wiz .wiz-f > :first-child { flex:1; width:auto; } .wiz .wiz-mic { border:1px solid #cbd5e0; background:#fff; border-radius:6px; padding:4px 8px; cursor:pointer; } .wiz .wiz-mic.rec { background:#fed7d7; border-color:#e53e3e; } .wiz .wiz-mic:disabled { opacity:.4; cursor:default; }
+
+#wizard.rec { background:#fed7d7; } .tpl-row { display:flex; gap:8px; align-items:center; padding:6px 0; border-bottom:1px solid #e2e8f0; } .tpl-row span { flex:1; } .tpl-row small { display:block; color:#718096; }
