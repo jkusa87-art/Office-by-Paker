@@ -131,9 +131,22 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${pw}" height="${ph}"><text x="50%" y="50%" text-anchor="middle" dominant-baseline="middle" transform="rotate(-45 ${pw / 2} ${ph / 2})" font-family="Calibri,Arial,sans-serif" font-size="${size}" fill="#808080" fill-opacity="0.22">${esc(wm)}</text></svg>`;
     s.backgroundImage = wm ? `url("data:image/svg+xml,${encodeURIComponent(svg)}")` : '';
     s.backgroundRepeat = 'repeat-y'; s.backgroundSize = `${pw}px ${ph}px`;
+    scheduleMarks();
     const wmPrint = wm ? ` #sheet { background-image:none !important; } body::after { content:"${wm.replace(/[\\"]/g, '\\$&')}"; position:fixed; left:0; right:0; top:45%; text-align:center; transform:rotate(-45deg); font:${size}px Calibri,Arial,sans-serif; color:rgba(128,128,128,.25); pointer-events:none; white-space:nowrap; }` : '';
     pageStyle.textContent = `@media print {${wmPrint} @page { size:${pageW(page)}cm ${pageH(page)}cm; margin:${page.mt}cm ${page.mr}cm ${page.mb}cm ${page.ml}cm; } .pg-hd,.pg-ft { position:fixed !important; left:0 !important; right:0 !important; } .pg-hd { top:0 !important; } .pg-ft { bottom:0 !important; } .pgn::after { content:counter(page); } .pgn { font-size:0; } .pgn::after { font-size:9pt; } }`;
   }
+  // orientacyjne znaczniki granic stron (według rozmiaru strony i marginesów)
+  const pgMarks = $('sheet').appendChild(document.createElement('div')); pgMarks.className = 'pgmarks';
+  let pgCount = 1;
+  const updateMarks = () => {
+    const mt = cmToPx(page.mt), mb = cmToPx(page.mb), C = cmToPx(pageH(page)) - mt - mb;
+    const total = $('sheet').scrollHeight; let html = '', k = 1;
+    pgCount = 1;
+    if (C > 100) for (let y = mt + C; y < total - mb - 8; y += C, k++) { html += `<div class="pgm" style="top:${Math.round(y)}px"><span>strona ${k + 1}</span></div>`; pgCount = k + 1; }
+    pgMarks.innerHTML = html;
+    const st = document.getElementById('stats'); if (st && !/str\./.test(st.textContent ?? '')) st.textContent += ` · str. ≈ ${pgCount}`;
+  };
+  let marksRaf = 0; const scheduleMarks = () => { cancelAnimationFrame(marksRaf); marksRaf = requestAnimationFrame(updateMarks); };
   applyPage();
 
   const editor = new Editor({
@@ -876,7 +889,8 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     $('imggroup').hidden = !editor.isActive('image');
     const text = editor.getText({ blockSeparator: ' ' });
     const words = text.split(/\s+/).filter(Boolean).length;
-    $('stats').textContent = `Słowa: ${words} · Znaki: ${text.length}`;
+    $('stats').textContent = `Słowa: ${words} · Znaki: ${text.length} · str. ≈ ${pgCount}`;
+    scheduleMarks();
   };
   editor.on('transaction', refresh);
   editor.on('update', () => {
