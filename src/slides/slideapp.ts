@@ -2,6 +2,7 @@
 import { mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
+import { chartSvg } from '../sheets/chart';
 import { makeTable, tableEdit, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide } from './model';
 import { esc } from '../io/util';
 import { mountAiPanel } from '../ai/panel';
@@ -63,6 +64,8 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       img.alt = el.alt ?? '';
       img.draggable = false;
       d.appendChild(img);
+    } else if (el.type === 'chart' && el.ch) {
+      d.innerHTML = chartSvg({ type: el.ch.type, title: el.ch.title }, { cats: el.ch.cats, series: el.ch.series }, el.w, el.h).replace('<svg ', '<svg preserveAspectRatio="none" style="width:100%;height:100%;display:block" ');
     } else if (el.type === 'table') {
       d.appendChild(tableDom(el, el.id === skip));
     } else if (el.id !== skip && !isLine(el.type)) {
@@ -105,6 +108,28 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
     t.appendChild(tr);
   });
   return t;
+}
+
+/** Parsuje dane wykresu: 1. wiersz – nagłówki (Kategoria; Seria 1; …), kolejne – etykieta; wartości. */
+export function parseChartData(text: string): { cats: string[]; series: { name: string; vals: number[] }[] } {
+  const rows = text.split(/\n/).map((l) => l.split(/[;\t]/).map((x) => x.trim())).filter((r) => r.some((x) => x));
+  const head = rows.shift() ?? [];
+  const n = Math.max(1, ...rows.map((r) => r.length - 1), head.length - 1);
+  const series = Array.from({ length: n }, (_, i) => ({ name: head[i + 1] || `Seria ${i + 1}`, vals: rows.map((r) => { const v = parseFloat((r[i + 1] ?? '').replace(',', '.')); return Number.isFinite(v) ? v : 0; }) }));
+  return { cats: rows.map((r) => r[0] ?? ''), series };
+}
+export const chartToText = (c: NonNullable<El['ch']>) => ['Kategoria; ' + c.series.map((s) => s.name).join('; '), ...c.cats.map((k, i) => k + '; ' + c.series.map((s) => s.vals[i]).join('; '))].join('\n');
+/** Renderuje SVG wykresu do PNG (data URI) na potrzeby eksportu PPTX/ODP. */
+export function rasterizeChart(el: El): Promise<string | null> {
+  return new Promise((res) => {
+    try {
+      const svg = chartSvg({ type: el.ch!.type, title: el.ch!.title }, { cats: el.ch!.cats, series: el.ch!.series }, el.w, el.h);
+      const im = new Image();
+      im.onload = () => { const c = document.createElement('canvas'); c.width = el.w * 2; c.height = el.h * 2; const g = c.getContext('2d'); if (!g) return res(null); g.drawImage(im, 0, 0, c.width, c.height); res(c.toDataURL('image/png')); };
+      im.onerror = () => res(null);
+      im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    } catch { res(null); }
+  });
 }
 
 export function parasToHtml(paras: Para[]): string {
@@ -209,7 +234,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       <button class="tb" id="bullet" title="Punktory">•≡</button><span class="sep"></span>
       <button class="tb" id="al-l" title="Wyrównaj obiekty do lewej (Shift+klik zaznacza kilka)">⇤</button><button class="tb" id="al-c" title="Wyśrodkuj poziomo">⇹</button><button class="tb" id="al-r" title="Wyrównaj do prawej">⇥</button><button class="tb" id="al-t" title="Wyrównaj do góry">⤒</button><button class="tb" id="al-m" title="Wyśrodkuj pionowo">⇕</button><button class="tb" id="al-b" title="Wyrównaj do dołu">⤓</button><button class="tb txt" id="dist-h" title="Rozmieść poziomo (min. 3 obiekty)">↔ rozmieść</button><button class="tb txt" id="dist-v" title="Rozmieść pionowo (min. 3 obiekty)">↕ rozmieść</button><button class="tb txt" id="grp" title="Grupuj zaznaczone obiekty">grupuj</button><button class="tb txt" id="ungrp" title="Rozgrupuj">rozgrupuj</button><span class="sep"></span>
       <button class="tb txt" id="front" title="Na wierzch">▲ wierzch</button><button class="tb txt" id="back" title="Na spód">▼ spód</button>
-      <button class="tb txt" id="add-table" title="Wstaw tabelę">▦ tabela</button><span class="tablegrp" id="tblgrp"><button class="tb txt" id="tb-rowp" title="Dodaj wiersz (pod aktywną komórką)">+wiersz</button><button class="tb txt" id="tb-rowm" title="Usuń wiersz">−wiersz</button><button class="tb txt" id="tb-colp" title="Dodaj kolumnę (za aktywną komórką)">+kolumna</button><button class="tb txt" id="tb-colm" title="Usuń kolumnę">−kolumna</button></span>
+      <button class="tb txt" id="add-chart" title="Wstaw wykres (dwuklik edytuje dane)">📊 wykres</button><button class="tb txt" id="add-table" title="Wstaw tabelę">▦ tabela</button><span class="tablegrp" id="tblgrp"><button class="tb txt" id="tb-rowp" title="Dodaj wiersz (pod aktywną komórką)">+wiersz</button><button class="tb txt" id="tb-rowm" title="Usuń wiersz">−wiersz</button><button class="tb txt" id="tb-colp" title="Dodaj kolumnę (za aktywną komórką)">+kolumna</button><button class="tb txt" id="tb-colm" title="Usuń kolumnę">−kolumna</button></span>
       <button class="tb txt" id="el-dup" title="Duplikuj obiekt (Ctrl+D)">⧉ obiekt</button><button class="tb txt" id="el-del" title="Usuń obiekt (Del)">✕ obiekt</button>
     </div>
     <div class="slides-main">
@@ -392,7 +417,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   function startEdit(id: string) {
     const el = slide().els.find((e) => e.id === id);
     if (!el || el.type === 'image') return;
-    editing = id; sel = id;
+    if (el.type !== 'chart') { editing = id; sel = id; }
+    if (el.type === 'chart') { void editChart(el); return; }
     if (el.type === 'table') { renderStage(); setTimeout(() => stage.querySelector<HTMLElement>(`[data-id="${id}"] td`)?.focus(), 0); return; }
     if (!el.paras?.length) el.paras = [{ runs: [{ t: '', size: 24 }] }];
     renderStage();
@@ -478,6 +504,24 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     act(() => { slide().els.push(e); sel = e.id; });
     return e;
   }
+  const CH_TYPES: [string, NonNullable<El['ch']>['type']][] = [['Kolumnowy', 'column'], ['Liniowy', 'line'], ['Kołowy', 'pie'], ['Słupkowy (poziomy)', 'bar'], ['Warstwowy', 'area'], ['Punktowy (XY)', 'scatter']];
+  async function editChart(el?: El) {
+    const cur = el?.ch ?? { type: 'column' as const, title: 'Wykres', cats: ['Q1', 'Q2', 'Q3', 'Q4'], series: [{ name: 'Sprzedaż', vals: [12, 19, 8, 15] }, { name: 'Koszty', vals: [7, 11, 6, 9] }] };
+    const r = await dialog(root, 'Wykres', [
+      { label: 'Typ', value: CH_TYPES.find((t) => t[1] === cur.type)![0], options: CH_TYPES.map((t) => t[0]) },
+      { label: 'Tytuł', value: cur.title },
+      { label: 'Dane (1. wiersz: nagłówki; potem: etykieta; wartość; …)', value: chartToText(cur), type: 'textarea' },
+    ]);
+    if (!r) return;
+    const ch = { type: CH_TYPES.find((t) => t[0] === r[0])![1], title: r[1], ...parseChartData(r[2]) };
+    const target: El = el ?? { id: newId(), type: 'chart', x: Math.round((deck.w - 640) / 2), y: 120, w: 640, h: 360, ch };
+    target.ch = ch;
+    const probe = { ...target } as El;
+    const png = await rasterizeChart(probe);
+    if (png) { const mid = target.img ?? 'm' + newId(); deck.media[mid] = png; target.img = mid; }
+    act(() => { if (!el) { slide().els.push(target); } sel = target.id; });
+  }
+  tool('add-chart', () => void editChart());
   tool('add-table', async () => {
     const v = await dialog(root, 'Tabela', [{ label: 'Wiersze', value: '4' }, { label: 'Kolumny', value: '3' }]);
     if (!v) return;
@@ -788,7 +832,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Duplikuj obiekt', press('el-dup'), 'Ctrl+D', picked), item('Usuń obiekt', press('el-del'), 'Del', picked),
     ]],
     ['Wstaw', [
-      item('Pole tekstowe', press('add-text')), item('Obraz…', press('add-img')), item('Tabela…', press('add-table')), '-',
+      item('Pole tekstowe', press('add-text')), item('Obraz…', press('add-img')), item('Tabela…', press('add-table')), item('Wykres…', press('add-chart')), '-',
       item('Prostokąt', press('add-rect')), item('Zaokrąglony prostokąt', press('add-round')), item('Elipsa', press('add-ellipse')), item('Trójkąt', press('add-tri')), item('Romb', press('add-dia')),
       item('Strzałka blokowa', press('add-rarr')), item('Linia', press('add-line')), item('Strzałka', press('add-arrow')), '-',
       item('Numer slajdu', () => void insertNum()),
