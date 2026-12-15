@@ -156,3 +156,38 @@ export function pickBest(t: string, opts: { value: string; keys: string }[]): st
   for (const o of opts) { let sc = 0; for (const k of norm(o.keys).split(' ')) if (k.length > 2 && [...w].some((x) => x.startsWith(k.slice(0, 5)) || k.startsWith(x.slice(0, 5)))) sc++; if (sc > bs) { bs = sc; best = o.value; } }
   return best;
 }
+
+// ---------- kreatory głosowe: „dalej” kończy odpowiedź, samo „dalej” pomija pytanie
+export const NEXT_HINT = '„dalej” = następne, samo „dalej” = pomiń';
+export const NEXT_INTRO = 'Po każdej odpowiedzi powiedz: dalej. Aby pominąć pytanie, powiedz samo: dalej.';
+/** Odcina słowo kończące z końca wypowiedzi („Jan Kowalski, dalej.” → „Jan Kowalski”). Liczy się tylko ostatnie słowo. */
+export function splitNext(said: string, words = 'dalej'): { text: string; next: boolean } {
+  const m = new RegExp(`(^|[\\s,.;:!?…–-])(?:${words})[\\s.!?,…]*$`, 'i').exec(said);
+  return m ? { text: said.slice(0, m.index).replace(/[\s,;:–-]+$/, '').trim(), next: true } : { text: said.trim(), next: false };
+}
+/**
+ * Zbiera odpowiedź z kolejnych wypowiedzi, aż padnie „dalej”. Przerwy w mówieniu nie kończą odpowiedzi.
+ * Po dłuższej ciszy przypomina o „dalej”, a potem i tak idzie dalej, żeby kreator nie utknął. Pusta lista = pominięte.
+ */
+export async function collectAnswer(hear: () => Promise<string>, o: { alive: () => boolean; heard?: (all: string) => void; remind?: (has: boolean) => Promise<void>; words?: string }): Promise<string[]> {
+  const parts: string[] = [];
+  for (let silent = 0; o.alive();) {
+    const said = await hear(); if (!o.alive()) return [];
+    if (!said.trim()) { if (++silent >= 4) break; if (silent === 2) await o.remind?.(parts.length > 0); continue; }
+    silent = 0;
+    const r = splitNext(said, o.words); if (r.text) parts.push(r.text);
+    o.heard?.(parts.join(' '));
+    if (r.next) break;
+  }
+  return o.alive() ? parts : [];
+}
+/** Pyta na głos i zbiera odpowiedź zakończoną słowem „dalej”. */
+export async function askUntilNext(q: string, o: { alive: () => boolean; status: (t: string) => void; words?: string }): Promise<string[]> {
+  o.status('🔊 ' + q); await speak(q); if (!o.alive()) return [];
+  o.status(`🎤 Słucham… ${q} (${NEXT_HINT})`);
+  return collectAnswer(() => listen(), {
+    alive: o.alive, words: o.words,
+    heard: (all) => o.status(all ? `Mam: „${all}” (${NEXT_HINT})` : `🎤 Słucham… ${q}`),
+    remind: (has) => speak(has ? 'Powiedz: dalej, aby przejść do następnego pytania.' : 'Powiedz odpowiedź i słowo dalej, albo samo dalej, aby pominąć.'),
+  });
+}
