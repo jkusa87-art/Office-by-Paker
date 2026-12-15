@@ -2,6 +2,7 @@ import { Extension, Node, Mark, type Editor } from '@tiptap/core';
 import { TextSelection } from '@tiptap/pm/state';
 import { esc } from '../io/util';
 import { fullText } from './fields';
+import { parseEq, eqHtml } from './equation';
 
 /** Przypis dolny: znacznik w tekście (numer liczony automatycznie), treść w atrybucie. */
 export const Footnote = Node.create({
@@ -9,6 +10,23 @@ export const Footnote = Node.create({
   addAttributes() { return { text: { default: '' }, kind: { default: 'foot' } }; },
   parseHTML() { return [{ tag: 'sup[data-footnote]', priority: 1000, getAttrs: (el) => ({ text: (el as HTMLElement).getAttribute('data-footnote') ?? '', kind: (el as HTMLElement).getAttribute('data-kind') === 'end' ? 'end' : 'foot' }) }]; },
   renderHTML({ node }) { return ['sup', { 'data-footnote': node.attrs.text, ...(node.attrs.kind === 'end' ? { 'data-kind': 'end' } : {}), class: node.attrs.kind === 'end' ? 'fn en' : 'fn', title: node.attrs.text }]; },
+});
+
+/** Równanie w zapisie liniowym (a/b, x^2, sqrt(x), alpha…); w DOCX trafia jako wzór Worda (OMML). */
+export const Equation = Node.create({
+  name: 'equation', group: 'inline', inline: true, atom: true, selectable: true,
+  addAttributes() { return { src: { default: '' } }; },
+  parseHTML() { return [{ tag: 'span[data-eq]', getAttrs: (el) => ({ src: (el as HTMLElement).getAttribute('data-eq') ?? '' }) }]; },
+  renderHTML({ node }) { return ['span', { 'data-eq': node.attrs.src, class: 'eq' }]; },
+  addNodeView() {
+    return ({ node }) => {
+      const dom = document.createElement('span');
+      dom.className = 'eq'; dom.setAttribute('data-eq', node.attrs.src); dom.contentEditable = 'false';
+      dom.title = 'Równanie — kliknij dwukrotnie, aby edytować';
+      dom.innerHTML = eqHtml(parseEq(String(node.attrs.src)));
+      return { dom };
+    };
+  },
 });
 
 /** Spis treści: żywy, odświeża się przy każdej zmianie nagłówków. Przy zapisie zamienia się w zwykłe akapity. */

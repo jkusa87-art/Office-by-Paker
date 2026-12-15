@@ -1,6 +1,7 @@
 // Eksport JSON-a ProseMirror -> DOCX (biblioteka `docx`, licencja MIT).
+import { parseEq, type Eq } from '../writer/equation';
 import { PageBreak,
-  AlignmentType, BorderStyle, CommentRangeEnd, CommentRangeStart, CommentReference, DeletedTextRun, InsertedTextRun, Document, ExternalHyperlink, FootnoteReferenceRun, EndnoteReferenceRun, Footer, Header, HeadingLevel, HorizontalPositionAlign, HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType, TextWrappingSide, ImageRun, LevelFormat,
+  AlignmentType, BorderStyle, CommentRangeEnd, CommentRangeStart, CommentReference, DeletedTextRun, InsertedTextRun, Document, ExternalHyperlink, FootnoteReferenceRun, EndnoteReferenceRun, Footer, Header, HeadingLevel, HorizontalPositionAlign, HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType, TextWrappingSide, ImageRun, Math as DMath, MathRun, MathFraction, MathSuperScript, MathSubScript, MathRadical, LevelFormat,
   PageNumber, PageOrientation, Packer, Paragraph, TabStopType, ShadingType, Table, TableCell, TableRow, TextRun, UnderlineType, WidthType,
 } from 'docx';
 import { PageSetup, defaultPage, contentCm, cmToTwip } from './page';
@@ -94,6 +95,18 @@ function fillMarks(xml: string): string {
   return out.replace(/<w:del [^>]*>[\s\S]*?<\/w:del>/g, (seg) => seg.replace(/<(\/?)w:t([ >])/g, '<$1w:delText$2').replace(/<(\/?)w:instrText([ >])/g, '<$1w:delInstrText$2'));
 }
 
+function omml(x: Eq): any[] {
+  switch (x.k) {
+    case 'seq': return x.c.flatMap(omml);
+    case 'grp': return [new MathRun('('), ...x.c.flatMap(omml), new MathRun(')')];
+    case 't': return x.s ? [new MathRun(x.s)] : [];
+    case 'f': return [new MathFraction({ numerator: omml(x.n), denominator: omml(x.d) })];
+    case 'sup': return [new MathSuperScript({ children: omml(x.b), superScript: omml(x.e) })];
+    case 'sub': return [new MathSubScript({ children: omml(x.b), subScript: omml(x.e) })];
+    case 'rad': return [new MathRadical({ children: x.c.flatMap(omml) })];
+  }
+}
+
 function inline(nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | ImageRun | FootnoteReferenceRun)[] {
   const out: (TextRun | ExternalHyperlink | ImageRun | FootnoteReferenceRun | CommentRangeStart | CommentRangeEnd)[] = [];
   let cur: number | null = null;
@@ -145,6 +158,8 @@ function inline(nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | Ima
       const id = ++FN_N;
       FN[id] = { children: [new Paragraph({ children: [new TextRun({ text: String(n.attrs?.text ?? ''), size: 20 })] })] };
       out.push(new FootnoteReferenceRun(id));
+    } else if (n.type === 'equation') {
+      out.push(new DMath({ children: omml(parseEq(String(n.attrs?.src ?? ''))) }) as any);
     } else if (n.type === 'hardBreak') {
       out.push(new TextRun({ break: 1 }));
     } else if (n.type === 'image') {
