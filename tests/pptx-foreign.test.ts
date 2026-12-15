@@ -11,3 +11,9 @@ it('PPTX z PowerPointa/python-pptx: wykres i wyrównanie symboli zastępczych', 
   const title = d.slides[0].els.find((e: any) => e.paras?.[0]?.runs?.[0]?.t === 'Tytuł prezentacji');
   expect(title.paras[0].align).toBe('center');
 });
+
+it('kolor tekstu z stylu kształtu (fontRef lt1 = biały)', async () => {
+  const d: any = await importPptx(readFileSync('tests/fixtures/shape-style.pptx') as any);
+  const sh = d.slides[0].els.find((e: any) => e.paras?.[0]?.runs?.[0]?.t === 'Prostokąt');
+  expect(sh.paras[0].runs[0].color).toBe('#ffffff');
+});
