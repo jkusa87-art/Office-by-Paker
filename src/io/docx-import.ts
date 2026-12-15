@@ -201,18 +201,19 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   };
 
   function parseRPr(rpr: Element | null): RunProps {
-    const p: RunProps = {};
+    const p: RunProps = {}; let posSz = false;
     if (!rpr) return p;
     const b = onOff(kid(rpr, 'b')); if (b !== undefined) p.b = b;
     const i = onOff(kid(rpr, 'i')); if (i !== undefined) p.i = i;
     const st = onOff(kid(rpr, 'strike')); if (st !== undefined) p.s = st;
     const va = wattr(kid(rpr, 'vertAlign'), 'val'); if (va === 'superscript') p.sup = true; else if (va === 'subscript') p.sub = true;
+    else if (!va) { const pos = parseInt(wattr(kid(rpr, 'position'), 'val') ?? '0', 10); if (pos > 0) { p.sup = true; posSz = true; } else if (pos < 0) { p.sub = true; posSz = true; } }
     const u = kid(rpr, 'u');
     if (u) p.u = (wattr(u, 'val') ?? 'single') !== 'none';
     const c = wattr(kid(rpr, 'color'), 'val');
     if (c && c !== 'auto' && /^[0-9a-f]{6}$/i.test(c)) p.color = '#' + c.toLowerCase();
     const sz = wattr(kid(rpr, 'sz'), 'val');
-    if (sz && /^\d+$/.test(sz)) p.size = `${parseInt(sz, 10) / 2}pt`;
+    if (sz && /^\d+$/.test(sz) && !posSz) p.size = `${parseInt(sz, 10) / 2}pt`;
     const hl = wattr(kid(rpr, 'highlight'), 'val');
     if (hl && HIGHLIGHTS[hl]) p.bg = HIGHLIGHTS[hl];
     else {
