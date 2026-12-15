@@ -3,6 +3,7 @@ import { writeSheetCharts, readSheetCharts } from './xlsx-chart';
 import { renameRefs } from './xlsx-foreign';
 import JSZip from 'jszip';
 import { Cell, Merge, Sheet, Style, Workbook, addr, colIndex, colName, key, newSheet, parseAddr } from './model';
+import type { Sparkline } from './rules';
 import { ARRAY_FN, Err, Evaluator, isErr, shiftFormula, xlLet } from './formula';
 import { esc } from '../io/util';
 import { readRules, writeRules } from './rules';
@@ -133,6 +134,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       if (ht && row.getAttribute('customHeight') !== '0' && Math.abs(ht - 18) > 0.5 && Math.abs(ht - 15) > 0.5) (sh.rowH ??= {})[rr] = Math.round((ht * 96) / 72);
       if (row.getAttribute('hidden') === '1' || row.getAttribute('hidden') === 'true') (sh.hidden ??= {})[rr] = true;
     }
+    try { readSparks(doc, sh); } catch { /* opcjonalne */ }
     const sp = doc.getElementsByTagNameNS(S_NS, 'sheetProtection')[0];
     if (sp && ['1', 'true'].includes(sp.getAttribute('sheet') ?? '')) sh.protect = true;
     const pane = doc.getElementsByTagNameNS(S_NS, 'pane')[0];
@@ -209,6 +211,32 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
 }
 
 // ======================= eksport =======================
+const X14 = 'http://schemas.microsoft.com/office/spreadsheetml/2009/9/main';
+const XM = 'http://schemas.microsoft.com/office/excel/2006/main';
+function sparkXml(sh: Sheet): string {
+  if (!sh.spark?.length) return '';
+  const groups = new Map<string, Sparkline[]>();
+  for (const g of sh.spark) { const k = g.type + g.color; groups.set(k, [...(groups.get(k) ?? []), g]); }
+  const q = "'" + sh.name.replace(/'/g, "''") + "'!";
+  const body = [...groups.values()].map((gs) => `<x14:sparklineGroup${gs[0].type === 'column' ? ' type="column"' : ' lineWeight="1.25"'} displayEmptyCellsAs="gap"><x14:colorSeries rgb="FF${gs[0].color.replace('#', '').toUpperCase()}"/><x14:sparklines>` +
+    gs.map((g) => `<x14:sparkline><xm:f>${esc(q + addr(g.src.r1, g.src.c1) + (g.src.r1 === g.src.r2 && g.src.c1 === g.src.c2 ? '' : ':' + addr(g.src.r2, g.src.c2)))}</xm:f><xm:sqref>${addr(g.r1, g.c1)}</xm:sqref></x14:sparkline>`).join('') + '</x14:sparklines></x14:sparklineGroup>').join('');
+  return `<extLst><ext uri="{05C60535-1F16-4fd2-B633-F4F36F0B64E0}" xmlns:x14="${X14}"><x14:sparklineGroups xmlns:xm="${XM}">${body}</x14:sparklineGroups></ext></extLst>`;
+}
+function readSparks(doc: Document, sh: Sheet) {
+  for (const g of Array.from(doc.getElementsByTagNameNS(X14, 'sparklineGroup'))) {
+    const type = g.getAttribute('type') === 'column' ? 'column' : 'line';
+    const rgb = g.getElementsByTagNameNS(X14, 'colorSeries')[0]?.getAttribute('rgb');
+    const color = rgb && rgb.length === 8 ? '#' + rgb.slice(2).toLowerCase() : '#2b6cb0';
+    for (const s of Array.from(g.getElementsByTagNameNS(X14, 'sparkline'))) {
+      const f = s.getElementsByTagNameNS(XM, 'f')[0]?.textContent ?? '', sq = s.getElementsByTagNameNS(XM, 'sqref')[0]?.textContent ?? '';
+      const m = /!\$?([A-Z]+)\$?(\d+)(?::\$?([A-Z]+)\$?(\d+))?$/.exec(f);
+      const t = parseAddr(sq.split(':')[0]); if (!m || !t) continue;
+      const a = parseAddr(m[1] + m[2]), b = parseAddr((m[3] ?? m[1]) + (m[4] ?? m[2])); if (!a || !b) continue;
+      (sh.spark ??= []).push({ r1: t.r, c1: t.c, r2: t.r, c2: t.c, type, color, src: { r1: Math.min(a.r, b.r), c1: Math.min(a.c, b.c), r2: Math.max(a.r, b.r), c2: Math.max(a.c, b.c) } });
+    }
+  }
+}
+
 export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
   const ev = new Evaluator(wb);
   // rejestry stylów
@@ -312,7 +340,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="${S_NS}" xmlns:r="${R_NS}">` +
       `<sheetViews><sheetView workbookViewId="0"${si === 0 ? ' tabSelected="1"' : ''}>${sh.freeze && (sh.freeze.rows || sh.freeze.cols) ? `<pane${sh.freeze.cols ? ` xSplit="${sh.freeze.cols}"` : ''}${sh.freeze.rows ? ` ySplit="${sh.freeze.rows}"` : ''} topLeftCell="${addr(sh.freeze.rows, sh.freeze.cols)}" activePane="${sh.freeze.rows && sh.freeze.cols ? 'bottomRight' : sh.freeze.rows ? 'bottomLeft' : 'topRight'}" state="frozen"/>` : ''}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>` +
       (cols ? `<cols>${cols}</cols>` : '') + `<sheetData>${rows.join('')}</sheetData>` + (sh.protect ? '<sheetProtection sheet="1" objects="1" scenarios="1"/>' : '') +
-      (merges ? `<mergeCells count="${sh.merges.length}">${merges}</mergeCells>` : '') + rules.sheetXml[si] + (hasDrawing[si] ? '<drawing r:id="rId1"/>' : '') + `</worksheet>`;
+      (merges ? `<mergeCells count="${sh.merges.length}">${merges}</mergeCells>` : '') + rules.sheetXml[si] + (hasDrawing[si] ? '<drawing r:id="rId1"/>' : '') + sparkXml(sh) + `</worksheet>`;
   });
 
   const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="${S_NS}">` +
