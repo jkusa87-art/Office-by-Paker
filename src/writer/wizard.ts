@@ -5,7 +5,7 @@ import { toast } from '../ui';
 import { ask, defaultSettings, type AiSettings } from '../ai/core';
 import { mdToHtml } from '../ai/core';
 import { DOC_TYPES, type WizCtx } from './doctemplates';
-import { nextField } from './formfields';
+import { nextField, fillFieldsDialog } from './formfields';
 
 const loadAi = (): AiSettings => { try { return { ...defaultSettings(), ...JSON.parse(localStorage.getItem('obp.ai.v1') ?? '{}') }; } catch { return defaultSettings(); } };
 const todayPl = (d = new Date()) => d.toLocaleDateString('pl-PL', { day: 'numeric', month: 'long', year: 'numeric' }) + ' r.';
@@ -74,7 +74,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     if (editor.isEmpty) editor.commands.setContent(html); else editor.chain().focus('end').insertContent(html).run();
     close();
     const n = nextField(editor);
-    toast(root, n ? `Dokument gotowy. Do uzupełnienia: ${n} pól (F4 – następne pole).` : 'Dokument gotowy.');
+    if (n) { toast(root, `Dokument gotowy. Do uzupełnienia: ${n} pól.`); fillFieldsDialog(root, editor, toast); } else toast(root, 'Dokument gotowy.');
   }
   btn('tpl').addEventListener('click', () => {
     const type = g<HTMLSelectElement>('w-type').value; const c = ctx();
