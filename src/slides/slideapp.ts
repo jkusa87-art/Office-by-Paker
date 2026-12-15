@@ -2,7 +2,7 @@
 import { mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
-import { isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide } from './model';
+import { makeTable, tableEdit, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide } from './model';
 import { esc } from '../io/util';
 import { mountAiPanel } from '../ai/panel';
 import { extractSlides } from '../ai/core';
@@ -63,6 +63,8 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       img.alt = el.alt ?? '';
       img.draggable = false;
       d.appendChild(img);
+    } else if (el.type === 'table') {
+      d.appendChild(tableDom(el, el.id === skip));
     } else if (el.id !== skip && !isLine(el.type)) {
       const t = document.createElement('div');
       t.className = 'txt';
@@ -73,6 +75,36 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
     }
     box.appendChild(d);
   }
+}
+
+/** Tabela slajdu jako <table>; w trybie edycji komórki są edytowalne. */
+export function tableDom(el: El, editable: boolean): HTMLElement {
+  const t = document.createElement('table');
+  t.className = 'sl-table' + (editable ? ' editing' : '');
+  const cells = el.cells ?? [];
+  const cw = el.colW ?? [];
+  const cg = document.createElement('colgroup');
+  (cells[0] ?? []).forEach((_, i) => { const c = document.createElement('col'); c.style.width = ((cw[i] ?? 1 / (cells[0].length || 1)) * 100) + '%'; cg.appendChild(c); });
+  t.appendChild(cg);
+  const rh = el.h / Math.max(cells.length, 1);
+  cells.forEach((row, ri) => {
+    const tr = document.createElement('tr'); tr.style.height = rh + 'px';
+    row.forEach((txt, ci) => {
+      const td = document.createElement('td');
+      td.dataset.r = String(ri); td.dataset.c = String(ci);
+      td.textContent = txt;
+      td.style.fontSize = (el.fs ?? 18) + 'px';
+      td.style.border = `${el.lineW ?? 1}px solid ${el.line ?? '#999999'}`;
+      const head = el.hdr && ri === 0;
+      td.style.background = head ? el.fill ?? '#2b6cb0' : '#ffffff';
+      td.style.color = head ? '#ffffff' : '#222222';
+      if (head) td.style.fontWeight = 'bold';
+      if (editable) td.contentEditable = 'true';
+      tr.appendChild(td);
+    });
+    t.appendChild(tr);
+  });
+  return t;
 }
 
 export function parasToHtml(paras: Para[]): string {
@@ -176,6 +208,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       <button class="tb" id="al-left" title="Do lewej">≡</button><button class="tb" id="al-center" title="Wyśrodkuj">☰</button><button class="tb" id="al-right" title="Do prawej">≣</button>
       <button class="tb" id="bullet" title="Punktory">•≡</button><span class="sep"></span>
       <button class="tb txt" id="front" title="Na wierzch">▲ wierzch</button><button class="tb txt" id="back" title="Na spód">▼ spód</button>
+      <button class="tb txt" id="add-table" title="Wstaw tabelę">▦ tabela</button><span class="tablegrp" id="tblgrp"><button class="tb txt" id="tb-rowp" title="Dodaj wiersz (pod aktywną komórką)">+wiersz</button><button class="tb txt" id="tb-rowm" title="Usuń wiersz">−wiersz</button><button class="tb txt" id="tb-colp" title="Dodaj kolumnę (za aktywną komórką)">+kolumna</button><button class="tb txt" id="tb-colm" title="Usuń kolumnę">−kolumna</button></span>
       <button class="tb txt" id="el-dup" title="Duplikuj obiekt (Ctrl+D)">⧉ obiekt</button><button class="tb txt" id="el-del" title="Usuń obiekt (Del)">✕ obiekt</button>
     </div>
     <div class="slides-main">
@@ -333,6 +366,15 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const id = editing; editing = null;
     const d = stage.querySelector<HTMLElement>(`[data-id="${id}"] .editing`);
     const el = slide().els.find((e) => e.id === id);
+    if (el?.type === 'table') {
+      const b = snap();
+      const rows = Array.from(stage.querySelectorAll<HTMLElement>(`[data-id="${id}"] tr`));
+      el.cells = rows.map((tr) => Array.from(tr.querySelectorAll('td')).map((td) => td.innerText.replace(/\n+$/, '')));
+      const real = Array.from(stage.querySelectorAll<HTMLElement>(`[data-id="${id}"] tr`)).reduce((a, tr) => a + tr.getBoundingClientRect().height, 0);
+      commit(b); renderStage(); renderThumbs();
+      void real;
+      return;
+    }
     if (d && el) {
       const b = snap();
       el.paras = htmlToParas(d);
@@ -344,6 +386,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const el = slide().els.find((e) => e.id === id);
     if (!el || el.type === 'image') return;
     editing = id; sel = id;
+    if (el.type === 'table') { renderStage(); setTimeout(() => stage.querySelector<HTMLElement>(`[data-id="${id}"] td`)?.focus(), 0); return; }
     if (!el.paras?.length) el.paras = [{ runs: [{ t: '', size: 24 }] }];
     renderStage();
   }
@@ -428,6 +471,25 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     act(() => { slide().els.push(e); sel = e.id; });
     return e;
   }
+  tool('add-table', async () => {
+    const v = await dialog(root, 'Tabela', [{ label: 'Wiersze', value: '4' }, { label: 'Kolumny', value: '3' }]);
+    if (!v) return;
+    const r = Math.max(1, Math.min(20, parseInt(v[0], 10) || 4)), c = Math.max(1, Math.min(10, parseInt(v[1], 10) || 3));
+    const e = makeTable(r, c, Math.round((deck.w - 600) / 2), 150);
+    act(() => { slide().els.push(e); sel = e.id; });
+  });
+  const tblOp = (op: 'addRow' | 'delRow' | 'addCol' | 'delCol') => {
+    const a = document.activeElement as HTMLElement | null;
+    const td = a?.closest?.('td') as HTMLElement | null;
+    const id = td ? editing : sel;
+    const e = slide().els.find((x) => x.id === id) ?? selEl();
+    if (!e || e.type !== 'table') return;
+    const r = td ? +td.dataset.r! : undefined, c = td ? +td.dataset.c! : undefined;
+    act(() => {
+      tableEdit(e, op, op === 'addRow' ? (r === undefined ? undefined : r + 1) : op === 'addCol' ? (c === undefined ? undefined : c + 1) : op === 'delRow' ? r : c);
+    });
+  };
+  tool('tb-rowp', () => tblOp('addRow')); tool('tb-rowm', () => tblOp('delRow')); tool('tb-colp', () => tblOp('addCol')); tool('tb-colm', () => tblOp('delCol'));
   tool('add-text', () => { const e = addEl('text'); setTimeout(() => startEdit(e.id), 0); });
   tool('add-rect', () => addEl('rect')); tool('add-round', () => addEl('roundRect')); tool('add-ellipse', () => addEl('ellipse'));
   tool('add-tri', () => addEl('triangle')); tool('add-dia', () => addEl('diamond')); tool('add-rarr', () => addEl('rightArrow'));
@@ -495,6 +557,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     };
     window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
     ev.preventDefault();
+  });
+  frame.addEventListener('focusin', (ev) => {
+    const td = (ev.target as HTMLElement).closest?.('td[contenteditable]') as HTMLElement | null;
+    if (!td) return;
+    setTimeout(() => { const r = document.createRange(); r.selectNodeContents(td); const g = getSelection(); g?.removeAllRanges(); g?.addRange(r); }, 0);
   });
   frame.addEventListener('dblclick', (ev) => {
     const d = (ev.target as HTMLElement).closest<HTMLElement>('.sel-el');
@@ -676,7 +743,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Duplikuj obiekt', press('el-dup'), 'Ctrl+D', picked), item('Usuń obiekt', press('el-del'), 'Del', picked),
     ]],
     ['Wstaw', [
-      item('Pole tekstowe', press('add-text')), item('Obraz…', press('add-img')), '-',
+      item('Pole tekstowe', press('add-text')), item('Obraz…', press('add-img')), item('Tabela…', press('add-table')), '-',
       item('Prostokąt', press('add-rect')), item('Zaokrąglony prostokąt', press('add-round')), item('Elipsa', press('add-ellipse')), item('Trójkąt', press('add-tri')), item('Romb', press('add-dia')),
       item('Strzałka blokowa', press('add-rarr')), item('Linia', press('add-line')), item('Strzałka', press('add-arrow')), '-',
       item('Numer slajdu', () => void insertNum()),
