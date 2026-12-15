@@ -345,3 +345,44 @@ table.keys td { padding:3px 14px 3px 0; }
 .wiz .wiz-voice { display:flex; align-items:center; gap:10px; margin:2px 0 6px; } .wiz .wiz-vstat { color:#2b6cb0; font-size:.9em; } .wiz .wiz-f { display:flex; gap:6px; align-items:flex-start; } .wiz .wiz-f > :first-child { flex:1; width:auto; } .wiz .wiz-mic { border:1px solid #cbd5e0; background:#fff; border-radius:6px; padding:4px 8px; cursor:pointer; } .wiz .wiz-mic.rec { background:#fed7d7; border-color:#e53e3e; } .wiz .wiz-mic:disabled { opacity:.4; cursor:default; }
 
 #wizard.rec, #voice.rec, .tb.rec { background:#fed7d7; } .tpl-row { display:flex; gap:8px; align-items:center; padding:6px 0; border-bottom:1px solid #e2e8f0; } .tpl-row span { flex:1; } .tpl-row small { display:block; color:#718096; }
+
+/* ---------- prosty widok na telefon ---------- */
+.m-actions, .m-bar, .m-back { display:none; }
+.writer.mobile { height:100vh; height:100dvh; }
+.mobile .topbar { flex-wrap:nowrap; gap:4px; padding:4px 6px; }
+.mobile .topbar > :not(.home):not(.doc-title):not(.m-actions):not(input[type=file]) { display:none; }
+.mobile .home { font-size:0; width:36px; flex:none; text-align:center; } .mobile .home::before { content:'‹'; font-size:30px; line-height:36px; } .mobile .home b { display:none; }
+.mobile .doc-title { flex:1; min-width:0; width:0; font-size:15px; }
+.mobile .m-actions { display:flex; flex:none; }
+.mobile .menubar, .mobile .toolbar, .mobile .statusbar { display:none; }
+.m-btn { flex:none; min-width:42px; height:42px; padding:0 8px; border:0; background:none; border-radius:8px; font-size:18px; color:var(--ink); display:inline-flex; align-items:center; justify-content:center; }
+.m-btn[hidden] { display:none; }
+.m-btn:active, .m-btn.on { background:#bee3f8; }
+.m-color { position:relative; font-weight:700; border-bottom:3px solid transparent; } .m-color input { position:absolute; inset:0; opacity:0; width:100%; height:100%; border:0; padding:0; }
+.m-select { flex:none; height:36px; max-width:120px; border:1px solid var(--line); border-radius:8px; background:#fff; font:inherit; font-size:14px; margin:0 4px; }
+.mobile .m-bar { display:flex; align-items:center; gap:2px; flex:none; overflow-x:auto; padding:4px 6px calc(4px + env(safe-area-inset-bottom)); background:#fff; border-top:1px solid var(--line); scrollbar-width:none; }
+.m-sheet-bg { position:fixed; inset:0; z-index:55; background:rgba(0,0,0,.35); display:flex; align-items:flex-end; }
+.m-sheet { width:100%; max-height:70vh; overflow:auto; background:#fff; border-radius:16px 16px 0 0; padding:8px 8px calc(12px + env(safe-area-inset-bottom)); }
+.m-row { display:block; width:100%; text-align:left; border:0; background:none; padding:13px 14px; border-radius:8px; font-size:16px; color:var(--ink); } .m-row:active { background:#edf2f7; }
+.m-head { padding:12px 14px 4px; font-size:13px; font-weight:600; color:var(--muted); } .m-head:not(:first-child) { border-top:1px solid var(--line); margin-top:6px; }
+.mobile .toast { bottom:72px; width:max-content; max-width:92vw; }
+/* „Wszystkie narzędzia”: pełny pasek w przewijanym polu */
+.mobile.m-full .menubar { display:flex; flex:none; }
+.mobile.m-full .toolbar { display:flex; max-height:32vh; overflow:auto; flex:none; }
+.mobile.m-full .m-bar { display:none; }
+.mobile.m-full .m-back { display:block; flex:none; border:0; border-top:1px solid var(--line); background:#ebf4ff; padding:12px; font-size:15px; }
+/* Dokumenty: tekst dopasowany do szerokości ekranu zamiast kartki A4 */
+.mobile .canvas { padding:0; background:#fff; }
+.mobile .sheet { width:100% !important; max-width:100% !important; min-height:100% !important; padding:16px 14px 40vh !important; margin:0 !important; box-shadow:none !important; zoom:1 !important; }
+.mobile .doc { min-height:50vh; font-size:12.5pt; }
+.mobile .pg-hd, .mobile .pg-ft, .mobile .pgmarks, .mobile .tablegrp, .mobile .notes-pane { display:none; }
+/* Tabele */
+.mobile .fxbar { gap:4px; padding:4px 6px; } .mobile .fxbar #cellname { width:56px; } .mobile .fxbar #fx { min-width:0; font-size:16px; }
+/* Prezentacje: slajd u góry, miniatury w poziomym pasku */
+.slides.mobile .slides-main { flex-direction:column; }
+.slides.mobile .thumbs { order:2; width:auto; flex:none; flex-direction:row; align-items:flex-start; border-right:0; border-top:1px solid var(--line); padding:6px; gap:6px; }
+.slides.mobile .thumb { zoom:.5; flex:none; }
+.slides.mobile .stage-col { flex:1; min-height:0; } .slides.mobile .stage-wrap { min-height:0; }
+.slides.mobile .stage-frame { touch-action:none; }
+.slides.mobile.m-notes .notes-pane { display:block; }
+.slides.mobile .handles .h { width:18px; height:18px; margin:-9px 0 0 -9px; }

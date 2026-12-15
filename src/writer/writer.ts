@@ -11,6 +11,7 @@ import { saveAsTemplate, openTemplates, toggleDictation, signatureDialog, isDict
 import { nextField, fillFieldsDialog } from './formfields';
 import { mdToHtml } from '../ai/core';
 import { mountFindBar } from '../findbar';
+import { mountMobile, saveActions } from '../mobile';
 import { mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { mountContextMenu } from './ctxmenu';
 import { mountImageResize } from './imgresize';
@@ -952,5 +953,29 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     else if (k === 'c' && e.shiftKey) { e.preventDefault(); showCounts(); }
   };
   window.addEventListener('keydown', onFindKey);
+
+  const mpress = (id: string) => () => $(id).click();
+  const mInTable = () => editor.isActive('table');
+  mountMobile(root, {
+    // Kolejność i działy jak w Dokumentach Google.
+    bar: [
+      { id: 'bold', label: '<b>B</b>', title: 'Pogrubienie' }, { id: 'italic', label: '<i>I</i>', title: 'Pochylenie' }, { id: 'underline', label: '<u>U</u>', title: 'Podkreślenie' },
+      { color: 'color', label: 'A', title: 'Kolor tekstu' }, { color: 'hilite', label: '🖍', title: 'Zakreślenie' },
+      { run: () => mpress(editor.isActive({ textAlign: 'center' }) ? 'al-right' : editor.isActive({ textAlign: 'right' }) ? 'al-left' : 'al-center')(), label: '≡', title: 'Wyrównanie (kolejne dotknięcia: środek, prawo, lewo)' },
+      { id: 'ul', label: '•≡', title: 'Lista punktowana' }, { id: 'ol', label: '1.', title: 'Lista numerowana' },
+      { step: 'size', dir: -1, label: 'A−', title: 'Mniejsza czcionka' }, { step: 'size', dir: 1, label: 'A+', title: 'Większa czcionka' },
+      { select: 'style', title: 'Styl akapitu' },
+      { id: 't-row', label: '+w', title: 'Dodaj wiersz', when: mInTable }, { id: 't-col', label: '+k', title: 'Dodaj kolumnę', when: mInTable },
+      { id: 't-delrow', label: '−w', title: 'Usuń wiersz', when: mInTable }, { id: 't-delcol', label: '−k', title: 'Usuń kolumnę', when: mInTable },
+    ],
+    extra: [{ id: 'voice', label: '🎤', title: 'Pisanie głosowe' }],
+    insert: [['Wstaw', null], ['🖼 Obraz', mpress('image')], ['▦ Tabela', mpress('table')], ['🔗 Link', mpress('link')], ['— Linia pozioma', mpress('hr')], ['💬 Komentarz', mpress('cmt')], ['📑 Spis treści', mpress('toc')], ['🔖 Zakładka', mpress('bm')], ['¹ Przypis', mpress('fn')], ['π Równanie', mpress('eq')]],
+    more: [
+      ['Plik', null], ['📄 Nowy dokument', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ...saveActions(root), ['📐 Ustawienia strony', mpress('pagesetup')],
+      ['Edycja', null], ['Zaznacz wszystko', () => editor.chain().focus().selectAll().run()], ['🔍 Znajdź i zamień', mpress('find')],
+      ['Formatuj', null], ['¶ Akapit: odstępy i wcięcia', mpress('para')], ['⇥ Zwiększ wcięcie', mpress('indent')], ['⇤ Zmniejsz wcięcie', mpress('outdent')], ['S̶ Przekreślenie', mpress('strike')], ['Tx Wyczyść formatowanie', mpress('clear')],
+      ['Narzędzia', null], ['🔢 Liczba słów', mpress('stats')], ['🎤 Pisanie głosowe', mpress('voice')], ['📝 Kreator dokumentu', mpress('wizard')], ['✨ Asystent AI', mpress('ai')],
+    ],
+  });
   window.addEventListener('hashchange', () => window.removeEventListener('keydown', onFindKey), { once: true });
 }
