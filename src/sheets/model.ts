@@ -23,6 +23,7 @@ export interface Sheet {
   hidden?: Record<number, true>;   // ukryte wiersze (np. po filtrowaniu)
   hiddenCols?: Record<number, true>; // ukryte kolumny
   cf?: import('./rules').CondRule[];      // formatowanie warunkowe
+  scales?: import('./rules').ColorScale[]; // skale kolorów (formatowanie warunkowe)
   dv?: import('./rules').Validation[];    // sprawdzanie poprawności danych
   images?: SheetImage[];           // obrazy zakotwiczone w komórce (px)
 }

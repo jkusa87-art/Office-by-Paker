@@ -6,6 +6,8 @@ import { esc } from '../io/util';
 export type CondOp = 'gt' | 'lt' | 'ge' | 'le' | 'eq' | 'ne' | 'between' | 'contains' | 'empty' | 'notempty';
 export interface Rect { r1: number; c1: number; r2: number; c2: number }
 export interface CondRule extends Rect { op: CondOp; v1?: string; v2?: string; color?: string; bg?: string; b?: boolean }
+/** Skala kolorów: 2 lub 3 kolory (od najmniejszej do największej wartości w zakresie). */
+export interface ColorScale extends Rect { colors: string[] }
 export interface Validation extends Rect { kind: 'list' | 'whole' | 'decimal'; items?: string[]; min?: number; max?: number }
 
 export const OP_LABEL: Record<CondOp, string> = {
@@ -37,6 +39,14 @@ export function condFor(sh: Sheet, r: number, c: number, v: unknown): CondRule |
   return sh.cf?.find((g) => inRect(g, r, c) && condMatch(g, v));
 }
 
+const hex = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+/** Kolor skali dla wartości v z zakresu [lo, hi]. */
+export function scaleColor(colors: string[], v: number, lo: number, hi: number): string {
+  const t = hi > lo ? Math.min(1, Math.max(0, (v - lo) / (hi - lo))) : 0;
+  const seg = colors.length === 3 ? (t < 0.5 ? [colors[0], colors[1], t * 2] : [colors[1], colors[2], (t - 0.5) * 2]) : [colors[0], colors[colors.length - 1], t];
+  const a = hex(seg[0] as string), b = hex(seg[1] as string), k = seg[2] as number;
+  return '#' + a.map((x, i) => Math.round(x + (b[i] - x) * k).toString(16).padStart(2, '0')).join('');
+}
 export const validationAt = (sh: Sheet, r: number, c: number) => sh.dv?.find((g) => inRect(g, r, c));
 
 /** Zwraca komunikat błędu, jeśli wpis narusza regułę; null, gdy poprawny. */
@@ -84,6 +94,11 @@ export function writeRules(sheets: Sheet[]): { dxfs: string; sheetXml: string[] 
       else rule = `<cfRule type="cellIs" dxfId="${id}" priority="${prio++}" operator="${OPS[g.op]}"><formula>${esc(lit(g.v1))}</formula></cfRule>`;
       x += `<conditionalFormatting sqref="${sq(g)}">${rule}</conditionalFormatting>`;
     }
+    for (const g of sh.scales ?? []) {
+      const three = g.colors.length === 3;
+      const cfvo = three ? '<cfvo type="min"/><cfvo type="percentile" val="50"/><cfvo type="max"/>' : '<cfvo type="min"/><cfvo type="max"/>';
+      x += `<conditionalFormatting sqref="${sq(g)}"><cfRule type="colorScale" priority="${prio++}"><colorScale>${cfvo}${g.colors.map((c) => `<color rgb="${ARGB(c)}"/>`).join('')}</colorScale></cfRule></conditionalFormatting>`;
+    }
     if (sh.dv?.length) {
       x += `<dataValidations count="${sh.dv.length}">` + sh.dv.map((g) => {
         const base = `allowBlank="1" showErrorMessage="1" sqref="${sq(g)}"`;
@@ -120,6 +135,11 @@ export function readRules(sheetDoc: Document, stylesDoc: Document | null, sh: Sh
     for (const r of kidsOf(cf, 'cfRule')) {
       const type = r.getAttribute('type'); const fs = kidsOf(r, 'formula').map((f) => f.textContent ?? '');
       const st = style(parseInt(r.getAttribute('dxfId') ?? '-1', 10));
+      if (type === 'colorScale') {
+        const cols = kidsOf(r, 'color').map((c) => colorOf(c)).filter((c): c is string => !!c);
+        if (cols.length === 2 || cols.length === 3) (sh.scales ??= []).push({ ...g, colors: cols });
+        continue;
+      }
       let rule: CondRule | null = null;
       if (type === 'cellIs' && back[r.getAttribute('operator') ?? '']) rule = { ...g, op: back[r.getAttribute('operator')!], v1: unlit(fs[0]), v2: fs[1] != null ? unlit(fs[1]) : undefined };
       else if (type === 'containsText') rule = { ...g, op: 'contains', v1: r.getAttribute('text') ?? '' };
