@@ -7,7 +7,7 @@ import { esc } from '../io/util';
 import { toast, dialog, download, readAsDataUrl } from '../ui';
 import { mountAiPanel } from '../ai/panel';
 import { openWizard } from './wizard';
-import { nextField } from './formfields';
+import { nextField, fillFieldsDialog } from './formfields';
 import { mdToHtml } from '../ai/core';
 import { mountFindBar } from '../findbar';
 import { mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
@@ -732,7 +732,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       item('Liczba słów…', press('stats'), 'Ctrl+Shift+C'),
       item('Sprawdzanie pisowni', () => { editor.view.dom.spellcheck = !editor.view.dom.spellcheck; }, '', { checked: () => editor.view.dom.spellcheck }),
       item('Autokorekta', () => toggleAutoCorrect(autoSt()), '', { checked: () => autoSt().enabled }),
-      item('Imię autora…', press('author')), item('Asystent AI…', press('ai')), '-', item('Kreator dokumentu…', () => openWizard(root, editor)), item('Następne pole do uzupełnienia', () => { if (!nextField(editor)) toast(root, 'Brak pól do uzupełnienia.'); }, 'F4'),
+      item('Imię autora…', press('author')), item('Asystent AI…', press('ai')), '-', item('Kreator dokumentu…', () => openWizard(root, editor)), item('Wypełnij pola…', () => fillFieldsDialog(root, editor, toast)), item('Następne pole do uzupełnienia', () => { if (!nextField(editor)) toast(root, 'Brak pól do uzupełnienia.'); }, 'F4'),
     ]],
     ['Pomoc', [
       item('Skróty klawiszowe', () => sheet(root, 'Skróty klawiszowe', shortcutsTable([['Ctrl+S', 'Zapisz'], ['Ctrl+O', 'Otwórz'], ['Ctrl+Enter', 'Podział strony'], ['Ctrl+Alt+1–3', 'Nagłówki'], ['Ctrl+F / Ctrl+H', 'Znajdź / zamień'], ['Ctrl+Alt+M', 'Komentarz'], ['Ctrl+Shift+E', 'Śledź zmiany'], ['Ctrl+Shift+C', 'Liczba słów']]))),
