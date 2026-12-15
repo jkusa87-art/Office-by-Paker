@@ -590,13 +590,18 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   let page: PageSetup | undefined;
   try {
     const sects = Array.from(doc.getElementsByTagNameNS(W, 'sectPr'));
-    const sp = sects[sects.length - 1];
+    // sekcje bez własnych nagłówków dziedziczą je po poprzednich; układ strony bierzemy z ostatniej sekcji,
+    // chyba że ma inną orientację niż pierwsza (np. pojedyncza strona pozioma na końcu) – wtedy z pierwszej
+    const lastS = sects[sects.length - 1], firstS = sects[0];
+    const orient = (e: Element | undefined) => wattr(kid(e ?? null, 'pgSz'), 'orient') === 'landscape';
+    const sp = lastS && firstS && orient(lastS) !== orient(firstS) ? firstS : lastS;
     if (sp) {
       const sz = kid(sp, 'pgSz'); const mar = kid(sp, 'pgMar');
       const n = (e: Element | null, a: string) => { const v = wattr(e, a); return v == null ? undefined : twipToCm(parseInt(v, 10)); };
       const w = n(sz, 'w'), h = n(sz, 'h');
       if (w && h) {
-        const textOf = async (kind: 'header' | 'footer', which = 'default', from: Element = sp) => {
+        const refSect = [...sects].reverse().find((x) => x.getElementsByTagNameNS(W, 'headerReference').length || x.getElementsByTagNameNS(W, 'footerReference').length) ?? sp;
+        const textOf = async (kind: 'header' | 'footer', which = 'default', from: Element = refSect) => {
           const ref = Array.from(from.getElementsByTagNameNS(W, kind + 'Reference')).find((r) => (wattr(r, 'type') ?? 'default') === which);
           const rid = ref ? (ref.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') ?? '') : '';
           const tgt = rels.get(rid)?.target;
