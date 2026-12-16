@@ -1,7 +1,7 @@
 ﻿Office by Paker – Copyright © 2026 jkusa87-art
 
 PL/EN: Darmowe, wolne oprogramowanie na licencji MIT / Free software under the MIT license.
-Program nie wyświetla reklam i nie zbiera danych / It shows no ads and collects no data.
+Program nie wyświetla reklam i nie zbiera danych /
 
 MIT License
 
