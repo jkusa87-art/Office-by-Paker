@@ -23,3 +23,7 @@ Użyte biblioteki: TipTap/ProseMirror (MIT), docx (MIT), JSZip (MIT lub GPL – 
 
 ## Plan
 1. Dokumenty ✔  2. Tabele ✔  3. Prezentacje ✔  4. Electron (Windows/Linux), Capacitor (Android), wpis w Menedżerze Paker.
+
+## Standard
+
+Program trzyma się [standardu programów Paker](https://jkusa87-art.github.io/STANDARD.md): instalator, ikona i animacja, 14 języków, motyw, pasek banerowy.
