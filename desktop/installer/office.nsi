@@ -109,8 +109,8 @@ FunctionEnd
 
 LangString T_WELCOME ${LANG_POLISH} "Office by Paker"
 LangString T_WELCOME ${LANG_ENGLISH} "Office by Paker"
-LangString T_WELCOME_TEXT ${LANG_POLISH} "Darmowy pakiet biurowy z rodziny programów Paker – bez reklam, bez konta i bez śledzenia.$\r$\n$\r$\nDokumenty, Tabele i Prezentacje: otwiera i zapisuje DOCX, XLSX, PPTX oraz ODT, ODS, ODP.$\r$\n$\r$\nKliknij Dalej, aby kontynuować."
-LangString T_WELCOME_TEXT ${LANG_ENGLISH} "A free office suite from the Paker family of programs – no ads, no account and no tracking.$\r$\n$\r$\nDocuments, Spreadsheets and Presentations: opens and saves DOCX, XLSX, PPTX and ODT, ODS, ODP.$\r$\n$\r$\nClick Next to continue."
+LangString T_WELCOME_TEXT ${LANG_POLISH} "Darmowy pakiet biurowy z rodziny programów Paker – bez konta.$\r$\n$\r$\nDokumenty, Tabele i Prezentacje: otwiera i zapisuje DOCX, XLSX, PPTX oraz ODT, ODS, ODP.$\r$\n$\r$\nKliknij Dalej, aby kontynuować."
+LangString T_WELCOME_TEXT ${LANG_ENGLISH} "A free office suite from the Paker family of programs – no account needed.$\r$\n$\r$\nDocuments, Spreadsheets and Presentations: opens and saves DOCX, XLSX, PPTX and ODT, ODS, ODP.$\r$\n$\r$\nClick Next to continue."
 LangString T_FINISH ${LANG_POLISH} "Gotowe"
 LangString T_FINISH ${LANG_ENGLISH} "Done"
 LangString T_FINISH_TEXT ${LANG_POLISH} "Office by Paker jest zainstalowany.$\r$\n$\r$\nProgram niczego nie wysyła z Twojego komputera – pliki są przetwarzane lokalnie."
