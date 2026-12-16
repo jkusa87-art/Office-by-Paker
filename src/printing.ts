@@ -1,0 +1,167 @@
+// Drukowanie. Aplikacja na komputer: własne okno z wyborem drukarki i ustawień. Android: systemowe okno drukowania.
+// Przeglądarka: okno drukowania przeglądarki.
+import { registerPlugin } from '@capacitor/core';
+import { esc } from './io/util';
+import { isNative } from './ui';
+
+export interface PrintJob {
+  name: string;
+  paper: { width: number; height: number }; // mm, pionowo
+  landscape: boolean;
+  html?: string; css?: string;       // osobny arkusz wydruku (tabele, slajdy); bez tego drukowany jest widok dokumentu
+  pdfHtml?: string; pdfCss?: string; // inny układ dla pliku PDF niż dla papieru
+}
+export interface PrintOptions {
+  deviceName: string; copies: number; collate: boolean; color: boolean; duplexMode: 'simplex' | 'longEdge' | 'shortEdge';
+  pagesPerSheet: number; printBackground: boolean; pageRanges?: { from: number; to: number }[];
+  landscape: boolean; pageSize: { width: number; height: number };
+}
+export interface DesktopBridge {
+  printers(): Promise<{ list: { name: string; displayName: string }[]; def: string; props: boolean }>;
+  printerProps(name: string): Promise<boolean>;
+  print(o: PrintOptions | null): Promise<{ ok: boolean; reason: string }>;
+  pdf(o: { printBackground: boolean }): Promise<Uint8Array>;
+  savePdf(name: string): Promise<boolean>;
+  share(f: { name: string; data: Uint8Array; target: string }): Promise<{ copied: boolean }>;
+}
+export const desktop = (): DesktopBridge | null => { const p = (window as unknown as { paker?: DesktopBridge }).paker; return p?.printers ? p : null; };
+
+const PakerPrint = registerPlugin<{ print(o: { name: string; landscape: boolean }): Promise<void> }>('PakerPrint');
+
+let current: (() => void) | null = null;
+/** Wstawia arkusz wydruku do strony; zwraca funkcję sprzątającą. */
+function setup(job: PrintJob, forPdf: boolean): () => void {
+  current?.();
+  const html = (forPdf && job.pdfHtml) || job.html, css = (forPdf && job.pdfCss) || job.css;
+  if (!html) return () => {};
+  const root = document.createElement('div'); root.id = 'print-root'; root.innerHTML = html;
+  const st = document.createElement('style'); st.id = 'print-style';
+  st.textContent = `@page { ${css} } @media print { body > #app { display:none !important; } #print-root { display:block !important; } html,body { height:auto !important; overflow:visible !important; background:#fff !important; } }`;
+  document.head.appendChild(st); document.body.appendChild(root);
+  const clean = () => { root.remove(); st.remove(); window.removeEventListener('hashchange', clean); if (current === clean) current = null; };
+  window.addEventListener('hashchange', clean);
+  return (current = clean);
+}
+
+export async function pdfOf(job: PrintJob): Promise<Uint8Array> {
+  const d = desktop(); if (!d) throw new Error('PDF jako plik można utworzyć tylko w aplikacji na komputer.');
+  const done = setup(job, true);
+  try { return await d.pdf({ printBackground: true }); } finally { done(); }
+}
+
+export async function printJob(job: PrintJob) {
+  if (desktop()) { await printDialog(job); return; }
+  if (isNative()) {
+    // Android rysuje wydruk dopiero po wybraniu drukarki, więc arkusz zostaje do następnego wydruku lub wyjścia z pliku.
+    setup(job, false);
+    await PakerPrint.print({ name: job.name, landscape: job.landscape });
+    return;
+  }
+  const done = setup(job, false);
+  try { window.print(); await new Promise((r) => setTimeout(r, 300)); } finally { done(); }
+}
+
+/** „1-3, 5” → zakresy liczone od zera; null = błędny zapis. */
+export function parseRanges(t: string, pages: number): { from: number; to: number }[] | null {
+  const out: { from: number; to: number }[] = [];
+  for (const part of t.split(/[,;]/).map((x) => x.trim()).filter(Boolean)) {
+    const m = /^(\d+)(?:\s*[-–]\s*(\d+))?$/.exec(part); if (!m) return null;
+    const a = +m[1], b = +(m[2] ?? m[1]);
+    if (a < 1 || b < a || (pages > 0 && a > pages)) return null;
+    out.push({ from: a - 1, to: (pages > 0 ? Math.min(b, pages) : b) - 1 });
+  }
+  return out.length ? out : null;
+}
+export const countPdfPages = (data: Uint8Array): number => (new TextDecoder('latin1').decode(data).match(/\/Type\s*\/Page(?![A-Za-z])/g) ?? []).length;
+
+/** Rysuje strony PDF w polu podglądu (do 30 pierwszych). */
+async function drawPages(data: Uint8Array, box: HTMLElement) {
+  const pdfjs = await import('pdfjs-dist');
+  pdfjs.GlobalWorkerOptions.workerSrc = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default;
+  const doc = await pdfjs.getDocument({ data: data.slice() }).promise;
+  const out: HTMLElement[] = [];
+  for (let i = 1; i <= Math.min(doc.numPages, 30); i++) {
+    const page = await doc.getPage(i); const view = page.getViewport({ scale: 1 });
+    const viewport = page.getViewport({ scale: 640 / Math.max(view.width, view.height) });
+    const c = document.createElement('canvas'); c.width = viewport.width; c.height = viewport.height;
+    await page.render({ canvasContext: c.getContext('2d')!, viewport }).promise;
+    out.push(c);
+  }
+  box.replaceChildren(...out);
+  if (doc.numPages > out.length) box.append(`…dalsze strony: ${doc.numPages - out.length}`);
+  await doc.destroy();
+}
+
+const KEY = 'obp.print.v1';
+async function printDialog(job: PrintJob) {
+  const d = desktop()!;
+  let saved: Partial<{ device: string; duplex: string; color: string }> = {};
+  try { saved = JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { /* nic */ }
+  const { list, def, props } = await d.printers();
+  const chosen = list.some((p) => p.name === saved.device) ? saved.device! : def;
+  document.querySelector('.printdlg')?.remove();
+  const bg = document.createElement('div'); bg.className = 'modal-bg printdlg';
+  const opt = (v: string, l: string, sel?: string) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(l)}</option>`;
+  bg.innerHTML = `<form class="modal pd"><h3>🖨 Drukuj</h3><div class="pd-main">
+    <div class="pd-prev"><div class="pd-pages" title="Podgląd wydruku"></div><div class="pd-count">Przygotowuję podgląd…</div></div>
+    <div class="pd-opts">
+      <label>Drukarka<select name="device">${list.length ? list.map((p) => opt(p.name, (p.displayName || p.name) + (p.name === def ? ' (domyślna)' : ''), chosen)).join('') : opt('', 'Nie znaleziono drukarek')}</select></label>
+      ${props ? '<button type="button" class="btn" data-x="props">Właściwości drukarki… (jakość, papier, podajnik)</button>' : ''}
+      <label>Strony<select name="what">${opt('all', 'Wszystkie strony')}${opt('range', 'Wybrane strony')}</select></label>
+      <input name="range" placeholder="np. 1-3, 5" hidden>
+      <div class="grid2"><label>Liczba kopii<input name="copies" type="number" min="1" max="99" value="1"></label>
+      <label>Stron na arkuszu<select name="pps">${[1, 2, 4, 6, 9].map((n) => opt(String(n), String(n))).join('')}</select></label></div>
+      <label class="chk"><input type="checkbox" name="collate" checked> Zestawiaj kopie (1-2-3, 1-2-3)</label>
+      <label>Strony papieru<select name="duplex">${opt('simplex', 'Jednostronnie', saved.duplex)}${opt('longEdge', 'Dwustronnie – obracaj wzdłuż długiej krawędzi', saved.duplex)}${opt('shortEdge', 'Dwustronnie – obracaj wzdłuż krótkiej krawędzi', saved.duplex)}</select></label>
+      <label>Kolor<select name="color">${opt('color', 'Kolorowo', saved.color)}${opt('bw', 'Czarno-biało', saved.color)}</select></label>
+      <label class="chk"><input type="checkbox" name="bgr" checked> Drukuj tła i kolory komórek</label>
+    </div></div>
+    <div class="row"><button type="button" class="btn" data-x="system">Okno systemowe…</button><button type="button" class="btn" data-x="pdf">Zapisz jako PDF</button><span class="spacer"></span><button type="button" class="btn" data-x="cancel">Anuluj</button><button type="submit" class="btn primary" data-x="print">Drukuj</button></div></form>`;
+  document.body.appendChild(bg);
+  const form = bg.querySelector('form')!;
+  const f = <T extends HTMLElement = HTMLInputElement>(n: string) => form.querySelector<T>(`[name=${n}]`)!;
+  const btn = (x: string) => bg.querySelector<HTMLButtonElement>(`[data-x=${x}]`);
+  const count = bg.querySelector<HTMLElement>('.pd-count')!, box = bg.querySelector<HTMLElement>('.pd-pages')!;
+  let pages = 0;
+  let done = setup(job, false);
+  const close = () => { done(); bg.remove(); window.removeEventListener('hashchange', close); };
+  window.addEventListener('hashchange', close);
+  const say = (t: string) => { count.textContent = t; };
+  const preview = async () => {
+    try {
+      const data = await d.pdf({ printBackground: f('bgr').checked });
+      if (!bg.isConnected) return;
+      pages = countPdfPages(data); say(pages ? `Stron: ${pages}` : '');
+      await drawPages(data, box);
+    } catch { say('Nie udało się przygotować podglądu.'); }
+  };
+  f('what').addEventListener('change', () => { f('range').hidden = f('what').value !== 'range'; });
+  f('bgr').addEventListener('change', () => void preview());
+  btn('cancel')!.addEventListener('click', close);
+  bg.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+  btn('props')?.addEventListener('click', () => void d.printerProps(f('device').value));
+  btn('system')!.addEventListener('click', async () => { await d.print(null); close(); });
+  btn('pdf')!.addEventListener('click', async () => {
+    done = setup(job, true);
+    const ok = await d.savePdf(`${job.name}.pdf`);
+    if (ok) close(); else done = setup(job, false);
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const device = f('device').value;
+    if (!device) { say('Brak drukarki. Dodaj ją w ustawieniach systemu albo zapisz jako PDF.'); return; }
+    const ranges = f('what').value === 'range' ? parseRanges(f('range').value, pages) : undefined;
+    if (ranges === null) { say(`Błędny zakres stron${pages ? ` (dokument ma ${pages})` : ''}. Wpisz np. 1-3, 5.`); return; }
+    try { localStorage.setItem(KEY, JSON.stringify({ device, duplex: f('duplex').value, color: f('color').value })); } catch { /* nic */ }
+    btn('print')!.disabled = true; say('Wysyłam do drukarki…');
+    const r = await d.print({
+      deviceName: device, copies: Math.min(99, Math.max(1, Number(f('copies').value) || 1)), collate: f('collate').checked,
+      color: f('color').value === 'color', duplexMode: f('duplex').value as PrintOptions['duplexMode'], pagesPerSheet: Number(f('pps').value),
+      printBackground: f('bgr').checked, pageRanges: ranges, landscape: job.landscape,
+      pageSize: { width: Math.round(job.paper.width * 1000), height: Math.round(job.paper.height * 1000) },
+    });
+    if (r.ok) close(); else { btn('print')!.disabled = false; say(`Nie udało się wydrukować${r.reason ? `: ${r.reason}` : '.'}`); }
+  });
+  f('device').focus();
+  await preview();
+}

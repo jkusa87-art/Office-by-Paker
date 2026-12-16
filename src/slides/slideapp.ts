@@ -11,7 +11,9 @@ import { mountAiPanel } from '../ai/panel';
 import { extractSlides } from '../ai/core';
 import { openSlideWizard, type DeckSpec } from './wizard';
 import { createVoice } from '../voicecmd';
-import { dialog, download, printHtml, readAsDataUrl, toast } from '../ui';
+import { dialog, download, readAsDataUrl, toast, isCapturing } from '../ui';
+import { printJob, type PrintJob } from '../printing';
+import { mountShare } from '../share';
 
 const DRAFT_KEY = 'obp.slides.draft.v1';
 const ACCENT = '#dd6b20';
@@ -210,7 +212,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         <div class="dd-menu" id="savemenu">
           <button data-fmt="pptx">Prezentacja PowerPoint (.pptx)</button>
           <button data-fmt="odp">Prezentacja OpenDocument (.odp)</button>
-          <hr><button data-fmt="pdf">Drukuj / zapisz jako PDF…</button>
+          <hr><button data-fmt="pdf">Drukuj… (także do PDF)</button>
         </div>
       </div>
       <input type="file" id="fileinput" hidden accept=".pptx,.pptm,.potx,.ppsx,.ppsm,.odp">
@@ -854,26 +856,29 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       render(); draftSave(); void addRecent(f, 'prezentacje'); toast(root, `Otwarto: ${f.name}`);
     } catch (e) { console.error(e); toast(root, 'Nie udało się otworzyć pliku: ' + (e as Error).message); }
   }
-  async function printSlides() {
-    const k = 1280 / deck.w; // 13,333 cala przy 96 dpi
-    const pages = deck.slides.map((sl) => {
+  function slidesJob(): PrintJob {
+    const pages = (width: number) => deck.slides.map((sl) => {
       const box = document.createElement('div'); box.className = 'pslide';
       paintSlide(box, deck, sl);
-      box.style.zoom = String(k);
+      box.style.zoom = String(width / deck.w);
       return box.outerHTML;
     }).join('');
-    await printHtml(pages, `size:${(deck.w / 72).toFixed(3)}in ${(deck.h / 72).toFixed(3)}in; margin:0`, `${(title.value.trim() || 'Prezentacja')}.pdf`);
+    // PDF: strona o rozmiarze slajdu (13,333 cala = 1280 px); papier: A4 poziomo z marginesem 8 mm
+    return { name: (title.value.trim() || 'Prezentacja').replace(/[\\/:*?"<>|]+/g, '_'), paper: { width: 210, height: 297 }, landscape: true,
+      html: pages(1062), css: 'size:A4 landscape; margin:8mm',
+      pdfHtml: pages(1280), pdfCss: `size:${(deck.w / 72).toFixed(3)}in ${(deck.h / 72).toFixed(3)}in; margin:0` };
   }
   let lastFmt: 'pptx' | 'odp' = 'pptx';
   async function save(fmt: 'pptx' | 'odp' | 'pdf') {
-    if (fmt !== 'pdf') lastFmt = fmt;
+    if (fmt !== 'pdf' && !isCapturing()) lastFmt = fmt;
     finishEdit();
-    if (fmt === 'pdf') { await printSlides(); return; }
+    if (fmt === 'pdf') { await printJob(slidesJob()); return; }
     const name = (title.value.trim() || 'Prezentacja').replace(/[\\/:*?"<>|]/g, '_');
     const data = fmt === 'odp' ? await (await import('./odp')).exportOdp(deck) : await (await import('./pptx')).exportPptx(deck);
     download(`${name}.${fmt}`, data as BlobPart, fmt === 'odp' ? 'application/vnd.oasis.opendocument.presentation' : 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
     toast(root, `Zapisano ${name}.${fmt}`);
   }
+  mountShare(root, slidesJob);
   const menu = $('savemenu');
   $('save').addEventListener('click', (e) => { e.stopPropagation(); menu.classList.toggle('open'); });
   document.addEventListener('click', () => menu.classList.remove('open'));
@@ -925,7 +930,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ['Plik', [
       item('Nowa', press('new')), item('Otwórz…', press('open'), 'Ctrl+O'), '-',
       item('Zapisz jako PowerPoint (.pptx)', () => void save('pptx')), item('Zapisz jako OpenDocument (.odp)', () => void save('odp')), '-',
-      item('Drukuj / zapisz jako PDF…', () => void save('pdf')),
+      item('Drukuj…', () => void save('pdf')), item('Udostępnij…', press('share')),
     ]],
     ['Edycja', [
       item('Cofnij', press('undo'), 'Ctrl+Z'), item('Ponów', press('redo'), 'Ctrl+Y'), '-',

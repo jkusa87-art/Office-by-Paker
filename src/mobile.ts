@@ -1,7 +1,5 @@
 // Prosty widok na telefon: wąska góra (cofnij, ponów, wstaw, menu), treść na cały ekran i jeden rząd podstawowych przycisków na dole.
 // Przyciski niczego nie robią same – wywołują te z pełnego paska (ukrytego), więc obie wersje działają identycznie.
-import { isNative } from './ui';
-
 const QUERY = '(max-width: 700px), (pointer: coarse) and (max-height: 500px)';
 export const isPhone = (): boolean => typeof matchMedia === 'function' && matchMedia(QUERY).matches;
 
@@ -15,11 +13,10 @@ export type MobileAction = [string, (() => void) | null]; // bez akcji = nagłó
 
 export interface MobileOpts { bar: MobileItem[]; insert: MobileAction[]; more: MobileAction[]; extra?: MobileItem[]; save: () => void }
 
-/** Formaty z rozwijanego menu pełnego paska. W aplikacji na Androidzie drukowanie nie działa, więc go nie pokazujemy. */
+/** Formaty zapisu i drukowanie z rozwijanego menu pełnego paska. */
 export const saveActions = (root: HTMLElement): MobileAction[] =>
   Array.from(root.querySelectorAll<HTMLButtonElement>('#savemenu button'))
-    .filter((b) => !(isNative() && /^(print|pdf)$/.test(b.dataset.fmt ?? '')))
-    .map((b) => [`💾 ${b.textContent}`, () => b.click()]);
+    .map((b) => [`${/^(print|pdf)$/.test(b.dataset.fmt ?? '') ? '🖨' : '💾'} ${b.textContent}`, () => b.click()]);
 
 export function mountMobile(root: HTMLElement, opts: MobileOpts) {
   const app = root.querySelector<HTMLElement>('.writer')!;
@@ -81,6 +78,7 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
   // „Zapisz” w ostatnim formacie pliku i „Zapisz jako” z wyborem formatu
   const saveSheet = () => openSheet([
     ['💾 Zapisz', opts.save],
+    ['📤 Udostępnij…', () => click('share')],
     ['Zapisz jako', null], ...saveActions(root),
     ['Nazwa pliku', null], ['✏️ Zmień nazwę', () => el<HTMLInputElement>('title')?.select()],
   ]);
@@ -91,7 +89,7 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
     button('↶', 'Cofnij', () => click('undo')), button('↷', 'Ponów', () => click('redo')),
     button('＋', 'Wstaw', () => openSheet(opts.insert)),
     button('💾', 'Zapisz', saveSheet),
-    button('⋮', 'Więcej', () => openSheet([['Zapisywanie', null], ['💾 Zapisz', opts.save], ['💾 Zapisz jako…', saveSheet], ...opts.more, ['Wszystkie narzędzia', () => setFull(true)]])),
+    button('⋮', 'Więcej', () => openSheet([['Zapisywanie', null], ['💾 Zapisz', opts.save], ['💾 Zapisz jako…', saveSheet], ['📤 Udostępnij…', () => click('share')], ...opts.more, ['Wszystkie narzędzia', () => setFull(true)]])),
   );
   top.appendChild(actions);
 
