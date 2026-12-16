@@ -3,7 +3,7 @@ import JSZip from 'jszip';
 import { Cell, Sheet, SheetImage, Style, Workbook, addr, key, newSheet, parseAddr } from './model';
 import { ChartDef, ChartType, readChartData } from './chart';
 import { CondRule, cellsToRects, condFromOds, condToOds, dvFromOds, dvToOds, parseOdsRange } from './rules';
-import { Err, Evaluator, isErr, mapRefs } from './formula';
+import { Err, Evaluator, isErr, mapRefs, xlLet } from './formula';
 import { parseFmt, dateToSerial } from './format';
 import { bytesToDataUri, dataUriToBytes, esc, mimeFromName } from '../io/util';
 let sparkN = 0;
@@ -41,6 +41,7 @@ export function odfToExcel(f: string): string {
   f = f.replace(/^(of:|oooc:|ooow:)?=/, '');
   return mapOutsideStrings(f, (part) =>
     part
+      .replace(/COM\.MICROSOFT\./gi, '').replace(/_xlpm\./g, '')
       .replace(/\[(\$?(?:'[^']+'|[^.\]:'\s]+)?)\.(\$?[A-Za-z]+\$?\d+)(?::(?:\$?(?:'[^']+'|[^.\]:'\s]+)?)?\.?(\$?[A-Za-z]+\$?\d+))?\]/g,
         (_m, sheet: string, a: string, b?: string) => {
           const sn = sheet.replace(/^\$/, '');
@@ -50,7 +51,10 @@ export function odfToExcel(f: string): string {
       .replace(/;/g, ','),
   );
 }
+// Funkcje nowsze niż ODF: LibreOffice rozpoznaje je w ODS tylko z prefiksem COM.MICROSOFT. (parametry LET/LAMBDA z _xlpm.)
+const ODF_MS_FN = /(?<![.\w])(XLOOKUP|XMATCH|FILTER|SORT|SORTBY|UNIQUE|SEQUENCE|RANDARRAY)\(/gi;
 export function excelToOdf(f: string): string {
+  f = mapOutsideStrings(xlLet(f), (p) => p.replace(/_xlfn\.(?:_xlws\.)?/g, 'COM.MICROSOFT.').replace(ODF_MS_FN, (_m, n: string) => `COM.MICROSOFT.${n.toUpperCase()}(`));
   const mapped = mapRefs(f, (sheet, c1, r1, c2, r2) => {
     const sp = sheet ? (/[^\p{L}\p{N}_]/u.test(sheet) ? `$'${sheet}'` : `$${sheet}`) : '';
     return `[${sp}.${c1}${r1}${c2 ? `:.${c2}${r2}` : ''}]`;
