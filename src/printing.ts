@@ -36,7 +36,7 @@ function setup(job: PrintJob, forPdf: boolean): () => void {
   if (!html) return () => {};
   const root = document.createElement('div'); root.id = 'print-root'; root.innerHTML = html;
   const st = document.createElement('style'); st.id = 'print-style';
-  st.textContent = `@page { ${css} } @media print { body > #app { display:none !important; } #print-root { display:block !important; } html,body { height:auto !important; overflow:visible !important; background:#fff !important; } }`;
+  st.textContent = `@page { ${css} } @media print { body > *:not(#print-root):not(#print-style) { display:none !important; } #print-root { display:block !important; } html,body { height:auto !important; overflow:visible !important; background:#fff !important; } }`;
   document.head.appendChild(st); document.body.appendChild(root);
   const clean = () => { root.remove(); st.remove(); window.removeEventListener('hashchange', clean); if (current === clean) current = null; };
   window.addEventListener('hashchange', clean);

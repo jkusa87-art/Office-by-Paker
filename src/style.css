@@ -68,7 +68,7 @@ button { font: inherit; cursor: pointer; }
 td.c.hasnote { position:relative; } td.c.hasnote::after { content:''; position:absolute; top:0; right:0; border-style:solid; border-width:0 8px 8px 0; border-color:transparent #e53e3e transparent transparent; }
 @media print {
   html, body, #app, .writer, .canvas { height:auto !important; overflow:visible !important; background:#fff !important; }
-  .topbar, .toolbar, .statusbar, .toast { display:none !important; }
+  .topbar, .toolbar, .statusbar, .toast, .modal-bg, .printdlg { display:none !important; }
   .canvas { padding:0 !important; } .sheet { box-shadow:none !important; width:auto !important; padding:0 !important; min-height:0 !important; zoom:1 !important; }
   @page { size:A4; margin:2.54cm; }
 }
