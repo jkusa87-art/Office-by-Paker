@@ -2,6 +2,7 @@ name: Release
 on:
   push:
     tags: ['v*']
+    branches: ['test-*']
   workflow_dispatch:
     inputs:
       tag:
@@ -51,6 +52,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: apk, path: Office-Android.apk }
       - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           files: Office-Android.apk
@@ -71,6 +73,7 @@ jobs:
           npm install
           npm run dist -- --publish never
       - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           files: desktop/dist/Office-Linux.AppImage
@@ -103,6 +106,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: windows-installer, path: Office-Windows.exe }
       - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           files: |
