@@ -26,6 +26,50 @@ i = s.index('</activity>')
 s = s[:i] + flt + '        ' + s[i:]
 open(p, 'w', encoding='utf-8').write(s)
 
+# drukowanie: WebView nie obsługuje window.print(), więc oddajemy widok systemowej usłudze drukowania
+java = 'android/app/src/main/java/io/github/jkusa87art/office'
+os.makedirs(java, exist_ok=True)
+open(f'{java}/MainActivity.java', 'w', encoding='utf-8').write('''package io.github.jkusa87art.office;
+
+import android.os.Bundle;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(PakerPrintPlugin.class);
+        super.onCreate(savedInstanceState);
+    }
+}
+''')
+open(f'{java}/PakerPrintPlugin.java', 'w', encoding='utf-8').write('''package io.github.jkusa87art.office;
+
+import android.content.Context;
+import android.print.PrintAttributes;
+import android.print.PrintManager;
+import android.webkit.WebView;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+@CapacitorPlugin(name = "PakerPrint")
+public class PakerPrintPlugin extends Plugin {
+    @PluginMethod
+    public void print(PluginCall call) {
+        String name = call.getString("name", "Dokument");
+        boolean landscape = Boolean.TRUE.equals(call.getBoolean("landscape", false));
+        getActivity().runOnUiThread(() -> {
+            WebView web = getBridge().getWebView();
+            PrintManager manager = (PrintManager) getActivity().getSystemService(Context.PRINT_SERVICE);
+            PrintAttributes.MediaSize size = landscape ? PrintAttributes.MediaSize.ISO_A4.asLandscape() : PrintAttributes.MediaSize.ISO_A4;
+            manager.print(name, web.createPrintDocumentAdapter(name), new PrintAttributes.Builder().setMediaSize(size).build());
+            call.resolve();
+        });
+    }
+}
+''')
+
 # podpis wydaniowy (gdy dostępny keystore z sekretów)
 ks = os.environ.get('KEYSTORE_PATH')
 if ks:

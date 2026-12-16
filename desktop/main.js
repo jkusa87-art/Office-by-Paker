@@ -1,6 +1,7 @@
 const { app, BrowserWindow, Menu, shell, ipcMain, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { execFile, spawn } = require('child_process');
 
 let win = null;
 const OK_URL = /^(https?:|mailto:)/i;
@@ -14,7 +15,7 @@ const readFile = (p) => ({ name: path.basename(p), data: new Uint8Array(fs.readF
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1280, height: 820, minWidth: 800, minHeight: 560, backgroundColor: '#edf2f7',
+    width: 1280, height: 820, minWidth: 800, minHeight: 560, backgroundColor: '#ffffff', // inny kolor okna trafia na marginesy wydruku i PDF
     title: 'Office by Paker', icon: path.join(__dirname, 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
@@ -41,6 +42,51 @@ function createWindow() {
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (OK_URL.test(url)) shell.openExternal(url); } });
 }
 
+const powershell = (command, env) => new Promise((res) => {
+  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-Command', command], { env: { ...process.env, ...env }, windowsHide: true, encoding: 'utf8', timeout: 20000 },
+    (err, out) => res({ ok: !err, out: String(out || '').trim() }));
+});
+async function defaultPrinter() {
+  if (process.platform === 'win32') return (await powershell("[Console]::OutputEncoding=[Text.Encoding]::UTF8; (Get-CimInstance Win32_Printer -Filter 'Default=TRUE').Name")).out;
+  return new Promise((res) => execFile('lpstat', ['-d'], (err, out) => res(err ? '' : String(out).split(':').slice(1).join(':').trim())));
+}
+
+const SHARE_URL = { messenger: 'https://www.messenger.com/', gmail: 'https://mail.google.com/mail/?view=cm&fs=1', mail: 'mailto:' };
+
+function registerPrintAndShare() {
+  ipcMain.handle('printers', async () => {
+    const list = (await win.webContents.getPrintersAsync()).map((p) => ({ name: p.name, displayName: p.displayName }));
+    const def = await defaultPrinter();
+    return { list, def: list.some((p) => p.name === def) ? def : (list[0]?.name ?? ''), props: process.platform === 'win32' };
+  });
+  // Okno „Preferencje drukowania” sterownika: ustawienia zapamiętuje system i obowiązują przy wydruku.
+  ipcMain.handle('printer-props', async (e, name) => {
+    if (process.platform !== 'win32' || !(await win.webContents.getPrintersAsync()).some((p) => p.name === name)) return false;
+    spawn('rundll32.exe', ['printui.dll,PrintUIEntry', '/e', '/n', name], { detached: true, stdio: 'ignore' }).unref();
+    return true;
+  });
+  // o === null: systemowe okno drukowania
+  ipcMain.handle('print', (e, o) => new Promise((res) => {
+    const options = o ? { ...o, silent: true } : { silent: false, printBackground: true };
+    if (o && !o.pageRanges) delete options.pageRanges;
+    try { win.webContents.print(options, (ok, reason) => res({ ok, reason: reason || '' })); } catch (err) { res({ ok: false, reason: err.message }); }
+  }));
+  ipcMain.handle('pdf', (e, o) => win.webContents.printToPDF({ printBackground: !o || o.printBackground !== false, preferCSSPageSize: true }));
+  // Windows nie pozwala dołączyć pliku z zewnątrz, więc kopiujemy go do schowka (Ctrl+V w rozmowie lub wiadomości).
+  ipcMain.handle('share', async (e, { name, data, target }) => {
+    const dir = path.join(app.getPath('temp'), 'Office by Paker');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, path.basename(String(name || 'plik')).replace(/[\\/:*?"<>|]+/g, '_'));
+    fs.writeFileSync(file, Buffer.from(data));
+    if (target === 'folder') { shell.showItemInFolder(file); return { copied: false }; }
+    const copied = process.platform === 'win32' && (await powershell('Set-Clipboard -LiteralPath $env:PAKER_FILE', { PAKER_FILE: file })).ok;
+    if (!copied) shell.showItemInFolder(file);
+    if (target === 'whatsapp') await shell.openExternal(app.getApplicationNameForProtocol('whatsapp://') ? 'whatsapp://' : 'https://web.whatsapp.com/');
+    else if (SHARE_URL[target]) await shell.openExternal(SHARE_URL[target]);
+    return { copied };
+  });
+}
+
 Menu.setApplicationMenu(null);
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
@@ -54,6 +100,7 @@ else {
     fs.writeFileSync(r.filePath, data);
     return true;
   });
+  registerPrintAndShare();
   app.on('second-instance', (e, argv) => {
     if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
     const f = fileFromArgs(argv);

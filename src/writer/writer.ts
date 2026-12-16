@@ -4,7 +4,9 @@ import { readMaybeEncrypted } from '../io/unlock';
 import { createExtensions } from './extensions';
 import { listChanges, resolveChanges, keepSelectionAsDeleted } from './track';
 import { esc } from '../io/util';
-import { toast, dialog, download, readAsDataUrl } from '../ui';
+import { toast, dialog, download, readAsDataUrl, isCapturing } from '../ui';
+import { printJob, type PrintJob } from '../printing';
+import { mountShare } from '../share';
 import { mountAiPanel } from '../ai/panel';
 import { openWizard } from './wizard';
 import { saveAsTemplate, openTemplates, toggleDictation, signatureDialog, isDictating } from './extras';
@@ -57,7 +59,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
           <button data-fmt="odt">Dokument OpenDocument (.odt)</button>
           <button data-fmt="html">Strona HTML (.html)</button>
           <button data-fmt="txt">Zwykły tekst (.txt)</button>
-          <hr><button data-fmt="print">Drukuj / zapisz jako PDF…</button>
+          <hr><button data-fmt="print">Drukuj… (także do PDF)</button>
         </div>
       </div>
       <input type="file" id="fileinput" hidden accept=".docx,.docm,.dotx,.odt,.txt,.md,.html,.htm">
@@ -210,10 +212,14 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     }
   }
 
+  function docJob(): PrintJob {
+    const w = pageW(page) * 10, h = pageH(page) * 10;
+    return { name: (title.value.trim() || 'Dokument').replace(/[\\/:*?"<>|]+/g, '_'), paper: { width: Math.min(w, h), height: Math.max(w, h) }, landscape: w > h };
+  }
+
   async function save(fmt: Fmt | 'print') {
     if (fmt === 'print') {
-      const bridge = (window as unknown as { paker?: { savePdf?: (n: string) => Promise<boolean> } }).paker;
-      if (bridge?.savePdf) await bridge.savePdf(`${(title.value.trim() || "Dokument").replace(/[\\/:*?"<>|]+/g, "_")}.pdf`); else window.print();
+      try { await printJob(docJob()); } catch (e) { toast(root, `Nie udało się drukować: ${(e as Error).message}`); }
       return;
     }
     const name = (title.value.trim() || 'Dokument').replace(/[\\/:*?"<>|]+/g, '_');
@@ -231,6 +237,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       } else {
         download(`${name}.txt`, editor.getText({ blockSeparator: '\n' }), 'text/plain');
       }
+      if (isCapturing()) return;
       lastFmt = fmt; dirty = false;
       $('saved').textContent = `Zapisano ${new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })}`;
     } catch (e) {
@@ -680,7 +687,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       item('Nowy', press('new')), item('Nowy z szablonu…', () => pickTemplate()), item('Otwórz…', press('open'), 'Ctrl+O'), item('Zapisz', () => void save(lastFmt), 'Ctrl+S'), '-',
       item('Zapisz jako Word (.docx)', () => void save('docx')), item('Zapisz jako OpenDocument (.odt)', () => void save('odt')),
       item('Zapisz jako stronę HTML', () => void save('html')), item('Zapisz jako tekst (.txt)', () => void save('txt')), '-',
-      item('Układ strony…', press('pagesetup')), item('Drukuj / zapisz jako PDF…', () => void save('print'), 'Ctrl+P'),
+      item('Układ strony…', press('pagesetup')), item('Drukuj…', () => void save('print'), 'Ctrl+P'), item('Udostępnij…', press('share')),
     ]],
     ['Edycja', [
       item('Cofnij', press('undo'), 'Ctrl+Z'), item('Ponów', press('redo'), 'Ctrl+Y'), '-',
@@ -775,8 +782,10 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
     if (e.key === 's') { e.preventDefault(); void save(lastFmt); }
     else if (e.key === 'o') { e.preventDefault(); fileInput.click(); }
+    else if (e.key === 'p') { e.preventDefault(); void save('print'); }
   };
   document.addEventListener('keydown', onKey);
+  mountShare(root, docJob);
   const beforeUnload = (e: BeforeUnloadEvent) => { if (dirty) e.preventDefault(); };
   window.addEventListener('beforeunload', beforeUnload);
   window.addEventListener('hashchange', () => {
@@ -944,7 +953,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   root.querySelector('#ai')!.addEventListener('click', () => ai.toggle());
   root.querySelector('#wizard')!.addEventListener('click', () => openWizard(root, editor));
   const dictate = () => toggleDictation(root, editor, (on) => { root.querySelector('#voice')?.classList.toggle('rec', on); }, {
-    save: () => (root.querySelector('#save') as HTMLElement | null)?.click(), print: () => window.print(), wizard: () => openWizard(root, editor),
+    save: () => (root.querySelector('#save') as HTMLElement | null)?.click(), print: () => void save('print'), wizard: () => openWizard(root, editor),
     find: () => find.open(false), signature: () => signatureDialog(root, editor),
   });
   root.querySelector('#voice')!.addEventListener('click', () => void dictate());

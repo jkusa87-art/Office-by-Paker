@@ -1,0 +1,68 @@
+// „Udostępnij”: WhatsApp, Messenger, e-mail… Na Androidzie systemowe okno udostępniania, na komputerze plik trafia do schowka.
+import { esc } from './io/util';
+import { captureDownload, isNative, shareNative, download } from './ui';
+import { desktop, pdfOf, type PrintJob } from './printing';
+
+const TARGETS: [string, string, string][] = [
+  ['whatsapp', '🟢 WhatsApp', 'https://web.whatsapp.com/'],
+  ['messenger', '🔵 Messenger', 'https://www.messenger.com/'],
+  ['gmail', '✉️ Gmail', 'https://mail.google.com/mail/?view=cm&fs=1'],
+  ['mail', '📧 Program pocztowy', 'mailto:'],
+];
+
+export function mountShare(root: HTMLElement, job: () => PrintJob) {
+  const save = root.querySelector('#save'); if (!save) return;
+  const b = document.createElement('button'); b.type = 'button'; b.className = 'btn'; b.id = 'share';
+  b.textContent = '📤 Udostępnij'; b.title = 'Wyślij plik przez WhatsApp, Messenger lub e-mail';
+  const wrap = save.parentElement!; wrap.parentElement!.insertBefore(b, wrap);
+  b.addEventListener('click', () => openShare(root, job));
+}
+
+function openShare(root: HTMLElement, job: () => PrintJob) {
+  const d = desktop(), native = isNative();
+  const formats = Array.from(root.querySelectorAll<HTMLButtonElement>('#savemenu button'))
+    .filter((x) => !/^(print|pdf)$/.test(x.dataset.fmt ?? '')).map((x) => [x.dataset.fmt!, x.textContent!]);
+  if (d) formats.splice(1, 0, ['pdf', 'PDF (.pdf)']);
+  document.querySelector('.sharedlg')?.remove();
+  const bg = document.createElement('div'); bg.className = 'modal-bg sharedlg';
+  bg.innerHTML = `<div class="modal wide"><h3>📤 Udostępnij plik</h3>
+    <label>Wyślij jako<select>${formats.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</select></label>
+    <div class="share-to">${native ? '<button type="button" class="btn primary" data-t="system">Wybierz aplikację (WhatsApp, Messenger, e-mail…)</button>'
+      : TARGETS.map(([id, l]) => `<button type="button" class="btn" data-t="${id}">${l}</button>`).join('') + (d ? '<button type="button" class="btn" data-t="folder">📁 Pokaż plik w folderze</button>' : '')}</div>
+    <p class="share-note">${native ? 'PDF: wybierz „Drukuj”, a w oknie systemowym „Zapisz jako PDF”.' : ''}</p>
+    <div class="row"><button type="button" class="btn" data-t="close">Zamknij</button></div></div>`;
+  document.body.appendChild(bg);
+  const sel = bg.querySelector('select')!, note = bg.querySelector<HTMLElement>('.share-note')!;
+  const close = () => { bg.remove(); window.removeEventListener('hashchange', close); };
+  window.addEventListener('hashchange', close);
+
+  const file = async (): Promise<{ name: string; blob: Blob }> => {
+    const fmt = sel.value;
+    if (fmt === 'pdf') { const j = job(); return { name: `${j.name}.pdf`, blob: new Blob([(await pdfOf(j)) as BlobPart], { type: 'application/pdf' }) }; }
+    return captureDownload(() => root.querySelector<HTMLButtonElement>(`#savemenu button[data-fmt="${fmt}"]`)!.click());
+  };
+  bg.addEventListener('click', async (e) => {
+    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-t]')?.dataset.t;
+    if (e.target === bg || t === 'close') { close(); return; }
+    if (!t) return;
+    note.textContent = 'Przygotowuję plik…';
+    try {
+      const { name, blob } = await file();
+      if (native) { await shareNative(name, blob); close(); return; }
+      if (d) {
+        const r = await d.share({ name, data: new Uint8Array(await blob.arrayBuffer()), target: t });
+        note.textContent = t === 'folder' ? 'Plik jest zaznaczony w folderze. Możesz go przeciągnąć do dowolnej aplikacji.'
+          : r.copied ? `„${name}” jest skopiowany. W otwartym oknie wybierz rozmowę lub napisz wiadomość i naciśnij Ctrl+V.`
+            : `Otworzyłem też folder z plikiem „${name}”. Przeciągnij go do wiadomości.`;
+        return;
+      }
+      const f = new File([blob], name, { type: blob.type });
+      if (navigator.canShare?.({ files: [f] })) { await navigator.share({ files: [f], title: name }); close(); return; }
+      download(name, blob, blob.type);
+      window.open(TARGETS.find((x) => x[0] === t)![2], '_blank', 'noopener');
+      note.textContent = `Pobrałem „${name}”. Dołącz go w otwartym oknie (przeciągnij z folderu Pobrane).`;
+    } catch (err) {
+      if ((err as Error).name !== 'AbortError') note.textContent = `Nie udało się udostępnić: ${(err as Error).message}`;
+    }
+  });
+}

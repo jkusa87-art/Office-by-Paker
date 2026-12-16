@@ -29,9 +29,31 @@ export function dialog(root: HTMLElement, title: string, fields: { label: string
 
 export const isNative = () => !!(window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.();
 
+type Saved = { name: string; blob: Blob };
+let sink: ((f: Saved) => void) | null = null;
+/** Czy trwa przygotowywanie pliku do udostępnienia (wtedy nie oznaczamy go jako zapisanego). */
+export const isCapturing = () => !!sink;
+/** Uruchamia zwykły zapis, ale zamiast pobierać oddaje gotowy plik. */
+export function captureDownload(trigger: () => void): Promise<Saved> {
+  return new Promise((res, rej) => {
+    const t = setTimeout(() => { sink = null; rej(new Error('Nie udało się przygotować pliku.')); }, 30000);
+    sink = (f) => { clearTimeout(t); queueMicrotask(() => { sink = null; }); res(f); };
+    trigger();
+  });
+}
+
+/** Systemowe okno udostępniania w aplikacji na Androidzie. */
+export async function shareNative(name: string, blob: Blob) {
+  const [{ Filesystem, Directory }, { Share }] = await Promise.all([import('@capacitor/filesystem'), import('@capacitor/share')]);
+  const data = (await readAsDataUrl(blob)).split(',')[1] ?? '';
+  const r = await Filesystem.writeFile({ path: name, data, directory: Directory.Cache });
+  try { await Share.share({ title: name, url: r.uri, dialogTitle: 'Udostępnij plik' }); } catch { /* użytkownik zamknął okno */ }
+}
+
 /** Zapis pliku: w przeglądarce/Electronie pobieranie, w aplikacji na Androidzie – do folderu Documents/Office by Paker w telefonie. */
 export function download(name: string, data: BlobPart, mime: string) {
   const blob = new Blob([data], { type: mime });
+  if (sink) { sink({ name, blob }); return; }
   if (isNative()) { void nativeSave(name, blob); return; }
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -41,20 +63,15 @@ export function download(name: string, data: BlobPart, mime: string) {
 }
 
 async function nativeSave(name: string, blob: Blob) {
-  const [{ Filesystem, Directory }, { Share }] = await Promise.all([import('@capacitor/filesystem'), import('@capacitor/share')]);
+  const { Filesystem, Directory } = await import('@capacitor/filesystem');
   const b64 = (await readAsDataUrl(blob)).split(',')[1] ?? '';
-  const share = async () => {
-    try {
-      const r = await Filesystem.writeFile({ path: name, data: b64, directory: Directory.Cache });
-      await Share.share({ title: name, url: r.uri, dialogTitle: 'Wyślij plik' });
-    } catch { /* użytkownik zamknął okno udostępniania */ }
-  };
+  const share = () => void shareNative(name, blob);
   try {
     await Filesystem.writeFile({ path: `Office by Paker/${name}`, data: b64, directory: Directory.Documents, recursive: true });
     savedBar(`Zapisano w telefonie: Documents/Office by Paker/${name}`, share);
   } catch {
     savedBar('Nie udało się zapisać w folderze Documents. Zapisz przez „Udostępnij”.', share);
-    await share();
+    share();
   }
 }
 
@@ -73,23 +90,3 @@ export const readAsDataUrl = (f: Blob) => new Promise<string>((res, rej) => {
   r.onerror = () => rej(r.error);
   r.readAsDataURL(f);
 });
-
-/**
- * Drukuje / zapisuje do PDF dowolną zawartość HTML (jako osobny „arkusz druku”), z własnym rozmiarem strony.
- * W aplikacji desktopowej zapisuje PDF bezpośrednio (okno „Zapisz jako”), w przeglądarce otwiera okno drukowania.
- */
-export async function printHtml(html: string, pageCss: string, fileName = 'dokument.pdf') {
-  const root = document.createElement('div');
-  root.id = 'print-root';
-  root.innerHTML = html;
-  const st = document.createElement('style');
-  st.id = 'print-style';
-  st.textContent = `@page { ${pageCss} } @media print { body > #app { display:none !important; } #print-root { display:block !important; } html,body { height:auto !important; overflow:visible !important; background:#fff !important; } }`;
-  document.head.appendChild(st);
-  document.body.appendChild(root);
-  try {
-    const bridge = (window as unknown as { paker?: { savePdf?: (name: string) => Promise<boolean> } }).paker;
-    if (bridge?.savePdf) await bridge.savePdf(fileName);
-    else { window.print(); await new Promise((r) => setTimeout(r, 300)); }
-  } finally { root.remove(); st.remove(); }
-}

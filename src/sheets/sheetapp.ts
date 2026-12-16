@@ -12,7 +12,9 @@ import { openTableWizard, type TableSpec } from './wizard';
 import { createVoice, toNum } from '../voicecmd';
 import { PIVOT_LABEL, PivotFn, buildPivot } from './pivot';
 import { Sparkline, sparkSvg, ColorScale, scaleColor, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt } from './rules';
-import { dialog, download, printHtml, toast } from '../ui';
+import { dialog, download, toast, isCapturing } from '../ui';
+import { printJob, type PrintJob } from '../printing';
+import { mountShare } from '../share';
 import { mountAiPanel } from '../ai/panel';
 import { ChartDef, ChartType, chartSvg, readChartData } from './chart';
 import { mountFindBar, makeRegex, expandRepl, type FindOpts } from '../findbar';
@@ -47,7 +49,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
           <button data-fmt="xlsx">Skoroszyt Excel (.xlsx)</button>
           <button data-fmt="ods">Arkusz OpenDocument (.ods)</button>
           <button data-fmt="csv">Tekst CSV (.csv) – bieżący arkusz</button>
-          <hr><button data-fmt="pdf">Drukuj / zapisz jako PDF…</button>
+          <hr><button data-fmt="pdf">Drukuj… (także do PDF)</button>
         </div>
       </div>
       <input type="file" id="mergeinput" hidden multiple accept=".xlsx,.xlsm,.ods,.csv,.tsv,.txt">
@@ -1378,7 +1380,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       toast(root, `Scalono ${parts.length} plików w nowym arkuszu „${nm}”. Pierwsza kolumna wskazuje plik źródłowy.`);
     } catch (e) { toast(root, `Nie udało się scalić: ${(e as Error).message}`); }
   }
-  async function printSheets() {
+  function sheetsJob(): PrintJob {
     const parts = wb.sheets.map((sh, i) => {
       const u = usedRange(sh);
       if (!u.rows || !u.cols) return '';
@@ -1406,15 +1408,16 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       }
       return h;
     }).filter(Boolean);
-    await printHtml(parts.join(''), 'size:A4 landscape; margin:12mm', `${baseName()}.pdf`);
+    return { name: baseName(), paper: { width: 210, height: 297 }, landscape: true, html: parts.join(''), css: 'size:A4 landscape; margin:12mm' };
   }
   async function save(fmt: Fmt) {
-    if (fmt === 'pdf') { await printSheets(); return; }
+    if (fmt === 'pdf') { try { await printJob(sheetsJob()); } catch (e) { toast(root, `Nie udało się drukować: ${(e as Error).message}`); } return; }
     try {
       if (fmt === 'xlsx') { const { exportXlsx } = await import('./xlsx'); download(`${baseName()}.xlsx`, (await exportXlsx(wb)) as BlobPart, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); }
       else if (fmt === 'ods') { const { exportOds } = await import('./ods'); download(`${baseName()}.ods`, (await exportOds(wb)) as BlobPart, 'application/vnd.oasis.opendocument.spreadsheet'); }
       else { const { exportCsv } = await import('./csv'); download(`${baseName()}.csv`, exportCsv(wb, si), 'text/csv;charset=utf-8'); }
       if (fmt !== 'xlsx' && wb.sheets.some((s) => s.foreign?.length)) toast(root, 'Uwaga: nieobsługiwane wykresy i kształty zapisują się tylko w XLSX.');
+      if (isCapturing()) return;
       lastFmt = fmt; dirty = false;
       $('saved').textContent = `Zapisano ${new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })}`;
     } catch (e) { toast(root, `Błąd zapisu: ${(e as Error).message}`); }
@@ -1427,7 +1430,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     ['Plik', [
       item('Nowy', press('new')), item('Otwórz…', press('open'), 'Ctrl+O'), item('Scal pliki…', press('mergefiles')), '-',
       item('Zapisz', () => void save(lastFmt), 'Ctrl+S'), item('Zapisz jako Excel (.xlsx)', () => void save('xlsx')), item('Zapisz jako OpenDocument (.ods)', () => void save('ods')), item('Zapisz arkusz jako CSV', () => void save('csv')), '-',
-      item('Drukuj / zapisz jako PDF…', () => void save('pdf'), 'Ctrl+P'),
+      item('Drukuj…', () => void save('pdf'), 'Ctrl+P'), item('Udostępnij…', press('share')),
     ]],
     ['Edycja', [
       item('Cofnij', press('undo'), 'Ctrl+Z'), item('Ponów', press('redo'), 'Ctrl+Y'), '-',
@@ -1477,6 +1480,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     try { localStorage.removeItem(DRAFT_KEY); } catch { /* */ }
     renderTabs(); render();
   });
+  mountShare(root, sheetsJob);
   const menu = $('savemenu');
   $('save').addEventListener('click', (e) => { e.stopPropagation(); menu.classList.toggle('open'); });
   const closeMenu = () => menu.classList.remove('open');
