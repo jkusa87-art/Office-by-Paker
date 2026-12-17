@@ -454,3 +454,7 @@ body:has(.m-sheet-bg) .imgbox { display:none; }
 @media (max-width: 700px) { .menubar .menusearch { width:130px; } }
 .writer .toolbar #style { width:96px; } .writer .toolbar #font { width:112px; } .writer .toolbar #lh { width:62px; } .writer .toolbar #size { width:54px; }
 .writer .toolbar #fsdown, .writer .toolbar #fsup { min-width:26px; padding:0 4px; font-size:13px; }
+
+.launcher header{position:relative}
+.langsel{position:absolute;top:0;right:0;border:1px solid #c9ced6;background:#fff;color:inherit;font:inherit;font-size:14px;padding:6px 10px;border-radius:99px;cursor:pointer;max-width:170px}
+@media(prefers-color-scheme:dark){.langsel{background:#1f2430;border-color:#3a4150}}

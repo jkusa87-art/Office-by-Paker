@@ -29,6 +29,7 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
     <header>
       <h1>Office by Paker</h1>
       <p>Pakiet biurowy zgodny z Microsoft Office i LibreOffice</p>
+      <select id="lang" class="langsel" aria-label="Language" data-notr></select>
     </header>
     <div class="tiles">
       ${APPS.map((a) => `
@@ -50,6 +51,7 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
     <input type="file" id="fileinput" hidden accept=".docx,.docm,.dotx,.odt,.txt,.html,.htm,.md,.xlsx,.xlsm,.xltx,.ods,.csv,.pptx,.pptm,.potx,.ppsx,.odp">
   </div>`;
 
+  (window as unknown as { PakerI18n?: { initSelect: (e: Element | null) => void } }).PakerI18n?.initSelect(root.querySelector('#lang'));
   const msg = root.querySelector<HTMLElement>('#msg')!;
   const input = root.querySelector<HTMLInputElement>('#fileinput')!;
   const handle = (file: File) => {
