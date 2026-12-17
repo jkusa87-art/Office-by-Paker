@@ -7,7 +7,7 @@ on:
     inputs:
       tag:
         description: 'Tag wydania, do którego dołączyć pliki'
-        default: 'v0.65.4'
+        default: 'v0.65.5'
 permissions:
   contents: write
 jobs:
