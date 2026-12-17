@@ -458,3 +458,14 @@ body:has(.m-sheet-bg) .imgbox { display:none; }
 .launcher header{position:relative}
 .langsel{position:absolute;top:0;right:0;border:1px solid #c9ced6;background:#fff;color:inherit;font:inherit;font-size:14px;padding:6px 10px;border-radius:99px;cursor:pointer;max-width:170px}
 @media(prefers-color-scheme:dark){.langsel{background:#1f2430;border-color:#3a4150}}
+
+/* Motyw ciemny: odwrócenie barw interfejsu; dokument, arkusz, slajdy i obrazy zostają w oryginalnych kolorach */
+html[data-theme="dark"]{filter:invert(1) hue-rotate(180deg);background:#fff;color-scheme:light !important}
+html[data-theme="dark"] img,html[data-theme="dark"] canvas,html[data-theme="dark"] video,
+html[data-theme="dark"] #sheet,html[data-theme="dark"] table.grid,html[data-theme="dark"] .stage,html[data-theme="dark"] .thumbstage{filter:invert(1) hue-rotate(180deg)}
+#paker-theme{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;padding:0;margin-left:8px;flex:none;border:0;border-radius:8px;background:transparent;color:inherit;opacity:.8;cursor:pointer}
+#paker-theme:hover{opacity:1;background:rgba(127,127,127,.18)}
+#paker-theme:focus-visible{outline:2px solid #3b9eff;outline-offset:1px}
+#paker-theme.floating{position:fixed;top:8px;right:8px;z-index:30}
+@media print{#paker-theme{display:none}}
+#paker-theme.floating{top:auto;right:auto;left:8px;bottom:84px}
