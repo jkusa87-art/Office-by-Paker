@@ -140,10 +140,40 @@ export function expandToc(json: PMNode): PMNode {
       { type: 'paragraph', content: [{ type: 'text', text: 'Spis ilustracji', marks: [{ type: 'bold' }] }] },
       ...caps.map((t) => ({ type: 'paragraph', content: [{ type: 'text', text: t }] } as PMNode)),
     ];
+    if (n.type === 'taskList') return tasks(n, 0);
     if (!n.content) return [n];
     return [{ ...n, content: n.content.flatMap(fix) }];
   };
+  // lista zadań (pola wyboru) → akapity z ☐ / ☑ (Word i LibreOffice nie mają takiej listy)
+  const tasks = (n: PMNode, lvl: number): PMNode[] => (n.content ?? []).flatMap((it) => (it.content ?? []).flatMap((c, i): PMNode[] => {
+    if (c.type === 'taskList') return tasks(c, lvl + 1);
+    if (c.type !== 'paragraph') return fix(c);
+    const box: PMNode = { type: 'text', text: i === 0 ? (it.attrs?.checked ? '☑ ' : '☐ ') : '' };
+    return [{ ...c, attrs: { ...c.attrs, indentLeft: lvl ? Math.round(lvl * 63) / 100 : c.attrs?.indentLeft ?? null }, content: [box, ...(c.content ?? [])].filter((x) => x.type !== 'text' || x.text) }];
+  }));
   return fix(json)[0];
+}
+
+/** Akapity zaczynające się od ☐ / ☑ (np. z pliku DOCX/ODT) zamienia z powrotem na listę zadań. */
+export function tasksFromHtml(html: string): string {
+  if (!/[☐☑]/.test(html) || typeof DOMParser === 'undefined') return html;
+  const d = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
+  const isTask = (el: Element | null): el is HTMLElement => !!el && el.tagName === 'P' && /^[☐☑]\s/.test(el.textContent ?? '');
+  for (const p of Array.from(d.body.querySelectorAll('p'))) {
+    if (p.closest('li') || !isTask(p) || isTask(p.previousElementSibling)) continue;
+    const ul = d.createElement('ul'); ul.setAttribute('data-type', 'taskList');
+    p.before(ul);
+    let cur: Element | null = p;
+    while (isTask(cur)) {
+      const next: Element | null = cur.nextElementSibling;
+      const li = d.createElement('li'); li.setAttribute('data-type', 'taskItem'); li.setAttribute('data-checked', String((cur.textContent ?? '').startsWith('☑')));
+      // usuń znak pola z pierwszego węzła tekstowego
+      const w = d.createTreeWalker(cur, NodeFilter.SHOW_TEXT); const t = w.nextNode() as Text | null;
+      if (t) t.data = t.data.replace(/^\s*[☐☑]\s?/, '');
+      li.appendChild(cur); ul.appendChild(li); cur = next;
+    }
+  }
+  return d.body.innerHTML;
 }
 
 /** Pierwszy i ostatni element każdej zakładki (mogą leżeć w różnych akapitach). */

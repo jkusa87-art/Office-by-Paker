@@ -1,0 +1,334 @@
+// Codzienne funkcje edytora, jak w LibreOffice Writer i Dokumentach Google:
+// tabulator, przenoszenie akapitów, skróty wyrównania, znaki niedrukowane, kopiowanie formatowania,
+// wielkość liter, zmiana rozmiaru czcionki krokami, konspekt dokumentu i linijka z wcięciami.
+import { Extension, type Editor } from '@tiptap/core';
+import { Plugin, PluginKey, TextSelection, type EditorState } from '@tiptap/pm/state';
+import { Decoration, DecorationSet } from '@tiptap/pm/view';
+import type { Mark, Node as PMNode } from '@tiptap/pm/model';
+import { changeIndent, currentPara, setPara } from './paragraph';
+import { PARA_KEYS } from '../io/para';
+import { esc } from '../io/util';
+
+// ---------- tabulator i skróty
+const marksKey = new PluginKey<{ on: boolean; deco: DecorationSet }>('formattingMarks');
+
+function markDecos(doc: PMNode): DecorationSet {
+  const out: Decoration[] = [];
+  doc.descendants((n, pos) => {
+    if (n.isText) {
+      const t = n.text ?? '';
+      for (let i = 0; i < t.length; i++) {
+        const c = t[i];
+        if (c === ' ') out.push(Decoration.inline(pos + i, pos + i + 1, { class: 'fm-sp' }));
+        else if (c === '\t') out.push(Decoration.inline(pos + i, pos + i + 1, { class: 'fm-tab' }));
+        else if (c === '\u00a0') out.push(Decoration.inline(pos + i, pos + i + 1, { class: 'fm-nb' }));
+      }
+    } else if (n.type.name === 'hardBreak') out.push(Decoration.widget(pos, () => Object.assign(document.createElement('span'), { className: 'fm-br', textContent: '↵' }), { side: -1 }));
+    return true;
+  });
+  return DecorationSet.create(doc, out);
+}
+
+/** Przenosi akapit (lub punkt listy) z zaznaczeniem o jedno miejsce w górę lub w dół. */
+export function moveBlock(editor: Editor, dir: -1 | 1): boolean {
+  return editor.commands.command(({ state, tr, dispatch }) => {
+    const { $from, $to } = state.selection;
+    let d = $from.depth;
+    while (d > 0 && !$from.node(d).isTextblock) d--;
+    if (d === 0) return false;
+    if (d > 1 && /^(listItem|taskItem)$/.test($from.node(d - 1).type.name)) d--; // cały punkt listy
+    const parent = $from.node(d - 1);
+    const sameParent = $to.depth >= d && $to.node(d - 1) === parent;
+    const i0 = $from.index(d - 1), i1 = sameParent ? $to.index(d - 1) : i0;
+    const start = $from.before(d);
+    let end = start; for (let i = i0; i <= i1; i++) end += parent.child(i).nodeSize;
+    if (dir < 0) {
+      if (i0 === 0) return false;
+      const nb = parent.child(i0 - 1);
+      if (dispatch) { tr.delete(start - nb.nodeSize, start); tr.insert(end - nb.nodeSize, nb); tr.scrollIntoView(); }
+    } else {
+      if (i1 >= parent.childCount - 1) return false;
+      const nb = parent.child(i1 + 1);
+      if (dispatch) {
+        const sel = state.selection;
+        tr.delete(end, end + nb.nodeSize); tr.insert(start, nb);
+        tr.setSelection(TextSelection.create(tr.doc, sel.from + nb.nodeSize, sel.to + nb.nodeSize)); tr.scrollIntoView();
+      }
+    }
+    return true;
+  });
+}
+
+export const Everyday = Extension.create({
+  name: 'everyday',
+  priority: 50, // listy i tabele obsługują Tab pierwsze
+  addStorage() { return { marks: false }; },
+  addKeyboardShortcuts() {
+    const ed = this.editor;
+    return {
+      Tab: () => {
+        if (ed.isActive('table') || ed.isActive('listItem') || ed.isActive('taskItem')) return false;
+        return ed.commands.command(({ tr, dispatch }) => { if (dispatch) tr.insertText('\t').scrollIntoView(); return true; });
+      },
+      'Shift-Tab': () => {
+        if (ed.isActive('table') || ed.isActive('listItem') || ed.isActive('taskItem')) return false;
+        const { $from, empty } = ed.state.selection;
+        if (empty && $from.parent.textBetween(Math.max(0, $from.parentOffset - 1), $from.parentOffset) === '\t') {
+          return ed.commands.command(({ tr }) => { tr.delete($from.pos - 1, $from.pos); return true; });
+        }
+        changeIndent(ed, -1);
+        return true; // nie wychodzimy kursorem z dokumentu
+      },
+      'Alt-Shift-ArrowUp': () => moveBlock(ed, -1), 'Alt-Shift-ArrowDown': () => moveBlock(ed, 1),
+      'Ctrl-Alt-ArrowUp': () => moveBlock(ed, -1), 'Ctrl-Alt-ArrowDown': () => moveBlock(ed, 1),
+      'Mod-Shift-Space': () => ed.commands.insertContent({ type: 'text', text: '\u00a0' }),
+      'Mod-F10': () => { toggleFormattingMarks(ed); return true; },
+    };
+  },
+  addProseMirrorPlugins() {
+    return [new Plugin({
+      key: marksKey,
+      state: {
+        init: () => ({ on: false, deco: DecorationSet.empty }),
+        apply(tr, v, _old, state: EditorState) {
+          const m = tr.getMeta(marksKey) as boolean | undefined;
+          const on = m ?? v.on;
+          if (!on) return { on, deco: DecorationSet.empty };
+          if (m !== undefined || tr.docChanged) return { on, deco: markDecos(state.doc) };
+          return v;
+        },
+      },
+      props: {
+        decorations: (s) => marksKey.getState(s)?.deco,
+        attributes: (s): Record<string, string> => (marksKey.getState(s)?.on ? { 'data-marks': '1' } : {}),
+      },
+    })];
+  },
+});
+
+/** Ctrl+L/E/R/J jak w LibreOffice i Wordzie (przed skrótem Ctrl+E „kod” z zestawu startowego). */
+export const AlignKeys = Extension.create({
+  name: 'alignKeys',
+  priority: 1000,
+  addKeyboardShortcuts() {
+    const align = (a: string) => () => this.editor.commands.setTextAlign(a);
+    return { 'Mod-l': align('left'), 'Mod-e': align('center'), 'Mod-r': align('right'), 'Mod-j': align('justify') };
+  },
+});
+
+export const marksShown = (ed: Editor) => !!marksKey.getState(ed.state)?.on;
+export function toggleFormattingMarks(ed: Editor) {
+  ed.view.dispatch(ed.state.tr.setMeta(marksKey, !marksShown(ed)));
+}
+
+// ---------- wielkość liter
+export type CaseMode = 'upper' | 'lower' | 'title' | 'sentence' | 'toggle';
+export function convertCase(s: string, mode: CaseMode): string {
+  switch (mode) {
+    case 'upper': return s.toLocaleUpperCase('pl');
+    case 'lower': return s.toLocaleLowerCase('pl');
+    case 'toggle': return [...s].map((c) => (c === c.toLocaleUpperCase('pl') ? c.toLocaleLowerCase('pl') : c.toLocaleUpperCase('pl'))).join('');
+    case 'title': return s.toLocaleLowerCase('pl').replace(/(^|[\s\-–—("„'/])(\p{L})/gu, (_m, a: string, b: string) => a + b.toLocaleUpperCase('pl'));
+    case 'sentence': return s.toLocaleLowerCase('pl').replace(/(^\s*|[.!?…]\s+)(\p{L})/gu, (_m, a: string, b: string) => a + b.toLocaleUpperCase('pl'));
+  }
+}
+
+/** Zmienia wielkość liter w zaznaczeniu (bez zaznaczenia – w bieżącym słowie), zachowując formatowanie. */
+export function changeCase(editor: Editor, mode: CaseMode): boolean {
+  let { from, to, empty } = editor.state.selection;
+  if (empty) { const w = wordAt(editor.state, from); if (!w) return false; ({ from, to } = w); }
+  return editor.commands.command(({ state, tr }) => {
+    const segs: { pos: number; text: string; marks: readonly Mark[] }[] = [];
+    state.doc.nodesBetween(from, to, (n, pos) => {
+      if (!n.isText) return true;
+      const a = Math.max(from, pos), b = Math.min(to, pos + n.nodeSize);
+      if (b > a) segs.push({ pos: a, text: n.text!.slice(a - pos, b - pos), marks: n.marks });
+      return false;
+    });
+    // całość naraz (Tytułowe i Zdania potrzebują sąsiedztwa), a gdy zmienia się długość – kawałkami
+    const all = segs.map((s) => s.text).join('');
+    const conv = convertCase(all, mode);
+    let k = 0;
+    const parts = conv.length === all.length ? segs.map((s) => { const p = conv.slice(k, k + s.text.length); k += s.text.length; return p; }) : segs.map((s) => convertCase(s.text, mode));
+    for (let i = segs.length - 1; i >= 0; i--) {
+      const s = segs[i]!, p = parts[i]!;
+      if (p !== s.text) tr.replaceWith(s.pos, s.pos + s.text.length, state.schema.text(p, s.marks));
+    }
+    if (!empty) tr.setSelection(TextSelection.create(tr.doc, from, tr.mapping.map(to)));
+    return true;
+  });
+}
+
+function wordAt(state: EditorState, pos: number): { from: number; to: number } | null {
+  const $p = state.doc.resolve(pos);
+  const text = $p.parent.textContent, off = $p.parentOffset;
+  if (!$p.parent.isTextblock) return null;
+  let a = off, b = off;
+  while (a > 0 && /[\p{L}\p{N}_'-]/u.test(text[a - 1]!)) a--;
+  while (b < text.length && /[\p{L}\p{N}_'-]/u.test(text[b]!)) b++;
+  if (a === b) return null;
+  // textContent liczy węzły nietekstowe jako 0 znaków – dla zwykłych akapitów to zgodne z pozycjami
+  return { from: $p.start() + a, to: $p.start() + b };
+}
+
+// ---------- rozmiar czcionki krokami (Ctrl+Shift+> / Ctrl+Shift+<)
+const STEPS = [6, 7, 8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 32, 36, 40, 48, 54, 60, 66, 72, 80, 96];
+export function stepFontSize(editor: Editor, dir: 1 | -1, current: number) {
+  const next = dir > 0 ? STEPS.find((s) => s > current + 0.01) ?? Math.min(400, current + 10) : [...STEPS].reverse().find((s) => s < current - 0.01) ?? Math.max(1, current - 1);
+  editor.chain().focus().setFontSize(`${next}pt`).run();
+}
+
+// ---------- kopiowanie formatowania (pędzel)
+const FORMAT_MARKS = ['bold', 'italic', 'underline', 'strike', 'superscript', 'subscript', 'textStyle', 'highlight', 'code'];
+export function mountFormatPainter(editor: Editor, btn: HTMLElement, onState: (on: boolean) => void) {
+  let saved: { marks: Mark[]; para: Record<string, unknown> } | null = null, sticky = false;
+  const dom = editor.view.dom as HTMLElement;
+  const off = () => { saved = null; sticky = false; btn.classList.remove('active'); dom.classList.remove('painting'); onState(false); };
+  const start = (keep: boolean) => {
+    const { $from } = editor.state.selection;
+    const marks = (editor.state.storedMarks ?? ($from.parentOffset > 0 || $from.parent.content.size === 0 ? $from.marks() : $from.nodeAfter?.marks ?? $from.marks())).filter((m) => FORMAT_MARKS.includes(m.type.name));
+    const para: Record<string, unknown> = { textAlign: $from.parent.attrs.textAlign ?? null };
+    for (const k of PARA_KEYS) para[k] = $from.parent.attrs[k] ?? null;
+    saved = { marks: [...marks], para }; sticky = keep;
+    btn.classList.add('active'); dom.classList.add('painting'); onState(true);
+  };
+  const apply = () => {
+    if (!saved) return;
+    let { from, to, empty } = editor.state.selection;
+    if (empty) { const w = wordAt(editor.state, from); if (w) ({ from, to } = w); }
+    const s = saved;
+    editor.commands.command(({ state, tr }) => {
+      if (to > from) {
+        for (const name of FORMAT_MARKS) { const t = state.schema.marks[name]; if (t) tr.removeMark(from, to, t); }
+        for (const m of s.marks) tr.addMark(from, to, m);
+      }
+      state.doc.nodesBetween(from, Math.max(from, to), (n, pos) => {
+        if (n.type.name !== 'paragraph' && n.type.name !== 'heading') return true;
+        tr.setNodeMarkup(pos, undefined, { ...n.attrs, ...s.para });
+        return false;
+      });
+      return true;
+    });
+    if (!sticky) off();
+  };
+  btn.addEventListener('click', () => { if (saved) off(); else start(false); editor.view.focus(); });
+  btn.addEventListener('dblclick', () => { start(true); editor.view.focus(); });
+  dom.addEventListener('mouseup', () => { if (saved) setTimeout(apply, 0); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && saved) off(); });
+  return { active: () => !!saved, toggle: () => (saved ? off() : start(false)) };
+}
+
+// ---------- konspekt dokumentu (lista nagłówków z boku, jak w Dokumentach Google)
+export function mountOutline(editor: Editor, host: HTMLElement, onClose: () => void) {
+  const box = document.createElement('aside');
+  box.className = 'outline'; box.hidden = true;
+  host.appendChild(box);
+  let timer = 0;
+  const render = () => {
+    if (box.hidden) return;
+    const items: string[] = [];
+    const cur = editor.state.selection.from;
+    let curIdx = -1;
+    editor.state.doc.descendants((n, pos) => {
+      const isHead = n.type.name === 'heading' || (n.type.name === 'paragraph' && (n.attrs.pstyle === 'title' || n.attrs.pstyle === 'subtitle'));
+      if (!isHead) return n.type.name !== 'paragraph';
+      const t = n.textContent.trim(); if (!t) return false;
+      const lvl = n.type.name === 'heading' ? Number(n.attrs.level) : n.attrs.pstyle === 'title' ? 0 : 1;
+      if (pos <= cur) curIdx = items.length;
+      items.push(`<button type="button" data-pos="${pos + 1}" style="padding-left:${6 + lvl * 12}px" class="${n.type.name === 'heading' ? 'h' : 't'}${lvl}">${esc(t)}</button>`);
+      return false;
+    });
+    box.innerHTML = `<div class="ol-head"><b>Konspekt</b><button type="button" class="ol-x" title="Zamknij">✕</button></div>`
+      + (items.length ? items.map((h, i) => (i === curIdx ? h.replace('class="', 'class="cur ') : h)).join('') : '<p class="ol-empty">Nagłówki dodane do dokumentu pojawią się tutaj.</p>');
+  };
+  const later = () => { clearTimeout(timer); timer = window.setTimeout(render, 250); };
+  editor.on('update', later); editor.on('selectionUpdate', later);
+  box.addEventListener('mousedown', (e) => e.preventDefault());
+  box.addEventListener('click', (e) => {
+    const t = e.target as HTMLElement;
+    if (t.closest('.ol-x')) { onClose(); return; }
+    const b = t.closest<HTMLElement>('[data-pos]'); if (!b) return;
+    const pos = Number(b.dataset.pos);
+    editor.chain().focus().setTextSelection(pos).run();
+    const el = editor.view.domAtPos(pos).node as HTMLElement;
+    (el.nodeType === 1 ? el : el.parentElement)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  });
+  return { set(on: boolean) { box.hidden = !on; render(); }, get shown() { return !box.hidden; } };
+}
+
+// ---------- linijka z wcięciami (przeciąganie znaczników jak w LibreOffice i Dokumentach Google)
+export interface RulerPage { width: number; ml: number; mr: number; mt: number; cm: number }
+export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => RulerPage) {
+  const r = document.createElement('div');
+  r.className = 'ruler'; r.setAttribute('aria-hidden', 'true');
+  r.innerHTML = '<div class="r-band"></div><div class="r-ticks"></div><span class="r-mk r-first" title="Wcięcie pierwszego wiersza"></span><span class="r-mk r-left" title="Wcięcie z lewej"></span><span class="r-mk r-right" title="Wcięcie z prawej"></span><span class="r-tip" hidden></span>';
+  sheet.prepend(r);
+  const $ = (c: string) => r.querySelector<HTMLElement>(c)!;
+  const layout = () => {
+    const p = page();
+    r.style.margin = `-${p.mt}px -${p.mr}px ${Math.max(0, p.mt - 22)}px -${p.ml}px`;
+    const band = $('.r-band'); band.style.left = p.ml + 'px'; band.style.right = p.mr + 'px';
+    let h = '';
+    const n = Math.floor((p.width - p.ml) / p.cm);
+    for (let i = -Math.floor(p.ml / p.cm); i <= n; i++) {
+      const x = p.ml + i * p.cm;
+      h += `<i style="left:${x}px" class="${i === 0 ? 'z' : ''}">${i !== 0 ? Math.abs(i) : ''}</i>`;
+      if (x + p.cm / 2 < p.width) h += `<i class="h" style="left:${x + p.cm / 2}px"></i>`;
+    }
+    $('.r-ticks').innerHTML = h;
+    sync();
+  };
+  const sync = () => {
+    if (r.offsetParent === null) return;
+    const p = page(), c = currentPara(editor);
+    $('.r-left').style.left = p.ml + c.indentLeft * p.cm + 'px';
+    $('.r-first').style.left = p.ml + (c.indentLeft + c.indentFirst) * p.cm + 'px';
+    $('.r-right').style.left = p.width - p.mr - c.indentRight * p.cm + 'px';
+  };
+  editor.on('selectionUpdate', sync); editor.on('update', sync);
+  let drag: { kind: 'left' | 'first' | 'right'; startLeft: number; startFirst: number } | null = null;
+  const tip = $('.r-tip');
+  const cmAt = (clientX: number) => {
+    const p = page(), b = r.getBoundingClientRect(), scale = b.width / p.width || 1;
+    return ((clientX - b.left) / scale - p.ml) / p.cm;
+  };
+  const snap = (v: number) => Math.round(v * 4) / 4;
+  r.addEventListener('pointerdown', (e) => {
+    const t = (e.target as HTMLElement).closest<HTMLElement>('.r-mk');
+    if (!t) return;
+    e.preventDefault();
+    const c = currentPara(editor);
+    drag = { kind: t.classList.contains('r-first') ? 'first' : t.classList.contains('r-right') ? 'right' : 'left', startLeft: c.indentLeft, startFirst: c.indentFirst };
+    r.setPointerCapture(e.pointerId);
+  });
+  r.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const p = page(), contentCm = (p.width - p.ml - p.mr) / p.cm;
+    const x = snap(cmAt(e.clientX));
+    let label = '';
+    if (drag.kind === 'left') {
+      const v = Math.min(contentCm - 1, Math.max(0, x));
+      setPara(editor, () => ({ indentLeft: v || null }));
+      label = `Z lewej: ${v.toFixed(2).replace('.', ',')} cm`;
+    } else if (drag.kind === 'first') {
+      const il = currentPara(editor).indentLeft;
+      const v = Math.max(-il, Math.min(contentCm - 1, x) - il);
+      setPara(editor, () => ({ indentFirst: v || null }));
+      label = `Pierwszy wiersz: ${v.toFixed(2).replace('.', ',')} cm`;
+    } else {
+      const v = Math.max(0, Math.min(contentCm - 1, snap(contentCm - x)));
+      setPara(editor, () => ({ indentRight: v || null }));
+      label = `Z prawej: ${v.toFixed(2).replace('.', ',')} cm`;
+    }
+    tip.hidden = false; tip.textContent = label;
+    tip.style.left = (r.getBoundingClientRect().width ? (e.clientX - r.getBoundingClientRect().left) / (r.getBoundingClientRect().width / p.width) : 0) + 'px';
+    sync();
+  });
+  const end = () => { if (drag) { drag = null; tip.hidden = true; editor.view.focus(); } };
+  r.addEventListener('pointerup', end); r.addEventListener('pointercancel', end);
+  r.addEventListener('dblclick', (e) => { if (!(e.target as HTMLElement).closest('.r-mk')) (sheet.closest('.writer')?.querySelector('#para') as HTMLElement | null)?.click(); });
+  return { layout, sync, set(on: boolean) { r.hidden = !on; if (on) layout(); }, get shown() { return !r.hidden; } };
+}
+
+// ---------- emoji (Wstaw → Emoji)
+export const EMOJI = '😀 😃 😄 😁 😆 😅 😂 🙂 😉 😊 😇 🥰 😍 😘 😋 😎 🤩 🤔 🤗 🤫 😐 😴 😢 😭 😡 😱 🥳 👍 👎 👏 🙌 🙏 💪 👋 ✌️ 🤝 👀 ❤️ 🧡 💛 💚 💙 💜 🖤 💔 ✅ ❌ ⚠️ ❗ ❓ 💡 🔥 ⭐ 🌟 ✨ 🎉 🎁 🎂 🎈 📌 📎 📅 📞 📧 ✉️ 🏠 🚗 ✈️ ⏰ ☀️ 🌧️ ❄️ 🌍 🍀 🌹 ☕ 🍕 🍎 💰 📈 📉 🔒 🔑 📝 📖 💻 📱 🖨️ 🎵'.split(' ');

@@ -16,6 +16,9 @@ npm test           # testy round-trip DOCX/ODT + zgodność z plikami z LibreOff
 - Zachowuje: nagłówki, pogrubienie/pochylenie/podkreślenie/przekreślenie, kolor, zakreślenie, czcionkę i rozmiar,
   wyrównanie, listy (zagnieżdżone, numerowane), tabele ze scalaniem komórek, obrazy, hiperłącza, cytaty.
 - Wersja robocza zapisuje się w przeglądarce i wraca po odświeżeniu.
+- Na co dzień jak w LibreOffice i Dokumentach Google: klawisz Tab (tabulator), linijka z wcięciami do przeciągania, kopiowanie formatowania (pędzel),
+  wielkość liter, A−/A+, lista zadań z polami wyboru, przenoszenie akapitów (Alt+Shift+↑/↓), Ctrl+L/E/R/J, znaki niedrukowane (Ctrl+F10),
+  konspekt dokumentu, emoji i „Szukaj w menu” (Alt+/).
 
 ## Licencje
 Formaty ODF (ISO/IEC 26300) i OOXML są otwarte i nie wymagają licencji na implementację.

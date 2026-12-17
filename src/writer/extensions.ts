@@ -14,6 +14,8 @@ import { ParaFormat } from './paragraph';
 import { AutoCorrect } from './autocorrect';
 import { FormFields } from './formfields';
 import { Deletion, Insertion, TrackChanges } from './track';
+import { TaskList, TaskItem } from '@tiptap/extension-list';
+import { AlignKeys, Everyday } from './everyday';
 
 export function createExtensions() {
   return [
@@ -48,5 +50,9 @@ export function createExtensions() {
     Insertion,
     Deletion,
     TrackChanges,
+    TaskList,
+    TaskItem.configure({ nested: true }),
+    Everyday,
+    AlignKeys,
   ];
 }

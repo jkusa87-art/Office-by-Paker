@@ -286,7 +286,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           case 'bookmark-end': openBm.delete(el.getAttributeNS(NS_TEXT, 'name') ?? ''); break;
           case 'sequence': out += inBookmarks(`<span data-seq="${esc(el.getAttributeNS(NS_TEXT, 'name') ?? 'Rysunek')}">${parseInt(el.textContent ?? '', 10) || 1}</span>`); break;
           case 'bookmark-ref': out += inBookmarks(`<span data-xref="${esc(el.getAttributeNS(NS_TEXT, 'ref-name') ?? '')}">${esc(el.textContent ?? '')}</span>`); break;
-          case 'tab': out += runHtml('    ', base); break;
+          case 'tab': out += runHtml('\t', base); break;
           case 'line-break': out += '<br>'; break;
           case 'change-start': { const id = el.getAttributeNS(NS_TEXT, 'change-id'); const c = chg(id); if (c && c.kind === 'insertion') { out += `<span data-ins ${chgAttr(id!, c)}>`; openChg++; } break; }
           case 'change-end': { const c = chg(el.getAttributeNS(NS_TEXT, 'change-id')); if (c && c.kind === 'insertion' && openChg > 0) { out += '</span>'; openChg--; } break; }

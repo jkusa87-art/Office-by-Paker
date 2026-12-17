@@ -1,6 +1,6 @@
 {
   "name": "office-by-paker",
-  "version": "0.64.3",
+  "version": "0.65.0",
   "description": "",
   "main": "index.js",
   "scripts": {
@@ -34,6 +34,7 @@
     "@tiptap/extension-highlight": "^3.35.2",
     "@tiptap/extension-image": "^3.35.2",
     "@tiptap/extension-link": "^3.35.2",
+    "@tiptap/extension-list": "^3.35.2",
     "@tiptap/extension-subscript": "^3.35.2",
     "@tiptap/extension-superscript": "^3.35.2",
     "@tiptap/extension-table": "^3.35.2",
