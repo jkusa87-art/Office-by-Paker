@@ -3,7 +3,7 @@ import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { createExtensions } from './extensions';
 import { listChanges, resolveChanges, keepSelectionAsDeleted } from './track';
-import { esc } from '../io/util';
+import { esc, sizeToPt, tasksFromHtml } from '../io/util';
 import { toast, dialog, download, readAsDataUrl, isCapturing } from '../ui';
 import { printJob, type PrintJob } from '../printing';
 import { mountShare } from '../share';
@@ -26,11 +26,12 @@ import { PARA_KEYS, ParaFmt, parseLine } from '../io/para';
 import { TEMPLATES } from './templates';
 import { toggleAutoCorrect } from './autocorrect';
 import { writerFindAdapter } from './find';
+import { CaseMode, EMOJI, changeCase, marksShown, mountFormatPainter, mountOutline, mountRuler, moveBlock, stepFontSize, toggleFormattingMarks } from './everyday';
 import { PageSetup, PAPERS, defaultPage, normalizePage, paperName, pageW, pageH, cmToPx } from '../io/page';
 
 type Fmt = 'docx' | 'odt' | 'html' | 'txt';
 const DRAFT_KEY = 'obp.writer.draft.v1';
-const FONTS = ['Calibri', 'Arial', 'Cambria', 'Courier New', 'Georgia', 'Tahoma', 'Times New Roman', 'Verdana'];
+const FONTS = ['Arial', 'Book Antiqua', 'Calibri', 'Cambria', 'Candara', 'Century Gothic', 'Comic Sans MS', 'Consolas', 'Constantia', 'Corbel', 'Courier New', 'Garamond', 'Georgia', 'Impact', 'Liberation Sans', 'Liberation Serif', 'Lucida Console', 'Palatino Linotype', 'Segoe UI', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana'];
 const SIZES = ['8', '9', '10', '11', '12', '14', '16', '18', '20', '24', '28', '32', '36', '48', '72'];
 const DEFAULT_SIZE = '11';
 const SPACINGS = ['1', '1.15', '1.5', '2', '2.5', '3'];
@@ -66,11 +67,11 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       <input type="file" id="imginput" hidden accept="image/png,image/jpeg,image/gif">
     </div>
     <div class="toolbar" id="toolbar">
-      ${btn('undo', '↶', 'Cofnij (Ctrl+Z)')}${btn('redo', '↷', 'Ponów (Ctrl+Y)')}
+      ${btn('undo', '↶', 'Cofnij (Ctrl+Z)')}${btn('redo', '↷', 'Ponów (Ctrl+Y)')}${btn('printbtn', '🖨', 'Drukuj (Ctrl+P)')}${btn('paint', '🖌', 'Kopiuj formatowanie: kliknij, potem zaznacz tekst (dwukrotne kliknięcie – wiele razy, Esc kończy)')}
       <span class="sep"></span>
       <select id="style" title="Styl akapitu"><option value="p">Tekst</option><option value="title">Tytuł</option><option value="subtitle">Podtytuł</option><option value="1">Nagłówek 1</option><option value="2">Nagłówek 2</option><option value="3">Nagłówek 3</option></select><select id="mystyle" title="Moje style akapitów (Style → Zapisz styl z zaznaczenia…)"><option value="">Moje style…</option></select>
       <select id="font" title="Czcionka"><option value="">Domyślna</option>${FONTS.map((f) => `<option value="${f}">${f}</option>`).join('')}</select>
-      <select id="size" class="narrow" title="Rozmiar (pt)">${SIZES.map((s) => `<option value="${s}">${s}</option>`).join('')}</select>
+${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="size" class="narrow" title="Rozmiar (pt)">${SIZES.map((s) => `<option value="${s}">${s}</option>`).join('')}</select>${btn('fsup', 'A+', 'Zwiększ czcionkę (Ctrl+Shift+.)', 'txt')}
       <span class="sep"></span>
       ${btn('bold', '<b>B</b>', 'Pogrubienie (Ctrl+B)')}${btn('italic', '<i>I</i>', 'Pochylenie (Ctrl+I)')}${btn('underline', '<u>U</u>', 'Podkreślenie (Ctrl+U)')}${btn('strike', '<s>S</s>', 'Przekreślenie')}${btn('sup', 'x<sup>2</sup>', 'Indeks górny (Ctrl+.)')}${btn('sub', 'x<sub>2</sub>', 'Indeks dolny (Ctrl+,)')}
       <label class="tb colorbtn" title="Kolor tekstu">A<input type="color" id="color" value="#000000"></label>
@@ -80,7 +81,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       <select id="lh" class="narrow" title="Interlinia"><option value="">↕ auto</option>${SPACINGS.map((v) => `<option value="${v}">↕ ${v.replace('.', ',')}</option>`).join('')}</select>
       ${btn('outdent', '⇤', 'Zmniejsz wcięcie (Ctrl+[)')}${btn('indent', '⇥', 'Zwiększ wcięcie (Ctrl+])')}${btn('para', '¶', 'Akapit: odstępy, interlinia, wcięcia…')}
       <span class="sep"></span>
-      ${btn('ul', '• —', 'Lista punktowana')}${btn('ol', '1. —', 'Lista numerowana')}${btn('quote', '❝', 'Cytat')}
+      ${btn('task', '☑', 'Lista zadań z polami wyboru (Ctrl+Shift+9)')}${btn('ul', '• —', 'Lista punktowana (Ctrl+Shift+8)')}${btn('ol', '1. —', 'Lista numerowana (Ctrl+Shift+7)')}${btn('quote', '❝', 'Cytat')}
       <span class="sep"></span>
       ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('cap', 'Podpis', 'Wstaw numerowany podpis (Rysunek, Tabela, Ilustracja)', 'txt')}${btn('lof', 'Spis ilustr.', 'Wstaw spis ilustracji z podpisów', 'txt')}${btn('bm', 'Zakładki', 'Dodaj zakładkę lub przejdź do niej', 'txt')}${btn('xref', 'Odsyłacz', 'Wstaw odsyłacz do nagłówka, podpisu lub zakładki', 'txt')}${btn('bib', 'Bibliografia', 'Wstaw sekcję bibliografii', 'txt')}${btn('secCols', 'Kolumny', 'Ustaw kolumny dla zaznaczonych akapitów', 'txt')}${btn('titlepage', 'Tytułowa', 'Wstaw stronę tytułową', 'txt')}${btn('merge', 'Seryjna', 'Korespondencja seryjna', 'txt')}${btn('eq', 'Równanie', 'Wstaw równanie (np. a/b, x^2, sqrt(x), alpha)', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('en', 'Przyp. końc.', 'Wstaw przypis końcowy (na końcu dokumentu)', 'txt')}${btn('cmt', '💬', 'Dodaj komentarz do zaznaczenia (Ctrl+Alt+M)')}${btn('cmtpanel', 'Komentarze', 'Pokaż/ukryj panel komentarzy i zmian', 'txt')}${btn('author', '👤', 'Ustaw imię autora (komentarze i zmiany)')}${btn('track', 'Śledź zmiany', 'Rejestruj wstawienia i usunięcia (Ctrl+Shift+E)', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
       <span class="tablegroup" id="imggroup" hidden>
@@ -115,6 +116,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   let dirty = false;
   let lastFmt: Fmt = 'docx';
   let page: PageSetup = defaultPage();
+  let ruler: ReturnType<typeof mountRuler> | null = null;
   const pageStyle = document.createElement('style'); pageStyle.id = 'obp-page-style'; document.head.appendChild(pageStyle);
   const hfHtml = (t: string, numHere: boolean, right: boolean) => {
     const n = '<span class="pgn">1</span>';
@@ -139,7 +141,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${pw}" height="${ph}"><text x="50%" y="50%" text-anchor="middle" dominant-baseline="middle" transform="rotate(-45 ${pw / 2} ${ph / 2})" font-family="Calibri,Arial,sans-serif" font-size="${size}" fill="#808080" fill-opacity="0.22">${esc(wm)}</text></svg>`;
     s.backgroundImage = wm ? `url("data:image/svg+xml,${encodeURIComponent(svg)}")` : '';
     s.backgroundRepeat = 'repeat-y'; s.backgroundSize = `${pw}px ${ph}px`;
-    scheduleMarks();
+    scheduleMarks(); ruler?.layout();
     const wmPrint = wm ? ` #sheet { background-image:none !important; } body::after { content:"${wm.replace(/[\\"]/g, '\\$&')}"; position:fixed; left:0; right:0; top:45%; text-align:center; transform:rotate(-45deg); font:${size}px Calibri,Arial,sans-serif; color:rgba(128,128,128,.25); pointer-events:none; white-space:nowrap; }` : '';
     pageStyle.textContent = `@media print {${wmPrint} @page { size:${pageW(page)}cm ${pageH(page)}cm; margin:${page.mt}cm ${page.mr}cm ${page.mb}cm ${page.ml}cm; } .pg-hd,.pg-ft { position:fixed !important; left:0 !important; right:0 !important; } .pg-hd { top:0 !important; } .pg-ft { bottom:0 !important; } .pgn::after { content:counter(page); } .pgn { font-size:0; } .pgn::after { font-size:9pt; } }`;
   }
@@ -164,6 +166,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     content: '<p></p>',
     editorProps: {
       attributes: { class: 'doc', spellcheck: 'true', lang: 'pl' },
+      scrollMargin: { top: 48, bottom: 24, left: 5, right: 5 }, scrollThreshold: { top: 40, bottom: 16, left: 0, right: 0 },
       handlePaste: (_v, ev) => {
         const f = Array.from(ev.clipboardData?.files ?? []).find((x) => x.type.startsWith('image/'));
         if (f) { void insertImage(f); return true; }
@@ -176,6 +179,12 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       },
     },
   });
+  // linijka z wcięciami (Widok → Linijka)
+  const RULER_KEY = 'obp.writer.ruler', OUTLINE_KEY = 'obp.writer.outline';
+  const pref = (k: string, d: boolean) => { try { const v = localStorage.getItem(k); return v === null ? d : v === '1'; } catch { return d; } };
+  const setPref = (k: string, v: boolean) => { try { localStorage.setItem(k, v ? '1' : '0'); } catch { /* bez zapamiętania */ } };
+  ruler = mountRuler(editor, $('sheet'), () => ({ width: cmToPx(pageW(page)), ml: cmToPx(page.ml), mr: cmToPx(page.mr), mt: cmToPx(page.mt), cm: cmToPx(1) }));
+  ruler.set(pref(RULER_KEY, true));
   applyPage(); // teraz istnieje już treść (kolumny)
 
   async function insertImage(f: Blob) {
@@ -186,7 +195,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
 
   // ---------- wczytywanie / zapis
   function setHtml(html: string) {
-    editor.commands.setContent(html, { emitUpdate: true, parseOptions: { preserveWhitespace: 'full' } });
+    editor.commands.setContent(tasksFromHtml(html), { emitUpdate: true, parseOptions: { preserveWhitespace: 'full' } });
   }
   const textToHtml = (t: string) =>
     t.replace(/\r\n?/g, '\n').split('\n').map((l) => `<p>${esc(l)}</p>`).join('');
@@ -554,6 +563,25 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   on('quote', () => editor.chain().toggleBlockquote().run());
   on('hr', () => editor.chain().setHorizontalRule().run());
   on('clear', () => editor.chain().unsetAllMarks().run());
+  // ---------- codzienne funkcje (jak w LibreOffice i Dokumentach Google)
+  on('printbtn', () => void save('print'));
+  on('task', () => editor.chain().toggleList('taskList', 'taskItem').run());
+  const curPt = () => sizeToPt(editor.getAttributes('textStyle').fontSize) ?? Number(DEFAULT_SIZE);
+  $('fsup').addEventListener('click', () => stepFontSize(editor, 1, curPt()));
+  $('fsdown').addEventListener('click', () => stepFontSize(editor, -1, curPt()));
+  const painter = mountFormatPainter(editor, $('paint'), (on) => { if (on) toast(root, 'Zaznacz tekst, który ma dostać to formatowanie (Esc – koniec).'); });
+  const outline = mountOutline(editor, $('canvas'), () => { outline.set(false); setPref(OUTLINE_KEY, false); });
+  outline.set(pref(OUTLINE_KEY, false));
+  const caseTo = (m: CaseMode) => () => { changeCase(editor, m); editor.view.focus(); };
+  const spaceToggle = (k: 'spaceBefore' | 'spaceAfter', add: number) => () => { const on = currentPara(editor)[k] > 0; setPara(editor, () => ({ [k]: on ? 0 : add })); editor.view.focus(); };
+  const insText = (t: string) => () => { editor.chain().focus().insertContent({ type: 'text', text: t }).run(); };
+  const onDailyKey = (e: KeyboardEvent) => {
+    if (!root.isConnected || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+    if (e.shiftKey && (e.code === 'Period' || e.code === 'Comma')) { e.preventDefault(); stepFontSize(editor, e.code === 'Period' ? 1 : -1, curPt()); }
+    else if (!e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); $('link').click(); }
+  };
+  document.addEventListener('keydown', onDailyKey);
+  window.addEventListener('hashchange', () => document.removeEventListener('keydown', onDailyKey), { once: true });
   on('t-row', () => editor.chain().addRowAfter().run());
   on('t-col', () => editor.chain().addColumnAfter().run());
   on('t-delrow', () => editor.chain().deleteRow().run());
@@ -694,6 +722,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       item('Wytnij', () => { editor.commands.focus(); document.execCommand('cut'); }, 'Ctrl+X'), item('Kopiuj', () => { editor.commands.focus(); document.execCommand('copy'); }, 'Ctrl+C'),
       item('Wklej', () => void paste(false), 'Ctrl+V'), item('Wklej bez formatowania', () => void paste(true), 'Ctrl+Shift+V'),
       item('Zaznacz wszystko', chain((c) => c.selectAll()), 'Ctrl+A'), '-',
+      item('Przenieś akapit w górę', () => { moveBlock(editor, -1); }, 'Alt+Shift+↑'), item('Przenieś akapit w dół', () => { moveBlock(editor, 1); }, 'Alt+Shift+↓'), '-',
       item('Znajdź i zamień…', press('find'), 'Ctrl+H'), '-',
       item('Śledź zmiany', press('track'), 'Ctrl+Shift+E', { checked: () => trackSt().enabled }),
       item('Akceptuj wszystkie zmiany', () => { resolveChanges(editor, null, true); renderComments(); }),
@@ -701,6 +730,9 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     ]],
     ['Widok', [
       allToolsItem(root),
+      item('Linijka', () => { ruler!.set(!ruler!.shown); setPref(RULER_KEY, ruler!.shown); }, '', { checked: () => !!ruler?.shown }),
+      item('Konspekt dokumentu', () => { outline.set(!outline.shown); setPref(OUTLINE_KEY, outline.shown); }, '', { checked: () => outline.shown }),
+      item('Znaki niedrukowane (¶, spacje, tabulatory)', () => toggleFormattingMarks(editor), 'Ctrl+F10', { checked: () => marksShown(editor) }),
       item('Widok roboczy (bez marginesów)', () => root.querySelector('.writer')!.classList.toggle('draft'), '', { checked: () => !!root.querySelector('.writer.draft') }),
       item('Komentarze i zmiany', press('cmtpanel')), '-',
       item('Powiększ', () => zoomBy(10)), item('Pomniejsz', () => zoomBy(-10)), item('Rozmiar 100%', () => zoomBy(null)), '-',
@@ -711,16 +743,25 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       item('Obraz…', press('image')), item('Tabela…', press('table')), item('Łącze…', press('link')), item('Linia pozioma', press('hr')), '-',
       item('Komentarz', press('cmt'), 'Ctrl+Alt+M'), item('Równanie…', press('eq')), item('Przypis dolny…', press('fn')), item('Przypis końcowy…', press('en')), item('Podpis…', press('cap')), item('Zakładki…', press('bm')), item('Odsyłacz…', press('xref')), '-',
       item('Strona tytułowa…', press('titlepage')), item('Spis treści', press('toc')), item('Spis ilustracji', press('lof')), item('Bibliografia', press('bib')), '-',
+      item('Tabulator', insText('\t'), 'Tab'), item('Podział wiersza (w tym samym akapicie)', chain((c) => c.setHardBreak()), 'Shift+Enter'), item('Spacja nierozdzielająca', insText('\u00a0'), 'Ctrl+Shift+Spacja'),
+      item('Lista zadań (pola wyboru)', press('task'), 'Ctrl+Shift+9'),
+      item('Emoji…', () => sheet(root, 'Emoji', `<div class="chargrid emoji">${EMOJI.map((c) => `<button type="button" data-v="${c}">${c}</button>`).join('')}</div>`, (c) => editor.chain().focus().insertContent({ type: 'text', text: c }).run())),
       item('Znak specjalny…', () => sheet(root, 'Znak specjalny', `<div class="chargrid">${CHARS.map((c) => `<button type="button" data-v="${c}">${c}</button>`).join('')}</div>`, (c) => editor.chain().focus().insertContent({ type: 'text', text: c }).run())),
       item('Dzisiejsza data', () => { editor.chain().focus().insertContent({ type: 'text', text: new Date().toLocaleDateString('pl-PL') }).run(); }),
       item('Nagłówek i stopka…', press('pagesetup')),
     ]],
     ['Format', [
       item('Pogrubienie', press('bold'), 'Ctrl+B', mark('bold')), item('Pochylenie', press('italic'), 'Ctrl+I', mark('italic')), item('Podkreślenie', press('underline'), 'Ctrl+U', mark('underline')),
-      item('Przekreślenie', press('strike'), '', mark('strike')), item('Indeks górny', press('sup'), 'Ctrl+.', mark('superscript')), item('Indeks dolny', press('sub'), 'Ctrl+,', mark('subscript')), '-',
-      item('Wyrównaj do lewej', press('al-left')), item('Wyśrodkuj', press('al-center')), item('Wyrównaj do prawej', press('al-right')), item('Wyjustuj', press('al-justify')), '-',
-      item('Akapit…', press('para')), item('Zwiększ wcięcie', press('indent'), 'Ctrl+]'), item('Zmniejsz wcięcie', press('outdent'), 'Ctrl+['), '-',
-      item('Lista punktowana', press('ul'), '', mark('bulletList')), item('Lista numerowana', press('ol'), '', mark('orderedList')),
+      item('Przekreślenie', press('strike'), 'Ctrl+Shift+S', mark('strike')), item('Indeks górny', press('sup'), 'Ctrl+.', mark('superscript')), item('Indeks dolny', press('sub'), 'Ctrl+,', mark('subscript')), '-',
+      item('Zwiększ rozmiar czcionki', press('fsup'), 'Ctrl+Shift+.'), item('Zmniejsz rozmiar czcionki', press('fsdown'), 'Ctrl+Shift+,'),
+      item('Kopiuj formatowanie (pędzel)', () => painter.toggle(), '', { checked: () => painter.active() }),
+      item('Bez zakreślenia', chain((c) => c.unsetHighlight())), item('Kolor tekstu: automatyczny', chain((c) => c.unsetColor())), '-',
+      item('WIELKIE LITERY', caseTo('upper')), item('małe litery', caseTo('lower')), item('Każde Słowo Wielką', caseTo('title')), item('Jak w zdaniu', caseTo('sentence')), item('zAMIEŃ wIELKOŚĆ lITER', caseTo('toggle')), '-',
+      item('Wyrównaj do lewej', press('al-left'), 'Ctrl+L'), item('Wyśrodkuj', press('al-center'), 'Ctrl+E'), item('Wyrównaj do prawej', press('al-right'), 'Ctrl+R'), item('Wyjustuj', press('al-justify'), 'Ctrl+J'), '-',
+      item('Akapit…', press('para')),
+      item('Odstęp przed akapitem', spaceToggle('spaceBefore', 12), '', { checked: () => currentPara(editor).spaceBefore > 0 }),
+      item('Odstęp po akapicie', spaceToggle('spaceAfter', 8), '', { checked: () => currentPara(editor).spaceAfter > 0 }), item('Zwiększ wcięcie', press('indent'), 'Ctrl+]'), item('Zmniejsz wcięcie', press('outdent'), 'Ctrl+['), '-',
+      item('Lista punktowana', press('ul'), 'Ctrl+Shift+8', mark('bulletList')), item('Lista numerowana', press('ol'), 'Ctrl+Shift+7', mark('orderedList')), item('Lista zadań', press('task'), 'Ctrl+Shift+9', mark('taskList')),
       item('Numeracja: 1. a. i.', () => setListStyle(null)), item('Numeracja wielopoziomowa: 1. 1.1. 1.1.1.', () => setListStyle('legal')), item('Numeracja konspektu: I. A. 1. a.', () => setListStyle('outline')), '-',
       item('Wyczyść formatowanie', press('clear')),
     ]],
@@ -747,7 +788,8 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       item('Imię autora…', press('author')), item('Asystent AI…', press('ai')), '-', item('Kreator dokumentu…', () => openWizard(root, editor)), item('Dyktowanie głosem', () => void dictate(), 'Ctrl+Shift+D', { checked: () => isDictating() }), item('Wstaw podpis odręczny…', () => signatureDialog(root, editor)), item('Moje wzory…', () => openTemplates(root, editor)), item('Zapisz jako wzór…', () => void saveAsTemplate(root, editor)), item('Wypełnij pola…', () => fillFieldsDialog(root, editor, toast)), item('Następne pole do uzupełnienia', () => { if (!nextField(editor)) toast(root, 'Brak pól do uzupełnienia.'); }, 'F4'),
     ]],
     ['Pomoc', [
-      item('Skróty klawiszowe', () => sheet(root, 'Skróty klawiszowe', shortcutsTable([['Ctrl+S', 'Zapisz'], ['Ctrl+O', 'Otwórz'], ['Ctrl+Enter', 'Podział strony'], ['Ctrl+Alt+1–3', 'Nagłówki'], ['Ctrl+F / Ctrl+H', 'Znajdź / zamień'], ['Ctrl+Alt+M', 'Komentarz'], ['Ctrl+Shift+E', 'Śledź zmiany'], ['Ctrl+Shift+C', 'Liczba słów']]))),
+      item('Szukaj w menu…', () => { root.querySelector<HTMLInputElement>('.menusearch')?.focus(); }, 'Alt+/'),
+      item('Skróty klawiszowe', () => sheet(root, 'Skróty klawiszowe', shortcutsTable([['Ctrl+S', 'Zapisz'], ['Ctrl+O', 'Otwórz'], ['Ctrl+P', 'Drukuj'], ['Alt+/', 'Szukaj w menu'], ['Tab / Shift+Tab', 'Tabulator; w liście – poziom; w tabeli – następna komórka'], ['Ctrl+] / Ctrl+[', 'Wcięcie większe / mniejsze'], ['Shift+Enter', 'Nowy wiersz w tym samym akapicie'], ['Ctrl+Enter', 'Podział strony'], ['Ctrl+Shift+Spacja', 'Spacja nierozdzielająca'], ['Ctrl+B / I / U', 'Pogrubienie / pochylenie / podkreślenie'], ['Ctrl+L / E / R / J', 'Do lewej / środek / do prawej / wyjustuj'], ['Ctrl+Shift+. / ,', 'Większa / mniejsza czcionka'], ['Ctrl+Shift+7 / 8 / 9', 'Lista numerowana / punktowana / zadań'], ['Ctrl+K', 'Łącze'], ['Ctrl+Alt+1–3', 'Nagłówki'], ['Alt+Shift+↑ / ↓', 'Przenieś akapit w górę / w dół'], ['Ctrl+F10', 'Znaki niedrukowane'], ['Ctrl+F / Ctrl+H', 'Znajdź / zamień'], ['Ctrl+Alt+M', 'Komentarz'], ['Ctrl+Shift+E', 'Śledź zmiany'], ['Ctrl+Shift+C', 'Liczba słów']]))),
       item('Sprawdź nową wersję', openSite),
     ]],
   ]);
@@ -755,7 +797,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   // kolejność jak w Dokumentach Google: łącze, komentarz, obraz i tabela przed wyrównaniem
   for (const id of ['link', 'cmt', 'image', 'table']) $('al-left').before($(id));
   $('al-left').before(Object.assign(document.createElement('span'), { className: 'sep' }));
-  compactToolbar(root, ['undo', 'redo', 'style', 'mystyle', 'font', 'size', 'bold', 'italic', 'underline', 'color', 'hilite', 'link', 'cmt', 'image', 'table', 'al-left', 'al-center', 'al-right', 'al-justify', 'lh', 'ul', 'ol', 'outdent', 'indent', 'clear'], ['pagesetup', 'find', 'new', 'open']);
+  compactToolbar(root, ['undo', 'redo', 'printbtn', 'paint', 'style', 'mystyle', 'font', 'fsdown', 'size', 'fsup', 'bold', 'italic', 'underline', 'color', 'hilite', 'link', 'cmt', 'image', 'table', 'al-left', 'al-center', 'al-right', 'al-justify', 'lh', 'task', 'ul', 'ol', 'outdent', 'indent', 'clear'], ['pagesetup', 'find', 'new', 'open']);
 
   // ---------- menu pliku
   const fileInput = $<HTMLInputElement>('fileinput');
@@ -899,7 +941,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
   const refresh = () => {
     active('bold', editor.isActive('bold')); active('italic', editor.isActive('italic'));
     active('underline', editor.isActive('underline')); active('strike', editor.isActive('strike')); active('sup', editor.isActive('superscript')); active('sub', editor.isActive('subscript'));
-    active('ul', editor.isActive('bulletList')); active('ol', editor.isActive('orderedList'));
+    active('ul', editor.isActive('bulletList')); active('ol', editor.isActive('orderedList')); active('task', editor.isActive('taskList'));
     active('quote', editor.isActive('blockquote')); active('link', editor.isActive('link'));
     for (const a of ['left', 'center', 'right', 'justify']) active(`al-${a}`, editor.isActive({ textAlign: a }));
     const lvl = [1, 2, 3].find((l) => editor.isActive('heading', { level: l }));
@@ -987,11 +1029,11 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
       { id: 't-delrow', label: '−w', title: 'Usuń wiersz', when: mInTable }, { id: 't-delcol', label: '−k', title: 'Usuń kolumnę', when: mInTable },
     ],
     extra: [{ id: 'voice', label: '🎤', title: 'Pisanie głosowe' }],
-    insert: [['Wstaw', null], ['🖼 Obraz', mpress('image')], ['▦ Tabela', mpress('table')], ['🔗 Link', mpress('link')], ['— Linia pozioma', mpress('hr')], ['💬 Komentarz', mpress('cmt')], ['📑 Spis treści', mpress('toc')], ['🔖 Zakładka', mpress('bm')], ['¹ Przypis', mpress('fn')], ['π Równanie', mpress('eq')]],
+    insert: [['Wstaw', null], ['🖼 Obraz', mpress('image')], ['▦ Tabela', mpress('table')], ['🔗 Link', mpress('link')], ['— Linia pozioma', mpress('hr')], ['💬 Komentarz', mpress('cmt')], ['📑 Spis treści', mpress('toc')], ['🔖 Zakładka', mpress('bm')], ['¹ Przypis', mpress('fn')], ['π Równanie', mpress('eq')], ['😀 Emoji', () => sheet(root, 'Emoji', `<div class="chargrid emoji">${EMOJI.map((c) => `<button type="button" data-v="${c}">${c}</button>`).join('')}</div>`, (c) => editor.chain().focus().insertContent({ type: 'text', text: c }).run())]],
     more: [
       ['Plik', null], ['📄 Nowy dokument', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['📐 Ustawienia strony', mpress('pagesetup')],
       ['Edycja', null], ['Zaznacz wszystko', () => editor.chain().focus().selectAll().run()], ['🔍 Znajdź i zamień', mpress('find')],
-      ['Formatuj', null], ['¶ Akapit: odstępy i wcięcia', mpress('para')], ['⇥ Zwiększ wcięcie', mpress('indent')], ['⇤ Zmniejsz wcięcie', mpress('outdent')], ['S̶ Przekreślenie', mpress('strike')], ['Tx Wyczyść formatowanie', mpress('clear')],
+      ['Formatuj', null], ['¶ Akapit: odstępy i wcięcia', mpress('para')], ['⇥ Zwiększ wcięcie', mpress('indent')], ['⇤ Zmniejsz wcięcie', mpress('outdent')], ['S̶ Przekreślenie', mpress('strike')], ['☑ Lista zadań', mpress('task')], ['AA Wielkie litery', caseTo('upper')], ['aa Małe litery', caseTo('lower')], ['Aa Jak w zdaniu', caseTo('sentence')], ['Tx Wyczyść formatowanie', mpress('clear')],
       ['Narzędzia', null], ['🔢 Liczba słów', mpress('stats')], ['🎤 Pisanie głosowe', mpress('voice')], ['📝 Kreator dokumentu', mpress('wizard')], ['✨ Asystent AI', mpress('ai')],
     ],
   });

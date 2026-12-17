@@ -346,7 +346,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     for (const c of flat) {
       switch (c.localName) {
         case 't': case 'delText': buf += c.textContent ?? ''; break;
-        case 'tab': buf += '    '; break;
+        case 'tab': buf += '\t'; break;
         case 'noBreakHyphen': buf += '-'; break;
         case 'endnoteReference': { flush(); out += `<sup data-footnote="${esc(endnotes.get(wattr(c, 'id') ?? '') ?? '')}" data-kind="end"></sup>`; break; }
         case 'footnoteReference': { flush(); out += `<sup data-footnote="${esc(footnotes.get(wattr(c, 'id') ?? '') ?? '')}"></sup>`; break; }

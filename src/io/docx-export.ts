@@ -2,7 +2,7 @@
 import { parseEq, type Eq } from '../writer/equation';
 import { PageBreak,
   AlignmentType, BorderStyle, CommentRangeEnd, CommentRangeStart, CommentReference, DeletedTextRun, InsertedTextRun, Document, ExternalHyperlink, FootnoteReferenceRun, EndnoteReferenceRun, Footer, Header, HeadingLevel, HorizontalPositionAlign, HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType, TextWrappingSide, ImageRun, Math as DMath, MathRun, MathFraction, MathSuperScript, MathSubScript, MathRadical, LevelFormat,
-  PageNumber, PageOrientation, Packer, Paragraph, TabStopType, ShadingType, Table, TableCell, TableRow, TextRun, UnderlineType, WidthType,
+  PageNumber, PageOrientation, Packer, Paragraph, Tab, TabStopType, ShadingType, Table, TableCell, TableRow, TextRun, UnderlineType, WidthType,
 } from 'docx';
 import { PageSetup, defaultPage, contentCm, cmToTwip } from './page';
 import { parseLine } from './para';
@@ -63,6 +63,16 @@ function runOpts(node: PMNode, extra: Record<string, any> = {}) {
     }
   }
   return o;
+}
+
+/** Znak tabulacji jako <w:tab/> (Word i LibreOffice nie zawsze czytają go z samego tekstu). */
+function tabbed(o: Record<string, any>): Record<string, any> {
+  const t = o.text as string | undefined;
+  if (!t || !t.includes('\t')) return o;
+  const { text: _t, ...rest } = o;
+  const children: (string | Tab)[] = [];
+  t.split('\t').forEach((part, i) => { if (i) children.push(new Tab()); if (part) children.push(part); });
+  return { ...rest, children };
 }
 
 let FN: Record<number, { children: Paragraph[] }> = {};
@@ -141,14 +151,14 @@ function inline(nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | Ima
         if (link?.attrs?.href) {
           out.push(new ExternalHyperlink({
             link: link.attrs.href,
-            children: [new TextRun({ ...opts, color: opts.color ?? '0563C1', underline: opts.underline ?? { type: UnderlineType.SINGLE } })],
+            children: [new TextRun(tabbed({ ...opts, color: opts.color ?? '0563C1', underline: opts.underline ?? { type: UnderlineType.SINGLE } }) as any)],
           }));
         } else {
           const ins = n.marks?.find((m) => m.type === 'insertion'), del = n.marks?.find((m) => m.type === 'deletion');
           const chg = (m: any) => ({ id: ++CHG_N, author: String(m.attrs?.author || 'Autor'), date: String(m.attrs?.date || new Date().toISOString()) });
           if (del) out.push(new DeletedTextRun({ ...opts, ...chg(del) } as any) as any);
           else if (ins) out.push(new InsertedTextRun({ ...opts, ...chg(ins) } as any) as any);
-          else out.push(new TextRun(opts as any));
+          else out.push(new TextRun(tabbed(opts) as any));
         }
       });
     } else if (n.type === 'footnote' && n.attrs?.kind === 'end') {

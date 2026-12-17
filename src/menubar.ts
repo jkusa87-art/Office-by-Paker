@@ -46,6 +46,48 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
     if (b && open >= 0 && open !== Number(b.dataset.m)) show(Number(b.dataset.m));
   });
   window.addEventListener('hashchange', close, { once: true });
+
+  // ---------- szukaj w menu (jak „Wyszukaj w menu” w Dokumentach Google, Alt+/)
+  const q = document.createElement('input');
+  q.type = 'search'; q.className = 'menusearch'; q.placeholder = '🔍 Szukaj w menu (Alt+/)'; q.title = 'Wpisz, co chcesz zrobić, np. „tabulator”, „wielkie litery”, „linijka”';
+  bar.appendChild(q);
+  const norm = (t: string) => t.toLocaleLowerCase('pl').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l');
+  let hits: { it: MenuItem; menu: string }[] = [], hi = 0, focusBack: Element | null = null;
+  const closeSearch = () => { if (pop?.classList.contains('menu-hits')) close(); };
+  const runHit = (k: number) => { const h = hits[k]; if (!h) return; q.value = ''; closeSearch(); q.blur(); (focusBack as HTMLElement | null)?.focus?.(); h.it.run(); };
+  const showHits = () => {
+    close();
+    const words = norm(q.value).split(/\s+/).filter(Boolean);
+    if (!words.length) return;
+    hits = [];
+    for (const [menu, items] of menus) for (const it of items) if (it !== '-' && !it.disabled?.() && words.every((w) => norm(`${it.label} ${menu}`).includes(w))) hits.push({ it, menu });
+    hi = 0;
+    pop = document.createElement('div'); pop.className = 'menupop menu-hits'; pop.setAttribute('role', 'menu');
+    pop.innerHTML = hits.length ? hits.slice(0, 14).map((h, k) => `<button type="button" role="menuitem" data-k="${k}" class="${k === 0 ? 'hl' : ''}"><i>${h.it.checked?.() ? '✓' : ''}</i><span>${esc(h.it.label)} <small>· ${esc(h.menu)}</small></span><kbd>${esc(h.it.key ?? '')}</kbd></button>`).join('') : '<p class="nohit">Nic nie znaleziono</p>';
+    pop.addEventListener('mousedown', (e) => e.preventDefault());
+    pop.addEventListener('click', (e) => { const b = (e.target as HTMLElement).closest<HTMLElement>('[data-k]'); if (b) runHit(Number(b.dataset.k)); });
+    document.body.appendChild(pop);
+    const r = q.getBoundingClientRect();
+    pop.style.top = `${r.bottom}px`; pop.style.left = `${Math.max(4, Math.min(r.left, innerWidth - pop.offsetWidth - 4))}px`;
+    pop.style.maxHeight = `${innerHeight - r.bottom - 8}px`;
+    document.addEventListener('mousedown', away, true);
+  };
+  q.addEventListener('mousedown', (e) => { e.stopPropagation(); if (document.activeElement !== q) focusBack = document.activeElement; });
+  q.addEventListener('input', showHits);
+  q.addEventListener('keydown', (e) => {
+    const n = Math.min(hits.length, 14);
+    if (e.key === 'Enter') { e.preventDefault(); runHit(hi); }
+    else if (e.key === 'Escape') { q.value = ''; closeSearch(); (focusBack as HTMLElement | null)?.focus?.(); }
+    else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && n) {
+      e.preventDefault(); hi = (hi + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
+      pop?.querySelectorAll('[data-k]').forEach((b, k) => b.classList.toggle('hl', k === hi));
+    }
+  });
+  const slash = (e: KeyboardEvent) => {
+    if (!bar.isConnected) { document.removeEventListener('keydown', slash); return; }
+    if (e.altKey && !e.ctrlKey && (e.key === '/' || e.code === 'Slash')) { e.preventDefault(); focusBack = document.activeElement; q.focus(); q.select(); }
+  };
+  document.addEventListener('keydown', slash);
 }
 
 /** Okienko z dowolną treścią i przyciskiem zamknięcia; kliknięcie elementu z data-v zwraca jego wartość. */
