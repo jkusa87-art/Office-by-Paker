@@ -10,8 +10,48 @@ export const DEFAULTS: Record<Provider, { label: string; baseUrl: string; model:
 };
 export const defaultSettings = (): AiSettings => ({ provider: 'openai', baseUrl: DEFAULTS.openai.baseUrl, model: DEFAULTS.openai.model, key: '', consent: false });
 
+// Trwałe ustawienia zawierają wyłącznie dostawcę, adres i model. Klucz oraz
+// zgoda żyją w pamięci bieżącego procesu/strony i nie trafiają do Web Storage.
+const AI_KEY = 'obp.ai.v1';
+let activeSettings: AiSettings | undefined;
+export function apiBase(raw: string): string {
+  let u: URL;
+  try { u = new URL(raw.trim()); } catch { throw new Error('Niepoprawny adres API.'); }
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
+  if (!(u.protocol === 'https:' || (u.protocol === 'http:' && loopback)) || u.username || u.password || u.search || u.hash) {
+    throw new Error('Adres API musi używać HTTPS (HTTP tylko dla localhost), bez loginu, hasła, parametrów i fragmentu.');
+  }
+  return u.href.replace(/\/+$/, '');
+}
+function publicSettings(s: AiSettings) {
+  return { provider: s.provider, baseUrl: s.baseUrl, model: s.model };
+}
+export function loadAiSettings(): AiSettings {
+  if (!activeSettings) {
+    activeSettings = defaultSettings();
+    try {
+      const raw = localStorage.getItem(AI_KEY);
+      const old = JSON.parse(raw ?? '{}');
+      if (raw !== null) localStorage.removeItem(AI_KEY); // usuń również stare klucze i zgodę
+      if (old && Object.prototype.hasOwnProperty.call(DEFAULTS, old.provider)) {
+        const provider = old.provider as Provider;
+        const baseUrl = apiBase(typeof old.baseUrl === 'string' ? old.baseUrl : DEFAULTS[provider].baseUrl);
+        const model = typeof old.model === 'string' ? old.model : DEFAULTS[provider].model;
+        activeSettings = { provider, baseUrl, model, key: '', consent: false };
+        localStorage.setItem(AI_KEY, JSON.stringify(publicSettings(activeSettings)));
+      }
+    } catch { try { localStorage.removeItem(AI_KEY); } catch { /* magazyn niedostępny */ } }
+  }
+  return { ...activeSettings };
+}
+export function saveAiSettings(s: AiSettings): void {
+  if (!Object.prototype.hasOwnProperty.call(DEFAULTS, s.provider)) throw new Error('Nieznany dostawca.');
+  activeSettings = { ...s, baseUrl: apiBase(s.baseUrl) };
+  try { localStorage.removeItem(AI_KEY); localStorage.setItem(AI_KEY, JSON.stringify(publicSettings(activeSettings))); } catch { /* ustawienia sesji działają bez magazynu */ }
+}
+
 export function buildRequest(s: AiSettings, system: string, msgs: Msg[]): { url: string; headers: Record<string, string>; body: unknown } {
-  const base = s.baseUrl.replace(/\/+$/, '');
+  const base = apiBase(s.baseUrl);
   if (s.provider === 'anthropic') {
     return {
       url: `${base}/messages`,
@@ -31,13 +71,12 @@ export function buildRequest(s: AiSettings, system: string, msgs: Msg[]): { url:
   return { url: `${base}/chat/completions`, headers, body: { model: s.model, messages: [{ role: 'system', content: system }, ...msgs.map((m) => ({ role: m.role, content: m.text }))] } };
 }
 
-export const loadAiSettings = (): AiSettings => { try { return { ...defaultSettings(), ...JSON.parse(localStorage.getItem('obp.ai.v1') ?? '{}') }; } catch { return defaultSettings(); } };
 export interface ImgIn { mime: string; b64: string }
 /** Jak ask(), ale z obrazami dołączonymi do ostatniej wiadomości użytkownika (zdjęcie/skan pisma). */
 export async function askVision(s: AiSettings, system: string, text: string, imgs: ImgIn[], signal?: AbortSignal): Promise<string> {
   if (!s.consent) throw new Error('Najpierw zaznacz zgodę na wysyłanie treści do wybranego dostawcy.');
   if (!s.key && s.provider !== 'openai') throw new Error('Podaj klucz API w ustawieniach asystenta.');
-  const base = s.baseUrl.replace(/\/+$/, '');
+  const base = apiBase(s.baseUrl);
   let url: string, headers: Record<string, string>, body: unknown;
   if (s.provider === 'anthropic') {
     url = `${base}/messages`;
@@ -52,7 +91,7 @@ export async function askVision(s: AiSettings, system: string, text: string, img
     body = { model: s.model, messages: [{ role: 'system', content: system }, { role: 'user', content: [...imgs.map((i) => ({ type: 'image_url', image_url: { url: `data:${i.mime};base64,${i.b64}` } })), { type: 'text', text }] }] };
   }
   let res: Response;
-  try { res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal }); }
+  try { res = await fetch(url, { method: 'POST', redirect: 'error', headers, body: JSON.stringify(body), signal }); }
   catch (e) { if ((e as Error).name === 'AbortError') throw e; throw new Error(`Brak połączenia z ${new URL(url).host}.`); }
   const raw = await res.text(); let j: any = null; try { j = JSON.parse(raw); } catch { /* nie JSON */ }
   if (!res.ok) throw new Error(`Błąd ${res.status}: ${j?.error?.message ?? j?.error ?? raw.slice(0, 200)}`);
@@ -72,7 +111,7 @@ export async function ask(s: AiSettings, system: string, msgs: Msg[], signal?: A
   if (!s.key && s.provider !== 'openai') throw new Error('Podaj klucz API w ustawieniach asystenta.');
   const r = buildRequest(s, system, msgs);
   let res: Response;
-  try { res = await fetch(r.url, { method: 'POST', headers: r.headers, body: JSON.stringify(r.body), signal }); }
+  try { res = await fetch(r.url, { method: 'POST', redirect: 'error', headers: r.headers, body: JSON.stringify(r.body), signal }); }
   catch (e) {
     if ((e as Error).name === 'AbortError') throw e;
     throw new Error(`Brak połączenia z ${new URL(r.url).host}. Sprawdź adres, internet i (dla modeli lokalnych) czy serwer zezwala na dostęp z przeglądarki (np. OLLAMA_ORIGINS=*).`);
