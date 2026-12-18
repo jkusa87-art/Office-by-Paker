@@ -2,16 +2,35 @@ name: Release
 on:
   push:
     tags: ['v*']
-    branches: ['test-*']
+    branches: ['test-*', 'wydaj-v*']
   workflow_dispatch:
     inputs:
       tag:
         description: 'Tag wydania, do którego dołączyć pliki'
-        default: 'v0.65.6'
+        default: 'v0.65.7'
 permissions:
   contents: write
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tag
+        shell: bash
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          T="${REQUESTED_TAG:-${GITHUB_REF_NAME#wydaj-}}"
+          if [[ "$GITHUB_REF_NAME" != test-* ]]; then
+            [[ "$T" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+            [[ "$T" == "v$(node -p "require('./package.json').version")" ]] || exit 1
+            [[ "$T" == "v$(node -p "require('./desktop/package.json').version")" ]] || exit 1
+          fi
+          echo "tag=$T" >> "$GITHUB_OUTPUT"
   android:
+    needs: version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,18 +64,27 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
           HAS_KEY: ${{ secrets.KEYSTORE_B64 || secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          if [ -n "$HAS_KEY" ]; then ./gradlew assembleRelease --no-daemon; else ./gradlew assembleDebug --no-daemon; fi
+          if [ -n "$HAS_KEY" ]; then
+            ./gradlew assembleRelease --no-daemon
+          elif [[ "$GITHUB_REF_NAME" == test-* && "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+            ./gradlew assembleDebug --no-daemon
+          else
+            echo "::error::Brak klucza wydaniowego – nie można opublikować aktualizacji APK"
+            exit 1
+          fi
       - name: Rename
         run: |
           if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then cp android/app/build/outputs/apk/release/app-release.apk Office-Android.apk; else cp android/app/build/outputs/apk/debug/app-debug.apk Office-Android.apk; fi
       - uses: actions/upload-artifact@v4
         with: { name: apk, path: Office-Android.apk }
       - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'wydaj-v')
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
+          tag_name: ${{ needs.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           files: Office-Android.apk
   desktop-linux:
+    needs: version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -73,11 +101,13 @@ jobs:
           npm install
           npm run dist -- --publish never
       - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'wydaj-v')
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
+          tag_name: ${{ needs.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           files: desktop/dist/Office-Linux.AppImage
   desktop-windows:
+    needs: version
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -106,9 +136,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: windows-installer, path: Office-Windows.exe }
       - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'wydaj-v')
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
+          tag_name: ${{ needs.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           files: |
             Office-Windows.exe
             Office-Setup-*.exe
