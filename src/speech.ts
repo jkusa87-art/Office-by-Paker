@@ -1,3 +1,4 @@
+import { loadAiSettings, apiBase } from './ai/core';
 // Rozpoznawanie i synteza mowy przeglądarki (Web Speech API). Wymaga mikrofonu; w części przeglądarek/aplikacji może być niedostępne.
 type SR = { lang: string; interimResults: boolean; maxAlternatives: number; continuous: boolean; start(): void; stop(): void; abort(): void; onresult: ((e: any) => void) | null; onerror: ((e: any) => void) | null; onend: (() => void) | null };
 const Ctor = (): (new () => SR) | null => (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition ?? null;
@@ -88,18 +89,17 @@ async function listenRec(): Promise<string> {
 const clean = (t: string) => t.replace(/\[[^\]]*\]|\*[^*]*\*/g, ' ').replace(/^\s*\([^)]*\)\s*$/, '').replace(/\s+/g, ' ').trim();
 
 async function transcribe(blob: Blob): Promise<string> {
-  let s: { provider: string; baseUrl: string; model: string; key: string; consent: boolean } | null = null;
-  try { s = JSON.parse(localStorage.getItem('obp.ai.v1') ?? 'null'); } catch { /* nic */ }
+  const s = loadAiSettings();
   if (s?.consent && s.key) {
     try {
-      const base = s.baseUrl.replace(/\/+$/, '');
+      const base = apiBase(s.baseUrl);
       if (s.provider === 'gemini') {
         const b64 = await new Promise<string>((r) => { const f = new FileReader(); f.onload = () => r(String(f.result).split(',')[1]); f.readAsDataURL(blob); });
-        const res = await fetch(`${base}/models/${encodeURIComponent(s.model)}:generateContent`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': s.key }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ inline_data: { mime_type: blob.type.split(';')[0], data: b64 } }, { text: 'Przepisz dokładnie, co zostało powiedziane po polsku. Zwróć tylko tekst, bez komentarzy. Jeśli nic nie słychać, zwróć pusty tekst.' }] }] }) });
+        const res = await fetch(`${base}/models/${encodeURIComponent(s.model)}:generateContent`, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json', 'x-goog-api-key': s.key }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ inline_data: { mime_type: blob.type.split(';')[0], data: b64 } }, { text: 'Przepisz dokładnie, co zostało powiedziane po polsku. Zwróć tylko tekst, bez komentarzy. Jeśli nic nie słychać, zwróć pusty tekst.' }] }] }) });
         if (res.ok) { const j = await res.json(); return (j?.candidates?.[0]?.content?.parts ?? []).map((c: { text?: string }) => c.text ?? '').join(''); }
       } else if (s.provider === 'openai') {
         const fd = new FormData(); fd.append('file', blob, 'mowa.webm'); fd.append('model', 'whisper-1'); fd.append('language', 'pl');
-        const res = await fetch(`${base}/audio/transcriptions`, { method: 'POST', headers: { authorization: `Bearer ${s.key}` }, body: fd });
+        const res = await fetch(`${base}/audio/transcriptions`, { method: 'POST', redirect: 'error', headers: { authorization: `Bearer ${s.key}` }, body: fd });
         if (res.ok) { const j = await res.json(); return String(j.text ?? ''); }
       }
     } catch { /* spróbujemy lokalnie */ }

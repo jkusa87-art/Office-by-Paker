@@ -1,9 +1,8 @@
 // Panel asystenta AI (przypięty z prawej strony). Klucz API i ustawienia zostają tylko na tym urządzeniu.
-import { AiSettings, DEFAULTS, Msg, Provider, ask, defaultSettings } from './core';
+import { AiSettings, DEFAULTS, Msg, Provider, ask, loadAiSettings, saveAiSettings } from './core';
 import { esc } from '../io/util';
 import { toast } from '../ui';
 
-const KEY = 'obp.ai.v1';
 export interface AiAction { label: string; run: (answer: string) => void; show?: (answer: string) => boolean }
 export interface AiHost {
   app: 'dokumenty' | 'tabele' | 'prezentacje';
@@ -15,11 +14,8 @@ export interface AiHost {
   placeholder: string;
 }
 
-const load = (): AiSettings => { try { return { ...defaultSettings(), ...JSON.parse(localStorage.getItem(KEY) ?? '{}') }; } catch { return defaultSettings(); } };
-const save = (s: AiSettings) => { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* brak miejsca */ } };
-
 export function mountAiPanel(root: HTMLElement, host: AiHost): { toggle(): void } {
-  let settings = load();
+  let settings = loadAiSettings();
   const msgs: Msg[] = [];
   let busy: AbortController | null = null;
   const el = document.createElement('aside');
@@ -33,31 +29,39 @@ export function mountAiPanel(root: HTMLElement, host: AiHost): { toggle(): void 
       <label>Model<input data-f="model" spellcheck="false"></label>
       <label>Klucz API<input data-f="key" type="password" autocomplete="off" spellcheck="false" placeholder="wklej własny klucz"></label>
       <p class="ai-hint" data-f="hint"></p>
-      <label class="ai-consent"><input type="checkbox" data-f="consent"> Rozumiem, że treść dokumentu wysyłana do asystenta trafia do wybranego dostawcy. Klucz zapisuję tylko na tym urządzeniu.</label>
+      <label class="ai-consent"><input type="checkbox" data-f="consent"> Rozumiem, że treść dokumentu wysyłana do asystenta trafia do wybranego dostawcy. Klucz i zgoda obowiązują tylko do zamknięcia lub odświeżenia aplikacji.</label>
       <button class="btn primary" data-a="saveset">Zapisz ustawienia</button>
     </div>
     <div class="ai-quick"></div>
     <div class="ai-log" role="log"></div>
-    <div class="ai-in"><textarea rows="3" placeholder="${esc(host.placeholder)}"></textarea><div class="ai-row"><label class="ai-ctx"><input type="checkbox" data-f="usedoc"> cały dokument</label><span class="spacer"></span><button class="btn" data-a="stop" hidden>Stop</button><button class="btn primary" data-a="send">Wyślij</button></div></div>`;
+    <div class="ai-in"><textarea rows="3" placeholder="${esc(host.placeholder)}"></textarea><div class="ai-row"><label class="ai-ctx">Kontekst (historia rozmowy też jest wysyłana): <select data-f="context"><option value="none">bez dokumentu</option><option value="selection">zaznaczenie</option><option value="document">cały dokument (do 24 tys. znaków)</option></select></label><span class="spacer"></span><button class="btn" data-a="stop" hidden>Stop</button><button class="btn primary" data-a="send">Wyślij</button></div></div>`;
   root.appendChild(el);
   const $ = <T extends HTMLElement>(s: string) => el.querySelector<T>(s)!;
   const log = $('.ai-log'), ta = $<HTMLTextAreaElement>('textarea'), setBox = $('.ai-set');
   const field = (f: string) => el.querySelector<HTMLInputElement & HTMLSelectElement>(`[data-f="${f}"]`)!;
 
+  function refreshSettings() {
+    const current = loadAiSettings();
+    if (JSON.stringify(current) !== JSON.stringify(settings)) { msgs.length = 0; log.innerHTML = ''; }
+    settings = current;
+  }
   function fillSettings() {
     field('provider').value = settings.provider; field('baseUrl').value = settings.baseUrl; field('model').value = settings.model;
     field('key').value = settings.key; field('consent').checked = settings.consent; $('[data-f="hint"]').textContent = DEFAULTS[settings.provider].hint;
   }
+  function resetCredentials() { field('key').value = ''; field('consent').checked = false; }
+  field('baseUrl').addEventListener('input', resetCredentials);
   field('provider').addEventListener('change', () => {
+    resetCredentials();
     const p = field('provider').value as Provider;
     field('baseUrl').value = DEFAULTS[p].baseUrl; field('model').value = DEFAULTS[p].model; $('[data-f="hint"]').textContent = DEFAULTS[p].hint;
   });
   function readSettings() {
-    settings = { provider: field('provider').value as Provider, baseUrl: field('baseUrl').value.trim(), model: field('model').value.trim(), key: field('key').value.trim(), consent: field('consent').checked };
-    save(settings);
+    const next = { provider: field('provider').value as Provider, baseUrl: field('baseUrl').value.trim(), model: field('model').value.trim(), key: field('key').value.trim(), consent: field('consent').checked };
+    saveAiSettings(next); settings = loadAiSettings();
   }
   fillSettings();
-  if (!settings.key && !settings.consent) setBox.hidden = false;
+  if (!settings.consent) setBox.hidden = false;
 
   const quick = $('.ai-quick');
   quick.innerHTML = host.quick.map((q, i) => `<button class="chip" data-q="${i}">${esc(q.label)}</button>`).join('');
@@ -84,12 +88,13 @@ export function mountAiPanel(root: HTMLElement, host: AiHost): { toggle(): void 
   async function send(prompt?: string) {
     const text = (prompt ?? ta.value).trim();
     if (!text || busy) return;
-    const ctx = host.context();
-    const useDoc = field('usedoc').checked || !ctx.selection;
-    const body = ctx.selection ? (field('usedoc').checked ? ctx.document : ctx.selection) : ctx.document;
-    const label = ctx.selection && !field('usedoc').checked ? 'Zaznaczony fragment' : 'Dokument';
+    refreshSettings();
+    const mode = field('context').value;
+    const ctx = mode === 'none' ? { selection: '', document: '' } : host.context();
+    const body = mode === 'selection' ? ctx.selection : mode === 'document' ? ctx.document : '';
+    if (mode === 'selection' && !body.trim()) { toast(root, 'Najpierw zaznacz fragment dokumentu.'); return; }
+    const label = mode === 'selection' ? 'Zaznaczony fragment' : 'Dokument';
     const full = body.trim() ? `${text}\n\n--- ${label} ---\n${body.slice(0, 24000)}` : text;
-    void useDoc;
     bubble('user', text + (body.trim() ? `\n(${label.toLowerCase()}: ${Math.min(body.length, 24000)} znaków)` : ''));
     msgs.push({ role: 'user', text: full });
     ta.value = '';
@@ -110,13 +115,17 @@ export function mountAiPanel(root: HTMLElement, host: AiHost): { toggle(): void 
   el.addEventListener('click', (e) => {
     const a = (e.target as HTMLElement).closest<HTMLElement>('[data-a]')?.dataset.a;
     if (a === 'close') el.hidden = true;
-    else if (a === 'settings') setBox.hidden = !setBox.hidden;
-    else if (a === 'saveset') { readSettings(); setBox.hidden = true; toast(root, 'Ustawienia asystenta zapisane'); }
+    else if (a === 'settings') { if (setBox.hidden) { refreshSettings(); fillSettings(); } setBox.hidden = !setBox.hidden; }
+    else if (a === 'saveset') {
+      if (busy) { toast(root, 'Najpierw zatrzymaj bieżące zapytanie.'); return; }
+      try { readSettings(); msgs.length = 0; log.innerHTML = ''; setBox.hidden = true; toast(root, 'Ustawienia asystenta zapisane'); }
+      catch (err) { toast(root, (err as Error).message); }
+    }
     else if (a === 'clear') { msgs.length = 0; log.innerHTML = ''; }
     else if (a === 'send') void send();
     else if (a === 'stop') busy?.abort();
   });
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void send(); } e.stopPropagation(); });
   el.addEventListener('keydown', (e) => e.stopPropagation());
-  return { toggle: () => { el.hidden = !el.hidden; if (!el.hidden) ta.focus(); } };
+  return { toggle: () => { el.hidden = !el.hidden; if (!el.hidden) { refreshSettings(); fillSettings(); ta.focus(); } } };
 }
