@@ -20,6 +20,12 @@ npm test           # testy round-trip DOCX/ODT + zgodność z plikami z LibreOff
   wielkość liter, A−/A+, lista zadań z polami wyboru, przenoszenie akapitów (Alt+Shift+↑/↓), Ctrl+L/E/R/J, znaki niedrukowane (Ctrl+F10),
   konspekt dokumentu, emoji i „Szukaj w menu” (Alt+/).
 
+## Prywatność asystenta AI
+
+Edytory plików działają lokalnie; opcjonalny asystent wysyła zapytania do wybranego dostawcy. Domyślnie panel nie dołącza dokumentu. Możesz jawnie wybrać zaznaczenie lub cały dokument (do 24 tys. znaków). Wysyłana jest też ostatnia historia rozmowy. Kreatory i transkrypcja korzystają z tej samej zgody sesji; załączone zdjęcia i nagrania mogą być przesłane dostawcy.
+
+Klucz API i zgoda pozostają w pamięci bieżącej aplikacji i po ponownym uruchomieniu/odświeżeniu trzeba je podać ponownie. Starszy zapis klucza jest usuwany przy pierwszym załadowaniu ustawień. W przypadku wcześniej zapisanego klucza rozważ jego rotację. Adres API musi korzystać z HTTPS; HTTP działa tylko na adresie loopback (localhost, 127.0.0.1, ::1). Samo przechowywanie w pamięci nie zabezpiecza przed złośliwym kodem działającym w tym samym kontekście.
+
 ## Licencje
 Formaty ODF (ISO/IEC 26300) i OOXML są otwarte i nie wymagają licencji na implementację.
 Użyte biblioteki: TipTap/ProseMirror (MIT), docx (MIT), JSZip (MIT lub GPL – wybieramy MIT), Vite (MIT).
