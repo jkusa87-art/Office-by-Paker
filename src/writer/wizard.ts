@@ -2,7 +2,7 @@
 import type { Editor } from '@tiptap/core';
 import { esc } from '../io/util';
 import { toast } from '../ui';
-import { ask, askVision, defaultSettings, type AiSettings, type ImgIn } from '../ai/core';
+import { ask, askVision, loadAiSettings, type ImgIn } from '../ai/core';
 import { mdToHtml } from '../ai/core';
 import { DOC_TYPES, type WizCtx } from './doctemplates';
 import { nextField, fillFieldsDialog } from './formfields';
@@ -10,7 +10,6 @@ import { listen, speak, stopListening, stopSpeaking, speechInSupported, pickBest
 
 const TYPE_KEYS: Record<string, string> = { list: 'list', 'umowa-auto': 'samochod auto pojazd samochodu kupna sprzedazy', 'odwolanie-decyzja': 'odwolanie decyzja decyzji urzad administracyjna', 'odwolanie-sad': 'sad sadu pismo pozew sadowe', wypowiedzenie: 'wypowiedzenie umowy abonament', reklamacja: 'reklamacja reklamacje towar', pelnomocnictwo: 'pelnomocnictwo upowaznienie', podanie: 'podanie wniosek prosba', wezwanie: 'wezwanie zaplaty dlug naleznosc', 'umowa-najmu': 'najem najmu mieszkanie wynajem', 'umowa-zlecenie': 'zlecenie zlecenia', oswiadczenie: 'oswiadczenie', rezygnacja: 'praca pracy rezygnacja etat', inny: 'inny inne' };
 
-const loadAi = (): AiSettings => { try { return { ...defaultSettings(), ...JSON.parse(localStorage.getItem('obp.ai.v1') ?? '{}') }; } catch { return defaultSettings(); } };
 const todayPl = (d = new Date()) => d.toLocaleDateString('pl-PL', { day: 'numeric', month: 'long', year: 'numeric' }) + ' r.';
 const f = (s: string) => `[wpisz: ${s}]`;
 const lines = (t: string) => t.split('\n').map((x) => x.trim()).filter(Boolean);
@@ -100,7 +99,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
   });
   btn('ai').addEventListener('click', async () => {
     const type = g<HTMLSelectElement>('w-type').value; const c = ctx(); const dt = DOC_TYPES.find((t) => t.id === type)!;
-    const s = loadAi();
+    const s = loadAiSettings();
     if (!s.consent || (!s.key && s.provider !== 'openai')) { toast(root, 'Najpierw skonfiguruj Asystenta AI (przycisk ✨ Asystent → ⚙) albo użyj „Z szablonu”.'); return; }
     btn('ai').disabled = true; btn('ai').textContent = 'Generuję…';
     const system = 'Jesteś ekspertem od pism i dokumentów w Polsce. Piszesz po polsku, poprawnym, naturalnym językiem, w stylu ' + (c.formal ? 'formalnym' : 'swobodnym') + '. Zwróć WYŁĄCZNIE treść dokumentu w Markdown: najpierw tytuł (linia zaczynająca się od „# ”, pomiń dla zwykłego listu), potem treść i formułę zakończenia. NIE pisz nagłówka z miejscowością, datą, danymi nadawcy ani adresata, NIE pisz podpisu ani listy załączników – program doda je sam. Nie wymyślaj faktów, kwot, numerów, dat ani danych osobowych: każdą brakującą daną zapisz jako pole w formacie [wpisz: opis]. Powołuj się na przepisy tylko wtedy, gdy jesteś ich pewien. Bez komentarzy poza dokumentem.';
@@ -178,7 +177,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
       }
       if (!voiceOn) return;
       step = N; show(); stopVoice();
-      const s = loadAi(); const useAi = s.consent && (s.key || s.provider === 'openai');
+      const s = loadAiSettings(); const useAi = s.consent && (s.key || s.provider === 'openai');
       await speak(useAi ? 'Dziękuję. Generuję dokument.' : 'Dziękuję. Generuję dokument z szablonu.');
       btn(useAi ? 'ai' : 'tpl').click();
     } catch (e) { toast(root, (e as Error).message); stopVoice(); }
