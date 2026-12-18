@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Dopisuje do AndroidManifest.xml filtr „Otwórz za pomocą” dla DOCX/XLSX/PPTX/ODT/ODS/ODP oraz podpis wydaniowy w Gradle."""
-import os, re, sys
+import os, re, sys, json
 MIMES = [
  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -69,6 +69,19 @@ public class PakerPrintPlugin extends Plugin {
     }
 }
 ''')
+
+# Wersja aplikacji musi rosnąć również w APK, nie tylko w tagu GitHub.
+version = json.load(open('package.json', encoding='utf-8'))['version']
+parts = [int(x) for x in version.split('.')]
+assert len(parts) == 3 and all(0 <= n < 100 for n in parts[1:])
+version_code = parts[0] * 10000 + parts[1] * 100 + parts[2]
+g = 'android/app/build.gradle'
+t = open(g, encoding='utf-8').read()
+t, n = re.subn(r'(?m)^(\s*versionCode\s+)\d+\s*$', rf'\g<1>{version_code}', t, count=1)
+assert n == 1, 'Nie znaleziono versionCode'
+t, n = re.subn(r'(?m)^(\s*versionName\s+)"[^"]*"', rf'\g<1>"{version}"', t, count=1)
+assert n == 1, 'Nie znaleziono versionName'
+open(g, 'w', encoding='utf-8').write(t)
 
 # podpis wydaniowy (gdy dostępny keystore z sekretów)
 ks = os.environ.get('KEYSTORE_PATH')
