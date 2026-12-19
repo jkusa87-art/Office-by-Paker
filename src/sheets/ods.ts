@@ -52,9 +52,10 @@ export function odfToExcel(f: string): string {
   );
 }
 // Funkcje nowsze niż ODF: LibreOffice rozpoznaje je w ODS tylko z prefiksem COM.MICROSOFT. (parametry LET/LAMBDA z _xlpm.)
-const ODF_MS_FN = /(?<![.\w])(XLOOKUP|XMATCH|FILTER|SORT|SORTBY|UNIQUE|SEQUENCE|RANDARRAY)\(/gi;
+const ODF_MS_FN = /(XLOOKUP|XMATCH|FILTER|SORT|SORTBY|UNIQUE|SEQUENCE|RANDARRAY)\(/gi;
 export function excelToOdf(f: string): string {
-  f = mapOutsideStrings(xlLet(f), (p) => p.replace(/_xlfn\.(?:_xlws\.)?/g, 'COM.MICROSOFT.').replace(ODF_MS_FN, (_m, n: string) => `COM.MICROSOFT.${n.toUpperCase()}(`));
+  f = mapOutsideStrings(xlLet(f), (p) => p.replace(/_xlfn\.(?:_xlws\.)?/g, 'COM.MICROSOFT.').replace(ODF_MS_FN, (match, n: string, at: number, text: string) =>
+    at && /[.\w]/.test(text[at-1]) ? match : `COM.MICROSOFT.${n.toUpperCase()}(`));
   const mapped = mapRefs(f, (sheet, c1, r1, c2, r2) => {
     const sp = sheet ? (/[^\p{L}\p{N}_]/u.test(sheet) ? `$'${sheet}'` : `$${sheet}`) : '';
     return `[${sp}.${c1}${r1}${c2 ? `:.${c2}${r2}` : ''}]`;
@@ -479,9 +480,11 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     }
     for (const k of [...Object.keys(sh.cells), ...ev.spillOf(si).keys()]) { const [r, c] = k.split(',').map(Number); maxR = Math.max(maxR, r); maxC = Math.max(maxC, c); }
     for (const m of sh.merges) { maxR = Math.max(maxR, m.r2); maxC = Math.max(maxC, m.c2); }
-    for (const c of Object.keys(sh.colW)) maxC = Math.max(maxC, Number(c));
+    for (const c of Object.keys(sh.colW).concat(Object.keys(sh.hiddenCols ?? {}))) maxC = Math.max(maxC, Number(c));
     for (const r0 of Object.keys(sh.rowH ?? {})) maxR = Math.max(maxR, Number(r0));
     for (const im of sh.images ?? []) { maxR = Math.max(maxR, im.r); maxC = Math.max(maxC, im.c); }
+    const lastDataRow = maxR;
+    for (const r of Object.keys(sh.hidden ?? {})) maxR = Math.max(maxR, Number(r));
     const frames = new Map<string, string[]>();
     for (const im of sh.images ?? []) {
       const d = dataUriToBytes(im.src); if (!d) continue;
@@ -522,6 +525,10 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     for (const [k, cell] of Object.entries(sh.cells)) { if (cell.f === undefined) continue; const [r0, c0] = k.split(',').map(Number); const d = ev.arrayDims(si, r0, c0); if (d) arrDims.set(k, d); }
     for (let r = 0; r <= maxR; r++) {
       x += `<table:table-row${sh.hidden?.[r] ? ' table:visibility="collapse"' : ''}${sh.rowH?.[r] ? ` table:style-name="${rowStyle(sh.rowH[r])}"` : ''}>`;
+      if (r > lastDataRow) {
+        x += '<table:table-cell/></table:table-row>';
+        continue;
+      }
       let gap = 0;
       const flushGap = () => { if (gap) { x += `<table:table-cell${gap > 1 ? ` table:number-columns-repeated="${gap}"` : ''}/>`; gap = 0; } };
       for (let c = 0; c <= maxC; c++) {

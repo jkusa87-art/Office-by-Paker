@@ -15,8 +15,22 @@ export interface FindAdapter {
 export function makeRegex(q: string, o: FindOpts): RegExp | null {
   if (!q) return null;
   const esc = o.regex ? `(?:${q})` : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const w = o.whole ? `(?<![\\p{L}\\p{N}_])${esc}(?![\\p{L}\\p{N}_])` : esc;
-  try { return new RegExp(w, o.matchCase ? 'gu' : 'giu'); } catch { return null; }
+  try {
+    const re = new RegExp(o.whole ? esc + '(?![\\p{L}\\p{N}_])' : esc, o.matchCase ? 'gu' : 'giu');
+    if (!o.whole) return re;
+    // WebKit before Safari 16.4 lacks lookbehind. Check the preceding code
+    // point without consuming it or changing match offsets and capture groups.
+    const word = /[\p{L}\p{N}_]$/u;
+    re.exec = function (text: string) {
+      let m: RegExpExecArray | null;
+      while ((m = RegExp.prototype.exec.call(this, text))) {
+        if (!word.test(text.slice(Math.max(0, m.index - 2), m.index))) return m;
+        this.lastIndex = m.index + ((text.codePointAt(m.index) ?? 0) > 0xffff ? 2 : 1);
+      }
+      return null;
+    };
+    return re;
+  } catch { return null; }
 }
 
 /** Tekst zamiany dla jednego trafienia; w trybie wyrażeń regularnych obsługuje $1, $2, $&. */

@@ -1,3 +1,7 @@
+// Tiptap uses these built-ins even when Vite targets older browsers.
+import 'core-js/modules/es.array.find-last.js';
+import 'core-js/modules/es.array.at.js';
+import 'core-js/modules/es.object.has-own.js';
 import './style.css';
 import { mountLauncher } from './launcher';
 import { initNativeOpen } from './native';

@@ -1,0 +1,264 @@
+﻿export function paperScale(doc: HTMLElement) {
+  const sheet = doc.closest<HTMLElement>('#sheet');
+  if (!sheet || !sheet.offsetWidth) return 1;
+  return sheet.getBoundingClientRect().width / (parseFloat(getComputedStyle(sheet).width) || sheet.offsetWidth) || 1;
+}
+
+export interface PageBlock {
+  top: number;
+  bottom: number;
+  manual?: boolean;
+  keepNext?: boolean;
+  keepLines?: boolean;
+  // Read line or row positions only for blocks crossing a page boundary.
+  starts?: () => number[];
+  rows?: boolean;
+}
+
+export function paginate(blocks: PageBlock[], height: number) {
+  const cuts: number[] = [];
+  const gaps: {index:number; size:number}[] = [];
+  let shift = 0, end = height;
+  if (!(height > 0)) return {cuts,gaps};
+  function advance(at: number, index?: number) {
+    const gap = index == null ? 0 : Math.max(0, end - at);
+    if (gap && index != null) {
+      gaps.push({index, size:gap});
+      shift += gap;
+    }
+    cuts.push(at + gap);
+    end = at + gap + height;
+  }
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (b.manual) {
+      const next = blocks[i+1]?.top ?? b.bottom;
+      advance(next + shift, i);
+      continue;
+    }
+    const top = b.top + shift;
+    let last = i;
+    while (blocks[last].keepNext && blocks[last+1] && !blocks[last+1].manual &&
+           blocks[last+1].bottom - b.top <= height) last++;
+    let groupEnd = blocks[last].bottom + shift;
+    // A heading can share a page with the start of a long paragraph or table.
+    const following = blocks[last + 1];
+    if (blocks[last].keepNext && following && !following.manual && groupEnd <= end &&
+        following.bottom + shift > end && following.bottom - b.top > height) {
+      const starts = following.starts?.() ?? [];
+      const required = starts[following.rows ? 1 : 2] ?? following.bottom;
+      if (required - b.top <= height) groupEnd = required + shift;
+    }
+    if (top > end - height + 0.5 && groupEnd > end + 0.5 &&
+        (last > i || b.keepNext || b.keepLines || top >= end)) advance(top, i);
+    if (b.bottom + shift <= end + 0.5) continue;
+    const starts = b.starts?.() ?? [];
+    let first = 0;
+    while (b.bottom + shift > end + 0.5) {
+      let split = first;
+      while (split < starts.length && starts[split] + shift <= end + 0.5) split++;
+      // The line preceding the first overflowing start may itself cross the edge.
+      if (split > first) split--;
+      if (!b.rows && starts.length - split === 1 && split - first >= 3) split--;
+      const min = b.rows ? 1 : 2;
+      if (first === 0 && b.top + shift > end - height + 0.5 &&
+          (split < min || (!b.rows && starts.length < 4))) {
+        advance(b.top + shift, i);
+      } else if (split > first && starts[split] + shift > end - height + 0.5) {
+        advance(starts[split] + shift);
+        first = split;
+      } else {
+        // An oversized image or row cannot be kept on one page.
+        advance(end);
+      }
+    }
+  }
+  return {cuts,gaps};
+}
+
+export function measureBlocks(doc: HTMLElement, sheet: HTMLElement): PageBlock[] {
+  const origin = sheet.getBoundingClientRect();
+  const zoom = origin.width / sheet.offsetWidth || 1;
+  const padding = parseFloat(getComputedStyle(sheet).paddingTop || '0');
+  const y = (v: number) => (v - origin.top) / zoom - padding;
+  return Array.from(doc.children, el => {
+    const rect = el.getBoundingClientRect();
+    const heading = /^H[1-6]$/.test(el.tagName);
+    const rows = el.matches('table,.tableWrapper,ul,ol');
+    return {
+      top:y(rect.top), bottom:y(rect.bottom), manual:el.hasAttribute('data-page-break'), rows,
+      keepNext:el.hasAttribute('data-keep-next') ? el.getAttribute('data-keep-next') === '1' : heading,
+      keepLines:el.hasAttribute('data-keep-lines') ? el.getAttribute('data-keep-lines') === '1' : heading,
+      starts: () => {
+        if (rows) return Array.from(el.querySelectorAll(':scope > li, :scope > tbody > tr, :scope > table > tbody > tr'), r => y(r.getBoundingClientRect().top));
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const lines: number[] = [];
+        let bottom = -Infinity;
+        for (const rect of range.getClientRects()) {
+          if (!rect.height || rect.top < bottom - 1) continue;
+          lines.push(y(rect.top));
+          bottom = rect.bottom;
+        }
+        return lines;
+      },
+    };
+  });
+}
+
+export function columnBreakHeight(y: number, height: number, previous: number) {
+  // A break exactly on a boundary must not add another empty page.
+  const boundary = Math.max(previous + height, Math.ceil((y - 0.1) / height) * height);
+  return Math.max(0, boundary - y);
+}
+
+// Keep layout out of the editable DOM and out of exported HTML. Browsers with
+// wrapped columns fragment text into rows, each one printable page high.
+export function layoutColumns(doc: HTMLElement, style: HTMLStyleElement, height: number): number[] {
+  const size = Math.floor(height * 64) / 64;
+  if (size < 1 || !Number.isFinite(size)) return [];
+  const scope = '#sheet .doc';
+  const rules = [
+    scope + '{column-height:' + size + 'px;column-wrap:wrap;row-gap:0;min-height:0}',
+    scope + ' > .pagebreak{column-span:all;height:0;margin:0;border:0;overflow:visible}',
+    scope + ' > .cols-sec{column-span:all}',
+    scope + ' :is(h1,h2,h3,h4,h5,h6,[data-keep-next="1"]):not([data-keep-next="0"]){break-after:avoid}',
+    scope + ' :is(tr,[data-keep-lines="1"]){break-inside:avoid}',
+    scope + ' p{widows:2;orphans:2}',
+  ];
+  const apply = () => { style.textContent = '@media screen {' + rules.join('') + '}'; };
+  const native = typeof CSS !== 'undefined' && CSS.supports('column-height:1px') && CSS.supports('column-wrap:wrap');
+  const ends = native ? [] : legacyRules(doc, size, scope, rules, apply);
+  apply();
+  const origin = doc.getBoundingClientRect();
+  const zoom = paperScale(doc);
+  let previous = 0;
+  const automatic = new Set(ends);
+  const children = Array.from(doc.children);
+  for (const [i, child] of children.entries()) {
+    if (automatic.has(i-1)) {
+      const start = (child.getBoundingClientRect().top - origin.top) / zoom;
+      const gap = Math.max(0, previous + size - start);
+      previous = start + gap;
+      if (gap > 0.1) {
+        rules.push(scope + ' > :nth-child(' + i + ')::after{height:' + gap + 'px}');
+        apply();
+      }
+    }
+    if (!child.hasAttribute('data-page-break')) continue;
+    const top = (child.getBoundingClientRect().top - origin.top) / zoom;
+    const space = columnBreakHeight(top, size, previous);
+    previous = top + space;
+    rules.push(scope + ' > .pagebreak:nth-child(' + (i+1) + '){height:' + Math.max(0, space - 0.05) + 'px}');
+    apply();
+  }
+  // Measure actual fragments, not the editor's minimum height. Older engines
+  // still balance columns and honor full-width manual page breaks.
+  let bottom = 0;
+  for (const child of children) {
+    for (const rect of child.getClientRects()) bottom = Math.max(bottom, (rect.bottom - origin.top) / zoom);
+  }
+  const pages = Math.max(Math.ceil((bottom - 0.5) / size), Math.round(previous / size) + 1);
+  return Array.from({length: pages - 1}, (_,i) => size * (i+1));
+}
+
+// Page breaks inside a CSS multicolumn context can turn into column breaks
+// when printed. Keep each page group in a separate fragmentation context.
+export function printSections(doc: HTMLElement): HTMLElement {
+  const copy = document.createElement('div');
+  copy.className = 'doc print-sections';
+  const children = Array.from(doc.children);
+  const titleEnd = children.findIndex(el => el.hasAttribute('data-title') && el.hasAttribute('data-page-break'));
+  let page: HTMLElement | undefined, columns: HTMLElement | undefined;
+  for (const [i,child] of children.entries()) {
+    if (!page) {
+      page = document.createElement('section');
+      copy.appendChild(page);
+    }
+    if (child.hasAttribute('data-page-break')) {
+      columns = page = undefined;
+      continue;
+    }
+    const node = child.cloneNode(true) as HTMLElement;
+    if (i < titleEnd || child.hasAttribute('data-columns')) {
+      page.appendChild(node);
+      columns = undefined;
+    } else {
+      if (!columns) {
+        columns = document.createElement('div');
+        columns.style.columnCount = doc.style.columnCount;
+        columns.style.columnGap = doc.style.columnGap;
+        page.appendChild(columns);
+      }
+      columns.appendChild(node);
+    }
+  }
+  return copy;
+}
+
+export function mountPrintLayout(doc: HTMLElement) {
+  let copy: HTMLElement | undefined;
+  const clear = () => {
+    copy?.remove();
+    copy = undefined;
+    doc.classList.remove('printing-source');
+  };
+  const prepare = () => {
+    clear();
+    if (!doc.querySelector('[data-page-break], [data-columns]')) return;
+    copy = printSections(doc);
+    doc.after(copy);
+    doc.classList.add('printing-source');
+  };
+  window.addEventListener('beforeprint', prepare);
+  window.addEventListener('afterprint', clear);
+  return () => {
+    window.removeEventListener('beforeprint', prepare);
+    window.removeEventListener('afterprint', clear);
+    clear();
+  };
+}
+
+// Older engines balance a single tall set of columns. Measure at the real
+// column width, then reset balancing between groups of complete paragraphs.
+export function legacyColumnEnds(blocks: {height:number; keep:boolean; span:boolean}[], capacity:number) {
+  const ends: number[] = [];
+  let used = 0, start = 0;
+  for (let i=0; i<blocks.length; i++) {
+    const b = blocks[i];
+    if (b.span) { used = 0; start = i+1; continue; }
+    const next = blocks[i+1];
+    const group = b.keep && next && !next.span && b.height + next.height <= capacity
+      ? b.height + next.height : b.height;
+    if (i > start && used + group > capacity) {
+      ends.push(i-1);
+      start = i;
+      used = 0;
+    }
+    used += b.height;
+  }
+  return ends;
+}
+
+function legacyRules(doc: HTMLElement, size: number, scope: string, rules: string[], apply: () => void) {
+  const children = Array.from(doc.children);
+  const title = children.findIndex(el => el.hasAttribute('data-title'));
+  if (title >= 0) rules.push(scope + ' > :nth-child(-n+' + (title+1) + '){column-span:all}');
+  const css = getComputedStyle(doc);
+  const cols = Number(css.columnCount) || 1;
+  const width = (parseFloat(css.width) - (cols-1) * (parseFloat(css.columnGap) || 0)) / cols;
+  if (cols < 2 || !(width > 0)) return [];
+  rules.push(scope + '{column-count:1!important;width:' + width + 'px!important}');
+  apply();
+  const zoom = paperScale(doc);
+  const blocks = children.map((el,i) => {
+    const span = i <= title || el.matches('[data-page-break],[data-columns]');
+    const style = getComputedStyle(el);
+    const keep = el.matches('h1,h2,h3,h4,h5,h6,[data-keep-next="1"]') && !el.matches('[data-keep-next="0"]');
+    return {span, keep, height:el.getBoundingClientRect().height / zoom + (parseFloat(style.marginBottom) || 0)};
+  });
+  rules.pop();
+  const ends = legacyColumnEnds(blocks, cols * size);
+  for (const i of ends) rules.push(scope + ' > :nth-child(' + (i+1) + ')::after{content:"";display:block;column-span:all;height:0}');
+  return ends;
+}

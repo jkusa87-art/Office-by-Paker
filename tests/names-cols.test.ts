@@ -25,3 +25,13 @@ describe('nazwane zakresy i ukryte kolumny', () => {
   it('XLSX', async () => { const b = await exportXlsx(mk()); writeFileSync('/tmp/w/names.xlsx', b); check(await importXlsx(b)); });
   it('ODS', async () => { const b = await exportOds(mk()); writeFileSync('/tmp/w/names.ods', b); check(await importOds(b)); });
 });
+
+it('ODS retains hidden rows and columns beyond populated cells', async () => {
+  const wb = newWorkbook();
+  wb.sheets[0].cells['0,0'] = {v:7};
+  wb.sheets[0].hidden = {12:true};
+  wb.sheets[0].hiddenCols = {8:true};
+  const sheet = (await importOds(await exportOds(wb))).sheets[0];
+  expect(sheet.hidden).toEqual({12:true});
+  expect(sheet.hiddenCols).toEqual({8:true});
+});

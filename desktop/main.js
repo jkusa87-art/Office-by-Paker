@@ -5,7 +5,7 @@ const { execFile, spawn } = require('child_process');
 
 let win = null;
 const OK_URL = /^(https?:|mailto:)/i;
-const EXTS = /\.(docx|docm|dotx|odt|txt|html?|md|xlsx|xlsm|xltx|ods|csv|tsv|pptx|pptm|potx|ppsx|odp)$/i;
+const EXTS = /\.(docx|docm|dotx|odt|txt|html?|md|xlsx|xlsm|xltx|xltm|ods|csv|tsv|pptx|pptm|potx|ppsx|ppsm|odp)$/i;
 
 // Plik przekazany w wierszu poleceń (dwuklik, „Otwórz za pomocą”).
 function fileFromArgs(argv) {

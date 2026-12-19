@@ -1,3 +1,4 @@
+import { paperScale } from './pagination';
 // Uchwyty zmiany rozmiaru zaznaczonego obrazu (przeciąganie rogów, proporcje zostają).
 import type { Editor } from '@tiptap/core';
 import { NodeSelection } from '@tiptap/pm/state';
@@ -27,6 +28,14 @@ export function mountImageResize(editor: Editor, maxW: () => number) {
   };
   const sync = () => { if (!dragging) place(); };
   editor.on('selectionUpdate', sync); editor.on('transaction', sync); editor.on('blur', () => { /* zostaje widoczny */ });
+  const sheet = editor.view.dom.closest('#sheet');
+  sheet?.addEventListener('paperzoom', sync);
+  editor.on('destroy', () => {
+    window.removeEventListener('scroll', sync, true);
+    window.removeEventListener('resize', sync);
+    sheet?.removeEventListener('paperzoom', sync);
+    box.remove();
+  });
   window.addEventListener('scroll', sync, true); window.addEventListener('resize', sync);
 
   box.addEventListener('pointerdown', (ev) => {
@@ -34,11 +43,12 @@ export function mountImageResize(editor: Editor, maxW: () => number) {
     if (!h || !el) return;
     ev.preventDefault(); ev.stopPropagation();
     dragging = true;
-    const r0 = el.getBoundingClientRect(), x0 = ev.clientX, w0 = r0.width, sign = h.dataset.d!.endsWith('e') ? 1 : -1;
+    const scale = paperScale(el);
+    const r0 = el.getBoundingClientRect(), x0 = ev.clientX, w0 = r0.width / scale, sign = h.dataset.d!.endsWith('e') ? 1 : -1;
     const limit = Math.max(40, maxW() * 2);
     let w = w0;
     const mv = (m: PointerEvent) => {
-      w = Math.max(24, Math.min(limit, w0 + sign * (m.clientX - x0)));
+      w = Math.max(24, Math.min(limit, w0 + sign * (m.clientX - x0) / scale));
       el.style.width = w + 'px'; el.style.height = 'auto';
       const r = el.getBoundingClientRect();
       Object.assign(box.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
