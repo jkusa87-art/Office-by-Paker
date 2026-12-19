@@ -52,3 +52,10 @@ for (const [name, save, open] of [['PPTX', exportPptx, importPptx], ['ODP', expo
     expect(t.rowH![2]).toBeCloseTo(0.5);
   });
 }
+
+it('ODP preserves a table without a header', async () => {
+  const deck = deckWithTable();
+  deck.slides[0].els[0].hdr = false;
+  const back = await importOdp(await exportOdp(deck));
+  expect(back.slides[0].els.find(el => el.type === 'table')?.hdr).toBe(false);
+});

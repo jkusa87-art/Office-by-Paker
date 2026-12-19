@@ -62,3 +62,16 @@ describe('formatowanie akapitu', () => {
     expect(ed.getHTML()).toContain('margin-bottom: 0pt');
   });
 });
+
+for (const [fmt, save, open] of [['DOCX', exportDocx, importDocx], ['ODT', exportOdt, importOdt]] as const) {
+  it(fmt + ' keeps paragraph pagination and table headers', async () => {
+    const editor = make('<p data-keep-next="1">A</p><p data-keep-lines="1">B</p><table><tr><th>Title</th></tr><tr><td>Body</td></tr></table>');
+    const bytes = await save(editor.getJSON() as any, 'Test');
+    const {html} = await open(bytes);
+    const back = make(html);
+    expect(back.getHTML()).toContain('data-keep-next="1"');
+    expect(back.getHTML()).toContain('data-keep-lines="1"');
+    expect(back.getHTML()).toMatch(/<th[ >]/);
+    expect(back.getHTML()).toMatch(/<td[ >]/);
+  });
+}

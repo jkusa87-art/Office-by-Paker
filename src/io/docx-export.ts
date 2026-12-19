@@ -210,6 +210,8 @@ function imageRun(n: PMNode, ctx: Ctx): ImageRun | null {
 
 function paragraph(node: PMNode, ctx: Ctx, extra: Record<string, any> = {}): Paragraph {
   const base: Record<string, any> = { widowControl: true, children: inline(ctx, node.content), alignment: alignOf(node.attrs), ...extra };
+  if (node.attrs?.keepNext != null) base.keepNext = node.attrs.keepNext;
+  if (node.attrs?.keepLines != null) base.keepLines = node.attrs.keepLines;
   if (ctx.inQuote && !base.style) base.style = 'Quote';
   if (node.attrs?.pstyle === 'title') base.style = 'Title';
   if (node.attrs?.pstyle === 'subtitle') base.style = 'Subtitle';

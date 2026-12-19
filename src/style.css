@@ -563,3 +563,13 @@ html.paker-bar body>header,html.paker-bar body>div>header,html.paker-bar #app>he
   #print-root .print-sheet table.pt { max-width:100%; overflow-wrap:anywhere; }
   #print-root .print-sheet svg { max-width:100%; height:auto; }
 }
+
+@media print {
+  .doc [data-keep-next="1"] { break-after:avoid; }
+  .doc [data-keep-next="0"] { break-after:auto; }
+  .doc [data-keep-lines="1"] { break-inside:avoid; }
+  .doc [data-keep-lines="0"] { break-inside:auto; }
+  .doc { min-height:0; }
+}
+/* Zoom changes the visible paper size, not the available line width. */
+@media screen { .writer:not(.draft) .sheet { max-width:none; } }

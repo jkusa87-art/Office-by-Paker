@@ -105,9 +105,10 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const rowHt = (r: number) => (sheet().hidden?.[r] ? 0 : sheet().rowH?.[r] ?? ROW_H);
   const prefix = (): number[] | null => {
     const rh = sheet().rowH, hid = sheet().hidden;
-    const nh = Object.keys(hid ?? {}).length;
-    if ((!rh || !Object.keys(rh).length) && !nh) return null;
-    const n = dims().rows + 2, k = si + ':' + n + ':' + JSON.stringify(rh ?? {}).length + ':' + Object.keys(rh ?? {}).length + ':' + nh + ':' + Object.keys(hid ?? {}).reduce((s, x) => s + +x, 0);
+    if ((!rh || !Object.keys(rh).length) && (!hid || !Object.keys(hid).length)) {
+      offs = null; offsKey = ''; return null;
+    }
+    const n = dims().rows + 2, k = JSON.stringify([si, n, rh, hid]);
     if (offs && offsKey === k) return offs;
     const a = new Array<number>(n + 1); a[0] = 0;
     for (let i = 0; i < n; i++) a[i + 1] = a[i] + (hid?.[i] ? 0 : rh?.[i] ?? ROW_H);
