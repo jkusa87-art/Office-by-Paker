@@ -395,7 +395,7 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
   let run: PMNode[] = [];
   const flush = (type: 'nextPage' | 'continuous') => { if (run.length) addSeg(run, page.cols, page.colGap, type); run = []; };
   for (const n of cut > 0 ? all.slice(cut + 1) : all) {
-    if (n.type === 'columns') { flush(segs.length && cut > 0 && segs.length === 1 ? 'nextPage' : 'continuous'); addSeg(n.content ?? [], Number(n.attrs?.count) || 2, Number(n.attrs?.gap) || page.colGap, cut > 0 && segs.length === 1 ? 'nextPage' : 'continuous'); }
+    if (n.type === 'columns') { flush(segs.length && cut > 0 && segs.length === 1 ? 'nextPage' : 'continuous'); addSeg(n.content ?? [], Number(n.attrs?.count) || 2, Number(n.attrs?.gap ?? page.colGap), cut > 0 && segs.length === 1 ? 'nextPage' : 'continuous'); }
     else run.push(n);
   }
   flush(cut > 0 && segs.length === 1 ? 'nextPage' : 'continuous');

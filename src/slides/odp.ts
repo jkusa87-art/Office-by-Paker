@@ -330,8 +330,18 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
             els.push({ id: newId(), type: 'text', ...pos, paras, fill: gst.fillOn ? gst.fill : undefined, line: gst.strokeOn ? gst.stroke ?? '#000000' : undefined, lineW: gst.strokeW, anchor: anchor ?? (A(node, NS.presentation, 'class') === 'title' ? 'middle' : 'top') });
           }
         } else if (tbl) {
-          const rowsT = Array.from(tbl.getElementsByTagNameNS(NS.table, 'table-row'));
-          const cells: string[][] = rowsT.map((row) => kids(row).filter((c) => c.localName === 'table-cell').map((cell) => parasOf(cell, base, false).map((p) => p.runs.map((r) => r.t).join('')).join('\n')));
+          const expand = (nodes: Element[], axis: 'rows' | 'columns', limit: number) => {
+            const out: Element[] = [];
+            for (const node of nodes) {
+              const repeat = Math.max(1, parseInt(A(node, NS.table, 'number-' + axis + '-repeated') ?? '1', 10) || 1);
+              if (out.length + repeat > limit) throw new Error('Zbyt duża tabela na slajdzie.');
+              for (let i = 0; i < repeat; i++) out.push(node);
+            }
+            return out;
+          };
+          const rowsT = expand(Array.from(tbl.getElementsByTagNameNS(NS.table, 'table-row')), 'rows', 4096);
+          const maxColumns = Math.min(4096, Math.floor(1000000 / Math.max(1, rowsT.length)));
+          const cells: string[][] = rowsT.map((row) => expand(kids(row).filter(c => c.localName === 'table-cell' || c.localName === 'covered-table-cell'), 'columns', maxColumns).map((cell) => cell.localName === 'covered-table-cell' ? '' : parasOf(cell, base, false).map((p) => p.runs.map((r) => r.t).join('')).join('\n')));
           const nc = Math.max(1, ...cells.map((r) => r.length));
           cells.forEach((r) => { while (r.length < nc) r.push(''); });
           const first = rowsT[0] ? kids(rowsT[0]).find((c) => c.localName === 'table-cell') : undefined;
@@ -340,7 +350,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           const hdr = headerFlag == null
             ? !!tbl.getElementsByTagNameNS(NS.table, 'table-header-rows').length || !!(fst?.fillOn && fst.fill && fst.fill !== '#ffffff')
             : headerFlag === 'true' || headerFlag === '1';
-          const widths = Array.from(tbl.getElementsByTagNameNS(NS.table, 'table-column')).map((c) => toPt(styles.get(A(c, NS.table, 'style-name') ?? '')?.colw ?? null) ?? 0);
+          const widths = expand(Array.from(tbl.getElementsByTagNameNS(NS.table, 'table-column')), 'columns', maxColumns).map((c) => toPt(styles.get(A(c, NS.table, 'style-name') ?? '')?.colw ?? null) ?? 0);
           const sum = widths.reduce((a2, b2) => a2 + b2, 0);
           const heights = rowsT.map(r => toPt(styles.get(A(r, NS.table, 'style-name') ?? '')?.rowh ?? null) ?? 0);
           const totalHeight = heights.reduce((a,b) => a+b, 0);

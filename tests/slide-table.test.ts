@@ -59,3 +59,19 @@ it('ODP preserves a table without a header', async () => {
   const back = await importOdp(await exportOdp(deck));
   expect(back.slides[0].els.find(el => el.type === 'table')?.hdr).toBe(false);
 });
+
+it('ODP expands repeated rows and cells without moving subsequent text', async () => {
+  const JSZip = (await import('jszip')).default;
+  const zip = await JSZip.loadAsync(await exportOdp(deckWithTable()));
+  const xml = (await zip.file('content.xml')!.async('string'))
+    .replace('<table:table-row ', '<table:table-row table:number-rows-repeated="2" ')
+    .replace('<table:table-cell ', '<table:table-cell table:number-columns-repeated="2" ')
+    .replace('<table:table-column ', '<table:table-column table:number-columns-repeated="2" ');
+  zip.file('content.xml', xml);
+  const back = await importOdp(await zip.generateAsync({type:'uint8array'}));
+  const table = back.slides[0].els.find(el => el.type === 'table')!;
+  expect(table.cells).toHaveLength(4);
+  expect(table.cells![1]).toEqual(['Imię','Imię','Wiek']);
+  expect(table.cells![2]).toEqual(['Ala','30','']);
+  expect(table.colW![0]).toBeCloseTo(0.7/1.7);
+});

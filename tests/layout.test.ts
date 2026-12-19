@@ -110,3 +110,32 @@ describe('kolumny dla fragmentu', () => {
     }
   }
 });
+
+for (const [fmt,save,open] of [['DOCX',exportDocx,importDocx],['ODT',exportOdt,importOdt]] as const) {
+  it(fmt + ' retains different gaps within a two-column document', async () => {
+    const page = {...defaultPage(), cols:2, colGap:1.25};
+    const editor = make('<p>Before</p><div data-columns data-count="2" data-gap="0"><p>A</p></div><div data-columns data-count="2" data-gap="0.43"><p>B</p></div><p>After</p>');
+    const bytes = await save(editor.getJSON() as any, 'Test', page);
+    const back = await open(bytes);
+    const sections = make(back.html).getJSON().content!.filter(n => n.type === 'columns');
+    expect(sections).toHaveLength(2);
+    expect(sections[0].attrs?.gap).toBe(0);
+    expect(sections[1].attrs?.gap).toBeCloseTo(0.43,2);
+    expect(back.page?.cols).toBe(2);
+  });
+}
+
+it('ODT keeps a title and manual break without inserting a blank paragraph', async () => {
+  const page = {...defaultPage(),cols:3};
+  const editor = make('<h1>Title</h1><div data-page-break data-title></div><p>First</p><div data-page-break></div><p>End</p>');
+  const bytes = await exportOdt(editor.getJSON() as any,'Test',page);
+  const zip = await JSZip.loadAsync(bytes);
+  const xml = await zip.file('content.xml')!.async('string');
+  expect(xml).toContain('fo:break-after="page"');
+  expect(xml).toContain('fo:break-before="page"');
+  const back = await importOdt(bytes);
+  expect(back.page?.cols).toBe(3);
+  const nodes = make(back.html).getJSON().content!;
+  expect(nodes.map(n => n.type)).toEqual(['heading','pageBreak','paragraph','pageBreak','paragraph']);
+  expect(nodes[1].attrs?.title).toBe(true);
+});

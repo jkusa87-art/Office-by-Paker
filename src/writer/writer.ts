@@ -1,4 +1,4 @@
-import { measureBlocks, paginate } from './pagination';
+import { layoutColumns, measureBlocks, paginate } from './pagination';
 import { Editor } from '@tiptap/core';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
@@ -155,16 +155,22 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     const doc = sheetEl.querySelector<HTMLElement>('.doc');
     if (!doc || !doc.isConnected || C <= 0) return;
     gapStyle.textContent = '';
-    const blocks = page.cols === 1 ? measureBlocks(doc, sheetEl) : [];
-    const {cuts, gaps} = page.cols === 1 ? paginate(blocks, C) :
-      paginate([{top:0, bottom: Math.max(0, doc.getBoundingClientRect().height / (Number(sheetEl.style.zoom) || 1))}], C);
-    const rules = gaps.map(({index,size}) => {
-      const block = blocks[index];
-      const prop = block.manual ? 'height' : 'padding-top';
-      if (block.manual) size += block.bottom - block.top;
-      return '#sheet .doc > :nth-child(' + (index + 1) + '){' + prop + ':' + size + 'px}';
-    });
-    gapStyle.textContent = doc.closest('.draft,.mobile') ? '' : '@media screen { ' + rules.join('') + ' }';
+    let cuts: number[];
+    if (page.cols > 1 && !doc.closest('.draft,.mobile')) {
+      cuts = layoutColumns(doc, gapStyle, C);
+    } else {
+      const blocks = measureBlocks(doc, sheetEl);
+      const layout = paginate(blocks, C);
+      cuts = layout.cuts;
+      const gaps = layout.gaps;
+      const rules = gaps.map(({index,size}) => {
+        const block = blocks[index];
+        const prop = block.manual ? 'height' : 'padding-top';
+        if (block.manual) size += block.bottom - block.top;
+        return '#sheet .doc > :nth-child(' + (index + 1) + '){' + prop + ':' + size + 'px}';
+      });
+      gapStyle.textContent = doc.closest('.draft,.mobile') ? '' : '@media screen { ' + rules.join('') + ' }';
+    }
     pgCount = cuts.length + 1;
     pgMarks.innerHTML = cuts.map((y,i) => '<div class="pgm" style="top:' + Math.round(mt+y) + 'px"><span>strona ' + (i+2) + '</span></div>').join('');
     const st = $('stats');

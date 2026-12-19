@@ -99,3 +99,47 @@ export function measureBlocks(doc: HTMLElement, sheet: HTMLElement): PageBlock[]
     };
   });
 }
+
+export function columnBreakHeight(y: number, height: number, previous: number) {
+  // A break exactly on a boundary must not add another empty page.
+  const boundary = Math.max(previous + height, Math.ceil((y - 0.1) / height) * height);
+  return Math.max(0, boundary - y);
+}
+
+// Keep layout out of the editable DOM and out of exported HTML. Browsers with
+// wrapped columns fragment text into rows, each one printable page high.
+export function layoutColumns(doc: HTMLElement, style: HTMLStyleElement, height: number): number[] {
+  const size = Math.floor(height * 64) / 64;
+  if (size < 1 || !Number.isFinite(size)) return [];
+  const scope = '#sheet .doc';
+  const rules = [
+    scope + '{column-height:' + size + 'px;column-wrap:wrap;row-gap:0;min-height:0}',
+    scope + ' > .pagebreak{column-span:all;height:0;margin:0;border:0;overflow:visible}',
+    scope + ' > .cols-sec{column-span:all}',
+    scope + ' :is(h1,h2,h3,h4,h5,h6,[data-keep-next="1"]):not([data-keep-next="0"]){break-after:avoid}',
+    scope + ' :is(tr,[data-keep-lines="1"]){break-inside:avoid}',
+    scope + ' p{widows:2;orphans:2}',
+  ];
+  const apply = () => { style.textContent = '@media screen {' + rules.join('') + '}'; };
+  apply();
+  const origin = doc.getBoundingClientRect();
+  const zoom = Number(doc.closest<HTMLElement>('#sheet')?.style.zoom) || 1;
+  let previous = 0;
+  const children = Array.from(doc.children);
+  for (const [i, child] of children.entries()) {
+    if (!child.hasAttribute('data-page-break')) continue;
+    const top = (child.getBoundingClientRect().top - origin.top) / zoom;
+    const space = columnBreakHeight(top, size, previous);
+    previous = top + space;
+    rules.push(scope + ' > .pagebreak:nth-child(' + (i+1) + '){height:' + Math.max(0, space - 0.05) + 'px}');
+    apply();
+  }
+  // Measure actual fragments, not the editor's minimum height. Older engines
+  // still balance columns and honor full-width manual page breaks.
+  let bottom = 0;
+  for (const child of children) {
+    for (const rect of child.getClientRects()) bottom = Math.max(bottom, (rect.bottom - origin.top) / zoom);
+  }
+  const pages = Math.max(Math.ceil((bottom - 0.5) / size), Math.round(previous / size) + 1);
+  return Array.from({length: pages - 1}, (_,i) => size * (i+1));
+}

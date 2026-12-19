@@ -12,7 +12,7 @@ const NS_DRAW = 'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0';
 const NS_SVG = 'urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0';
 const NS_XLINK = 'http://www.w3.org/1999/xlink';
 
-interface StyleDef { para: ParaFmt & Flow; breakBefore?: boolean; name: string; family: string; display?: string; auto?: boolean; parent?: string; align?: string; run: RunProps }
+interface StyleDef { para: ParaFmt & Flow; breakBefore?: boolean; breakAfter?: boolean; name: string; family: string; display?: string; auto?: boolean; parent?: string; align?: string; run: RunProps }
 
 function kids(el: Element): Element[] {
   const out: Element[] = [];
@@ -118,6 +118,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         para: odtPara(pp),
         name, display: st.getAttributeNS(NS_STYLE, 'display-name') ?? undefined, auto: (st.parentNode as Element | null)?.localName === 'automatic-styles', family: st.getAttributeNS(NS_STYLE, 'family') ?? '',
         parent: st.getAttributeNS(NS_STYLE, 'parent-style-name') ?? undefined, align, run,
+        breakAfter: pp?.getAttributeNS(NS_FO, 'break-after') === 'page',
         breakBefore: pp?.getAttributeNS(NS_FO, 'break-before') === 'page',
       });
     }
@@ -329,10 +330,10 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             const col = sc && Array.from(sc.getElementsByTagNameNS(NS_STYLE, 'columns'))[0];
             const count = Number(col?.getAttributeNS(NS_FO, 'column-count')) || 1;
             const g = col?.getAttributeNS(NS_FO, 'column-gap') ?? '';
-            const gap = g ? parseFloat(g) * (g.endsWith('mm') ? 0.1 : g.endsWith('in') ? 2.54 : 1) : 1.25;
+            const gap = g ? parseFloat(g) * (g.endsWith('mm') ? 0.1 : g.endsWith('in') ? 2.54 : g.endsWith('pt') ? 2.54 / 72 : 1) : 1.25;
             const inner = await blocks(el, listKind, inItem);
-            if (count > 1 && !el.nextElementSibling && out.endsWith('<div data-page-break></div>')) { tc.v = { count, gap }; out += inner; }
-            else out += count > 1 ? `<div data-columns data-count="${count}" data-gap="${gap}">${inner}</div>` : inner;
+            if (count > 1 && !sc?.getAttributeNS(NS_STYLE, 'name')?.startsWith('obpCols' + count + '_') && !el.nextElementSibling && out.endsWith('<div data-page-break></div>')) { tc.v = { count, gap }; out += inner; }
+            else out += col ? `<div data-columns data-count="${count}" data-gap="${gap}">${inner}</div>` : inner;
             break;
           }
           case 'p': {
@@ -345,6 +346,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             const ph = `<p${named ? ` data-pstyle="${named}"` : ''}${snameAttr(sn, named, inItem, quote)}${alignAttr(resolveAlign(sn))}${paraAttr(sn, named ?? 'p', inItem, quote)}>${body}</p>`;
             if (sn && styles.get(sn)?.breakBefore && !inItem) { out += '<div data-page-break></div>'; if (!body) break; }
             out += quote ? `<blockquote>${ph}</blockquote>` : ph;
+            if (sn && styles.get(sn)?.breakAfter && !inItem) out += '<div data-page-break></div>';
             break;
           }
           case 'h': {
@@ -356,6 +358,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             out += inItem
               ? `<p>${await inline(el, { ...run, b: true })}</p>`
               : `<h${lvl}${alignAttr(resolveAlign(sn))}${paraAttr(sn, `h${lvl}` as ParaKind, false)}>${await inline(el, run)}</h${lvl}>`;
+            if (sn && styles.get(sn)?.breakAfter && !inItem) out += '<div data-page-break></div>';
             break;
           }
           case 'list': {
