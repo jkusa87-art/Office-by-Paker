@@ -5,6 +5,45 @@ import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import type { Node as PMNode } from '@tiptap/pm/model';
 
+const digitWords = ['zero', 'jeden', 'dwa', 'trzy', 'cztery', 'piec', 'szesc', 'siedem', 'osiem', 'dziewiec'];
+function spokenDigits(text: string): string | null {
+  if (!text || /[^\p{L}\d\s]/u.test(text)) return null;
+  let digits = '';
+  for (const token of norm(text).split(' ')) {
+    if (/^\d+$/.test(token)) digits += token;
+    else {
+      const digit = digitWords.indexOf(token);
+      if (digit < 0) return null;
+      digits += digit;
+    }
+  }
+  return digits;
+}
+
+/** Nie zgaduj cyfr ani nie zaokrąglaj kwot, gdy rozpoznano tylko część wypowiedzi. */
+export function spokenField(label: string, value: string): string {
+  const name = norm(label);
+  const text = value.trim().replace(/[.!?]$/, '');
+  if (/^(pesel|nip|numer konta|numer rachunku|telefon|numer telefonu)$/.test(name)) {
+    return spokenDigits(text) ?? value;
+  }
+  if (/^(kwota|cena|kwota brutto netto)$/.test(name)) {
+    const numeric = /^(\d[\d ]*)[,.](\d{1,2})\s*(?:zł)?$/i.exec(text);
+    if (numeric) return numeric[1].replace(/ /g, '') + ',' + numeric[2].padEnd(2, '0');
+    const amount = /^(.*?)\s*(?:zł(?:otych|oty|ote)?|przecinek|,)\s*(.*?)\s*(?:gr|grosz|grosze|groszy)?$/i.exec(text);
+    if (amount) {
+      const whole = spokenDigits(amount[1]);
+      const cents = spokenDigits(amount[2]);
+      if (whole && cents && cents.length <= 2) {
+        const fraction = /zł|gr/i.test(text) ? cents.padStart(2, '0') : cents.padEnd(2, '0');
+        return whole + ',' + fraction;
+      }
+    }
+    return spokenDigits(text.replace(/\s+zł(?:otych|oty|ote)?$/i, '')) ?? value;
+  }
+  return value;
+}
+
 export const FIELD_RE = /\[wpisz[^\]\n]{0,80}\]/gi;
 interface Hit { from: number; to: number }
 
@@ -104,7 +143,7 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
           if (cmd === 'wstaw pola' || cmd === 'wstaw do dokumentu') submit();
           return;
         }
-        if (parts.length) input.value = parts.join(' ');
+        if (parts.length) input.value = spokenField(input.placeholder, parts.join(' '));
         drafts.delete(index++);
       }
     } catch (e) { if (alive()) toast(root, (e as Error).message); }
