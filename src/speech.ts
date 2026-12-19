@@ -7,7 +7,7 @@ export const speechInSupported = () => !!Ctor() || canRec();
 export const speechOutSupported = () => 'speechSynthesis' in window;
 
 let active: SR | null = null;
-export function stopListening() { try { active?.abort(); } catch { /* nic */ } active = null; abortRec = true; recStop?.(); }
+export function stopListening() { try { active?.abort(); } catch { /* nic */ } active = null; recording++; recStop?.(); }
 
 // Po nieudanej próbie rozpoznawania przeglądarki do końca sesji nagrywamy i rozpoznajemy sami.
 let useRec = false;
@@ -36,7 +36,7 @@ function listenNative(lang: string): Promise<string> {
       const m: Record<string, string> = { 'not-allowed': 'Brak zgody na mikrofon. Zezwól na dostęp do mikrofonu w ustawieniach przeglądarki.', 'service-not-allowed': 'Rozpoznawanie mowy jest zablokowane w tej przeglądarce.', network: 'Rozpoznawanie mowy wymaga połączenia z internetem.', 'audio-capture': 'Nie znaleziono mikrofonu.' };
       if (e.error !== 'no-speech' && e.error !== 'aborted') { fail = new Error(m[e.error] ?? `Błąd rozpoznawania mowy: ${e.error}`); (fail as Error & { code?: string }).code = e.error; }
     };
-    r.onend = () => { if (active === r) active = null; fail ? reject(fail) : resolve(got); };
+    r.onend = () => { if (active !== r) return resolve(''); active = null; fail ? reject(fail) : resolve(got); };
     try { r.start(); } catch (e) { reject(e as Error); }
   });
 }
@@ -49,40 +49,53 @@ function status(t: string) {
   pill.textContent = t;
 }
 let recStop: (() => void) | null = null;
-let abortRec = false;
+let recording = 0;
 async function listenRec(): Promise<string> {
-  abortRec = false;
+  stopListening();
+  const token = recording;
   let stream: MediaStream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
   catch { throw new Error('Brak zgody na mikrofon albo nie znaleziono mikrofonu. Sprawdź ustawienia prywatności systemu (Mikrofon).'); }
+  if (token !== recording) { stream.getTracks().forEach(t => t.stop()); return ''; }
   const AC = (window as any).AudioContext ?? (window as any).webkitAudioContext;
-  const ctx = new AC(); const an = ctx.createAnalyser(); an.fftSize = 1024; ctx.createMediaStreamSource(stream).connect(an);
-  void ctx.resume?.();
-  const buf = new Float32Array(an.fftSize);
-  const mr = new MediaRecorder(stream); const chunks: Blob[] = []; mr.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-  const done = new Promise<void>((r) => { mr.onstop = () => r(); });
-  mr.start(); status('🎤 Mów… (nagrywam)');
-  const t0 = Date.now(); let heard = false, lastVoice = Date.now(); let floor = Infinity;
-  await new Promise<void>((res) => {
-    recStop = res;
-    const tick = () => {
-      if (abortRec) return res();
-      an.getFloatTimeDomainData(buf); let sum = 0; for (const v of buf) sum += v * v; const rms = Math.sqrt(sum / buf.length);
-      // Poziom tła to najcichszy dotąd fragment; limit progu sprawia, że słychać też kogoś, kto mówi od pierwszej chwili.
-      if (rms > 0) floor = Math.min(floor, rms);
-      const thr = Math.min(0.03, Math.max(0.008, (floor === Infinity ? 0 : floor) * 2.5));
-      if (rms > thr) { heard = true; lastVoice = Date.now(); }
-      const el = Date.now() - t0;
-      if ((heard && Date.now() - lastVoice > 1300) || (!heard && el > 9000) || el > 30000) return res();
-      setTimeout(tick, 80);
-    };
-    tick();
-  });
-  recStop = null; try { mr.stop(); } catch { /* nic */ } await done; stream.getTracks().forEach((t) => t.stop()); void ctx.close();
-  if (abortRec || !heard) { status(''); return ''; }
+  let ctx: AudioContext | undefined;
+  let heard = false;
+  const chunks: Blob[] = [];
+  let mr: MediaRecorder;
+  try {
+    ctx = new AC() as AudioContext; const an = ctx.createAnalyser(); an.fftSize = 1024; ctx.createMediaStreamSource(stream).connect(an);
+    void ctx.resume?.();
+    const buf = new Float32Array(an.fftSize);
+    mr = new MediaRecorder(stream); mr.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    const done = new Promise<void>((r) => { mr.onstop = () => r(); });
+    mr.start(); status('🎤 Mów… (nagrywam)');
+    const t0 = Date.now(); let lastVoice = Date.now(); let floor = Infinity;
+    await new Promise<void>((res) => {
+      recStop = res;
+      const tick = () => {
+        if (token !== recording) return res();
+        an.getFloatTimeDomainData(buf); let sum = 0; for (const v of buf) sum += v * v; const rms = Math.sqrt(sum / buf.length);
+        // Poziom tła to najcichszy dotąd fragment; limit progu sprawia, że słychać też kogoś, kto mówi od pierwszej chwili.
+        if (rms > 0) floor = Math.min(floor, rms);
+        const thr = Math.min(0.03, Math.max(0.008, (floor === Infinity ? 0 : floor) * 2.5));
+        if (rms > thr) { heard = true; lastVoice = Date.now(); }
+        const el = Date.now() - t0;
+        if ((heard && Date.now() - lastVoice > 1300) || (!heard && el > 9000) || el > 30000) return res();
+        setTimeout(tick, 80);
+      };
+      tick();
+    });
+    if (mr.state !== 'inactive') mr.stop();
+    await done;
+  } finally {
+    if (token === recording) { recStop = null; status(''); }
+    stream.getTracks().forEach(t => t.stop());
+    void ctx?.close();
+  }
+  if (token !== recording || !heard) return '';
   status('⏳ Rozpoznaję…');
   try { return clean(await transcribe(new Blob(chunks, { type: mr.mimeType || 'audio/webm' }))); }
-  finally { status(''); }
+  finally { if (token === recording) status(''); }
 }
 
 // Modele mowy opisują odgłosy w nawiasach („[muzyka]”, „*kaszel*”): to nie są wypowiedziane słowa.
@@ -144,11 +157,30 @@ export const norm = (t: string) => t.toLowerCase().normalize('NFD').replace(/[̀
 const MONTHS = ['stycznia', 'lutego', 'marca', 'kwietnia', 'maja', 'czerwca', 'lipca', 'sierpnia', 'wrzesnia', 'pazdziernika', 'listopada', 'grudnia'];
 /** „20 grudnia”, „5 marca 2027” → data ISO (YYYY-MM-DD) albo null. */
 export function parseSpokenDate(t: string, now = new Date()): string | null {
-  const n = norm(t); const m = /(\d{1,2})\s+([a-z]+)(?:\s+(\d{4}))?/.exec(n); if (!m) return null;
-  const mi = MONTHS.findIndex((x) => x.startsWith(m[2].slice(0, 4))); if (mi < 0) return null;
-  let y = m[3] ? +m[3] : now.getFullYear(); const d = +m[1];
-  if (!m[3] && new Date(y, mi, d) < new Date(now.getFullYear(), now.getMonth(), now.getDate())) y++;
-  return `${y}-${String(mi + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const days = 'zero pierwszego drugiego trzeciego czwartego piatego szostego siodmego osmego dziewiatego dziesiatego jedenastego dwunastego trzynastego czternastego pietnastego szesnastego siedemnastego osiemnastego dziewietnastego dwudziestego'.split(' ');
+  const iso = (y: number, m: number, d: number) => [y, String(m).padStart(2, '0'), String(d).padStart(2, '0')].join('-');
+  const n = norm(t).replace(/ (roku|r)$/, '');
+  if (['jutro', 'pojutrze', 'wczoraj'].includes(n)) {
+    const date = new Date(now);
+    date.setDate(now.getDate() + (n === 'jutro' ? 1 : n === 'pojutrze' ? 2 : -1));
+    return iso(date.getFullYear(), date.getMonth() + 1, date.getDate());
+  }
+  const parts = n.split(' ');
+  const year = /^\d{4}$/.test(parts[parts.length - 1]) ? Number(parts.pop()) : undefined;
+  const month = parts.pop() ?? '';
+  const m = /^\d{1,2}$/.test(month) ? Number(month) : MONTHS.indexOf(month) + 1;
+  if (!m || m > 12 || !parts.length) return null;
+  const first = parts[0] === 'trzydziestego' ? 30 : days.indexOf(parts[0]);
+  let d = /^\d{1,2}$/.test(parts[0]) ? Number(parts[0]) : first;
+  if (parts.length > 1) {
+    const unit = days.indexOf(parts[1]);
+    if (parts.length !== 2 || (first !== 20 && first !== 30) || unit < 1 || unit > 9) return null;
+    d += unit;
+  }
+  let y = year ?? now.getFullYear();
+  if (year === undefined && (m < now.getMonth() + 1 || (m === now.getMonth() + 1 && d < now.getDate()))) y++;
+  if (y < 1000 || d < 1 || d > new Date(y, m, 0).getDate()) return null;
+  return iso(y, m, d);
 }
 /** Wybiera opcję o największej liczbie wspólnych słów kluczowych z wypowiedzią. */
 export function pickBest(t: string, opts: { value: string; keys: string }[]): string | null {
@@ -169,12 +201,13 @@ export function splitNext(said: string, words = 'dalej'): { text: string; next: 
  * Zbiera odpowiedź z kolejnych wypowiedzi, aż padnie „dalej”. Przerwy w mówieniu nie kończą odpowiedzi.
  * Po dłuższej ciszy przypomina o „dalej”, a potem i tak idzie dalej, żeby kreator nie utknął. Pusta lista = pominięte.
  */
-export async function collectAnswer(hear: () => Promise<string>, o: { alive: () => boolean; heard?: (all: string) => void; remind?: (has: boolean) => Promise<void>; words?: string }): Promise<string[]> {
+export async function collectAnswer(hear: () => Promise<string>, o: { alive: () => boolean; heard?: (all: string) => void; remind?: (has: boolean) => Promise<void>; words?: string; interrupt?: (said: string) => boolean }): Promise<string[]> {
   const parts: string[] = [];
   for (let silent = 0; o.alive();) {
     const said = await hear(); if (!o.alive()) return [];
     if (!said.trim()) { if (++silent >= 4) break; if (silent === 2) await o.remind?.(parts.length > 0); continue; }
     silent = 0;
+    if (o.interrupt?.(said)) return [];
     const r = splitNext(said, o.words); if (r.text) parts.push(r.text);
     o.heard?.(parts.join(' '));
     if (r.next) break;
@@ -182,11 +215,11 @@ export async function collectAnswer(hear: () => Promise<string>, o: { alive: () 
   return o.alive() ? parts : [];
 }
 /** Pyta na głos i zbiera odpowiedź zakończoną słowem „dalej”. */
-export async function askUntilNext(q: string, o: { alive: () => boolean; status: (t: string) => void; words?: string }): Promise<string[]> {
+export async function askUntilNext(q: string, o: { alive: () => boolean; status: (t: string) => void; words?: string; interrupt?: (said: string) => boolean }): Promise<string[]> {
   o.status('🔊 ' + q); await speak(q); if (!o.alive()) return [];
   o.status(`🎤 Słucham… ${q} (${NEXT_HINT})`);
   return collectAnswer(() => listen(), {
-    alive: o.alive, words: o.words,
+    alive: o.alive, words: o.words, interrupt: o.interrupt,
     heard: (all) => o.status(all ? `Mam: „${all}” (${NEXT_HINT})` : `🎤 Słucham… ${q}`),
     remind: (has) => speak(has ? 'Powiedz: dalej, aby przejść do następnego pytania.' : 'Powiedz odpowiedź i słowo dalej, albo samo dalej, aby pominąć.'),
   });

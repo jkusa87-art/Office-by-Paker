@@ -50,10 +50,11 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     btn('back').hidden = step === 1; btn('next').hidden = step === N; btn('tpl').hidden = btn('ai').hidden = step !== N;
     if (step === N) bg.querySelector('.wiz-sum')!.textContent = `${DOC_TYPES.find((t) => t.id === g<HTMLSelectElement>('w-type').value)!.label}${g<HTMLInputElement>('w-to').value ? ' — do: ' + g<HTMLInputElement>('w-to').value : ''}.`;
   };
-  const close = () => { bg.remove(); editor.commands.focus(); };
+  const close = () => { stopVoice(); editor.off('destroy', close); bg.remove(); if (!editor.isDestroyed) editor.commands.focus(); };
+  editor.once('destroy', close);
   btn('cancel').addEventListener('click', close);
-  btn('next').addEventListener('click', () => { step = Math.min(N, step + 1); show(); });
-  btn('back').addEventListener('click', () => { step = Math.max(1, step - 1); show(); });
+  btn('next').addEventListener('click', () => { stopVoice(); step = Math.min(N, step + 1); show(); });
+  btn('back').addEventListener('click', () => { stopVoice(); step = Math.max(1, step - 1); show(); });
   g<HTMLSelectElement>('w-date').addEventListener('change', () => { g('w-dpick').hidden = g<HTMLSelectElement>('w-date').value !== 'pick'; });
   bg.addEventListener('submit', (e) => e.preventDefault());
 
@@ -76,6 +77,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     return fromBlock + placeDate + to + body + sign + attHtml;
   }
   function insert(html: string) {
+    if (!bg.isConnected || editor.isDestroyed) return;
     if (editor.isEmpty) editor.commands.setContent(html); else editor.chain().focus('end').insertContent(html).run();
     close();
     const n = nextField(editor);
@@ -94,10 +96,12 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     st.textContent = `Dołączono: ${file.name}. Użyj „Generuj z AI” — szablon nie odczyta zdjęcia.`;
   });
   btn('tpl').addEventListener('click', () => {
+    stopVoice();
     const type = g<HTMLSelectElement>('w-type').value; const c = ctx();
     insert(assemble(c, DOC_TYPES.find((t) => t.id === type)!.body(c), type));
   });
   btn('ai').addEventListener('click', async () => {
+    stopVoice();
     const type = g<HTMLSelectElement>('w-type').value; const c = ctx(); const dt = DOC_TYPES.find((t) => t.id === type)!;
     const s = loadAiSettings();
     if (!s.consent || (!s.key && s.provider !== 'openai')) { toast(root, 'Najpierw skonfiguruj Asystenta AI (przycisk ✨ Asystent → ⚙) albo użyj „Z szablonu”.'); return; }
@@ -119,10 +123,10 @@ export function openWizard(root: HTMLElement, editor: Editor) {
   const typeOpts = DOC_TYPES.map((t) => ({ value: t.id, keys: t.label + ' ' + (TYPE_KEYS[t.id] ?? '') }));
   const SKIP = /^(pomin|pomijam|nie|brak|dalej|nic|nie wiem|nie ma)$/;
   /** Wstawia wypowiedź do pola o podanym id. Zwraca true, gdy coś wpisano. */
-  function applySpoken(id: string, said: string): boolean {
-    const t = said.trim(); if (!t) return false;
+  function applySpoken(id: string, said: string, replace = false): boolean {
+    let t = said.trim(); if (!t) return false;
     if (id === 'w-type') { const v = pickBest(t, typeOpts); if (!v) return false; setSel('w-type', v); return true; }
-    if (id === 'w-tone') { const n = norm(t); setSel('w-tone', /nieformal|swobod|luzn|zwyk|prywat/.test(n) ? 'n' : 'f'); return true; }
+    if (id === 'w-tone') { const n = norm(t); if (!/formal|swobod|luzn|zwyk|prywat|urzed|oficjal/.test(n)) return false; setSel('w-tone', /nieformal|swobod|luzn|zwyk|prywat/.test(n) ? 'n' : 'f'); return true; }
     if (id === 'w-date') {
       const n = norm(t);
       if (/dzis|obecn/.test(n)) { setSel('w-date', 'today'); return true; }
@@ -131,16 +135,28 @@ export function openWizard(root: HTMLElement, editor: Editor) {
       setSel('w-date', 'pick'); g<HTMLInputElement>('w-dpick').value = d; return true;
     }
     const el = g<HTMLInputElement & HTMLTextAreaElement>(id);
+    t = t.replace(/(^|\s)przecinek(?=\s|$)\s*/gi, ', ').trim();
+    if (el.tagName === 'TEXTAREA') {
+      t = t.replace(/(^|\s)nowa linia(?=\s|$)\s*/gi, '\n').trim();
+      if (id === 'w-topic') t = t.replace(/(^|\s)kropka(?=\s|$)\s*/gi, '. ').trim();
+    }
     const cap = t.charAt(0).toUpperCase() + t.slice(1);
-    el.value = el.tagName === 'TEXTAREA' && el.value.trim() ? el.value.trimEnd() + (id === 'w-from' ? '\n' : ' ') + t : (id === 'w-topic' ? cap : t.replace(/[.!?]$/, ''));
+    el.value = !replace && el.tagName === 'TEXTAREA' && el.value.trim() ? el.value.trimEnd() + (id === 'w-from' ? '\n' : ' ') + t : (id === 'w-topic' ? cap : t.replace(/[.!?]$/, ''));
     return true;
   }
   async function micFor(id: string, b: HTMLButtonElement) {
-    if (b.classList.contains('rec')) { stopListening(); return; }
-    b.classList.add('rec'); b.textContent = '⏺';
-    try { const said = await listen(); if (said) { if (!applySpoken(id, splitNext(said).text || said)) toast(root, `Nie rozpoznałem: „${said}”. Wybierz z listy lub spróbuj jeszcze raz.`); } else toast(root, 'Nic nie usłyszałem.'); }
-    catch (e) { toast(root, (e as Error).message); }
-    b.classList.remove('rec'); b.textContent = '🎤';
+    if (mic === b) { stopVoice(); return; }
+    stopVoice();
+    const token = session;
+    mic = b; b.classList.add('rec'); b.textContent = '⏺';
+    try {
+      const said = await listen();
+      if (token !== session) return;
+      const answer = splitNext(said).text;
+      if (!said) toast(root, 'Nic nie usłyszałem.');
+      else if (answer && !SKIP.test(norm(answer)) && !applySpoken(id, answer)) toast(root, 'Nie rozpoznano odpowiedzi. Spróbuj ponownie.');
+    } catch (e) { if (token === session) toast(root, (e as Error).message); }
+    finally { if (token === session) stopVoice(); }
   }
   for (const id of ['w-type', 'w-to', 'w-tone', 'w-place', 'w-date', 'w-from', 'w-topic', 'w-att']) {
     const el = g(id); const w = document.createElement('div'); w.className = 'wiz-f'; el.parentElement!.insertBefore(w, el); w.appendChild(el);
@@ -148,12 +164,25 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     if (!speechInSupported()) { mb.disabled = true; mb.title = 'Rozpoznawanie mowy niedostępne w tej przeglądarce'; }
     mb.addEventListener('click', () => void micFor(id, mb)); w.appendChild(mb);
   }
-  let voiceOn = false;
-  const stopVoice = () => { voiceOn = false; stopListening(); stopSpeaking(); vstat.textContent = ''; btn('voice').textContent = '🎙 Kreator głosowy'; };
-  const ask1 = (q: string) => askUntilNext(q, { alive: () => voiceOn, status: (t) => { vstat.textContent = t; } });
+  let session = 0, voiceOn = false;
+  let mic: HTMLButtonElement | null = null;
+  function stopVoice() {
+    session++;
+    if (voiceOn || mic) stopListening();
+    if (voiceOn) stopSpeaking();
+    if (mic) { mic.classList.remove('rec'); mic.textContent = '🎤'; mic = null; }
+    voiceOn = false; vstat.textContent = ''; btn('voice').textContent = '🎙 Kreator głosowy';
+  }
+  const fields: Record<string, string> = {
+    typ: 'w-type', adresata: 'w-to', styl: 'w-tone', miejscowosc: 'w-place',
+    date: 'w-date', nadawce: 'w-from', tresc: 'w-topic', temat: 'w-topic', zalaczniki: 'w-att',
+  };
   btn('voice').addEventListener('click', async () => {
     if (voiceOn) { stopVoice(); return; }
     if (!speechInSupported()) { toast(root, 'Ta przeglądarka nie obsługuje rozpoznawania mowy. Użyj Chrome lub Edge albo wypełnij pola ręcznie.'); return; }
+    stopVoice();
+    const token = session;
+    const alive = () => token === session && bg.isConnected && !editor.isDestroyed;
     voiceOn = true; btn('voice').textContent = '⏹ Zatrzymaj';
     try {
       const flow: { step: number; id: string; q: string }[] = [
@@ -166,25 +195,47 @@ export function openWizard(root: HTMLElement, editor: Editor) {
         { step: 3, id: 'w-topic', q: 'Opisz własnymi słowami, czego ma dotyczyć dokument. Mów, ile potrzebujesz, a na koniec powiedz: dalej.' },
         { step: 3, id: 'w-att', q: 'Jakie będą załączniki? Wymień je, albo powiedz samo: dalej, jeśli ich nie ma.' },
       ];
-      await speak(NEXT_INTRO);
-      for (const it of flow) {
-        if (!voiceOn) return;
-        step = it.step; show();
-        // przerwa w mówieniu: w adresie to nowa linia, w załącznikach kolejna pozycja
-        const sep = it.id === 'w-from' ? '\n' : it.id === 'w-att' ? ', ' : ' ';
-        const apply = async (q: string) => { const said = (await ask1(q)).join(sep); if (!voiceOn || !said || (SKIP.test(norm(said)) && it.id !== 'w-date')) return true; return applySpoken(it.id, said); };
-        if (!await apply(it.q) && voiceOn) await apply('Nie zrozumiałem. Powiedz jeszcze raz.');
+      await speak(NEXT_INTRO + ' Możesz też powiedzieć wstecz, powtórz pytanie, popraw adresata lub zatrzymaj.');
+      let i = 0, resume = -1;
+      while (alive()) {
+        const it = flow[i];
+        step = it ? it.step : N; show();
+        let command = '';
+        const question = it ? it.q : 'Powiedz utwórz z szablonu, generuj z AI, popraw i nazwę pola lub zatrzymaj, aby sprawdzić dane.';
+        const parts = await askUntilNext(question, {
+          alive, status: t => { if (alive()) vstat.textContent = t; },
+          interrupt: said => {
+            const n = norm(splitNext(said).text);
+            if (!it || /^(wstecz|powtorz( pytanie)?|pomin|zatrzymaj|anuluj)$/.test(n) ||
+                (n.startsWith('popraw ') && Object.prototype.hasOwnProperty.call(fields, n.slice(7)))) {
+              command = n; return true;
+            }
+            return false;
+          },
+        });
+        if (!alive() || command === 'zatrzymaj' || command === 'anuluj') return;
+        if (command === 'wstecz') { i = Math.max(0, i - 1); resume = -1; continue; }
+        if (command.startsWith('powtorz')) continue;
+        if (command.startsWith('popraw ')) {
+          const index = flow.findIndex(item => item.id === fields[command.slice(7)]);
+          if (index >= 0) { if (resume < 0 && index < i) resume = i; i = index; continue; }
+        }
+        if (!it) {
+          if (/^(utworz |generuj )?z szablonu$/.test(command)) btn('tpl').click();
+          else if (/^generuj z (ai|a i|ej aj)$/.test(command)) btn('ai').click();
+          return;
+        }
+        const answer = parts.join(it.id === 'w-from' ? '\n' : it.id === 'w-att' ? ', ' : ' ');
+        if (answer && !SKIP.test(norm(answer)) && !applySpoken(it.id, answer, true)) {
+          await speak('Nie rozpoznano odpowiedzi. Spróbuj ponownie lub powiedz pomiń.');
+          continue;
+        }
+        i = resume >= 0 ? resume : i + 1;
+        resume = -1;
       }
-      if (!voiceOn) return;
-      step = N; show(); stopVoice();
-      const s = loadAiSettings(); const useAi = s.consent && (s.key || s.provider === 'openai');
-      await speak(useAi ? 'Dziękuję. Generuję dokument.' : 'Dziękuję. Generuję dokument z szablonu.');
-      btn(useAi ? 'ai' : 'tpl').click();
-    } catch (e) { toast(root, (e as Error).message); stopVoice(); }
+    } catch (e) { if (alive()) toast(root, (e as Error).message); }
+    finally { if (alive()) stopVoice(); }
   });
-  const baseClose = close;
-  bg.querySelector('[data-x=cancel]')!.addEventListener('click', stopVoice);
-  void baseClose;
   show();
   g('w-type').focus();
 }

@@ -1,0 +1,71 @@
+﻿import { afterEach, expect, it, vi } from 'vitest';
+import { Editor } from '@tiptap/core';
+import { createExtensions } from '../src/writer/extensions';
+import { openWizard } from '../src/writer/wizard';
+import { parseSpokenDate } from '../src/speech';
+
+let editor: Editor;
+function start(words: string[]) {
+  vi.stubGlobal('SpeechRecognition', class {
+    onresult!: (e: unknown) => void;
+    onend!: () => void;
+    start() {
+      queueMicrotask(() => {
+        this.onresult({ results: [[{ transcript: words.shift() ?? '' }]] });
+        this.onend();
+      });
+    }
+    abort() { this.onend(); }
+  });
+  const root = document.body.appendChild(document.createElement('div'));
+  editor = new Editor({ extensions: createExtensions(), content: '<p></p>' });
+  openWizard(root, editor);
+  const voice = root.querySelector<HTMLButtonElement>('[data-x=voice]')!;
+  voice.click();
+  return voice;
+}
+afterEach(() => {
+  editor?.destroy();
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+});
+
+it('rozpoznaje polskie daty, granice roku i odrzuca błędne dni', () => {
+  const now = new Date(2026, 11, 31);
+  expect(parseSpokenDate('jutro', now)).toBe('2027-01-01');
+  expect(parseSpokenDate('dwudziestego trzeciego marca', now)).toBe('2027-03-23');
+  expect(parseSpokenDate('29.02.2028')).toBe('2028-02-29');
+  expect(parseSpokenDate('29 lutego 2027')).toBeNull();
+  expect(parseSpokenDate('31 kwietnia')).toBeNull();
+});
+
+it('tworzy list po poprawkach i potwierdzeniu', async () => {
+  start(['list dalej', 'Jan dalej', 'wstecz', 'Anna dalej', 'swobodny dalej',
+    'powtórz pytanie', 'Kraków dalej', '31 lutego dalej', 'pierwszego maja 2027 dalej',
+    'Adam nowa linia Rynek 1 dalej', 'stara treść dalej', 'skan przecinek zdjęcie dalej',
+    'popraw treść', 'dziękuję przecinek Aniu kropka dalej', 'utwórz z szablonu']);
+  await vi.waitFor(() => expect(document.querySelector('.wiz')).toBeNull());
+  const text = editor.getText();
+  expect(text).toContain('Anna');
+  expect(text).toContain('Dziękuję, Aniu.');
+  expect(text).toContain('1 maja 2027');
+  expect(text).not.toMatch(/Jan|stara treść|nowa linia/);
+  expect(editor.getHTML().match(/<li[ >]/g)).toHaveLength(2);
+});
+
+it('cisza po ostatnim pytaniu nie tworzy dokumentu', async () => {
+  const voice = start(Array(8).fill('dalej'));
+  await vi.waitFor(() => expect(voice.textContent).toContain('Kreator'));
+  expect(document.querySelector('.wiz-step')?.textContent).toContain('4 z 4');
+  expect(editor.isEmpty).toBe(true);
+});
+
+it('zatrzymanie ignoruje spóźnioną odpowiedź', async () => {
+  const voice = start(['reklamacja dalej']);
+  await Promise.resolve();
+  await Promise.resolve();
+  voice.click();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  expect(document.querySelector<HTMLSelectElement>('#w-type')?.value).toBe('list');
+  expect(editor.isEmpty).toBe(true);
+});
