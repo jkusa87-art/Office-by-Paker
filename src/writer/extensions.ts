@@ -24,7 +24,7 @@ export function createExtensions() {
     TextAlign.configure({ types: ['heading', 'paragraph'] }),
     Highlight.configure({ multicolor: true }),
     Image.configure({ inline: true, allowBase64: true }),
-    TableKit.configure({ table: { resizable: false } }),
+    TableKit.configure({ table: { resizable: true } }),
     FindExtension,
     Superscript,
     Subscript,

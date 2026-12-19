@@ -1,3 +1,4 @@
+import { tableWidths } from './util';
 // Eksport JSON-a ProseMirror -> ODT (OpenDocument Text, ISO/IEC 26300). Własny zapis na JSZip.
 import { eqPlain } from '../writer/equation';
 import JSZip from 'jszip';
@@ -255,13 +256,13 @@ function table(n: PMNode, ctx: Ctx): string {
   const cols = Math.max(1, (rows[0]?.content ?? []).reduce((s, c) => s + (Number(c.attrs?.colspan) || 1), 0));
   const id = ++ctx.tableN;
   const tname = `Table${id}`;
-  const colW = (PAGE_CONTENT_CM / cols).toFixed(3);
+  const widths = tableWidths(rows[0]?.content ?? [], PAGE_CONTENT_CM / PX_TO_CM).map(w => w * PX_TO_CM);
   ctx.tableStyleXml.push(
-    `<style:style style:name="${tname}" style:family="table"><style:table-properties style:width="${PAGE_CONTENT_CM}cm" table:align="margins"/></style:style>`,
-    `<style:style style:name="${tname}.A" style:family="table-column"><style:table-column-properties style:column-width="${colW}cm"/></style:style>`,
+    `<style:style style:name="${tname}" style:family="table"><style:table-properties style:width="${widths.reduce((a,b) => a+b, 0).toFixed(4)}cm" table:align="left"/></style:style>`,
+    ...widths.map((w,i) => `<style:style style:name="${tname}.C${i}" style:family="table-column"><style:table-column-properties style:column-width="${w.toFixed(4)}cm"/></style:style>`),
   );
   let h = `<table:table table:name="${tname}" table:style-name="${tname}">`;
-  h += `<table:table-column table:style-name="${tname}.A" table:number-columns-repeated="${cols}"/>`;
+  h += widths.map((_,i) => `<table:table-column table:style-name="${tname}.C${i}"/>`).join("");
   // komórki scalone w pionie – śledzimy zajęte pozycje, aby wstawić covered-table-cell
   const occupied: number[] = Array(cols).fill(0);
   for (const tr of rows) {

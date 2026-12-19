@@ -131,7 +131,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     for (const row of Array.from(doc.getElementsByTagNameNS(S_NS, 'row'))) {
       const rr = parseInt(row.getAttribute('r') ?? '0', 10) - 1; if (rr < 0) continue;
       const ht = parseFloat(row.getAttribute('ht') ?? '');
-      if (ht && row.getAttribute('customHeight') !== '0' && Math.abs(ht - 18) > 0.5 && Math.abs(ht - 15) > 0.5) (sh.rowH ??= {})[rr] = Math.round((ht * 96) / 72);
+      if (ht > 0 && !['0', 'false'].includes(row.getAttribute('customHeight') ?? '')) (sh.rowH ??= {})[rr] = Math.round((ht * 96) / 72);
       if (row.getAttribute('hidden') === '1' || row.getAttribute('hidden') === 'true') (sh.hidden ??= {})[rr] = true;
     }
     try { readSparks(doc, sh); } catch { /* opcjonalne */ }

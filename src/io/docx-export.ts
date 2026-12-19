@@ -1,8 +1,9 @@
+import { tableWidths } from './util';
 // Eksport JSON-a ProseMirror -> DOCX (biblioteka `docx`, licencja MIT).
 import { parseEq, type Eq } from '../writer/equation';
 import { PageBreak,
   AlignmentType, BorderStyle, CommentRangeEnd, CommentRangeStart, CommentReference, DeletedTextRun, InsertedTextRun, Document, ExternalHyperlink, FootnoteReferenceRun, EndnoteReferenceRun, Footer, Header, HeadingLevel, HorizontalPositionAlign, HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType, TextWrappingSide, ImageRun, Math as DMath, MathRun, MathFraction, MathSuperScript, MathSubScript, MathRadical, LevelFormat,
-  PageNumber, PageOrientation, Packer, Paragraph, Tab, TabStopType, ShadingType, Table, TableCell, TableRow, TextRun, UnderlineType, WidthType,
+  PageNumber, PageOrientation, Packer, Paragraph, Tab, TabStopType, ShadingType, Table, TableCell, TableRow, TableLayoutType, TextRun, UnderlineType, WidthType,
 } from 'docx';
 import { PageSetup, defaultPage, contentCm, cmToTwip } from './page';
 import { parseLine } from './para';
@@ -273,35 +274,42 @@ function listBlocks(node: PMNode, ctx: Ctx, level: number, ref: string | null): 
 function tableBlock(node: PMNode, ctx: Ctx): Table {
   const rowsN = node.content ?? [];
   const cols = Math.max(1, (rowsN[0]?.content ?? []).reduce((s, c) => s + (Number(c.attrs?.colspan) || 1), 0));
-  const colW = Math.floor(CONTENT_WIDTH_DXA / cols);
+  const columnWidths = tableWidths(rowsN[0]?.content ?? [], CONTENT_WIDTH_DXA / 15).map(w => Math.round(w * 15));
+  const occupied = Array(cols).fill(0);
+  let col = 0;
   const border = { style: BorderStyle.SINGLE, size: 4, color: '999999' };
   const borders = { top: border, bottom: border, left: border, right: border };
   const noBorder = { style: BorderStyle.NONE, size: 0, color: 'auto' };
   const rows = rowsN.map(
-    (tr) =>
-      new TableRow({
+    (tr, index) => {
+      col = 0;
+      return new TableRow({
         tableHeader: (tr.content ?? []).every((c) => c.type === 'tableHeader') && (tr.content ?? []).length > 0,
         children: (tr.content ?? []).map((tc) => {
           const colspan = Number(tc.attrs?.colspan) || 1;
           const rowspan = Number(tc.attrs?.rowspan) || 1;
+          while (occupied[col] > index) col++;
+          const width = columnWidths.slice(col, col + colspan).reduce((a,b) => a+b, 0);
+          occupied.fill(index + rowspan, col, col + colspan);
+          col += colspan;
           let children = spaceTables((tc.content ?? []).flatMap((b) => block(b, ctx)));
           if (!children.length) children = [new Paragraph({})];
           return new TableCell({
             children,
             columnSpan: colspan > 1 ? colspan : undefined,
             rowSpan: rowspan > 1 ? rowspan : undefined,
-            width: { size: colW * colspan, type: WidthType.DXA },
+            width: { size: width, type: WidthType.DXA },
             borders: tc.attrs?.bd === 'none' ? { top: noBorder, bottom: noBorder, left: noBorder, right: noBorder } : borders,
             shading: tc.attrs?.bg && /^#[0-9a-f]{6}$/i.test(tc.attrs.bg) ? { type: ShadingType.CLEAR, fill: tc.attrs.bg.slice(1).toUpperCase(), color: 'auto' } : tc.type === 'tableHeader' ? { type: ShadingType.CLEAR, fill: 'EEEEEE', color: 'auto' } : undefined,
             margins: { top: 60, bottom: 60, left: 100, right: 100 },
           });
         }),
-      }),
-  );
+      });
+    });
   return new Table({
     rows,
-    width: { size: CONTENT_WIDTH_DXA, type: WidthType.DXA },
-    columnWidths: Array.from({ length: cols }, () => colW),
+    width: { size: columnWidths.reduce((a,b) => a+b, 0), type: WidthType.DXA },
+    columnWidths, layout: TableLayoutType.FIXED,
   });
 }
 
