@@ -1,4 +1,4 @@
-import { layoutColumns, measureBlocks, paginate } from './pagination';
+import { mountPrintLayout, layoutColumns, measureBlocks, paginate } from './pagination';
 import { Editor } from '@tiptap/core';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
@@ -198,6 +198,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       },
     },
   });
+  const unmountPrint = mountPrintLayout(editor.view.dom);
   let lastWidth = -1;
   const resizePages = new ResizeObserver(entries => {
     const width = entries[0].contentRect.width;
@@ -860,6 +861,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   window.addEventListener('hashchange', () => {
     document.removeEventListener('keydown', onKey);
     window.removeEventListener('beforeunload', beforeUnload);
+    unmountPrint();
     resizePages.disconnect();
     editor.view.dom.removeEventListener('load', scheduleMarks, true);
     document.fonts?.removeEventListener('loadingdone', scheduleMarks);
@@ -906,7 +908,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     let paras = 0; editor.state.doc.descendants((n) => { if (n.isTextblock && n.textContent.trim()) paras++; return true; });
     const noSp = text.replace(/\s/g, '').length;
     const wrap = document.createElement('div'); wrap.className = 'modal-bg';
-    wrap.innerHTML = `<div class="modal"><h3>Liczba słów</h3><table class="counts"><tr><td>Słowa</td><td>${words}</td></tr><tr><td>Znaki ze spacjami</td><td>${text.replace(/\n/g, '').length}</td></tr><tr><td>Znaki bez spacji</td><td>${noSp}</td></tr><tr><td>Akapity</td><td>${paras}</td></tr><tr><td>Strony (szac.)</td><td>${Math.max(1, Math.round(words / 450 * 10) / 10)}</td></tr></table><div class="row"><button class="btn primary" data-x="ok">OK</button></div></div>`;
+    wrap.innerHTML = `<div class="modal"><h3>Liczba słów</h3><table class="counts"><tr><td>Słowa</td><td>${words}</td></tr><tr><td>Znaki ze spacjami</td><td>${text.replace(/\n/g, '').length}</td></tr><tr><td>Znaki bez spacji</td><td>${noSp}</td></tr><tr><td>Akapity</td><td>${paras}</td></tr><tr><td>Strony (szac.)</td><td>${pgCount}</td></tr></table><div class="row"><button class="btn primary" data-x="ok">OK</button></div></div>`;
     root.appendChild(wrap);
     const close = () => { wrap.remove(); editor.view.focus(); };
     wrap.querySelector('[data-x=ok]')!.addEventListener('click', close);

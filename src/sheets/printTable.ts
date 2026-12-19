@@ -3,8 +3,13 @@ import type { Val } from './formula';
 import { formatValue } from './format';
 import { esc } from '../io/util';
 
-export function printTable(sh: Sheet, value: (r: number, c: number) => Val): string {
+export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spill?: ReadonlyMap<string, Val>): string {
   const u = usedRange(sh);
+  for (const address of spill?.keys() ?? []) {
+    const [r,c] = address.split(',').map(Number);
+    u.rows = Math.max(u.rows, r+1);
+    u.cols = Math.max(u.cols, c+1);
+  }
   for (const m of sh.merges) {
     u.rows = Math.max(u.rows, m.r2 + 1);
     u.cols = Math.max(u.cols, m.c2 + 1);
@@ -34,7 +39,7 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val): str
       const k = key(r,c);
       if (covered.has(k)) continue;
       const sp = spans.get(k);
-      const cell = sh.cells[k], v = cell ? value(r,c) : null, s = cell?.s;
+      const cell = sh.cells[k], v = cell?.v !== undefined || cell?.f !== undefined ? value(r,c) : spill?.get(k) ?? null, s = cell?.s;
       const align = s?.align ?? (typeof v === 'number' ? 'right' : typeof v === 'boolean' ? 'center' : 'left');
       const st = [`text-align:${align}`];
       if (s?.b) st.push('font-weight:700'); if (s?.i) st.push('font-style:italic'); if (s?.u) st.push('text-decoration:underline');
