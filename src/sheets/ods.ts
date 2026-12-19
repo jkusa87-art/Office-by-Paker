@@ -6,6 +6,14 @@ import { CondRule, cellsToRects, condFromOds, condToOds, dvFromOds, dvToOds, par
 import { Err, Evaluator, isErr, mapRefs, xlLet } from './formula';
 import { parseFmt, dateToSerial } from './format';
 import { bytesToDataUri, dataUriToBytes, esc, mimeFromName } from '../io/util';
+// XML normalizuje surowe znaki odstępu w atrybutach. Calc czyta też treść akapitów.
+const stringAttr = (s: string) => esc(s).replace(/\n/g, '&#10;').replace(/\r/g, '&#13;').replace(/\t/g, '&#9;');
+const paragraphs = (s: string) => s.split(/\r\n?|\n/).map(line => {
+  const text = esc(line).replace(/\t/g, '<text:tab/>').replace(/^ +| +$| {2,}/g, spaces =>
+    '<text:s text:c="' + spaces.length + '"/>');
+  return '<text:p>' + text + '</text:p>';
+}).join('');
+
 let sparkN = 0;
 const sparkGuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
@@ -273,7 +281,7 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
           else if (!vt) { const tx = textOf(ce); if (tx) cell.v = tx; }
           if (formula) cell.f = odfToExcel(formula);
           const ann = kids(ce).find((z) => z.localName === 'annotation');
-          if (ann) { const nt = Array.from(ann.getElementsByTagNameNS(NS.text, 'p')).map((p) => p.textContent ?? '').join('\n').trim(); if (nt) cell.note = nt; }
+          if (ann) { const nt = textOf(ann); if (nt) cell.note = nt; }
           const has = cell.v !== undefined || cell.f !== undefined || cell.s || cell.note;
           const cs = parseInt(A(ce, NS.table, 'number-columns-spanned') ?? '1', 10) || 1;
           const rs = parseInt(A(ce, NS.table, 'number-rows-spanned') ?? '1', 10) || 1;
@@ -538,7 +546,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         if (!cell && spillV.has(k)) {
           flushGap(); const sv = spillV.get(k);
           if (typeof sv === 'number') x += `<table:covered-table-cell office:value-type="float" office:value="${sv}"><text:p>${sv}</text:p></table:covered-table-cell>`;
-          else if (typeof sv === 'string') x += `<table:covered-table-cell office:value-type="string" office:string-value="${esc(sv)}"><text:p>${esc(sv)}</text:p></table:covered-table-cell>`;
+          else if (typeof sv === 'string') x += `<table:covered-table-cell office:value-type="string" office:string-value="${stringAttr(sv)}">${paragraphs(sv)}</table:covered-table-cell>`;
           else x += '<table:covered-table-cell/>';
           continue;
         }
@@ -559,9 +567,9 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         else if (isErr(v)) x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value=""><text:p>${esc((v as Err).code)}</text:p>${fr}</table:table-cell>`;
         else if (typeof v === 'number') x += `<table:table-cell${attrs}${f} office:value-type="${pct ? 'percentage' : 'float'}" office:value="${v}"><text:p>${v}</text:p>${fr}</table:table-cell>`;
         else if (typeof v === 'boolean') x += `<table:table-cell${attrs}${f} office:value-type="boolean" office:boolean-value="${v}"><text:p>${v ? 'TRUE' : 'FALSE'}</text:p>${fr}</table:table-cell>`;
-        else x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value="${esc(v)}"><text:p>${esc(v).replace(/\n/g, '</text:p><text:p>')}</text:p></table:table-cell>`;
+        else x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value="${stringAttr(v)}">${paragraphs(v)}</table:table-cell>`;
         if (cell.note) {
-          const piece = x.slice(startLen); const ann = `<office:annotation><dc:creator>Paker</dc:creator>${cell.note.split('\n').map((l) => `<text:p>${esc(l)}</text:p>`).join('')}</office:annotation>`;
+          const piece = x.slice(startLen); const ann = `<office:annotation><dc:creator>Paker</dc:creator>${paragraphs(cell.note)}</office:annotation>`;
           const i = piece.indexOf('>'); const head = piece.slice(0, i + 1);
           x = x.slice(0, startLen) + (head.endsWith('/>') ? head.slice(0, -2) + '>' + ann + '</table:table-cell>' + piece.slice(i + 1) : head + ann + piece.slice(i + 1));
         }
