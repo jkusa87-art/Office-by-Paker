@@ -1390,7 +1390,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       }
       return h;
     }).filter(Boolean);
-    return { name: baseName(), paper: { width: 210, height: 297 }, landscape: true, html: parts.join(''), css: 'size:A4 landscape; margin:12mm' };
+    return { name: baseName(), paper: { width: 210, height: 297 }, landscape: true, html: parts.map(part => '<section class="print-sheet">' + part + '</section>').join(''), css: 'size:A4 landscape; margin:12mm' };
   }
   async function save(fmt: Fmt) {
     if (fmt === 'pdf') { try { await printJob(sheetsJob()); } catch (e) { toast(root, `Nie udało się drukować: ${(e as Error).message}`); } return; }

@@ -129,3 +129,29 @@ describe('notatki komórek', () => {
   it('XLSX', async () => { const wb = await importXlsx(await exportXlsx(mk())); expect(wb.sheets[0].cells['1,1'].note).toBe('Uwaga\nlinia 2'); expect(wb.sheets[0].cells['3,0'].note).toBe('sama notatka'); expect(wb.sheets[0].cells['1,1'].v).toBe(5); });
   it('ODS', async () => { const wb = await importOds(await exportOds(mk())); expect(wb.sheets[0].cells['1,1'].note).toBe('Uwaga\nlinia 2'); expect(wb.sheets[0].cells['3,0'].note).toBe('sama notatka'); expect(wb.sheets[0].cells['1,1'].v).toBe(5); });
 });
+
+it('averages only numeric matches and validates criteria dimensions', () => {
+  const values = [[1,10],[1,'text'],[1,null],[1,20]];
+  expect(run('AVERAGEIF(A1:A4,1,B1:B4)', values)).toBe(15);
+  expect(run('AVERAGEIF(A2:A3,1,B2:B3)', values)).toBe('#DZIEL/0!');
+  expect(run('SUMIFS(B1:B4,A1:A3,1)', values)).toBe('#ARG!');
+  expect(run('COUNTIFS(A1:A2,1,A1:B1,1)', values)).toBe('#ARG!');
+});
+
+it('supports reverse, exact, wildcard and nearest XLOOKUP matches', () => {
+  const values = [[10,'first'],[20,'second'],[10,'last']];
+  expect(run('XLOOKUP(10,A1:A3,B1:B3,"?",0,-1)', values)).toBe('last');
+  expect(run('XLOOKUP(16,A1:A3,B1:B3,"?",-1)', values)).toBe('first');
+  expect(run('XLOOKUP(16,A1:A3,B1:B3,"?",1)', values)).toBe('second');
+  expect(run('XLOOKUP("f*",B1:B3,A1:A3,"?")', values)).toBe('?');
+  expect(run('XLOOKUP("f*",B1:B3,A1:A3,"?",2)', values)).toBe(10);
+  expect(run('XLOOKUP(10,A1:A3,B1:B2)', values)).toBe('#ARG!');
+});
+
+it('returns multiple columns from XLOOKUP', () => {
+  const {wb,sh} = sheetWith([[1,'A',10],[2,'B',20]]);
+  sh.cells['3,0'] = {f:'XLOOKUP(2,A1:A2,B1:C2)'};
+  const ev = new Evaluator(wb);
+  expect(ev.value(0,3,0)).toBe('B');
+  expect(ev.value(0,3,1)).toBe(20);
+});

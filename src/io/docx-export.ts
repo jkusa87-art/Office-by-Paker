@@ -1,3 +1,4 @@
+import { fitImage, printableArea } from './page';
 import { tableWidths } from './util';
 // Eksport JSON-a ProseMirror -> DOCX (biblioteka `docx`, licencja MIT).
 import { parseEq, type Eq } from '../writer/equation';
@@ -12,7 +13,7 @@ import { bookmarkEdges, esc, expandToc, PMNode, colorToHex, dataUriToBytes, imag
 
 type Block = Paragraph | Table;
 let CONTENT_WIDTH_DXA = 9026; // domyślnie A4 przy marginesach 2,54 cm; ustawiane przy eksporcie
-const MAX_IMG_PX = 600;
+
 
 const HEADINGS = [
   HeadingLevel.HEADING_1, HeadingLevel.HEADING_2, HeadingLevel.HEADING_3,
@@ -20,6 +21,7 @@ const HEADINGS = [
 ];
 
 interface Ctx {
+  area: ReturnType<typeof printableArea>;
   olCount: number;
   numbering: any[];
   inQuote: boolean;
@@ -119,7 +121,7 @@ function omml(x: Eq): any[] {
   }
 }
 
-function inline(nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | ImageRun | FootnoteReferenceRun)[] {
+function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | ImageRun | FootnoteReferenceRun)[] {
   const out: (TextRun | ExternalHyperlink | ImageRun | FootnoteReferenceRun | CommentRangeStart | CommentRangeEnd)[] = [];
   let cur: number | null = null;
   const closeCm = () => { if (cur !== null) { out.push(new CommentRangeEnd(cur)); out.push(new TextRun({ children: [new CommentReference(cur)] })); cur = null; } };
@@ -175,7 +177,7 @@ function inline(nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | Ima
     } else if (n.type === 'hardBreak') {
       out.push(new TextRun({ break: 1 }));
     } else if (n.type === 'image') {
-      const img = imageRun(n);
+      const img = imageRun(n, ctx);
       if (img) out.push(img);
       else if (n.attrs?.alt) out.push(new TextRun({ text: `[${n.attrs.alt}]` }));
     }
@@ -186,7 +188,7 @@ function inline(nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | Ima
   return out as any;
 }
 
-function imageRun(n: PMNode): ImageRun | null {
+function imageRun(n: PMNode, ctx: Ctx): ImageRun | null {
   const src = n.attrs?.src as string | undefined;
   if (!src) return null;
   const d = dataUriToBytes(src);
@@ -194,9 +196,7 @@ function imageRun(n: PMNode): ImageRun | null {
   const type = d.mime === 'image/png' ? 'png' : d.mime === 'image/jpeg' ? 'jpg' : d.mime === 'image/gif' ? 'gif' : d.mime === 'image/bmp' ? 'bmp' : null;
   if (!type) return null;
   const nat = imageSize(d.bytes) ?? { w: 300, h: 200 };
-  let w = Number(n.attrs?.width) || nat.w;
-  let h = Number(n.attrs?.height) || (Number(n.attrs?.width) ? Math.round((Number(n.attrs!.width) * nat.h) / nat.w) : nat.h);
-  if (w > MAX_IMG_PX) { h = Math.round((h * MAX_IMG_PX) / w); w = MAX_IMG_PX; }
+  const { w, h } = fitImage(nat, n.attrs?.width, n.attrs?.height, ctx.area);
   const wrap = n.attrs?.wrap === 'left' || n.attrs?.wrap === 'right' ? n.attrs.wrap : null;
   const floating = wrap ? {
     horizontalPosition: { relative: HorizontalPositionRelativeFrom.COLUMN, align: wrap === 'left' ? HorizontalPositionAlign.LEFT : HorizontalPositionAlign.RIGHT },
@@ -209,7 +209,7 @@ function imageRun(n: PMNode): ImageRun | null {
 }
 
 function paragraph(node: PMNode, ctx: Ctx, extra: Record<string, any> = {}): Paragraph {
-  const base: Record<string, any> = { children: inline(node.content), alignment: alignOf(node.attrs), ...extra };
+  const base: Record<string, any> = { widowControl: true, children: inline(ctx, node.content), alignment: alignOf(node.attrs), ...extra };
   if (ctx.inQuote && !base.style) base.style = 'Quote';
   if (node.attrs?.pstyle === 'title') base.style = 'Title';
   if (node.attrs?.pstyle === 'subtitle') base.style = 'Subtitle';
@@ -274,7 +274,7 @@ function listBlocks(node: PMNode, ctx: Ctx, level: number, ref: string | null): 
 function tableBlock(node: PMNode, ctx: Ctx): Table {
   const rowsN = node.content ?? [];
   const cols = Math.max(1, (rowsN[0]?.content ?? []).reduce((s, c) => s + (Number(c.attrs?.colspan) || 1), 0));
-  const columnWidths = tableWidths(rowsN[0]?.content ?? [], CONTENT_WIDTH_DXA / 15).map(w => Math.round(w * 15));
+  const columnWidths = tableWidths(rowsN[0]?.content ?? [], ctx.area.w).map(w => Math.round(w * 15));
   const occupied = Array(cols).fill(0);
   let col = 0;
   const border = { style: BorderStyle.SINGLE, size: 4, color: '999999' };
@@ -284,6 +284,7 @@ function tableBlock(node: PMNode, ctx: Ctx): Table {
     (tr, index) => {
       col = 0;
       return new TableRow({
+        cantSplit: true,
         tableHeader: (tr.content ?? []).every((c) => c.type === 'tableHeader') && (tr.content ?? []).length > 0,
         children: (tr.content ?? []).map((tc) => {
           const colspan = Number(tc.attrs?.colspan) || 1;
@@ -352,7 +353,7 @@ function block(node: PMNode, ctx: Ctx): Block[] {
     case 'horizontalRule':
       return [new Paragraph({ border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: '999999', space: 1 } } })];
     case 'table': return [tableBlock(node, ctx)];
-    case 'image': return [new Paragraph({ children: inline([node]), alignment: alignOf(node.attrs) })];
+    case 'image': return [new Paragraph({ children: inline(ctx, [node]), alignment: alignOf(node.attrs) })];
     default:
       return (node.content ?? []).flatMap((c) => block(c, ctx));
   }
@@ -377,13 +378,14 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
   FN = {}; FN_N = 0; EN = {}; EN_N = 0; CM = []; CM_IDS = new Map();
   json = expandToc(json);
   MARKS = []; BM = bookmarkEdges(json);
-  const ctx: Ctx = { olCount: 0, numbering: [], inQuote: false };
+  const ctx: Ctx = { area: printableArea(page), olCount: 0, numbering: [], inQuote: false };
   // strona tytułowa przy kilku kolumnach to osobna, jednokolumnowa sekcja
   const all = json.content ?? [];
   const cut = page.cols > 1 ? all.findIndex((n) => n.type === 'pageBreak' && n.attrs?.title) : -1;
   // sekcje: strona tytułowa, zwykły tekst (kolumny strony) i fragmenty z własnymi kolumnami
   const segs: { cols: number; gap: number; children: Block[]; type: 'nextPage' | 'continuous' }[] = [];
   const addSeg = (nodes: PMNode[], cols: number, gap: number, type: 'nextPage' | 'continuous') => {
+    ctx.area = printableArea(page, cols, gap);
     const children = spaceTables(nodes.flatMap((n) => block(n, ctx)));
     if (children.length) segs.push({ cols, gap, children, type });
   };

@@ -22,9 +22,12 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val): str
     for (const r of rr) for (const c of cc) if (r !== rr[0] || c !== cc[0]) covered.add(key(r, c));
   }
   const widths = cols.map(c => sh.colW[c] ?? 96);
-  const group = widths.map(w => '<col style="width:' + w + 'px">').join('');
+  const total = widths.reduce((a,b) => a+b, 0);
+  // A4 landscape, 12 mm margins on each side.
+  const scale = Math.min(1, (297 - 24) * 96 / 25.4 / total);
+  const group = widths.map(w => '<col style="width:' + w * scale + 'px">').join('');
   let h = '<h2 class="pt-title">' + esc(sh.name) + '</h2><table class="pt" style="table-layout:fixed;width:' +
-    widths.reduce((a,b) => a+b, 0) + 'px"><colgroup>' + group + '</colgroup><tbody>';
+    total * scale + 'px"><colgroup>' + group + '</colgroup><tbody>';
   for (const r of rows) {
     h += '<tr style="height:' + (sh.rowH?.[r] ?? 24) + 'px">';
     for (const c of cols) {
