@@ -22,3 +22,16 @@ describe('znajdź i zamień: wyrażenia regularne', () => {
     ed.destroy();
   });
 });
+
+it('matches whole Unicode words without consuming spaces or changing captures', () => {
+  const re = makeRegex('(kot)', {matchCase:false,whole:true,regex:true})!;
+  const text = 'żkot kot kot_kot 🐈KOT kot2 kot';
+  expect(text.replace(re,'[$1]')).toBe('żkot [kot] kot_kot 🐈[KOT] kot2 [kot]');
+  expect(makeRegex('kot',{matchCase:false,whole:true})!.exec('🐈kot')?.index).toBe(2);
+});
+
+it('skips zero-length results on non-BMP characters', () => {
+  const ed = new Editor({extensions:createExtensions(),content:'<p>🐈 kot</p>'});
+  expect(writerFindAdapter(ed).search('(?=.)',{regex:true,whole:false,matchCase:true})).toBe(0);
+  ed.destroy();
+});

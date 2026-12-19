@@ -28,7 +28,7 @@ import { TEMPLATES } from './templates';
 import { toggleAutoCorrect } from './autocorrect';
 import { writerFindAdapter } from './find';
 import { CaseMode, EMOJI, changeCase, marksShown, mountFormatPainter, mountOutline, mountRuler, moveBlock, stepFontSize, toggleFormattingMarks } from './everyday';
-import { PageSetup, PAPERS, defaultPage, normalizePage, paperName, pageW, pageH, cmToPx } from '../io/page';
+import { PageSetup, PAPERS, defaultPage, normalizePage, printableArea, paperName, pageW, pageH, cmToPx } from '../io/page';
 
 type Fmt = 'docx' | 'odt' | 'html' | 'txt';
 const DRAFT_KEY = 'obp.writer.draft.v1';
@@ -40,7 +40,6 @@ const SPACINGS = ['1', '1.15', '1.5', '2', '2.5', '3'];
 const btn = (id: string, label: string, title: string, cls = '') =>
   `<button class="tb ${cls}" id="${id}" title="${title}" type="button">${label}</button>`;
 
-const PAGE_PX = 600; // szerokość obszaru tekstu w px (≈ A4 z marginesami)
 export async function mountWriter(root: HTMLElement, initial: File | null) {
   root.innerHTML = `
   <div class="writer">
@@ -126,7 +125,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   };
   function applyPage() {
     const s = $('sheet').style;
-    s.width = cmToPx(pageW(page)) + 'px'; s.minHeight = cmToPx(pageH(page)) + 'px';
+    s.width = cmToPx(pageW(page)) + 'px'; s.setProperty('--paper-width', s.width); s.minHeight = cmToPx(pageH(page)) + 'px';
     s.padding = `${cmToPx(page.mt)}px ${cmToPx(page.mr)}px ${cmToPx(page.mb)}px ${cmToPx(page.ml)}px`;
     const hdNum = page.num === 'header-right', ftNum = page.num === 'footer-center' || page.num === 'footer-right';
     const hd = $('pghd'), ft = $('pgft');
@@ -619,7 +618,16 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   $<HTMLInputElement>('t-bg').addEventListener('input', (e) => { editor.chain().focus().setCellAttribute('bg', (e.target as HTMLInputElement).value).run(); });
   on('t-nobg', () => editor.chain().focus().setCellAttribute('bg', null).run());
   on('t-bd', () => { const a = editor.getAttributes('tableCell').bd ?? editor.getAttributes('tableHeader').bd; editor.chain().focus().setCellAttribute('bd', a === 'none' ? null : 'none').run(); });
-  const imgW = (frac: number) => { const w = Math.round(PAGE_PX * frac); editor.chain().focus().updateAttributes('image', { width: w, height: null }).run(); };
+  const imageArea = () => {
+    const { $from } = editor.state.selection;
+    const block = editor.view.domAtPos($from.pos).node;
+    const parent = block instanceof HTMLElement ? block : block.parentElement;
+    const paragraph = parent?.closest('p,h1,h2,h3,h4,h5,h6');
+    // clientWidth is independent of browser zoom and includes the actual
+    // column or table cell constraints.
+    return paragraph?.clientWidth || printableArea(page).w;
+  };
+  const imgW = (frac: number) => { const w = Math.round(imageArea() * frac); editor.chain().focus().updateAttributes('image', { width: w, height: null }).run(); };
   on('i-s', () => imgW(0.25)); on('i-m', () => imgW(0.5)); on('i-l', () => imgW(1));
   on('i-inl', () => editor.chain().focus().updateAttributes('image', { wrap: null }).run());
   on('i-left', () => editor.chain().focus().updateAttributes('image', { wrap: 'left' }).run());
@@ -736,8 +744,8 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     if (!tpl || (dirty && !confirm('Są niezapisane zmiany. Utworzyć dokument z szablonu?'))) return;
     page = defaultPage(); applyPage(); setHtml(tpl.html); title.value = tpl.name; dirty = false;
   });
-  mountImageResize(editor, () => PAGE_PX);
-  mountContextMenu(editor, { root, pageW: PAGE_PX, paste, press: (id) => press(id === 'caption' ? 'cap' : id)(), addComment });
+  mountImageResize(editor, imageArea);
+  mountContextMenu(editor, { root, get pageW() { return imageArea(); }, paste, press: (id) => press(id === 'caption' ? 'cap' : id)(), addComment });
   mountMenuBar(root.querySelector('.toolbar')!, [
     ['Plik', [
       item('Nowy', press('new')), item('Nowy z szablonu…', () => pickTemplate()), item('Otwórz…', press('open'), 'Ctrl+O'), item('Zapisz', () => void save(lastFmt), 'Ctrl+S'), '-',
@@ -964,10 +972,26 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     });
   });
 
+  // Some older WebKit builds accept zoom but report unscaled coordinates.
+  const nativeZoom = (() => {
+    if (!CSS.supports('zoom', '1')) return false;
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position:absolute;visibility:hidden;width:10px;zoom:2';
+    document.body.appendChild(probe);
+    const scaled = Math.abs(probe.getBoundingClientRect().width - 20) < 0.1;
+    probe.remove();
+    return scaled;
+  })();
   // ---------- zoom
   $<HTMLInputElement>('zoom').addEventListener('input', (e) => {
     const v = (e.target as HTMLInputElement).value;
-    ($('sheet').style as any).zoom = String(Number(v) / 100);
+    const sheet = $('sheet'), scale = Number(v) / 100;
+    if (nativeZoom) sheet.style.zoom = String(scale);
+    else {
+      sheet.style.setProperty('--paper-scale', String(scale));
+      sheet.classList.toggle('scaled-paper', scale !== 1);
+    }
+    sheet.dispatchEvent(new Event('paperzoom'));
     scheduleMarks();
     $('zoomv').textContent = `${v}%`;
   });
