@@ -87,3 +87,41 @@ it('powtórzenie pytania nie kasuje rozpoczętej odpowiedzi', async () => {
   start(['dalej', 'Urząd', 'powtórz pytanie', 'Miasta dalej', 'zatrzymaj']);
   await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>('#w-to')?.value).toBe('Urząd Miasta'));
 });
+
+it.each([
+  ['wypowiedzenie umowy najmu', 'wypowiedzenie'],
+  ['wypowiedzenie umowy o pracę', 'rezygnacja'],
+  ['umowa zlecenia', 'umowa-zlecenie'],
+  ['odwołanie od decyzji do sądu', 'odwolanie-sad'],
+])('rozpoznaje rodzaj pisma %s', async (type, id) => {
+  start([type + ' dalej', 'zatrzymaj']);
+  await vi.waitFor(() => expect(document.querySelector<HTMLSelectElement>('#w-type')?.value).toBe(id));
+});
+
+it('poprawia dane bez opuszczania podsumowania i nie nadpisuje daty błędną wartością', async () => {
+  start(['umowa dalej', 'list dalej', 'Jan dalej', ...Array(6).fill('dalej'),
+    'zmień adresata na Łódź', 'popraw datę na 9 marca 2028', 'popraw datę na 31 lutego',
+    'popraw treść na Proszę o odpowiedź kropka', 'utwórz z szablonu']);
+  await vi.waitFor(() => expect(editor.getText()).toContain('Łódź'));
+  expect(editor.getText()).toContain('9 marca 2028');
+  expect(editor.getText()).toContain('Proszę o odpowiedź.');
+  expect(editor.getText()).not.toContain('Jan');
+  expect(editor.getText()).not.toContain('Sprzedający');
+});
+
+it('przechodzi z listu do dyktowania podpisu i czeka na polecenie wstawienia', async () => {
+  start(['list dalej', 'pomiń', 'swobodny dalej', 'Lublin dalej', 'dzisiaj dalej', 'Anna dalej',
+    'Pozdrawiam dalej', 'pomiń', 'utwórz z szablonu i wypełnij pola',
+    'Jan dalej', 'wstecz', 'Anna Nowak dalej', 'wstaw pola']);
+  await vi.waitFor(() => expect(editor.getText()).toContain('Anna Nowak'));
+  expect(editor.getText()).not.toContain('[wpisz');
+  expect(document.querySelector('.fillfields')).toBeNull();
+});
+
+it('pozostawia podyktowany podpis do weryfikacji po ciszy', async () => {
+  start(['list dalej', 'pomiń', 'swobodny dalej', 'Gdańsk dalej', 'dzisiaj dalej', 'Adam dalej',
+    'Pozdrawiam dalej', 'pomiń', 'utwórz z szablonu i wypełnij pola', 'Adam Lis dalej']);
+  await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>('.fillfields input')?.value).toBe('Adam Lis'));
+  expect(editor.getText()).toContain('[wpisz: podpis');
+  expect(editor.getText()).not.toContain('Adam Lis');
+});

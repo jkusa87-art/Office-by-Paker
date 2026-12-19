@@ -12,7 +12,7 @@ export function parseFmt(code: string | undefined): Fmt {
   // wytnij cytowane teksty
   const plain = code.replace(/"([^"]*)"|\\(.)/g, '\u0001').replace(/\[[^\]]*\]/g, '');
   if (/[dmyhs]/i.test(plain.replace(/\u0001/g, '')) && !/[0#]/.test(plain)) {
-    return { ...base, kind: 'date', date: code.replace(/\[[^\]]*\]/g, '') };
+    return { ...base, kind: 'date', date: code.replace(/\[[^\]]*\]/g, token => /^\[hh?\]$/i.test(token) ? token : '') };
   }
   const m = /^([^0#]*)([0#][0#,]*)(?:\.([0#]+))?([^0#]*)$/.exec(plain);
   if (!m) return base;
@@ -30,12 +30,15 @@ export function serialToDate(n: number): Date { return new Date(Math.round((n - 
 export function dateToSerial(d: Date): number { return d.getTime() / 86400000 + 25569; }
 
 function fmtDate(v: number, code: string): string {
+  const elapsed = /\[hh?\]/i.test(code);
+  if (elapsed && v < 0) return '-' + fmtDate(-v, code);
   const d = serialToDate(v);
   const Y = d.getUTCFullYear(), M = d.getUTCMonth() + 1, D = d.getUTCDate(), h = d.getUTCHours(), mi = d.getUTCMinutes(), s = d.getUTCSeconds();
-  return code.replace(/"([^"]*)"|yyyy|yy|mm|m|dd|d|hh|h|ss|s/gi, (tok: string, lit: string | undefined, off: number, whole: string) => {
+  return code.replace(/"([^"]*)"|\[hh?\]|yyyy|yy|mm|m|dd|d|hh|h|ss|s/gi, (tok: string, lit: string | undefined, off: number, whole: string) => {
     if (lit !== undefined) return lit;
     const t = tok.toLowerCase();
     switch (t) {
+      case '[h]': case '[hh]': return pad(Math.floor(Math.round(v * 86400000) / 3600000), t.length - 2);
       case 'yyyy': return String(Y);
       case 'yy': return pad(Y % 100);
       case 'dd': return pad(D);
@@ -45,7 +48,7 @@ function fmtDate(v: number, code: string): string {
       case 'ss': return pad(s);
       case 's': return String(s);
       default: { // m / mm: minuty tuż obok ':' w pobliżu godzin, w innym wypadku miesiąc
-        const isMin = whole[off - 1] === ':' || whole[off + tok.length] === ':';
+        const isMin = /:"?$/.test(whole.slice(0, off)) || /^"?:/.test(whole.slice(off + tok.length));
         const v = isMin ? mi : M;
         return t === 'mm' ? pad(v) : String(v);
       }

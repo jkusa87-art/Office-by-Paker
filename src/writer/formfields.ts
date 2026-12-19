@@ -1,4 +1,5 @@
 // Pola do uzupełnienia w dokumencie: tekst w nawiasach kwadratowych zaczynający się od „wpisz”, np. [wpisz: imię i nazwisko].
+import { askUntilNext, norm, splitNext, stopListening, stopSpeaking, speechInSupported } from '../speech';
 import { Extension, type Editor } from '@tiptap/core';
 import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
@@ -42,7 +43,7 @@ export function nextField(editor: Editor): number {
 }
 
 /** Okno „Wypełnij pola”: lista wszystkich pól z miejscem na wpisanie; zatwierdzenie podmienia je w dokumencie. */
-export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: HTMLElement, t: string) => void) {
+export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: HTMLElement, t: string) => void, voice = false) {
   const hits = findFields(editor.state.doc);
   if (!hits.length) { toast(root, 'Brak pól do uzupełnienia.'); return; }
   const doc = editor.state.doc;
@@ -55,15 +56,83 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
   }).join('');
   bg.innerHTML = `<form class="modal wide fillfields"><h3>Wypełnij pola (${hits.length})</h3><div class="ff-list">${rows}</div><p class="wiz-note">Pole zostawione puste pozostanie w dokumencie do późniejszego uzupełnienia.</p><div class="row"><button type="button" class="btn" data-x="cancel">Anuluj</button><span class="spacer"></span><button class="btn primary">Wstaw do dokumentu</button></div></form>`;
   root.appendChild(bg);
-  const close = () => { bg.remove(); editor.commands.focus(); };
+  const inputs = Array.from(bg.querySelectorAll<HTMLInputElement>('input'));
+  const note = bg.querySelector<HTMLElement>('.wiz-note')!;
+  const hint = note.textContent! + (speechInSupported() ? ' Alt+M uruchamia lub zatrzymuje dyktowanie pól.' : '');
+  note.textContent = hint;
+  let index = 0, session = 0, listening = false;
+  const drafts = new Map<number, string[]>();
+  function stop() {
+    if (!listening) return;
+    session++; listening = false;
+    stopListening(); stopSpeaking(); note.textContent = hint;
+  }
+  const close = () => {
+    stop(); editor.off('destroy', close); bg.remove();
+    if (!editor.isDestroyed) editor.commands.focus();
+  };
+  editor.once('destroy', close);
+  async function dictateFields() {
+    if (!speechInSupported() || listening) return;
+    listening = true;
+    const token = ++session;
+    const alive = () => token === session && bg.isConnected && !editor.isDestroyed;
+    try {
+      while (alive()) {
+        const input = inputs[index];
+        input?.focus();
+        const draft = drafts.get(index) ?? [];
+        drafts.set(index, draft);
+        const prompt = input
+          ? 'Pole ' + (index + 1) + ' z ' + inputs.length + '. ' + input.placeholder + '. Powiedz wartość i dalej lub pomiń.'
+          : 'Powiedz wstaw pola, wstecz albo zatrzymaj.';
+        let cmd = '';
+        const parts = await askUntilNext(prompt, {
+          alive, draft, status: text => { if (alive()) note.textContent = text; },
+          onSilence: () => { cmd = 'zatrzymaj'; },
+          interrupt: said => {
+            const word = norm(splitNext(said).text);
+            if (input && !/^(wstecz|powtorz pytanie|pomin|zatrzymaj|anuluj|cofnij fragment)$/.test(word)) return false;
+            cmd = word; return true;
+          },
+        });
+        if (!alive() || cmd === 'zatrzymaj' || cmd === 'anuluj') return;
+        if (cmd === 'wstecz') { index = Math.max(0, index - 1); continue; }
+        if (cmd === 'powtorz pytanie') continue;
+        if (cmd === 'cofnij fragment') { draft.pop(); continue; }
+        if (!input) {
+          if (cmd === 'wstaw pola' || cmd === 'wstaw do dokumentu') submit();
+          return;
+        }
+        if (parts.length) input.value = parts.join(' ');
+        drafts.delete(index++);
+      }
+    } catch (e) { if (alive()) toast(root, (e as Error).message); }
+    finally { if (token === session) stop(); }
+  }
+  bg.addEventListener('keydown', e => {
+    if (e.altKey && e.code === 'KeyM') {
+      e.preventDefault(); e.stopPropagation();
+      if (!e.repeat) { if (listening) stop(); else void dictateFields(); }
+    } else if (e.key === 'Escape') stop();
+  });
+  bg.addEventListener('input', stop);
+  bg.addEventListener('pointerdown', stop);
   bg.querySelector('[data-x=cancel]')!.addEventListener('click', close);
-  bg.querySelector('form')!.addEventListener('submit', (e) => {
-    e.preventDefault();
+  function submit() {
+    stop();
+    if (editor.isDestroyed || !bg.isConnected) return;
+    if (!editor.state.doc.eq(doc)) {
+      toast(root, 'Dokument się zmienił. Otwórz ponownie okno wypełniania pól.');
+      return;
+    }
     const vals = [...bg.querySelectorAll<HTMLInputElement>('input')].map((x) => x.value.trim());
     let tr = editor.state.tr;
     for (let i = hits.length - 1; i >= 0; i--) if (vals[i]) tr = tr.insertText(vals[i], hits[i].from, hits[i].to);
     editor.view.dispatch(tr); close();
     toast(root, 'Pola wstawione.');
-  });
-  bg.querySelector<HTMLInputElement>('input')!.focus();
+  }
+  bg.querySelector('form')!.addEventListener('submit', e => { e.preventDefault(); submit(); });
+  inputs[0].focus();
+  if (voice) void dictateFields();
 }

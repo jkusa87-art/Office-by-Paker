@@ -76,12 +76,13 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     const sign = isContract ? '<p></p><p>……………………………………&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;……………………………………</p><p>Sprzedający&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Kupujący</p>' : wrapP(f('podpis (imię i nazwisko)'), 'right');
     return fromBlock + placeDate + to + body + sign + attHtml;
   }
+  let dictateRemaining = false;
   function insert(html: string) {
     if (!bg.isConnected || editor.isDestroyed) return;
     if (editor.isEmpty) editor.commands.setContent(html); else editor.chain().focus('end').insertContent(html).run();
     close();
     const n = nextField(editor);
-    if (n) { toast(root, `Dokument gotowy. Do uzupełnienia: ${n} pól.`); fillFieldsDialog(root, editor, toast); } else toast(root, 'Dokument gotowy.');
+    if (n) { toast(root, `Dokument gotowy. Do uzupełnienia: ${n} pól.`); fillFieldsDialog(root, editor, toast, dictateRemaining); } else toast(root, 'Dokument gotowy.');
   }
   let pic: ImgIn | null = null;
   g<HTMLInputElement>('w-img').addEventListener('change', async () => {
@@ -121,11 +122,28 @@ export function openWizard(root: HTMLElement, editor: Editor) {
   const vstat = bg.querySelector<HTMLElement>('.wiz-vstat')!;
   const setSel = (id: string, v: string) => { const el = g<HTMLSelectElement>(id); el.value = v; el.dispatchEvent(new Event('change')); };
   const typeOpts = DOC_TYPES.map((t) => ({ value: t.id, keys: t.label + ' ' + (TYPE_KEYS[t.id] ?? '') }));
+  function spokenType(text: string) {
+    const n = norm(text);
+    // Wypowiedzenie ma pierwszeństwo przed rodzajem wypowiadanej umowy.
+    if (n === 'rezygnacja') return 'rezygnacja';
+    if (/\b(wypowiedze|wypowiedzi|rezygn)/.test(n)) return /\bprac(e|y|a)\b/.test(n) ? 'rezygnacja' : 'wypowiedzenie';
+    if (/\b(odwol|pozew|sprzeciw)/.test(n)) {
+      if (/\bsad(u|ow\w*)?\b/.test(n)) return 'odwolanie-sad';
+      if (/\b(decyz|administr|urz)/.test(n)) return 'odwolanie-decyzja';
+    }
+    if (/\bumow[aye]\b/.test(n)) {
+      if (/\b(najm|wynaj|mieszkan)/.test(n)) return 'umowa-najmu';
+      if (/\bzlecen/.test(n)) return 'umowa-zlecenie';
+      if (/\b(aut[ao]|pojazd|samoch)/.test(n)) return 'umowa-auto';
+      return null;
+    }
+    return pickBest(text, typeOpts);
+  }
   const SKIP = /^(pomin|pomijam|nie|brak|dalej|nic|nie wiem|nie ma)$/;
   /** Wstawia wypowiedź do pola o podanym id. Zwraca true, gdy coś wpisano. */
   function applySpoken(id: string, said: string, replace = false): boolean {
     let t = said.trim(); if (!t) return false;
-    if (id === 'w-type') { const v = pickBest(t, typeOpts); if (!v) return false; setSel('w-type', v); return true; }
+    if (id === 'w-type') { const v = spokenType(t); if (!v) return false; setSel('w-type', v); return true; }
     if (id === 'w-tone') { const n = norm(t); if (!/formal|swobod|luzn|zwyk|prywat|urzed|oficjal/.test(n)) return false; setSel('w-tone', /nieformal|swobod|luzn|zwyk|prywat/.test(n) ? 'n' : 'f'); return true; }
     if (id === 'w-date') {
       const n = norm(t);
@@ -197,20 +215,23 @@ export function openWizard(root: HTMLElement, editor: Editor) {
         { step: 3, id: 'w-topic', q: 'Opisz własnymi słowami, czego ma dotyczyć dokument. Mów, ile potrzebujesz, a na koniec powiedz: dalej.' },
         { step: 3, id: 'w-att', q: 'Jakie będą załączniki? Wymień je, albo powiedz samo: dalej, jeśli ich nie ma.' },
       ];
-      if (i === 0 && !drafts.size) await speak(NEXT_INTRO + ' Możesz też powiedzieć wstecz, powtórz pytanie, popraw adresata, cofnij fragment lub zatrzymaj. Na końcu możesz powiedzieć odczytaj dane.');
+      if (i === 0 && !drafts.size) await speak(NEXT_INTRO + ' Możesz też powiedzieć wstecz, powtórz pytanie, popraw adresata na Jan Kowalski, cofnij fragment lub zatrzymaj. Na końcu możesz powiedzieć odczytaj dane.');
 
       while (alive()) {
         const it = flow[i];
         step = it ? it.step : N; show();
         const draft = drafts.get(i) ?? [];
         drafts.set(i, draft);
-        let command = '';
+        let command = '', correction = '';
         let paused = false;
-        const question = it ? it.q : 'Powiedz utwórz z szablonu, generuj z AI, popraw i nazwę pola lub zatrzymaj, aby sprawdzić dane.';
+        const question = it ? it.q : 'Powiedz utwórz z szablonu, utwórz z szablonu i wypełnij pola, generuj z AI, popraw i nazwę pola lub zatrzymaj, aby sprawdzić dane.';
         const parts = await askUntilNext(question, {
           alive, draft, onSilence: () => { paused = true; }, status: t => { if (alive()) vstat.textContent = t; },
           interrupt: said => {
-            const n = norm(splitNext(said).text);
+            const raw = splitNext(said).text;
+            const change = /^(?:popraw|zmień|zmien)\s+(\S+?)[:,]?\s+na\s+(.+)$/i.exec(raw);
+            const n = change ? 'popraw ' + norm(change[1]) : norm(raw);
+            if (change) correction = change[2];
             if (!it || /^(cofnij fragment|odczytaj dane|odczytaj odpowiedz|wstecz|powtorz( pytanie)?|pomin|zatrzymaj|anuluj)$/.test(n) ||
                 (n.startsWith('popraw ') && Object.prototype.hasOwnProperty.call(fields, n.slice(7)))) {
               command = n; return true;
@@ -249,17 +270,31 @@ export function openWizard(root: HTMLElement, editor: Editor) {
         if (command.startsWith('powtorz')) continue;
         if (command.startsWith('popraw ')) {
           const index = flow.findIndex(item => item.id === fields[command.slice(7)]);
+          if (index >= 0 && correction) {
+            if (applySpoken(flow[index].id, correction, true)) {
+              drafts.delete(index);
+              await speak('Zmieniono pole.');
+              if (index === i) { i = resume >= 0 ? resume : i + 1; resume = -1; }
+            } else await speak('Nie rozpoznano poprawki. Zachowano poprzednią wartość.');
+            continue;
+          }
           if (index >= 0) { if (resume < 0 && index < i) resume = i; i = index; continue; }
         }
         if (!it) {
-          if (/^(utworz |generuj )?z szablonu$/.test(command)) btn('tpl').click();
+          if (/^(utworz |generuj )?z szablonu( i wypelnij pola)?$/.test(command)) {
+            dictateRemaining = command.endsWith(' i wypelnij pola');
+            btn('tpl').click();
+          }
           else if (/^generuj z (ai|a i|ej aj)$/.test(command)) btn('ai').click();
+          else if (command) { await speak('Nie rozpoznano polecenia.'); continue; }
           return;
         }
         drafts.delete(i);
         const answer = command === 'pomin' ? '' : parts.join(it.id === 'w-from' ? '\n' : it.id === 'w-att' ? ', ' : ' ');
         if (answer && !SKIP.test(norm(answer)) && !applySpoken(it.id, answer, true)) {
-          await speak('Nie rozpoznano odpowiedzi. Spróbuj ponownie lub powiedz pomiń.');
+          await speak(it.id === 'w-type' && /\bumow[aye]\b/.test(norm(answer))
+            ? 'Jaka to umowa? Powiedz umowa najmu, umowa zlecenia, umowa sprzedaży samochodu lub inny dokument.'
+            : 'Nie rozpoznano odpowiedzi. Spróbuj ponownie lub powiedz pomiń.');
           continue;
         }
         i = resume >= 0 ? resume : i + 1;
