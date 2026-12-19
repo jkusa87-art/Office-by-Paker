@@ -135,11 +135,11 @@ export function openWizard(root: HTMLElement, editor: Editor) {
       setSel('w-date', 'pick'); g<HTMLInputElement>('w-dpick').value = d; return true;
     }
     const el = g<HTMLInputElement & HTMLTextAreaElement>(id);
-    t = t.replace(/(^|\s)przecinek(?=\s|$)\s*/gi, ', ').trim();
-    if (el.tagName === 'TEXTAREA') {
-      t = t.replace(/(^|\s)nowa linia(?=\s|$)\s*/gi, '\n').trim();
-      if (id === 'w-topic') t = t.replace(/(^|\s)kropka(?=\s|$)\s*/gi, '. ').trim();
-    }
+    const marks: Record<string, string> = { przecinek: ', ' };
+    if (el.tagName === 'TEXTAREA') Object.assign(marks, { 'nowa linia': '\n', 'nowy akapit': '\n' });
+    if (id === 'w-topic') Object.assign(marks, { kropka: '. ', 'znak zapytania': '? ', wykrzyknik: '! ', dwukropek: ': ' });
+    t = t.replace(/(^|\s)(przecinek|nowa linia|nowy akapit|kropka|znak zapytania|wykrzyknik|dwukropek)(?=\s|$)/gi,
+      (match, _, word: string) => marks[word.toLowerCase()] ?? match).replace(/ +\n *|\n +/g, '\n').replace(/ {2,}/g, ' ').trim();
     const cap = t.charAt(0).toUpperCase() + t.slice(1);
     el.value = !replace && el.tagName === 'TEXTAREA' && el.value.trim() ? el.value.trimEnd() + (id === 'w-from' ? '\n' : ' ') + t : (id === 'w-topic' ? cap : t.replace(/[.!?]$/, ''));
     return true;
@@ -173,6 +173,8 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     if (mic) { mic.classList.remove('rec'); mic.textContent = '🎤'; mic = null; }
     voiceOn = false; vstat.textContent = ''; btn('voice').textContent = '🎙 Kreator głosowy';
   }
+  let i = 0, resume = -1;
+  const drafts = new Map<number, string[]>();
   const fields: Record<string, string> = {
     typ: 'w-type', adresata: 'w-to', styl: 'w-tone', miejscowosc: 'w-place',
     date: 'w-date', nadawce: 'w-from', tresc: 'w-topic', temat: 'w-topic', zalaczniki: 'w-att',
@@ -195,25 +197,54 @@ export function openWizard(root: HTMLElement, editor: Editor) {
         { step: 3, id: 'w-topic', q: 'Opisz własnymi słowami, czego ma dotyczyć dokument. Mów, ile potrzebujesz, a na koniec powiedz: dalej.' },
         { step: 3, id: 'w-att', q: 'Jakie będą załączniki? Wymień je, albo powiedz samo: dalej, jeśli ich nie ma.' },
       ];
-      await speak(NEXT_INTRO + ' Możesz też powiedzieć wstecz, powtórz pytanie, popraw adresata lub zatrzymaj.');
-      let i = 0, resume = -1;
+      if (i === 0 && !drafts.size) await speak(NEXT_INTRO + ' Możesz też powiedzieć wstecz, powtórz pytanie, popraw adresata, cofnij fragment lub zatrzymaj. Na końcu możesz powiedzieć odczytaj dane.');
+
       while (alive()) {
         const it = flow[i];
         step = it ? it.step : N; show();
+        const draft = drafts.get(i) ?? [];
+        drafts.set(i, draft);
         let command = '';
+        let paused = false;
         const question = it ? it.q : 'Powiedz utwórz z szablonu, generuj z AI, popraw i nazwę pola lub zatrzymaj, aby sprawdzić dane.';
         const parts = await askUntilNext(question, {
-          alive, status: t => { if (alive()) vstat.textContent = t; },
+          alive, draft, onSilence: () => { paused = true; }, status: t => { if (alive()) vstat.textContent = t; },
           interrupt: said => {
             const n = norm(splitNext(said).text);
-            if (!it || /^(wstecz|powtorz( pytanie)?|pomin|zatrzymaj|anuluj)$/.test(n) ||
+            if (!it || /^(cofnij fragment|odczytaj dane|odczytaj odpowiedz|wstecz|powtorz( pytanie)?|pomin|zatrzymaj|anuluj)$/.test(n) ||
                 (n.startsWith('popraw ') && Object.prototype.hasOwnProperty.call(fields, n.slice(7)))) {
               command = n; return true;
             }
             return false;
           },
         });
-        if (!alive() || command === 'zatrzymaj' || command === 'anuluj') return;
+        if (!alive()) return;
+        if (paused || command === 'zatrzymaj') {
+          stopVoice();
+          vstat.textContent = 'Wstrzymano. Kliknij „Kreator głosowy”, aby kontynuować.';
+          return;
+        }
+        if (command === 'anuluj') { drafts.clear(); i = 0; resume = -1; return; }
+        if (command === 'cofnij fragment') {
+          await speak(draft.pop() ? 'Usunięto ostatni fragment.' : 'Nie ma fragmentów do usunięcia.');
+          continue;
+        }
+        if (command === 'odczytaj odpowiedz') {
+          await speak(draft.join(' ') || 'Brak bieżącej odpowiedzi.');
+          continue;
+        }
+        if (command === 'odczytaj dane') {
+          const c = ctx();
+          const summary = [
+            g<HTMLSelectElement>('w-type').selectedOptions[0].text,
+            'Adresat: ' + (c.to || 'brak'), c.formal ? 'Styl formalny' : 'Styl swobodny',
+            'Miejscowość: ' + (c.place || 'brak'), 'Data: ' + c.date,
+            'Nadawca: ' + (g<HTMLTextAreaElement>('w-from').value || 'brak'),
+            'Treść: ' + (c.topic || 'brak'), 'Załączniki: ' + (g<HTMLInputElement>('w-att').value || 'brak'),
+          ];
+          for (const line of summary) { if (!alive()) return; await speak(line); }
+          continue;
+        }
         if (command === 'wstecz') { i = Math.max(0, i - 1); resume = -1; continue; }
         if (command.startsWith('powtorz')) continue;
         if (command.startsWith('popraw ')) {
@@ -225,7 +256,8 @@ export function openWizard(root: HTMLElement, editor: Editor) {
           else if (/^generuj z (ai|a i|ej aj)$/.test(command)) btn('ai').click();
           return;
         }
-        const answer = parts.join(it.id === 'w-from' ? '\n' : it.id === 'w-att' ? ', ' : ' ');
+        drafts.delete(i);
+        const answer = command === 'pomin' ? '' : parts.join(it.id === 'w-from' ? '\n' : it.id === 'w-att' ? ', ' : ' ');
         if (answer && !SKIP.test(norm(answer)) && !applySpoken(it.id, answer, true)) {
           await speak('Nie rozpoznano odpowiedzi. Spróbuj ponownie lub powiedz pomiń.');
           continue;

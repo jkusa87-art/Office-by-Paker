@@ -69,3 +69,21 @@ it('zatrzymanie ignoruje spóźnioną odpowiedź', async () => {
   expect(document.querySelector<HTMLSelectElement>('#w-type')?.value).toBe('list');
   expect(editor.isEmpty).toBe(true);
 });
+
+it('wznawia dyktowanie po ciszy, pozwala cofnąć fragment i odsłuchać dane', async () => {
+  const words = [...Array(6).fill('dalej'), 'Proszę o pomoc', '', '', '', ''];
+  const voice = start(words);
+  await vi.waitFor(() => expect(document.querySelector('.wiz-vstat')?.textContent).toContain('Wstrzymano'));
+  words.push('błędny fragment', 'cofnij fragment', 'odczytaj odpowiedź', 'znak zapytania nowy akapit Dziękuję wykrzyknik dalej',
+    'pomiń', 'odczytaj dane', 'utwórz z szablonu');
+  voice.click();
+  await vi.waitFor(() => expect(editor.getText()).toContain('Proszę o pomoc?'));
+  expect(editor.getText()).toContain('Dziękuję!');
+  expect(editor.getText()).not.toContain('błędny');
+  expect(words).toHaveLength(0);
+});
+
+it('powtórzenie pytania nie kasuje rozpoczętej odpowiedzi', async () => {
+  start(['dalej', 'Urząd', 'powtórz pytanie', 'Miasta dalej', 'zatrzymaj']);
+  await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>('#w-to')?.value).toBe('Urząd Miasta'));
+});
