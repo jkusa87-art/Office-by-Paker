@@ -447,7 +447,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const lastSect = allSects[allSects.length - 1];
   const titleSect = allSects.length >= 2 && colsOf(allSects[0]!) === 1 && colsOf(lastSect!) > 1 &&
     allSects[0]!.parentElement?.localName === 'pPr' && wattr(kid(allSects[1]!, 'type'), 'val') !== 'continuous' ? allSects[0]! : null;
-  const gapOf = (s: Element) => { const g = wattr(kid(s, 'cols'), 'space'); return g ? Math.round(parseInt(g, 10) / 56.69) / 10 : 1.25; };
+  const gapOf = (s: Element) => { const g = wattr(kid(s, 'cols'), 'space'); return g ? Math.round(twipToCm(parseInt(g, 10)) * 1000) / 1000 : 1.25; };
   const marker = (s: Element) => `\u0001${colsOf(s)}:${gapOf(s)}\u0001`;
 
   /** Sekcje o innej liczbie kolumn niż reszta dokumentu stają się węzłami „columns”. */
@@ -461,7 +461,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       const cols = m ? Number(m[1]) : pageCols;
       if (!m && seg === '<p></p>' && out.endsWith('</div>')) continue; // pusty akapit dodany przy zapisie
       if (!seg.trim()) { out += seg; continue; }
-      out += cols !== pageCols ? `<div data-columns data-count="${Math.min(3, cols)}" data-gap="${m ? m[2] : 1.25}">${seg}</div>` : seg;
+      const differentGap = m && cols > 1 && lastSect && Math.abs(Number(m[2]) - gapOf(lastSect)) > 0.002;
+      out += cols !== pageCols || differentGap ? `<div data-columns data-count="${Math.min(3, cols)}" data-gap="${m ? m[2] : 1.25}">${seg}</div>` : seg;
     }
     return out;
   }
@@ -486,7 +487,10 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         if (before) inner = PB + inner;
         if (titleSect && titleSect.parentElement === kid(el, 'pPr')) {
           closeAll();
-          if (inner) out += `<p${ps}>${inner}</p>`;
+          if (inner) {
+            const tag = info.heading ? 'h' + info.heading : 'p';
+            out += `<${tag}${ps}${alignAttr(info.align)}${info.fmt}>${inner}</${tag}>`;
+          }
           out += '<div data-page-break data-title></div>';
           continue;
         }

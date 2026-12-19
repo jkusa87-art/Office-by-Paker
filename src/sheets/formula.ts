@@ -471,17 +471,28 @@ export class Evaluator {
         }
         return name === 'COUNTIF' ? k : name === 'SUMIF' ? s : k ? s / k : new Err('#DZIEL/0!');
       }
-      case 'VLOOKUP': {
-        const key = arg(0); const tbl = this.ev(args[1], si); const col = n(2);
-        const exact = args[3] ? !this.truthy(arg(3)) : false;
-        if (!Array.isArray(tbl) || isErr(col)) return new Err('#ARG!');
-        let found: Val[] | undefined;
-        for (const row of tbl) {
-          const k = row[0];
-          if (exact ? compare(k, key, '=') === true : (typeof k === typeof key && (k as number) <= (key as number))) { found = row; if (exact) break; }
+      case 'VLOOKUP': case 'HLOOKUP': {
+        if (args.length < 3 || args.length > 4) return new Err('#ARG!');
+        const key = arg(0), table = this.ev(args[1], si), index = n(2), approximate = args[3] ? arg(3) : true;
+        if (isErr(key)) return key;
+        if (isErr(table)) return table;
+        if (isErr(index)) return index;
+        if (isErr(approximate)) return approximate;
+        if (index < 1) return new Err('#ARG!');
+        const grid = Array.isArray(table) ? table : [[table]];
+        const vertical = name === 'VLOOKUP', offset = Math.trunc(index) - 1;
+        if (offset >= (vertical ? grid[0]?.length ?? 0 : grid.length)) return new Err('#ADR!');
+        const keys = vertical ? grid.map(row => row[0]) : grid[0] ?? [];
+        const exact = !this.truthy(approximate);
+        const matches = typeof key === 'string' && /[*?]/.test(key) ? criterion(key) : (v: Val) => compare(v,key,'=');
+        let at = -1;
+        for (const [i,v] of keys.entries()) {
+          if (isErr(v)) continue;
+          if (exact) { if (matches(v)) { at = i; break; } }
+          else if (typeof v === typeof key && compare(v,key,'<=')) at = i;
         }
-        if (!found) return new Err('#N/D!');
-        return found[col - 1] ?? new Err('#ADR!');
+        if (at < 0) return new Err('#N/D!');
+        return (vertical ? grid[at][offset] : grid[offset][at]) ?? 0;
       }
       default: return this.call2(name, args, si);
     }
@@ -625,12 +636,6 @@ export class Evaluator {
       case 'VALUE': { const v = arg(0); if (isErr(v) || typeof v === 'number') return v; const x = Number(this.str(v).replace(/\s/g, '').replace(',', '.').replace(/%$/, '')); return Number.isNaN(x) ? new Err('#ARG!') : /%\s*$/.test(this.str(v)) ? x / 100 : x; }
       case 'TEXT': { const v = arg(0); return isErr(v) ? v : formatValue(v, this.str(arg(1))); }
       // ---- wyszukiwanie
-      case 'HLOOKUP': {
-        const key = arg(0); const tbl = rng(1); const row = n(2); const exact = args[3] ? !this.truthy(arg(3)) : false;
-        if (isErr(row)) return row; const hdr = tbl[0] ?? []; let at = -1;
-        for (let c = 0; c < hdr.length; c++) { if (exact ? compare(hdr[c], key, '=') === true : (typeof hdr[c] === typeof key && (hdr[c] as number) <= (key as number))) { at = c; if (exact) break; } }
-        if (at < 0) return new Err('#N/D!'); return tbl[row - 1]?.[at] ?? new Err('#ADR!');
-      }
       case 'INDEX': {
         const t = rng(0); const r = n(1, 0), c = n(2, 0); if (bad(r, c)) return bad(r, c)!;
         const rr = (r as number) || (t.length === 1 ? 1 : 0), cc = (c as number) || (t[0]?.length === 1 ? 1 : 0);

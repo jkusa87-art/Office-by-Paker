@@ -44,6 +44,7 @@ class Ctx {
   regions: string[] = [];
   bm: ReturnType<typeof bookmarkEdges> = { start: new Map(), end: new Map() };
   sequences = new Set<string>();
+  sectionIndex = 0;
   secStyles = new Set<string>();
   chgN = 0;
   chgIds = new Map<string, string>();
@@ -216,6 +217,8 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
 function paraProps(a: Record<string, any> | undefined, withIndent: boolean): string {
   const out: string[] = [];
   const pt = (v: number) => `${((v * 2.54) / 72).toFixed(3)}cm`;
+  if (a?.pageBreakAfter) out.push('fo:break-after="page"');
+  if (a?.pageBreakBefore) out.push('fo:break-before="page"');
   if (a?.keepNext != null) out.push('fo:keep-with-next="' + (a.keepNext ? 'always' : 'auto') + '"');
   if (a?.keepLines != null) out.push('fo:keep-together="' + (a.keepLines ? 'always' : 'auto') + '"');
   if (a?.spaceBefore != null) out.push(`fo:margin-top="${pt(a.spaceBefore)}"`);
@@ -315,12 +318,12 @@ function block(n: PMNode, ctx: Ctx, parent = 'Standard'): string {
       return text.split('\n').map((l) => `<text:p text:style-name="Preformatted_20_Text">${spaces(l)}</text:p>`).join('');
     }
     case 'columns': {
-      const count = Math.min(3, Math.max(1, Number(n.attrs?.count) || 2)), gap = Number(n.attrs?.gap) || 1.25;
+      const count = Math.min(3, Math.max(1, Number(n.attrs?.count) || 2)), gap = Number(n.attrs?.gap ?? 1.25);
       const name = `obpCols${count}_${String(gap).replace('.', '_')}`;
       ctx.secStyles.add(`<style:style style:name="${name}" style:family="section"><style:section-properties><style:columns fo:column-count="${count}" fo:column-gap="${gap}cm"/></style:section-properties></style:style>`);
       const outer = ctx.area;
       ctx.area = printableArea(ctx.page, count, gap);
-      const section = `<text:section text:style-name="${name}" text:name="Kolumny${ctx.secStyles.size}">${(n.content ?? []).map((c) => block(c, ctx, parent)).join('')}</text:section>`;
+      const section = `<text:section text:style-name="${name}" text:name="Kolumny${++ctx.sectionIndex}">${(n.content ?? []).map((c) => block(c, ctx, parent)).join('')}</text:section>`;
       ctx.area = outer;
       return section;
     }
@@ -418,9 +421,26 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
   const cut = page.cols > 1 ? all.findIndex((n) => n.type === 'pageBreak' && n.attrs?.title) : -1;
   const xml = (list: PMNode[], count = page.cols) => {
     ctx.area = printableArea(page, count);
-    return list.map((n) => block(n, ctx)).join('');
+    // Attach a manual break to the next text block. A stand-alone empty
+    // paragraph would occupy the first line (or column) of the new page.
+    let result = '';
+    for (let i = 0; i < list.length; i++) {
+      const current = list[i], next = list[i+1];
+      if (current.type === 'pageBreak' && next?.content?.length &&
+          (next.type === 'paragraph' || next.type === 'heading')) {
+        result += block({...next, attrs:{...next.attrs, pageBreakBefore:true}}, ctx);
+        i++;
+      } else result += block(current, ctx);
+    }
+    return result;
   };
-  const bodyXml = (cut > 0 ? `${xml(all.slice(0, cut + 1), 1)}<text:section text:style-name="obpCols" text:name="Treść">${xml(all.slice(cut + 1)) || '<text:p text:style-name="Standard"/>'}</text:section>` : xml(all)) || '<text:p text:style-name="Standard"/>';
+  const cover = all.slice(0, cut + 1);
+  const last = cover[cut - 1];
+  if (last && (last.type === 'paragraph' || last.type === 'heading')) {
+    cover.pop();
+    cover[cut - 1] = {...last, attrs:{...last.attrs, pageBreakAfter:true}};
+  }
+  const bodyXml = (cut > 0 ? `${xml(cover, 1)}<text:section text:style-name="obpCols" text:name="Treść">${xml(all.slice(cut + 1)) || '<text:p text:style-name="Standard"/>'}</text:section>` : xml(all)) || '<text:p text:style-name="Standard"/>';
   const colsStyle = cut > 0 ? `<style:style style:name="obpCols" style:family="section"><style:section-properties><style:columns fo:column-count="${page.cols}" fo:column-gap="${page.colGap}cm"/></style:section-properties></style:style>` : '';
   const content =
     `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${NS} office:version="1.3">` +

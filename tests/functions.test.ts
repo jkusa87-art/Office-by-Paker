@@ -155,3 +155,11 @@ it('returns multiple columns from XLOOKUP', () => {
   expect(ev.value(0,3,0)).toBe('B');
   expect(ev.value(0,3,1)).toBe(20);
 });
+
+it('lookup distinguishes an empty result from an invalid index', () => {
+  const rows = [['Apple','Bread'],['Orange',null]];
+  expect(run('VLOOKUP("Or*",A1:B2,2,FALSE)',rows)).toBe(0);
+  expect(run('HLOOKUP("Br?ad",A1:B2,2,FALSE)',rows)).toBe(0);
+  expect(run('VLOOKUP("Apple",A1:B2,3,FALSE)',rows)).toBe('#ADR!');
+  expect(run('HLOOKUP("Bread",A1:B2,0,FALSE)',rows)).toBe('#ARG!');
+});

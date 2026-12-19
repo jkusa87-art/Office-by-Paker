@@ -23,3 +23,12 @@ it('keeps the first two lines of a long paragraph with its heading', () => {
   const blocks = [{top:70,bottom:85,keepNext:true},{top:86,bottom:206,starts:()=>[86,106,126,146,166,186]}];
   expect(paginate(blocks,100).gaps).toEqual([{index:0,size:30}]);
 });
+
+import { columnBreakHeight } from '../src/writer/pagination';
+
+it('aligns manual column breaks and keeps deliberate blank pages', () => {
+  expect(columnBreakHeight(75,100,0)).toBe(25);
+  expect(columnBreakHeight(200,100,100)).toBe(0);
+  expect(columnBreakHeight(200,100,200)).toBe(100);
+  expect(columnBreakHeight(349,100,100)).toBe(51);
+});
