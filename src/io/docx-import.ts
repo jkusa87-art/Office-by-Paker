@@ -1,3 +1,4 @@
+import { widthAttr } from './util';
 // Własny import DOCX -> HTML (dla edytora). Zachowuje wyrównanie, kolory, rozmiary, listy,
 // tabele (z scalaniem komórek), hiperłącza i obrazy.
 import JSZip from 'jszip';
@@ -540,6 +541,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
 
   async function tableHtml(tbl: Element): Promise<string> {
     interface Cell { el: Element; col: number; span: number; rowspan: number; header: boolean }
+    const grid = kids(kid(tbl, 'tblGrid') ?? tbl, 'gridCol').map(el => Number(wattr(el, 'w')) / 15);
     const rows: Cell[][] = [];
     const open = new Map<number, Cell>(); // kolumna -> komórka rozpoczynająca scalanie w pionie
     for (const tr of kids(tbl, 'tr')) {
@@ -572,7 +574,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         const fillV = wattr(kid(tcp, 'shd'), 'fill');
         const bdr = kid(tcp, 'tcBorders');
         const noBd = !!bdr && ['top', 'left', 'bottom', 'right'].every((k) => ['nil', 'none'].includes(wattr(kid(bdr, k), 'val') ?? ''));
-        const attrs = (c.span > 1 ? ` colspan="${c.span}"` : '') + (c.rowspan > 1 ? ` rowspan="${c.rowspan}"` : '')
+        const attrs = widthAttr(grid, c.col, c.span) + (c.span > 1 ? ` colspan="${c.span}"` : '') + (c.rowspan > 1 ? ` rowspan="${c.rowspan}"` : '')
           + (fillV && /^[0-9a-f]{6}$/i.test(fillV) && !(c.header && fillV.toUpperCase() === 'EEEEEE') ? ` data-bg="#${fillV.toLowerCase()}"` : '') + (noBd ? ' data-bd="none"' : '');
         let inner = await blocks(c.el);
         if (!inner) inner = '<p></p>';

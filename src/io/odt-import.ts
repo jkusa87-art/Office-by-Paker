@@ -1,3 +1,4 @@
+import { widthAttr } from './util';
 // Import ODT (OpenDocument Text) -> HTML dla edytora.
 import JSZip from 'jszip';
 import { ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
@@ -71,6 +72,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   const content = parse(contentStr);
 
   const styles = new Map<string, StyleDef>();
+  const columnStyles = new Map<string, number>();
   const cellStyles = new Map<string, { bg?: string; bd?: boolean }>();
   const listKinds = new Map<string, 'ul' | 'ol'>();
   const listLsMap = new Map<string, string>();
@@ -79,6 +81,8 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     for (const st of Array.from(root.getElementsByTagNameNS(NS_STYLE, 'style'))) {
       const name = st.getAttributeNS(NS_STYLE, 'name');
       if (!name) continue;
+      const column = kids(st).find(c => is(c, NS_STYLE, 'table-column-properties'));
+      if (column) columnStyles.set(name, toPx(column.getAttributeNS(NS_STYLE, 'column-width')) ?? 0);
       if (st.getAttributeNS(NS_STYLE, 'family') === 'table-cell') {
         const cp = kids(st).find((c) => is(c, NS_STYLE, 'table-cell-properties'));
         if (cp) { const b = cp.getAttributeNS(NS_FO, 'background-color'); cellStyles.set(name, { bg: b && /^#[0-9a-f]{6}$/i.test(b) ? b.toLowerCase() : undefined, bd: cp.getAttributeNS(NS_FO, 'border') === 'none' }); }
@@ -380,6 +384,12 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   }
 
   async function table(tbl: Element): Promise<string> {
+    const grid: number[] = [];
+    for (const column of kids(tbl).filter(c => is(c, NS_TABLE, 'table-column'))) {
+      const count = Math.min(16384 - grid.length, Number(column.getAttributeNS(NS_TABLE, 'number-columns-repeated')) || 1);
+      const width = columnStyles.get(column.getAttributeNS(NS_TABLE, 'style-name') ?? '') ?? 0;
+      for (let i = 0; i < count; i++) grid.push(width);
+    }
     let rowsHtml = '';
     const rowsOf = async (container: Element, header: boolean): Promise<string> => {
       let h = '';
@@ -387,7 +397,9 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         if (is(c, NS_TABLE, 'table-row')) {
           const reps = Math.min(parseInt(c.getAttributeNS(NS_TABLE, 'number-rows-repeated') ?? '1', 10) || 1, 50);
           let rowH = '<tr>';
+          let col = 0;
           for (const cell of kids(c)) {
+            if (is(cell, NS_TABLE, 'covered-table-cell')) col += Number(cell.getAttributeNS(NS_TABLE, 'number-columns-repeated')) || 1;
             if (!is(cell, NS_TABLE, 'table-cell')) continue;
             const cs = parseInt(cell.getAttributeNS(NS_TABLE, 'number-columns-spanned') ?? '1', 10) || 1;
             const rs = parseInt(cell.getAttributeNS(NS_TABLE, 'number-rows-spanned') ?? '1', 10) || 1;
@@ -398,7 +410,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             const csn = cell.getAttributeNS(NS_TABLE, 'style-name') ?? '';
             const cst = csn === 'CellD' || csn === 'CellH' ? undefined : cellStyles.get(csn);
             const attrs = (cs > 1 ? ` colspan="${cs}"` : '') + (rs > 1 ? ` rowspan="${rs}"` : '') + (cst?.bg && !(header && cst.bg === '#eeeeee') ? ` data-bg="${cst.bg}"` : '') + (cst?.bd ? ' data-bd="none"' : '');
-            for (let i = 0; i < rep; i++) rowH += `<${tag}${attrs}>${inner}</${tag}>`;
+            for (let i = 0; i < rep; i++) rowH += `<${tag}${attrs}${widthAttr(grid, col++, cs)}>${inner}</${tag}>`;
           }
           rowH += '</tr>';
           for (let i = 0; i < reps; i++) h += rowH;
