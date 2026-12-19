@@ -216,6 +216,8 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
 function paraProps(a: Record<string, any> | undefined, withIndent: boolean): string {
   const out: string[] = [];
   const pt = (v: number) => `${((v * 2.54) / 72).toFixed(3)}cm`;
+  if (a?.keepNext != null) out.push('fo:keep-with-next="' + (a.keepNext ? 'always' : 'auto') + '"');
+  if (a?.keepLines != null) out.push('fo:keep-together="' + (a.keepLines ? 'always' : 'auto') + '"');
   if (a?.spaceBefore != null) out.push(`fo:margin-top="${pt(a.spaceBefore)}"`);
   if (a?.spaceAfter != null) out.push(`fo:margin-bottom="${pt(a.spaceAfter)}"`);
   const l = a?.lineHeight ? parseLine(String(a.lineHeight)) : null;
@@ -265,7 +267,10 @@ function table(n: PMNode, ctx: Ctx): string {
   h += widths.map((_,i) => `<table:table-column table:style-name="${tname}.C${i}"/>`).join("");
   // komórki scalone w pionie – śledzimy zajęte pozycje, aby wstawić covered-table-cell
   const occupied: number[] = Array(cols).fill(0);
-  for (const tr of rows) {
+  let headerCount = 0;
+  while (rows[headerCount]?.content?.length && rows[headerCount].content!.every(cell => cell.type === 'tableHeader')) headerCount++;
+  if (headerCount) h += '<table:table-header-rows>';
+  for (const [index,tr] of rows.entries()) {
     h += '<table:table-row>';
     let col = 0;
     for (const tc of tr.content ?? []) {
@@ -290,6 +295,7 @@ function table(n: PMNode, ctx: Ctx): string {
     }
     while (col < cols && occupied[col] > 0) { h += '<table:covered-table-cell/>'; occupied[col]--; col++; }
     h += '</table:table-row>';
+    if (index + 1 === headerCount) h += '</table:table-header-rows>';
   }
   return h + '</table:table>';
 }

@@ -1,7 +1,7 @@
 import { widthAttr } from './util';
 // Import ODT (OpenDocument Text) -> HTML dla edytora.
 import JSZip from 'jszip';
-import { ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
+import { Flow, flowData, ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
 import { esc, runHtml, RunProps, bytesToDataUri, mimeFromName } from './util';
 
 const NS_TEXT = 'urn:oasis:names:tc:opendocument:xmlns:text:1.0';
@@ -12,7 +12,7 @@ const NS_DRAW = 'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0';
 const NS_SVG = 'urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0';
 const NS_XLINK = 'http://www.w3.org/1999/xlink';
 
-interface StyleDef { para: ParaFmt; breakBefore?: boolean; name: string; family: string; display?: string; auto?: boolean; parent?: string; align?: string; run: RunProps }
+interface StyleDef { para: ParaFmt & Flow; breakBefore?: boolean; name: string; family: string; display?: string; auto?: boolean; parent?: string; align?: string; run: RunProps }
 
 function kids(el: Element): Element[] {
   const out: Element[] = [];
@@ -38,9 +38,12 @@ function toPx(v: string | null): number | null {
 import { PageSetup, normalizePage } from './page';
 
 /** Odstępy (pt), interlinia i wcięcia (cm) zapisane w style:paragraph-properties. */
-function odtPara(pp: Element | undefined): ParaFmt {
-  const f: ParaFmt = {};
+function odtPara(pp: Element | undefined): ParaFmt & Flow {
+  const f: ParaFmt & Flow = {};
   if (!pp) return f;
+  const next = pp.getAttributeNS(NS_FO, 'keep-with-next'), lines = pp.getAttributeNS(NS_FO, 'keep-together');
+  if (next) f.keepNext = next === 'always';
+  if (lines) f.keepLines = lines === 'always';
   const cm = (v: string | null): number | null => {
     const m = /^(-?[\d.]+)\s*(cm|mm|in|pt|pc|px)$/.exec((v ?? '').trim());
     if (!m) return null;
@@ -151,7 +154,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     .reduce((a, b) => ({ ...a, ...b }), {} as ParaFmt);
   /** Atrybuty data-* z formatowaniem akapitu; w listach liczy się tylko styl nadany wprost. */
   const paraAttr = (name: string | null, kind: ParaKind, inItem: boolean, quote = false): string => {
-    let f: ParaFmt = {};
+    let f: ParaFmt & Flow = {};
     const seen = new Set<string>();
     let cur = name;
     while (cur && styles.has(cur) && !seen.has(cur)) {
@@ -164,7 +167,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     else f = { spaceBefore: 0, spaceAfter: 0, lineHeight: '1', indentLeft: 0, indentRight: 0, indentFirst: 0, ...defPara, ...f };
     const def = paraDefaults(kind);
     if (quote) def.indentLeft = 1;
-    return paraData(diffPara(f, def));
+    return flowData(f) + paraData(diffPara(f, def));
   };
   const snameAttr = (name: string | null, named: unknown, inItem: boolean, quote: boolean): string => {
     if (!name || named || inItem || quote) return '';

@@ -1,3 +1,4 @@
+import { measureBlocks, paginate } from './pagination';
 import { Editor } from '@tiptap/core';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
@@ -145,17 +146,29 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     const wmPrint = wm ? ` #sheet { background-image:none !important; } body::after { content:"${wm.replace(/[\\"]/g, '\\$&')}"; position:fixed; left:0; right:0; top:45%; text-align:center; transform:rotate(-45deg); font:${size}px Calibri,Arial,sans-serif; color:rgba(128,128,128,.25); pointer-events:none; white-space:nowrap; }` : '';
     pageStyle.textContent = `@media print {${wmPrint} @page { size:${pageW(page)}cm ${pageH(page)}cm; margin:${page.mt}cm ${page.mr}cm ${page.mb}cm ${page.ml}cm; } .pg-hd,.pg-ft { position:fixed !important; left:0 !important; right:0 !important; } .pg-hd { top:0 !important; } .pg-ft { bottom:0 !important; } .pgn::after { content:counter(page); } .pgn { font-size:0; } .pgn::after { font-size:9pt; } }`;
   }
-  // orientacyjne znaczniki granic stron (według rozmiaru strony i marginesów)
+  const gapStyle = document.head.appendChild(document.createElement('style'));
   const pgMarks = $('sheet').appendChild(document.createElement('div')); pgMarks.className = 'pgmarks';
   let pgCount = 1;
   const updateMarks = () => {
     const mt = cmToPx(page.mt), mb = cmToPx(page.mb), C = cmToPx(pageH(page)) - mt - mb;
     const sheetEl = $('sheet'); if (!sheetEl) return; // widok już zamknięty
-    const total = sheetEl.scrollHeight; let html = '', k = 1;
-    pgCount = 1;
-    if (C > 100) for (let y = mt + C; y < total - mb - 8; y += C, k++) { html += `<div class="pgm" style="top:${Math.round(y)}px"><span>strona ${k + 1}</span></div>`; pgCount = k + 1; }
-    pgMarks.innerHTML = html;
-    const st = document.getElementById('stats'); if (st && !/str\./.test(st.textContent ?? '')) st.textContent += ` · str. ≈ ${pgCount}`;
+    const doc = sheetEl.querySelector<HTMLElement>('.doc');
+    if (!doc || !doc.isConnected || C <= 0) return;
+    gapStyle.textContent = '';
+    const blocks = page.cols === 1 ? measureBlocks(doc, sheetEl) : [];
+    const {cuts, gaps} = page.cols === 1 ? paginate(blocks, C) :
+      paginate([{top:0, bottom: Math.max(0, doc.getBoundingClientRect().height / (Number(sheetEl.style.zoom) || 1))}], C);
+    const rules = gaps.map(({index,size}) => {
+      const block = blocks[index];
+      const prop = block.manual ? 'height' : 'padding-top';
+      if (block.manual) size += block.bottom - block.top;
+      return '#sheet .doc > :nth-child(' + (index + 1) + '){' + prop + ':' + size + 'px}';
+    });
+    gapStyle.textContent = doc.closest('.draft,.mobile') ? '' : '@media screen { ' + rules.join('') + ' }';
+    pgCount = cuts.length + 1;
+    pgMarks.innerHTML = cuts.map((y,i) => '<div class="pgm" style="top:' + Math.round(mt+y) + 'px"><span>strona ' + (i+2) + '</span></div>').join('');
+    const st = $('stats');
+    if (st) st.textContent = (st.textContent ?? '').replace(/str\. ≈ [0-9]+/, 'str. ≈ ' + pgCount);
   };
   let marksRaf = 0; const scheduleMarks = () => { cancelAnimationFrame(marksRaf); marksRaf = requestAnimationFrame(updateMarks); };
   applyPage();
@@ -179,6 +192,14 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       },
     },
   });
+  let lastWidth = -1;
+  const resizePages = new ResizeObserver(entries => {
+    const width = entries[0].contentRect.width;
+    if (width !== lastWidth) { lastWidth = width; scheduleMarks(); }
+  });
+  resizePages.observe(editor.view.dom);
+  editor.view.dom.addEventListener('load', scheduleMarks, true);
+  document.fonts?.addEventListener('loadingdone', scheduleMarks);
   // linijka z wcięciami (Widok → Linijka)
   const RULER_KEY = 'obp.writer.ruler', OUTLINE_KEY = 'obp.writer.outline';
   const pref = (k: string, d: boolean) => { try { const v = localStorage.getItem(k); return v === null ? d : v === '1'; } catch { return d; } };
@@ -733,7 +754,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       item('Linijka', () => { ruler!.set(!ruler!.shown); setPref(RULER_KEY, ruler!.shown); }, '', { checked: () => !!ruler?.shown }),
       item('Konspekt dokumentu', () => { outline.set(!outline.shown); setPref(OUTLINE_KEY, outline.shown); }, '', { checked: () => outline.shown }),
       item('Znaki niedrukowane (¶, spacje, tabulatory)', () => toggleFormattingMarks(editor), 'Ctrl+F10', { checked: () => marksShown(editor) }),
-      item('Widok roboczy (bez marginesów)', () => root.querySelector('.writer')!.classList.toggle('draft'), '', { checked: () => !!root.querySelector('.writer.draft') }),
+      item('Widok roboczy (bez marginesów)', () => { root.querySelector('.writer')!.classList.toggle('draft'); scheduleMarks(); }, '', { checked: () => !!root.querySelector('.writer.draft') }),
       item('Komentarze i zmiany', press('cmtpanel')), '-',
       item('Powiększ', () => zoomBy(10)), item('Pomniejsz', () => zoomBy(-10)), item('Rozmiar 100%', () => zoomBy(null)), '-',
       item('Pełny ekran', () => { void (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()); }, 'F11'),
@@ -833,6 +854,12 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   window.addEventListener('hashchange', () => {
     document.removeEventListener('keydown', onKey);
     window.removeEventListener('beforeunload', beforeUnload);
+    resizePages.disconnect();
+    editor.view.dom.removeEventListener('load', scheduleMarks, true);
+    document.fonts?.removeEventListener('loadingdone', scheduleMarks);
+    cancelAnimationFrame(marksRaf);
+    gapStyle.remove();
+    pageStyle.remove();
     editor.destroy();
   }, { once: true });
 
@@ -933,6 +960,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   $<HTMLInputElement>('zoom').addEventListener('input', (e) => {
     const v = (e.target as HTMLInputElement).value;
     ($('sheet').style as any).zoom = String(Number(v) / 100);
+    scheduleMarks();
     $('zoomv').textContent = `${v}%`;
   });
 
@@ -957,9 +985,8 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     const text = editor.getText({ blockSeparator: ' ' });
     const words = text.split(/\s+/).filter(Boolean).length;
     $('stats').textContent = `Słowa: ${words} · Znaki: ${text.length} · str. ≈ ${pgCount}`;
-    scheduleMarks();
   };
-  editor.on('transaction', refresh);
+  editor.on('transaction', ({transaction}) => { refresh(); if (transaction.docChanged) scheduleMarks(); });
   editor.on('update', () => {
     dirty = true;
     clearTimeout(saveTimer);

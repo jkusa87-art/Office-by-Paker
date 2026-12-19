@@ -3,7 +3,7 @@ import { widthAttr } from './util';
 // tabele (z scalaniem komórek), hiperłącza i obrazy.
 import JSZip from 'jszip';
 import { ommlToLinear } from '../writer/equation';
-import { ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
+import { Flow, flowData, ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
 import { esc, runHtml, RunProps, bytesToDataUri, mimeFromName } from './util';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -46,7 +46,7 @@ interface StyleDef {
 interface LevelDef { fmt: string; text?: string }
 
 /** Surowe wartości w:spacing i w:ind (twipy), łączone po kolei: domyślne → style → akapit. */
-interface RawPara { before?: number; after?: number; line?: number; lineRule?: string; left?: number; right?: number; first?: number }
+interface RawPara extends Flow { before?: number; after?: number; line?: number; lineRule?: string; left?: number; right?: number; first?: number }
 
 function rawPara(pPr: Element | null): RawPara {
   const r: RawPara = {};
@@ -56,6 +56,8 @@ function rawPara(pPr: Element | null): RawPara {
   };
   const sp = kid(pPr, 'spacing'), ind = kid(pPr, 'ind');
   const set = <K extends keyof RawPara>(k: K, v: RawPara[K] | undefined) => { if (v !== undefined) r[k] = v; };
+  set('keepNext', onOff(kid(pPr, 'keepNext')));
+  set('keepLines', onOff(kid(pPr, 'keepLines')));
   set('before', num(sp, 'before')); set('after', num(sp, 'after')); set('line', num(sp, 'line'));
   set('lineRule', wattr(sp, 'lineRule') ?? undefined);
   set('left', num(ind, 'left', 'start')); set('right', num(ind, 'right', 'end'));
@@ -425,7 +427,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     const kind: ParaKind = heading ? (`h${Math.min(heading, 6)}` as ParaKind) : pstyle ?? 'p';
     const def = paraDefaults(kind);
     if (quoteStyle) def.indentLeft = 1.27;
-    let fmt = paraData(diffPara(paraFmtOf(raw, !isList), def));
+    let fmt = flowData(raw) + paraData(diffPara(paraFmtOf(raw, !isList), def));
     const own = sid ? ch[0] : undefined;
     if (own && !heading && !pstyle && !quoteStyle && own.name && !/^(normal|default paragraph font|list paragraph|body text|standardowy|akapit z listą)$/i.test(own.name)) fmt += ` data-sname="${own.name.replace(/[&"<>]/g, '')}"`;
     let base: RunProps = {};

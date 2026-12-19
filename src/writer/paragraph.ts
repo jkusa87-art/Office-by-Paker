@@ -1,5 +1,5 @@
 import { Extension, type Editor } from '@tiptap/core';
-import { PARA_DATA, PARA_KEYS, ParaFmt, ParaKind, paraCss, paraDefaults } from '../io/para';
+import { FLOW, PARA_DATA, PARA_KEYS, ParaFmt, ParaKind, paraCss, paraDefaults } from '../io/para';
 
 const INDENT_STEP = 1.25; // cm
 
@@ -7,6 +7,13 @@ export const ParaFormat = Extension.create({
   name: 'paraFormat',
   addGlobalAttributes() {
     const attributes: Record<string, any> = {};
+    for (const [key, attr] of Object.entries(FLOW)) {
+      attributes[key] = {
+        default: null, keepOnSplit: false,
+        parseHTML: (el: HTMLElement) => el.hasAttribute(attr) ? el.getAttribute(attr) === '1' : null,
+        renderHTML: (a: Record<string, unknown>) => a[key] == null ? {} : { [attr]: a[key] ? '1' : '0' },
+      };
+    }
     for (const k of PARA_KEYS) {
       attributes[k] = {
         default: null, keepOnSplit: true,
