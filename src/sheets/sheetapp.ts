@@ -6,7 +6,7 @@ import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange } from './model';
 import { Evaluator, adjustFormula, isErr, normalizeFormula, shiftFormula } from './formula';
-import { formatValue } from './format';
+import { formatValue, parseFmt } from './format';
 import { esc } from '../io/util';
 import { showCtxMenu } from '../ctxpopup';
 import { openTableWizard, type TableSpec } from './wizard';
@@ -259,6 +259,13 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const cell = getCell(sheet(), r, c);
     if (!cell) return '';
     if (cell.f !== undefined) return '=' + cell.f;
+    if (typeof cell.v === 'number' && parseFmt(cell.s?.fmt).kind === 'date') {
+      const code = parseFmt(cell.s?.fmt).date.replace(/"[^"]*"/g, '');
+      const elapsed = !/[dy]/i.test(code) && /[hs]/i.test(code);
+      const hasSeconds = Math.round(cell.v * 86400) % 60 !== 0 || /s/i.test(code);
+      const clock = (elapsed && (cell.v >= 1 || cell.v < 0 || code.includes('[')) ? '[hh]' : 'hh') + (hasSeconds ? ':mm:ss' : ':mm');
+      return formatValue(cell.v, elapsed ? clock : 'dd.mm.yyyy' + (cell.v % 1 || /h/i.test(code) ? ' ' + clock : ''));
+    }
     if (typeof cell.v === 'boolean') return cell.v ? 'TRUE' : 'FALSE';
     if (typeof cell.v === 'number' && cell.s?.fmt?.includes('%')) return String(parseFloat((cell.v * 100).toPrecision(12))).replace('.', ',') + '%';
     return cell.v === undefined ? '' : String(cell.v).replace(/(\d)\.(\d)/, (m, a, b) => (typeof cell.v === 'number' ? `${a},${b}` : m));

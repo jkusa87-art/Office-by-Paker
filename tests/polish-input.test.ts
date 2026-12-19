@@ -1,0 +1,37 @@
+import { expect, it } from 'vitest';
+import { spokenField } from '../src/writer/formfields';
+import { parseInput, newWorkbook } from '../src/sheets/model';
+import { formatValue } from '../src/sheets/format';
+import { Evaluator } from '../src/sheets/formula';
+
+it('zachowuje zera początkowe i cyfry w długich numerach', () => {
+  expect(spokenField('numer konta', 'zero jeden 2345 6789 0123 4567 8901 2345 67')).toBe('0123456789012345678901234567');
+  expect(spokenField('PESEL', 'zero zero 1234 pięć sześć 789')).toBe('00123456789');
+  expect(spokenField('PESEL', 'zero zero brak')).toBe('zero zero brak');
+  expect(spokenField('adres', 'jeden dwa')).toBe('jeden dwa');
+});
+
+it('rozróżnia grosze i ułamki dziesiętne', () => {
+  expect(spokenField('kwota', '125 złotych pięć groszy')).toBe('125,05');
+  expect(spokenField('kwota', '125 przecinek pięć')).toBe('125,50');
+  expect(spokenField('cena', '1 250,5 zł')).toBe('1250,50');
+  expect(spokenField('kwota słownie', 'dwa złote')).toBe('dwa złote');
+  expect(spokenField('kwota', '125 przecinek 123')).toBe('125 przecinek 123');
+});
+
+it('oblicza różnicę między datami z godziną w roku przestępnym', () => {
+  const wb = newWorkbook();
+  const cells = wb.sheets[0].cells;
+  cells['0,0'] = parseInput('28.02.2028 18:30')!;
+  cells['1,0'] = parseInput('2028-03-01T00:45:00')!;
+  cells['2,0'] = parseInput('=A2-A1')!;
+  expect(formatValue(new Evaluator(wb).value(0, 2, 0), '[hh]:mm')).toBe('30:15');
+  expect(parseInput('-30:15')?.v).toBeCloseTo(-30.25 / 24);
+  expect(parseInput('9:00')?.v).toBe(0.375);
+});
+
+it('pozostawia błędne daty i jawnie tekstowe dane bez zmian', () => {
+  for (const text of ['29.02.2027', '31.04.2028', '15:99', '2028-01-01 25:00']) expect(parseInput(text)?.v).toBe(text);
+  expect(parseInput('00123', { s: { fmt: '@' } })?.v).toBe('00123');
+  expect(parseInput('30:00', { s: { fmt: '@' } })?.v).toBe('30:00');
+});
