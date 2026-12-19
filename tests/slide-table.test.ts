@@ -30,3 +30,25 @@ describe('tabele w prezentacjach', () => {
     });
   }
 });
+
+it('preserves proportions on insert and delete', () => {
+  const t = deckWithTable().slides[0].els[0];
+  t.rowH = [0.2,0.3,0.5];
+  tableEdit(t, 'addCol', 1);
+  tableEdit(t, 'delCol', 1);
+  expect(t.colW![0]).toBeCloseTo(0.7);
+  tableEdit(t, 'delRow', 1);
+  expect(t.h).toBeCloseTo(84);
+  expect(t.rowH![0]).toBeCloseTo(24/84);
+});
+
+for (const [name, save, open] of [['PPTX', exportPptx, importPptx], ['ODP', exportOdp, importOdp]] as const) {
+  it(name + ' retains unequal row heights', async () => {
+    const d = deckWithTable();
+    d.slides[0].els[0].rowH = [0.2,0.3,0.5];
+    const back = await open(await save(d));
+    const t = back.slides[0].els.find(el => el.type === 'table')!;
+    expect(t.rowH![0]).toBeCloseTo(0.2);
+    expect(t.rowH![2]).toBeCloseTo(0.5);
+  });
+}

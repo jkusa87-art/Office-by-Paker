@@ -1,3 +1,4 @@
+import { printTable } from './printTable';
 // Interfejs edytora Tabele: siatka z wirtualnym przewijaniem, edycja, formuły, formatowanie, zakładki.
 import { mountMobile, isPhone } from '../mobile';
 import { compactToolbar, allToolsItem, mountMenuBar, item, sheet as sheetBox, shortcutsTable, openSite } from '../menubar';
@@ -1382,26 +1383,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   }
   function sheetsJob(): PrintJob {
     const parts = wb.sheets.map((sh, i) => {
-      const u = usedRange(sh);
-      if (!u.rows || !u.cols) return '';
-      const covered = new Set<string>(), spans = new Map<string, { cs: number; rs: number }>();
-      for (const m of sh.merges) { spans.set(key(m.r1, m.c1), { cs: m.c2 - m.c1 + 1, rs: m.r2 - m.r1 + 1 }); for (let r = m.r1; r <= m.r2; r++) for (let c = m.c1; c <= m.c2; c++) if (r !== m.r1 || c !== m.c1) covered.add(key(r, c)); }
-      let h = `<h2 class="pt-title">${esc(sh.name)}</h2><table class="pt"><tbody>`;
-      for (let r = 0; r < u.rows; r++) {
-        h += '<tr>';
-        for (let c = 0; c < u.cols; c++) {
-          const k = key(r, c); if (covered.has(k)) continue;
-          const cell = sh.cells[k]; const v = cell ? ev.value(i, r, c) : null; const s = cell?.s;
-          const align = s?.align ?? (typeof v === 'number' ? 'right' : typeof v === 'boolean' ? 'center' : 'left');
-          const st = [`text-align:${align}`, `min-width:${Math.round((sh.colW[c] ?? 90) * 0.75)}pt`];
-          if (s?.b) st.push('font-weight:700'); if (s?.i) st.push('font-style:italic'); if (s?.u) st.push('text-decoration:underline');
-          if (s?.color) st.push(`color:${s.color}`); if (s?.bg) st.push(`background:${s.bg}`);
-          const sp = spans.get(k);
-          h += `<td style="${st.join(';')}"${sp ? ` colspan="${sp.cs}" rowspan="${sp.rs}"` : ''}>${esc(formatValue(v, s?.fmt))}</td>`;
-        }
-        h += '</tr>';
-      }
-      h += '</tbody></table>';
+      let h = printTable(sh, (r,c) => ev.value(i,r,c));
       for (const ch of sh.charts ?? []) {
         const d = readChartData((r, c) => (getCell(sh, r, c) ? ev.value(i, r, c) : null), ch);
         h += `<div style="margin-top:10pt;break-inside:avoid">${chartSvg(ch, d, 520, 320)}</div>`;

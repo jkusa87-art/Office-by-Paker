@@ -87,8 +87,9 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         const fs = el.fs ?? 18;
         const tk = (kind: string, bg: string, fg: string, bold: boolean) => reg(gStyles, 'tc', kind + bg + fg + bold + el.line + fs, (n) => `<style:style style:name="${n}" style:family="table-cell"><style:table-cell-properties fo:background-color="${bg}" fo:border="${el.lineW ?? 1}pt solid ${el.line ?? '#999999'}" style:vertical-align="middle" fo:padding="0.15cm"/><style:text-properties fo:font-size="${fs}pt" fo:color="${fg}"${bold ? ' fo:font-weight="bold"' : ''}/></style:style>`);
         const colSt = cw.map((f, i) => reg(gStyles, 'tcol', `${i}:${f}:${el.w}`, (n) => `<style:style style:name="${n}" style:family="table-column"><style:table-column-properties style:column-width="${cm(el.w * f)}"/></style:style>`));
-        const rowSt = reg(gStyles, 'trow', String(el.h / rows), (n) => `<style:style style:name="${n}" style:family="table-row"><style:table-row-properties style:row-height="${cm(el.h / rows)}"/></style:style>`);
         const body = el.cells.map((row, ri) => {
+          const height = el.h * (el.rowH?.[ri] ?? 1 / rows);
+          const rowSt = reg(gStyles, 'trow', String(height), (n) => `<style:style style:name="${n}" style:family="table-row"><style:table-row-properties style:row-height="${cm(height)}"/></style:style>`);
           const head = !!el.hdr && ri === 0;
           const st = tk('c', head ? el.fill ?? '#2b6cb0' : '#ffffff', head ? '#ffffff' : '#222222', head);
           return `<table:table-row table:style-name="${rowSt}">` + row.map((t) => `<table:table-cell table:style-name="${st}" office:value-type="string">${t.split('\n').map((ln) => `<text:p>${esc(ln)}</text:p>`).join('')}</table:table-cell>`).join('') + '</table:table-row>';
@@ -178,7 +179,7 @@ const toPt = (v: string | null): number | null => {
   return m[2] === 'cm' ? (n * 72) / 2.54 : m[2] === 'mm' ? (n * 72) / 25.4 : m[2] === 'in' ? n * 72 : m[2] === 'px' ? n * 0.75 : n;
 };
 
-interface St { family: string; parent?: string; run: Partial<Run>; align?: string; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; arrow?: boolean; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; colw?: string }
+interface St { family: string; parent?: string; run: Partial<Run>; align?: string; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; arrow?: boolean; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; rowh?: string; colw?: string }
 
 export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
@@ -214,6 +215,8 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const an = A(p, NS.draw, 'textarea-vertical-align'); if (an) s.anchor = an;
       } else if (p.localName === 'table-cell-properties') {
         const bgc = A(p, NS.fo, 'background-color'); if (bgc && /^#[0-9a-f]{6}$/i.test(bgc)) { s.fill = bgc.toLowerCase(); s.fillOn = true; }
+      } else if (p.localName === 'table-row-properties') {
+        s.rowh = A(p, NS.style, 'row-height') ?? undefined;
       } else if (p.localName === 'table-column-properties') {
         const cwid = A(p, NS.style, 'column-width'); if (cwid) s.colw = cwid;
       } else if (p.localName === 'drawing-page-properties') {
@@ -335,8 +338,11 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           const fst = first ? merged(A(first, NS.table, 'style-name')) : null;
           const widths = Array.from(tbl.getElementsByTagNameNS(NS.table, 'table-column')).map((c) => toPt(styles.get(A(c, NS.table, 'style-name') ?? '')?.colw ?? null) ?? 0);
           const sum = widths.reduce((a2, b2) => a2 + b2, 0);
+          const heights = rowsT.map(r => toPt(styles.get(A(r, NS.table, 'style-name') ?? '')?.rowh ?? null) ?? 0);
+          const totalHeight = heights.reduce((a,b) => a+b, 0);
+          const rowH = heights.every(h => h > 0) ? heights.map(h => h / totalHeight) : undefined;
           const colW = widths.length === nc && sum > 0 ? widths.map((x2) => x2 / sum) : Array(nc).fill(1 / nc);
-          if (cells.length) els.push({ id: newId(), type: 'table', ...pos, cells, colW, fs: first ? (fst?.run?.size ?? 18) : 18, hdr: true, fill: fst?.fillOn ? fst.fill : '#2b6cb0', line: '#999999', lineW: 1 });
+          if (cells.length) els.push({ id: newId(), type: 'table', ...pos, cells, colW, rowH, fs: first ? (fst?.run?.size ?? 18) : 18, hdr: true, fill: fst?.fillOn ? fst.fill : '#2b6cb0', line: '#999999', lineW: 1 });
         }
         return;
       }
