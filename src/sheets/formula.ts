@@ -156,7 +156,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY)\s*\(/i;
+export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY)\s*\(/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -457,10 +457,18 @@ export class Evaluator {
       case 'CONCAT': case 'CONCATENATE': return args.flatMap((a) => this.cells(a, si)).map((v) => (isErr(v) ? v.code : this.str(v))).join('');
       case 'SUMIF': case 'COUNTIF': case 'AVERAGEIF': {
         const rng = this.cells(args[0], si);
-        const test = criterion(this.scalar(this.ev(args[1], si)));
-        const sumRng = name === 'COUNTIF' ? rng : args[2] ? this.cells(args[2], si) : rng;
+        const condition = arg(1);
+        if (isErr(condition)) return condition;
+        const test = criterion(condition);
+        const sumRng = name !== 'COUNTIF' && args[2] ? this.cells(args[2], si) : rng;
         let s = 0, k = 0;
-        rng.forEach((v, i) => { if (test(v)) { k++; const x = sumRng[i]; if (typeof x === 'number') s += x; } });
+        for (let i = 0; i < rng.length; i++) {
+          if (!test(rng[i])) continue;
+          if (name === 'COUNTIF') { k++; continue; }
+          const x = sumRng[i];
+          if (isErr(x)) return x;
+          if (typeof x === 'number') { s += x; k++; }
+        }
         return name === 'COUNTIF' ? k : name === 'SUMIF' ? s : k ? s / k : new Err('#DZIEL/0!');
       }
       case 'VLOOKUP': {
@@ -488,10 +496,19 @@ export class Evaluator {
     const NUM = (v: number) => (Number.isFinite(v) ? v : new Err('#LICZBA!'));
     const serialDate = (s: number) => new Date(Math.round((s - 25569) * 86400000));
     const toSerial = (y: number, m: number, d: number) => Math.round(Date.UTC(y, m - 1, d) / 86400000 + 25569);
-    const matchAll = (pairs: [number, number][]) => { // pairs: [indeks zakresu, indeks kryterium]
-      const ranges = pairs.map(([ri]) => rng(ri).flat()); const tests = pairs.map(([, ci]) => criterion(arg(ci)));
-      const len = ranges[0]?.length ?? 0; const ok: number[] = [];
-      for (let i = 0; i < len; i++) if (ranges.every((r, k) => tests[k](r[i]))) ok.push(i);
+    const matchAll = (start: number, target?: Val[][]): number[] | Err => {
+      if (args.length < start + 2 || (args.length - start) % 2) return new Err('#ARG!');
+      const ranges: Val[][] = [], tests: ((v: Val) => boolean)[] = [];
+      for (let i = start; i < args.length; i += 2) {
+        const range = rng(i), condition = arg(i + 1);
+        if (isErr(condition)) return condition;
+        target ??= range;
+        if (range.length !== target.length || range[0]?.length !== target[0]?.length) return new Err('#ARG!');
+        ranges.push(range.flat());
+        tests.push(criterion(condition));
+      }
+      const ok: number[] = [];
+      for (let i = 0; i < ranges[0].length; i++) if (ranges.every((r,k) => tests[k](r[i]))) ok.push(i);
       return ok;
     };
     const isNa = (v: Val) => isErr(v) && v.code === '#N/D!';
@@ -553,10 +570,14 @@ export class Evaluator {
         if (name === 'CORREL') return sxx && syy ? sxy / Math.sqrt(sxx * syy) : new Err('#DZIEL/0!');
         if (!sxx) return new Err('#DZIEL/0!'); const b = sxy / sxx; return name === 'SLOPE' ? b : my - b * mx;
       }
-      case 'COUNTIFS': return matchAll(Array.from({ length: args.length >> 1 }, (_, i) => [2 * i, 2 * i + 1] as [number, number])).length;
+      case 'COUNTIFS': { const ok = matchAll(0); return isErr(ok) ? ok : ok.length; }
       case 'SUMIFS': case 'AVERAGEIFS': case 'MAXIFS': case 'MINIFS': {
-        const sum = rng(0).flat(); const ok = matchAll(Array.from({ length: (args.length - 1) >> 1 }, (_, i) => [1 + 2 * i, 2 + 2 * i] as [number, number]));
-        const xs = ok.map((i) => sum[i]).filter((v): v is number => typeof v === 'number');
+        const target = rng(0), ok = matchAll(1, target);
+        if (isErr(ok)) return ok;
+        const sum = target.flat(), matches = ok.map(i => sum[i]);
+        const error = matches.find(isErr);
+        if (error) return error;
+        const xs = matches.filter((v): v is number => typeof v === 'number');
         if (name === 'SUMIFS') return xs.reduce((a, b) => a + b, 0);
         if (name === 'AVERAGEIFS') return xs.length ? mean(xs) : new Err('#DZIEL/0!');
         return xs.length ? (name === 'MAXIFS' ? Math.max(...xs) : Math.min(...xs)) : 0;
@@ -647,10 +668,30 @@ export class Evaluator {
         return [...a].sort((r1, r2) => (desc ? -1 : 1) * cmp(r1[col], r2[col]));
       }
       case 'XLOOKUP': {
-        const key = arg(0); const look = rng(1).flat(); const ret = rng(2);
-        const i = look.findIndex((v) => criterion(key)(v));
-        if (i < 0) return args[3] ? arg(3) : new Err('#N/D!');
-        return (rng(1).length === 1 ? ret[0]?.[i] : ret[i]?.[0]) ?? new Err('#ADR!');
+        if (args.length < 3 || args.length > 6) return new Err('#ARG!');
+        const key = arg(0), mode = n(4), search = n(5, 1);
+        if (isErr(key)) return key;
+        if (isErr(mode)) return mode;
+        if (isErr(search)) return search;
+        if (![0, -1, 1, 2].includes(mode) || ![1, -1, 2, -2].includes(search)) return new Err('#ARG!');
+        const range = rng(1), ret = rng(2), horizontal = range.length === 1;
+        if (!horizontal && range[0]?.length !== 1) return new Err('#ARG!');
+        const look = range.flat();
+        if (look.length !== (horizontal ? ret[0]?.length : ret.length)) return new Err('#ARG!');
+        const exact = mode === 2 ? criterion(key) : (v: Val) => compare(v, key, '=');
+        let best = -1;
+        for (let j = 0; j < look.length; j++) {
+          const i = search < 0 ? look.length - 1 - j : j;
+          const v = look[i];
+          if (isErr(v)) return v;
+          if (exact(v)) { best = i; break; }
+          if (Math.abs(mode) !== 1 || typeof v !== typeof key) continue;
+          if (compare(v, key, mode < 0 ? '<' : '>') &&
+              (best < 0 || compare(v, look[best], mode < 0 ? '>' : '<'))) best = i;
+        }
+        if (best < 0) return args[3] ? arg(3) : new Err('#N/D!');
+        const result = horizontal ? ret.map(row => [row[best] ?? 0]) : [ret[best].map(v => v ?? 0)];
+        return result.length === 1 && result[0].length === 1 ? result[0][0] : result;
       }
       case 'CHOOSE': { const k = n(0); if (isErr(k)) return k; return args[k] ? this.scalar(this.ev(args[k], si)) : new Err('#ARG!'); }
       case 'ROW': case 'COLUMN': { const a = args[0] as any; if (a?.t === 'ref') return name === 'ROW' ? a.r + 1 : a.c + 1; return new Err('#ARG!'); }
@@ -797,9 +838,9 @@ export function normalizeFormula(src: string): string {
 }
 
 /** Dla Excela: LET/LAMBDA -> _xlfn.* i parametry z prefiksem _xlpm. */
-const XL_FN = /^(LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY)$/i;
+const XL_FN = /^(XLOOKUP|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY)$/i;
 export function xlLet(f: string): string {
-  if (!/\b(LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY)\s*\(/i.test(f)) return f;
+  if (!/\b(XLOOKUP|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY)\s*\(/i.test(f)) return f;
   let toks: Tok[];
   try { toks = tokenize(f); } catch { return f; }
   const names = new Set<string>();

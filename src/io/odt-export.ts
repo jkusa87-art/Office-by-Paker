@@ -1,3 +1,4 @@
+import { fitImage, printableArea } from './page';
 import { tableWidths } from './util';
 // Eksport JSON-a ProseMirror -> ODT (OpenDocument Text, ISO/IEC 26300). Własny zapis na JSZip.
 import { eqPlain } from '../writer/equation';
@@ -21,9 +22,11 @@ const NS = [
 
 const PX_TO_CM = 2.54 / 96;
 const cm = (px: number) => `${(px * PX_TO_CM).toFixed(3)}cm`;
-let PAGE_CONTENT_CM = 16;
+
 
 class Ctx {
+  area: ReturnType<typeof printableArea>;
+  constructor(public page: PageSetup) { this.area = printableArea(page); }
   textStyles = new Map<string, string>(); // klucz -> nazwa
   textStyleXml: string[] = [];
   paraStyles = new Map<string, string>();
@@ -121,10 +124,7 @@ function frame(n: PMNode, ctx: Ctx): string {
   const ext = d ? extFromMime(d.mime) : null;
   if (!d || !ext) return n.attrs?.alt ? esc(`[${n.attrs.alt}]`) : '';
   const nat = imageSize(d.bytes) ?? { w: 300, h: 200 };
-  let w = Number(n.attrs?.width) || nat.w;
-  let h = Number(n.attrs?.height) || (Number(n.attrs?.width) ? Math.round((Number(n.attrs!.width) * nat.h) / nat.w) : nat.h);
-  const maxPx = PAGE_CONTENT_CM / PX_TO_CM;
-  if (w > maxPx) { h = Math.round((h * maxPx) / w); w = Math.round(maxPx); }
+  const { w, h } = fitImage(nat, n.attrs?.width, n.attrs?.height, ctx.area);
   const name = `Pictures/img${ctx.pictures.length + 1}.${ext}`;
   ctx.pictures.push({ name, bytes: d.bytes, mime: d.mime });
   ctx.frameN++;
@@ -256,7 +256,7 @@ function table(n: PMNode, ctx: Ctx): string {
   const cols = Math.max(1, (rows[0]?.content ?? []).reduce((s, c) => s + (Number(c.attrs?.colspan) || 1), 0));
   const id = ++ctx.tableN;
   const tname = `Table${id}`;
-  const widths = tableWidths(rows[0]?.content ?? [], PAGE_CONTENT_CM / PX_TO_CM).map(w => w * PX_TO_CM);
+  const widths = tableWidths(rows[0]?.content ?? [], ctx.area.w).map(w => w * PX_TO_CM);
   ctx.tableStyleXml.push(
     `<style:style style:name="${tname}" style:family="table"><style:table-properties style:width="${widths.reduce((a,b) => a+b, 0).toFixed(4)}cm" table:align="left"/></style:style>`,
     ...widths.map((w,i) => `<style:style style:name="${tname}.C${i}" style:family="table-column"><style:table-column-properties style:column-width="${w.toFixed(4)}cm"/></style:style>`),
@@ -312,7 +312,11 @@ function block(n: PMNode, ctx: Ctx, parent = 'Standard'): string {
       const count = Math.min(3, Math.max(1, Number(n.attrs?.count) || 2)), gap = Number(n.attrs?.gap) || 1.25;
       const name = `obpCols${count}_${String(gap).replace('.', '_')}`;
       ctx.secStyles.add(`<style:style style:name="${name}" style:family="section"><style:section-properties><style:columns fo:column-count="${count}" fo:column-gap="${gap}cm"/></style:section-properties></style:style>`);
-      return `<text:section text:style-name="${name}" text:name="Kolumny${ctx.secStyles.size}">${(n.content ?? []).map((c) => block(c, ctx, parent)).join('')}</text:section>`;
+      const outer = ctx.area;
+      ctx.area = printableArea(ctx.page, count, gap);
+      const section = `<text:section text:style-name="${name}" text:name="Kolumny${ctx.secStyles.size}">${(n.content ?? []).map((c) => block(c, ctx, parent)).join('')}</text:section>`;
+      ctx.area = outer;
+      return section;
     }
     case 'pageBreak': return `<text:p text:style-name="${ctx.paraStyle('Standard', null, 'fo:break-before="page"')}"/>`;
     case 'horizontalRule': return '<text:p text:style-name="Horizontal_20_Line"/>';
@@ -379,7 +383,7 @@ const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
     `<office:styles>` +
     `<style:style style:name="HFCenter" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/><style:text-properties fo:font-size="10pt" fo:color="#555555"/></style:style>` +
     `<style:style style:name="HFRight" style:family="paragraph"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="${contentCm(pg).toFixed(2)}cm" style:type="right"/></style:tab-stops></style:paragraph-properties><style:text-properties fo:font-size="10pt" fo:color="#555555"/></style:style>` +
-    `<style:default-style style:family="paragraph"><style:paragraph-properties fo:margin-bottom="0.212cm" fo:line-height="115%"/><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="11pt" fo:language="pl" fo:country="PL"/></style:default-style>` +
+    `<style:default-style style:family="paragraph"><style:paragraph-properties fo:margin-bottom="0.212cm" fo:widows="2" fo:orphans="2" fo:line-height="115%"/><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="11pt" fo:language="pl" fo:country="PL"/></style:default-style>` +
     `<style:style style:name="Standard" style:family="paragraph" style:class="text"/>` +
     `<style:style style:name="Heading" style:family="paragraph" style:parent-style-name="Standard" style:next-style-name="Standard" style:class="text"><style:paragraph-properties fo:margin-top="0.423cm" fo:margin-bottom="0.212cm" fo:keep-with-next="always"/></style:style>` +
     head(1, 20) + head(2, 16) + head(3, 14) + head(4, 12) + head(5, 11) + head(6, 11) +
@@ -400,14 +404,17 @@ const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
 };
 
 export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetup = defaultPage()): Promise<Uint8Array> {
-  PAGE_CONTENT_CM = contentCm(page); FN_N = 0; EN_N = 0; json = expandToc(json);
-  const ctx = new Ctx();
+  FN_N = 0; EN_N = 0; json = expandToc(json);
+  const ctx = new Ctx(page);
   ctx.bm = bookmarkEdges(json);
   // strona tytułowa przy kilku kolumnach: kolumny dostaje tylko sekcja z treścią, nie cała strona
   const all = json.content ?? [];
   const cut = page.cols > 1 ? all.findIndex((n) => n.type === 'pageBreak' && n.attrs?.title) : -1;
-  const xml = (list: PMNode[]) => list.map((n) => block(n, ctx)).join('');
-  const bodyXml = (cut > 0 ? `${xml(all.slice(0, cut + 1))}<text:section text:style-name="obpCols" text:name="Treść">${xml(all.slice(cut + 1)) || '<text:p text:style-name="Standard"/>'}</text:section>` : xml(all)) || '<text:p text:style-name="Standard"/>';
+  const xml = (list: PMNode[], count = page.cols) => {
+    ctx.area = printableArea(page, count);
+    return list.map((n) => block(n, ctx)).join('');
+  };
+  const bodyXml = (cut > 0 ? `${xml(all.slice(0, cut + 1), 1)}<text:section text:style-name="obpCols" text:name="Treść">${xml(all.slice(cut + 1)) || '<text:p text:style-name="Standard"/>'}</text:section>` : xml(all)) || '<text:p text:style-name="Standard"/>';
   const colsStyle = cut > 0 ? `<style:style style:name="obpCols" style:family="section"><style:section-properties><style:columns fo:column-count="${page.cols}" fo:column-gap="${page.colGap}cm"/></style:section-properties></style:style>` : '';
   const content =
     `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${NS} office:version="1.3">` +

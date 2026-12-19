@@ -54,3 +54,19 @@ export function normalizePage(p: Partial<PageSetup> & { w: number; h: number }):
   if (pageW(out) - out.ml - out.mr < 2) { out.ml = d.ml; out.mr = d.mr; }
   return out;
 }
+
+export function printableArea(page: PageSetup, count = page.cols, gap = page.colGap) {
+  const cols = Math.max(1, count);
+  return {
+    w: Math.max(1, Math.floor(cmToPx((contentCm(page) - (cols - 1) * gap) / cols))),
+    h: Math.max(1, Math.floor(cmToPx(pageH(page) - page.mt - page.mb))),
+  };
+}
+
+export function fitImage(natural: {w:number; h:number}, width: unknown, height: unknown, area: {w:number; h:number}) {
+  const ratio = natural.w / natural.h || 1;
+  const w = Number(width) > 0 ? Number(width) : Number(height) > 0 ? Number(height) * ratio : natural.w;
+  const h = Number(height) > 0 ? Number(height) : w / ratio;
+  const scale = Math.min(1, area.w / w, area.h / h);
+  return { w: Math.max(1, Math.round(w * scale)), h: Math.max(1, Math.round(h * scale)) };
+}

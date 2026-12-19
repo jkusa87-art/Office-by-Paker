@@ -552,3 +552,14 @@ html.paker-bar body>header,html.paker-bar body>div>header,html.paker-bar #app>he
 .doc .column-resize-handle { position:absolute; right:-2px; top:0; bottom:0; width:4px; background:#4387ce; pointer-events:none; }
 .doc.resize-cursor { cursor:col-resize; }
 .doc .tableWrapper { overflow-x:auto; }
+
+@media print {
+  .doc p { widows:2; orphans:2; }
+  .doc :is(h1,h2,h3,h4,h5,h6), #print-root .pt-title { break-after:avoid; break-inside:avoid; }
+  .doc tr, #print-root table.pt tr { break-inside:avoid; }
+  .doc .tableWrapper { overflow:visible; }
+  .doc .column-resize-handle { display:none; }
+  #print-root .print-sheet + .print-sheet { break-before:page; }
+  #print-root .print-sheet table.pt { max-width:100%; overflow-wrap:anywhere; }
+  #print-root .print-sheet svg { max-width:100%; height:auto; }
+}

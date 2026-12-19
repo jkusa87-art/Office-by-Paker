@@ -24,3 +24,19 @@ describe('obtaczanie obrazów', () => {
     });
   }
 });
+
+for (const [fmt, save, open] of [['DOCX', exportDocx, importDocx], ['ODT', exportOdt, importOdt]] as const) {
+  it(fmt + ' fits images to page height and column width without stretching', async () => {
+    const page = {...defaultPage(), landscape:true, cols:2};
+    const image = (width:number, height:number) => ({type:'image', attrs:{src:PNG,width,height}});
+    const doc = {type:'doc', content:[{type:'paragraph', content:[image(1200,600), image(200,2000)]}]};
+    const {html} = await open(await save(doc,'Test',page));
+    const div = document.createElement('div');
+    div.innerHTML = html;
+    const [wide,tall] = Array.from(div.querySelectorAll('img'));
+    expect(wide.width).toBe(441);
+    expect(wide.height).toBe(221);
+    expect(tall.width).toBe(60);
+    expect(tall.height).toBe(601);
+  });
+}

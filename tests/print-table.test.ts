@@ -17,3 +17,14 @@ it('prints visible cells only and adjusts merged ranges and dimensions', () => {
   expect(html).toContain('height:41px');
   expect(html).toContain('white-space:pre-wrap');
 });
+
+it('fits wide sheets to printable landscape A4 while preserving column ratios', () => {
+  const sh = newSheet('Wide');
+  sh.cells['0,1'] = {v:1};
+  sh.colW = {0:1200,1:600};
+  const div = document.createElement('div');
+  div.innerHTML = printTable(sh, () => 1);
+  const widths = Array.from(div.querySelectorAll('col'), col => parseFloat(col.style.width));
+  expect(widths[0] / widths[1]).toBeCloseTo(2);
+  expect(widths[0] + widths[1]).toBeCloseTo(273 * 96 / 25.4);
+});
