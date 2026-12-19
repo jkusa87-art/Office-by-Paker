@@ -94,7 +94,18 @@ export const PageBreak = Node.create({
   addAttributes() { return { title: { default: false, rendered: false } }; },
   parseHTML() { return [{ tag: 'div[data-page-break]', getAttrs: (el) => ({ title: (el as HTMLElement).hasAttribute('data-title') }) }]; },
   renderHTML({ node }) { return ['div', { 'data-page-break': '', class: 'pagebreak', ...(node.attrs.title ? { 'data-title': '' } : {}) }]; },
-  addKeyboardShortcuts() { return { 'Mod-Enter': () => insertPageBreak(this.editor) }; },
+  addKeyboardShortcuts() {
+    const edge = (start: boolean) => this.editor.commands.command(({ tr }) => {
+      tr.setSelection(start ? TextSelection.atStart(tr.doc) : TextSelection.atEnd(tr.doc));
+      tr.scrollIntoView();
+      return true;
+    });
+    return {
+      'Mod-Enter': () => insertPageBreak(this.editor),
+      'Mod-Home': () => edge(true),
+      'Mod-End': () => edge(false),
+    };
+  },
 });
 
 /** Dzieli akapit w miejscu kursora i wstawia między części podział strony. */

@@ -14,3 +14,8 @@ describe('ODS: nowsze funkcje (zgodność z LibreOffice)', () => {
     expect(odfToExcel('of:=COM.MICROSOFT.LET(_xlpm.x;2;_xlpm.x*3)')).toBe('LET(x,2,x*3)');
   });
 });
+
+it('qualifies nested modern functions once', () => {
+  expect(excelToOdf('SORT(UNIQUE(A1:A4))')).toBe('of:=COM.MICROSOFT.SORT(COM.MICROSOFT.UNIQUE([.A1:.A4]))');
+  expect(excelToOdf('COM.MICROSOFT.SORT(A1:A4)')).toBe('of:=COM.MICROSOFT.SORT([.A1:.A4])');
+});

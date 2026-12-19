@@ -1,4 +1,10 @@
-﻿export interface PageBlock {
+﻿export function paperScale(doc: HTMLElement) {
+  const sheet = doc.closest<HTMLElement>('#sheet');
+  if (!sheet || !sheet.offsetWidth) return 1;
+  return sheet.getBoundingClientRect().width / (parseFloat(getComputedStyle(sheet).width) || sheet.offsetWidth) || 1;
+}
+
+export interface PageBlock {
   top: number;
   bottom: number;
   manual?: boolean;
@@ -125,7 +131,7 @@ export function layoutColumns(doc: HTMLElement, style: HTMLStyleElement, height:
   const ends = native ? [] : legacyRules(doc, size, scope, rules, apply);
   apply();
   const origin = doc.getBoundingClientRect();
-  const zoom = Number(doc.closest<HTMLElement>('#sheet')?.style.zoom) || 1;
+  const zoom = paperScale(doc);
   let previous = 0;
   const automatic = new Set(ends);
   const children = Array.from(doc.children);
@@ -244,7 +250,7 @@ function legacyRules(doc: HTMLElement, size: number, scope: string, rules: strin
   if (cols < 2 || !(width > 0)) return [];
   rules.push(scope + '{column-count:1!important;width:' + width + 'px!important}');
   apply();
-  const zoom = Number(doc.closest<HTMLElement>('#sheet')?.style.zoom) || 1;
+  const zoom = paperScale(doc);
   const blocks = children.map((el,i) => {
     const span = i <= title || el.matches('[data-page-break],[data-columns]');
     const style = getComputedStyle(el);

@@ -20,7 +20,7 @@ function collect(doc: PMNode, q: string, o: FindOpts): Hit[] {
     });
     re.lastIndex = 0;
     for (let m = re.exec(text); m; m = re.exec(text)) {
-      if (!m[0].length) { re.lastIndex++; continue; }
+      if (!m[0].length) { re.lastIndex += (text.codePointAt(m.index) ?? 0) > 0xffff ? 2 : 1; continue; }
       hits.push({ from: map[m.index], to: map[m.index + m[0].length - 1] + 1 });
     }
     return false;
