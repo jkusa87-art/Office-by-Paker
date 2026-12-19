@@ -8,7 +8,7 @@ export interface El {
   paras?: Para[]; fill?: string; line?: string; lineW?: number; anchor?: 'top' | 'middle' | 'bottom';
   img?: string; alt?: string; fh?: boolean; fv?: boolean;
   /** tabela: tekst komórek, względne szerokości kolumn (suma 1), rozmiar czcionki, wiersz nagłówka */
-  cells?: string[][]; colW?: number[]; fs?: number; hdr?: boolean;
+  cells?: string[][]; colW?: number[]; rowH?: number[]; fs?: number; hdr?: boolean;
   /** identyfikator grupy – obiekty o tym samym `grp` zaznaczają się i przesuwają razem */
   grp?: string;
   /** animacja wejścia w pokazie (kolejne kliknięcia, w kolejności obiektów na slajdzie) */
@@ -27,11 +27,29 @@ export function makeTable(rows: number, cols: number, x = 180, y = 150, w = 600)
 export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol', at?: number) {
   const c = el.cells; if (!c) return;
   const rows = c.length, cols = c[0]?.length ?? 0;
-  const rh = el.h / Math.max(rows, 1);
-  if (op === 'addRow') { c.splice(at ?? rows, 0, Array(cols).fill('')); el.h = rh * c.length; }
-  else if (op === 'delRow' && rows > 1) { c.splice(at ?? rows - 1, 1); el.h = rh * c.length; }
-  else if (op === 'addCol') { const i = at ?? cols; c.forEach((r) => r.splice(i, 0, '')); el.colW = Array(cols + 1).fill(1 / (cols + 1)); }
-  else if (op === 'delCol' && cols > 1) { const i = at ?? cols - 1; c.forEach((r) => r.splice(i, 1)); el.colW = Array(cols - 1).fill(1 / (cols - 1)); }
+  if (op === 'addRow' || op === 'delRow') {
+    const heights = c.map((_, i) => el.h * (el.rowH?.[i] ?? 1 / rows));
+    if (op === 'addRow') {
+      c.splice(at ?? rows, 0, Array(cols).fill(''));
+      heights.splice(at ?? rows, 0, el.h / Math.max(rows, 1));
+    } else if (rows > 1) {
+      c.splice(at ?? rows - 1, 1);
+      heights.splice(at ?? rows - 1, 1);
+    }
+    el.h = heights.reduce((a,b) => a+b, 0);
+    if (el.h > 0) el.rowH = heights.map(h => h / el.h);
+    return;
+  }
+  const widths = el.colW?.length === cols ? [...el.colW] : Array(cols).fill(1 / cols);
+  if (op === 'addCol') {
+    c.forEach(row => row.splice(at ?? cols, 0, ''));
+    widths.splice(at ?? cols, 0, 1 / Math.max(1, cols));
+  } else if (cols > 1) {
+    c.forEach(row => row.splice(at ?? cols - 1, 1));
+    widths.splice(at ?? cols - 1, 1);
+  }
+  const sum = widths.reduce((a,b) => a+b, 0);
+  el.colW = widths.map(w => sum > 0 ? w / sum : 1 / widths.length);
 }
 export type Transition = 'fade' | 'push' | 'zoom';
 /** Sekcja: kolejne slajdy z tym samym `id`. */

@@ -97,7 +97,7 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
   t.appendChild(cg);
   const rh = el.h / Math.max(cells.length, 1);
   cells.forEach((row, ri) => {
-    const tr = document.createElement('tr'); tr.style.height = rh + 'px';
+    const tr = document.createElement('tr'); tr.style.height = (el.rowH ? el.h * el.rowH[ri] : rh) + 'px';
     row.forEach((txt, ci) => {
       const td = document.createElement('td');
       td.dataset.r = String(ri); td.dataset.c = String(ci);
