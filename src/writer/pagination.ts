@@ -121,12 +121,24 @@ export function layoutColumns(doc: HTMLElement, style: HTMLStyleElement, height:
     scope + ' p{widows:2;orphans:2}',
   ];
   const apply = () => { style.textContent = '@media screen {' + rules.join('') + '}'; };
+  const native = typeof CSS !== 'undefined' && CSS.supports('column-height:1px') && CSS.supports('column-wrap:wrap');
+  const ends = native ? [] : legacyRules(doc, size, scope, rules, apply);
   apply();
   const origin = doc.getBoundingClientRect();
   const zoom = Number(doc.closest<HTMLElement>('#sheet')?.style.zoom) || 1;
   let previous = 0;
+  const automatic = new Set(ends);
   const children = Array.from(doc.children);
   for (const [i, child] of children.entries()) {
+    if (automatic.has(i-1)) {
+      const start = (child.getBoundingClientRect().top - origin.top) / zoom;
+      const gap = Math.max(0, previous + size - start);
+      previous = start + gap;
+      if (gap > 0.1) {
+        rules.push(scope + ' > :nth-child(' + i + ')::after{height:' + gap + 'px}');
+        apply();
+      }
+    }
     if (!child.hasAttribute('data-page-break')) continue;
     const top = (child.getBoundingClientRect().top - origin.top) / zoom;
     const space = columnBreakHeight(top, size, previous);
@@ -142,4 +154,105 @@ export function layoutColumns(doc: HTMLElement, style: HTMLStyleElement, height:
   }
   const pages = Math.max(Math.ceil((bottom - 0.5) / size), Math.round(previous / size) + 1);
   return Array.from({length: pages - 1}, (_,i) => size * (i+1));
+}
+
+// Page breaks inside a CSS multicolumn context can turn into column breaks
+// when printed. Keep each page group in a separate fragmentation context.
+export function printSections(doc: HTMLElement): HTMLElement {
+  const copy = document.createElement('div');
+  copy.className = 'doc print-sections';
+  const children = Array.from(doc.children);
+  const titleEnd = children.findIndex(el => el.hasAttribute('data-title') && el.hasAttribute('data-page-break'));
+  let page: HTMLElement | undefined, columns: HTMLElement | undefined;
+  for (const [i,child] of children.entries()) {
+    if (!page) {
+      page = document.createElement('section');
+      copy.appendChild(page);
+    }
+    if (child.hasAttribute('data-page-break')) {
+      columns = page = undefined;
+      continue;
+    }
+    const node = child.cloneNode(true) as HTMLElement;
+    if (i < titleEnd || child.hasAttribute('data-columns')) {
+      page.appendChild(node);
+      columns = undefined;
+    } else {
+      if (!columns) {
+        columns = document.createElement('div');
+        columns.style.columnCount = doc.style.columnCount;
+        columns.style.columnGap = doc.style.columnGap;
+        page.appendChild(columns);
+      }
+      columns.appendChild(node);
+    }
+  }
+  return copy;
+}
+
+export function mountPrintLayout(doc: HTMLElement) {
+  let copy: HTMLElement | undefined;
+  const clear = () => {
+    copy?.remove();
+    copy = undefined;
+    doc.classList.remove('printing-source');
+  };
+  const prepare = () => {
+    clear();
+    if (!doc.querySelector('[data-page-break], [data-columns]')) return;
+    copy = printSections(doc);
+    doc.after(copy);
+    doc.classList.add('printing-source');
+  };
+  window.addEventListener('beforeprint', prepare);
+  window.addEventListener('afterprint', clear);
+  return () => {
+    window.removeEventListener('beforeprint', prepare);
+    window.removeEventListener('afterprint', clear);
+    clear();
+  };
+}
+
+// Older engines balance a single tall set of columns. Measure at the real
+// column width, then reset balancing between groups of complete paragraphs.
+export function legacyColumnEnds(blocks: {height:number; keep:boolean; span:boolean}[], capacity:number) {
+  const ends: number[] = [];
+  let used = 0, start = 0;
+  for (let i=0; i<blocks.length; i++) {
+    const b = blocks[i];
+    if (b.span) { used = 0; start = i+1; continue; }
+    const next = blocks[i+1];
+    const group = b.keep && next && !next.span && b.height + next.height <= capacity
+      ? b.height + next.height : b.height;
+    if (i > start && used + group > capacity) {
+      ends.push(i-1);
+      start = i;
+      used = 0;
+    }
+    used += b.height;
+  }
+  return ends;
+}
+
+function legacyRules(doc: HTMLElement, size: number, scope: string, rules: string[], apply: () => void) {
+  const children = Array.from(doc.children);
+  const title = children.findIndex(el => el.hasAttribute('data-title'));
+  if (title >= 0) rules.push(scope + ' > :nth-child(-n+' + (title+1) + '){column-span:all}');
+  const css = getComputedStyle(doc);
+  const cols = Number(css.columnCount) || 1;
+  const width = (parseFloat(css.width) - (cols-1) * (parseFloat(css.columnGap) || 0)) / cols;
+  if (cols < 2 || !(width > 0)) return [];
+  rules.push(scope + '{column-count:1!important;width:' + width + 'px!important}');
+  apply();
+  const zoom = Number(doc.closest<HTMLElement>('#sheet')?.style.zoom) || 1;
+  const blocks = children.map((el,i) => {
+    const span = i <= title || el.matches('[data-page-break],[data-columns]');
+    const style = getComputedStyle(el);
+    const keep = el.matches('h1,h2,h3,h4,h5,h6,[data-keep-next="1"]') && !el.matches('[data-keep-next="0"]');
+    return {span, keep, height:el.getBoundingClientRect().height / zoom + (parseFloat(style.marginBottom) || 0)};
+  });
+  rules.pop();
+  const ends = legacyColumnEnds(blocks, cols * size);
+  for (const i of ends) rules.push(scope + ' > :nth-child(' + (i+1) + ')::after{content:"";display:block;column-span:all;height:0}');
+  return ends;
 }

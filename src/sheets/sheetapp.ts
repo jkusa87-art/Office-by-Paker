@@ -1384,9 +1384,9 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   }
   function sheetsJob(): PrintJob {
     const parts = wb.sheets.map((sh, i) => {
-      let h = printTable(sh, (r,c) => ev.value(i,r,c));
+      let h = printTable(sh, (r,c) => ev.value(i,r,c), ev.spillOf(i));
       for (const ch of sh.charts ?? []) {
-        const d = readChartData((r, c) => (getCell(sh, r, c) ? ev.value(i, r, c) : null), ch);
+        const d = readChartData((r, c) => ev.value(i, r, c), ch);
         h += `<div style="margin-top:10pt;break-inside:avoid">${chartSvg(ch, d, 520, 320)}</div>`;
       }
       return h;

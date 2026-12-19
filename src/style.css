@@ -573,3 +573,12 @@ html.paker-bar body>header,html.paker-bar body>div>header,html.paker-bar #app>he
 }
 /* Zoom changes the visible paper size, not the available line width. */
 @media screen { .writer:not(.draft) .sheet { max-width:none; } }
+.print-sections { display:none; }
+@media print {
+  .writer, .writer .canvas { display:block !important; }
+  .writer .sheet { padding:0 !important; }
+  .doc.printing-source { display:none !important; }
+  .doc.print-sections { display:block; }
+  .print-sections > section + section { page-break-before:always; break-before:page; }
+  .print-sections > section:empty { min-height:1px; }
+}

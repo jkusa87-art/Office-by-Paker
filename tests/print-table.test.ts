@@ -28,3 +28,11 @@ it('fits wide sheets to printable landscape A4 while preserving column ratios', 
   expect(widths[0] / widths[1]).toBeCloseTo(2);
   expect(widths[0] + widths[1]).toBeCloseTo(273 * 96 / 25.4);
 });
+
+it('includes spilled formula results beyond the last ordinary cell', () => {
+  const sh = newSheet('Spill');
+  sh.cells['0,0'] = {f:'SEQUENCE(2,2)'};
+  const html = printTable(sh, () => 1, new Map([['0,1',2],['1,0',3],['1,1',4]]));
+  expect(html).toContain('>4</td>');
+  expect(html.match(/<td /g)).toHaveLength(4);
+});
