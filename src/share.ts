@@ -33,8 +33,8 @@ function openShare(root: HTMLElement, job: () => PrintJob) {
     <div class="row"><button type="button" class="btn" data-t="close">Zamknij</button></div></div>`;
   document.body.appendChild(bg);
   const sel = bg.querySelector('select')!, note = bg.querySelector<HTMLElement>('.share-note')!;
-  const close = () => { bg.remove(); window.removeEventListener('hashchange', close); };
-  window.addEventListener('hashchange', close);
+  const close = () => { bg.remove(); window.removeEventListener('paker:leave', close); };
+  window.addEventListener('paker:leave', close);
 
   const file = async (): Promise<{ name: string; blob: Blob }> => {
     const fmt = sel.value;
