@@ -6,9 +6,9 @@ import { Workbook } from './model';
 export function parseCsv(text: string): string[][] {
   text = text.replace(/^﻿/, '');
   // Count separators only outside quoted fields, including multiline headings.
-  const directive = /^"?sep=([,;\t])"?(?:\r\n?|\n)/i.exec(text);
+  const directive = /^(?:"sep=([,;|\t])"|sep=([,;|\t]))(?:\r\n?|\n)/i.exec(text);
   if (directive) text = text.slice(directive[0].length);
-  let delim = directive?.[1] ?? ',';
+  let delim = directive?.[1] ?? directive?.[2] ?? ',';
   if (!directive) {
     const counts = new Map([['\t', 0], [';', 0], [',', 0]]);
     // Skip blank lines for detection only, preserving their sheet positions.
@@ -17,7 +17,7 @@ export function parseCsv(text: string): string[][] {
     for (const ch of sample) {
       const pos = offset;
       offset += ch.length;
-      if (ch === '"') quoted = !quoted;
+      if (ch === '"' && (quoted || pos === 0 || counts.has(sample[pos-1]) || sample[pos-1] === '"')) quoted = !quoted;
       if (quoted) continue;
       if (ch === '\n' || ch === '\r') break;
       // In headerless Polish data, each amount may contain a decimal comma.
@@ -37,7 +37,7 @@ export function parseCsv(text: string): string[][] {
     const ch = text[i];
     if (q) {
       if (ch === '"') { if (text[i + 1] === '"') { field += '"'; i++; } else q = false; } else field += ch;
-    } else if (ch === '"') q = true;
+    } else if (ch === '"' && field === '') q = true;
     else if (ch === delim) { row.push(field); field = ''; }
     else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(field); rows.push(row); row = []; field = ''; }
     else field += ch;
@@ -50,7 +50,10 @@ export function importCsv(text: string, name = 'Arkusz1'): Sheet {
   const sh = newSheet(name);
   parseCsv(text).forEach((row, r) => row.forEach((val, c) => {
     if (val === '') return;
-    const cell = val.startsWith('=') ? { v: val } : parseInput(val);
+    // Identifiers and padded fields must survive numeric coercion and IEEE rounding.
+    const literal = val.startsWith('=') || val !== val.trim() || /^[+-]?(?:0\d+|\d{16,})$/.test(val);
+    const grouped = /^[+-]?[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+[,.]\d+$/.test(val);
+    const cell = literal ? { v: val } : parseInput(grouped ? val.replace(/[ \u00a0\u202f]/g, '') : val);
     if (cell) sh.cells[key(r, c)] = cell;
   }));
   return sh;
@@ -67,10 +70,10 @@ export function exportCsv(wb: Workbook, si = 0, delim = ';'): string {
     for (let c = 0; c <= maxC; c++) {
       const cell = sh.cells[key(r, c)];
       let s = cell ? formatValue(ev.value(si, r, c), cell.s?.fmt) : '';
-      if (new RegExp(`["${delim}\\n\\r]`).test(s)) s = '"' + s.replace(/"/g, '""') + '"';
+      if (s.includes(delim) || (maxC === 0 && /[,;\t]/.test(s)) || /["\n\r]/.test(s) || s.trim() !== s || (!s && maxC === 0)) s = '"' + s.replace(/"/g, '""') + '"';
       f.push(s);
     }
     lines.push(f.join(delim));
   }
-  return '﻿' + lines.join('\r\n');
+  return '﻿' + (delim === '|' && lines.length ? 'sep=|\r\n' : '') + lines.join('\r\n');
 }

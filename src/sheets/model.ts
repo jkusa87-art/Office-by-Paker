@@ -98,7 +98,10 @@ export function parseInput(text: string, prev?: Cell): Cell | undefined {
   if (s?.fmt === '@') return { v: text, s };
   if (text.startsWith('=') && text.length > 1) return { f: text.slice(1), s };
   const t = text.trim();
-  if (/^[+-]?(\d+([.,]\d*)?|[.,]\d+)(e[+-]?\d+)?$/i.test(t)) return { v: parseFloat(t.replace(',', '.')), s };
+  if (/^[+-]?(\d+([.,]\d*)?|[.,]\d+)(e[+-]?\d+)?$/i.test(t)) {
+    const value = Number(t.replace(',', '.'));
+    return { v: Number.isFinite(value) ? value : text, s };
+  }
   if (/[:.-]/.test(t)) { const date = calendarInput(t, s); if (date) return date; }
   const pct = /^([+-]?\d+([.,]\d+)?)\s*%$/.exec(t);
   if (pct) return { v: parseFloat(pct[1].replace(',', '.')) / 100, s: { ...s, fmt: s?.fmt ?? '0%' } };

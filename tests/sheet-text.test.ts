@@ -33,3 +33,30 @@ it('rozpoznaje arkusze z przecinkami dziesiętnymi bez nagłówka i zachowuje pu
   expect(parseCsv('1,2,3;4,5')).toEqual([['1','2','3;4','5']]);
   expect(parseCsv('opis; uwagi,produkt,cena')).toEqual([['opis; uwagi','produkt','cena']]);
 });
+
+it('imports measurements, pipe directives and escaped multiline text', () => {
+  expect(parseCsv('Monitor 24";Opis\nTV;LCD')).toEqual([['Monitor 24"', 'Opis'],['TV','LCD']]);
+  expect(parseCsv('"sep=|"\r\n"Łódź|port"|2,50')).toEqual([['Łódź|port','2,50']]);
+  expect(parseCsv('"a ""b""\nc";d')).toEqual([['a "b"\nc','d']]);
+});
+it('keeps identifiers and padded data while reading grouped Polish prices', async () => {
+  const {importCsv,exportCsv} = await import('../src/sheets/csv');
+  const {newWorkbook} = await import('../src/sheets/model');
+  const wb = newWorkbook();
+  const sh = wb.sheets[0] = importCsv('Kod;Konto;Pole;Kwota\n0012;12345678901234567890; 42 ;1 234 567,89');
+  expect(Object.values(sh.cells).slice(4).map(c=>c.v)).toEqual(['0012','12345678901234567890',' 42 ',1234567.89]);
+  expect(exportCsv(wb)).toContain('" 42 "');
+  sh.cells = {'0,0':{v:'A'},'1,0':{v:''}};
+  expect(parseCsv(exportCsv(wb))).toEqual([['A'],['']]);
+});
+
+it('round trips a single column containing commas and explicit pipe exports', async () => {
+  const {exportCsv,importCsv} = await import('../src/sheets/csv');
+  const {newWorkbook} = await import('../src/sheets/model');
+  const wb = newWorkbook();
+  wb.sheets[0].cells = {'0,0':{v:'Łódź, Polska'}};
+  expect(parseCsv(exportCsv(wb))).toEqual([['Łódź, Polska']]);
+  wb.sheets[0].cells['0,1'] = {v:'A|B'};
+  expect(parseCsv(exportCsv(wb,0,'|'))).toEqual([['Łódź, Polska','A|B']]);
+  expect(importCsv('1e999').cells['0,0'].v).toBe('1e999');
+});
