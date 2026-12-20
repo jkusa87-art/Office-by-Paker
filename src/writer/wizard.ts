@@ -10,6 +10,12 @@ import { listen, speak, stopListening, stopSpeaking, speechInSupported, pickBest
 
 const TYPE_KEYS: Record<string, string> = { list: 'list', 'umowa-auto': 'samochod auto pojazd samochodu kupna sprzedazy', 'odwolanie-decyzja': 'odwolanie decyzja decyzji urzad administracyjna', 'odwolanie-sad': 'sad sadu pismo pozew sadowe', wypowiedzenie: 'wypowiedzenie umowy abonament', reklamacja: 'reklamacja reklamacje towar', pelnomocnictwo: 'pelnomocnictwo upowaznienie', podanie: 'podanie wniosek prosba', wezwanie: 'wezwanie zaplaty dlug naleznosc', 'umowa-najmu': 'najem najmu mieszkanie wynajem', 'umowa-zlecenie': 'zlecenie zlecenia', oswiadczenie: 'oswiadczenie', rezygnacja: 'praca pracy rezygnacja etat', inny: 'inny inne' };
 
+const contracts: Record<string, [string, string]> = {
+  'umowa-auto': ['Sprzedający', 'Kupujący'],
+  'umowa-najmu': ['Wynajmujący', 'Najemca'],
+  'umowa-zlecenie': ['Zleceniodawca', 'Zleceniobiorca'],
+};
+
 const todayPl = (d = new Date()) => d.toLocaleDateString('pl-PL', { day: 'numeric', month: 'long', year: 'numeric' }) + ' r.';
 const f = (s: string) => `[wpisz: ${s}]`;
 const lines = (t: string) => t.split('\n').map((x) => x.trim()).filter(Boolean);
@@ -43,12 +49,30 @@ export function openWizard(root: HTMLElement, editor: Editor) {
   root.appendChild(bg);
   const g = <T extends HTMLElement>(id: string) => bg.querySelector<T>('#' + id)!;
   const btn = (x: string) => bg.querySelector<HTMLButtonElement>(`[data-x=${x}]`)!;
+  const roles = () => contracts[g<HTMLSelectElement>('w-type').value];
+  const toLabel = g('w-to').previousElementSibling!;
+  const fromLabel = g('w-from').previousElementSibling!;
+  const initialLabels = [fromLabel.innerHTML, toLabel.innerHTML];
+  function updateLabels() {
+    const pair = roles();
+    if (pair) {
+      fromLabel.textContent = pair[0] + ' — imię i nazwisko lub nazwa, adres w kolejnej linii';
+      toLabel.textContent = pair[1] + ' — dane drugiej strony umowy';
+    } else {
+      fromLabel.innerHTML = initialLabels[0];
+      toLabel.innerHTML = initialLabels[1];
+    }
+  }
+  g('w-type').addEventListener('change', updateLabels);
   let step = 1; const N = 4;
   const show = () => {
     bg.querySelectorAll<HTMLElement>('section').forEach((s) => { s.hidden = Number(s.dataset.s) !== step; });
     bg.querySelector('.wiz-step')!.textContent = `(krok ${step} z ${N})`;
     btn('back').hidden = step === 1; btn('next').hidden = step === N; btn('tpl').hidden = btn('ai').hidden = step !== N;
-    if (step === N) bg.querySelector('.wiz-sum')!.textContent = `${DOC_TYPES.find((t) => t.id === g<HTMLSelectElement>('w-type').value)!.label}${g<HTMLInputElement>('w-to').value ? ' — do: ' + g<HTMLInputElement>('w-to').value : ''}.`;
+    if (step === N && roles()) {
+      const c = ctx();
+      bg.querySelector('.wiz-sum')!.textContent = [g<HTMLSelectElement>('w-type').selectedOptions[0].text, roles()[0] + ': ' + (c.from?.join(', ') || 'do uzupełnienia'), roles()[1] + ': ' + (c.to || 'do uzupełnienia'), c.place, c.date].filter(Boolean).join(' · ');
+    } else if (step === N) bg.querySelector('.wiz-sum')!.textContent = `${DOC_TYPES.find((t) => t.id === g<HTMLSelectElement>('w-type').value)!.label}${g<HTMLInputElement>('w-to').value ? ' — do: ' + g<HTMLInputElement>('w-to').value : ''}.`;
   };
   const close = () => { stopVoice(); editor.off('destroy', close); bg.remove(); if (!editor.isDestroyed) editor.commands.focus(); };
   editor.once('destroy', close);
@@ -61,19 +85,20 @@ export function openWizard(root: HTMLElement, editor: Editor) {
   const ctx = (): WizCtx => {
     const dsel = g<HTMLSelectElement>('w-date').value, dp = g<HTMLInputElement>('w-dpick').value;
     const date = dsel === 'today' ? todayPl() : dsel === 'pick' && dp ? todayPl(new Date(dp + 'T12:00:00')) : f('data');
-    return { to: g<HTMLInputElement>('w-to').value.trim(), topic: g<HTMLTextAreaElement>('w-topic').value, formal: g<HTMLSelectElement>('w-tone').value === 'f', place: g<HTMLInputElement>('w-place').value.trim(), date };
+    return { from: lines(g<HTMLTextAreaElement>('w-from').value), to: g<HTMLInputElement>('w-to').value.trim(), topic: g<HTMLTextAreaElement>('w-topic').value, formal: g<HTMLSelectElement>('w-tone').value === 'f', place: g<HTMLInputElement>('w-place').value.trim(), date };
   };
   const wrapP = (t: string, align?: string) => `<p${align ? ` style="text-align:${align}"` : ''}>${esc(t)}</p>`;
-  function assemble(c: WizCtx, bodyMd: string, type: string): string {
-    const isContract = type === 'umowa-auto';
-    const from = lines(g<HTMLTextAreaElement>('w-from').value);
+  function assemble(c: WizCtx, bodyMd: string, type: string, template = false): string {
+    const pair = contracts[type];
+    const isContract = template && !!pair;
+    const from = c.from ?? [];
     const fromBlock = isContract ? '' : (from.length ? from : [f('imię i nazwisko'), f('adres'), f('telefon / e-mail')]).map((x) => wrapP(x)).join('');
     const placeDate = isContract ? '' : wrapP(`${c.place || f('miejscowość')}, ${c.date}`, 'right');
     const to = !isContract && c.to ? [c.to, ...(c.formal ? [f('adres adresata')] : [])].map((x) => wrapP(x, 'right')).join('') : '';
     let body = mdToHtml(bodyMd).replace(/<h[123]>(.*?)<\/h[123]>/, '<h2 style="text-align:center">$1</h2>');
     const att = g<HTMLInputElement>('w-att').value.split(',').map((x) => x.trim()).filter(Boolean);
     const attHtml = att.length ? `<p><strong>Załączniki:</strong></p><ol>${att.map((a) => `<li><p>${esc(a)}</p></li>`).join('')}</ol>` : '';
-    const sign = isContract ? '<p></p><p>……………………………………&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;……………………………………</p><p>Sprzedający&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Kupujący</p>' : wrapP(f('podpis (imię i nazwisko)'), 'right');
+    const sign = pair ? '<p></p><p>……………………………………&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;……………………………………</p><p>' + pair[0] + '&nbsp;'.repeat(22) + pair[1] + '</p>' : wrapP(f('podpis (imię i nazwisko)'), 'right');
     return fromBlock + placeDate + to + body + sign + attHtml;
   }
   let dictateRemaining = false;
@@ -100,7 +125,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
   btn('tpl').addEventListener('click', () => {
     stopVoice();
     const type = g<HTMLSelectElement>('w-type').value; const c = ctx();
-    insert(assemble(c, DOC_TYPES.find((t) => t.id === type)!.body(c), type));
+    insert(assemble(c, DOC_TYPES.find((t) => t.id === type)!.body(c), type, true));
   });
   btn('ai').addEventListener('click', async () => {
     stopVoice();
@@ -236,7 +261,10 @@ export function openWizard(root: HTMLElement, editor: Editor) {
         drafts.set(i, draft);
         let command = '', correction = '';
         let paused = false;
-        const question = it ? it.q : 'Powiedz utwórz z szablonu, utwórz z szablonu i wypełnij pola, generuj z AI, popraw i nazwę pola lub zatrzymaj, aby sprawdzić dane.';
+        const pair = roles();
+        const question = pair && it?.id === 'w-to' ? pair[1] + '. Podaj dane drugiej strony umowy i powiedz dalej.'
+          : pair && it?.id === 'w-from' ? pair[0] + '. Podaj imię i nazwisko lub nazwę. Powiedz nowa linia, podaj adres i powiedz dalej.'
+          : it ? it.q : 'Powiedz utwórz z szablonu, utwórz z szablonu i wypełnij pola, generuj z AI, popraw i nazwę pola lub zatrzymaj, aby sprawdzić dane.';
         const parts = await askUntilNext(question, {
           alive, draft, onSilence: () => { paused = true; }, status: t => { if (alive()) vstat.textContent = t; },
           interrupt: said => {
@@ -270,9 +298,9 @@ export function openWizard(root: HTMLElement, editor: Editor) {
           const c = ctx();
           const summary = [
             g<HTMLSelectElement>('w-type').selectedOptions[0].text,
-            'Adresat: ' + (c.to || 'brak'), c.formal ? 'Styl formalny' : 'Styl swobodny',
+            (pair?.[1] ?? 'Adresat') + ': ' + (c.to || 'brak'), c.formal ? 'Styl formalny' : 'Styl swobodny',
             'Miejscowość: ' + (c.place || 'brak'), 'Data: ' + c.date,
-            'Nadawca: ' + (g<HTMLTextAreaElement>('w-from').value || 'brak'),
+            (pair?.[0] ?? 'Nadawca') + ': ' + (g<HTMLTextAreaElement>('w-from').value || 'brak'),
             'Treść: ' + (c.topic || 'brak'), 'Załączniki: ' + (g<HTMLInputElement>('w-att').value || 'brak'),
           ];
           for (const line of summary) { if (!alive()) return; await speak(line); }
