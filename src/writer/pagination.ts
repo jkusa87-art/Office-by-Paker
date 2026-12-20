@@ -11,7 +11,7 @@ export interface PageBlock {
   keepNext?: boolean;
   keepLines?: boolean;
   // Read line or row positions only for blocks crossing a page boundary.
-  starts?: () => number[];
+  starts?: (height: number) => number[];
   rows?: boolean;
 }
 
@@ -45,14 +45,14 @@ export function paginate(blocks: PageBlock[], height: number) {
     const following = blocks[last + 1];
     if (blocks[last].keepNext && following && !following.manual && groupEnd <= end &&
         following.bottom + shift > end && following.bottom - b.top > height) {
-      const starts = following.starts?.() ?? [];
+      const starts = following.starts?.(height) ?? [];
       const required = starts[following.rows ? 1 : 2] ?? following.bottom;
       if (required - b.top <= height) groupEnd = required + shift;
     }
     if (top > end - height + 0.5 && groupEnd > end + 0.5 &&
         (last > i || b.keepNext || b.keepLines || top >= end)) advance(top, i);
     if (b.bottom + shift <= end + 0.5) continue;
-    const starts = b.starts?.() ?? [];
+    const starts = b.starts?.(height) ?? [];
     let first = 0;
     while (b.bottom + shift > end + 0.5) {
       let split = first;
@@ -89,8 +89,21 @@ export function measureBlocks(doc: HTMLElement, sheet: HTMLElement): PageBlock[]
       top:y(rect.top), bottom:y(rect.bottom), manual:el.hasAttribute('data-page-break'), rows,
       keepNext:el.hasAttribute('data-keep-next') ? el.getAttribute('data-keep-next') === '1' : heading,
       keepLines:el.hasAttribute('data-keep-lines') ? el.getAttribute('data-keep-lines') === '1' : heading,
-      starts: () => {
-        if (rows) return Array.from(el.querySelectorAll(':scope > li, :scope > tbody > tr, :scope > table > tbody > tr'), r => y(r.getBoundingClientRect().top));
+      starts: (height: number) => {
+        if (rows) {
+          const table = el.matches('table') ? el as HTMLTableElement : el.querySelector<HTMLTableElement>('table');
+          if (el.matches('ul,ol') || !table) return Array.from(el.children, r => y(r.getBoundingClientRect().top));
+          // Native rows follow visual section order and exclude nested tables.
+          const records = Array.from(table.rows);
+          const starts = records.map(r => y(r.getBoundingClientRect().top));
+          const body = records.findIndex(r => r.parentElement?.tagName !== 'THEAD' &&
+            Array.from(r.cells).some(cell => cell.tagName === 'TD'));
+          // Keep the header with the first record when the pair fits on a page.
+          if (body > 0 && (starts[body + 1] ?? y(rect.bottom)) - y(rect.top) <= height) {
+            starts.splice(1, body);
+          }
+          return starts;
+        }
         const range = document.createRange();
         range.selectNodeContents(el);
         const lines: number[] = [];
