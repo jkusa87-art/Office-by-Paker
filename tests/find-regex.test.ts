@@ -35,3 +35,35 @@ it('skips zero-length results on non-BMP characters', () => {
   expect(writerFindAdapter(ed).search('(?=.)',{regex:true,whole:false,matchCase:true})).toBe(0);
   ed.destroy();
 });
+
+import { mountFindBar } from '../src/findbar';
+it('starts at nearest hit, focuses replacement and reports invalid expressions', () => {
+  const root = document.body.appendChild(document.createElement('div'));
+  const ed = new Editor({extensions:createExtensions(),content:'<p>kot i kot</p>'});
+  const bar = mountFindBar(root,writerFindAdapter(ed));
+  bar.open();
+  const q = root.querySelector<HTMLInputElement>('.fb-q')!;
+  q.value = 'kot'; q.dispatchEvent(new Event('input'));
+  expect(root.querySelector('.fb-count')?.textContent).toBe('1/2');
+  bar.open(true);
+  expect(document.activeElement).toBe(root.querySelector('.fb-r'));
+  root.querySelector<HTMLButtonElement>('[data-a=regex]')!.click();
+  q.value = '('; q.dispatchEvent(new Event('input'));
+  expect(q.getAttribute('aria-invalid')).toBe('true');
+  expect(root.querySelector<HTMLButtonElement>('[data-a=repall]')!.disabled).toBe(true);
+  bar.close(); root.remove(); ed.destroy();
+});
+it('keeps lookahead captures and matches manual breaks without deleting inline images', () => {
+  const ed = new Editor({extensions:createExtensions(),content:'<p>A12 zł<br>B</p>'});
+  const ad = writerFindAdapter(ed), opts = {matchCase:false,whole:false,regex:true};
+  expect(ad.search('(12)(?= zł)',opts)).toBe(1);
+  ad.replaceAll('[$1]');
+  expect(ed.getText()).toContain('A[12] zł');
+  expect(ad.search('zł\\nB',opts)).toBe(1);
+  ed.commands.setContent('<p>A<img src="data:image/png;base64,AA==" />B</p>');
+  expect(ed.getHTML()).toContain('<img');
+  ad.search('.',opts);
+  ad.replaceAll('X');
+  expect(ed.getHTML()).toContain('<img');
+  ed.destroy();
+});

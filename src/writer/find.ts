@@ -2,9 +2,22 @@ import { Extension, type Editor } from '@tiptap/core';
 import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import type { Node as PMNode } from '@tiptap/pm/model';
-import { FindAdapter, FindOpts, makeRegex, expandRepl } from '../findbar';
+import { FindAdapter, FindOpts, makeRegex } from '../findbar';
 
-interface Hit { from: number; to: number }
+interface Hit { from: number; to: number; match?: RegExpExecArray }
+function replacement(hit: Hit, value: string) {
+  const m = hit.match;
+  if (!m) return value;
+  return value.replace(/\$(\$|&|\d{1,2}|<[^>]+>)/g, (original, token: string) => {
+    if (token === '$') return '$';
+    if (token === '&') return m[0];
+    if (token.startsWith('<')) return m.groups ? m.groups[token.slice(1,-1)] ?? '' : original;
+    const k = Number(token);
+    if (k > 0 && k < m.length) return m[k] ?? '';
+    if (k >= 10 && Number(token[0]) < m.length) return (m[Number(token[0])] ?? '') + token[1];
+    return original;
+  });
+}
 interface FState { q: string; o: FindOpts; hits: Hit[]; cur: number; deco: DecorationSet }
 const key = new PluginKey<FState>('find');
 
@@ -16,12 +29,13 @@ function collect(doc: PMNode, q: string, o: FindOpts): Hit[] {
     let text = ''; const map: number[] = [];
     node.descendants((n, p) => {
       if (n.isText) { for (let i = 0; i < n.text!.length; i++) { map.push(pos + 1 + p + i); } text += n.text; }
-      else if (n.isLeaf) { map.push(pos + 1 + p); text += '\u0001'; }
+      else if (n.isLeaf) { map.push(pos + 1 + p); text += n.type.name === 'hardBreak' ? '\n' : '\u0001'; }
     });
     re.lastIndex = 0;
     for (let m = re.exec(text); m; m = re.exec(text)) {
       if (!m[0].length) { re.lastIndex += (text.codePointAt(m.index) ?? 0) > 0xffff ? 2 : 1; continue; }
-      hits.push({ from: map[m.index], to: map[m.index + m[0].length - 1] + 1 });
+      if (m[0].includes('\u0001')) continue;
+      hits.push({ match: o.regex ? m : undefined, from: map[m.index], to: map[m.index + m[0].length - 1] + 1 });
     }
     return false;
   });
@@ -42,7 +56,7 @@ export const FindExtension = Extension.create({
           let { q, o, cur } = st;
           if (meta) { if (meta.q !== undefined) q = meta.q; if (meta.o) o = meta.o; if (meta.cur !== undefined) cur = meta.cur; }
           if (!meta && !tr.docChanged) return st;
-          const hits = q ? collect(tr.doc, q, o) : [];
+          const hits = !tr.docChanged && meta?.q === undefined && !meta?.o ? st.hits : q ? collect(tr.doc, q, o) : [];
           cur = hits.length ? Math.max(0, Math.min(cur, hits.length - 1)) : 0;
           return { q, o, hits, cur, deco: decorate(tr.doc, hits, cur) };
         },
@@ -79,14 +93,14 @@ export function writerFindAdapter(editor: Editor): FindAdapter {
     replaceCurrent(r) {
       const s = st(); if (!s.hits.length) return { index: 0, total: 0 };
       const h = s.hits[s.cur];
-      editor.view.dispatch(editor.state.tr.insertText(expandRepl(s.q, s.o, editor.state.doc.textBetween(h.from, h.to), r), h.from, h.to));
+      editor.view.dispatch(editor.state.tr.insertText(replacement(h, r), h.from, h.to));
       const n = st(); if (n.hits.length) goto(Math.min(s.cur, n.hits.length - 1));
       return info();
     },
     replaceAll(r) {
       const s = st(); if (!s.hits.length) return 0;
       const tr = editor.state.tr;
-      for (const h of [...s.hits].reverse()) tr.insertText(expandRepl(s.q, s.o, editor.state.doc.textBetween(h.from, h.to), r), h.from, h.to);
+      for (const h of [...s.hits].reverse()) tr.insertText(replacement(h, r), h.from, h.to);
       editor.view.dispatch(tr);
       return s.hits.length;
     },

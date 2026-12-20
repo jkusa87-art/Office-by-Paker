@@ -4,7 +4,7 @@ export interface FindAdapter {
   /** Ustawia wyszukiwanie i zwraca liczbę trafień. */
   search(q: string, o: FindOpts): number;
   /** Przechodzi do następnego/poprzedniego trafienia; zwraca numer (od 1) i liczbę trafień. */
-  step(dir: 1 | -1): { index: number; total: number };
+  step(dir: 1 | -1 | 0): { index: number; total: number };
   replaceCurrent(r: string): { index: number; total: number };
   replaceAll(r: string): number;
   clear(): void;
@@ -59,18 +59,25 @@ export function mountFindBar(root: HTMLElement, ad: FindAdapter) {
   const cnt = el.querySelector<HTMLElement>('.fb-count')!;
   const o: FindOpts = { matchCase: false, whole: false };
   const show = (x: { index: number; total: number }) => { cnt.textContent = !q.value ? '' : x.total ? `${x.index}/${x.total}` : 'brak'; };
-  const run = (jump = true) => { const n = ad.search(q.value, o); show(n ? (jump ? ad.step(1) : { index: 1, total: n }) : { index: 0, total: 0 }); };
+  const run = () => {
+    const invalid = !!(q.value && o.regex && !makeRegex(q.value, o));
+    q.setAttribute('aria-invalid', String(invalid));
+    el.querySelectorAll<HTMLButtonElement>('[data-a=rep],[data-a=repall]').forEach(b => b.disabled = invalid || !q.value);
+    const n = ad.search(invalid ? '' : q.value, {...o});
+    if (invalid) { cnt.textContent = 'Błędny wzorzec'; return; }
+    show(n ? ad.step(0) : {index:0,total:0});
+  };
   q.addEventListener('input', () => run());
-  q.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); show(ad.step(e.shiftKey ? -1 : 1)); } if (e.key === 'Escape') close(); });
-  r.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); show(ad.replaceCurrent(r.value)); } if (e.key === 'Escape') close(); });
+  q.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); if (q.getAttribute('aria-invalid') !== 'true') show(ad.step(e.shiftKey ? -1 : 1)); } if (e.key === 'Escape') close(); });
+  r.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); if (q.value && q.getAttribute('aria-invalid') !== 'true') show(ad.replaceCurrent(r.value)); } if (e.key === 'Escape') close(); });
   el.addEventListener('click', (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('[data-a]'); if (!b) return;
     const a = b.dataset.a;
     if (a === 'next') show(ad.step(1)); else if (a === 'prev') show(ad.step(-1));
     else if (a === 'close') close();
-    else if (a === 'case') { o.matchCase = !o.matchCase; b.classList.toggle('on', o.matchCase); run(false); }
-    else if (a === 'whole') { o.whole = !o.whole; b.classList.toggle('on', o.whole); run(false); }
-    else if (a === 'regex') { o.regex = !o.regex; b.classList.toggle('on', !!o.regex); run(false); }
+    else if (a === 'case') { o.matchCase = !o.matchCase; b.classList.toggle('on', o.matchCase); run(); }
+    else if (a === 'whole') { o.whole = !o.whole; b.classList.toggle('on', o.whole); run(); }
+    else if (a === 'regex') { o.regex = !o.regex; b.classList.toggle('on', !!o.regex); run(); }
     else if (a === 'rep') show(ad.replaceCurrent(r.value));
     else if (a === 'repall') { const n = ad.replaceAll(r.value); cnt.textContent = n ? `zamieniono: ${n}` : 'brak'; }
   });
@@ -81,8 +88,9 @@ export function mountFindBar(root: HTMLElement, ad: FindAdapter) {
       el.classList.toggle('with-rep', withReplace);
       const s = ad.seed?.() ?? '';
       if (s && !s.includes('\n')) q.value = s;
-      (withReplace && q.value ? r : q).focus(); q.select();
-      if (q.value) run(false);
+      run();
+      const active = withReplace && q.value ? r : q;
+      active.focus(); active.select();
     },
     close,
   };
