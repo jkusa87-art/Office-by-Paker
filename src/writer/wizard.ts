@@ -5,7 +5,7 @@ import { toast } from '../ui';
 import { ask, askVision, loadAiSettings, type ImgIn } from '../ai/core';
 import { mdToHtml } from '../ai/core';
 import { DOC_TYPES, type WizCtx } from './doctemplates';
-import { nextField, fillFieldsDialog } from './formfields';
+import { nextField, fillFieldsDialog, senderLine } from './formfields';
 import { listen, speak, stopListening, stopSpeaking, speechInSupported, pickBest, parseSpokenDate, norm, askUntilNext, splitNext, NEXT_INTRO } from '../speech';
 
 const TYPE_KEYS: Record<string, string> = { list: 'list', 'umowa-auto': 'samochod auto pojazd samochodu kupna sprzedazy', 'odwolanie-decyzja': 'odwolanie decyzja decyzji urzad administracyjna', 'odwolanie-sad': 'sad sadu pismo pozew sadowe', wypowiedzenie: 'wypowiedzenie umowy abonament', reklamacja: 'reklamacja reklamacje towar', pelnomocnictwo: 'pelnomocnictwo upowaznienie', podanie: 'podanie wniosek prosba', wezwanie: 'wezwanie zaplaty dlug naleznosc', 'umowa-najmu': 'najem najmu mieszkanie wynajem', 'umowa-zlecenie': 'zlecenie zlecenia', oswiadczenie: 'oswiadczenie', rezygnacja: 'praca pracy rezygnacja etat', inny: 'inny inne' };
@@ -158,6 +158,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     if (id === 'w-topic') Object.assign(marks, { kropka: '. ', 'znak zapytania': '? ', wykrzyknik: '! ', dwukropek: ': ' });
     t = t.replace(/(^|\s)(przecinek|nowa linia|nowy akapit|kropka|znak zapytania|wykrzyknik|dwukropek)(?=\s|$)/gi,
       (match, _, word: string) => marks[word.toLowerCase()] ?? match).replace(/ +\n *|\n +/g, '\n').replace(/ {2,}/g, ' ').trim();
+    if (id === 'w-from') t = t.split('\n').map(senderLine).join('\n');
     const cap = t.charAt(0).toUpperCase() + t.slice(1);
     el.value = !replace && el.tagName === 'TEXTAREA' && el.value.trim() ? el.value.trimEnd() + (id === 'w-from' ? '\n' : ' ') + t : (id === 'w-topic' ? cap : t.replace(/[.!?]$/, ''));
     return true;

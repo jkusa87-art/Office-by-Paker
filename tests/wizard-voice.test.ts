@@ -193,3 +193,12 @@ it('Alt+M zaczyna od wskazanego pola i nie przywraca ręcznie zastąpionego szki
   expect(editor.getText()).toContain('Łódź');
   expect(editor.getText()).not.toContain('Kraków');
 });
+
+it('wstawia wielowierszowe dane kontaktowe nadawcy do listu', async () => {
+  start(['list dalej', 'pomiń', 'swobodny dalej', 'Łódź dalej', 'dzisiaj dalej',
+    'Jan Nowak nowa linia telefon plus 48 501 002 003 nowa linia email Jan kropka Nowak małpa example kropka org dalej',
+    'Pozdrawiam dalej', 'pomiń', 'utwórz z szablonu']);
+  await vi.waitFor(() => expect(editor.getText()).toContain('Jan.Nowak@example.org'));
+  expect(editor.getText()).toContain('telefon: +48501002003');
+  expect(editor.getText()).toContain('Jan Nowak');
+});
