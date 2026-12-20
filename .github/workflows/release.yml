@@ -39,7 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 24 }
+        with: { node-version: 24, cache: npm }
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
@@ -50,7 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 24 }
+        with: { node-version: 24, cache: npm }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '21' }
       - name: Build webapp
@@ -125,7 +125,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 22 }
+        with: { node-version: 22, cache: npm, cache-dependency-path: '**/package-lock.json' }
       - name: Testy i build
         run: |
           npm ci
@@ -144,7 +144,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 22 }
+        with: { node-version: 22, cache: npm, cache-dependency-path: '**/package-lock.json' }
       - name: Build webapp
         run: |
           npm ci
@@ -173,7 +173,7 @@ jobs:
             Office-Setup-*.exe
           if-no-files-found: error
   smoke:
-    needs: [version, android, desktop-windows]
+    needs: [version, android]
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'wydaj-v')
     permissions: { contents: read }
     runs-on: ubuntu-latest
@@ -250,7 +250,7 @@ jobs:
             paker-smoke.xml
           if-no-files-found: warn
   windows-update:
-    needs: [version, android, desktop-windows]
+    needs: [version, desktop-windows]
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'wydaj-v')
     permissions: { contents: read }
     runs-on: windows-latest
