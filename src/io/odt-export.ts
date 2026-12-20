@@ -104,6 +104,13 @@ class Ctx {
   }
 }
 
+function noteParagraphs(value: unknown, standard = false): string {
+  return String(value ?? '').split(/\r\n?|\n/).map(line => {
+    const body = esc(line).replace(/^ +| +$| {2,}/g, run => '<text:s text:c="' + run.length + '"/>').replace(/\t/g, '<text:tab/>');
+    return '<text:p' + (standard ? ' text:style-name="Standard"' : '') + '>' + body + '</text:p>';
+  }).join('');
+}
+
 function spaces(text: string): string {
   // ODF zwija białe znaki: wielokrotne spacje i tabulatory trzeba zapisać jawnie.
   let out = '';
@@ -164,7 +171,7 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
     if (cid !== cur) {
       closeCm();
       if (cm && cid) {
-        out += `<office:annotation office:name="${esc(cid)}"><dc:creator>${esc(String(cm.attrs?.author || 'Autor'))}</dc:creator><dc:date>${esc(String(cm.attrs?.date || new Date().toISOString()).replace(/Z$/, '').replace(/\.\d+$/, ''))}</dc:date><text:p>${spaces(String(cm.attrs?.text ?? ''))}</text:p></office:annotation>`;
+        out += `<office:annotation office:name="${esc(cid)}"><dc:creator>${esc(String(cm.attrs?.author || 'Autor'))}</dc:creator><dc:date>${esc(String(cm.attrs?.date || new Date().toISOString()).replace(/Z$/, '').replace(/\.\d+$/, ''))}</dc:date>${noteParagraphs(cm.attrs?.text)}</office:annotation>`;
         cur = cid;
       }
     }
@@ -203,8 +210,8 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
     } else if (n.type === 'hardBreak') out += '<text:line-break/>';
     else if (n.type === 'image') out += frame(n, ctx);
     else if (n.type === 'equation') out += spaces(eqPlain(String(n.attrs?.src ?? '')));
-    else if (n.type === 'footnote' && n.attrs?.kind === 'end') { const id = ++EN_N; out += `<text:note text:id="edn${id}" text:note-class="endnote"><text:note-citation>${id}</text:note-citation><text:note-body><text:p text:style-name="Standard">${spaces(String(n.attrs?.text ?? ''))}</text:p></text:note-body></text:note>`; }
-    else if (n.type === 'footnote') { const id = ++FN_N; out += `<text:note text:id="ftn${id}" text:note-class="footnote"><text:note-citation>${id}</text:note-citation><text:note-body><text:p text:style-name="Standard">${spaces(String(n.attrs?.text ?? ''))}</text:p></text:note-body></text:note>`; }
+    else if (n.type === 'footnote' && n.attrs?.kind === 'end') { const id = ++EN_N; out += `<text:note text:id="edn${id}" text:note-class="endnote"><text:note-citation>${id}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
+    else if (n.type === 'footnote') { const id = ++FN_N; out += `<text:note text:id="ftn${id}" text:note-class="footnote"><text:note-citation>${id}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
     for (const name of ctx.bm.end.get(n) ?? []) out += `<text:bookmark-end text:name="${esc(name)}"/>`;
     i++;
   }

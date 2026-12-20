@@ -6,6 +6,20 @@ import { ommlToLinear } from '../writer/equation';
 import { Flow, flowData, ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
 import { esc, runHtml, RunProps, bytesToDataUri, mimeFromName } from './util';
 
+function noteText(root: Element): string {
+  return Array.from(root.getElementsByTagNameNS(W, 'p'), p =>
+    Array.from(p.getElementsByTagNameNS(W, 'r'), r =>
+      Array.from(r.children, node => {
+        if (node.namespaceURI !== W) return '';
+        switch (node.localName) {
+          case 't': return node.textContent ?? '';
+          case 'br': case 'cr': return '\n';
+          case 'tab': return '\t';
+          default: return '';
+        }
+      }).join('')).join('')).join('\n');
+}
+
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 
@@ -99,7 +113,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     for (const f of Array.from(parse(enXml).getElementsByTagNameNS(W, 'endnote'))) {
       const t = wattr(f, 'type');
       if (t === 'separator' || t === 'continuationSeparator' || t === 'continuationNotice') continue;
-      endnotes.set(wattr(f, 'id') ?? '', Array.from(f.getElementsByTagNameNS(W, 't')).map((x) => x.textContent ?? '').join('').trim());
+      endnotes.set(wattr(f, 'id') ?? '', noteText(f));
     }
   }
   const footnotes = new Map<string, string>();
@@ -108,7 +122,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     for (const f of Array.from(parse(fnXml).getElementsByTagNameNS(W, 'footnote'))) {
       const t = wattr(f, 'type');
       if (t === 'separator' || t === 'continuationSeparator' || t === 'continuationNotice') continue;
-      const txt = Array.from(f.getElementsByTagNameNS(W, 't')).map((x) => x.textContent ?? '').join('').trim();
+      const txt = noteText(f);
       footnotes.set(wattr(f, 'id') ?? '', txt);
     }
   }
@@ -117,7 +131,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const cmXml = await read('word/comments.xml');
   if (cmXml) {
     for (const c of Array.from(parse(cmXml).getElementsByTagNameNS(W, 'comment'))) {
-      const txt = Array.from(c.getElementsByTagNameNS(W, 'p')).map((p) => Array.from(p.getElementsByTagNameNS(W, 't')).map((x) => x.textContent ?? '').join('')).join('\n').trim();
+      const txt = noteText(c);
       comments.set(wattr(c, 'id') ?? '', { text: txt, author: wattr(c, 'author') ?? '', date: wattr(c, 'date') ?? '' });
     }
   }
