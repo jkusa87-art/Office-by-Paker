@@ -1,3 +1,4 @@
+import { documentGuard } from '../navigation';
 // Interfejs edytora Tabele: siatka z wirtualnym przewijaniem, edycja, formuły, formatowanie, zakładki.
 import { mountMobile, isPhone } from '../mobile';
 import { compactToolbar, allToolsItem, mountMenuBar, item, sheet as sheetBox, shortcutsTable, openSite } from '../menubar';
@@ -86,6 +87,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   let ev = new Evaluator(wb);
   let editing: { r: number; c: number; orig: string } | null = null;
   let dirty = false;
+  let baseline = '';
+  const state = () => JSON.stringify({ title: title.value, wb, fmt: lastFmt });
   let lastFmt: Fmt = 'xlsx';
   let undoStack: string[] = [], redoStack: string[] = [];
   let clip: { text: string; cells: (Cell | undefined)[][]; r: number; c: number; sheet: string } | null = null;
@@ -1354,7 +1357,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       else if (ext === 'csv' || ext === 'tsv' || ext === 'txt') { const { importCsv } = await import('./csv'); wb = { sheets: [importCsv(await file.text(), file.name.replace(/\.[^.]+$/, '').slice(0, 31))] }; lastFmt = 'csv'; }
       else { toast(root, `Nieobsługiwany format: .${ext}`); return; }
       title.value = file.name.replace(/\.[^.]+$/, '');
-      si = 0; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; undoStack = []; redoStack = []; ev = new Evaluator(wb); dirty = false;
+      si = 0; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; undoStack = []; redoStack = []; ev = new Evaluator(wb); dirty = false; baseline = state();
       wrap.scrollTop = 0; renderTabs(); render();
       void addRecent(file, 'tabele');
       toast(root, `Otwarto: ${file.name}`);
@@ -1412,13 +1415,16 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   }
   async function save(fmt: Fmt) {
     if (fmt === 'pdf') { try { await printJob(sheetsJob()); } catch (e) { toast(root, `Nie udało się drukować: ${(e as Error).message}`); } return; }
+    const capturing = isCapturing();
+    const savingState = state();
     try {
-      if (fmt === 'xlsx') { const { exportXlsx } = await import('./xlsx'); download(`${baseName()}.xlsx`, (await exportXlsx(wb)) as BlobPart, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); }
-      else if (fmt === 'ods') { const { exportOds } = await import('./ods'); download(`${baseName()}.ods`, (await exportOds(wb)) as BlobPart, 'application/vnd.oasis.opendocument.spreadsheet'); }
-      else { const { exportCsv } = await import('./csv'); download(`${baseName()}.csv`, exportCsv(wb, si), 'text/csv;charset=utf-8'); }
+      if (fmt === 'xlsx') { const { exportXlsx } = await import('./xlsx'); if (!(await download(`${baseName()}.xlsx`, (await exportXlsx(wb)) as BlobPart, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'))) return; }
+      else if (fmt === 'ods') { const { exportOds } = await import('./ods'); if (!(await download(`${baseName()}.ods`, (await exportOds(wb)) as BlobPart, 'application/vnd.oasis.opendocument.spreadsheet'))) return; }
+      else { const { exportCsv } = await import('./csv'); if (!(await download(`${baseName()}.csv`, exportCsv(wb, si), 'text/csv;charset=utf-8'))) return; }
       if (fmt !== 'xlsx' && wb.sheets.some((s) => s.foreign?.length)) toast(root, 'Uwaga: nieobsługiwane wykresy i kształty zapisują się tylko w XLSX.');
-      if (isCapturing()) return;
-      lastFmt = fmt; dirty = false;
+      if (capturing) return;
+      if (state() !== savingState) return;
+      lastFmt = fmt; if (fmt !== 'csv') { dirty = false; baseline = state(); }
       $('saved').textContent = `Zapisano ${new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })}`;
     } catch (e) { toast(root, `Błąd zapisu: ${(e as Error).message}`); }
   }
@@ -1488,12 +1494,13 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   menu.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.addEventListener('click', () => { closeMenu(); void save(b.dataset.fmt as Fmt); }));
   root.addEventListener('dragover', (e) => e.preventDefault());
   root.addEventListener('drop', (e) => { const f = (e as DragEvent).dataTransfer?.files?.[0]; if (f) { e.preventDefault(); void openFile(f); } });
-  const beforeUnload = (e: BeforeUnloadEvent) => { if (dirty) e.preventDefault(); };
+  const beforeUnload = (e: BeforeUnloadEvent) => { if (dirty || state() !== baseline) e.preventDefault(); };
   window.addEventListener('beforeunload', beforeUnload);
-  window.addEventListener('hashchange', () => { document.removeEventListener('click', closeMenu); document.removeEventListener('mouseup', stopDrag); window.removeEventListener('beforeunload', beforeUnload); }, { once: true });
+  window.addEventListener('paker:leave', () => { document.removeEventListener('click', closeMenu); clearTimeout(saveTimer); document.removeEventListener('mouseup', stopDrag); window.removeEventListener('beforeunload', beforeUnload); }, { once: true });
   title.addEventListener('input', () => { dirty = true; persistSoon(); });
 
   // ---------- start
+  baseline = state();
   if (initial) await openFile(initial);
   else {
     try {
@@ -1585,5 +1592,11 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     insert: [['Wstaw', null], ['Wiersz', mpress('addrow')], ['Kolumnę', mpress('addcol')], ['📊 Wykres kolumnowy', chart('column')], ['🥧 Wykres kołowy', chart('pie')], ['📈 Wykres liniowy', chart('line')]],
     more: [['Plik', null], ['📄 Nowy skoroszyt', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['Edycja', null], ['🔍 Znajdź i zamień', mpress('find')], ['Dane', null], ['A→Z Sortuj rosnąco', mpress('sortasc')], ['Z→A Sortuj malejąco', mpress('sortdesc')], ['Usuń wiersz', mpress('delrow')], ['Usuń kolumnę', mpress('delcol')], ['Narzędzia', null], ['📋 Kreator tabeli', mpress('tblwiz')], ['✨ Asystent AI', mpress('ai')]],
   });
-  window.addEventListener('hashchange', () => window.removeEventListener('keydown', onFindKey), { once: true });
+  window.addEventListener('paker:leave', () => window.removeEventListener('keydown', onFindKey), { once: true });
+  return documentGuard(root, {
+    prepare: () => commitEdit(),
+    dirty: () => dirty || state() !== baseline,
+    saveDraft: () => { localStorage.setItem(DRAFT_KEY, state()); clearTimeout(saveTimer); },
+    discard: () => { localStorage.removeItem(DRAFT_KEY); clearTimeout(saveTimer); },
+  });
 }
