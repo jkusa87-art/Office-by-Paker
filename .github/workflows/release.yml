@@ -7,7 +7,7 @@ on:
     inputs:
       tag:
         description: 'Tag wydania, do którego dołączyć pliki'
-        default: 'v0.65.7'
+        default: 'v0.65.8'
 permissions:
   contents: write
 jobs:
@@ -29,8 +29,18 @@ jobs:
             [[ "$T" == "v$(node -p "require('./desktop/package.json').version")" ]] || exit 1
           fi
           echo "tag=$T" >> "$GITHUB_OUTPUT"
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
   android:
-    needs: version
+    needs: [version, checks]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -65,7 +75,12 @@ jobs:
           HAS_KEY: ${{ secrets.KEYSTORE_B64 || secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$HAS_KEY" ]; then
-            ./gradlew assembleRelease --no-daemon
+            # Public Maven may temporarily return HTTP 429; retry without changing dependencies or signing.
+            for attempt in 1 2 3; do
+              if ./gradlew assembleRelease --no-daemon; then break; fi
+              if [ "$attempt" -eq 3 ]; then exit 1; fi
+              sleep $((attempt * 45))
+            done
           elif [[ "$GITHUB_REF_NAME" == test-* && "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
             ./gradlew assembleDebug --no-daemon
           else
@@ -75,16 +90,32 @@ jobs:
       - name: Rename
         run: |
           if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then cp android/app/build/outputs/apk/release/app-release.apk Office-Android.apk; else cp android/app/build/outputs/apk/debug/app-debug.apk Office-Android.apk; fi
+      - name: Verify update compatibility
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'wydaj-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          previous=$(gh release view --json tagName --jq .tagName)
+          [[ "$previous" != "${{ needs.version.outputs.tag }}" ]]
+          gh release download "$previous" --pattern Office-Android.apk --dir "$RUNNER_TEMP/previous"
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          old="$RUNNER_TEMP/previous/Office-Android.apk"
+          new=Office-Android.apk
+          for apk in "$old" "$new"; do
+            "$tools/apksigner" verify --print-certs "$apk" > "$apk.certs"
+            "$tools/aapt" dump badging "$apk" > "$apk.badging"
+            grep -q "^package: name='io.github.jkusa87art.office'" "$apk.badging"
+          done
+          diff <(grep 'certificate SHA-256 digest:' "$old.certs" | sort) <(grep 'certificate SHA-256 digest:' "$new.certs" | sort)
+          oldcode=$(sed -n "s/^package:.*versionCode='\([0-9]*\)'.*/\1/p" "$old.badging")
+          newcode=$(sed -n "s/^package:.*versionCode='\([0-9]*\)'.*/\1/p" "$new.badging")
+          [[ "$newcode" -gt "$oldcode" ]]
+          grep -q "versionName='$(node -p "require('./package.json').version")'" "$new.badging"
       - uses: actions/upload-artifact@v4
         with: { name: apk, path: Office-Android.apk }
-      - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'wydaj-v')
-        with:
-          tag_name: ${{ needs.version.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          files: Office-Android.apk
   desktop-linux:
-    needs: version
+    needs: [version, checks]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -100,14 +131,10 @@ jobs:
         run: |
           npm install
           npm run dist -- --publish never
-      - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'wydaj-v')
-        with:
-          tag_name: ${{ needs.version.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          files: desktop/dist/Office-Linux.AppImage
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: desktop/dist/Office-Linux.AppImage, if-no-files-found: error }
   desktop-windows:
-    needs: version
+    needs: [version, checks]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -134,12 +161,27 @@ jobs:
           Copy-Item "desktop\installer\Office-Setup-$v.exe" Office-Windows.exe
           Copy-Item "desktop\installer\Office-Setup-$v.exe" "Office-Setup-$v.exe"   # nazwa z wersją – dla Menedżera Paker
       - uses: actions/upload-artifact@v4
-        with: { name: windows-installer, path: Office-Windows.exe }
-      - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'wydaj-v')
         with:
-          tag_name: ${{ needs.version.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          files: |
+          name: windows-installer
+          path: |
             Office-Windows.exe
             Office-Setup-*.exe
+          if-no-files-found: error
+  publish:
+    needs: [version, checks, android, desktop-linux, desktop-windows]
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'wydaj-v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { merge-multiple: true, path: release }
+      - name: Verify complete distribution and prepare draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+        working-directory: release
+        run: |
+          set -euo pipefail
+          for f in Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe"; do test -s "$f"; done
+          sha256sum Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" > SHA256SUMS.txt
+          gh release create "$TAG" --target "${{ github.sha }}" --draft --title "Office by Paker ${TAG#v}" --notes "Obsługa Wstecz i ochrona niezapisanych zmian. Przed promocją wydania sprawdź aktualizację APK oraz nawigację przyciskami i gestem na urządzeniu." Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" SHA256SUMS.txt

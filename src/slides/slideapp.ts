@@ -1,4 +1,5 @@
 import { slidePrintSize } from './printSize';
+import { documentGuard } from '../navigation';
 // Edytor Prezentacje: miniatury, scena 960x540, obiekty (tekst, kształty, obrazy), pokaz slajdów.
 import { mountMobile, isPhone } from '../mobile';
 import { compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
@@ -256,6 +257,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const title = $<HTMLInputElement>('title');
 
   let deck: Deck = newDeck();
+  let baseline = '';
+  const state = () => JSON.stringify({ deck, title: title.value });
   let cur = 0;
   let sel: string | null = null;
   let multi = new Set<string>(); // zaznaczenie wielu obiektów (Shift+klik, grupy)
@@ -815,7 +818,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       first = false;
       applyAnim(false);
     };
-    const close = () => { clearInterval(timer); document.removeEventListener('keydown', key, true); window.removeEventListener('resize', resizeH); show?.remove(); show = null; if (document.fullscreenElement) document.exitFullscreen().catch(() => 0); cur = i; render(); };
+    const close = () => { window.removeEventListener('paker:leave', close); clearInterval(timer); document.removeEventListener('keydown', key, true); window.removeEventListener('resize', resizeH); show?.remove(); show = null; if (document.fullscreenElement) document.exitFullscreen().catch(() => 0); cur = i; render(); };
     const next = () => {
       if (step < animEls().length) { step++; paintSlide(box, deck, deck.slides[i]); applyAnim(true); return; }
       if (i < deck.slides.length - 1) { i++; draw(); } else close();
@@ -831,6 +834,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace'].includes(e.key)) prev();
       else if (e.key === 'Home') { i = 0; draw(); } else if (e.key === 'End') { i = deck.slides.length - 1; draw(); }
     };
+    window.addEventListener('paker:leave', close, { once: true });
     document.addEventListener('keydown', key, true);
     const resizeH = () => { const st = step; draw(); step = st; paintSlide(box, deck, deck.slides[i]); applyAnim(false); };
     window.addEventListener('resize', resizeH);
@@ -854,7 +858,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       for (const sl of d.slides) for (const e of sl.els) if (e.type === 'chart' && e.ch && !e.img) { const png = await rasterizeChart(e); if (png) { const mid = 'm' + newId(); d.media[mid] = png; e.img = mid; } }
       deck = d; cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0;
       title.value = f.name.replace(/\.[^.]+$/, '');
-      render(); draftSave(); void addRecent(f, 'prezentacje'); toast(root, `Otwarto: ${f.name}`);
+      render(); baseline = state(); draftSave(); void addRecent(f, 'prezentacje'); toast(root, `Otwarto: ${f.name}`);
     } catch (e) { console.error(e); toast(root, 'Nie udało się otworzyć pliku: ' + (e as Error).message); }
   }
   function slidesJob(): PrintJob {
@@ -877,12 +881,16 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   }
   let lastFmt: 'pptx' | 'odp' = 'pptx';
   async function save(fmt: 'pptx' | 'odp' | 'pdf') {
-    if (fmt !== 'pdf' && !isCapturing()) lastFmt = fmt;
     finishEdit();
+    const capturing = isCapturing();
+    const savingState = state();
     if (fmt === 'pdf') { await printJob(slidesJob()); return; }
     const name = (title.value.trim() || 'Prezentacja').replace(/[\\/:*?"<>|]/g, '_');
     const data = fmt === 'odp' ? await (await import('./odp')).exportOdp(deck) : await (await import('./pptx')).exportPptx(deck);
-    download(`${name}.${fmt}`, data as BlobPart, fmt === 'odp' ? 'application/vnd.oasis.opendocument.presentation' : 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
+    if (!(await download(`${name}.${fmt}`, data as BlobPart, fmt === 'odp' ? 'application/vnd.oasis.opendocument.presentation' : 'application/vnd.openxmlformats-officedocument.presentationml.presentation'))) return;
+    if (capturing) return;
+    lastFmt = fmt;
+    if (state() === savingState) baseline = state();
     toast(root, `Zapisano ${name}.${fmt}`);
   }
   mountShare(root, slidesJob);
@@ -994,6 +1002,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   title.addEventListener('input', () => { clearTimeout(t); t = window.setTimeout(draftSave, 600); });
 
   // ---------- start ----------
+  baseline = state();
   if (initial) await loadFile(initial);
   else {
     try {
@@ -1081,4 +1090,13 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   root.querySelector('#ai')!.addEventListener('click', () => ai.toggle());
   // hooki do testów e2e
   (window as unknown as { __slides?: unknown }).__slides = { get deck() { return deck; }, get cur() { return cur; }, play, save };
+  const beforeUnload = (e: BeforeUnloadEvent) => { if (editing || state() !== baseline) e.preventDefault(); };
+  window.addEventListener('beforeunload', beforeUnload);
+  window.addEventListener('paker:leave', () => { clearTimeout(t); document.removeEventListener('keydown', onKey); window.removeEventListener('beforeunload', beforeUnload); }, { once: true });
+  return documentGuard(root, {
+    prepare: finishEdit,
+    dirty: () => state() !== baseline,
+    saveDraft: () => { localStorage.setItem(DRAFT_KEY, state()); clearTimeout(t); },
+    discard: () => { localStorage.removeItem(DRAFT_KEY); clearTimeout(t); },
+  });
 }

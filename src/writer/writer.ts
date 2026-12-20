@@ -1,4 +1,5 @@
 import { mountPrintLayout, layoutColumns, measureBlocks, paginate } from './pagination';
+import { documentGuard } from '../navigation';
 import { Editor } from '@tiptap/core';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
@@ -114,6 +115,8 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const $ = <T extends HTMLElement>(id: string) => root.querySelector<T>('#' + id)!;
   const title = $<HTMLInputElement>('title');
   let dirty = false;
+  let baseline = '';
+  const state = () => JSON.stringify({ title: title.value, json: editor.getJSON(), fmt: lastFmt, page });
   let lastFmt: Fmt = 'docx';
   let page: PageSetup = defaultPage();
   let ruler: ReturnType<typeof mountRuler> | null = null;
@@ -240,7 +243,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       else { toast(root, `Nieobsługiwany format: .${ext}`); return; }
       title.value = file.name.replace(/\.[^.]+$/, '');
       editor.commands.setTextSelection(0);
-      dirty = false;
+      dirty = false; baseline = state();
       void addRecent(file, 'dokumenty');
       toast(root, `Otwarto: ${file.name}`);
     } catch (e) {
@@ -259,22 +262,25 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       return;
     }
     const name = (title.value.trim() || 'Dokument').replace(/[\\/:*?"<>|]+/g, '_');
+    const capturing = isCapturing();
+    const savingState = state();
     try {
       if (fmt === 'docx') {
         const { exportDocx } = await import('../io/docx-export');
-        download(`${name}.docx`, (await exportDocx(editor.getJSON() as any, name, page)) as BlobPart, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+        if (!(await download(`${name}.docx`, (await exportDocx(editor.getJSON() as any, name, page)) as BlobPart, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'))) return;
       } else if (fmt === 'odt') {
         const { exportOdt } = await import('../io/odt-export');
         const odtJson: any = editor.getJSON();
-        download(`${name}.odt`, (await exportOdt(odtJson, name, page)) as BlobPart, 'application/vnd.oasis.opendocument.text');
+        if (!(await download(`${name}.odt`, (await exportOdt(odtJson, name, page)) as BlobPart, 'application/vnd.oasis.opendocument.text'))) return;
       } else if (fmt === 'html') {
         const html = `<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>${esc(name)}</title><style>body{font-family:Calibri,Arial,sans-serif;max-width:800px;margin:2em auto;line-height:1.5}p[data-pstyle=title]{font-size:26pt;font-weight:700}p[data-pstyle=subtitle]{font-size:14pt;color:#555}table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px 8px}img{max-width:100%}</style></head><body>${staticToc(editor.getHTML())}</body></html>`;
-        download(`${name}.html`, html, 'text/html');
+        if (!(await download(`${name}.html`, html, 'text/html'))) return;
       } else {
-        download(`${name}.txt`, editor.getText({ blockSeparator: '\n' }), 'text/plain');
+        if (!(await download(`${name}.txt`, editor.getText({ blockSeparator: '\n' }), 'text/plain'))) return;
       }
-      if (isCapturing()) return;
-      lastFmt = fmt; dirty = false;
+      if (capturing) return;
+      if (state() !== savingState) return;
+      lastFmt = fmt; if (fmt === 'docx' || fmt === 'odt') { dirty = false; baseline = state(); }
       $('saved').textContent = `Zapisano ${new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })}`;
     } catch (e) {
       toast(root, `Błąd zapisu: ${(e as Error).message}`);
@@ -286,6 +292,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const persistDraft = () => {
     try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ title: title.value, json: editor.getJSON(), fmt: lastFmt, page })); } catch { /* za duży lub niedostępny */ }
   };
+  baseline = state();
   if (initial) await openFile(initial);
   else {
     try {
@@ -608,7 +615,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     else if (!e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); $('link').click(); }
   };
   document.addEventListener('keydown', onDailyKey);
-  window.addEventListener('hashchange', () => document.removeEventListener('keydown', onDailyKey), { once: true });
+  window.addEventListener('paker:leave', () => document.removeEventListener('keydown', onDailyKey), { once: true });
   on('t-row', () => editor.chain().addRowAfter().run());
   on('t-col', () => editor.chain().addColumnAfter().run());
   on('t-delrow', () => editor.chain().deleteRow().run());
@@ -864,11 +871,12 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   };
   document.addEventListener('keydown', onKey);
   mountShare(root, docJob);
-  const beforeUnload = (e: BeforeUnloadEvent) => { if (dirty) e.preventDefault(); };
+  const beforeUnload = (e: BeforeUnloadEvent) => { if (dirty || state() !== baseline) e.preventDefault(); };
   window.addEventListener('beforeunload', beforeUnload);
-  window.addEventListener('hashchange', () => {
+  window.addEventListener('paker:leave', () => {
     document.removeEventListener('keydown', onKey);
     window.removeEventListener('beforeunload', beforeUnload);
+    clearTimeout(saveTimer);
     unmountPrint();
     resizePages.disconnect();
     editor.view.dom.removeEventListener('load', scheduleMarks, true);
@@ -1096,5 +1104,10 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       ['Narzędzia', null], ['🔢 Liczba słów', mpress('stats')], ['🎤 Pisanie głosowe', mpress('voice')], ['📝 Kreator dokumentu', mpress('wizard')], ['✨ Asystent AI', mpress('ai')],
     ],
   });
-  window.addEventListener('hashchange', () => window.removeEventListener('keydown', onFindKey), { once: true });
+  window.addEventListener('paker:leave', () => window.removeEventListener('keydown', onFindKey), { once: true });
+  return documentGuard(root, {
+    dirty: () => dirty || state() !== baseline,
+    saveDraft: () => { localStorage.setItem(DRAFT_KEY, state()); clearTimeout(saveTimer); },
+    discard: () => { localStorage.removeItem(DRAFT_KEY); clearTimeout(saveTimer); },
+  });
 }
