@@ -78,6 +78,11 @@ function tabbed(o: Record<string, any>): Record<string, any> {
   return { ...rest, children };
 }
 
+function noteParagraphs(value: unknown, size?: number): Paragraph[] {
+  return String(value ?? '').split(/\r\n?|\n/).map(text =>
+    new Paragraph({ children: [new TextRun(tabbed({ text, size }))] }));
+}
+
 let FN: Record<number, { children: Paragraph[] }> = {};
 let FN_N = 0;
 let EN: Record<number, { children: Paragraph[] }> = {};
@@ -129,7 +134,7 @@ function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | ExternalHyper
     const cm = n.type === 'text' ? n.marks?.find((m) => m.type === 'comment') : undefined;
     const cid = cm ? (CM_IDS.get(String(cm.attrs?.id)) ?? (() => {
       const id = CM.length; CM_IDS.set(String(cm.attrs?.id), id);
-      CM.push({ id, author: String(cm.attrs?.author || 'Autor'), date: cm.attrs?.date ? new Date(String(cm.attrs.date)) : new Date(), children: [new Paragraph({ children: [new TextRun({ text: String(cm.attrs?.text ?? '') })] })] });
+      CM.push({ id, author: String(cm.attrs?.author || 'Autor'), date: cm.attrs?.date ? new Date(String(cm.attrs.date)) : new Date(), children: noteParagraphs(cm.attrs?.text) });
       return id;
     })()) : null;
     if (cid !== cur) { closeCm(); if (cid !== null) { out.push(new CommentRangeStart(cid)); cur = cid; } }
@@ -166,11 +171,11 @@ function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | ExternalHyper
       });
     } else if (n.type === 'footnote' && n.attrs?.kind === 'end') {
       const id = ++EN_N;
-      EN[id] = { children: [new Paragraph({ children: [new TextRun({ text: String(n.attrs?.text ?? ''), size: 20 })] })] };
+      EN[id] = { children: noteParagraphs(n.attrs?.text, 20) };
       out.push(new EndnoteReferenceRun(id) as any);
     } else if (n.type === 'footnote') {
       const id = ++FN_N;
-      FN[id] = { children: [new Paragraph({ children: [new TextRun({ text: String(n.attrs?.text ?? ''), size: 20 })] })] };
+      FN[id] = { children: noteParagraphs(n.attrs?.text, 20) };
       out.push(new FootnoteReferenceRun(id));
     } else if (n.type === 'equation') {
       out.push(new DMath({ children: omml(parseEq(String(n.attrs?.src ?? ''))) }) as any);

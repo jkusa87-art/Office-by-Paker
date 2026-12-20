@@ -5,6 +5,26 @@ import { Flow, flowData, ParaFmt, ParaKind, paraDefaults, diffPara, paraData } f
 import { esc, runHtml, RunProps, bytesToDataUri, mimeFromName } from './util';
 
 const NS_TEXT = 'urn:oasis:names:tc:opendocument:xmlns:text:1.0';
+function spaceCount(el: Element): number {
+  const count = Number(el.getAttributeNS(NS_TEXT, 'c') ?? '1');
+  return Number.isSafeInteger(count) && count > 0 && count <= 65536 ? count : 1;
+}
+
+function noteText(root: Element): string {
+  function read(node: Node): string {
+    if (node.nodeType === 3) return (node.nodeValue ?? '').replace(/[ \r\n\t]+/g, ' ');
+    if (node.nodeType !== 1) return '';
+    const el = node as Element;
+    if (el.namespaceURI === NS_TEXT) {
+      if (el.localName === 's') return ' '.repeat(spaceCount(el));
+      if (el.localName === 'tab') return '\t';
+      if (el.localName === 'line-break') return '\n';
+    }
+    return Array.from(node.childNodes, read).join('');
+  }
+  return Array.from(root.getElementsByTagNameNS(NS_TEXT, 'p'), read).join('\n');
+}
+
 const NS_STYLE = 'urn:oasis:names:tc:opendocument:xmlns:style:1.0';
 const NS_FO = 'urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0';
 const NS_TABLE = 'urn:oasis:names:tc:opendocument:xmlns:table:1.0';
@@ -259,7 +279,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         const oe = node as Element;
         const nm = oe.getAttributeNS('urn:oasis:names:tc:opendocument:xmlns:office:1.0', 'name') ?? '';
         if (oe.localName === 'annotation') {
-          const txt = Array.from(oe.getElementsByTagNameNS(NS_TEXT, 'p')).map((p) => p.textContent ?? '').join('\n').trim();
+          const txt = noteText(oe);
           const au = oe.getElementsByTagNameNS('http://purl.org/dc/elements/1.1/', 'creator')[0]?.textContent ?? '';
           const dt = oe.getElementsByTagNameNS('http://purl.org/dc/elements/1.1/', 'date')[0]?.textContent ?? '';
           if (txt) { out += `<span data-comment-id="c${esc(nm)}" data-comment="${esc(txt)}" data-author="${esc(au)}" data-date="${esc(dt)}">`; openCm.push(nm); }
@@ -288,7 +308,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             out += href && !href.startsWith('#') ? `<a href="${esc(href)}">${inner}</a>` : inner;
             break;
           }
-          case 's': out += inBookmarks(runHtml(' '.repeat(parseInt(el.getAttributeNS(NS_TEXT, 'c') ?? '1', 10) || 1), base)); break;
+          case 's': out += inBookmarks(runHtml(' '.repeat(spaceCount(el)), base)); break;
           case 'database-display': { const f = el.getAttributeNS(NS_TEXT, 'column-name') ?? ''; if (f) out += inBookmarks(`<span data-merge="${esc(f)}">«${esc(f)}»</span>`); break; }
           case 'bookmark-start': { const n = el.getAttributeNS(NS_TEXT, 'name'); if (n) openBm.add(n); break; }
           case 'bookmark-end': openBm.delete(el.getAttributeNS(NS_TEXT, 'name') ?? ''); break;
@@ -301,7 +321,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           case 'change': { const id = el.getAttributeNS(NS_TEXT, 'change-id'); const c = chg(id); if (c && c.kind === 'deletion' && c.text) out += `<span data-del ${chgAttr(id!, c)}>${runHtml(c.text.replace(/\s+/g, ' '), base)}</span>`; break; }
           case 'note': {
             const body = Array.from(el.children).find((c) => c.localName === 'note-body');
-            const txt = (body?.textContent ?? '').replace(/\s+/g, ' ').trim();
+            const txt = body ? noteText(body) : '';
             if (el.getAttributeNS(NS_TEXT, 'note-class') === 'endnote') out += `<sup data-footnote="${esc(txt)}" data-kind="end"></sup>`; else out += `<sup data-footnote="${esc(txt)}"></sup>`;
             break;
           }
