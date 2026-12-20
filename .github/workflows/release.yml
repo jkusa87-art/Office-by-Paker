@@ -205,9 +205,22 @@ jobs:
           export PATH="$sdkroot/platform-tools:$sdkroot/emulator:$(dirname "$sdkmanager"):$PATH"
           printf '%s\n' "$sdkroot/platform-tools" "$sdkroot/emulator" >> "$GITHUB_PATH"
           timeout 420 "$sdkmanager" --install 'emulator' 'platform-tools' "$image"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | timeout 90 "$avdmanager" create avd --force --name paker-smoke --package "$image"
+          if [[ ! -s "$ANDROID_AVD_HOME/paker-smoke.ini" ]]; then
+            avdini=$(find "$HOME" "$RUNNER_TEMP" -name paker-smoke.ini -type f -print -quit)
+            test -n "$avdini"
+            export ANDROID_AVD_HOME="$(dirname "$avdini")"
+          fi
+          "$sdkroot/emulator/emulator" -list-avds | grep -Fx paker-smoke
           adb start-server
           nohup "$sdkroot/emulator/emulator" -avd paker-smoke -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect -no-metrics -accel on </dev/null > emulator.log 2>&1 &
+          pid=$!
+          sleep 6
+          kill -0 "$pid" || { tail -80 emulator.log; exit 1; }
           timeout 300 adb wait-for-device
           timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 5; done'
           adb shell input keyevent 82
