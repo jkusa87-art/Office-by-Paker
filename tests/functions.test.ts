@@ -221,3 +221,21 @@ it('retains conversion formulas and quoted text after XLSX export and import', a
   expect(ev.value(0,0,0)).toBe('00FF');
   expect(ev.value(0,1,0)).toBe('UNICODE(');
 });
+
+it('obliczenia techniczne i finansowe', () => {
+  for (const [formula, value] of Object.entries({
+    'SINH(1)': 1.17520119, 'COSH(1)': 1.54308063, 'TANH(1)': 0.76159416,
+    'ASINH(SINH(2))': 2, 'ACOSH(COSH(2))': 2, 'ATANH(TANH(2))': 2,
+    'COT(PI()/4)': 1, 'SEC(PI()/3)': 2, 'CSC(PI()/6)': 2,
+    'ACOT(-1)': 3*Math.PI/4, 'SQRTPI(PI())': Math.PI,
+    'DELTA(2,2)': 1, 'GESTEP(-1)': 0, 'SLN(600,100,5)': 100,
+    'SYD(700,100,3,2)': 200, 'EFFECT(0.1,2)': 0.1025, 'NOMINAL(0.1025,2)': 0.1
+  })) expect(run(formula), formula).toBeCloseTo(value, 6);
+  for (const f of ['ACOSH(0)','ATANH(1)','SQRTPI(-1)','SYD(5,1,2,3)','NOMINAL(1,0)','EFFECT(-1,2)'])
+    expect(run(f), f).toBe('#LICZBA!');
+  for (const f of ['COT(0)','CSC(0)','SLN(100,0,0)','DELTA(1/0)']) expect(run(f), f).toBe('#DZIEL/0!');
+  expect(run('ISERR(NA())')).toBe(false);
+  expect(run('ISERR(1/0)')).toBe(true);
+  expect(run('ISNONTEXT("123")')).toBe(false);
+  expect(run('ISNONTEXT(123)')).toBe(true);
+});

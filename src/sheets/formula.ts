@@ -555,6 +555,44 @@ export class Evaluator {
       case 'LN': { const x = n(0); return isErr(x) ? x : x <= 0 ? new Err('#LICZBA!') : Math.log(x); }
       case 'LOG': { const x = n(0), b = n(1, 10); return bad(x, b) ?? ((x as number) <= 0 || (b as number) <= 0 || b === 1 ? new Err('#LICZBA!') : Math.log(x as number) / Math.log(b as number)); }
       case 'LOG10': { const x = n(0); return isErr(x) ? x : x <= 0 ? new Err('#LICZBA!') : Math.log10(x); }
+      case 'SINH': case 'COSH': case 'TANH': case 'ASINH': case 'ACOSH': case 'ATANH': case 'COT': case 'SEC': case 'CSC': case 'ACOT': case 'SQRTPI': {
+        const x = n(0); if (isErr(x)) return x;
+        if ((name === 'COT' || name === 'CSC') && !x) return new Err('#DZIEL/0!');
+        const fn: Record<string, (v: number) => number> = {
+          SINH: Math.sinh, COSH: Math.cosh, TANH: Math.tanh,
+          ASINH: Math.asinh, ACOSH: Math.acosh, ATANH: Math.atanh,
+          COT: v => 1 / Math.tan(v), SEC: v => 1 / Math.cos(v), CSC: v => 1 / Math.sin(v),
+          ACOT: v => Math.atan2(1, v), SQRTPI: v => Math.sqrt(Math.PI * v)
+        };
+        return NUM(fn[name](x));
+      }
+      case 'DELTA': case 'GESTEP': {
+        const x = n(0), y = n(1);
+        if (isErr(x)) return x;
+        if (isErr(y)) return y;
+        return Number(name === 'DELTA' ? x === y : x >= y);
+      }
+      case 'EFFECT': case 'NOMINAL': {
+        const rate = n(0), periods = n(1);
+        if (isErr(rate)) return rate;
+        if (isErr(periods)) return periods;
+        const k = Math.trunc(periods);
+        if (rate <= 0 || k < 1) return new Err('#LICZBA!');
+        return NUM(name === 'EFFECT' ? Math.expm1(k * Math.log1p(rate / k)) : k * Math.expm1(Math.log1p(rate) / k));
+      }
+      case 'SLN': case 'SYD': {
+        const cost = n(0), residual = n(1), life = n(2);
+        if (isErr(cost)) return cost;
+        if (isErr(residual)) return residual;
+        if (isErr(life)) return life;
+        if (name === 'SLN') return life === 0 ? new Err('#DZIEL/0!') : NUM((cost - residual) / life);
+        const period = n(3);
+        if (isErr(period)) return period;
+        if (period <= 0 || period > life) return new Err('#LICZBA!');
+        return NUM((cost - residual) * 2 * (life - period + 1) / (life * (life + 1)));
+      }
+      case 'ISERR': { const v = arg(0); return isErr(v) && !isNa(v); }
+      case 'ISNONTEXT': return typeof arg(0) !== 'string';
       case 'SIN': case 'COS': case 'TAN': case 'ASIN': case 'ACOS': case 'ATAN': case 'DEGREES': case 'RADIANS': {
         const x = n(0); if (isErr(x)) return x;
         const f: Record<string, (v: number) => number> = { SIN: Math.sin, COS: Math.cos, TAN: Math.tan, ASIN: Math.asin, ACOS: Math.acos, ATAN: Math.atan, DEGREES: (v) => v * 180 / Math.PI, RADIANS: (v) => v * Math.PI / 180 };
