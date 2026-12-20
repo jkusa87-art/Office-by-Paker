@@ -102,12 +102,19 @@ export function spokenField(label: string, value: string): string {
   const phone = /^(telefon|numer telefonu|telefon e mail)$/.test(name);
   const mail = /^(?:adres )?e ?mail$/.test(name) || name === 'telefon e mail';
   if (phone || mail) return contactValue(text, phone, mail) ?? value;
-  if (/^(pesel|nip|numer konta|numer rachunku)$/.test(name)) {
+  if (/^(pesel|nip|nip lub pesel|numer konta|numer rachunku)$/.test(name)) {
     return spokenDigits(text) ?? value;
   }
   if (/^(kwota|cena|kwota brutto netto)$/.test(name)) {
     const numeric = /^(\d[\d ]*)[,.](\d{1,2})\s*(?:zł(?:otych|oty|ote)?)?$/i.exec(text);
     if (numeric) return numeric[1].replace(/ /g, '') + ',' + numeric[2].padEnd(2, '0');
+    // Końcowe „złotych” dotyczy całej kwoty. Po przecinku jedna cyfra oznacza dziesiąte.
+    const decimal = /^(.*?)\s*(?:przecinek|,)\s*(.*?)\s*zł(?:otych|oty|ote)?$/i.exec(text);
+    if (decimal) {
+      const whole = amountDigits(decimal[1]);
+      const fraction = amountDigits(decimal[2]);
+      return whole && fraction && fraction.length <= 2 ? whole + ',' + fraction.padEnd(2, '0') : value;
+    }
     const amount = /^(.*?)\s*(?:zł(?:otych|oty|ote)?|przecinek|,)\s*(.*?)\s*(?:gr|grosz|grosze|groszy)?$/i.exec(text);
     if (amount) {
       const whole = amountDigits(amount[1]);
