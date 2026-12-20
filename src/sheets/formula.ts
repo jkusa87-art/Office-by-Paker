@@ -5,6 +5,23 @@ import { formatValue } from './format';
 
 export class Err { constructor(public code: string) {} toString() { return this.code; } }
 export type Val = number | string | boolean | null | Err;
+// Correct binary noise at the scale of the value, without adding a fixed
+// epsilon that can swallow small nonzero amounts or cross a half boundary.
+function roundDecimal(x: number, digits: number, mode: string): number | Err {
+  if (!x) return 0;
+  const places = Math.trunc(digits);
+  const [mantissa, exponent] = Math.abs(x).toExponential().split('e');
+  const power = Number(exponent) + places;
+  if (power >= 16) return x;
+  const shifted = Number(mantissa + 'e' + power);
+  const scaled = power >= 14 || Number.isInteger(shifted) ? shifted : Number(shifted.toPrecision(15));
+  const integer = mode === 'ROUNDUP' ? Math.ceil(scaled) || 1
+    : mode === 'ROUND' ? Math.round(scaled) : Math.floor(scaled);
+  if (!integer) return 0;
+  const result = Math.sign(x) * Number(integer + 'e' + (-places));
+  return Number.isFinite(result) ? result : new Err('#LICZBA!');
+}
+
 export class Lambda { constructor(public params: string[], public body: Node) {} }
 export const isErr = (v: unknown): v is Err => v instanceof Err;
 
@@ -433,11 +450,7 @@ export class Evaluator {
       case 'ROUND': case 'ROUNDUP': case 'ROUNDDOWN': {
         const x = n(0), d = n(1, 0);
         if (isErr(x)) return x; if (isErr(d)) return d;
-        const f = Math.pow(10, d);
-        const fn = name === 'ROUND' ? (v: number) => Math.sign(v) * Math.round(Math.abs(v) * f + 1e-9) / f
-          : name === 'ROUNDUP' ? (v: number) => Math.sign(v) * Math.ceil(Math.abs(v) * f - 1e-9) / f
-          : (v: number) => Math.sign(v) * Math.floor(Math.abs(v) * f + 1e-9) / f;
-        return fn(x);
+        return roundDecimal(x, d, name);
       }
       case 'ABS': { const x = n(0); return isErr(x) ? x : Math.abs(x); }
       case 'INT': { const x = n(0); return isErr(x) ? x : Math.floor(x); }
@@ -540,7 +553,7 @@ export class Evaluator {
       }
       case 'ATAN2': { const x = n(0), y = n(1); return bad(x, y) ?? Math.atan2(y as number, x as number); }
       case 'SIGN': { const x = n(0); return isErr(x) ? x : Math.sign(x); }
-      case 'TRUNC': { const x = n(0), d = n(1, 0); if (bad(x, d)) return bad(x, d)!; const f = Math.pow(10, d as number); return Math.trunc((x as number) * f) / f; }
+      case 'TRUNC': { const x = n(0), d = n(1, 0); if (bad(x, d)) return bad(x, d)!; return roundDecimal(x as number, d as number, name); }
       case 'CEILING': case 'FLOOR': case 'MROUND': {
         const x = n(0), sg = n(1, 1); if (bad(x, sg)) return bad(x, sg)!; if (sg === 0) return 0;
         const q = (x as number) / (sg as number);

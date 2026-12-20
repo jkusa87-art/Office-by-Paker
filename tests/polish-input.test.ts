@@ -104,3 +104,16 @@ it('sprawdza liczbę cyfr identyfikatora bez uzupełniania brakujących cyfr', (
   expect(identifierWarning('PESEL', '')).toBe('');
   expect(identifierWarning('telefon', '123')).toBe('');
 });
+
+it('zaokrągla małe liczby i obcina grosze bez przesuwania granic o stały ułamek', () => {
+  const wb = newWorkbook();
+  const formulas = [
+    '=ROUNDUP(1/10000000000;0)', '=ROUNDDOWN(9999999999/10000000000;0)',
+    '=ROUND(4999999999/10000000000;0)', '=ROUND(-1005/1000;2)',
+    '=TRUNC(29/100;2)', '=ROUNDUP(-123;-1)', '=ROUND(125;-1)',
+    '=ROUNDUP(1/10+2/10;1)', '=ROUND(123;350)', '=TRUNC(1234567890123455/10;0)',
+  ];
+  formulas.forEach((f,i) => { wb.sheets[0].cells[i + ',0'] = parseInput(f)!; });
+  const evaluator = new Evaluator(wb);
+  expect(formulas.map((_,i) => evaluator.value(0,i,0))).toEqual([1,0,0,-1.01,0.29,-130,130,0.3,123,123456789012345]);
+});
