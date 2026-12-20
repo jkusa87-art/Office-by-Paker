@@ -41,3 +41,11 @@ export function documentGuard(root: HTMLElement, options: {
     });
   };
 }
+
+/** System Back closes the top-level shared settings without invoking the document guard. */
+export function closeSdkSettings(root: ParentNode): boolean {
+  const close = root.querySelector<HTMLElement>('#paker-set .ps-x');
+  if (!close) return false;
+  close.click();
+  return true;
+}
