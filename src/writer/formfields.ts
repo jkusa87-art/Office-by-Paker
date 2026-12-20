@@ -110,6 +110,22 @@ export function spokenField(label: string, value: string): string {
     const date = parseSpokenDate(text);
     if (date) return date.split('-').reverse().join('.');
   }
+  if (name === 'adres' || name === 'kod pocztowy') {
+    const postal = text.replace(/(?:^|\s)kod pocztowy\s+(\d{2})[\s-]?(\d{3})(?=\s|$)/i, ' $1-$2').trim();
+    if (postal !== text) return postal;
+    if (name === 'kod pocztowy') {
+      const code = spokenDigits(text);
+      if (code?.length === 5) return code.slice(0, 2) + '-' + code.slice(2);
+    }
+  }
+  if (/^numer (konta|rachunku)$/.test(name) && /^(pl|pe el)\s*\d/i.test(text)) {
+    const account = spokenDigits(text.replace(/^(pl|pe el)\s*/i, ''));
+    return account?.length === 26 ? 'PL' + account : value;
+  }
+  if (name === 'numer rejestracyjny') {
+    const plate = text.split(/\s+/).map(s => spokenDigits(s) ?? s).join('');
+    if (/^[A-Za-z]{2,3}(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{4,5}$/.test(plate)) return plate.toUpperCase();
+  }
   if (name === 'vin') {
     // Join dictated groups only for complete VINs. Never guess O/0 or I/1.
     const vin = text.split(/\s+/).map(part => spokenDigits(part) ?? part).join('');
@@ -268,6 +284,12 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
     if (!editor.isDestroyed) editor.commands.focus();
   };
   editor.once('destroy', close);
+  const history: { field: HTMLInputElement; before: string; after: string }[] = [];
+  function updateField(field: HTMLInputElement, after: string) {
+    if (field.value === after) return;
+    history.push({field, before: field.value, after});
+    field.value = after;
+  }
   async function dictateFields() {
     if (!speechInSupported() || listening) return;
     listening = true;
@@ -294,11 +316,19 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
               if (number) raw = ordinal[1] + ' pole ' + number + raw.slice(ordinal[0].length);
             }
             const word = norm(raw);
-            if (input && !/^(odczytaj|popraw|zmien|wyczysc) pole /.test(word) && !/^(odczytaj odpowiedz|odczytaj pola|odczytaj dane|odczytaj puste pola|wstecz|powtorz pytanie|pomin|zatrzymaj|anuluj|cofnij fragment)$/.test(word)) return false;
+            if (input && !/^(odczytaj|popraw|zmien|wyczysc) pole /.test(word) && !/^(cofnij zmiane|odczytaj odpowiedz|odczytaj pola|odczytaj dane|odczytaj puste pola|wstecz|powtorz pytanie|pomin|zatrzymaj|anuluj|cofnij fragment)$/.test(word)) return false;
             cmd = word; return true;
           },
         });
         if (!alive() || cmd === 'zatrzymaj' || cmd === 'anuluj') return;
+        if (cmd === 'cofnij zmiane') {
+          const last = history.pop();
+          if (last && last.field.value === last.after) {
+            last.field.value = last.before;
+            await speak('Cofnięto zmianę pola numer ' + (inputs.indexOf(last.field) + 1));
+          } else await speak('Brak zmiany do cofnięcia.');
+          continue;
+        }
         if (cmd === 'wstecz') { correcting = false; index = Math.max(0, index - 1); continue; }
         if (cmd === 'powtorz pytanie') continue;
         if (cmd === 'cofnij fragment') { draft.pop(); continue; }
@@ -342,9 +372,9 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
           }
           if (norm(change[1]) === 'wyczysc') {
             if (change[3]) { await speak('Aby skasować odpowiedź, podaj tylko numer pola.'); continue; }
-            field.value = '';
+            updateField(field, '');
           } else if (change[3]) {
-            field.value = spokenField(field.placeholder, change[3]);
+            updateField(field, spokenField(field.placeholder, change[3]));
           } else {
             index = target;
             correcting = true;
@@ -356,7 +386,7 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
           continue;
         }
         if (parts.length) {
-          input.value = spokenField(input.placeholder, parts.join(' '));
+          updateField(input, spokenField(input.placeholder, parts.join(' ')));
           await checkNumber(input, index);
           if (!alive()) return;
         }
@@ -384,7 +414,7 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
     stop();
     if (selected !== index) correcting = index === inputs.length || correcting;
     index = selected;
-    if (event.type === 'input') drafts.delete(index);
+    if (event.type === 'input') { drafts.delete(index); history.length = 0; }
   }
   bg.addEventListener('input', selectField);
   bg.addEventListener('focusin', event => { if (!listening) selectField(event); });

@@ -128,3 +128,10 @@ it('oblicza iloraz całkowity, czyści importowany tekst i ogranicza nadmierne p
   expect(formulas.map((_,i) => String(ev.value(0,i,0)))).toEqual([
     '-3','#DZIEL/0!','ABŁódź','ABŁódź','ababab','#ARG!','#ARG!']);
 });
+
+it('zapisuje głosowo podany kod, tablicę rejestracyjną i polski rachunek', () => {
+  expect(spokenField('adres','Rynek 2 kod pocztowy 00 001 Warszawa')).toBe('Rynek 2 00-001 Warszawa');
+  expect(spokenField('numer rejestracyjny','w a jeden dwa trzy cztery pięć')).toBe('WA12345');
+  expect(spokenField('numer rachunku','pe el 00 1111 2222 3333 4444 5555 6666')).toBe('PL00111122223333444455556666');
+  expect(spokenField('numer konta','PL 123')).toBe('PL 123');
+});

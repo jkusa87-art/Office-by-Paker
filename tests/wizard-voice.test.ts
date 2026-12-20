@@ -350,3 +350,23 @@ it('wraca do pierwszego pustego pola i rozumie liczebniki porządkowe', async ()
   expect(editor.getText()).not.toContain('Jan');
   expect(words).toHaveLength(0);
 });
+
+it('rozpoznaje termin w dzień tygodnia i pełne miesiące z końcem lutego', () => {
+  const d = new Date(2028,0,31);
+  expect(parseSpokenDate('we wtorek',d)).toBe('2028-02-01');
+  expect(parseSpokenDate('w środę',d)).toBe('2028-02-02');
+  expect(parseSpokenDate('za miesiąc',d)).toBe('2028-02-29');
+  expect(parseSpokenDate('dwa miesiące temu',d)).toBe('2027-11-30');
+});
+it('usuwa dane w podsumowaniu i wstawia dodatkową interpunkcję', async () => {
+  start(['list dalej','Jan dalej','swobodny dalej','Kraków dalej','dzisiaj dalej','Anna dalej',
+    'Plan średnik termin myślnik jutro wielokropek dalej','pomiń','wyczyść miejscowość','utwórz z szablonu']);
+  await vi.waitFor(() => expect(editor.getText()).toContain('Plan; termin — jutro…'));
+  expect(editor.getText()).not.toContain('Kraków');
+});
+it('cofa głosową zmianę wartości w formularzu', async () => {
+  start(['list dalej','Jan dalej','swobodny dalej','Kraków dalej','dzisiaj dalej','Anna dalej',
+    'Test dalej','pomiń','utwórz z szablonu i wypełnij pola','Adam dalej','zmień pole 1 na Marek','cofnij zmianę','wstaw pola']);
+  await vi.waitFor(() => expect(editor.getText()).toContain('Adam'));
+  expect(editor.getText()).not.toContain('Marek');
+});

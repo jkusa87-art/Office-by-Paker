@@ -198,6 +198,24 @@ export function parseSpokenDate(t: string, now = new Date()): string | null {
     n = n.slice(0, spokenYear.index) + ' ' + (2000 + suffix);
   }
   if (n === 'dzis' || n === 'dzisiaj') return iso(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  const weekday = /^(?:w |we |na |w najblizszy |w najblizsza )?(poniedzialek|wtorek|sroda|srode|czwartek|piatek|sobota|sobote|niedziela|niedziele)$/.exec(n);
+  if (weekday) {
+    const day = ['niedziel','poniedzial','wtor','srod','czwart','piat','sobot'].findIndex(prefix => weekday[1].startsWith(prefix));
+    const date = new Date(now);
+    date.setDate(now.getDate() + ((day - now.getDay() + 7) % 7 || 7));
+    return iso(date.getFullYear(), date.getMonth() + 1, date.getDate());
+  }
+  const months = /^(?:za (.+)|(.+) temu)$/.exec(n);
+  if (months) {
+    const unit = /^(?:(.+) )?(miesiac|miesiace|miesiecy)$/.exec(months[1] || months[2]);
+    if (unit) {
+      const count = unit[1] ? (/^\d{1,2}$/.test(unit[1]) ? Number(unit[1]) : spokenNumber(unit[1].split(' '))) : unit[2] === 'miesiac' ? 1 : 0;
+      if (!count) return null;
+      const date = new Date(now.getFullYear(), now.getMonth() + (months[1] ? count : -count), 1);
+      const last = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+      return iso(date.getFullYear(), date.getMonth() + 1, Math.min(last, now.getDate()));
+    }
+  }
   const relative = /^(?:za (.+)|(.+) temu)$/.exec(n);
   if (relative) {
     const phrase = relative[1] || relative[2];

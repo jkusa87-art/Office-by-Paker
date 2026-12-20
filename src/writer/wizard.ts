@@ -237,8 +237,8 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     const marks: Record<string, string> = { przecinek: ', ' };
     if (el.tagName === 'TEXTAREA') Object.assign(marks, { 'nowa linia': '\n', 'nowy akapit': '\n' });
     if (id === 'w-to' && roles()) Object.assign(marks, { 'nowa linia': '; ', 'nowy akapit': '; ' });
-    if (id === 'w-topic') Object.assign(marks, { kropka: '. ', 'znak zapytania': '? ', wykrzyknik: '! ', dwukropek: ': ' });
-    t = t.replace(/(^|\s)(przecinek|nowa linia|nowy akapit|kropka|znak zapytania|wykrzyknik|dwukropek)(?=\s|$)/gi,
+    if (id === 'w-topic') Object.assign(marks, { kropka: '. ', 'znak zapytania': '? ', wykrzyknik: '! ', dwukropek: ': ', średnik: '; ', srednik: '; ', myślnik: ' — ', myslnik: ' — ', wielokropek: '… ' });
+    t = t.replace(/(^|\s)(przecinek|nowa linia|nowy akapit|kropka|znak zapytania|wykrzyknik|dwukropek|średnik|srednik|myślnik|myslnik|wielokropek)(?=\s|$)/gi,
       (match, _, word: string) => marks[word.toLowerCase()] ?? match).replace(/ +\n *|\n +/g, '\n').replace(/ {2,}/g, ' ').trim();
     if (id === 'w-from') t = t.split('\n').map(senderLine).join('\n');
     const cap = t.charAt(0).toUpperCase() + t.slice(1);
@@ -371,6 +371,17 @@ export function openWizard(root: HTMLElement, editor: Editor) {
             'Treść: ' + (c.topic || 'brak'), 'Załączniki: ' + (g<HTMLInputElement>('w-att').value || 'brak'),
           ];
           for (const line of summary) { if (!alive()) return; await speak(line); }
+          continue;
+        }
+        if (!it && command.startsWith('wyczysc ')) {
+          const key = command.slice(8);
+          const id = Object.prototype.hasOwnProperty.call(fields, key) ? fields[key] : '';
+          if (id && !['w-type','w-tone'].includes(id)) {
+            if (id === 'w-date') setSel(id, 'none');
+            else g<HTMLInputElement>(id).value = '';
+            drafts.delete(flow.findIndex(f => f.id === id));
+            await speak('Wyczyszczono pole.');
+          } else await speak('Nie można wyczyścić tego pola.');
           continue;
         }
         if (command === 'wstecz') { i = Math.max(0, i - 1); resume = -1; continue; }
