@@ -35,6 +35,22 @@ it('controls presentation, jumps by number and protects notes from accidental cl
     query('.pv-notes').click();
     expect(query('.pv-count').textContent).toBe(count);
     key('Escape');
+    const words = ['slajd numer 2','pokaz od bieżącego slajdu','odgłosy sali','poprzedni slajd','stop'];
+    vi.stubGlobal('SpeechRecognition', class {
+      onresult!: (event:unknown)=>void;
+      onend!: ()=>void;
+      start() { queueMicrotask(() => {
+        this.onresult({results:[[{transcript:words.shift() ?? 'stop'}]]}); this.onend();
+      }); }
+      abort(){this.onend();}
+    });
+    const deck = () => JSON.stringify((window as any).__slides.deck);
+    const original = deck();
+    query('#voice').click();
+    await vi.waitFor(() => expect(words.length).toBe(0));
+    expect(query('.showstage').textContent).toBe(first);
+    expect(deck()).toBe(original);
+    key('Escape');
   } finally {
     window.dispatchEvent(new Event('paker:leave'));
     root.remove(); vi.unstubAllGlobals();

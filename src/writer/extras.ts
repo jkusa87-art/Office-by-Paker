@@ -44,7 +44,22 @@ export interface WriterHooks { save(): void; print(): void; wizard(): void; find
 const COLORS: Record<string, string> = { czerwony: '#c53030', zielony: '#2f855a', niebieski: '#2b6cb0', czarny: '#000000', szary: '#718096', pomaranczowy: '#c05621', fioletowy: '#6b46c1' };
 function writerCommand(editor: Editor, n: string, h: WriterHooks): boolean {
   const c = editor.chain().focus(); let m: RegExpExecArray | null;
-  if (/^(nowy akapit|enter|nowa linia|nastepna linia)$/.test(n)) { c.enter().run(); return true; }
+  if (/^(nowa linia|nastepna linia|podzial wiersza)$/.test(n)) { c.setHardBreak().run(); return true; }
+  if (/^(poczatek dokumentu|idz na poczatek dokumentu)$/.test(n)) { editor.commands.focus('start'); return true; }
+  if (/^(koniec dokumentu|idz na koniec dokumentu)$/.test(n)) { editor.commands.focus('end'); return true; }
+  if (/^(wyczysc formatowanie|usun formatowanie)$/.test(n)) { c.unsetAllMarks().clearNodes().run(); return true; }
+  if (/^(lista zadan|lista kontrolna)$/.test(n)) { c.toggleTaskList().run(); return true; }
+  if (n === 'indeks gorny') { c.unsetSubscript().toggleSuperscript().run(); return true; }
+  if (n === 'indeks dolny') { c.unsetSuperscript().toggleSubscript().run(); return true; }
+  if (/^(zakresl|wyroznij tekst)$/.test(n)) { c.toggleHighlight().run(); return true; }
+  if (/^(wstaw linie pozioma|linia pozioma)$/.test(n)) { c.setHorizontalRule().run(); return true; }
+  if (editor.isActive('table')) {
+    if (/^(dodaj|wstaw) wiersz$/.test(n)) { c.addRowAfter().run(); return true; }
+    if (/^(dodaj|wstaw) kolumne$/.test(n)) { c.addColumnAfter().run(); return true; }
+    if (n === 'nastepna komorka') { c.goToNextCell().run(); return true; }
+    if (n === 'poprzednia komorka') { c.goToPreviousCell().run(); return true; }
+  }
+  if (/^(nowy akapit|enter)$/.test(n)) { c.enter().run(); return true; }
   if (/^(cofnij|anuluj)$/.test(n)) { editor.commands.undo(); return true; }
   if (/^(ponow|przywroc)$/.test(n)) { editor.commands.redo(); return true; }
   if (/^(pogrub|pogrubienie|pogrubiony)$/.test(n)) { c.toggleBold().run(); return true; }
@@ -63,7 +78,7 @@ function writerCommand(editor: Editor, n: string, h: WriterHooks): boolean {
   if (/^(zaznacz wszystko|zaznacz caly tekst)$/.test(n)) { editor.commands.selectAll(); return true; }
   if (/^(usun|skasuj|usun zaznaczenie)$/.test(n)) { c.deleteSelection().run(); return true; }
   if (/^(usun ostatnie slowo|skasuj ostatnie slowo)$/.test(n)) { const { from } = editor.state.selection; const t = editor.state.doc.textBetween(Math.max(0, from - 60), from, ' '); const w = /\S+\s*$/.exec(t); if (w) c.deleteRange({ from: from - w[0].length, to: from }).run(); return true; }
-  if ((m = /^(?:wstaw )?tabel[ae] (\w+) na (\w+)$/.exec(n))) { const r = toNum(m[1]), k = toNum(m[2]); if (r && k) { c.insertTable({ rows: r, cols: k, withHeaderRow: true }).run(); return true; } }
+  if ((m = /^(?:wstaw )?tabel[ae] (\w+) na (\w+)$/.exec(n))) { const r = toNum(m[1]), k = toNum(m[2]); if (r && k && r <= 200 && k <= 50 && r*k <= 2000) { c.insertTable({ rows: r, cols: k, withHeaderRow: true }).run(); return true; } if (r !== null && k !== null) throw new Error('Podaj od 1 do 200 wierszy i do 50 kolumn, razem do 2000 komórek.'); }
   if (/^(wstaw date|dzisiejsza data|data)$/.test(n)) { c.insertContent(new Date().toLocaleDateString('pl-PL', { day: 'numeric', month: 'long', year: 'numeric' }) + ' r.').run(); return true; }
   if ((m = /^kolor (?:tekstu |czcionki )?(\w+)$/.exec(n)) && COLORS[m[1]]) { c.setColor(COLORS[m[1]]).run(); return true; }
   if (/^(podpis|wstaw podpis)$/.test(n)) { h.signature(); return true; }
@@ -85,13 +100,13 @@ export function toggleDictation(root: HTMLElement, editor: Editor, onState?: (on
       root, onState: (on) => { if (on) capNext = true; onState?.(on); },
       hint: 'Mów, a tekst się wpisze. Polecenia: „nowy akapit”, „pogrub”, „nagłówek 1”, „wyśrodkuj”, „lista punktowana”, „tabela 3 na 4”, „cofnij”, „zapisz”, „koniec”.',
       command: (n) => { const r = writerCommand(editor, n, hk); if (r && /^(nowy akapit|enter|nowa linia|nastepna linia|nowa strona|podzial strony)$/.test(n)) capNext = true; return r; },
-      text: (said) => {
-        let t = said.replace(/\b(kropka)\b/gi, '.').replace(/\b(przecinek)\b/gi, ',').replace(/\b(pytajnik|znak zapytania)\b/gi, '?').replace(/\b(wykrzyknik)\b/gi, '!').replace(/\b(dwukropek)\b/gi, ':').replace(/\b(średnik)\b/gi, ';').replace(/\b(myślnik)\b/gi, '–')
+      text: (said, literal) => {
+        let t = literal ? said : said.replace(/\b(kropka)\b/gi, '.').replace(/\b(przecinek)\b/gi, ',').replace(/\b(pytajnik|znak zapytania)\b/gi, '?').replace(/\b(wykrzyknik)\b/gi, '!').replace(/\b(dwukropek)\b/gi, ':').replace(/(?:^|\s)(?:średnik|srednik)(?=\s|$)/gi, ';').replace(/\b(myślnik)\b/gi, '–')
           .replace(/\s+([.,?!:;])/g, '$1').trim();
-        if (capNext && t) t = t.charAt(0).toUpperCase() + t.slice(1);
+        if (!literal && capNext && t) t = t.charAt(0).toUpperCase() + t.slice(1);
         const before = editor.state.doc.textBetween(Math.max(0, editor.state.selection.from - 1), editor.state.selection.from);
         const sep = before && !/\s/.test(before) && !/^[.,?!:;]/.test(t) ? ' ' : '';
-        editor.chain().focus().insertContent(sep + t).run();
+        editor.chain().focus().insertContent({type:'text', text:sep + t}).run();
         capNext = /[.?!]$/.test(t);
       },
     });

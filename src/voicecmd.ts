@@ -11,28 +11,48 @@ export interface VoiceHost {
   /** Zwraca true, jeśli wypowiedź była poleceniem. n = tekst znormalizowany (małe litery, bez ogonków). */
   command(n: string, said: string): boolean;
   /** Wypowiedź, która nie była poleceniem (dyktowanie / dane). */
-  text(said: string): void;
+  text(said: string, literal?: boolean): void;
   onState?(on: boolean): void;
   hint: string;
 }
+let releaseVoice: (() => void) | undefined;
 export function createVoice(host: VoiceHost) {
-  let on = false;
+  let on = false, session = 0;
+  function stop() {
+    if (!on) return;
+    on = false; session++;
+    window.removeEventListener('paker:leave', stop);
+    if (releaseVoice === stop) { releaseVoice = undefined; stopListening(); }
+    host.onState?.(false);
+  }
   async function toggle() {
-    if (on) { on = false; stopListening(); host.onState?.(false); return; }
+    if (on) { stop(); return; }
     if (!speechInSupported()) { toast(host.root, 'Ta przeglądarka nie obsługuje rozpoznawania mowy. Użyj Chrome lub Edge.'); return; }
+    releaseVoice?.();
+    releaseVoice = stop;
+    const token = ++session;
+    window.addEventListener('paker:leave', stop, {once:true});
     on = true; host.onState?.(true); toast(host.root, host.hint);
     let silent = 0;
-    while (on) {
+    while (on && token === session) {
       let said = '';
-      try { said = await listen(); } catch (e) { toast(host.root, (e as Error).message); break; }
-      if (!on) break;
+      try {
+        said = await listen('pl-PL', () => {
+          if (token === session) toast(host.root, 'Niepewne rozpoznanie. Powtórz wypowiedź.');
+        });
+      } catch (e) { if (token === session) toast(host.root, (e as Error).message); break; }
+      if (!on || token !== session) return;
       if (!said) { if (++silent > 8) { toast(host.root, 'Polecenia głosowe wyłączone (cisza).'); break; } continue; }
       silent = 0;
       const n = norm(said);
-      if (/^(koniec|zakoncz|stop|wylacz)( dyktowani\w*| polecen\w*| mikrofon)?$/.test(n) || /koniec dyktowania/.test(n)) break;
-      try { if (!host.command(n, said)) host.text(said); } catch (e) { toast(host.root, (e as Error).message); }
+      if (/^(koniec|zakoncz|stop|wylacz)( dyktowani\w*| polecen\w*| mikrofon)?$/.test(n)) break;
+      try {
+        const literal = /^wpisz dosłownie\s+(.+)$/i.exec(said);
+        if (literal) host.text(literal[1], true);
+        else if (!host.command(n, said)) host.text(said);
+      } catch (e) { toast(host.root, (e as Error).message); }
     }
-    on = false; stopListening(); host.onState?.(false);
+    if (token === session) stop();
   }
   return { toggle, isOn: () => on };
 }

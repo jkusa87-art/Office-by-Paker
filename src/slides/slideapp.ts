@@ -1092,8 +1092,20 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     hint: 'Polecenia: „następny slajd”, „poprzedni slajd”, „nowy slajd”, „tytuł …”, „punkt …”, „duplikuj slajd”, „usuń slajd”, „motyw …”, „pokaz”, „cofnij”, „koniec”.',
     command: (n, said) => {
       let m: RegExpExecArray | null;
+      if (show) {
+        const commands: Record<string,string> = { 'nastepny slajd':'ArrowRight', dalej:'ArrowRight', 'poprzedni slajd':'ArrowLeft', wstecz:'ArrowLeft', 'zakoncz pokaz':'Escape', 'czarny ekran':'b', 'bialy ekran':'w' };
+        if (Object.prototype.hasOwnProperty.call(commands,n)) document.dispatchEvent(new KeyboardEvent('keydown',{key:commands[n]}));
+        return true;
+      }
       if (/^(nastepny slajd|dalej|nastepny)$/.test(n)) { cur = Math.min(deck.slides.length - 1, cur + 1); sel = null; render(); return true; }
       if (/^(poprzedni slajd|wstecz|poprzedni)$/.test(n)) { cur = Math.max(0, cur - 1); sel = null; render(); return true; }
+      if ((m = /^(?:idz do |przejdz do )?slajd(?:u)? (?:numer )?(\d+)$/.exec(n))) {
+        const target = Number(m[1]) - 1;
+        if (!deck.slides[target]) toast(root, 'Nie ma slajdu o tym numerze.');
+        else { cur = target; sel = null; multi.clear(); render(); }
+        return true;
+      }
+      if (/^(pokaz od biezacego slajdu|pokaz od tego slajdu)$/.test(n)) { play(cur); return true; }
       if (/^(pierwszy slajd)$/.test(n)) { cur = 0; sel = null; render(); return true; }
       if (/^(ostatni slajd)$/.test(n)) { cur = deck.slides.length - 1; sel = null; render(); return true; }
       if (/^(nowy slajd|dodaj slajd)$/.test(n)) { act(() => { const ns = contentSlide(); ns.section = deck.slides[cur].section; deck.slides.splice(cur + 1, 0, ns); cur++; sel = null; }); return true; }
