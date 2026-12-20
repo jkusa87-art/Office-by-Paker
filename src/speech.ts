@@ -155,11 +155,33 @@ export const stopSpeaking = () => { try { speechSynthesis.cancel(); } catch { /*
 
 export const norm = (t: string) => t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ł/g, 'l').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
 const MONTHS = ['stycznia', 'lutego', 'marca', 'kwietnia', 'maja', 'czerwca', 'lipca', 'sierpnia', 'wrzesnia', 'pazdziernika', 'listopada', 'grudnia'];
+const ordinalUnits = 'zero pierwszy drugi trzeci czwarty piaty szosty siodmy osmy dziewiaty dziesiaty jedenasty dwunasty trzynasty czternasty pietnasty szesnasty siedemnasty osiemnasty dziewietnasty'.split(' ');
+const ordinalTens = 'dwudziesty trzydziesty czterdziesty piecdziesiaty szescdziesiaty siedemdziesiaty osiemdziesiaty dziewiecdziesiaty'.split(' ');
+
+function ordinal(words: string[]): number | null {
+  if (words.length < 1 || words.length > 2) return null;
+  const [first, second] = words.map(word => word.replace(/^(drug|trzec)iego$/, '$1i').replace(/ego$/, 'y'));
+  const unit = ordinalUnits.indexOf(first);
+  if (unit > 0 && !second) return unit;
+  const tens = ordinalTens.indexOf(first);
+  if (tens < 0) return null;
+  const last = second ? ordinalUnits.indexOf(second) : 0;
+  if (last < 0 || last > 9 || (second && !last)) return null;
+  return (tens + 2) * 10 + last;
+}
+
 /** „20 grudnia”, „5 marca 2027” → data ISO (YYYY-MM-DD) albo null. */
 export function parseSpokenDate(t: string, now = new Date()): string | null {
-  const days = 'zero pierwszego drugiego trzeciego czwartego piatego szostego siodmego osmego dziewiatego dziesiatego jedenastego dwunastego trzynastego czternastego pietnastego szesnastego siedemnastego osiemnastego dziewietnastego dwudziestego'.split(' ');
   const iso = (y: number, m: number, d: number) => [y, String(m).padStart(2, '0'), String(d).padStart(2, '0')].join('-');
-  const n = norm(t).replace(/ (roku|r)$/, '');
+  let n = norm(t).replace(/^dnia /, '').replace(/ (roku|rok|r)$/, '');
+  n = n.replace(/^(\d{4}) (\d{1,2}) (\d{1,2})$/, '$3 $2 $1');
+  const spokenYear = / (?:dwa tysiace (.+)|dwutysieczn(?:y|ego))$/.exec(n);
+  if (spokenYear) {
+    const suffix = spokenYear[1] ? ordinal(spokenYear[1].split(' ')) : 0;
+    if (suffix === null) return null;
+    n = n.slice(0, spokenYear.index) + ' ' + (2000 + suffix);
+  }
+  if (n === 'dzis' || n === 'dzisiaj') return iso(now.getFullYear(), now.getMonth() + 1, now.getDate());
   if (['jutro', 'pojutrze', 'wczoraj'].includes(n)) {
     const date = new Date(now);
     date.setDate(now.getDate() + (n === 'jutro' ? 1 : n === 'pojutrze' ? 2 : -1));
@@ -170,13 +192,8 @@ export function parseSpokenDate(t: string, now = new Date()): string | null {
   const month = parts.pop() ?? '';
   const m = /^\d{1,2}$/.test(month) ? Number(month) : MONTHS.indexOf(month) + 1;
   if (!m || m > 12 || !parts.length) return null;
-  const first = parts[0] === 'trzydziestego' ? 30 : days.indexOf(parts[0]);
-  let d = /^\d{1,2}$/.test(parts[0]) ? Number(parts[0]) : first;
-  if (parts.length > 1) {
-    const unit = days.indexOf(parts[1]);
-    if (parts.length !== 2 || (first !== 20 && first !== 30) || unit < 1 || unit > 9) return null;
-    d += unit;
-  }
+  const d = parts.length === 1 && /^\d{1,2}$/.test(parts[0]) ? Number(parts[0]) : ordinal(parts);
+  if (!d) return null;
   let y = year ?? now.getFullYear();
   if (year === undefined && (m < now.getMonth() + 1 || (m === now.getMonth() + 1 && d < now.getDate()))) y++;
   if (y < 1000 || d < 1 || d > new Date(y, m, 0).getDate()) return null;
