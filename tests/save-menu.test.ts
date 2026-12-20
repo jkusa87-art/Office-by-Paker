@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { mountSaveMenu } from '../src/menubar';
+import { item, mountMenuBar, mountSaveMenu } from '../src/menubar';
 
 function setup() {
   document.body.innerHTML = '<div><button id="save">Save</button><div id="savemenu"><button>A</button><button disabled>B</button><button hidden>C</button><button>D</button></div></div><input>';
@@ -50,4 +50,29 @@ it('limits height to the viewport and closes on selection, focus exit and resize
   trigger.click();
   window.dispatchEvent(new Event('resize'));
   expect(menu.classList.contains('open')).toBe(false);
+});
+
+it('navigates main menus across separators and disabled commands, then restores focus', () => {
+  const root = document.body.appendChild(document.createElement('div'));
+  const run = vi.fn();
+  mountMenuBar(root, [['Plik', [item('Nowy',run), '-', item('Otwórz',run,undefined,{disabled:()=>true}),item('Zapisz',run)]],['Edycja',[item('Cofnij',run)]]]);
+  const triggers = document.querySelectorAll<HTMLButtonElement>('[data-m]');
+  const key = (key:string) => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true}));
+  triggers[0].focus();
+  key('ArrowDown');
+  expect(document.activeElement?.textContent).toBe('Nowy');
+  key('ArrowDown');
+  expect(document.activeElement?.textContent).toBe('Zapisz');
+  key('ArrowRight');
+  expect(document.activeElement?.textContent).toBe('Cofnij');
+  expect(triggers[0].getAttribute('aria-expanded')).toBe('false');
+  key('Escape');
+  expect(document.activeElement).toBe(triggers[1]);
+  key('ArrowLeft'); key('ArrowUp');
+  expect(document.activeElement?.textContent).toBe('Zapisz');
+  (document.activeElement as HTMLElement).click();
+  expect(run).toHaveBeenCalledOnce();
+  triggers[0].focus(); key('ArrowDown');
+  window.dispatchEvent(new Event('paker:leave'));
+  expect(document.querySelector('.menupop')).toBeNull();
 });
