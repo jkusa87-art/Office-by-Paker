@@ -99,6 +99,12 @@ it('powtórzenie pytania nie kasuje rozpoczętej odpowiedzi', async () => {
 it.each([
   ['wypowiedzenie umowy najmu', 'wypowiedzenie'],
   ['wypowiedzenie umowy o pracę', 'rezygnacja'],
+  ['Chcę zareklamować zakup samochodu', 'reklamacja'],
+  ['Przygotuj pełnomocnictwo do sprzedaży samochodu', 'pelnomocnictwo'],
+  ['Chcę rozwiązać umowę najmu mieszkania', 'wypowiedzenie'],
+  ['Chcę zrezygnować z pracy', 'rezygnacja'],
+  ['Zamierzam wynająć lokal', 'umowa-najmu'],
+  ['Chcę sprzedać auto', 'umowa-auto'],
   ['umowa zlecenia', 'umowa-zlecenie'],
   ['odwołanie od decyzji do sądu', 'odwolanie-sad'],
 ])('rozpoznaje rodzaj pisma %s', async (type, id) => {
@@ -262,4 +268,10 @@ it('rozdziela dane stron, pojazdu i podpisów po poprawieniu błędnej transkryp
   expect(editor.getText()).not.toMatch(/Włóż to|To wszystkie/);
   const fields = document.querySelectorAll<HTMLInputElement>('.fillfields input[placeholder=PESEL]');
   expect(Array.from(fields, input => input.dataset.prompt)).toEqual(['Sprzedający — PESEL', 'Kupujący — PESEL']);
+});
+
+it('po prośbie o wynajem auta ponownie pyta o dokument zamiast wybierać najem mieszkania', async () => {
+  start(['umowa wynajmu samochodu dalej', 'reklamacja dalej', 'zatrzymaj']);
+  await vi.waitFor(() => expect(document.querySelector<HTMLSelectElement>('#w-type')?.value).toBe('reklamacja'));
+  expect(editor.isEmpty).toBe(true);
 });
