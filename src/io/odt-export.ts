@@ -281,7 +281,7 @@ function table(n: PMNode, ctx: Ctx): string {
   while (rows[headerCount]?.content?.length && rows[headerCount].content!.every(cell => cell.type === 'tableHeader')) headerCount++;
   if (headerCount) h += '<table:table-header-rows>';
   for (const [index,tr] of rows.entries()) {
-    h += '<table:table-row>';
+    h += '<table:table-row table:style-name="KeepRow">';
     let col = 0;
     for (const tc of tr.content ?? []) {
       while (col < cols && occupied[col] > 0) { h += '<table:covered-table-cell/>'; occupied[col]--; col++; }
@@ -454,6 +454,7 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
     `<office:font-face-decls/>` +
     `<office:automatic-styles>` +
     ctx.textStyleXml.join('') + ctx.paraStyleXml.join('') + ctx.tableStyleXml.join('') +
+    `<style:style style:name="KeepRow" style:family="table-row"><style:table-row-properties fo:keep-together="always"/></style:style>` +
     `<style:style style:name="CellD" style:family="table-cell"><style:table-cell-properties fo:padding="0.1cm" fo:border="0.5pt solid #999999"/></style:style>` +
     `<style:style style:name="CellH" style:family="table-cell"><style:table-cell-properties fo:padding="0.1cm" fo:border="0.5pt solid #999999" fo:background-color="#eeeeee"/></style:style>` +
     `<style:style style:name="frL" style:family="graphic"><style:graphic-properties style:wrap="parallel" style:run-through="foreground" style:number-wrapped-paragraphs="no-limit" style:vertical-pos="top" style:vertical-rel="paragraph" style:horizontal-pos="left" style:horizontal-rel="paragraph" fo:margin-right="0.25cm" fo:margin-top="0.1cm" fo:margin-bottom="0.1cm" fo:padding="0cm" fo:border="none"/></style:style>` +
