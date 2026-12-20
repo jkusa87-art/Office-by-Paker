@@ -706,8 +706,27 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const colFromName = (t: string) => { let c = 0; for (const ch of t.toUpperCase()) c = c * 26 + ch.charCodeAt(0) - 64; return c - 1; };
   function sheetCommand(n: string): boolean {
     let m: RegExpExecArray | null; const click = (id: string) => { $(id).click(); return true; };
-    if ((m = /^(?:idz|przejdz|skocz|wroc) do ([a-z]{1,2}) ?(\d{1,6})$/.exec(n))) { select(Number(m[2]) - 1, colFromName(m[1])); return true; }
-    if ((m = /^zaznacz (?:od )?([a-z]{1,2}) ?(\d{1,6}) do ([a-z]{1,2}) ?(\d{1,6})$/.exec(n))) { sel = { ar: Number(m[2]) - 1, ac: colFromName(m[1]), fr: Number(m[4]) - 1, fc: colFromName(m[3]) }; render(); return true; }
+    const invalid = () => { toast(root, 'Sprawdź adres i rozmiar zakresu.'); return true; };
+    const position = (col: string, row: string) => {
+      const r = (toNum(row) ?? 0) - 1, c = colFromName(col);
+      return r >= 0 && r < MAX_ROWS && c >= 0 && c < MAX_COLS ? {r,c} : null;
+    };
+    if ((m = /^(?:idz|przejdz|skocz|wroc) do (?:komorki )?([a-z]{1,3})(?: ?(\d+)| ([a-z]+))$/.exec(n))) {
+      const p = position(m[1], m[2] || m[3]);
+      if (!p) return invalid();
+      select(p.r, p.c); return true;
+    }
+    if ((m = /^zaznacz (?:od )?([a-z]{1,3}) ?(\d+|[a-z]+) do ([a-z]{1,3}) ?(\d+|[a-z]+)$/.exec(n))) {
+      const a = position(m[1],m[2]), b = position(m[3],m[4]);
+      if (!a || !b || (Math.abs(a.r-b.r)+1)*(Math.abs(a.c-b.c)+1) > 100000) return invalid();
+      sel = { ar:a.r, ac:a.c, fr:b.r, fc:b.c }; scrollTo(a.r,a.c); render(); return true;
+    }
+    if (n === 'poczatek arkusza') { select(0,0); return true; }
+    if (n === 'koniec danych') { const u = usedRange(sheet()); select(u.rows-1,u.cols-1); return true; }
+    if (n === 'ukryj kolumny') { hideCols(); return true; }
+    if (n === 'pokaz wszystkie kolumny') { showCols(); return true; }
+    if (n === 'ukryj wiersze') { hideRows(); return true; }
+    if (n === 'pokaz wszystkie wiersze') { clearFilter(); return true; }
     if (/^(nastepna kolumna|w prawo|tab|dalej)$/.test(n)) { select(sel.ar, sel.ac + 1); return true; }
     if (/^(poprzednia kolumna|w lewo)$/.test(n)) { select(sel.ar, Math.max(0, sel.ac - 1)); return true; }
     if (/^(nastepny wiersz|w dol|enter|nizej)$/.test(n)) { select(sel.ar + 1, sel.ac); return true; }
@@ -724,11 +743,32 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if (/^(usun wiersz)$/.test(n)) return click('delrow');
     if (/^(wstaw kolumne|dodaj kolumne)$/.test(n)) return click('addcol');
     if (/^(usun kolumne)$/.test(n)) return click('delcol');
-    if (/^(scal|scal komorki|rozdziel komorki)$/.test(n)) return click('merge');
+    if (/^(scal|scal komorki|rozdziel komorki)$/.test(n)) {
+      const {r1,r2,c1,c2} = range();
+      const merged = sheet().merges.some(x => x.r1 <= r2 && x.r2 >= r1 && x.c1 <= c2 && x.c2 >= c1);
+      if (merged !== (n === 'rozdziel komorki')) return true;
+      if (!merged) {
+        for (let r=r1;r<=r2;r++) for (let c=c1;c<=c2;c++) {
+          const cell = getCell(sheet(), r, c);
+          if ((r !== r1 || c !== c1) && (cell?.v != null || cell?.f)) {
+            toast(root, 'Scalenie usunęłoby dane. Sprawdź zaznaczenie.'); return true;
+          }
+        }
+      }
+      return click('merge');
+    }
     if (/^(do lewej|wyrownaj do lewej)$/.test(n)) return click('al-left');
     if (/^(wysrodkuj|do srodka)$/.test(n)) return click('al-center');
     if (/^(do prawej|wyrownaj do prawej)$/.test(n)) return click('al-right');
-    if (/^(zamroz|zamroz wiersz|odmroz)$/.test(n)) return click('freeze');
+    if (/^(zamroz|odmroz)$/.test(n)) {
+      const f = sheet().freeze;
+      return Boolean(f?.rows || f?.cols) === (n === 'odmroz') ? click('freeze') : true;
+    }
+    if (/^zamroz (?:pierwszy wiersz|wiersz|pierwsza kolumne)$/.test(n)) {
+      const column = n.endsWith('kolumne');
+      change(() => { sheet().freeze = {rows: column ? 0 : 1, cols: column ? 1 : 0}; });
+      return true;
+    }
     if (/^(obramowanie|ramka|dodaj obramowanie|wszystkie krawedzie)$/.test(n)) { styleSel((st) => { st.bd = 'tblr'; }); return true; }
     if (/^(bez obramowania|usun obramowanie)$/.test(n)) { styleSel((st) => { delete st.bd; }); return true; }
     if ((m = /^kolor tla (\w+)$/.exec(n)) && BG[m[1]]) { styleSel((st) => { st.bg = BG[m![1]]; }); return true; }
@@ -741,14 +781,19 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if (/^(kreator|kreator tabeli|stworz tabele|nowa tabela)$/.test(n)) return click('tblwiz');
     if (/^(zapisz|zapisz plik)$/.test(n)) return click('save');
     if ((m = /^(?:szerokosc kolumny|kolumna) (\d{2,3})$/.exec(n))) { const w = Number(m[1]); change(() => { for (let c = range().c1; c <= range().c2; c++) sheet().colW[c] = w; }); return true; }
-    void toNum;
     return false;
   }
   const sheetVoice = createVoice({
     root, onState: (on) => root.querySelector('#voice')?.classList.toggle('rec', on),
     hint: 'Mów dane do aktywnej komórki (każda wypowiedź = jedna komórka, potem w dół). Polecenia: „idź do B7”, „następna kolumna”, „pogrub”, „suma”, „obramowanie”, „kolor tła żółty”, „wykres kolumnowy”, „kreator tabeli”, „cofnij”, „koniec”.',
     command: (n) => sheetCommand(n),
-    text: (said) => {
+    text: (said, literal) => {
+      if (sheet().protect) { toast(root, 'Arkusz jest chroniony.'); return; }
+      if (literal) {
+        change(() => setCell(sheet(), sel.ar, sel.ac, {s:getCell(sheet(),sel.ar,sel.ac)?.s, v:said}));
+        select(sel.ar+1, sel.ac);
+        return;
+      }
       const t = said.trim().replace(/[.!?]$/, ''); const num = /^-?\d+([ ,.]\d+)*$/.test(t) ? t.replace(/\s/g, '') : t;
       change(() => setCell(sheet(), sel.ar, sel.ac, parseUser(num, getCell(sheet(), sel.ar, sel.ac))));
       select(sel.ar + 1, sel.ac);
@@ -830,8 +875,14 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
   }
   wrap.addEventListener('scroll', () => { if (!editing) requestAnimationFrame(render); else placeEditor(); });
-  const ro = new ResizeObserver(() => { if (!wrap.isConnected) { ro.disconnect(); return; } render(); });
-  ro.observe(wrap);
+  const resizeGrid = () => { if (wrap.isConnected) render(); };
+  const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(resizeGrid) : null;
+  if (ro) ro.observe(wrap);
+  else window.addEventListener('resize', resizeGrid);
+  window.addEventListener('paker:leave', () => {
+    ro?.disconnect();
+    window.removeEventListener('resize', resizeGrid);
+  }, {once:true});
 
   // ---------- klawiatura
   function forEachSel(fn: (r: number, c: number) => void) {
