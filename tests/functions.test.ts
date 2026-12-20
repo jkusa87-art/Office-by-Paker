@@ -163,3 +163,61 @@ it('lookup distinguishes an empty result from an invalid index', () => {
   expect(run('VLOOKUP("Apple",A1:B2,3,FALSE)',rows)).toBe('#ADR!');
   expect(run('HLOOKUP("Bread",A1:B2,0,FALSE)',rows)).toBe('#ARG!');
 });
+
+describe('calendar, array, statistical and conversion functions', () => {
+  it('counts business days and skips repeated holidays and weekends in either direction', () => {
+    const holidays = [[45292],[45292],[45298]];
+    expect(run('NETWORKDAYS(45292;45298;A1:A3)',holidays)).toBe(4);
+    expect(run('NETWORKDAYS(45298;45292;A1:A3)',holidays)).toBe(-4);
+    expect(run('WORKDAY(45289;1;A1:A3)',holidays)).toBe(45293);
+    expect(run('WORKDAY(45299;-5;A1:A3)',holidays)).toBe(45289);
+    expect(run('WORKDAY(45292;10;A1:A3)',holidays)).toBe(45306);
+  });
+  it('uses ISO weeks, custom week starts and date remainders', () => {
+    expect(run('ISOWEEKNUM(DATE(2021;1;1))')).toBe(53);
+    expect(run('ISOWEEKNUM(DATE(2024;12;30))')).toBe(1);
+    expect(run('WEEKDAY(DATE(2024;1;1);12)')).toBe(7);
+    expect(run('WEEKDAY(45292;11)')).toBe(1);
+    expect(run('WEEKDAY(45292;19)')).toBe('#LICZBA!');
+    expect(run('DATEDIF(DATE(2022;1;10);DATE(2024;3;9);"YM")')).toBe(1);
+    expect(run('DATEDIF(DATE(2022;1;10);DATE(2024;3;9);"YD")')).toBe(59);
+  });
+  it('calculates means and average absolute deviation', () => {
+    expect(run('GEOMEAN(2;8)')).toBeCloseTo(4);
+    expect(run('HARMEAN(2;6)')).toBeCloseTo(3);
+    expect(run('AVEDEV(1;3;5)')).toBeCloseTo(4/3);
+    expect(run('HARMEAN(0;1)')).toBe('#LICZBA!');
+    expect(run('GEOMEAN(-1;2)')).toBe('#LICZBA!');
+  });
+  it('converts bases and Unicode scalar values', () => {
+    expect(run('BASE(255;16;4)')).toBe('00FF');
+    expect(run('BASE(0;2;256)')).toBe('#LICZBA!');
+    expect(run('DECIMAL("ff";16)')).toBe(255);
+    expect(run('DECIMAL("102";2)')).toBe('#LICZBA!');
+    expect(run('UNICODE("Ł")')).toBe(321);
+    expect(run('UNICHAR(321)')).toBe('Ł');
+    expect(run('UNICODE("🐈")')).toBe(128008);
+    expect(run('UNICHAR(128008)')).toBe('🐈');
+    expect(run('UNICHAR(55296)')).toBe('#ARG!');
+  });
+  it('transposes and sorts columns, selects singletons and validates filters', () => {
+    const a = [[3,1,3],[9,4,9]];
+    expect(run('INDEX(TRANSPOSE(A1:C2);2;2)',a)).toBe(4);
+    expect(run('INDEX(SORT(A1:C2;1;1;TRUE());2;1)',a)).toBe(4);
+    expect(run('INDEX(UNIQUE(A1:C2;1;1);2;1)',a)).toBe(4);
+    expect(run('FILTER(A1:C2;A1:B1)',a)).toBe('#ARG!');
+    expect(run('INDEX(FILTER(A1:C2;A1:C1>1);2;2)',a)).toBe(9);
+    expect(run('SORT(A1:C2;4)',a)).toBe('#ARG!');
+  });
+});
+
+it('retains conversion formulas and quoted text after XLSX export and import', async () => {
+  const {exportXlsx,importXlsx} = await import('../src/sheets/xlsx');
+  const {wb,sh} = sheetWith([]);
+  sh.cells['0,0'] = {f:'BASE(255,16,4)'};
+  sh.cells['1,0'] = {f:'"UNICODE("'};
+  const back = await importXlsx(await exportXlsx(wb));
+  const ev = new Evaluator(back);
+  expect(ev.value(0,0,0)).toBe('00FF');
+  expect(ev.value(0,1,0)).toBe('UNICODE(');
+});
