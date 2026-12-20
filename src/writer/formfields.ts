@@ -143,17 +143,40 @@ export function findFields(doc: PMNode): Hit[] {
   return hits;
 }
 
-const pk = new PluginKey('formfields');
+// Selection changes do not change field ranges in an immutable ProseMirror document.
+const pk = new PluginKey<DecorationSet>('formfields');
+function decorate(doc: PMNode) {
+  return DecorationSet.create(doc, findFields(doc).map(h => Decoration.inline(h.from, h.to, { class: 'form-field' })));
+}
 export const FormFields = Extension.create({
   name: 'formFields',
   addProseMirrorPlugins() {
     return [new Plugin({
       key: pk,
-      props: { decorations: (st) => DecorationSet.create(st.doc, findFields(st.doc).map((h) => Decoration.inline(h.from, h.to, { class: 'form-field' }))) },
+      state: {
+        init: (_, state) => decorate(state.doc),
+        apply: (tr, previous) => tr.docChanged ? decorate(tr.doc) : previous,
+      },
+      props: { decorations: state => pk.getState(state) },
     })];
   },
   addKeyboardShortcuts() { return { F4: () => { nextField(this.editor); return true; } }; },
 });
+
+/** Append at the document boundary, independently of any existing selection or unfinished form. */
+export function appendTemplate(editor: Editor, html: string): Hit[] | null {
+  const start = editor.isEmpty ? 0 : editor.state.doc.content.size;
+  const inserted = start ? editor.commands.insertContentAt(start, html) : editor.commands.setContent(html);
+  if (!inserted) return null;
+  const hits = findFields(editor.state.doc).filter(hit => hit.from >= start);
+  if (hits.length) selectFieldRange(editor, hits[0]);
+  return hits;
+}
+
+function selectFieldRange(editor: Editor, h: Hit) {
+  editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, h.from, h.to)).scrollIntoView());
+  editor.view.focus();
+}
 
 /** Zaznacza następne pole za kursorem (po ostatnim wraca do pierwszego). Zwraca liczbę pól w dokumencie. */
 export function nextField(editor: Editor): number {
@@ -161,14 +184,12 @@ export function nextField(editor: Editor): number {
   if (!hits.length) return 0;
   const pos = editor.state.selection.to;
   const h = hits.find((x) => x.from >= pos) ?? hits[0];
-  editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, h.from, h.to)).scrollIntoView());
-  editor.view.focus();
+  selectFieldRange(editor, h);
   return hits.length;
 }
 
 /** Okno „Wypełnij pola”: lista wszystkich pól z miejscem na wpisanie; zatwierdzenie podmienia je w dokumencie. */
-export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: HTMLElement, t: string) => void, voice = false) {
-  const hits = findFields(editor.state.doc);
+export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: HTMLElement, t: string) => void, voice = false, hits = findFields(editor.state.doc)) {
   if (!hits.length) { toast(root, 'Brak pól do uzupełnienia.'); return; }
   const doc = editor.state.doc;
   const bg = document.createElement('div'); bg.className = 'modal-bg';
