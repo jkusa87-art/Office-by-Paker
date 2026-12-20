@@ -40,15 +40,10 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     if (!n) { n = `${prefix}${kind}${map.size + 1}`; map.set(k, n); auto.push(xml(n)); }
     return n;
   };
-  const spaces = (t: string) => {
-    let out = '', run = 0;
-    for (const ch of t) {
-      if (ch === ' ') { run++; continue; }
-      if (run) { out += run === 1 ? ' ' : ` <text:s text:c="${run - 1}"/>`; run = 0; }
-      out += ch === '\n' ? '<text:line-break/>' : ch === '\t' ? '<text:tab/>' : esc(ch);
-    }
-    return out + (run ? (run === 1 ? ' ' : ` <text:s text:c="${run - 1}"/>`) : '');
-  };
+  const spaces = (t: string) => esc(t.replace(/\r\n?/g, '\n'))
+    .replace(/^ +| +$| {2,}/gm, run => `<text:s text:c="${run.length}"/>`)
+    .replace(/\n/g, '<text:line-break/>').replace(/\t/g, '<text:tab/>');
+  const paragraphs = (text: string) => text.split(/\r\n?|\n/).map(line => `<text:p>${spaces(line)}</text:p>`).join('');
   const parasXml = (paras?: Para[]): string => (paras ?? []).map((p) => {
     const al = p.align === 'center' ? 'center' : p.align === 'right' ? 'end' : p.align === 'justify' ? 'justify' : 'start';
     const ps = reg(paraStyles, 'P', al, (n) => `<style:style style:name="${n}" style:family="paragraph"><style:paragraph-properties fo:text-align="${al}"/></style:style>`);
@@ -92,7 +87,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
           const rowSt = reg(gStyles, 'trow', String(height), (n) => `<style:style style:name="${n}" style:family="table-row"><style:table-row-properties style:row-height="${cm(height)}"/></style:style>`);
           const head = !!el.hdr && ri === 0;
           const st = tk('c', head ? el.fill ?? '#2b6cb0' : '#ffffff', head ? '#ffffff' : '#222222', head);
-          return `<table:table-row table:style-name="${rowSt}">` + row.map((t) => `<table:table-cell table:style-name="${st}" office:value-type="string">${t.split('\n').map((ln) => `<text:p>${esc(ln)}</text:p>`).join('')}</table:table-cell>`).join('') + '</table:table-row>';
+          return `<table:table-row table:style-name="${rowSt}">` + row.map((t) => `<table:table-cell table:style-name="${st}" office:value-type="string">${paragraphs(t)}</table:table-cell>`).join('') + '</table:table-row>';
         }).join('');
         return `<draw:frame ${pos}><table:table table:name="Tabela${z}" table:use-first-row-styles="${!!el.hdr}">${colSt.map((c) => `<table:table-column table:style-name="${c}"/>`).join('')}${body}</table:table></draw:frame>`;
       }
@@ -115,11 +110,11 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     return pk === '|' ? '' : ` draw:style-name="${reg(pageStyles, 'dp', pk, (n) => `<style:style style:name="${n}" style:family="drawing-page"><style:drawing-page-properties${bg ? ` draw:background-size="border" draw:fill="solid" draw:fill-color="${hexc(bg)}"` : ''}${transition ? ` presentation:transition-type="manual" presentation:transition-speed="medium" ${TR[transition]}` : ''}${hide ? ' presentation:background-objects-visible="false"' : ''}/></style:style>`)}"`;
   };
   const bullets = Array.from({ length: 10 }, (_, i) => `<text:list-level-style-bullet text:level="${i + 1}" text:bullet-char="•" text:bullet-relative-size="100%"><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="${(0.9 * (i + 1)).toFixed(2)}cm" fo:text-indent="-0.6cm" fo:margin-left="${(0.9 * (i + 1)).toFixed(2)}cm"/></style:list-level-properties><style:text-properties fo:font-family="Arial"/></text:list-level-style-bullet>`).join('');
-  return { elsXml, pageStyle, spaces, auto: () => `${auto.join('')}<text:list-style style:name="${prefix}L1">${bullets}</text:list-style>` };
+  return { elsXml, pageStyle, paragraphs, auto: () => `${auto.join('')}<text:list-style style:name="${prefix}L1">${bullets}</text:list-style>` };
   };
 
   const main = renderer(''), mst = renderer('M');
-  const { spaces } = main;
+  const { paragraphs } = main;
   const masterXml = mst.elsXml(deck.master?.els ?? []);
   const masterStyle = mst.pageStyle(deck.master?.bg);
   const pages = deck.slides.map((slide, si) => {
@@ -140,7 +135,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       const id = animId(e);
       return `<anim:par smil:begin="next" smil:fill="hold"><anim:par smil:begin="0s" smil:fill="hold"><anim:par smil:begin="0s" smil:fill="hold" presentation:node-type="on-click" presentation:preset-class="entrance" ${PRESET[e.anim!]}><anim:set smil:begin="0s" smil:dur="0.001s" smil:fill="hold" smil:targetElement="${id}" smil:attributeName="visibility" smil:to="visible"/>${(FILTER[e.anim!] ?? '').replace('@', id)}</anim:par></anim:par></anim:par>`;
     }).join('')}</anim:seq></anim:par>` : '';
-    const notes = slide.notes?.trim() ? `<presentation:notes><draw:page-thumbnail draw:layer="layout" svg:width="14.8cm" svg:height="8.3cm" svg:x="3.1cm" svg:y="2.2cm" draw:page-number="${si + 1}" presentation:class="page"/><draw:frame presentation:class="notes" svg:width="16.8cm" svg:height="11.8cm" svg:x="2.1cm" svg:y="13.4cm"><draw:text-box>${slide.notes.split('\n').map((l) => `<text:p>${spaces(l)}</text:p>`).join('')}</draw:text-box></draw:frame></presentation:notes>` : '';
+    const notes = slide.notes?.trim() ? `<presentation:notes><draw:page-thumbnail draw:layer="layout" svg:width="14.8cm" svg:height="8.3cm" svg:x="3.1cm" svg:y="2.2cm" draw:page-number="${si + 1}" presentation:class="page"/><draw:frame presentation:class="notes" svg:width="16.8cm" svg:height="11.8cm" svg:x="2.1cm" svg:y="13.4cm"><draw:text-box>${paragraphs(slide.notes)}</draw:text-box></draw:frame></presentation:notes>` : '';
     return `<draw:page draw:name="Slajd${si + 1}"${ds}${sec} draw:master-page-name="Default">${els}${timing}${notes}</draw:page>`;
   });
 
@@ -263,12 +258,21 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const parasOf = (box: Element, base: Partial<Run>, bulletDefault: boolean): Para[] => {
     const out: Para[] = [];
     const flatText = (n: Node, props: Partial<Run>, runs: Run[]) => {
+      // Keep adjacent whitespace and text within the same styled span in one run.
+      let last: Run | undefined;
+      const append = (t: string) => {
+        if (last && last === runs[runs.length - 1]) last.t += t;
+        else { last = { ...props, t }; runs.push(last); }
+      };
       for (let x = n.firstChild; x; x = x.nextSibling) {
-        if (x.nodeType === 3) { const t = (x.nodeValue ?? '').replace(/[ \t\r\n]+/g, ' '); if (t) runs.push({ t, ...props }); }
+        if (x.nodeType === 3) { const t = (x.nodeValue ?? '').replace(/[ \t\r\n]+/g, ' '); if (t) append(t); }
         else if (x.nodeType === 1) {
           const e = x as Element;
           if (e.namespaceURI !== NS.text) continue;
-          if (e.localName === 's') runs.push({ t: ' '.repeat(parseInt(A(e, NS.text, 'c') ?? '1', 10) || 1), ...props });
+          if (e.localName === 's') {
+            const count = Number(A(e, NS.text, 'c') ?? '1');
+            append(' '.repeat(Number.isSafeInteger(count) && count > 0 && count <= 65536 ? count : 1));
+          }
           else if (e.localName === 'tab') runs.push({ t: '\t', ...props });
           else if (e.localName === 'line-break') runs.push({ t: '\n', ...props });
           else if (e.localName === 'page-number') runs.push({ t: NUM_FIELD, ...props });
@@ -393,8 +397,10 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     const nt = kids(page).find((k) => k.namespaceURI === NS.presentation && k.localName === 'notes');
     if (nt) {
       const box = Array.from(nt.getElementsByTagNameNS(NS.draw, 'frame')).find((f) => A(f, NS.presentation, 'class') === 'notes') ?? nt;
-      const txt = Array.from(box.getElementsByTagNameNS(NS.text, 'p')).map((p2) => p2.textContent ?? '').join('\n').trim();
-      if (txt) slide.notes = txt;
+      const boxes = Array.from(box.getElementsByTagNameNS(NS.draw, 'text-box'));
+      const txt = (boxes.length ? boxes : [box]).flatMap(b => parasOf(b, {}, false))
+        .map(p => p.runs.map(r => r.t).join('')).join('\n');
+      if (txt.trim()) slide.notes = txt;
     }
     const byId = new Map<string, El>();
     for (const c of kids(page)) {
