@@ -1,9 +1,24 @@
+import { widthAttr } from './util';
 // Własny import DOCX -> HTML (dla edytora). Zachowuje wyrównanie, kolory, rozmiary, listy,
 // tabele (z scalaniem komórek), hiperłącza i obrazy.
 import JSZip from 'jszip';
 import { ommlToLinear } from '../writer/equation';
-import { ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
+import { Flow, flowData, ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
 import { esc, runHtml, RunProps, bytesToDataUri, mimeFromName } from './util';
+
+function noteText(root: Element): string {
+  return Array.from(root.getElementsByTagNameNS(W, 'p'), p =>
+    Array.from(p.getElementsByTagNameNS(W, 'r'), r =>
+      Array.from(r.children, node => {
+        if (node.namespaceURI !== W) return '';
+        switch (node.localName) {
+          case 't': return node.textContent ?? '';
+          case 'br': case 'cr': return '\n';
+          case 'tab': return '\t';
+          default: return '';
+        }
+      }).join('')).join('')).join('\n');
+}
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -45,7 +60,7 @@ interface StyleDef {
 interface LevelDef { fmt: string; text?: string }
 
 /** Surowe wartości w:spacing i w:ind (twipy), łączone po kolei: domyślne → style → akapit. */
-interface RawPara { before?: number; after?: number; line?: number; lineRule?: string; left?: number; right?: number; first?: number }
+interface RawPara extends Flow { before?: number; after?: number; line?: number; lineRule?: string; left?: number; right?: number; first?: number }
 
 function rawPara(pPr: Element | null): RawPara {
   const r: RawPara = {};
@@ -55,6 +70,8 @@ function rawPara(pPr: Element | null): RawPara {
   };
   const sp = kid(pPr, 'spacing'), ind = kid(pPr, 'ind');
   const set = <K extends keyof RawPara>(k: K, v: RawPara[K] | undefined) => { if (v !== undefined) r[k] = v; };
+  set('keepNext', onOff(kid(pPr, 'keepNext')));
+  set('keepLines', onOff(kid(pPr, 'keepLines')));
   set('before', num(sp, 'before')); set('after', num(sp, 'after')); set('line', num(sp, 'line'));
   set('lineRule', wattr(sp, 'lineRule') ?? undefined);
   set('left', num(ind, 'left', 'start')); set('right', num(ind, 'right', 'end'));
@@ -96,7 +113,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     for (const f of Array.from(parse(enXml).getElementsByTagNameNS(W, 'endnote'))) {
       const t = wattr(f, 'type');
       if (t === 'separator' || t === 'continuationSeparator' || t === 'continuationNotice') continue;
-      endnotes.set(wattr(f, 'id') ?? '', Array.from(f.getElementsByTagNameNS(W, 't')).map((x) => x.textContent ?? '').join('').trim());
+      endnotes.set(wattr(f, 'id') ?? '', noteText(f));
     }
   }
   const footnotes = new Map<string, string>();
@@ -105,7 +122,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     for (const f of Array.from(parse(fnXml).getElementsByTagNameNS(W, 'footnote'))) {
       const t = wattr(f, 'type');
       if (t === 'separator' || t === 'continuationSeparator' || t === 'continuationNotice') continue;
-      const txt = Array.from(f.getElementsByTagNameNS(W, 't')).map((x) => x.textContent ?? '').join('').trim();
+      const txt = noteText(f);
       footnotes.set(wattr(f, 'id') ?? '', txt);
     }
   }
@@ -114,7 +131,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const cmXml = await read('word/comments.xml');
   if (cmXml) {
     for (const c of Array.from(parse(cmXml).getElementsByTagNameNS(W, 'comment'))) {
-      const txt = Array.from(c.getElementsByTagNameNS(W, 'p')).map((p) => Array.from(p.getElementsByTagNameNS(W, 't')).map((x) => x.textContent ?? '').join('')).join('\n').trim();
+      const txt = noteText(c);
       comments.set(wattr(c, 'id') ?? '', { text: txt, author: wattr(c, 'author') ?? '', date: wattr(c, 'date') ?? '' });
     }
   }
@@ -424,7 +441,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     const kind: ParaKind = heading ? (`h${Math.min(heading, 6)}` as ParaKind) : pstyle ?? 'p';
     const def = paraDefaults(kind);
     if (quoteStyle) def.indentLeft = 1.27;
-    let fmt = paraData(diffPara(paraFmtOf(raw, !isList), def));
+    let fmt = flowData(raw) + paraData(diffPara(paraFmtOf(raw, !isList), def));
     const own = sid ? ch[0] : undefined;
     if (own && !heading && !pstyle && !quoteStyle && own.name && !/^(normal|default paragraph font|list paragraph|body text|standardowy|akapit z listą)$/i.test(own.name)) fmt += ` data-sname="${own.name.replace(/[&"<>]/g, '')}"`;
     let base: RunProps = {};
@@ -444,7 +461,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const lastSect = allSects[allSects.length - 1];
   const titleSect = allSects.length >= 2 && colsOf(allSects[0]!) === 1 && colsOf(lastSect!) > 1 &&
     allSects[0]!.parentElement?.localName === 'pPr' && wattr(kid(allSects[1]!, 'type'), 'val') !== 'continuous' ? allSects[0]! : null;
-  const gapOf = (s: Element) => { const g = wattr(kid(s, 'cols'), 'space'); return g ? Math.round(parseInt(g, 10) / 56.69) / 10 : 1.25; };
+  const gapOf = (s: Element) => { const g = wattr(kid(s, 'cols'), 'space'); return g ? Math.round(twipToCm(parseInt(g, 10)) * 1000) / 1000 : 1.25; };
   const marker = (s: Element) => `\u0001${colsOf(s)}:${gapOf(s)}\u0001`;
 
   /** Sekcje o innej liczbie kolumn niż reszta dokumentu stają się węzłami „columns”. */
@@ -458,7 +475,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       const cols = m ? Number(m[1]) : pageCols;
       if (!m && seg === '<p></p>' && out.endsWith('</div>')) continue; // pusty akapit dodany przy zapisie
       if (!seg.trim()) { out += seg; continue; }
-      out += cols !== pageCols ? `<div data-columns data-count="${Math.min(3, cols)}" data-gap="${m ? m[2] : 1.25}">${seg}</div>` : seg;
+      const differentGap = m && cols > 1 && lastSect && Math.abs(Number(m[2]) - gapOf(lastSect)) > 0.002;
+      out += cols !== pageCols || differentGap ? `<div data-columns data-count="${Math.min(3, cols)}" data-gap="${m ? m[2] : 1.25}">${seg}</div>` : seg;
     }
     return out;
   }
@@ -483,7 +501,10 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         if (before) inner = PB + inner;
         if (titleSect && titleSect.parentElement === kid(el, 'pPr')) {
           closeAll();
-          if (inner) out += `<p${ps}>${inner}</p>`;
+          if (inner) {
+            const tag = info.heading ? 'h' + info.heading : 'p';
+            out += `<${tag}${ps}${alignAttr(info.align)}${info.fmt}>${inner}</${tag}>`;
+          }
           out += '<div data-page-break data-title></div>';
           continue;
         }
@@ -540,6 +561,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
 
   async function tableHtml(tbl: Element): Promise<string> {
     interface Cell { el: Element; col: number; span: number; rowspan: number; header: boolean }
+    const grid = kids(kid(tbl, 'tblGrid') ?? tbl, 'gridCol').map(el => Number(wattr(el, 'w')) / 15);
     const rows: Cell[][] = [];
     const open = new Map<number, Cell>(); // kolumna -> komórka rozpoczynająca scalanie w pionie
     for (const tr of kids(tbl, 'tr')) {
@@ -572,7 +594,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         const fillV = wattr(kid(tcp, 'shd'), 'fill');
         const bdr = kid(tcp, 'tcBorders');
         const noBd = !!bdr && ['top', 'left', 'bottom', 'right'].every((k) => ['nil', 'none'].includes(wattr(kid(bdr, k), 'val') ?? ''));
-        const attrs = (c.span > 1 ? ` colspan="${c.span}"` : '') + (c.rowspan > 1 ? ` rowspan="${c.rowspan}"` : '')
+        const attrs = widthAttr(grid, c.col, c.span) + (c.span > 1 ? ` colspan="${c.span}"` : '') + (c.rowspan > 1 ? ` rowspan="${c.rowspan}"` : '')
           + (fillV && /^[0-9a-f]{6}$/i.test(fillV) && !(c.header && fillV.toUpperCase() === 'EEEEEE') ? ` data-bg="#${fillV.toLowerCase()}"` : '') + (noBd ? ' data-bd="none"' : '');
         let inner = await blocks(c.el);
         if (!inner) inner = '<p></p>';

@@ -81,13 +81,21 @@ def mode(name):
     overlay = "com.android.internal.systemui.navbar." + name
     adb("shell", "cmd", "overlay", "enable-exclusive", "--user", "0", "--category", overlay)
     assert eventually(lambda: re.search(r"\[x\]\s+" + re.escape(overlay), adb("shell", "cmd", "overlay", "list", "--user", "0"))), "Navigation overlay not enabled"
+    if name == "gestural":
+        assert eventually(lambda: adb("shell", "settings", "get", "secure", "navigation_mode") == "2"), "Gesture mode inactive"
     time.sleep(2)
 
 
-def gesture():
+def gesture(left=True):
     size = adb("shell", "wm", "size")
     w, h = map(int, re.findall(r"(\d+)x(\d+)", size)[-1])
-    adb("shell", "input", "swipe", "0", str(h//2), str(w//2), str(h//2), "500")
+    # Cross the edge touch slop before Android's long-press timeout on small AVDs.
+    start_x, end_x = (3, w*2//3) if left else (w-4, w//3)
+    adb("shell", "input", "touchscreen", "swipe", str(start_x), str(h//2),
+        str(end_x), str(h//2), "300")
+    time.sleep(2)
+    dump = adb("shell", "dumpsys", "activity", "service", "com.android.systemui/.SystemUIService", "EdgeBackGestureHandler")
+    print("\n".join(line for line in dump.splitlines() if "gesture" in line.lower() or "back" in line.lower())[-1400:], flush=True)
 
 
 def foreground():
@@ -103,6 +111,8 @@ def exit_checked(action):
         lines = adb("shell", "dumpsys", "activity", "activities").splitlines()
         current = [line for line in lines if "topResumedActivity" in line or "mResumedActivity" in line]
         return bool(current) and all(PKG not in line for line in current)
+    if action is gesture and foreground():
+        gesture(left=False)
     assert eventually(left), "Back did not leave Office"
 
 
@@ -133,7 +143,7 @@ def main(old, new):
     require(DOC)
     tap(require(DOC))
     require(EDIT, editable=True)
-    # The restored draft may itself be marked dirty: save again if prompted.
+    # One Back must reach the save prompt or launcher without an automatic keyboard.
     back()
     if eventually(lambda: find(DIALOG) is not None, 4):
         tap(require(SAVE))
@@ -146,6 +156,8 @@ def main(old, new):
     tap(require(DOC))
     require(EDIT, editable=True)
     gesture()
+    if find(EDIT, editable=True) is not None and find(DIALOG) is None:
+        gesture(left=False)
     if eventually(lambda: find(DIALOG) is not None, 5):
         tap(require(SAVE))
     require(DOC)

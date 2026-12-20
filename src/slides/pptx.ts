@@ -161,7 +161,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
         const grid = cw.map((f) => `<a:gridCol w="${emu(el.w * f)}"/>`).join('');
         const trs = el.cells.map((row, ri) => {
           const head = !!el.hdr && ri === 0;
-          return `<a:tr h="${emu(el.h / rows)}">` + row.map((t) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${t.split('\n').map((ln) => `<a:p><a:r><a:rPr lang="pl-PL" sz="${fs}"${head ? ' b="1"' : ''}>${fillXml(head ? '#ffffff' : '#222222')}</a:rPr><a:t>${esc(ln)}</a:t></a:r></a:p>`).join('')}</a:txBody><a:tcPr anchor="ctr">${bd('lnL')}${bd('lnR')}${bd('lnT')}${bd('lnB')}${fillXml(head ? el.fill ?? '#2b6cb0' : '#ffffff')}</a:tcPr></a:tc>`).join('') + '</a:tr>';
+          return `<a:tr h="${emu(el.h * (el.rowH?.[ri] ?? 1 / rows))}">` + row.map((t) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${t.split('\n').map((ln) => `<a:p><a:r><a:rPr lang="pl-PL" sz="${fs}"${head ? ' b="1"' : ''}>${fillXml(head ? '#ffffff' : '#222222')}</a:rPr><a:t>${esc(ln)}</a:t></a:r></a:p>`).join('')}</a:txBody><a:tcPr anchor="ctr">${bd('lnL')}${bd('lnR')}${bd('lnT')}${bd('lnB')}${fillXml(head ? el.fill ?? '#2b6cb0' : '#ffffff')}</a:tcPr></a:tc>`).join('') + '</a:tr>';
         }).join('');
         shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="Tabela ${id}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>` +
           `<p:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></p:xfrm>` +
@@ -197,7 +197,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
     if (slide.notes?.trim()) {
       const nn = ++notesCount;
       rels.push(`<Relationship Id="rIdN1" Type="${R}/notesSlide" Target="../notesSlides/notesSlide${nn}.xml"/>`);
-      zip.file(`ppt/notesSlides/notesSlide${nn}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:notes ${NSD}><p:cSld>${EMPTY_TREE}<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>${slide.notes.split('\n').map((l) => `<a:p><a:r><a:rPr lang="pl-PL" dirty="0"/><a:t>${esc(l)}</a:t></a:r></a:p>`).join('')}</p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>`);
+      zip.file(`ppt/notesSlides/notesSlide${nn}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:notes ${NSD}><p:cSld>${EMPTY_TREE}<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>${slide.notes.split(/\r\n?|\n/).map((l) => `<a:p><a:r><a:rPr lang="pl-PL" dirty="0"/><a:t>${esc(l)}</a:t></a:r></a:p>`).join('')}</p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>`);
       zip.file(`ppt/notesSlides/_rels/notesSlide${nn}.xml.rels`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/notesMaster" Target="../notesMasters/notesMaster1.xml"/><Relationship Id="rId2" Type="${R}/slide" Target="../slides/slide${si + 1}.xml"/></Relationships>`);
       notesIdx.push(nn);
     }
@@ -400,8 +400,13 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       for (const sp of Array.from(nd.getElementsByTagNameNS(P, 'sp'))) {
         const ph = sp.getElementsByTagNameNS(P, 'ph')[0];
         if (ph?.getAttribute('type') === 'body') {
-          const lines = Array.from(sp.getElementsByTagNameNS(A, 'p')).map((p) => Array.from(p.getElementsByTagNameNS(A, 't')).map((t) => t.textContent ?? '').join(''));
-          const txt = lines.join('\n').trim(); if (txt) slide.notes = txt;
+          const lines = Array.from(sp.getElementsByTagNameNS(A, 'p')).map(p =>
+            Array.from(p.getElementsByTagNameNS(A, '*')).map(node => {
+              if (node.localName === 'br') return '\n';
+              return node.localName === 't' ? node.textContent ?? '' : '';
+            }).join(''));
+          const txt = lines.join('\n');
+          if (txt.trim()) slide.notes = txt;
         }
       }
     }
@@ -522,9 +527,11 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const rowsT = kids(tbl, 'tr');
           const total = cols.reduce((a, b) => a + b, 0) || 1;
           const cells: string[][] = [];
+          const heights: number[] = [];
           let hgt = 0, firstFill: string | undefined, bodyFill = false, fs0 = 0, lineC: string | undefined;
           rowsT.forEach((tr, ri) => {
-            hgt += parseInt(tr.getAttribute('h') ?? '0', 10) / EMU * tf.sy;
+            heights.push(parseInt(tr.getAttribute('h') ?? '0', 10) / EMU * tf.sy);
+            hgt += heights[ri];
             const row: string[] = [];
             for (const tc of kids(tr, 'tc')) {
               const paras = parasOf(kid(tc, 'txBody'), 18, false, false);
@@ -540,7 +547,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           void bodyFill;
           if (!cells.length) continue;
           const hdr = tbl.getElementsByTagNameNS(A, 'tblPr')[0]?.getAttribute('firstRow') === '1';
-          els.push({ id: newId(), type: 'table', ...pos, h: hgt || pos.h, cells, colW: cols.map((c) => c / total), fs: fs0 || 18, hdr, fill: firstFill ?? '#2b6cb0', line: lineC ?? '#999999', lineW: 1 });
+          els.push({ id: newId(), type: 'table', ...pos, h: hgt || pos.h, cells, rowH: heights.every(h => h > 0) ? heights.map(h => h / hgt) : undefined, colW: cols.map((c) => c / total), fs: fs0 || 18, hdr, fill: firstFill ?? '#2b6cb0', line: lineC ?? '#999999', lineW: 1 });
           continue;
         }
         // sp

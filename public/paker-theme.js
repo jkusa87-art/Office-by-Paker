@@ -75,6 +75,7 @@
     mountLang();
     mountFav();
     mountSettings();
+    if (typeof ResizeObserver === 'function') new ResizeObserver(place).observe(bar);
     place(); window.addEventListener('resize', place); setTimeout(place, 300); setTimeout(place, 1500);
   }
 

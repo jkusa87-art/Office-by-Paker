@@ -5,10 +5,43 @@ import { toast } from '../ui';
 import { ask, askVision, loadAiSettings, type ImgIn } from '../ai/core';
 import { mdToHtml } from '../ai/core';
 import { DOC_TYPES, type WizCtx } from './doctemplates';
-import { nextField, fillFieldsDialog } from './formfields';
+import { appendTemplate, fillFieldsDialog, senderLine } from './formfields';
 import { listen, speak, stopListening, stopSpeaking, speechInSupported, pickBest, parseSpokenDate, norm, askUntilNext, splitNext, NEXT_INTRO } from '../speech';
 
 const TYPE_KEYS: Record<string, string> = { list: 'list', 'umowa-auto': 'samochod auto pojazd samochodu kupna sprzedazy', 'odwolanie-decyzja': 'odwolanie decyzja decyzji urzad administracyjna', 'odwolanie-sad': 'sad sadu pismo pozew sadowe', wypowiedzenie: 'wypowiedzenie umowy abonament', reklamacja: 'reklamacja reklamacje towar', pelnomocnictwo: 'pelnomocnictwo upowaznienie', podanie: 'podanie wniosek prosba', wezwanie: 'wezwanie zaplaty dlug naleznosc', 'umowa-najmu': 'najem najmu mieszkanie wynajem', 'umowa-zlecenie': 'zlecenie zlecenia', oswiadczenie: 'oswiadczenie', rezygnacja: 'praca pracy rezygnacja etat', inny: 'inny inne' };
+
+const contracts: Record<string, [string, string]> = {
+  'umowa-auto': ['Sprzedający', 'Kupujący'],
+  'umowa-najmu': ['Wynajmujący', 'Najemca'],
+  'umowa-zlecenie': ['Zleceniodawca', 'Zleceniobiorca'],
+};
+
+function contractDetails(c: WizCtx, type: string, pair: [string, string]) {
+  const car = type === 'umowa-auto';
+  const [name, ...address] = c.from ?? [];
+  const [otherName, ...otherAddress] = (c.to || '').split(';').map(part => part.trim());
+  const row = (a: string, b: string) => '<tr>' + [a, b].map(value =>
+    '<td><p>' + value.split('\n').map(esc).join('<br>') + '</p></td>').join('') + '</tr>';
+  const header = (a: string, b: string) => '<tr>' + [a, b].map(label => '<th><p><strong>' + esc(label) + '</strong></p></th>').join('') + '</tr>';
+  const nameLabel = car ? 'imię i nazwisko' : 'imię i nazwisko lub nazwa';
+  const identifier = type === 'umowa-zlecenie' ? 'NIP lub PESEL' : 'PESEL';
+  const parties = header(...pair) + row(name || f(nameLabel), otherName || f(nameLabel))
+    + row(address.join('\n') || f('adres'), otherAddress.filter(Boolean).join('\n') || f('adres'))
+    + row(identifier + ': ' + f(identifier), 'PESEL: ' + f('PESEL'))
+    + (car ? row('Dowód: ' + f('seria i numer'), 'Dowód: ' + f('seria i numer')) : '');
+  const vehicle = car ? '<p data-keep-next="1"><strong>Dane pojazdu</strong></p><table>'
+    + row('Marka i model', f('marka') + ' ' + f('model'))
+    + row('Rok produkcji', f('rok')) + row('Numer rejestracyjny', f('numer rejestracyjny'))
+    + row('VIN', f('VIN')) + row('Przebieg', f('przebieg w km') + ' km') + '</table>' : '';
+  return '<p data-keep-next="1">Data zawarcia umowy: ' + esc(c.date) + ' · Miejscowość: ' + esc(c.place || f('miejscowość'))
+    + '</p><table>' + parties + '</table>' + vehicle;
+}
+
+function signatureTable(pair: [string, string]) {
+  return '<table><tr>' + pair.map(label =>
+    '<td><p></p><p style="text-align:center">………………………………</p><p style="text-align:center">' + esc(label) + '</p></td>'
+  ).join('') + '</tr></table>';
+}
 
 const todayPl = (d = new Date()) => d.toLocaleDateString('pl-PL', { day: 'numeric', month: 'long', year: 'numeric' }) + ' r.';
 const f = (s: string) => `[wpisz: ${s}]`;
@@ -43,43 +76,67 @@ export function openWizard(root: HTMLElement, editor: Editor) {
   root.appendChild(bg);
   const g = <T extends HTMLElement>(id: string) => bg.querySelector<T>('#' + id)!;
   const btn = (x: string) => bg.querySelector<HTMLButtonElement>(`[data-x=${x}]`)!;
+  const roles = () => contracts[g<HTMLSelectElement>('w-type').value];
+  const toLabel = g('w-to').previousElementSibling!;
+  const fromLabel = g('w-from').previousElementSibling!;
+  const initialLabels = [fromLabel.innerHTML, toLabel.innerHTML];
+  function updateLabels() {
+    const pair = roles();
+    if (pair) {
+      fromLabel.textContent = pair[0] + ' — imię i nazwisko lub nazwa, adres w kolejnej linii';
+      toLabel.textContent = pair[1] + ' — dane drugiej strony umowy';
+    } else {
+      fromLabel.innerHTML = initialLabels[0];
+      toLabel.innerHTML = initialLabels[1];
+    }
+  }
+  g('w-type').addEventListener('change', updateLabels);
   let step = 1; const N = 4;
   const show = () => {
     bg.querySelectorAll<HTMLElement>('section').forEach((s) => { s.hidden = Number(s.dataset.s) !== step; });
     bg.querySelector('.wiz-step')!.textContent = `(krok ${step} z ${N})`;
     btn('back').hidden = step === 1; btn('next').hidden = step === N; btn('tpl').hidden = btn('ai').hidden = step !== N;
-    if (step === N) bg.querySelector('.wiz-sum')!.textContent = `${DOC_TYPES.find((t) => t.id === g<HTMLSelectElement>('w-type').value)!.label}${g<HTMLInputElement>('w-to').value ? ' — do: ' + g<HTMLInputElement>('w-to').value : ''}.`;
+    if (step === N && roles()) {
+      const c = ctx();
+      bg.querySelector('.wiz-sum')!.textContent = [g<HTMLSelectElement>('w-type').selectedOptions[0].text, roles()[0] + ': ' + (c.from?.join(', ') || 'do uzupełnienia'), roles()[1] + ': ' + (c.to || 'do uzupełnienia'), c.place, c.date].filter(Boolean).join(' · ');
+    } else if (step === N) bg.querySelector('.wiz-sum')!.textContent = `${DOC_TYPES.find((t) => t.id === g<HTMLSelectElement>('w-type').value)!.label}${g<HTMLInputElement>('w-to').value ? ' — do: ' + g<HTMLInputElement>('w-to').value : ''}.`;
   };
-  const close = () => { bg.remove(); editor.commands.focus(); };
+  const close = () => { stopVoice(); editor.off('destroy', close); bg.remove(); if (!editor.isDestroyed) editor.commands.focus(); };
+  editor.once('destroy', close);
   btn('cancel').addEventListener('click', close);
-  btn('next').addEventListener('click', () => { step = Math.min(N, step + 1); show(); });
-  btn('back').addEventListener('click', () => { step = Math.max(1, step - 1); show(); });
+  btn('next').addEventListener('click', () => { stopVoice(); step = Math.min(N, step + 1); show(); });
+  btn('back').addEventListener('click', () => { stopVoice(); step = Math.max(1, step - 1); show(); });
   g<HTMLSelectElement>('w-date').addEventListener('change', () => { g('w-dpick').hidden = g<HTMLSelectElement>('w-date').value !== 'pick'; });
   bg.addEventListener('submit', (e) => e.preventDefault());
 
   const ctx = (): WizCtx => {
     const dsel = g<HTMLSelectElement>('w-date').value, dp = g<HTMLInputElement>('w-dpick').value;
     const date = dsel === 'today' ? todayPl() : dsel === 'pick' && dp ? todayPl(new Date(dp + 'T12:00:00')) : f('data');
-    return { to: g<HTMLInputElement>('w-to').value.trim(), topic: g<HTMLTextAreaElement>('w-topic').value, formal: g<HTMLSelectElement>('w-tone').value === 'f', place: g<HTMLInputElement>('w-place').value.trim(), date };
+    return { from: lines(g<HTMLTextAreaElement>('w-from').value), to: g<HTMLInputElement>('w-to').value.trim(), topic: g<HTMLTextAreaElement>('w-topic').value, formal: g<HTMLSelectElement>('w-tone').value === 'f', place: g<HTMLInputElement>('w-place').value.trim(), date };
   };
   const wrapP = (t: string, align?: string) => `<p${align ? ` style="text-align:${align}"` : ''}>${esc(t)}</p>`;
-  function assemble(c: WizCtx, bodyMd: string, type: string): string {
-    const isContract = type === 'umowa-auto';
-    const from = lines(g<HTMLTextAreaElement>('w-from').value);
+  function assemble(c: WizCtx, bodyMd: string, type: string, template = false): string {
+    const pair = contracts[type];
+    const isContract = template && !!pair;
+    const from = c.from ?? [];
     const fromBlock = isContract ? '' : (from.length ? from : [f('imię i nazwisko'), f('adres'), f('telefon / e-mail')]).map((x) => wrapP(x)).join('');
     const placeDate = isContract ? '' : wrapP(`${c.place || f('miejscowość')}, ${c.date}`, 'right');
     const to = !isContract && c.to ? [c.to, ...(c.formal ? [f('adres adresata')] : [])].map((x) => wrapP(x, 'right')).join('') : '';
     let body = mdToHtml(bodyMd).replace(/<h[123]>(.*?)<\/h[123]>/, '<h2 style="text-align:center">$1</h2>');
+    if (isContract) body = body.replace('</h2>', () => '</h2>' + contractDetails(c, type, pair));
     const att = g<HTMLInputElement>('w-att').value.split(',').map((x) => x.trim()).filter(Boolean);
     const attHtml = att.length ? `<p><strong>Załączniki:</strong></p><ol>${att.map((a) => `<li><p>${esc(a)}</p></li>`).join('')}</ol>` : '';
-    const sign = isContract ? '<p></p><p>……………………………………&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;……………………………………</p><p>Sprzedający&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Kupujący</p>' : wrapP(f('podpis (imię i nazwisko)'), 'right');
+    const sign = pair ? signatureTable(pair) : wrapP(f('podpis (imię i nazwisko)'), 'right');
     return fromBlock + placeDate + to + body + sign + attHtml;
   }
+  let dictateRemaining = false;
   function insert(html: string) {
-    if (editor.isEmpty) editor.commands.setContent(html); else editor.chain().focus('end').insertContent(html).run();
+    if (!bg.isConnected || editor.isDestroyed) return;
+    const hits = appendTemplate(editor, html);
+    if (!hits) { toast(root, 'Nie udało się wstawić dokumentu.'); return; }
     close();
-    const n = nextField(editor);
-    if (n) { toast(root, `Dokument gotowy. Do uzupełnienia: ${n} pól.`); fillFieldsDialog(root, editor, toast); } else toast(root, 'Dokument gotowy.');
+    const n = hits.length;
+    if (n) { toast(root, `Dokument gotowy. Do uzupełnienia: ${n} pól.`); fillFieldsDialog(root, editor, toast, dictateRemaining, hits); } else toast(root, 'Dokument gotowy.');
   }
   let pic: ImgIn | null = null;
   g<HTMLInputElement>('w-img').addEventListener('change', async () => {
@@ -94,10 +151,12 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     st.textContent = `Dołączono: ${file.name}. Użyj „Generuj z AI” — szablon nie odczyta zdjęcia.`;
   });
   btn('tpl').addEventListener('click', () => {
+    stopVoice();
     const type = g<HTMLSelectElement>('w-type').value; const c = ctx();
-    insert(assemble(c, DOC_TYPES.find((t) => t.id === type)!.body(c), type));
+    insert(assemble(c, DOC_TYPES.find((t) => t.id === type)!.body(c), type, true));
   });
   btn('ai').addEventListener('click', async () => {
+    stopVoice();
     const type = g<HTMLSelectElement>('w-type').value; const c = ctx(); const dt = DOC_TYPES.find((t) => t.id === type)!;
     const s = loadAiSettings();
     if (!s.consent || (!s.key && s.provider !== 'openai')) { toast(root, 'Najpierw skonfiguruj Asystenta AI (przycisk ✨ Asystent → ⚙) albo użyj „Z szablonu”.'); return; }
@@ -117,12 +176,50 @@ export function openWizard(root: HTMLElement, editor: Editor) {
   const vstat = bg.querySelector<HTMLElement>('.wiz-vstat')!;
   const setSel = (id: string, v: string) => { const el = g<HTMLSelectElement>(id); el.value = v; el.dispatchEvent(new Event('change')); };
   const typeOpts = DOC_TYPES.map((t) => ({ value: t.id, keys: t.label + ' ' + (TYPE_KEYS[t.id] ?? '') }));
+  function spokenType(text: string) {
+    const n = norm(text);
+    // Rozpoznaj cel pisma przed jego przedmiotem, np. reklamację wynajmu auta.
+    const intent = /\b(reklamacj\w*|reklamowac|zareklamowac|pelnomocnictw\w*|upowazni(?:c|enie)|wezw(?:ac|anie) do zaplaty|oswiadczeni[ae]|wypowiedziec|wypowiedzenie|rozwiazac umowe|zrezygnowac)\b/.exec(n)?.[0];
+    if (intent) {
+      if (/^(za)?reklam/.test(intent)) return 'reklamacja';
+      if (/^(pelnomoc|upowazni)/.test(intent)) return 'pelnomocnictwo';
+      if (intent.startsWith('wezw')) return 'wezwanie';
+      if (intent.startsWith('oswiadczen')) return 'oswiadczenie';
+      return /\bprac(e|y|a)\b/.test(n) ? 'rezygnacja' : 'wypowiedzenie';
+    }
+    // Wypowiedzenie ma pierwszeństwo przed rodzajem wypowiadanej umowy.
+    if (n === 'rezygnacja') return 'rezygnacja';
+    if (/\b(wypowiedze|wypowiedzi|rezygn)/.test(n)) return /\bprac(e|y|a)\b/.test(n) ? 'rezygnacja' : 'wypowiedzenie';
+    if (/\b(odwol|pozew|sprzeciw)/.test(n)) {
+      if (/\bsad(u|ow\w*)?\b/.test(n)) return 'odwolanie-sad';
+      if (/\b(decyz|administr|urz)/.test(n)) return 'odwolanie-decyzja';
+    }
+    const vehicle = /\b(aut[ao]|pojazd\w*|samoch[oó]d\w*)\b/.test(n);
+    const rental = /\b(najem|najmu|wynaj\w*)\b/.test(n);
+    if (vehicle && rental) return null; // Szablon najmu dotyczy lokalu.
+    if (vehicle && /\b(kupic|kupuje|sprzedac|sprzedaje)\b/.test(n)) return 'umowa-auto';
+    if (rental && /\b(mieszkan\w*|lokal\w*|dom|domu)\b/.test(n)) return 'umowa-najmu';
+    if (/\bumow[aye]\b/.test(n)) {
+      if (/\b(najm|wynaj|mieszkan)/.test(n)) return 'umowa-najmu';
+      if (/\bzlecen/.test(n)) return 'umowa-zlecenie';
+      if (/\b(aut[ao]|pojazd|samoch)/.test(n)) return 'umowa-auto';
+      return null;
+    }
+    return pickBest(text, typeOpts);
+  }
   const SKIP = /^(pomin|pomijam|nie|brak|dalej|nic|nie wiem|nie ma)$/;
   /** Wstawia wypowiedź do pola o podanym id. Zwraca true, gdy coś wpisano. */
-  function applySpoken(id: string, said: string): boolean {
-    const t = said.trim(); if (!t) return false;
-    if (id === 'w-type') { const v = pickBest(t, typeOpts); if (!v) return false; setSel('w-type', v); return true; }
-    if (id === 'w-tone') { const n = norm(t); setSel('w-tone', /nieformal|swobod|luzn|zwyk|prywat/.test(n) ? 'n' : 'f'); return true; }
+  function applySpoken(id: string, said: string, replace = false): boolean {
+    let t = said.trim(); if (!t) return false;
+    if (id === 'w-place') {
+      t = t.replace(/^(?:miejscowość|miejscowosc|miasto)\s*[:,-]?\s+/i, '').trim();
+      if (!/^[\p{L}][\p{L} .’'-]*$/u.test(t) || /\.\.+|[.!?]\s+[a-z]/.test(t) || t.split(/\s+/).length > 6) return false;
+    }
+    if (roles() && (id === 'w-to' || id === 'w-from')) {
+      if (/^(to wszystkie|nie rozumiem|czy mozesz|prosze powtorzyc|dziekuje za uwage|wloz to)\b/.test(norm(t))) return false;
+    }
+    if (id === 'w-type') { const v = spokenType(t); if (!v) return false; setSel('w-type', v); return true; }
+    if (id === 'w-tone') { const n = norm(t); if (!/formal|swobod|luzn|zwyk|prywat|urzed|oficjal/.test(n)) return false; setSel('w-tone', /nieformal|swobod|luzn|zwyk|prywat/.test(n) ? 'n' : 'f'); return true; }
     if (id === 'w-date') {
       const n = norm(t);
       if (/dzis|obecn/.test(n)) { setSel('w-date', 'today'); return true; }
@@ -131,60 +228,172 @@ export function openWizard(root: HTMLElement, editor: Editor) {
       setSel('w-date', 'pick'); g<HTMLInputElement>('w-dpick').value = d; return true;
     }
     const el = g<HTMLInputElement & HTMLTextAreaElement>(id);
+    const marks: Record<string, string> = { przecinek: ', ' };
+    if (el.tagName === 'TEXTAREA') Object.assign(marks, { 'nowa linia': '\n', 'nowy akapit': '\n' });
+    if (id === 'w-to' && roles()) Object.assign(marks, { 'nowa linia': '; ', 'nowy akapit': '; ' });
+    if (id === 'w-topic') Object.assign(marks, { kropka: '. ', 'znak zapytania': '? ', wykrzyknik: '! ', dwukropek: ': ' });
+    t = t.replace(/(^|\s)(przecinek|nowa linia|nowy akapit|kropka|znak zapytania|wykrzyknik|dwukropek)(?=\s|$)/gi,
+      (match, _, word: string) => marks[word.toLowerCase()] ?? match).replace(/ +\n *|\n +/g, '\n').replace(/ {2,}/g, ' ').trim();
+    if (id === 'w-from') t = t.split('\n').map(senderLine).join('\n');
     const cap = t.charAt(0).toUpperCase() + t.slice(1);
-    el.value = el.tagName === 'TEXTAREA' && el.value.trim() ? el.value.trimEnd() + (id === 'w-from' ? '\n' : ' ') + t : (id === 'w-topic' ? cap : t.replace(/[.!?]$/, ''));
+    el.value = !replace && el.tagName === 'TEXTAREA' && el.value.trim() ? el.value.trimEnd() + (id === 'w-from' ? '\n' : ' ') + t : (id === 'w-topic' ? cap : t.replace(/[.!?]$/, ''));
     return true;
   }
   async function micFor(id: string, b: HTMLButtonElement) {
-    if (b.classList.contains('rec')) { stopListening(); return; }
-    b.classList.add('rec'); b.textContent = '⏺';
-    try { const said = await listen(); if (said) { if (!applySpoken(id, splitNext(said).text || said)) toast(root, `Nie rozpoznałem: „${said}”. Wybierz z listy lub spróbuj jeszcze raz.`); } else toast(root, 'Nic nie usłyszałem.'); }
-    catch (e) { toast(root, (e as Error).message); }
-    b.classList.remove('rec'); b.textContent = '🎤';
+    if (mic === b) { stopVoice(); return; }
+    stopVoice();
+    const token = session;
+    mic = b; b.classList.add('rec'); b.textContent = '⏺';
+    try {
+      const said = await listen();
+      if (token !== session) return;
+      const answer = splitNext(said).text;
+      if (!said) toast(root, 'Nic nie usłyszałem.');
+      else if (answer && !SKIP.test(norm(answer))) {
+        if (applySpoken(id, answer)) drafts.delete(flow.findIndex(item => item.id === id));
+        else toast(root, 'Nie rozpoznano odpowiedzi. Spróbuj ponownie.');
+      }
+    } catch (e) { if (token === session) toast(root, (e as Error).message); }
+    finally { if (token === session) stopVoice(); }
   }
-  for (const id of ['w-type', 'w-to', 'w-tone', 'w-place', 'w-date', 'w-from', 'w-topic', 'w-att']) {
+  const flow: { step: number; id: string; q: string }[] = [
+    { step: 1, id: 'w-type', q: 'Jaki dokument chcesz przygotować? Na przykład umowa kupna-sprzedaży samochodu, odwołanie, reklamacja albo list.' },
+    { step: 1, id: 'w-to', q: 'Do kogo ma być skierowany dokument?' },
+    { step: 1, id: 'w-tone', q: 'Czy pismo ma być formalne, czy swobodne?' },
+    { step: 2, id: 'w-place', q: 'Z jakiej miejscowości piszesz?' },
+    { step: 2, id: 'w-date', q: 'Jaką datę wpisać? Powiedz: dzisiejsza, bez daty, albo na przykład: 20 grudnia.' },
+    { step: 2, id: 'w-from', q: 'Podaj swoje imię, nazwisko i adres i powiedz: dalej. Albo powiedz samo: dalej, aby pominąć.' },
+    { step: 3, id: 'w-topic', q: 'Opisz własnymi słowami, czego ma dotyczyć dokument. Mów, ile potrzebujesz, a na koniec powiedz: dalej.' },
+    { step: 3, id: 'w-att', q: 'Jakie będą załączniki? Wymień je, albo powiedz samo: dalej, jeśli ich nie ma.' },
+  ];
+  for (const { id } of flow) {
     const el = g(id); const w = document.createElement('div'); w.className = 'wiz-f'; el.parentElement!.insertBefore(w, el); w.appendChild(el);
     const mb = document.createElement('button'); mb.type = 'button'; mb.className = 'wiz-mic'; mb.textContent = '🎤'; mb.title = 'Powiedz zamiast pisać';
     if (!speechInSupported()) { mb.disabled = true; mb.title = 'Rozpoznawanie mowy niedostępne w tej przeglądarce'; }
     mb.addEventListener('click', () => void micFor(id, mb)); w.appendChild(mb);
   }
-  let voiceOn = false;
-  const stopVoice = () => { voiceOn = false; stopListening(); stopSpeaking(); vstat.textContent = ''; btn('voice').textContent = '🎙 Kreator głosowy'; };
-  const ask1 = (q: string) => askUntilNext(q, { alive: () => voiceOn, status: (t) => { vstat.textContent = t; } });
+  let session = 0, voiceOn = false;
+  let mic: HTMLButtonElement | null = null;
+  function stopVoice() {
+    session++;
+    if (voiceOn || mic) stopListening();
+    if (voiceOn) stopSpeaking();
+    if (mic) { mic.classList.remove('rec'); mic.textContent = '🎤'; mic = null; }
+    voiceOn = false; vstat.textContent = ''; btn('voice').textContent = '🎙 Kreator głosowy';
+  }
+  let i = 0, resume = -1;
+  const drafts = new Map<number, string[]>();
+  bg.addEventListener('input', event => {
+    const id = (event.target as HTMLElement).id;
+    const field = flow.findIndex(item => item.id === (id === 'w-dpick' ? 'w-date' : id));
+    if (field < 0) return;
+    stopVoice();
+    drafts.delete(field);
+  });
+  const fields: Record<string, string> = {
+    typ: 'w-type', adresata: 'w-to', styl: 'w-tone', miejscowosc: 'w-place',
+    date: 'w-date', nadawce: 'w-from', tresc: 'w-topic', temat: 'w-topic', zalaczniki: 'w-att',
+  };
   btn('voice').addEventListener('click', async () => {
     if (voiceOn) { stopVoice(); return; }
     if (!speechInSupported()) { toast(root, 'Ta przeglądarka nie obsługuje rozpoznawania mowy. Użyj Chrome lub Edge albo wypełnij pola ręcznie.'); return; }
+    stopVoice();
+    const token = session;
+    const alive = () => token === session && bg.isConnected && !editor.isDestroyed;
     voiceOn = true; btn('voice').textContent = '⏹ Zatrzymaj';
     try {
-      const flow: { step: number; id: string; q: string }[] = [
-        { step: 1, id: 'w-type', q: 'Jaki dokument chcesz przygotować? Na przykład umowa kupna-sprzedaży samochodu, odwołanie, reklamacja albo list.' },
-        { step: 1, id: 'w-to', q: 'Do kogo ma być skierowany dokument?' },
-        { step: 1, id: 'w-tone', q: 'Czy pismo ma być formalne, czy swobodne?' },
-        { step: 2, id: 'w-place', q: 'Z jakiej miejscowości piszesz?' },
-        { step: 2, id: 'w-date', q: 'Jaką datę wpisać? Powiedz: dzisiejsza, bez daty, albo na przykład: 20 grudnia.' },
-        { step: 2, id: 'w-from', q: 'Podaj swoje imię, nazwisko i adres i powiedz: dalej. Albo powiedz samo: dalej, aby pominąć.' },
-        { step: 3, id: 'w-topic', q: 'Opisz własnymi słowami, czego ma dotyczyć dokument. Mów, ile potrzebujesz, a na koniec powiedz: dalej.' },
-        { step: 3, id: 'w-att', q: 'Jakie będą załączniki? Wymień je, albo powiedz samo: dalej, jeśli ich nie ma.' },
-      ];
-      await speak(NEXT_INTRO);
-      for (const it of flow) {
-        if (!voiceOn) return;
-        step = it.step; show();
-        // przerwa w mówieniu: w adresie to nowa linia, w załącznikach kolejna pozycja
-        const sep = it.id === 'w-from' ? '\n' : it.id === 'w-att' ? ', ' : ' ';
-        const apply = async (q: string) => { const said = (await ask1(q)).join(sep); if (!voiceOn || !said || (SKIP.test(norm(said)) && it.id !== 'w-date')) return true; return applySpoken(it.id, said); };
-        if (!await apply(it.q) && voiceOn) await apply('Nie zrozumiałem. Powiedz jeszcze raz.');
+      if (i === 0 && !drafts.size) await speak(NEXT_INTRO + ' Możesz też powiedzieć wstecz, powtórz pytanie, popraw adresata na Jan Kowalski, cofnij fragment lub zatrzymaj. Na końcu możesz powiedzieć odczytaj dane.');
+
+      while (alive()) {
+        const it = flow[i];
+        step = it ? it.step : N; show();
+        const draft = drafts.get(i) ?? [];
+        drafts.set(i, draft);
+        let command = '', correction = '';
+        let paused = false;
+        const pair = roles();
+        const question = pair && it?.id === 'w-to' ? pair[1] + '. Podaj imię i nazwisko lub nazwę. Przed adresem powiedz nowa linia. Na końcu powiedz dalej.'
+          : pair && it?.id === 'w-from' ? pair[0] + '. Podaj imię i nazwisko lub nazwę. Powiedz nowa linia, podaj adres i powiedz dalej.'
+          : it ? it.q : 'Powiedz utwórz z szablonu, utwórz z szablonu i wypełnij pola, generuj z AI, popraw i nazwę pola lub zatrzymaj, aby sprawdzić dane.';
+        const review = !it && pair ? bg.querySelector('.wiz-sum')!.textContent + '. Sprawdź dane. Możesz powiedzieć popraw adresata, nadawcę lub miejscowość. ' : '';
+        const parts = await askUntilNext(review + question, {
+          alive, draft, onSilence: () => { paused = true; }, status: t => { if (alive()) vstat.textContent = t; },
+          interrupt: said => {
+            const raw = splitNext(said).text;
+            const change = /^(?:popraw|zmień|zmien)\s+(\S+?)[:,]?\s+na\s+(.+)$/i.exec(raw);
+            const n = change ? 'popraw ' + norm(change[1]) : norm(raw);
+            if (change) correction = change[2];
+            if (!it || /^(cofnij fragment|odczytaj dane|odczytaj odpowiedz|wstecz|powtorz( pytanie)?|pomin|zatrzymaj|anuluj)$/.test(n) ||
+                (n.startsWith('popraw ') && Object.prototype.hasOwnProperty.call(fields, n.slice(7)))) {
+              command = n; return true;
+            }
+            return false;
+          },
+        });
+        if (!alive()) return;
+        if (paused || command === 'zatrzymaj') {
+          stopVoice();
+          vstat.textContent = 'Wstrzymano. Kliknij „Kreator głosowy”, aby kontynuować.';
+          return;
+        }
+        if (command === 'anuluj') { drafts.clear(); i = 0; resume = -1; return; }
+        if (command === 'cofnij fragment') {
+          await speak(draft.pop() ? 'Usunięto ostatni fragment.' : 'Nie ma fragmentów do usunięcia.');
+          continue;
+        }
+        if (command === 'odczytaj odpowiedz') {
+          await speak(draft.join(' ') || 'Brak bieżącej odpowiedzi.');
+          continue;
+        }
+        if (command === 'odczytaj dane') {
+          const c = ctx();
+          const summary = [
+            g<HTMLSelectElement>('w-type').selectedOptions[0].text,
+            (pair?.[1] ?? 'Adresat') + ': ' + (c.to || 'brak'), c.formal ? 'Styl formalny' : 'Styl swobodny',
+            'Miejscowość: ' + (c.place || 'brak'), 'Data: ' + c.date,
+            (pair?.[0] ?? 'Nadawca') + ': ' + (g<HTMLTextAreaElement>('w-from').value || 'brak'),
+            'Treść: ' + (c.topic || 'brak'), 'Załączniki: ' + (g<HTMLInputElement>('w-att').value || 'brak'),
+          ];
+          for (const line of summary) { if (!alive()) return; await speak(line); }
+          continue;
+        }
+        if (command === 'wstecz') { i = Math.max(0, i - 1); resume = -1; continue; }
+        if (command.startsWith('powtorz')) continue;
+        if (command.startsWith('popraw ')) {
+          const index = flow.findIndex(item => item.id === fields[command.slice(7)]);
+          if (index >= 0 && correction) {
+            if (applySpoken(flow[index].id, correction, true)) {
+              drafts.delete(index);
+              await speak('Zmieniono pole.');
+              if (index === i) { i = resume >= 0 ? resume : i + 1; resume = -1; }
+            } else await speak('Nie rozpoznano poprawki. Zachowano poprzednią wartość.');
+            continue;
+          }
+          if (index >= 0) { if (resume < 0 && index < i) resume = i; i = index; continue; }
+        }
+        if (!it) {
+          if (/^(utworz |generuj )?z szablonu( i wypelnij pola)?$/.test(command)) {
+            dictateRemaining = command.endsWith(' i wypelnij pola');
+            btn('tpl').click();
+          }
+          else if (/^generuj z (ai|a i|ej aj)$/.test(command)) btn('ai').click();
+          else if (command) { await speak('Nie rozpoznano polecenia.'); continue; }
+          return;
+        }
+        drafts.delete(i);
+        const answer = command === 'pomin' ? '' : parts.join(it.id === 'w-from' ? '\n' : it.id === 'w-att' ? ', ' : ' ');
+        if (answer && !SKIP.test(norm(answer)) && !applySpoken(it.id, answer, true)) {
+          await speak(it.id === 'w-place' ? 'Powiedz samą nazwę miejscowości lub pomiń.' : it.id === 'w-type' && /\bumow[aye]\b/.test(norm(answer))
+            ? 'Jaka to umowa? Powiedz umowa najmu, umowa zlecenia, umowa sprzedaży samochodu lub inny dokument.'
+            : 'Nie rozpoznano odpowiedzi. Spróbuj ponownie lub powiedz pomiń.');
+          continue;
+        }
+        i = resume >= 0 ? resume : i + 1;
+        resume = -1;
       }
-      if (!voiceOn) return;
-      step = N; show(); stopVoice();
-      const s = loadAiSettings(); const useAi = s.consent && (s.key || s.provider === 'openai');
-      await speak(useAi ? 'Dziękuję. Generuję dokument.' : 'Dziękuję. Generuję dokument z szablonu.');
-      btn(useAi ? 'ai' : 'tpl').click();
-    } catch (e) { toast(root, (e as Error).message); stopVoice(); }
+    } catch (e) { if (alive()) toast(root, (e as Error).message); }
+    finally { if (alive()) stopVoice(); }
   });
-  const baseClose = close;
-  bg.querySelector('[data-x=cancel]')!.addEventListener('click', stopVoice);
-  void baseClose;
   show();
   g('w-type').focus();
 }

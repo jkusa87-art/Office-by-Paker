@@ -40,15 +40,10 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     if (!n) { n = `${prefix}${kind}${map.size + 1}`; map.set(k, n); auto.push(xml(n)); }
     return n;
   };
-  const spaces = (t: string) => {
-    let out = '', run = 0;
-    for (const ch of t) {
-      if (ch === ' ') { run++; continue; }
-      if (run) { out += run === 1 ? ' ' : ` <text:s text:c="${run - 1}"/>`; run = 0; }
-      out += ch === '\n' ? '<text:line-break/>' : ch === '\t' ? '<text:tab/>' : esc(ch);
-    }
-    return out + (run ? (run === 1 ? ' ' : ` <text:s text:c="${run - 1}"/>`) : '');
-  };
+  const spaces = (t: string) => esc(t.replace(/\r\n?/g, '\n'))
+    .replace(/^ +| +$| {2,}/gm, run => `<text:s text:c="${run.length}"/>`)
+    .replace(/\n/g, '<text:line-break/>').replace(/\t/g, '<text:tab/>');
+  const paragraphs = (text: string) => text.split(/\r\n?|\n/).map(line => `<text:p>${spaces(line)}</text:p>`).join('');
   const parasXml = (paras?: Para[]): string => (paras ?? []).map((p) => {
     const al = p.align === 'center' ? 'center' : p.align === 'right' ? 'end' : p.align === 'justify' ? 'justify' : 'start';
     const ps = reg(paraStyles, 'P', al, (n) => `<style:style style:name="${n}" style:family="paragraph"><style:paragraph-properties fo:text-align="${al}"/></style:style>`);
@@ -87,13 +82,14 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         const fs = el.fs ?? 18;
         const tk = (kind: string, bg: string, fg: string, bold: boolean) => reg(gStyles, 'tc', kind + bg + fg + bold + el.line + fs, (n) => `<style:style style:name="${n}" style:family="table-cell"><style:table-cell-properties fo:background-color="${bg}" fo:border="${el.lineW ?? 1}pt solid ${el.line ?? '#999999'}" style:vertical-align="middle" fo:padding="0.15cm"/><style:text-properties fo:font-size="${fs}pt" fo:color="${fg}"${bold ? ' fo:font-weight="bold"' : ''}/></style:style>`);
         const colSt = cw.map((f, i) => reg(gStyles, 'tcol', `${i}:${f}:${el.w}`, (n) => `<style:style style:name="${n}" style:family="table-column"><style:table-column-properties style:column-width="${cm(el.w * f)}"/></style:style>`));
-        const rowSt = reg(gStyles, 'trow', String(el.h / rows), (n) => `<style:style style:name="${n}" style:family="table-row"><style:table-row-properties style:row-height="${cm(el.h / rows)}"/></style:style>`);
         const body = el.cells.map((row, ri) => {
+          const height = el.h * (el.rowH?.[ri] ?? 1 / rows);
+          const rowSt = reg(gStyles, 'trow', String(height), (n) => `<style:style style:name="${n}" style:family="table-row"><style:table-row-properties style:row-height="${cm(height)}"/></style:style>`);
           const head = !!el.hdr && ri === 0;
           const st = tk('c', head ? el.fill ?? '#2b6cb0' : '#ffffff', head ? '#ffffff' : '#222222', head);
-          return `<table:table-row table:style-name="${rowSt}">` + row.map((t) => `<table:table-cell table:style-name="${st}" office:value-type="string">${t.split('\n').map((ln) => `<text:p>${esc(ln)}</text:p>`).join('')}</table:table-cell>`).join('') + '</table:table-row>';
+          return `<table:table-row table:style-name="${rowSt}">` + row.map((t) => `<table:table-cell table:style-name="${st}" office:value-type="string">${paragraphs(t)}</table:table-cell>`).join('') + '</table:table-row>';
         }).join('');
-        return `<draw:frame ${pos}><table:table table:name="Tabela${z}">${colSt.map((c) => `<table:table-column table:style-name="${c}"/>`).join('')}${body}</table:table></draw:frame>`;
+        return `<draw:frame ${pos}><table:table table:name="Tabela${z}" table:use-first-row-styles="${!!el.hdr}">${colSt.map((c) => `<table:table-column table:style-name="${c}"/>`).join('')}${body}</table:table></draw:frame>`;
       }
       if (isLine(el.type)) {
         const ls = reg(gStyles, 'gr', 'ln' + el.type + el.line + el.lineW, (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="solid" svg:stroke-color="${hexc(el.line ?? '#333333')}" svg:stroke-width="${cm(el.lineW ?? 3)}"${el.type === 'arrow' ? ' draw:marker-end="Arrow" draw:marker-end-width="0.35cm" draw:marker-end-center="false"' : ''}/></style:style>`);
@@ -114,11 +110,11 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     return pk === '|' ? '' : ` draw:style-name="${reg(pageStyles, 'dp', pk, (n) => `<style:style style:name="${n}" style:family="drawing-page"><style:drawing-page-properties${bg ? ` draw:background-size="border" draw:fill="solid" draw:fill-color="${hexc(bg)}"` : ''}${transition ? ` presentation:transition-type="manual" presentation:transition-speed="medium" ${TR[transition]}` : ''}${hide ? ' presentation:background-objects-visible="false"' : ''}/></style:style>`)}"`;
   };
   const bullets = Array.from({ length: 10 }, (_, i) => `<text:list-level-style-bullet text:level="${i + 1}" text:bullet-char="•" text:bullet-relative-size="100%"><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="${(0.9 * (i + 1)).toFixed(2)}cm" fo:text-indent="-0.6cm" fo:margin-left="${(0.9 * (i + 1)).toFixed(2)}cm"/></style:list-level-properties><style:text-properties fo:font-family="Arial"/></text:list-level-style-bullet>`).join('');
-  return { elsXml, pageStyle, spaces, auto: () => `${auto.join('')}<text:list-style style:name="${prefix}L1">${bullets}</text:list-style>` };
+  return { elsXml, pageStyle, paragraphs, auto: () => `${auto.join('')}<text:list-style style:name="${prefix}L1">${bullets}</text:list-style>` };
   };
 
   const main = renderer(''), mst = renderer('M');
-  const { spaces } = main;
+  const { paragraphs } = main;
   const masterXml = mst.elsXml(deck.master?.els ?? []);
   const masterStyle = mst.pageStyle(deck.master?.bg);
   const pages = deck.slides.map((slide, si) => {
@@ -139,7 +135,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       const id = animId(e);
       return `<anim:par smil:begin="next" smil:fill="hold"><anim:par smil:begin="0s" smil:fill="hold"><anim:par smil:begin="0s" smil:fill="hold" presentation:node-type="on-click" presentation:preset-class="entrance" ${PRESET[e.anim!]}><anim:set smil:begin="0s" smil:dur="0.001s" smil:fill="hold" smil:targetElement="${id}" smil:attributeName="visibility" smil:to="visible"/>${(FILTER[e.anim!] ?? '').replace('@', id)}</anim:par></anim:par></anim:par>`;
     }).join('')}</anim:seq></anim:par>` : '';
-    const notes = slide.notes?.trim() ? `<presentation:notes><draw:page-thumbnail draw:layer="layout" svg:width="14.8cm" svg:height="8.3cm" svg:x="3.1cm" svg:y="2.2cm" draw:page-number="${si + 1}" presentation:class="page"/><draw:frame presentation:class="notes" svg:width="16.8cm" svg:height="11.8cm" svg:x="2.1cm" svg:y="13.4cm"><draw:text-box>${slide.notes.split('\n').map((l) => `<text:p>${spaces(l)}</text:p>`).join('')}</draw:text-box></draw:frame></presentation:notes>` : '';
+    const notes = slide.notes?.trim() ? `<presentation:notes><draw:page-thumbnail draw:layer="layout" svg:width="14.8cm" svg:height="8.3cm" svg:x="3.1cm" svg:y="2.2cm" draw:page-number="${si + 1}" presentation:class="page"/><draw:frame presentation:class="notes" svg:width="16.8cm" svg:height="11.8cm" svg:x="2.1cm" svg:y="13.4cm"><draw:text-box>${paragraphs(slide.notes)}</draw:text-box></draw:frame></presentation:notes>` : '';
     return `<draw:page draw:name="Slajd${si + 1}"${ds}${sec} draw:master-page-name="Default">${els}${timing}${notes}</draw:page>`;
   });
 
@@ -178,7 +174,7 @@ const toPt = (v: string | null): number | null => {
   return m[2] === 'cm' ? (n * 72) / 2.54 : m[2] === 'mm' ? (n * 72) / 25.4 : m[2] === 'in' ? n * 72 : m[2] === 'px' ? n * 0.75 : n;
 };
 
-interface St { family: string; parent?: string; run: Partial<Run>; align?: string; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; arrow?: boolean; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; colw?: string }
+interface St { family: string; parent?: string; run: Partial<Run>; align?: string; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; arrow?: boolean; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; rowh?: string; colw?: string }
 
 export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
@@ -214,6 +210,8 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const an = A(p, NS.draw, 'textarea-vertical-align'); if (an) s.anchor = an;
       } else if (p.localName === 'table-cell-properties') {
         const bgc = A(p, NS.fo, 'background-color'); if (bgc && /^#[0-9a-f]{6}$/i.test(bgc)) { s.fill = bgc.toLowerCase(); s.fillOn = true; }
+      } else if (p.localName === 'table-row-properties') {
+        s.rowh = A(p, NS.style, 'row-height') ?? undefined;
       } else if (p.localName === 'table-column-properties') {
         const cwid = A(p, NS.style, 'column-width'); if (cwid) s.colw = cwid;
       } else if (p.localName === 'drawing-page-properties') {
@@ -260,12 +258,21 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const parasOf = (box: Element, base: Partial<Run>, bulletDefault: boolean): Para[] => {
     const out: Para[] = [];
     const flatText = (n: Node, props: Partial<Run>, runs: Run[]) => {
+      // Keep adjacent whitespace and text within the same styled span in one run.
+      let last: Run | undefined;
+      const append = (t: string) => {
+        if (last && last === runs[runs.length - 1]) last.t += t;
+        else { last = { ...props, t }; runs.push(last); }
+      };
       for (let x = n.firstChild; x; x = x.nextSibling) {
-        if (x.nodeType === 3) { const t = (x.nodeValue ?? '').replace(/[ \t\r\n]+/g, ' '); if (t) runs.push({ t, ...props }); }
+        if (x.nodeType === 3) { const t = (x.nodeValue ?? '').replace(/[ \t\r\n]+/g, ' '); if (t) append(t); }
         else if (x.nodeType === 1) {
           const e = x as Element;
           if (e.namespaceURI !== NS.text) continue;
-          if (e.localName === 's') runs.push({ t: ' '.repeat(parseInt(A(e, NS.text, 'c') ?? '1', 10) || 1), ...props });
+          if (e.localName === 's') {
+            const count = Number(A(e, NS.text, 'c') ?? '1');
+            append(' '.repeat(Number.isSafeInteger(count) && count > 0 && count <= 65536 ? count : 1));
+          }
           else if (e.localName === 'tab') runs.push({ t: '\t', ...props });
           else if (e.localName === 'line-break') runs.push({ t: '\n', ...props });
           else if (e.localName === 'page-number') runs.push({ t: NUM_FIELD, ...props });
@@ -327,16 +334,33 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
             els.push({ id: newId(), type: 'text', ...pos, paras, fill: gst.fillOn ? gst.fill : undefined, line: gst.strokeOn ? gst.stroke ?? '#000000' : undefined, lineW: gst.strokeW, anchor: anchor ?? (A(node, NS.presentation, 'class') === 'title' ? 'middle' : 'top') });
           }
         } else if (tbl) {
-          const rowsT = Array.from(tbl.getElementsByTagNameNS(NS.table, 'table-row'));
-          const cells: string[][] = rowsT.map((row) => kids(row).filter((c) => c.localName === 'table-cell').map((cell) => parasOf(cell, base, false).map((p) => p.runs.map((r) => r.t).join('')).join('\n')));
+          const expand = (nodes: Element[], axis: 'rows' | 'columns', limit: number) => {
+            const out: Element[] = [];
+            for (const node of nodes) {
+              const repeat = Math.max(1, parseInt(A(node, NS.table, 'number-' + axis + '-repeated') ?? '1', 10) || 1);
+              if (out.length + repeat > limit) throw new Error('Zbyt duża tabela na slajdzie.');
+              for (let i = 0; i < repeat; i++) out.push(node);
+            }
+            return out;
+          };
+          const rowsT = expand(Array.from(tbl.getElementsByTagNameNS(NS.table, 'table-row')), 'rows', 4096);
+          const maxColumns = Math.min(4096, Math.floor(1000000 / Math.max(1, rowsT.length)));
+          const cells: string[][] = rowsT.map((row) => expand(kids(row).filter(c => c.localName === 'table-cell' || c.localName === 'covered-table-cell'), 'columns', maxColumns).map((cell) => cell.localName === 'covered-table-cell' ? '' : parasOf(cell, base, false).map((p) => p.runs.map((r) => r.t).join('')).join('\n')));
           const nc = Math.max(1, ...cells.map((r) => r.length));
           cells.forEach((r) => { while (r.length < nc) r.push(''); });
           const first = rowsT[0] ? kids(rowsT[0]).find((c) => c.localName === 'table-cell') : undefined;
+          const headerFlag = A(tbl, NS.table, 'use-first-row-styles');
           const fst = first ? merged(A(first, NS.table, 'style-name')) : null;
-          const widths = Array.from(tbl.getElementsByTagNameNS(NS.table, 'table-column')).map((c) => toPt(styles.get(A(c, NS.table, 'style-name') ?? '')?.colw ?? null) ?? 0);
+          const hdr = headerFlag == null
+            ? !!tbl.getElementsByTagNameNS(NS.table, 'table-header-rows').length || !!(fst?.fillOn && fst.fill && fst.fill !== '#ffffff')
+            : headerFlag === 'true' || headerFlag === '1';
+          const widths = expand(Array.from(tbl.getElementsByTagNameNS(NS.table, 'table-column')), 'columns', maxColumns).map((c) => toPt(styles.get(A(c, NS.table, 'style-name') ?? '')?.colw ?? null) ?? 0);
           const sum = widths.reduce((a2, b2) => a2 + b2, 0);
+          const heights = rowsT.map(r => toPt(styles.get(A(r, NS.table, 'style-name') ?? '')?.rowh ?? null) ?? 0);
+          const totalHeight = heights.reduce((a,b) => a+b, 0);
+          const rowH = heights.every(h => h > 0) ? heights.map(h => h / totalHeight) : undefined;
           const colW = widths.length === nc && sum > 0 ? widths.map((x2) => x2 / sum) : Array(nc).fill(1 / nc);
-          if (cells.length) els.push({ id: newId(), type: 'table', ...pos, cells, colW, fs: first ? (fst?.run?.size ?? 18) : 18, hdr: true, fill: fst?.fillOn ? fst.fill : '#2b6cb0', line: '#999999', lineW: 1 });
+          if (cells.length) els.push({ id: newId(), type: 'table', ...pos, cells, colW, rowH, fs: first ? (fst?.run?.size ?? 18) : 18, hdr, fill: fst?.fillOn ? fst.fill : '#2b6cb0', line: '#999999', lineW: 1 });
         }
         return;
       }
@@ -373,8 +397,10 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     const nt = kids(page).find((k) => k.namespaceURI === NS.presentation && k.localName === 'notes');
     if (nt) {
       const box = Array.from(nt.getElementsByTagNameNS(NS.draw, 'frame')).find((f) => A(f, NS.presentation, 'class') === 'notes') ?? nt;
-      const txt = Array.from(box.getElementsByTagNameNS(NS.text, 'p')).map((p2) => p2.textContent ?? '').join('\n').trim();
-      if (txt) slide.notes = txt;
+      const boxes = Array.from(box.getElementsByTagNameNS(NS.draw, 'text-box'));
+      const txt = (boxes.length ? boxes : [box]).flatMap(b => parasOf(b, {}, false))
+        .map(p => p.runs.map(r => r.t).join('')).join('\n');
+      if (txt.trim()) slide.notes = txt;
     }
     const byId = new Map<string, El>();
     for (const c of kids(page)) {

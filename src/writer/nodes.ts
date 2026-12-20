@@ -94,7 +94,18 @@ export const PageBreak = Node.create({
   addAttributes() { return { title: { default: false, rendered: false } }; },
   parseHTML() { return [{ tag: 'div[data-page-break]', getAttrs: (el) => ({ title: (el as HTMLElement).hasAttribute('data-title') }) }]; },
   renderHTML({ node }) { return ['div', { 'data-page-break': '', class: 'pagebreak', ...(node.attrs.title ? { 'data-title': '' } : {}) }]; },
-  addKeyboardShortcuts() { return { 'Mod-Enter': () => insertPageBreak(this.editor) }; },
+  addKeyboardShortcuts() {
+    const edge = (start: boolean) => this.editor.commands.command(({ tr }) => {
+      tr.setSelection(start ? TextSelection.atStart(tr.doc) : TextSelection.atEnd(tr.doc));
+      tr.scrollIntoView();
+      return true;
+    });
+    return {
+      'Mod-Enter': () => insertPageBreak(this.editor),
+      'Mod-Home': () => edge(true),
+      'Mod-End': () => edge(false),
+    };
+  },
 });
 
 /** Dzieli akapit w miejscu kursora i wstawia między części podział strony. */
@@ -128,7 +139,7 @@ export const ParaStyle = Extension.create({
 export const Columns = Node.create({
   name: 'columns', group: 'block', content: 'block+', defining: true, isolating: true,
   addAttributes() { return { count: { default: 2, rendered: false }, gap: { default: 1.25, rendered: false } }; },
-  parseHTML() { return [{ tag: 'div[data-columns]', getAttrs: (el) => { const e = el as HTMLElement; return { count: Math.min(3, Math.max(1, Number(e.getAttribute('data-count')) || 2)), gap: Number(e.getAttribute('data-gap')) || 1.25 }; } }]; },
+  parseHTML() { return [{ tag: 'div[data-columns]', getAttrs: (el) => { const e = el as HTMLElement; return { count: Math.min(3, Math.max(1, Number(e.getAttribute('data-count')) || 2)), gap: Math.max(0, Math.min(15, Number(e.getAttribute('data-gap') ?? 1.25))) }; } }]; },
   renderHTML({ node }) { return ['div', { 'data-columns': '', 'data-count': node.attrs.count, 'data-gap': node.attrs.gap, class: 'cols-sec', style: `column-count:${node.attrs.count};column-gap:${node.attrs.gap}cm` }, 0]; },
 });
 

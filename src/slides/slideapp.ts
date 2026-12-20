@@ -1,7 +1,8 @@
+import { slidePrintSize } from './printSize';
 import { documentGuard } from '../navigation';
 // Edytor Prezentacje: miniatury, scena 960x540, obiekty (tekst, kształty, obrazy), pokaz slajdów.
 import { mountMobile, isPhone } from '../mobile';
-import { compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
+import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { chartSvg } from '../sheets/chart';
@@ -98,7 +99,7 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
   t.appendChild(cg);
   const rh = el.h / Math.max(cells.length, 1);
   cells.forEach((row, ri) => {
-    const tr = document.createElement('tr'); tr.style.height = rh + 'px';
+    const tr = document.createElement('tr'); tr.style.height = (el.rowH ? el.h * el.rowH[ri] : rh) + 'px';
     row.forEach((txt, ci) => {
       const td = document.createElement('td');
       td.dataset.r = String(ri); td.dataset.c = String(ci);
@@ -861,16 +862,22 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     } catch (e) { console.error(e); toast(root, 'Nie udało się otworzyć pliku: ' + (e as Error).message); }
   }
   function slidesJob(): PrintJob {
-    const pages = (width: number) => deck.slides.map((sl) => {
-      const box = document.createElement('div'); box.className = 'pslide';
+    const pages = (pdf: boolean) => deck.slides.map((sl) => {
+      const {width,height,scale} = slidePrintSize(deck.w, deck.h, pdf);
+      const frame = document.createElement('div');
+      frame.className = 'pslide';
+      frame.style.width = width + 'px';
+      frame.style.height = height + 'px';
+      const box = frame.appendChild(document.createElement('div'));
       paintSlide(box, deck, sl);
-      box.style.zoom = String(width / deck.w);
-      return box.outerHTML;
+      box.style.position = 'relative';
+      box.style.transformOrigin = '0 0';
+      box.style.transform = 'scale(' + scale + ')';
+      return frame.outerHTML;
     }).join('');
-    // PDF: strona o rozmiarze slajdu (13,333 cala = 1280 px); papier: A4 poziomo z marginesem 8 mm
     return { name: (title.value.trim() || 'Prezentacja').replace(/[\\/:*?"<>|]+/g, '_'), paper: { width: 210, height: 297 }, landscape: true,
-      html: pages(1062), css: 'size:A4 landscape; margin:8mm',
-      pdfHtml: pages(1280), pdfCss: `size:${(deck.w / 72).toFixed(3)}in ${(deck.h / 72).toFixed(3)}in; margin:0` };
+      html: pages(false), css: 'size:A4 landscape; margin:8mm',
+      pdfHtml: pages(true), pdfCss: `size:${(deck.w / 72).toFixed(3)}in ${(deck.h / 72).toFixed(3)}in; margin:0` };
   }
   let lastFmt: 'pptx' | 'odp' = 'pptx';
   async function save(fmt: 'pptx' | 'odp' | 'pdf') {
@@ -888,8 +895,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   }
   mountShare(root, slidesJob);
   const menu = $('savemenu');
-  $('save').addEventListener('click', (e) => { e.stopPropagation(); menu.classList.toggle('open'); });
-  document.addEventListener('click', () => menu.classList.remove('open'));
+  mountSaveMenu($('save'), menu);
   menu.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.addEventListener('click', () => save(b.dataset.fmt as 'pptx' | 'odp' | 'pdf')));
   // ---------- pasek menu
   const press = (id: string) => () => $(id).click();

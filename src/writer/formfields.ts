@@ -1,8 +1,159 @@
 // Pola do uzupełnienia w dokumencie: tekst w nawiasach kwadratowych zaczynający się od „wpisz”, np. [wpisz: imię i nazwisko].
+import { askUntilNext, speak, norm, parseSpokenDate, splitNext, stopListening, stopSpeaking, speechInSupported } from '../speech';
 import { Extension, type Editor } from '@tiptap/core';
 import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import type { Node as PMNode } from '@tiptap/pm/model';
+
+const digitWords = ['zero', 'jeden', 'dwa', 'trzy', 'cztery', 'piec', 'szesc', 'siedem', 'osiem', 'dziewiec'];
+function spokenDigits(text: string): string | null {
+  if (!text || /[^\p{L}\d\s]/u.test(text)) return null;
+  let digits = '';
+  for (const token of norm(text).split(' ')) {
+    if (/^\d+$/.test(token)) digits += token;
+    else {
+      const digit = digitWords.indexOf(token);
+      if (digit < 0) return null;
+      digits += digit;
+    }
+  }
+  return digits;
+}
+
+const hundreds = 'sto dwiescie trzysta czterysta piecset szescset siedemset osiemset dziewiecset'.split(' ');
+const tens = 'dwadziescia trzydziesci czterdziesci piecdziesiat szescdziesiat siedemdziesiat osiemdziesiat dziewiecdziesiat'.split(' ');
+const teens = 'dziesiec jedenascie dwanascie trzynascie czternascie pietnascie szesnascie siedemnascie osiemnascie dziewietnascie'.split(' ');
+
+function amountGroup(words: string[]): number | null {
+  if (words.length === 1 && /^[1-9]\d{0,2}$/.test(words[0])) return Number(words[0]);
+  let pos = 0, sum = 0;
+  const h = hundreds.indexOf(words[pos]);
+  if (h >= 0) { sum = (h + 1) * 100; pos++; }
+  const teen = teens.indexOf(words[pos]);
+  if (teen >= 0) { sum += 10 + teen; pos++; }
+  else {
+    const t = tens.indexOf(words[pos]);
+    if (t >= 0) { sum += (t + 2) * 10; pos++; }
+    const unit = digitWords.indexOf(words[pos]);
+    if (unit > 0) { sum += unit; pos++; }
+  }
+  return pos === words.length && sum ? sum : null;
+}
+
+// Liczebniki dotyczą kwot, roczników i przebiegu. W numerach kont nie sumujemy grup cyfr.
+function amountDigits(text: string): string | null {
+  const digits = spokenDigits(text);
+  if (digits !== null) return digits;
+  if (!/^[\p{L}\d\s]+$/u.test(text)) return null;
+  const words = norm(text).split(' ');
+  let start = 0, total = 0, previous = Infinity;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    const scale = /^milion(y|ow)?$/.test(word) ? 1000000 : /^tysi(ac|ace|ecy)$/.test(word) ? 1000 : 0;
+    if (!scale) continue;
+    if (scale >= previous) return null;
+    const count = i === 0 && (word === 'tysiac' || word === 'milion') ? 1 : amountGroup(words.slice(start, i));
+    if (!count) return null;
+    total += count * scale;
+    previous = scale;
+    start = i + 1;
+  }
+  const rest = start === words.length ? 0 : amountGroup(words.slice(start));
+  return rest === null ? null : String(total + rest);
+}
+
+/** Rozpoznaj tylko kompletny kontakt. Nie łącz dowolnych słów z sąsiednich pól. */
+function contactValue(text: string, phone: boolean, mail: boolean): string | null {
+  if (mail && (text.includes('@') || /\bmalpa\b/.test(norm(text)))) {
+    const symbols: Record<string, string> = { malpa: '@', kropka: '.', myslnik: '-', podkreslenie: '_', plus: '+' };
+    const address = text.replace(/(^|\s)(małpa|malpa|kropka|myślnik|myslnik|podkreślenie|podkreslenie|plus)(?=\s|$)/gi,
+      (_, _space, name: string) => symbols[norm(name)]).replace(/\s*([@._+-])\s*/g, '$1');
+    const [local, domain, extra] = address.split('@');
+    if (extra !== undefined || !local || !domain || !domain.includes('.')) return null;
+    if (!/^[a-z0-9_+-]+(?:\.[a-z0-9_+-]+)*$/i.test(local)) return null;
+    if (!domain.split('.').every(part => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(part))) return null;
+    return local + '@' + domain.toLowerCase();
+  }
+  if (phone) {
+    const prefix = /^(?:plus\s+|\+\s*)/i;
+    const digits = spokenDigits(text.replace(prefix, '').replace(/(\d)-(?=\d)/g, '$1'));
+    if (digits && digits.length <= 15) return (prefix.test(text) ? '+' : '') + digits;
+  }
+  return null;
+}
+
+export function senderLine(line: string): string {
+  const match = /^(telefon|tel\.?|e-?mail|adres e-?mail)(?:\s*:\s*|\s+)/i.exec(line);
+  const label = match?.[1] ?? '';
+  const phone = /^tel/i.test(label);
+  const value = contactValue(line.slice(match?.[0].length ?? 0).trim().replace(/[.!?]$/, ''), phone, !phone);
+  return value ? (label ? label + ': ' : '') + value : line;
+}
+
+export function identifierWarning(label: string, value: string): string {
+  const name = norm(label);
+  if (!value.trim()) return '';
+  const digits = value.trim().replace(/(\d)[-– ](?=\d)/g, '$1');
+  if (name === 'pesel' && !/^\d{11}$/.test(digits)) return 'PESEL powinien mieć 11 cyfr.';
+  if (name === 'nip' && !/^\d{10}$/.test(digits)) return 'NIP powinien mieć 10 cyfr.';
+  if (name === 'nip lub pesel' && !/^\d{10,11}$/.test(digits)) return 'Podaj 10 cyfr NIP albo 11 cyfr PESEL.';
+  return '';
+}
+
+/** Nie zgaduj cyfr ani nie zaokrąglaj kwot, gdy rozpoznano tylko część wypowiedzi. */
+export function spokenField(label: string, value: string): string {
+  const name = norm(label);
+  const text = value.trim().replace(/[.!?]$/, '');
+  // Nie dopisuj domyślnie przyszłego roku do dat decyzji, zakupu lub zawarcia umowy.
+  if (/^data(?: |$)/.test(name) && /\b(?:\d{4}|dwa tysiace|dwutysiecznego|dwutysieczny|dzis|dzisiaj|jutro|pojutrze|wczoraj)\b/.test(norm(text))) {
+    const date = parseSpokenDate(text);
+    if (date) return date.split('-').reverse().join('.');
+  }
+  if (name === 'vin') {
+    // Join dictated groups only for complete VINs. Never guess O/0 or I/1.
+    const vin = text.split(/\s+/).map(part => spokenDigits(part) ?? part).join('');
+    return /^[A-HJ-NPR-Z0-9]{17}$/i.test(vin) ? vin.toUpperCase() : value;
+  }
+  if (name === 'przebieg w km') {
+    const distance = text.replace(/\s*(?:km|kilometr(?:y|ów)?)$/i, '');
+    return amountDigits(distance) ?? value;
+  }
+  if (name === 'rok' || name === 'rok produkcji') {
+    const year = amountDigits(text.replace(/\s+(?:rok|roku|r)$/i, ''));
+    return year && /^[12]\d{3}$/.test(year) ? year : value;
+  }
+  const phone = /^(telefon|numer telefonu|telefon e mail)$/.test(name);
+  const mail = /^(?:adres )?e ?mail$/.test(name) || name === 'telefon e mail';
+  if (phone || mail) return contactValue(text, phone, mail) ?? value;
+  if (/^(pesel|nip|nip lub pesel|numer konta|numer rachunku)$/.test(name)) {
+    const grouped = text.replace(/(\d)[-–](?=\d)/g, '$1');
+    const digits = spokenDigits(grouped);
+    if (grouped !== text && (!digits || identifierWarning(label, digits) || name.startsWith('numer '))) return value;
+    return digits ?? value;
+  }
+  if (/^(kwota|cena|kwota brutto netto)$/.test(name)) {
+    const numeric = /^(\d[\d ]*)[,.](\d{1,2})\s*(?:zł(?:otych|oty|ote)?)?$/i.exec(text);
+    if (numeric) return numeric[1].replace(/ /g, '') + ',' + numeric[2].padEnd(2, '0');
+    // Końcowe „złotych” dotyczy całej kwoty. Po przecinku jedna cyfra oznacza dziesiąte.
+    const decimal = /^(.*?)\s*(?:przecinek|,)\s*(.*?)\s*zł(?:otych|oty|ote)?$/i.exec(text);
+    if (decimal) {
+      const whole = amountDigits(decimal[1]);
+      const fraction = amountDigits(decimal[2]);
+      return whole && fraction && fraction.length <= 2 ? whole + ',' + fraction.padEnd(2, '0') : value;
+    }
+    const amount = /^(.*?)\s*(?:zł(?:otych|oty|ote)?|przecinek|,)\s*(.*?)\s*(?:gr|grosz|grosze|groszy)?$/i.exec(text);
+    if (amount) {
+      const whole = amountDigits(amount[1]);
+      const cents = amountDigits(amount[2].replace(/^i\s+/i, ''));
+      if (whole && cents && cents.length <= 2) {
+        const fraction = /zł|gr/i.test(text) ? cents.padStart(2, '0') : cents.padEnd(2, '0');
+        return whole + ',' + fraction;
+      }
+    }
+    return amountDigits(text.replace(/\s+zł(?:otych|oty|ote)?$/i, '')) ?? value;
+  }
+  return value;
+}
 
 export const FIELD_RE = /\[wpisz[^\]\n]{0,80}\]/gi;
 interface Hit { from: number; to: number }
@@ -10,25 +161,55 @@ interface Hit { from: number; to: number }
 export function findFields(doc: PMNode): Hit[] {
   const hits: Hit[] = [];
   doc.descendants((node, pos) => {
-    if (!node.isText || !node.text) return true;
+    if (!node.isTextblock) return true;
+    // Word and Writer may split a placeholder across runs with different formatting.
+    // Keep offsets aligned with ProseMirror and never match across an inline object.
+    let text = '';
+    node.forEach(child => { text += child.text ?? '\n'.repeat(child.nodeSize); });
     FIELD_RE.lastIndex = 0;
-    for (let m = FIELD_RE.exec(node.text); m; m = FIELD_RE.exec(node.text)) hits.push({ from: pos + m.index, to: pos + m.index + m[0].length });
+    for (let m = FIELD_RE.exec(text); m; m = FIELD_RE.exec(text)) {
+      const from = pos + 1 + m.index;
+      hits.push({ from, to: from + m[0].length });
+    }
     return false;
   });
   return hits;
 }
 
-const pk = new PluginKey('formfields');
+// Selection changes do not change field ranges in an immutable ProseMirror document.
+const pk = new PluginKey<DecorationSet>('formfields');
+function decorate(doc: PMNode) {
+  return DecorationSet.create(doc, findFields(doc).map(h => Decoration.inline(h.from, h.to, { class: 'form-field' })));
+}
 export const FormFields = Extension.create({
   name: 'formFields',
   addProseMirrorPlugins() {
     return [new Plugin({
       key: pk,
-      props: { decorations: (st) => DecorationSet.create(st.doc, findFields(st.doc).map((h) => Decoration.inline(h.from, h.to, { class: 'form-field' }))) },
+      state: {
+        init: (_, state) => decorate(state.doc),
+        apply: (tr, previous) => tr.docChanged ? decorate(tr.doc) : previous,
+      },
+      props: { decorations: state => pk.getState(state) },
     })];
   },
   addKeyboardShortcuts() { return { F4: () => { nextField(this.editor); return true; } }; },
 });
+
+/** Append at the document boundary, independently of any existing selection or unfinished form. */
+export function appendTemplate(editor: Editor, html: string): Hit[] | null {
+  const start = editor.isEmpty ? 0 : editor.state.doc.content.size;
+  const inserted = start ? editor.commands.insertContentAt(start, html) : editor.commands.setContent(html);
+  if (!inserted) return null;
+  const hits = findFields(editor.state.doc).filter(hit => hit.from >= start);
+  if (hits.length) selectFieldRange(editor, hits[0]);
+  return hits;
+}
+
+function selectFieldRange(editor: Editor, h: Hit) {
+  editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, h.from, h.to)).scrollIntoView());
+  editor.view.focus();
+}
 
 /** Zaznacza następne pole za kursorem (po ostatnim wraca do pierwszego). Zwraca liczbę pól w dokumencie. */
 export function nextField(editor: Editor): number {
@@ -36,34 +217,174 @@ export function nextField(editor: Editor): number {
   if (!hits.length) return 0;
   const pos = editor.state.selection.to;
   const h = hits.find((x) => x.from >= pos) ?? hits[0];
-  editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, h.from, h.to)).scrollIntoView());
-  editor.view.focus();
+  selectFieldRange(editor, h);
   return hits.length;
 }
 
 /** Okno „Wypełnij pola”: lista wszystkich pól z miejscem na wpisanie; zatwierdzenie podmienia je w dokumencie. */
-export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: HTMLElement, t: string) => void) {
-  const hits = findFields(editor.state.doc);
+export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: HTMLElement, t: string) => void, voice = false, hits = findFields(editor.state.doc)) {
   if (!hits.length) { toast(root, 'Brak pól do uzupełnienia.'); return; }
   const doc = editor.state.doc;
   const bg = document.createElement('div'); bg.className = 'modal-bg';
   const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const rows = hits.map((h, i) => {
     const label = doc.textBetween(h.from, h.to).replace(/^\[wpisz:?\s*/i, '').replace(/\]$/, '') || 'wartość';
-    const ctx = doc.textBetween(Math.max(0, h.from - 28), h.from, ' ', ' ').trim();
-    return `<label>${esc(label)}<small>${ctx ? '…' + esc(ctx) : ''}</small><input data-i="${i}" placeholder="${esc(label)}"></label>`;
+    const pos = doc.resolve(h.from);
+    let heading = '';
+    for (let depth = pos.depth; depth > 0; depth--) {
+      if (pos.node(depth).type.name !== 'tableRow') continue;
+      const column = pos.index(depth);
+      const header = pos.node(depth - 1).firstChild?.maybeChild(column);
+      if (header?.type.name === 'tableHeader') heading = header.textContent.trim();
+      break;
+    }
+    const prompt = heading ? heading + ' — ' + label : label;
+    const ctx = heading ? '' : doc.textBetween(Math.max(0, h.from - 28), h.from, ' ', ' ').trim();
+    return `<label>${esc(prompt)}<small>${ctx ? '…' + esc(ctx) : ''}</small><input data-i="${i}" data-prompt="${esc(prompt)}" placeholder="${esc(label)}"></label>`;
   }).join('');
   bg.innerHTML = `<form class="modal wide fillfields"><h3>Wypełnij pola (${hits.length})</h3><div class="ff-list">${rows}</div><p class="wiz-note">Pole zostawione puste pozostanie w dokumencie do późniejszego uzupełnienia.</p><div class="row"><button type="button" class="btn" data-x="cancel">Anuluj</button><span class="spacer"></span><button class="btn primary">Wstaw do dokumentu</button></div></form>`;
   root.appendChild(bg);
-  const close = () => { bg.remove(); editor.commands.focus(); };
+  const inputs = Array.from(bg.querySelectorAll<HTMLInputElement>('input'));
+  const note = bg.querySelector<HTMLElement>('.wiz-note')!;
+  const hint = note.textContent! + (speechInSupported() ? ' Alt+M uruchamia lub zatrzymuje dyktowanie pól.' : '');
+  note.textContent = hint;
+  let index = 0, session = 0, listening = false, correcting = false;
+  const describeField = (field: HTMLInputElement, n: number) =>
+    'Pole ' + (n + 1) + '. ' + (field.dataset.prompt || field.placeholder) + '. ' + (field.value.trim() || 'Puste.');
+  async function checkNumber(field: HTMLInputElement, n: number) {
+    const warning = identifierWarning(field.placeholder, field.value);
+    if (warning) await speak('Sprawdź pole numer ' + (n + 1) + '. ' + warning);
+  }
+  const summary = 'Powiedz odczytaj pola, odczytaj pole numer dwa, popraw pole numer dwa, wyczyść pole numer dwa, wstecz, wstaw pola albo zatrzymaj.';
+  const drafts = new Map<number, string[]>();
+  function stop() {
+    if (!listening) return;
+    session++; listening = false;
+    stopListening(); stopSpeaking(); note.textContent = hint;
+  }
+  const close = () => {
+    stop(); editor.off('destroy', close); bg.remove();
+    if (!editor.isDestroyed) editor.commands.focus();
+  };
+  editor.once('destroy', close);
+  async function dictateFields() {
+    if (!speechInSupported() || listening) return;
+    listening = true;
+    const token = ++session;
+    const alive = () => token === session && bg.isConnected && !editor.isDestroyed;
+    try {
+      while (alive()) {
+        const input = inputs[index];
+        input?.focus();
+        const draft = drafts.get(index) ?? [];
+        drafts.set(index, draft);
+        const prompt = input
+          ? 'Pole ' + (index + 1) + ' z ' + inputs.length + '. ' + (input.dataset.prompt || input.placeholder) + '. Powiedz wartość i dalej lub pomiń.'
+          : summary;
+        let cmd = '', raw = '';
+        const parts = await askUntilNext(prompt, {
+          alive, draft, status: text => { if (alive()) note.textContent = text; },
+          onSilence: () => { cmd = 'zatrzymaj'; },
+          interrupt: said => {
+            raw = splitNext(said).text;
+            const word = norm(raw);
+            if (input && !/^(odczytaj|popraw|zmien|wyczysc) pole /.test(word) && !/^(wstecz|powtorz pytanie|pomin|zatrzymaj|anuluj|cofnij fragment)$/.test(word)) return false;
+            cmd = word; return true;
+          },
+        });
+        if (!alive() || cmd === 'zatrzymaj' || cmd === 'anuluj') return;
+        if (cmd === 'wstecz') { correcting = false; index = Math.max(0, index - 1); continue; }
+        if (cmd === 'powtorz pytanie') continue;
+        if (cmd === 'cofnij fragment') { draft.pop(); continue; }
+        if (!input || /^(odczytaj|popraw|zmien|wyczysc) pole /.test(cmd)) {
+          if (cmd === 'wstaw pola' || cmd === 'wstaw do dokumentu') { submit(); return; }
+          if (cmd === 'odczytaj pola' || cmd === 'odczytaj dane') {
+            for (const [n, field] of inputs.entries()) {
+              if (!alive()) return;
+              await speak(describeField(field, n));
+            }
+            continue;
+          }
+          const change = /^(odczytaj|popraw|zmień|zmien|wyczyść|wyczysc)\s+pole\s+(?:(?:numer|nr\.?)\s+)?(.+?)(?:\s+na\s+(.+))?$/i.exec(raw);
+          if (!change) { await speak('Nie rozpoznano polecenia.'); continue; }
+          const number = amountDigits(change[2].replace(/[.,!?]$/, ''));
+          const target = Number(number) - 1;
+          const field = inputs[target];
+          if (!field) { await speak('Podaj numer pola od jeden do ' + inputs.length + '.'); continue; }
+          if (norm(change[1]) === 'odczytaj') {
+            if (change[3]) { await speak('Podaj tylko numer pola.'); continue; }
+            await speak(describeField(field, target));
+            continue;
+          }
+          if (input && !change[3] && norm(change[1]) !== 'wyczysc') {
+            await speak('Powiedz na przykład zmień pole numer jeden na Kraków.');
+            continue;
+          }
+          if (norm(change[1]) === 'wyczysc') {
+            if (change[3]) { await speak('Aby skasować odpowiedź, podaj tylko numer pola.'); continue; }
+            field.value = '';
+          } else if (change[3]) {
+            field.value = spokenField(field.placeholder, change[3]);
+          } else {
+            index = target;
+            correcting = true;
+            continue;
+          }
+          drafts.delete(target);
+          await speak('Zaktualizowano pole numer ' + (target + 1) + '.');
+          if (alive()) await checkNumber(field, target);
+          continue;
+        }
+        if (parts.length) {
+          input.value = spokenField(input.placeholder, parts.join(' '));
+          await checkNumber(input, index);
+          if (!alive()) return;
+        }
+        drafts.delete(index);
+        index = correcting ? inputs.length : index + 1;
+        correcting = false;
+      }
+    } catch (e) { if (alive()) toast(root, (e as Error).message); }
+    finally { if (token === session) stop(); }
+  }
+  bg.addEventListener('keydown', e => {
+    if (e.altKey && e.code === 'KeyM') {
+      e.preventDefault(); e.stopPropagation();
+      if (e.repeat) return;
+      if (listening) stop();
+      else {
+        if (index < inputs.length) selectField(e);
+        void dictateFields();
+      }
+    } else if (e.key === 'Escape' || e.key === 'Tab') stop();
+  });
+  function selectField(event: Event) {
+    const selected = inputs.indexOf(event.target as HTMLInputElement);
+    if (selected < 0) return;
+    stop();
+    if (selected !== index) correcting = index === inputs.length || correcting;
+    index = selected;
+    if (event.type === 'input') drafts.delete(index);
+  }
+  bg.addEventListener('input', selectField);
+  bg.addEventListener('focusin', event => { if (!listening) selectField(event); });
+  bg.addEventListener('click', selectField);
+  bg.addEventListener('pointerdown', stop);
   bg.querySelector('[data-x=cancel]')!.addEventListener('click', close);
-  bg.querySelector('form')!.addEventListener('submit', (e) => {
-    e.preventDefault();
+  function submit() {
+    stop();
+    if (editor.isDestroyed || !bg.isConnected) return;
+    if (!editor.state.doc.eq(doc)) {
+      toast(root, 'Dokument się zmienił. Otwórz ponownie okno wypełniania pól.');
+      return;
+    }
     const vals = [...bg.querySelectorAll<HTMLInputElement>('input')].map((x) => x.value.trim());
     let tr = editor.state.tr;
     for (let i = hits.length - 1; i >= 0; i--) if (vals[i]) tr = tr.insertText(vals[i], hits[i].from, hits[i].to);
     editor.view.dispatch(tr); close();
     toast(root, 'Pola wstawione.');
-  });
-  bg.querySelector<HTMLInputElement>('input')!.focus();
+  }
+  bg.querySelector('form')!.addEventListener('submit', e => { e.preventDefault(); submit(); });
+  inputs[0].focus();
+  if (voice) void dictateFields();
 }

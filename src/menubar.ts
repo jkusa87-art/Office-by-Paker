@@ -10,15 +10,38 @@ export const item = (label: string, run: () => void, key?: string, extra: Partia
 export function mountMenuBar(before: Element, menus: Menu[]) {
   const bar = document.createElement('nav');
   bar.className = 'menubar';
-  bar.innerHTML = menus.map(([name], i) => `<button type="button" data-m="${i}" aria-haspopup="true">${esc(name)}</button>`).join('');
+  bar.innerHTML = menus.map(([name], i) => `<button type="button" data-m="${i}" aria-haspopup="true" aria-expanded="false">${esc(name)}</button>`).join('');
   before.parentElement!.insertBefore(bar, before);
   let pop: HTMLElement | null = null, open = -1;
-  const close = () => { pop?.remove(); pop = null; open = -1; bar.querySelectorAll('.on').forEach((b) => b.classList.remove('on')); document.removeEventListener('mousedown', away, true); document.removeEventListener('keydown', esck, true); };
+  const close = () => { bar.children[open]?.setAttribute('aria-expanded', 'false'); pop?.remove(); pop = null; open = -1; bar.querySelectorAll('.on').forEach((b) => b.classList.remove('on')); document.removeEventListener('mousedown', away, true); document.removeEventListener('keydown', esck, true); };
   const away = (e: Event) => { const t = e.target as Node; if (!pop?.contains(t) && !bar.contains(t)) close(); };
-  const esck = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  const esck = (e: KeyboardEvent) => {
+    if (!pop) return;
+    const trigger = bar.children[open] as HTMLElement;
+    const inMenu = pop.contains(e.target as Node);
+    if (e.key === 'Escape' || e.key === 'Tab') {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); }
+      close();
+      if (inMenu) trigger.focus();
+      return;
+    }
+    if (e.altKey || e.ctrlKey || e.metaKey || (!inMenu && e.target !== trigger)) return;
+    if (!['ArrowDown','ArrowUp','ArrowLeft','ArrowRight','Home','End'].includes(e.key)) return;
+    e.stopPropagation();
+    e.preventDefault();
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      show((open + menus.length + (e.key === 'ArrowLeft' ? -1 : 1)) % menus.length);
+    }
+    const items = Array.from(pop.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
+    const current = items.findIndex(b => b === document.activeElement);
+    const last = items.length - 1;
+    const next = e.key === 'End' ? last : e.key === 'ArrowUp' ? (current <= 0 ? last : current - 1)
+      : e.key === 'ArrowDown' && current < last ? current + 1 : 0;
+    (items[next] ?? (bar.children[open] as HTMLElement)).focus();
+  };
   const show = (i: number) => {
     close(); open = i;
-    const btn = bar.children[i] as HTMLElement; btn.classList.add('on');
+    const btn = bar.children[i] as HTMLElement; btn.classList.add('on'); btn.setAttribute('aria-expanded', 'true');
     const items = menus[i]![1];
     pop = document.createElement('div'); pop.className = 'menupop'; pop.setAttribute('role', 'menu');
     pop.innerHTML = items.map((it, k) => it === '-' ? '<hr>' : `<button type="button" role="menuitem" data-i="${k}"${it.disabled?.() ? ' disabled' : ''}><i>${it.checked?.() ? '✓' : ''}</i><span>${esc(it.label)}</span><kbd>${esc(it.key ?? '')}</kbd></button>`).join('');
@@ -35,6 +58,18 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
     pop.style.maxHeight = `${innerHeight - r.bottom - 8}px`;
     document.addEventListener('mousedown', away, true); document.addEventListener('keydown', esck, true);
   };
+  bar.addEventListener('keydown', e => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-m]');
+    if (!b || e.altKey || e.ctrlKey || e.metaKey) return;
+    const i = Number(b.dataset.m);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      show(i);
+      esck(e);
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault(); e.stopPropagation();
+      (bar.children[(i + menus.length + (e.key === 'ArrowLeft' ? -1 : 1)) % menus.length] as HTMLElement).focus();
+    }
+  });
   bar.addEventListener('mousedown', (e) => e.preventDefault());
   bar.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -88,6 +123,9 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
     if (e.altKey && !e.ctrlKey && (e.key === '/' || e.code === 'Slash')) { e.preventDefault(); focusBack = document.activeElement; q.focus(); q.select(); }
   };
   document.addEventListener('keydown', slash);
+  window.addEventListener('paker:leave', () => {
+    close(); closeSearch(); document.removeEventListener('keydown', slash);
+  }, { once: true });
 }
 
 /** Okienko z dowolną treścią i przyciskiem zamknięcia; kliknięcie elementu z data-v zwraca jego wartość. */
@@ -134,3 +172,49 @@ export const allToolsItem = (root: HTMLElement): MenuItem => item('Wszystkie prz
   root.querySelector('.writer')!.classList.toggle('all-tools', on);
   window.dispatchEvent(new Event('resize'));
 }, '', { checked: () => !!root.querySelector('.writer.all-tools') });
+
+/** Shared save dropdown for all editors, including short desktop windows. */
+export function mountSaveMenu(trigger: HTMLElement, menu: HTMLElement) {
+  const box = menu.parentElement!;
+  const close = () => {
+    menu.classList.remove('open');
+    trigger.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('click', close);
+    window.removeEventListener('resize', close);
+  };
+  const open = () => {
+    menu.classList.add('open');
+    trigger.setAttribute('aria-expanded', 'true');
+    menu.style.maxHeight = Math.max(50, window.innerHeight - menu.getBoundingClientRect().top - 8) + 'px';
+    document.addEventListener('click', close);
+    window.addEventListener('resize', close);
+  };
+  trigger.setAttribute('aria-controls', menu.id);
+  trigger.setAttribute('aria-expanded', 'false');
+  trigger.addEventListener('click', e => {
+    e.stopPropagation();
+    if (menu.classList.contains('open')) close(); else open();
+  });
+  box.addEventListener('focusout', e => {
+    if (e.relatedTarget instanceof Node && !box.contains(e.relatedTarget)) close();
+  });
+  box.addEventListener('keydown', e => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    const shown = menu.classList.contains('open');
+    if (!shown && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Escape'].includes(e.key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === 'Escape') { close(); trigger.focus(); return; }
+    const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('button:not(:disabled):not([hidden])'));
+    if (!items.length) return;
+    if (!shown) open();
+    const i = items.findIndex(b => b === document.activeElement);
+    const last = items.length - 1;
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? last
+      : e.key === 'ArrowUp' ? (i <= 0 ? last : i - 1) : (i + 1) % items.length;
+    items[next].focus();
+  });
+  window.addEventListener('paker:leave', close, { once: true });
+  return close;
+}

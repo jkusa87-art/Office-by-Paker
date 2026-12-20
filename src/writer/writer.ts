@@ -1,3 +1,4 @@
+import { mountPrintLayout, layoutColumns, measureBlocks, paginate } from './pagination';
 import { documentGuard } from '../navigation';
 import { Editor } from '@tiptap/core';
 import { addRecent } from '../recent';
@@ -14,8 +15,8 @@ import { saveAsTemplate, openTemplates, toggleDictation, signatureDialog, isDict
 import { nextField, fillFieldsDialog } from './formfields';
 import { mdToHtml } from '../ai/core';
 import { mountFindBar } from '../findbar';
-import { mountMobile } from '../mobile';
-import { compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
+import { isPhone, mountMobile } from '../mobile';
+import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { mountContextMenu } from './ctxmenu';
 import { mountImageResize } from './imgresize';
 import { insertPageBreak, setColumns } from './nodes';
@@ -28,7 +29,7 @@ import { TEMPLATES } from './templates';
 import { toggleAutoCorrect } from './autocorrect';
 import { writerFindAdapter } from './find';
 import { CaseMode, EMOJI, changeCase, marksShown, mountFormatPainter, mountOutline, mountRuler, moveBlock, stepFontSize, toggleFormattingMarks } from './everyday';
-import { PageSetup, PAPERS, defaultPage, normalizePage, paperName, pageW, pageH, cmToPx } from '../io/page';
+import { PageSetup, PAPERS, defaultPage, normalizePage, printableArea, paperName, pageW, pageH, cmToPx } from '../io/page';
 
 type Fmt = 'docx' | 'odt' | 'html' | 'txt';
 const DRAFT_KEY = 'obp.writer.draft.v1';
@@ -40,7 +41,6 @@ const SPACINGS = ['1', '1.15', '1.5', '2', '2.5', '3'];
 const btn = (id: string, label: string, title: string, cls = '') =>
   `<button class="tb ${cls}" id="${id}" title="${title}" type="button">${label}</button>`;
 
-const PAGE_PX = 600; // szerokość obszaru tekstu w px (≈ A4 z marginesami)
 export async function mountWriter(root: HTMLElement, initial: File | null) {
   root.innerHTML = `
   <div class="writer">
@@ -128,7 +128,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   };
   function applyPage() {
     const s = $('sheet').style;
-    s.width = cmToPx(pageW(page)) + 'px'; s.minHeight = cmToPx(pageH(page)) + 'px';
+    s.width = cmToPx(pageW(page)) + 'px'; s.setProperty('--paper-width', s.width); s.minHeight = cmToPx(pageH(page)) + 'px';
     s.padding = `${cmToPx(page.mt)}px ${cmToPx(page.mr)}px ${cmToPx(page.mb)}px ${cmToPx(page.ml)}px`;
     const hdNum = page.num === 'header-right', ftNum = page.num === 'footer-center' || page.num === 'footer-right';
     const hd = $('pghd'), ft = $('pgft');
@@ -148,17 +148,35 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     const wmPrint = wm ? ` #sheet { background-image:none !important; } body::after { content:"${wm.replace(/[\\"]/g, '\\$&')}"; position:fixed; left:0; right:0; top:45%; text-align:center; transform:rotate(-45deg); font:${size}px Calibri,Arial,sans-serif; color:rgba(128,128,128,.25); pointer-events:none; white-space:nowrap; }` : '';
     pageStyle.textContent = `@media print {${wmPrint} @page { size:${pageW(page)}cm ${pageH(page)}cm; margin:${page.mt}cm ${page.mr}cm ${page.mb}cm ${page.ml}cm; } .pg-hd,.pg-ft { position:fixed !important; left:0 !important; right:0 !important; } .pg-hd { top:0 !important; } .pg-ft { bottom:0 !important; } .pgn::after { content:counter(page); } .pgn { font-size:0; } .pgn::after { font-size:9pt; } }`;
   }
-  // orientacyjne znaczniki granic stron (według rozmiaru strony i marginesów)
+  const gapStyle = document.head.appendChild(document.createElement('style'));
   const pgMarks = $('sheet').appendChild(document.createElement('div')); pgMarks.className = 'pgmarks';
   let pgCount = 1;
   const updateMarks = () => {
     const mt = cmToPx(page.mt), mb = cmToPx(page.mb), C = cmToPx(pageH(page)) - mt - mb;
     const sheetEl = $('sheet'); if (!sheetEl) return; // widok już zamknięty
-    const total = sheetEl.scrollHeight; let html = '', k = 1;
-    pgCount = 1;
-    if (C > 100) for (let y = mt + C; y < total - mb - 8; y += C, k++) { html += `<div class="pgm" style="top:${Math.round(y)}px"><span>strona ${k + 1}</span></div>`; pgCount = k + 1; }
-    pgMarks.innerHTML = html;
-    const st = document.getElementById('stats'); if (st && !/str\./.test(st.textContent ?? '')) st.textContent += ` · str. ≈ ${pgCount}`;
+    const doc = sheetEl.querySelector<HTMLElement>('.doc');
+    if (!doc || !doc.isConnected || C <= 0) return;
+    gapStyle.textContent = '';
+    let cuts: number[];
+    if (page.cols > 1 && !doc.closest('.draft,.mobile')) {
+      cuts = layoutColumns(doc, gapStyle, C);
+    } else {
+      const blocks = measureBlocks(doc, sheetEl);
+      const layout = paginate(blocks, C);
+      cuts = layout.cuts;
+      const gaps = layout.gaps;
+      const rules = gaps.map(({index,size}) => {
+        const block = blocks[index];
+        const prop = block.manual ? 'height' : 'padding-top';
+        if (block.manual) size += block.bottom - block.top;
+        return '#sheet .doc > :nth-child(' + (index + 1) + '){' + prop + ':' + size + 'px}';
+      });
+      gapStyle.textContent = doc.closest('.draft,.mobile') ? '' : '@media screen { ' + rules.join('') + ' }';
+    }
+    pgCount = cuts.length + 1;
+    pgMarks.innerHTML = cuts.map((y,i) => '<div class="pgm" style="top:' + Math.round(mt+y) + 'px"><span>strona ' + (i+2) + '</span></div>').join('');
+    const st = $('stats');
+    if (st) st.textContent = (st.textContent ?? '').replace(/str\. ≈ [0-9]+/, 'str. ≈ ' + pgCount);
   };
   let marksRaf = 0; const scheduleMarks = () => { cancelAnimationFrame(marksRaf); marksRaf = requestAnimationFrame(updateMarks); };
   applyPage();
@@ -182,6 +200,15 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       },
     },
   });
+  const unmountPrint = mountPrintLayout(editor.view.dom);
+  let lastWidth = -1;
+  const resizePages = new ResizeObserver(entries => {
+    const width = entries[0].contentRect.width;
+    if (width !== lastWidth) { lastWidth = width; scheduleMarks(); }
+  });
+  resizePages.observe(editor.view.dom);
+  editor.view.dom.addEventListener('load', scheduleMarks, true);
+  document.fonts?.addEventListener('loadingdone', scheduleMarks);
   // linijka z wcięciami (Widok → Linijka)
   const RULER_KEY = 'obp.writer.ruler', OUTLINE_KEY = 'obp.writer.outline';
   const pref = (k: string, d: boolean) => { try { const v = localStorage.getItem(k); return v === null ? d : v === '1'; } catch { return d; } };
@@ -598,7 +625,16 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   $<HTMLInputElement>('t-bg').addEventListener('input', (e) => { editor.chain().focus().setCellAttribute('bg', (e.target as HTMLInputElement).value).run(); });
   on('t-nobg', () => editor.chain().focus().setCellAttribute('bg', null).run());
   on('t-bd', () => { const a = editor.getAttributes('tableCell').bd ?? editor.getAttributes('tableHeader').bd; editor.chain().focus().setCellAttribute('bd', a === 'none' ? null : 'none').run(); });
-  const imgW = (frac: number) => { const w = Math.round(PAGE_PX * frac); editor.chain().focus().updateAttributes('image', { width: w, height: null }).run(); };
+  const imageArea = () => {
+    const { $from } = editor.state.selection;
+    const block = editor.view.domAtPos($from.pos).node;
+    const parent = block instanceof HTMLElement ? block : block.parentElement;
+    const paragraph = parent?.closest('p,h1,h2,h3,h4,h5,h6');
+    // clientWidth is independent of browser zoom and includes the actual
+    // column or table cell constraints.
+    return paragraph?.clientWidth || printableArea(page).w;
+  };
+  const imgW = (frac: number) => { const w = Math.round(imageArea() * frac); editor.chain().focus().updateAttributes('image', { width: w, height: null }).run(); };
   on('i-s', () => imgW(0.25)); on('i-m', () => imgW(0.5)); on('i-l', () => imgW(1));
   on('i-inl', () => editor.chain().focus().updateAttributes('image', { wrap: null }).run());
   on('i-left', () => editor.chain().focus().updateAttributes('image', { wrap: 'left' }).run());
@@ -715,8 +751,8 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     if (!tpl || (dirty && !confirm('Są niezapisane zmiany. Utworzyć dokument z szablonu?'))) return;
     page = defaultPage(); applyPage(); setHtml(tpl.html); title.value = tpl.name; dirty = false;
   });
-  mountImageResize(editor, () => PAGE_PX);
-  mountContextMenu(editor, { root, pageW: PAGE_PX, paste, press: (id) => press(id === 'caption' ? 'cap' : id)(), addComment });
+  mountImageResize(editor, imageArea);
+  mountContextMenu(editor, { root, get pageW() { return imageArea(); }, paste, press: (id) => press(id === 'caption' ? 'cap' : id)(), addComment });
   mountMenuBar(root.querySelector('.toolbar')!, [
     ['Plik', [
       item('Nowy', press('new')), item('Nowy z szablonu…', () => pickTemplate()), item('Otwórz…', press('open'), 'Ctrl+O'), item('Zapisz', () => void save(lastFmt), 'Ctrl+S'), '-',
@@ -740,7 +776,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       item('Linijka', () => { ruler!.set(!ruler!.shown); setPref(RULER_KEY, ruler!.shown); }, '', { checked: () => !!ruler?.shown }),
       item('Konspekt dokumentu', () => { outline.set(!outline.shown); setPref(OUTLINE_KEY, outline.shown); }, '', { checked: () => outline.shown }),
       item('Znaki niedrukowane (¶, spacje, tabulatory)', () => toggleFormattingMarks(editor), 'Ctrl+F10', { checked: () => marksShown(editor) }),
-      item('Widok roboczy (bez marginesów)', () => root.querySelector('.writer')!.classList.toggle('draft'), '', { checked: () => !!root.querySelector('.writer.draft') }),
+      item('Widok roboczy (bez marginesów)', () => { root.querySelector('.writer')!.classList.toggle('draft'); scheduleMarks(); }, '', { checked: () => !!root.querySelector('.writer.draft') }),
       item('Komentarze i zmiany', press('cmtpanel')), '-',
       item('Powiększ', () => zoomBy(10)), item('Pomniejsz', () => zoomBy(-10)), item('Rozmiar 100%', () => zoomBy(null)), '-',
       item('Pełny ekran', () => { void (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()); }, 'F11'),
@@ -816,10 +852,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     try { localStorage.removeItem(DRAFT_KEY); } catch { /* */ }
   });
   const menu = $('savemenu');
-  $('save').addEventListener('click', (e) => { e.stopPropagation(); menu.classList.toggle('open'); });
-  document.addEventListener('click', () => menu.classList.remove('open'));
+  const closeMenu = mountSaveMenu($('save'), menu);
   menu.querySelectorAll<HTMLButtonElement>('button').forEach((b) =>
-    b.addEventListener('click', () => { menu.classList.remove('open'); void save(b.dataset.fmt as Fmt | 'print'); }),
+    b.addEventListener('click', () => { closeMenu(); void save(b.dataset.fmt as Fmt | 'print'); }),
   );
 
   root.addEventListener('dragover', (e) => e.preventDefault());
@@ -840,7 +875,15 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   window.addEventListener('paker:leave', () => {
     document.removeEventListener('keydown', onKey);
     window.removeEventListener('beforeunload', beforeUnload);
-    clearTimeout(saveTimer); pageStyle.remove(); editor.destroy();
+    clearTimeout(saveTimer);
+    unmountPrint();
+    resizePages.disconnect();
+    editor.view.dom.removeEventListener('load', scheduleMarks, true);
+    document.fonts?.removeEventListener('loadingdone', scheduleMarks);
+    cancelAnimationFrame(marksRaf);
+    gapStyle.remove();
+    pageStyle.remove();
+    editor.destroy();
   }, { once: true });
 
   // ---------- przypisy i spis treści w widoku
@@ -880,7 +923,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     let paras = 0; editor.state.doc.descendants((n) => { if (n.isTextblock && n.textContent.trim()) paras++; return true; });
     const noSp = text.replace(/\s/g, '').length;
     const wrap = document.createElement('div'); wrap.className = 'modal-bg';
-    wrap.innerHTML = `<div class="modal"><h3>Liczba słów</h3><table class="counts"><tr><td>Słowa</td><td>${words}</td></tr><tr><td>Znaki ze spacjami</td><td>${text.replace(/\n/g, '').length}</td></tr><tr><td>Znaki bez spacji</td><td>${noSp}</td></tr><tr><td>Akapity</td><td>${paras}</td></tr><tr><td>Strony (szac.)</td><td>${Math.max(1, Math.round(words / 450 * 10) / 10)}</td></tr></table><div class="row"><button class="btn primary" data-x="ok">OK</button></div></div>`;
+    wrap.innerHTML = `<div class="modal"><h3>Liczba słów</h3><table class="counts"><tr><td>Słowa</td><td>${words}</td></tr><tr><td>Znaki ze spacjami</td><td>${text.replace(/\n/g, '').length}</td></tr><tr><td>Znaki bez spacji</td><td>${noSp}</td></tr><tr><td>Akapity</td><td>${paras}</td></tr><tr><td>Strony (szac.)</td><td>${pgCount}</td></tr></table><div class="row"><button class="btn primary" data-x="ok">OK</button></div></div>`;
     root.appendChild(wrap);
     const close = () => { wrap.remove(); editor.view.focus(); };
     wrap.querySelector('[data-x=ok]')!.addEventListener('click', close);
@@ -936,10 +979,27 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     });
   });
 
+  // Some older WebKit builds accept zoom but report unscaled coordinates.
+  const nativeZoom = (() => {
+    if (!CSS.supports('zoom', '1')) return false;
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position:absolute;visibility:hidden;width:10px;zoom:2';
+    document.body.appendChild(probe);
+    const scaled = Math.abs(probe.getBoundingClientRect().width - 20) < 0.1;
+    probe.remove();
+    return scaled;
+  })();
   // ---------- zoom
   $<HTMLInputElement>('zoom').addEventListener('input', (e) => {
     const v = (e.target as HTMLInputElement).value;
-    ($('sheet').style as any).zoom = String(Number(v) / 100);
+    const sheet = $('sheet'), scale = Number(v) / 100;
+    if (nativeZoom) sheet.style.zoom = String(scale);
+    else {
+      sheet.style.setProperty('--paper-scale', String(scale));
+      sheet.classList.toggle('scaled-paper', scale !== 1);
+    }
+    sheet.dispatchEvent(new Event('paperzoom'));
+    scheduleMarks();
     $('zoomv').textContent = `${v}%`;
   });
 
@@ -964,9 +1024,8 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     const text = editor.getText({ blockSeparator: ' ' });
     const words = text.split(/\s+/).filter(Boolean).length;
     $('stats').textContent = `Słowa: ${words} · Znaki: ${text.length} · str. ≈ ${pgCount}`;
-    scheduleMarks();
   };
-  editor.on('transaction', refresh);
+  editor.on('transaction', ({transaction}) => { refresh(); if (transaction.docChanged) scheduleMarks(); });
   editor.on('update', () => {
     dirty = true;
     clearTimeout(saveTimer);
@@ -974,7 +1033,8 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   });
   title.addEventListener('input', () => { dirty = true; clearTimeout(saveTimer); saveTimer = window.setTimeout(persistDraft, 1500); });
   refresh();
-  editor.commands.focus('start');
+  // Na telefonie klawiaturę otwiera dopiero dotknięcie dokumentu.
+  if (!isPhone()) editor.commands.focus('start');
 
   const ai = mountAiPanel(root, {
     app: 'dokumenty',

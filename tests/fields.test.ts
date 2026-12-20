@@ -86,3 +86,21 @@ describe('podpisy, zakładki i odsyłacze', () => {
     expect(xml).not.toContain('');
   });
 });
+
+it('rozpoznaje pola rozdzielone formatowaniem w DOCX i ODT bez łączenia wierszy', async () => {
+  const { findFields } = await import('../src/writer/formfields');
+  const source = make('<p>Przed [wpi<strong>sz: imię</strong>] po [wpisz: adres]</p><p>[wpisz:<br>osobno]</p>');
+  try {
+    for (const [save, open] of [[exportDocx, importDocx], [exportOdt, importOdt]] as const) {
+      const result = await open(await save(source.getJSON(), 'Pola'));
+      const ed = make(result.html);
+      try {
+        const doc = ed.state.doc;
+        const hits = findFields(doc);
+        expect(hits.map(h => doc.textBetween(h.from, h.to))).toEqual(['[wpisz: imię]', '[wpisz: adres]']);
+        ed.view.dispatch(ed.state.tr.insertText('Ewa', hits[0].from, hits[0].to));
+        expect(text(ed)).toContain('Przed Ewa po [wpisz: adres]');
+      } finally { ed.destroy(); }
+    }
+  } finally { source.destroy(); }
+});

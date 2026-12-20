@@ -66,13 +66,40 @@ export function usedRange(sh: Sheet): { rows: number; cols: number } {
   return { rows, cols };
 }
 
+/** Daty kalendarzowe i czas w arkuszu są liczbami dni od 30.12.1899. */
+function calendarInput(t: string, style?: Style): Cell | undefined {
+  const match = /^(?:(?:(\d{1,2})\.(\d{1,2})\.(\d{4})|(\d{4})-(\d{2})-(\d{2}))(?:[ T](?=\d))?)?(-?\d{1,6}:\d{2}(?::\d{2})?)?$/.exec(t);
+  if (!match || !t) return;
+  let v = 0, fmt = '';
+  if (match[1] || match[4]) {
+    const year = Number(match[3] || match[4]), month = Number(match[2] || match[5]), day = Number(match[1] || match[6]);
+    const d = new Date(Date.UTC(year, month - 1, day));
+    if (year < 1000 || d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day) return;
+    if (match[7] && !/[ T]/.test(t)) return;
+    v = d.getTime() / 86400000 + 25569;
+    fmt = 'dd.mm.yyyy';
+  }
+  if (match[7]) {
+    const negative = match[7].startsWith('-');
+    const parts = match[7].replace(/^-/, '').split(':').map(Number);
+    const [hours, minutes, seconds = 0] = parts;
+    const elapsed = negative || hours >= 24;
+    if (minutes >= 60 || seconds >= 60 || (fmt && elapsed)) return;
+    v += (negative ? -1 : 1) * (hours * 3600 + minutes * 60 + seconds) / 86400;
+    fmt += (fmt ? ' ' : '') + (elapsed ? '[hh]' : 'hh') + (parts.length === 3 ? ':mm:ss' : ':mm');
+  }
+  return { v, s: { ...style, fmt } };
+}
+
 /** Tekst wpisany przez użytkownika -> komórka (liczba, wartość logiczna, formuła, tekst). */
 export function parseInput(text: string, prev?: Cell): Cell | undefined {
   const s = prev?.s;
   if (text === '') return s ? { s } : undefined;
+  if (s?.fmt === '@') return { v: text, s };
   if (text.startsWith('=') && text.length > 1) return { f: text.slice(1), s };
   const t = text.trim();
   if (/^[+-]?(\d+([.,]\d*)?|[.,]\d+)(e[+-]?\d+)?$/i.test(t)) return { v: parseFloat(t.replace(',', '.')), s };
+  if (/[:.-]/.test(t)) { const date = calendarInput(t, s); if (date) return date; }
   const pct = /^([+-]?\d+([.,]\d+)?)\s*%$/.exec(t);
   if (pct) return { v: parseFloat(pct[1].replace(',', '.')) / 100, s: { ...s, fmt: s?.fmt ?? '0%' } };
   if (/^(true|prawda)$/i.test(t)) return { v: true, s };

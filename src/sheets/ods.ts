@@ -4,8 +4,16 @@ import { Cell, Sheet, SheetImage, Style, Workbook, addr, key, newSheet, parseAdd
 import { ChartDef, ChartType, readChartData } from './chart';
 import { CondRule, cellsToRects, condFromOds, condToOds, dvFromOds, dvToOds, parseOdsRange } from './rules';
 import { Err, Evaluator, isErr, mapRefs, xlLet } from './formula';
-import { parseFmt, dateToSerial } from './format';
+import { parseFmt, dateToSerial, serialToDate, formatValue } from './format';
 import { bytesToDataUri, dataUriToBytes, esc, mimeFromName } from '../io/util';
+// XML normalizuje surowe znaki odstępu w atrybutach. Calc czyta też treść akapitów.
+const stringAttr = (s: string) => esc(s).replace(/\n/g, '&#10;').replace(/\r/g, '&#13;').replace(/\t/g, '&#9;');
+const paragraphs = (s: string) => s.split(/\r\n?|\n/).map(line => {
+  const text = esc(line).replace(/\t/g, '<text:tab/>').replace(/^ +| +$| {2,}/g, spaces =>
+    '<text:s text:c="' + spaces.length + '"/>');
+  return '<text:p>' + text + '</text:p>';
+}).join('');
+
 let sparkN = 0;
 const sparkGuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
@@ -52,9 +60,10 @@ export function odfToExcel(f: string): string {
   );
 }
 // Funkcje nowsze niż ODF: LibreOffice rozpoznaje je w ODS tylko z prefiksem COM.MICROSOFT. (parametry LET/LAMBDA z _xlpm.)
-const ODF_MS_FN = /(?<![.\w])(XLOOKUP|XMATCH|FILTER|SORT|SORTBY|UNIQUE|SEQUENCE|RANDARRAY)\(/gi;
+const ODF_MS_FN = /(XLOOKUP|XMATCH|FILTER|SORT|SORTBY|UNIQUE|SEQUENCE|RANDARRAY)\(/gi;
 export function excelToOdf(f: string): string {
-  f = mapOutsideStrings(xlLet(f), (p) => p.replace(/_xlfn\.(?:_xlws\.)?/g, 'COM.MICROSOFT.').replace(ODF_MS_FN, (_m, n: string) => `COM.MICROSOFT.${n.toUpperCase()}(`));
+  f = mapOutsideStrings(xlLet(f), (p) => p.replace(/_xlfn\.(?:_xlws\.)?/g, 'COM.MICROSOFT.').replace(ODF_MS_FN, (match, n: string, at: number, text: string) =>
+    at && /[.\w]/.test(text[at-1]) ? match : `COM.MICROSOFT.${n.toUpperCase()}(`));
   const mapped = mapRefs(f, (sheet, c1, r1, c2, r2) => {
     const sp = sheet ? (/[^\p{L}\p{N}_]/u.test(sheet) ? `$'${sheet}'` : `$${sheet}`) : '';
     return `[${sp}.${c1}${r1}${c2 ? `:.${c2}${r2}` : ''}]`;
@@ -92,9 +101,10 @@ function dataStyleToFmt(el: Element): string {
       case 'text': parts.push(lit(c.textContent ?? '')); break;
       case 'currency-symbol': parts.push(lit(c.textContent ?? '')); break;
       case 'day': parts.push(long ? 'dd' : 'd'); break;
-      case 'month': parts.push(long ? 'mm' : 'm'); break;
+      case 'day-of-week': parts.push(long ? 'dddd' : 'ddd'); break;
+      case 'month': parts.push(A(c, NS.number, 'textual') === 'true' ? (long ? 'mmmm' : 'mmm') : (long ? 'mm' : 'm')); break;
       case 'year': parts.push(long ? 'yyyy' : 'yy'); break;
-      case 'hours': parts.push('hh'); break;
+      case 'hours': parts.push(A(el, NS.number, 'truncate-on-overflow') === 'false' ? '[hh]' : 'hh'); break;
       case 'minutes': parts.push('mm'); break;
       case 'seconds': parts.push('ss'); break;
       default: break;
@@ -264,15 +274,24 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
           if (vt === 'float' || vt === 'currency') cell.v = Number(A(ce, NS.office, 'value'));
           else if (vt === 'percentage') { cell.v = Number(A(ce, NS.office, 'value')); cell.s = { ...cell.s, fmt: cell.s?.fmt ?? '0%' }; }
           else if (vt === 'boolean') cell.v = A(ce, NS.office, 'boolean-value') === 'true';
+          else if (vt === 'time') {
+            const match = /^(-)?P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$/.exec(A(ce, NS.office, 'time-value') ?? '');
+            if (match && match.slice(2).some(Boolean)) {
+              const [, sign, days, hours, minutes, seconds] = match;
+              const total = Number(days || 0) * 86400 + Number(hours || 0) * 3600 + Number(minutes || 0) * 60 + Number(seconds || 0);
+              cell.v = (sign ? -total : total) / 86400;
+              cell.s = { ...cell.s, fmt: cell.s?.fmt ?? (sign || total >= 86400 ? '[hh]:mm:ss' : 'hh:mm:ss') };
+            }
+          }
           else if (vt === 'date') {
             const d = A(ce, NS.office, 'date-value') ?? '';
-            const ms = Date.parse(d.length === 10 ? d + 'T00:00:00Z' : d + 'Z');
-            if (!Number.isNaN(ms)) { cell.v = dateToSerial(new Date(ms)); cell.s = { ...cell.s, fmt: cell.s?.fmt ?? 'dd.mm.yyyy' }; }
+            const ms = Date.parse(d.length === 10 ? d + 'T00:00:00Z' : /(?:Z|[+-]\d{2}:\d{2})$/i.test(d) ? d : d + 'Z');
+            if (!Number.isNaN(ms)) { cell.v = dateToSerial(new Date(ms)); cell.s = { ...cell.s, fmt: cell.s?.fmt ?? (d.includes('T') ? 'dd.mm.yyyy hh:mm:ss' : 'dd.mm.yyyy') }; }
           } else if (vt === 'string') cell.v = A(ce, NS.office, 'string-value') ?? textOf(ce);
           else if (!vt) { const tx = textOf(ce); if (tx) cell.v = tx; }
           if (formula) cell.f = odfToExcel(formula);
           const ann = kids(ce).find((z) => z.localName === 'annotation');
-          if (ann) { const nt = Array.from(ann.getElementsByTagNameNS(NS.text, 'p')).map((p) => p.textContent ?? '').join('\n').trim(); if (nt) cell.note = nt; }
+          if (ann) { const nt = textOf(ann); if (nt) cell.note = nt; }
           const has = cell.v !== undefined || cell.f !== undefined || cell.s || cell.note;
           const cs = parseInt(A(ce, NS.table, 'number-columns-spanned') ?? '1', 10) || 1;
           const rs = parseInt(A(ce, NS.table, 'number-rows-spanned') ?? '1', 10) || 1;
@@ -385,21 +404,33 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
 }
 
 // ======================= eksport =======================
+function timeOnly(code: string) {
+  const tokens = code.replace(/"[^"]*"/g, '');
+  return /[hs]/i.test(tokens) && !/[dy]/i.test(tokens);
+}
+
+function durationXml(v: number) {
+  const ms = Math.round(Math.abs(v) * 86400000);
+  return (v < 0 ? '-' : '') + 'PT' + Math.floor(ms / 3600000) + 'H' + Math.floor(ms / 60000) % 60 + 'M' + (ms % 60000) / 1000 + 'S';
+}
+
 function dateFmtToOdf(code: string): string {
   const out: string[] = [];
-  const re = /yyyy|yy|mm|m|dd|d|hh|ss|[^ymdhs]+/gi;
+  const re = /"[^"]*"|\[hh?\]|yyyy|yy|m{1,4}|d{1,4}|hh?|ss?|[^ymdhs"\[]+/gi;
   let prev = '';
   for (const tok of code.match(re) ?? []) {
     const t = tok.toLowerCase();
     if (t === 'yyyy') out.push('<number:year number:style="long"/>');
     else if (t === 'yy') out.push('<number:year/>');
+    else if (t === 'dddd' || t === 'ddd') out.push('<number:day-of-week number:style="' + (t === 'dddd' ? 'long' : 'short') + '"/>');
+    else if (t === 'mmmm' || t === 'mmm') out.push('<number:month number:textual="true" number:style="' + (t === 'mmmm' ? 'long' : 'short') + '"/>');
     else if (t === 'dd') out.push('<number:day number:style="long"/>');
     else if (t === 'd') out.push('<number:day/>');
-    else if (t === 'hh') out.push('<number:hours number:style="long"/>');
-    else if (t === 'ss') out.push('<number:seconds number:style="long"/>');
+    else if (/^\[?hh?\]?$/.test(t)) out.push('<number:hours number:style="long"/>');
+    else if (t === 'ss' || t === 's') out.push('<number:seconds number:style="long"/>');
     else if (t === 'mm' || t === 'm') {
-      out.push(prev.includes(':') || out.some((x) => x.startsWith('<number:hours')) && !prev ? '<number:minutes number:style="long"/>' : `<number:month${t === 'mm' ? ' number:style="long"' : ''}/>`);
-    } else out.push(`<number:text>${esc(tok)}</number:text>`);
+      out.push(timeOnly(code) || prev.includes(':') || out.some((x) => x.startsWith('<number:hours')) && !prev ? '<number:minutes number:style="long"/>' : `<number:month${t === 'mm' ? ' number:style="long"' : ''}/>`);
+    } else out.push(`<number:text>${esc(tok.replace(/^"|"$/g, ''))}</number:text>`);
     prev = tok;
   }
   return out.join('');
@@ -419,7 +450,8 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     dataIds.set(fmt, id);
     const f = parseFmt(fmt);
     if (f.kind === 'date') {
-      dataStyleXml.push(`<number:date-style style:name="${id}">${dateFmtToOdf(f.date)}</number:date-style>`);
+      if (timeOnly(f.date)) dataStyleXml.push(`<number:time-style style:name="${id}" number:truncate-on-overflow="${!/\[hh?\]/i.test(f.date)}">${dateFmtToOdf(f.date)}</number:time-style>`);
+      else dataStyleXml.push(`<number:date-style style:name="${id}" number:language="pl" number:country="PL">${dateFmtToOdf(f.date)}</number:date-style>`);
     } else {
       const num = `<number:number number:decimal-places="${f.dec}" number:min-integer-digits="1"${f.thousands ? ' number:grouping="true"' : ''}/>`;
       const pre = f.prefix ? `<number:text>${esc(f.prefix)}</number:text>` : '';
@@ -477,11 +509,25 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       dvDefs.push(`<table:content-validation table:name="${nm}" table:condition="${esc(dvToOds(g))}" table:allow-empty-cell="true"${g.kind === 'list' ? ' table:display-list="unsorted"' : ''} table:base-cell-address="${sq}.${addr(g.r1, g.c1)}"><table:error-message table:message-type="stop" table:display="true"/></table:content-validation>`);
       for (let r = g.r1; r <= Math.min(g.r2, maxR); r++) for (let c = g.c1; c <= Math.min(g.c2, maxC); c++) dvName.set(key(r, c), nm);
     }
-    for (const k of [...Object.keys(sh.cells), ...ev.spillOf(si).keys()]) { const [r, c] = k.split(',').map(Number); maxR = Math.max(maxR, r); maxC = Math.max(maxC, c); }
+    const widths = { ...sh.colW };
+    for (const k of [...Object.keys(sh.cells), ...ev.spillOf(si).keys()]) {
+      const [r, c] = k.split(',').map(Number);
+      maxR = Math.max(maxR, r); maxC = Math.max(maxC, c);
+      // Calc prints ### for timestamps in default-width columns. Respect manual widths.
+      const code = sh.cells[k]?.s?.fmt;
+      if (sh.colW[c] == null && code && parseFmt(code).kind === 'date') {
+        const tokens = code.replace(/"[^"]*"/g, '');
+        const clock = /[hs]/i.test(tokens);
+        if (/mmm|ddd/i.test(tokens)) widths[c] = Math.max(widths[c] ?? 0, clock ? 360 : 272);
+        else if (/[dy]/i.test(tokens) && clock) widths[c] = Math.max(widths[c] ?? 0, 184);
+      }
+    }
     for (const m of sh.merges) { maxR = Math.max(maxR, m.r2); maxC = Math.max(maxC, m.c2); }
-    for (const c of Object.keys(sh.colW)) maxC = Math.max(maxC, Number(c));
+    for (const c of Object.keys(sh.colW).concat(Object.keys(sh.hiddenCols ?? {}))) maxC = Math.max(maxC, Number(c));
     for (const r0 of Object.keys(sh.rowH ?? {})) maxR = Math.max(maxR, Number(r0));
     for (const im of sh.images ?? []) { maxR = Math.max(maxR, im.r); maxC = Math.max(maxC, im.c); }
+    const lastDataRow = maxR;
+    for (const r of Object.keys(sh.hidden ?? {})) maxR = Math.max(maxR, Number(r));
     const frames = new Map<string, string[]>();
     for (const im of sh.images ?? []) {
       const d = dataUriToBytes(im.src); if (!d) continue;
@@ -516,12 +562,16 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       shapes.push(`<draw:frame draw:style-name="gr1" draw:name="wykres${chartObjs.length}" svg:x="${cm2(d.x - 48)}" svg:y="${cm2(d.y - 24)}" svg:width="${w}" svg:height="${h}"><draw:object xlink:href="./${nm}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>`);
     }
     if (shapes.length) x += `<table:shapes>${shapes.join('')}</table:shapes>`;
-    for (let c = 0; c <= maxC; c++) x += `<table:table-column${sh.colW[c] ? ` table:style-name="${colStyle(sh.colW[c])}"` : ''}${sh.hiddenCols?.[c] ? ' table:visibility="collapse"' : ''}/>`;
+    for (let c = 0; c <= maxC; c++) x += `<table:table-column${widths[c] ? ` table:style-name="${colStyle(widths[c])}"` : ''}${sh.hiddenCols?.[c] ? ' table:visibility="collapse"' : ''}/>`;
     const spillV = ev.spillOf(si);
     const arrDims = new Map<string, [number, number]>();
     for (const [k, cell] of Object.entries(sh.cells)) { if (cell.f === undefined) continue; const [r0, c0] = k.split(',').map(Number); const d = ev.arrayDims(si, r0, c0); if (d) arrDims.set(k, d); }
     for (let r = 0; r <= maxR; r++) {
       x += `<table:table-row${sh.hidden?.[r] ? ' table:visibility="collapse"' : ''}${sh.rowH?.[r] ? ` table:style-name="${rowStyle(sh.rowH[r])}"` : ''}>`;
+      if (r > lastDataRow) {
+        x += '<table:table-cell/></table:table-row>';
+        continue;
+      }
       let gap = 0;
       const flushGap = () => { if (gap) { x += `<table:table-cell${gap > 1 ? ` table:number-columns-repeated="${gap}"` : ''}/>`; gap = 0; } };
       for (let c = 0; c <= maxC; c++) {
@@ -531,7 +581,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         if (!cell && spillV.has(k)) {
           flushGap(); const sv = spillV.get(k);
           if (typeof sv === 'number') x += `<table:covered-table-cell office:value-type="float" office:value="${sv}"><text:p>${sv}</text:p></table:covered-table-cell>`;
-          else if (typeof sv === 'string') x += `<table:covered-table-cell office:value-type="string" office:string-value="${esc(sv)}"><text:p>${esc(sv)}</text:p></table:covered-table-cell>`;
+          else if (typeof sv === 'string') x += `<table:covered-table-cell office:value-type="string" office:string-value="${stringAttr(sv)}">${paragraphs(sv)}</table:covered-table-cell>`;
           else x += '<table:covered-table-cell/>';
           continue;
         }
@@ -547,14 +597,20 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         const ad = arrDims.get(k);
         const f = cell.f !== undefined ? ` table:formula="${esc(excelToOdf(cell.f))}"${ad ? ` table:number-matrix-rows-spanned="${ad[0]}" table:number-matrix-columns-spanned="${ad[1]}"` : ''}` : '';
         const v = cell.f !== undefined ? ev.value(si, r, c) : cell.v ?? null;
-        const pct = cell.s?.fmt && parseFmt(cell.s.fmt).pct;
+        const fmt = parseFmt(cell.s?.fmt);
         if (v === null) x += fr ? `<table:table-cell${attrs}${f}>${fr}</table:table-cell>` : `<table:table-cell${attrs}${f}/>`;
         else if (isErr(v)) x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value=""><text:p>${esc((v as Err).code)}</text:p>${fr}</table:table-cell>`;
-        else if (typeof v === 'number') x += `<table:table-cell${attrs}${f} office:value-type="${pct ? 'percentage' : 'float'}" office:value="${v}"><text:p>${v}</text:p>${fr}</table:table-cell>`;
+        else if (typeof v === 'number' && fmt.kind === 'date' && Number.isFinite(serialToDate(v).getTime())) {
+          const time = timeOnly(fmt.date);
+          const iso = time ? durationXml(v) : serialToDate(v).toISOString().replace(/T00:00:00\.000Z$|(?:\.000)?Z$/, '');
+          const type = time ? 'time' : 'date';
+          x += `<table:table-cell${attrs}${f} office:value-type="${type}" office:${type}-value="${iso}"><text:p>${esc(formatValue(v, fmt.date))}</text:p>${fr}</table:table-cell>`;
+        }
+        else if (typeof v === 'number') x += `<table:table-cell${attrs}${f} office:value-type="${fmt.pct ? 'percentage' : 'float'}" office:value="${v}"><text:p>${v}</text:p>${fr}</table:table-cell>`;
         else if (typeof v === 'boolean') x += `<table:table-cell${attrs}${f} office:value-type="boolean" office:boolean-value="${v}"><text:p>${v ? 'TRUE' : 'FALSE'}</text:p>${fr}</table:table-cell>`;
-        else x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value="${esc(v)}"><text:p>${esc(v).replace(/\n/g, '</text:p><text:p>')}</text:p></table:table-cell>`;
+        else x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value="${stringAttr(v)}">${paragraphs(v)}</table:table-cell>`;
         if (cell.note) {
-          const piece = x.slice(startLen); const ann = `<office:annotation><dc:creator>Paker</dc:creator>${cell.note.split('\n').map((l) => `<text:p>${esc(l)}</text:p>`).join('')}</office:annotation>`;
+          const piece = x.slice(startLen); const ann = `<office:annotation><dc:creator>Paker</dc:creator>${paragraphs(cell.note)}</office:annotation>`;
           const i = piece.indexOf('>'); const head = piece.slice(0, i + 1);
           x = x.slice(0, startLen) + (head.endsWith('/>') ? head.slice(0, -2) + '>' + ann + '</table:table-cell>' + piece.slice(i + 1) : head + ann + piece.slice(i + 1));
         }

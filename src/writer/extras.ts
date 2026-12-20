@@ -3,18 +3,19 @@ import type { Editor } from '@tiptap/core';
 import { dialog, toast } from '../ui';
 import { esc } from '../io/util';
 import { createVoice, toNum } from '../voicecmd';
-import { fillFieldsDialog, nextField } from './formfields';
+import { appendTemplate, fillFieldsDialog, nextField } from './formfields';
 
 const TKEY = 'obp.tpls.v1';
 interface Tpl { name: string; html: string; at: number }
 const loadT = (): Tpl[] => { try { return JSON.parse(localStorage.getItem(TKEY) ?? '[]'); } catch { return []; } };
-const saveT = (l: Tpl[]) => { try { localStorage.setItem(TKEY, JSON.stringify(l)); } catch { /* brak miejsca */ } };
+const saveT = (l: Tpl[]) => { try { localStorage.setItem(TKEY, JSON.stringify(l)); return true; } catch { return false; } };
 
 export async function saveAsTemplate(root: HTMLElement, editor: Editor, suggested = '') {
   if (editor.isEmpty) { toast(root, 'Dokument jest pusty.'); return; }
   const r = await dialog(root, 'Zapisz jako wzór', [{ label: 'Nazwa wzoru (np. Karta gwarancyjna). Miejsca do uzupełnienia zapisz jako [wpisz: …]', value: suggested }]);
   const name = r?.[0]?.trim(); if (!name) return;
-  const l = loadT().filter((x) => x.name !== name); l.unshift({ name, html: editor.getHTML(), at: Date.now() }); saveT(l);
+  const l = loadT().filter((x) => x.name !== name); l.unshift({ name, html: editor.getHTML(), at: Date.now() });
+  if (!saveT(l)) { toast(root, 'Nie zapisano wzoru. Sprawdź dostępne miejsce i uprawnienia do zapisu.'); return; }
   toast(root, `Zapisano wzór „${name}”.`);
 }
 
@@ -24,11 +25,14 @@ export function openTemplates(root: HTMLElement, editor: Editor) {
     const l = loadT();
     bg.innerHTML = `<form class="modal wide"><h3>Moje wzory</h3>${l.length ? `<div class="tpl-list">${l.map((t, i) => `<div class="tpl-row"><span>${esc(t.name)}<small>${new Date(t.at).toLocaleDateString('pl-PL')}</small></span><button type="button" class="btn primary" data-use="${i}">Użyj</button><button type="button" class="btn" data-del="${i}" title="Usuń wzór">🗑</button></div>`).join('')}</div>` : '<p>Nie masz jeszcze wzorów. Napisz dokument z polami [wpisz: …] i wybierz Plik → Zapisz jako wzór.</p>'}<div class="row"><span class="spacer"></span><button type="button" class="btn" data-x="close">Zamknij</button></div></form>`;
     bg.querySelector('[data-x=close]')!.addEventListener('click', () => { bg.remove(); editor.commands.focus(); });
-    bg.querySelectorAll<HTMLElement>('[data-del]').forEach((b) => b.addEventListener('click', () => { const x = loadT(); x.splice(Number(b.dataset.del), 1); saveT(x); draw(); }));
+    bg.querySelectorAll<HTMLElement>('[data-del]').forEach((b) => b.addEventListener('click', () => { const x = loadT(); x.splice(Number(b.dataset.del), 1); if (saveT(x)) draw(); else toast(root, 'Nie udało się usunąć wzoru.'); }));
     bg.querySelectorAll<HTMLElement>('[data-use]').forEach((b) => b.addEventListener('click', () => {
       const t = loadT()[Number(b.dataset.use)]; if (!t) return;
-      if (editor.isEmpty) editor.commands.setContent(t.html); else editor.chain().focus('end').insertContent(t.html).run();
-      bg.remove(); if (nextField(editor)) fillFieldsDialog(root, editor, toast);
+      const hits = appendTemplate(editor, t.html);
+      if (!hits) { toast(root, 'Nie udało się wstawić wzoru.'); return; }
+      bg.remove();
+      if (hits.length) fillFieldsDialog(root, editor, toast, false, hits);
+      else editor.commands.focus('end');
     }));
   };
   bg.addEventListener('submit', (e) => e.preventDefault());

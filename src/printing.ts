@@ -43,10 +43,21 @@ function setup(job: PrintJob, forPdf: boolean): () => void {
   return (current = clean);
 }
 
+// Wait for printable resources before Chromium snapshots the layout.
+export async function readyForPrint() {
+  const root = document.getElementById('print-root') ?? document.getElementById('sheet');
+  const images = Array.from(root?.querySelectorAll('img') ?? []);
+  const ready = Promise.all([document.fonts?.ready, ...images.map(img => img.decode?.().catch(() => undefined))]);
+  let timer: number | undefined;
+  try {
+    await Promise.race([ready, new Promise(resolve => { timer = window.setTimeout(resolve, 3000); })]);
+  } finally { window.clearTimeout(timer); }
+}
+
 export async function pdfOf(job: PrintJob): Promise<Uint8Array> {
   const d = desktop(); if (!d) throw new Error('PDF jako plik można utworzyć tylko w aplikacji na komputer.');
   const done = setup(job, true);
-  try { return await d.pdf({ printBackground: true }); } finally { done(); }
+  try { await readyForPrint(); return await d.pdf({ printBackground: true }); } finally { done(); }
 }
 
 export async function printJob(job: PrintJob) {
@@ -54,11 +65,12 @@ export async function printJob(job: PrintJob) {
   if (isNative()) {
     // Android rysuje wydruk dopiero po wybraniu drukarki, więc arkusz zostaje do następnego wydruku lub wyjścia z pliku.
     setup(job, false);
+    await readyForPrint();
     await PakerPrint.print({ name: job.name, landscape: job.landscape });
     return;
   }
   const done = setup(job, false);
-  try { window.print(); await new Promise((r) => setTimeout(r, 300)); } finally { done(); }
+  try { await readyForPrint(); window.print(); await new Promise((r) => setTimeout(r, 300)); } finally { done(); }
 }
 
 /** „1-3, 5” → zakresy liczone od zera; null = błędny zapis. */
@@ -127,10 +139,14 @@ async function printDialog(job: PrintJob) {
   const close = () => { done(); bg.remove(); window.removeEventListener('paker:leave', close); };
   window.addEventListener('paker:leave', close);
   const say = (t: string) => { count.textContent = t; };
+  let revision = 0;
   const preview = async () => {
+    const request = ++revision;
     try {
+      await readyForPrint();
+      if (!bg.isConnected || request !== revision) return;
       const data = await d.pdf({ printBackground: f('bgr').checked });
-      if (!bg.isConnected) return;
+      if (!bg.isConnected || request !== revision) return;
       pages = countPdfPages(data); say(pages ? `Stron: ${pages}` : '');
       await drawPages(data, box);
     } catch { say('Nie udało się przygotować podglądu.'); }
@@ -143,6 +159,7 @@ async function printDialog(job: PrintJob) {
   btn('system')!.addEventListener('click', async () => { await d.print(null); close(); });
   btn('pdf')!.addEventListener('click', async () => {
     done = setup(job, true);
+    await readyForPrint();
     const ok = await d.savePdf(`${job.name}.pdf`);
     if (ok) close(); else done = setup(job, false);
   });

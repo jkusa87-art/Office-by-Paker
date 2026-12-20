@@ -187,3 +187,19 @@ export function bookmarkEdges(json: PMNode): { start: Map<PMNode, string[]>; end
   const by = (src: Map<string, PMNode>) => { const out = new Map<PMNode, string[]>(); for (const [name, n] of src) out.set(n, [...(out.get(n) ?? []), name]); return out; };
   return { start: by(first), end: by(last) };
 }
+
+export function tableWidths(first: PMNode[], available: number): number[] {
+  const widths = first.flatMap(cell => Array.from({length: Number(cell.attrs?.colspan) || 1},
+    (_, i) => Math.max(0, Number(cell.attrs?.colwidth?.[i]) || 0)));
+  if (!widths.length) return [available];
+  const sum = widths.reduce((a,b) => a+b, 0);
+  const missing = widths.filter(w => !w).length;
+  const fallback = Math.max(25, (available - sum) / (missing || 1));
+  const scale = Math.min(1, available / (sum + missing * fallback));
+  return widths.map(w => (w || fallback) * scale);
+}
+
+export function widthAttr(grid: number[], start: number, span: number): string {
+  const widths = grid.slice(start, start + span).map(Math.round);
+  return widths.length === span && widths.every(w => w > 0) ? ' colwidth="' + widths.join(',') + '"' : '';
+}

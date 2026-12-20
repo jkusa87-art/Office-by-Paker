@@ -1,3 +1,5 @@
+import { fitImage, printableArea } from './page';
+import { tableWidths } from './util';
 // Eksport JSON-a ProseMirror -> ODT (OpenDocument Text, ISO/IEC 26300). Własny zapis na JSZip.
 import { eqPlain } from '../writer/equation';
 import JSZip from 'jszip';
@@ -20,9 +22,11 @@ const NS = [
 
 const PX_TO_CM = 2.54 / 96;
 const cm = (px: number) => `${(px * PX_TO_CM).toFixed(3)}cm`;
-let PAGE_CONTENT_CM = 16;
+
 
 class Ctx {
+  area: ReturnType<typeof printableArea>;
+  constructor(public page: PageSetup) { this.area = printableArea(page); }
   textStyles = new Map<string, string>(); // klucz -> nazwa
   textStyleXml: string[] = [];
   paraStyles = new Map<string, string>();
@@ -40,6 +44,7 @@ class Ctx {
   regions: string[] = [];
   bm: ReturnType<typeof bookmarkEdges> = { start: new Map(), end: new Map() };
   sequences = new Set<string>();
+  sectionIndex = 0;
   secStyles = new Set<string>();
   chgN = 0;
   chgIds = new Map<string, string>();
@@ -99,6 +104,13 @@ class Ctx {
   }
 }
 
+function noteParagraphs(value: unknown, standard = false): string {
+  return String(value ?? '').split(/\r\n?|\n/).map(line => {
+    const body = esc(line).replace(/^ +| +$| {2,}/g, run => '<text:s text:c="' + run.length + '"/>').replace(/\t/g, '<text:tab/>');
+    return '<text:p' + (standard ? ' text:style-name="Standard"' : '') + '>' + body + '</text:p>';
+  }).join('');
+}
+
 function spaces(text: string): string {
   // ODF zwija białe znaki: wielokrotne spacje i tabulatory trzeba zapisać jawnie.
   let out = '';
@@ -120,10 +132,7 @@ function frame(n: PMNode, ctx: Ctx): string {
   const ext = d ? extFromMime(d.mime) : null;
   if (!d || !ext) return n.attrs?.alt ? esc(`[${n.attrs.alt}]`) : '';
   const nat = imageSize(d.bytes) ?? { w: 300, h: 200 };
-  let w = Number(n.attrs?.width) || nat.w;
-  let h = Number(n.attrs?.height) || (Number(n.attrs?.width) ? Math.round((Number(n.attrs!.width) * nat.h) / nat.w) : nat.h);
-  const maxPx = PAGE_CONTENT_CM / PX_TO_CM;
-  if (w > maxPx) { h = Math.round((h * maxPx) / w); w = Math.round(maxPx); }
+  const { w, h } = fitImage(nat, n.attrs?.width, n.attrs?.height, ctx.area);
   const name = `Pictures/img${ctx.pictures.length + 1}.${ext}`;
   ctx.pictures.push({ name, bytes: d.bytes, mime: d.mime });
   ctx.frameN++;
@@ -162,7 +171,7 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
     if (cid !== cur) {
       closeCm();
       if (cm && cid) {
-        out += `<office:annotation office:name="${esc(cid)}"><dc:creator>${esc(String(cm.attrs?.author || 'Autor'))}</dc:creator><dc:date>${esc(String(cm.attrs?.date || new Date().toISOString()).replace(/Z$/, '').replace(/\.\d+$/, ''))}</dc:date><text:p>${spaces(String(cm.attrs?.text ?? ''))}</text:p></office:annotation>`;
+        out += `<office:annotation office:name="${esc(cid)}"><dc:creator>${esc(String(cm.attrs?.author || 'Autor'))}</dc:creator><dc:date>${esc(String(cm.attrs?.date || new Date().toISOString()).replace(/Z$/, '').replace(/\.\d+$/, ''))}</dc:date>${noteParagraphs(cm.attrs?.text)}</office:annotation>`;
         cur = cid;
       }
     }
@@ -201,8 +210,8 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
     } else if (n.type === 'hardBreak') out += '<text:line-break/>';
     else if (n.type === 'image') out += frame(n, ctx);
     else if (n.type === 'equation') out += spaces(eqPlain(String(n.attrs?.src ?? '')));
-    else if (n.type === 'footnote' && n.attrs?.kind === 'end') { const id = ++EN_N; out += `<text:note text:id="edn${id}" text:note-class="endnote"><text:note-citation>${id}</text:note-citation><text:note-body><text:p text:style-name="Standard">${spaces(String(n.attrs?.text ?? ''))}</text:p></text:note-body></text:note>`; }
-    else if (n.type === 'footnote') { const id = ++FN_N; out += `<text:note text:id="ftn${id}" text:note-class="footnote"><text:note-citation>${id}</text:note-citation><text:note-body><text:p text:style-name="Standard">${spaces(String(n.attrs?.text ?? ''))}</text:p></text:note-body></text:note>`; }
+    else if (n.type === 'footnote' && n.attrs?.kind === 'end') { const id = ++EN_N; out += `<text:note text:id="edn${id}" text:note-class="endnote"><text:note-citation>${id}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
+    else if (n.type === 'footnote') { const id = ++FN_N; out += `<text:note text:id="ftn${id}" text:note-class="footnote"><text:note-citation>${id}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
     for (const name of ctx.bm.end.get(n) ?? []) out += `<text:bookmark-end text:name="${esc(name)}"/>`;
     i++;
   }
@@ -215,6 +224,10 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
 function paraProps(a: Record<string, any> | undefined, withIndent: boolean): string {
   const out: string[] = [];
   const pt = (v: number) => `${((v * 2.54) / 72).toFixed(3)}cm`;
+  if (a?.pageBreakAfter) out.push('fo:break-after="page"');
+  if (a?.pageBreakBefore) out.push('fo:break-before="page"');
+  if (a?.keepNext != null) out.push('fo:keep-with-next="' + (a.keepNext ? 'always' : 'auto') + '"');
+  if (a?.keepLines != null) out.push('fo:keep-together="' + (a.keepLines ? 'always' : 'auto') + '"');
   if (a?.spaceBefore != null) out.push(`fo:margin-top="${pt(a.spaceBefore)}"`);
   if (a?.spaceAfter != null) out.push(`fo:margin-bottom="${pt(a.spaceAfter)}"`);
   const l = a?.lineHeight ? parseLine(String(a.lineHeight)) : null;
@@ -255,17 +268,20 @@ function table(n: PMNode, ctx: Ctx): string {
   const cols = Math.max(1, (rows[0]?.content ?? []).reduce((s, c) => s + (Number(c.attrs?.colspan) || 1), 0));
   const id = ++ctx.tableN;
   const tname = `Table${id}`;
-  const colW = (PAGE_CONTENT_CM / cols).toFixed(3);
+  const widths = tableWidths(rows[0]?.content ?? [], ctx.area.w).map(w => w * PX_TO_CM);
   ctx.tableStyleXml.push(
-    `<style:style style:name="${tname}" style:family="table"><style:table-properties style:width="${PAGE_CONTENT_CM}cm" table:align="margins"/></style:style>`,
-    `<style:style style:name="${tname}.A" style:family="table-column"><style:table-column-properties style:column-width="${colW}cm"/></style:style>`,
+    `<style:style style:name="${tname}" style:family="table"><style:table-properties style:width="${widths.reduce((a,b) => a+b, 0).toFixed(4)}cm" table:align="left"/></style:style>`,
+    ...widths.map((w,i) => `<style:style style:name="${tname}.C${i}" style:family="table-column"><style:table-column-properties style:column-width="${w.toFixed(4)}cm"/></style:style>`),
   );
   let h = `<table:table table:name="${tname}" table:style-name="${tname}">`;
-  h += `<table:table-column table:style-name="${tname}.A" table:number-columns-repeated="${cols}"/>`;
+  h += widths.map((_,i) => `<table:table-column table:style-name="${tname}.C${i}"/>`).join("");
   // komórki scalone w pionie – śledzimy zajęte pozycje, aby wstawić covered-table-cell
   const occupied: number[] = Array(cols).fill(0);
-  for (const tr of rows) {
-    h += '<table:table-row>';
+  let headerCount = 0;
+  while (rows[headerCount]?.content?.length && rows[headerCount].content!.every(cell => cell.type === 'tableHeader')) headerCount++;
+  if (headerCount) h += '<table:table-header-rows>';
+  for (const [index,tr] of rows.entries()) {
+    h += '<table:table-row table:style-name="KeepRow">';
     let col = 0;
     for (const tc of tr.content ?? []) {
       while (col < cols && occupied[col] > 0) { h += '<table:covered-table-cell/>'; occupied[col]--; col++; }
@@ -289,6 +305,7 @@ function table(n: PMNode, ctx: Ctx): string {
     }
     while (col < cols && occupied[col] > 0) { h += '<table:covered-table-cell/>'; occupied[col]--; col++; }
     h += '</table:table-row>';
+    if (index + 1 === headerCount) h += '</table:table-header-rows>';
   }
   return h + '</table:table>';
 }
@@ -308,10 +325,14 @@ function block(n: PMNode, ctx: Ctx, parent = 'Standard'): string {
       return text.split('\n').map((l) => `<text:p text:style-name="Preformatted_20_Text">${spaces(l)}</text:p>`).join('');
     }
     case 'columns': {
-      const count = Math.min(3, Math.max(1, Number(n.attrs?.count) || 2)), gap = Number(n.attrs?.gap) || 1.25;
+      const count = Math.min(3, Math.max(1, Number(n.attrs?.count) || 2)), gap = Number(n.attrs?.gap ?? 1.25);
       const name = `obpCols${count}_${String(gap).replace('.', '_')}`;
       ctx.secStyles.add(`<style:style style:name="${name}" style:family="section"><style:section-properties><style:columns fo:column-count="${count}" fo:column-gap="${gap}cm"/></style:section-properties></style:style>`);
-      return `<text:section text:style-name="${name}" text:name="Kolumny${ctx.secStyles.size}">${(n.content ?? []).map((c) => block(c, ctx, parent)).join('')}</text:section>`;
+      const outer = ctx.area;
+      ctx.area = printableArea(ctx.page, count, gap);
+      const section = `<text:section text:style-name="${name}" text:name="Kolumny${++ctx.sectionIndex}">${(n.content ?? []).map((c) => block(c, ctx, parent)).join('')}</text:section>`;
+      ctx.area = outer;
+      return section;
     }
     case 'pageBreak': return `<text:p text:style-name="${ctx.paraStyle('Standard', null, 'fo:break-before="page"')}"/>`;
     case 'horizontalRule': return '<text:p text:style-name="Horizontal_20_Line"/>';
@@ -378,7 +399,7 @@ const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
     `<office:styles>` +
     `<style:style style:name="HFCenter" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/><style:text-properties fo:font-size="10pt" fo:color="#555555"/></style:style>` +
     `<style:style style:name="HFRight" style:family="paragraph"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="${contentCm(pg).toFixed(2)}cm" style:type="right"/></style:tab-stops></style:paragraph-properties><style:text-properties fo:font-size="10pt" fo:color="#555555"/></style:style>` +
-    `<style:default-style style:family="paragraph"><style:paragraph-properties fo:margin-bottom="0.212cm" fo:line-height="115%"/><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="11pt" fo:language="pl" fo:country="PL"/></style:default-style>` +
+    `<style:default-style style:family="paragraph"><style:paragraph-properties fo:margin-bottom="0.212cm" fo:widows="2" fo:orphans="2" fo:line-height="115%"/><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="11pt" fo:language="pl" fo:country="PL"/></style:default-style>` +
     `<style:style style:name="Standard" style:family="paragraph" style:class="text"/>` +
     `<style:style style:name="Heading" style:family="paragraph" style:parent-style-name="Standard" style:next-style-name="Standard" style:class="text"><style:paragraph-properties fo:margin-top="0.423cm" fo:margin-bottom="0.212cm" fo:keep-with-next="always"/></style:style>` +
     head(1, 20) + head(2, 16) + head(3, 14) + head(4, 12) + head(5, 11) + head(6, 11) +
@@ -399,20 +420,41 @@ const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
 };
 
 export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetup = defaultPage()): Promise<Uint8Array> {
-  PAGE_CONTENT_CM = contentCm(page); FN_N = 0; EN_N = 0; json = expandToc(json);
-  const ctx = new Ctx();
+  FN_N = 0; EN_N = 0; json = expandToc(json);
+  const ctx = new Ctx(page);
   ctx.bm = bookmarkEdges(json);
   // strona tytułowa przy kilku kolumnach: kolumny dostaje tylko sekcja z treścią, nie cała strona
   const all = json.content ?? [];
   const cut = page.cols > 1 ? all.findIndex((n) => n.type === 'pageBreak' && n.attrs?.title) : -1;
-  const xml = (list: PMNode[]) => list.map((n) => block(n, ctx)).join('');
-  const bodyXml = (cut > 0 ? `${xml(all.slice(0, cut + 1))}<text:section text:style-name="obpCols" text:name="Treść">${xml(all.slice(cut + 1)) || '<text:p text:style-name="Standard"/>'}</text:section>` : xml(all)) || '<text:p text:style-name="Standard"/>';
+  const xml = (list: PMNode[], count = page.cols) => {
+    ctx.area = printableArea(page, count);
+    // Attach a manual break to the next text block. A stand-alone empty
+    // paragraph would occupy the first line (or column) of the new page.
+    let result = '';
+    for (let i = 0; i < list.length; i++) {
+      const current = list[i], next = list[i+1];
+      if (current.type === 'pageBreak' && next?.content?.length &&
+          (next.type === 'paragraph' || next.type === 'heading')) {
+        result += block({...next, attrs:{...next.attrs, pageBreakBefore:true}}, ctx);
+        i++;
+      } else result += block(current, ctx);
+    }
+    return result;
+  };
+  const cover = all.slice(0, cut + 1);
+  const last = cover[cut - 1];
+  if (last && (last.type === 'paragraph' || last.type === 'heading')) {
+    cover.pop();
+    cover[cut - 1] = {...last, attrs:{...last.attrs, pageBreakAfter:true}};
+  }
+  const bodyXml = (cut > 0 ? `${xml(cover, 1)}<text:section text:style-name="obpCols" text:name="Treść">${xml(all.slice(cut + 1)) || '<text:p text:style-name="Standard"/>'}</text:section>` : xml(all)) || '<text:p text:style-name="Standard"/>';
   const colsStyle = cut > 0 ? `<style:style style:name="obpCols" style:family="section"><style:section-properties><style:columns fo:column-count="${page.cols}" fo:column-gap="${page.colGap}cm"/></style:section-properties></style:style>` : '';
   const content =
     `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${NS} office:version="1.3">` +
     `<office:font-face-decls/>` +
     `<office:automatic-styles>` +
     ctx.textStyleXml.join('') + ctx.paraStyleXml.join('') + ctx.tableStyleXml.join('') +
+    `<style:style style:name="KeepRow" style:family="table-row"><style:table-row-properties fo:keep-together="always"/></style:style>` +
     `<style:style style:name="CellD" style:family="table-cell"><style:table-cell-properties fo:padding="0.1cm" fo:border="0.5pt solid #999999"/></style:style>` +
     `<style:style style:name="CellH" style:family="table-cell"><style:table-cell-properties fo:padding="0.1cm" fo:border="0.5pt solid #999999" fo:background-color="#eeeeee"/></style:style>` +
     `<style:style style:name="frL" style:family="graphic"><style:graphic-properties style:wrap="parallel" style:run-through="foreground" style:number-wrapped-paragraphs="no-limit" style:vertical-pos="top" style:vertical-rel="paragraph" style:horizontal-pos="left" style:horizontal-rel="paragraph" fo:margin-right="0.25cm" fo:margin-top="0.1cm" fo:margin-bottom="0.1cm" fo:padding="0cm" fo:border="none"/></style:style>` +

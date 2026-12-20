@@ -1,9 +1,30 @@
+import { widthAttr } from './util';
 // Import ODT (OpenDocument Text) -> HTML dla edytora.
 import JSZip from 'jszip';
-import { ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
+import { Flow, flowData, ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
 import { esc, runHtml, RunProps, bytesToDataUri, mimeFromName } from './util';
 
 const NS_TEXT = 'urn:oasis:names:tc:opendocument:xmlns:text:1.0';
+function spaceCount(el: Element): number {
+  const count = Number(el.getAttributeNS(NS_TEXT, 'c') ?? '1');
+  return Number.isSafeInteger(count) && count > 0 && count <= 65536 ? count : 1;
+}
+
+function noteText(root: Element): string {
+  function read(node: Node): string {
+    if (node.nodeType === 3) return (node.nodeValue ?? '').replace(/[ \r\n\t]+/g, ' ');
+    if (node.nodeType !== 1) return '';
+    const el = node as Element;
+    if (el.namespaceURI === NS_TEXT) {
+      if (el.localName === 's') return ' '.repeat(spaceCount(el));
+      if (el.localName === 'tab') return '\t';
+      if (el.localName === 'line-break') return '\n';
+    }
+    return Array.from(node.childNodes, read).join('');
+  }
+  return Array.from(root.getElementsByTagNameNS(NS_TEXT, 'p'), read).join('\n');
+}
+
 const NS_STYLE = 'urn:oasis:names:tc:opendocument:xmlns:style:1.0';
 const NS_FO = 'urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0';
 const NS_TABLE = 'urn:oasis:names:tc:opendocument:xmlns:table:1.0';
@@ -11,7 +32,7 @@ const NS_DRAW = 'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0';
 const NS_SVG = 'urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0';
 const NS_XLINK = 'http://www.w3.org/1999/xlink';
 
-interface StyleDef { para: ParaFmt; breakBefore?: boolean; name: string; family: string; display?: string; auto?: boolean; parent?: string; align?: string; run: RunProps }
+interface StyleDef { para: ParaFmt & Flow; breakBefore?: boolean; breakAfter?: boolean; name: string; family: string; display?: string; auto?: boolean; parent?: string; align?: string; run: RunProps }
 
 function kids(el: Element): Element[] {
   const out: Element[] = [];
@@ -37,9 +58,12 @@ function toPx(v: string | null): number | null {
 import { PageSetup, normalizePage } from './page';
 
 /** Odstępy (pt), interlinia i wcięcia (cm) zapisane w style:paragraph-properties. */
-function odtPara(pp: Element | undefined): ParaFmt {
-  const f: ParaFmt = {};
+function odtPara(pp: Element | undefined): ParaFmt & Flow {
+  const f: ParaFmt & Flow = {};
   if (!pp) return f;
+  const next = pp.getAttributeNS(NS_FO, 'keep-with-next'), lines = pp.getAttributeNS(NS_FO, 'keep-together');
+  if (next) f.keepNext = next === 'always';
+  if (lines) f.keepLines = lines === 'always';
   const cm = (v: string | null): number | null => {
     const m = /^(-?[\d.]+)\s*(cm|mm|in|pt|pc|px)$/.exec((v ?? '').trim());
     if (!m) return null;
@@ -71,6 +95,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   const content = parse(contentStr);
 
   const styles = new Map<string, StyleDef>();
+  const columnStyles = new Map<string, number>();
   const cellStyles = new Map<string, { bg?: string; bd?: boolean }>();
   const listKinds = new Map<string, 'ul' | 'ol'>();
   const listLsMap = new Map<string, string>();
@@ -79,6 +104,8 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     for (const st of Array.from(root.getElementsByTagNameNS(NS_STYLE, 'style'))) {
       const name = st.getAttributeNS(NS_STYLE, 'name');
       if (!name) continue;
+      const column = kids(st).find(c => is(c, NS_STYLE, 'table-column-properties'));
+      if (column) columnStyles.set(name, toPx(column.getAttributeNS(NS_STYLE, 'column-width')) ?? 0);
       if (st.getAttributeNS(NS_STYLE, 'family') === 'table-cell') {
         const cp = kids(st).find((c) => is(c, NS_STYLE, 'table-cell-properties'));
         if (cp) { const b = cp.getAttributeNS(NS_FO, 'background-color'); cellStyles.set(name, { bg: b && /^#[0-9a-f]{6}$/i.test(b) ? b.toLowerCase() : undefined, bd: cp.getAttributeNS(NS_FO, 'border') === 'none' }); }
@@ -111,6 +138,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         para: odtPara(pp),
         name, display: st.getAttributeNS(NS_STYLE, 'display-name') ?? undefined, auto: (st.parentNode as Element | null)?.localName === 'automatic-styles', family: st.getAttributeNS(NS_STYLE, 'family') ?? '',
         parent: st.getAttributeNS(NS_STYLE, 'parent-style-name') ?? undefined, align, run,
+        breakAfter: pp?.getAttributeNS(NS_FO, 'break-after') === 'page',
         breakBefore: pp?.getAttributeNS(NS_FO, 'break-before') === 'page',
       });
     }
@@ -147,7 +175,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     .reduce((a, b) => ({ ...a, ...b }), {} as ParaFmt);
   /** Atrybuty data-* z formatowaniem akapitu; w listach liczy się tylko styl nadany wprost. */
   const paraAttr = (name: string | null, kind: ParaKind, inItem: boolean, quote = false): string => {
-    let f: ParaFmt = {};
+    let f: ParaFmt & Flow = {};
     const seen = new Set<string>();
     let cur = name;
     while (cur && styles.has(cur) && !seen.has(cur)) {
@@ -160,7 +188,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     else f = { spaceBefore: 0, spaceAfter: 0, lineHeight: '1', indentLeft: 0, indentRight: 0, indentFirst: 0, ...defPara, ...f };
     const def = paraDefaults(kind);
     if (quote) def.indentLeft = 1;
-    return paraData(diffPara(f, def));
+    return flowData(f) + paraData(diffPara(f, def));
   };
   const snameAttr = (name: string | null, named: unknown, inItem: boolean, quote: boolean): string => {
     if (!name || named || inItem || quote) return '';
@@ -251,7 +279,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         const oe = node as Element;
         const nm = oe.getAttributeNS('urn:oasis:names:tc:opendocument:xmlns:office:1.0', 'name') ?? '';
         if (oe.localName === 'annotation') {
-          const txt = Array.from(oe.getElementsByTagNameNS(NS_TEXT, 'p')).map((p) => p.textContent ?? '').join('\n').trim();
+          const txt = noteText(oe);
           const au = oe.getElementsByTagNameNS('http://purl.org/dc/elements/1.1/', 'creator')[0]?.textContent ?? '';
           const dt = oe.getElementsByTagNameNS('http://purl.org/dc/elements/1.1/', 'date')[0]?.textContent ?? '';
           if (txt) { out += `<span data-comment-id="c${esc(nm)}" data-comment="${esc(txt)}" data-author="${esc(au)}" data-date="${esc(dt)}">`; openCm.push(nm); }
@@ -280,7 +308,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             out += href && !href.startsWith('#') ? `<a href="${esc(href)}">${inner}</a>` : inner;
             break;
           }
-          case 's': out += inBookmarks(runHtml(' '.repeat(parseInt(el.getAttributeNS(NS_TEXT, 'c') ?? '1', 10) || 1), base)); break;
+          case 's': out += inBookmarks(runHtml(' '.repeat(spaceCount(el)), base)); break;
           case 'database-display': { const f = el.getAttributeNS(NS_TEXT, 'column-name') ?? ''; if (f) out += inBookmarks(`<span data-merge="${esc(f)}">«${esc(f)}»</span>`); break; }
           case 'bookmark-start': { const n = el.getAttributeNS(NS_TEXT, 'name'); if (n) openBm.add(n); break; }
           case 'bookmark-end': openBm.delete(el.getAttributeNS(NS_TEXT, 'name') ?? ''); break;
@@ -293,7 +321,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           case 'change': { const id = el.getAttributeNS(NS_TEXT, 'change-id'); const c = chg(id); if (c && c.kind === 'deletion' && c.text) out += `<span data-del ${chgAttr(id!, c)}>${runHtml(c.text.replace(/\s+/g, ' '), base)}</span>`; break; }
           case 'note': {
             const body = Array.from(el.children).find((c) => c.localName === 'note-body');
-            const txt = (body?.textContent ?? '').replace(/\s+/g, ' ').trim();
+            const txt = body ? noteText(body) : '';
             if (el.getAttributeNS(NS_TEXT, 'note-class') === 'endnote') out += `<sup data-footnote="${esc(txt)}" data-kind="end"></sup>`; else out += `<sup data-footnote="${esc(txt)}"></sup>`;
             break;
           }
@@ -322,10 +350,10 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             const col = sc && Array.from(sc.getElementsByTagNameNS(NS_STYLE, 'columns'))[0];
             const count = Number(col?.getAttributeNS(NS_FO, 'column-count')) || 1;
             const g = col?.getAttributeNS(NS_FO, 'column-gap') ?? '';
-            const gap = g ? parseFloat(g) * (g.endsWith('mm') ? 0.1 : g.endsWith('in') ? 2.54 : 1) : 1.25;
+            const gap = g ? parseFloat(g) * (g.endsWith('mm') ? 0.1 : g.endsWith('in') ? 2.54 : g.endsWith('pt') ? 2.54 / 72 : 1) : 1.25;
             const inner = await blocks(el, listKind, inItem);
-            if (count > 1 && !el.nextElementSibling && out.endsWith('<div data-page-break></div>')) { tc.v = { count, gap }; out += inner; }
-            else out += count > 1 ? `<div data-columns data-count="${count}" data-gap="${gap}">${inner}</div>` : inner;
+            if (count > 1 && !sc?.getAttributeNS(NS_STYLE, 'name')?.startsWith('obpCols' + count + '_') && !el.nextElementSibling && out.endsWith('<div data-page-break></div>')) { tc.v = { count, gap }; out += inner; }
+            else out += col ? `<div data-columns data-count="${count}" data-gap="${gap}">${inner}</div>` : inner;
             break;
           }
           case 'p': {
@@ -338,6 +366,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             const ph = `<p${named ? ` data-pstyle="${named}"` : ''}${snameAttr(sn, named, inItem, quote)}${alignAttr(resolveAlign(sn))}${paraAttr(sn, named ?? 'p', inItem, quote)}>${body}</p>`;
             if (sn && styles.get(sn)?.breakBefore && !inItem) { out += '<div data-page-break></div>'; if (!body) break; }
             out += quote ? `<blockquote>${ph}</blockquote>` : ph;
+            if (sn && styles.get(sn)?.breakAfter && !inItem) out += '<div data-page-break></div>';
             break;
           }
           case 'h': {
@@ -349,6 +378,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             out += inItem
               ? `<p>${await inline(el, { ...run, b: true })}</p>`
               : `<h${lvl}${alignAttr(resolveAlign(sn))}${paraAttr(sn, `h${lvl}` as ParaKind, false)}>${await inline(el, run)}</h${lvl}>`;
+            if (sn && styles.get(sn)?.breakAfter && !inItem) out += '<div data-page-break></div>';
             break;
           }
           case 'list': {
@@ -380,6 +410,12 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   }
 
   async function table(tbl: Element): Promise<string> {
+    const grid: number[] = [];
+    for (const column of kids(tbl).filter(c => is(c, NS_TABLE, 'table-column'))) {
+      const count = Math.min(16384 - grid.length, Number(column.getAttributeNS(NS_TABLE, 'number-columns-repeated')) || 1);
+      const width = columnStyles.get(column.getAttributeNS(NS_TABLE, 'style-name') ?? '') ?? 0;
+      for (let i = 0; i < count; i++) grid.push(width);
+    }
     let rowsHtml = '';
     const rowsOf = async (container: Element, header: boolean): Promise<string> => {
       let h = '';
@@ -387,7 +423,9 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         if (is(c, NS_TABLE, 'table-row')) {
           const reps = Math.min(parseInt(c.getAttributeNS(NS_TABLE, 'number-rows-repeated') ?? '1', 10) || 1, 50);
           let rowH = '<tr>';
+          let col = 0;
           for (const cell of kids(c)) {
+            if (is(cell, NS_TABLE, 'covered-table-cell')) col += Number(cell.getAttributeNS(NS_TABLE, 'number-columns-repeated')) || 1;
             if (!is(cell, NS_TABLE, 'table-cell')) continue;
             const cs = parseInt(cell.getAttributeNS(NS_TABLE, 'number-columns-spanned') ?? '1', 10) || 1;
             const rs = parseInt(cell.getAttributeNS(NS_TABLE, 'number-rows-spanned') ?? '1', 10) || 1;
@@ -398,7 +436,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             const csn = cell.getAttributeNS(NS_TABLE, 'style-name') ?? '';
             const cst = csn === 'CellD' || csn === 'CellH' ? undefined : cellStyles.get(csn);
             const attrs = (cs > 1 ? ` colspan="${cs}"` : '') + (rs > 1 ? ` rowspan="${rs}"` : '') + (cst?.bg && !(header && cst.bg === '#eeeeee') ? ` data-bg="${cst.bg}"` : '') + (cst?.bd ? ' data-bd="none"' : '');
-            for (let i = 0; i < rep; i++) rowH += `<${tag}${attrs}>${inner}</${tag}>`;
+            for (let i = 0; i < rep; i++) rowH += `<${tag}${attrs}${widthAttr(grid, col++, cs)}>${inner}</${tag}>`;
           }
           rowH += '</tr>';
           for (let i = 0; i < reps; i++) h += rowH;

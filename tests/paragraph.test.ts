@@ -62,3 +62,28 @@ describe('formatowanie akapitu', () => {
     expect(ed.getHTML()).toContain('margin-bottom: 0pt');
   });
 });
+
+for (const [fmt, save, open] of [['DOCX', exportDocx, importDocx], ['ODT', exportOdt, importOdt]] as const) {
+  it(fmt + ' keeps paragraph pagination and table headers', async () => {
+    const editor = make('<p data-keep-next="1">A</p><p data-keep-lines="1">B</p><table><tr><th>Title</th></tr><tr><td>Body</td></tr></table>');
+    const bytes = await save(editor.getJSON() as any, 'Test');
+    const {html} = await open(bytes);
+    const back = make(html);
+    expect(back.getHTML()).toContain('data-keep-next="1"');
+    expect(back.getHTML()).toContain('data-keep-lines="1"');
+    expect(back.getHTML()).toMatch(/<th[ >]/);
+    expect(back.getHTML()).toMatch(/<td[ >]/);
+  });
+}
+
+it('keeps multiline contract rows together in ODT without losing address breaks', async () => {
+  const editor = make('<table><tr><th>Adres</th></tr><tr><td>Rynek 2<br>Opole</td></tr></table>');
+  const bytes = await exportOdt(editor.getJSON() as any, 'Umowa');
+  const xml = await (await JSZip.loadAsync(bytes)).file('content.xml')!.async('string');
+  expect(xml).toContain('<style:table-row-properties fo:keep-together="always"/>');
+  expect(xml.match(/<table:table-row table:style-name="KeepRow">/g)).toHaveLength(2);
+  const back = make((await importOdt(bytes)).html);
+  expect(back.getHTML()).toContain('Rynek 2<br>Opole');
+  editor.destroy();
+  back.destroy();
+});

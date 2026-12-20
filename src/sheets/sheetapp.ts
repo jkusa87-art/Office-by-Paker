@@ -1,12 +1,13 @@
+import { printTable } from './printTable';
 import { documentGuard } from '../navigation';
 // Interfejs edytora Tabele: siatka z wirtualnym przewijaniem, edycja, formuły, formatowanie, zakładki.
 import { mountMobile, isPhone } from '../mobile';
-import { compactToolbar, allToolsItem, mountMenuBar, item, sheet as sheetBox, shortcutsTable, openSite } from '../menubar';
+import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet as sheetBox, shortcutsTable, openSite } from '../menubar';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange } from './model';
 import { Evaluator, adjustFormula, isErr, normalizeFormula, shiftFormula } from './formula';
-import { formatValue } from './format';
+import { formatValue, parseFmt } from './format';
 import { esc } from '../io/util';
 import { showCtxMenu } from '../ctxpopup';
 import { openTableWizard, type TableSpec } from './wizard';
@@ -107,9 +108,10 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const rowHt = (r: number) => (sheet().hidden?.[r] ? 0 : sheet().rowH?.[r] ?? ROW_H);
   const prefix = (): number[] | null => {
     const rh = sheet().rowH, hid = sheet().hidden;
-    const nh = Object.keys(hid ?? {}).length;
-    if ((!rh || !Object.keys(rh).length) && !nh) return null;
-    const n = dims().rows + 2, k = si + ':' + n + ':' + JSON.stringify(rh ?? {}).length + ':' + Object.keys(rh ?? {}).length + ':' + nh + ':' + Object.keys(hid ?? {}).reduce((s, x) => s + +x, 0);
+    if ((!rh || !Object.keys(rh).length) && (!hid || !Object.keys(hid).length)) {
+      offs = null; offsKey = ''; return null;
+    }
+    const n = dims().rows + 2, k = JSON.stringify([si, n, rh, hid]);
     if (offs && offsKey === k) return offs;
     const a = new Array<number>(n + 1); a[0] = 0;
     for (let i = 0; i < n; i++) a[i + 1] = a[i] + (hid?.[i] ? 0 : rh?.[i] ?? ROW_H);
@@ -260,6 +262,13 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const cell = getCell(sheet(), r, c);
     if (!cell) return '';
     if (cell.f !== undefined) return '=' + cell.f;
+    if (typeof cell.v === 'number' && parseFmt(cell.s?.fmt).kind === 'date') {
+      const code = parseFmt(cell.s?.fmt).date.replace(/"[^"]*"/g, '');
+      const elapsed = !/[dy]/i.test(code) && /[hs]/i.test(code);
+      const hasSeconds = Math.round(cell.v * 86400) % 60 !== 0 || /s/i.test(code);
+      const clock = (elapsed && (cell.v >= 1 || cell.v < 0 || code.includes('[')) ? '[hh]' : 'hh') + (hasSeconds ? ':mm:ss' : ':mm');
+      return formatValue(cell.v, elapsed ? clock : 'dd.mm.yyyy' + (cell.v % 1 || /h/i.test(code) ? ' ' + clock : ''));
+    }
     if (typeof cell.v === 'boolean') return cell.v ? 'TRUE' : 'FALSE';
     if (typeof cell.v === 'number' && cell.s?.fmt?.includes('%')) return String(parseFloat((cell.v * 100).toPrecision(12))).replace('.', ',') + '%';
     return cell.v === undefined ? '' : String(cell.v).replace(/(\d)\.(\d)/, (m, a, b) => (typeof cell.v === 'number' ? `${a},${b}` : m));
@@ -1385,33 +1394,14 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   }
   function sheetsJob(): PrintJob {
     const parts = wb.sheets.map((sh, i) => {
-      const u = usedRange(sh);
-      if (!u.rows || !u.cols) return '';
-      const covered = new Set<string>(), spans = new Map<string, { cs: number; rs: number }>();
-      for (const m of sh.merges) { spans.set(key(m.r1, m.c1), { cs: m.c2 - m.c1 + 1, rs: m.r2 - m.r1 + 1 }); for (let r = m.r1; r <= m.r2; r++) for (let c = m.c1; c <= m.c2; c++) if (r !== m.r1 || c !== m.c1) covered.add(key(r, c)); }
-      let h = `<h2 class="pt-title">${esc(sh.name)}</h2><table class="pt"><tbody>`;
-      for (let r = 0; r < u.rows; r++) {
-        h += '<tr>';
-        for (let c = 0; c < u.cols; c++) {
-          const k = key(r, c); if (covered.has(k)) continue;
-          const cell = sh.cells[k]; const v = cell ? ev.value(i, r, c) : null; const s = cell?.s;
-          const align = s?.align ?? (typeof v === 'number' ? 'right' : typeof v === 'boolean' ? 'center' : 'left');
-          const st = [`text-align:${align}`, `min-width:${Math.round((sh.colW[c] ?? 90) * 0.75)}pt`];
-          if (s?.b) st.push('font-weight:700'); if (s?.i) st.push('font-style:italic'); if (s?.u) st.push('text-decoration:underline');
-          if (s?.color) st.push(`color:${s.color}`); if (s?.bg) st.push(`background:${s.bg}`);
-          const sp = spans.get(k);
-          h += `<td style="${st.join(';')}"${sp ? ` colspan="${sp.cs}" rowspan="${sp.rs}"` : ''}>${esc(formatValue(v, s?.fmt))}</td>`;
-        }
-        h += '</tr>';
-      }
-      h += '</tbody></table>';
+      let h = printTable(sh, (r,c) => ev.value(i,r,c), ev.spillOf(i));
       for (const ch of sh.charts ?? []) {
-        const d = readChartData((r, c) => (getCell(sh, r, c) ? ev.value(i, r, c) : null), ch);
+        const d = readChartData((r, c) => ev.value(i, r, c), ch);
         h += `<div style="margin-top:10pt;break-inside:avoid">${chartSvg(ch, d, 520, 320)}</div>`;
       }
       return h;
     }).filter(Boolean);
-    return { name: baseName(), paper: { width: 210, height: 297 }, landscape: true, html: parts.join(''), css: 'size:A4 landscape; margin:12mm' };
+    return { name: baseName(), paper: { width: 210, height: 297 }, landscape: true, html: parts.map(part => '<section class="print-sheet">' + part + '</section>').join(''), css: 'size:A4 landscape; margin:12mm' };
   }
   async function save(fmt: Fmt) {
     if (fmt === 'pdf') { try { await printJob(sheetsJob()); } catch (e) { toast(root, `Nie udało się drukować: ${(e as Error).message}`); } return; }
@@ -1488,15 +1478,13 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   });
   mountShare(root, sheetsJob);
   const menu = $('savemenu');
-  $('save').addEventListener('click', (e) => { e.stopPropagation(); menu.classList.toggle('open'); });
-  const closeMenu = () => menu.classList.remove('open');
-  document.addEventListener('click', closeMenu);
+  const closeMenu = mountSaveMenu($('save'), menu);
   menu.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.addEventListener('click', () => { closeMenu(); void save(b.dataset.fmt as Fmt); }));
   root.addEventListener('dragover', (e) => e.preventDefault());
   root.addEventListener('drop', (e) => { const f = (e as DragEvent).dataTransfer?.files?.[0]; if (f) { e.preventDefault(); void openFile(f); } });
   const beforeUnload = (e: BeforeUnloadEvent) => { if (dirty || state() !== baseline) e.preventDefault(); };
   window.addEventListener('beforeunload', beforeUnload);
-  window.addEventListener('paker:leave', () => { document.removeEventListener('click', closeMenu); clearTimeout(saveTimer); document.removeEventListener('mouseup', stopDrag); window.removeEventListener('beforeunload', beforeUnload); }, { once: true });
+  window.addEventListener('paker:leave', () => { clearTimeout(saveTimer); document.removeEventListener('mouseup', stopDrag); window.removeEventListener('beforeunload', beforeUnload); }, { once: true });
   title.addEventListener('input', () => { dirty = true; persistSoon(); });
 
   // ---------- start
