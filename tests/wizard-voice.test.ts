@@ -275,3 +275,18 @@ it('po prośbie o wynajem auta ponownie pyta o dokument zamiast wybierać najem 
   await vi.waitFor(() => expect(document.querySelector<HTMLSelectElement>('#w-type')?.value).toBe('reklamacja'));
   expect(editor.isEmpty).toBe(true);
 });
+
+it.each(['umowa sprzedaży auta', 'umowa najmu', 'umowa zlecenia'])('rozdziela adresy obu stron w szablonie %s', async kind => {
+  start([kind + ' dalej', 'Jan Nowak nowa linia Polna 4 nowa linia Opole dalej',
+    'formalny dalej', 'Kielce dalej', 'dzisiaj dalej', 'Anna Lis nowa linia Rynek 1 nowa linia Kielce dalej',
+    'pomiń', 'pomiń', 'utwórz z szablonu']);
+  await vi.waitFor(() => expect(document.querySelector('.wiz')).toBeNull());
+  const host = document.createElement('div');
+  host.innerHTML = editor.getHTML();
+  const rows = host.querySelector('table')!.rows;
+  expect(Array.from(rows[1].cells, cell => cell.textContent)).toEqual(['Anna Lis','Jan Nowak']);
+  expect(rows[2].cells[0].innerHTML).toContain('Rynek 1<br>Kielce');
+  expect(rows[2].cells[1].innerHTML).toContain('Polna 4<br>Opole');
+  expect(rows[2].textContent).not.toContain('[wpisz');
+  expect(host.querySelector('p[data-keep-next="1"]')?.textContent).toContain('Data zawarcia');
+});
