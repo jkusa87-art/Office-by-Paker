@@ -16,6 +16,31 @@ const contracts: Record<string, [string, string]> = {
   'umowa-zlecenie': ['Zleceniodawca', 'Zleceniobiorca'],
 };
 
+function contractDetails(c: WizCtx, type: string, pair: [string, string]) {
+  const car = type === 'umowa-auto';
+  const [name, ...address] = c.from ?? [];
+  const row = (a: string, b: string) => '<tr>' + [a, b].map(value => '<td><p>' + esc(value) + '</p></td>').join('') + '</tr>';
+  const header = (a: string, b: string) => '<tr>' + [a, b].map(label => '<th><p><strong>' + esc(label) + '</strong></p></th>').join('') + '</tr>';
+  const nameLabel = car ? 'imię i nazwisko' : 'imię i nazwisko lub nazwa';
+  const identifier = type === 'umowa-zlecenie' ? 'NIP lub PESEL' : 'PESEL';
+  const parties = header(...pair) + row(name || f(nameLabel), c.to || f(nameLabel))
+    + row(address.join(', ') || f('adres'), f('adres'))
+    + row(identifier + ': ' + f(identifier), 'PESEL: ' + f('PESEL'))
+    + (car ? row('Dowód: ' + f('seria i numer'), 'Dowód: ' + f('seria i numer')) : '');
+  const vehicle = car ? '<p><strong>Dane pojazdu</strong></p><table>'
+    + row('Marka i model', f('marka') + ' ' + f('model'))
+    + row('Rok produkcji', f('rok')) + row('Numer rejestracyjny', f('numer rejestracyjny'))
+    + row('VIN', f('VIN')) + row('Przebieg', f('przebieg w km') + ' km') + '</table>' : '';
+  return '<p>Data zawarcia umowy: ' + esc(c.date) + ' · Miejscowość: ' + esc(c.place || f('miejscowość'))
+    + '</p><table>' + parties + '</table>' + vehicle;
+}
+
+function signatureTable(pair: [string, string]) {
+  return '<table><tr>' + pair.map(label =>
+    '<td><p></p><p style="text-align:center">………………………………</p><p style="text-align:center">' + esc(label) + '</p></td>'
+  ).join('') + '</tr></table>';
+}
+
 const todayPl = (d = new Date()) => d.toLocaleDateString('pl-PL', { day: 'numeric', month: 'long', year: 'numeric' }) + ' r.';
 const f = (s: string) => `[wpisz: ${s}]`;
 const lines = (t: string) => t.split('\n').map((x) => x.trim()).filter(Boolean);
@@ -96,9 +121,10 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     const placeDate = isContract ? '' : wrapP(`${c.place || f('miejscowość')}, ${c.date}`, 'right');
     const to = !isContract && c.to ? [c.to, ...(c.formal ? [f('adres adresata')] : [])].map((x) => wrapP(x, 'right')).join('') : '';
     let body = mdToHtml(bodyMd).replace(/<h[123]>(.*?)<\/h[123]>/, '<h2 style="text-align:center">$1</h2>');
+    if (isContract) body = body.replace('</h2>', () => '</h2>' + contractDetails(c, type, pair));
     const att = g<HTMLInputElement>('w-att').value.split(',').map((x) => x.trim()).filter(Boolean);
     const attHtml = att.length ? `<p><strong>Załączniki:</strong></p><ol>${att.map((a) => `<li><p>${esc(a)}</p></li>`).join('')}</ol>` : '';
-    const sign = pair ? '<p></p><p>……………………………………&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;……………………………………</p><p>' + pair[0] + '&nbsp;'.repeat(22) + pair[1] + '</p>' : wrapP(f('podpis (imię i nazwisko)'), 'right');
+    const sign = pair ? signatureTable(pair) : wrapP(f('podpis (imię i nazwisko)'), 'right');
     return fromBlock + placeDate + to + body + sign + attHtml;
   }
   let dictateRemaining = false;
@@ -169,6 +195,13 @@ export function openWizard(root: HTMLElement, editor: Editor) {
   /** Wstawia wypowiedź do pola o podanym id. Zwraca true, gdy coś wpisano. */
   function applySpoken(id: string, said: string, replace = false): boolean {
     let t = said.trim(); if (!t) return false;
+    if (id === 'w-place') {
+      t = t.replace(/^(?:miejscowość|miejscowosc|miasto)\s*[:,-]?\s+/i, '').trim();
+      if (!/^[\p{L}][\p{L} .’'-]*$/u.test(t) || /\.\.+|[.!?]\s+[a-z]/.test(t) || t.split(/\s+/).length > 6) return false;
+    }
+    if (roles() && (id === 'w-to' || id === 'w-from')) {
+      if (/^(to wszystkie|nie rozumiem|czy mozesz|prosze powtorzyc|dziekuje za uwage|wloz to)\b/.test(norm(t))) return false;
+    }
     if (id === 'w-type') { const v = spokenType(t); if (!v) return false; setSel('w-type', v); return true; }
     if (id === 'w-tone') { const n = norm(t); if (!/formal|swobod|luzn|zwyk|prywat|urzed|oficjal/.test(n)) return false; setSel('w-tone', /nieformal|swobod|luzn|zwyk|prywat/.test(n) ? 'n' : 'f'); return true; }
     if (id === 'w-date') {
@@ -265,7 +298,8 @@ export function openWizard(root: HTMLElement, editor: Editor) {
         const question = pair && it?.id === 'w-to' ? pair[1] + '. Podaj dane drugiej strony umowy i powiedz dalej.'
           : pair && it?.id === 'w-from' ? pair[0] + '. Podaj imię i nazwisko lub nazwę. Powiedz nowa linia, podaj adres i powiedz dalej.'
           : it ? it.q : 'Powiedz utwórz z szablonu, utwórz z szablonu i wypełnij pola, generuj z AI, popraw i nazwę pola lub zatrzymaj, aby sprawdzić dane.';
-        const parts = await askUntilNext(question, {
+        const review = !it && pair ? bg.querySelector('.wiz-sum')!.textContent + '. Sprawdź dane. Możesz powiedzieć popraw adresata, nadawcę lub miejscowość. ' : '';
+        const parts = await askUntilNext(review + question, {
           alive, draft, onSilence: () => { paused = true; }, status: t => { if (alive()) vstat.textContent = t; },
           interrupt: said => {
             const raw = splitNext(said).text;
@@ -332,7 +366,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
         drafts.delete(i);
         const answer = command === 'pomin' ? '' : parts.join(it.id === 'w-from' ? '\n' : it.id === 'w-att' ? ', ' : ' ');
         if (answer && !SKIP.test(norm(answer)) && !applySpoken(it.id, answer, true)) {
-          await speak(it.id === 'w-type' && /\bumow[aye]\b/.test(norm(answer))
+          await speak(it.id === 'w-place' ? 'Powiedz samą nazwę miejscowości lub pomiń.' : it.id === 'w-type' && /\bumow[aye]\b/.test(norm(answer))
             ? 'Jaka to umowa? Powiedz umowa najmu, umowa zlecenia, umowa sprzedaży samochodu lub inny dokument.'
             : 'Nie rozpoznano odpowiedzi. Spróbuj ponownie lub powiedz pomiń.');
           continue;
