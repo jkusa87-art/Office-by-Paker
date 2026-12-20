@@ -75,7 +75,7 @@ jobs:
           HAS_KEY: ${{ secrets.KEYSTORE_B64 || secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$HAS_KEY" ]; then
-            ./gradlew assembleRelease --no-daemon
+            # Public Maven may temporarily return HTTP 429; retry without changing dependencies or signing.\n            for attempt in 1 2 3; do\n              if ./gradlew assembleRelease --no-daemon; then break; fi\n              if [ "$attempt" -eq 3 ]; then exit 1; fi\n              sleep $((attempt * 45))\n            done
           elif [[ "$GITHUB_REF_NAME" == test-* && "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
             ./gradlew assembleDebug --no-daemon
           else
