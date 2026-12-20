@@ -78,3 +78,17 @@ it('zachowuje zera w polu NIP lub PESEL zleceniodawcy', () => {
   expect(spokenField('NIP lub PESEL', 'zero zero jeden 234 567 89')).toBe('00123456789');
   expect(spokenField('NIP lub PESEL', 'zero brak')).toBe('zero brak');
 });
+
+it('uzupełnia głosowo dane auta bez powtarzania jednostki w umowie', () => {
+  expect(spokenField('przebieg w km', 'sto dwadzieścia tysięcy pięćset kilometrów.')).toBe('120500');
+  expect(spokenField('przebieg w km', '80 000 km')).toBe('80000');
+  expect(spokenField('przebieg w km', 'około sto kilometrów')).toBe('około sto kilometrów');
+  expect(spokenField('rok', 'dwa tysiące dziewiętnaście rok')).toBe('2019');
+  expect(spokenField('rok produkcji', 'dziewiętnaście')).toBe('dziewiętnaście');
+});
+
+it('łączy grupy VIN tylko przy kompletnym zapisie bez niejednoznacznych liter', () => {
+  expect(spokenField('VIN', 'wvw zzz 1jz xw zero zero zero zero zero jeden')).toBe('WVWZZZ1JZXW000001');
+  expect(spokenField('VIN', 'wvw zzz 1jz xw O00001')).toBe('wvw zzz 1jz xw O00001');
+  expect(spokenField('VIN', 'wvw zzz')).toBe('wvw zzz');
+});

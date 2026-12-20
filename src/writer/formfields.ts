@@ -40,7 +40,7 @@ function amountGroup(words: string[]): number | null {
   return pos === words.length && sum ? sum : null;
 }
 
-// Liczebniki dotyczą wyłącznie kwot. W numerach kont nie sumujemy grup cyfr.
+// Liczebniki dotyczą kwot, roczników i przebiegu. W numerach kont nie sumujemy grup cyfr.
 function amountDigits(text: string): string | null {
   const digits = spokenDigits(text);
   if (digits !== null) return digits;
@@ -98,6 +98,19 @@ export function spokenField(label: string, value: string): string {
   if (/^data(?: |$)/.test(name) && /\b(?:\d{4}|dwa tysiace|dwutysiecznego|dwutysieczny|dzis|dzisiaj|jutro|pojutrze|wczoraj)\b/.test(norm(text))) {
     const date = parseSpokenDate(text);
     if (date) return date.split('-').reverse().join('.');
+  }
+  if (name === 'vin') {
+    // Join dictated groups only for complete VINs. Never guess O/0 or I/1.
+    const vin = text.split(/\s+/).map(part => spokenDigits(part) ?? part).join('');
+    return /^[A-HJ-NPR-Z0-9]{17}$/i.test(vin) ? vin.toUpperCase() : value;
+  }
+  if (name === 'przebieg w km') {
+    const distance = text.replace(/\s*(?:km|kilometr(?:y|ów)?)$/i, '');
+    return amountDigits(distance) ?? value;
+  }
+  if (name === 'rok' || name === 'rok produkcji') {
+    const year = amountDigits(text.replace(/\s+(?:rok|roku|r)$/i, ''));
+    return year && /^[12]\d{3}$/.test(year) ? year : value;
   }
   const phone = /^(telefon|numer telefonu|telefon e mail)$/.test(name);
   const mail = /^(?:adres )?e ?mail$/.test(name) || name === 'telefon e mail';
