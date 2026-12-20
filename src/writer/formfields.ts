@@ -20,6 +20,48 @@ function spokenDigits(text: string): string | null {
   return digits;
 }
 
+const hundreds = 'sto dwiescie trzysta czterysta piecset szescset siedemset osiemset dziewiecset'.split(' ');
+const tens = 'dwadziescia trzydziesci czterdziesci piecdziesiat szescdziesiat siedemdziesiat osiemdziesiat dziewiecdziesiat'.split(' ');
+const teens = 'dziesiec jedenascie dwanascie trzynascie czternascie pietnascie szesnascie siedemnascie osiemnascie dziewietnascie'.split(' ');
+
+function amountGroup(words: string[]): number | null {
+  if (words.length === 1 && /^[1-9]\d{0,2}$/.test(words[0])) return Number(words[0]);
+  let pos = 0, sum = 0;
+  const h = hundreds.indexOf(words[pos]);
+  if (h >= 0) { sum = (h + 1) * 100; pos++; }
+  const teen = teens.indexOf(words[pos]);
+  if (teen >= 0) { sum += 10 + teen; pos++; }
+  else {
+    const t = tens.indexOf(words[pos]);
+    if (t >= 0) { sum += (t + 2) * 10; pos++; }
+    const unit = digitWords.indexOf(words[pos]);
+    if (unit > 0) { sum += unit; pos++; }
+  }
+  return pos === words.length && sum ? sum : null;
+}
+
+// Liczebniki dotyczą wyłącznie kwot. W numerach kont nie sumujemy grup cyfr.
+function amountDigits(text: string): string | null {
+  const digits = spokenDigits(text);
+  if (digits !== null) return digits;
+  if (!/^[\p{L}\d\s]+$/u.test(text)) return null;
+  const words = norm(text).split(' ');
+  let start = 0, total = 0, previous = Infinity;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    const scale = /^milion(y|ow)?$/.test(word) ? 1000000 : /^tysi(ac|ace|ecy)$/.test(word) ? 1000 : 0;
+    if (!scale) continue;
+    if (scale >= previous) return null;
+    const count = i === 0 && (word === 'tysiac' || word === 'milion') ? 1 : amountGroup(words.slice(start, i));
+    if (!count) return null;
+    total += count * scale;
+    previous = scale;
+    start = i + 1;
+  }
+  const rest = start === words.length ? 0 : amountGroup(words.slice(start));
+  return rest === null ? null : String(total + rest);
+}
+
 /** Nie zgaduj cyfr ani nie zaokrąglaj kwot, gdy rozpoznano tylko część wypowiedzi. */
 export function spokenField(label: string, value: string): string {
   const name = norm(label);
@@ -28,18 +70,18 @@ export function spokenField(label: string, value: string): string {
     return spokenDigits(text) ?? value;
   }
   if (/^(kwota|cena|kwota brutto netto)$/.test(name)) {
-    const numeric = /^(\d[\d ]*)[,.](\d{1,2})\s*(?:zł)?$/i.exec(text);
+    const numeric = /^(\d[\d ]*)[,.](\d{1,2})\s*(?:zł(?:otych|oty|ote)?)?$/i.exec(text);
     if (numeric) return numeric[1].replace(/ /g, '') + ',' + numeric[2].padEnd(2, '0');
     const amount = /^(.*?)\s*(?:zł(?:otych|oty|ote)?|przecinek|,)\s*(.*?)\s*(?:gr|grosz|grosze|groszy)?$/i.exec(text);
     if (amount) {
-      const whole = spokenDigits(amount[1]);
-      const cents = spokenDigits(amount[2]);
+      const whole = amountDigits(amount[1]);
+      const cents = amountDigits(amount[2].replace(/^i\s+/i, ''));
       if (whole && cents && cents.length <= 2) {
         const fraction = /zł|gr/i.test(text) ? cents.padStart(2, '0') : cents.padEnd(2, '0');
         return whole + ',' + fraction;
       }
     }
-    return spokenDigits(text.replace(/\s+zł(?:otych|oty|ote)?$/i, '')) ?? value;
+    return amountDigits(text.replace(/\s+zł(?:otych|oty|ote)?$/i, '')) ?? value;
   }
   return value;
 }
