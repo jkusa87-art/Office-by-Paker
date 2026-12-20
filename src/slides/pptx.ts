@@ -197,7 +197,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
     if (slide.notes?.trim()) {
       const nn = ++notesCount;
       rels.push(`<Relationship Id="rIdN1" Type="${R}/notesSlide" Target="../notesSlides/notesSlide${nn}.xml"/>`);
-      zip.file(`ppt/notesSlides/notesSlide${nn}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:notes ${NSD}><p:cSld>${EMPTY_TREE}<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>${slide.notes.split('\n').map((l) => `<a:p><a:r><a:rPr lang="pl-PL" dirty="0"/><a:t>${esc(l)}</a:t></a:r></a:p>`).join('')}</p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>`);
+      zip.file(`ppt/notesSlides/notesSlide${nn}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:notes ${NSD}><p:cSld>${EMPTY_TREE}<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>${slide.notes.split(/\r\n?|\n/).map((l) => `<a:p><a:r><a:rPr lang="pl-PL" dirty="0"/><a:t>${esc(l)}</a:t></a:r></a:p>`).join('')}</p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>`);
       zip.file(`ppt/notesSlides/_rels/notesSlide${nn}.xml.rels`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/notesMaster" Target="../notesMasters/notesMaster1.xml"/><Relationship Id="rId2" Type="${R}/slide" Target="../slides/slide${si + 1}.xml"/></Relationships>`);
       notesIdx.push(nn);
     }
@@ -400,8 +400,13 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       for (const sp of Array.from(nd.getElementsByTagNameNS(P, 'sp'))) {
         const ph = sp.getElementsByTagNameNS(P, 'ph')[0];
         if (ph?.getAttribute('type') === 'body') {
-          const lines = Array.from(sp.getElementsByTagNameNS(A, 'p')).map((p) => Array.from(p.getElementsByTagNameNS(A, 't')).map((t) => t.textContent ?? '').join(''));
-          const txt = lines.join('\n').trim(); if (txt) slide.notes = txt;
+          const lines = Array.from(sp.getElementsByTagNameNS(A, 'p')).map(p =>
+            Array.from(p.getElementsByTagNameNS(A, '*')).map(node => {
+              if (node.localName === 'br') return '\n';
+              return node.localName === 't' ? node.textContent ?? '' : '';
+            }).join(''));
+          const txt = lines.join('\n');
+          if (txt.trim()) slide.notes = txt;
         }
       }
     }
