@@ -5,7 +5,7 @@ import { openWizard } from '../src/writer/wizard';
 import { parseSpokenDate } from '../src/speech';
 
 let editor: Editor;
-function start(words: string[]) {
+function start(words: string[], content = '<p></p>') {
   vi.stubGlobal('SpeechRecognition', class {
     onresult!: (e: unknown) => void;
     onend!: () => void;
@@ -18,7 +18,7 @@ function start(words: string[]) {
     abort() { this.onend(); }
   });
   const root = document.body.appendChild(document.createElement('div'));
-  editor = new Editor({ extensions: createExtensions(), content: '<p></p>' });
+  editor = new Editor({ extensions: createExtensions(), content });
   openWizard(root, editor);
   const voice = root.querySelector<HTMLButtonElement>('[data-x=voice]')!;
   voice.click();
@@ -201,4 +201,13 @@ it('wstawia wielowierszowe dane kontaktowe nadawcy do listu', async () => {
   await vi.waitFor(() => expect(editor.getText()).toContain('Jan.Nowak@example.org'));
   expect(editor.getText()).toContain('telefon: +48501002003');
   expect(editor.getText()).toContain('Jan Nowak');
+});
+
+it('przy dopisywaniu listu głos wypełnia tylko nowe pola', async () => {
+  start(['list dalej', 'pomiń', 'swobodny dalej', 'Gdańsk dalej', 'dzisiaj dalej', 'Jan dalej',
+    'Pozdrawiam dalej', 'pomiń', 'utwórz z szablonu i wypełnij pola', 'Jan Nowak dalej', 'wstaw pola'],
+    '<p>Poprzednie pismo [wpisz: podpis (imię i nazwisko)]</p>');
+  await vi.waitFor(() => expect(editor.getText()).toContain('Jan Nowak'));
+  expect(editor.getText()).toContain('Poprzednie pismo [wpisz: podpis (imię i nazwisko)]');
+  expect(document.querySelector('.fillfields')).toBeNull();
 });

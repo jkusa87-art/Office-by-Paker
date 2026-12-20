@@ -5,7 +5,7 @@ import { toast } from '../ui';
 import { ask, askVision, loadAiSettings, type ImgIn } from '../ai/core';
 import { mdToHtml } from '../ai/core';
 import { DOC_TYPES, type WizCtx } from './doctemplates';
-import { nextField, fillFieldsDialog, senderLine } from './formfields';
+import { appendTemplate, fillFieldsDialog, senderLine } from './formfields';
 import { listen, speak, stopListening, stopSpeaking, speechInSupported, pickBest, parseSpokenDate, norm, askUntilNext, splitNext, NEXT_INTRO } from '../speech';
 
 const TYPE_KEYS: Record<string, string> = { list: 'list', 'umowa-auto': 'samochod auto pojazd samochodu kupna sprzedazy', 'odwolanie-decyzja': 'odwolanie decyzja decyzji urzad administracyjna', 'odwolanie-sad': 'sad sadu pismo pozew sadowe', wypowiedzenie: 'wypowiedzenie umowy abonament', reklamacja: 'reklamacja reklamacje towar', pelnomocnictwo: 'pelnomocnictwo upowaznienie', podanie: 'podanie wniosek prosba', wezwanie: 'wezwanie zaplaty dlug naleznosc', 'umowa-najmu': 'najem najmu mieszkanie wynajem', 'umowa-zlecenie': 'zlecenie zlecenia', oswiadczenie: 'oswiadczenie', rezygnacja: 'praca pracy rezygnacja etat', inny: 'inny inne' };
@@ -79,10 +79,11 @@ export function openWizard(root: HTMLElement, editor: Editor) {
   let dictateRemaining = false;
   function insert(html: string) {
     if (!bg.isConnected || editor.isDestroyed) return;
-    if (editor.isEmpty) editor.commands.setContent(html); else editor.chain().focus('end').insertContent(html).run();
+    const hits = appendTemplate(editor, html);
+    if (!hits) { toast(root, 'Nie udało się wstawić dokumentu.'); return; }
     close();
-    const n = nextField(editor);
-    if (n) { toast(root, `Dokument gotowy. Do uzupełnienia: ${n} pól.`); fillFieldsDialog(root, editor, toast, dictateRemaining); } else toast(root, 'Dokument gotowy.');
+    const n = hits.length;
+    if (n) { toast(root, `Dokument gotowy. Do uzupełnienia: ${n} pól.`); fillFieldsDialog(root, editor, toast, dictateRemaining, hits); } else toast(root, 'Dokument gotowy.');
   }
   let pic: ImgIn | null = null;
   g<HTMLInputElement>('w-img').addEventListener('change', async () => {
