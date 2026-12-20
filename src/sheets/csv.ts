@@ -11,15 +11,25 @@ export function parseCsv(text: string): string[][] {
   let delim = directive?.[1] ?? ',';
   if (!directive) {
     const counts = new Map([['\t', 0], [';', 0], [',', 0]]);
-    let quoted = false;
-    for (const ch of text) {
+    // Skip blank lines for detection only, preserving their sheet positions.
+    const sample = text.replace(/^(?:[ ]*(?:\r\n?|\n))+/, '');
+    let quoted = false, offset = 0, decimalCommas = 0, hasDecimal = false;
+    for (const ch of sample) {
+      const pos = offset;
+      offset += ch.length;
       if (ch === '"') quoted = !quoted;
       if (quoted) continue;
       if (ch === '\n' || ch === '\r') break;
+      // In headerless Polish data, each amount may contain a decimal comma.
+      if (ch === ';') hasDecimal = false;
+      if (ch === ',' && !hasDecimal && /[0-9]/.test(sample[pos - 1]) && /[0-9]/.test(sample[offset])) {
+        decimalCommas++;
+        hasDecimal = true;
+      }
       if (counts.has(ch)) counts.set(ch, counts.get(ch)! + 1);
     }
     if (counts.get('\t')) delim = '\t';
-    else if (counts.get(';')! >= counts.get(',')! && counts.get(';')) delim = ';';
+    else if (counts.get(';') && (counts.get(';')! >= counts.get(',')! || decimalCommas === counts.get(',')!)) delim = ';';
   }
   const rows: string[][] = [];
   let row: string[] = [], field = '', q = false;

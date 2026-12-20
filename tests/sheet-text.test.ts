@@ -23,3 +23,13 @@ it('ODS zachowuje odstępy w atrybutach, akapitach i komentarzach', async () => 
   zip.file('content.xml', xml.replace(/ office:string-value="[^"]*"/g, ''));
   await check(await zip.generateAsync({ type: 'uint8array' }));
 });
+
+it('rozpoznaje arkusze z przecinkami dziesiętnymi bez nagłówka i zachowuje puste wiersze', () => {
+  expect(parseCsv('12,50;3,75;0,00\r\n-1,20;2,30;4,50')).toEqual([
+    ['12,50','3,75','0,00'], ['-1,20','2,30','4,50'],
+  ]);
+  expect(parseCsv('\r\n\nA;B\n1,2;3,4')).toEqual([[''],[''],['A','B'],['1,2','3,4']]);
+  expect(parseCsv('sep=,\n12,50;3,75')).toEqual([['12','50;3','75']]);
+  expect(parseCsv('1,2,3;4,5')).toEqual([['1','2','3;4','5']]);
+  expect(parseCsv('opis; uwagi,produkt,cena')).toEqual([['opis; uwagi','produkt','cena']]);
+});
