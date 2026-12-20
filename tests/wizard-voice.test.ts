@@ -125,3 +125,32 @@ it('pozostawia podyktowany podpis do weryfikacji po ciszy', async () => {
   expect(editor.getText()).toContain('[wpisz: podpis');
   expect(editor.getText()).not.toContain('Adam Lis');
 });
+
+it('odczytuje pola i poprawia wskazany numer bez ponownego przejścia przez wszystkie pytania', async () => {
+  const spoken: string[] = [];
+  vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} });
+  vi.stubGlobal('speechSynthesis', {
+    cancel() {}, getVoices: () => [],
+    speak(u: SpeechSynthesisUtterance) { spoken.push(u.text); u.onend?.call(u, {} as SpeechSynthesisEvent); },
+  });
+  const words = ['list dalej', 'pomiń', 'swobodny dalej', 'pomiń', 'dzisiaj dalej', 'Adam dalej',
+    'Pozdrawiam dalej', 'pomiń', 'utwórz z szablonu i wypełnij pola',
+    'Gdańsk dalej', 'Jan dalej', 'odczytaj pola', 'popraw pole numer 99 na Błąd',
+    'popraw pole numer jeden', 'Łódź dalej', 'zmień pole 2 na Adam Lis', 'wstaw pola'];
+  start(words);
+  await vi.waitFor(() => expect(editor.getText()).toContain('Adam Lis'));
+  expect(editor.getText()).toContain('Łódź');
+  expect(editor.getText()).not.toMatch(/Jan|Gdańsk|Błąd/);
+  expect(spoken.some(t => t.includes('Pole 1.') && t.includes('Gdańsk'))).toBe(true);
+  expect(spoken.some(t => t.includes('Pole 2.') && t.includes('Jan'))).toBe(true);
+  expect(words).toHaveLength(0);
+});
+
+it('wyczyszczenie odpowiedzi pozostawia znacznik do późniejszego uzupełnienia', async () => {
+  start(['list dalej', 'pomiń', 'swobodny dalej', 'Lublin dalej', 'dzisiaj dalej', 'Anna dalej',
+    'Pozdrawiam dalej', 'pomiń', 'utwórz z szablonu i wypełnij pola',
+    'Jan dalej', 'wyczyść pole 1', 'wstaw pola']);
+  await vi.waitFor(() => expect(document.querySelector('.wiz, .fillfields')).toBeNull());
+  expect(editor.getText()).toContain('[wpisz: podpis');
+  expect(editor.getText()).not.toContain('Jan');
+});

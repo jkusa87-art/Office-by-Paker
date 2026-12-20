@@ -1,5 +1,5 @@
 // Pola do uzupełnienia w dokumencie: tekst w nawiasach kwadratowych zaczynający się od „wpisz”, np. [wpisz: imię i nazwisko].
-import { askUntilNext, norm, splitNext, stopListening, stopSpeaking, speechInSupported } from '../speech';
+import { askUntilNext, speak, norm, splitNext, stopListening, stopSpeaking, speechInSupported } from '../speech';
 import { Extension, type Editor } from '@tiptap/core';
 import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
@@ -141,7 +141,10 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
   const note = bg.querySelector<HTMLElement>('.wiz-note')!;
   const hint = note.textContent! + (speechInSupported() ? ' Alt+M uruchamia lub zatrzymuje dyktowanie pól.' : '');
   note.textContent = hint;
-  let index = 0, session = 0, listening = false;
+  let index = 0, session = 0, listening = false, correcting = false;
+  const describeField = (field: HTMLInputElement, n: number) =>
+    'Pole ' + (n + 1) + '. ' + field.placeholder + '. ' + (field.value.trim() || 'Puste.');
+  const summary = 'Powiedz odczytaj pola, popraw pole numer dwa, wyczyść pole numer dwa, wstecz, wstaw pola albo zatrzymaj.';
   const drafts = new Map<number, string[]>();
   function stop() {
     if (!listening) return;
@@ -166,27 +169,54 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
         drafts.set(index, draft);
         const prompt = input
           ? 'Pole ' + (index + 1) + ' z ' + inputs.length + '. ' + input.placeholder + '. Powiedz wartość i dalej lub pomiń.'
-          : 'Powiedz wstaw pola, wstecz albo zatrzymaj.';
-        let cmd = '';
+          : summary;
+        let cmd = '', raw = '';
         const parts = await askUntilNext(prompt, {
           alive, draft, status: text => { if (alive()) note.textContent = text; },
           onSilence: () => { cmd = 'zatrzymaj'; },
           interrupt: said => {
-            const word = norm(splitNext(said).text);
+            raw = splitNext(said).text;
+            const word = norm(raw);
             if (input && !/^(wstecz|powtorz pytanie|pomin|zatrzymaj|anuluj|cofnij fragment)$/.test(word)) return false;
             cmd = word; return true;
           },
         });
         if (!alive() || cmd === 'zatrzymaj' || cmd === 'anuluj') return;
-        if (cmd === 'wstecz') { index = Math.max(0, index - 1); continue; }
+        if (cmd === 'wstecz') { correcting = false; index = Math.max(0, index - 1); continue; }
         if (cmd === 'powtorz pytanie') continue;
         if (cmd === 'cofnij fragment') { draft.pop(); continue; }
         if (!input) {
-          if (cmd === 'wstaw pola' || cmd === 'wstaw do dokumentu') submit();
-          return;
+          if (cmd === 'wstaw pola' || cmd === 'wstaw do dokumentu') { submit(); return; }
+          if (cmd === 'odczytaj pola' || cmd === 'odczytaj dane') {
+            for (const [n, field] of inputs.entries()) {
+              if (!alive()) return;
+              await speak(describeField(field, n));
+            }
+            continue;
+          }
+          const change = /^(popraw|zmień|zmien|wyczyść|wyczysc)\s+pole\s+(?:(?:numer|nr\.?)\s+)?(.+?)(?:\s+na\s+(.+))?$/i.exec(raw);
+          if (!change) { await speak('Nie rozpoznano polecenia.'); continue; }
+          const number = amountDigits(change[2].replace(/[.,!?]$/, ''));
+          const target = Number(number) - 1;
+          const field = inputs[target];
+          if (!field) { await speak('Podaj numer pola od jeden do ' + inputs.length + '.'); continue; }
+          if (norm(change[1]) === 'wyczysc') {
+            if (change[3]) { await speak('Aby skasować odpowiedź, podaj tylko numer pola.'); continue; }
+            field.value = '';
+          } else if (change[3]) {
+            field.value = spokenField(field.placeholder, change[3]);
+          } else {
+            index = target;
+            correcting = true;
+            continue;
+          }
+          await speak('Zaktualizowano pole numer ' + (target + 1) + '.');
+          continue;
         }
         if (parts.length) input.value = spokenField(input.placeholder, parts.join(' '));
-        drafts.delete(index++);
+        drafts.delete(index);
+        index = correcting ? inputs.length : index + 1;
+        correcting = false;
       }
     } catch (e) { if (alive()) toast(root, (e as Error).message); }
     finally { if (token === session) stop(); }
