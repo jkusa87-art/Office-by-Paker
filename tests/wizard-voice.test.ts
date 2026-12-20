@@ -211,3 +211,19 @@ it('przy dopisywaniu listu głos wypełnia tylko nowe pola', async () => {
   expect(editor.getText()).toContain('Poprzednie pismo [wpisz: podpis (imię i nazwisko)]');
   expect(document.querySelector('.fillfields')).toBeNull();
 });
+
+it.each([
+  ['umowa sprzedaży samochodu', 'Sprzedający', 'Kupujący'],
+  ['umowa najmu', 'Wynajmujący', 'Najemca'],
+  ['umowa zlecenia', 'Zleceniodawca', 'Zleceniobiorca'],
+])('umieszcza dane obu stron tylko raz w szablonie %s', async (kind, first, second) => {
+  start([kind + ' dalej', 'Jan Nowak dalej', 'formalny dalej', 'Kielce dalej', 'dzisiaj dalej',
+    'Anna Lis nowa linia Rynek 1 dalej', 'pomiń', 'pomiń', 'utwórz z szablonu']);
+  await vi.waitFor(() => expect(document.querySelector('.wiz')).toBeNull());
+  const text = editor.getText();
+  for (const value of ['Anna Lis', 'Rynek 1', 'Kielce', 'Jan Nowak']) expect(text.split(value)).toHaveLength(2);
+  expect(text.indexOf('Anna Lis')).toBeLessThan(text.indexOf('Jan Nowak'));
+  expect(text).toContain(first);
+  expect(text).toContain(second);
+  expect(text).not.toContain('adres adresata');
+});
