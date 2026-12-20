@@ -238,7 +238,7 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
   let index = 0, session = 0, listening = false, correcting = false;
   const describeField = (field: HTMLInputElement, n: number) =>
     'Pole ' + (n + 1) + '. ' + (field.dataset.prompt || field.placeholder) + '. ' + (field.value.trim() || 'Puste.');
-  const summary = 'Powiedz odczytaj pola, popraw pole numer dwa, wyczyść pole numer dwa, wstecz, wstaw pola albo zatrzymaj.';
+  const summary = 'Powiedz odczytaj pola, odczytaj pole numer dwa, popraw pole numer dwa, wyczyść pole numer dwa, wstecz, wstaw pola albo zatrzymaj.';
   const drafts = new Map<number, string[]>();
   function stop() {
     if (!listening) return;
@@ -271,7 +271,7 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
           interrupt: said => {
             raw = splitNext(said).text;
             const word = norm(raw);
-            if (input && !/^(wstecz|powtorz pytanie|pomin|zatrzymaj|anuluj|cofnij fragment)$/.test(word)) return false;
+            if (input && !/^(odczytaj|popraw|zmien|wyczysc) pole /.test(word) && !/^(wstecz|powtorz pytanie|pomin|zatrzymaj|anuluj|cofnij fragment)$/.test(word)) return false;
             cmd = word; return true;
           },
         });
@@ -279,7 +279,7 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
         if (cmd === 'wstecz') { correcting = false; index = Math.max(0, index - 1); continue; }
         if (cmd === 'powtorz pytanie') continue;
         if (cmd === 'cofnij fragment') { draft.pop(); continue; }
-        if (!input) {
+        if (!input || /^(odczytaj|popraw|zmien|wyczysc) pole /.test(cmd)) {
           if (cmd === 'wstaw pola' || cmd === 'wstaw do dokumentu') { submit(); return; }
           if (cmd === 'odczytaj pola' || cmd === 'odczytaj dane') {
             for (const [n, field] of inputs.entries()) {
@@ -288,12 +288,21 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
             }
             continue;
           }
-          const change = /^(popraw|zmień|zmien|wyczyść|wyczysc)\s+pole\s+(?:(?:numer|nr\.?)\s+)?(.+?)(?:\s+na\s+(.+))?$/i.exec(raw);
+          const change = /^(odczytaj|popraw|zmień|zmien|wyczyść|wyczysc)\s+pole\s+(?:(?:numer|nr\.?)\s+)?(.+?)(?:\s+na\s+(.+))?$/i.exec(raw);
           if (!change) { await speak('Nie rozpoznano polecenia.'); continue; }
           const number = amountDigits(change[2].replace(/[.,!?]$/, ''));
           const target = Number(number) - 1;
           const field = inputs[target];
           if (!field) { await speak('Podaj numer pola od jeden do ' + inputs.length + '.'); continue; }
+          if (norm(change[1]) === 'odczytaj') {
+            if (change[3]) { await speak('Podaj tylko numer pola.'); continue; }
+            await speak(describeField(field, target));
+            continue;
+          }
+          if (input && !change[3] && norm(change[1]) !== 'wyczysc') {
+            await speak('Powiedz na przykład zmień pole numer jeden na Kraków.');
+            continue;
+          }
           if (norm(change[1]) === 'wyczysc') {
             if (change[3]) { await speak('Aby skasować odpowiedź, podaj tylko numer pola.'); continue; }
             field.value = '';
@@ -304,6 +313,7 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
             correcting = true;
             continue;
           }
+          drafts.delete(target);
           await speak('Zaktualizowano pole numer ' + (target + 1) + '.');
           continue;
         }
