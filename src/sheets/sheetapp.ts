@@ -1,5 +1,5 @@
 import { printTable } from './printTable';
-import { documentGuard } from '../navigation';
+import { documentGuard, draftQueue } from '../navigation';
 // Interfejs edytora Tabele: siatka z wirtualnym przewijaniem, edycja, formuły, formatowanie, zakładki.
 import { mountMobile, isPhone } from '../mobile';
 import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet as sheetBox, shortcutsTable, openSite } from '../menubar';
@@ -142,11 +142,14 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   function undo() { if (!undoStack.length) return; redoStack.push(snapshot()); restore(undoStack.pop()!); }
   function redo() { if (!redoStack.length) return; undoStack.push(snapshot()); restore(redoStack.pop()!); }
 
-  let saveTimer: number | undefined;
-  function persistSoon() {
-    clearTimeout(saveTimer);
-    saveTimer = window.setTimeout(() => { try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ title: title.value, wb, fmt: lastFmt })); } catch { /* */ } }, 1500);
-  }
+  const drafts = draftQueue(() => {
+    localStorage.setItem(DRAFT_KEY, state());
+    if ($('saved').textContent === 'Błąd zapisu szkicu') $('saved').textContent = 'Zapisano roboczo';
+  }, 1500, () => {
+    $('saved').textContent = 'Błąd zapisu szkicu';
+    toast(root, 'Nie udało się zapisać szkicu. Zapisz plik ręcznie.');
+  });
+  const persistSoon = drafts.schedule;
 
   // ---------- rysowanie siatki (okno widoczne)
   const covered = (): Set<string> => {
@@ -1356,6 +1359,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   // ---------- pliki
   const baseName = () => (title.value.trim() || 'Skoroszyt').replace(/[\\/:*?"<>|]+/g, '_');
   async function openFile(file: File) {
+    commitEdit();
+    if (baseline && (dirty || state() !== baseline) && !confirm('Otworzyć inny plik i porzucić niezapisane zmiany?')) return;
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
     try {
       const dec = (ext === 'xlsx' || ext === 'xlsm' || ext === 'xltx' || ext === 'xltm' || ext === 'ods') ? await readMaybeEncrypted(root, file) : null;
@@ -1367,6 +1372,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       else { toast(root, `Nieobsługiwany format: .${ext}`); return; }
       title.value = file.name.replace(/\.[^.]+$/, '');
       si = 0; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; undoStack = []; redoStack = []; ev = new Evaluator(wb); dirty = false; baseline = state();
+      drafts.cancel();
       wrap.scrollTop = 0; renderTabs(); render();
       void addRecent(file, 'tabele');
       toast(root, `Otwarto: ${file.name}`);
@@ -1404,6 +1410,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     return { name: baseName(), paper: { width: 210, height: 297 }, landscape: true, html: parts.map(part => '<section class="print-sheet">' + part + '</section>').join(''), css: 'size:A4 landscape; margin:12mm' };
   }
   async function save(fmt: Fmt) {
+    commitEdit();
     if (fmt === 'pdf') { try { await printJob(sheetsJob()); } catch (e) { toast(root, `Nie udało się drukować: ${(e as Error).message}`); } return; }
     const capturing = isCapturing();
     const savingState = state();
@@ -1414,7 +1421,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       if (fmt !== 'xlsx' && wb.sheets.some((s) => s.foreign?.length)) toast(root, 'Uwaga: nieobsługiwane wykresy i kształty zapisują się tylko w XLSX.');
       if (capturing) return;
       if (state() !== savingState) return;
-      lastFmt = fmt; if (fmt !== 'csv') { dirty = false; baseline = state(); }
+      lastFmt = fmt; if (fmt !== 'csv') { dirty = false; baseline = state(); drafts.schedule(); drafts.flush(); }
       $('saved').textContent = `Zapisano ${new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })}`;
     } catch (e) { toast(root, `Błąd zapisu: ${(e as Error).message}`); }
   }
@@ -1471,8 +1478,9 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   $('open').addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) void openFile(f); fileInput.value = ''; });
   $('new').addEventListener('click', () => {
-    if (dirty && !confirm('Są niezapisane zmiany. Utworzyć nowy skoroszyt?')) return;
+    if ((dirty || state() !== baseline) && !confirm('Są niezapisane zmiany. Utworzyć nowy skoroszyt?')) return;
     wb = newWorkbook(); si = 0; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; undoStack = []; redoStack = []; ev = new Evaluator(wb); dirty = false; title.value = 'Skoroszyt bez nazwy';
+    drafts.cancel(); lastFmt = 'xlsx'; baseline = state();
     try { localStorage.removeItem(DRAFT_KEY); } catch { /* */ }
     renderTabs(); render();
   });
@@ -1484,7 +1492,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   root.addEventListener('drop', (e) => { const f = (e as DragEvent).dataTransfer?.files?.[0]; if (f) { e.preventDefault(); void openFile(f); } });
   const beforeUnload = (e: BeforeUnloadEvent) => { if (dirty || state() !== baseline) e.preventDefault(); };
   window.addEventListener('beforeunload', beforeUnload);
-  window.addEventListener('paker:leave', () => { clearTimeout(saveTimer); document.removeEventListener('mouseup', stopDrag); window.removeEventListener('beforeunload', beforeUnload); }, { once: true });
+  window.addEventListener('paker:leave', () => { drafts.cancel(); document.removeEventListener('mouseup', stopDrag); window.removeEventListener('beforeunload', beforeUnload); }, { once: true });
   title.addEventListener('input', () => { dirty = true; persistSoon(); });
 
   // ---------- start
@@ -1584,7 +1592,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   return documentGuard(root, {
     prepare: () => commitEdit(),
     dirty: () => dirty || state() !== baseline,
-    saveDraft: () => { localStorage.setItem(DRAFT_KEY, state()); clearTimeout(saveTimer); },
-    discard: () => { localStorage.removeItem(DRAFT_KEY); clearTimeout(saveTimer); },
+    saveDraft: () => { localStorage.setItem(DRAFT_KEY, state()); drafts.cancel(); },
+    discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },
   });
 }

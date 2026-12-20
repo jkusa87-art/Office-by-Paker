@@ -17,15 +17,33 @@ export function documentGuard(root: HTMLElement, options: {
   saveDraft: () => void;
   discard: () => void;
 }): LeaveGuard {
+  let pending: Promise<boolean> | undefined;
   return async () => {
+    if (pending) return pending;
+    const previous = document.activeElement;
     options.prepare?.();
     if (!options.dirty()) return true;
-    return new Promise<boolean>((resolve) => {
+    pending = new Promise<boolean>((resolve) => {
       const bg = document.createElement('div');
       bg.className = 'modal-bg leave-dialog';
       bg.innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-label="Niezapisane zmiany"><h3>Niezapisane zmiany</h3><p>Zachować dokument jako szkic roboczy? Możesz go później otworzyć w tym samym edytorze.</p><p role="alert"></p><div class="row"><button type="button" class="btn" data-action="cancel">Anuluj</button><button type="button" class="btn" data-action="discard">Odrzuć zmiany</button><button type="button" class="btn primary" data-action="save">Zachowaj szkic</button></div></div>';
       root.append(bg);
-      const finish = (ok: boolean) => { bg.remove(); resolve(ok); };
+      const finish = (ok: boolean) => {
+        pending = undefined;
+        bg.remove();
+        if (!ok && previous instanceof HTMLElement && previous.isConnected) previous.focus();
+        resolve(ok);
+      };
+      bg.addEventListener('keydown', e => {
+        e.stopPropagation();
+        if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+        if (e.key === 'Tab') {
+          const buttons = Array.from(bg.querySelectorAll('button'));
+          const current = buttons.findIndex(b => b === document.activeElement);
+          e.preventDefault();
+          buttons[(current + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length].focus();
+        }
+      });
       bg.querySelector<HTMLElement>('[data-action=cancel]')!.focus();
       bg.addEventListener('click', (e) => {
         const action = (e.target as HTMLElement).closest<HTMLElement>('[data-action]')?.dataset.action;
@@ -39,5 +57,41 @@ export function documentGuard(root: HTMLElement, options: {
         }
       });
     });
+    return pending;
   };
+}
+
+/** Save the latest pending edits even when typing never pauses or the tab is hidden. */
+export function draftQueue(write: () => void, delay: number, warn: () => void) {
+  let timer: number | undefined, deadline: number | undefined;
+  let queued = false, active = true, warned = false;
+  function cancel() {
+    clearTimeout(timer); clearTimeout(deadline);
+    deadline = timer = undefined; queued = false;
+  }
+  function flush() {
+    if (!active || !queued) return;
+    cancel();
+    try { write(); warned = false; }
+    catch {
+      queued = true;
+      if (!warned) { warned = true; warn(); }
+    }
+  }
+  function schedule() {
+    if (!active) return;
+    queued = true;
+    clearTimeout(timer);
+    timer = window.setTimeout(flush, delay);
+    deadline ??= window.setTimeout(flush, 10000);
+  }
+  const visibility = () => { if (document.hidden || warned) flush(); };
+  document.addEventListener('visibilitychange', visibility);
+  window.addEventListener('pagehide', flush);
+  window.addEventListener('paker:leave', () => {
+    active = false; cancel();
+    document.removeEventListener('visibilitychange', visibility);
+    window.removeEventListener('pagehide', flush);
+  }, {once:true});
+  return {schedule, flush, cancel};
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { documentGuard, exclusive } from '../src/navigation';
+import { documentGuard, exclusive, draftQueue } from '../src/navigation';
 
 describe('bezpieczne opuszczanie edytora', () => {
   function fixture(dirty = true) {
@@ -40,4 +40,55 @@ describe('bezpieczne opuszczanie edytora', () => {
     const p = run(); await run(); expect(action).toHaveBeenCalledOnce();
     finish(); await p;
   });
+});
+
+it('shares a pending leave decision, confines Tab and restores focus on Escape', async () => {
+  const root = document.body.appendChild(document.createElement('main'));
+  const input = root.appendChild(document.createElement('input'));
+  input.focus();
+  const prepare = vi.fn(), discard = vi.fn(), saveDraft = vi.fn();
+  const leave = documentGuard(root, {prepare,dirty:()=>true,saveDraft,discard});
+  const first = leave(), second = leave();
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(root.querySelectorAll('.leave-dialog')).toHaveLength(1);
+  const key = (key:string,shiftKey=false) => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown',{key,shiftKey,bubbles:true}));
+  key('Tab',true);
+  expect(document.activeElement?.getAttribute('data-action')).toBe('save');
+  key('Tab');
+  expect(document.activeElement?.getAttribute('data-action')).toBe('cancel');
+  key('Escape');
+  expect(await Promise.all([first,second])).toEqual([false,false]);
+  expect(document.activeElement).toBe(input);
+  expect(discard).not.toHaveBeenCalled();
+  expect(saveDraft).not.toHaveBeenCalled();
+  root.remove();
+});
+
+it('saves continuously edited drafts, flushes hidden pages and never revives discarded work', () => {
+  vi.useFakeTimers();
+  try {
+    const write = vi.fn(), warn = vi.fn();
+    const q = draftQueue(write,1500,warn);
+    for(let i=0;i<10;i++) { q.schedule(); vi.advanceTimersByTime(1000); }
+    expect(write).toHaveBeenCalledOnce();
+    q.schedule(); window.dispatchEvent(new Event('pagehide'));
+    expect(write).toHaveBeenCalledTimes(2);
+    q.schedule(); q.cancel(); window.dispatchEvent(new Event('pagehide'));
+    q.schedule(); window.dispatchEvent(new Event('paker:leave'));
+    vi.advanceTimersByTime(11000); window.dispatchEvent(new Event('pagehide'));
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(warn).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});
+
+it('warns once per storage failure and retries when the page is visible', () => {
+  const write = vi.fn().mockImplementationOnce(()=>{throw Error('quota');}).mockImplementationOnce(()=>{throw Error('quota');});
+  const warn = vi.fn();
+  const q = draftQueue(write,1500,warn);
+  q.schedule(); q.flush(); q.flush();
+  expect(warn).toHaveBeenCalledOnce();
+  document.dispatchEvent(new Event('visibilitychange'));
+  expect(write).toHaveBeenCalledTimes(3);
+  q.flush(); expect(write).toHaveBeenCalledTimes(3);
+  window.dispatchEvent(new Event('paker:leave'));
 });

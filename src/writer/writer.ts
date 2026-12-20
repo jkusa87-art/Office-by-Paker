@@ -1,5 +1,5 @@
 import { mountPrintLayout, layoutColumns, measureBlocks, paginate } from './pagination';
-import { documentGuard } from '../navigation';
+import { documentGuard, draftQueue } from '../navigation';
 import { Editor } from '@tiptap/core';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
@@ -231,6 +231,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     t.replace(/\r\n?/g, '\n').split('\n').map((l) => `<p>${esc(l)}</p>`).join('');
 
   async function openFile(file: File) {
+    if (baseline && (dirty || state() !== baseline) && !confirm('Otworzyć inny plik i porzucić niezapisane zmiany?')) return;
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
     try {
       const dec = (ext === 'docx' || ext === 'docm' || ext === 'dotx' || ext === 'dotm' || ext === 'odt') ? await readMaybeEncrypted(root, file) : null;
@@ -243,6 +244,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       else { toast(root, `Nieobsługiwany format: .${ext}`); return; }
       title.value = file.name.replace(/\.[^.]+$/, '');
       editor.commands.setTextSelection(0);
+      drafts.cancel();
       dirty = false; baseline = state();
       void addRecent(file, 'dokumenty');
       toast(root, `Otwarto: ${file.name}`);
@@ -280,7 +282,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       }
       if (capturing) return;
       if (state() !== savingState) return;
-      lastFmt = fmt; if (fmt === 'docx' || fmt === 'odt') { dirty = false; baseline = state(); }
+      lastFmt = fmt; if (fmt === 'docx' || fmt === 'odt') { dirty = false; baseline = state(); persistDraft(); }
       $('saved').textContent = `Zapisano ${new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })}`;
     } catch (e) {
       toast(root, `Błąd zapisu: ${(e as Error).message}`);
@@ -288,10 +290,14 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   }
 
   // ---------- szkic w localStorage
-  let saveTimer: number | undefined;
-  const persistDraft = () => {
-    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ title: title.value, json: editor.getJSON(), fmt: lastFmt, page })); } catch { /* za duży lub niedostępny */ }
-  };
+  const drafts = draftQueue(() => {
+    localStorage.setItem(DRAFT_KEY, state());
+    if ($('saved').textContent === 'Błąd zapisu szkicu') $('saved').textContent = 'Zapisano roboczo';
+  }, 1500, () => {
+    $('saved').textContent = 'Błąd zapisu szkicu';
+    toast(root, 'Nie udało się zapisać szkicu. Zapisz plik ręcznie.');
+  });
+  const persistDraft = () => { drafts.schedule(); drafts.flush(); };
   baseline = state();
   if (initial) await openFile(initial);
   else {
@@ -847,8 +853,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   $('open').addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) void openFile(f); fileInput.value = ''; });
   $('new').addEventListener('click', () => {
-    if (dirty && !confirm('Są niezapisane zmiany. Utworzyć nowy dokument?')) return;
+    if ((dirty || state() !== baseline) && !confirm('Są niezapisane zmiany. Utworzyć nowy dokument?')) return;
     editor.commands.setContent('<p></p>'); title.value = 'Dokument bez nazwy'; dirty = false; page = defaultPage(); applyPage();
+    drafts.cancel(); lastFmt = 'docx'; baseline = state();
     try { localStorage.removeItem(DRAFT_KEY); } catch { /* */ }
   });
   const menu = $('savemenu');
@@ -875,7 +882,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   window.addEventListener('paker:leave', () => {
     document.removeEventListener('keydown', onKey);
     window.removeEventListener('beforeunload', beforeUnload);
-    clearTimeout(saveTimer);
+    drafts.cancel();
     unmountPrint();
     resizePages.disconnect();
     editor.view.dom.removeEventListener('load', scheduleMarks, true);
@@ -1028,10 +1035,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   editor.on('transaction', ({transaction}) => { refresh(); if (transaction.docChanged) scheduleMarks(); });
   editor.on('update', () => {
     dirty = true;
-    clearTimeout(saveTimer);
-    saveTimer = window.setTimeout(persistDraft, 1500);
+    drafts.schedule();
   });
-  title.addEventListener('input', () => { dirty = true; clearTimeout(saveTimer); saveTimer = window.setTimeout(persistDraft, 1500); });
+  title.addEventListener('input', () => { dirty = true; drafts.schedule(); });
   refresh();
   // Na telefonie klawiaturę otwiera dopiero dotknięcie dokumentu.
   if (!isPhone()) editor.commands.focus('start');
@@ -1107,7 +1113,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   window.addEventListener('paker:leave', () => window.removeEventListener('keydown', onFindKey), { once: true });
   return documentGuard(root, {
     dirty: () => dirty || state() !== baseline,
-    saveDraft: () => { localStorage.setItem(DRAFT_KEY, state()); clearTimeout(saveTimer); },
-    discard: () => { localStorage.removeItem(DRAFT_KEY); clearTimeout(saveTimer); },
+    saveDraft: () => { localStorage.setItem(DRAFT_KEY, state()); drafts.cancel(); },
+    discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },
   });
 }

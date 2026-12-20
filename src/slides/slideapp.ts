@@ -1,5 +1,5 @@
 import { slidePrintSize } from './printSize';
-import { documentGuard } from '../navigation';
+import { documentGuard, draftQueue } from '../navigation';
 // Edytor Prezentacje: miniatury, scena 960x540, obiekty (tekst, kształty, obrazy), pokaz slajdów.
 import { mountMobile, isPhone } from '../mobile';
 import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
@@ -258,7 +258,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
 
   let deck: Deck = newDeck();
   let baseline = '';
-  const state = () => JSON.stringify({ deck, title: title.value });
+  let lastFmt: 'pptx' | 'odp' = 'pptx';
+  const state = () => JSON.stringify({ deck, title: title.value, fmt: lastFmt });
   let cur = 0;
   let sel: string | null = null;
   let multi = new Set<string>(); // zaznaczenie wielu obiektów (Shift+klik, grupy)
@@ -277,22 +278,26 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   let syncMetaFn: () => void = () => {};
   const selEl = () => slide().els.find((e) => e.id === sel) ?? null;
 
-  const draftSave = () => {
-    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ deck, title: title.value })); $('saved').textContent = 'Zapisano roboczo'; } catch { $('saved').textContent = 'Za duży na szkic roboczy'; }
-  };
-  let t: number | undefined;
+  const drafts = draftQueue(() => {
+    localStorage.setItem(DRAFT_KEY, state());
+    $('saved').textContent = 'Zapisano roboczo';
+  }, 600, () => {
+    $('saved').textContent = 'Błąd zapisu szkicu';
+    toast(root, 'Nie udało się zapisać szkicu. Zapisz plik ręcznie.');
+  });
+  const draftSave = () => { drafts.schedule(); drafts.flush(); };
   /** Zatwierdza zmianę do historii; wywołuj po każdej zmianie modelu. */
   function commit(before: string) {
     if (before === snap()) return;
     undo.push(before); if (undo.length > 100) undo.shift();
     redo.length = 0;
-    clearTimeout(t); t = window.setTimeout(draftSave, 600);
+    drafts.schedule();
   }
   const act = (fn: () => void) => { finishEdit(); const b = snap(); fn(); commit(b); render(); };
 
   function restore(s: string) {
     const o = JSON.parse(s); deck.slides = o.slides; deck.master = o.master; cur = Math.min(o.cur, deck.slides.length - 1); sel = null; multi.clear(); editing = null; render();
-    clearTimeout(t); t = window.setTimeout(draftSave, 600);
+    drafts.schedule();
   }
   function doUndo() { finishEdit(); const p = undo.pop(); if (p === undefined) return; redo.push(snap()); restore(p); }
   function doRedo() { finishEdit(); const p = redo.pop(); if (p === undefined) return; undo.push(snap()); restore(p); }
@@ -763,7 +768,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const inMaster = { disabled: () => masterMode };
   let notesBefore = '';
   notesEl.addEventListener('focus', () => { notesBefore = snap(); });
-  notesEl.addEventListener('input', () => { slide().notes = notesEl.value || undefined; clearTimeout(t); t = window.setTimeout(draftSave, 600); });
+  notesEl.addEventListener('input', () => { slide().notes = notesEl.value || undefined; drafts.schedule(); });
   notesEl.addEventListener('blur', () => { if (notesBefore) commit(notesBefore); notesBefore = ''; });
   notesEl.addEventListener('keydown', (e) => e.stopPropagation());
   transEl.addEventListener('change', () => { const v = (transEl.value || undefined) as Slide['transition']; act(() => { slide().transition = v; }); });
@@ -889,15 +894,17 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
 
   // ---------- pliki ----------
   async function loadFile(f: File) {
+    finishEdit();
+    if (baseline && state() !== baseline && !confirm('Otworzyć inny plik i porzucić niezapisane zmiany?')) return;
     const ext = f.name.split('.').pop()?.toLowerCase();
     try {
       const buf = await readMaybeEncrypted(root, f);
       if (!buf) return;
       if (ext === 'pptm' || ext === 'potx' || ext === 'ppsx' || ext === 'ppsm') toast(root, ext === 'pptm' || ext === 'ppsm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym PPTX.' : 'Plik otwarty jako prezentacja.');
-      lastFmt = ext === 'odp' ? 'odp' : 'pptx';
       const d = ext === 'odp' ? await (await import('./odp')).importOdp(buf) : await (await import('./pptx')).importPptx(buf);
       if (!d.slides.length) d.slides.push(blankSlide());
       for (const sl of d.slides) for (const e of sl.els) if (e.type === 'chart' && e.ch && !e.img) { const png = await rasterizeChart(e); if (png) { const mid = 'm' + newId(); d.media[mid] = png; e.img = mid; } }
+      lastFmt = ext === 'odp' ? 'odp' : 'pptx';
       deck = d; cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0;
       title.value = f.name.replace(/\.[^.]+$/, '');
       render(); baseline = state(); draftSave(); void addRecent(f, 'prezentacje'); toast(root, `Otwarto: ${f.name}`);
@@ -921,19 +928,23 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       html: pages(false), css: 'size:A4 landscape; margin:8mm',
       pdfHtml: pages(true), pdfCss: `size:${(deck.w / 72).toFixed(3)}in ${(deck.h / 72).toFixed(3)}in; margin:0` };
   }
-  let lastFmt: 'pptx' | 'odp' = 'pptx';
+
   async function save(fmt: 'pptx' | 'odp' | 'pdf') {
     finishEdit();
     const capturing = isCapturing();
     const savingState = state();
-    if (fmt === 'pdf') { await printJob(slidesJob()); return; }
-    const name = (title.value.trim() || 'Prezentacja').replace(/[\\/:*?"<>|]/g, '_');
-    const data = fmt === 'odp' ? await (await import('./odp')).exportOdp(deck) : await (await import('./pptx')).exportPptx(deck);
-    if (!(await download(`${name}.${fmt}`, data as BlobPart, fmt === 'odp' ? 'application/vnd.oasis.opendocument.presentation' : 'application/vnd.openxmlformats-officedocument.presentationml.presentation'))) return;
-    if (capturing) return;
-    lastFmt = fmt;
-    if (state() === savingState) baseline = state();
-    toast(root, `Zapisano ${name}.${fmt}`);
+    try {
+      if (fmt === 'pdf') { await printJob(slidesJob()); return; }
+      const name = (title.value.trim() || 'Prezentacja').replace(/[\\/:*?"<>|]/g, '_');
+      const data = fmt === 'odp' ? await (await import('./odp')).exportOdp(deck) : await (await import('./pptx')).exportPptx(deck);
+      if (!(await download(`${name}.${fmt}`, data as BlobPart, fmt === 'odp' ? 'application/vnd.oasis.opendocument.presentation' : 'application/vnd.openxmlformats-officedocument.presentationml.presentation'))) return;
+      if (capturing) return;
+      if (state() === savingState) { lastFmt = fmt; baseline = state(); draftSave(); }
+      toast(root, `Zapisano ${name}.${fmt}`);
+    } catch (error) {
+      if (capturing) throw error;
+      toast(root, 'Błąd zapisu lub drukowania: ' + (error as Error).message);
+    }
   }
   mountShare(root, slidesJob);
   const menu = $('savemenu');
@@ -1038,9 +1049,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   $('new').addEventListener('click', async () => {
     const r = await dialog(root, 'Nowa prezentacja? Niezapisane zmiany przepadną.', []);
     if (!r) return;
-    deck = newDeck(); cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0; title.value = 'Prezentacja bez nazwy'; render(); draftSave();
+    deck = newDeck(); cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0; title.value = 'Prezentacja bez nazwy'; lastFmt = 'pptx'; render(); baseline = state(); draftSave();
   });
-  title.addEventListener('input', () => { clearTimeout(t); t = window.setTimeout(draftSave, 600); });
+  title.addEventListener('input', () => { drafts.schedule(); });
 
   // ---------- start ----------
   baseline = state();
@@ -1048,7 +1059,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   else {
     try {
       const raw = localStorage.getItem(DRAFT_KEY);
-      if (raw) { const o = JSON.parse(raw); if (o.deck?.slides?.length) { deck = o.deck; title.value = o.title || title.value; } }
+      if (raw) { const o = JSON.parse(raw); if (o.deck?.slides?.length) { deck = o.deck; lastFmt = o.fmt === 'odp' ? 'odp' : 'pptx'; title.value = o.title || title.value; } }
     } catch { /* uszkodzony szkic */ }
     render();
   }
@@ -1133,11 +1144,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   (window as unknown as { __slides?: unknown }).__slides = { get deck() { return deck; }, get cur() { return cur; }, play, save };
   const beforeUnload = (e: BeforeUnloadEvent) => { if (editing || state() !== baseline) e.preventDefault(); };
   window.addEventListener('beforeunload', beforeUnload);
-  window.addEventListener('paker:leave', () => { clearTimeout(t); document.removeEventListener('keydown', onKey); window.removeEventListener('beforeunload', beforeUnload); }, { once: true });
+  window.addEventListener('paker:leave', () => { drafts.cancel(); document.removeEventListener('keydown', onKey); window.removeEventListener('beforeunload', beforeUnload); }, { once: true });
   return documentGuard(root, {
     prepare: finishEdit,
     dirty: () => state() !== baseline,
-    saveDraft: () => { localStorage.setItem(DRAFT_KEY, state()); clearTimeout(t); },
-    discard: () => { localStorage.removeItem(DRAFT_KEY); clearTimeout(t); },
+    saveDraft: () => { localStorage.setItem(DRAFT_KEY, state()); drafts.cancel(); },
+    discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },
   });
 }
