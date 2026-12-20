@@ -62,8 +62,13 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
 
   const elsXml = (els: El[]) => {
     let z = 0;
-    return els.map((el) => {
-      const s = one(el); return el.anim && s ? s.replace(/^<(draw:[a-z-]+)/, `<$1 xml:id="${animId(el)}" draw:id="${animId(el)}"`) : s;
+    return els.map((el, i) => {
+      const s = one(el);
+      const body = el.anim && s ? s.replace(/^<(draw:[a-z-]+)/, `<$1 xml:id="${animId(el)}" draw:id="${animId(el)}"`) : s;
+      if (!el.grp) return body;
+      const start = els[i-1]?.grp !== el.grp, end = els[i+1]?.grp !== el.grp;
+      if (start && end) return body;
+      return (start ? '<draw:g>' : '') + body + (end ? '</draw:g>' : '');
     }).join('');
     function one(el: El): string {
       const pos = `svg:x="${cm(el.x)}" svg:y="${cm(el.y)}" svg:width="${cm(el.w)}" svg:height="${cm(el.h)}" draw:z-index="${z++}"`;
@@ -80,7 +85,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         const rows = el.cells.length, cols = el.cells[0].length;
         const cw = el.colW?.length === cols ? el.colW : Array(cols).fill(1 / cols);
         const fs = el.fs ?? 18;
-        const tk = (kind: string, bg: string, fg: string, bold: boolean) => reg(gStyles, 'tc', kind + bg + fg + bold + el.line + fs, (n) => `<style:style style:name="${n}" style:family="table-cell"><style:table-cell-properties fo:background-color="${bg}" fo:border="${el.lineW ?? 1}pt solid ${el.line ?? '#999999'}" style:vertical-align="middle" fo:padding="0.15cm"/><style:text-properties fo:font-size="${fs}pt" fo:color="${fg}"${bold ? ' fo:font-weight="bold"' : ''}/></style:style>`);
+        const tk = (kind: string, bg: string, fg: string, bold: boolean) => reg(gStyles, 'tc', JSON.stringify([kind,bg,fg,bold,el.line,el.lineW,fs]), (n) => `<style:style style:name="${n}" style:family="table-cell"><style:table-cell-properties fo:background-color="${bg}" fo:border="${el.lineW ?? 1}pt solid ${el.line ?? '#999999'}" style:vertical-align="middle" fo:padding="0.15cm"/><style:text-properties fo:font-size="${fs}pt" fo:color="${fg}"${bold ? ' fo:font-weight="bold"' : ''}/></style:style>`);
         const colSt = cw.map((f, i) => reg(gStyles, 'tcol', `${i}:${f}:${el.w}`, (n) => `<style:style style:name="${n}" style:family="table-column"><style:table-column-properties style:column-width="${cm(el.w * f)}"/></style:style>`));
         const body = el.cells.map((row, ri) => {
           const height = el.h * (el.rowH?.[ri] ?? 1 / rows);
@@ -209,9 +214,11 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const me = A(p, NS.draw, 'marker-end'); if (me) s.arrow = true;
         const an = A(p, NS.draw, 'textarea-vertical-align'); if (an) s.anchor = an;
       } else if (p.localName === 'table-cell-properties') {
+        const border = /^(\S+)\s+\S+\s+(#[0-9a-f]{6})$/i.exec(A(p, NS.fo, 'border') ?? '');
+        if (border) { s.stroke = border[2].toLowerCase(); s.strokeW = toPt(border[1]) ?? undefined; }
         const bgc = A(p, NS.fo, 'background-color'); if (bgc && /^#[0-9a-f]{6}$/i.test(bgc)) { s.fill = bgc.toLowerCase(); s.fillOn = true; }
       } else if (p.localName === 'table-row-properties') {
-        s.rowh = A(p, NS.style, 'row-height') ?? undefined;
+        s.rowh = A(p, NS.style, 'row-height') ?? A(p, NS.style, 'min-row-height') ?? undefined;
       } else if (p.localName === 'table-column-properties') {
         const cwid = A(p, NS.style, 'column-width'); if (cwid) s.colw = cwid;
       } else if (p.localName === 'drawing-page-properties') {
@@ -234,7 +241,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   };
   const merged = (name: string | null): St => {
     const r: St = { family: '', run: {} };
-    for (const s of chain(name)) { Object.assign(r.run, s.run); for (const k of ['align', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'arrow', 'anchor', 'bg', 'trans', 'hide'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
+    for (const s of chain(name)) { Object.assign(r.run, s.run); for (const k of ['align', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'arrow', 'anchor', 'bg', 'trans', 'hide', 'rowh', 'colw'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
     return r;
   };
 
@@ -246,6 +253,10 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
 
   const mediaCache = new Map<string, string>();
   const addMedia = async (path: string): Promise<string | null> => {
+    path = path.replace(/^\.\//, '');
+    if (!zip.file(path)) {
+      try { path = decodeURIComponent(path); } catch { return null; }
+    }
     if (mediaCache.has(path)) return mediaCache.get(path)!;
     const mime = mimeFromName(path), f = zip.file(path);
     if (!mime || !f) return null;
@@ -301,10 +312,22 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     return out;
   };
 
-  const handle = async (node: Element, els: El[]) => {
+  const handle = async (node: Element, els: El[], remember?: (node:Element, el:El)=>void) => {
       const ln = node.localName;
       if (node.namespaceURI !== NS.draw) return;
-      if (ln === 'g') { for (const c of kids(node)) await handle(c, els); return; }
+      if (ln === 'g' || ln === 'a') {
+        const start = els.length;
+        for (const c of kids(node)) {
+          const index = els.length;
+          await handle(c, els, remember);
+          if (els.length > index) remember?.(c, els[els.length - 1]);
+        }
+        if (ln === 'g' && els.length > start + 1) {
+          const group = newId();
+          for (const child of els.slice(start)) child.grp = group;
+        }
+        return;
+      }
       if (ln === 'line') {
         const x1 = toPt(A(node, NS.svg, 'x1')), y1 = toPt(A(node, NS.svg, 'y1')), x2 = toPt(A(node, NS.svg, 'x2')), y2 = toPt(A(node, NS.svg, 'y2'));
         if (x1 === null || y1 === null || x2 === null || y2 === null) return;
@@ -314,21 +337,26 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       }
       if (!['frame', 'custom-shape', 'rect', 'ellipse'].includes(ln)) return;
       const x = toPt(A(node, NS.svg, 'x')), y = toPt(A(node, NS.svg, 'y')), w = toPt(A(node, NS.svg, 'width')), h = toPt(A(node, NS.svg, 'height'));
-      if (x === null || y === null || w === null || h === null) return;
+      if (w === null || h === null) return;
       const gst = merged(A(node, NS.draw, 'style-name') ?? A(node, NS.presentation, 'style-name'));
       const pst = merged(A(node, NS.presentation, 'style-name'));
       const base: Partial<Run> = { ...pst.run, ...gst.run };
       const anchor = (gst.anchor ?? pst.anchor) as El['anchor'] | undefined;
-      const pos = { x, y, w, h };
+      const pos = { x: x ?? 0, y: y ?? 0, w, h };
       if (ln === 'frame') {
-        const img = kids(node).find((c) => c.localName === 'image');
+        const images = kids(node).filter(c => c.namespaceURI === NS.draw && c.localName === 'image');
         const tb = kids(node).find((c) => c.localName === 'text-box');
         const tbl = kids(node).find((c) => c.namespaceURI === NS.table && c.localName === 'table');
-        if (img) {
+        for (const img of images) {
           const href = A(img, NS.xlink, 'href');
           const id = href && !href.startsWith('http') ? await addMedia(href) : null;
-          if (id) els.push({ id: newId(), type: 'image', ...pos, img: id, alt: node.getElementsByTagNameNS(NS.svg, 'title')[0]?.textContent ?? '' });
-        } else if (tb) {
+          if (!id) continue;
+          const alt = node.getElementsByTagNameNS(NS.svg, 'title')[0]?.textContent?.trim()
+            || node.getElementsByTagNameNS(NS.svg, 'desc')[0]?.textContent || '';
+          els.push({ id: newId(), type: 'image', ...pos, img: id, alt });
+          return;
+        }
+        if (tb) {
           const paras = parasOf(tb, base, A(node, NS.presentation, 'class') === 'outline');
           if (paras.some((p) => p.runs.some((r) => r.t.trim())) || gst.fillOn) {
             els.push({ id: newId(), type: 'text', ...pos, paras, fill: gst.fillOn ? gst.fill : undefined, line: gst.strokeOn ? gst.stroke ?? '#000000' : undefined, lineW: gst.strokeW, anchor: anchor ?? (A(node, NS.presentation, 'class') === 'title' ? 'middle' : 'top') });
@@ -354,13 +382,18 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           const hdr = headerFlag == null
             ? !!tbl.getElementsByTagNameNS(NS.table, 'table-header-rows').length || !!(fst?.fillOn && fst.fill && fst.fill !== '#ffffff')
             : headerFlag === 'true' || headerFlag === '1';
-          const widths = expand(Array.from(tbl.getElementsByTagNameNS(NS.table, 'table-column')), 'columns', maxColumns).map((c) => toPt(styles.get(A(c, NS.table, 'style-name') ?? '')?.colw ?? null) ?? 0);
+          const widths = expand(Array.from(tbl.getElementsByTagNameNS(NS.table, 'table-column')), 'columns', maxColumns).map((c) => toPt(merged(A(c, NS.table, 'style-name')).colw ?? null) ?? 0);
           const sum = widths.reduce((a2, b2) => a2 + b2, 0);
-          const heights = rowsT.map(r => toPt(styles.get(A(r, NS.table, 'style-name') ?? '')?.rowh ?? null) ?? 0);
+          const heights = rowsT.map(r => toPt(merged(A(r, NS.table, 'style-name')).rowh ?? null) ?? 0);
           const totalHeight = heights.reduce((a,b) => a+b, 0);
-          const rowH = heights.every(h => h > 0) ? heights.map(h => h / totalHeight) : undefined;
-          const colW = widths.length === nc && sum > 0 ? widths.map((x2) => x2 / sum) : Array(nc).fill(1 / nc);
-          if (cells.length) els.push({ id: newId(), type: 'table', ...pos, cells, colW, rowH, fs: first ? (fst?.run?.size ?? 18) : 18, hdr, fill: fst?.fillOn ? fst.fill : '#2b6cb0', line: '#999999', lineW: 1 });
+          const shares = (values: number[], total: number, extent: number) => {
+            const missing = values.filter(v => v <= 0).length;
+            const fallback = missing && extent > total ? (extent - total) / missing : total / Math.max(1, values.length - missing);
+            return values.map(v => (v > 0 ? v : fallback) / (total + missing * fallback));
+          };
+          const rowH = totalHeight > 0 ? shares(heights,totalHeight,h) : undefined;
+          const colW = widths.length === nc && sum > 0 ? shares(widths,sum,w) : Array(nc).fill(1 / nc);
+          if (cells.length) els.push({ id: newId(), type: 'table', ...pos, cells, colW, rowH, fs: first ? (fst?.run?.size ?? 18) : 18, hdr, fill: fst?.fillOn ? fst.fill : '#2b6cb0', line: fst?.stroke ?? '#999999', lineW: fst?.strokeW ?? 1 });
         }
         return;
       }
@@ -396,17 +429,23 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     if ((ps as any).trans) slide.transition = (ps as any).trans;
     const nt = kids(page).find((k) => k.namespaceURI === NS.presentation && k.localName === 'notes');
     if (nt) {
-      const box = Array.from(nt.getElementsByTagNameNS(NS.draw, 'frame')).find((f) => A(f, NS.presentation, 'class') === 'notes') ?? nt;
-      const boxes = Array.from(box.getElementsByTagNameNS(NS.draw, 'text-box'));
-      const txt = (boxes.length ? boxes : [box]).flatMap(b => parasOf(b, {}, false))
+      const frames = Array.from(nt.getElementsByTagNameNS(NS.draw, 'frame'));
+      const boxes = frames.filter(f => {
+        const kind = A(f, NS.presentation, 'class');
+        return !kind || kind === 'notes';
+      }).flatMap(f => Array.from(f.getElementsByTagNameNS(NS.draw, 'text-box')));
+      const txt = (boxes.length ? boxes : [nt]).flatMap(b => parasOf(b, {}, false))
         .map(p => p.runs.map(r => r.t).join('')).join('\n');
       if (txt.trim()) slide.notes = txt;
     }
     const byId = new Map<string, El>();
-    for (const c of kids(page)) {
-      const n0 = slide.els.length; await handle(c, slide.els);
+    const remember = (c: Element, el: El) => {
       const xid = c.getAttributeNS('http://www.w3.org/XML/1998/namespace', 'id') || c.getAttributeNS(NS.draw, 'id');
-      if (xid && slide.els.length > n0) byId.set(xid, slide.els[slide.els.length - 1]);
+      if (xid) byId.set(xid, el);
+    };
+    for (const c of kids(page)) {
+      const n0 = slide.els.length; await handle(c, slide.els, remember);
+      if (slide.els.length > n0) remember(c, slide.els[slide.els.length - 1]);
     }
     const NS_ANIM = 'urn:oasis:names:tc:opendocument:xmlns:animation:1.0', NS_SMIL = 'urn:oasis:names:tc:opendocument:xmlns:smil-compatible:1.0';
     for (const pr of Array.from(page.getElementsByTagNameNS(NS_ANIM, 'par'))) {
