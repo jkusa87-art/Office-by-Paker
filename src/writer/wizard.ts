@@ -16,6 +16,12 @@ const contracts: Record<string, [string, string]> = {
   'umowa-zlecenie': ['Zleceniodawca', 'Zleceniobiorca'],
 };
 
+const partyForms: Record<string, string> = {
+  Sprzedający: 'sprzedajacego', Kupujący: 'kupujacego',
+  Wynajmujący: 'wynajmujacego', Najemca: 'najemcy',
+  Zleceniodawca: 'zleceniodawcy', Zleceniobiorca: 'zleceniobiorcy',
+};
+
 function contractDetails(c: WizCtx, type: string, pair: [string, string]) {
   const car = type === 'umowa-auto';
   const [name, ...address] = c.from ?? [];
@@ -310,6 +316,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
         const draft = drafts.get(i) ?? [];
         drafts.set(i, draft);
         let command = '', correction = '';
+        let partyPart = '';
         let paused = false;
         const pair = roles();
         const question = pair && it?.id === 'w-to' ? pair[1] + '. Podaj imię i nazwisko lub nazwę. Przed adresem powiedz nowa linia. Na końcu powiedz dalej.'
@@ -320,6 +327,15 @@ export function openWizard(root: HTMLElement, editor: Editor) {
           alive, draft, onSilence: () => { paused = true; }, status: t => { if (alive()) vstat.textContent = t; },
           interrupt: said => {
             const raw = splitNext(said).text;
+            const party = pair && /^(?:popraw|zmień|zmien)\s+(adres|imię i nazwisko|imie i nazwisko|nazwę|nazwe)\s+(\S+?)[:,]?\s+na\s+(.+)$/i.exec(raw);
+            if (party && pair) {
+              const side = pair.findIndex(role => partyForms[role] === norm(party[2]));
+              if (side < 0) { command = 'inna strona'; return true; }
+              command = side === 0 ? 'popraw nadawce' : 'popraw adresata';
+              partyPart = norm(party[1]);
+              correction = party[3];
+              return true;
+            }
             const change = /^(?:popraw|zmień|zmien)\s+(\S+?)[:,]?\s+na\s+(.+)$/i.exec(raw);
             const n = change ? 'popraw ' + norm(change[1]) : norm(raw);
             if (change) correction = change[2];
@@ -359,10 +375,33 @@ export function openWizard(root: HTMLElement, editor: Editor) {
         }
         if (command === 'wstecz') { i = Math.max(0, i - 1); resume = -1; continue; }
         if (command.startsWith('powtorz')) continue;
+        if (command === 'inna strona') {
+          await speak('Nie rozpoznano strony tej umowy. Zachowano poprzednie dane.');
+          continue;
+        }
         if (command.startsWith('popraw ')) {
           const index = flow.findIndex(item => item.id === fields[command.slice(7)]);
           if (index >= 0 && correction) {
-            if (applySpoken(flow[index].id, correction, true)) {
+            const id = flow[index].id;
+            const field = g<HTMLInputElement | HTMLTextAreaElement>(id);
+            const previous = field.value;
+            const separator = id === 'w-to' ? ';' : '\n';
+            if (partyPart === 'adres' && !previous.split(separator)[0].trim()) {
+              await speak('Najpierw podaj imię i nazwisko lub nazwę strony umowy.');
+              continue;
+            }
+            if (applySpoken(id, correction, true)) {
+              if (partyPart) {
+                const [name, ...address] = previous.split(separator).map(s => s.trim());
+                const updated = field.value.split(separator).map(s => s.trim());
+                if (!updated[0] || (partyPart !== 'adres' && updated.length > 1)) {
+                  field.value = previous;
+                  await speak('Popraw tylko jedno pole. Zachowano poprzednie dane.');
+                  continue;
+                }
+                field.value = (partyPart === 'adres' ? [name, ...updated] : [updated[0], ...address])
+                  .join(id === 'w-to' ? '; ' : '\n');
+              }
               drafts.delete(index);
               await speak('Zmieniono pole.');
               if (index === i) { i = resume >= 0 ? resume : i + 1; resume = -1; }

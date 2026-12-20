@@ -255,7 +255,7 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
     const warning = identifierWarning(field.placeholder, field.value);
     if (warning) await speak('Sprawdź pole numer ' + (n + 1) + '. ' + warning);
   }
-  const summary = 'Powiedz odczytaj pola, odczytaj pole numer dwa, popraw pole numer dwa, wyczyść pole numer dwa, wstecz, wstaw pola albo zatrzymaj.';
+  const summary = 'Powiedz odczytaj pola, odczytaj puste pola, odczytaj pole numer dwa, popraw pole numer dwa, wyczyść pole numer dwa, wstecz, wstaw pola albo zatrzymaj.';
   const drafts = new Map<number, string[]>();
   function stop() {
     if (!listening) return;
@@ -288,7 +288,7 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
           interrupt: said => {
             raw = splitNext(said).text;
             const word = norm(raw);
-            if (input && !/^(odczytaj|popraw|zmien|wyczysc) pole /.test(word) && !/^(wstecz|powtorz pytanie|pomin|zatrzymaj|anuluj|cofnij fragment)$/.test(word)) return false;
+            if (input && !/^(odczytaj|popraw|zmien|wyczysc) pole /.test(word) && !/^(odczytaj odpowiedz|odczytaj pola|odczytaj dane|odczytaj puste pola|wstecz|powtorz pytanie|pomin|zatrzymaj|anuluj|cofnij fragment)$/.test(word)) return false;
             cmd = word; return true;
           },
         });
@@ -296,15 +296,23 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
         if (cmd === 'wstecz') { correcting = false; index = Math.max(0, index - 1); continue; }
         if (cmd === 'powtorz pytanie') continue;
         if (cmd === 'cofnij fragment') { draft.pop(); continue; }
+        if (cmd === 'odczytaj odpowiedz' && input) {
+          await speak(draft.join(' ') || input.value.trim() || 'Brak bieżącej odpowiedzi.');
+          continue;
+        }
+        if (cmd === 'odczytaj pola' || cmd === 'odczytaj dane' || cmd === 'odczytaj puste pola') {
+          let count = 0;
+          for (const [n, field] of inputs.entries()) {
+            if (!alive()) return;
+            if (cmd === 'odczytaj puste pola' && field.value.trim()) continue;
+            await speak(describeField(field, n));
+            count++;
+          }
+          if (!count && alive()) await speak('Wszystkie pola są wypełnione.');
+          continue;
+        }
         if (!input || /^(odczytaj|popraw|zmien|wyczysc) pole /.test(cmd)) {
           if (cmd === 'wstaw pola' || cmd === 'wstaw do dokumentu') { submit(); return; }
-          if (cmd === 'odczytaj pola' || cmd === 'odczytaj dane') {
-            for (const [n, field] of inputs.entries()) {
-              if (!alive()) return;
-              await speak(describeField(field, n));
-            }
-            continue;
-          }
           const change = /^(odczytaj|popraw|zmień|zmien|wyczyść|wyczysc)\s+pole\s+(?:(?:numer|nr\.?)\s+)?(.+?)(?:\s+na\s+(.+))?$/i.exec(raw);
           if (!change) { await speak('Nie rozpoznano polecenia.'); continue; }
           const number = amountDigits(change[2].replace(/[.,!?]$/, ''));

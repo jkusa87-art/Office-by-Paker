@@ -290,3 +290,41 @@ it.each(['umowa sprzedaży auta', 'umowa najmu', 'umowa zlecenia'])('rozdziela a
   expect(rows[2].textContent).not.toContain('[wpisz');
   expect(host.querySelector('p[data-keep-next="1"]')?.textContent).toContain('Data zawarcia');
 });
+
+it.each([
+  ['umowa sprzedaży auta','sprzedającego','kupującego'],
+  ['umowa najmu','wynajmującego','najemcy'],
+  ['umowa zlecenia','zleceniodawcy','zleceniobiorcy'],
+])('poprawia oddzielnie adres i nazwę strony bez utraty pozostałych danych w %s', async (kind, first, second) => {
+  start([kind + ' dalej', 'Jan Nowak nowa linia Polna 4 dalej', 'formalny dalej', 'Opole dalej', 'dzisiaj dalej',
+    'Anna Lis nowa linia Rynek 1 dalej', 'pomiń', 'pomiń',
+    'zmień adres ' + second + ' na Leśna 5 nowa linia Toruń',
+    'popraw imię i nazwisko ' + first + ' na Ewa Kowalska',
+    'popraw adres świadka na Obca 9', 'utwórz z szablonu']);
+  await vi.waitFor(() => expect(document.querySelector('.wiz')).toBeNull());
+  const host = document.createElement('div');
+  host.innerHTML = editor.getHTML();
+  const rows = host.querySelector('table')!.rows;
+  expect(Array.from(rows[1].cells, cell => cell.textContent)).toEqual(['Ewa Kowalska','Jan Nowak']);
+  expect(rows[2].cells[0].textContent).toBe('Rynek 1');
+  expect(rows[2].cells[1].innerHTML).toContain('Leśna 5<br>Toruń');
+});
+
+it('odczytuje szkic i brakujące pola bez dopisywania poleceń do podpisu', async () => {
+  const spoken: string[] = [];
+  vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} });
+  vi.stubGlobal('speechSynthesis', {
+    cancel() {}, getVoices: () => [],
+    speak(u: SpeechSynthesisUtterance) { spoken.push(u.text); u.onend?.call(u, {} as SpeechSynthesisEvent); },
+  });
+  start(['list dalej','pomiń','swobodny dalej','pomiń','dzisiaj dalej','Anna dalej',
+    'Pozdrawiam dalej','pomiń','utwórz z szablonu i wypełnij pola',
+    'Gdańsk dalej','Marek','odczytaj odpowiedź','odczytaj puste pola','Kowal dalej',
+    'odczytaj puste pola','wstaw pola']);
+  await vi.waitFor(() => expect(editor.getText()).toContain('Marek Kowal'));
+  expect(spoken).toContain('Marek');
+  expect(spoken.some(t => t.includes('Pole 2.') && t.includes('Puste.'))).toBe(true);
+  expect(spoken.some(t => t.includes('Pole 1.') && t.includes('Gdańsk'))).toBe(false);
+  expect(spoken).toContain('Wszystkie pola są wypełnione.');
+  expect(editor.getText()).not.toContain('odczytaj');
+});
