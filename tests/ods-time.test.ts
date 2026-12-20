@@ -8,6 +8,9 @@ it('zapisuje daty, czas i sumy godzin jako natywne wartości ODS', async () => {
   const wb = newWorkbook();
   const values = [
     [dateToSerial(new Date('2028-02-29T12:34:56Z')), 'dd.mm.yyyy hh:mm:ss', '29.02.2028 12:34:56'],
+    [dateToSerial(new Date('2028-02-29T12:34:56Z')), 'dddd, d mmmm yyyy hh:mm', 'wtorek, 29 lutego 2028 12:34'],
+    [dateToSerial(new Date('2028-02-29T00:00:00Z')), 'mmmm yyyy', 'luty 2028'],
+    [dateToSerial(new Date('2028-02-29T00:00:00Z')), 'ddd d mmm', 'wt. 29 II'],
     [0.375, 'hh:mm:ss', '09:00:00'],
     [1.25, '[hh]:mm:ss', '30:00:00'],
     [-0.125, '[hh]:mm:ss', '-03:00:00'],
@@ -17,6 +20,8 @@ it('zapisuje daty, czas i sumy godzin jako natywne wartości ODS', async () => {
   const xml = await (await JSZip.loadAsync(bytes)).file('content.xml')!.async('string');
   expect(xml).toContain('office:time-value="PT30H0M0S"');
   expect(xml).toContain('office:date-value="2028-02-29T12:34:56"');
+  expect(xml).toContain('<number:day-of-week number:style="long"');
+  expect(xml).toContain('<number:month number:textual="true"');
   const back = await importOds(bytes);
   expect(back.sheets[0].colW[0]).toBeGreaterThan(160);
   expect(wb.sheets[0].colW[0]).toBeUndefined();
@@ -30,4 +35,15 @@ it('zapisuje daty, czas i sumy godzin jako natywne wartości ODS', async () => {
 it('odróżnia czas zegarowy od liczby przepracowanych godzin', () => {
   expect(formatValue(1.5, 'hh:mm')).toBe('12:00');
   expect(formatValue(1.5, '[h]:mm')).toBe('36:00');
+});
+
+it('odróżnia nazwę dnia od numeru dnia i pomija tekst w cudzysłowie', async () => {
+  const v = dateToSerial(new Date('2028-03-01T00:00:00Z'));
+  expect(formatValue(v, 'dddd mmmm')).toBe('środa marzec');
+  expect(formatValue(v, '"d" mmmm')).toBe('d marzec');
+  expect(formatValue(v, 'ddd d mmm')).toBe('śr. 1 III');
+  const wb = newWorkbook();
+  wb.sheets[0].colW[0] = 155;
+  wb.sheets[0].cells['0,0'] = { v, s: { fmt: 'dddd, d mmmm yyyy' } };
+  expect((await importOds(await exportOds(wb))).sheets[0].colW[0]).toBe(155);
 });

@@ -101,7 +101,8 @@ function dataStyleToFmt(el: Element): string {
       case 'text': parts.push(lit(c.textContent ?? '')); break;
       case 'currency-symbol': parts.push(lit(c.textContent ?? '')); break;
       case 'day': parts.push(long ? 'dd' : 'd'); break;
-      case 'month': parts.push(long ? 'mm' : 'm'); break;
+      case 'day-of-week': parts.push(long ? 'dddd' : 'ddd'); break;
+      case 'month': parts.push(A(c, NS.number, 'textual') === 'true' ? (long ? 'mmmm' : 'mmm') : (long ? 'mm' : 'm')); break;
       case 'year': parts.push(long ? 'yyyy' : 'yy'); break;
       case 'hours': parts.push(A(el, NS.number, 'truncate-on-overflow') === 'false' ? '[hh]' : 'hh'); break;
       case 'minutes': parts.push('mm'); break;
@@ -415,12 +416,14 @@ function durationXml(v: number) {
 
 function dateFmtToOdf(code: string): string {
   const out: string[] = [];
-  const re = /"[^"]*"|\[hh?\]|yyyy|yy|mm|m|dd|d|hh?|ss?|[^ymdhs"\[]+/gi;
+  const re = /"[^"]*"|\[hh?\]|yyyy|yy|m{1,4}|d{1,4}|hh?|ss?|[^ymdhs"\[]+/gi;
   let prev = '';
   for (const tok of code.match(re) ?? []) {
     const t = tok.toLowerCase();
     if (t === 'yyyy') out.push('<number:year number:style="long"/>');
     else if (t === 'yy') out.push('<number:year/>');
+    else if (t === 'dddd' || t === 'ddd') out.push('<number:day-of-week number:style="' + (t === 'dddd' ? 'long' : 'short') + '"/>');
+    else if (t === 'mmmm' || t === 'mmm') out.push('<number:month number:textual="true" number:style="' + (t === 'mmmm' ? 'long' : 'short') + '"/>');
     else if (t === 'dd') out.push('<number:day number:style="long"/>');
     else if (t === 'd') out.push('<number:day/>');
     else if (/^\[?hh?\]?$/.test(t)) out.push('<number:hours number:style="long"/>');
@@ -448,7 +451,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     const f = parseFmt(fmt);
     if (f.kind === 'date') {
       if (timeOnly(f.date)) dataStyleXml.push(`<number:time-style style:name="${id}" number:truncate-on-overflow="${!/\[hh?\]/i.test(f.date)}">${dateFmtToOdf(f.date)}</number:time-style>`);
-      else dataStyleXml.push(`<number:date-style style:name="${id}">${dateFmtToOdf(f.date)}</number:date-style>`);
+      else dataStyleXml.push(`<number:date-style style:name="${id}" number:language="pl" number:country="PL">${dateFmtToOdf(f.date)}</number:date-style>`);
     } else {
       const num = `<number:number number:decimal-places="${f.dec}" number:min-integer-digits="1"${f.thousands ? ' number:grouping="true"' : ''}/>`;
       const pre = f.prefix ? `<number:text>${esc(f.prefix)}</number:text>` : '';
@@ -512,7 +515,12 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       maxR = Math.max(maxR, r); maxC = Math.max(maxC, c);
       // Calc prints ### for timestamps in default-width columns. Respect manual widths.
       const code = sh.cells[k]?.s?.fmt;
-      if (widths[c] == null && code && parseFmt(code).kind === 'date' && /[dy]/i.test(code) && /[hs]/i.test(code)) widths[c] = 184;
+      if (sh.colW[c] == null && code && parseFmt(code).kind === 'date') {
+        const tokens = code.replace(/"[^"]*"/g, '');
+        const clock = /[hs]/i.test(tokens);
+        if (/mmm|ddd/i.test(tokens)) widths[c] = Math.max(widths[c] ?? 0, clock ? 360 : 272);
+        else if (/[dy]/i.test(tokens) && clock) widths[c] = Math.max(widths[c] ?? 0, 184);
+      }
     }
     for (const m of sh.merges) { maxR = Math.max(maxR, m.r2); maxC = Math.max(maxC, m.c2); }
     for (const c of Object.keys(sh.colW).concat(Object.keys(sh.hiddenCols ?? {}))) maxC = Math.max(maxC, Number(c));

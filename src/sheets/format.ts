@@ -29,18 +29,29 @@ const pad = (n: number, w = 2) => String(n).padStart(w, '0');
 export function serialToDate(n: number): Date { return new Date(Math.round((n - 25569) * 86400000)); }
 export function dateToSerial(d: Date): number { return d.getTime() / 86400000 + 25569; }
 
+const months = 'styczeń luty marzec kwiecień maj czerwiec lipiec sierpień wrzesień październik listopad grudzień'.split(' ');
+const monthsWithDay = 'stycznia lutego marca kwietnia maja czerwca lipca sierpnia września października listopada grudnia'.split(' ');
+const shortMonths = 'I II III IV V VI VII VIII IX X XI XII'.split(' ');
+const weekdays = 'niedziela poniedziałek wtorek środa czwartek piątek sobota'.split(' ');
+const shortWeekdays = 'niedz. pon. wt. śr. czw. pt. sob.'.split(' ');
+
 function fmtDate(v: number, code: string): string {
   const elapsed = /\[hh?\]/i.test(code);
   if (elapsed && v < 0) return '-' + fmtDate(-v, code);
   const d = serialToDate(v);
   const Y = d.getUTCFullYear(), M = d.getUTCMonth() + 1, D = d.getUTCDate(), h = d.getUTCHours(), mi = d.getUTCMinutes(), s = d.getUTCSeconds();
-  return code.replace(/"([^"]*)"|\[hh?\]|yyyy|yy|mm|m|dd|d|hh|h|ss|s/gi, (tok: string, lit: string | undefined, off: number, whole: string) => {
+  const hasDay = /(?:^|[^d])d{1,2}(?!d)/i.test(code.replace(/"[^"]*"/g, " "));
+  return code.replace(/"([^"]*)"|\[hh?\]|yyyy|yy|m{1,4}|d{1,4}|hh|h|ss|s/gi, (tok: string, lit: string | undefined, off: number, whole: string) => {
     if (lit !== undefined) return lit;
     const t = tok.toLowerCase();
     switch (t) {
       case '[h]': case '[hh]': return pad(Math.floor(Math.round(v * 86400000) / 3600000), t.length - 2);
       case 'yyyy': return String(Y);
       case 'yy': return pad(Y % 100);
+      case 'dddd': return weekdays[d.getUTCDay()];
+      case 'ddd': return shortWeekdays[d.getUTCDay()];
+      case 'mmmm': return (hasDay ? monthsWithDay : months)[M - 1];
+      case 'mmm': return shortMonths[M - 1];
       case 'dd': return pad(D);
       case 'd': return String(D);
       case 'hh': return pad(h);
