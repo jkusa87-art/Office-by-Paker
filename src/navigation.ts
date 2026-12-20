@@ -31,7 +31,12 @@ export function documentGuard(root: HTMLElement, options: {
       const finish = (ok: boolean) => {
         pending = undefined;
         bg.remove();
-        if (!ok && previous instanceof HTMLElement && previous.isConnected) previous.focus();
+        if (!ok && previous instanceof HTMLElement && previous.isConnected) {
+          // Re-focusing an editor on a phone opens the IME and consumes the next Back.
+          const touchEditor = previous.matches('input, textarea, [contenteditable="true"]') &&
+            (navigator.maxTouchPoints > 0 || /Android/i.test(navigator.userAgent));
+          if (!touchEditor) previous.focus();
+        }
         resolve(ok);
       };
       bg.addEventListener('keydown', e => {

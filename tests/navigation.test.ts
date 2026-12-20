@@ -92,3 +92,20 @@ it('warns once per storage failure and retries when the page is visible', () => 
   q.flush(); expect(write).toHaveBeenCalledTimes(3);
   window.dispatchEvent(new Event('paker:leave'));
 });
+
+it('does not reopen the soft keyboard when cancelling on touch devices', async () => {
+  const root = document.body.appendChild(document.createElement('main'));
+  const input = root.appendChild(document.createElement('input'));
+  vi.stubGlobal('navigator', {maxTouchPoints: 1});
+  try {
+    input.focus();
+    const leave = documentGuard(root, {dirty:()=>true,saveDraft:vi.fn(),discard:vi.fn()});
+    const result = leave();
+    root.querySelector<HTMLButtonElement>('[data-action=cancel]')!.click();
+    expect(await result).toBe(false);
+    expect(document.activeElement).not.toBe(input);
+    const retry = leave();
+    root.querySelector<HTMLButtonElement>('[data-action=save]')!.click();
+    expect(await retry).toBe(true);
+  } finally { vi.unstubAllGlobals(); root.remove(); }
+});
