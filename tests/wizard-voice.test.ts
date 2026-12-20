@@ -143,12 +143,14 @@ it('odczytuje pola i poprawia wskazany numer bez ponownego przejścia przez wszy
   });
   const words = ['list dalej', 'pomiń', 'swobodny dalej', 'pomiń', 'dzisiaj dalej', 'Adam dalej',
     'Pozdrawiam dalej', 'pomiń', 'utwórz z szablonu i wypełnij pola',
-    'Gdańsk dalej', 'Jan dalej', 'odczytaj pola', 'popraw pole numer 99 na Błąd',
+    'Poznań dalej', 'Jan', 'odczytaj pole numer jeden', 'zmień pole 1 na Gdańsk', 'Lis dalej', 'odczytaj pole 2', 'odczytaj pola', 'popraw pole numer 99 na Błąd',
     'popraw pole numer jeden', 'Łódź dalej', 'zmień pole 2 na Adam Lis', 'wstaw pola'];
   start(words);
   await vi.waitFor(() => expect(editor.getText()).toContain('Adam Lis'));
   expect(editor.getText()).toContain('Łódź');
   expect(editor.getText()).not.toMatch(/Jan|Gdańsk|Błąd/);
+  expect(spoken.some(t => t.includes('Pole 1.') && t.includes('Poznań'))).toBe(true);
+  expect(spoken.filter(t => t.includes('Pole 2.') && t.includes('Jan Lis'))).toHaveLength(2);
   expect(spoken.some(t => t.includes('Pole 1.') && t.includes('Gdańsk'))).toBe(true);
   expect(spoken.some(t => t.includes('Pole 2.') && t.includes('Jan'))).toBe(true);
   expect(words).toHaveLength(0);
