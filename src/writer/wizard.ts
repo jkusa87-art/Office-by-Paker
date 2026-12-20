@@ -176,6 +176,15 @@ export function openWizard(root: HTMLElement, editor: Editor) {
   const typeOpts = DOC_TYPES.map((t) => ({ value: t.id, keys: t.label + ' ' + (TYPE_KEYS[t.id] ?? '') }));
   function spokenType(text: string) {
     const n = norm(text);
+    // Rozpoznaj cel pisma przed jego przedmiotem, np. reklamację wynajmu auta.
+    const intent = /\b(reklamacj\w*|reklamowac|zareklamowac|pelnomocnictw\w*|upowazni(?:c|enie)|wezw(?:ac|anie) do zaplaty|oswiadczeni[ae]|wypowiedziec|wypowiedzenie|rozwiazac umowe|zrezygnowac)\b/.exec(n)?.[0];
+    if (intent) {
+      if (/^(za)?reklam/.test(intent)) return 'reklamacja';
+      if (/^(pelnomoc|upowazni)/.test(intent)) return 'pelnomocnictwo';
+      if (intent.startsWith('wezw')) return 'wezwanie';
+      if (intent.startsWith('oswiadczen')) return 'oswiadczenie';
+      return /\bprac(e|y|a)\b/.test(n) ? 'rezygnacja' : 'wypowiedzenie';
+    }
     // Wypowiedzenie ma pierwszeństwo przed rodzajem wypowiadanej umowy.
     if (n === 'rezygnacja') return 'rezygnacja';
     if (/\b(wypowiedze|wypowiedzi|rezygn)/.test(n)) return /\bprac(e|y|a)\b/.test(n) ? 'rezygnacja' : 'wypowiedzenie';
@@ -183,6 +192,11 @@ export function openWizard(root: HTMLElement, editor: Editor) {
       if (/\bsad(u|ow\w*)?\b/.test(n)) return 'odwolanie-sad';
       if (/\b(decyz|administr|urz)/.test(n)) return 'odwolanie-decyzja';
     }
+    const vehicle = /\b(aut[ao]|pojazd\w*|samoch[oó]d\w*)\b/.test(n);
+    const rental = /\b(najem|najmu|wynaj\w*)\b/.test(n);
+    if (vehicle && rental) return null; // Szablon najmu dotyczy lokalu.
+    if (vehicle && /\b(kupic|kupuje|sprzedac|sprzedaje)\b/.test(n)) return 'umowa-auto';
+    if (rental && /\b(mieszkan\w*|lokal\w*|dom|domu)\b/.test(n)) return 'umowa-najmu';
     if (/\bumow[aye]\b/.test(n)) {
       if (/\b(najm|wynaj|mieszkan)/.test(n)) return 'umowa-najmu';
       if (/\bzlecen/.test(n)) return 'umowa-zlecenie';
