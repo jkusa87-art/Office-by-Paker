@@ -77,18 +77,6 @@ def back():
     adb("shell", "input", "keyevent", "4")
 
 
-def keyboard_visible():
-    state = adb("shell", "dumpsys", "input_method")
-    return bool(re.search(r"\b(?:mInputShown|isInputViewShown|mIsInputViewShown)=true\b", state))
-
-
-def dismiss_keyboard():
-    if keyboard_visible():
-        print("Dismissing visible IME before navigating", flush=True)
-        back()
-        assert eventually(lambda: not keyboard_visible(), 5), "Keyboard still visible"
-
-
 def mode(name):
     overlay = "com.android.internal.systemui.navbar." + name
     adb("shell", "cmd", "overlay", "enable-exclusive", "--user", "0", "--category", overlay)
@@ -145,8 +133,7 @@ def main(old, new):
     require(DOC)
     tap(require(DOC))
     require(EDIT, editable=True)
-    dismiss_keyboard()
-    # The restored draft may itself be marked dirty: save again if prompted.
+    # One Back must reach the save prompt or launcher without an automatic keyboard.
     back()
     if eventually(lambda: find(DIALOG) is not None, 4):
         tap(require(SAVE))
@@ -158,7 +145,6 @@ def main(old, new):
     start()
     tap(require(DOC))
     require(EDIT, editable=True)
-    dismiss_keyboard()
     gesture()
     if eventually(lambda: find(DIALOG) is not None, 5):
         tap(require(SAVE))
