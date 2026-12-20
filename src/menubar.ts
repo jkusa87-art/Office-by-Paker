@@ -45,7 +45,7 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
     const b = (e.target as HTMLElement).closest<HTMLElement>('[data-m]');
     if (b && open >= 0 && open !== Number(b.dataset.m)) show(Number(b.dataset.m));
   });
-  window.addEventListener('hashchange', close, { once: true });
+  window.addEventListener('paker:leave', close, { once: true });
 
   // ---------- szukaj w menu (jak „Wyszukaj w menu” w Dokumentach Google, Alt+/)
   const q = document.createElement('input');
