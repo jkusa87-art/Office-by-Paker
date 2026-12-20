@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { spokenField } from '../src/writer/formfields';
+import { identifierWarning, spokenField } from '../src/writer/formfields';
 import { parseInput, newWorkbook } from '../src/sheets/model';
 import { formatValue } from '../src/sheets/format';
 import { Evaluator } from '../src/sheets/formula';
@@ -91,4 +91,16 @@ it('łączy grupy VIN tylko przy kompletnym zapisie bez niejednoznacznych liter'
   expect(spokenField('VIN', 'wvw zzz 1jz xw zero zero zero zero zero jeden')).toBe('WVWZZZ1JZXW000001');
   expect(spokenField('VIN', 'wvw zzz 1jz xw O00001')).toBe('wvw zzz 1jz xw O00001');
   expect(spokenField('VIN', 'wvw zzz')).toBe('wvw zzz');
+});
+
+it('sprawdza liczbę cyfr identyfikatora bez uzupełniania brakujących cyfr', () => {
+  expect(spokenField('NIP lub PESEL', '001-234-56-78')).toBe('0012345678');
+  expect(spokenField('NIP', '123-45')).toBe('123-45');
+  expect(identifierWarning('NIP', '123-45')).toContain('10 cyfr');
+  expect(identifierWarning('PESEL', '0012345678')).toContain('11 cyfr');
+  expect(identifierWarning('NIP lub PESEL', '0012345678')).toBe('');
+  expect(identifierWarning('PESEL', '00123456789')).toBe('');
+  expect(identifierWarning('NIP lub PESEL', 'brak')).toContain('PESEL');
+  expect(identifierWarning('PESEL', '')).toBe('');
+  expect(identifierWarning('telefon', '123')).toBe('');
 });
