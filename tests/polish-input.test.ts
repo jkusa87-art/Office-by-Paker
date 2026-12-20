@@ -135,3 +135,34 @@ it('zapisuje głosowo podany kod, tablicę rejestracyjną i polski rachunek', ()
   expect(spokenField('numer rachunku','pe el 00 1111 2222 3333 4444 5555 6666')).toBe('PL00111122223333444455556666');
   expect(spokenField('numer konta','PL 123')).toBe('PL 123');
 });
+
+it('rozpoznaje dane najmu i termin zapłaty bez dopisywania jednostek',()=>{
+  expect(spokenField('dzień','dwudziestego piątego')).toBe('25');
+  expect(spokenField('dzień','trzydziestego pierwszego')).toBe('31');
+  expect(spokenField('dzień','trzydziestego drugiego')).toBe('trzydziestego drugiego');
+  expect(spokenField('dzień','-5')).toBe('-5');
+  expect(spokenField('liczba','trzydzieści dni')).toBe('30');
+  expect(spokenField('7 / 14','czternaście dni')).toBe('14');
+  expect(spokenField('7 / 14','osiem dni')).toBe('osiem dni');
+  expect(spokenField('m²','pięćdziesiąt przecinek zero pięć metrów kwadratowych')).toBe('50,05');
+  expect(spokenField('m²','około 60 m²')).toBe('około 60 m²');
+  expect(spokenField('adres lokalu','Rynek 2 kod pocztowy zero zero jeden dwa trzy Warszawa')).toBe('Rynek 2 00-123 Warszawa');
+  expect(spokenField('kwota','pięć groszy')).toBe('0,05');
+  expect(spokenField('cena','99 gr')).toBe('0,99');
+});
+it('zachowuje pełne numery i ostrzega o niepełnych polach',()=>{
+  expect(spokenField('seria i numer','a b c zero zero jeden 234')).toBe('ABC001234');
+  expect(spokenField('seria i numer','abc zero 12')).toBe('abc zero 12');
+  expect(spokenField('numer konta','pe el zero zero 1111 2222 3333 4444 5555 6666')).toBe('PL00111122223333444455556666');
+  for(const [label,valid,invalid] of [
+    ['numer rachunku','PL00111122223333444455556666','PL123'],
+    ['seria i numer','ABC001234','AB12'],
+    ['kod pocztowy','00-123','00-12'],
+    ['dzień','31','32'],
+    ['VIN','WVWZZZ1JZXW000001','WVWZZZ1JZXWO00001']
+  ]){
+    expect(identifierWarning(label,valid)).toBe('');
+    expect(identifierWarning(label,invalid)).not.toBe('');
+    expect(identifierWarning(label,'')).toBe('');
+  }
+});

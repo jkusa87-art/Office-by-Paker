@@ -418,3 +418,21 @@ it('odczytuje na życzenie jedną stronę i pole bez ponownego czytania całej u
   expect(spoken).toContain('Opole');
   expect(spoken.slice(spoken.indexOf('Najemca. Jan')).join(' ')).not.toContain('Anna');
 });
+
+it('uzupełnia najem po nazwach pól, rozróżnia strony i nie zgaduje kwoty',async()=>{
+  const words=['umowa najmu dalej','Jan Nowak dalej','formalny dalej','Opole dalej','dzisiaj dalej',
+    'Anna Lis dalej','pomiń','pomiń','utwórz z szablonu i wypełnij pola',
+    'zmień pole powierzchnia na pięćdziesiąt przecinek zero pięć metrów kwadratowych',
+    'zmień pole dzień na dwudziestego piątego',
+    'zmień pole najemca PESEL na zero zero jeden 234 567 89',
+    'zmień pole kwota na 999','zatrzymaj'];
+  start(words);
+  await vi.waitFor(()=>expect(words).toHaveLength(0));
+  const fields=Array.from(document.querySelectorAll<HTMLInputElement>('.fillfields input'));
+  const read=(name:string)=>fields.find(f=>f.dataset.prompt===name)?.value;
+  expect(read('m²')).toBe('50,05');
+  expect(read('dzień')).toBe('25');
+  expect(read('Najemca — PESEL')).toBe('00123456789');
+  expect(read('Wynajmujący — PESEL')).toBe('');
+  expect(fields.filter(f=>f.placeholder==='kwota').map(f=>f.value)).toEqual(['','']);
+});

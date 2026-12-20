@@ -94,6 +94,13 @@ export function senderLine(line: string): string {
 export function identifierWarning(label: string, value: string): string {
   const name = norm(label);
   if (!value.trim()) return '';
+  const raw = value.trim();
+  if (name === 'vin' && !/^[A-HJ-NPR-Z0-9]{17}$/i.test(raw)) return 'Sprawdź VIN. Oczekuję 17 znaków bez liter I, O i Q.';
+  if (name === 'seria i numer' && !/^[a-z]{3}\s?\d{6}$/i.test(raw)) return 'Sprawdź serię i numer dowodu.';
+  if (name === 'kod pocztowy' && !/^\d\d-?\d{3}$/.test(raw)) return 'Sprawdź kod pocztowy. Oczekuję pięciu cyfr.';
+  if (name === 'dzien' && !/^(?:0?[1-9]|[12]\d|3[01])$/.test(raw)) return 'Sprawdź dzień miesiąca.';
+  if (/^numer (konta|rachunku)$/.test(name) && /^(?:pl|pe el|\d)/i.test(raw) &&
+      !/^(?:PL)?\d{26}$/i.test(raw.replace(/\s/g,''))) return 'Sprawdź numer rachunku. Dla polskiego konta oczekuję 26 cyfr.';
   const digits = value.trim().replace(/(\d)[-– ](?=\d)/g, '$1');
   if (name === 'pesel' && !/^\d{11}$/.test(digits)) return 'PESEL powinien mieć 11 cyfr.';
   if (name === 'nip' && !/^\d{10}$/.test(digits)) return 'NIP powinien mieć 10 cyfr.';
@@ -110,7 +117,43 @@ export function spokenField(label: string, value: string): string {
     const date = parseSpokenDate(text);
     if (date) return date.split('-').reverse().join('.');
   }
-  if (name === 'adres' || name === 'kod pocztowy') {
+  if (name === 'seria i numer') {
+    const id = /^([a-z]\s*[a-z]\s*[a-z])[\s-]*(.+)$/i.exec(text);
+    const digits = id && spokenDigits(id[2]);
+    return id && digits?.length === 6 ? id[1].replace(/\s/g,'').toUpperCase() + digits : value;
+  }
+  if (name === 'dzien') {
+    if (!/^[\p{L}\d\s]+$/u.test(text)) return value;
+    const ordinal = norm(text).replace(/\s+dnia(?: miesiaca)?$/, '');
+    const units = 'pierwszego drugiego trzeciego czwartego piatego szostego siodmego osmego dziewiatego dziesiatego jedenastego dwunastego trzynastego czternastego pietnastego szesnastego siedemnastego osiemnastego dziewietnastego'.split(' ');
+    const day = /^(dwudziestego|trzydziestego)(?: (\w+))?$/.exec(ordinal);
+    if (day) {
+      const unit = day[2] ? units.indexOf(day[2]) + 1 : 0;
+      const result = (day[1] === 'dwudziestego' ? 20 : 30) + unit;
+      return (day[2] && (!unit || unit > 9)) || result > 31 ? value : String(result);
+    }
+    const result = units.indexOf(ordinal) + 1 || Number(amountDigits(ordinal));
+    return result >= 1 && result <= 31 ? String(result) : value;
+  }
+  if (name === 'liczba' || name === '7 14') {
+    const days = amountDigits(text.replace(/\s+(?:dni|dzień)$/i,''));
+    return days && (name !== '7 14' || /^(7|14)$/.test(days)) ? days : value;
+  }
+  if (/^m[²2]$/i.test(label.trim())) {
+    const area = text.replace(/\s*(?:m[²2]|metr(?:y|ów)? kwadratow(?:y|e|ych))$/i,'');
+    const parts = area.split(/\s*(?:przecinek|[,.])\s*/i);
+    const whole = amountDigits(parts[0]), fraction = parts.length === 2 ? amountDigits(parts[1]) : null;
+    if (whole && parts.length === 1) return whole;
+    return whole && fraction ? whole + ',' + fraction : value;
+  }
+  if (name === 'adres' || name === 'adres lokalu' || name === 'kod pocztowy') {
+    const spoken = text.replace(/(^|\s)kod pocztowy\s+((?:(?:zero|jeden|dwa|trzy|cztery|pięć|sześć|siedem|osiem|dziewięć|\d+)(?:\s+|$)){1,5})/i,
+      (all,space,words) => {
+        const digits = spokenDigits(words.trim());
+        return digits?.length === 5 ? space + digits.slice(0,2) + '-' + digits.slice(2) + (/\s$/.test(words) ? ' ' : '') : all;
+      });
+    if (spoken !== text && name !== 'kod pocztowy') return spoken;
+    if (name === 'kod pocztowy' && /^\d\d-\d{3}$/.test(spoken)) return spoken;
     const postal = text.replace(/(?:^|\s)kod pocztowy\s+(\d{2})[\s-]?(\d{3})(?=\s|$)/i, ' $1-$2').trim();
     if (postal !== text) return postal;
     if (name === 'kod pocztowy') {
@@ -118,7 +161,7 @@ export function spokenField(label: string, value: string): string {
       if (code?.length === 5) return code.slice(0, 2) + '-' + code.slice(2);
     }
   }
-  if (/^numer (konta|rachunku)$/.test(name) && /^(pl|pe el)\s*\d/i.test(text)) {
+  if (/^numer (konta|rachunku)$/.test(name) && /^(?:pl|pe el)(?=\s|\d)/i.test(text)) {
     const account = spokenDigits(text.replace(/^(pl|pe el)\s*/i, ''));
     return account?.length === 26 ? 'PL' + account : value;
   }
@@ -149,6 +192,11 @@ export function spokenField(label: string, value: string): string {
     return digits ?? value;
   }
   if (/^(kwota|cena|kwota brutto netto)$/.test(name)) {
+    const small = /^(.+?)\s*(?:gr|grosz|grosze|groszy)$/i.exec(text);
+    if (small) {
+      const cents = amountDigits(small[1]);
+      if (cents && cents.length <= 2) return '0,' + cents.padStart(2,'0');
+    }
     const numeric = /^(\d[\d ]*)[,.](\d{1,2})\s*(?:zł(?:otych|oty|ote)?)?$/i.exec(text);
     if (numeric) return numeric[1].replace(/ /g, '') + ',' + numeric[2].padEnd(2, '0');
     // Końcowe „złotych” dotyczy całej kwoty. Po przecinku jedna cyfra oznacza dziesiąte.
@@ -358,7 +406,20 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
           const change = /^(odczytaj|popraw|zmień|zmien|wyczyść|wyczysc)\s+pole\s+(?:(?:numer|nr\.?)\s+)?(.+?)(?:\s+na\s+(.+))?$/i.exec(raw);
           if (!change) { await speak('Nie rozpoznano polecenia.'); continue; }
           const number = amountDigits(change[2].replace(/[.,!?]$/, ''));
-          const target = Number(number) - 1;
+          let target = Number(number) - 1;
+          if (!number) {
+            const key = norm(change[2]);
+            const candidates = inputs.filter(field => {
+              const label = norm(field.placeholder);
+              return key === label || key === norm(field.dataset.prompt || '') ||
+                (field.placeholder === 'm²' && key === 'powierzchnia');
+            });
+            if (candidates.length > 1) {
+              await speak('Kilka pól ma tę nazwę. Podaj numer pola: ' + candidates.map(field => inputs.indexOf(field)+1).join(', '));
+              continue;
+            }
+            if (candidates.length === 1) target = inputs.indexOf(candidates[0]);
+          }
           const field = inputs[target];
           if (!field) { await speak('Podaj numer pola od jeden do ' + inputs.length + '.'); continue; }
           if (norm(change[1]) === 'odczytaj') {
