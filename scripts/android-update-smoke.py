@@ -81,13 +81,17 @@ def mode(name):
     overlay = "com.android.internal.systemui.navbar." + name
     adb("shell", "cmd", "overlay", "enable-exclusive", "--user", "0", "--category", overlay)
     assert eventually(lambda: re.search(r"\[x\]\s+" + re.escape(overlay), adb("shell", "cmd", "overlay", "list", "--user", "0"))), "Navigation overlay not enabled"
+    if name == "gestural":
+        assert eventually(lambda: adb("shell", "settings", "get", "secure", "navigation_mode") == "2"), "Gesture mode inactive"
     time.sleep(2)
 
 
 def gesture():
     size = adb("shell", "wm", "size")
     w, h = map(int, re.findall(r"(\d+)x(\d+)", size)[-1])
-    adb("shell", "input", "swipe", "0", str(h//2), str(w//2), str(h//2), "500")
+    # Cross the edge touch slop before Android's long-press timeout on small AVDs.
+    adb("shell", "input", "touchscreen", "swipe", str(w-2), str(h//2),
+        str(w//4), str(h//2), "160")
 
 
 def foreground():
