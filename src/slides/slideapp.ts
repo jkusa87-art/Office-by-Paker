@@ -208,7 +208,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       <button class="btn" id="new">Nowa</button>
       <button class="btn" id="open">Otwórz…</button>
       <button class="btn" id="presenter" title="Widok prowadzącego: bieżący i następny slajd, notatki, zegar">🎤 Prowadzący</button>
-      <button class="btn" id="play" title="Pokaz slajdów (F5)">▶ Pokaz</button>
+      <button class="btn" id="play" title="Pokaz od bieżącego slajdu (Shift+F5)">▶ Pokaz</button>
       <div class="dd">
         <button class="btn primary" id="save" style="background:${ACCENT};border-color:${ACCENT}">Zapisz jako ▾</button>
         <div class="dd-menu" id="savemenu">
@@ -706,7 +706,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     else if (mod && e.key.toLowerCase() === 'v') { if (clip) { const c = clone(clip); c.id = newId(); c.x += 20; c.y += 20; act(() => { slide().els.push(c); sel = c.id; }); clip = clone(c); } }
     else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); delEl(); }
     else if (e.key === 'Enter' && sel) { e.preventDefault(); startEdit(sel); }
-    else if (e.key === 'F5') { e.preventDefault(); play(); }
+    else if (mod && e.key.toLowerCase() === 'm') { e.preventDefault(); newSlide('content')(); }
+    else if (e.key === 'F5') { e.preventDefault(); play(e.shiftKey ? cur : 0); }
     else if (sel && e.key.startsWith('Arrow')) {
       e.preventDefault();
       const st = e.shiftKey ? 10 : 1, before = snap();
@@ -797,8 +798,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         if (animate && k === step - 1 && e.anim !== 'appear') { d.classList.add('an-' + e.anim); }
       });
     };
-    const draw = (fromPrev = false) => {
-      step = fromPrev ? animEls().length : 0;
+    const draw = (fromPrev = false, resizing = false) => {
+      if (!resizing) step = fromPrev ? animEls().length : 0;
       if (presenter && mainEl) {
         const k = Math.min(mainEl.clientWidth / deck.w, mainEl.clientHeight / deck.h) * 0.96;
         box.style.transform = `translate(-50%,-50%) scale(${k})`;
@@ -814,7 +815,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       paintSlide(box, deck, deck.slides[i]);
       const tr = deck.slides[i].transition;
       box.classList.remove('tr-fade', 'tr-push', 'tr-zoom'); void box.offsetWidth;
-      if (tr && !first) box.classList.add('tr-' + tr);
+      if (tr && !first && !resizing) box.classList.add('tr-' + tr);
       first = false;
       applyAnim(false);
     };
@@ -827,18 +828,59 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (step > 0 && animEls().length) { step--; paintSlide(box, deck, deck.slides[i]); applyAnim(false); return; }
       if (i > 0) { i--; draw(true); }
     };
+    let digits = '', lastDigit = 0, blank = '';
+    const screen = (color: string) => {
+      blank = color;
+      const area = mainEl ?? show!;
+      area.style.backgroundColor = color;
+      box.style.visibility = color ? 'hidden' : '';
+    };
     const key = (e: KeyboardEvent) => {
       e.preventDefault(); e.stopPropagation();
-      if (e.key === 'Escape') close();
+      if (e.key === 'Escape') { close(); return; }
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      if (/^[bw]$/i.test(e.key)) {
+        const color = e.key.toLowerCase() === 'b' ? 'black' : 'white';
+        screen(blank === color ? '' : color); digits = ''; return;
+      }
+      if (blank) { screen(''); return; }
+      if (Date.now() - lastDigit > 4000) digits = '';
+      if (/^[0-9]$/.test(e.key)) {
+        digits = (digits + e.key).slice(-8); lastDigit = Date.now(); return;
+      }
+      if (digits && e.key === 'Enter') {
+        const target = Number(digits) - 1; digits = '';
+        if (deck.slides[target]) { i = target; draw(); }
+        return;
+      }
+      digits = '';
+      if (e.key === 'Home') { i = 0; draw(); }
       else if (['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Enter'].includes(e.key)) next();
       else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace'].includes(e.key)) prev();
-      else if (e.key === 'Home') { i = 0; draw(); } else if (e.key === 'End') { i = deck.slides.length - 1; draw(); }
+      else if (e.key === 'End') { i = deck.slides.length - 1; draw(); }
     };
     window.addEventListener('paker:leave', close, { once: true });
     document.addEventListener('keydown', key, true);
-    const resizeH = () => { const st = step; draw(); step = st; paintSlide(box, deck, deck.slides[i]); applyAnim(false); };
+    const resizeH = () => draw(false, true);
     window.addEventListener('resize', resizeH);
-    show.addEventListener('click', (e) => { if (e.clientX < innerWidth / 4) prev(); else next(); });
+    const surface = mainEl ?? show;
+    let touch: Touch | undefined, suppressClick = 0;
+    surface.addEventListener('touchstart', e => { touch = e.touches.length === 1 ? e.touches[0] : undefined; }, {passive:true});
+    surface.addEventListener('touchcancel', () => { touch = undefined; });
+    surface.addEventListener('touchend', e => {
+      const start = touch, end = e.changedTouches[0]; touch = undefined;
+      if (!start || !end || e.touches.length) return;
+      const dx = end.clientX - start.clientX;
+      if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(end.clientY - start.clientY) * 1.5) return;
+      suppressClick = Date.now() + 400;
+      if (blank) screen(''); else if (dx < 0) next(); else prev();
+    });
+    surface.addEventListener('click', e => {
+      if (Date.now() < suppressClick) return;
+      if (blank) { screen(''); return; }
+      const rect = surface.getBoundingClientRect();
+      if (e.clientX < rect.left + rect.width / 4) prev(); else next();
+    });
     show.requestFullscreen?.().catch(() => 0);
     draw();
   }
@@ -980,10 +1022,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Przejście tego slajdu do wszystkich', press('trans-all')),
     ]],
     ['Pokaz', [
-      item('Rozpocznij od bieżącego slajdu', press('play'), 'F5'), item('Rozpocznij od początku', () => play(0)), item('Widok prowadzącego', press('presenter')),
+      item('Rozpocznij od bieżącego slajdu', press('play'), 'Shift+F5'), item('Rozpocznij od początku', () => play(0), 'F5'), item('Widok prowadzącego', press('presenter')),
     ]],
     ['Pomoc', [
-      item('Skróty klawiszowe', () => sheet(root, 'Skróty klawiszowe', shortcutsTable([['F5', 'Pokaz slajdów'], ['Ctrl+D', 'Duplikuj obiekt'], ['Del', 'Usuń obiekt'], ['Enter', 'Edytuj tekst'], ['Strzałki', 'Przesuń obiekt (z Shift szybciej)']]))),
+      item('Skróty klawiszowe', () => sheet(root, 'Skróty klawiszowe', shortcutsTable([['F5', 'Pokaz od początku'], ['Shift+F5', 'Pokaz od bieżącego slajdu'], ['Ctrl+M', 'Nowy slajd'], ['B / W', 'Czarny lub biały ekran'], ['Numer + Enter', 'Przejdź do slajdu'], ['Ctrl+D', 'Duplikuj obiekt'], ['Del', 'Usuń obiekt'], ['Enter', 'Edytuj tekst'], ['Strzałki', 'Przesuń obiekt (z Shift szybciej)']]))),
       item('Asystent AI…', press('ai')), item('Sprawdź nową wersję', openSite),
     ]],
   ]);
