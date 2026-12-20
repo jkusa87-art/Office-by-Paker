@@ -327,6 +327,10 @@ export function openWizard(root: HTMLElement, editor: Editor) {
           alive, draft, onSilence: () => { paused = true; }, status: t => { if (alive()) vstat.textContent = t; },
           interrupt: said => {
             const raw = splitNext(said).text;
+            if (!it) {
+              const append = /^(dodaj załącznik|dodaj zalacznik|dopisz do treści|dopisz do tresci)\s+(.+)$/i.exec(raw);
+              if (append) { command = norm(append[1]); correction = append[2]; return true; }
+            }
             const party = pair && /^(?:popraw|zmień|zmien)\s+(adres|imię i nazwisko|imie i nazwisko|nazwę|nazwe)\s+(\S+?)[:,]?\s+na\s+(.+)$/i.exec(raw);
             if (party && pair) {
               const side = pair.findIndex(role => partyForms[role] === norm(party[2]));
@@ -339,7 +343,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
             const change = /^(?:popraw|zmień|zmien)\s+(\S+?)[:,]?\s+na\s+(.+)$/i.exec(raw);
             const n = change ? 'popraw ' + norm(change[1]) : norm(raw);
             if (change) correction = change[2];
-            if (!it || /^(cofnij fragment|odczytaj dane|odczytaj odpowiedz|wstecz|powtorz( pytanie)?|pomin|zatrzymaj|anuluj)$/.test(n) ||
+            if (!it || /^(wyczysc odpowiedz|cofnij fragment|odczytaj dane|odczytaj odpowiedz|wstecz|powtorz( pytanie)?|pomin|zatrzymaj|anuluj)$/.test(n) ||
                 (n.startsWith('popraw ') && Object.prototype.hasOwnProperty.call(fields, n.slice(7)))) {
               command = n; return true;
             }
@@ -353,6 +357,28 @@ export function openWizard(root: HTMLElement, editor: Editor) {
           return;
         }
         if (command === 'anuluj') { drafts.clear(); i = 0; resume = -1; return; }
+        if (it && command === 'wyczysc odpowiedz') {
+          draft.length = 0;
+          await speak('Zacznij odpowiedź od początku.');
+          continue;
+        }
+        if (!it && command === 'dopisz do tresci' && correction) {
+          await speak(applySpoken('w-topic', correction, false) ? 'Dopisano treść.' : 'Nie rozpoznano treści.');
+          continue;
+        }
+        if (!it && (command === 'dodaj zalacznik' || command === 'usun ostatni zalacznik')) {
+          const field = g<HTMLInputElement>('w-att');
+          const items = field.value.split(',').map(s => s.trim()).filter(Boolean);
+          if (command === 'usun ostatni zalacznik') {
+            await speak(items.pop() ? 'Usunięto ostatni załącznik.' : 'Nie ma załączników.');
+            if (!alive()) return;
+            field.value = items.join(', ');
+          } else if (correction && applySpoken('w-att', correction, true)) {
+            field.value = [...items, field.value].join(', ');
+            await speak('Dodano załącznik.');
+          }
+          continue;
+        }
         if (command === 'cofnij fragment') {
           await speak(draft.pop() ? 'Usunięto ostatni fragment.' : 'Nie ma fragmentów do usunięcia.');
           continue;

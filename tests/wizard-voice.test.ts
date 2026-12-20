@@ -370,3 +370,13 @@ it('cofa głosową zmianę wartości w formularzu', async () => {
   await vi.waitFor(() => expect(editor.getText()).toContain('Adam'));
   expect(editor.getText()).not.toContain('Marek');
 });
+
+it('zaczyna odpowiedź od nowa i uzupełnia treść oraz listę załączników w podsumowaniu', async () => {
+  const words = ['list dalej','Jan dalej','swobodny dalej','Kraków dalej','dzisiaj dalej','Anna dalej',
+    'Błędny fragment','drugi fragment','wyczyść odpowiedź','Spotkanie dalej','Plan dalej',
+    'dopisz do treści jutro rano','dodaj załącznik Raport','dodaj załącznik Mapa','usuń ostatni załącznik','zatrzymaj'];
+  start(words);
+  await vi.waitFor(() => expect(words).toHaveLength(0));
+  expect(document.querySelector<HTMLTextAreaElement>('#w-topic')!.value).toBe('Spotkanie jutro rano');
+  expect(document.querySelector<HTMLInputElement>('#w-att')!.value).toBe('Plan, Raport');
+});
