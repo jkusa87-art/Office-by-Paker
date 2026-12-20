@@ -90,6 +90,16 @@ export function senderLine(line: string): string {
   return value ? (label ? label + ': ' : '') + value : line;
 }
 
+export function identifierWarning(label: string, value: string): string {
+  const name = norm(label);
+  if (!value.trim()) return '';
+  const digits = value.trim().replace(/(\d)[-– ](?=\d)/g, '$1');
+  if (name === 'pesel' && !/^\d{11}$/.test(digits)) return 'PESEL powinien mieć 11 cyfr.';
+  if (name === 'nip' && !/^\d{10}$/.test(digits)) return 'NIP powinien mieć 10 cyfr.';
+  if (name === 'nip lub pesel' && !/^\d{10,11}$/.test(digits)) return 'Podaj 10 cyfr NIP albo 11 cyfr PESEL.';
+  return '';
+}
+
 /** Nie zgaduj cyfr ani nie zaokrąglaj kwot, gdy rozpoznano tylko część wypowiedzi. */
 export function spokenField(label: string, value: string): string {
   const name = norm(label);
@@ -116,7 +126,10 @@ export function spokenField(label: string, value: string): string {
   const mail = /^(?:adres )?e ?mail$/.test(name) || name === 'telefon e mail';
   if (phone || mail) return contactValue(text, phone, mail) ?? value;
   if (/^(pesel|nip|nip lub pesel|numer konta|numer rachunku)$/.test(name)) {
-    return spokenDigits(text) ?? value;
+    const grouped = text.replace(/(\d)[-–](?=\d)/g, '$1');
+    const digits = spokenDigits(grouped);
+    if (grouped !== text && (!digits || identifierWarning(label, digits) || name.startsWith('numer '))) return value;
+    return digits ?? value;
   }
   if (/^(kwota|cena|kwota brutto netto)$/.test(name)) {
     const numeric = /^(\d[\d ]*)[,.](\d{1,2})\s*(?:zł(?:otych|oty|ote)?)?$/i.exec(text);
@@ -238,6 +251,10 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
   let index = 0, session = 0, listening = false, correcting = false;
   const describeField = (field: HTMLInputElement, n: number) =>
     'Pole ' + (n + 1) + '. ' + (field.dataset.prompt || field.placeholder) + '. ' + (field.value.trim() || 'Puste.');
+  async function checkNumber(field: HTMLInputElement, n: number) {
+    const warning = identifierWarning(field.placeholder, field.value);
+    if (warning) await speak('Sprawdź pole numer ' + (n + 1) + '. ' + warning);
+  }
   const summary = 'Powiedz odczytaj pola, odczytaj pole numer dwa, popraw pole numer dwa, wyczyść pole numer dwa, wstecz, wstaw pola albo zatrzymaj.';
   const drafts = new Map<number, string[]>();
   function stop() {
@@ -315,9 +332,14 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
           }
           drafts.delete(target);
           await speak('Zaktualizowano pole numer ' + (target + 1) + '.');
+          if (alive()) await checkNumber(field, target);
           continue;
         }
-        if (parts.length) input.value = spokenField(input.placeholder, parts.join(' '));
+        if (parts.length) {
+          input.value = spokenField(input.placeholder, parts.join(' '));
+          await checkNumber(input, index);
+          if (!alive()) return;
+        }
         drafts.delete(index);
         index = correcting ? inputs.length : index + 1;
         correcting = false;
