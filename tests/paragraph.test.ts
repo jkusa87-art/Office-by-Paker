@@ -75,3 +75,15 @@ for (const [fmt, save, open] of [['DOCX', exportDocx, importDocx], ['ODT', expor
     expect(back.getHTML()).toMatch(/<td[ >]/);
   });
 }
+
+it('keeps multiline contract rows together in ODT without losing address breaks', async () => {
+  const editor = make('<table><tr><th>Adres</th></tr><tr><td>Rynek 2<br>Opole</td></tr></table>');
+  const bytes = await exportOdt(editor.getJSON() as any, 'Umowa');
+  const xml = await (await JSZip.loadAsync(bytes)).file('content.xml')!.async('string');
+  expect(xml).toContain('<style:table-row-properties fo:keep-together="always"/>');
+  expect(xml.match(/<table:table-row table:style-name="KeepRow">/g)).toHaveLength(2);
+  const back = make((await importOdt(bytes)).html);
+  expect(back.getHTML()).toContain('Rynek 2<br>Opole');
+  editor.destroy();
+  back.destroy();
+});
