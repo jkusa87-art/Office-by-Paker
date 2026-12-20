@@ -65,3 +65,16 @@ it('rozpoznaje kontakt i nie zmienia niepełnych adresów ani opisów', () => {
   expect(spokenField('e-mail', 'Jan Kowalski małpa example kropka org')).toBe('Jan Kowalski małpa example kropka org');
   expect(spokenField('telefon', '501 lub 502')).toBe('501 lub 502');
 });
+
+it('rozróżnia części dziesiętne ceny od pojedynczych groszy w umowie', () => {
+  expect(spokenField('cena', 'dwa tysiące przecinek pięć złotych.')).toBe('2000,50');
+  expect(spokenField('cena', 'dwa tysiące złotych i pięć groszy')).toBe('2000,05');
+  expect(spokenField('kwota', 'sto, zero pięć zł')).toBe('100,05');
+  expect(spokenField('cena', 'sto przecinek 125 zł')).toBe('sto przecinek 125 zł');
+  expect(spokenField('cena słownie', 'sto przecinek pięć złotych')).toBe('sto przecinek pięć złotych');
+});
+
+it('zachowuje zera w polu NIP lub PESEL zleceniodawcy', () => {
+  expect(spokenField('NIP lub PESEL', 'zero zero jeden 234 567 89')).toBe('00123456789');
+  expect(spokenField('NIP lub PESEL', 'zero brak')).toBe('zero brak');
+});
