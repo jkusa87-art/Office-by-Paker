@@ -34,3 +34,16 @@ describe('notatki i przejścia w ODP', () => {
     expect(back.slides[2].bg).toBe('#112233'); expect(back.slides[1].notes).toBeUndefined();
   });
 });
+
+it('zachowuje wcięcia, puste akapity i ręczne podziały wiersza w notatkach PPTX', async () => {
+  const JSZip = (await import('jszip')).default;
+  const deck = newDeck();
+  deck.slides[0].notes = '\r\n  Wstęp\r\n\r\nPLAN  \r\n';
+  const zip = await JSZip.loadAsync(await exportPptx(deck));
+  const path = 'ppt/notesSlides/notesSlide1.xml';
+  const xml = await zip.file(path)!.async('string');
+  zip.file(path, xml.replace('PLAN', 'A</a:t></a:r><a:br/><a:r><a:t>B'));
+  const back = await importPptx(await zip.generateAsync({ type: 'uint8array' }));
+  expect(back.slides[0].notes).toBe('\n  Wstęp\n\nA\nB  \n');
+  expect((await importPptx(await exportPptx(back))).slides[0].notes).toBe(back.slides[0].notes);
+});
