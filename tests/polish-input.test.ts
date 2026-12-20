@@ -47,3 +47,11 @@ it('rozpoznaje liczebniki w kwotach, bez częściowego przeliczania błędnych f
   }
   expect(spokenField('numer konta', 'dwadzieścia trzy')).toBe('dwadzieścia trzy');
 });
+
+it('zapisuje pełną datę w polach szablonu bez zgadywania roku zakupu', () => {
+  expect(spokenField('data zakupu', 'trzeciego maja dwa tysiące dwudziestego piątego roku')).toBe('03.05.2025');
+  expect(spokenField('data decyzji', 'trzeciego maja')).toBe('trzeciego maja');
+  expect(spokenField('data zakończenia', '2029-01-02')).toBe('02.01.2029');
+  expect(spokenField('data zawarcia', '31 lutego 2027')).toBe('31 lutego 2027');
+  expect(spokenField('tytuł', '2029-01-02')).toBe('2029-01-02');
+});

@@ -1,5 +1,5 @@
 // Pola do uzupełnienia w dokumencie: tekst w nawiasach kwadratowych zaczynający się od „wpisz”, np. [wpisz: imię i nazwisko].
-import { askUntilNext, speak, norm, splitNext, stopListening, stopSpeaking, speechInSupported } from '../speech';
+import { askUntilNext, speak, norm, parseSpokenDate, splitNext, stopListening, stopSpeaking, speechInSupported } from '../speech';
 import { Extension, type Editor } from '@tiptap/core';
 import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
@@ -66,6 +66,11 @@ function amountDigits(text: string): string | null {
 export function spokenField(label: string, value: string): string {
   const name = norm(label);
   const text = value.trim().replace(/[.!?]$/, '');
+  // Nie dopisuj domyślnie przyszłego roku do dat decyzji, zakupu lub zawarcia umowy.
+  if (/^data(?: |$)/.test(name) && /\b(?:\d{4}|dwa tysiace|dwutysiecznego|dwutysieczny|dzis|dzisiaj|jutro|pojutrze|wczoraj)\b/.test(norm(text))) {
+    const date = parseSpokenDate(text);
+    if (date) return date.split('-').reverse().join('.');
+  }
   if (/^(pesel|nip|numer konta|numer rachunku|telefon|numer telefonu)$/.test(name)) {
     return spokenDigits(text) ?? value;
   }

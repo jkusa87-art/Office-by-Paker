@@ -154,3 +154,13 @@ it('wyczyszczenie odpowiedzi pozostawia znacznik do późniejszego uzupełnienia
   expect(editor.getText()).toContain('[wpisz: podpis');
   expect(editor.getText()).not.toContain('Jan');
 });
+
+it('rozpoznaje cały rok wypowiedziany po polsku i daty ISO', () => {
+  expect(parseSpokenDate('dnia dwudziestego dziewiątego lutego dwa tysiące dwudziestego ósmego roku')).toBe('2028-02-29');
+  expect(parseSpokenDate('trzydziesty pierwszy grudnia dwa tysiące trzydziesty drugi rok')).toBe('2032-12-31');
+  expect(parseSpokenDate('trzeciego maja dwa tysiące trzeciego')).toBe('2003-05-03');
+  expect(parseSpokenDate('drugiego marca dwutysięcznego roku')).toBe('2000-03-02');
+  expect(parseSpokenDate('2028-02-29')).toBe('2028-02-29');
+  expect(parseSpokenDate('29 lutego dwa tysiące dwudziestego siódmego')).toBeNull();
+  expect(parseSpokenDate('1 marca dwa tysiące dwudziestego jedenastego')).toBeNull();
+});
