@@ -76,7 +76,7 @@ export function writerFindAdapter(editor: Editor): FindAdapter {
   };
   const info = () => { const s = st(); return { index: s.hits.length ? s.cur + 1 : 0, total: s.hits.length }; };
   return {
-    seed: () => { const { from, to } = editor.state.selection; return from !== to ? editor.state.doc.textBetween(from, to, ' ') : ''; },
+    seed: () => { const { from, to } = editor.state.selection; return from !== to ? editor.state.doc.textBetween(from, to, '\n', '\n') : ''; },
     search(q, o) {
       // zaczynamy od trafienia najbliższego kursorowi
       editor.view.dispatch(editor.state.tr.setMeta(key, { q, o, cur: 0 }));
@@ -93,8 +93,13 @@ export function writerFindAdapter(editor: Editor): FindAdapter {
     replaceCurrent(r) {
       const s = st(); if (!s.hits.length) return { index: 0, total: 0 };
       const h = s.hits[s.cur];
-      editor.view.dispatch(editor.state.tr.insertText(replacement(h, r), h.from, h.to));
-      const n = st(); if (n.hits.length) goto(Math.min(s.cur, n.hits.length - 1));
+      const text = replacement(h, r);
+      editor.view.dispatch(editor.state.tr.insertText(text, h.from, h.to));
+      const n = st();
+      if (n.hits.length) {
+        const next = n.hits.findIndex(hit => hit.from >= h.from + text.length);
+        goto(next < 0 ? 0 : next);
+      }
       return info();
     },
     replaceAll(r) {

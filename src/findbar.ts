@@ -16,11 +16,11 @@ export function makeRegex(q: string, o: FindOpts): RegExp | null {
   if (!q) return null;
   const esc = o.regex ? `(?:${q})` : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   try {
-    const re = new RegExp(o.whole ? esc + '(?![\\p{L}\\p{N}_])' : esc, o.matchCase ? 'gu' : 'giu');
+    const re = new RegExp(o.whole ? esc + '(?![\\p{L}\\p{M}\\p{N}_])' : esc, o.matchCase ? 'gu' : 'giu');
     if (!o.whole) return re;
     // WebKit before Safari 16.4 lacks lookbehind. Check the preceding code
     // point without consuming it or changing match offsets and capture groups.
-    const word = /[\p{L}\p{N}_]$/u;
+    const word = /[\p{L}\p{M}\p{N}_]$/u;
     re.exec = function (text: string) {
       let m: RegExpExecArray | null;
       while ((m = RegExp.prototype.exec.call(this, text))) {
@@ -67,12 +67,29 @@ export function mountFindBar(root: HTMLElement, ad: FindAdapter) {
     if (invalid) { cnt.textContent = 'Błędny wzorzec'; return; }
     show(n ? ad.step(0) : {index:0,total:0});
   };
-  q.addEventListener('input', () => run());
+  q.addEventListener('input', e => { if (!(e as InputEvent).isComposing) run(); });
+  q.addEventListener('compositionend', run);
+  el.addEventListener('keydown', e => {
+    if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
+    const key = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
+    if (key === 'escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
+    if (mod && (key === 'f' || key === 'h')) {
+      e.preventDefault(); e.stopPropagation();
+      if (key === 'h') el.classList.add('with-rep');
+      const target = key === 'h' && q.value ? r : q;
+      target.focus(); target.select(); return;
+    }
+    if (key === 'f3' || (mod && key === 'g')) {
+      e.preventDefault(); e.stopPropagation();
+      if (q.getAttribute('aria-invalid') !== 'true') show(ad.step(e.shiftKey ? -1 : 1));
+    }
+  },true);
   q.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); if (q.getAttribute('aria-invalid') !== 'true') show(ad.step(e.shiftKey ? -1 : 1)); } if (e.key === 'Escape') close(); });
   r.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); if (q.value && q.getAttribute('aria-invalid') !== 'true') show(ad.replaceCurrent(r.value)); } if (e.key === 'Escape') close(); });
   el.addEventListener('click', (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('[data-a]'); if (!b) return;
     const a = b.dataset.a;
+    if ((a === 'next' || a === 'prev') && q.getAttribute('aria-invalid') === 'true') return;
     if (a === 'next') show(ad.step(1)); else if (a === 'prev') show(ad.step(-1));
     else if (a === 'close') close();
     else if (a === 'case') { o.matchCase = !o.matchCase; b.classList.toggle('on', o.matchCase); run(); }
@@ -81,12 +98,21 @@ export function mountFindBar(root: HTMLElement, ad: FindAdapter) {
     else if (a === 'rep') show(ad.replaceCurrent(r.value));
     else if (a === 'repall') { const n = ad.replaceAll(r.value); cnt.textContent = n ? `zamieniono: ${n}` : 'brak'; }
   });
-  function close() { el.hidden = true; ad.clear(); }
+  let previous: HTMLElement | null = null;
+  function close() {
+    if (el.hidden) return;
+    el.hidden = true; ad.clear();
+    if (previous?.isConnected) previous.focus({preventScroll:true});
+    previous = null;
+  }
   return {
     open(withReplace = false) {
+      const opening = el.hidden;
+      if (opening && document.activeElement instanceof HTMLElement && root.contains(document.activeElement))
+        previous = document.activeElement;
       el.hidden = false;
       el.classList.toggle('with-rep', withReplace);
-      const s = ad.seed?.() ?? '';
+      const s = opening && !o.regex ? ad.seed?.() ?? '' : '';
       if (s && !s.includes('\n')) q.value = s;
       run();
       const active = withReplace && q.value ? r : q;

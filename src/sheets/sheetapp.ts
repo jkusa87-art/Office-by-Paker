@@ -1599,20 +1599,47 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   };
   const fgo = (i: number) => { if (fhits.length) { fcur = i; select(fhits[i][0], fhits[i][1]); } };
   const finfo = () => ({ index: fhits.length ? fcur + 1 : 0, total: fhits.length });
+  function canReplace() {
+    if (!sheet().protect) return true;
+    toast(root, 'Arkusz jest chroniony. Nie zmieniono danych.');
+    return false;
+  }
+  function replaceCell(r:number, c:number, re:RegExp, rep:string) {
+    const sh = sheet(), prev = getCell(sh,r,c);
+    const raw = rawOf(r,c);
+    const text = fo.regex ? raw.replace(re,rep) : raw.replace(re,()=>rep);
+    if (text === raw) return;
+    const next = text && typeof prev?.v === 'string' && prev.f === undefined
+      ? {v:text, s:prev.s} : parseUser(text,prev);
+    setCell(sh,r,c,prev?.note ? {...next,note:prev.note} : next);
+  }
   const find = mountFindBar(root, {
     seed: () => { const t = rawOf(sel.ar, sel.ac); return sel.ar === sel.fr && sel.ac === sel.fc && !t.startsWith('=') ? t : ''; },
     search(q, o) { fq = q; fo = o; fscan(); const i = fhits.findIndex(([r, c]) => r > sel.ar || (r === sel.ar && c >= sel.ac)); fcur = i < 0 ? 0 : i; return fhits.length; },
     step(dir) { if (!fhits.length) return { index: 0, total: 0 }; fgo((fcur + (fq ? dir : 0) + fhits.length) % fhits.length); return finfo(); },
     replaceCurrent(rep) {
-      if (!fhits.length) return { index: 0, total: 0 };
-      const [r, c] = fhits[fcur], re = makeRegex(fq, fo)!;
-      change(() => setCell(sheet(), r, c, parseUser(rawOf(r, c).replace(re, fo.regex ? rep : rep.replace(/\$/g, '$$$$')), getCell(sheet(), r, c))));
-      fscan(); if (fhits.length) fgo(Math.min(fcur, fhits.length - 1)); return finfo();
+      const current = fhits[fcur];
+      fscan();
+      if (!current || !fhits.length) return finfo();
+      const [r,c] = current;
+      if (!fhits.some(([row,col]) => row === r && col === c)) {
+        fgo(0); return finfo();
+      }
+      if (!canReplace()) return finfo();
+      const re = makeRegex(fq,fo)!;
+      change(() => replaceCell(r,c,re,rep));
+      fscan();
+      const next = fhits.findIndex(([row,col]) => row > r || (row === r && col > c));
+      fgo(next < 0 ? 0 : next);
+      return finfo();
     },
     replaceAll(rep) {
-      fscan(); const n = fhits.length; if (!n) return 0; const re = makeRegex(fq, fo)!;
-      change(() => { for (const [r, c] of fhits) setCell(sheet(), r, c, parseUser(rawOf(r, c).replace(re, fo.regex ? rep : rep.replace(/\$/g, '$$$$')), getCell(sheet(), r, c))); });
-      fscan(); return n;
+      fscan();
+      const n = fhits.length;
+      if (!n || !canReplace()) return 0;
+      const re = makeRegex(fq,fo)!;
+      change(() => { for (const [r,c] of fhits) replaceCell(r,c,re,rep); });
+      fscan(); fcur = 0; return n;
     },
     clear() { fq = ''; fhits = []; wrap.focus(); },
   });
