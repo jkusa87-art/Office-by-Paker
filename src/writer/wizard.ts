@@ -310,8 +310,21 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     try {
       if (i === 0 && !drafts.size) await speak(NEXT_INTRO + ' Możesz też powiedzieć wstecz, powtórz pytanie, popraw adresata na Jan Kowalski, cofnij fragment lub zatrzymaj. Na końcu możesz powiedzieć odczytaj dane.');
 
+      const controls = [...flow.map(f => f.id), 'w-dpick'].map(id => g<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(id));
+      const snapshot = () => controls.map(el => el.value);
+      const history: string[][] = [];
+      let before: string[] | undefined;
       while (alive()) {
         const it = flow[i];
+        const firstReview = !before;
+        if (!it) {
+          const values = snapshot();
+          if (before && values.some((v, j) => v !== before![j])) {
+            history.push(before);
+            if (history.length > 30) history.shift();
+          }
+          before = values;
+        }
         step = it ? it.step : N; show();
         const draft = drafts.get(i) ?? [];
         drafts.set(i, draft);
@@ -322,7 +335,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
         const question = pair && it?.id === 'w-to' ? pair[1] + '. Podaj imię i nazwisko lub nazwę. Przed adresem powiedz nowa linia. Na końcu powiedz dalej.'
           : pair && it?.id === 'w-from' ? pair[0] + '. Podaj imię i nazwisko lub nazwę. Powiedz nowa linia, podaj adres i powiedz dalej.'
           : it ? it.q : 'Powiedz utwórz z szablonu, utwórz z szablonu i wypełnij pola, generuj z AI, popraw i nazwę pola lub zatrzymaj, aby sprawdzić dane.';
-        const review = !it && pair ? bg.querySelector('.wiz-sum')!.textContent + '. Sprawdź dane. Możesz powiedzieć popraw adresata, nadawcę lub miejscowość. ' : '';
+        const review = !it && pair && firstReview ? bg.querySelector('.wiz-sum')!.textContent + '. Sprawdź dane. Możesz powiedzieć popraw adresata, nadawcę lub miejscowość. ' : '';
         const parts = await askUntilNext(review + question, {
           alive, draft, onSilence: () => { paused = true; }, status: t => { if (alive()) vstat.textContent = t; },
           interrupt: said => {
@@ -357,6 +370,65 @@ export function openWizard(root: HTMLElement, editor: Editor) {
           return;
         }
         if (command === 'anuluj') { drafts.clear(); i = 0; resume = -1; return; }
+        if (!it && command === 'cofnij zmiane') {
+          const old = history.pop();
+          if (old) {
+            controls.forEach((el, j) => {
+              if (el.value === old[j]) return;
+              if (el.tagName === 'SELECT') setSel(el.id, old[j]);
+              else el.value = old[j];
+              drafts.delete(j);
+            });
+            before = snapshot();
+          }
+          await speak(old ? 'Cofnięto zmianę.' : 'Nie ma zmian do cofnięcia.');
+          continue;
+        }
+        if (!it && pair) {
+          const parties = [g<HTMLTextAreaElement>('w-from'), g<HTMLInputElement>('w-to')];
+          const lines = parties.map((el, j) => el.value.split(j ? ';' : '\n').map(s => s.trim()));
+          const put = (j: number, parts: string[]) => {
+            parties[j].value = parts.join(j ? '; ' : '\n');
+            drafts.delete(flow.findIndex(f => f.id === parties[j].id));
+          };
+          if (command === 'zamien strony umowy') {
+            if (lines[0].some(s => s.includes(';'))) {
+              await speak('Usuń średniki z danych pierwszej strony przed zamianą.');
+              continue;
+            }
+            put(0, lines[1]); put(1, lines[0]);
+            await speak('Zamieniono strony umowy.');
+            continue;
+          }
+          const action = /^(wyczysc adres|odczytaj dane|skopiuj adres do|wyczysc dane) (\S+)$/.exec(command);
+          if (action) {
+            const j = pair.findIndex(role => partyForms[role] === action[2]);
+            if (j < 0) { await speak('Nie rozpoznano strony umowy.'); continue; }
+            if (action[1] === 'odczytaj dane') {
+              await speak(pair[j] + '. ' + (lines[j].join(', ') || 'Brak danych.'));
+              continue;
+            }
+            if (action[1] === 'skopiuj adres do') {
+              const address = lines[1-j].slice(1).filter(Boolean);
+              if (!lines[j][0] || !address.length || (j && address.some(s => s.includes(';')))) {
+                await speak('Sprawdź nazwę strony i adres źródłowy.');
+                continue;
+              }
+              put(j, [lines[j][0], ...address]);
+            } else put(j, action[1] === 'wyczysc adres' ? [lines[j][0]] : []);
+            await speak('Zaktualizowano dane.');
+            continue;
+          }
+        }
+        if (!it && command.startsWith('odczytaj ') && command !== 'odczytaj dane' && command !== 'odczytaj odpowiedz') {
+          const key = command.slice(9);
+          if (Object.prototype.hasOwnProperty.call(fields, key)) {
+            const el = g<HTMLInputElement | HTMLSelectElement>(fields[key]);
+            const value = el.id === 'w-date' ? ctx().date : el instanceof HTMLSelectElement ? el.selectedOptions[0].text : el.value;
+            await speak(value || 'Brak danych.');
+            continue;
+          }
+        }
         if (it && command === 'wyczysc odpowiedz') {
           draft.length = 0;
           await speak('Zacznij odpowiedź od początku.');

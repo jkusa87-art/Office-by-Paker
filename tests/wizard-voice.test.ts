@@ -380,3 +380,41 @@ it('zaczyna odpowiedź od nowa i uzupełnia treść oraz listę załączników w
   expect(document.querySelector<HTMLTextAreaElement>('#w-topic')!.value).toBe('Spotkanie jutro rano');
   expect(document.querySelector<HTMLInputElement>('#w-att')!.value).toBe('Plan, Raport');
 });
+
+it.each([
+  ['zamień strony umowy', 'Jan Nowak\nPolna 4\nToruń', 'Anna Lis; Rynek 1'],
+  ['wyczyść adres kupującego', 'Anna Lis\nRynek 1', 'Jan Nowak'],
+  ['wyczyść dane sprzedającego', '', 'Jan Nowak; Polna 4; Toruń'],
+  ['skopiuj adres do sprzedającego', 'Anna Lis\nPolna 4\nToruń', 'Jan Nowak; Polna 4; Toruń'],
+])('podsumowanie umowy: %s', async (command, from, to) => {
+  const words = ['umowa sprzedaży auta dalej','Jan Nowak nowa linia Polna 4 nowa linia Toruń dalej',
+    'formalny dalej','Opole dalej','dzisiaj dalej','Anna Lis nowa linia Rynek 1 dalej','pomiń','pomiń',command,'zatrzymaj'];
+  start(words);
+  await vi.waitFor(() => expect(words).toHaveLength(0));
+  expect(document.querySelector<HTMLTextAreaElement>('#w-from')!.value).toBe(from);
+  expect(document.querySelector<HTMLInputElement>('#w-to')!.value).toBe(to);
+});
+it('cofa dwie korekty umowy w odwrotnej kolejności', async () => {
+  const words = ['umowa najmu dalej','Jan dalej','formalny dalej','Opole dalej','dzisiaj dalej','Anna dalej',
+    'pomiń','pomiń','zamień strony umowy','wyczyść dane najemcy','cofnij zmianę','cofnij zmianę','zatrzymaj'];
+  start(words);
+  await vi.waitFor(() => expect(words).toHaveLength(0));
+  expect(document.querySelector<HTMLTextAreaElement>('#w-from')!.value).toBe('Anna');
+  expect(document.querySelector<HTMLInputElement>('#w-to')!.value).toBe('Jan');
+});
+
+it('odczytuje na życzenie jedną stronę i pole bez ponownego czytania całej umowy', async () => {
+  const spoken: string[] = [];
+  vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} });
+  vi.stubGlobal('speechSynthesis', {
+    cancel() {}, getVoices: () => [],
+    speak(u: SpeechSynthesisUtterance) { spoken.push(u.text); u.onend?.call(u, {} as SpeechSynthesisEvent); },
+  });
+  const words = ['umowa najmu dalej','Jan dalej','formalny dalej','Opole dalej','dzisiaj dalej','Anna dalej',
+    'pomiń','pomiń','odczytaj dane najemcy','odczytaj miejscowość','zatrzymaj'];
+  start(words);
+  await vi.waitFor(() => expect(words).toHaveLength(0));
+  expect(spoken).toContain('Najemca. Jan');
+  expect(spoken).toContain('Opole');
+  expect(spoken.slice(spoken.indexOf('Najemca. Jan')).join(' ')).not.toContain('Anna');
+});
