@@ -134,3 +134,49 @@ export const allToolsItem = (root: HTMLElement): MenuItem => item('Wszystkie prz
   root.querySelector('.writer')!.classList.toggle('all-tools', on);
   window.dispatchEvent(new Event('resize'));
 }, '', { checked: () => !!root.querySelector('.writer.all-tools') });
+
+/** Shared save dropdown for all editors, including short desktop windows. */
+export function mountSaveMenu(trigger: HTMLElement, menu: HTMLElement) {
+  const box = menu.parentElement!;
+  const close = () => {
+    menu.classList.remove('open');
+    trigger.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('click', close);
+    window.removeEventListener('resize', close);
+  };
+  const open = () => {
+    menu.classList.add('open');
+    trigger.setAttribute('aria-expanded', 'true');
+    menu.style.maxHeight = Math.max(50, window.innerHeight - menu.getBoundingClientRect().top - 8) + 'px';
+    document.addEventListener('click', close);
+    window.addEventListener('resize', close);
+  };
+  trigger.setAttribute('aria-controls', menu.id);
+  trigger.setAttribute('aria-expanded', 'false');
+  trigger.addEventListener('click', e => {
+    e.stopPropagation();
+    if (menu.classList.contains('open')) close(); else open();
+  });
+  box.addEventListener('focusout', e => {
+    if (e.relatedTarget instanceof Node && !box.contains(e.relatedTarget)) close();
+  });
+  box.addEventListener('keydown', e => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    const shown = menu.classList.contains('open');
+    if (!shown && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Escape'].includes(e.key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === 'Escape') { close(); trigger.focus(); return; }
+    const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('button:not(:disabled):not([hidden])'));
+    if (!items.length) return;
+    if (!shown) open();
+    const i = items.findIndex(b => b === document.activeElement);
+    const last = items.length - 1;
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? last
+      : e.key === 'ArrowUp' ? (i <= 0 ? last : i - 1) : (i + 1) % items.length;
+    items[next].focus();
+  });
+  window.addEventListener('paker:leave', close, { once: true });
+  return close;
+}

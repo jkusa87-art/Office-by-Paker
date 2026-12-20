@@ -2,7 +2,7 @@ import { slidePrintSize } from './printSize';
 import { documentGuard } from '../navigation';
 // Edytor Prezentacje: miniatury, scena 960x540, obiekty (tekst, kształty, obrazy), pokaz slajdów.
 import { mountMobile, isPhone } from '../mobile';
-import { compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
+import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { chartSvg } from '../sheets/chart';
@@ -895,8 +895,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   }
   mountShare(root, slidesJob);
   const menu = $('savemenu');
-  $('save').addEventListener('click', (e) => { e.stopPropagation(); menu.classList.toggle('open'); });
-  document.addEventListener('click', () => menu.classList.remove('open'));
+  mountSaveMenu($('save'), menu);
   menu.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.addEventListener('click', () => save(b.dataset.fmt as 'pptx' | 'odp' | 'pdf')));
   // ---------- pasek menu
   const press = (id: string) => () => $(id).click();

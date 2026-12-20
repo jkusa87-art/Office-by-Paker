@@ -16,7 +16,7 @@ import { nextField, fillFieldsDialog } from './formfields';
 import { mdToHtml } from '../ai/core';
 import { mountFindBar } from '../findbar';
 import { isPhone, mountMobile } from '../mobile';
-import { compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
+import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { mountContextMenu } from './ctxmenu';
 import { mountImageResize } from './imgresize';
 import { insertPageBreak, setColumns } from './nodes';
@@ -852,10 +852,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     try { localStorage.removeItem(DRAFT_KEY); } catch { /* */ }
   });
   const menu = $('savemenu');
-  $('save').addEventListener('click', (e) => { e.stopPropagation(); menu.classList.toggle('open'); });
-  document.addEventListener('click', () => menu.classList.remove('open'));
+  const closeMenu = mountSaveMenu($('save'), menu);
   menu.querySelectorAll<HTMLButtonElement>('button').forEach((b) =>
-    b.addEventListener('click', () => { menu.classList.remove('open'); void save(b.dataset.fmt as Fmt | 'print'); }),
+    b.addEventListener('click', () => { closeMenu(); void save(b.dataset.fmt as Fmt | 'print'); }),
   );
 
   root.addEventListener('dragover', (e) => e.preventDefault());
