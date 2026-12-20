@@ -39,9 +39,17 @@ it('rozpoznaje polskie daty, granice roku i odrzuca błędne dni', () => {
   expect(parseSpokenDate('31 kwietnia')).toBeNull();
 });
 
+it('rozumie daty z liczebnikami głównymi i nazwą miesiąca w mianowniku', () => {
+  expect(parseSpokenDate('dwadzieścia trzy marzec dwa tysiące dwadzieścia siedem')).toBe('2027-03-23');
+  expect(parseSpokenDate('pięć października dwa tysiące trzydziestego drugiego roku')).toBe('2032-10-05');
+  expect(parseSpokenDate('trzydzieści jeden kwiecień 2028')).toBeNull();
+  expect(parseSpokenDate('dwadzieścia dwanaście maja 2027')).toBeNull();
+  expect(parseSpokenDate('dwadzieścia trzeciego marca 2027')).toBeNull();
+});
+
 it('tworzy list po poprawkach i potwierdzeniu', async () => {
   start(['list dalej', 'Jan dalej', 'wstecz', 'Anna dalej', 'swobodny dalej',
-    'powtórz pytanie', 'Kraków dalej', '31 lutego dalej', 'pierwszego maja 2027 dalej',
+    'powtórz pytanie', 'Kraków dalej', '31 lutego dalej', 'pierwszego maja dwa tysiące dwadzieścia siedem dalej',
     'Adam nowa linia Rynek 1 dalej', 'stara treść dalej', 'skan przecinek zdjęcie dalej',
     'popraw treść', 'dziękuję przecinek Aniu kropka dalej', 'utwórz z szablonu']);
   await vi.waitFor(() => expect(document.querySelector('.wiz')).toBeNull());
