@@ -1,6 +1,6 @@
 // Asystent AI: klient trzech rodzajów API (własny klucz użytkownika) i pomocnicze parsery odpowiedzi.
 export type Provider = 'openai' | 'anthropic' | 'gemini';
-export interface AiSettings { provider: Provider; baseUrl: string; model: string; key: string; consent: boolean }
+export interface AiSettings { provider: Provider; baseUrl: string; model: string; key: string; consent: boolean; audioConsent?: boolean }
 export interface Msg { role: 'user' | 'assistant'; text: string }
 
 export const DEFAULTS: Record<Provider, { label: string; baseUrl: string; model: string; hint: string }> = {
@@ -8,7 +8,7 @@ export const DEFAULTS: Record<Provider, { label: string; baseUrl: string; model:
   anthropic: { label: 'Claude (Anthropic)', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-5-5', hint: 'Klucz z console.anthropic.com.' },
   gemini: { label: 'Gemini (Google)', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.0-flash', hint: 'Klucz z aistudio.google.com.' },
 };
-export const defaultSettings = (): AiSettings => ({ provider: 'openai', baseUrl: DEFAULTS.openai.baseUrl, model: DEFAULTS.openai.model, key: '', consent: false });
+export const defaultSettings = (): AiSettings => ({ provider: 'openai', baseUrl: DEFAULTS.openai.baseUrl, model: DEFAULTS.openai.model, key: '', consent: false, audioConsent: false });
 
 // Trwałe ustawienia zawierają wyłącznie dostawcę, adres i model. Klucz oraz
 // zgoda żyją w pamięci bieżącego procesu/strony i nie trafiają do Web Storage.
@@ -46,7 +46,7 @@ export function loadAiSettings(): AiSettings {
 }
 export function saveAiSettings(s: AiSettings): void {
   if (!Object.prototype.hasOwnProperty.call(DEFAULTS, s.provider)) throw new Error('Nieznany dostawca.');
-  activeSettings = { ...s, baseUrl: apiBase(s.baseUrl) };
+  activeSettings = { ...s, baseUrl: apiBase(s.baseUrl), audioConsent: !!(s.consent && s.audioConsent) };
   try { localStorage.removeItem(AI_KEY); localStorage.setItem(AI_KEY, JSON.stringify(publicSettings(activeSettings))); } catch { /* ustawienia sesji działają bez magazynu */ }
 }
 

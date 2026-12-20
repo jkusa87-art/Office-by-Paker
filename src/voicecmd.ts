@@ -17,22 +17,24 @@ export interface VoiceHost {
 }
 export function createVoice(host: VoiceHost) {
   let on = false;
+  let revision = 0;
   async function toggle() {
-    if (on) { on = false; stopListening(); host.onState?.(false); return; }
+    if (on) { revision++; on = false; stopListening(); host.onState?.(false); return; }
     if (!speechInSupported()) { toast(host.root, 'Ta przeglądarka nie obsługuje rozpoznawania mowy. Użyj Chrome lub Edge.'); return; }
+    const rev = ++revision;
     on = true; host.onState?.(true); toast(host.root, host.hint);
     let silent = 0;
-    while (on) {
+    while (on && rev === revision) {
       let said = '';
-      try { said = await listen(); } catch (e) { toast(host.root, (e as Error).message); break; }
-      if (!on) break;
+      try { said = await listen(); } catch (e) { if (rev === revision && (e as Error).name !== 'AbortError') toast(host.root, (e as Error).message); break; }
+      if (!on || rev !== revision) break;
       if (!said) { if (++silent > 8) { toast(host.root, 'Polecenia głosowe wyłączone (cisza).'); break; } continue; }
       silent = 0;
       const n = norm(said);
       if (/^(koniec|zakoncz|stop|wylacz)( dyktowani\w*| polecen\w*| mikrofon)?$/.test(n) || /koniec dyktowania/.test(n)) break;
       try { if (!host.command(n, said)) host.text(said); } catch (e) { toast(host.root, (e as Error).message); }
     }
-    on = false; stopListening(); host.onState?.(false);
+    if (rev === revision) { on = false; stopListening(); host.onState?.(false); }
   }
   return { toggle, isOn: () => on };
 }
