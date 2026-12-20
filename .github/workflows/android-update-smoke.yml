@@ -1,0 +1,67 @@
+name: Android update smoke test
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+    branches: [wydaj-v0.65.8]
+  workflow_dispatch:
+    inputs:
+      release_run_id:
+        description: Successful 0.65.8 Release workflow run ID
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  smoke:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+          run-id: ${{ github.event.workflow_run.id || inputs.release_run_id }}
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Fetch previous stable APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download v0.65.7 --pattern Office-Android.apk --dir previous
+      - name: Start Android 15 emulator
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          image='system-images;android-35;google_apis;x86_64'
+          sdkmanager --install 'emulator' 'platform-tools' "$image"
+          echo no | avdmanager create avd --force --name paker-smoke --package "$image"
+          nohup emulator -avd paker-smoke -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect > emulator.log 2>&1 &
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 5; done'
+          adb shell input keyevent 82
+          for name in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global "$name" 0; done
+      - name: Verify install-over-update, draft and Android back navigation
+        run: |
+          python3 scripts/android-update-smoke.py previous/Office-Android.apk candidate/Office-Android.apk
+      - name: Diagnostics
+        if: always()
+        run: |
+          adb logcat -d -t 300 > logcat.txt || true
+          adb exec-out screencap -p > screenshot.png || true
+          adb shell uiautomator dump /sdcard/paker-smoke.xml || true
+          adb pull /sdcard/paker-smoke.xml . || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-smoke-diagnostics
+          path: |
+            emulator.log
+            logcat.txt
+            screenshot.png
+            paker-smoke.xml
+          if-no-files-found: warn
