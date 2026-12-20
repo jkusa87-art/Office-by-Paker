@@ -132,7 +132,19 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
     const relOfMedia = new Map<string, string>();
     let n = rels.length + 1;
     let shapes = '';
+    let groupEnd = -1;
     els.forEach((el, i) => {
+      if (i === groupEnd) shapes += '</p:grpSp>';
+      if (el.grp && i >= groupEnd && els[i+1]?.grp === el.grp) {
+        groupEnd = i + 2;
+        while (els[groupEnd]?.grp === el.grp) groupEnd++;
+        const members = els.slice(i,groupEnd);
+        const x = Math.min(...members.map(e=>e.x)), y = Math.min(...members.map(e=>e.y));
+        const w = Math.max(1,Math.max(...members.map(e=>e.x+e.w))-x);
+        const h = Math.max(1,Math.max(...members.map(e=>e.y+e.h))-y);
+        const off = `x="${emu(x)}" y="${emu(y)}"`, ext = `cx="${emu(w)}" cy="${emu(h)}"`;
+        shapes += `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="${els.length+i+2}" name="Grupa ${i+1}"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off ${off}/><a:ext ${ext}/><a:chOff ${off}/><a:chExt ${ext}/></a:xfrm></p:grpSpPr>`;
+      }
       const id = i + 2;
       const xfrm = `<a:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></a:xfrm>`;
       if (el.type === 'chart' && chartBin.has(el)) {
@@ -163,7 +175,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
           const head = !!el.hdr && ri === 0;
           return `<a:tr h="${emu(el.h * (el.rowH?.[ri] ?? 1 / rows))}">` + row.map((t) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${t.split('\n').map((ln) => `<a:p><a:r><a:rPr lang="pl-PL" sz="${fs}"${head ? ' b="1"' : ''}>${fillXml(head ? '#ffffff' : '#222222')}</a:rPr><a:t>${esc(ln)}</a:t></a:r></a:p>`).join('')}</a:txBody><a:tcPr anchor="ctr">${bd('lnL')}${bd('lnR')}${bd('lnT')}${bd('lnB')}${fillXml(head ? el.fill ?? '#2b6cb0' : '#ffffff')}</a:tcPr></a:tc>`).join('') + '</a:tr>';
         }).join('');
-        shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="Tabela ${id}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>` +
+        shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="Tabela ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>` +
           `<p:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></p:xfrm>` +
           `<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr${el.hdr ? ' firstRow="1"' : ''}/><a:tblGrid>${grid}</a:tblGrid>${trs}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
         void rows;
@@ -183,7 +195,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
         `<p:spPr>${xfrm}<a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>${fillXml(el.fill)}${ln}</p:spPr>` +
         `<p:txBody><a:bodyPr wrap="square" lIns="91440" tIns="45720" rIns="91440" bIns="45720" rtlCol="0" anchor="${anchor}"><a:noAutofit/></a:bodyPr><a:lstStyle/>${parasXml(el.paras, num)}</p:txBody></p:sp>`;
     });
-    return shapes;
+    return groupEnd === els.length ? shapes + '</p:grpSp>' : shapes;
   };
   const bgXml = (c?: string) => (c ? `<p:bg><p:bgPr>${fillXml(c)}<a:effectLst/></p:bgPr></p:bg>` : '');
 
@@ -291,6 +303,9 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const out: string[] = [];
         for (const p of parts) { if (p === '..') out.pop(); else if (p !== '.') out.push(p); }
         t = out.join('/');
+        if (t.includes('%') && !zip.file(t)) {
+          try { t = decodeURIComponent(t); } catch { /* use original path */ }
+        }
       }
       m.set(r.getAttribute('Id') ?? '', { target: t, type: r.getAttribute('Type') ?? '' });
     }
@@ -399,14 +414,14 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       const nd = parse(nxml);
       for (const sp of Array.from(nd.getElementsByTagNameNS(P, 'sp'))) {
         const ph = sp.getElementsByTagNameNS(P, 'ph')[0];
-        if (ph?.getAttribute('type') === 'body') {
+        if (!ph || ['body','obj'].includes(ph.getAttribute('type') ?? 'obj')) {
           const lines = Array.from(sp.getElementsByTagNameNS(A, 'p')).map(p =>
             Array.from(p.getElementsByTagNameNS(A, '*')).map(node => {
               if (node.localName === 'br') return '\n';
               return node.localName === 't' ? node.textContent ?? '' : '';
             }).join(''));
           const txt = lines.join('\n');
-          if (txt.trim()) slide.notes = txt;
+          if (txt.trim()) slide.notes = slide.notes ? slide.notes + '\n' + txt : txt;
         }
       }
     }
@@ -446,20 +461,25 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       const out: Para[] = [];
       for (const p of kids(tx ?? document.createElement('x'), 'p')) {
         const pPr = kid(p, 'pPr');
-        const al = pPr?.getAttribute('algn') ?? dAl;
-        const bullet = kid(pPr, 'buNone') ? false : kid(pPr, 'buChar') || kid(pPr, 'buAutoNum') ? true : bulletDefault;
-        const dflt = kid(kid(kid(tx, 'lstStyle'), 'lvl1pPr'), 'defRPr');
+        const level = Number(pPr?.getAttribute('lvl') ?? 0) + 1;
+        const inherited = kid(kid(tx,'lstStyle'), 'lvl' + level + 'pPr');
+        const al = pPr?.getAttribute('algn') ?? inherited?.getAttribute('algn') ?? dAl;
+        const bullets = (el:Element|null) => kid(el,'buNone') ? false :
+          kid(el,'buChar') || kid(el,'buAutoNum') ? true : undefined;
+        const bullet = bullets(pPr) ?? bullets(inherited) ?? bulletDefault;
+        const dflt = kid(inherited,'defRPr'), para = kid(pPr,'defRPr');
         const runs: Run[] = [];
         const addRun = (rPr: Element | null, t: string) => {
           const r: Run = { t };
-          const szv = rPr?.getAttribute('sz') ?? dflt?.getAttribute('sz');
+          const prop = (k:string) => rPr?.getAttribute(k) ?? para?.getAttribute(k) ?? dflt?.getAttribute(k);
+          const szv = prop('sz');
           const size = szv ? parseInt(szv, 10) / 100 : defSize;
           if (size) r.size = size;
-          const b = rPr?.getAttribute('b'); if (b === '1' || b === 'true' || (b === null && bold)) r.b = true;
-          const i = rPr?.getAttribute('i'); if (i === '1' || i === 'true') r.i = true;
-          const u = rPr?.getAttribute('u'); if (u && u !== 'none') r.u = true;
-          const c = colorOf(rPr) ?? colorOf(dflt) ?? dfc; if (c && c !== '#000000') r.color = c;
-          const f = kid(rPr, 'latin')?.getAttribute('typeface'); if (f && !f.startsWith('+')) r.font = f;
+          const b = prop('b'); if (b === '1' || b === 'true' || (b == null && bold)) r.b = true;
+          const i = prop('i'); if (i === '1' || i === 'true') r.i = true;
+          const u = prop('u'); if (u && u !== 'none') r.u = true;
+          const c = colorOf(rPr) ?? colorOf(para) ?? colorOf(dflt) ?? dfc; if (c && c !== '#000000') r.color = c;
+          const f = (kid(rPr,'latin') ?? kid(para,'latin') ?? kid(dflt,'latin'))?.getAttribute('typeface'); if (f && !f.startsWith('+')) r.font = f;
           runs.push(r);
         };
         for (const c of kids(p)) {
@@ -479,6 +499,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       for (const node of kids(tree)) {
         const name = node.localName;
         if (name === 'grpSp') {
+          const first = els.length;
           const gx = kid(kid(node, 'grpSpPr'), 'xfrm');
           const off = kid(gx, 'off'), ext = kid(gx, 'ext'), co = kid(gx, 'chOff'), ce = kid(gx, 'chExt');
           if (off && ext && co && ce) {
@@ -486,6 +507,10 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
             const sx = g(ce, 'cx') ? g(ext, 'cx') / g(ce, 'cx') : 1, sy = g(ce, 'cy') ? g(ext, 'cy') / g(ce, 'cy') : 1;
             await walk(node, { ox: tf.ox + (g(off, 'x') - g(co, 'x') * sx) * tf.sx, oy: tf.oy + (g(off, 'y') - g(co, 'y') * sy) * tf.sy, sx: tf.sx * sx, sy: tf.sy * sy }, els, rels, master);
           } else await walk(node, tf, els, rels, master);
+          if (els.length > first + 1) {
+            const group = newId();
+            for (const child of els.slice(first)) child.grp = group;
+          }
           continue;
         }
         if (name === 'cxnSp') {
@@ -498,6 +523,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         if (name !== 'sp' && name !== 'pic' && name !== 'graphicFrame') continue;
         const nv = kid(node, name === 'sp' ? 'nvSpPr' : name === 'pic' ? 'nvPicPr' : 'nvGraphicFramePr');
         curSpid = kid(nv, 'cNvPr')?.getAttribute('id') ?? '';
+        const alt = attrOf(kid(nv,'cNvPr'),'descr')?.trim() || attrOf(kid(nv,'cNvPr'),'title') || '';
         const ph = kid(kid(nv, 'nvPr'), 'ph');
         const phType = ph?.getAttribute('type') ?? null, phIdx = ph?.getAttribute('idx') ?? null;
         const spPr = name === 'graphicFrame' ? null : kid(node, 'spPr');
@@ -510,7 +536,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const rid = kid(kid(node, 'blipFill'), 'blip')?.getAttributeNS(R, 'embed');
           const t = rid ? rels.get(rid)?.target : null;
           const id = t ? await addMedia(t) : null;
-          if (id) els.push({ id: newId(), type: 'image', ...pos, img: id, alt: attrOf(kid(nv, 'cNvPr'), 'descr') ?? '' });
+          if (id) els.push({ id: newId(), type: 'image', ...pos, img: id, alt });
           continue;
         }
         if (name === 'graphicFrame') { // tabela -> siatka prostokątów
@@ -520,12 +546,12 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
             const ct = crid ? rels.get(crid)?.target : null;
             const cx = ct ? await read(ct) : null;
             const ch = cx ? parseChartXml(parse(cx)) : null;
-            if (ch) { els.push({ id: newId(), type: 'chart', ...pos, ch, alt: attrOf(kid(nv, 'cNvPr'), 'descr') ?? '' }); continue; }
+            if (ch) { els.push({ id: newId(), type: 'chart', ...pos, ch, alt }); continue; }
           }
           if (!tbl) { els.push({ id: newId(), type: 'rect', ...pos, fill: '#f1f1f1', line: '#bbbbbb', anchor: 'middle', paras: [{ runs: [{ t: '[Wykres lub obiekt – nieobsługiwany]', size: 14, color: '#777777' }], align: 'center' }] }); continue; }
           const cols = kids(kid(tbl, 'tblGrid') ?? tbl, 'gridCol').map((c) => parseInt(c.getAttribute('w') ?? '0', 10) / EMU * tf.sx);
           const rowsT = kids(tbl, 'tr');
-          const total = cols.reduce((a, b) => a + b, 0) || 1;
+          let borderWidth: number | undefined;
           const cells: string[][] = [];
           const heights: number[] = [];
           let hgt = 0, firstFill: string | undefined, bodyFill = false, fs0 = 0, lineC: string | undefined;
@@ -539,15 +565,30 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
               const r0 = paras[0]?.runs[0]; if (r0?.size && !fs0) fs0 = r0.size;
               const tcPr = kid(tc, 'tcPr');
               if (ri === 0 && !firstFill) firstFill = colorOf(tcPr);
-              const ln = kid(tcPr, 'lnL'); if (ln && !lineC) lineC = colorOf(ln);
+              const ln = kid(tcPr,'lnL') ?? kid(tcPr,'lnT') ?? kid(tcPr,'lnR') ?? kid(tcPr,'lnB');
+              if (ln && !lineC) lineC = colorOf(ln);
+              if (ln?.hasAttribute('w') && borderWidth === undefined) borderWidth = Number(ln.getAttribute('w')) / EMU;
             }
             while (row.length < cols.length) row.push('');
             cells.push(row);
           });
           void bodyFill;
           if (!cells.length) continue;
-          const hdr = tbl.getElementsByTagNameNS(A, 'tblPr')[0]?.getAttribute('firstRow') === '1';
-          els.push({ id: newId(), type: 'table', ...pos, h: hgt || pos.h, cells, rowH: heights.every(h => h > 0) ? heights.map(h => h / hgt) : undefined, colW: cols.map((c) => c / total), fs: fs0 || 18, hdr, fill: firstFill ?? '#2b6cb0', line: lineC ?? '#999999', lineW: 1 });
+          const hdr = /^(1|true)$/.test(kid(tbl,'tblPr')?.getAttribute('firstRow') ?? '');
+          const count = cells.reduce((n,row)=>Math.max(n,row.length),cols.length);
+          if (!count) continue;
+          for (const row of cells) while (row.length < count) row.push('');
+          while (cols.length < count) cols.push(0);
+          const complete = (values:number[], extent:number) => {
+            const known = values.filter(v=>v>0);
+            const sum = known.reduce((a,b)=>a+b,0);
+            const missing = values.length-known.length;
+            const size = missing && extent>sum ? (extent-sum)/missing : known.length ? sum/known.length : 1;
+            return values.map(v=>(v>0?v:size)/(sum+missing*size));
+          };
+          const rowH = complete(heights,pos.h);
+          if (!heights.every(h=>h>0)) hgt = pos.h;
+          els.push({ id: newId(), type: 'table', ...pos, h: hgt || pos.h, cells, alt, rowH, colW: complete(cols,pos.w), fs: fs0 || 18, hdr, fill: firstFill ?? '#2b6cb0', line: lineC ?? '#999999', lineW: borderWidth ?? 1 });
           continue;
         }
         // sp
