@@ -1,0 +1,3 @@
+.paker-profile{margin-top:16px}.paker-profile textarea{display:block;width:100%;box-sizing:border-box;resize:vertical;margin:6px 0 8px;padding:8px;font:inherit;color:inherit;background:Canvas;border:1px solid GrayText;border-radius:6px}
+.paker-profile-actions{flex-wrap:wrap}.paker-profile-actions button{min-width:calc(50% - 6px)}.paker-profile-actions button:disabled{opacity:.5;cursor:default}
+#paker-profile-status{overflow-wrap:anywhere;white-space:normal;margin:8px 0}

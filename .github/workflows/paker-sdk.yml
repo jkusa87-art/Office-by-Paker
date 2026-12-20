@@ -1,0 +1,33 @@
+name: Paker SDK Office pilot
+on:
+  pull_request:
+    paths:
+      - 'index.html'
+      - 'public/**'
+      - 'src/**'
+      - 'tests/**'
+      - '.github/workflows/paker-sdk.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: node --test tests/settings-sdk.test.cjs tests/office-sdk.test.cjs
+      - run: npx vitest run tests/navigation.test.ts tests/sdk-navigation.test.ts
+      - if: runner.os == 'Linux'
+        run: npm test -- --maxWorkers=2 --testTimeout=30000
+      - run: npm run build
+      - if: runner.os == 'Linux'
+        run: CHROMIUM="$(command -v google-chrome || command -v chromium)" node tests/office-sdk.browser.cjs
