@@ -51,3 +51,21 @@ it('waits for images and tolerates a broken image', async () => {
   img.decode = async () => { called = true; throw Error('missing'); };
   try { await readyForPrint(); expect(called).toBe(true); } finally { sheet.remove(); }
 });
+
+it('keeps a heading and subheading together with the body in legacy columns', () => {
+  const block = (height:number,keep=false,span=false) => ({height,keep,span});
+  const group = [block(10,true),block(15,true),block(30)];
+  expect(legacyColumnEnds([block(70),...group],100)).toEqual([0]);
+  expect(legacyColumnEnds([block(45),...group],100)).toEqual([]);
+  expect(legacyColumnEnds([block(70),block(10,true),block(0,false,true),...group],100)).toEqual([]);
+});
+
+it('prints deliberate trailing blank pages without doubling a following paragraph', () => {
+  const doc = document.createElement('div');
+  doc.innerHTML = '<p>A</p><div data-page-break></div><div data-page-break></div>';
+  const copy = printSections(doc);
+  expect(copy.children).toHaveLength(3);
+  expect(copy.querySelectorAll('section:empty')).toHaveLength(2);
+  doc.appendChild(document.createElement('p'));
+  expect(printSections(doc).children).toHaveLength(3);
+});

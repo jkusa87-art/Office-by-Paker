@@ -206,6 +206,8 @@ export function printSections(doc: HTMLElement): HTMLElement {
       columns.appendChild(node);
     }
   }
+  // A final explicit break also starts a page, even without a following paragraph.
+  if (doc.lastElementChild?.hasAttribute('data-page-break')) copy.appendChild(document.createElement('section'));
   return copy;
 }
 
@@ -240,15 +242,19 @@ export function legacyColumnEnds(blocks: {height:number; keep:boolean; span:bool
   for (let i=0; i<blocks.length; i++) {
     const b = blocks[i];
     if (b.span) { used = 0; start = i+1; continue; }
-    const next = blocks[i+1];
-    const group = b.keep && next && !next.span && b.height + next.height <= capacity
-      ? b.height + next.height : b.height;
+    // Keep consecutive headings with the following paragraph as one unit.
+    let last = i, group = b.height;
+    while (blocks[last].keep && blocks[last+1] && !blocks[last+1].span &&
+           group + blocks[last+1].height <= capacity) {
+      group += blocks[++last].height;
+    }
     if (i > start && used + group > capacity) {
       ends.push(i-1);
       start = i;
       used = 0;
     }
-    used += b.height;
+    used += group;
+    i = last;
   }
   return ends;
 }
