@@ -35,3 +35,15 @@ it('pozostawia błędne daty i jawnie tekstowe dane bez zmian', () => {
   expect(parseInput('00123', { s: { fmt: '@' } })?.v).toBe('00123');
   expect(parseInput('30:00', { s: { fmt: '@' } })?.v).toBe('30:00');
 });
+
+it('rozpoznaje liczebniki w kwotach, bez częściowego przeliczania błędnych fraz', () => {
+  expect(spokenField('kwota', 'dwa tysiące trzysta czterdzieści pięć złotych i piętnaście groszy')).toBe('2345,15');
+  expect(spokenField('cena', 'milion pięćset tysięcy dziewięćset złotych')).toBe('1500900');
+  expect(spokenField('kwota', 'tysiąc jeden złotych osiem groszy')).toBe('1001,08');
+  expect(spokenField('kwota', 'sześćdziesiąt przecinek pięć')).toBe('60,50');
+  expect(spokenField('kwota', '125,5 złotych')).toBe('125,50');
+  for (const text of ['sto sto', 'dwadzieścia jedenaście', 'tysiąc milion', 'sto złotych sto groszy', 'około pięćset']) {
+    expect(spokenField('kwota', text)).toBe(text);
+  }
+  expect(spokenField('numer konta', 'dwadzieścia trzy')).toBe('dwadzieścia trzy');
+});
