@@ -224,7 +224,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   }
 
   // ---------- wczytywanie / zapis
+  let resetMerge = () => {};
   function setHtml(html: string) {
+    resetMerge();
     editor.commands.setContent(tasksFromHtml(html), { emitUpdate: true, parseOptions: { preserveWhitespace: 'full' } });
   }
   const textToHtml = (t: string) =>
@@ -380,20 +382,31 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     editor.view.dispatch(editor.state.tr.setMeta(previewMeta, on ? merge.rows[mergeRow]! : null));
     $('mm-pos').textContent = merge.rows.length ? `${mergeRow + 1} / ${merge.rows.length}` : '–';
   };
+  let mergeRequest = 0;
+  resetMerge = () => {
+    mergeRequest++;
+    merge = {fields:[],rows:[]}; mergeRow = 0;
+    $('mm-name').textContent = 'brak danych';
+    $<HTMLInputElement>('mm-prev').checked = false;
+    showPreview();
+  };
   on('merge', () => { mbar.hidden = !mbar.hidden; if (mbar.hidden) { $<HTMLInputElement>('mm-prev').checked = false; showPreview(); } });
   $('mm-close').addEventListener('click', () => { mbar.hidden = true; $<HTMLInputElement>('mm-prev').checked = false; showPreview(); });
   $('mm-load').addEventListener('click', () => $<HTMLInputElement>('mm-file').click());
   $<HTMLInputElement>('mm-file').addEventListener('change', async (e) => {
     const input = e.target as HTMLInputElement, f = input.files?.[0]; input.value = '';
     if (!f) return;
+    resetMerge();
+    const request = mergeRequest;
     try {
       const data = await readData(f);
+      if (request !== mergeRequest || editor.isDestroyed) return;
       if (!data.fields.length || !data.rows.length) { toast(root, 'Plik nie ma danych. Pierwszy wiersz to nazwy pól, kolejne to rekordy.'); return; }
       merge = data; mergeRow = 0;
       $('mm-name').textContent = `${f.name} (${data.rows.length})`;
       showPreview();
       toast(root, `Wczytano rekordów: ${data.rows.length}. Teraz wstaw pola w treści.`);
-    } catch (err) { toast(root, `Nie udało się wczytać danych: ${(err as Error).message}`); }
+    } catch (err) { if (request !== mergeRequest || editor.isDestroyed) return; toast(root, `Nie udało się wczytać danych: ${(err as Error).message}`); }
   });
   $('mm-field').addEventListener('click', () => {
     const put = (name: string) => editor.chain().focus().insertContent({ type: 'mergeField', attrs: { name } }).run();
@@ -406,11 +419,15 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const saveMerged = async (fmt: 'docx' | 'odt') => {
     if (!merge.rows.length) { toast(root, 'Najpierw wczytaj dane (CSV, XLSX lub ODS).'); return; }
     const name = (title.value.trim() || 'Dokument').replace(/[\\/:*?"<>|]+/g, '_') + ' - seryjnie';
-    const doc: any = mergeDocument(editor.getJSON() as any, merge.rows);
+    const rows = merge.rows;
     try {
+      let hasFields = false;
+      editor.state.doc.descendants(n => { if (n.type.name === 'mergeField') hasFields = true; });
+      if (!hasFields) { toast(root,'Wstaw pole korespondencji przed scaleniem.'); return; }
+      const doc: any = mergeDocument(editor.getJSON() as any, rows);
       if (fmt === 'docx') { const { exportDocx } = await import('../io/docx-export'); download(`${name}.docx`, (await exportDocx(doc, name, page)) as BlobPart, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'); }
       else { const { exportOdt } = await import('../io/odt-export'); download(`${name}.odt`, (await exportOdt(doc, name, page)) as BlobPart, 'application/vnd.oasis.opendocument.text'); }
-      toast(root, `Scalono rekordów: ${merge.rows.length}.`);
+      toast(root, `Scalono rekordów: ${rows.length}.`);
     } catch (err) { toast(root, `Błąd scalania: ${(err as Error).message}`); }
   };
   $('mm-docx').addEventListener('click', () => void saveMerged('docx'));
@@ -854,6 +871,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) void openFile(f); fileInput.value = ''; });
   $('new').addEventListener('click', () => {
     if ((dirty || state() !== baseline) && !confirm('Są niezapisane zmiany. Utworzyć nowy dokument?')) return;
+    resetMerge();
     editor.commands.setContent('<p></p>'); title.value = 'Dokument bez nazwy'; dirty = false; page = defaultPage(); applyPage();
     drafts.cancel(); lastFmt = 'docx'; baseline = state();
     try { localStorage.removeItem(DRAFT_KEY); } catch { /* */ }
