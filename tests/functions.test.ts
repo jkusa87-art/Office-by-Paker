@@ -239,3 +239,40 @@ it('obliczenia techniczne i finansowe', () => {
   expect(run('ISNONTEXT("123")')).toBe(false);
   expect(run('ISNONTEXT(123)')).toBe(true);
 });
+
+const textCases: [string,string][] = [
+  ['SUBSTITUTE("aaaa","aa","X",2)','aaX'],
+  ['TRIM("  Ala  ma  kota  ")','Ala ma  kota'],
+  ['PROPER("2małe-pSY")','2Małe-Psy'],
+  ['RIGHT("abcd",0.5)',''],
+  ['REPLACE("abcdef",2.9,1.9,"X")','aXcdef'],
+  ['TEXTJOIN("-",TRUE,"a","","b")','a-b'],
+  ['CONCAT("A","B")','AB'],
+];
+it('przelicza formuły tekstowe po zapisie i odczycie ODS',async()=>{
+  const {exportOds,importOds}=await import('../src/sheets/ods');
+  const wb=newWorkbook();
+  textCases.forEach(([f],i)=>{wb.sheets[0].cells[key(i,0)]={f};});
+  const {excelToOdf}=await import('../src/sheets/ods');
+  expect(excelToOdf('TEXTJOIN("-",TRUE,"a","b")')).toContain('COM.MICROSOFT.TEXTJOIN(');
+  expect(excelToOdf('CONCAT("A","B")')).toContain('COM.MICROSOFT.CONCAT(');
+  const data=await exportOds(wb);
+  const back=await importOds(data);
+  const ev=new Evaluator(back);
+  textCases.forEach(([f,expected],i)=>{
+    expect(run(f),f).toBe(expected);
+    expect(back.sheets[0].cells[key(i,0)].f).toBeTruthy();
+    expect(ev.value(0,i,0),f).toBe(expected);
+  });
+});
+it('propaguje błędy zamiast wstawiać kod błędu do wyniku tekstowego',()=>{
+  for(const f of ['LEN(NA())','UPPER(NA())','LEFT(NA(),2)','EXACT(NA(),"")','CONCAT("a",NA())',
+    'TEXTJOIN("-",TRUE,"a",NA())','SUBSTITUTE("abc","a",NA())','REPLACE("abc",1,2,NA())','SEARCH("a",NA())'])
+    expect(run('IFERROR('+f+',"brak")'),f).toBe('brak');
+});
+it('odrzuca niepoprawne pozycje i zbyt duże wyniki tekstowe',()=>{
+  for(const f of ['LEFT("abc",-1)','MID("abc",0,2)','RIGHT("abc",-2)','FIND("a","abc",0)',
+    'SEARCH("","abc",6)','SUBSTITUTE("abc","a","b",0)','REPLACE("abc",0,1,"b")',
+    'REPLACE("abc",1,-1,"b")','CONCAT(REPT("a",32767),"b")','TEXTJOIN("-",TRUE,REPT("a",32766),"b")',
+    'SUBSTITUTE(REPT("a",20000),"a","zz")']) expect(run(f),f).toBe('#ARG!');
+});

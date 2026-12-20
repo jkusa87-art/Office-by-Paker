@@ -365,6 +365,18 @@ export class Evaluator {
     return Array.isArray(v) ? v.flat() : [v];
   }
 
+  private joinText(nodes: Node[], si: number, separator = '', skip = false): Val {
+    let output = '', first = true;
+    for (const node of nodes) for (const value of this.cells(node, si)) {
+      if (isErr(value)) return value;
+      if (skip && (value === null || value === '')) continue;
+      const text = this.str(value);
+      if (output.length + text.length + (first ? 0 : separator.length) > 32767) return new Err('#ARG!');
+      output += (first ? '' : separator) + text;
+      first = false;
+    }
+    return output;
+  }
   private call(name: string, args: Node[], si: number): Val | Val[][] {
     const nums = () => this.flat(args, si, true);
     const firstErr = (xs: (number | Err)[]) => xs.find(isErr) as Err | undefined;
@@ -468,14 +480,26 @@ export class Evaluator {
       case 'PI': return Math.PI;
       case 'TODAY': { const d = new Date(); return Math.floor((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000) + 25569); }
       case 'NOW': return Date.now() / 86400000 + 25569;
-      case 'LEN': return this.str(arg(0)).length;
-      case 'UPPER': return this.str(arg(0)).toUpperCase();
-      case 'LOWER': return this.str(arg(0)).toLowerCase();
-      case 'TRIM': return this.str(arg(0)).trim().replace(/\s+/g, ' ');
-      case 'LEFT': { const k = n(1, 1); return isErr(k) ? k : this.str(arg(0)).slice(0, k); }
-      case 'RIGHT': { const k = n(1, 1); return isErr(k) ? k : k === 0 ? '' : this.str(arg(0)).slice(-k); }
-      case 'MID': { const s = n(1), k = n(2); return isErr(s) ? s : isErr(k) ? k : this.str(arg(0)).substr(s - 1, k); }
-      case 'CONCAT': case 'CONCATENATE': return args.flatMap((a) => this.cells(a, si)).map((v) => (isErr(v) ? v.code : this.str(v))).join('');
+      case 'LEN': case 'UPPER': case 'LOWER': case 'TRIM':
+      case 'LEFT': case 'RIGHT': case 'MID': {
+        if (!args.length || (name === 'MID' && args.length < 3)) return new Err('#ARG!');
+        const value = arg(0);
+        if (isErr(value)) return value;
+        const text = this.str(value);
+        if (name === 'LEN') return text.length;
+        if (name === 'UPPER') return text.toUpperCase();
+        if (name === 'LOWER') return text.toLowerCase();
+        if (name === 'TRIM') return text.replace(/ +/g, ' ').replace(/^ | $/g, '');
+        const start = name === 'MID' ? n(1) : 1, count = n(name === 'MID' ? 2 : 1, 1);
+        if (isErr(start)) return start;
+        if (isErr(count)) return count;
+        if (start < 1 || count < 0) return new Err('#ARG!');
+        const size = Math.trunc(count);
+        if (name === 'RIGHT') return size ? text.slice(-size) : '';
+        const offset = Math.trunc(start) - 1;
+        return text.slice(offset, offset + size);
+      }
+      case 'CONCAT': case 'CONCATENATE': return this.joinText(args, si);
       case 'SUMIF': case 'COUNTIF': case 'AVERAGEIF': {
         const rng = this.cells(args[0], si);
         const condition = arg(1);
@@ -686,16 +710,49 @@ export class Evaluator {
       case 'ISEVEN': case 'ISODD': { const x = n(0); return isErr(x) ? x : (Math.floor(Math.abs(x)) % 2 === 0) === (name === 'ISEVEN'); }
       // ---- tekst
       case 'FIND': case 'SEARCH': {
-        const f = this.str(arg(0)), t = this.str(arg(1)), st = n(2, 1); if (isErr(st)) return st;
-        const i = name === 'FIND' ? t.indexOf(f, st - 1) : t.toLowerCase().indexOf(f.toLowerCase(), st - 1);
-        return i < 0 ? new Err('#ARG!') : i + 1;
+        if (args.length < 2) return new Err('#ARG!');
+        const needle = arg(0), value = arg(1), from = n(2, 1);
+        if (isErr(needle)) return needle;
+        if (isErr(value)) return value;
+        if (isErr(from)) return from;
+        const f = this.str(needle), t = this.str(value), start = Math.trunc(from) - 1;
+        if (start < 0 || start > t.length) return new Err('#ARG!');
+        const index = name === 'FIND' ? t.indexOf(f,start) : t.toLowerCase().indexOf(f.toLowerCase(),start);
+        return index < 0 ? new Err('#ARG!') : index + 1;
       }
-      case 'SUBSTITUTE': {
-        const t = this.str(arg(0)), a = this.str(arg(1)), b = this.str(arg(2)); if (!a) return t;
-        if (args[3]) { const k = n(3); if (isErr(k)) return k; let idx = -1, c = 0; for (;;) { idx = t.indexOf(a, idx + 1); if (idx < 0) return t; if (++c === k) return t.slice(0, idx) + b + t.slice(idx + a.length); } }
-        return t.split(a).join(b);
+      case 'SUBSTITUTE': case 'REPLACE': {
+        if (args.length < (name === 'REPLACE' ? 4 : 3)) return new Err('#ARG!');
+        const value = arg(0);
+        if (isErr(value)) return value;
+        const text = this.str(value);
+        if (name === 'REPLACE') {
+          const start = n(1), count = n(2), replacement = arg(3);
+          if (isErr(start)) return start;
+          if (isErr(count)) return count;
+          if (isErr(replacement)) return replacement;
+          if (start < 1 || count < 0) return new Err('#ARG!');
+          const offset = Math.trunc(start) - 1;
+          return text.slice(0,offset) + this.str(replacement) + text.slice(offset + Math.trunc(count));
+        }
+        const source = arg(1), replacement = arg(2), which = n(3,1);
+        if (isErr(source)) return source;
+        if (isErr(replacement)) return replacement;
+        if (isErr(which)) return which;
+        if (which < 1) return new Err('#ARG!');
+        const a = this.str(source), b = this.str(replacement);
+        if (!a) return text;
+        let offset = 0, output = '', occurrence = 0;
+        for (;;) {
+          const index = text.indexOf(a, offset);
+          if (index < 0) break;
+          const replace = !args[3] || ++occurrence === Math.trunc(which);
+          output += text.slice(offset,index) + (replace ? b : a);
+          if (output.length > 32767) return new Err('#ARG!');
+          offset = index + a.length;
+          if (replace && args[3]) break;
+        }
+        return output.length + text.length - offset > 32767 ? new Err('#ARG!') : output + text.slice(offset);
       }
-      case 'REPLACE': { const t = this.str(arg(0)), s = n(1), k = n(2); return bad(s, k) ?? t.slice(0, (s as number) - 1) + this.str(arg(3)) + t.slice((s as number) - 1 + (k as number)); }
       case 'CLEAN': {
         const value = arg(0);
         return isErr(value) ? value : this.str(value).replace(/[\x00-\x1f]/g, '');
@@ -708,11 +765,20 @@ export class Evaluator {
         if (k < 0 || !Number.isFinite(k) || text.length * Math.trunc(k) > 32767) return new Err('#ARG!');
         return text ? text.repeat(Math.trunc(k)) : '';
       }
-      case 'PROPER': return this.str(arg(0)).toLowerCase().replace(/(^|[^\p{L}\p{N}])(\p{L})/gu, (_, a, b) => a + b.toUpperCase());
-      case 'EXACT': return this.str(arg(0)) === this.str(arg(1));
+      case 'PROPER': case 'EXACT': {
+        if (!args.length || (name === 'EXACT' && !args[1])) return new Err('#ARG!');
+        const value = arg(0);
+        if (isErr(value)) return value;
+        if (name === 'PROPER') return this.str(value).toLowerCase().replace(/(^|[^\p{L}])(\p{L})/gu, (_, a, b) => a + b.toUpperCase());
+        const other = arg(1);
+        return isErr(other) ? other : this.str(value) === this.str(other);
+      }
       case 'TEXTJOIN': {
-        const d = this.str(arg(0)), skip = this.truthy(arg(1));
-        return args.slice(2).flatMap((a) => this.cells(a, si)).filter((v) => !(skip && (v === null || v === ''))).map((v) => (isErr(v) ? v.code : this.str(v))).join(d);
+        if (args.length < 3) return new Err('#ARG!');
+        const separator = arg(0), skip = arg(1);
+        if (isErr(separator)) return separator;
+        if (isErr(skip)) return skip;
+        return this.joinText(args.slice(2),si,this.str(separator),this.truthy(skip));
       }
       case 'BASE': case 'DECIMAL': {
         if (args.length < 2) return new Err('#ARG!');
