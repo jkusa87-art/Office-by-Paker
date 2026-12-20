@@ -15,7 +15,7 @@ import { saveAsTemplate, openTemplates, toggleDictation, signatureDialog, isDict
 import { nextField, fillFieldsDialog } from './formfields';
 import { mdToHtml } from '../ai/core';
 import { mountFindBar } from '../findbar';
-import { mountMobile } from '../mobile';
+import { isPhone, mountMobile } from '../mobile';
 import { compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { mountContextMenu } from './ctxmenu';
 import { mountImageResize } from './imgresize';
@@ -1034,7 +1034,8 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   });
   title.addEventListener('input', () => { dirty = true; clearTimeout(saveTimer); saveTimer = window.setTimeout(persistDraft, 1500); });
   refresh();
-  editor.commands.focus('start');
+  // Na telefonie klawiaturę otwiera dopiero dotknięcie dokumentu.
+  if (!isPhone()) editor.commands.focus('start');
 
   const ai = mountAiPanel(root, {
     app: 'dokumenty',
