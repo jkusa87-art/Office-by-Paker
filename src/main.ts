@@ -1,42 +1,78 @@
 import './style.css';
 import { mountLauncher } from './launcher';
 import { initNativeOpen } from './native';
+import { App } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
+import { exclusive, type LeaveGuard } from './navigation';
 
-const app = document.getElementById('app')!;
+let app = document.getElementById('app')!;
+let currentHash = location.hash || '#/';
+if (!location.hash) history.replaceState(null, '', currentHash);
+let guard: LeaveGuard | undefined;
+let mounting = false;
 
-export interface PendingFile { file: File }
-let pending: File | null = null;
-export const takePending = (): File | null => { const f = pending; pending = null; return f; };
-
-async function route() {
-  // uchwyty obrazu wiszą na <body>, więc nie znikają razem z widokiem dokumentu
-  document.querySelectorAll('.imgbox').forEach((e) => e.remove());
-  const hash = location.hash.replace(/^#\/?/, '');
-  if (hash.startsWith('dokumenty')) {
-    app.innerHTML = '';
-    const { mountWriter } = await import('./writer/writer');
-    await mountWriter(app, takePending());
-  } else if (hash.startsWith('tabele')) {
-    app.innerHTML = '';
-    const { mountSheets } = await import('./sheets/sheetapp');
-    await mountSheets(app, takePending());
-  } else if (hash.startsWith('prezentacje')) {
-    app.innerHTML = '';
-    const { mountSlides } = await import('./slides/slideapp');
-    await mountSlides(app, takePending());
-  } else {
-    app.innerHTML = '';
-    mountLauncher(app, (file, target) => {
-      pending = file;
-      location.hash = `#/${target}`;
-    });
-  }
+async function route(file: File | null = null) {
+  mounting = true;
+  try {
+    guard = undefined;
+    window.dispatchEvent(new Event('paker:leave'));
+    document.querySelectorAll('.imgbox').forEach((e) => e.remove());
+    const next = app.cloneNode(false) as HTMLElement;
+    app.replaceWith(next); app = next;
+    const hash = currentHash.replace(/^#\/?/, '');
+    if (hash.startsWith('dokumenty')) {
+      const { mountWriter } = await import('./writer/writer');
+      guard = await mountWriter(app, file);
+    } else if (hash.startsWith('tabele')) {
+      const { mountSheets } = await import('./sheets/sheetapp');
+      guard = await mountSheets(app, file);
+    } else if (hash.startsWith('prezentacje')) {
+      const { mountSlides } = await import('./slides/slideapp');
+      guard = await mountSlides(app, file);
+    } else {
+      mountLauncher(app, (f, target) => { void navigate('#/' + target, f); });
+    }
+  } finally { mounting = false; }
 }
 
-window.addEventListener('hashchange', route);
-route();
-// pliki przekazane przez system (Otwórz za pomocą / skojarzenie plików)
-void initNativeOpen((file, target) => {
-  pending = file;
-  if (location.hash === `#/${target}`) void route(); else location.hash = `#/${target}`;
+const navigate = exclusive(async (hash: string, file: File | null = null, replace = false) => {
+  if (mounting || (hash === currentHash && !file)) return;
+  if (guard && !(await guard())) return;
+  currentHash = hash;
+  if (replace) history.replaceState(null, '', hash || '#/');
+  else history.pushState(null, '', hash || '#/');
+  await route(file);
 });
+
+window.addEventListener('hashchange', () => {
+  const target = location.hash;
+  if (target === currentHash) return;
+  history.replaceState(null, '', currentHash || '#/');
+  void navigate(target, null, true);
+});
+document.addEventListener('click', (e) => {
+  if (!(e.target instanceof Element) || !e.target.closest('a.home')) return;
+  e.preventDefault();
+  void navigate('#/');
+});
+
+async function start() {
+  if (Capacitor.getPlatform() === 'android') {
+    await App.addListener('backButton', () => {
+      if (mounting) return;
+      const overlay = Array.from(document.querySelectorAll<HTMLElement>('.modal-bg, .m-sheet-bg')).pop();
+      if (overlay) {
+        const cancel = overlay.querySelector<HTMLElement>('[data-action=cancel], [data-x=cancel], [data-t=close]');
+        if (cancel) cancel.click(); else { overlay.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); overlay.click(); }
+        return;
+      }
+      if (document.querySelector('.show')) { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return; }
+      if (document.fullscreenElement) { void document.exitFullscreen(); return; }
+      if (guard) void navigate('#/', null, true);
+      else void App.exitApp();
+    });
+  }
+  await route();
+  await initNativeOpen((file, target) => { void navigate('#/' + target, file); });
+}
+void start();

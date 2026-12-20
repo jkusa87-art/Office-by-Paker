@@ -20,6 +20,8 @@ for perm in ('RECORD_AUDIO', 'MODIFY_AUDIO_SETTINGS'):
 for perm in ('READ_EXTERNAL_STORAGE', 'WRITE_EXTERNAL_STORAGE'):
     if f'android.permission.{perm}' not in s:
         s = s.replace('</manifest>', f'    <uses-permission android:name="android.permission.{perm}" android:maxSdkVersion="29" />\n</manifest>')
+if 'enableOnBackInvokedCallback' not in s:
+    s = s.replace('<application', '<application\n        android:enableOnBackInvokedCallback="true"', 1)
 if 'requestLegacyExternalStorage' not in s:
     s = s.replace('<application', '<application\n        android:requestLegacyExternalStorage="true"', 1)
 i = s.index('</activity>')
