@@ -38,8 +38,8 @@ function setup(job: PrintJob, forPdf: boolean): () => void {
   const st = document.createElement('style'); st.id = 'print-style';
   st.textContent = `@page { ${css} } @media print { body > *:not(#print-root):not(#print-style) { display:none !important; } #print-root { display:block !important; } html,body { height:auto !important; overflow:visible !important; background:#fff !important; } }`;
   document.head.appendChild(st); document.body.appendChild(root);
-  const clean = () => { root.remove(); st.remove(); window.removeEventListener('hashchange', clean); if (current === clean) current = null; };
-  window.addEventListener('hashchange', clean);
+  const clean = () => { root.remove(); st.remove(); window.removeEventListener('paker:leave', clean); if (current === clean) current = null; };
+  window.addEventListener('paker:leave', clean);
   return (current = clean);
 }
 
@@ -124,8 +124,8 @@ async function printDialog(job: PrintJob) {
   const count = bg.querySelector<HTMLElement>('.pd-count')!, box = bg.querySelector<HTMLElement>('.pd-pages')!;
   let pages = 0;
   let done = setup(job, false);
-  const close = () => { done(); bg.remove(); window.removeEventListener('hashchange', close); };
-  window.addEventListener('hashchange', close);
+  const close = () => { done(); bg.remove(); window.removeEventListener('paker:leave', close); };
+  window.addEventListener('paker:leave', close);
   const say = (t: string) => { count.textContent = t; };
   const preview = async () => {
     try {

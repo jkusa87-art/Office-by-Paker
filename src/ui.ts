@@ -51,27 +51,30 @@ export async function shareNative(name: string, blob: Blob) {
 }
 
 /** Zapis pliku: w przeglądarce/Electronie pobieranie, w aplikacji na Androidzie – do folderu Documents/Office by Paker w telefonie. */
-export function download(name: string, data: BlobPart, mime: string) {
+export async function download(name: string, data: BlobPart, mime: string): Promise<boolean> {
   const blob = new Blob([data], { type: mime });
-  if (sink) { sink({ name, blob }); return; }
-  if (isNative()) { void nativeSave(name, blob); return; }
+  if (sink) { sink({ name, blob }); return true; }
+  if (isNative()) return nativeSave(name, blob);
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return true;
 }
 
-async function nativeSave(name: string, blob: Blob) {
+async function nativeSave(name: string, blob: Blob): Promise<boolean> {
   const { Filesystem, Directory } = await import('@capacitor/filesystem');
   const b64 = (await readAsDataUrl(blob)).split(',')[1] ?? '';
   const share = () => void shareNative(name, blob);
   try {
     await Filesystem.writeFile({ path: `Office by Paker/${name}`, data: b64, directory: Directory.Documents, recursive: true });
     savedBar(`Zapisano w telefonie: Documents/Office by Paker/${name}`, share);
+    return true;
   } catch {
     savedBar('Nie udało się zapisać w folderze Documents. Zapisz przez „Udostępnij”.', share);
     share();
+    return false;
   }
 }
 
