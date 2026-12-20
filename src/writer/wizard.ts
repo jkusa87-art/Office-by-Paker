@@ -19,19 +19,21 @@ const contracts: Record<string, [string, string]> = {
 function contractDetails(c: WizCtx, type: string, pair: [string, string]) {
   const car = type === 'umowa-auto';
   const [name, ...address] = c.from ?? [];
-  const row = (a: string, b: string) => '<tr>' + [a, b].map(value => '<td><p>' + esc(value) + '</p></td>').join('') + '</tr>';
+  const [otherName, ...otherAddress] = (c.to || '').split(';').map(part => part.trim());
+  const row = (a: string, b: string) => '<tr>' + [a, b].map(value =>
+    '<td><p>' + value.split('\n').map(esc).join('<br>') + '</p></td>').join('') + '</tr>';
   const header = (a: string, b: string) => '<tr>' + [a, b].map(label => '<th><p><strong>' + esc(label) + '</strong></p></th>').join('') + '</tr>';
   const nameLabel = car ? 'imię i nazwisko' : 'imię i nazwisko lub nazwa';
   const identifier = type === 'umowa-zlecenie' ? 'NIP lub PESEL' : 'PESEL';
-  const parties = header(...pair) + row(name || f(nameLabel), c.to || f(nameLabel))
-    + row(address.join(', ') || f('adres'), f('adres'))
+  const parties = header(...pair) + row(name || f(nameLabel), otherName || f(nameLabel))
+    + row(address.join('\n') || f('adres'), otherAddress.filter(Boolean).join('\n') || f('adres'))
     + row(identifier + ': ' + f(identifier), 'PESEL: ' + f('PESEL'))
     + (car ? row('Dowód: ' + f('seria i numer'), 'Dowód: ' + f('seria i numer')) : '');
-  const vehicle = car ? '<p><strong>Dane pojazdu</strong></p><table>'
+  const vehicle = car ? '<p data-keep-next="1"><strong>Dane pojazdu</strong></p><table>'
     + row('Marka i model', f('marka') + ' ' + f('model'))
     + row('Rok produkcji', f('rok')) + row('Numer rejestracyjny', f('numer rejestracyjny'))
     + row('VIN', f('VIN')) + row('Przebieg', f('przebieg w km') + ' km') + '</table>' : '';
-  return '<p>Data zawarcia umowy: ' + esc(c.date) + ' · Miejscowość: ' + esc(c.place || f('miejscowość'))
+  return '<p data-keep-next="1">Data zawarcia umowy: ' + esc(c.date) + ' · Miejscowość: ' + esc(c.place || f('miejscowość'))
     + '</p><table>' + parties + '</table>' + vehicle;
 }
 
@@ -228,6 +230,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     const el = g<HTMLInputElement & HTMLTextAreaElement>(id);
     const marks: Record<string, string> = { przecinek: ', ' };
     if (el.tagName === 'TEXTAREA') Object.assign(marks, { 'nowa linia': '\n', 'nowy akapit': '\n' });
+    if (id === 'w-to' && roles()) Object.assign(marks, { 'nowa linia': '; ', 'nowy akapit': '; ' });
     if (id === 'w-topic') Object.assign(marks, { kropka: '. ', 'znak zapytania': '? ', wykrzyknik: '! ', dwukropek: ': ' });
     t = t.replace(/(^|\s)(przecinek|nowa linia|nowy akapit|kropka|znak zapytania|wykrzyknik|dwukropek)(?=\s|$)/gi,
       (match, _, word: string) => marks[word.toLowerCase()] ?? match).replace(/ +\n *|\n +/g, '\n').replace(/ {2,}/g, ' ').trim();
@@ -309,7 +312,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
         let command = '', correction = '';
         let paused = false;
         const pair = roles();
-        const question = pair && it?.id === 'w-to' ? pair[1] + '. Podaj dane drugiej strony umowy i powiedz dalej.'
+        const question = pair && it?.id === 'w-to' ? pair[1] + '. Podaj imię i nazwisko lub nazwę. Przed adresem powiedz nowa linia. Na końcu powiedz dalej.'
           : pair && it?.id === 'w-from' ? pair[0] + '. Podaj imię i nazwisko lub nazwę. Powiedz nowa linia, podaj adres i powiedz dalej.'
           : it ? it.q : 'Powiedz utwórz z szablonu, utwórz z szablonu i wypełnij pola, generuj z AI, popraw i nazwę pola lub zatrzymaj, aby sprawdzić dane.';
         const review = !it && pair ? bg.querySelector('.wiz-sum')!.textContent + '. Sprawdź dane. Możesz powiedzieć popraw adresata, nadawcę lub miejscowość. ' : '';
