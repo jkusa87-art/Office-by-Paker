@@ -166,17 +166,22 @@ export const stopSpeaking = () => { try { speechSynthesis.cancel(); } catch { /*
 
 export const norm = (t: string) => t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ł/g, 'l').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
 const MONTHS = ['stycznia', 'lutego', 'marca', 'kwietnia', 'maja', 'czerwca', 'lipca', 'sierpnia', 'wrzesnia', 'pazdziernika', 'listopada', 'grudnia'];
+const monthNames = 'styczen luty marzec kwiecien maj czerwiec lipiec sierpien wrzesien pazdziernik listopad grudzien'.split(' ');
+const cardinalUnits = 'zero jeden dwa trzy cztery piec szesc siedem osiem dziewiec dziesiec jedenascie dwanascie trzynascie czternascie pietnascie szesnascie siedemnascie osiemnascie dziewietnascie'.split(' ');
+const cardinalTens = 'dwadziescia trzydziesci czterdziesci piecdziesiat szescdziesiat siedemdziesiat osiemdziesiat dziewiecdziesiat'.split(' ');
 const ordinalUnits = 'zero pierwszy drugi trzeci czwarty piaty szosty siodmy osmy dziewiaty dziesiaty jedenasty dwunasty trzynasty czternasty pietnasty szesnasty siedemnasty osiemnasty dziewietnasty'.split(' ');
 const ordinalTens = 'dwudziesty trzydziesty czterdziesty piecdziesiaty szescdziesiaty siedemdziesiaty osiemdziesiaty dziewiecdziesiaty'.split(' ');
 
-function ordinal(words: string[]): number | null {
+function spokenNumber(words: string[]): number | null {
   if (words.length < 1 || words.length > 2) return null;
-  const [first, second] = words.map(word => word.replace(/^(drug|trzec)iego$/, '$1i').replace(/ego$/, 'y'));
-  const unit = ordinalUnits.indexOf(first);
+  const cardinal = cardinalUnits.includes(words[0]) || cardinalTens.includes(words[0]);
+  const units = cardinal ? cardinalUnits : ordinalUnits;
+  const [first, second] = cardinal ? words : words.map(word => word.replace(/^(drug|trzec)iego$/, '$1i').replace(/ego$/, 'y'));
+  const unit = units.indexOf(first);
   if (unit > 0 && !second) return unit;
-  const tens = ordinalTens.indexOf(first);
+  const tens = (cardinal ? cardinalTens : ordinalTens).indexOf(first);
   if (tens < 0) return null;
-  const last = second ? ordinalUnits.indexOf(second) : 0;
+  const last = second ? units.indexOf(second) : 0;
   if (last < 0 || last > 9 || (second && !last)) return null;
   return (tens + 2) * 10 + last;
 }
@@ -188,7 +193,7 @@ export function parseSpokenDate(t: string, now = new Date()): string | null {
   n = n.replace(/^(\d{4}) (\d{1,2}) (\d{1,2})$/, '$3 $2 $1');
   const spokenYear = / (?:dwa tysiace (.+)|dwutysieczn(?:y|ego))$/.exec(n);
   if (spokenYear) {
-    const suffix = spokenYear[1] ? ordinal(spokenYear[1].split(' ')) : 0;
+    const suffix = spokenYear[1] ? spokenNumber(spokenYear[1].split(' ')) : 0;
     if (suffix === null) return null;
     n = n.slice(0, spokenYear.index) + ' ' + (2000 + suffix);
   }
@@ -201,9 +206,9 @@ export function parseSpokenDate(t: string, now = new Date()): string | null {
   const parts = n.split(' ');
   const year = /^\d{4}$/.test(parts[parts.length - 1]) ? Number(parts.pop()) : undefined;
   const month = parts.pop() ?? '';
-  const m = /^\d{1,2}$/.test(month) ? Number(month) : MONTHS.indexOf(month) + 1;
+  const m = /^\d{1,2}$/.test(month) ? Number(month) : Math.max(MONTHS.indexOf(month), monthNames.indexOf(month)) + 1;
   if (!m || m > 12 || !parts.length) return null;
-  const d = parts.length === 1 && /^\d{1,2}$/.test(parts[0]) ? Number(parts[0]) : ordinal(parts);
+  const d = parts.length === 1 && /^\d{1,2}$/.test(parts[0]) ? Number(parts[0]) : spokenNumber(parts);
   if (!d) return null;
   let y = year ?? now.getFullYear();
   if (year === undefined && (m < now.getMonth() + 1 || (m === now.getMonth() + 1 && d < now.getDate()))) y++;
