@@ -410,33 +410,61 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   }
 
   async function table(tbl: Element): Promise<string> {
-    const grid: number[] = [];
-    for (const column of kids(tbl).filter(c => is(c, NS_TABLE, 'table-column'))) {
-      const count = Math.min(16384 - grid.length, Number(column.getAttributeNS(NS_TABLE, 'number-columns-repeated')) || 1);
-      const width = columnStyles.get(column.getAttributeNS(NS_TABLE, 'style-name') ?? '') ?? 0;
-      for (let i = 0; i < count; i++) grid.push(width);
+    const grid: number[] = [], defaults: string[] = [];
+    const count = (el: Element, attr: string, limit: number) => {
+      const n = Number(el.getAttributeNS(NS_TABLE, attr) ?? 1);
+      if (limit < 1 || n > limit) throw new Error('Zbyt duża tabela ODT. Podziel ją na mniejsze części.');
+      return Number.isInteger(n) && n > 0 ? n : 1;
+    };
+    function columns(parent: Element) {
+      for (const column of kids(parent)) {
+        if (column.namespaceURI !== NS_TABLE) continue;
+        if (['table-columns','table-header-columns','table-column-group'].includes(column.localName)) {
+          columns(column); continue;
+        }
+        if (column.localName !== 'table-column') continue;
+        const copies = count(column, 'number-columns-repeated', 16384 - grid.length);
+        const width = columnStyles.get(column.getAttributeNS(NS_TABLE, 'style-name') ?? '') ?? 0;
+        const style = column.getAttributeNS(NS_TABLE,'default-cell-style-name') ?? '';
+        for (let i = 0; i < copies; i++) { grid.push(width); defaults.push(style); }
+      }
     }
+    columns(tbl);
+    let remaining = 100000, rowsLeft = 100000, bytesLeft = 32 * 1024 * 1024;
     let rowsHtml = '';
     const rowsOf = async (container: Element, header: boolean): Promise<string> => {
       let h = '';
       for (const c of kids(container)) {
         if (is(c, NS_TABLE, 'table-row')) {
-          const reps = Math.min(parseInt(c.getAttributeNS(NS_TABLE, 'number-rows-repeated') ?? '1', 10) || 1, 50);
+          const reps = count(c, 'number-rows-repeated', rowsLeft);
+          rowsLeft -= reps;
+          const rowStyle = c.getAttributeNS(NS_TABLE, 'default-cell-style-name');
           let rowH = '<tr>';
           let col = 0;
           for (const cell of kids(c)) {
             if (is(cell, NS_TABLE, 'covered-table-cell')) col += Number(cell.getAttributeNS(NS_TABLE, 'number-columns-repeated')) || 1;
             if (!is(cell, NS_TABLE, 'table-cell')) continue;
-            const cs = parseInt(cell.getAttributeNS(NS_TABLE, 'number-columns-spanned') ?? '1', 10) || 1;
-            const rs = parseInt(cell.getAttributeNS(NS_TABLE, 'number-rows-spanned') ?? '1', 10) || 1;
-            const rep = Math.min(parseInt(cell.getAttributeNS(NS_TABLE, 'number-columns-repeated') ?? '1', 10) || 1, 30);
+            const cs = count(cell, 'number-columns-spanned', 16384);
+            const rs = count(cell, 'number-rows-spanned', 100000);
+            const rep = count(cell, 'number-columns-repeated', Math.min(16384, Math.floor(remaining / reps)));
+            remaining -= reps * rep;
             let inner = await blocks(cell);
-            if (!inner) inner = '<p></p>';
+            if (!inner) {
+              const office = 'urn:oasis:names:tc:opendocument:xmlns:office:1.0';
+              const value = ['string-value','value','date-value','time-value','boolean-value']
+                .map(attr => cell.getAttributeNS(office, attr)).find(v => v !== null);
+              inner = '<p>' + esc(value ?? '') + '</p>';
+            }
             const tag = header ? 'th' : 'td';
-            const csn = cell.getAttributeNS(NS_TABLE, 'style-name') ?? '';
-            const cst = csn === 'CellD' || csn === 'CellH' ? undefined : cellStyles.get(csn);
-            const attrs = (cs > 1 ? ` colspan="${cs}"` : '') + (rs > 1 ? ` rowspan="${rs}"` : '') + (cst?.bg && !(header && cst.bg === '#eeeeee') ? ` data-bg="${cst.bg}"` : '') + (cst?.bd ? ' data-bd="none"' : '');
-            for (let i = 0; i < rep; i++) rowH += `<${tag}${attrs}${widthAttr(grid, col++, cs)}>${inner}</${tag}>`;
+            for (let i = 0; i < rep; i++) {
+              const csn = cell.getAttributeNS(NS_TABLE, 'style-name') || rowStyle || defaults[col] || '';
+              const cst = csn === 'CellD' || csn === 'CellH' ? undefined : cellStyles.get(csn);
+              const attrs = (cs > 1 ? ` colspan="${cs}"` : '') + (rs > 1 ? ` rowspan="${rs}"` : '') + (cst?.bg && !(header && cst.bg === '#eeeeee') ? ` data-bg="${cst.bg}"` : '') + (cst?.bd ? ' data-bd="none"' : '');
+              const html = `<${tag}${attrs}${widthAttr(grid, col++, cs)}>${inner}</${tag}>`;
+              bytesLeft -= html.length * reps;
+              if (bytesLeft < 0) throw new Error('Zbyt duża zawartość tabeli ODT.');
+              rowH += html;
+            }
           }
           rowH += '</tr>';
           for (let i = 0; i < reps; i++) h += rowH;
