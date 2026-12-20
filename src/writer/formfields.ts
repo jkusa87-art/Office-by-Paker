@@ -196,8 +196,18 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
   const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const rows = hits.map((h, i) => {
     const label = doc.textBetween(h.from, h.to).replace(/^\[wpisz:?\s*/i, '').replace(/\]$/, '') || 'wartość';
-    const ctx = doc.textBetween(Math.max(0, h.from - 28), h.from, ' ', ' ').trim();
-    return `<label>${esc(label)}<small>${ctx ? '…' + esc(ctx) : ''}</small><input data-i="${i}" placeholder="${esc(label)}"></label>`;
+    const pos = doc.resolve(h.from);
+    let heading = '';
+    for (let depth = pos.depth; depth > 0; depth--) {
+      if (pos.node(depth).type.name !== 'tableRow') continue;
+      const column = pos.index(depth);
+      const header = pos.node(depth - 1).firstChild?.maybeChild(column);
+      if (header?.type.name === 'tableHeader') heading = header.textContent.trim();
+      break;
+    }
+    const prompt = heading ? heading + ' — ' + label : label;
+    const ctx = heading ? '' : doc.textBetween(Math.max(0, h.from - 28), h.from, ' ', ' ').trim();
+    return `<label>${esc(prompt)}<small>${ctx ? '…' + esc(ctx) : ''}</small><input data-i="${i}" data-prompt="${esc(prompt)}" placeholder="${esc(label)}"></label>`;
   }).join('');
   bg.innerHTML = `<form class="modal wide fillfields"><h3>Wypełnij pola (${hits.length})</h3><div class="ff-list">${rows}</div><p class="wiz-note">Pole zostawione puste pozostanie w dokumencie do późniejszego uzupełnienia.</p><div class="row"><button type="button" class="btn" data-x="cancel">Anuluj</button><span class="spacer"></span><button class="btn primary">Wstaw do dokumentu</button></div></form>`;
   root.appendChild(bg);
@@ -207,7 +217,7 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
   note.textContent = hint;
   let index = 0, session = 0, listening = false, correcting = false;
   const describeField = (field: HTMLInputElement, n: number) =>
-    'Pole ' + (n + 1) + '. ' + field.placeholder + '. ' + (field.value.trim() || 'Puste.');
+    'Pole ' + (n + 1) + '. ' + (field.dataset.prompt || field.placeholder) + '. ' + (field.value.trim() || 'Puste.');
   const summary = 'Powiedz odczytaj pola, popraw pole numer dwa, wyczyść pole numer dwa, wstecz, wstaw pola albo zatrzymaj.';
   const drafts = new Map<number, string[]>();
   function stop() {
@@ -232,7 +242,7 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
         const draft = drafts.get(index) ?? [];
         drafts.set(index, draft);
         const prompt = input
-          ? 'Pole ' + (index + 1) + ' z ' + inputs.length + '. ' + input.placeholder + '. Powiedz wartość i dalej lub pomiń.'
+          ? 'Pole ' + (index + 1) + ' z ' + inputs.length + '. ' + (input.dataset.prompt || input.placeholder) + '. Powiedz wartość i dalej lub pomiń.'
           : summary;
         let cmd = '', raw = '';
         const parts = await askUntilNext(prompt, {

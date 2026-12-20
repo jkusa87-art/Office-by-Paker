@@ -5,13 +5,13 @@ import { openWizard } from '../src/writer/wizard';
 import { parseSpokenDate } from '../src/speech';
 
 let editor: Editor;
-function start(words: string[], content = '<p></p>') {
+function start(words: string[], content = '<p></p>', confidence: number[] = []) {
   vi.stubGlobal('SpeechRecognition', class {
     onresult!: (e: unknown) => void;
     onend!: () => void;
     start() {
       queueMicrotask(() => {
-        this.onresult({ results: [[{ transcript: words.shift() ?? '' }]] });
+        this.onresult({ results: [[{ transcript: words.shift() ?? '', confidence: confidence.shift() }]] });
         this.onend();
       });
     }
@@ -226,4 +226,30 @@ it.each([
   expect(text).toContain(first);
   expect(text).toContain(second);
   expect(text).not.toContain('adres adresata');
+});
+
+it('odrzuca niepewne dane i nie wykonuje niepewnego polecenia utworzenia', async () => {
+  const words = ['list dalej', 'Błędny adresat dalej', 'Anna Nowak dalej', ...Array(6).fill('dalej'), 'utwórz z szablonu', 'zatrzymaj'];
+  start(words, '<p></p>', [0.98, 0.21, 0.95, ...Array(6).fill(0), 0.33, 0.98]);
+  await vi.waitFor(() => expect(words).toHaveLength(0));
+  expect(editor.isEmpty).toBe(true);
+  expect(document.querySelector<HTMLInputElement>('#w-to')?.value).toBe('Anna Nowak');
+});
+
+it('rozdziela dane stron, pojazdu i podpisów po poprawieniu błędnej transkrypcji', async () => {
+  start(['umowa sprzedaży samochodu dalej', 'To wszystkie te naprawdę dalej', 'Jan Nowak dalej',
+    'formalny dalej', 'Włóż to, by.. dalej', 'Kielce dalej', '15 grudnia 2026 dalej',
+    'Anna Lis nowa linia Rynek 1 dalej', 'pomiń', 'pomiń', 'utwórz z szablonu']);
+  await vi.waitFor(() => expect(document.querySelector('.fillfields')).toBeTruthy());
+  const host = document.createElement('div');
+  host.innerHTML = editor.getHTML();
+  const tables = host.querySelectorAll('table');
+  expect(tables).toHaveLength(3);
+  expect(tables[0].rows[1].cells[0].textContent).toBe('Anna Lis');
+  expect(tables[0].rows[1].cells[1].textContent).toBe('Jan Nowak');
+  expect(tables[1].rows[3].cells[0].textContent).toBe('VIN');
+  expect(tables[2].rows[0].cells).toHaveLength(2);
+  expect(editor.getText()).not.toMatch(/Włóż to|To wszystkie/);
+  const fields = document.querySelectorAll<HTMLInputElement>('.fillfields input[placeholder=PESEL]');
+  expect(Array.from(fields, input => input.dataset.prompt)).toEqual(['Sprzedający — PESEL', 'Kupujący — PESEL']);
 });

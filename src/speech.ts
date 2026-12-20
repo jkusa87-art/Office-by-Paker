@@ -13,11 +13,11 @@ export function stopListening() { try { active?.abort(); } catch { /* nic */ } a
 let useRec = false;
 
 /** Nasłuchuje jednej wypowiedzi i zwraca rozpoznany tekst ('' gdy nic nie powiedziano). Rzuca błąd z czytelnym komunikatem. */
-export async function listen(lang = 'pl-PL'): Promise<string> {
+export async function listen(lang = 'pl-PL', uncertain?: () => void): Promise<string> {
   // W aplikacji desktopowej (Electron) rozpoznawanie przeglądarki nie działa, więc od razu nagrywamy.
   if (canRec() && (useRec || !Ctor() || !!(window as any).paker)) return listenRec();
   if (!Ctor()) throw new Error('Ta przeglądarka nie obsługuje rozpoznawania mowy. Użyj Chrome lub Edge albo wpisz tekst ręcznie.');
-  try { return await listenNative(lang); }
+  try { return await listenNative(lang, uncertain); }
   catch (e) {
     const code = (e as Error & { code?: string }).code;
     if (code && /network|service-not-allowed/.test(code) && canRec()) { useRec = true; return listenRec(); }
@@ -25,18 +25,24 @@ export async function listen(lang = 'pl-PL'): Promise<string> {
   }
 }
 
-function listenNative(lang: string): Promise<string> {
+function listenNative(lang: string, uncertain?: () => void): Promise<string> {
   const C = Ctor()!;
   stopListening();
   return new Promise((resolve, reject) => {
     const r = new C(); active = r; r.lang = lang; r.interimResults = false; r.maxAlternatives = 1; r.continuous = false;
     let got = '', fail: Error | null = null;
-    r.onresult = (e) => { got = Array.from(e.results as ArrayLike<any>).map((x) => x[0]?.transcript ?? '').join(' ').trim(); };
+    let lowConfidence = false;
+    r.onresult = e => {
+      const results = Array.from(e.results as ArrayLike<any>);
+      // Some engines report zero when confidence is unavailable.
+      lowConfidence = results.some(x => x[0]?.confidence > 0 && x[0].confidence < 0.55);
+      got = results.map(x => x[0]?.transcript ?? '').join(' ').trim();
+    };
     r.onerror = (e) => {
       const m: Record<string, string> = { 'not-allowed': 'Brak zgody na mikrofon. Zezwól na dostęp do mikrofonu w ustawieniach przeglądarki.', 'service-not-allowed': 'Rozpoznawanie mowy jest zablokowane w tej przeglądarce.', network: 'Rozpoznawanie mowy wymaga połączenia z internetem.', 'audio-capture': 'Nie znaleziono mikrofonu.' };
       if (e.error !== 'no-speech' && e.error !== 'aborted') { fail = new Error(m[e.error] ?? `Błąd rozpoznawania mowy: ${e.error}`); (fail as Error & { code?: string }).code = e.error; }
     };
-    r.onend = () => { if (active !== r) return resolve(''); active = null; fail ? reject(fail) : resolve(got); };
+    r.onend = () => { if (active !== r) return resolve(''); active = null; if (!fail && uncertain && lowConfidence) { uncertain(); resolve(''); return; } fail ? reject(fail) : resolve(got); };
     try { r.start(); } catch (e) { reject(e as Error); }
   });
 }
@@ -69,7 +75,7 @@ async function listenRec(): Promise<string> {
     mr = new MediaRecorder(stream); mr.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
     const done = new Promise<void>((r) => { mr.onstop = () => r(); });
     mr.start(); status('🎤 Mów… (nagrywam)');
-    const t0 = Date.now(); let lastVoice = Date.now(); let floor = Infinity;
+    const t0 = Date.now(); let lastVoice = Date.now(); let floor = Infinity, peak = -Infinity;
     await new Promise<void>((res) => {
       recStop = res;
       const tick = () => {
@@ -78,10 +84,15 @@ async function listenRec(): Promise<string> {
         // Poziom tła to najcichszy dotąd fragment; limit progu sprawia, że słychać też kogoś, kto mówi od pierwszej chwili.
         if (rms > 0) floor = Math.min(floor, rms);
         const thr = Math.min(0.03, Math.max(0.008, (floor === Infinity ? 0 : floor) * 2.5));
-        if (rms > thr) { heard = true; lastVoice = Date.now(); }
+        if (rms > thr) {
+          const now = Date.now();
+          // Ignore isolated clicks, but retain the start of the utterance in the recording.
+          if (heard || now - peak <= 240) { heard = true; lastVoice = now; }
+          peak = now;
+        }
         const el = Date.now() - t0;
-        if ((heard && Date.now() - lastVoice > 1300) || (!heard && el > 9000) || el > 30000) return res();
-        setTimeout(tick, 80);
+        if ((heard && Date.now() - lastVoice > 1550) || (!heard && el > 9000) || el > 30000) return res();
+        setTimeout(tick, 40);
       };
       tick();
     });
@@ -235,7 +246,17 @@ export async function collectAnswer(hear: () => Promise<string>, o: { alive: () 
 export async function askUntilNext(q: string, o: { alive: () => boolean; status: (t: string) => void; words?: string; interrupt?: (said: string) => boolean; draft?: string[]; onSilence?: () => void }): Promise<string[]> {
   o.status('🔊 ' + q); await speak(q); if (!o.alive()) return [];
   o.status(`🎤 Słucham… ${q} (${NEXT_HINT})`);
-  return collectAnswer(() => listen(), {
+  return collectAnswer(async () => {
+    let retry = false;
+    const text = await listen('pl-PL', () => { retry = true; });
+    if (retry && o.alive()) {
+      const message = 'Nie mam pewności, czy dobrze słyszę. Powtórz ostatni fragment.';
+      o.status(message);
+      await speak(message);
+      if (o.alive()) o.status('🎤 ' + q);
+    }
+    return text;
+  }, {
     alive: o.alive, words: o.words, interrupt: o.interrupt, draft: o.draft, onSilence: o.onSilence,
     heard: (all) => o.status(all ? `Mam: „${all}” (${NEXT_HINT})` : `🎤 Słucham… ${q}`),
     remind: (has) => speak(has ? 'Powiedz: dalej, aby przejść do następnego pytania.' : 'Powiedz odpowiedź i słowo dalej, albo samo dalej, aby pominąć.'),
