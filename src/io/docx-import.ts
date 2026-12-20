@@ -60,7 +60,7 @@ interface StyleDef {
 interface LevelDef { fmt: string; text?: string }
 
 /** Surowe wartości w:spacing i w:ind (twipy), łączone po kolei: domyślne → style → akapit. */
-interface RawPara extends Flow { before?: number; after?: number; line?: number; lineRule?: string; left?: number; right?: number; first?: number }
+interface RawPara extends Flow { breakBefore?: boolean; before?: number; after?: number; line?: number; lineRule?: string; left?: number; right?: number; first?: number }
 
 function rawPara(pPr: Element | null): RawPara {
   const r: RawPara = {};
@@ -70,6 +70,7 @@ function rawPara(pPr: Element | null): RawPara {
   };
   const sp = kid(pPr, 'spacing'), ind = kid(pPr, 'ind');
   const set = <K extends keyof RawPara>(k: K, v: RawPara[K] | undefined) => { if (v !== undefined) r[k] = v; };
+  set('breakBefore', onOff(kid(pPr, 'pageBreakBefore')));
   set('keepNext', onOff(kid(pPr, 'keepNext')));
   set('keepLines', onOff(kid(pPr, 'keepLines')));
   set('before', num(sp, 'before')); set('after', num(sp, 'after')); set('line', num(sp, 'line'));
@@ -448,7 +449,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     for (const s of [...ch].reverse()) base = { ...base, ...s.rpr };
     const align = jc === 'center' ? 'center' : jc === 'right' || jc === 'end' ? 'right' : jc === 'both' || jc === 'distribute' ? 'justify' : null;
     return {
-      heading: Math.min(heading, 6), pstyle, align, base, quote: quoteStyle, fmt,
+      breakBefore:raw.breakBefore, heading: Math.min(heading, 6), pstyle, align, base, quote: quoteStyle, fmt,
       numId: numId && numId !== '0' ? numId : null, ilvl: parseInt(ilvl ?? '0', 10) || 0,
     };
   }
@@ -497,8 +498,10 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         const info = paraInfo(el);
         let inner = await parHtml(el, info.base, info.heading || (info.pstyle ? 1 : 0));
         const ps = info.pstyle ? ` data-pstyle="${info.pstyle}"` : '';
-        const before = onOff(kid(kid(el, 'pPr'), 'pageBreakBefore')) === true;
-        if (before) inner = PB + inner;
+        if (info.breakBefore && container.localName !== 'tc') {
+          if (info.numId) { closeAll(); out += '<div data-page-break></div>'; }
+          else if (!inner.startsWith(PB)) inner = PB + inner;
+        }
         if (titleSect && titleSect.parentElement === kid(el, 'pPr')) {
           closeAll();
           if (inner) {
@@ -550,7 +553,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         closeAll();
         const sc = kid(el, 'sdtContent');
         if (sc) out += await blocks(sc);
-      } else if (name === 'sdtContent' || name === 'ins' || name === 'customXml') {
+      } else if (name === 'sdtContent' || name === 'ins' || name === 'moveTo' || name === 'customXml') {
         closeAll();
         out += await blocks(el);
       }
@@ -560,30 +563,63 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   }
 
   async function tableHtml(tbl: Element): Promise<string> {
-    interface Cell { el: Element; col: number; span: number; rowspan: number; header: boolean }
+    interface Cell { el: Element | null; col: number; span: number; rowspan: number; header: boolean }
     const grid = kids(kid(tbl, 'tblGrid') ?? tbl, 'gridCol').map(el => Number(wattr(el, 'w')) / 15);
     const rows: Cell[][] = [];
-    const open = new Map<number, Cell>(); // kolumna -> komórka rozpoczynająca scalanie w pionie
-    for (const tr of kids(tbl, 'tr')) {
-      const header = onOff(kid(kid(tr, 'trPr'), 'tblHeader')) === true;
+    const structural = (parent: Element, target: string): Element[] => {
+      const result: Element[] = [];
+      for (const child of kids(parent)) {
+        if (child.namespaceURI !== W) continue;
+        if (child.localName === target) result.push(child);
+        else if (['sdt','sdtContent','customXml','ins','moveTo'].includes(child.localName))
+          result.push(...structural(child,target));
+      }
+      return result;
+    };
+    const count = (el: Element | null, fallback: number) => {
+      const n = Number(wattr(el,'val'));
+      return Number.isInteger(n) && n > 0 && n <= 16384 ? n : fallback;
+    };
+    let open = new Map<number, Cell>();
+    for (const tr of structural(tbl,'tr')) {
+      const props = kid(tr,'trPr');
+      if (kid(props,'del') || kid(props,'moveFrom')) continue;
+      const header = onOff(kid(props, 'tblHeader')) === true;
       const row: Cell[] = [];
+      const next = new Map<number, Cell>();
       let col = 0;
-      for (const tc of kids(tr, 'tc')) {
-        const tcPr = kid(tc, 'tcPr');
-        const span = parseInt(wattr(kid(tcPr, 'gridSpan'), 'val') ?? '1', 10) || 1;
-        const vm = kid(tcPr, 'vMerge');
-        const vmVal = vm ? wattr(vm, 'val') : null;
-        if (vm && vmVal !== 'restart') {
-          const start = open.get(col);
-          if (start) start.rowspan++;
+      const gap = (span: number) => {
+        if (!span) return;
+        row.push({el:null,col,span,rowspan:1,header});
+        col += span;
+      };
+      gap(count(kid(props,'gridBefore'),0));
+      for (const tc of structural(tr,'tc')) {
+        const tcPr = kid(tc,'tcPr');
+        if (kid(tcPr,'cellDel')) continue;
+        const span = count(kid(tcPr,'gridSpan'),1);
+        const width = kid(tcPr,'tcW');
+        const twips = Number(wattr(width,'w'));
+        if (span === 1 && !grid[col] && wattr(width,'type') === 'dxa' && twips > 0 && Number.isFinite(twips))
+        {
+          while (grid.length <= col) grid.push(0);
+          grid[col] = twips / 15;
+        }
+        const vm = kid(tcPr,'vMerge');
+        const start = open.get(col);
+        if (vm && wattr(vm,'val') !== 'restart' && start?.span === span) {
+          start.rowspan++;
+          next.set(col,start);
         } else {
-          const cell: Cell = { el: tc, col, span, rowspan: 1, header };
+          const cell: Cell = {el:tc,col,span,rowspan:1,header};
           row.push(cell);
-          if (vm) open.set(col, cell); else open.delete(col);
+          if (vm) next.set(col,cell);
         }
         col += span;
       }
-      rows.push(row);
+      gap(count(kid(props,'gridAfter'),0));
+      open = next;
+      if (col) rows.push(row);
     }
     let h = '<table><tbody>';
     for (const row of rows) {
@@ -593,10 +629,10 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         const tcp = kid(c.el, 'tcPr');
         const fillV = wattr(kid(tcp, 'shd'), 'fill');
         const bdr = kid(tcp, 'tcBorders');
-        const noBd = !!bdr && ['top', 'left', 'bottom', 'right'].every((k) => ['nil', 'none'].includes(wattr(kid(bdr, k), 'val') ?? ''));
+        const noBd = !!bdr && ['top', 'left', 'bottom', 'right'].every((k) => ['nil', 'none'].includes(wattr(kid(bdr, k) ?? (k === 'left' ? kid(bdr,'start') : k === 'right' ? kid(bdr,'end') : null), 'val') ?? ''));
         const attrs = widthAttr(grid, c.col, c.span) + (c.span > 1 ? ` colspan="${c.span}"` : '') + (c.rowspan > 1 ? ` rowspan="${c.rowspan}"` : '')
           + (fillV && /^[0-9a-f]{6}$/i.test(fillV) && !(c.header && fillV.toUpperCase() === 'EEEEEE') ? ` data-bg="#${fillV.toLowerCase()}"` : '') + (noBd ? ' data-bd="none"' : '');
-        let inner = await blocks(c.el);
+        let inner = c.el ? await blocks(c.el) : '';
         if (!inner) inner = '<p></p>';
         h += `<${tag}${attrs}>${inner}</${tag}>`;
       }
