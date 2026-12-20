@@ -7,7 +7,7 @@ on:
     inputs:
       tag:
         description: 'Tag wydania, do którego dołączyć pliki'
-        default: 'v0.65.8'
+        default: 'v0.65.9'
 permissions:
   contents: write
 jobs:
@@ -15,11 +15,13 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      previous: ${{ steps.tag.outputs.previous }}
     steps:
       - uses: actions/checkout@v4
       - id: tag
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           REQUESTED_TAG: ${{ inputs.tag }}
         run: |
           T="${REQUESTED_TAG:-${GITHUB_REF_NAME#wydaj-}}"
@@ -28,6 +30,9 @@ jobs:
             [[ "$T" == "v$(node -p "require('./package.json').version")" ]] || exit 1
             [[ "$T" == "v$(node -p "require('./desktop/package.json').version")" ]] || exit 1
           fi
+          previous=$(gh release view --json tagName --jq .tagName)
+          [[ "$previous" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
           echo "tag=$T" >> "$GITHUB_OUTPUT"
   checks:
     runs-on: ubuntu-latest
@@ -167,21 +172,121 @@ jobs:
             Office-Windows.exe
             Office-Setup-*.exe
           if-no-files-found: error
+  smoke:
+    needs: [version, android, desktop-windows]
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'wydaj-v')
+    permissions: { contents: read }
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+          path: candidate
+      - name: Fetch previous stable APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download ${{ needs.version.outputs.previous }} --pattern Office-Android.apk --dir previous
+      - name: Start Android 15 emulator
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          image='system-images;android-35;google_apis;x86_64'
+          sdkroot="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdkmanager=$(find "$sdkroot/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+          test -x "$sdkmanager"
+          avdmanager="$(dirname "$sdkmanager")/avdmanager"
+          test -x "$avdmanager"
+          export ANDROID_HOME="$sdkroot" ANDROID_SDK_ROOT="$sdkroot"
+          export PATH="$sdkroot/platform-tools:$sdkroot/emulator:$(dirname "$sdkmanager"):$PATH"
+          printf '%s\n' "$sdkroot/platform-tools" "$sdkroot/emulator" >> "$GITHUB_PATH"
+          timeout 420 "$sdkmanager" --install 'emulator' 'platform-tools' "$image"
+          echo no | timeout 90 "$avdmanager" create avd --force --name paker-smoke --package "$image"
+          adb start-server
+          nohup "$sdkroot/emulator/emulator" -avd paker-smoke -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect -no-metrics -accel on </dev/null > emulator.log 2>&1 &
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 5; done'
+          adb shell input keyevent 82
+          for name in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global "$name" 0; done
+      - name: Verify install-over-update, draft and Android back navigation
+        run: |
+          python3 scripts/android-update-smoke.py previous/Office-Android.apk candidate/Office-Android.apk
+      - name: Diagnostics
+        if: always()
+        run: |
+          timeout 10 adb logcat -d -t 300 > logcat.txt || true
+          timeout 10 adb exec-out screencap -p > screenshot.png || true
+          timeout 10 adb shell uiautomator dump /sdcard/paker-smoke.xml || true
+          timeout 10 adb pull /sdcard/paker-smoke.xml . || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-smoke-diagnostics
+          path: |
+            emulator.log
+            logcat.txt
+            screenshot.png
+            paker-smoke.xml
+          if-no-files-found: warn
+  windows-update:
+    needs: [version, android, desktop-windows]
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'wydaj-v')
+    permissions: { contents: read }
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+          path: candidate
+      - name: Fetch and verify upgrade of Windows installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release download ${{ needs.version.outputs.previous }} --pattern Office-Windows.exe --dir previous
+          if ($LASTEXITCODE -ne 0) { throw 'Previous installer download failed' }
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PakerOffice'
+          function Install-Office([string]$path, [string]$expected) {
+            $p = Start-Process -FilePath (Resolve-Path $path) -ArgumentList '/S' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "Installer exit code: $($p.ExitCode)" }
+            $info = Get-ItemProperty $key
+            if ($info.DisplayVersion -ne $expected) { throw "Wrong installed version: $($info.DisplayVersion)" }
+            if (-not (Test-Path (Join-Path $info.InstallLocation 'Office by Paker.exe'))) { throw 'Missing executable' }
+            return $info.InstallLocation
+          }
+          $old = Install-Office 'previous/Office-Windows.exe' ('${{ needs.version.outputs.previous }}'.Substring(1))
+          $new = Install-Office 'candidate/Office-Windows.exe' ('${{ needs.version.outputs.tag }}'.Substring(1))
+          if ($old -ne $new) { throw 'Installation location changed' }
+          Write-Host "PASS: Windows silent in-place update verified"
   publish:
-    needs: [version, checks, android, desktop-linux, desktop-windows]
+    needs: [version, checks, android, desktop-linux, desktop-windows, smoke, windows-update]
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'wydaj-v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
-        with: { merge-multiple: true, path: release }
+        with: { pattern: '{apk,windows-installer,linux}', merge-multiple: true, path: release }
       - name: Verify complete distribution and prepare draft
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          PREVIOUS: ${{ needs.version.outputs.previous }}
           TAG: ${{ needs.version.outputs.tag }}
         working-directory: release
         run: |
           set -euo pipefail
           for f in Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe"; do test -s "$f"; done
           sha256sum Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" > SHA256SUMS.txt
-          gh release create "$TAG" --target "${{ github.sha }}" --draft --title "Office by Paker ${TAG#v}" --notes "Obsługa Wstecz i ochrona niezapisanych zmian. Przed promocją wydania sprawdź aktualizację APK oraz nawigację przyciskami i gestem na urządzeniu." Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" SHA256SUMS.txt
+          [[ "$(gh release view --json tagName --jq .tagName)" == "$PREVIOUS" ]]
+          gh release create "$TAG" --target "${{ github.sha }}" --draft --title "Office by Paker ${TAG#v}" --notes "Ulepszenia kreatora głosowego, szablonów umów i zgodności z LibreOffice. Sprawdzono aktualizację Windows oraz Androida na emulatorze." Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" SHA256SUMS.txt
+          gh release download "$TAG" --dir ../verified
+          for f in Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" SHA256SUMS.txt; do cmp "$f" "../verified/$f"; done
+          (cd ../verified && sha256sum --check SHA256SUMS.txt)
+          gh release edit "$TAG" --draft=false --latest
+          gh release view "$TAG" --json isDraft,tagName,url
