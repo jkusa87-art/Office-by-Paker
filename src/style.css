@@ -28,7 +28,7 @@ button { font: inherit; cursor: pointer; }
 .doc-title { border:1px solid transparent; border-radius:6px; padding:5px 8px; font-size:16px; min-width:220px; background:transparent; font-family:inherit; }
 .doc-title:hover, .doc-title:focus { border-color:var(--line); background:#fff; outline:none; }
 .spacer { flex:1; }
-.dd { position:relative; } .dd-menu { display:none; position:absolute; right:0; top:110%; z-index:30; background:#fff; border:1px solid var(--line); border-radius:10px; box-shadow:0 8px 24px rgba(0,0,0,.14); min-width:260px; padding:6px; }
+.dd { position:relative; } .dd-menu { overflow-y:auto; display:none; position:absolute; right:0; top:110%; z-index:30; background:#fff; border:1px solid var(--line); border-radius:10px; box-shadow:0 8px 24px rgba(0,0,0,.14); min-width:260px; padding:6px; }
 .dd-menu.open { display:block; } .dd-menu button { display:block; width:100%; text-align:left; border:0; background:none; padding:9px 12px; border-radius:6px; } .dd-menu button:hover { background:#edf2f7; } .dd-menu hr { border:0; border-top:1px solid var(--line); margin:4px 0; }
 
 .toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:3px; padding:6px 12px; background:#f7fafc; border-bottom:1px solid var(--line); }
