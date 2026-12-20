@@ -198,6 +198,20 @@ export function parseSpokenDate(t: string, now = new Date()): string | null {
     n = n.slice(0, spokenYear.index) + ' ' + (2000 + suffix);
   }
   if (n === 'dzis' || n === 'dzisiaj') return iso(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  const relative = /^(?:za (.+)|(.+) temu)$/.exec(n);
+  if (relative) {
+    const phrase = relative[1] || relative[2];
+    const unit = /^(?:(.+) )?(dzien|dni|tydzien|tygodnie|tygodni)$/.exec(phrase);
+    if (!unit) return null;
+    const count = unit[1] == null ? (/^(dzien|tydzien)$/.test(unit[2]) ? 1 : null)
+      : /^\d{1,3}$/.test(unit[1]) ? Number(unit[1])
+      : cardinalUnits.includes(unit[1].split(' ')[0]) || cardinalTens.includes(unit[1].split(' ')[0])
+        ? spokenNumber(unit[1].split(' ')) : null;
+    if (!count) return null;
+    const date = new Date(now);
+    date.setDate(now.getDate() + count * (unit[2].startsWith('ty') ? 7 : 1) * (relative[1] ? 1 : -1));
+    return iso(date.getFullYear(), date.getMonth() + 1, date.getDate());
+  }
   if (['jutro', 'pojutrze', 'wczoraj'].includes(n)) {
     const date = new Date(now);
     date.setDate(now.getDate() + (n === 'jutro' ? 1 : n === 'pojutrze' ? 2 : -1));

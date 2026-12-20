@@ -520,7 +520,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
             const ct = crid ? rels.get(crid)?.target : null;
             const cx = ct ? await read(ct) : null;
             const ch = cx ? parseChartXml(parse(cx)) : null;
-            if (ch) { els.push({ id: newId(), type: 'chart', ...pos, ch }); continue; }
+            if (ch) { els.push({ id: newId(), type: 'chart', ...pos, ch, alt: attrOf(kid(nv, 'cNvPr'), 'descr') ?? '' }); continue; }
           }
           if (!tbl) { els.push({ id: newId(), type: 'rect', ...pos, fill: '#f1f1f1', line: '#bbbbbb', anchor: 'middle', paras: [{ runs: [{ t: '[Wykres lub obiekt – nieobsługiwany]', size: 14, color: '#777777' }], align: 'center' }] }); continue; }
           const cols = kids(kid(tbl, 'tblGrid') ?? tbl, 'gridCol').map((c) => parseInt(c.getAttribute('w') ?? '0', 10) / EMU * tf.sx);

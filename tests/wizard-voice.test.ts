@@ -328,3 +328,25 @@ it('odczytuje szkic i brakujące pola bez dopisywania poleceń do podpisu', asyn
   expect(spoken).toContain('Wszystkie pola są wypełnione.');
   expect(editor.getText()).not.toContain('odczytaj');
 });
+
+it('rozpoznaje terminy względne także przy zmianie roku', () => {
+  const now = new Date(2026,11,30);
+  expect(parseSpokenDate('za trzy dni',now)).toBe('2027-01-02');
+  expect(parseSpokenDate('za tydzień',now)).toBe('2027-01-06');
+  expect(parseSpokenDate('dwa tygodnie temu',now)).toBe('2026-12-16');
+  expect(parseSpokenDate('za 14 dni',now)).toBe('2027-01-13');
+  expect(parseSpokenDate('za dni',now)).toBeNull();
+  expect(parseSpokenDate('za kilka tygodni',now)).toBeNull();
+});
+
+it('wraca do pierwszego pustego pola i rozumie liczebniki porządkowe', async () => {
+  const words = ['list dalej','pomiń','swobodny dalej','pomiń','dzisiaj dalej','Anna dalej',
+    'Pozdrawiam dalej','pomiń','utwórz z szablonu i wypełnij pola',
+    'pomiń','Jan dalej','zmień drugie pole na Marek Lis','uzupełnij puste pole',
+    'Łódź dalej','uzupełnij puste pole','wstaw pola'];
+  start(words);
+  await vi.waitFor(() => expect(editor.getText()).toContain('Marek Lis'));
+  expect(editor.getText()).toContain('Łódź');
+  expect(editor.getText()).not.toContain('Jan');
+  expect(words).toHaveLength(0);
+});

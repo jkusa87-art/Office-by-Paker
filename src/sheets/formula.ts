@@ -31,7 +31,7 @@ const PL: Record<string, string> = {
   'LITERY.MAŁE': 'LOWER', 'DZIŚ': 'TODAY', 'TERAZ': 'NOW', 'LUB': 'OR', 'ORAZ': 'AND', 'NIE': 'NOT',
   'SUMA.JEŻELI': 'SUMIF', 'ILE.JEŻELI': 'COUNTIF', 'ZŁĄCZ.TEKSTY': 'CONCATENATE', 'MEDIANA': 'MEDIAN', 'FILTRUJ': 'FILTER', 'SORTUJ': 'SORT', 'UNIKATOWE': 'UNIQUE', 'SEKWENCJA': 'SEQUENCE',
   'WYSZUKAJ.PIONOWO': 'VLOOKUP', 'LEWY': 'LEFT', 'PRAWY': 'RIGHT', 'FRAGMENT.TEKSTU': 'MID',
-  'USUŃ.ZBĘDNE.ODSTĘPY': 'TRIM', 'MOD': 'MOD', 'ZAOKR.W.GÓRĘ': 'ROUNDUP', 'ZAOKR.W.DÓŁ': 'ROUNDDOWN',
+  'OCZYŚĆ': 'CLEAN', 'ILORAZ': 'QUOTIENT', 'USUŃ.ZBĘDNE.ODSTĘPY': 'TRIM', 'MOD': 'MOD', 'ZAOKR.W.GÓRĘ': 'ROUNDUP', 'ZAOKR.W.DÓŁ': 'ROUNDDOWN',
   'SUMA.ILOCZYNÓW': 'SUMPRODUCT', 'SUMA.WARUNKÓW': 'SUMIFS', 'ILE.WARUNKÓW': 'COUNTIFS', 'ŚREDNIA.WARUNKÓW': 'AVERAGEIFS', 'ŚREDNIA.JEŻELI': 'AVERAGEIF',
   'WYSZUKAJ.POZIOMO': 'HLOOKUP', 'INDEKS': 'INDEX', 'PODAJ.POZYCJĘ': 'MATCH', 'WYBIERZ': 'CHOOSE', 'WARUNKI': 'IFS', 'PRZEŁĄCZ': 'SWITCH', 'JEŻELI.ND': 'IFNA',
   'TEKST': 'TEXT', 'WARTOŚĆ': 'VALUE', 'ZNAJDŹ': 'FIND', 'SZUKAJ.TEKSTU': 'SEARCH', 'PODSTAW': 'SUBSTITUTE', 'ZASTĄP': 'REPLACE', 'POWT': 'REPT',
@@ -456,6 +456,12 @@ export class Evaluator {
       case 'INT': { const x = n(0); return isErr(x) ? x : Math.floor(x); }
       case 'SQRT': { const x = n(0); return isErr(x) ? x : x < 0 ? new Err('#LICZBA!') : Math.sqrt(x); }
       case 'POWER': { const x = n(0), y = n(1); return isErr(x) ? x : isErr(y) ? y : Math.pow(x, y); }
+      case 'QUOTIENT': {
+        const x = n(0), y = n(1);
+        if (isErr(x)) return x;
+        if (isErr(y)) return y;
+        return y === 0 ? new Err('#DZIEL/0!') : Math.trunc(x / y) || 0;
+      }
       case 'MOD': { const x = n(0), y = n(1); return isErr(x) ? x : isErr(y) ? y : y === 0 ? new Err('#DZIEL/0!') : x - y * Math.floor(x / y); }
       case 'PI': return Math.PI;
       case 'TODAY': { const d = new Date(); return Math.floor((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000) + 25569); }
@@ -637,7 +643,18 @@ export class Evaluator {
         return t.split(a).join(b);
       }
       case 'REPLACE': { const t = this.str(arg(0)), s = n(1), k = n(2); return bad(s, k) ?? t.slice(0, (s as number) - 1) + this.str(arg(3)) + t.slice((s as number) - 1 + (k as number)); }
-      case 'REPT': { const k = n(1); return isErr(k) ? k : k < 0 ? new Err('#ARG!') : this.str(arg(0)).repeat(k); }
+      case 'CLEAN': {
+        const value = arg(0);
+        return isErr(value) ? value : this.str(value).replace(/[\x00-\x1f]/g, '');
+      }
+      case 'REPT': {
+        const k = n(1), value = arg(0);
+        if (isErr(k)) return k;
+        if (isErr(value)) return value;
+        const text = this.str(value);
+        if (k < 0 || !Number.isFinite(k) || text.length * Math.trunc(k) > 32767) return new Err('#ARG!');
+        return text ? text.repeat(Math.trunc(k)) : '';
+      }
       case 'PROPER': return this.str(arg(0)).toLowerCase().replace(/(^|[^\p{L}\p{N}])(\p{L})/gu, (_, a, b) => a + b.toUpperCase());
       case 'EXACT': return this.str(arg(0)) === this.str(arg(1));
       case 'TEXTJOIN': {

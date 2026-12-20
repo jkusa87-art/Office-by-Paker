@@ -5,6 +5,7 @@ import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import type { Node as PMNode } from '@tiptap/pm/model';
 
+const fieldOrdinals = 'pierwsze drugie trzecie czwarte piate szoste siodme osme dziewiate dziesiate jedenaste dwunaste trzynaste czternaste pietnaste szesnaste siedemnaste osiemnaste dziewietnaste dwudzieste'.split(' ');
 const digitWords = ['zero', 'jeden', 'dwa', 'trzy', 'cztery', 'piec', 'szesc', 'siedem', 'osiem', 'dziewiec'];
 function spokenDigits(text: string): string | null {
   if (!text || /[^\p{L}\d\s]/u.test(text)) return null;
@@ -105,7 +106,7 @@ export function spokenField(label: string, value: string): string {
   const name = norm(label);
   const text = value.trim().replace(/[.!?]$/, '');
   // Nie dopisuj domyślnie przyszłego roku do dat decyzji, zakupu lub zawarcia umowy.
-  if (/^data(?: |$)/.test(name) && /\b(?:\d{4}|dwa tysiace|dwutysiecznego|dwutysieczny|dzis|dzisiaj|jutro|pojutrze|wczoraj)\b/.test(norm(text))) {
+  if (/^data(?: |$)/.test(name) && /\b(?:\d{4}|dwa tysiace|dwutysiecznego|dwutysieczny|dzis|dzisiaj|jutro|pojutrze|wczoraj|za|temu)\b/.test(norm(text))) {
     const date = parseSpokenDate(text);
     if (date) return date.split('-').reverse().join('.');
   }
@@ -255,7 +256,7 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
     const warning = identifierWarning(field.placeholder, field.value);
     if (warning) await speak('Sprawdź pole numer ' + (n + 1) + '. ' + warning);
   }
-  const summary = 'Powiedz odczytaj pola, odczytaj puste pola, odczytaj pole numer dwa, popraw pole numer dwa, wyczyść pole numer dwa, wstecz, wstaw pola albo zatrzymaj.';
+  const summary = 'Powiedz odczytaj pola, odczytaj puste pola, uzupełnij puste pole, odczytaj pole numer dwa, popraw pole numer dwa, wyczyść pole numer dwa, wstecz, wstaw pola albo zatrzymaj.';
   const drafts = new Map<number, string[]>();
   function stop() {
     if (!listening) return;
@@ -287,6 +288,11 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
           onSilence: () => { cmd = 'zatrzymaj'; },
           interrupt: said => {
             raw = splitNext(said).text;
+            const ordinal = /^(odczytaj|popraw|zmień|zmien|wyczyść|wyczysc)\s+(\S+)\s+pole(?=\s|[.!?]?$)/i.exec(raw);
+            if (ordinal) {
+              const number = fieldOrdinals.indexOf(norm(ordinal[2])) + 1;
+              if (number) raw = ordinal[1] + ' pole ' + number + raw.slice(ordinal[0].length);
+            }
             const word = norm(raw);
             if (input && !/^(odczytaj|popraw|zmien|wyczysc) pole /.test(word) && !/^(odczytaj odpowiedz|odczytaj pola|odczytaj dane|odczytaj puste pola|wstecz|powtorz pytanie|pomin|zatrzymaj|anuluj|cofnij fragment)$/.test(word)) return false;
             cmd = word; return true;
@@ -312,6 +318,12 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
           continue;
         }
         if (!input || /^(odczytaj|popraw|zmien|wyczysc) pole /.test(cmd)) {
+          if (!input && (cmd === 'uzupelnij puste pole' || cmd === 'pierwsze puste pole')) {
+            const empty = inputs.findIndex(field => !field.value.trim());
+            if (empty < 0) await speak('Wszystkie pola są wypełnione.');
+            else { index = empty; correcting = true; }
+            continue;
+          }
           if (cmd === 'wstaw pola' || cmd === 'wstaw do dokumentu') { submit(); return; }
           const change = /^(odczytaj|popraw|zmień|zmien|wyczyść|wyczysc)\s+pole\s+(?:(?:numer|nr\.?)\s+)?(.+?)(?:\s+na\s+(.+))?$/i.exec(raw);
           if (!change) { await speak('Nie rozpoznano polecenia.'); continue; }

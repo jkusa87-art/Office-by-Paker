@@ -89,16 +89,16 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
   const norm = (t: string) => t.toLocaleLowerCase('pl').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l');
   let hits: { it: MenuItem; menu: string }[] = [], hi = 0, focusBack: Element | null = null;
   const closeSearch = () => { if (pop?.classList.contains('menu-hits')) close(); };
-  const runHit = (k: number) => { const h = hits[k]; if (!h) return; q.value = ''; closeSearch(); q.blur(); (focusBack as HTMLElement | null)?.focus?.(); h.it.run(); };
+  const runHit = (k: number) => { const h = hits[k]; if (!h || !pop?.classList.contains('menu-hits') || h.it.disabled?.()) return; q.value = ''; closeSearch(); q.blur(); (focusBack as HTMLElement | null)?.focus?.(); h.it.run(); };
   const showHits = () => {
     close();
     const words = norm(q.value).split(/\s+/).filter(Boolean);
-    if (!words.length) return;
     hits = [];
-    for (const [menu, items] of menus) for (const it of items) if (it !== '-' && !it.disabled?.() && words.every((w) => norm(`${it.label} ${menu}`).includes(w))) hits.push({ it, menu });
+    if (!words.length) return;
+    for (const [menu, items] of menus) for (const it of items) if (it !== '-' && !it.disabled?.() && words.every((w) => norm(`${it.label} ${menu} ${it.key ?? ""}`).includes(w))) hits.push({ it, menu });
     hi = 0;
     pop = document.createElement('div'); pop.className = 'menupop menu-hits'; pop.setAttribute('role', 'menu');
-    pop.innerHTML = hits.length ? hits.slice(0, 14).map((h, k) => `<button type="button" role="menuitem" data-k="${k}" class="${k === 0 ? 'hl' : ''}"><i>${h.it.checked?.() ? '✓' : ''}</i><span>${esc(h.it.label)} <small>· ${esc(h.menu)}</small></span><kbd>${esc(h.it.key ?? '')}</kbd></button>`).join('') : '<p class="nohit">Nic nie znaleziono</p>';
+    pop.innerHTML = hits.length ? hits.map((h, k) => `<button type="button" role="menuitem" data-k="${k}" class="${k === 0 ? 'hl' : ''}"><i>${h.it.checked?.() ? '✓' : ''}</i><span>${esc(h.it.label)} <small>· ${esc(h.menu)}</small></span><kbd>${esc(h.it.key ?? '')}</kbd></button>`).join('') : '<p class="nohit">Nic nie znaleziono</p>';
     pop.addEventListener('mousedown', (e) => e.preventDefault());
     pop.addEventListener('click', (e) => { const b = (e.target as HTMLElement).closest<HTMLElement>('[data-k]'); if (b) runHit(Number(b.dataset.k)); });
     document.body.appendChild(pop);
@@ -110,12 +110,13 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
   q.addEventListener('mousedown', (e) => { e.stopPropagation(); if (document.activeElement !== q) focusBack = document.activeElement; });
   q.addEventListener('input', showHits);
   q.addEventListener('keydown', (e) => {
-    const n = Math.min(hits.length, 14);
+    const n = hits.length;
     if (e.key === 'Enter') { e.preventDefault(); runHit(hi); }
     else if (e.key === 'Escape') { q.value = ''; closeSearch(); (focusBack as HTMLElement | null)?.focus?.(); }
     else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && n) {
       e.preventDefault(); hi = (hi + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
       pop?.querySelectorAll('[data-k]').forEach((b, k) => b.classList.toggle('hl', k === hi));
+      pop?.querySelector('.hl')?.scrollIntoView?.({ block: 'nearest' });
     }
   });
   const slash = (e: KeyboardEvent) => {

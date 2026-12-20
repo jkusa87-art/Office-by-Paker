@@ -117,3 +117,14 @@ it('zaokrągla małe liczby i obcina grosze bez przesuwania granic o stały uła
   const evaluator = new Evaluator(wb);
   expect(formulas.map((_,i) => evaluator.value(0,i,0))).toEqual([1,0,0,-1.01,0.29,-130,130,0.3,123,123456789012345]);
 });
+
+it('oblicza iloraz całkowity, czyści importowany tekst i ogranicza nadmierne powtórzenia', () => {
+  const wb = newWorkbook();
+  const formulas = ['=ILORAZ(-7;2)', '=QUOTIENT(3;0)', '=CLEAN(A8)', '=OCZYŚĆ(A8)',
+    '=REPT("ab";3)', '=REPT("x";1000000000)', '=REPT("ab";16384)'];
+  formulas.forEach((f,i) => { wb.sheets[0].cells[i + ',0'] = parseInput(f)!; });
+  wb.sheets[0].cells['7,0'] = {v: 'A\tB\nŁódź'};
+  const ev = new Evaluator(wb);
+  expect(formulas.map((_,i) => String(ev.value(0,i,0)))).toEqual([
+    '-3','#DZIEL/0!','ABŁódź','ABŁódź','ababab','#ARG!','#ARG!']);
+});
