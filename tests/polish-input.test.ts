@@ -55,3 +55,13 @@ it('zapisuje pełną datę w polach szablonu bez zgadywania roku zakupu', () => 
   expect(spokenField('data zawarcia', '31 lutego 2027')).toBe('31 lutego 2027');
   expect(spokenField('tytuł', '2029-01-02')).toBe('2029-01-02');
 });
+
+it('rozpoznaje kontakt i nie zmienia niepełnych adresów ani opisów', () => {
+  expect(spokenField('telefon / e-mail', 'plus 48 pięć zero jeden 002 003')).toBe('+48501002003');
+  expect(spokenField('telefon', '+48 501-002-003')).toBe('+48501002003');
+  expect(spokenField('e-mail', 'Jan kropka test plus biuro małpa Firma myślnik Test kropka PL')).toBe('Jan.test+biuro@firma-test.pl');
+  expect(spokenField('adres email', 'a podkreślenie b małpa example kropka org')).toBe('a_b@example.org');
+  expect(spokenField('e-mail', 'Jan małpa firma')).toBe('Jan małpa firma');
+  expect(spokenField('e-mail', 'Jan Kowalski małpa example kropka org')).toBe('Jan Kowalski małpa example kropka org');
+  expect(spokenField('telefon', '501 lub 502')).toBe('501 lub 502');
+});

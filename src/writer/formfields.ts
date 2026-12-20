@@ -62,6 +62,34 @@ function amountDigits(text: string): string | null {
   return rest === null ? null : String(total + rest);
 }
 
+/** Rozpoznaj tylko kompletny kontakt. Nie łącz dowolnych słów z sąsiednich pól. */
+function contactValue(text: string, phone: boolean, mail: boolean): string | null {
+  if (mail && (text.includes('@') || /\bmalpa\b/.test(norm(text)))) {
+    const symbols: Record<string, string> = { malpa: '@', kropka: '.', myslnik: '-', podkreslenie: '_', plus: '+' };
+    const address = text.replace(/(^|\s)(małpa|malpa|kropka|myślnik|myslnik|podkreślenie|podkreslenie|plus)(?=\s|$)/gi,
+      (_, _space, name: string) => symbols[norm(name)]).replace(/\s*([@._+-])\s*/g, '$1');
+    const [local, domain, extra] = address.split('@');
+    if (extra !== undefined || !local || !domain || !domain.includes('.')) return null;
+    if (!/^[a-z0-9_+-]+(?:\.[a-z0-9_+-]+)*$/i.test(local)) return null;
+    if (!domain.split('.').every(part => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(part))) return null;
+    return local + '@' + domain.toLowerCase();
+  }
+  if (phone) {
+    const prefix = /^(?:plus\s+|\+\s*)/i;
+    const digits = spokenDigits(text.replace(prefix, '').replace(/(\d)-(?=\d)/g, '$1'));
+    if (digits && digits.length <= 15) return (prefix.test(text) ? '+' : '') + digits;
+  }
+  return null;
+}
+
+export function senderLine(line: string): string {
+  const match = /^(telefon|tel\.?|e-?mail|adres e-?mail)(?:\s*:\s*|\s+)/i.exec(line);
+  const label = match?.[1] ?? '';
+  const phone = /^tel/i.test(label);
+  const value = contactValue(line.slice(match?.[0].length ?? 0).trim().replace(/[.!?]$/, ''), phone, !phone);
+  return value ? (label ? label + ': ' : '') + value : line;
+}
+
 /** Nie zgaduj cyfr ani nie zaokrąglaj kwot, gdy rozpoznano tylko część wypowiedzi. */
 export function spokenField(label: string, value: string): string {
   const name = norm(label);
@@ -71,7 +99,10 @@ export function spokenField(label: string, value: string): string {
     const date = parseSpokenDate(text);
     if (date) return date.split('-').reverse().join('.');
   }
-  if (/^(pesel|nip|numer konta|numer rachunku|telefon|numer telefonu)$/.test(name)) {
+  const phone = /^(telefon|numer telefonu|telefon e mail)$/.test(name);
+  const mail = /^(?:adres )?e ?mail$/.test(name) || name === 'telefon e mail';
+  if (phone || mail) return contactValue(text, phone, mail) ?? value;
+  if (/^(pesel|nip|numer konta|numer rachunku)$/.test(name)) {
     return spokenDigits(text) ?? value;
   }
   if (/^(kwota|cena|kwota brutto netto)$/.test(name)) {
