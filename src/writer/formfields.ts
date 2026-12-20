@@ -97,9 +97,16 @@ interface Hit { from: number; to: number }
 export function findFields(doc: PMNode): Hit[] {
   const hits: Hit[] = [];
   doc.descendants((node, pos) => {
-    if (!node.isText || !node.text) return true;
+    if (!node.isTextblock) return true;
+    // Word and Writer may split a placeholder across runs with different formatting.
+    // Keep offsets aligned with ProseMirror and never match across an inline object.
+    let text = '';
+    node.forEach(child => { text += child.text ?? '\n'.repeat(child.nodeSize); });
     FIELD_RE.lastIndex = 0;
-    for (let m = FIELD_RE.exec(node.text); m; m = FIELD_RE.exec(node.text)) hits.push({ from: pos + m.index, to: pos + m.index + m[0].length });
+    for (let m = FIELD_RE.exec(text); m; m = FIELD_RE.exec(text)) {
+      const from = pos + 1 + m.index;
+      hits.push({ from, to: from + m[0].length });
+    }
     return false;
   });
   return hits;
@@ -229,10 +236,25 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
   bg.addEventListener('keydown', e => {
     if (e.altKey && e.code === 'KeyM') {
       e.preventDefault(); e.stopPropagation();
-      if (!e.repeat) { if (listening) stop(); else void dictateFields(); }
-    } else if (e.key === 'Escape') stop();
+      if (e.repeat) return;
+      if (listening) stop();
+      else {
+        if (index < inputs.length) selectField(e);
+        void dictateFields();
+      }
+    } else if (e.key === 'Escape' || e.key === 'Tab') stop();
   });
-  bg.addEventListener('input', stop);
+  function selectField(event: Event) {
+    const selected = inputs.indexOf(event.target as HTMLInputElement);
+    if (selected < 0) return;
+    stop();
+    if (selected !== index) correcting = index === inputs.length || correcting;
+    index = selected;
+    if (event.type === 'input') drafts.delete(index);
+  }
+  bg.addEventListener('input', selectField);
+  bg.addEventListener('focusin', event => { if (!listening) selectField(event); });
+  bg.addEventListener('click', selectField);
   bg.addEventListener('pointerdown', stop);
   bg.querySelector('[data-x=cancel]')!.addEventListener('click', close);
   function submit() {

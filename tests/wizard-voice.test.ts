@@ -164,3 +164,32 @@ it('rozpoznaje cały rok wypowiedziany po polsku i daty ISO', () => {
   expect(parseSpokenDate('29 lutego dwa tysiące dwudziestego siódmego')).toBeNull();
   expect(parseSpokenDate('1 marca dwa tysiące dwudziestego jedenastego')).toBeNull();
 });
+
+it('ręczna korekta po pauzie usuwa tylko szkic edytowanego pola', async () => {
+  const words = ['list dalej', 'stary adresat', 'zatrzymaj'];
+  const voice = start(words);
+  await vi.waitFor(() => expect(document.querySelector('.wiz-vstat')?.textContent).toContain('Wstrzymano'));
+  const input = document.querySelector<HTMLInputElement>('#w-to')!;
+  input.value = 'Nowy adresat';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  words.push('dalej', 'zatrzymaj');
+  voice.click();
+  await vi.waitFor(() => expect(words).toHaveLength(0));
+  expect(input.value).toBe('Nowy adresat');
+});
+
+it('Alt+M zaczyna od wskazanego pola i nie przywraca ręcznie zastąpionego szkicu', async () => {
+  const words = ['list dalej', 'pomiń', 'swobodny dalej', 'pomiń', 'dzisiaj dalej', 'Anna dalej',
+    'Pozdrawiam dalej', 'pomiń', 'utwórz z szablonu i wypełnij pola', 'Kraków', 'zatrzymaj'];
+  start(words);
+  await vi.waitFor(() => expect(document.querySelector('.fillfields .wiz-note')?.textContent).toContain('Alt+M'));
+  const [place, sign] = document.querySelectorAll<HTMLInputElement>('.fillfields input');
+  place.value = 'Łódź';
+  place.dispatchEvent(new Event('input', { bubbles: true }));
+  // A background Electron window may deliver the key without a focusin event.
+  words.push('Anna Kowalska dalej', 'wstecz', 'wstecz', 'dalej', 'dalej', 'wstaw pola');
+  sign.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyM', altKey: true, bubbles: true }));
+  await vi.waitFor(() => expect(editor.getText()).toContain('Anna Kowalska'));
+  expect(editor.getText()).toContain('Łódź');
+  expect(editor.getText()).not.toContain('Kraków');
+});

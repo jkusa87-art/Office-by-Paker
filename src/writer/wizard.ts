@@ -172,11 +172,24 @@ export function openWizard(root: HTMLElement, editor: Editor) {
       if (token !== session) return;
       const answer = splitNext(said).text;
       if (!said) toast(root, 'Nic nie usłyszałem.');
-      else if (answer && !SKIP.test(norm(answer)) && !applySpoken(id, answer)) toast(root, 'Nie rozpoznano odpowiedzi. Spróbuj ponownie.');
+      else if (answer && !SKIP.test(norm(answer))) {
+        if (applySpoken(id, answer)) drafts.delete(flow.findIndex(item => item.id === id));
+        else toast(root, 'Nie rozpoznano odpowiedzi. Spróbuj ponownie.');
+      }
     } catch (e) { if (token === session) toast(root, (e as Error).message); }
     finally { if (token === session) stopVoice(); }
   }
-  for (const id of ['w-type', 'w-to', 'w-tone', 'w-place', 'w-date', 'w-from', 'w-topic', 'w-att']) {
+  const flow: { step: number; id: string; q: string }[] = [
+    { step: 1, id: 'w-type', q: 'Jaki dokument chcesz przygotować? Na przykład umowa kupna-sprzedaży samochodu, odwołanie, reklamacja albo list.' },
+    { step: 1, id: 'w-to', q: 'Do kogo ma być skierowany dokument?' },
+    { step: 1, id: 'w-tone', q: 'Czy pismo ma być formalne, czy swobodne?' },
+    { step: 2, id: 'w-place', q: 'Z jakiej miejscowości piszesz?' },
+    { step: 2, id: 'w-date', q: 'Jaką datę wpisać? Powiedz: dzisiejsza, bez daty, albo na przykład: 20 grudnia.' },
+    { step: 2, id: 'w-from', q: 'Podaj swoje imię, nazwisko i adres i powiedz: dalej. Albo powiedz samo: dalej, aby pominąć.' },
+    { step: 3, id: 'w-topic', q: 'Opisz własnymi słowami, czego ma dotyczyć dokument. Mów, ile potrzebujesz, a na koniec powiedz: dalej.' },
+    { step: 3, id: 'w-att', q: 'Jakie będą załączniki? Wymień je, albo powiedz samo: dalej, jeśli ich nie ma.' },
+  ];
+  for (const { id } of flow) {
     const el = g(id); const w = document.createElement('div'); w.className = 'wiz-f'; el.parentElement!.insertBefore(w, el); w.appendChild(el);
     const mb = document.createElement('button'); mb.type = 'button'; mb.className = 'wiz-mic'; mb.textContent = '🎤'; mb.title = 'Powiedz zamiast pisać';
     if (!speechInSupported()) { mb.disabled = true; mb.title = 'Rozpoznawanie mowy niedostępne w tej przeglądarce'; }
@@ -193,6 +206,13 @@ export function openWizard(root: HTMLElement, editor: Editor) {
   }
   let i = 0, resume = -1;
   const drafts = new Map<number, string[]>();
+  bg.addEventListener('input', event => {
+    const id = (event.target as HTMLElement).id;
+    const field = flow.findIndex(item => item.id === (id === 'w-dpick' ? 'w-date' : id));
+    if (field < 0) return;
+    stopVoice();
+    drafts.delete(field);
+  });
   const fields: Record<string, string> = {
     typ: 'w-type', adresata: 'w-to', styl: 'w-tone', miejscowosc: 'w-place',
     date: 'w-date', nadawce: 'w-from', tresc: 'w-topic', temat: 'w-topic', zalaczniki: 'w-att',
@@ -205,16 +225,6 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     const alive = () => token === session && bg.isConnected && !editor.isDestroyed;
     voiceOn = true; btn('voice').textContent = '⏹ Zatrzymaj';
     try {
-      const flow: { step: number; id: string; q: string }[] = [
-        { step: 1, id: 'w-type', q: 'Jaki dokument chcesz przygotować? Na przykład umowa kupna-sprzedaży samochodu, odwołanie, reklamacja albo list.' },
-        { step: 1, id: 'w-to', q: 'Do kogo ma być skierowany dokument?' },
-        { step: 1, id: 'w-tone', q: 'Czy pismo ma być formalne, czy swobodne?' },
-        { step: 2, id: 'w-place', q: 'Z jakiej miejscowości piszesz?' },
-        { step: 2, id: 'w-date', q: 'Jaką datę wpisać? Powiedz: dzisiejsza, bez daty, albo na przykład: 20 grudnia.' },
-        { step: 2, id: 'w-from', q: 'Podaj swoje imię, nazwisko i adres i powiedz: dalej. Albo powiedz samo: dalej, aby pominąć.' },
-        { step: 3, id: 'w-topic', q: 'Opisz własnymi słowami, czego ma dotyczyć dokument. Mów, ile potrzebujesz, a na koniec powiedz: dalej.' },
-        { step: 3, id: 'w-att', q: 'Jakie będą załączniki? Wymień je, albo powiedz samo: dalej, jeśli ich nie ma.' },
-      ];
       if (i === 0 && !drafts.size) await speak(NEXT_INTRO + ' Możesz też powiedzieć wstecz, powtórz pytanie, popraw adresata na Jan Kowalski, cofnij fragment lub zatrzymaj. Na końcu możesz powiedzieć odczytaj dane.');
 
       while (alive()) {
