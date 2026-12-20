@@ -22,6 +22,7 @@ import { ChartDef, ChartType, chartSvg, readChartData } from './chart';
 import { mountFindBar, makeRegex, type FindOpts } from '../findbar';
 import { extractFormula, extractTable, askVision, loadAiSettings } from '../ai/core';
 
+import { parseSeparated } from './csv';
 type Fmt = 'xlsx' | 'ods' | 'csv' | 'pdf';
 const DRAFT_KEY = 'obp.sheets.draft.v1';
 const ROW_H = 24, HEAD_H = 24, ROWHEAD_W = 48, DEF_COL_W = 96, MAX_ROWS = 100000, MAX_COLS = 200;
@@ -92,11 +93,11 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const state = () => JSON.stringify({ title: title.value, wb, fmt: lastFmt });
   let lastFmt: Fmt = 'xlsx';
   let undoStack: string[] = [], redoStack: string[] = [];
-  let clip: { text: string; cells: (Cell | undefined)[][]; r: number; c: number; sheet: string } | null = null;
+  let clip: { text: string; cells: (Cell | undefined)[][]; r: number; c: number; sheet: string; token: string; cut: boolean } | null = null;
   const parseUser = (text: string, prev?: Cell): Cell | undefined => {
     const c = parseInput(text, prev);
     if (c?.f !== undefined) c.f = normalizeFormula(c.f);
-    return c;
+    return prev?.note ? { ...c, note: prev.note } : c;
   };
   const sheet = (): Sheet => wb.sheets[si];
   const range = () => ({ r1: Math.min(sel.ar, sel.fr), r2: Math.max(sel.ar, sel.fr), c1: Math.min(sel.ac, sel.fc), c2: Math.max(sel.ac, sel.fc) });
@@ -790,7 +791,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     text: (said, literal) => {
       if (sheet().protect) { toast(root, 'Arkusz jest chroniony.'); return; }
       if (literal) {
-        change(() => setCell(sheet(), sel.ar, sel.ac, {s:getCell(sheet(),sel.ar,sel.ac)?.s, v:said}));
+        change(() => setCell(sheet(), sel.ar, sel.ac, {s:getCell(sheet(),sel.ar,sel.ac)?.s, note:getCell(sheet(),sel.ar,sel.ac)?.note, v:said}));
         select(sel.ar+1, sel.ac);
         return;
       }
@@ -924,7 +925,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       case 'Enter': e.preventDefault(); return select(sel.ar + (e.shiftKey ? -1 : 1), sel.ac);
       case 'Tab': e.preventDefault(); return select(sel.ar, sel.ac + (e.shiftKey ? -1 : 1));
       case 'F2': e.preventDefault(); return startEdit(sel.ar, sel.ac);
-      case 'Delete': case 'Backspace': e.preventDefault(); return change(() => forEachSel((r, c) => { const cell = getCell(sheet(), r, c); if (cell) setCell(sheet(), r, c, cell.s ? { s: cell.s } : undefined); }));
+      case 'Delete': case 'Backspace': e.preventDefault(); return clearContents();
       default: break;
     }
     if (mod) {
@@ -960,34 +961,56 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const rows: string[] = [], cells: (Cell | undefined)[][] = [];
     for (let r = r1; r <= r2; r++) {
       const line: string[] = [], cl: (Cell | undefined)[] = [];
-      for (let c = c1; c <= c2; c++) { const cell = getCell(sheet(), r, c); cl.push(cell ? { ...cell } : undefined); line.push(formatValue(ev.value(si, r, c), cell?.s?.fmt).replace(/[\t\n\r]/g, ' ')); }
+      for (let c = c1; c <= c2; c++) { const cell = getCell(sheet(), r, c); cl.push(cell ? { ...cell } : undefined); const value = formatValue(ev.value(si, r, c), cell?.s?.fmt);
+        line.push(/["\t\n\r]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value); }
       rows.push(line.join('\t')); cells.push(cl);
     }
     return { text: rows.join('\n'), cells, r: r1, c: c1 };
   };
-  wrap.addEventListener('copy', (e) => { if (editing) return; e.preventDefault(); const t = toTsv(); clip = { ...t, sheet: sheet().name }; e.clipboardData?.setData('text/plain', t.text); });
-  wrap.addEventListener('cut', (e) => {
-    if (editing) return; e.preventDefault();
-    const t = toTsv(); clip = { ...t, sheet: sheet().name }; e.clipboardData?.setData('text/plain', t.text);
-    change(() => forEachSel((r, c) => { const cell = getCell(sheet(), r, c); if (cell) setCell(sheet(), r, c, cell.s ? { s: cell.s } : undefined); }));
-  });
-  wrap.addEventListener('paste', (e) => {
+  const clipType = 'application/x-paker-sheet-id';
+  function copySelection(e: ClipboardEvent, cut: boolean) {
     if (editing) return;
     e.preventDefault();
-    const text = e.clipboardData?.getData('text/plain') ?? '';
-    const { r1, c1 } = range();
+    if (!e.clipboardData || (cut && sheet().protect)) return;
+    const t = toTsv(), token = Date.now() + '-' + Math.random();
+    try { e.clipboardData.setData('text/plain', t.text); }
+    catch { toast(root,'Nie udało się skopiować danych.'); return; }
+    try { e.clipboardData.setData(clipType,token); }
+    catch { if (cut) { toast(root,'Skopiowano sam tekst. Oryginał pozostaje w arkuszu.'); return; } }
+    clip = { ...t, sheet:sheet().name, token, cut };
+    if (cut) change(() => forEachSel((r,c) => setCell(sheet(),r,c,undefined)));
+  }
+  wrap.addEventListener('copy', e => copySelection(e,false));
+  wrap.addEventListener('cut', e => copySelection(e,true));
+  wrap.addEventListener('paste', e => {
+    if (editing) return;
+    e.preventDefault();
+    const data = e.clipboardData;
+    if (!data) return;
+    const text = data.getData('text/plain');
+    const local = clip && data.getData(clipType) === clip.token ? clip : null;
+    if (!local && !text) return;
+    const { r1,c1 } = range();
+    const lines = local ? [] : parseSeparated(text.replace(/\r\n?/g,'\n'),'\t');
+    const height = local ? local.cells.length : lines.length;
+    const width = local ? local.cells[0].length : lines.reduce((w,line)=>Math.max(w,line.length),0);
+    if (!height || !width) return;
+    if (r1 + height > MAX_ROWS || c1 + width > MAX_COLS) {
+      toast(root,'Dane nie mieszczą się w arkuszu. Wybierz inną komórkę.'); return;
+    }
     change(() => {
-      if (clip && clip.text === text) {
-        clip.cells.forEach((row, i) => row.forEach((cell, j) => setCell(sheet(), r1 + i, c1 + j, cell ? cloneShift(cell, r1 + i - (clip!.r + i), c1 + j - (clip!.c + j)) : undefined)));
-        sel = { ar: r1, ac: c1, fr: r1 + clip.cells.length - 1, fc: c1 + clip.cells[0].length - 1 };
+      if (local) {
+        const dr = local.cut ? 0 : r1-local.r, dc = local.cut ? 0 : c1-local.c;
+        local.cells.forEach((row,i) => row.forEach((cell,j) =>
+          setCell(sheet(),r1+i,c1+j,cell ? cloneShift(cell,dr,dc) : undefined)));
+        if (local.cut) { local.cut = false; local.r = r1; local.c = c1; }
       } else {
-        const lines = text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n');
-        lines.forEach((line, i) => line.split('\t').forEach((val, j) => setCell(sheet(), r1 + i, c1 + j, parseUser(val, getCell(sheet(), r1 + i, c1 + j)))));
-        sel = { ar: r1, ac: c1, fr: r1 + lines.length - 1, fc: c1 + lines[0].split('\t').length - 1 };
+        lines.forEach((line,i) => line.forEach((val,j) =>
+          setCell(sheet(),r1+i,c1+j,parseUser(val,getCell(sheet(),r1+i,c1+j)))));
       }
+      sel = { ar:r1, ac:c1, fr:r1+height-1, fc:c1+width-1 };
     });
   });
-
   // ---------- pasek narzędzi
   const click = (id: string, fn: () => void) => $(id).addEventListener('click', () => { fn(); wrap.focus(); });
   click('undo', undo); click('redo', redo);
@@ -1011,13 +1034,32 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     });
   });
   click('sum', () => {
-    const { r1, r2, c1, c2 } = range();
+    const { r1,r2,c1,c2 } = range();
+    const sh = sheet();
+    const sums: [number,number,string][] = [];
+    if (r1 === r2 && c1 === c2) {
+      let top = r1, left = c1;
+      while (top > 0 && typeof ev.value(si,top-1,c1) === 'number') top--;
+      if (top < r1) sums.push([r1,c1,addr(top,c1)+':'+addr(r1-1,c1)]);
+      else {
+        while (left > 0 && typeof ev.value(si,r1,left-1) === 'number') left--;
+        if (left < c1) sums.push([r1,c1,addr(r1,left)+':'+addr(r1,c1-1)]);
+      }
+    } else if (c1 === c2 || r2-r1 >= c2-c1) {
+      for (let c=c1;c<=c2;c++) sums.push([r2+1,c,addr(r1,c)+':'+addr(r2,c)]);
+    } else {
+      for (let r=r1;r<=r2;r++) sums.push([r,c2+1,addr(r,c1)+':'+addr(r,c2)]);
+    }
+    if (!sums.length) { toast(root,'Brak liczb powyżej lub po lewej stronie.'); return; }
+    for (const [r,c] of sums) {
+      const cell = getCell(sh,r,c);
+      if (r >= MAX_ROWS || c >= MAX_COLS || cell?.v != null || cell?.f !== undefined ||
+          sh.merges.some(m => r>=m.r1 && r<=m.r2 && c>=m.c1 && c<=m.c2)) {
+        toast(root,'Autosuma wymaga pustych, niescalonych komórek na wyniki.'); return;
+      }
+    }
     change(() => {
-      if (r1 === r2 && c1 === c2) { // brak zaznaczenia: zsumuj liczby powyżej
-        let top = r1 - 1; while (top >= 0 && typeof ev.value(si, top, c1) === 'number') top--;
-        if (top < r1 - 1) setCell(sheet(), r1, c1, { f: `SUM(${addr(top + 1, c1)}:${addr(r1 - 1, c1)})`, s: getCell(sheet(), r1, c1)?.s });
-      } else if (c1 === c2 || r2 - r1 >= c2 - c1) for (let c = c1; c <= c2; c++) setCell(sheet(), r2 + 1, c, { f: `SUM(${addr(r1, c)}:${addr(r2, c)})` });
-      else for (let r = r1; r <= r2; r++) setCell(sheet(), r, c2 + 1, { f: `SUM(${addr(r, c1)}:${addr(r, c2)})` });
+      for (const [r,c,ref] of sums) setCell(sh,r,c,{...getCell(sh,r,c),f:'SUM('+ref+')'});
     });
   });
   const sortSel = (desc: boolean) => {
@@ -1286,7 +1328,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       sel = { ar: r1, ac: c1, fr: r1 + lines.length - 1, fc: c1 + lines[0].split('\t').length - 1 };
     });
   }
-  const clearContents = () => change(() => forEachSel((r, c) => { const cell = getCell(sheet(), r, c); if (cell) setCell(sheet(), r, c, cell.s ? { s: cell.s } : undefined); }));
+  const clearContents = () => change(() => forEachSel((r, c) => { const cell = getCell(sheet(), r, c); if (cell) setCell(sheet(), r, c, { s:cell.s, note:cell.note }); }));
   gridEl.addEventListener('contextmenu', (e) => {
     const td = (e.target as HTMLElement).closest<HTMLElement>('td.c'); if (!td) return;
     e.preventDefault(); closeCtx();
@@ -1419,7 +1461,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       if (ext === 'xlsm' || ext === 'xltx' || ext === 'xltm') toast(root, ext === 'xlsm' || ext === 'xltm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym XLSX.' : 'Szablon otwarty jako skoroszyt.');
       if (ext === 'xlsx' || ext === 'xlsm' || ext === 'xltx' || ext === 'xltm') { const { importXlsx } = await import('./xlsx'); wb = await importXlsx(dec!); lastFmt = 'xlsx'; }
       else if (ext === 'ods') { const { importOds } = await import('./ods'); wb = await importOds(dec!); lastFmt = 'ods'; }
-      else if (ext === 'csv' || ext === 'tsv' || ext === 'txt') { const { importCsv } = await import('./csv'); wb = { sheets: [importCsv(await file.text(), file.name.replace(/\.[^.]+$/, '').slice(0, 31))] }; lastFmt = 'csv'; }
+      else if (ext === 'csv' || ext === 'tsv' || ext === 'txt') { const { importCsv } = await import('./csv'); wb = { sheets: [importCsv(await file.text(), file.name.replace(/\.[^.]+$/, '').slice(0, 31), ext === 'tsv')] }; lastFmt = 'csv'; }
       else { toast(root, `Nieobsługiwany format: .${ext}`); return; }
       title.value = file.name.replace(/\.[^.]+$/, '');
       si = 0; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; undoStack = []; redoStack = []; ev = new Evaluator(wb); dirty = false; baseline = state();
@@ -1436,7 +1478,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       for (const f of files) {
         const ext = f.name.split('.').pop()?.toLowerCase() ?? '';
         const base = f.name.replace(/\.[^.]+$/, '');
-        if (ext === 'csv' || ext === 'tsv' || ext === 'txt') { const { importCsv } = await import('./csv'); parts.push({ name: base, sheet: importCsv(await f.text(), base.slice(0, 31)) }); }
+        if (ext === 'csv' || ext === 'tsv' || ext === 'txt') { const { importCsv } = await import('./csv'); parts.push({ name: base, sheet: importCsv(await f.text(), base.slice(0, 31), ext === 'tsv') }); }
         else if (ext === 'xlsx' || ext === 'xlsm') { const { importXlsx } = await import('./xlsx'); parts.push({ name: base, sheet: (await importXlsx(await f.arrayBuffer())).sheets[0] }); }
         else if (ext === 'ods') { const { importOds } = await import('./ods'); parts.push({ name: base, sheet: (await importOds(await f.arrayBuffer())).sheets[0] }); }
       }

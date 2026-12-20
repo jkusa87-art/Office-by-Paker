@@ -31,6 +31,10 @@ export function parseCsv(text: string): string[][] {
     if (counts.get('\t')) delim = '\t';
     else if (counts.get(';') && (counts.get(';')! >= counts.get(',')! || decimalCommas === counts.get(',')!)) delim = ';';
   }
+  return parseSeparated(text, delim);
+}
+
+export function parseSeparated(text: string, delim: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [], field = '', q = false;
   for (let i = 0; i < text.length; i++) {
@@ -46,9 +50,9 @@ export function parseCsv(text: string): string[][] {
   return rows;
 }
 
-export function importCsv(text: string, name = 'Arkusz1'): Sheet {
+export function importCsv(text: string, name = 'Arkusz1', tsv = false): Sheet {
   const sh = newSheet(name);
-  parseCsv(text).forEach((row, r) => row.forEach((val, c) => {
+  (tsv ? parseSeparated(text.replace(/^\uFEFF/, ''), '\t') : parseCsv(text)).forEach((row, r) => row.forEach((val, c) => {
     if (val === '') return;
     // Identifiers and padded fields must survive numeric coercion and IEEE rounding.
     const literal = val.startsWith('=') || val !== val.trim() || /^[+-]?(?:0\d+|\d{16,})$/.test(val);
