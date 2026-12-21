@@ -470,3 +470,67 @@ it.each([['nie formalny dalej','n'],['formalny dalej','f']])('rozpoznaje %s i od
   await vi.waitFor(()=>expect(document.querySelector('.wiz-vstat')?.textContent).toContain('Wstrzymano'));
   expect(document.querySelector<HTMLSelectElement>('#w-tone')!.value).toBe(expected);
 });
+
+const reviewWords = ['list dalej','Jan dalej','formalny dalej','Kraków dalej','dzisiaj dalej','Anna dalej','Spotkanie dalej','Plan dalej'];
+async function pausedVoice(words: string[]) {
+  const voice = start(words);
+  await vi.waitFor(() => {
+    expect(words).toHaveLength(0);
+    expect(voice.textContent).toContain('Kreator');
+  });
+  return voice;
+}
+const fieldValue = (id: string) => document.querySelector<HTMLInputElement>('#w-'+id)!.value;
+
+it('po pauzie cofa korektę bez zastępowania ręcznie wpisanych danych', async () => {
+  const words = [...reviewWords,'popraw adresata na Adam','zatrzymaj'];
+  const voice = await pausedVoice(words);
+  const city = document.querySelector<HTMLInputElement>('#w-place')!;
+  city.value = 'Poznań';
+  city.dispatchEvent(new Event('input',{bubbles:true}));
+  words.push('cofnij zmianę','zatrzymaj');
+  voice.click();
+  await vi.waitFor(()=>expect(words).toHaveLength(0));
+  expect(fieldValue('to')).toBe('Jan');
+  expect(fieldValue('place')).toBe('Poznań');
+});
+
+it('ponawia cofniętą zmianę podsumowania', async () => {
+  await pausedVoice([...reviewWords,'dodaj załącznik Mapa','cofnij zmianę','ponów zmianę','zatrzymaj']);
+  expect(fieldValue('att')).toBe('Plan, Mapa');
+});
+
+it('korekta późniejszego pola wraca do rozpoczętej odpowiedzi', async () => {
+  await pausedVoice(['list dalej','Jan','popraw miejscowość','Toruń dalej','Lis dalej','zatrzymaj']);
+  expect(fieldValue('to')).toBe('Jan Lis');
+  expect(fieldValue('place')).toBe('Toruń');
+});
+
+it('pusta korekta po zamianie komend formatowania zachowuje treść', async () => {
+  await pausedVoice([...reviewWords,'popraw treść na nowa linia','zatrzymaj']);
+  expect(fieldValue('topic')).toBe('Spotkanie');
+});
+
+it.each([['anuluj',1],['zatrzymaj',1],['Adam',0.2]] as const)('mikrofon pojedynczego pola chroni adresata: %s', async (word,confidence) => {
+  const words = ['list dalej','Jan dalej','zatrzymaj'];
+  const scores = [1,1,1];
+  const voice = start(words, '<p></p>', scores);
+  await vi.waitFor(()=>expect(voice.textContent).toContain('Kreator'));
+  words.push(word);
+  scores.push(confidence);
+  document.querySelector<HTMLButtonElement>('#w-to + .wiz-mic')!.click();
+  await vi.waitFor(()=>expect(document.querySelector('#w-to + .wiz-mic')!.textContent).toBe('🎤'));
+  expect(fieldValue('to')).toBe('Jan');
+});
+
+it('nowa poprawka unieważnia ponawianie starej zmiany', async () => {
+  await pausedVoice([...reviewWords,'popraw adresata na Adam','cofnij zmianę','popraw adresata na Ewa','ponów zmianę','zatrzymaj']);
+  expect(fieldValue('to')).toBe('Ewa');
+});
+
+it('ponawia wybraną datę wraz z widocznością kalendarza', async () => {
+  await pausedVoice([...reviewWords,'popraw datę na 15 maja 2028','cofnij zmianę','ponów zmianę','zatrzymaj']);
+  expect(fieldValue('date')).toBe('pick');
+  expect(fieldValue('dpick')).toBe('2028-05-15');
+  expect(document.querySelector<HTMLInputElement>('#w-dpick')!.hidden).toBe(false);
+});

@@ -247,6 +247,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     if (id === 'w-topic') Object.assign(marks, { kropka: '. ', 'znak zapytania': '? ', wykrzyknik: '! ', dwukropek: ': ', średnik: '; ', srednik: '; ', myślnik: ' — ', myslnik: ' — ', wielokropek: '… ' });
     t = t.replace(/(^|\s)(przecinek|nowa linia|nowy akapit|kropka|znak zapytania|wykrzyknik|dwukropek|średnik|srednik|myślnik|myslnik|wielokropek)(?=\s|$)/gi,
       (match, _, word: string) => marks[word.toLowerCase()] ?? match).replace(/ +\n *|\n +/g, '\n').replace(/ {2,}/g, ' ').trim();
+    if (!t) return false;
     if (!/[\p{L}\d]/u.test(t) && (id === 'w-from' || id === 'w-to')) return false;
     if (id === 'w-from') t = t.split('\n').map(senderLine).join('\n');
     const cap = t.charAt(0).toUpperCase() + t.slice(1);
@@ -259,12 +260,15 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     const token = session;
     mic = b; b.classList.add('rec'); b.textContent = '⏺';
     try {
-      const said = await listen();
+      let uncertain = false;
+      const said = await listen('pl-PL', () => { uncertain = true; });
       if (token !== session) return;
+      if (uncertain) { toast(root, 'Niepewne rozpoznanie. Powtórz odpowiedź.'); return; }
       const answer = splitNext(said).text;
+      if (/^(anuluj|zatrzymaj|stop)$/.test(norm(answer))) return;
       if (!said) toast(root, 'Nic nie usłyszałem.');
       else if (answer && !SKIP.test(norm(answer))) {
-        if (applySpoken(id, answer)) drafts.delete(flow.findIndex(item => item.id === id));
+        if (applySpoken(id, answer)) keepField(id);
         else toast(root, 'Nie rozpoznano odpowiedzi. Spróbuj ponownie.');
       }
     } catch (e) { if (token === session) toast(root, (e as Error).message); }
@@ -297,12 +301,27 @@ export function openWizard(root: HTMLElement, editor: Editor) {
   }
   let i = 0, resume = -1;
   const drafts = new Map<number, string[]>();
+  const controls = [...flow.map(f => f.id), 'w-dpick'].map(id => g<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(id));
+  const snapshot = () => controls.map(el => el.value);
+  const history: string[][] = [];
+  let before: string[] | undefined;
+  const redo: string[][] = [];
+  // Manual edits and individual microphones must survive undo of unrelated voice corrections.
+  function keepField(id: string) {
+    const field = flow.findIndex(item => item.id === id);
+    drafts.delete(field);
+    if (!before) return;
+    redo.length = 0;
+    for (const j of id === 'w-date' ? [field, flow.length] : [field]) {
+      for (const state of [...history, before]) state[j] = controls[j].value;
+    }
+  }
   bg.addEventListener('input', event => {
     const id = (event.target as HTMLElement).id;
     const field = flow.findIndex(item => item.id === (id === 'w-dpick' ? 'w-date' : id));
     if (field < 0) return;
     stopVoice();
-    drafts.delete(field);
+    keepField(flow[field].id);
   });
   const fields: Record<string, string> = {
     'typ dokumentu': 'w-type', 'rodzaj dokumentu': 'w-type', 'styl dokumentu': 'w-tone',
@@ -322,16 +341,13 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     try {
       if (i === 0 && !drafts.size) await speak(NEXT_INTRO + ' Możesz też powiedzieć wstecz, powtórz pytanie, popraw adresata na Jan Kowalski, cofnij fragment lub zatrzymaj. Na końcu możesz powiedzieć odczytaj dane.');
 
-      const controls = [...flow.map(f => f.id), 'w-dpick'].map(id => g<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(id));
-      const snapshot = () => controls.map(el => el.value);
-      const history: string[][] = [];
-      let before: string[] | undefined;
       while (alive()) {
         const it = flow[i];
         const firstReview = !before;
         if (!it) {
           const values = snapshot();
           if (before && values.some((v, j) => v !== before![j])) {
+            redo.length = 0;
             history.push(before);
             if (history.length > 30) history.shift();
           }
@@ -385,19 +401,26 @@ export function openWizard(root: HTMLElement, editor: Editor) {
           vstat.textContent = 'Wstrzymano. Kliknij „Kreator głosowy”, aby kontynuować.';
           return;
         }
-        if (command === 'anuluj') { drafts.clear(); i = 0; resume = -1; return; }
-        if (!it && command === 'cofnij zmiane') {
-          const old = history.pop();
+        if (command === 'anuluj') { drafts.clear(); history.length = redo.length = 0; before = undefined; i = 0; resume = -1; return; }
+        if (!it && /^(cofnij|ponow) zmiane$/.test(command)) {
+          const undo = command === 'cofnij zmiane';
+          const source = undo ? history : redo;
+          const current = snapshot();
+          let old = source.pop();
+          while (old && old.every((v,j) => v === current[j])) old = source.pop();
           if (old) {
+            (undo ? redo : history).push(current);
+            const restored = old;
             controls.forEach((el, j) => {
-              if (el.value === old[j]) return;
-              if (el.tagName === 'SELECT') setSel(el.id, old[j]);
-              else el.value = old[j];
+              if (el.value === restored[j]) return;
+              if (el.tagName === 'SELECT') setSel(el.id, restored[j]);
+              else el.value = restored[j];
               drafts.delete(j);
             });
             before = snapshot();
           }
-          await speak(old ? 'Cofnięto zmianę.' : 'Nie ma zmian do cofnięcia.');
+          await speak(undo ? (old ? 'Cofnięto zmianę.' : 'Nie ma zmian do cofnięcia.')
+            : (old ? 'Ponowiono zmianę.' : 'Nie ma zmian do ponowienia.'));
           continue;
         }
         if (!it && pair) {
@@ -537,7 +560,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
             } else await speak('Nie rozpoznano poprawki. Zachowano poprzednią wartość.');
             continue;
           }
-          if (index >= 0) { if (resume < 0 && index < i) resume = i; i = index; continue; }
+          if (index >= 0) { if (resume < 0 && index !== i) resume = i; i = index; continue; }
         }
         if (!it) {
           if (/^(utworz |generuj )?z szablonu( i wypelnij pola)?$/.test(command)) {
