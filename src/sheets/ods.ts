@@ -1,11 +1,12 @@
 // Import i eksport ODS (OpenDocument Spreadsheet, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { Cell, Sheet, SheetImage, Style, Workbook, addr, key, newSheet, parseAddr } from './model';
+import { Cell, Sheet, Style, Workbook, addr, key, newSheet, parseAddr } from './model';
 import { ChartDef, ChartType, readChartData } from './chart';
 import { CondRule, cellsToRects, condFromOds, condToOds, dvFromOds, dvToOds, parseOdsRange } from './rules';
 import { Err, Evaluator, isErr, mapRefs, xlLet } from './formula';
 import { parseFmt, dateToSerial, serialToDate, formatValue } from './format';
-import { bytesToDataUri, dataUriToBytes, esc, mimeFromName } from '../io/util';
+import { dataUriToBytes, esc, extFromMime, imageSize } from '../io/util';
+import { packageImage } from '../io/package-image';
 // XML normalizuje surowe znaki odstępu w atrybutach. Calc czyta też treść akapitów.
 const stringAttr = (s: string) => esc(s).replace(/\n/g, '&#10;').replace(/\r/g, '&#13;').replace(/\t/g, '&#9;');
 const paragraphs = (s: string) => s.split(/\r\n?|\n/).map(line => {
@@ -85,6 +86,43 @@ const cmToPx = (v: string | null): number | null => {
   if (m[2] === 'pc' || m[2] === 'px') return Math.round(n * (m[2] === 'pc' ? 16 : 1));
   return Math.round(m[2] === 'cm' ? (n * 96) / 2.54 : m[2] === 'mm' ? (n * 96) / 25.4 : m[2] === 'in' ? n * 96 : (n * 96) / 72);
 };
+
+function addressList(value: string) {
+  const ranges: string[] = [];
+  let quoted = false, token = '';
+  for (const ch of value) {
+    if (ch === "'") quoted = !quoted;
+    if (!quoted && /\s/.test(ch)) {
+      if (token) ranges.push(token);
+      token = '';
+    } else token += ch;
+  }
+  if (token) ranges.push(token);
+  return ranges;
+}
+
+function framePx(el: Element, name: string) {
+  const value = A(el, NS.svg, name)?.trim() ?? '';
+  const negative = value.startsWith('-') && (name === 'x' || name === 'y');
+  const px = cmToPx(negative ? value.slice(1) : value);
+  return px && Number.isFinite(px) ? (negative ? -px : px) : 0;
+}
+
+// Skip runs of default-size rows/columns, including distant anchors.
+function locate(offset: number, sizes: Record<number, number>, step: number, limit: number) {
+  let index = 0;
+  for (const key of Object.keys(sizes)) {
+    const next = Number(key);
+    if (next >= limit || offset < (next - index) * step) break;
+    offset -= (next - index) * step;
+    index = next;
+    if (offset < sizes[next]) return [index, offset];
+    offset -= sizes[next];
+    index++;
+  }
+  const jump = Math.max(0, Math.min(limit - index, Math.floor(offset / step)));
+  return [index + jump, offset - jump * step];
+}
 
 function dataStyleToFmt(el: Element): string {
   const parts: string[] = [];
@@ -288,6 +326,13 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
     const dvCells = new Map<string, [number, number][]>();
     let r = 0;
     const pendingImgs: { r: number; c: number; fr: Element }[] = [];
+    const queueFrames = (parent: Element, r: number, c: number) => {
+      for (const el of kids(parent)) {
+        if (el.namespaceURI !== NS.draw) continue;
+        if (el.localName === 'frame') pendingImgs.push({ r, c, fr: el });
+        else if (el.localName === 'a' || el.localName === 'g') queueFrames(el, r, c);
+      }
+    };
     const walkRows = (parent: Element, collapsed = false) => {
       collapsed ||= /^(false|0)$/.test(A(parent, NS.table, 'display') ?? '');
       for (const row of kids(parent)) {
@@ -304,7 +349,7 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
         for (const ce of kids(row)) {
           if (ce.localName === 'covered-table-cell') { c += parseInt(A(ce, NS.table, 'number-columns-repeated') ?? '1', 10) || 1; continue; }
           if (ce.localName !== 'table-cell') continue;
-          for (const fr of kids(ce)) if (fr.localName === 'frame') pendingImgs.push({ r, c, fr });
+          queueFrames(ce, r, c);
           const rep = repeat(ce,'columns');
           if (rep > 16384-c) throw new Error('Zbyt wiele kolumn w arkuszu ODS.');
           const dvn = A(ce, NS.table, 'content-validation-name');
@@ -373,7 +418,7 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
     }
     for (const cfs of Array.from(t.getElementsByTagNameNS('urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0', 'conditional-format'))) {
       const CE = 'urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0';
-      for (const rg of (cfs.getAttributeNS(CE, 'target-range-address') ?? '').split(/\s+/)) {
+      for (const rg of addressList(cfs.getAttributeNS(CE, 'target-range-address') ?? '')) {
         const g = parseOdsRange(rg); if (!g) continue;
         const entries = Array.from(cfs.getElementsByTagNameNS(CE, 'color-scale-entry')).map((e) => e.getAttributeNS(CE, 'color') ?? '').filter((c) => /^#[0-9a-f]{6}$/i.test(c)).map((c) => c.toLowerCase());
         if (entries.length === 2 || entries.length === 3) (sh.scales ??= []).push({ ...g, colors: entries });
@@ -386,55 +431,58 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
     }
     // obrazy: w komórce (przesunięcie względem komórki) lub w table:shapes (położenie bezwzględne)
     const shapes = kids(t).find((k) => k.localName === 'shapes');
-    if (shapes) for (const fr of kids(shapes)) if (fr.localName === 'frame') pendingImgs.push({ r: -1, c: -1, fr });
+    if (shapes) queueFrames(shapes, -1, -1);
     for (const p of pendingImgs) {
       const obj = kids(p.fr).find((k) => k.localName === 'object');
-      if (obj) {
+      if (obj) chartAttempt: {
         try {
           const href = (A(obj, NS.xlink, 'href') ?? '').replace(/^\.\//, '').replace(/\/$/, '');
-          const cx = await zip.file(`${href}/content.xml`)?.async('string'); if (!cx) continue;
+          const cx = await zip.file(`${href}/content.xml`)?.async('string'); if (!cx) break chartAttempt;
           const cd = new DOMParser().parseFromString(cx, 'application/xml'); const CH = 'urn:oasis:names:tc:opendocument:xmlns:chart:1.0';
-          const chart = cd.getElementsByTagNameNS(CH, 'chart')[0]; const plot = cd.getElementsByTagNameNS(CH, 'plot-area')[0]; if (!chart || !plot) continue;
+          const chart = cd.getElementsByTagNameNS(CH, 'chart')[0]; const plot = cd.getElementsByTagNameNS(CH, 'plot-area')[0]; if (!chart || !plot) break chartAttempt;
           const cls = chart.getAttributeNS(CH, 'class') ?? '';
           const vert = Array.from(cd.getElementsByTagNameNS(NS.style, 'chart-properties')).some((e) => e.getAttributeNS(CH, 'vertical') === 'true');
           const type: ChartType = /circle|ring/.test(cls) ? 'pie' : /area/.test(cls) ? 'area' : /scatter/.test(cls) ? 'scatter' : /line/.test(cls) ? 'line' : vert ? 'bar' : 'column';
           const addrs = [plot.getAttributeNS(NS.table, 'cell-range-address'), ...Array.from(cd.getElementsByTagNameNS(CH, 'series')).map((s) => s.getAttributeNS(CH, 'values-cell-range-address'))].filter(Boolean) as string[];
           let r1 = 1e9, c1 = 1e9, r2 = -1, c2 = -1;
-          for (const a of addrs) for (const part of a.split(/\s+/)) { const g = parseOdsRange(part); if (g) { r1 = Math.min(r1, g.r1); c1 = Math.min(c1, g.c1); r2 = Math.max(r2, g.r2); c2 = Math.max(c2, g.c2); } }
-          if (r2 < 0) continue;
+          for (const a of addrs) for (const part of addressList(a)) { const g = parseOdsRange(part); if (g) { r1 = Math.min(r1, g.r1); c1 = Math.min(c1, g.c1); r2 = Math.max(r2, g.r2); c2 = Math.max(c2, g.c2); } }
+          if (r2 < 0) break chartAttempt;
           if (!plot.getAttributeNS(NS.table, 'cell-range-address')) { // zakres z serii: dołącz kolumnę kategorii i nagłówek
             const cat = cd.getElementsByTagNameNS(CH, 'categories')[0]?.getAttributeNS(NS.table, 'cell-range-address'); const g = cat ? parseOdsRange(cat) : null;
             if (g) { c1 = Math.min(c1, g.c1); r1 = Math.min(r1, g.r1 - 1); }
           }
           const title = Array.from(chart.children).find((k) => k.localName === 'title')?.textContent?.trim() ?? '';
-          const px2 = (n: string) => cmToPx(A(p.fr, NS.svg, n)) ?? 0;
+          const px2 = (n: string) => framePx(p.fr, n);
           let x = px2('x') + 48, y = px2('y') + 24;
           if (p.r >= 0) { let ox = 0; for (let i = 0; i < p.c; i++) ox += sh.colW[i] ?? 96; let oy = 0; for (let i = 0; i < p.r; i++) oy += sh.rowH?.[i] ?? 24; x += ox; y += oy; }
           (sh.charts ??= []).push({ id: 'ch' + Math.random().toString(36).slice(2, 8), type, title, r1: Math.max(0, r1), c1, r2, c2, x, y, w: Math.max(200, px2('width')), h: Math.max(140, px2('height')) });
-        } catch { /* uszkodzony wykres nie blokuje */ }
-        continue;
+          continue;
+        } catch { /* Try the preview when a chart is unreadable. */ }
       }
-      const img = kids(p.fr).find((k) => k.localName === 'image');
-      const href = img ? A(img, NS.xlink, 'href') : null;
-      let path = href?.replace(/^\.\//,'') ?? '';
-      if (path.includes('%') && !zip.file(path)) {
-        try { path = decodeURIComponent(path); } catch { continue; }
+      let src: string | null = null;
+      for (const img of kids(p.fr)) {
+        if (img.localName !== 'image') continue;
+        const href = A(img, NS.xlink, 'href');
+        if (href) src = await packageImage(zip, href);
+        if (src) break;
       }
-      const file = path && !/^(https?:|data:)/.test(path) ? zip.file(path) : null;
-      if (!file) continue;
-      const bytes = await file.async('uint8array');
-      const mime = mimeFromName(path);
-      if (!mime) continue;
-      const px = (n: string) => cmToPx(A(p.fr, NS.svg, n)) ?? 0;
-      let { r: ar, c: ac } = p; let dx = px('x'), dy = px('y');
-      if (ar < 0) { // położenie bezwzględne -> komórka
-        let y = 0; ar = 0; while (y + (sh.rowH?.[ar] ?? 24) <= dy && ar < 5000) { y += sh.rowH?.[ar] ?? 24; ar++; }
-        let x = 0; ac = 0; while (x + (sh.colW[ac] ?? 96) <= dx && ac < 500) { x += sh.colW[ac] ?? 96; ac++; }
-        dx -= x; dy -= y;
+      if (!src) continue;
+      const px = (n: string) => framePx(p.fr, n);
+      let { r: ar, c: ac } = p;
+      let dx = px('x'), dy = px('y');
+      if (ar < 0) {
+        [ar, dy] = locate(dy, sh.rowH ?? {}, 24, 1048575);
+        [ac, dx] = locate(dx, sh.colW, 96, 16383);
       }
-      const w = px('width'), h = px('height');
-      if (!w || !h) continue;
-      (sh.images ??= []).push({ src: bytesToDataUri(bytes, mime), r: ar, c: ac, dx, dy, w, h } as SheetImage);
+      let w = px('width'), h = px('height');
+      if (!w || !h) {
+        const image = dataUriToBytes(src);
+        const size = image && imageSize(image.bytes);
+        if (!size || size.w <= 0 || size.h <= 0) continue;
+        w ||= h ? Math.max(1, Math.round(h * size.w / size.h)) : size.w;
+        h ||= Math.max(1, Math.round(w * size.h / size.w));
+      }
+      (sh.images ??= []).push({ src, r: ar, c: ac, dx, dy, w, h });
     }
   }
   try {
@@ -561,7 +609,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
   const tables = wb.sheets.map((sh, si) => {
     let maxR = -1, maxC = -1;
     for (const g of [...(sh.dv ?? [])]) { maxR = Math.max(maxR, Math.min(g.r2, 5000)); maxC = Math.max(maxC, Math.min(g.c2, 200)); }
-    const sq = /^[A-Za-z0-9_]+$/.test(sh.name) ? sh.name : `'${sh.name.replace(/'/g, "''")}'`;
+    const sq = esc(/^[A-Za-z0-9_]+$/.test(sh.name) ? sh.name : `'${sh.name.replace(/'/g, "''")}'`);
     const dvName = new Map<string, string>();
     for (const g of sh.dv ?? []) {
       const nm = `val${dvDefs.length + 1}`;
@@ -589,7 +637,8 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     const frames = new Map<string, string[]>();
     for (const im of sh.images ?? []) {
       const d = dataUriToBytes(im.src); if (!d) continue;
-      const ext = d.mime.split('/')[1].replace('jpeg', 'jpg'); const name = `Pictures/img${pictures.length + 1}.${ext}`;
+      const ext = extFromMime(d.mime); if (!ext) continue;
+      const name = `Pictures/img${pictures.length + 1}.${ext}`;
       pictures.push({ name, bytes: d.bytes, mime: d.mime });
       const k = key(im.r, im.c);
       (frames.get(k) ?? frames.set(k, []).get(k)!).push(`<draw:frame draw:style-name="gr1" draw:name="obraz${pictures.length}" svg:x="${cm2(im.dx)}" svg:y="${cm2(im.dy)}" svg:width="${cm2(im.w)}" svg:height="${cm2(im.h)}"><draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>`);

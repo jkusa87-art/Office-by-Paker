@@ -226,7 +226,7 @@ export function cellsToRects(cells: [number, number][]): Rect[] {
   return cells.map(([r, c]) => ({ r1: r, c1: c, r2: r, c2: c }));
 }
 export const parseOdsRange = (s: string): Rect | null => {
-  const m = /^(?:\$?(?:'[^']+'|[^.\s]+))?\.(\$?[A-Za-z]+\$?\d+)(?::(?:\$?(?:'[^']+'|[^.\s]+)?)?\.?(\$?[A-Za-z]+\$?\d+))?$/.exec(s);
+  const m = /^(?:\$?(?:'(?:[^']|'')+'|[^.\s]+))?\.(\$?[A-Za-z]+\$?\d+)(?::(?:\$?(?:'(?:[^']|'')+'|[^.\s]+)?)?\.?(\$?[A-Za-z]+\$?\d+))?$/.exec(s);
   if (!m) return null; const a = parseAddr(m[1]), b = parseAddr(m[2] ?? m[1]);
   return a && b ? { r1: Math.min(a.r, b.r), c1: Math.min(a.c, b.c), r2: Math.max(a.r, b.r), c2: Math.max(a.c, b.c) } : null;
 };
