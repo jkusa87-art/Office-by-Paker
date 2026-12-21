@@ -14,9 +14,24 @@ export function exclusive<T extends unknown[]>(action: (...args: T) => Promise<v
 export function documentGuard(root: HTMLElement, options: {
   prepare?: () => void;
   dirty: () => boolean;
+  saveFile?: () => Promise<unknown>;
   saveDraft: () => void;
   discard: () => void;
 }): LeaveGuard {
+  const desktop = (window as Window & {paker?: {onSaveBeforeClose?(cb: (() => Promise<boolean>) | null): void}}).paker;
+  if (desktop?.onSaveBeforeClose && options.saveFile) {
+    let active = true;
+    desktop.onSaveBeforeClose(async () => {
+      try {
+        const saved = await options.saveFile!();
+        return active && saved === true && !options.dirty();
+      } catch { return false; }
+    });
+    window.addEventListener('paker:leave', () => {
+      active = false;
+      desktop.onSaveBeforeClose?.(null);
+    }, {once:true});
+  }
   let pending: Promise<boolean> | undefined;
   return async () => {
     if (pending) return pending;

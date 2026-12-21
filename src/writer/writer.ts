@@ -286,6 +286,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       if (state() !== savingState) return;
       lastFmt = fmt; if (fmt === 'docx' || fmt === 'odt') { dirty = false; baseline = state(); persistDraft(); }
       $('saved').textContent = `Zapisano ${new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })}`;
+      return true;
     } catch (e) {
       if (capturing) throw e;
       toast(root, `Błąd zapisu: ${(e as Error).message}`);
@@ -1145,6 +1146,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   });
   window.addEventListener('paker:leave', () => window.removeEventListener('keydown', onFindKey), { once: true });
   return documentGuard(root, {
+    saveFile: () => save(lastFmt === 'odt' ? 'odt' : 'docx'),
     dirty: () => dirty || state() !== baseline,
     saveDraft: () => { localStorage.setItem(DRAFT_KEY, draftState()); drafts.cancel(); },
     discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },

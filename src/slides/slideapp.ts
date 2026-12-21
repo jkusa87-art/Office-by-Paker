@@ -949,8 +949,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       const data = fmt === 'odp' ? await (await import('./odp')).exportOdp(snapshot) : await (await import('./pptx')).exportPptx(snapshot);
       if (!(await deliver(`${name}.${fmt}`, data as BlobPart, fmt === 'odp' ? 'application/vnd.oasis.opendocument.presentation' : 'application/vnd.openxmlformats-officedocument.presentationml.presentation'))) return;
       if (capturing) return;
-      if (state() === savingState) { lastFmt = fmt; baseline = state(); draftSave(); }
+      if (state() !== savingState) return;
+      lastFmt = fmt; baseline = state(); draftSave();
       toast(root, `Zapisano ${name}.${fmt}`);
+      return true;
     } catch (error) {
       if (capturing) throw error;
       toast(root, 'Błąd zapisu lub drukowania: ' + (error as Error).message);
@@ -1176,6 +1178,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   window.addEventListener('beforeunload', beforeUnload);
   window.addEventListener('paker:leave', () => { drafts.cancel(); document.removeEventListener('keydown', onKey); window.removeEventListener('beforeunload', beforeUnload); }, { once: true });
   return documentGuard(root, {
+    saveFile: () => save(lastFmt),
     prepare: finishEdit,
     dirty: () => state() !== baseline,
     saveDraft: () => { localStorage.setItem(DRAFT_KEY, draftState()); drafts.cancel(); },

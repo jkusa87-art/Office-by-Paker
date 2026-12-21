@@ -1527,6 +1527,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       if (state() !== savingState) return;
       lastFmt = fmt; if (fmt !== 'csv') { dirty = false; baseline = state(); drafts.schedule(); drafts.flush(); }
       $('saved').textContent = `Zapisano ${new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })}`;
+      return true;
     } catch (e) { if (capturing) throw e; toast(root, `Błąd zapisu: ${(e as Error).message}`); }
   }
   // ---------- pasek menu
@@ -1736,6 +1737,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   });
   window.addEventListener('paker:leave', () => window.removeEventListener('keydown', onFindKey), { once: true });
   return documentGuard(root, {
+    saveFile: () => save(lastFmt === 'ods' ? 'ods' : 'xlsx'),
     prepare: () => commitEdit(),
     dirty: () => dirty || state() !== baseline,
     saveDraft: () => { localStorage.setItem(DRAFT_KEY, draftState()); drafts.cancel(); },
