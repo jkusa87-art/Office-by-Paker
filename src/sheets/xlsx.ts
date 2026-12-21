@@ -20,7 +20,8 @@ const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationship
 
 const BUILTIN_FMT: Record<number, string> = {
   1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00', 9: '0%', 10: '0.00%',
-  14: 'dd.mm.yyyy', 15: 'dd.mm.yyyy', 16: 'dd.mm.yyyy', 17: 'dd.mm.yyyy', 22: 'dd.mm.yyyy hh:mm',
+  14: 'dd.mm.yyyy', 15: 'dd.mm.yyyy', 16: 'dd.mm.yyyy', 17: 'dd.mm.yyyy', 20: 'hh:mm', 21: 'hh:mm:ss', 22: 'dd.mm.yyyy hh:mm',
+  45: 'mm:ss', 46: '[h]:mm:ss',
 };
 
 function kids(el: Element, name?: string): Element[] {
@@ -29,10 +30,48 @@ function kids(el: Element, name?: string): Element[] {
   return out;
 }
 const kid = (el: Element | null | undefined, name: string) => (el ? kids(el, name)[0] ?? null : null);
-const rgb = (e: Element | null): string | undefined => {
-  const v = e?.getAttribute('rgb');
-  return v && /^[0-9a-f]{6,8}$/i.test(v) ? '#' + v.slice(-6).toLowerCase() : undefined;
-};
+const indexedPalette = (
+  '000000 ffffff ff0000 00ff00 0000ff ffff00 ff00ff 00ffff ' +
+  '000000 ffffff ff0000 00ff00 0000ff ffff00 ff00ff 00ffff ' +
+  '800000 008000 000080 808000 800080 008080 c0c0c0 808080 ' +
+  '9999ff 993366 ffffcc ccffff 660066 ff8080 0066cc ccccff ' +
+  '000080 ff00ff ffff00 00ffff 800080 800000 008080 0000ff ' +
+  '00ccff ccffff ccffcc ffff99 99ccff ff99cc cc99ff ffcc99 ' +
+  '3366ff 33cccc 99cc00 ffcc00 ff9900 ff6600 666699 969696 ' +
+  '003366 339966 003300 333300 993300 993366 333399 333333'
+).split(' ');
+
+// Excel tints change HSL luminance while keeping hue and saturation.
+function tinted(hex: string, tint: number) {
+  const channels = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const light = (Math.max(...channels) + Math.min(...channels)) / 2;
+  const target = tint < 0 ? light * (1 + tint) : light + (1 - light) * tint;
+  const scale = light === 0 || light === 1 ? 0 : Math.min(target, 1 - target) / Math.min(light, 1 - light);
+  return channels.map(c => Math.round(255 * (target + (c - light) * scale)).toString(16).padStart(2, '0')).join('');
+}
+
+function colorReader(styles: Document, theme: Document | null) {
+  const scheme = theme?.getElementsByTagNameNS('*', 'clrScheme')[0];
+  const colors = ['lt1','dk1','lt2','dk2','accent1','accent2','accent3','accent4','accent5','accent6','hlink','folHlink'].map(name => {
+    const node = kid(scheme, name)?.firstElementChild;
+    return node?.getAttribute(node.localName === 'sysClr' ? 'lastClr' : 'val');
+  });
+  const indexed = kid(kid(styles.documentElement, 'colors'), 'indexedColors');
+  const custom = indexed ? kids(indexed, 'rgbColor').map(c => c.getAttribute('rgb')) : [];
+  return (e: Element | null): string | undefined => {
+    if (!e) return undefined;
+    let value = e.getAttribute('rgb');
+    if (!value && e.hasAttribute('theme')) value = colors[Number(e.getAttribute('theme'))] ?? null;
+    if (!value && e.hasAttribute('indexed')) {
+      const index = Number(e.getAttribute('indexed'));
+      value = custom[index] ?? indexedPalette[index];
+    }
+    if (!value || !/^(?:[0-9a-f]{2})?[0-9a-f]{6}$/i.test(value)) return undefined;
+    const hex = value.slice(-6).toLowerCase();
+    const tint = Number(e.getAttribute('tint'));
+    return '#' + (tint && Math.abs(tint) <= 1 ? tinted(hex, tint) : hex);
+  };
+}
 
 export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbook> {
   const zip = await JSZip.loadAsync(data);
@@ -60,6 +99,9 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   const stXml = await read('xl/styles.xml');
   if (stXml) {
     const sd = parse(stXml);
+    const themePath = [...rels.values()].find(path => /(?:^|\/)theme\/[^/]+\.xml$/i.test(path)) ?? 'theme/theme1.xml';
+    const theme = await read(themePath.startsWith('/') ? themePath.slice(1) : 'xl/' + themePath.replace(/^\.\//, ''));
+    const rgb = colorReader(sd, theme ? parse(theme) : null);
     const numFmts = new Map<number, string>();
     for (const n of Array.from(sd.getElementsByTagNameNS(S_NS, 'numFmt'))) numFmts.set(parseInt(n.getAttribute('numFmtId') ?? '0', 10), n.getAttribute('formatCode') ?? '');
     const fonts = kids(kid(sd.documentElement, 'fonts') ?? sd.documentElement, 'font').map((f) => ({
@@ -85,24 +127,30 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       const pf = kid(f, 'patternFill');
       return pf && pf.getAttribute('patternType') === 'solid' ? rgb(kid(pf, 'fgColor')) : undefined;
     });
+    const baseStyles = kid(sd.documentElement, 'cellStyleXfs');
+    const bases = baseStyles ? kids(baseStyles, 'xf') : [];
     const cx = kid(sd.documentElement, 'cellXfs');
     for (const xf of kids(cx ?? sd.documentElement, 'xf')) {
       const st: Style = {};
-      const f = fonts[parseInt(xf.getAttribute('fontId') ?? '0', 10)];
+      const base = xf.hasAttribute('xfId') ? bases[Number(xf.getAttribute('xfId'))] : undefined;
+      const inherit = (name: string) => base && ['0','false'].includes(xf.getAttribute('apply' + name) ?? '');
+      const component = (name: string, attr: string) =>
+        Number((inherit(name) ? null : xf.getAttribute(attr)) ?? base?.getAttribute(attr) ?? 0);
+      const f = fonts[component('Font', 'fontId')];
       if (f?.b) st.b = true; if (f?.i) st.i = true; if (f?.u) st.u = true;
       if (f?.color && f.color !== '#000000') st.color = f.color;
       if (f?.name && f.name !== 'Calibri') st.font = f.name;
       if (f?.sz && f.sz !== 11) st.size = f.sz;
-      const bdr = borders[parseInt(xf.getAttribute('borderId') ?? '0', 10)]; if (bdr?.bd) { st.bd = bdr.bd; if (bdr.bw) st.bw = bdr.bw; if (bdr.bc) st.bc = bdr.bc; }
-      const alEl = kid(xf, 'alignment');
+      const bdr = borders[component('Border', 'borderId')]; if (bdr?.bd) { st.bd = bdr.bd; if (bdr.bw) st.bw = bdr.bw; if (bdr.bc) st.bc = bdr.bc; }
+      const alEl = (inherit('Alignment') ? null : kid(xf, 'alignment')) ?? kid(base, 'alignment');
       const vv = alEl?.getAttribute('vertical'); if (vv === 'top') st.va = 'top'; else if (vv === 'center') st.va = 'middle'; else if (vv === 'bottom' && alEl?.hasAttribute('vertical')) st.va = 'bottom';
       if (alEl?.getAttribute('wrapText') === '1' || alEl?.getAttribute('wrapText') === 'true') st.wrap = true;
-      const bg = fills[parseInt(xf.getAttribute('fillId') ?? '0', 10)];
+      const bg = fills[component('Fill', 'fillId')];
       if (bg) st.bg = bg;
-      const id = parseInt(xf.getAttribute('numFmtId') ?? '0', 10);
+      const id = component('NumberFormat', 'numFmtId');
       const code = numFmts.get(id) ?? BUILTIN_FMT[id];
       if (code && code !== 'General') st.fmt = code;
-      const al = kid(xf, 'alignment')?.getAttribute('horizontal');
+      const al = alEl?.getAttribute('horizontal');
       if (al === 'center') st.align = 'center'; else if (al === 'right') st.align = 'right'; else if (al === 'left') st.align = 'left';
       xfs.push(st);
     }
