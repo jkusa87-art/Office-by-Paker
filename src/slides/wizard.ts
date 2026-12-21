@@ -60,10 +60,32 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
   btn('ai').addEventListener('click', () => void goAi());
 
   function fillSpoken(id: string, said: string) {
-    if (id === 'p-tone') { const n = norm(said); g<HTMLSelectElement>('p-tone').selectedIndex = /edukac|szkol|ucz/.test(n) ? 1 : /lu[zs]n|przyjazn|nieformal/.test(n) ? 2 : /formaln|urzed|oficjal/.test(n) ? 3 : 0; return; }
+    if (id === 'p-tone') {
+      const n = norm(said);
+      const tones = [/\b(biznes|rzeczow|profesjonal)/, /\b(edukac|szkol|ucz|dydakty)/,
+        /\b(lu[zs]n|przyjazn|nieformal|swobodn)/, /\b(formaln|urzed|oficjal)/];
+      const choices = tones.map(pattern => pattern.test(n));
+      if (choices.filter(Boolean).length !== 1 || /\bnie\b/.test(n)) {
+        toast(root,'Wybierz jeden styl prezentacji.');
+        return false;
+      }
+      g<HTMLSelectElement>('p-tone').selectedIndex = choices.indexOf(true);
+      return;
+    }
     if (id === 'p-n') { g<HTMLInputElement>('p-n').value = said; return; }
     if (id === 'p-theme') { const t = pickBest(said, themes.map((x) => ({ value: x.id, keys: x.name }))); if (t) g<HTMLSelectElement>('p-theme').value = t; return; }
-    if (id === 'p-notes') { g<HTMLSelectElement>('p-notes').value = /\b(nie|bez)\b/.test(norm(said)) ? 'n' : 'y'; return; }
+    if (id === 'p-notes') {
+      const n = norm(said);
+      const no = /\b(nie|bez|zadnych|zadnej|pomin|brak|rezygnuje)\b/.test(n);
+      const yes = /\b(tak|oczywiscie|koniecznie|jasne|owszem|pewnie|prosze dodac|z notatkami)\b/.test(n) ||
+        /^(dodaj|dolacz|chce|poprosze)\b/.test(n);
+      if (no === yes) {
+        toast(root,'Powiedz tak lub nie.');
+        return false;
+      }
+      g<HTMLSelectElement>('p-notes').value = no ? 'n' : 'y';
+      return;
+    }
     const el = g<HTMLInputElement & HTMLTextAreaElement>(id); const t = said.trim().replace(/[.!?]$/, '');
     el.value = el.tagName === 'TEXTAREA' && el.value ? el.value + '\n' + t : t;
   }
@@ -75,7 +97,7 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
   const flow: [string, string][] = [['p-topic', 'O czym ma być prezentacja?'], ['p-n', 'Ile slajdów z treścią przygotować?'], ['p-tone', 'Jaki ma być styl: biznesowy, edukacyjny, luźny czy formalny?'], ['p-det', 'Co koniecznie uwzględnić? Wymieniaj punkty, a na koniec powiedz: dalej.'], ['p-notes', 'Czy dodać notatki prelegenta do slajdów?']];
   const { stop: stopVoice, single: micFor } = guidedVoice(root, bg, flow.map(([id,q]) => ({
     id, prompt: () => q, separator: id === 'p-det' ? '\n' : ' ',
-    accept(said: string) { if (said && !/^(nic|pomin|nie wiem)$/.test(norm(said))) fillSpoken(id, said); }
+    accept(said: string) { if (said && !/^(nic|pomin|nie wiem)$/.test(norm(said))) return fillSpoken(id, said); }
   })), fillSpoken, async alive => {
     if (!vals().topic) { toast(root, 'Nie podano tematu.'); return; }
     const ai = loadAiSettings();

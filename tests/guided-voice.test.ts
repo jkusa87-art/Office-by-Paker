@@ -163,3 +163,24 @@ it('keeps the slide count when the speaker does not know',async()=>{
   await say('Sport dalej','nie wiem dalej','formalny dalej','dalej','nie dalej');
   expect(apply.mock.calls[0]?.[0].slides).toHaveLength(6);
 });
+it.each([['p-tone','1','nie rozumiem'],['p-notes','1','chyba'],['p-tone','3','formalny albo luźny']])('protects %s against unclear speech: %s %s',async(id,index,word)=>{
+  const {words}=setup();
+  const field=document.querySelector<HTMLSelectElement>('#'+id)!;
+  field.selectedIndex=Number(index); words.push(word);
+  const mic=field.parentElement!.querySelector('button')!;
+  mic.click(); await vi.waitFor(()=>expect(mic.textContent).toBe('🎤'));
+  expect(field.selectedIndex).toBe(Number(index));
+});
+it('retries unclear style and notes without advancing to creation',async()=>{
+  const {say,apply}=setup();
+  await say('Sport dalej','trzy dalej','jakiś dalej','edukacyjny dalej','Plan dalej','może dalej','stop');
+  expect(apply).not.toHaveBeenCalled();
+  await say('nie dalej');
+  expect(apply.mock.calls[0][0].slides[0].title).toBe('Plan');
+});
+it('understands a request for no notes without the word nie',async()=>{
+  const {say}=setup();
+  const field=document.querySelector<HTMLSelectElement>('#p-notes')!;
+  await say('Sport dalej','trzy dalej','formalny dalej','dalej','żadnych notatek dalej');
+  expect(field.value).toBe('n');
+});
