@@ -25,8 +25,14 @@ const DECL = [
 const cm = (pt: number) => `${((pt * 2.54) / 72).toFixed(3)}cm`;
 
 // ======================= eksport =======================
-const animId = (el: El) => 'a' + el.id.replace(/[^A-Za-z0-9]/g, '');
 export async function exportOdp(deck: Deck): Promise<Uint8Array> {
+  const targets = new Map<El,string>();
+  function animId(el: El) {
+    if (!targets.has(el)) targets.set(el, 'anim' + (targets.size + 1));
+    return targets.get(el)!;
+  }
+  const scale = Math.min(14.8 / deck.w, 8.3 / deck.h);
+  const thumbW = deck.w * scale, thumbH = deck.h * scale;
   const pics: { name: string; bytes: Uint8Array; mime: string }[] = [];
   const picOf = new Map<string, string>();
   const hexc = (c?: string) => (c ? `#${colorToHex(c) ?? '000000'}`.toLowerCase() : undefined);
@@ -140,7 +146,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       const id = animId(e);
       return `<anim:par smil:begin="next" smil:fill="hold"><anim:par smil:begin="0s" smil:fill="hold"><anim:par smil:begin="0s" smil:fill="hold" presentation:node-type="on-click" presentation:preset-class="entrance" ${PRESET[e.anim!]}><anim:set smil:begin="0s" smil:dur="0.001s" smil:fill="hold" smil:targetElement="${id}" smil:attributeName="visibility" smil:to="visible"/>${(FILTER[e.anim!] ?? '').replace('@', id)}</anim:par></anim:par></anim:par>`;
     }).join('')}</anim:seq></anim:par>` : '';
-    const notes = slide.notes?.trim() ? `<presentation:notes><draw:page-thumbnail draw:layer="layout" svg:width="14.8cm" svg:height="8.3cm" svg:x="3.1cm" svg:y="2.2cm" draw:page-number="${si + 1}" presentation:class="page"/><draw:frame presentation:class="notes" svg:width="16.8cm" svg:height="11.8cm" svg:x="2.1cm" svg:y="13.4cm"><draw:text-box>${paragraphs(slide.notes)}</draw:text-box></draw:frame></presentation:notes>` : '';
+    const notes = slide.notes?.trim() ? `<presentation:notes><draw:page-thumbnail draw:layer="layout" svg:width="${thumbW.toFixed(3)}cm" svg:height="${thumbH.toFixed(3)}cm" svg:x="${((21-thumbW)/2).toFixed(3)}cm" svg:y="${(2.2+(8.3-thumbH)/2).toFixed(3)}cm" draw:page-number="${si + 1}" presentation:class="page"/><draw:frame presentation:class="notes" svg:width="16.8cm" svg:height="11.8cm" svg:x="2.1cm" svg:y="13.4cm"><draw:text-box>${paragraphs(slide.notes)}</draw:text-box></draw:frame></presentation:notes>` : '';
     return `<draw:page draw:name="Slajd${si + 1}"${ds}${sec} draw:master-page-name="Default">${els}${timing}${notes}</draw:page>`;
   });
 
@@ -150,7 +156,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
   const styles = `<?xml version="1.0" encoding="UTF-8"?><office:document-styles ${DECL} office:version="1.3"><office:styles>` +
     `<style:default-style style:family="graphic"><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="18pt"/></style:default-style>` +
     `<draw:marker draw:name="Arrow" svg:viewBox="0 0 20 30" svg:d="m10 0-10 30h20z"/><style:style style:name="standard" style:family="graphic"/></office:styles>` +
-    `<office:automatic-styles><style:page-layout style:name="PM1"><style:page-layout-properties fo:margin-top="0cm" fo:margin-bottom="0cm" fo:margin-left="0cm" fo:margin-right="0cm" fo:page-width="${cm(deck.w)}" fo:page-height="${cm(deck.h)}" style:print-orientation="landscape"/></style:page-layout>${mst.auto()}</office:automatic-styles>` +
+    `<office:automatic-styles><style:page-layout style:name="PM1"><style:page-layout-properties fo:margin-top="0cm" fo:margin-bottom="0cm" fo:margin-left="0cm" fo:margin-right="0cm" fo:page-width="${cm(deck.w)}" fo:page-height="${cm(deck.h)}" style:print-orientation="${deck.h > deck.w ? 'portrait' : 'landscape'}"/></style:page-layout>${mst.auto()}</office:automatic-styles>` +
     `<office:master-styles><style:master-page style:name="Default" style:page-layout-name="PM1"${masterStyle}>${masterXml}</style:master-page></office:master-styles></office:document-styles>`;
   const manifest = `<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">` +
     `<manifest:file-entry manifest:full-path="/" manifest:version="1.3" manifest:media-type="application/vnd.oasis.opendocument.presentation"/>` +
@@ -398,18 +404,25 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
             }
             return out;
           };
-          const rowsT = expand(Array.from(tbl.getElementsByTagNameNS(NS.table, 'table-row')), 'rows', 4096);
+          const owned = (tag:string) => Array.from(tbl.getElementsByTagNameNS(NS.table,tag)).filter(node => {
+            let parent = node.parentElement;
+            while (parent && !(parent.namespaceURI === NS.table && parent.localName === 'table')) parent = parent.parentElement;
+            return parent === tbl;
+          });
+          const rowsT = expand(owned('table-row'), 'rows', 4096);
           const maxColumns = Math.min(4096, Math.floor(1000000 / Math.max(1, rowsT.length)));
           const cells: string[][] = rowsT.map((row) => expand(kids(row).filter(c => c.localName === 'table-cell' || c.localName === 'covered-table-cell'), 'columns', maxColumns).map((cell) => cell.localName === 'covered-table-cell' ? '' : parasOf(cell, base, false).map((p) => p.runs.map((r) => r.t).join('')).join('\n')));
-          const nc = Math.max(1, ...cells.map((r) => r.length));
+          const columns = expand(owned('table-column'), 'columns', maxColumns);
+          const nc = Math.max(1, columns.length, ...cells.map((r) => r.length));
           cells.forEach((r) => { while (r.length < nc) r.push(''); });
           const first = rowsT[0] ? kids(rowsT[0]).find((c) => c.localName === 'table-cell') : undefined;
           const headerFlag = A(tbl, NS.table, 'use-first-row-styles');
           const fst = first ? merged(A(first, NS.table, 'style-name'), 'table-cell') : null;
           const hdr = headerFlag == null
-            ? !!tbl.getElementsByTagNameNS(NS.table, 'table-header-rows').length || !!(fst?.fillOn && fst.fill && fst.fill !== '#ffffff')
+            ? !!owned('table-header-rows').length || !!(fst?.fillOn && fst.fill && fst.fill !== '#ffffff')
             : headerFlag === 'true' || headerFlag === '1';
-          const widths = expand(Array.from(tbl.getElementsByTagNameNS(NS.table, 'table-column')), 'columns', maxColumns).map((c) => toPt(merged(A(c, NS.table, 'style-name'), 'table-column').colw ?? null) ?? 0);
+          const widths = columns.map((c) => toPt(merged(A(c, NS.table, 'style-name'), 'table-column').colw ?? null) ?? 0);
+          while (widths.length < nc) widths.push(0);
           const sum = widths.reduce((a2, b2) => a2 + b2, 0);
           const heights = rowsT.map(r => toPt(merged(A(r, NS.table, 'style-name'), 'table-row').rowh ?? null) ?? 0);
           const totalHeight = heights.reduce((a,b) => a+b, 0);

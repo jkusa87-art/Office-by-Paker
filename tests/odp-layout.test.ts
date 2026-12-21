@@ -54,3 +54,31 @@ it('round trips adjacent grouped shapes with separate entrance animations',async
   expect(els[0].grp).toBe(els[1].grp);
   expect(els.map(e=>e.anim)).toEqual(['fade','appear']);
 });
+it('preserves empty declared columns and their sizes', async()=>{
+  const slide=await edit(s=>s.replace(/(<table:table-column [^>]+\/>)/,'$1$1'));
+  const t=slide.els[0];
+  expect(t.cells![0]).toEqual(['Kolumna 1','Kolumna 2','']);
+  expect(t.colW![0]).toBeCloseTo(3/13);
+});
+it('keeps widths when trailing column declarations are omitted',async()=>{
+  const slide=await edit(s=>s.replace(/(<table:table-column [^>]+\/>)<table:table-column [^>]+\/>/,'$1'));
+  expect(slide.els[0].colW![0]).toBeCloseTo(.3);
+});
+it('does not append nested table rows to the parent slide table',async()=>{
+  const slide=await edit(s=>s.replace('</table:table-cell>','<table:table><table:table-row><table:table-cell><text:p>nested</text:p></table:table-cell></table:table-row></table:table></table:table-cell>'));
+  expect(slide.els[0].cells).toHaveLength(2);
+});
+it('distinguishes animation targets even when stripped IDs would collide',async()=>{
+  const deck=sample(), [a,b]=deck.slides[0].els;
+  a.id='ab-c'; b.id='abc'; a.anim='appear'; b.anim='wipe';
+  const back=await importOdp(await exportOdp(deck));
+  expect(back.slides[0].els.map(el=>el.anim)).toEqual(['appear','wipe']);
+});
+it('sets portrait orientation and fits the notes thumbnail proportionally',async()=>{
+  const deck=sample(); deck.w=540; deck.h=960;
+  const zip=await JSZip.loadAsync(await exportOdp(deck));
+  expect(await zip.file('styles.xml')!.async('string')).toContain('style:print-orientation="portrait"');
+  const xml=await zip.file('content.xml')!.async('string');
+  const m=/<draw:page-thumbnail [^>]*svg:width="([\d.]+)cm" svg:height="([\d.]+)cm"/.exec(xml)!;
+  expect(Number(m[1])/Number(m[2])).toBeCloseTo(540/960,3);
+});
