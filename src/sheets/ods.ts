@@ -143,9 +143,18 @@ function dataStyleToFmt(el: Element): string {
       case 'day-of-week': parts.push(long ? 'dddd' : 'ddd'); break;
       case 'month': parts.push(A(c, NS.number, 'textual') === 'true' ? (long ? 'mmmm' : 'mmm') : (long ? 'mm' : 'm')); break;
       case 'year': parts.push(long ? 'yyyy' : 'yy'); break;
-      case 'hours': parts.push(A(el, NS.number, 'truncate-on-overflow') === 'false' ? '[hh]' : 'hh'); break;
-      case 'minutes': parts.push('mm'); break;
-      case 'seconds': parts.push('ss'); break;
+      case 'hours': {
+        const hour = long ? 'hh' : 'h';
+        parts.push(['false','0'].includes(A(el, NS.number, 'truncate-on-overflow') ?? '') ? '[' + hour + ']' : hour);
+        break;
+      }
+      case 'minutes': parts.push(long ? 'mm' : 'm'); break;
+      case 'seconds': {
+        const dec = Math.min(3, Math.max(0, Number(A(c, NS.number, 'decimal-places')) || 0));
+        parts.push((long ? 'ss' : 's') + (dec ? '.' + '0'.repeat(dec) : ''));
+        break;
+      }
+      case 'am-pm': parts.push('AM/PM'); break;
       default: break;
     }
   }
@@ -523,7 +532,7 @@ function durationXml(v: number) {
 
 function dateFmtToOdf(code: string): string {
   const out: string[] = [];
-  const re = /"[^"]*"|\[hh?\]|yyyy|yy|m{1,4}|d{1,4}|hh?|ss?|[^ymdhs"\[]+/gi;
+  const re = /"[^"]*"|\[hh?\]|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh?|ss?(?:[.,]0{1,3})?|[^aymdhs"\[]+/gi;
   let prev = '';
   for (const tok of code.match(re) ?? []) {
     const t = tok.toLowerCase();
@@ -533,10 +542,14 @@ function dateFmtToOdf(code: string): string {
     else if (t === 'mmmm' || t === 'mmm') out.push('<number:month number:textual="true" number:style="' + (t === 'mmmm' ? 'long' : 'short') + '"/>');
     else if (t === 'dd') out.push('<number:day number:style="long"/>');
     else if (t === 'd') out.push('<number:day/>');
-    else if (/^\[?hh?\]?$/.test(t)) out.push('<number:hours number:style="long"/>');
-    else if (t === 'ss' || t === 's') out.push('<number:seconds number:style="long"/>');
+    else if (t === 'am/pm') out.push('<number:am-pm/>');
+    else if (/^\[?hh?\]?$/.test(t)) out.push(t.includes('hh') ? '<number:hours number:style="long"/>' : '<number:hours/>');
+    else if (t.startsWith('s')) {
+      const digits = t.split(/[.,]/)[1]?.length;
+      out.push('<number:seconds' + (t.startsWith('ss') ? ' number:style="long"' : '') + (digits ? ' number:decimal-places="' + digits + '"' : '') + '/>');
+    }
     else if (t === 'mm' || t === 'm') {
-      out.push(timeOnly(code) || prev.includes(':') || out.some((x) => x.startsWith('<number:hours')) && !prev ? '<number:minutes number:style="long"/>' : `<number:month${t === 'mm' ? ' number:style="long"' : ''}/>`);
+      out.push(timeOnly(code) || prev.includes(':') || out.some((x) => x.startsWith('<number:hours')) && !prev ? (t === 'mm' ? '<number:minutes number:style="long"/>' : '<number:minutes/>') : `<number:month${t === 'mm' ? ' number:style="long"' : ''}/>`);
     } else out.push(`<number:text>${esc(tok.replace(/^"|"$/g, ''))}</number:text>`);
     prev = tok;
   }

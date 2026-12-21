@@ -47,3 +47,29 @@ it('odróżnia nazwę dnia od numeru dnia i pomija tekst w cudzysłowie', async 
   wb.sheets[0].cells['0,0'] = { v, s: { fmt: 'dddd, d mmmm yyyy' } };
   expect((await importOds(await exportOds(wb))).sheets[0].colW[0]).toBe(155);
 });
+
+it('preserves 12-hour clocks, short time components and fractional seconds in Calc', async()=>{
+  const wb=newWorkbook();
+  const values = [
+    [0,'h:mm AM/PM','12:00 AM'],
+    [0.5,'hh:mm AM/PM','12:00 PM'],
+    [13.5/24,'h:mm AM/PM','1:30 PM'],
+    [3723/86400,'h:m:s','1:2:3'],
+    [3723.125/86400,'hh:mm:ss.000','01:02:03,125'],
+    [59.999/86400,'mm:ss.00','01:00,00'],
+    [1.125,'[h]:mm:ss','27:00:00'],
+    [0.125,'[h]:mm:ss','3:00:00'],
+  ] as const;
+  values.forEach(([v,fmt],i)=>{wb.sheets[0].cells[i+',0']={v,s:{fmt}};});
+  const data=await exportOds(wb);
+  const xml=await (await JSZip.loadAsync(data)).file('content.xml')!.async('string');
+  expect(xml).toContain('<number:am-pm/>');
+  expect(xml).toContain('number:decimal-places="3"');
+  const back=await importOds(data);
+  values.forEach(([v,fmt,expected],i)=>{
+    const cell=back.sheets[0].cells[i+',0'];
+    expect(formatValue(v,fmt)).toBe(expected);
+    expect(formatValue(cell.v!,cell.s?.fmt)).toBe(expected);
+    expect(cell.v).toBeCloseTo(v,9);
+  });
+});

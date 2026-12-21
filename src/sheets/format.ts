@@ -11,7 +11,7 @@ export function parseFmt(code: string | undefined): Fmt {
   if (!code || /^general$/i.test(code) || code === '@') return base;
   // wytnij cytowane teksty
   const plain = code.replace(/"([^"]*)"|\\(.)/g, '\u0001').replace(/\[[^\]]*\]/g, '');
-  if (/[dmyhs]/i.test(plain.replace(/\u0001/g, '')) && !/[0#]/.test(plain)) {
+  if (/[dmyhs]/i.test(plain.replace(/\u0001/g, '')) && !/[0#]/.test(plain.replace(/ss?[.,]0{1,3}(?!0)/gi, 'ss'))) {
     return { ...base, kind: 'date', date: code.replace(/\[[^\]]*\]/g, token => /^\[hh?\]$/i.test(token) ? token : '') };
   }
   const m = /^([^0#]*)([0#][0#,]*)(?:\.([0#]+))?([^0#]*)$/.exec(plain);
@@ -38,12 +38,23 @@ const shortWeekdays = 'niedz. pon. wt. śr. czw. pt. sob.'.split(' ');
 function fmtDate(v: number, code: string): string {
   const elapsed = /\[hh?\]/i.test(code);
   if (elapsed && v < 0) return '-' + fmtDate(-v, code);
+  const tokens = code.replace(/"[^"]*"/g, ' ');
+  const fraction = /ss?[.,](0{1,3})(?!0)/i.exec(tokens);
+  if (fraction) {
+    const units = 86400 * 10 ** fraction[1].length;
+    v = Math.round(v * units) / units;
+  }
+  const clock12 = /am\/pm/i.test(tokens);
   const d = serialToDate(v);
   const Y = d.getUTCFullYear(), M = d.getUTCMonth() + 1, D = d.getUTCDate(), h = d.getUTCHours(), mi = d.getUTCMinutes(), s = d.getUTCSeconds();
   const hasDay = /(?:^|[^d])d{1,2}(?!d)/i.test(code.replace(/"[^"]*"/g, " "));
-  return code.replace(/"([^"]*)"|\[hh?\]|yyyy|yy|m{1,4}|d{1,4}|hh|h|ss|s/gi, (tok: string, lit: string | undefined, off: number, whole: string) => {
+  return code.replace(/"([^"]*)"|\[hh?\]|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh|h|ss?(?:[.,]0{1,3})?/gi, (tok: string, lit: string | undefined, off: number, whole: string) => {
     if (lit !== undefined) return lit;
     const t = tok.toLowerCase();
+    if (/^ss?[.,]/.test(t)) {
+      const [seconds, digits] = t.split(/[.,]/);
+      return pad(s, seconds.length) + ',' + pad(d.getUTCMilliseconds(),3).slice(0,digits.length);
+    }
     switch (t) {
       case '[h]': case '[hh]': return pad(Math.floor(Math.round(v * 86400000) / 3600000), t.length - 2);
       case 'yyyy': return String(Y);
@@ -54,8 +65,8 @@ function fmtDate(v: number, code: string): string {
       case 'mmm': return shortMonths[M - 1];
       case 'dd': return pad(D);
       case 'd': return String(D);
-      case 'hh': return pad(h);
-      case 'h': return String(h);
+      case 'am/pm': return h < 12 ? 'AM' : 'PM';
+      case 'hh': case 'h': return pad(clock12 ? h % 12 || 12 : h, t.length);
       case 'ss': return pad(s);
       case 's': return String(s);
       default: { // m / mm: minuty tuż obok ':' w pobliżu godzin, w innym wypadku miesiąc
