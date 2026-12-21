@@ -1534,11 +1534,13 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       });
     });
     root.querySelector('#addsheet')?.addEventListener('click', () => {
+      if (editing) commitEdit('none');
       let n = wb.sheets.length + 1; while (wb.sheets.some((s) => s.name === `Arkusz${n}`)) n++;
       change(() => { views.set(sheet(),currentView()); wb.sheets.push(newSheet(`Arkusz${n}`)); si = wb.sheets.length - 1; restoreView(); }); renderTabs();
     });
     root.querySelector('#delsheet')?.addEventListener('click', () => {
       if (!confirm(`Usunąć arkusz „${sheet().name}”?`)) return;
+      if (editing) commitEdit('none');
       change(() => { wb.sheets.splice(si, 1); si = Math.max(0, si - 1); restoreView(); }); renderTabs();
     });
   }

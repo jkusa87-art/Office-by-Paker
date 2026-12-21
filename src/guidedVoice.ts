@@ -1,4 +1,4 @@
-import { askUntilNext, listen, NEXT_INTRO, norm, speak, speechInSupported, splitNext, stopListening, stopSpeaking } from './speech';
+import { isWizardCommand, askUntilNext, listen, NEXT_INTRO, norm, speak, speechInSupported, splitNext, stopListening, stopSpeaking } from './speech';
 import { toast } from './ui';
 
 type Question = {
@@ -41,7 +41,7 @@ export function guidedVoice(root: HTMLElement, bg: HTMLElement, questions: Quest
       if (token !== session || !bg.isConnected) return;
       if (!said) { toast(root, uncertain ? 'Powtórz odpowiedź.' : 'Nic nie usłyszałem.'); return; }
       const text = splitNext(said).text;
-      if (!text || /^(stop|zatrzymaj|anuluj|pomin)$/.test(norm(text))) return;
+      if (!text || isWizardCommand(text)) return;
       fill(id,text);
       edited(id);
     } catch (e) { if (token === session) toast(root,(e as Error).message); }

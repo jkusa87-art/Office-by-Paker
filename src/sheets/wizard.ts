@@ -171,6 +171,7 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
       step = 1; show();
       return 'Jaką tabelę chcesz stworzyć? Na przykład lista klientów, kosztorys, budżet domowy, harmonogram, zlecenia serwisowe, albo opisz własnymi słowami.';
     }, accept(first) {
+      if (!first.trim()) return;
       const pre = pickBest(first, PRESETS.filter(p => p.id !== 'own' && p.id !== 'ai').map(p => ({ value:p.id, keys:p.label + ' ' + p.keys })));
       preset.value = pre ?? 'own';
       if (pre) prefill();
@@ -183,7 +184,7 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
     }, accept(names) {
       if (preset.value === 'own') {
         if (!names && !columns.value.trim()) { toast(root,'Nie podano kolumn.'); return false; }
-        if (names) columns.value = names.replace(/[.!?](?=,|$)/g,'');
+        if (names) { columns.value = ''; fillSpoken('t-cols', names.replace(/[.!?](?=,|$)/g,'')); }
       } else if (names && !/^nie\b/.test(norm(names))) fillSpoken('t-cols', names);
     }},
     { id:'t-rows', prompt:()=> 'Ile pustych wierszy przygotować?', accept(rows) { if (rows) fillSpoken('t-rows',rows); }},

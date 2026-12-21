@@ -8,7 +8,7 @@ import { ask, askVision, loadAiSettings, type ImgIn } from '../ai/core';
 import { mdToHtml } from '../ai/core';
 import { DOC_TYPES, type WizCtx } from './doctemplates';
 import { appendTemplate, fillFieldsDialog, senderLine } from './formfields';
-import { listen, speak, stopListening, stopSpeaking, speechInSupported, pickBest, parseSpokenDate, spokenToday, norm, askUntilNext, splitNext, NEXT_INTRO } from '../speech';
+import { isWizardCommand, listen, speak, stopListening, stopSpeaking, speechInSupported, pickBest, parseSpokenDate, spokenToday, norm, askUntilNext, splitNext, NEXT_INTRO } from '../speech';
 
 const TYPE_KEYS: Record<string, string> = { list: 'list', 'umowa-auto': 'samochod auto pojazd samochodu kupna sprzedazy', 'odwolanie-decyzja': 'odwolanie decyzja decyzji urzad administracyjna', 'odwolanie-sad': 'sad sadu pismo pozew sadowe', wypowiedzenie: 'wypowiedzenie umowy abonament', reklamacja: 'reklamacja reklamacje towar', pelnomocnictwo: 'pelnomocnictwo upowaznienie', podanie: 'podanie wniosek prosba', wezwanie: 'wezwanie zaplaty dlug naleznosc', 'umowa-najmu': 'najem najmu mieszkanie wynajem', 'umowa-zlecenie': 'zlecenie zlecenia', oswiadczenie: 'oswiadczenie', rezygnacja: 'praca pracy rezygnacja etat', inny: 'inny inne' };
 
@@ -280,7 +280,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
       if (token !== session) return;
       if (uncertain) { toast(root, 'Niepewne rozpoznanie. Powtórz odpowiedź.'); return; }
       const answer = splitNext(said).text;
-      if (/^(anuluj|zatrzymaj|stop)$/.test(norm(answer))) return;
+      if (isWizardCommand(answer)) return;
       if (!said) toast(root, 'Nic nie usłyszałem.');
       else if (answer && !SKIP.test(norm(answer))) {
         if (applySpoken(id, answer)) keepField(id);

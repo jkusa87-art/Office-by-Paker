@@ -385,6 +385,10 @@ export function pickBest(t: string, opts: { value: string; keys: string }[]): st
 // ---------- kreatory głosowe: „dalej” kończy odpowiedź, samo „dalej” pomija pytanie
 export const NEXT_HINT = '„dalej” = następne, samo „dalej” = pomiń';
 export const NEXT_INTRO = 'Po każdej odpowiedzi powiedz: dalej. Aby pominąć pytanie, powiedz samo: dalej.';
+export function isWizardCommand(text: string): boolean {
+  return /^(stop|zatrzymaj|anuluj|pomin|wstecz|powtorz( pytanie)?|odczytaj (dane|odpowiedz)|cofnij (fragment|zmiane)|ponow zmiane|wyczysc odpowiedz)$/.test(norm(text));
+}
+
 /** Odcina słowo kończące z końca wypowiedzi („Jan Kowalski, dalej.” → „Jan Kowalski”). Liczy się tylko ostatnie słowo. */
 export function splitNext(said: string, words = 'dalej'): { text: string; next: boolean } {
   const m = new RegExp(`(^|[\\s,.;:!?…–-])(?:${words})[\\s.!?,…]*$`, 'i').exec(said);

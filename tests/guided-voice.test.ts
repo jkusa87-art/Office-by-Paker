@@ -89,3 +89,26 @@ it('cancel at the last question does not create a table',async()=>{
   await say('własna dalej','Kod dalej','3 dalej','anuluj');
   expect(apply).not.toHaveBeenCalled();
 });
+it('preserves a manually chosen table and edited columns on skip',async()=>{
+  const {say}=setup(true);
+  const preset=document.querySelector<HTMLSelectElement>('#t-pre')!;
+  preset.selectedIndex=1;
+  const cols=document.querySelector<HTMLTextAreaElement>('#t-cols')!;
+  cols.value='Nazwa, Kwota';
+  await say('pomiń','stop');
+  expect(cols.value).toBe('Nazwa, Kwota');
+  expect(preset.selectedIndex).toBe(1);
+});
+it('splits dictated custom columns while preserving compound names',async()=>{
+  const {say,apply}=setup(true);
+  await say('własna dalej','Imię i nazwisko i Numer telefonu dalej','3 dalej','dalej');
+  expect(apply.mock.calls[0][0].cols.map((c:any)=>c.name)).toEqual(['Imię i nazwisko','Numer telefonu']);
+});
+it('does not enter voice navigation as a slide topic',async()=>{
+  const {words}=setup();
+  const topic=document.querySelector<HTMLInputElement>('#p-topic')!;
+  topic.value='Dane'; words.push('powtórz pytanie');
+  const mic=topic.parentElement!.querySelector('button')!;
+  mic.click(); await vi.waitFor(()=>expect(mic.textContent).toBe('🎤'));
+  expect(topic.value).toBe('Dane');
+});

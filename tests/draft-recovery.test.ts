@@ -170,3 +170,23 @@ it('does not make a draft just by navigating a fresh blank workbook',async()=>{
   main.querySelector('#gridwrap')!.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
   hide(); expect(localStorage.getItem(sheetKey)).toBeNull();
 });
+it.each(['addsheet','delsheet'])('does not transfer pending formula to another sheet on %s',async id=>{
+  vi.stubGlobal('confirm',()=>true);
+  const main=await sheetViews();
+  const fx=main.querySelector<HTMLInputElement>('#fx')!;
+  fx.focus(); fx.value='=1+2'; fx.dispatchEvent(new Event('input'));
+  main.querySelector<HTMLButtonElement>('#'+id)!.click(); hide();
+  const d=read(sheetKey);
+  expect(d.pending).toBeUndefined();
+  expect(d.wb.sheets[d.si].cells['2,1']).toBeUndefined();
+  if(id==='addsheet') expect(d.wb.sheets[0].cells['2,1'].f).toContain('1+2');
+});
+it('preserves the pending formula if sheet deletion is cancelled',async()=>{
+  vi.stubGlobal('confirm',()=>false);
+  const main=await sheetViews();
+  const fx=main.querySelector<HTMLInputElement>('#fx')!;
+  fx.focus(); fx.value='=SUM(A1:'; fx.dispatchEvent(new Event('input'));
+  main.querySelector<HTMLButtonElement>('#delsheet')!.click(); hide();
+  expect(read(sheetKey).pending).toEqual({r:2,c:1,text:'=SUM(A1:'});
+  expect(read(sheetKey).wb.sheets).toHaveLength(2);
+});

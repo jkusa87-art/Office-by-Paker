@@ -511,7 +511,7 @@ it('pusta korekta po zamianie komend formatowania zachowuje treść', async () =
   expect(fieldValue('topic')).toBe('Spotkanie');
 });
 
-it.each([['anuluj',1],['zatrzymaj',1],['Adam',0.2]] as const)('mikrofon pojedynczego pola chroni adresata: %s', async (word,confidence) => {
+it.each([['anuluj',1],['zatrzymaj',1],['odczytaj dane',1],['Adam',0.2]] as const)('mikrofon pojedynczego pola chroni adresata: %s', async (word,confidence) => {
   const words = ['list dalej','Jan dalej','zatrzymaj'];
   const scores = [1,1,1];
   const voice = start(words, '<p></p>', scores);
