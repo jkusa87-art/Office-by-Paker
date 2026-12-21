@@ -114,19 +114,24 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       const tp = kids(st).find((c) => is(c, NS_STYLE, 'text-properties'));
       if (tp) {
         const a = (n: string, ns = NS_FO) => tp.getAttributeNS(ns, n);
-        if (a('font-weight') === 'bold' || /^[6-9]00$/.test(a('font-weight') ?? '')) run.b = true;
-        if (a('font-style') === 'italic') run.i = true;
+        const weight = a('font-weight');
+        if (weight && /^(bold|normal|[1-9]00)$/.test(weight)) run.b = weight === 'bold' || Number(weight) >= 600;
+        const slant = a('font-style');
+        if (slant && /^(italic|oblique|normal)$/.test(slant)) run.i = slant !== 'normal';
         const us = a('text-underline-style', NS_STYLE);
-        if (us && us !== 'none') run.u = true;
+        if (us) run.u = us !== 'none';
         const ls = a('text-line-through-style', NS_STYLE);
-        if (ls && ls !== 'none') run.s = true;
+        if (ls) run.s = ls !== 'none';
         const tpos = a('text-position', NS_STYLE);
-        if (tpos?.startsWith('super')) run.sup = true; else if (tpos?.startsWith('sub')) run.sub = true;
-        else if (tpos) { const n = parseFloat(tpos); if (n > 0) run.sup = true; else if (n < 0) run.sub = true; }
+        if (tpos) {
+          const n = tpos.startsWith('super') ? 1 : tpos.startsWith('sub') ? -1 : parseFloat(tpos);
+          if (Number.isFinite(n)) { run.sup = n > 0; run.sub = n < 0; }
+        }
         const c = a('color');
         if (c && /^#[0-9a-f]{6}$/i.test(c)) run.color = c.toLowerCase();
         const bg = a('background-color');
-        if (bg && /^#[0-9a-f]{6}$/i.test(bg)) run.bg = bg.toLowerCase();
+        if (bg === 'transparent') run.bg = undefined;
+        else if (bg && /^#[0-9a-f]{6}$/i.test(bg)) run.bg = bg.toLowerCase();
         const fs = a('font-size');
         if (fs && /^[\d.]+(pt|px)$/.test(fs)) run.size = fs;
         const ff = a('font-family') ?? a('font-name', NS_STYLE);
