@@ -1,0 +1,79 @@
+import { DOMParser as ModelParser, Fragment, Slice, type ResolvedPos } from '@tiptap/pm/model';
+import { TableMap } from '@tiptap/pm/tables';
+import { parseSeparated } from '../io/delimited';
+import { esc } from '../io/util';
+
+/** Only infer a spreadsheet for rectangular, multi-row tabular data. */
+export function calcTable(text: string): string | undefined {
+  if (!text.includes('\t') || !/[\r\n]/.test(text)) return;
+  const rows = parseSeparated(text,'\t');
+  const width = rows[0]?.length;
+  if (rows.length < 2 || width < 2 || rows.length * width > 50000 || rows.some(r => r.length !== width)) return;
+  return '<table><tbody>' + rows.map(row => '<tr>' + row.map(value =>
+    '<td><p>' + esc(value).replace(/\r\n?|\n/g,'<br>') + '</p></td>').join('') + '</tr>').join('') + '</tbody></table>';
+}
+
+export function parseClipboardText(text: string, context: ResolvedPos, plain: boolean) {
+  const schema = context.doc.type.schema;
+  const table = !plain && calcTable(text);
+  if (table) {
+    const container = document.createElement('div');
+    container.innerHTML = table;
+    return ModelParser.fromSchema(schema).parseSlice(container,{ preserveWhitespace:true,context });
+  }
+  const marks = context.marks();
+  return Slice.maxOpen(Fragment.fromArray(text.split(/\r\n?|\n/).map(line =>
+    schema.nodes.paragraph.create(null,line ? schema.text(line,marks) : undefined))));
+}
+
+export function tableClipboardText(slice: Slice): string {
+  const first = slice.content.firstChild;
+  if (!first) return '';
+  const role = first.type.spec.tableRole;
+  const table = role === 'table' && slice.content.childCount === 1 ? first :
+    role === 'row' ? first.type.schema.nodes.table.create(null,slice.content) : null;
+  if (!table) return '';
+  const map = TableMap.get(table);
+  const rows: string[] = [];
+  for (let r=0; r<map.height; r++) {
+    const values: string[] = [];
+    for (let c=0; c<map.width; c++) {
+      const index = r*map.width+c, pos = map.map[index];
+      if ((c && map.map[index-1] === pos) || (r && map.map[index-map.width] === pos)) {
+        values.push(''); continue;
+      }
+      const cell = table.nodeAt(pos);
+      const text = cell?.textBetween(0,cell.content.size,'\n',node => node.type.name === 'hardBreak' ? '\n' : '') ?? '';
+      values.push(/["\t\r\n]/.test(text) ? '"' + text.replace(/"/g,'""') + '"' : text);
+    }
+    rows.push(values.join('\t'));
+  }
+  return rows.join('\n');
+}
+
+/** Calc still exports legacy font and alignment attributes in HTML. */
+export function calcHtml(html: string): string {
+  if (!/<table\b/i.test(html) || /data-pm-slice=/.test(html)) return html;
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  for (const font of template.content.querySelectorAll<HTMLElement>('td font[color],th font[color]')) {
+    const span = document.createElement('span');
+    span.style.color = font.getAttribute('color') ?? '';
+    if (!span.style.color) continue;
+    while (font.firstChild) span.appendChild(font.firstChild);
+    font.appendChild(span);
+  }
+  for (const cell of template.content.querySelectorAll<HTMLElement>('td,th')) {
+    const align = cell.style.textAlign || cell.getAttribute('align')?.toLowerCase();
+    if (!align || !['left','right','center','justify'].includes(align)) continue;
+    if (!cell.querySelector('p,div,table,ul,ol') && cell.firstChild) {
+      const p = document.createElement('p');
+      while (cell.firstChild) p.appendChild(cell.firstChild);
+      cell.appendChild(p);
+    }
+    for (const child of Array.from(cell.children)) {
+      if (child instanceof HTMLElement && child.tagName === 'P' && !child.style.textAlign) child.style.textAlign = align;
+    }
+  }
+  return template.innerHTML;
+}

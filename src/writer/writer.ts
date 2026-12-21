@@ -1,3 +1,4 @@
+import { calcHtml, calcTable, parseClipboardText, tableClipboardText } from './clipboard';
 import { documentSaves } from '../ui';
 import { mountPrintLayout, layoutColumns, measureBlocks, paginate } from './pagination';
 import { documentGuard, draftQueue } from '../navigation';
@@ -190,7 +191,11 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     editorProps: {
       attributes: { class: 'doc', spellcheck: 'true', lang: 'pl' },
       scrollMargin: { top: 48, bottom: 24, left: 5, right: 5 }, scrollThreshold: { top: 40, bottom: 16, left: 0, right: 0 },
-      handlePaste: (_v, ev) => {
+      transformPastedHTML: calcHtml,
+      clipboardTextParser: parseClipboardText,
+      clipboardTextSerializer: tableClipboardText,
+      handlePaste: (_v, ev, slice) => {
+        if (slice.content.firstChild?.type.spec.tableRole || ev.clipboardData?.getData?.('text/html')?.match(/<table\b/i)) return false;
         const f = Array.from(ev.clipboardData?.files ?? []).find((x) => x.type.startsWith('image/'));
         if (f) { void insertImage(f); return true; }
         return false;
@@ -219,8 +224,15 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   ruler.set(pref(RULER_KEY, true));
   applyPage(); // teraz istnieje już treść (kolumny)
 
+  function pasteTarget() {
+    const { doc, selection } = editor.state;
+    return () => !editor.isDestroyed && root.isConnected &&
+      editor.state.doc === doc && editor.state.selection.eq(selection);
+  }
   async function insertImage(f: Blob) {
+    const active = pasteTarget();
     const src = await readAsDataUrl(f);
+    if (!active()) return;
     keepSelectionAsDeleted(editor);
     editor.chain().focus().setImage({ src }).run();
   }
@@ -787,8 +799,32 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const paste = async (plain: boolean) => {
     editor.commands.focus();
     try {
-      if (!plain) for (const it of await navigator.clipboard.read()) if (it.types.includes('text/html')) { editor.view.pasteHTML(await (await it.getType('text/html')).text()); return; }
-      editor.view.pasteText(await navigator.clipboard.readText());
+      const clipboard = navigator.clipboard;
+      const active = pasteTarget();
+      const event = new Event('paste') as ClipboardEvent;
+      if (!plain && clipboard?.read) {
+        try {
+          const items = await clipboard.read();
+          const rich = items.find(it => it.types.includes('text/html'));
+          if (rich) {
+            const html = await (await rich.getType('text/html')).text();
+            if (!active()) return;
+            if (html.trim() && editor.view.pasteHTML(html,event)) return;
+          }
+          const picture = items.find(it => it.types.includes('image/png'));
+          if (picture) {
+            const file = await picture.getType('image/png');
+            if (active()) await insertImage(file);
+            return;
+          }
+        } catch { /* Older browsers may only grant readText. */ }
+      }
+      if (!active()) return;
+      const text = await clipboard.readText();
+      if (!text || !active()) return;
+      const table = !plain && calcTable(text);
+      if (table) editor.view.pasteHTML(table,event);
+      else editor.view.pasteText(text,event);
     } catch { toast(root, 'Nie udało się odczytać schowka — użyj Ctrl+V.'); }
   };
   const inTable = { disabled: () => !editor.isActive('table') };

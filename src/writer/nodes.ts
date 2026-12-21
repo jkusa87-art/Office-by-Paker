@@ -1,6 +1,6 @@
 import { Extension, Node, Mark, type Editor } from '@tiptap/core';
 import { TextSelection } from '@tiptap/pm/state';
-import { esc } from '../io/util';
+import { colorToHex, esc } from '../io/util';
 import { fullText } from './fields';
 import { parseEq, eqHtml } from './equation';
 
@@ -171,7 +171,11 @@ export const CellFormat = Extension.create({
       attributes: {
         bg: {
           default: null,
-          parseHTML: (el: HTMLElement) => el.getAttribute('data-bg') || null,
+          parseHTML: (el: HTMLElement) => {
+            const raw = el.style.backgroundColor || el.getAttribute('bgcolor');
+            const color = raw && !/rgba.*[,/]\s*0\s*\)/i.test(raw) && colorToHex(raw);
+            return el.getAttribute('data-bg') || (color ? '#' + color : null);
+          },
           renderHTML: (a: Record<string, any>) => (a.bg ? { 'data-bg': a.bg, style: `background-color:${a.bg}` } : {}),
         },
         bd: {
