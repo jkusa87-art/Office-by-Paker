@@ -1050,6 +1050,84 @@ export class Evaluator {
       case 'HOUR': case 'MINUTE': case 'SECOND': { const x = n(0); if (isErr(x)) return x; const t = Math.round((x - Math.floor(x)) * 86400); return name === 'HOUR' ? Math.floor(t / 3600) : name === 'MINUTE' ? Math.floor(t / 60) % 60 : t % 60; }
       case 'TIME': { const h = n(0), m = n(1), s = n(2); return bad(h, m, s) ?? (((h as number) * 3600 + (m as number) * 60 + (s as number)) / 86400) % 1; }
       // ---- finanse
+      case 'FVSCHEDULE': {
+        if (args.length!==2) return new Err('#ARG!');
+        const principal=n(0); if (isErr(principal)) return principal;
+        let result=principal;
+        for (const rate of this.cells(args[1],si)) {
+          if (isErr(rate)) return rate;
+          if (rate===null) continue;
+          if (typeof rate!=='number') return new Err('#ARG!');
+          result *= 1+rate;
+        }
+        return NUM(result);
+      }
+      case 'MIRR': {
+        if (args.length!==3) return new Err('#ARG!');
+        const finance=n(1), reinvest=n(2);
+        if (isErr(finance)) return finance;
+        if (isErr(reinvest)) return reinvest;
+        const values=this.cells(args[0],si);
+        const err=values.find(isErr); if (err) return err;
+        let costs=0, proceeds=0, periods=0;
+        for (const v of values) {
+          if (typeof v!=='number') continue;
+          proceeds=proceeds*(1+reinvest)+Math.max(0,v);
+          if (v<0) costs-=v/(1+finance)**periods;
+          periods++;
+        }
+        if (!costs || !proceeds || periods<2) return new Err('#DZIEL/0!');
+        return NUM((proceeds/costs)**(1/(periods-1))-1);
+      }
+      case 'RRI': case 'PDURATION': case 'ISPMT': case 'DDB': case 'NPER':
+      case 'IPMT': case 'PPMT': case 'CUMIPMT': case 'CUMPRINC': {
+        const cumulative = name==='CUMIPMT' || name==='CUMPRINC';
+        const minArgs = cumulative ? 6 : ['NPER','RRI','PDURATION'].includes(name) ? 3 : 4;
+        const maxArgs = ['NPER','DDB'].includes(name) ? 5 : ['IPMT','PPMT'].includes(name) ? 6 : minArgs;
+        if (args.length<minArgs || args.length>maxArgs) return new Err('#ARG!');
+        const v:number[]=[];
+        for (let i=0;i<6;i++) {
+          const value=n(i,name==='DDB' && i===4 ? 2 : 0);
+          if (isErr(value)) return value;
+          v.push(value);
+        }
+        const [a,b,c,d,e,f]=v;
+        const invalid = new Err('#LICZBA!');
+        if (name==='RRI') return a<=0 || b===0 || c/b<0 ? invalid : NUM((c/b)**(1/a)-1);
+        if (name==='PDURATION') return a<=0 || b<=0 || c<=0 ? invalid : NUM((Math.log(c)-Math.log(b))/Math.log1p(a));
+        if (name==='ISPMT') return c===0 ? new Err('#DZIEL/0!') : NUM(-d*a*(1-b/c));
+        if (name==='DDB') {
+          if (a<0 || b<0 || c<=0 || d<1 || d>c || e<=0) return invalid;
+          const rate=Math.min(1,e/c), opening=a*(1-rate)**(d-1);
+          return NUM(Math.max(0,Math.min(opening*rate,opening-b)));
+        }
+        if (name==='NPER') {
+          if (a===0) return b===0 ? new Err('#DZIEL/0!') : NUM(-(c+d)/b);
+          if (a<=-1) return invalid;
+          const payment=b*(1+(e ? a : 0));
+          return NUM(Math.log((payment-a*d)/(payment+a*c))/Math.log1p(a));
+        }
+        const rate=a, periods=cumulative ? b : c, principal=cumulative ? c : d;
+        const first=cumulative ? Math.trunc(d) : b, last=cumulative ? Math.trunc(e) : b;
+        const future=cumulative ? 0 : e;
+        if (periods<=0 || first<1 || last>periods || last<first || rate<=-1) return invalid;
+        if (cumulative && (rate<=0 || principal<=0 || (f!==0 && f!==1))) return invalid;
+        const due=f!==0, factor=due ? 1+rate : 1;
+        const growth=(k:number)=>Math.expm1(k*Math.log1p(rate));
+        const payment=rate===0 ? -(principal+future)/periods :
+          -rate*(principal*(1+growth(periods))+future)/(factor*growth(periods));
+        const interest=(period:number) => {
+          if (rate===0 || (due && period===1)) return 0;
+          const g=growth(period-1);
+          return -(principal*rate*(1+g)+payment*factor*g)/factor;
+        };
+        if (!cumulative) return NUM(name==='IPMT' ? interest(first) : payment-interest(first));
+        // Principal installments after the initial payment form a geometric series.
+        const start = due && first===1 ? 2 : first;
+        const paid = (start>first ? payment : 0) +
+          (start>last ? 0 : (payment-interest(start))*growth(last-start+1)/rate);
+        return NUM(name==='CUMPRINC' ? paid : payment*(last-first+1)-paid);
+      }
       case 'PMT': case 'FV': case 'PV': {
         const r = n(0), np = n(1), a = n(2), b = n(3, 0), ty = n(4, 0); if (bad(r, np, a, b, ty)) return bad(r, np, a, b, ty)!;
         const R = r as number, N = np as number, A = a as number, B = b as number, T = ty as number;
@@ -1168,9 +1246,9 @@ export function normalizeFormula(src: string): string {
 }
 
 /** Dla Excela: LET/LAMBDA -> _xlfn.* i parametry z prefiksem _xlpm. */
-const XL_FN = /^(PHI|GAUSS|XLOOKUP|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY)$/i;
+const XL_FN = /^(RRI|PDURATION|PHI|GAUSS|XLOOKUP|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY)$/i;
 export function xlLet(f: string): string {
-  if (!/\b(XLOOKUP|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY)\s*\(/i.test(f)) return f;
+  if (!/\b(RRI|PDURATION|PHI|GAUSS|XLOOKUP|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY)\s*\(/i.test(f)) return f;
   let toks: Tok[];
   try { toks = tokenize(f); } catch { return f; }
   const names = new Set<string>();

@@ -304,3 +304,43 @@ it('statystyki i prognozy po zapisie ODS',async()=>{
  expect(run('SKEW(1,1,1)')).toBe('#DZIEL/0!');
  expect(run('RSQ(A1:A3,B1:B3)',[[1,2],[2,3],[3,2]])).toBeCloseTo(0);
 });
+
+it('raty, amortyzacja i przepływy po zapisie arkusza',async()=>{
+ const data=[[0.1,-1000],[0.05,100],[0,200],[null,900]];
+ const expected:Record<string,number>={
+  "FVSCHEDULE(1000,A1:A3)": 1155,
+  "MIRR(B1:B4,0.1,0.12)": 0.07705645653067994,
+  "RRI(2,100,121)": 0.1,
+  "PDURATION(0.1,100,121)": 2,
+  "ISPMT(0.1,1,4,1000)": -75,
+  "DDB(1000,100,5,2)": 240,
+  "NPER(0.1,0,-100,121)": 2,
+  "IPMT(0.01,2,12,1000)": -9.211512113216584,
+  "PPMT(0.01,1,12,1000)": -78.8487886783416,
+  "CUMIPMT(0.01,12,1000,1,12,0)": -66.18546414009916,
+  "CUMPRINC(0.01,12,1000,1,12,1)": -1000
+};
+ const {wb,sh}=sheetWith(data);
+ Object.keys(expected).forEach((f,i)=>{ sh.cells[key(i,2)]={f}; });
+ const {exportOds,importOds}=await import('../src/sheets/ods');
+ const {exportXlsx,importXlsx}=await import('../src/sheets/xlsx');
+ const bytes=await exportOds(wb);
+ const ods=new Evaluator(await importOds(bytes));
+ const xlsx=new Evaluator(await importXlsx(await exportXlsx(wb)));
+ Object.entries(expected).forEach(([f,value],i)=>{
+   expect(run(f,data),f).toBeCloseTo(value,8);
+   expect(ods.value(0,i,2),f).toBeCloseTo(value,8);
+   expect(xlsx.value(0,i,2),f).toBeCloseTo(value,8);
+ });
+ expect(run('IPMT(0.1,1,6,100,0,1)')).toBe(0);
+ expect(run('PPMT(0,2,10,100)')).toBe(-10);
+ expect(run('NPER(0,-10,100)')).toBe(10);
+ expect(run('DDB(100,90,5,1)')).toBe(10);
+ expect(run('MIRR(A1:A3,0.1,0.1)',data)).toBe('#DZIEL/0!');
+ for(const f of ['IPMT(0.05,0,5,100)','RRI(0,1,2)','PDURATION(0,1,2)','CUMPRINC(0.1,12,100,7,3,0)'])
+   expect(run(f)).toBe('#LICZBA!');
+ for(const due of [0,1]) {
+   const sum=[2,3,4,5].reduce((s,k)=>s+Number(run('IPMT(0.01,'+k+',12,1000,0,'+due+')')),0);
+   expect(run('CUMIPMT(0.01,12,1000,2,5,'+due+')')).toBeCloseTo(sum,8);
+ }
+});
