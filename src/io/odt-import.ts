@@ -92,6 +92,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
 
   const styles = new Map<string, StyleDef>();
   const textStyles = new Map<string, StyleDef>();
+  const sectionStyles = new Map<string, Element>();
   const columnStyles = new Map<string, number>();
   const cellStyles = new Map<string, { bg?: string; bd?: boolean }>();
   const listKinds = new Map<string, 'ul' | 'ol'>();
@@ -101,6 +102,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     for (const st of Array.from(root.getElementsByTagNameNS(NS_STYLE, 'style'))) {
       const name = st.getAttributeNS(NS_STYLE, 'name');
       if (!name) continue;
+      if (st.getAttributeNS(NS_STYLE, 'family') === 'section') sectionStyles.set(name, st);
       const column = kids(st).find(c => is(c, NS_STYLE, 'table-column-properties'));
       if (column) columnStyles.set(name, toPx(column.getAttributeNS(NS_STYLE, 'column-width')) ?? 0);
       if (st.getAttributeNS(NS_STYLE, 'family') === 'table-cell') {
@@ -375,11 +377,13 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       if (el.namespaceURI === NS_TEXT) {
         switch (el.localName) {
           case 'section': {
-            const sc = Array.from(content.getElementsByTagNameNS(NS_STYLE, 'style')).find((s) => s.getAttributeNS(NS_STYLE, 'name') === el.getAttributeNS(NS_TEXT, 'style-name'));
+            const sc = sectionStyles.get(el.getAttributeNS(NS_TEXT, 'style-name') ?? '');
             const col = sc && Array.from(sc.getElementsByTagNameNS(NS_STYLE, 'columns'))[0];
-            const count = Number(col?.getAttributeNS(NS_FO, 'column-count')) || 1;
+            const requested = Number(col?.getAttributeNS(NS_FO, 'column-count'));
+            const count = Number.isSafeInteger(requested) && requested > 0 ? Math.min(requested, 3) : 1;
             const g = col?.getAttributeNS(NS_FO, 'column-gap') ?? '';
-            const gap = g ? parseFloat(g) * (g.endsWith('mm') ? 0.1 : g.endsWith('in') ? 2.54 : g.endsWith('pt') ? 2.54 / 72 : 1) : 1.25;
+            const width = cm(g);
+            const gap = width != null && width >= 0 ? width : 1.25;
             const inner = await blocks(el, listKind, inItem);
             if (count > 1 && !sc?.getAttributeNS(NS_STYLE, 'name')?.startsWith('obpCols' + count + '_') && !el.nextElementSibling && out.endsWith('<div data-page-break></div>')) { tc.v = { count, gap }; out += inner; }
             else out += col ? `<div data-columns data-count="${count}" data-gap="${gap}">${inner}</div>` : inner;
@@ -525,8 +529,20 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           return cm(v) ?? (v && /^\d+(?:\.\d+)?$/.test(v) ? Number(v) : undefined);
         };
         const w = len('page-width'), h = len('page-height');
+        const visiblePart = (kind: string) => mp && kids(mp).find(c =>
+          is(c, NS_STYLE, kind) && !['false','0'].includes(c.getAttributeNS(NS_STYLE, 'display') ?? ''));
+        const bodyMargin = (kind: 'header' | 'footer') => {
+          const margin = len(kind === 'header' ? 'margin-top' : 'margin-bottom');
+          if (margin == null || !visiblePart(kind) || !pl) return margin;
+          const style = kids(pl).find(c => is(c, NS_STYLE, kind + '-style'));
+          const props = style && kids(style).find(c => is(c, NS_STYLE, 'header-footer-properties'));
+          if (!props) return margin;
+          // Writer's page margin ends at the header/footer, not at the body text.
+          const height = cm(props.getAttributeNS(NS_SVG, 'height')) ?? cm(props.getAttributeNS(NS_FO, 'min-height'));
+          return margin + Math.max(0, height ?? 0);
+        };
         const hfText = (kind: string) => {
-          const el = mp && Array.from(mp.children).find((c) => c.localName === kind);
+          const el = visiblePart(kind);
           if (!el) return { text: '', num: false, right: false };
           const plain = el.cloneNode(true) as Element;
           for (const sh of Array.from(plain.getElementsByTagName('*')).filter((e) => e.localName === 'custom-shape')) sh.remove();
@@ -547,9 +563,9 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         };
         const hd = hfText('header'), ft = hfText('footer');
         const hL = hfText('header-left'), fL = hfText('footer-left');
-        const diffEven = !!mp && Array.from(mp.children).some((c) => c.localName === 'header-left' || c.localName === 'footer-left');
+        const diffEven = !!(visiblePart('header-left') || visiblePart('footer-left'));
         const h1 = hfText('header-first'), f1 = hfText('footer-first');
-        const diffFirst = !!mp && Array.from(mp.children).some((c) => c.localName === 'header-first' || c.localName === 'footer-first');
+        const diffFirst = !!(visiblePart('header-first') || visiblePart('footer-first'));
         const colEl = Array.from(pp.children).find((c) => c.localName === 'columns');
         const wmEl = mp && Array.from(mp.getElementsByTagName('*')).find((e) => e.localName === 'custom-shape' && /WaterMark/i.test(e.getAttribute('draw:name') ?? ''));
         const gap = colEl?.getAttributeNS(NS_FO, 'column-gap') ?? '';
@@ -558,7 +574,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           colGap: cm(gap) ?? undefined,
           watermark: wmEl?.textContent ?? '',
           w, h, landscape: pp.getAttributeNS(NS_STYLE, 'print-orientation') === 'landscape',
-          mt: len('margin-top'), mb: len('margin-bottom'), ml: len('margin-left'), mr: len('margin-right'),
+          mt: bodyMargin('header'), mb: bodyMargin('footer'), ml: len('margin-left'), mr: len('margin-right'),
           header: hd.text, footer: ft.text, diffEven, headerEven: hL.text, footerEven: fL.text, diffFirst, headerFirst: h1.text, footerFirst: f1.text,
           num: ft.num ? (ft.right ? 'footer-right' : 'footer-center') : hd.num ? 'header-right' : 'none',
         });
