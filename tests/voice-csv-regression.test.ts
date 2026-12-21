@@ -14,7 +14,7 @@ test('cancel after upload',async()=>{
  vi.stubGlobal('paker',{})
  vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[]})}})
  vi.stubGlobal('AudioContext',class{createAnalyser(){return {getFloatTimeDomainData:(b:any)=>b.fill(0.25)}} createMediaStreamSource(){return {connect(){}}} close(){}})
- vi.stubGlobal('MediaRecorder',class { onstop!: () => void; start() {} stop() { this.onstop() } })
+ vi.stubGlobal('MediaRecorder',class { onstop!: () => void; start() {} ondataavailable!: (e:{data:Blob}) => void; stop() { this.ondataavailable({data:new Blob(["voice"])}); this.onstop() } })
  vi.spyOn(ai,'loadAiSettings').mockReturnValue({consent:true,key:'test',provider:'openai',baseUrl:'https://example.invalid'} as any)
  let done:any
  vi.stubGlobal('fetch',vi.fn(()=>new Promise(r=>done=r)))
@@ -124,7 +124,7 @@ async function capture(provider: string) {
     mimeType='audio/mp4;codecs=mp4a.40.2'
     onstop!: () => void
     start() {}
-    stop() { this.onstop() }
+    ondataavailable!: (e:{data:Blob}) => void; stop() { this.ondataavailable({data:new Blob(["voice"])}); this.onstop() }
   })
   vi.spyOn(ai,'loadAiSettings').mockReturnValue({consent:true,key:'test',provider,baseUrl:'https://example.invalid'} as any)
   const send = vi.fn().mockResolvedValue({ok:true,json:async()=>({text:'tekst'})})

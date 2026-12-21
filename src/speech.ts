@@ -97,40 +97,65 @@ async function capture(token: number, signal?: AbortSignal): Promise<string> {
   let mr: MediaRecorder;
   try {
     ctx = new AC() as AudioContext; const an = ctx.createAnalyser(); an.fftSize = 1024; ctx.createMediaStreamSource(stream).connect(an);
-    void ctx.resume?.();
     const buf = new Float32Array(an.fftSize);
-    mr = new MediaRecorder(stream); mr.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-    const done = new Promise<void>((r) => { mr.onstop = () => r(); });
-    mr.start(); status('🎤 Mów… (nagrywam)');
-    const t0 = Date.now(); let lastVoice = Date.now(); let floor = Infinity, peak = -Infinity;
-    await new Promise<void>((res) => {
-      recStop = res;
-      const tick = () => {
-        if (token !== recording) return res();
-        an.getFloatTimeDomainData(buf); let sum = 0; for (const v of buf) sum += v * v; const rms = Math.sqrt(sum / buf.length);
-        // Poziom tła to najcichszy dotąd fragment; limit progu sprawia, że słychać też kogoś, kto mówi od pierwszej chwili.
-        if (rms > 0) floor = Math.min(floor, rms);
-        const thr = Math.min(0.03, Math.max(0.008, (floor === Infinity ? 0 : floor) * 2.5));
-        if (rms > thr) {
-          const now = Date.now();
-          // Ignore isolated clicks, but retain the start of the utterance in the recording.
-          if (heard || now - peak <= 240) { heard = true; lastVoice = now; }
-          peak = now;
-        }
-        const el = Date.now() - t0;
-        if ((heard && Date.now() - lastVoice > 1550) || (!heard && el > 9000) || el > 30000) return res();
-        setTimeout(tick, 40);
+    const bytes = typeof an.getFloatTimeDomainData === 'function' ? null : new Uint8Array(an.fftSize);
+    mr = new MediaRecorder(stream);
+    mr.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    const t0 = Date.now(); let lastVoice = t0; let floor = Infinity, peak = -Infinity;
+    await new Promise<void>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout>;
+      let finished = false;
+      const finish = (error?: Error) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        mr.onstop = mr.onerror = mr.ondataavailable = null;
+        if (error) reject(error); else resolve();
       };
+      recStop = () => finish();
+      mr.onstop = () => finish();
+      mr.onerror = () => finish(new Error('Błąd nagrywania. Sprawdź mikrofon i spróbuj ponownie.'));
+      const tick = () => {
+        if (finished) return;
+        if (token !== recording) return finish();
+        try {
+          if (bytes) {
+            an.getByteTimeDomainData(bytes);
+            for (let i = 0; i < bytes.length; i++) buf[i] = (bytes[i] - 128) / 128;
+          } else an.getFloatTimeDomainData(buf);
+          let sum = 0; for (const v of buf) sum += v * v;
+          const rms = Math.sqrt(sum / buf.length);
+          // Poziom tła to najcichszy dotąd fragment; limit progu sprawia, że słychać też kogoś, kto mówi od pierwszej chwili.
+          if (rms > 0) floor = Math.min(floor, rms);
+          const thr = Math.min(0.03, Math.max(0.008, (floor === Infinity ? 0 : floor) * 2.5));
+          if (rms > thr) {
+            const now = Date.now();
+            // Ignore isolated clicks, but retain the start of the utterance in the recording.
+            if (heard || now - peak <= 240) { heard = true; lastVoice = now; }
+            peak = now;
+          }
+          const el = Date.now() - t0;
+          if ((heard && Date.now() - lastVoice > 1550) || (!heard && el > 9000) || el > 30000) {
+            // Wait for the final dataavailable event, but never block on a missing stop.
+            timer = setTimeout(() => finish(new Error('Nie udało się zakończyć nagrania. Spróbuj ponownie.')), 4000);
+            if (mr.state !== 'inactive') mr.stop();
+            return;
+          }
+          timer = setTimeout(tick, 40);
+        } catch { finish(new Error('Błąd nagrywania. Sprawdź mikrofon.')); }
+      };
+      ctx?.resume?.()?.catch(() => finish(new Error('Nie udało się uruchomić mikrofonu.')));
+      mr.start();
+      if (!finished) status('🎤 Mów… (nagrywam)');
       tick();
     });
-    if (mr.state !== 'inactive') mr.stop();
-    await done;
   } finally {
     if (token === recording) { recStop = null; status(''); }
     stream.getTracks().forEach(t => t.stop());
     void ctx?.close();
   }
   if (token !== recording || !heard) return '';
+  if (!chunks.length) throw new Error('Nagranie jest puste. Sprawdź mikrofon i spróbuj ponownie.');
   status('⏳ Rozpoznaję…');
   try {
     const text = await transcribe(new Blob(chunks, { type: mr.mimeType || 'audio/webm' }), token, signal);
