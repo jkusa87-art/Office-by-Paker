@@ -301,7 +301,7 @@ jobs:
           for f in Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe"; do test -s "$f"; done
           sha256sum Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" > SHA256SUMS.txt
           [[ "$(gh release view --json tagName --jq .tagName)" == "$PREVIOUS" ]]
-          gh release create "$TAG" --target "${{ github.sha }}" --draft --title "Office by Paker ${TAG#v}" --notes "Ulepszenia kreatora głosowego, szablonów umów i zgodności z LibreOffice. Sprawdzono aktualizację Windows oraz Androida na emulatorze." Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" SHA256SUMS.txt
+          gh release create "$TAG" --target "${{ github.sha }}" --draft --title "Office by Paker ${TAG#v}" --notes "48 poprawek od wersji 0.65.32. Ikony w menu kontekstowym, interaktywne obramowanie komórek, zachowanie zaznaczenia po kliknięciu prawym przyciskiem, poprawki kreatora głosowego, formuł, wykresów i wydruku arkuszy. Sprawdzono aktualizację Windows oraz Androida na emulatorze." Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" SHA256SUMS.txt
           gh release download "$TAG" --dir ../verified
           for f in Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" SHA256SUMS.txt; do cmp "$f" "../verified/$f"; done
           (cd ../verified && sha256sum --check SHA256SUMS.txt)
