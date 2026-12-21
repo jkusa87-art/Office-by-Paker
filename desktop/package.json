@@ -3,7 +3,7 @@
   "version": "0.65.31",
   "description": "Office by Paker — dokumenty, tabele i prezentacje",
   "main": "main.js",
-  "author": "jkusa87-art",
+  "author": "PakerSoft (https://pakersoft.com)",
   "license": "MIT",
   "scripts": {
     "start": "node sync.js && electron .",
