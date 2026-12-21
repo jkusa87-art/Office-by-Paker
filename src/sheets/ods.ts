@@ -79,9 +79,10 @@ function kids(el: Element): Element[] {
   return out;
 }
 const cmToPx = (v: string | null): number | null => {
-  const m = /^([\d.]+)(cm|mm|in|pt)$/.exec(v ?? '');
+  const m = /^(\d+(?:\.\d*)?|\.\d+)(cm|mm|in|pt|px|pc)$/.exec(v?.trim() ?? '');
   if (!m) return null;
   const n = parseFloat(m[1]);
+  if (m[2] === 'pc' || m[2] === 'px') return Math.round(n * (m[2] === 'pc' ? 16 : 1));
   return Math.round(m[2] === 'cm' ? (n * 96) / 2.54 : m[2] === 'mm' ? (n * 96) / 25.4 : m[2] === 'in' ? n * 96 : (n * 96) / 72);
 };
 
@@ -136,34 +137,61 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
   const cellStyles = new Map<string, Style>();
   const colWidth = new Map<string, number>();
   const rowHeight = new Map<string, number>();
-  for (const st of docs.flatMap((d) => Array.from(d.getElementsByTagNameNS(NS.style, 'style')))) {
+  // Styles can refer to parents defined later or in styles.xml. Resolve independently
+  // for each family, cutting cycles without recursively traversing the call stack.
+  const definitions = new Map<string, Element>();
+  for (const d of docs) for (const st of Array.from(d.getElementsByTagNameNS(NS.style, 'style'))) {
+    const family = A(st, NS.style, 'family');
+    if (family && ['table-cell', 'table-column', 'table-row'].includes(family))
+      definitions.set(family + ':' + A(st, NS.style, 'name'), st);
+  }
+  const ordered: Element[] = [];
+  const visited = new Set<Element>();
+  for (const def of definitions.values()) {
+    const chain: Element[] = [];
+    let item: Element | undefined = def;
+    while (item && !visited.has(item)) {
+      visited.add(item);
+      chain.push(item);
+      const parentName: string | null = A(item, NS.style, 'parent-style-name');
+      item = parentName ? definitions.get(A(item, NS.style, 'family') + ':' + parentName) : undefined;
+    }
+    while (chain.length) ordered.push(chain.pop()!);
+  }
+  for (const st of ordered) {
+    const parent = A(st, NS.style, 'parent-style-name') ?? '';
     const name = A(st, NS.style, 'name');
     if (!name) continue;
     const fam = A(st, NS.style, 'family');
     if (fam === 'table-row') {
       const p = kids(st).find((k) => k.localName === 'table-row-properties');
       const h = cmToPx(p ? A(p, NS.style, 'row-height') ?? A(p, NS.style, 'min-row-height') : null);
-      if (h) rowHeight.set(name, h);
+      const height = h ?? rowHeight.get(parent);
+      if (height) rowHeight.set(name, height);
     } else if (fam === 'table-column') {
       const p = kids(st).find((k) => k.localName === 'table-column-properties');
       const w = cmToPx(p ? A(p, NS.style, 'column-width') : null);
-      if (w) colWidth.set(name, w);
+      const width = w ?? colWidth.get(parent);
+      if (width) colWidth.set(name, width);
     } else if (fam === 'table-cell') {
-      const s: Style = {};
+      const s: Style = { ...cellStyles.get(parent) };
       for (const p of kids(st)) {
         if (p.localName === 'text-properties') {
-          const w = A(p, NS.fo, 'font-weight'); if (w === 'bold' || /^[6-9]00$/.test(w ?? '')) s.b = true;
-          if (A(p, NS.fo, 'font-style') === 'italic') s.i = true;
-          const u = A(p, NS.style, 'text-underline-style'); if (u && u !== 'none') s.u = true;
+          const w = A(p, NS.fo, 'font-weight'); if (w) s.b = w === 'bold' || /^[6-9]00$/.test(w);
+          const slant = A(p, NS.fo, 'font-style'); if (slant) s.i = slant === 'italic' || slant === 'oblique';
+          const u = A(p, NS.style, 'text-underline-style'); if (u) s.u = u !== 'none';
           const c = A(p, NS.fo, 'color'); if (c && /^#[0-9a-f]{6}$/i.test(c)) s.color = c.toLowerCase();
           const fn = A(p, NS.style, 'font-name') ?? A(p, NS.fo, 'font-family'); if (fn) s.font = fn.replace(/^['"]|['"]$/g, '');
           const fs = /^([\d.]+)pt$/.exec(A(p, NS.fo, 'font-size') ?? ''); if (fs) s.size = parseFloat(fs[1]);
         } else if (p.localName === 'table-cell-properties') {
-          const bg = A(p, NS.fo, 'background-color'); if (bg && /^#[0-9a-f]{6}$/i.test(bg)) s.bg = bg.toLowerCase();
+          const bg = A(p, NS.fo, 'background-color'); if (bg === 'transparent') delete s.bg; else if (bg && /^#[0-9a-f]{6}$/i.test(bg)) s.bg = bg.toLowerCase();
           const on = (n: string) => { const v = A(p, NS.fo, n); return !!v && v !== 'none' && !/^0(\.0+)?(pt|cm|mm|in)\b/.test(v); };
-          const all = on('border'); let bd = '';
+          const all = on('border');
+          const reset = A(p, NS.fo, 'border') !== null;
+          if (reset) { delete s.bw; delete s.bc; }
+          let bd = '';
           for (const [ch, n] of [['t', 'border-top'], ['b', 'border-bottom'], ['l', 'border-left'], ['r', 'border-right']] as const) {
-            const v = A(p, NS.fo, n); if (v !== null ? on(n) : all) bd += ch;
+            const v = A(p, NS.fo, n); if (v !== null ? on(n) : reset ? all : s.bd?.includes(ch)) bd += ch;
           }
           if (bd) {
             s.bd = bd;
@@ -177,8 +205,9 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
               const col = /#[0-9a-f]{6}/i.exec(v)?.[0].toLowerCase(); if (col && col !== '#000000') s.bc = col;
             }
           }
+          else { delete s.bd; delete s.bw; delete s.bc; }
           const va = A(p, NS.style, 'vertical-align'); if (va === 'middle' || va === 'top' || va === 'bottom') s.va = va;
-          if (A(p, NS.fo, 'wrap-option') === 'wrap') s.wrap = true;
+          const wrap = A(p, NS.fo, 'wrap-option'); if (wrap) s.wrap = wrap === 'wrap';
         } else if (p.localName === 'paragraph-properties') {
           const al = A(p, NS.fo, 'text-align');
           if (al === 'center') s.align = 'center'; else if (al === 'end' || al === 'right') s.align = 'right'; else if (al === 'start' || al === 'left') s.align = 'left';
@@ -243,14 +272,15 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       return Number.isSafeInteger(n) && n > 0 ? n : 1;
     };
     let col = 0;
-    const walkCols = (parent: Element) => {
+    const walkCols = (parent: Element, collapsed = false) => {
+      collapsed ||= /^(false|0)$/.test(A(parent, NS.table, 'display') ?? '');
       for (const c of kids(parent)) {
         if (c.localName === 'table-column') {
           const rep = Math.min(repeat(c,'columns'),16384-col);
           const w = colWidth.get(A(c, NS.table, 'style-name') ?? '');
           const vis = A(c, NS.table, 'visibility');
-          for (let i = 0; i < rep; i++) { columnStyle[col] = A(c,NS.table,'default-cell-style-name') ?? ''; if (w) sh.colW[col] = w; if (vis === 'collapse' || vis === 'filter') (sh.hiddenCols ??= {})[col] = true; col++; }
-        } else if (c.localName === 'table-column-group' || c.localName === 'table-header-columns' || c.localName === 'table-columns') walkCols(c);
+          for (let i = 0; i < rep; i++) { columnStyle[col] = A(c,NS.table,'default-cell-style-name') ?? ''; if (w) sh.colW[col] = w; if (collapsed || vis === 'collapse' || vis === 'filter') (sh.hiddenCols ??= {})[col] = true; col++; }
+        } else if (c.localName === 'table-column-group' || c.localName === 'table-header-columns' || c.localName === 'table-columns') walkCols(c, collapsed);
       }
     };
     walkCols(t);
@@ -258,15 +288,16 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
     const dvCells = new Map<string, [number, number][]>();
     let r = 0;
     const pendingImgs: { r: number; c: number; fr: Element }[] = [];
-    const walkRows = (parent: Element) => {
+    const walkRows = (parent: Element, collapsed = false) => {
+      collapsed ||= /^(false|0)$/.test(A(parent, NS.table, 'display') ?? '');
       for (const row of kids(parent)) {
-        if (row.localName === 'table-row-group' || row.localName === 'table-header-rows' || row.localName === 'table-rows') { walkRows(row); continue; }
+        if (row.localName === 'table-row-group' || row.localName === 'table-header-rows' || row.localName === 'table-rows') { walkRows(row, collapsed); continue; }
         if (row.localName !== 'table-row') continue;
         const rowRep = repeat(row,'rows');
         if (rowRep > 1048576-r) throw new Error('Zbyt wiele wierszy w arkuszu ODS.');
         const rowStyle = A(row,NS.table,'default-cell-style-name');
         const rh = rowHeight.get(A(row, NS.table, 'style-name') ?? '');
-        if (A(row, NS.table, 'visibility') === 'collapse' || A(row, NS.table, 'visibility') === 'filter') { sh.hidden ??= {}; for (let k = 0; k < rowRep; k++) sh.hidden[r + k] = true; }
+        if (collapsed || A(row, NS.table, 'visibility') === 'collapse' || A(row, NS.table, 'visibility') === 'filter') { sh.hidden ??= {}; for (let k = 0; k < rowRep; k++) sh.hidden[r + k] = true; }
         if (rh) { sh.rowH ??= {}; for (let k = 0; k < rowRep; k++) sh.rowH[r + k] = Math.round(rh); }
         const cells: { c: number; cell: Cell; rs: number; cs: number }[] = [];
         let c = 0;
