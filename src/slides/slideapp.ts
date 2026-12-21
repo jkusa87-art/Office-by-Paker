@@ -448,6 +448,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
 
   // ---------- edycja tekstu ----------
   function finishEdit() {
+    commitNotes();
     if (!editing) return;
     const id = editing; editing = null;
     const el = slide().els.find(e => e.id === id);
@@ -593,14 +594,30 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   tool('add-arrow', () => addEl('arrow', { x: 300, y: 270, w: 300, h: 0, line: '#333333', lineW: 3, fill: undefined, paras: undefined }));
   tool('flip', () => { const e = selEl(); if (e) act(() => { e.fv = !e.fv; }); });
   tool('add-img', () => $('imginput').click());
+  let disposed = false;
   async function addImage(f: Blob) {
-    const uri = await readAsDataUrl(f);
-    const size = await new Promise<{ w: number; h: number }>((res) => { const im = new Image(); im.onload = () => res({ w: im.naturalWidth, h: im.naturalHeight }); im.onerror = () => res({ w: 400, h: 300 }); im.src = uri; });
-    const k = Math.min(1, 560 / size.w, 400 / size.h);
-    const w = Math.round(size.w * k), h = Math.round(size.h * k);
-    const id = 'm' + newId();
-    deck.media[id] = uri;
-    addEl('image', { x: Math.round((deck.w - w) / 2), y: Math.round((deck.h - h) / 2), w, h, img: id, fill: undefined, paras: undefined });
+    const target = slide();
+    const current = () => !disposed && root.isConnected && slide() === target;
+    try {
+      const uri = await readAsDataUrl(f);
+      if (!current()) return;
+      const image = new Image();
+      await new Promise<void>((resolve,reject) => {
+        image.onload = () => resolve();
+        image.onerror = () => reject(new Error('image'));
+        image.src = uri;
+      });
+      if (!current()) return;
+      const {naturalWidth, naturalHeight} = image;
+      if (!naturalWidth || !naturalHeight) throw new Error('size');
+      const k = Math.min(1, Math.min(560,deck.w) / naturalWidth, Math.min(400,deck.h) / naturalHeight);
+      const w = Math.max(1, Math.round(naturalWidth * k)), h = Math.max(1, Math.round(naturalHeight * k));
+      const id = 'm' + newId();
+      deck.media[id] = uri;
+      addEl('image', { x: Math.round((deck.w - w) / 2), y: Math.round((deck.h - h) / 2), w, h, img: id, fill: undefined, paras: undefined });
+    } catch {
+      if (current()) toast(root, 'Nie udało się odczytać obrazu. Wybierz inny plik.');
+    }
   }
   $<HTMLInputElement>('imginput').addEventListener('change', async (ev) => { const f = (ev.target as HTMLInputElement).files?.[0]; if (f) await addImage(f); (ev.target as HTMLInputElement).value = ''; });
 
@@ -713,13 +730,13 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   // ---------- klawiatura ----------
   const onKey = (e: KeyboardEvent) => {
     if (!root.isConnected) { document.removeEventListener('keydown', onKey); return; }
-    if (show) return;
+    if (show || e.defaultPrevented || e.isComposing) return;
     const tag = (e.target as HTMLElement).tagName;
     const inField = tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
     const mod = e.ctrlKey || e.metaKey;
     if (mod && !e.altKey && e.key.toLowerCase() === 's') {
       e.preventDefault();
-      void save(lastFmt, download, !e.shiftKey);
+      if (!e.repeat) void save(lastFmt, download, !e.shiftKey);
       return;
     }
     if (editing) { if (e.key === 'Escape') { finishEdit(); drawHandles(); } return; }
@@ -743,12 +760,15 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     else if (e.key === 'PageUp' || (!sel && e.key === 'ArrowUp')) { if (cur > 0) { cur--; sel = null; render(); } }
   };
   document.addEventListener('keydown', onKey);
-  document.addEventListener('paste', async (e) => {
-    if (!root.isConnected || editing || show) return;
+  const onPaste = async (e: ClipboardEvent) => {
+    if (!root.isConnected || editing || show || e.defaultPrevented) return;
+    if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
     const f = Array.from(e.clipboardData?.files ?? []).find((x) => x.type.startsWith('image/'));
     if (f) { e.preventDefault(); await addImage(f); }
-  });
-  window.addEventListener('resize', () => { if (root.isConnected) { fit(); drawHandles(); } });
+  };
+  document.addEventListener('paste', onPaste);
+  const onResize = () => { if (root.isConnected) { fit(); drawHandles(); } };
+  window.addEventListener('resize', onResize);
 
   const mpress = (id: string) => () => $(id).click();
   const newSlide = (layout: string) => () => { const s = $<HTMLSelectElement>('layout'); s.value = layout; s.dispatchEvent(new Event('change')); };
@@ -788,10 +808,18 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const curSection = () => (masterMode ? undefined : deck.slides[cur].section);
   const inMaster = { disabled: () => masterMode };
   let notesBefore = '';
-  notesEl.addEventListener('focus', () => { notesBefore = snap(); });
-  notesEl.addEventListener('input', () => { slide().notes = notesEl.value || undefined; drafts.schedule(); });
-  notesEl.addEventListener('blur', () => { if (notesBefore) commit(notesBefore); notesBefore = ''; });
-  notesEl.addEventListener('keydown', (e) => e.stopPropagation());
+  function commitNotes() {
+    if (!notesBefore) return;
+    commit(notesBefore);
+    notesBefore = '';
+  }
+  notesEl.addEventListener('focus', finishEdit);
+  notesEl.addEventListener('input', () => {
+    if (!notesBefore) notesBefore = snap();
+    slide().notes = notesEl.value || undefined;
+    drafts.schedule();
+  });
+  notesEl.addEventListener('blur', commitNotes);
   transEl.addEventListener('change', () => { const v = (transEl.value || undefined) as Slide['transition']; act(() => { slide().transition = v; }); });
   $('anim').addEventListener('change', () => { const v = ($('anim') as HTMLSelectElement).value as El['anim'] || undefined; act(() => { for (const e of selEls()) { if (v) e.anim = v; else delete e.anim; } }); });
   $('trans-all').addEventListener('click', () => { const v = (transEl.value || undefined) as Slide['transition']; act(() => { deck.slides.forEach((s) => { s.transition = v; }); }); toast(root, v ? 'Przejście zastosowane do wszystkich slajdów' : 'Usunięto przejścia ze wszystkich slajdów'); });
@@ -1193,7 +1221,14 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   (window as unknown as { __slides?: unknown }).__slides = { get deck() { return deck; }, get cur() { return cur; }, play, save };
   const beforeUnload = (e: BeforeUnloadEvent) => { if (editing || state() !== baseline) e.preventDefault(); };
   window.addEventListener('beforeunload', beforeUnload);
-  window.addEventListener('paker:leave', () => { drafts.cancel(); document.removeEventListener('keydown', onKey); window.removeEventListener('beforeunload', beforeUnload); }, { once: true });
+  window.addEventListener('paker:leave', () => {
+    disposed = true;
+    drafts.cancel();
+    document.removeEventListener('paste', onPaste);
+    window.removeEventListener('resize', onResize);
+    document.removeEventListener('keydown', onKey);
+    window.removeEventListener('beforeunload', beforeUnload);
+  }, { once: true });
   return documentGuard(root, {
     discardFile: () => { baseline = state(); },
     saveFile: () => save(lastFmt, download, true),
