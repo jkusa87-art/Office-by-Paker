@@ -31,6 +31,7 @@ const toHex = (c: string) => {
 };
 
 /** Rysuje slajd (w jednostkach 960x540) do kontenera. */
+let markerSequence = 0;
 export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: string) {
   box.innerHTML = '';
   box.style.width = deck.w + 'px';
@@ -45,13 +46,17 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
     Object.assign(d.style, { left: el.x + 'px', top: el.y + 'px', width: el.w + 'px', height: el.h + 'px' });
     if (isLine(el.type) || el.type === 'triangle' || el.type === 'diamond' || el.type === 'rightArrow') {
       const W = el.w, H = el.h, ns = 'http://www.w3.org/2000/svg';
-      const svg = document.createElementNS(ns, 'svg'); svg.setAttribute('width', String(W)); svg.setAttribute('height', String(H)); svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+      const vw = Math.max(1,W), vh = Math.max(1,H);
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('width', String(vw)); svg.setAttribute('height', String(vh));
+      svg.setAttribute('viewBox', '0 0 ' + vw + ' ' + vh);
       svg.style.cssText = 'position:absolute;left:0;top:0;overflow:visible;pointer-events:none';
       const sw = el.lineW ?? (isLine(el.type) ? 3 : 1); const col = el.line ?? (isLine(el.type) ? '#333333' : undefined);
       if (isLine(el.type)) {
+        const markerId = 'slide-arrow-' + (++markerSequence);
         const x1 = el.fh ? W : 0, x2 = el.fh ? 0 : W, y1 = el.fv ? H : 0, y2 = el.fv ? 0 : H;
-        if (el.type === 'arrow') svg.innerHTML = `<defs><marker id="mk${el.id}" markerWidth="4" markerHeight="4" refX="3.2" refY="2" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L4,2 L0,4 z" fill="${col}"/></marker></defs>`;
-        svg.innerHTML += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="${sw}"${el.type === 'arrow' ? ` marker-end="url(#mk${el.id})"` : ''}/>`;
+        if (el.type === 'arrow') svg.innerHTML = `<defs><marker id="${markerId}" markerWidth="4" markerHeight="4" refX="3.2" refY="2" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L4,2 L0,4 z" fill="${col}"/></marker></defs>`;
+        svg.innerHTML += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="${sw}"${el.type === 'arrow' ? ` marker-end="url(#${markerId})"` : ''}/>`;
         d.style.minHeight = '12px'; d.style.minWidth = '12px';
       } else {
         const pts = el.type === 'triangle' ? [[W / 2, 0], [W, H], [0, H]] : el.type === 'diamond' ? [[W / 2, 0], [W, H / 2], [W / 2, H], [0, H / 2]] : [[0, H * 0.25], [W * 0.6, H * 0.25], [W * 0.6, 0], [W, H / 2], [W * 0.6, H], [W * 0.6, H * 0.75], [0, H * 0.75]];
@@ -927,10 +932,14 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     } catch (e) { console.error(e); toast(root, 'Nie udało się otworzyć pliku: ' + (e as Error).message); }
   }
   function slidesJob(): PrintJob {
+    const paper = slidePrintSize(deck.w, deck.h, false);
+    const digital = slidePrintSize(deck.w, deck.h, true);
     const pages = (pdf: boolean) => deck.slides.map((sl) => {
-      const {width,height,scale} = slidePrintSize(deck.w, deck.h, pdf);
+      const {width,height,scale,left,top} = pdf ? digital : paper;
       const frame = document.createElement('div');
       frame.className = 'pslide';
+      frame.style.left = left + 'px';
+      frame.style.top = top + 'px';
       frame.style.width = width + 'px';
       frame.style.height = height + 'px';
       const box = frame.appendChild(document.createElement('div'));
@@ -940,9 +949,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       box.style.transform = 'scale(' + scale + ')';
       return frame.outerHTML;
     }).join('');
-    return { name: (title.value.trim() || 'Prezentacja').replace(/[\\/:*?"<>|]+/g, '_'), paper: { width: 210, height: 297 }, landscape: true,
-      html: pages(false), css: 'size:A4 landscape; margin:8mm',
-      pdfHtml: pages(true), pdfCss: `size:${(deck.w / 72).toFixed(3)}in ${(deck.h / 72).toFixed(3)}in; margin:0` };
+    return { name: (title.value.trim() || 'Prezentacja').replace(/[\\/:*?"<>|]+/g, '_'), paper: { width: 210, height: 297 }, landscape: paper.landscape,
+      html: pages(false), css: paper.landscape ? 'size:A4 landscape; margin:8mm' : 'size:A4 portrait; margin:8mm',
+      pdfHtml: pages(true), pdfCss: `size:${deck.w}pt ${deck.h}pt; margin:0` };
   }
 
   async function save(fmt: 'pptx' | 'odp' | 'pdf', deliver = download, reuse = false) {
