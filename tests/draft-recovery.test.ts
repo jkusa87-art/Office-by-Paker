@@ -118,3 +118,55 @@ it('saves cursor movement after the last draft flush', async()=>{
   editor.commands.setTextSelection(3); hide();
   expect(read('obp.writer.draft.v1').from).toBe(3);
 });
+
+const sheetKey='obp.sheets.draft.v1';
+async function sheetViews(){
+  const wb={sheets:[newSheet('One'),newSheet('Two')]};
+  localStorage.setItem(sheetKey,JSON.stringify({wb,si:0,sel:{ar:2,ac:1,fr:4,fc:3}}));
+  const main=root(); await mountSheets(main,null);
+  return main;
+}
+const tab=(main:HTMLElement,i:number)=>main.querySelector<HTMLButtonElement>('#tabs [data-i="'+i+'"]')!.click();
+const address=(main:HTMLElement)=>main.querySelector<HTMLInputElement>('#cellname')!.value;
+it('keeps the active range when clicking the current tab',async()=>{
+  const main=await sheetViews(); tab(main,0);
+  expect(address(main)).toBe('B3:D5');
+});
+it('recalls independent sheet ranges after switching tabs and reopening',async()=>{
+  const main=await sheetViews(); tab(main,1); hide();
+  expect(read(sheetKey).si).toBe(1);
+  leave(); main.remove();
+  const next=root(); await mountSheets(next,null);
+  expect(address(next)).toBe('A1');
+  tab(next,0); expect(address(next)).toBe('B3:D5');
+});
+it('updates a recovered draft after changing just the range',async()=>{
+  const main=await sheetViews();
+  main.querySelector('#gridwrap')!.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',shiftKey:true,bubbles:true}));
+  hide(); expect(read(sheetKey).sel.fc).toBe(4);
+});
+it('restores horizontal and vertical view independently for each sheet',async()=>{
+  const main=await sheetViews(), wrap=main.querySelector<HTMLElement>('#gridwrap')!;
+  wrap.scrollLeft=150; wrap.scrollTop=180;
+  tab(main,1); expect(wrap.scrollLeft).toBe(0);
+  tab(main,0); expect([wrap.scrollLeft,wrap.scrollTop]).toEqual([150,180]);
+});
+it('returns to the previous sheet range when deleting a new tab',async()=>{
+  vi.stubGlobal('confirm',()=>true);
+  const main=await sheetViews();
+  tab(main,1); main.querySelector<HTMLButtonElement>('#delsheet')!.click();
+  expect(address(main)).toBe('B3:D5');
+});
+it('restores a scrolled viewport after reopening without additional edits',async()=>{
+  const main=await sheetViews(), wrap=main.querySelector<HTMLElement>('#gridwrap')!;
+  wrap.scrollLeft=135; wrap.scrollTop=245;
+  wrap.dispatchEvent(new Event('scroll')); hide(); leave(); main.remove();
+  const next=root(); await mountSheets(next,null);
+  const reopened=next.querySelector<HTMLElement>('#gridwrap')!;
+  expect([reopened.scrollLeft,reopened.scrollTop]).toEqual([135,245]);
+});
+it('does not make a draft just by navigating a fresh blank workbook',async()=>{
+  const main=root(); await mountSheets(main,null);
+  main.querySelector('#gridwrap')!.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
+  hide(); expect(localStorage.getItem(sheetKey)).toBeNull();
+});
