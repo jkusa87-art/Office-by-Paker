@@ -1,3 +1,4 @@
+import { parseSeparated } from '../io/delimited';
 import { documentSaves } from '../ui';
 import { slidePrintSize } from './printSize';
 import { documentGuard, draftQueue } from '../navigation';
@@ -17,6 +18,20 @@ import { createVoice } from '../voicecmd';
 import { dialog, download, readAsDataUrl, toast } from '../ui';
 import { printJob, type PrintJob } from '../printing';
 import { mountShare } from '../share';
+
+const slideMime = 'application/x-paker-slide-selection';
+type ObjectClip = { els: El[]; media: Deck['media']; token: string; fallbackText?: string };
+// The system clipboard carries a reference only. Never deserialize outside objects.
+let sharedClip: ObjectClip | null = null;
+
+function selectionText(els: El[], page: number) {
+  const quote = (s:string) => /["\t\r\n]/.test(s) ? '"' + s.replace(/"/g,'""') + '"' : s;
+  return els.map(el => {
+    if (el.cells) return el.cells.map(row => row.map(quote).join('\t')).join('\n');
+    if (el.ch) return el.ch.title;
+    return el.paras?.map(p => p.runs.map(r => r.t).join('')).join('\n').split(NUM_FIELD).join(String(page)) || el.alt || '';
+  }).filter(Boolean).join('\n');
+}
 
 const DRAFT_KEY = 'obp.slides.draft.v1';
 const ACCENT = '#dd6b20';
@@ -275,7 +290,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   let editing: string | null = null;
   let scale = 1;
   type Snapshot = { json: string; media: Deck['media'] };
-  let clip: { els: El[]; media: Deck['media'] } | null = null;
+  let clip: ObjectClip | null = null;
+  let menuFallback = false;
   const undo: Snapshot[] = [];
   const redo: Snapshot[] = [];
   let masterMode = false;
@@ -646,12 +662,31 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   $<HTMLInputElement>('imginput').addEventListener('change', async (ev) => { const f = (ev.target as HTMLInputElement).files?.[0]; if (f) await addImage(f); (ev.target as HTMLInputElement).value = ''; });
 
   const delEl = () => { if (sel && !editing) act(() => { const ids = selIds(); slide().els = slide().els.filter((e) => !ids.includes(e.id)); sel = null; multi.clear(); }); };
-  function copySelection(cut = false) {
+  function copySelection(cut = false, data?: DataTransfer) {
     const els = selEls();
     if (!els.length || editing) return false;
-    clip = { els: clone(els), media: mediaOf(els) };
+    const text = selectionText(els,cur+1);
+    const token = newId() + '-' + Math.random();
+    let fallbackText: string | undefined;
+    if (data) {
+      try { data.setData('text/plain',text); }
+      catch { toast(root,'Nie udało się zapisać schowka.'); return false; }
+      try { data.setData(slideMime,token); }
+      catch { if (!text) { toast(root,'Schowek nie obsługuje tego obiektu.'); return false; } fallbackText = text; }
+    }
+    clip = { els: clone(els), media: mediaOf(els), token, fallbackText };
+    menuFallback = false;
+    if (data) sharedClip = clip;
     if (cut) delEl();
     return true;
+  }
+  function copyFromMenu(cut: boolean) {
+    // A user-initiated menu command can trigger a real copy event on desktop.
+    const previous = clip;
+    try { document.execCommand('copy'); } catch { /* local clipboard below */ }
+    if (clip && clip !== previous) {
+      if (cut) delEl();
+    } else menuFallback = copySelection(cut);
   }
   function duplicate(els: El[], media: Deck['media']) {
     const copies = clone(els);
@@ -679,7 +714,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const paste = () => {
     if (!clip) return;
     const els = duplicate(clip.els,clip.media);
-    clip = { els: clone(els), media: mediaOf(els) };
+    clip = { ...clip, els: clone(els), media: mediaOf(els) };
   };
   const dupEl = () => {
     const els = selEls();
@@ -808,6 +843,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     else if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); doRedo(); }
     else if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); multi = new Set(slide().els.map((x) => x.id)); sel = [...multi][0] ?? null; renderStage(); }
     else if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); dupEl(); }
+    else if (mod && !e.altKey && ['c','x','v'].includes(e.key.toLowerCase()) && typeof ClipboardEvent !== 'undefined' && !(e.key.toLowerCase() === 'v' && menuFallback && clip)) {
+      // Wait for copy/cut/paste to see the actual current system clipboard.
+      return;
+    }
     else if (mod && !e.altKey && ['c','x'].includes(e.key.toLowerCase())) {
       if (copySelection(e.key.toLowerCase() === 'x')) e.preventDefault();
     }
@@ -825,14 +864,47 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     else if (e.key === 'PageUp' || (!sel && e.key === 'ArrowUp')) { if (cur > 0) { cur--; sel = null; render(); } }
   };
   document.addEventListener('keydown', onKey);
+  const objectEvent = (e: ClipboardEvent) => root.isConnected && !editing && !show && !e.defaultPrevented &&
+    !(e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"], .modal-bg, .ai-panel'));
   const onPaste = async (e: ClipboardEvent) => {
-    if (!root.isConnected || editing || show || e.defaultPrevented) return;
-    if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
-    const f = Array.from(e.clipboardData?.files ?? []).find((x) => x.type.startsWith('image/'));
-    if (f) { e.preventDefault(); await addImage(f); }
+    const data = e.clipboardData;
+    if (!objectEvent(e) || !data) return;
+    menuFallback = false;
+    const token = data.getData?.(slideMime);
+    if (sharedClip && ((token && sharedClip.token === token) ||
+        (!token && sharedClip.fallbackText && sharedClip.fallbackText === data.getData?.('text/plain') && !data.files?.length))) {
+      e.preventDefault();
+      if (clip?.token !== sharedClip.token) clip = sharedClip;
+      paste();
+      return;
+    }
+    const f = Array.from(data.files ?? []).find(x => x.type.startsWith('image/'));
+    if (f) { e.preventDefault(); clip = null; await addImage(f); return; }
+    const text = data.getData?.('text/plain');
+    if (!text?.trim()) return;
+    e.preventDefault();
+    clip = null;
+    if (text.includes('\t')) {
+      const rows = parseSeparated(text,'\t');
+      const cols = rows.reduce((max,row)=>Math.max(max,row.length),0);
+      if (cols > 1 && rows.length <= 20 && cols <= 10) {
+        const w = Math.min(600,deck.w), h = Math.min(rows.length*40,deck.h);
+        const table = makeTable(rows.length,cols,(deck.w-w)/2,(deck.h-h)/2,w);
+        table.h = h;
+        table.cells = rows.map(row=>Array.from({length:cols},(_,i)=>row[i] ?? ''));
+        addEl('table',table);
+        return;
+      }
+    }
+    const lines = text.split(/\r\n?|\n/);
+    const w = Math.min(deck.w,600), h = Math.min(deck.h,Math.max(80,lines.length*32));
+    addEl('text',{ x:(deck.w-w)/2, y:(deck.h-h)/2, w,h,
+      paras:lines.map(t=>({runs:[{t,size:24}]})) });
   };
-  // A native copy in a text field replaces the internal object selection.
-  const nativeCopy = () => { clip = null; };
+  const nativeCopy = (e: ClipboardEvent) => {
+    if (!objectEvent(e)) { clip = null; sharedClip = null; return; }
+    if (e.clipboardData && copySelection(e.type === 'cut', e.clipboardData)) e.preventDefault();
+  };
   document.addEventListener('copy', nativeCopy);
   document.addEventListener('cut', nativeCopy);
   document.addEventListener('paste', onPaste);
@@ -1108,7 +1180,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       ]);
     }
     const items: CtxEntry[] = [
-      ['Wytnij', () => copySelection(true)], ['Kopiuj', () => copySelection()], ['Wklej', paste], ['Duplikuj', () => $('el-dup').click()], '-',
+      ['Wytnij', () => copyFromMenu(true)], ['Kopiuj', () => copyFromMenu(false)], ['Wklej', paste], ['Duplikuj', () => $('el-dup').click()], '-',
     ];
     if (e.type === 'text' || e.type === 'rect' || e.type === 'roundRect' || e.type === 'ellipse' || e.type === 'triangle' || e.type === 'diamond') items.push(['Pogrubienie', () => $('bold').click()], ['Pochylenie', () => $('italic').click()], ['Podkreślenie', () => $('underline').click()], '-');
     items.push(

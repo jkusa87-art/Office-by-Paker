@@ -113,3 +113,99 @@ it('chart edit can be undone and does not overwrite the preview of a duplicate',
   expect(els()[0].ch!.title).toBe('Old');
   expect(deck.media[els()[0].img!]).toBe(image);
 });
+
+function transfer() {
+  const values = new Map<string,string>();
+  return {files:[], setData:(t:string,s:string)=>values.set(t,s), getData:(t:string)=>values.get(t) ?? ''};
+}
+function clipboard(type:string,data:ReturnType<typeof transfer>,target:EventTarget=document) {
+  const event=Object.assign(new Event(type,{bubbles:true,cancelable:true}),{clipboardData:data});
+  target.dispatchEvent(event);
+  return event;
+}
+it('lets the system deliver a newer paste even with a local selection',async()=>{
+  const {key}=await setup();
+  key('a');key('c');
+  vi.stubGlobal('ClipboardEvent',class {});
+  expect(key('v').defaultPrevented).toBe(false);
+});
+it('copies a table as quoted TSV for Calc',async()=>{
+  const {key,els}=await setup(1);
+  Object.assign(els()[0],{type:'table',cells:[['A','B'],['x\ny','"z"']]});
+  key('a');
+  const data=transfer();
+  clipboard('copy',data);
+  expect(data.getData('text/plain')).toBe('A\tB\n"x\ny"\t"""z"""');
+});
+it('exports slide text including paragraph breaks and the current page number',async()=>{
+  const {key,els}=await setup(1);
+  Object.assign(els()[0],{type:'text',paras:[{runs:[{t:'A'},{t:'B'}]},{runs:[{t:'Slajd ‹#›'}]}]});
+  key('a');
+  const data=transfer();
+  clipboard('copy',data);
+  expect(data.getData('text/plain')).toBe('AB\nSlajd 1');
+});
+it('pastes plain text as an editable object, leaving markup literal',async()=>{
+  const {els,key}=await setup();
+  key('a'); key('c');
+  const data=transfer();
+  data.setData('text/plain','<b>Tekst</b>\r\n\r\nKoniec');
+  clipboard('paste',data);
+  expect(els()[2]?.paras?.map(p=>p.runs[0].t)).toEqual(['<b>Tekst</b>','','Koniec']);
+});
+it('pastes a spreadsheet block as an editable slide table',async()=>{
+  const {els}=await setup();
+  const data=transfer();
+  data.setData('text/plain','A\tB\r\n"x\ny"\t0012\r\n');
+  clipboard('paste',data);
+  expect(els()[2]?.cells).toEqual([['A','B'],['x\ny','0012']]);
+});
+it('moves a selection with its image into a remounted presentation without replacing existing media',async()=>{
+  const first=await setup();
+  first.key('a');
+  const data=transfer();
+  clipboard('cut',data);
+  expect(first.els()).toHaveLength(0);
+  window.dispatchEvent(new Event('paker:leave')); first.root.remove();
+  const second=await setup();
+  second.deck.media.m1='data:image/png;base64,BBBB';
+  clipboard('paste',data);
+  expect(second.els()).toHaveLength(4);
+  expect(second.deck.media.m1).toContain('BBBB');
+  expect(second.deck.media[second.els()[2].img!]).toBe(image);
+});
+it('does not cut when the clipboard is unavailable',async()=>{
+  const {key,els}=await setup();key('a');
+  const data=transfer();
+  data.setData=()=>{throw Error('denied')};
+  clipboard('cut',data);
+  expect(els()).toHaveLength(2);
+});
+it('leaves text field copy operations native',async()=>{
+  const {root,key,els}=await setup();key('a');
+  expect(clipboard('cut',transfer(),root.querySelector('#notes')!).defaultPrevented).toBe(false);
+  expect(els()).toHaveLength(2);
+});
+it('menu cut updates the system clipboard and removes objects only once',async()=>{
+  const {menu,els}=await setup(3);
+  const data=transfer();
+  Object.defineProperty(document,'execCommand',{configurable:true,value:()=>clipboard('copy',data).defaultPrevented});
+  try {
+    menu('s0','Wytnij');
+    expect(els()).toHaveLength(1);
+    expect(data.getData('application/x-paker-slide-selection')).toBeTruthy();
+    clipboard('paste',data);
+    expect(els()).toHaveLength(3);
+  } finally {Reflect.deleteProperty(document,'execCommand');}
+});
+it('does not insert an external object payload with an unrecognized reference',async()=>{
+  const {key,els}=await setup();
+  key('a');
+  const data=transfer();
+  clipboard('copy',data);
+  data.setData('application/x-paker-slide-selection','unknown');
+  data.setData('text/plain','Zewnętrzny');
+  clipboard('paste',data);
+  expect(els()).toHaveLength(3);
+  expect(els()[2].type).toBe('text');
+});
