@@ -41,18 +41,17 @@ function kids(el: Element): Element[] {
 }
 const is = (el: Element, ns: string, name: string) => el.namespaceURI === ns && el.localName === name;
 
+function cm(v: string | null): number | null {
+  const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*(cm|mm|in|pt|pc|px)$/.exec(v?.trim() ?? '');
+  if (!match) return null;
+  const scale: Record<string, number> = { cm: 1, mm: .1, in: 2.54, pt: 2.54 / 72, pc: 2.54 / 6, px: 2.54 / 96 };
+  const n = Number(match[1]) * scale[match[2]];
+  return Number.isFinite(n) ? n : null;
+}
+
 function toPx(v: string | null): number | null {
-  if (!v) return null;
-  const m = /^([\d.]+)\s*(cm|mm|in|pt|px)$/.exec(v.trim());
-  if (!m) return null;
-  const n = parseFloat(m[1]);
-  switch (m[2]) {
-    case 'cm': return Math.round((n * 96) / 2.54);
-    case 'mm': return Math.round((n * 96) / 25.4);
-    case 'in': return Math.round(n * 96);
-    case 'pt': return Math.round((n * 96) / 72);
-    default: return Math.round(n);
-  }
+  const n = cm(v);
+  return n != null && n >= 0 ? Math.round(n * 96 / 2.54) : null;
 }
 
 import { PageSetup, normalizePage } from './page';
@@ -64,11 +63,6 @@ function odtPara(pp: Element | undefined): ParaFmt & Flow {
   const next = pp.getAttributeNS(NS_FO, 'keep-with-next'), lines = pp.getAttributeNS(NS_FO, 'keep-together');
   if (next) f.keepNext = next === 'always';
   if (lines) f.keepLines = lines === 'always';
-  const cm = (v: string | null): number | null => {
-    const m = /^(-?[\d.]+)\s*(cm|mm|in|pt|pc|px)$/.exec((v ?? '').trim());
-    if (!m) return null;
-    return parseFloat(m[1]) * ({ cm: 1, mm: 0.1, in: 2.54, pt: 2.54 / 72, pc: 2.54 / 6, px: 2.54 / 96 } as Record<string, number>)[m[2]];
-  };
   const pt = (v: number) => Math.round((v / 2.54) * 72 * 10) / 10;
   const side = (n: string) => cm(pp.getAttributeNS(NS_FO, `margin-${n}`) || pp.getAttributeNS(NS_FO, 'margin'));
   const top = side('top'), bottom = side('bottom'), left = side('left'), right = side('right'), first = cm(pp.getAttributeNS(NS_FO, 'text-indent'));
@@ -95,6 +89,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   const content = parse(contentStr);
 
   const styles = new Map<string, StyleDef>();
+  const textStyles = new Map<string, StyleDef>();
   const columnStyles = new Map<string, number>();
   const cellStyles = new Map<string, { bg?: string; bd?: boolean }>();
   const listKinds = new Map<string, 'ul' | 'ol'>();
@@ -139,12 +134,19 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       }
       const pp = kids(st).find((c) => is(c, NS_STYLE, 'paragraph-properties'));
       const align = pp?.getAttributeNS(NS_FO, 'text-align') ?? undefined;
-      styles.set(name, {
+      const family = st.getAttributeNS(NS_STYLE, 'family') ?? '';
+      if (family && family !== 'paragraph' && family !== 'text') continue;
+      const target = family === 'text' ? textStyles : styles;
+      const pageBreak = (side: string) => {
+        const value = pp?.getAttributeNS(NS_FO, side);
+        return value ? value === 'page' || value === 'even-page' || value === 'odd-page' : undefined;
+      };
+      target.set(name, {
         para: odtPara(pp),
         name, display: st.getAttributeNS(NS_STYLE, 'display-name') ?? undefined, auto: (st.parentNode as Element | null)?.localName === 'automatic-styles', family: st.getAttributeNS(NS_STYLE, 'family') ?? '',
         parent: st.getAttributeNS(NS_STYLE, 'parent-style-name') ?? undefined, align, run,
-        breakAfter: pp?.getAttributeNS(NS_FO, 'break-after') === 'page',
-        breakBefore: pp?.getAttributeNS(NS_FO, 'break-before') === 'page',
+        breakAfter: pageBreak('break-after'),
+        breakBefore: pageBreak('break-before'),
       });
     }
     for (const ls of Array.from(root.getElementsByTagNameNS(NS_TEXT, 'list-style'))) {
@@ -157,15 +159,27 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       }
     }
   };
+  const shared = stylesStr ? parse(stylesStr) : undefined;
+  if (shared) collect(shared);
   collect(content);
-  if (stylesStr) collect(parse(stylesStr));
 
-  const resolveRun = (name: string | null): RunProps => {
+  function hasBreak(name: string | null, side: 'breakBefore' | 'breakAfter') {
+    const seen = new Set<string>();
+    while (name && !seen.has(name)) {
+      seen.add(name);
+      const style = styles.get(name);
+      if (style?.[side] !== undefined) return style[side];
+      name = style?.parent ?? null;
+    }
+    return false;
+  }
+
+  const resolveRun = (name: string | null, source = styles): RunProps => {
     const list: StyleDef[] = [];
     const seen = new Set<string>();
-    while (name && styles.has(name) && !seen.has(name)) {
+    while (name && source.has(name) && !seen.has(name)) {
       seen.add(name);
-      const s = styles.get(name)!;
+      const s = source.get(name)!;
       list.push(s);
       name = s.parent ?? null;
     }
@@ -173,7 +187,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     for (const s of list.reverse()) p = { ...p, ...s.run };
     return p;
   };
-  const defPara = [content, ...(stylesStr ? [parse(stylesStr)] : [])]
+  const defPara = [content, ...(shared ? [shared] : [])]
     .flatMap((d) => Array.from(d.getElementsByTagNameNS(NS_STYLE, 'default-style')))
     .filter((s) => s.getAttributeNS(NS_STYLE, 'family') === 'paragraph')
     .map((s) => odtPara(kids(s).find((c) => is(c, NS_STYLE, 'paragraph-properties'))))
@@ -303,7 +317,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       if (el.namespaceURI === NS_TEXT) {
         switch (el.localName) {
           case 'span': {
-            const props = { ...base, ...resolveRun(el.getAttributeNS(NS_TEXT, 'style-name')) };
+            const props = { ...base, ...resolveRun(el.getAttributeNS(NS_TEXT, 'style-name'), textStyles) };
             out += await inline(el, props);
             break;
           }
@@ -369,21 +383,21 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             const body = await inline(el, pr);
             const quote = isQuote(sn) && !inItem;
             const ph = `<p${named ? ` data-pstyle="${named}"` : ''}${snameAttr(sn, named, inItem, quote)}${alignAttr(resolveAlign(sn))}${paraAttr(sn, named ?? 'p', inItem, quote)}>${body}</p>`;
-            if (sn && styles.get(sn)?.breakBefore && !inItem) { out += '<div data-page-break></div>'; if (!body) break; }
+            if (!inItem && hasBreak(sn, 'breakBefore')) { out += '<div data-page-break></div>'; if (!body) break; }
             out += quote ? `<blockquote>${ph}</blockquote>` : ph;
-            if (sn && styles.get(sn)?.breakAfter && !inItem) out += '<div data-page-break></div>';
+            if (!inItem && hasBreak(sn, 'breakAfter')) out += '<div data-page-break></div>';
             break;
           }
           case 'h': {
             const sn = el.getAttributeNS(NS_TEXT, 'style-name');
             const lvl = Math.min(Math.max(parseInt(el.getAttributeNS(NS_TEXT, 'outline-level') ?? '1', 10) || 1, 1), 6);
             const run = resolveRun(sn);
-            if (sn && styles.get(sn)?.breakBefore && !inItem) out += '<div data-page-break></div>';
+            if (!inItem && hasBreak(sn, 'breakBefore')) out += '<div data-page-break></div>';
             delete run.b; delete run.size;
             out += inItem
               ? `<p>${await inline(el, { ...run, b: true })}</p>`
               : `<h${lvl}${alignAttr(resolveAlign(sn))}${paraAttr(sn, `h${lvl}` as ParaKind, false)}>${await inline(el, run)}</h${lvl}>`;
-            if (sn && styles.get(sn)?.breakAfter && !inItem) out += '<div data-page-break></div>';
+            if (!inItem && hasBreak(sn, 'breakAfter')) out += '<div data-page-break></div>';
             break;
           }
           case 'list': {
@@ -487,25 +501,36 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   const html = await blocks(body);
   let page: PageSetup | undefined;
   try {
-    if (stylesStr) {
-      const sd = parse(stylesStr);
+    if (shared) {
+      const sd = shared;
       const mp = sd.getElementsByTagNameNS(NS_STYLE, 'master-page')[0];
       const lname = mp?.getAttributeNS(NS_STYLE, 'page-layout-name');
       const pl = Array.from(sd.getElementsByTagNameNS(NS_STYLE, 'page-layout')).find((l) => l.getAttributeNS(NS_STYLE, 'name') === lname);
       const pp = pl && Array.from(pl.children).find((c) => c.localName === 'page-layout-properties');
       if (pp) {
-        const len = (n: string) => { const v = pp.getAttributeNS(NS_FO, n); if (!v) return undefined; const m = /^([\d.]+)(cm|mm|in|pt)?$/.exec(v); if (!m) return undefined; const x = parseFloat(m[1]); return m[2] === 'mm' ? x / 10 : m[2] === 'in' ? x * 2.54 : m[2] === 'pt' ? x * 2.54 / 72 : x; };
+        const len = (n: string) => {
+          const v = pp.getAttributeNS(NS_FO, n) ?? (n.startsWith('margin-') ? pp.getAttributeNS(NS_FO, 'margin') : null);
+          return cm(v) ?? (v && /^\d+(?:\.\d+)?$/.test(v) ? Number(v) : undefined);
+        };
         const w = len('page-width'), h = len('page-height');
         const hfText = (kind: string) => {
           const el = mp && Array.from(mp.children).find((c) => c.localName === kind);
           if (!el) return { text: '', num: false, right: false };
           const plain = el.cloneNode(true) as Element;
           for (const sh of Array.from(plain.getElementsByTagName('*')).filter((e) => e.localName === 'custom-shape')) sh.remove();
-          const txt = (plain.textContent ?? '').replace(/\s+/g, ' ').trim();
-          const num = el.getElementsByTagNameNS(NS_TEXT, 'page-number').length > 0;
-          const right = el.getElementsByTagNameNS(NS_TEXT, 'tab').length > 0;
-          // numer strony ma w treści zastępcze „1” — odetnij
-          const text = num ? txt.replace(/\s*[·|–-]*\s*1$/, '').replace(/^1$/, '').trim() : txt;
+          const fields = Array.from(plain.getElementsByTagNameNS(NS_TEXT, 'page-number'));
+          const num = fields.length > 0;
+          const right = plain.getElementsByTagNameNS(NS_TEXT, 'tab').length > 0;
+          for (const field of fields) {
+            const prev = field.previousSibling;
+            if (prev?.nodeType === 3) prev.textContent = (prev.textContent ?? '').replace(/\s*·\s*$/, '');
+            field.remove();
+          }
+          for (const tag of ['tab', 'line-break', 's']) {
+            for (const space of Array.from(plain.getElementsByTagNameNS(NS_TEXT, tag))) space.replaceWith(' ');
+          }
+          const paragraphs = Array.from(plain.getElementsByTagNameNS(NS_TEXT, 'p'));
+          const text = (paragraphs.length ? paragraphs.map(p => p.textContent).join(' ') : plain.textContent ?? '').replace(/\s+/g, ' ').trim();
           return { text, num, right };
         };
         const hd = hfText('header'), ft = hfText('footer');
@@ -518,7 +543,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         const gap = colEl?.getAttributeNS(NS_FO, 'column-gap') ?? '';
         if (w && h) page = normalizePage({
           cols: parseInt(colEl?.getAttributeNS(NS_FO, 'column-count') ?? '1', 10) || 1,
-          colGap: gap ? parseFloat(gap) * (gap.endsWith('mm') ? 0.1 : gap.endsWith('in') ? 2.54 : gap.endsWith('pt') ? 2.54 / 72 : 1) : undefined,
+          colGap: cm(gap) ?? undefined,
           watermark: wmEl?.textContent ?? '',
           w, h, landscape: pp.getAttributeNS(NS_STYLE, 'print-orientation') === 'landscape',
           mt: len('margin-top'), mb: len('margin-bottom'), ml: len('margin-left'), mr: len('margin-right'),
