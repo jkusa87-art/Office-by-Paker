@@ -4,40 +4,63 @@ export const PIVOT_LABEL: Record<PivotFn, string> = { sum: 'Suma', count: 'Liczb
 export interface PivotSpec { rowField: number; colField: number | null; valField: number; fn: PivotFn }
 
 const label = (v: unknown) => (v === null || v === undefined || v === '' ? '(puste)' : String(v));
-function agg(vals: number[], fn: PivotFn): number | null {
-  if (fn === 'count') return vals.length;
-  if (!vals.length) return null;
-  if (fn === 'sum') return vals.reduce((a, b) => a + b, 0);
-  if (fn === 'avg') return vals.reduce((a, b) => a + b, 0) / vals.length;
-  return fn === 'min' ? Math.min(...vals) : Math.max(...vals);
+interface Group { n: number; value: number }
+function add(group: Group, x: number, fn: PivotFn) {
+  if (!group.n) group.value = x;
+  else if (fn === 'min') group.value = Math.min(group.value,x);
+  else if (fn === 'max') group.value = Math.max(group.value,x);
+  else group.value += x;
+  group.n++;
 }
 
 /** rows: dane z nagłówkiem w rows[0]. Wynik: macierz komórek (z wierszem/kolumną sum). */
 export function buildPivot(rows: unknown[][], spec: PivotSpec): (string | number | null)[][] {
-  const head = rows[0] ?? []; const data = rows.slice(1);
-  const rk: string[] = [], ck: string[] = [];
-  const cell = new Map<string, number[]>(); const rowAll = new Map<string, number[]>(), colAll = new Map<string, number[]>(); const all: number[] = [];
+  const head = rows[0] ?? [];
+  const rowAll = new Map<string,Group>(), colAll = new Map<string,Group>();
+  const cell = new Map<string, Map<string,Group>>();
+  const all = { n:0, value:0 };
+  function group(map: Map<string,Group>, key: string) {
+    let g = map.get(key);
+    if (!g) { g = { n:0, value:0 }; map.set(key,g); }
+    return g;
+  }
+  function result(g?: Group) {
+    if (spec.fn === 'count') return g?.n ?? 0;
+    if (!g?.n) return null;
+    return spec.fn === 'avg' ? g.value/g.n : g.value;
+  }
   const num = (v: unknown) => (typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' && isFinite(Number(v.replace(',', '.'))) ? Number(v.replace(',', '.')) : null);
-  for (const r of data) {
+  for (let i=1; i<rows.length; i++) {
+    const r = rows[i];
     const a = label(r[spec.rowField]); const b = spec.colField === null ? '' : label(r[spec.colField]);
-    if (!rk.includes(a)) rk.push(a); if (spec.colField !== null && !ck.includes(b)) ck.push(b);
+    const row = group(rowAll,a);
+    const col = spec.colField === null ? null : group(colAll,b);
+    if (col && (rowAll.size + 2) * (colAll.size + 2) > 1000000)
+      throw new RangeError('Tabela przestawna przekracza milion komórek. Ogranicz liczbę kategorii.');
     const raw = r[spec.valField]; const x = spec.fn === 'count' ? (raw === null || raw === undefined || raw === '' ? null : 1) : num(raw);
     if (x === null) continue;
-    for (const [m, k] of [[cell, a + '\u0001' + b], [rowAll, a], [colAll, b]] as const) (m.get(k) ?? m.set(k, []).get(k)!).push(x);
-    all.push(x);
+    add(row,x,spec.fn);
+    add(all,x,spec.fn);
+    if (col) {
+      add(col,x,spec.fn);
+      let fields = cell.get(a);
+      if (!fields) { fields = new Map(); cell.set(a,fields); }
+      add(group(fields,b),x,spec.fn);
+    }
   }
-  const cmp = (p: string, q: string) => p.localeCompare(q, 'pl', { numeric: true });
+  const rk = Array.from(rowAll.keys()), ck = Array.from(colAll.keys());
+  const cmp = new Intl.Collator('pl', { numeric:true }).compare;
   rk.sort(cmp); ck.sort(cmp);
   const title = `${PIVOT_LABEL[spec.fn]}: ${label(head[spec.valField])}`;
   const out: (string | number | null)[][] = [];
   if (spec.colField === null) {
     out.push([label(head[spec.rowField]), title]);
-    for (const a of rk) out.push([a, agg(rowAll.get(a) ?? [], spec.fn)]);
-    out.push(['Razem', agg(all, spec.fn)]);
+    for (const a of rk) out.push([a, result(rowAll.get(a))]);
+    out.push(['Razem', result(all)]);
   } else {
     out.push([`${title} (${label(head[spec.rowField])} \\ ${label(head[spec.colField])})`, ...ck, 'Razem']);
-    for (const a of rk) out.push([a, ...ck.map((b) => agg(cell.get(a + '\u0001' + b) ?? [], spec.fn)), agg(rowAll.get(a) ?? [], spec.fn)]);
-    out.push(['Razem', ...ck.map((b) => agg(colAll.get(b) ?? [], spec.fn)), agg(all, spec.fn)]);
+    for (const a of rk) out.push([a, ...ck.map((b) => result(cell.get(a)?.get(b))), result(rowAll.get(a))]);
+    out.push(['Razem', ...ck.map((b) => result(colAll.get(b))), result(all)]);
   }
   return out;
 }

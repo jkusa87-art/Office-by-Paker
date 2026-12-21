@@ -1,6 +1,8 @@
 import type JSZip from 'jszip';
 import { bytesToDataUri, mimeFromName } from './util';
 
+const images = new WeakMap<JSZip.JSZipObject, Promise<string | null>>();
+
 /** Resolve an image within the document archive without following external links. */
 export async function packageImage(zip: JSZip, target: string, base = ''): Promise<string | null> {
   if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(target)) return null;
@@ -23,8 +25,14 @@ export async function packageImage(zip: JSZip, target: string, base = ''): Promi
     const file = zip.file(name);
     const mime = mimeFromName(name);
     if (file && typeof mime === 'string') {
-      const bytes = await file.async('uint8array');
-      if (bytes.length) return bytesToDataUri(bytes, mime);
+      let pending = images.get(file);
+      if (!pending) {
+        pending = file.async('uint8array').then(bytes => bytes.length ? bytesToDataUri(bytes, mime) : null)
+          .catch(error => { images.delete(file); throw error; });
+        images.set(file, pending);
+      }
+      const uri = await pending;
+      if (uri) return uri;
     }
   }
   return null;

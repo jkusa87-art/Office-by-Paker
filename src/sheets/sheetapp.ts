@@ -1268,7 +1268,9 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       e.preventDefault();
       const colV = +m.g<HTMLSelectElement>('pv-col').value;
       const rows: unknown[][] = []; for (let r = r1; r <= r2; r++) { const row: unknown[] = []; for (let c = c1; c <= c2; c++) row.push(ev.value(si, r, c)); rows.push(row); }
-      const res = buildPivot(rows, { rowField: +m.g<HTMLSelectElement>('pv-row').value, colField: colV < 0 ? null : colV, valField: +m.g<HTMLSelectElement>('pv-val').value, fn: m.g<HTMLSelectElement>('pv-fn').value as PivotFn });
+      let res: ReturnType<typeof buildPivot>;
+      try { res = buildPivot(rows, { rowField: +m.g<HTMLSelectElement>('pv-row').value, colField: colV < 0 ? null : colV, valField: +m.g<HTMLSelectElement>('pv-val').value, fn: m.g<HTMLSelectElement>('pv-fn').value as PivotFn }); }
+      catch (error) { toast(root, (error as Error).message); return; }
       change(() => {
         let n = 1; while (wb.sheets.some((s) => s.name === `Przestawna${n}`)) n++;
         const ns = newSheet(`Przestawna${n}`);

@@ -132,7 +132,7 @@ function dataStyleToFmt(el: Element): string {
     const long = A(c, NS.number, 'style') === 'long';
     switch (c.localName) {
       case 'number': {
-        const dec = parseInt(A(c, NS.number, 'decimal-places') ?? '0', 10) || 0;
+        const dec = Math.min(100, Math.max(0, parseInt(A(c, NS.number, 'decimal-places') ?? '0', 10) || 0));
         const grp = A(c, NS.number, 'grouping') === 'true';
         parts.push((grp ? '#,##0' : '0') + (dec ? '.' + '0'.repeat(dec) : ''));
         break;

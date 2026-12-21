@@ -292,6 +292,8 @@ export class Evaluator {
       case 'range': {
         const s = this.sheetIdx(n.sheet, si);
         if (s < 0) return new Err('#ADR!');
+        const size = (n.r2 - n.r1 + 1) * (n.c2 - n.c1 + 1);
+        if (!Number.isSafeInteger(size) || size > 2097152 || ![n.r1,n.r2,n.c1,n.c2].every(Number.isSafeInteger)) return new Err('#ADR!');
         const rows: Val[][] = [];
         for (let r = n.r1; r <= n.r2; r++) {
           const row: Val[] = [];
@@ -307,6 +309,7 @@ export class Evaluator {
         if ((Array.isArray(ra) && (ra.length > 1 || ra[0].length > 1)) || (Array.isArray(rb) && (rb.length > 1 || rb[0].length > 1))) {
           const A = Array.isArray(ra) ? ra : [[ra]], B = Array.isArray(rb) ? rb : [[rb]];
           const R = Math.max(A.length, B.length), C = Math.max(A[0].length, B[0].length);
+          if (R * C > 2097152) return new Err('#LICZBA!');
           const at = (M: Val[][], i: number, j: number) => M[M.length === 1 ? 0 : i]?.[M[0].length === 1 ? 0 : j] ?? null;
           return Array.from({ length: R }, (_, i) => Array.from({ length: C }, (_, j) => this.scalar(this.ev({ t: 'bin', op: n.op, a: { t: 'val', v: at(A, i, j) }, b: { t: 'val', v: at(B, i, j) } } as unknown as Node, si))));
         }
@@ -436,8 +439,8 @@ export class Evaluator {
       }
       case 'SUM': { const x = nums(); return firstErr(x) ?? (x as number[]).reduce((a, b) => a + b, 0); }
       case 'AVERAGE': { const x = nums(); return firstErr(x) ?? (x.length ? (x as number[]).reduce((a, b) => a + b, 0) / x.length : new Err('#DZIEL/0!')); }
-      case 'MIN': { const x = nums(); return firstErr(x) ?? (x.length ? Math.min(...(x as number[])) : 0); }
-      case 'MAX': { const x = nums(); return firstErr(x) ?? (x.length ? Math.max(...(x as number[])) : 0); }
+      case 'MIN': { const x = nums(); return firstErr(x) ?? (x.length ? (x as number[]).reduce((a,b) => Math.min(a,b)) : 0); }
+      case 'MAX': { const x = nums(); return firstErr(x) ?? (x.length ? (x as number[]).reduce((a,b) => Math.max(a,b)) : 0); }
       case 'MEDIAN': {
         const x = nums(); const e = firstErr(x); if (e) return e;
         if (!x.length) return new Err('#LICZBA!');
@@ -636,7 +639,7 @@ export class Evaluator {
         const g = (a: number, b: number): number => (b ? g(b, a % b) : a);
         return xs.reduce((a, b) => (name === 'GCD' ? g(a, b) : (a / (g(a, b) || 1)) * b));
       }
-      case 'PRODUCT': { const x = this.flat(args, si, true); return bad(...x) ?? (x as number[]).reduce((a, b) => a * b, 1); }
+      case 'PRODUCT': { const x = this.flat(args, si, true); return x.find(isErr) ?? (x as number[]).reduce((a, b) => a * b, 1); }
       case 'GEOMEAN': case 'HARMEAN': case 'AVEDEV': {
         const raw = this.flat(args, si, true);
         const error = raw.find(isErr); if (error) return error;
@@ -649,7 +652,7 @@ export class Evaluator {
         if (values.some(v => v <= 0)) return new Err('#LICZBA!');
         return NUM(name === 'GEOMEAN' ? Math.exp(mean(values.map(Math.log))) : 1/mean(values.map(v => 1/v)));
       }
-      case 'SUMSQ': { const x = this.flat(args, si, true); return bad(...x) ?? (x as number[]).reduce((a, b) => a + b * b, 0); }
+      case 'SUMSQ': { const x = this.flat(args, si, true); return x.find(isErr) ?? (x as number[]).reduce((a, b) => a + b * b, 0); }
       case 'SUMPRODUCT': {
         const arrs = args.map((_, i) => rng(i).flat()); const len = arrs[0]?.length ?? 0;
         if (arrs.some((a) => a.length !== len)) return new Err('#ARG!');
@@ -661,7 +664,7 @@ export class Evaluator {
       case 'LARGE': case 'SMALL': { const k = n(1); if (isErr(k)) return k; const x = sorted(0); if (k < 1 || k > x.length) return new Err('#LICZBA!'); return name === 'LARGE' ? x[x.length - k] : x[k - 1]; }
       case 'RANK': { const v = n(0); if (isErr(v)) return v; const x = sorted(1); const asc = args[2] ? this.truthy(arg(2)) : false; if (!x.includes(v)) return new Err('#N/D!'); return (asc ? x.filter((y) => y < v) : x.filter((y) => y > v)).length + 1; }
       case 'STDEV': case 'STDEVP': case 'VAR': case 'VARP': {
-        const x = this.flat(args, si, true); if (bad(...x)) return bad(...x)!; const xs = x as number[];
+        const x = this.flat(args, si, true); const error = x.find(isErr); if (error) return error; const xs = x as number[];
         const pop = name.endsWith('P'); if (xs.length < (pop ? 1 : 2)) return new Err('#DZIEL/0!');
         const m = mean(xs); const v = xs.reduce((a, b) => a + (b - m) ** 2, 0) / (xs.length - (pop ? 0 : 1));
         return name.startsWith('STDEV') ? Math.sqrt(v) : v;
@@ -757,7 +760,7 @@ export class Evaluator {
         const xs = matches.filter((v): v is number => typeof v === 'number');
         if (name === 'SUMIFS') return xs.reduce((a, b) => a + b, 0);
         if (name === 'AVERAGEIFS') return xs.length ? mean(xs) : new Err('#DZIEL/0!');
-        return xs.length ? (name === 'MAXIFS' ? Math.max(...xs) : Math.min(...xs)) : 0;
+        return xs.length ? (name === 'MAXIFS' ? xs.reduce((a,b) => Math.max(a,b)) : xs.reduce((a,b) => Math.min(a,b))) : 0;
       }
       // ---- logika i informacja
       case 'IFS': { for (let i = 0; i + 1 < args.length; i += 2) { const c = arg(i); if (isErr(c)) return c; if (this.truthy(c)) return arg(i + 1); } return new Err('#N/D!'); }

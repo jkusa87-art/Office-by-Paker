@@ -67,7 +67,7 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
     return head + title + body + '</svg>';
   }
   if (def.type === 'bar') {
-    const labW = Math.min(110, 12 + Math.max(...cats.map((c) => Math.min(c.length, 14))) * 6);
+    const labW = Math.min(110, 12 + cats.reduce((n,c) => Math.max(n, Math.min(c.length, 14)), 0) * 6);
     const l2 = labW, r2 = 16, pw2 = w - l2 - r2, ph2 = h - top - bottom;
     const all2 = series.flatMap((s) => s.vals); const vmax2 = Math.max(0, ...all2), vmin2 = Math.min(0, ...all2);
     const nm = niceMax(vmax2 || 1); const mn = vmin2 < 0 ? -niceMax(-vmin2).max : 0;
@@ -105,7 +105,7 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
     const xs = cats.map((c) => Number(c.replace(',', '.')));
     const numX = xs.every((v) => Number.isFinite(v)) && cats.length > 0;
     const xv = numX ? xs : cats.map((_, i) => i + 1);
-    const xmin = Math.min(...xv), xmax = Math.max(...xv), span = xmax - xmin || 1;
+    const xmin = xv.reduce((a,b) => Math.min(a,b), Infinity), xmax = xv.reduce((a,b) => Math.max(a,b), -Infinity), span = xmax - xmin || 1;
     const px = (v: number) => left + 10 + ((v - xmin) / span) * (pw - 20);
     for (let t = 0; t <= 4; t++) { const v = xmin + (span * t) / 4; body += `<line x1="${px(v)}" x2="${px(v)}" y1="${top}" y2="${top + ph}" stroke="#f0f4f8"/><text x="${px(v)}" y="${top + ph + 14}" text-anchor="middle" font-size="10" fill="#4a5568">${fmt(v)}</text>`; }
     series.forEach((s, k) => s.vals.forEach((v, i) => { body += `<circle cx="${px(xv[i]).toFixed(1)}" cy="${y(v).toFixed(1)}" r="4" fill="${PALETTE[k % PALETTE.length]}" fill-opacity=".85"><title>${esc(s.name)}: ${xv[i]} ; ${v}</title></circle>`; }));
