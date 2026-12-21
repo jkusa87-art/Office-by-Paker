@@ -111,19 +111,15 @@ function noteParagraphs(value: unknown, standard = false): string {
   }).join('');
 }
 
-function spaces(text: string): string {
-  // ODF zwija białe znaki: wielokrotne spacje i tabulatory trzeba zapisać jawnie.
-  let out = '';
-  let run = 0;
-  for (const ch of text) {
-    if (ch === ' ') { run++; continue; }
-    if (run) { out += run === 1 ? ' ' : ` <text:s text:c="${run - 1}"/>`; run = 0; }
-    if (ch === '\t') out += '<text:tab/>';
-    else if (ch === '\n') out += '<text:line-break/>';
-    else out += esc(ch).replace(/&quot;/g, '"');
-  }
-  if (run) out += run === 1 ? ' ' : ` <text:s text:c="${run - 1}"/>`;
-  return out;
+function spaces(text: string, start = true, end = true): string {
+  return esc(text.replace(/\r\n?/g, '\n')).replace(/&quot;/g, '"')
+    .replace(/ +/g, (run, offset, source) => {
+      const after = offset + run.length;
+      const atStart = offset === 0 ? start : /[\t\n]/.test(source[offset-1]);
+      const atEnd = after === source.length ? end : /[\t\n]/.test(source[after]);
+      return run.length === 1 && !atStart && !atEnd ? ' ' : '<text:s text:c="' + run.length + '"/>';
+    })
+    .replace(/\t/g, '<text:tab/>').replace(/\n/g, '<text:line-break/>');
 }
 
 function frame(n: PMNode, ctx: Ctx): string {
@@ -203,7 +199,7 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
       out += style ? `<text:span text:style-name="${style}">${seg}</text:span>` : seg;
     } else if (n.type === 'text') {
       const { style, link } = ctx.textStyle(n.marks ?? []);
-      let seg = spaces(n.text ?? '');
+      let seg = spaces(n.text ?? '', i === 0 || list[i-1].type === 'hardBreak', i === list.length-1 || list[i+1].type === 'hardBreak');
       if (style) seg = `<text:span text:style-name="${style}">${seg}</text:span>`;
       if (link) seg = `<text:a xlink:type="simple" xlink:href="${esc(link)}">${seg}</text:a>`;
       out += seg;

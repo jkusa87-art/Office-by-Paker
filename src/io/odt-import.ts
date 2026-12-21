@@ -11,7 +11,7 @@ function spaceCount(el: Element): number {
   return Number.isSafeInteger(count) && count > 0 && count <= 65536 ? count : 1;
 }
 
-function noteText(root: Element): string {
+function noteText(root: Element, single = false): string {
   function read(node: Node): string {
     if (node.nodeType === 3) return (node.nodeValue ?? '').replace(/[ \r\n\t]+/g, ' ');
     if (node.nodeType !== 1) return '';
@@ -23,6 +23,7 @@ function noteText(root: Element): string {
     }
     return Array.from(node.childNodes, read).join('');
   }
+  if (single) return read(root);
   return Array.from(root.getElementsByTagNameNS(NS_TEXT, 'p'), read).join('\n');
 }
 
@@ -295,7 +296,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       const k = Array.from(r.children).find((c) => c.localName === 'insertion' || c.localName === 'deletion'); if (!k) return null;
       const ci = k.getElementsByTagNameNS('urn:oasis:names:tc:opendocument:xmlns:office:1.0', 'change-info')[0];
       const DC = 'http://purl.org/dc/elements/1.1/';
-      return { kind: k.localName as 'insertion' | 'deletion', author: ci?.getElementsByTagNameNS(DC, 'creator')[0]?.textContent ?? '', date: ci?.getElementsByTagNameNS(DC, 'date')[0]?.textContent ?? '', text: Array.from(k.getElementsByTagNameNS(NS_TEXT, 'p')).map((p) => p.textContent ?? '').join('\n') };
+      return { kind: k.localName as 'insertion' | 'deletion', author: ci?.getElementsByTagNameNS(DC, 'creator')[0]?.textContent ?? '', date: ci?.getElementsByTagNameNS(DC, 'date')[0]?.textContent ?? '', text: kids(k).filter(p => is(p, NS_TEXT, 'p') || is(p, NS_TEXT, 'h')).map(p => noteText(p, true)).join('\n') };
     };
     const chgAttr = (id: string, c: { author: string; date: string }) => `data-id="o${esc(id)}" data-author="${esc(c.author)}" data-date="${esc(c.date)}"`;
     for (let node = parent.firstChild; node; node = node.nextSibling) {
@@ -342,7 +343,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           case 'line-break': out += '<br>'; break;
           case 'change-start': { const id = el.getAttributeNS(NS_TEXT, 'change-id'); const c = chg(id); if (c && c.kind === 'insertion') { out += `<span data-ins ${chgAttr(id!, c)}>`; openChg++; } break; }
           case 'change-end': { const c = chg(el.getAttributeNS(NS_TEXT, 'change-id')); if (c && c.kind === 'insertion' && openChg > 0) { out += '</span>'; openChg--; } break; }
-          case 'change': { const id = el.getAttributeNS(NS_TEXT, 'change-id'); const c = chg(id); if (c && c.kind === 'deletion' && c.text) out += `<span data-del ${chgAttr(id!, c)}>${runHtml(c.text.replace(/\s+/g, ' '), base)}</span>`; break; }
+          case 'change': { const id = el.getAttributeNS(NS_TEXT, 'change-id'); const c = chg(id); if (c && c.kind === 'deletion' && c.text) out += `<span data-del ${chgAttr(id!, c)}>${c.text.split('\n').map(line => runHtml(line.replace(/ {2,}|^ | $/g, spaces => '\u00a0'.repeat(spaces.length)), base)).join('<br>')}</span>`; break; }
           case 'note': {
             const body = Array.from(el.children).find((c) => c.localName === 'note-body');
             const txt = body ? noteText(body) : '';
