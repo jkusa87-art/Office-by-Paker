@@ -91,7 +91,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         const rows = el.cells.length, cols = el.cells[0].length;
         const cw = el.colW?.length === cols ? el.colW : Array(cols).fill(1 / cols);
         const fs = el.fs ?? 18;
-        const tk = (kind: string, bg: string, fg: string, bold: boolean) => reg(gStyles, 'tc', JSON.stringify([kind,bg,fg,bold,el.line,el.lineW,fs]), (n) => `<style:style style:name="${n}" style:family="table-cell"><style:table-cell-properties fo:background-color="${bg}" fo:border="${el.lineW ?? 1}pt solid ${el.line ?? '#999999'}" style:vertical-align="middle" fo:padding="0.15cm"/><style:text-properties fo:font-size="${fs}pt" fo:color="${fg}"${bold ? ' fo:font-weight="bold"' : ''}/></style:style>`);
+        const tk = (kind: string, bg: string, fg: string, bold: boolean) => reg(gStyles, 'tc', JSON.stringify([kind,bg,fg,bold,el.line,el.lineW,fs]), (n) => `<style:style style:name="${n}" style:family="table-cell"><style:table-cell-properties fo:background-color="${bg}" fo:border="${el.lineW === 0 ? 'none' : (el.lineW ?? 1) + 'pt solid ' + (el.line ?? '#999999')}" style:vertical-align="middle" fo:padding="0.15cm"/><style:text-properties fo:font-size="${fs}pt" fo:color="${fg}"${bold ? ' fo:font-weight="bold"' : ''}/></style:style>`);
         const colSt = cw.map((f, i) => reg(gStyles, 'tcol', `${i}:${f}:${el.w}`, (n) => `<style:style style:name="${n}" style:family="table-column"><style:table-column-properties style:column-width="${cm(el.w * f)}"/></style:style>`));
         const body = el.cells.map((row, ri) => {
           const height = el.h * (el.rowH?.[ri] ?? 1 / rows);
@@ -209,6 +209,20 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     if (!name) continue;
     const s: St = { family: A(st, NS.style, 'family') ?? '', parent: A(st, NS.style, 'parent-style-name') ?? undefined, run: {} };
     for (const p of kids(st)) {
+      if (s.family === 'table-cell' && ['table-cell-properties','paragraph-properties'].includes(p.localName)) {
+        const common = A(p,NS.fo,'border');
+        const sides = ['left','top','right','bottom'].map(side => A(p,NS.fo,'border-' + side) ?? common);
+        if (sides.some(side => side === 'none' || side === 'hidden')) s.strokeW = 0;
+        for (const side of sides) {
+          const border = /^(\S+)\s+\S+\s+(#[0-9a-f]{6})$/i.exec(side?.trim() ?? '');
+          if (!border) continue;
+          const width = toPt(border[1]);
+          if (width == null || width < 0) continue;
+          s.stroke = border[2].toLowerCase();
+          s.strokeW = width;
+          if (width > 0) break;
+        }
+      }
       if (p.localName === 'text-properties') {
         const fs = toPt(A(p, NS.fo, 'font-size')); if (fs) s.run.size = Math.round(fs * 10) / 10;
         const weight = A(p, NS.fo, 'font-weight');
@@ -230,8 +244,6 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const me = A(p, NS.draw, 'marker-end'); if (me !== null) s.arrow = !!me && me !== 'none';
         const an = A(p, NS.draw, 'textarea-vertical-align'); if (an) s.anchor = an;
       } else if (p.localName === 'table-cell-properties') {
-        const border = /^(\S+)\s+\S+\s+(#[0-9a-f]{6})$/i.exec(A(p, NS.fo, 'border') ?? '');
-        if (border) { s.stroke = border[2].toLowerCase(); s.strokeW = toPt(border[1]) ?? undefined; }
         const bgc = A(p, NS.fo, 'background-color'); if (bgc && /^#[0-9a-f]{6}$/i.test(bgc)) { s.fill = bgc.toLowerCase(); s.fillOn = true; }
       } else if (p.localName === 'table-row-properties') {
         s.rowh = A(p, NS.style, 'row-height') ?? A(p, NS.style, 'min-row-height') ?? undefined;
@@ -380,7 +392,9 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const images = kids(node).filter(c => c.namespaceURI === NS.draw && c.localName === 'image');
         const tb = kids(node).find((c) => c.localName === 'text-box');
         const tbl = kids(node).find((c) => c.namespaceURI === NS.table && c.localName === 'table');
-        for (const img of images) {
+        // Impress embeds a fallback picture alongside its editable table.
+        const hasTable = tbl && tbl.getElementsByTagNameNS(NS.table,'table-row').length > 0;
+        for (const img of hasTable ? [] : images) {
           const href = A(img, NS.xlink, 'href');
           const id = href && !href.startsWith('http') ? await addMedia(href) : null;
           if (!id) continue;
@@ -417,7 +431,11 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           cells.forEach((r) => { while (r.length < nc) r.push(''); });
           const first = rowsT[0] ? kids(rowsT[0]).find((c) => c.localName === 'table-cell') : undefined;
           const headerFlag = A(tbl, NS.table, 'use-first-row-styles');
-          const fst = first ? merged(A(first, NS.table, 'style-name'), 'table-cell') : null;
+          const style = first && (A(first, NS.table, 'style-name') ||
+            A(rowsT[0], NS.table, 'default-cell-style-name') ||
+            (columns[0] && A(columns[0], NS.table, 'default-cell-style-name')));
+          const fst = style ? merged(style, 'table-cell') : null;
+          const firstRun = first && parasOf(first, fst?.run ?? {}, false)[0]?.runs[0];
           const hdr = headerFlag == null
             ? !!owned('table-header-rows').length || !!(fst?.fillOn && fst.fill && fst.fill !== '#ffffff')
             : headerFlag === 'true' || headerFlag === '1';
@@ -433,7 +451,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           };
           const rowH = totalHeight > 0 ? shares(heights,totalHeight,h) : undefined;
           const colW = widths.length === nc && sum > 0 ? shares(widths,sum,w) : Array(nc).fill(1 / nc);
-          if (cells.length) els.push({ id: newId(), type: 'table', ...pos, cells, colW, rowH, fs: first ? (fst?.run?.size ?? 18) : 18, hdr, fill: fst?.fillOn ? fst.fill : '#2b6cb0', line: fst?.stroke ?? '#999999', lineW: fst?.strokeW ?? 1 });
+          if (cells.length) els.push({ id: newId(), type: 'table', ...pos, cells, colW, rowH, fs: firstRun?.size ?? fst?.run?.size ?? 18, hdr, fill: fst?.fillOn ? fst.fill : '#2b6cb0', line: fst?.stroke ?? '#999999', lineW: fst?.strokeW ?? 1 });
         }
         return;
       }

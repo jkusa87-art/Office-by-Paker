@@ -82,3 +82,23 @@ it('sets portrait orientation and fits the notes thumbnail proportionally',async
   const m=/<draw:page-thumbnail [^>]*svg:width="([\d.]+)cm" svg:height="([\d.]+)cm"/.exec(xml)!;
   expect(Number(m[1])/Number(m[2])).toBeCloseTo(540/960,3);
 });
+it.each(['row','column'])('uses %s default cell style when the first cell has no style',async axis=>{
+  const slide=await edit(s=>s.replace(/<table:table-cell table:style-name="([^"]+)"/, '<table:table-cell')
+    .replace('<table:table-'+axis+' ', '<table:table-'+axis+' table:default-cell-style-name="'+s.match(/<table:table-cell table:style-name="([^"]+)"/)![1]+'" '));
+  expect(slide.els[0].line).toBe('#aa1234');
+});
+it('reads Impress paragraph borders and inline table font size',async()=>{
+  const slide=await edit(s=>s.replace(/<style:table-cell-properties [^>]+\/>/,'<style:paragraph-properties fo:border-left="none" fo:border-top="2pt solid #abc123"/>')
+    .replace('</office:automatic-styles>','<style:style style:name="Tx" style:family="text"><style:text-properties fo:font-size="23pt"/></style:style></office:automatic-styles>')
+    .replace('Kolumna 1','<text:span text:style-name="Tx">Kolumna 1</text:span>'));
+  expect(slide.els[0]).toMatchObject({line:'#abc123',lineW:2,fs:23});
+});
+it('keeps explicitly borderless ODP tables',async()=>{
+  expect((await edit(s=>s.replace(/fo:border="[^"]+"/g,'fo:border="none"'))).els[0].lineW).toBe(0);
+});
+it('prefers editable table over PNG preview',async()=>{
+  const zip=await JSZip.loadAsync(await exportOdp(sample()));
+  zip.file('Pictures/preview.png',new Uint8Array([1,2]));
+  zip.file('content.xml',(await zip.file('content.xml')!.async('string')).replace('</table:table>','</table:table><draw:image xlink:href="Pictures/preview.png"/>'));
+  expect((await importOdp(await zip.generateAsync({type:'uint8array'}))).slides[0].els[0].type).toBe('table');
+});
