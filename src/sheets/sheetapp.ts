@@ -1,3 +1,4 @@
+import { documentSaves } from '../ui';
 import { printTable } from './printTable';
 import { documentGuard, draftQueue } from '../navigation';
 // Interfejs edytora Tabele: siatka z wirtualnym przewijaniem, edycja, formuły, formatowanie, zakładki.
@@ -91,6 +92,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   let dirty = false;
   let baseline = '';
   const state = () => JSON.stringify({ title: title.value, wb, fmt: lastFmt });
+  const saves = documentSaves();
   let lastFmt: Fmt = 'xlsx';
   let undoStack: string[] = [], redoStack: string[] = [];
   let clip: { text: string; cells: (Cell | undefined)[][]; r: number; c: number; sheet: string; token: string; cut: boolean } | null = null;
@@ -945,7 +947,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         case 'a': e.preventDefault(); sel = { ar: 0, ac: 0, fr: dims().rows - 1, fc: dims().cols - 1 }; return render();
         case 'd': e.preventDefault(); return fill('down');
         case 'r': e.preventDefault(); return fill('right');
-        case 's': e.preventDefault(); return void save(lastFmt);
+        case 's': e.preventDefault(); return void save(lastFmt, download, true);
         case 'o': e.preventDefault(); return $<HTMLInputElement>('fileinput').click();
         default: return;
       }
@@ -1473,7 +1475,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       else if (ext === 'csv' || ext === 'tsv' || ext === 'txt') { const { importCsv } = await import('./csv'); wb = { sheets: [importCsv(await file.text(), file.name.replace(/\.[^.]+$/, '').slice(0, 31), ext === 'tsv')] }; lastFmt = 'csv'; }
       else { toast(root, `Nieobsługiwany format: .${ext}`); return; }
       title.value = file.name.replace(/\.[^.]+$/, '');
-      si = 0; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; undoStack = []; redoStack = []; ev = new Evaluator(wb); dirty = false; baseline = state();
+      si = 0; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; undoStack = []; redoStack = []; ev = new Evaluator(wb); saves.reset(); dirty = false; baseline = state();
       drafts.cancel();
       wrap.scrollTop = 0; renderTabs(); render();
       void addRecent(file, 'tabele');
@@ -1511,10 +1513,11 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     }).filter(Boolean);
     return { name: baseName(), paper: { width: 210, height: 297 }, landscape: true, html: parts.map(part => '<section class="print-sheet">' + part + '</section>').join(''), css: 'size:A4 landscape; margin:12mm' };
   }
-  async function save(fmt: Fmt, deliver = download) {
+  async function save(fmt: Fmt, deliver = download, reuse = false) {
     commitEdit();
     if (fmt === 'pdf') { try { await printJob(sheetsJob()); } catch (e) { toast(root, `Nie udało się drukować: ${(e as Error).message}`); } return; }
     const capturing = deliver !== download;
+    if (!capturing) deliver = saves.writer(reuse);
     const savingState = state();
     const name = baseName(), index = si;
     try {
@@ -1537,7 +1540,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   mountMenuBar(root.querySelector('.toolbar')!, [
     ['Plik', [
       item('Nowy', press('new')), item('Otwórz…', press('open'), 'Ctrl+O'), item('Scal pliki…', press('mergefiles')), '-',
-      item('Zapisz', () => void save(lastFmt), 'Ctrl+S'), item('Zapisz jako Excel (.xlsx)', () => void save('xlsx')), item('Zapisz jako OpenDocument (.ods)', () => void save('ods')), item('Zapisz arkusz jako CSV', () => void save('csv')), '-',
+      item('Zapisz', () => void save(lastFmt, download, true), 'Ctrl+S'), item('Zapisz jako Excel (.xlsx)', () => void save('xlsx')), item('Zapisz jako OpenDocument (.ods)', () => void save('ods')), item('Zapisz arkusz jako CSV', () => void save('csv')), '-',
       item('Drukuj…', () => void save('pdf'), 'Ctrl+P'), item('Udostępnij…', press('share')),
     ]],
     ['Edycja', [
@@ -1585,7 +1588,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   $('new').addEventListener('click', () => {
     if ((dirty || state() !== baseline) && !confirm('Są niezapisane zmiany. Utworzyć nowy skoroszyt?')) return;
     wb = newWorkbook(); si = 0; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; undoStack = []; redoStack = []; ev = new Evaluator(wb); dirty = false; title.value = 'Skoroszyt bez nazwy';
-    drafts.cancel(); lastFmt = 'xlsx'; baseline = state();
+    saves.reset(); drafts.cancel(); lastFmt = 'xlsx'; baseline = state();
     try { localStorage.removeItem(DRAFT_KEY); } catch { /* */ }
     renderTabs(); render();
   });
@@ -1723,7 +1726,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const mpress = (id: string) => () => $(id).click();
   const chart = (type: string) => () => { const s = $<HTMLSelectElement>('mkchart'); s.value = type; s.dispatchEvent(new Event('change')); };
   mountMobile(root, {
-    save: () => void save(lastFmt),
+    save: () => void save(lastFmt, download, true),
     bar: [
       { id: 'bold', label: '<b>B</b>', title: 'Pogrubienie' }, { id: 'italic', label: '<i>I</i>', title: 'Pochylenie' },
       { color: 'color', label: 'A', title: 'Kolor tekstu' }, { color: 'fill', label: '🪣', title: 'Wypełnienie' },
@@ -1737,7 +1740,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   });
   window.addEventListener('paker:leave', () => window.removeEventListener('keydown', onFindKey), { once: true });
   return documentGuard(root, {
-    saveFile: () => save(lastFmt === 'ods' ? 'ods' : 'xlsx'),
+    discardFile: () => { dirty = false; baseline = state(); },
+    saveFile: () => save(lastFmt === 'ods' ? 'ods' : 'xlsx', download, true),
     prepare: () => commitEdit(),
     dirty: () => dirty || state() !== baseline,
     saveDraft: () => { localStorage.setItem(DRAFT_KEY, draftState()); drafts.cancel(); },

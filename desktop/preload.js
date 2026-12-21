@@ -1,13 +1,13 @@
 const { contextBridge, ipcRenderer } = require('electron');
 let saveBeforeClose;
-ipcRenderer.on('save-before-close', async () => {
+ipcRenderer.on('save-before-close', async (_event, discard) => {
   let saved = false;
-  try { saved = await saveBeforeClose?.() === true; }
+  try { saved = await saveBeforeClose?.(discard) === true; }
   finally { ipcRenderer.send('close-save-result', saved); }
 });
 contextBridge.exposeInMainWorld('paker', {
   onSaveBeforeClose: (callback) => { saveBeforeClose = callback; },
-  saveDocument: (name, data) => ipcRenderer.invoke('save-document', name, data),
+  saveDocument: (name, data, session, reuse) => ipcRenderer.invoke('save-document', name, data, session, reuse),
   initialFile: () => ipcRenderer.invoke('initial-file'),
   savePdf: (name, background) => ipcRenderer.invoke('save-pdf', name, background),
   printers: () => ipcRenderer.invoke('printers'),

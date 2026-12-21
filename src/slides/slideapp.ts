@@ -1,3 +1,4 @@
+import { documentSaves } from '../ui';
 import { slidePrintSize } from './printSize';
 import { documentGuard, draftQueue } from '../navigation';
 // Edytor Prezentacje: miniatury, scena 960x540, obiekty (tekst, kształty, obrazy), pokaz slajdów.
@@ -258,6 +259,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
 
   let deck: Deck = newDeck();
   let baseline = '';
+  const saves = documentSaves();
   let lastFmt: 'pptx' | 'odp' = 'pptx';
   const state = () => JSON.stringify({ deck, title: title.value, fmt: lastFmt });
   let cur = 0;
@@ -710,6 +712,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const tag = (e.target as HTMLElement).tagName;
     const inField = tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
     const mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.altKey && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      void save(lastFmt, download, !e.shiftKey);
+      return;
+    }
     if (editing) { if (e.key === 'Escape') { finishEdit(); drawHandles(); } return; }
     if (inField) return;
     if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); }
@@ -741,7 +748,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const mpress = (id: string) => () => $(id).click();
   const newSlide = (layout: string) => () => { const s = $<HTMLSelectElement>('layout'); s.value = layout; s.dispatchEvent(new Event('change')); };
   mountMobile(root, {
-    save: () => void save(lastFmt),
+    save: () => void save(lastFmt, download, true),
     bar: [
       { run: newSlide('content'), label: '＋▭', title: 'Nowy slajd' }, { id: 'add-text', label: 'T', title: 'Pole tekstowe' }, { id: 'add-img', label: '🖼', title: 'Obraz' },
       { id: 'bold', label: '<b>B</b>', title: 'Pogrubienie' }, { id: 'italic', label: '<i>I</i>', title: 'Pochylenie' },
@@ -916,7 +923,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       lastFmt = ext === 'odp' ? 'odp' : 'pptx';
       deck = d; cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0;
       title.value = f.name.replace(/\.[^.]+$/, '');
-      render(); baseline = state(); draftSave(); void addRecent(f, 'prezentacje'); toast(root, `Otwarto: ${f.name}`);
+      saves.reset(); render(); baseline = state(); draftSave(); void addRecent(f, 'prezentacje'); toast(root, `Otwarto: ${f.name}`);
     } catch (e) { console.error(e); toast(root, 'Nie udało się otworzyć pliku: ' + (e as Error).message); }
   }
   function slidesJob(): PrintJob {
@@ -938,9 +945,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       pdfHtml: pages(true), pdfCss: `size:${(deck.w / 72).toFixed(3)}in ${(deck.h / 72).toFixed(3)}in; margin:0` };
   }
 
-  async function save(fmt: 'pptx' | 'odp' | 'pdf', deliver = download) {
+  async function save(fmt: 'pptx' | 'odp' | 'pdf', deliver = download, reuse = false) {
     finishEdit();
     const capturing = deliver !== download;
+    if (!capturing) deliver = saves.writer(reuse);
     const savingState = state();
     try {
       if (fmt === 'pdf') { await printJob(slidesJob()); return; }
@@ -1061,7 +1069,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   $('new').addEventListener('click', async () => {
     const r = await dialog(root, 'Nowa prezentacja? Niezapisane zmiany przepadną.', []);
     if (!r) return;
-    deck = newDeck(); cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0; title.value = 'Prezentacja bez nazwy'; lastFmt = 'pptx'; render(); baseline = state(); draftSave();
+    deck = newDeck(); cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0; title.value = 'Prezentacja bez nazwy'; lastFmt = 'pptx'; saves.reset(); render(); baseline = state(); draftSave();
   });
   title.addEventListener('input', () => { drafts.schedule(); });
 
@@ -1178,7 +1186,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   window.addEventListener('beforeunload', beforeUnload);
   window.addEventListener('paker:leave', () => { drafts.cancel(); document.removeEventListener('keydown', onKey); window.removeEventListener('beforeunload', beforeUnload); }, { once: true });
   return documentGuard(root, {
-    saveFile: () => save(lastFmt),
+    discardFile: () => { baseline = state(); },
+    saveFile: () => save(lastFmt, download, true),
     prepare: finishEdit,
     dirty: () => state() !== baseline,
     saveDraft: () => { localStorage.setItem(DRAFT_KEY, draftState()); drafts.cancel(); },

@@ -42,10 +42,9 @@ function createWindow() {
       message: 'Czy zapisać zmiany przed zamknięciem?',
       buttons: ['Zapisz', 'Nie zapisuj', 'Anuluj'], defaultId: 0, cancelId: 2,
     });
-    if (choice === 1) e.preventDefault();
-    if (choice === 0) {
+    if (choice === 0 || choice === 1) {
       savingOnClose = true;
-      setImmediate(() => { if (!win.isDestroyed()) win.webContents.send('save-before-close'); });
+      setImmediate(() => { if (!win.isDestroyed()) win.webContents.send('save-before-close', choice === 1); });
     }
   });
   ipcMain.on('close-save-result', (e, saved) => {
@@ -108,28 +107,47 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   const initial = fileFromArgs(process.argv);
   ipcMain.handle('initial-file', () => (initial ? readFile(initial) : null));
-  ipcMain.handle('save-document', async (e, name, data) => {
+  let target = null;
+  let writing = false;
+  async function fingerprint(file) {
+    const stat = await fs.promises.stat(file, { bigint:true });
+    return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+  }
+  ipcMain.handle('save-document', async (e, name, data, session, reuse) => {
+    if (writing) return false;
+    writing = true;
+    try {
+      return await saveDocument(e, name, data, session, reuse);
+    } finally { writing = false; }
+  });
+  async function saveDocument(e, name, data, session, reuse) {
     if (e.sender !== win.webContents || !(data instanceof Uint8Array)) return false;
     const safe = path.basename(String(name)).replace(/[\\/:*?"<>|]+/g, '_');
     if (!/\.(docx|odt|xlsx|ods|pptx|odp|txt|html|csv)$/i.test(safe)) return false;
     const ext = path.extname(safe).slice(1);
-    const result = await dialog.showSaveDialog(win, {
-      defaultPath: path.join(app.getPath('documents'), safe),
+    const previous = session && target?.session === session && target.ext === ext ? target : null;
+    const matches = async () => previous && await fingerprint(previous.path).catch(() => null) === previous.stamp;
+    const direct = reuse && await matches();
+    const result = direct ? {filePath: previous.path} : await dialog.showSaveDialog(win, {
+      defaultPath: previous ? path.join(path.dirname(previous.path), safe) : path.join(app.getPath('documents'), safe),
       filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
     });
     if (result.canceled || !result.filePath) return false;
+    if (!result.filePath.toLowerCase().endsWith('.' + ext)) throw new Error('Wybierz rozszerzenie .' + ext);
     const temp = path.join(path.dirname(result.filePath), '.paker-' + require('crypto').randomUUID() + '.tmp');
     const handle = await fs.promises.open(temp, 'wx', 0o600);
     try {
       try { await handle.writeFile(data); await handle.sync(); }
       finally { await handle.close(); }
+      if (direct && !await matches()) throw new Error('Plik zmienił się na dysku. Użyj opcji Zapisz jako.');
       await fs.promises.rename(temp, result.filePath);
     } catch (error) {
       await fs.promises.unlink(temp).catch(() => {});
       throw error;
     }
+    if (session) target = {session, ext, path: result.filePath, stamp: await fingerprint(result.filePath)};
     return true;
-  });
+  }
   ipcMain.handle('save-pdf', async (e, name, background) => {
     const safe = String(name || 'dokument.pdf').replace(/[^\w.\- ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+/g, '_');
     const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('documents'), safe.toLowerCase().endsWith('.pdf') ? safe : safe + '.pdf'), filters: [{ name: 'PDF', extensions: ['pdf'] }] });

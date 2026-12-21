@@ -1,3 +1,4 @@
+import { documentSaves } from '../ui';
 import { mountPrintLayout, layoutColumns, measureBlocks, paginate } from './pagination';
 import { documentGuard, draftQueue } from '../navigation';
 import { Editor } from '@tiptap/core';
@@ -117,6 +118,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   let dirty = false;
   let baseline = '';
   const state = () => JSON.stringify({ title: title.value, json: editor.getJSON(), fmt: lastFmt, page });
+  const saves = documentSaves();
   let lastFmt: Fmt = 'docx';
   let page: PageSetup = defaultPage();
   let ruler: ReturnType<typeof mountRuler> | null = null;
@@ -247,7 +249,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       title.value = file.name.replace(/\.[^.]+$/, '');
       editor.commands.setTextSelection(0);
       drafts.cancel();
-      dirty = false; baseline = state();
+      saves.reset(); dirty = false; baseline = state();
       void addRecent(file, 'dokumenty');
       toast(root, `Otwarto: ${file.name}`);
     } catch (e) {
@@ -260,13 +262,14 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     return { name: (title.value.trim() || 'Dokument').replace(/[\\/:*?"<>|]+/g, '_'), paper: { width: Math.min(w, h), height: Math.max(w, h) }, landscape: w > h };
   }
 
-  async function save(fmt: Fmt | 'print', deliver = download) {
+  async function save(fmt: Fmt | 'print', deliver = download, reuse = false) {
     if (fmt === 'print') {
       try { await printJob(docJob()); } catch (e) { toast(root, `Nie udało się drukować: ${(e as Error).message}`); }
       return;
     }
     const name = (title.value.trim() || 'Dokument').replace(/[\\/:*?"<>|]+/g, '_');
     const capturing = deliver !== download;
+    if (!capturing) deliver = saves.writer(reuse);
     const savingState = state();
     try {
       const snapshot = JSON.parse(savingState);
@@ -333,7 +336,11 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   on('bold', () => editor.chain().toggleBold().run());
   on('italic', () => editor.chain().toggleItalic().run());
   on('underline', () => editor.chain().toggleUnderline().run());
-  document.addEventListener('keydown', (e) => { if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'm') { e.preventDefault(); addComment(); } });
+  const addCommentShortcut = (e: KeyboardEvent) => {
+    if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'm') { e.preventDefault(); addComment(); }
+  };
+  document.addEventListener('keydown', addCommentShortcut);
+  window.addEventListener('paker:leave', () => document.removeEventListener('keydown', addCommentShortcut), {once:true});
   on('toc', () => {
     let has = false; editor.state.doc.descendants((n) => { if (n.type.name === 'toc') has = true; });
     if (has) { toast(root, 'Spis treści już jest w dokumencie — odświeża się sam.'); return; }
@@ -586,7 +593,11 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     toast(root, s.enabled ? `Śledzenie zmian włączone (autor: ${s.author}).` : 'Śledzenie zmian wyłączone.');
   };
   on('track', toggleTrack);
-  document.addEventListener('keydown', (e) => { if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'e') { e.preventDefault(); toggleTrack(); } });
+  const toggleTrackShortcut = (e: KeyboardEvent) => {
+    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'e') { e.preventDefault(); toggleTrack(); }
+  };
+  document.addEventListener('keydown', toggleTrackShortcut);
+  window.addEventListener('paker:leave', () => document.removeEventListener('keydown', toggleTrackShortcut), {once:true});
   on('cmtpanel', () => { cmtOpen = !cmtOpen; renderComments(); });
   renderComments();
   on('strike', () => editor.chain().toggleStrike().run());
@@ -788,13 +799,13 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const pickTemplate = () => sheet(root, 'Nowy z szablonu', `<div class="tpls">${TEMPLATES.map((x) => `<button type="button" data-v="${x.id}"><b>${esc(x.name)}</b><span>${esc(x.desc)}</span></button>`).join('')}</div>`, (id) => {
     const tpl = TEMPLATES.find((x) => x.id === id);
     if (!tpl || (dirty && !confirm('Są niezapisane zmiany. Utworzyć dokument z szablonu?'))) return;
-    page = defaultPage(); applyPage(); setHtml(tpl.html); title.value = tpl.name; dirty = false;
+    saves.reset(); page = defaultPage(); applyPage(); setHtml(tpl.html); title.value = tpl.name; dirty = false;
   });
   mountImageResize(editor, imageArea);
   mountContextMenu(editor, { root, get pageW() { return imageArea(); }, paste, press: (id) => press(id === 'caption' ? 'cap' : id)(), addComment });
   mountMenuBar(root.querySelector('.toolbar')!, [
     ['Plik', [
-      item('Nowy', press('new')), item('Nowy z szablonu…', () => pickTemplate()), item('Otwórz…', press('open'), 'Ctrl+O'), item('Zapisz', () => void save(lastFmt), 'Ctrl+S'), '-',
+      item('Nowy', press('new')), item('Nowy z szablonu…', () => pickTemplate()), item('Otwórz…', press('open'), 'Ctrl+O'), item('Zapisz', () => void save(lastFmt, download, true), 'Ctrl+S'), '-',
       item('Zapisz jako Word (.docx)', () => void save('docx')), item('Zapisz jako OpenDocument (.odt)', () => void save('odt')),
       item('Zapisz jako stronę HTML', () => void save('html')), item('Zapisz jako tekst (.txt)', () => void save('txt')), '-',
       item('Układ strony…', press('pagesetup')), item('Drukuj…', () => void save('print'), 'Ctrl+P'), item('Udostępnij…', press('share')),
@@ -889,7 +900,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     if ((dirty || state() !== baseline) && !confirm('Są niezapisane zmiany. Utworzyć nowy dokument?')) return;
     resetMerge();
     editor.commands.setContent('<p></p>'); title.value = 'Dokument bez nazwy'; dirty = false; page = defaultPage(); applyPage();
-    drafts.cancel(); lastFmt = 'docx'; baseline = state();
+    saves.reset(); drafts.cancel(); lastFmt = 'docx'; baseline = state();
     try { localStorage.removeItem(DRAFT_KEY); } catch { /* */ }
   });
   const menu = $('savemenu');
@@ -905,7 +916,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   });
   const onKey = (e: KeyboardEvent) => {
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-    if (e.key === 's') { e.preventDefault(); void save(lastFmt); }
+    if (e.key === 's') { e.preventDefault(); void save(lastFmt, download, true); }
     else if (e.key === 'o') { e.preventDefault(); fileInput.click(); }
     else if (e.key === 'p') { e.preventDefault(); void save('print'); }
   };
@@ -1123,7 +1134,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const mpress = (id: string) => () => $(id).click();
   const mInTable = () => editor.isActive('table');
   mountMobile(root, {
-    save: () => void save(lastFmt),
+    save: () => void save(lastFmt, download, true),
     // Kolejność i działy jak w Dokumentach Google.
     bar: [
       { id: 'bold', label: '<b>B</b>', title: 'Pogrubienie' }, { id: 'italic', label: '<i>I</i>', title: 'Pochylenie' }, { id: 'underline', label: '<u>U</u>', title: 'Podkreślenie' },
@@ -1146,7 +1157,8 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   });
   window.addEventListener('paker:leave', () => window.removeEventListener('keydown', onFindKey), { once: true });
   return documentGuard(root, {
-    saveFile: () => save(lastFmt === 'odt' ? 'odt' : 'docx'),
+    discardFile: () => { dirty = false; baseline = state(); },
+    saveFile: () => save(lastFmt === 'odt' ? 'odt' : 'docx', download, true),
     dirty: () => dirty || state() !== baseline,
     saveDraft: () => { localStorage.setItem(DRAFT_KEY, draftState()); drafts.cancel(); },
     discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },

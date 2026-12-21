@@ -52,11 +52,31 @@ export async function shareNative(name: string, blob: Blob, active: () => boolea
 }
 
 /** Zapis pliku: w przeglądarce/Electronie pobieranie, w aplikacji na Androidzie – do folderu Documents/Office by Paker w telefonie. */
+export function documentSaves() {
+  let session = {};
+  let id: string | undefined;
+  const reset = () => { session = {}; id = undefined; };
+  window.addEventListener('paker:leave', reset, {once:true});
+  return {reset, writer(reuse: boolean) {
+    const current = session;
+    return async (name:string, data:BlobPart, mime:string) => {
+      if (session !== current) return false;
+      if ((window as Window & {paker?:unknown}).paker && typeof globalThis.crypto?.randomUUID === 'function') id ??= crypto.randomUUID();
+      const ok = await deliverFile(name, data, mime, id, reuse);
+      return ok && session === current;
+    };
+  }};
+}
+
 export async function download(name: string, data: BlobPart, mime: string): Promise<boolean> {
+  return deliverFile(name, data, mime);
+}
+
+async function deliverFile(name:string, data:BlobPart, mime:string, session?:string, reuse = false): Promise<boolean> {
   const blob = new Blob([data], { type: mime });
-  const bridge = (window as Window & {paker?: {saveDocument?(name:string, bytes:Uint8Array):Promise<boolean>}}).paker;
+  const bridge = (window as Window & {paker?: {saveDocument?(name:string, bytes:Uint8Array, session?:string, reuse?:boolean):Promise<boolean>}}).paker;
   if (bridge?.saveDocument && /\.(docx|odt|xlsx|ods|pptx|odp|txt|html|csv)$/i.test(name))
-    return bridge.saveDocument(name, new Uint8Array(await blob.arrayBuffer()));
+    return bridge.saveDocument(name, new Uint8Array(await blob.arrayBuffer()), session, reuse);
   if (isNative()) return nativeSave(name, blob);
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
