@@ -1,7 +1,7 @@
 // Import i eksport ODP (OpenDocument Presentation, ISO/IEC 26300).
 import JSZip from 'jszip';
 import { isLine, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
-import { bytesToDataUri, colorToHex, dataUriToBytes, esc, extFromMime, mimeFromName } from '../io/util';
+import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
 
 const NS = {
   office: 'urn:oasis:names:tc:opendocument:xmlns:office:1.0',
@@ -311,7 +311,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     return id;
   };
 
-  const parasOf = (box: Element, base: Partial<Run>, bulletDefault: boolean): Para[] => {
+  const parasOf = (box: Element, base: Partial<Run>, bulletDefault: boolean, pageNumber = NUM_FIELD): Para[] => {
     const out: Para[] = [];
     const flatText = (n: Node, props: Partial<Run>, runs: Run[]) => {
       // Keep adjacent whitespace and text within the same styled span in one run.
@@ -331,7 +331,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           }
           else if (e.localName === 'tab') runs.push({ t: '\t', ...props });
           else if (e.localName === 'line-break') runs.push({ t: '\n', ...props });
-          else if (e.localName === 'page-number') runs.push({ t: NUM_FIELD, ...props });
+          else if (e.localName === 'page-number') runs.push({ t: pageNumber, ...props });
           else if (e.localName === 'span') flatText(e, { ...props, ...merged(A(e, NS.text, 'style-name'), 'text').run }, runs);
           else flatText(e, props, runs);
         }
@@ -497,13 +497,20 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     if ((ps as any).trans) slide.transition = (ps as any).trans;
     const nt = kids(page).find((k) => k.namespaceURI === NS.presentation && k.localName === 'notes');
     if (nt) {
-      const frames = Array.from(nt.getElementsByTagNameNS(NS.draw, 'frame'));
-      const boxes = frames.filter(f => {
-        const kind = A(f, NS.presentation, 'class');
-        return !kind || kind === 'notes';
-      }).flatMap(f => Array.from(f.getElementsByTagNameNS(NS.draw, 'text-box')));
-      const txt = (boxes.length ? boxes : [nt]).flatMap(b => parasOf(b, {}, false))
-        .map(p => p.runs.map(r => r.t).join('')).join('\n');
+      const boxes: Element[] = [];
+      const collect = (node: Element) => {
+        for (const shape of kids(node)) {
+          if (shape.namespaceURI !== NS.draw) continue;
+          const kind = A(shape, NS.presentation, 'class');
+          if (kind && kind !== 'notes') continue;
+          if (['g','frame','a'].includes(shape.localName)) collect(shape);
+          else if (['text-box','custom-shape','rect','ellipse'].includes(shape.localName)) boxes.push(shape);
+        }
+      };
+      collect(nt);
+      const pageNumber = String(deck.slides.length + 1);
+      const txt = (boxes.length ? boxes : [nt]).flatMap(b => parasOf(b, {}, false, pageNumber))
+        .map(p => (p.bullet ? '• ' : '') + p.runs.map(r => r.t).join('')).join('\n');
       if (txt.trim()) slide.notes = txt;
     }
     const byId = new Map<string, El>();

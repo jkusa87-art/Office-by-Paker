@@ -1,7 +1,7 @@
 // Import i eksport PPTX (PresentationML) – własna implementacja na JSZip.
 import JSZip from 'jszip';
 import { isLine, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
-import { bytesToDataUri, colorToHex, dataUriToBytes, esc, extFromMime, mimeFromName } from '../io/util';
+import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
 import { slideChartXml } from '../sheets/xlsx-chart';
 import { exportXlsx } from '../sheets/xlsx';
 import { newWorkbook, setCell } from '../sheets/model';
@@ -441,14 +441,39 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     const nxml = notesPath ? await read(notesPath) : null;
     if (nxml) {
       const nd = parse(nxml);
+      // Resolve compatibility branches before walking shapes, so a fallback
+      // never repeats the text of the selected representation.
+      const mc = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
+      for (const group of Array.from(nd.getElementsByTagNameNS(mc,'AlternateContent')).reverse()) {
+        const choices = kids(group,'Choice');
+        const branch = choices.find(c => c.getElementsByTagNameNS(A,'t').length) ?? kid(group,'Fallback') ?? choices[0];
+        if (branch) group.replaceWith(...kids(branch));
+      }
       for (const sp of Array.from(nd.getElementsByTagNameNS(P, 'sp'))) {
         const ph = sp.getElementsByTagNameNS(P, 'ph')[0];
         if (!ph || ['body','obj'].includes(ph.getAttribute('type') ?? 'obj')) {
-          const lines = Array.from(sp.getElementsByTagNameNS(A, 'p')).map(p =>
-            Array.from(p.getElementsByTagNameNS(A, '*')).map(node => {
+          const counters: number[] = [];
+          const lines = kids(kid(sp,'txBody') ?? sp,'p').map(p => {
+            const text = kids(p).map(node => {
               if (node.localName === 'br') return '\n';
-              return node.localName === 't' ? node.textContent ?? '' : '';
-            }).join(''));
+              if (node.localName === 'fld' && node.getAttribute('type') === 'slidenum') return String(deck.slides.length + 1);
+              return kid(node,'t')?.textContent ?? '';
+            }).join('');
+            const props = kid(p,'pPr');
+            const level = Math.min(8,Math.max(0,parseInt(props?.getAttribute('lvl') ?? '0',10) || 0));
+            counters.length = level + 1;
+            const auto = kid(props,'buAutoNum');
+            if (!auto) counters[level] = 0;
+            if (!text.trim()) return text;
+            let marker = kid(props,'buChar')?.getAttribute('char') ?? '';
+            if (auto) {
+              const start = Number(auto.getAttribute('startAt')) || 1;
+              const n = counters[level] = counters[level] ? counters[level] + 1 : start;
+              const type = auto.getAttribute('type') ?? '';
+              marker = type.endsWith('ParenBoth') ? '(' + n + ')' : n + (type.endsWith('ParenR') ? ')' : type.endsWith('Plain') ? '' : '.');
+            }
+            return marker ? '  '.repeat(level) + marker + ' ' + text : text;
+          });
           const txt = lines.join('\n');
           if (txt.trim()) slide.notes = slide.notes ? slide.notes + '\n' + txt : txt;
         }

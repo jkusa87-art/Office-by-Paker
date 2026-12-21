@@ -1,5 +1,10 @@
 // Wspólne narzędzia dla importerów i eksporterów (bez zależności od przeglądarki).
 
+/** Strip characters disallowed by XML 1.0, preserving tabs and paragraph breaks. */
+export function escapeXml(s: string): string {
+  return esc(s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, ''));
+}
+
 export function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
