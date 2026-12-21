@@ -74,7 +74,7 @@ export function exportCsv(wb: Workbook, si = 0, delim = ';'): string {
     for (let c = 0; c <= maxC; c++) {
       const cell = sh.cells[key(r, c)];
       let s = cell ? formatValue(ev.value(si, r, c), cell.s?.fmt) : '';
-      if (s.includes(delim) || (maxC === 0 && /[,;\t]/.test(s)) || /["\n\r]/.test(s) || s.trim() !== s || (!s && maxC === 0)) s = '"' + s.replace(/"/g, '""') + '"';
+      if (s.includes(delim) || ((r === 0 || maxC === 0) && /[,;\t]/.test(s)) || /["\n\r]/.test(s) || s.trim() !== s || (!s && maxC === 0)) s = '"' + s.replace(/"/g, '""') + '"';
       f.push(s);
     }
     lines.push(f.join(delim));

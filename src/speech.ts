@@ -7,7 +7,15 @@ export const speechInSupported = () => !!Ctor() || canRec();
 export const speechOutSupported = () => 'speechSynthesis' in window;
 
 let active: SR | null = null;
-export function stopListening() { try { active?.abort(); } catch { /* nic */ } active = null; recording++; recStop?.(); }
+export function stopListening() {
+  const prior = active;
+  active = null;
+  recording++;
+  recStop?.();
+  recStop = null;
+  status('');
+  try { prior?.abort(); } catch { /* already stopped */ }
+}
 
 // Po nieudanej próbie rozpoznawania przeglądarki do końca sesji nagrywamy i rozpoznajemy sami.
 let useRec = false;
@@ -29,7 +37,7 @@ function listenNative(lang: string, uncertain?: () => void): Promise<string> {
   const C = Ctor()!;
   stopListening();
   return new Promise((resolve, reject) => {
-    const r = new C(); active = r; r.lang = lang; r.interimResults = false; r.maxAlternatives = 1; r.continuous = false;
+    const r = new C(); active = r; recStop = () => resolve(''); r.lang = lang; r.interimResults = false; r.maxAlternatives = 1; r.continuous = false;
     let got = '', fail: Error | null = null;
     let lowConfidence = false;
     r.onresult = e => {
@@ -42,8 +50,8 @@ function listenNative(lang: string, uncertain?: () => void): Promise<string> {
       const m: Record<string, string> = { 'not-allowed': 'Brak zgody na mikrofon. Zezwól na dostęp do mikrofonu w ustawieniach przeglądarki.', 'service-not-allowed': 'Rozpoznawanie mowy jest zablokowane w tej przeglądarce.', network: 'Rozpoznawanie mowy wymaga połączenia z internetem.', 'audio-capture': 'Nie znaleziono mikrofonu.' };
       if (e.error !== 'no-speech' && e.error !== 'aborted') { fail = new Error(m[e.error] ?? `Błąd rozpoznawania mowy: ${e.error}`); (fail as Error & { code?: string }).code = e.error; }
     };
-    r.onend = () => { if (active !== r) return resolve(''); active = null; if (!fail && uncertain && lowConfidence) { uncertain(); resolve(''); return; } fail ? reject(fail) : resolve(got); };
-    try { r.start(); } catch (e) { reject(e as Error); }
+    r.onend = () => { if (active !== r) return resolve(''); active = null; recStop = null; if (!fail && uncertain && lowConfidence) { uncertain(); resolve(''); return; } fail ? reject(fail) : resolve(got); };
+    try { r.start(); } catch (e) { active = null; recStop = null; reject(e as Error); }
   });
 }
 
@@ -61,7 +69,7 @@ async function listenRec(): Promise<string> {
   const token = recording;
   let stream: MediaStream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
-  catch { throw new Error('Brak zgody na mikrofon albo nie znaleziono mikrofonu. Sprawdź ustawienia prywatności systemu (Mikrofon).'); }
+  catch { if (token !== recording) return ''; throw new Error('Brak zgody na mikrofon albo nie znaleziono mikrofonu. Sprawdź ustawienia prywatności systemu (Mikrofon).'); }
   if (token !== recording) { stream.getTracks().forEach(t => t.stop()); return ''; }
   const AC = (window as any).AudioContext ?? (window as any).webkitAudioContext;
   let ctx: AudioContext | undefined;
@@ -105,14 +113,20 @@ async function listenRec(): Promise<string> {
   }
   if (token !== recording || !heard) return '';
   status('⏳ Rozpoznaję…');
-  try { return clean(await transcribe(new Blob(chunks, { type: mr.mimeType || 'audio/webm' }))); }
+  try {
+    const text = await transcribe(new Blob(chunks, { type: mr.mimeType || 'audio/webm' }), token);
+    return token === recording ? clean(text) : '';
+  } catch (error) {
+    if (token !== recording) return '';
+    throw error;
+  }
   finally { if (token === recording) status(''); }
 }
 
 // Modele mowy opisują odgłosy w nawiasach („[muzyka]”, „*kaszel*”): to nie są wypowiedziane słowa.
 const clean = (t: string) => t.replace(/\[[^\]]*\]|\*[^*]*\*/g, ' ').replace(/^\s*\([^)]*\)\s*$/, '').replace(/\s+/g, ' ').trim();
 
-async function transcribe(blob: Blob): Promise<string> {
+async function transcribe(blob: Blob, token: number): Promise<string> {
   const s = loadAiSettings();
   if (s?.consent && s.key) {
     try {
@@ -128,41 +142,64 @@ async function transcribe(blob: Blob): Promise<string> {
       }
     } catch { /* spróbujemy lokalnie */ }
   }
-  return transcribeLocal(blob);
+  return token === recording ? transcribeLocal(blob, token) : '';
 }
 
 let asr: Promise<(a: Float32Array, o: object) => Promise<{ text: string }>> | null = null;
-async function transcribeLocal(blob: Blob): Promise<string> {
+async function transcribeLocal(blob: Blob, token: number): Promise<string> {
   const AC = (window as any).AudioContext ?? (window as any).webkitAudioContext;
   const c = new AC(); const dec = await c.decodeAudioData(await blob.arrayBuffer()); void c.close();
   const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(dec.duration * 16000)), 16000);
   const src = off.createBufferSource(); src.buffer = dec; src.connect(off.destination); src.start();
   const pcm = (await off.startRendering()).getChannelData(0);
+  if (token !== recording) return '';
   if (!asr) {
     status('⏳ Pierwsze użycie: pobieram model rozpoznawania mowy (ok. 80 MB)…');
     asr = (async () => {
       const mod = await (new Function('u', 'return import(u)') as (u: string) => Promise<any>)('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3/+esm');
-      return await mod.pipeline('automatic-speech-recognition', 'Xenova/whisper-base', { dtype: 'q8', progress_callback: (p: { status?: string; progress?: number }) => { if (p.status === 'progress' && p.progress != null) status(`⏳ Pobieram model mowy… ${Math.round(p.progress)}%`); } });
+      return await mod.pipeline('automatic-speech-recognition', 'Xenova/whisper-base', { dtype: 'q8', progress_callback: (p: { status?: string; progress?: number }) => { if (token === recording && p.status === 'progress' && p.progress != null) status(`⏳ Pobieram model mowy… ${Math.round(p.progress)}%`); } });
     })();
     asr.catch(() => { asr = null; });
   }
   let pipe; try { pipe = await asr; } catch { throw new Error('Nie udało się pobrać modelu rozpoznawania mowy (potrzebny internet przy pierwszym użyciu). Możesz też podać klucz OpenAI/Gemini w ustawieniach Asystenta AI.'); }
+  if (token !== recording) return '';
   status('⏳ Rozpoznaję…');
   const out = await pipe(pcm, { language: 'polish', task: 'transcribe' });
   return out.text ?? '';
 }
 
-export function speak(text: string, lang = 'pl-PL'): Promise<void> {
-  if (!speechOutSupported()) return Promise.resolve();
-  return new Promise((res) => {
-    const u = new SpeechSynthesisUtterance(text); u.lang = lang;
-    const v = speechSynthesis.getVoices().find((x) => x.lang.toLowerCase().startsWith('pl')); if (v) u.voice = v;
-    const t = setTimeout(res, Math.max(2500, text.length * 110));
-    u.onend = () => { clearTimeout(t); res(); }; u.onerror = () => { clearTimeout(t); res(); };
-    speechSynthesis.cancel(); speechSynthesis.speak(u);
+let finishSpeech: (() => void) | undefined;
+
+export function stopSpeaking() {
+  finishSpeech?.();
+  try { speechSynthesis.cancel(); } catch { /* unavailable */ }
+}
+
+export async function speak(text: string, lang = 'pl-PL'): Promise<void> {
+  if (!speechOutSupported() || !text.trim()) return;
+  stopSpeaking();
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      if (finishSpeech === finish) finishSpeech = undefined;
+      resolve();
+    };
+    const timer = setTimeout(stopSpeaking, Math.max(2500, text.length * 110));
+    finishSpeech = finish;
+    try {
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = lang;
+      const voices = speechSynthesis.getVoices();
+      const locale = lang.toLowerCase().replace('_', '-');
+      const language = locale.split('-')[0];
+      const voice = voices.find(v => v.lang.toLowerCase().replace('_', '-') === locale)
+        ?? voices.find(v => v.lang.toLowerCase().split(/[-_]/)[0] === language);
+      if (voice) u.voice = voice;
+      u.onend = u.onerror = finish;
+      speechSynthesis.speak(u);
+    } catch { finish(); }
   });
 }
-export const stopSpeaking = () => { try { speechSynthesis.cancel(); } catch { /* nic */ } };
 
 export const norm = (t: string) => t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ł/g, 'l').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
 const MONTHS = ['stycznia', 'lutego', 'marca', 'kwietnia', 'maja', 'czerwca', 'lipca', 'sierpnia', 'wrzesnia', 'pazdziernika', 'listopada', 'grudnia'];
