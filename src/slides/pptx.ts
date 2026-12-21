@@ -534,8 +534,23 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const off = kid(gx, 'off'), ext = kid(gx, 'ext'), co = kid(gx, 'chOff'), ce = kid(gx, 'chExt');
           if (off && ext && co && ce) {
             const g = (e: Element, a: string) => parseInt(e.getAttribute(a) ?? '0', 10) / EMU;
-            const sx = g(ce, 'cx') ? g(ext, 'cx') / g(ce, 'cx') : 1, sy = g(ce, 'cy') ? g(ext, 'cy') / g(ce, 'cy') : 1;
+            const scale = (axis: string) => g(ce,axis) > 0 && g(ext,axis) > 0 ? g(ext,axis) / g(ce,axis) : 1;
+            const sx = scale('cx'), sy = scale('cy');
             await walk(node, { ox: tf.ox + (g(off, 'x') - g(co, 'x') * sx) * tf.sx, oy: tf.oy + (g(off, 'y') - g(co, 'y') * sy) * tf.sy, sx: tf.sx * sx, sy: tf.sy * sy }, els, rels, master);
+            const flipX = /^(1|true)$/.test(gx?.getAttribute('flipH') ?? '');
+            const flipY = /^(1|true)$/.test(gx?.getAttribute('flipV') ?? '');
+            if (flipX || flipY) {
+              const twiceX = 2 * tf.ox + (2 * g(off,'x') + (g(ext,'cx') || g(ce,'cx'))) * tf.sx;
+              const twiceY = 2 * tf.oy + (2 * g(off,'y') + (g(ext,'cy') || g(ce,'cy'))) * tf.sy;
+              for (const child of els.slice(first)) {
+                if (flipX) child.x = twiceX - child.x - child.w;
+                if (flipY) child.y = twiceY - child.y - child.h;
+                if (isLine(child.type)) {
+                  if (flipX) child.fh = !child.fh;
+                  if (flipY) child.fv = !child.fv;
+                }
+              }
+            }
           } else await walk(node, tf, els, rels, master);
           if (els.length > first + 1) {
             const group = newId();
@@ -546,8 +561,13 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         if (name === 'cxnSp') {
           curSpid = kid(kid(node, 'nvCxnSpPr'), 'cNvPr')?.getAttribute('id') ?? '';
           const spc = kid(node, 'spPr'); const xc = xfOf(kid(spc, 'xfrm')); if (!xc) continue;
-          const lnc = kid(spc, 'ln'); const arrow = !!lnc && (['tailEnd', 'headEnd'] as const).some((t) => { const e = kid(lnc, t); return e && e.getAttribute('type') && e.getAttribute('type') !== 'none'; });
-          els.push({ id: newId(), type: arrow ? 'arrow' : 'line', x: tf.ox + xc.x * tf.sx, y: tf.oy + xc.y * tf.sy, w: xc.w * tf.sx, h: xc.h * tf.sy, line: colorOf(lnc) ?? '#333333', lineW: lnc?.getAttribute('w') ? parseInt(lnc.getAttribute('w')!, 10) / EMU : 1, fh: xc.fh || undefined, fv: xc.fv || undefined });
+          const lnc = kid(spc, 'ln'); const marker = (end: string) => {
+            const type = kid(lnc,end)?.getAttribute('type');
+            return !!type && type !== 'none';
+          };
+          const reverse = marker('headEnd') && !marker('tailEnd');
+          const arrow = reverse || marker('tailEnd');
+          els.push({ id: newId(), type: arrow ? 'arrow' : 'line', x: tf.ox + xc.x * tf.sx, y: tf.oy + xc.y * tf.sy, w: xc.w * tf.sx, h: xc.h * tf.sy, line: colorOf(lnc) ?? '#333333', lineW: lnc?.getAttribute('w') ? parseInt(lnc.getAttribute('w')!, 10) / EMU : 1, fh: (xc.fh !== reverse) || undefined, fv: (xc.fv !== reverse) || undefined });
           continue;
         }
         if (name !== 'sp' && name !== 'pic' && name !== 'graphicFrame') continue;

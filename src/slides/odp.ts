@@ -187,7 +187,7 @@ const toPt = (v: string | null): number | null => {
   return m[2] === 'cm' ? (n * 72) / 2.54 : m[2] === 'mm' ? (n * 72) / 25.4 : m[2] === 'in' ? n * 72 : m[2] === 'px' ? n * 0.75 : n;
 };
 
-interface St { family: string; parent?: string; run: Partial<Run>; align?: string; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; arrow?: boolean; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; rowh?: string; colw?: string }
+interface St { family: string; parent?: string; run: Partial<Run>; align?: string; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; arrow?: boolean; startArrow?: boolean; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; rowh?: string; colw?: string }
 
 export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
@@ -241,6 +241,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const sk = A(p, NS.draw, 'stroke'); if (sk) s.strokeOn = sk !== 'none';
         const sc = A(p, NS.svg, 'stroke-color'); if (sc && /^#[0-9a-f]{6}$/i.test(sc)) s.stroke = sc.toLowerCase();
         const sw = toPt(A(p, NS.svg, 'stroke-width')); if (sw) s.strokeW = sw;
+        const ms = A(p, NS.draw, 'marker-start'); if (ms !== null) s.startArrow = !!ms && ms !== 'none';
         const me = A(p, NS.draw, 'marker-end'); if (me !== null) s.arrow = !!me && me !== 'none';
         const an = A(p, NS.draw, 'textarea-vertical-align'); if (an) s.anchor = an;
       } else if (p.localName === 'table-cell-properties') {
@@ -277,7 +278,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   };
   const merged = (name: string | null, family: string): St => {
     const r: St = { family: '', run: {} };
-    for (const s of chain(name, family)) { Object.assign(r.run, s.run); for (const k of ['align', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'arrow', 'anchor', 'bg', 'trans', 'hide', 'rowh', 'colw'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
+    for (const s of chain(name, family)) { Object.assign(r.run, s.run); for (const k of ['align', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'arrow', 'startArrow', 'anchor', 'bg', 'trans', 'hide', 'rowh', 'colw'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
     return r;
   };
 
@@ -357,14 +358,26 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     return out;
   };
 
-  const handle = async (node: Element, els: El[], remember?: (node:Element, el:El)=>void) => {
+  const handle = async (node: Element, els: El[], remember?: (node:Element, el:El)=>void, dx = 0, dy = 0) => {
       const ln = node.localName;
       if (node.namespaceURI !== NS.draw) return;
+      const transform = A(node, NS.draw, 'transform')?.trim() ?? '';
+      // Impress writes a double reflection as a half-turn around the local origin.
+      const rotation = /^rotate\s*\(\s*([+-]?[\d.]+)\s*\)\s*(?=translate)/.exec(transform);
+      const halfTurn = rotation && Math.abs(Math.abs(Number(rotation[1])) - Math.PI) < 1e-6 &&
+        !['g','a','line','connector'].includes(ln);
+      const offset = /^translate\s*\(\s*([^,\s)]+)(?:[,\s]+([^,\s)]+))?\s*\)$/.exec(halfTurn ? transform.slice(rotation[0].length) : transform);
+      let reversed = false;
+      if (offset) {
+        const shift = (v:string) => !v || v === '0' ? 0 : toPt(v);
+        const tx = shift(offset[1]), ty = shift(offset[2]);
+        if (tx !== null && ty !== null) { dx += tx; dy += ty; reversed = !!halfTurn; }
+      }
       if (ln === 'g' || ln === 'a') {
         const start = els.length;
         for (const c of kids(node)) {
           const index = els.length;
-          await handle(c, els, remember);
+          await handle(c, els, remember, dx, dy);
           if (els.length > index) remember?.(c, els[els.length - 1]);
         }
         if (ln === 'g' && els.length > start + 1) {
@@ -377,7 +390,8 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const x1 = toPt(A(node, NS.svg, 'x1')), y1 = toPt(A(node, NS.svg, 'y1')), x2 = toPt(A(node, NS.svg, 'x2')), y2 = toPt(A(node, NS.svg, 'y2'));
         if (x1 === null || y1 === null || x2 === null || y2 === null) return;
         const lst = merged(A(node, NS.draw, 'style-name'), 'graphic');
-        els.push({ id: newId(), type: lst.arrow ? 'arrow' : 'line', x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), line: lst.stroke ?? '#333333', lineW: lst.strokeW ?? 1, fh: x2 < x1 || undefined, fv: y2 < y1 || undefined });
+        const reverse = !!lst.startArrow && !lst.arrow;
+        els.push({ id: newId(), type: lst.arrow || reverse ? 'arrow' : 'line', x: dx + Math.min(x1, x2), y: dy + Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), line: lst.stroke ?? '#333333', lineW: lst.strokeW ?? 1, fh: (x2 < x1) !== reverse || undefined, fv: (y2 < y1) !== reverse || undefined });
         return;
       }
       if (!['frame', 'custom-shape', 'rect', 'ellipse', 'circle'].includes(ln)) return;
@@ -387,7 +401,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       const gst = { ...pst, ...merged(A(node, NS.draw, 'style-name'), 'graphic') };
       const base: Partial<Run> = { ...pst.run, ...gst.run };
       const anchor = (gst.anchor ?? pst.anchor) as El['anchor'] | undefined;
-      const pos = { x: x ?? 0, y: y ?? 0, w, h };
+      const pos = { x: dx + (x ?? 0) - (reversed ? w : 0), y: dy + (y ?? 0) - (reversed ? h : 0), w, h };
       if (ln === 'frame') {
         const images = kids(node).filter(c => c.namespaceURI === NS.draw && c.localName === 'image');
         const tb = kids(node).find((c) => c.localName === 'text-box');
