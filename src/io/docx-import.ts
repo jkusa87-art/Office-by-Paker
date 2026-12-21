@@ -1,10 +1,11 @@
+import { packageImage } from './package-image';
 import { widthAttr } from './util';
 // Własny import DOCX -> HTML (dla edytora). Zachowuje wyrównanie, kolory, rozmiary, listy,
 // tabele (z scalaniem komórek), hiperłącza i obrazy.
 import JSZip from 'jszip';
 import { ommlToLinear } from '../writer/equation';
 import { Flow, flowData, ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
-import { esc, runHtml, RunProps, bytesToDataUri, mimeFromName } from './util';
+import { esc, runHtml, RunProps } from './util';
 
 function noteText(root: Element): string {
   return Array.from(root.getElementsByTagNameNS(W, 'p'), p =>
@@ -52,6 +53,65 @@ function onOff(el: Element | null): boolean | undefined {
   return !(v === '0' || v === 'false' || v === 'off');
 }
 
+// PAGE is rendered dynamically. Preserve cached values of unrelated fields such as NUMPAGES.
+function readHeaderFooter(d: Document) {
+  const pageField = (code: string) => /^\s*PAGE(?:\s|\\|$)/i.test(code);
+  const fields: { code: string; page: boolean }[] = [];
+  let text = '', num = false, right = false, hidden = 0;
+  const markPage = () => {
+    num = true;
+    text = text.replace(/\s*·\s*$/, '');
+  };
+  const pending: Element[] = [d.documentElement];
+  while (pending.length) {
+    const el = pending.pop()!;
+    if (el.namespaceURI === W) {
+      switch (el.localName) {
+        case 'del': case 'moveFrom': case 'rPr': continue;
+        case 'p': {
+          const props = kid(el, 'pPr');
+          const tabs = kid(props, 'tabs');
+          if (tabs && kids(tabs, 'tab').some(t => wattr(t, 'val') === 'right')) right = true;
+          const align = wattr(kid(props, 'jc'), 'val');
+          if (align === 'right' || align === 'end') right = true;
+          if (!hidden) text += ' ';
+          break;
+        }
+        case 'pPr': continue;
+        case 'fldSimple':
+          if (pageField(wattr(el, 'instr') ?? '')) { markPage(); continue; }
+          break;
+        case 'instrText':
+          if (fields.length) fields[fields.length - 1].code += el.textContent ?? '';
+          continue;
+        case 'fldChar': {
+          const type = wattr(el, 'fldCharType');
+          if (type === 'begin') fields.push({ code: '', page: false });
+          else if (type === 'separate' || type === 'end') {
+            const field = fields[fields.length - 1];
+            if (field && !field.page && pageField(field.code)) {
+              markPage();
+              field.page = true;
+              hidden++;
+            }
+            if (type === 'end' && fields.pop()?.page) hidden--;
+          }
+          continue;
+        }
+        case 't': if (!hidden) text += el.textContent ?? ''; continue;
+        case 'tab': case 'ptab':
+          if (!hidden) { text += ' '; right = true; }
+          continue;
+        case 'br': case 'cr': if (!hidden) text += ' '; continue;
+        case 'noBreakHyphen': if (!hidden) text += '‑'; continue;
+      }
+    }
+    for (let child = el.lastElementChild; child; child = child.previousElementSibling) pending.push(child);
+  }
+  const wm = Array.from(d.getElementsByTagNameNS('urn:schemas-microsoft-com:vml', 'textpath')).find(t => t.hasAttribute('string'))?.getAttribute('string') ?? '';
+  return { text: text.replace(/\s+/g, ' ').trim(), num, right, wm };
+}
+
 interface StyleDef {
   ppr: RawPara; isDefault: boolean;
   id: string; name: string; basedOn?: string; type: string;
@@ -60,7 +120,7 @@ interface StyleDef {
 interface LevelDef { fmt: string; text?: string }
 
 /** Surowe wartości w:spacing i w:ind (twipy), łączone po kolei: domyślne → style → akapit. */
-interface RawPara extends Flow { before?: number; after?: number; line?: number; lineRule?: string; left?: number; right?: number; first?: number }
+interface RawPara extends Flow { breakBefore?: boolean; before?: number; after?: number; line?: number; lineRule?: string; left?: number; right?: number; first?: number }
 
 function rawPara(pPr: Element | null): RawPara {
   const r: RawPara = {};
@@ -70,6 +130,7 @@ function rawPara(pPr: Element | null): RawPara {
   };
   const sp = kid(pPr, 'spacing'), ind = kid(pPr, 'ind');
   const set = <K extends keyof RawPara>(k: K, v: RawPara[K] | undefined) => { if (v !== undefined) r[k] = v; };
+  set('breakBefore', onOff(kid(pPr, 'pageBreakBefore')));
   set('keepNext', onOff(kid(pPr, 'keepNext')));
   set('keepLines', onOff(kid(pPr, 'keepLines')));
   set('before', num(sp, 'before')); set('after', num(sp, 'after')); set('line', num(sp, 'line'));
@@ -222,20 +283,29 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     if (!rpr) return p;
     const b = onOff(kid(rpr, 'b')); if (b !== undefined) p.b = b;
     const i = onOff(kid(rpr, 'i')); if (i !== undefined) p.i = i;
-    const st = onOff(kid(rpr, 'strike')); if (st !== undefined) p.s = st;
-    const va = wattr(kid(rpr, 'vertAlign'), 'val'); if (va === 'superscript') p.sup = true; else if (va === 'subscript') p.sub = true;
-    else if (!va) { const pos = parseInt(wattr(kid(rpr, 'position'), 'val') ?? '0', 10); if (pos > 0) { p.sup = true; posSz = true; } else if (pos < 0) { p.sub = true; posSz = true; } }
+    const st = onOff(kid(rpr, 'strike')) ?? onOff(kid(rpr, 'dstrike')); if (st !== undefined) p.s = st;
+    const va = wattr(kid(rpr, 'vertAlign'), 'val');
+    if (va === 'superscript' || va === 'subscript' || va === 'baseline') {
+      p.sup = va === 'superscript';
+      p.sub = va === 'subscript';
+    } else if (!va) {
+      const pos = Number(wattr(kid(rpr, 'position'), 'val') ?? NaN);
+      if (Number.isFinite(pos)) { p.sup = pos > 0; p.sub = pos < 0; posSz = pos !== 0; }
+    }
     const u = kid(rpr, 'u');
     if (u) p.u = (wattr(u, 'val') ?? 'single') !== 'none';
     const c = wattr(kid(rpr, 'color'), 'val');
-    if (c && c !== 'auto' && /^[0-9a-f]{6}$/i.test(c)) p.color = '#' + c.toLowerCase();
+    if (c === 'auto') p.color = undefined;
+    else if (c && /^[0-9a-f]{6}$/i.test(c)) p.color = '#' + c.toLowerCase();
     const sz = wattr(kid(rpr, 'sz'), 'val');
     if (sz && /^\d+$/.test(sz) && !posSz) p.size = `${parseInt(sz, 10) / 2}pt`;
     const hl = wattr(kid(rpr, 'highlight'), 'val');
     if (hl && HIGHLIGHTS[hl]) p.bg = HIGHLIGHTS[hl];
     else {
       const fill = wattr(kid(rpr, 'shd'), 'fill');
-      if (fill && fill !== 'auto' && /^[0-9a-f]{6}$/i.test(fill)) p.bg = '#' + fill.toLowerCase();
+      if (fill === 'auto' || wattr(kid(rpr, 'shd'), 'val') === 'nil') p.bg = undefined;
+      else if (fill && /^[0-9a-f]{6}$/i.test(fill)) p.bg = '#' + fill.toLowerCase();
+      else if (hl === 'none') p.bg = undefined;
     }
     const f = kid(rpr, 'rFonts');
     const font = wattr(f, 'ascii') ?? wattr(f, 'hAnsi');
@@ -246,11 +316,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   async function imageFor(rid: string): Promise<string | null> {
     const rel = rels.get(rid);
     if (!rel || rel.mode === 'External') return null;
-    const path = rel.target.startsWith('/') ? rel.target.slice(1) : 'word/' + rel.target.replace(/^\.\//, '');
-    const mime = mimeFromName(path);
-    const f = zip.file(path);
-    if (!mime || !f) return null;
-    return bytesToDataUri(await f.async('uint8array'), mime);
+    return packageImage(zip, rel.target, 'word/');
   }
 
   // zakładki i pola mogą zaczynać się w jednym akapicie, a kończyć w innym
@@ -263,9 +329,10 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   };
   const inBookmarks = (html: string) => (html ? [...openBm.values()].reduce((h, name) => `<span data-bm="${esc(name)}">${h}</span>`, html) : '');
   /** SEQ i REF zamieniamy na nasze pola; inne pola zostają zwykłym tekstem (wynik). */
-  const ownField = (instr: string) => /^\s*(SEQ|REF|MERGEFIELD)\s/i.test(instr);
+  const fieldCode = /^\s*(SEQ|REF|MERGEFIELD)\s+(?:"([^"]+)"|([^\s"\\]+))/i;
+  const ownField = (instr: string) => fieldCode.test(instr);
   const fieldHtml = (instr: string, result: string): string => {
-    const m = /^\s*(SEQ|REF|MERGEFIELD)\s+(?:"([^"]+)"|(\S+))/i.exec(instr)!;
+    const m = fieldCode.exec(instr)!;
     const arg = m[2] ?? m[3];
     if (m[1].toUpperCase() === 'MERGEFIELD') return `<span data-merge="${esc(arg)}">«${esc(arg)}»</span>`;
     return m[1].toUpperCase() === 'SEQ'
@@ -278,10 +345,28 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     return inlineChildren(p, base, headLevel, null);
   };
 
+  // A single Word run can contain field boundaries, instructions and visible text.
+  function* inlineParts(parent: Element) {
+    for (const child of kids(parent)) {
+      if (child.localName !== 'r' || !(kid(child, 'fldChar') || kid(child, 'instrText'))) {
+        yield child;
+        continue;
+      }
+      const props = kid(child, 'rPr');
+      for (const part of kids(child)) {
+        if (part === props) continue;
+        const run = child.cloneNode(false) as Element;
+        if (props && !['fldChar', 'instrText'].includes(part.localName)) run.appendChild(props.cloneNode(true));
+        run.appendChild(part.cloneNode(true));
+        yield run;
+      }
+    }
+  }
+
   async function inlineChildren(parent: Element, base: RunProps, headLevel: number, link: string | null): Promise<string> {
     let out = '';
     const open: string[] = [];
-    for (const c of kids(parent)) {
+    for (const c of inlineParts(parent)) {
       switch (c.localName) {
         case 'commentRangeStart': {
           const id = wattr(c, 'id') ?? ''; const cm = comments.get(id);
@@ -298,7 +383,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           if (fc === 'separate') { if (top) top.separated = true; break; }
           if (fc === 'end') {
             const f = openFields.pop();
-            if (f && ownField(f.instr)) out += inBookmarks(fieldHtml(f.instr, f.result));
+            if (f && ownField(f.instr) && !openFields.some(parent => ownField(parent.instr))) out += inBookmarks(fieldHtml(f.instr, f.result));
             break;
           }
           const own = openFields.find((f) => ownField(f.instr));
@@ -315,7 +400,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         case 'hyperlink': {
           const rid = wattr(c, 'id', R);
           const rel = rid ? rels.get(rid) : undefined;
-          const href = rel && rel.mode === 'External' ? rel.target : null;
+          const anchor = wattr(c, 'anchor');
+          const href = rel?.mode === 'External' ? rel.target : anchor ? '#' + anchor : null;
           const inner = await inlineChildren(c, base, headLevel, href);
           out += href ? `<a href="${esc(href)}">${inner}</a>` : inner;
           break;
@@ -331,7 +417,12 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           if (ownField(instr)) { out += inBookmarks(fieldHtml(instr, Array.from(c.getElementsByTagNameNS(W, 't')).map((t) => t.textContent ?? '').join(''))); break; }
           out += await inlineChildren(c, base, headLevel, link); break;
         }
-        case 'smartTag': case 'sdtContent': case 'customXml':
+        case 'AlternateContent': {
+          const content = kid(c, 'Fallback') ?? kid(c, 'Choice');
+          if (content) out += await inlineChildren(content, base, headLevel, link);
+          break;
+        }
+        case 'moveTo': case 'smartTag': case 'sdtContent': case 'customXml':
           out += await inlineChildren(c, base, headLevel, link); break;
         case 'sdt': { const sc = kid(c, 'sdtContent'); if (sc) out += await inlineChildren(sc, base, headLevel, link); break; }
         default: break; // proofErr, pPr itd. pomijamy
@@ -363,11 +454,12 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     for (const c of flat) {
       switch (c.localName) {
         case 't': case 'delText': buf += c.textContent ?? ''; break;
-        case 'tab': buf += '\t'; break;
-        case 'noBreakHyphen': buf += '-'; break;
+        case 'ptab': case 'tab': buf += '\t'; break;
+        case 'noBreakHyphen': buf += '‑'; break;
+        case 'softHyphen': buf += '\u00ad'; break;
         case 'endnoteReference': { flush(); out += `<sup data-footnote="${esc(endnotes.get(wattr(c, 'id') ?? '') ?? '')}" data-kind="end"></sup>`; break; }
         case 'footnoteReference': { flush(); out += `<sup data-footnote="${esc(footnotes.get(wattr(c, 'id') ?? '') ?? '')}"></sup>`; break; }
-        case 'br': {
+        case 'cr': case 'br': {
           const t = wattr(c, 'type');
           if (t === 'page') { flush(); out += PB; break; }
           if (t === 'column') break;
@@ -383,8 +475,9 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
             const cx = ext ? parseInt(ext.getAttribute('cx') ?? '0', 10) : 0;
             const cy = ext ? parseInt(ext.getAttribute('cy') ?? '0', 10) : 0;
             const dp = c.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing', 'docPr')[0];
-            const alt = dp?.getAttribute('descr') ?? '';
-            const wh = cx && cy ? ` width="${Math.round(cx / 9525)}" height="${Math.round(cy / 9525)}"` : '';
+            const title = dp?.getAttribute('title') ?? '';
+            const alt = dp?.getAttribute('descr') || title;
+            const wh = (cx > 0 ? ` width="${Math.max(1, Math.round(cx / 9525))}"` : "") + (cy > 0 ? ` height="${Math.max(1, Math.round(cy / 9525))}"` : "");
             const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
             const anc = c.getElementsByTagNameNS(WP, 'anchor')[0];
             let wrapA = '';
@@ -394,7 +487,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
               const off = parseInt(ph?.getElementsByTagNameNS(WP, 'posOffset')[0]?.textContent ?? '0', 10);
               wrapA = al === 'right' || (al !== 'left' && off > 2000000) ? 'right' : 'left';
             }
-            out += `<img src="${src}" alt="${esc(alt)}"${wh}${wrapA ? ` data-wrap="${wrapA}"` : ''}>`;
+            out += `<img src="${src}" alt="${esc(alt)}"${title ? ` title="${esc(title)}"` : ""}${wh}${wrapA ? ` data-wrap="${wrapA}"` : ''}>`;
           }
           break;
         }
@@ -448,7 +541,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     for (const s of [...ch].reverse()) base = { ...base, ...s.rpr };
     const align = jc === 'center' ? 'center' : jc === 'right' || jc === 'end' ? 'right' : jc === 'both' || jc === 'distribute' ? 'justify' : null;
     return {
-      heading: Math.min(heading, 6), pstyle, align, base, quote: quoteStyle, fmt,
+      breakBefore:raw.breakBefore, heading: Math.min(heading, 6), pstyle, align, base, quote: quoteStyle, fmt,
       numId: numId && numId !== '0' ? numId : null, ilvl: parseInt(ilvl ?? '0', 10) || 0,
     };
   }
@@ -497,8 +590,10 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         const info = paraInfo(el);
         let inner = await parHtml(el, info.base, info.heading || (info.pstyle ? 1 : 0));
         const ps = info.pstyle ? ` data-pstyle="${info.pstyle}"` : '';
-        const before = onOff(kid(kid(el, 'pPr'), 'pageBreakBefore')) === true;
-        if (before) inner = PB + inner;
+        if (info.breakBefore && container.localName !== 'tc') {
+          if (info.numId) { closeAll(); out += '<div data-page-break></div>'; }
+          else if (!inner.startsWith(PB)) inner = PB + inner;
+        }
         if (titleSect && titleSect.parentElement === kid(el, 'pPr')) {
           closeAll();
           if (inner) {
@@ -546,11 +641,15 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       } else if (name === 'tbl') {
         closeAll();
         out += await tableHtml(el);
+      } else if (name === 'AlternateContent') {
+        closeAll();
+        const content = kid(el, 'Fallback') ?? kid(el, 'Choice');
+        if (content) out += await blocks(content);
       } else if (name === 'sdt') {
         closeAll();
         const sc = kid(el, 'sdtContent');
         if (sc) out += await blocks(sc);
-      } else if (name === 'sdtContent' || name === 'ins' || name === 'customXml') {
+      } else if (name === 'sdtContent' || name === 'ins' || name === 'moveTo' || name === 'customXml') {
         closeAll();
         out += await blocks(el);
       }
@@ -560,30 +659,63 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   }
 
   async function tableHtml(tbl: Element): Promise<string> {
-    interface Cell { el: Element; col: number; span: number; rowspan: number; header: boolean }
+    interface Cell { el: Element | null; col: number; span: number; rowspan: number; header: boolean }
     const grid = kids(kid(tbl, 'tblGrid') ?? tbl, 'gridCol').map(el => Number(wattr(el, 'w')) / 15);
     const rows: Cell[][] = [];
-    const open = new Map<number, Cell>(); // kolumna -> komórka rozpoczynająca scalanie w pionie
-    for (const tr of kids(tbl, 'tr')) {
-      const header = onOff(kid(kid(tr, 'trPr'), 'tblHeader')) === true;
+    const structural = (parent: Element, target: string): Element[] => {
+      const result: Element[] = [];
+      for (const child of kids(parent)) {
+        if (child.namespaceURI !== W) continue;
+        if (child.localName === target) result.push(child);
+        else if (['sdt','sdtContent','customXml','ins','moveTo'].includes(child.localName))
+          result.push(...structural(child,target));
+      }
+      return result;
+    };
+    const count = (el: Element | null, fallback: number) => {
+      const n = Number(wattr(el,'val'));
+      return Number.isInteger(n) && n > 0 && n <= 16384 ? n : fallback;
+    };
+    let open = new Map<number, Cell>();
+    for (const tr of structural(tbl,'tr')) {
+      const props = kid(tr,'trPr');
+      if (kid(props,'del') || kid(props,'moveFrom')) continue;
+      const header = onOff(kid(props, 'tblHeader')) === true;
       const row: Cell[] = [];
+      const next = new Map<number, Cell>();
       let col = 0;
-      for (const tc of kids(tr, 'tc')) {
-        const tcPr = kid(tc, 'tcPr');
-        const span = parseInt(wattr(kid(tcPr, 'gridSpan'), 'val') ?? '1', 10) || 1;
-        const vm = kid(tcPr, 'vMerge');
-        const vmVal = vm ? wattr(vm, 'val') : null;
-        if (vm && vmVal !== 'restart') {
-          const start = open.get(col);
-          if (start) start.rowspan++;
+      const gap = (span: number) => {
+        if (!span) return;
+        row.push({el:null,col,span,rowspan:1,header});
+        col += span;
+      };
+      gap(count(kid(props,'gridBefore'),0));
+      for (const tc of structural(tr,'tc')) {
+        const tcPr = kid(tc,'tcPr');
+        if (kid(tcPr,'cellDel')) continue;
+        const span = count(kid(tcPr,'gridSpan'),1);
+        const width = kid(tcPr,'tcW');
+        const twips = Number(wattr(width,'w'));
+        if (span === 1 && !grid[col] && wattr(width,'type') === 'dxa' && twips > 0 && Number.isFinite(twips))
+        {
+          while (grid.length <= col) grid.push(0);
+          grid[col] = twips / 15;
+        }
+        const vm = kid(tcPr,'vMerge');
+        const start = open.get(col);
+        if (vm && wattr(vm,'val') !== 'restart' && start?.span === span) {
+          start.rowspan++;
+          next.set(col,start);
         } else {
-          const cell: Cell = { el: tc, col, span, rowspan: 1, header };
+          const cell: Cell = {el:tc,col,span,rowspan:1,header};
           row.push(cell);
-          if (vm) open.set(col, cell); else open.delete(col);
+          if (vm) next.set(col,cell);
         }
         col += span;
       }
-      rows.push(row);
+      gap(count(kid(props,'gridAfter'),0));
+      open = next;
+      if (col) rows.push(row);
     }
     let h = '<table><tbody>';
     for (const row of rows) {
@@ -593,10 +725,10 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         const tcp = kid(c.el, 'tcPr');
         const fillV = wattr(kid(tcp, 'shd'), 'fill');
         const bdr = kid(tcp, 'tcBorders');
-        const noBd = !!bdr && ['top', 'left', 'bottom', 'right'].every((k) => ['nil', 'none'].includes(wattr(kid(bdr, k), 'val') ?? ''));
+        const noBd = !!bdr && ['top', 'left', 'bottom', 'right'].every((k) => ['nil', 'none'].includes(wattr(kid(bdr, k) ?? (k === 'left' ? kid(bdr,'start') : k === 'right' ? kid(bdr,'end') : null), 'val') ?? ''));
         const attrs = widthAttr(grid, c.col, c.span) + (c.span > 1 ? ` colspan="${c.span}"` : '') + (c.rowspan > 1 ? ` rowspan="${c.rowspan}"` : '')
           + (fillV && /^[0-9a-f]{6}$/i.test(fillV) && !(c.header && fillV.toUpperCase() === 'EEEEEE') ? ` data-bg="#${fillV.toLowerCase()}"` : '') + (noBd ? ' data-bd="none"' : '');
-        let inner = await blocks(c.el);
+        let inner = c.el ? await blocks(c.el) : '';
         if (!inner) inner = '<p></p>';
         h += `<${tag}${attrs}>${inner}</${tag}>`;
       }
@@ -624,36 +756,34 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       const n = (e: Element | null, a: string) => { const v = wattr(e, a); return v == null ? undefined : twipToCm(parseInt(v, 10)); };
       const w = n(sz, 'w'), h = n(sz, 'h');
       if (w && h) {
-        const refSect = [...sects].reverse().find((x) => x.getElementsByTagNameNS(W, 'headerReference').length || x.getElementsByTagNameNS(W, 'footerReference').length) ?? sp;
-        const textOf = async (kind: 'header' | 'footer', which = 'default', from: Element = refSect) => {
-          const ref = Array.from(from.getElementsByTagNameNS(W, kind + 'Reference')).find((r) => (wattr(r, 'type') ?? 'default') === which);
-          const rid = ref ? (ref.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') ?? '') : '';
+        const textOf = async (kind: 'header' | 'footer', which = 'default', from: Element = lastS) => {
+          // Each reference type inherits independently from the nearest previous section.
+          let ref: Element | undefined;
+          for (let i = sects.indexOf(from); i >= 0 && !ref; i--) {
+            ref = kids(sects[i], kind + 'Reference').find(r => (wattr(r, 'type') ?? 'default') === which);
+          }
+          const rid = wattr(ref, 'id', R) ?? '';
           const tgt = rels.get(rid)?.target;
           if (!tgt) return { text: '', num: false, right: false, wm: '' };
           const x = await read('word/' + tgt.replace(/^\/?(word\/)?/, ''));
           if (!x) return { text: '', num: false, right: false, wm: '' };
-          const d = parse(x);
-          const paras = Array.from(d.getElementsByTagNameNS(W, 'p'));
-          const text = paras.map((p) => Array.from(p.getElementsByTagNameNS(W, 't')).map((t) => t.textContent ?? '').join('')).join(' ').replace(/[\s·|–-]+$/, '').trim();
-          const num = /<w:fldSimple[^>]*PAGE|<w:instrText[^>]*>\s*PAGE|w:fldChar/.test(x) && /PAGE/.test(x);
-          const right = /<w:tab\/>|<w:tabs>|w:jc w:val="(right|end)"/.test(x);
-          const wm = /<v:textpath\b[^>]*\sstring="([^"]*)"/.exec(x)?.[1] ?? '';
-          return { text, num, right, wm: wm.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&') };
+          return readHeaderFooter(parse(x));
         };
         const cols = kid(sp, 'cols');
         const hd = await textOf('header'), ft = await textOf('footer');
         const first = titleSect ?? sp;
         const diffFirst = !!kid(first, 'titlePg') && onOff(kid(first, 'titlePg')) !== false;
-        const setX = await read('word/settings.xml'); const diffEven = !!setX && /<w:evenAndOddHeaders(?![^>]*w:val="(0|false)")/.test(setX);
+        const setX = await read('word/settings.xml');
+        const diffEven = !!setX && onOff(kid(parse(setX).documentElement, 'evenAndOddHeaders')) === true;
         const none = { text: '', num: false, right: false };
         const he = diffEven ? await textOf('header', 'even') : none, fe = diffEven ? await textOf('footer', 'even') : none;
         const hf1 = diffFirst ? await textOf('header', 'first', first) : { text: '' }, ff1 = diffFirst ? await textOf('footer', 'first', first) : { text: '' };
         page = normalizePage({
           w, h, landscape: wattr(sz, 'orient') === 'landscape',
           mt: n(mar, 'top'), mb: n(mar, 'bottom'), ml: n(mar, 'left'), mr: n(mar, 'right'),
-          header: hd.num ? hd.text.replace(/\s*·?\s*$/, '') : hd.text, footer: ft.num ? ft.text.replace(/\s*·?\s*$/, '') : ft.text,
+          header: hd.text, footer: ft.text,
           num: ft.num ? (ft.right ? 'footer-right' : 'footer-center') : hd.num ? 'header-right' : 'none',
-          diffEven, headerEven: he.num ? he.text.replace(/\s*·?\s*$/, '') : he.text, footerEven: fe.num ? fe.text.replace(/\s*·?\s*$/, '') : fe.text,
+          diffEven, headerEven: he.text, footerEven: fe.text,
           diffFirst, headerFirst: hf1.text, footerFirst: ff1.text,
           cols: parseInt(wattr(cols, 'num') ?? '1', 10) || 1, colGap: cols && wattr(cols, 'space') != null ? n(cols, 'space') : undefined,
           watermark: hd.wm,

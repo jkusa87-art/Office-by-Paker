@@ -12,8 +12,8 @@ export interface ColorScale extends Rect { colors: string[] }
 export interface Sparkline extends Rect { src: Rect; type: 'line' | 'column'; color: string }
 export function sparkSvg(vals: (number | null)[], type: 'line' | 'column', color: string): string {
   const nums = vals.filter((x): x is number => typeof x === 'number'); if (!nums.length) return '';
-  const hi = Math.max(...nums);
-  const mn = type === 'column' ? Math.min(0, ...nums) : Math.min(...nums);
+  const hi = nums.reduce((a,b) => Math.max(a,b));
+  const mn = nums.reduce((a,b) => Math.min(a,b), type === 'column' ? 0 : Infinity);
   const span = hi - mn || 1; const W = 100, H = 24, n = vals.length;
   const y = (v: number) => (H - 2 - ((v - mn) / span) * (H - 4)).toFixed(1);
   let body = '';
@@ -221,12 +221,18 @@ export function dvFromOds(cond: string): Omit<Validation, 'r1' | 'c1' | 'r2' | '
 /** Zbiór komórek → prostokąty (cały obszar, jeśli jest pełny, inaczej pojedyncze komórki). */
 export function cellsToRects(cells: [number, number][]): Rect[] {
   if (!cells.length) return [];
-  const r1 = Math.min(...cells.map((x) => x[0])), r2 = Math.max(...cells.map((x) => x[0])), c1 = Math.min(...cells.map((x) => x[1])), c2 = Math.max(...cells.map((x) => x[1]));
-  if ((r2 - r1 + 1) * (c2 - c1 + 1) === new Set(cells.map((x) => x.join(','))).size) return [{ r1, c1, r2, c2 }];
+  let [r1,c1] = cells[0], r2 = r1, c2 = c1;
+  const unique = new Set<string>();
+  for (const [r,c] of cells) {
+    r1 = Math.min(r1,r); r2 = Math.max(r2,r);
+    c1 = Math.min(c1,c); c2 = Math.max(c2,c);
+    unique.add(r + ',' + c);
+  }
+  if ((r2 - r1 + 1) * (c2 - c1 + 1) === unique.size) return [{ r1, c1, r2, c2 }];
   return cells.map(([r, c]) => ({ r1: r, c1: c, r2: r, c2: c }));
 }
 export const parseOdsRange = (s: string): Rect | null => {
-  const m = /^(?:\$?(?:'[^']+'|[^.\s]+))?\.(\$?[A-Za-z]+\$?\d+)(?::(?:\$?(?:'[^']+'|[^.\s]+)?)?\.?(\$?[A-Za-z]+\$?\d+))?$/.exec(s);
+  const m = /^(?:\$?(?:'(?:[^']|'')+'|[^.\s]+))?\.(\$?[A-Za-z]+\$?\d+)(?::(?:\$?(?:'(?:[^']|'')+'|[^.\s]+)?)?\.?(\$?[A-Za-z]+\$?\d+))?$/.exec(s);
   if (!m) return null; const a = parseAddr(m[1]), b = parseAddr(m[2] ?? m[1]);
   return a && b ? { r1: Math.min(a.r, b.r), c1: Math.min(a.c, b.c), r2: Math.max(a.r, b.r), c2: Math.max(a.c, b.c) } : null;
 };

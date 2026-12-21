@@ -7,7 +7,15 @@ export const speechInSupported = () => !!Ctor() || canRec();
 export const speechOutSupported = () => 'speechSynthesis' in window;
 
 let active: SR | null = null;
-export function stopListening() { try { active?.abort(); } catch { /* nic */ } active = null; recording++; recStop?.(); }
+export function stopListening() {
+  const prior = active;
+  active = null;
+  recording++;
+  recStop?.();
+  recStop = null;
+  status('');
+  try { prior?.abort(); } catch { /* already stopped */ }
+}
 
 // Po nieudanej próbie rozpoznawania przeglądarki do końca sesji nagrywamy i rozpoznajemy sami.
 let useRec = false;
@@ -29,7 +37,7 @@ function listenNative(lang: string, uncertain?: () => void): Promise<string> {
   const C = Ctor()!;
   stopListening();
   return new Promise((resolve, reject) => {
-    const r = new C(); active = r; r.lang = lang; r.interimResults = false; r.maxAlternatives = 1; r.continuous = false;
+    const r = new C(); active = r; recStop = () => resolve(''); r.lang = lang; r.interimResults = false; r.maxAlternatives = 1; r.continuous = false;
     let got = '', fail: Error | null = null;
     let lowConfidence = false;
     r.onresult = e => {
@@ -42,8 +50,8 @@ function listenNative(lang: string, uncertain?: () => void): Promise<string> {
       const m: Record<string, string> = { 'not-allowed': 'Brak zgody na mikrofon. Zezwól na dostęp do mikrofonu w ustawieniach przeglądarki.', 'service-not-allowed': 'Rozpoznawanie mowy jest zablokowane w tej przeglądarce.', network: 'Rozpoznawanie mowy wymaga połączenia z internetem.', 'audio-capture': 'Nie znaleziono mikrofonu.' };
       if (e.error !== 'no-speech' && e.error !== 'aborted') { fail = new Error(m[e.error] ?? `Błąd rozpoznawania mowy: ${e.error}`); (fail as Error & { code?: string }).code = e.error; }
     };
-    r.onend = () => { if (active !== r) return resolve(''); active = null; if (!fail && uncertain && lowConfidence) { uncertain(); resolve(''); return; } fail ? reject(fail) : resolve(got); };
-    try { r.start(); } catch (e) { reject(e as Error); }
+    r.onend = () => { if (active !== r) return resolve(''); active = null; recStop = null; if (!fail && uncertain && lowConfidence) { uncertain(); resolve(''); return; } fail ? reject(fail) : resolve(got); };
+    try { r.start(); } catch (e) { active = null; recStop = null; reject(e as Error); }
   });
 }
 
@@ -61,7 +69,7 @@ async function listenRec(): Promise<string> {
   const token = recording;
   let stream: MediaStream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
-  catch { throw new Error('Brak zgody na mikrofon albo nie znaleziono mikrofonu. Sprawdź ustawienia prywatności systemu (Mikrofon).'); }
+  catch { if (token !== recording) return ''; throw new Error('Brak zgody na mikrofon albo nie znaleziono mikrofonu. Sprawdź ustawienia prywatności systemu (Mikrofon).'); }
   if (token !== recording) { stream.getTracks().forEach(t => t.stop()); return ''; }
   const AC = (window as any).AudioContext ?? (window as any).webkitAudioContext;
   let ctx: AudioContext | undefined;
@@ -105,14 +113,20 @@ async function listenRec(): Promise<string> {
   }
   if (token !== recording || !heard) return '';
   status('⏳ Rozpoznaję…');
-  try { return clean(await transcribe(new Blob(chunks, { type: mr.mimeType || 'audio/webm' }))); }
+  try {
+    const text = await transcribe(new Blob(chunks, { type: mr.mimeType || 'audio/webm' }), token);
+    return token === recording ? clean(text) : '';
+  } catch (error) {
+    if (token !== recording) return '';
+    throw error;
+  }
   finally { if (token === recording) status(''); }
 }
 
 // Modele mowy opisują odgłosy w nawiasach („[muzyka]”, „*kaszel*”): to nie są wypowiedziane słowa.
 const clean = (t: string) => t.replace(/\[[^\]]*\]|\*[^*]*\*/g, ' ').replace(/^\s*\([^)]*\)\s*$/, '').replace(/\s+/g, ' ').trim();
 
-async function transcribe(blob: Blob): Promise<string> {
+async function transcribe(blob: Blob, token: number): Promise<string> {
   const s = loadAiSettings();
   if (s?.consent && s.key) {
     try {
@@ -128,41 +142,64 @@ async function transcribe(blob: Blob): Promise<string> {
       }
     } catch { /* spróbujemy lokalnie */ }
   }
-  return transcribeLocal(blob);
+  return token === recording ? transcribeLocal(blob, token) : '';
 }
 
 let asr: Promise<(a: Float32Array, o: object) => Promise<{ text: string }>> | null = null;
-async function transcribeLocal(blob: Blob): Promise<string> {
+async function transcribeLocal(blob: Blob, token: number): Promise<string> {
   const AC = (window as any).AudioContext ?? (window as any).webkitAudioContext;
   const c = new AC(); const dec = await c.decodeAudioData(await blob.arrayBuffer()); void c.close();
   const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(dec.duration * 16000)), 16000);
   const src = off.createBufferSource(); src.buffer = dec; src.connect(off.destination); src.start();
   const pcm = (await off.startRendering()).getChannelData(0);
+  if (token !== recording) return '';
   if (!asr) {
     status('⏳ Pierwsze użycie: pobieram model rozpoznawania mowy (ok. 80 MB)…');
     asr = (async () => {
       const mod = await (new Function('u', 'return import(u)') as (u: string) => Promise<any>)('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3/+esm');
-      return await mod.pipeline('automatic-speech-recognition', 'Xenova/whisper-base', { dtype: 'q8', progress_callback: (p: { status?: string; progress?: number }) => { if (p.status === 'progress' && p.progress != null) status(`⏳ Pobieram model mowy… ${Math.round(p.progress)}%`); } });
+      return await mod.pipeline('automatic-speech-recognition', 'Xenova/whisper-base', { dtype: 'q8', progress_callback: (p: { status?: string; progress?: number }) => { if (token === recording && p.status === 'progress' && p.progress != null) status(`⏳ Pobieram model mowy… ${Math.round(p.progress)}%`); } });
     })();
     asr.catch(() => { asr = null; });
   }
   let pipe; try { pipe = await asr; } catch { throw new Error('Nie udało się pobrać modelu rozpoznawania mowy (potrzebny internet przy pierwszym użyciu). Możesz też podać klucz OpenAI/Gemini w ustawieniach Asystenta AI.'); }
+  if (token !== recording) return '';
   status('⏳ Rozpoznaję…');
   const out = await pipe(pcm, { language: 'polish', task: 'transcribe' });
   return out.text ?? '';
 }
 
-export function speak(text: string, lang = 'pl-PL'): Promise<void> {
-  if (!speechOutSupported()) return Promise.resolve();
-  return new Promise((res) => {
-    const u = new SpeechSynthesisUtterance(text); u.lang = lang;
-    const v = speechSynthesis.getVoices().find((x) => x.lang.toLowerCase().startsWith('pl')); if (v) u.voice = v;
-    const t = setTimeout(res, Math.max(2500, text.length * 110));
-    u.onend = () => { clearTimeout(t); res(); }; u.onerror = () => { clearTimeout(t); res(); };
-    speechSynthesis.cancel(); speechSynthesis.speak(u);
+let finishSpeech: (() => void) | undefined;
+
+export function stopSpeaking() {
+  finishSpeech?.();
+  try { speechSynthesis.cancel(); } catch { /* unavailable */ }
+}
+
+export async function speak(text: string, lang = 'pl-PL'): Promise<void> {
+  if (!speechOutSupported() || !text.trim()) return;
+  stopSpeaking();
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      if (finishSpeech === finish) finishSpeech = undefined;
+      resolve();
+    };
+    const timer = setTimeout(stopSpeaking, Math.max(2500, text.length * 110));
+    finishSpeech = finish;
+    try {
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = lang;
+      const voices = speechSynthesis.getVoices();
+      const locale = lang.toLowerCase().replace('_', '-');
+      const language = locale.split('-')[0];
+      const voice = voices.find(v => v.lang.toLowerCase().replace('_', '-') === locale)
+        ?? voices.find(v => v.lang.toLowerCase().split(/[-_]/)[0] === language);
+      if (voice) u.voice = voice;
+      u.onend = u.onerror = finish;
+      speechSynthesis.speak(u);
+    } catch { finish(); }
   });
 }
-export const stopSpeaking = () => { try { speechSynthesis.cancel(); } catch { /* nic */ } };
 
 export const norm = (t: string) => t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ł/g, 'l').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
 const MONTHS = ['stycznia', 'lutego', 'marca', 'kwietnia', 'maja', 'czerwca', 'lipca', 'sierpnia', 'wrzesnia', 'pazdziernika', 'listopada', 'grudnia'];
@@ -186,10 +223,31 @@ function spokenNumber(words: string[]): number | null {
   return (tens + 2) * 10 + last;
 }
 
+export function spokenToday(text: string): boolean {
+  return /^(?:(?:na |z )?(?:dzis|dzisiaj)|(?:data )?(?:dzisiejsza|obecna|aktualna)(?: dat[ae])?|z dzisiejsza data)$/.test(norm(text));
+}
+
 /** „20 grudnia”, „5 marca 2027” → data ISO (YYYY-MM-DD) albo null. */
 export function parseSpokenDate(t: string, now = new Date()): string | null {
   const iso = (y: number, m: number, d: number) => [y, String(m).padStart(2, '0'), String(d).padStart(2, '0')].join('-');
-  let n = norm(t).replace(/^dnia /, '').replace(/ (roku|rok|r)$/, '');
+  let n = norm(t).replace(/^(?:z dnia|w dniu|dnia|na dzien|data z dnia) /, '');
+  if (spokenToday(n)) return iso(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  n = n.replace(/^na (jutro|pojutrze)$/, '$1').replace(/^po jutrze$/, 'pojutrze');
+  const boundary = /^(poczatek|koniec|pierwszy dzien|ostatni dzien) (?:(tego|biezacego|przyszlego|nastepnego|poprzedniego|zeszlego) )?(miesiaca|kwartalu|roku)$/.exec(n);
+  if (boundary) {
+    const span = boundary[3] === 'roku' ? 12 : boundary[3] === 'kwartalu' ? 3 : 1;
+    const shift = /^(przyszlego|nastepnego)$/.test(boundary[2]) ? 1 : /^(poprzedniego|zeszlego)$/.test(boundary[2]) ? -1 : 0;
+    const end = boundary[1] === 'koniec' || boundary[1] === 'ostatni dzien';
+    const month = (Math.floor(now.getMonth() / span) + shift + Number(end)) * span;
+    const date = new Date(now.getFullYear(), month, end ? 0 : 1);
+    return iso(date.getFullYear(), date.getMonth() + 1, date.getDate());
+  }
+  const qualified = /^(.+) (tego|biezacego|przyszlego|nastepnego|zeszlego|poprzedniego) roku$/.exec(n);
+  if (qualified) {
+    const delta = /^(przyszlego|nastepnego)$/.test(qualified[2]) ? 1 : /^(zeszlego|poprzedniego)$/.test(qualified[2]) ? -1 : 0;
+    n = qualified[1] + ' ' + (now.getFullYear() + delta);
+  }
+  if (!/^za /.test(n)) n = n.replace(/ (roku|rok|r)$/, '');
   n = n.replace(/^(\d{4}) (\d{1,2}) (\d{1,2})$/, '$3 $2 $1');
   const spokenYear = / (?:dwa tysiace (.+)|dwutysieczn(?:y|ego))$/.exec(n);
   if (spokenYear) {
@@ -197,10 +255,46 @@ export function parseSpokenDate(t: string, now = new Date()): string | null {
     if (suffix === null) return null;
     n = n.slice(0, spokenYear.index) + ' ' + (2000 + suffix);
   }
-  if (n === 'dzis' || n === 'dzisiaj') return iso(now.getFullYear(), now.getMonth() + 1, now.getDate());
-  if (['jutro', 'pojutrze', 'wczoraj'].includes(n)) {
+
+  const weekday = /^(?:w |we |na )?(?:(?:najblizsz[ya]|ostatnia?|zeszl[ya]|minion[ya]) )?(poniedzialek|wtorek|sroda|srode|czwartek|piatek|sobota|sobote|niedziela|niedziele)$/.exec(n);
+  if (weekday) {
+    const day = ['niedziel','poniedzial','wtor','srod','czwart','piat','sobot'].findIndex(prefix => weekday[1].startsWith(prefix));
     const date = new Date(now);
-    date.setDate(now.getDate() + (n === 'jutro' ? 1 : n === 'pojutrze' ? 2 : -1));
+    const past = /(?:^| )(?:ostatni|zeszl|minion)/.test(n);
+    const difference = past ? -((now.getDay() - day + 7) % 7 || 7) : ((day - now.getDay() + 7) % 7 || 7);
+    date.setDate(now.getDate() + difference);
+    return iso(date.getFullYear(), date.getMonth() + 1, date.getDate());
+  }
+  n = n.replace(/^za pol roku$/, 'za 6 miesiecy').replace(/^pol roku temu$/, '6 miesiecy temu')
+    .replace(/^za poltora roku$/, 'za 18 miesiecy').replace(/^poltora roku temu$/, '18 miesiecy temu');
+  const months = /^(?:za (.+)|(.+) temu)$/.exec(n);
+  if (months) {
+    const unit = /^(?:(.+) )?(miesiac|miesiace|miesiecy|rok|lata|lat)$/.exec(months[1] || months[2]);
+    if (unit) {
+      const count = unit[1] ? (/^\d{1,2}$/.test(unit[1]) ? Number(unit[1]) : spokenNumber(unit[1].split(' '))) : /^(miesiac|rok)$/.test(unit[2]) ? 1 : 0;
+      if (!count) return null;
+      const date = new Date(now.getFullYear(), now.getMonth() + (months[1] ? count : -count) * (unit[2].startsWith('mies') ? 1 : 12), 1);
+      const last = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+      return iso(date.getFullYear(), date.getMonth() + 1, Math.min(last, now.getDate()));
+    }
+  }
+  const relative = /^(?:za (.+)|(.+) temu)$/.exec(n);
+  if (relative) {
+    const phrase = relative[1] || relative[2];
+    const unit = /^(?:(.+) )?(dzien|dni|tydzien|tygodnie|tygodni)$/.exec(phrase);
+    if (!unit) return null;
+    const count = unit[1] == null ? (/^(dzien|tydzien)$/.test(unit[2]) ? 1 : null)
+      : /^\d{1,3}$/.test(unit[1]) ? Number(unit[1])
+      : cardinalUnits.includes(unit[1].split(' ')[0]) || cardinalTens.includes(unit[1].split(' ')[0])
+        ? spokenNumber(unit[1].split(' ')) : null;
+    if (!count) return null;
+    const date = new Date(now);
+    date.setDate(now.getDate() + count * (unit[2].startsWith('ty') ? 7 : 1) * (relative[1] ? 1 : -1));
+    return iso(date.getFullYear(), date.getMonth() + 1, date.getDate());
+  }
+  if (['jutro', 'pojutrze', 'wczoraj', 'przedwczoraj', 'przed wczoraj'].includes(n)) {
+    const date = new Date(now);
+    date.setDate(now.getDate() + (n === 'jutro' ? 1 : n === 'pojutrze' ? 2 : n === 'wczoraj' ? -1 : -2));
     return iso(date.getFullYear(), date.getMonth() + 1, date.getDate());
   }
   const parts = n.split(' ');

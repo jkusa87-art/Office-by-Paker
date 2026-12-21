@@ -76,3 +76,21 @@ it('navigates main menus across separators and disabled commands, then restores 
   window.dispatchEvent(new Event('paker:leave'));
   expect(document.querySelector('.menupop')).toBeNull();
 });
+
+it('searches shortcuts, reaches later results and never executes cleared or disabled hits', () => {
+  const root = document.body.appendChild(document.createElement('div'));
+  const run = vi.fn();
+  let disabled = false;
+  mountMenuBar(root, [['Plik', Array.from({length: 17}, (_,i) =>
+    item('Akcja ' + i, () => run(i), 'Ctrl+' + i, { disabled: () => disabled }))]]);
+  const q = document.querySelector<HTMLInputElement>('.menusearch')!;
+  const search = (v:string) => { q.value = v; q.dispatchEvent(new Event('input')); };
+  const key = (key:string) => q.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true}));
+  search('Akcja'); key('ArrowUp'); key('Enter');
+  expect(run).toHaveBeenLastCalledWith(16);
+  search('ctrl+15'); key('Enter');
+  expect(run).toHaveBeenLastCalledWith(15);
+  search('Akcja'); search(''); key('Enter');
+  search('Akcja'); disabled = true; key('Enter');
+  expect(run).toHaveBeenCalledTimes(2);
+});

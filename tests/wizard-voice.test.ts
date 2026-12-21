@@ -290,3 +290,158 @@ it.each(['umowa sprzedaży auta', 'umowa najmu', 'umowa zlecenia'])('rozdziela a
   expect(rows[2].textContent).not.toContain('[wpisz');
   expect(host.querySelector('p[data-keep-next="1"]')?.textContent).toContain('Data zawarcia');
 });
+
+it.each([
+  ['umowa sprzedaży auta','sprzedającego','kupującego'],
+  ['umowa najmu','wynajmującego','najemcy'],
+  ['umowa zlecenia','zleceniodawcy','zleceniobiorcy'],
+])('poprawia oddzielnie adres i nazwę strony bez utraty pozostałych danych w %s', async (kind, first, second) => {
+  start([kind + ' dalej', 'Jan Nowak nowa linia Polna 4 dalej', 'formalny dalej', 'Opole dalej', 'dzisiaj dalej',
+    'Anna Lis nowa linia Rynek 1 dalej', 'pomiń', 'pomiń',
+    'zmień adres ' + second + ' na Leśna 5 nowa linia Toruń',
+    'popraw imię i nazwisko ' + first + ' na Ewa Kowalska',
+    'popraw adres świadka na Obca 9', 'utwórz z szablonu']);
+  await vi.waitFor(() => expect(document.querySelector('.wiz')).toBeNull());
+  const host = document.createElement('div');
+  host.innerHTML = editor.getHTML();
+  const rows = host.querySelector('table')!.rows;
+  expect(Array.from(rows[1].cells, cell => cell.textContent)).toEqual(['Ewa Kowalska','Jan Nowak']);
+  expect(rows[2].cells[0].textContent).toBe('Rynek 1');
+  expect(rows[2].cells[1].innerHTML).toContain('Leśna 5<br>Toruń');
+});
+
+it('odczytuje szkic i brakujące pola bez dopisywania poleceń do podpisu', async () => {
+  const spoken: string[] = [];
+  vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} });
+  vi.stubGlobal('speechSynthesis', {
+    cancel() {}, getVoices: () => [],
+    speak(u: SpeechSynthesisUtterance) { spoken.push(u.text); u.onend?.call(u, {} as SpeechSynthesisEvent); },
+  });
+  start(['list dalej','pomiń','swobodny dalej','pomiń','dzisiaj dalej','Anna dalej',
+    'Pozdrawiam dalej','pomiń','utwórz z szablonu i wypełnij pola',
+    'Gdańsk dalej','Marek','odczytaj odpowiedź','odczytaj puste pola','Kowal dalej',
+    'odczytaj puste pola','wstaw pola']);
+  await vi.waitFor(() => expect(editor.getText()).toContain('Marek Kowal'));
+  expect(spoken).toContain('Marek');
+  expect(spoken.some(t => t.includes('Pole 2.') && t.includes('Puste.'))).toBe(true);
+  expect(spoken.some(t => t.includes('Pole 1.') && t.includes('Gdańsk'))).toBe(false);
+  expect(spoken).toContain('Wszystkie pola są wypełnione.');
+  expect(editor.getText()).not.toContain('odczytaj');
+});
+
+it('rozpoznaje terminy względne także przy zmianie roku', () => {
+  const now = new Date(2026,11,30);
+  expect(parseSpokenDate('za trzy dni',now)).toBe('2027-01-02');
+  expect(parseSpokenDate('za tydzień',now)).toBe('2027-01-06');
+  expect(parseSpokenDate('dwa tygodnie temu',now)).toBe('2026-12-16');
+  expect(parseSpokenDate('za 14 dni',now)).toBe('2027-01-13');
+  expect(parseSpokenDate('za dni',now)).toBeNull();
+  expect(parseSpokenDate('za kilka tygodni',now)).toBeNull();
+});
+
+it('wraca do pierwszego pustego pola i rozumie liczebniki porządkowe', async () => {
+  const words = ['list dalej','pomiń','swobodny dalej','pomiń','dzisiaj dalej','Anna dalej',
+    'Pozdrawiam dalej','pomiń','utwórz z szablonu i wypełnij pola',
+    'pomiń','Jan dalej','zmień drugie pole na Marek Lis','uzupełnij puste pole',
+    'Łódź dalej','uzupełnij puste pole','wstaw pola'];
+  start(words);
+  await vi.waitFor(() => expect(editor.getText()).toContain('Marek Lis'));
+  expect(editor.getText()).toContain('Łódź');
+  expect(editor.getText()).not.toContain('Jan');
+  expect(words).toHaveLength(0);
+});
+
+it('rozpoznaje termin w dzień tygodnia i pełne miesiące z końcem lutego', () => {
+  const d = new Date(2028,0,31);
+  expect(parseSpokenDate('we wtorek',d)).toBe('2028-02-01');
+  expect(parseSpokenDate('w środę',d)).toBe('2028-02-02');
+  expect(parseSpokenDate('za miesiąc',d)).toBe('2028-02-29');
+  expect(parseSpokenDate('dwa miesiące temu',d)).toBe('2027-11-30');
+});
+it('usuwa dane w podsumowaniu i wstawia dodatkową interpunkcję', async () => {
+  start(['list dalej','Jan dalej','swobodny dalej','Kraków dalej','dzisiaj dalej','Anna dalej',
+    'Plan średnik termin myślnik jutro wielokropek dalej','pomiń','wyczyść miejscowość','utwórz z szablonu']);
+  await vi.waitFor(() => expect(editor.getText()).toContain('Plan; termin — jutro…'));
+  expect(editor.getText()).not.toContain('Kraków');
+});
+it('cofa głosową zmianę wartości w formularzu', async () => {
+  start(['list dalej','Jan dalej','swobodny dalej','Kraków dalej','dzisiaj dalej','Anna dalej',
+    'Test dalej','pomiń','utwórz z szablonu i wypełnij pola','Adam dalej','zmień pole 1 na Marek','cofnij zmianę','wstaw pola']);
+  await vi.waitFor(() => expect(editor.getText()).toContain('Adam'));
+  expect(editor.getText()).not.toContain('Marek');
+});
+
+it('zaczyna odpowiedź od nowa i uzupełnia treść oraz listę załączników w podsumowaniu', async () => {
+  const words = ['list dalej','Jan dalej','swobodny dalej','Kraków dalej','dzisiaj dalej','Anna dalej',
+    'Błędny fragment','drugi fragment','wyczyść odpowiedź','Spotkanie dalej','Plan dalej',
+    'dopisz do treści jutro rano','dodaj załącznik Raport','dodaj załącznik Mapa','usuń ostatni załącznik','zatrzymaj'];
+  start(words);
+  await vi.waitFor(() => expect(words).toHaveLength(0));
+  expect(document.querySelector<HTMLTextAreaElement>('#w-topic')!.value).toBe('Spotkanie jutro rano');
+  expect(document.querySelector<HTMLInputElement>('#w-att')!.value).toBe('Plan, Raport');
+});
+
+it.each([
+  ['zamień strony umowy', 'Jan Nowak\nPolna 4\nToruń', 'Anna Lis; Rynek 1'],
+  ['wyczyść adres kupującego', 'Anna Lis\nRynek 1', 'Jan Nowak'],
+  ['wyczyść dane sprzedającego', '', 'Jan Nowak; Polna 4; Toruń'],
+  ['skopiuj adres do sprzedającego', 'Anna Lis\nPolna 4\nToruń', 'Jan Nowak; Polna 4; Toruń'],
+])('podsumowanie umowy: %s', async (command, from, to) => {
+  const words = ['umowa sprzedaży auta dalej','Jan Nowak nowa linia Polna 4 nowa linia Toruń dalej',
+    'formalny dalej','Opole dalej','dzisiaj dalej','Anna Lis nowa linia Rynek 1 dalej','pomiń','pomiń',command,'zatrzymaj'];
+  start(words);
+  await vi.waitFor(() => expect(words).toHaveLength(0));
+  expect(document.querySelector<HTMLTextAreaElement>('#w-from')!.value).toBe(from);
+  expect(document.querySelector<HTMLInputElement>('#w-to')!.value).toBe(to);
+});
+it('cofa dwie korekty umowy w odwrotnej kolejności', async () => {
+  const words = ['umowa najmu dalej','Jan dalej','formalny dalej','Opole dalej','dzisiaj dalej','Anna dalej',
+    'pomiń','pomiń','zamień strony umowy','wyczyść dane najemcy','cofnij zmianę','cofnij zmianę','zatrzymaj'];
+  start(words);
+  await vi.waitFor(() => expect(words).toHaveLength(0));
+  expect(document.querySelector<HTMLTextAreaElement>('#w-from')!.value).toBe('Anna');
+  expect(document.querySelector<HTMLInputElement>('#w-to')!.value).toBe('Jan');
+});
+
+it('odczytuje na życzenie jedną stronę i pole bez ponownego czytania całej umowy', async () => {
+  const spoken: string[] = [];
+  vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} });
+  vi.stubGlobal('speechSynthesis', {
+    cancel() {}, getVoices: () => [],
+    speak(u: SpeechSynthesisUtterance) { spoken.push(u.text); u.onend?.call(u, {} as SpeechSynthesisEvent); },
+  });
+  const words = ['umowa najmu dalej','Jan dalej','formalny dalej','Opole dalej','dzisiaj dalej','Anna dalej',
+    'pomiń','pomiń','odczytaj dane najemcy','odczytaj miejscowość','zatrzymaj'];
+  start(words);
+  await vi.waitFor(() => expect(words).toHaveLength(0));
+  expect(spoken).toContain('Najemca. Jan');
+  expect(spoken).toContain('Opole');
+  expect(spoken.slice(spoken.indexOf('Najemca. Jan')).join(' ')).not.toContain('Anna');
+});
+
+it('uzupełnia najem po nazwach pól, rozróżnia strony i nie zgaduje kwoty',async()=>{
+  const words=['umowa najmu dalej','Jan Nowak dalej','formalny dalej','Opole dalej','dzisiaj dalej',
+    'Anna Lis dalej','pomiń','pomiń','utwórz z szablonu i wypełnij pola',
+    'zmień pole powierzchnia na pięćdziesiąt przecinek zero pięć metrów kwadratowych',
+    'zmień pole dzień na dwudziestego piątego',
+    'zmień pole najemca PESEL na zero zero jeden 234 567 89',
+    'zmień pole kwota na 999','zatrzymaj'];
+  start(words);
+  await vi.waitFor(()=>expect(words).toHaveLength(0));
+  const fields=Array.from(document.querySelectorAll<HTMLInputElement>('.fillfields input'));
+  const read=(name:string)=>fields.find(f=>f.dataset.prompt===name)?.value;
+  expect(read('m²')).toBe('50,05');
+  expect(read('dzień')).toBe('25');
+  expect(read('Najemca — PESEL')).toBe('00123456789');
+  expect(read('Wynajmujący — PESEL')).toBe('');
+  expect(fields.filter(f=>f.placeholder==='kwota').map(f=>f.value)).toEqual(['','']);
+});
+
+it('odrzuca zanegowaną dzisiejszą datę i przyjmuje poprawioną datę urzędową', async () => {
+  start(['list dalej', 'Jan dalej', 'formalny dalej', 'Warszawa dalej',
+    'nie dzisiaj dalej', 'z dnia 5 kwietnia 2029 roku dalej', 'Anna dalej',
+    'Potwierdzam odbiór dalej', 'dalej', 'utwórz z szablonu']);
+  await vi.waitFor(() => expect(document.querySelector('.wiz')).toBeNull());
+  expect(editor.getText()).toContain('5 kwietnia 2029');
+  expect(editor.getText()).toContain('Potwierdzam odbiór');
+});

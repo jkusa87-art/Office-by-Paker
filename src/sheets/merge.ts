@@ -1,43 +1,73 @@
-import { Sheet, getCell, newSheet, setCell, usedRange } from './model';
+import { Cell, Sheet, getCell, newSheet, setCell, usedRange } from './model';
 
 export interface MergePart { name: string; sheet: Sheet }
 
-const txt = (sh: Sheet, r: number, c: number) => { const x = getCell(sh, r, c); return x?.f ? `=${x.f}` : x?.v === undefined ? '' : String(x.v); };
+const headerKey = (text: string) => text.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+const hasData = (cell: Cell) => cell.f !== undefined || (cell.v !== undefined && cell.v !== '') || !!cell.note;
 
-/**
- * Skleja arkusze jeden pod drugim. Nagłówek (pierwszy wiersz) bierzemy z pierwszego pliku;
- * w kolejnych plikach kolumny dopasowujemy po nazwie nagłówka (brakujące dopisujemy na końcu).
- * Pierwsza kolumna „Plik" mówi, skąd pochodzi wiersz.
- */
+/** Append sparse rows in source order. The nth occurrence of a heading matches
+ * the nth occurrence in each file, even when other columns have moved. */
 export function mergeSheets(parts: MergePart[], name = 'Scalone'): Sheet {
   const out = newSheet(name);
-  const headers: string[] = ['Plik'];
-  const colOf = new Map<string, number>();
-  const rows: string[][] = [];
-  for (const p of parts) {
-    const u = usedRange(p.sheet);
-    if (!u.rows || !u.cols) continue;
-    const map: number[] = [];
-    for (let c = 0; c < u.cols; c++) {
-      let h = txt(p.sheet, 0, c).trim() || `Kolumna ${c + 1}`;
-      const k = h.toLowerCase();
-      if (!colOf.has(k)) { colOf.set(k, headers.length); headers.push(h); }
-      map.push(colOf.get(k)!);
-      h = '';
+  const columns = new Map<string, number>();
+  const labels = new Set(['plik']);
+  const suffix = new Map<string, number>();
+  setCell(out, 0, 0, { v: 'Plik', s: { b: true } });
+  let targetRow = 0;
+  for (const { name: source, sheet } of parts) {
+    const { cols } = usedRange(sheet);
+    if (!cols) continue;
+    if (cols >= 16384) throw new Error('Brak miejsca na kolumnę z nazwą pliku.');
+    const occurrences = new Map<string, number>();
+    const mapping: number[] = [];
+    for (let c = 0; c < cols; c++) {
+      const header = getCell(sheet, 0, c);
+      const text = (header?.f ? '=' + header.f : String(header?.v ?? '')).trim();
+      const label = text || 'Kolumna ' + (c + 1);
+      const key = headerKey(label);
+      const occurrence = (occurrences.get(key) ?? 0) + 1;
+      if (text) occurrences.set(key, occurrence);
+      // A generated heading must not overwrite an actual column named "Kolumna 2".
+      const id = text ? occurrence + ':' + key : 'blank:' + c;
+      let target = columns.get(id);
+      if (target === undefined) {
+        target = columns.size + 1;
+        if (target >= 16384) throw new Error('Scalony arkusz przekracza limit 16 384 kolumn.');
+        columns.set(id, target);
+        let unique = label;
+        let next = suffix.get(key) ?? 2;
+        while (labels.has(headerKey(unique))) unique = label + ' (' + next++ + ')';
+        suffix.set(key, next);
+        labels.add(headerKey(unique));
+        setCell(out, 0, target, { v: unique, s: { ...header?.s, b: true }, note: header?.note });
+      }
+      mapping[c] = target;
+      const width = sheet.colW[c];
+      if (width) out.colW[target] = Math.max(out.colW[target] ?? 0, width);
     }
-    for (let r = 1; r < u.rows; r++) {
-      const row: string[] = [p.name];
-      let any = false;
-      for (let c = 0; c < u.cols; c++) { const v = txt(p.sheet, r, c); if (v !== '') any = true; row[map[c]] = v; }
-      if (any) rows.push(row);
+
+    const rows = new Map<number, [number, Cell][]>();
+    for (const [address, cell] of Object.entries(sheet.cells)) {
+      const [r, c] = address.split(',').map(Number);
+      if (!r) continue;
+      let row = rows.get(r);
+      if (!row) rows.set(r, row = []);
+      row.push([mapping[c], cell]);
+    }
+    for (const r of [...rows.keys()].sort((a, b) => a - b)) {
+      const cells = rows.get(r)!;
+      if (!cells.some(([, cell]) => hasData(cell))) continue;
+      if (++targetRow >= 1048576) throw new Error('Scalony arkusz przekracza limit 1 048 576 wierszy.');
+      setCell(out, targetRow, 0, { v: source });
+      if (sheet.rowH?.[r]) (out.rowH ??= {})[targetRow] = sheet.rowH[r];
+      for (const [c, cell] of cells) {
+        // Keep formulas literal: references would point at unrelated cells after reordering.
+        const copy: Cell = { ...cell };
+        if (cell.s) copy.s = { ...cell.s };
+        if (cell.f !== undefined) { copy.v = '=' + cell.f; delete copy.f; }
+        setCell(out, targetRow, c, copy);
+      }
     }
   }
-  const put = (r: number, c: number, v: string) => {
-    if (v === '') return;
-    const n = Number(v.replace(',', '.'));
-    setCell(out, r, c, v.startsWith('=') ? { v } : v.trim() !== '' && Number.isFinite(n) && !/^0\d/.test(v) ? { v: n } : { v });
-  };
-  headers.forEach((h, c) => setCell(out, 0, c, { v: h, s: { b: true } } as never));
-  rows.forEach((row, i) => { for (let c = 0; c < headers.length; c++) put(i + 1, c, row[c] ?? ''); });
   return out;
 }

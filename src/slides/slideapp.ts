@@ -1,5 +1,5 @@
 import { slidePrintSize } from './printSize';
-import { documentGuard } from '../navigation';
+import { documentGuard, draftQueue } from '../navigation';
 // Edytor Prezentacje: miniatury, scena 960x540, obiekty (tekst, kształty, obrazy), pokaz slajdów.
 import { mountMobile, isPhone } from '../mobile';
 import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
@@ -13,7 +13,7 @@ import { mountAiPanel } from '../ai/panel';
 import { extractSlides } from '../ai/core';
 import { openSlideWizard, type DeckSpec } from './wizard';
 import { createVoice } from '../voicecmd';
-import { dialog, download, readAsDataUrl, toast, isCapturing } from '../ui';
+import { dialog, download, readAsDataUrl, toast } from '../ui';
 import { printJob, type PrintJob } from '../printing';
 import { mountShare } from '../share';
 
@@ -208,7 +208,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       <button class="btn" id="new">Nowa</button>
       <button class="btn" id="open">Otwórz…</button>
       <button class="btn" id="presenter" title="Widok prowadzącego: bieżący i następny slajd, notatki, zegar">🎤 Prowadzący</button>
-      <button class="btn" id="play" title="Pokaz slajdów (F5)">▶ Pokaz</button>
+      <button class="btn" id="play" title="Pokaz od bieżącego slajdu (Shift+F5)">▶ Pokaz</button>
       <div class="dd">
         <button class="btn primary" id="save" style="background:${ACCENT};border-color:${ACCENT}">Zapisz jako ▾</button>
         <div class="dd-menu" id="savemenu">
@@ -258,7 +258,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
 
   let deck: Deck = newDeck();
   let baseline = '';
-  const state = () => JSON.stringify({ deck, title: title.value });
+  let lastFmt: 'pptx' | 'odp' = 'pptx';
+  const state = () => JSON.stringify({ deck, title: title.value, fmt: lastFmt });
   let cur = 0;
   let sel: string | null = null;
   let multi = new Set<string>(); // zaznaczenie wielu obiektów (Shift+klik, grupy)
@@ -277,22 +278,44 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   let syncMetaFn: () => void = () => {};
   const selEl = () => slide().els.find((e) => e.id === sel) ?? null;
 
-  const draftSave = () => {
-    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ deck, title: title.value })); $('saved').textContent = 'Zapisano roboczo'; } catch { $('saved').textContent = 'Za duży na szkic roboczy'; }
-  };
-  let t: number | undefined;
+  function liveEdit(id: string, el: El): Partial<El> | undefined {
+    const node = Array.from(stage.querySelectorAll<HTMLElement>('[data-id]')).find(item => item.dataset.id === id);
+    if (!node) return;
+    if (el.type === 'table') {
+      const rows = Array.from(node.querySelectorAll<HTMLTableRowElement>('table.editing tr'));
+      if (rows.length) return { cells: rows.map(row => Array.from(row.cells, td => (td.innerText ?? td.textContent ?? '').replace(/\n+$/, ''))) };
+    } else {
+      const text = node.querySelector<HTMLElement>('.txt.editing');
+      if (text) return { paras: htmlToParas(text) };
+    }
+  }
+  function draftState() {
+    const current = editing && slide().els.find(el => el.id === editing);
+    const patch = current && liveEdit(current.id, current);
+    const saved = {deck, title:title.value, fmt:lastFmt, cur, masterMode};
+    return patch ? JSON.stringify(saved, (_, value) => value === current ? {...current, ...patch} : value) : JSON.stringify(saved);
+  }
+  const drafts = draftQueue(() => {
+    localStorage.setItem(DRAFT_KEY, draftState());
+    $('saved').textContent = 'Zapisano roboczo';
+  }, 600, () => {
+    $('saved').textContent = 'Błąd zapisu szkicu';
+    toast(root, 'Nie udało się zapisać szkicu. Zapisz plik ręcznie.');
+  });
+  stage.addEventListener('input', () => { if (editing) drafts.schedule(); });
+  const draftSave = () => { drafts.schedule(); drafts.flush(); };
   /** Zatwierdza zmianę do historii; wywołuj po każdej zmianie modelu. */
   function commit(before: string) {
     if (before === snap()) return;
     undo.push(before); if (undo.length > 100) undo.shift();
     redo.length = 0;
-    clearTimeout(t); t = window.setTimeout(draftSave, 600);
+    drafts.schedule();
   }
   const act = (fn: () => void) => { finishEdit(); const b = snap(); fn(); commit(b); render(); };
 
   function restore(s: string) {
     const o = JSON.parse(s); deck.slides = o.slides; deck.master = o.master; cur = Math.min(o.cur, deck.slides.length - 1); sel = null; multi.clear(); editing = null; render();
-    clearTimeout(t); t = window.setTimeout(draftSave, 600);
+    drafts.schedule();
   }
   function doUndo() { finishEdit(); const p = undo.pop(); if (p === undefined) return; redo.push(snap()); restore(p); }
   function doRedo() { finishEdit(); const p = redo.pop(); if (p === undefined) return; undo.push(snap()); restore(p); }
@@ -420,21 +443,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   function finishEdit() {
     if (!editing) return;
     const id = editing; editing = null;
-    const d = stage.querySelector<HTMLElement>(`[data-id="${id}"] .editing`);
-    const el = slide().els.find((e) => e.id === id);
-    if (el?.type === 'table') {
-      const b = snap();
-      const rows = Array.from(stage.querySelectorAll<HTMLElement>(`[data-id="${id}"] tr`));
-      el.cells = rows.map((tr) => Array.from(tr.querySelectorAll('td')).map((td) => td.innerText.replace(/\n+$/, '')));
-      const real = Array.from(stage.querySelectorAll<HTMLElement>(`[data-id="${id}"] tr`)).reduce((a, tr) => a + tr.getBoundingClientRect().height, 0);
-      commit(b); renderStage(); renderThumbs();
-      void real;
-      return;
-    }
-    if (d && el) {
-      const b = snap();
-      el.paras = htmlToParas(d);
-      commit(b);
+    const el = slide().els.find(e => e.id === id);
+    const patch = el && liveEdit(id, el);
+    if (el && patch) {
+      const before = snap();
+      Object.assign(el, patch);
+      commit(before);
     }
     renderStage(); renderThumbs();
   }
@@ -706,7 +720,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     else if (mod && e.key.toLowerCase() === 'v') { if (clip) { const c = clone(clip); c.id = newId(); c.x += 20; c.y += 20; act(() => { slide().els.push(c); sel = c.id; }); clip = clone(c); } }
     else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); delEl(); }
     else if (e.key === 'Enter' && sel) { e.preventDefault(); startEdit(sel); }
-    else if (e.key === 'F5') { e.preventDefault(); play(); }
+    else if (mod && e.key.toLowerCase() === 'm') { e.preventDefault(); newSlide('content')(); }
+    else if (e.key === 'F5') { e.preventDefault(); play(e.shiftKey ? cur : 0); }
     else if (sel && e.key.startsWith('Arrow')) {
       e.preventDefault();
       const st = e.shiftKey ? 10 : 1, before = snap();
@@ -762,7 +777,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const inMaster = { disabled: () => masterMode };
   let notesBefore = '';
   notesEl.addEventListener('focus', () => { notesBefore = snap(); });
-  notesEl.addEventListener('input', () => { slide().notes = notesEl.value || undefined; clearTimeout(t); t = window.setTimeout(draftSave, 600); });
+  notesEl.addEventListener('input', () => { slide().notes = notesEl.value || undefined; drafts.schedule(); });
   notesEl.addEventListener('blur', () => { if (notesBefore) commit(notesBefore); notesBefore = ''; });
   notesEl.addEventListener('keydown', (e) => e.stopPropagation());
   transEl.addEventListener('change', () => { const v = (transEl.value || undefined) as Slide['transition']; act(() => { slide().transition = v; }); });
@@ -797,8 +812,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         if (animate && k === step - 1 && e.anim !== 'appear') { d.classList.add('an-' + e.anim); }
       });
     };
-    const draw = (fromPrev = false) => {
-      step = fromPrev ? animEls().length : 0;
+    const draw = (fromPrev = false, resizing = false) => {
+      if (!resizing) step = fromPrev ? animEls().length : 0;
       if (presenter && mainEl) {
         const k = Math.min(mainEl.clientWidth / deck.w, mainEl.clientHeight / deck.h) * 0.96;
         box.style.transform = `translate(-50%,-50%) scale(${k})`;
@@ -814,7 +829,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       paintSlide(box, deck, deck.slides[i]);
       const tr = deck.slides[i].transition;
       box.classList.remove('tr-fade', 'tr-push', 'tr-zoom'); void box.offsetWidth;
-      if (tr && !first) box.classList.add('tr-' + tr);
+      if (tr && !first && !resizing) box.classList.add('tr-' + tr);
       first = false;
       applyAnim(false);
     };
@@ -827,18 +842,59 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (step > 0 && animEls().length) { step--; paintSlide(box, deck, deck.slides[i]); applyAnim(false); return; }
       if (i > 0) { i--; draw(true); }
     };
+    let digits = '', lastDigit = 0, blank = '';
+    const screen = (color: string) => {
+      blank = color;
+      const area = mainEl ?? show!;
+      area.style.backgroundColor = color;
+      box.style.visibility = color ? 'hidden' : '';
+    };
     const key = (e: KeyboardEvent) => {
       e.preventDefault(); e.stopPropagation();
-      if (e.key === 'Escape') close();
+      if (e.key === 'Escape') { close(); return; }
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      if (/^[bw]$/i.test(e.key)) {
+        const color = e.key.toLowerCase() === 'b' ? 'black' : 'white';
+        screen(blank === color ? '' : color); digits = ''; return;
+      }
+      if (blank) { screen(''); return; }
+      if (Date.now() - lastDigit > 4000) digits = '';
+      if (/^[0-9]$/.test(e.key)) {
+        digits = (digits + e.key).slice(-8); lastDigit = Date.now(); return;
+      }
+      if (digits && e.key === 'Enter') {
+        const target = Number(digits) - 1; digits = '';
+        if (deck.slides[target]) { i = target; draw(); }
+        return;
+      }
+      digits = '';
+      if (e.key === 'Home') { i = 0; draw(); }
       else if (['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Enter'].includes(e.key)) next();
       else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace'].includes(e.key)) prev();
-      else if (e.key === 'Home') { i = 0; draw(); } else if (e.key === 'End') { i = deck.slides.length - 1; draw(); }
+      else if (e.key === 'End') { i = deck.slides.length - 1; draw(); }
     };
     window.addEventListener('paker:leave', close, { once: true });
     document.addEventListener('keydown', key, true);
-    const resizeH = () => { const st = step; draw(); step = st; paintSlide(box, deck, deck.slides[i]); applyAnim(false); };
+    const resizeH = () => draw(false, true);
     window.addEventListener('resize', resizeH);
-    show.addEventListener('click', (e) => { if (e.clientX < innerWidth / 4) prev(); else next(); });
+    const surface = mainEl ?? show;
+    let touch: Touch | undefined, suppressClick = 0;
+    surface.addEventListener('touchstart', e => { touch = e.touches.length === 1 ? e.touches[0] : undefined; }, {passive:true});
+    surface.addEventListener('touchcancel', () => { touch = undefined; });
+    surface.addEventListener('touchend', e => {
+      const start = touch, end = e.changedTouches[0]; touch = undefined;
+      if (!start || !end || e.touches.length) return;
+      const dx = end.clientX - start.clientX;
+      if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(end.clientY - start.clientY) * 1.5) return;
+      suppressClick = Date.now() + 400;
+      if (blank) screen(''); else if (dx < 0) next(); else prev();
+    });
+    surface.addEventListener('click', e => {
+      if (Date.now() < suppressClick) return;
+      if (blank) { screen(''); return; }
+      const rect = surface.getBoundingClientRect();
+      if (e.clientX < rect.left + rect.width / 4) prev(); else next();
+    });
     show.requestFullscreen?.().catch(() => 0);
     draw();
   }
@@ -847,15 +903,17 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
 
   // ---------- pliki ----------
   async function loadFile(f: File) {
+    finishEdit();
+    if (baseline && state() !== baseline && !confirm('Otworzyć inny plik i porzucić niezapisane zmiany?')) return;
     const ext = f.name.split('.').pop()?.toLowerCase();
     try {
       const buf = await readMaybeEncrypted(root, f);
       if (!buf) return;
       if (ext === 'pptm' || ext === 'potx' || ext === 'ppsx' || ext === 'ppsm') toast(root, ext === 'pptm' || ext === 'ppsm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym PPTX.' : 'Plik otwarty jako prezentacja.');
-      lastFmt = ext === 'odp' ? 'odp' : 'pptx';
       const d = ext === 'odp' ? await (await import('./odp')).importOdp(buf) : await (await import('./pptx')).importPptx(buf);
       if (!d.slides.length) d.slides.push(blankSlide());
       for (const sl of d.slides) for (const e of sl.els) if (e.type === 'chart' && e.ch && !e.img) { const png = await rasterizeChart(e); if (png) { const mid = 'm' + newId(); d.media[mid] = png; e.img = mid; } }
+      lastFmt = ext === 'odp' ? 'odp' : 'pptx';
       deck = d; cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0;
       title.value = f.name.replace(/\.[^.]+$/, '');
       render(); baseline = state(); draftSave(); void addRecent(f, 'prezentacje'); toast(root, `Otwarto: ${f.name}`);
@@ -879,21 +937,26 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       html: pages(false), css: 'size:A4 landscape; margin:8mm',
       pdfHtml: pages(true), pdfCss: `size:${(deck.w / 72).toFixed(3)}in ${(deck.h / 72).toFixed(3)}in; margin:0` };
   }
-  let lastFmt: 'pptx' | 'odp' = 'pptx';
-  async function save(fmt: 'pptx' | 'odp' | 'pdf') {
+
+  async function save(fmt: 'pptx' | 'odp' | 'pdf', deliver = download) {
     finishEdit();
-    const capturing = isCapturing();
+    const capturing = deliver !== download;
     const savingState = state();
-    if (fmt === 'pdf') { await printJob(slidesJob()); return; }
-    const name = (title.value.trim() || 'Prezentacja').replace(/[\\/:*?"<>|]/g, '_');
-    const data = fmt === 'odp' ? await (await import('./odp')).exportOdp(deck) : await (await import('./pptx')).exportPptx(deck);
-    if (!(await download(`${name}.${fmt}`, data as BlobPart, fmt === 'odp' ? 'application/vnd.oasis.opendocument.presentation' : 'application/vnd.openxmlformats-officedocument.presentationml.presentation'))) return;
-    if (capturing) return;
-    lastFmt = fmt;
-    if (state() === savingState) baseline = state();
-    toast(root, `Zapisano ${name}.${fmt}`);
+    try {
+      if (fmt === 'pdf') { await printJob(slidesJob()); return; }
+      const name = (title.value.trim() || 'Prezentacja').replace(/[\\/:*?"<>|]/g, '_');
+      const snapshot: Deck = JSON.parse(savingState).deck;
+      const data = fmt === 'odp' ? await (await import('./odp')).exportOdp(snapshot) : await (await import('./pptx')).exportPptx(snapshot);
+      if (!(await deliver(`${name}.${fmt}`, data as BlobPart, fmt === 'odp' ? 'application/vnd.oasis.opendocument.presentation' : 'application/vnd.openxmlformats-officedocument.presentationml.presentation'))) return;
+      if (capturing) return;
+      if (state() === savingState) { lastFmt = fmt; baseline = state(); draftSave(); }
+      toast(root, `Zapisano ${name}.${fmt}`);
+    } catch (error) {
+      if (capturing) throw error;
+      toast(root, 'Błąd zapisu lub drukowania: ' + (error as Error).message);
+    }
   }
-  mountShare(root, slidesJob);
+  mountShare(root, slidesJob, (fmt, deliver) => save(fmt as 'pptx' | 'odp', deliver));
   const menu = $('savemenu');
   mountSaveMenu($('save'), menu);
   menu.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.addEventListener('click', () => save(b.dataset.fmt as 'pptx' | 'odp' | 'pdf')));
@@ -980,10 +1043,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Przejście tego slajdu do wszystkich', press('trans-all')),
     ]],
     ['Pokaz', [
-      item('Rozpocznij od bieżącego slajdu', press('play'), 'F5'), item('Rozpocznij od początku', () => play(0)), item('Widok prowadzącego', press('presenter')),
+      item('Rozpocznij od bieżącego slajdu', press('play'), 'Shift+F5'), item('Rozpocznij od początku', () => play(0), 'F5'), item('Widok prowadzącego', press('presenter')),
     ]],
     ['Pomoc', [
-      item('Skróty klawiszowe', () => sheet(root, 'Skróty klawiszowe', shortcutsTable([['F5', 'Pokaz slajdów'], ['Ctrl+D', 'Duplikuj obiekt'], ['Del', 'Usuń obiekt'], ['Enter', 'Edytuj tekst'], ['Strzałki', 'Przesuń obiekt (z Shift szybciej)']]))),
+      item('Skróty klawiszowe', () => sheet(root, 'Skróty klawiszowe', shortcutsTable([['F5', 'Pokaz od początku'], ['Shift+F5', 'Pokaz od bieżącego slajdu'], ['Ctrl+M', 'Nowy slajd'], ['B / W', 'Czarny lub biały ekran'], ['Numer + Enter', 'Przejdź do slajdu'], ['Ctrl+D', 'Duplikuj obiekt'], ['Del', 'Usuń obiekt'], ['Enter', 'Edytuj tekst'], ['Strzałki', 'Przesuń obiekt (z Shift szybciej)']]))),
       item('Asystent AI…', press('ai')), item('Sprawdź nową wersję', openSite),
     ]],
   ]);
@@ -996,9 +1059,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   $('new').addEventListener('click', async () => {
     const r = await dialog(root, 'Nowa prezentacja? Niezapisane zmiany przepadną.', []);
     if (!r) return;
-    deck = newDeck(); cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0; title.value = 'Prezentacja bez nazwy'; render(); draftSave();
+    deck = newDeck(); cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0; title.value = 'Prezentacja bez nazwy'; lastFmt = 'pptx'; render(); baseline = state(); draftSave();
   });
-  title.addEventListener('input', () => { clearTimeout(t); t = window.setTimeout(draftSave, 600); });
+  title.addEventListener('input', () => { drafts.schedule(); });
 
   // ---------- start ----------
   baseline = state();
@@ -1006,7 +1069,15 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   else {
     try {
       const raw = localStorage.getItem(DRAFT_KEY);
-      if (raw) { const o = JSON.parse(raw); if (o.deck?.slides?.length) { deck = o.deck; title.value = o.title || title.value; } }
+      const o = raw && JSON.parse(raw);
+      if (Array.isArray(o?.deck?.slides) && o.deck.slides.length && o.deck.slides.every((s: Slide) => Array.isArray(s?.els))) {
+        deck = o.deck;
+        deck.media ??= {};
+        if (Number.isInteger(o.cur) && deck.slides[o.cur]) cur = o.cur;
+        masterMode = o.masterMode === true && Array.isArray(deck.master?.els);
+        lastFmt = o.fmt === 'odp' ? 'odp' : 'pptx';
+        if (typeof o.title === 'string') title.value = o.title;
+      }
     } catch { /* uszkodzony szkic */ }
     render();
   }
@@ -1039,8 +1110,20 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     hint: 'Polecenia: „następny slajd”, „poprzedni slajd”, „nowy slajd”, „tytuł …”, „punkt …”, „duplikuj slajd”, „usuń slajd”, „motyw …”, „pokaz”, „cofnij”, „koniec”.',
     command: (n, said) => {
       let m: RegExpExecArray | null;
+      if (show) {
+        const commands: Record<string,string> = { 'nastepny slajd':'ArrowRight', dalej:'ArrowRight', 'poprzedni slajd':'ArrowLeft', wstecz:'ArrowLeft', 'zakoncz pokaz':'Escape', 'czarny ekran':'b', 'bialy ekran':'w' };
+        if (Object.prototype.hasOwnProperty.call(commands,n)) document.dispatchEvent(new KeyboardEvent('keydown',{key:commands[n]}));
+        return true;
+      }
       if (/^(nastepny slajd|dalej|nastepny)$/.test(n)) { cur = Math.min(deck.slides.length - 1, cur + 1); sel = null; render(); return true; }
       if (/^(poprzedni slajd|wstecz|poprzedni)$/.test(n)) { cur = Math.max(0, cur - 1); sel = null; render(); return true; }
+      if ((m = /^(?:idz do |przejdz do )?slajd(?:u)? (?:numer )?(\d+)$/.exec(n))) {
+        const target = Number(m[1]) - 1;
+        if (!deck.slides[target]) toast(root, 'Nie ma slajdu o tym numerze.');
+        else { cur = target; sel = null; multi.clear(); render(); }
+        return true;
+      }
+      if (/^(pokaz od biezacego slajdu|pokaz od tego slajdu)$/.test(n)) { play(cur); return true; }
       if (/^(pierwszy slajd)$/.test(n)) { cur = 0; sel = null; render(); return true; }
       if (/^(ostatni slajd)$/.test(n)) { cur = deck.slides.length - 1; sel = null; render(); return true; }
       if (/^(nowy slajd|dodaj slajd)$/.test(n)) { act(() => { const ns = contentSlide(); ns.section = deck.slides[cur].section; deck.slides.splice(cur + 1, 0, ns); cur++; sel = null; }); return true; }
@@ -1091,11 +1174,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   (window as unknown as { __slides?: unknown }).__slides = { get deck() { return deck; }, get cur() { return cur; }, play, save };
   const beforeUnload = (e: BeforeUnloadEvent) => { if (editing || state() !== baseline) e.preventDefault(); };
   window.addEventListener('beforeunload', beforeUnload);
-  window.addEventListener('paker:leave', () => { clearTimeout(t); document.removeEventListener('keydown', onKey); window.removeEventListener('beforeunload', beforeUnload); }, { once: true });
+  window.addEventListener('paker:leave', () => { drafts.cancel(); document.removeEventListener('keydown', onKey); window.removeEventListener('beforeunload', beforeUnload); }, { once: true });
   return documentGuard(root, {
     prepare: finishEdit,
     dirty: () => state() !== baseline,
-    saveDraft: () => { localStorage.setItem(DRAFT_KEY, state()); clearTimeout(t); },
-    discard: () => { localStorage.removeItem(DRAFT_KEY); clearTimeout(t); },
+    saveDraft: () => { localStorage.setItem(DRAFT_KEY, draftState()); drafts.cancel(); },
+    discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },
   });
 }

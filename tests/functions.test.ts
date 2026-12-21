@@ -163,3 +163,184 @@ it('lookup distinguishes an empty result from an invalid index', () => {
   expect(run('VLOOKUP("Apple",A1:B2,3,FALSE)',rows)).toBe('#ADR!');
   expect(run('HLOOKUP("Bread",A1:B2,0,FALSE)',rows)).toBe('#ARG!');
 });
+
+describe('calendar, array, statistical and conversion functions', () => {
+  it('counts business days and skips repeated holidays and weekends in either direction', () => {
+    const holidays = [[45292],[45292],[45298]];
+    expect(run('NETWORKDAYS(45292;45298;A1:A3)',holidays)).toBe(4);
+    expect(run('NETWORKDAYS(45298;45292;A1:A3)',holidays)).toBe(-4);
+    expect(run('WORKDAY(45289;1;A1:A3)',holidays)).toBe(45293);
+    expect(run('WORKDAY(45299;-5;A1:A3)',holidays)).toBe(45289);
+    expect(run('WORKDAY(45292;10;A1:A3)',holidays)).toBe(45306);
+  });
+  it('uses ISO weeks, custom week starts and date remainders', () => {
+    expect(run('ISOWEEKNUM(DATE(2021;1;1))')).toBe(53);
+    expect(run('ISOWEEKNUM(DATE(2024;12;30))')).toBe(1);
+    expect(run('WEEKDAY(DATE(2024;1;1);12)')).toBe(7);
+    expect(run('WEEKDAY(45292;11)')).toBe(1);
+    expect(run('WEEKDAY(45292;19)')).toBe('#LICZBA!');
+    expect(run('DATEDIF(DATE(2022;1;10);DATE(2024;3;9);"YM")')).toBe(1);
+    expect(run('DATEDIF(DATE(2022;1;10);DATE(2024;3;9);"YD")')).toBe(59);
+  });
+  it('calculates means and average absolute deviation', () => {
+    expect(run('GEOMEAN(2;8)')).toBeCloseTo(4);
+    expect(run('HARMEAN(2;6)')).toBeCloseTo(3);
+    expect(run('AVEDEV(1;3;5)')).toBeCloseTo(4/3);
+    expect(run('HARMEAN(0;1)')).toBe('#LICZBA!');
+    expect(run('GEOMEAN(-1;2)')).toBe('#LICZBA!');
+  });
+  it('converts bases and Unicode scalar values', () => {
+    expect(run('BASE(255;16;4)')).toBe('00FF');
+    expect(run('BASE(0;2;256)')).toBe('#LICZBA!');
+    expect(run('DECIMAL("ff";16)')).toBe(255);
+    expect(run('DECIMAL("102";2)')).toBe('#LICZBA!');
+    expect(run('UNICODE("Ł")')).toBe(321);
+    expect(run('UNICHAR(321)')).toBe('Ł');
+    expect(run('UNICODE("🐈")')).toBe(128008);
+    expect(run('UNICHAR(128008)')).toBe('🐈');
+    expect(run('UNICHAR(55296)')).toBe('#ARG!');
+  });
+  it('transposes and sorts columns, selects singletons and validates filters', () => {
+    const a = [[3,1,3],[9,4,9]];
+    expect(run('INDEX(TRANSPOSE(A1:C2);2;2)',a)).toBe(4);
+    expect(run('INDEX(SORT(A1:C2;1;1;TRUE());2;1)',a)).toBe(4);
+    expect(run('INDEX(UNIQUE(A1:C2;1;1);2;1)',a)).toBe(4);
+    expect(run('FILTER(A1:C2;A1:B1)',a)).toBe('#ARG!');
+    expect(run('INDEX(FILTER(A1:C2;A1:C1>1);2;2)',a)).toBe(9);
+    expect(run('SORT(A1:C2;4)',a)).toBe('#ARG!');
+  });
+});
+
+it('retains conversion formulas and quoted text after XLSX export and import', async () => {
+  const {exportXlsx,importXlsx} = await import('../src/sheets/xlsx');
+  const {wb,sh} = sheetWith([]);
+  sh.cells['0,0'] = {f:'BASE(255,16,4)'};
+  sh.cells['1,0'] = {f:'"UNICODE("'};
+  const back = await importXlsx(await exportXlsx(wb));
+  const ev = new Evaluator(back);
+  expect(ev.value(0,0,0)).toBe('00FF');
+  expect(ev.value(0,1,0)).toBe('UNICODE(');
+});
+
+it('obliczenia techniczne i finansowe', () => {
+  for (const [formula, value] of Object.entries({
+    'SINH(1)': 1.17520119, 'COSH(1)': 1.54308063, 'TANH(1)': 0.76159416,
+    'ASINH(SINH(2))': 2, 'ACOSH(COSH(2))': 2, 'ATANH(TANH(2))': 2,
+    'COT(PI()/4)': 1, 'SEC(PI()/3)': 2, 'CSC(PI()/6)': 2,
+    'ACOT(-1)': 3*Math.PI/4, 'SQRTPI(PI())': Math.PI,
+    'DELTA(2,2)': 1, 'GESTEP(-1)': 0, 'SLN(600,100,5)': 100,
+    'SYD(700,100,3,2)': 200, 'EFFECT(0.1,2)': 0.1025, 'NOMINAL(0.1025,2)': 0.1
+  })) expect(run(formula), formula).toBeCloseTo(value, 6);
+  for (const f of ['ACOSH(0)','ATANH(1)','SQRTPI(-1)','SYD(5,1,2,3)','NOMINAL(1,0)','EFFECT(-1,2)'])
+    expect(run(f), f).toBe('#LICZBA!');
+  for (const f of ['COT(0)','CSC(0)','SLN(100,0,0)','DELTA(1/0)']) expect(run(f), f).toBe('#DZIEL/0!');
+  expect(run('ISERR(NA())')).toBe(false);
+  expect(run('ISERR(1/0)')).toBe(true);
+  expect(run('ISNONTEXT("123")')).toBe(false);
+  expect(run('ISNONTEXT(123)')).toBe(true);
+});
+
+const textCases: [string,string][] = [
+  ['SUBSTITUTE("aaaa","aa","X",2)','aaX'],
+  ['TRIM("  Ala  ma  kota  ")','Ala ma  kota'],
+  ['PROPER("2małe-pSY")','2Małe-Psy'],
+  ['RIGHT("abcd",0.5)',''],
+  ['REPLACE("abcdef",2.9,1.9,"X")','aXcdef'],
+  ['TEXTJOIN("-",TRUE,"a","","b")','a-b'],
+  ['CONCAT("A","B")','AB'],
+];
+it('przelicza formuły tekstowe po zapisie i odczycie ODS',async()=>{
+  const {exportOds,importOds}=await import('../src/sheets/ods');
+  const wb=newWorkbook();
+  textCases.forEach(([f],i)=>{wb.sheets[0].cells[key(i,0)]={f};});
+  const {excelToOdf}=await import('../src/sheets/ods');
+  expect(excelToOdf('TEXTJOIN("-",TRUE,"a","b")')).toContain('COM.MICROSOFT.TEXTJOIN(');
+  expect(excelToOdf('CONCAT("A","B")')).toContain('COM.MICROSOFT.CONCAT(');
+  const data=await exportOds(wb);
+  const back=await importOds(data);
+  const ev=new Evaluator(back);
+  textCases.forEach(([f,expected],i)=>{
+    expect(run(f),f).toBe(expected);
+    expect(back.sheets[0].cells[key(i,0)].f).toBeTruthy();
+    expect(ev.value(0,i,0),f).toBe(expected);
+  });
+});
+it('propaguje błędy zamiast wstawiać kod błędu do wyniku tekstowego',()=>{
+  for(const f of ['LEN(NA())','UPPER(NA())','LEFT(NA(),2)','EXACT(NA(),"")','CONCAT("a",NA())',
+    'TEXTJOIN("-",TRUE,"a",NA())','SUBSTITUTE("abc","a",NA())','REPLACE("abc",1,2,NA())','SEARCH("a",NA())'])
+    expect(run('IFERROR('+f+',"brak")'),f).toBe('brak');
+});
+it('odrzuca niepoprawne pozycje i zbyt duże wyniki tekstowe',()=>{
+  for(const f of ['LEFT("abc",-1)','MID("abc",0,2)','RIGHT("abc",-2)','FIND("a","abc",0)',
+    'SEARCH("","abc",6)','SUBSTITUTE("abc","a","b",0)','REPLACE("abc",0,1,"b")',
+    'REPLACE("abc",1,-1,"b")','CONCAT(REPT("a",32767),"b")','TEXTJOIN("-",TRUE,REPT("a",32766),"b")',
+    'SUBSTITUTE(REPT("a",20000),"a","zz")']) expect(run(f),f).toBe('#ARG!');
+});
+
+const series=[[1,3],[2,5],[3,7],[4,9],[5,11]];
+const metrics:Record<string,number>={
+ 'DEVSQ(A1:A5)':10,'SKEW(A1:A5)':0,'KURT(A1:A5)':-1.2,
+ 'TRIMMEAN(A1:A5,0.4)':3,'STANDARDIZE(8,5,2)':1.5,
+ 'FISHER(0.5)':0.549306144334,'FISHERINV(0.5)':0.46211715726,
+ 'PHI(0)':0.398942280401,'GAUSS(1)':0.341344746069,
+ 'RSQ(B1:B5,A1:A5)':1,'COVAR(B1:B5,A1:A5)':4,'STEYX(B1:B5,A1:A5)':0,
+ 'FORECAST(7,B1:B5,A1:A5)':15,'SUMX2MY2(B1:B5,A1:A5)':230,
+ 'SUMX2PY2(B1:B5,A1:A5)':340,'SUMXMY2(B1:B5,A1:A5)':90,
+};
+it('statystyki i prognozy po zapisie ODS',async()=>{
+ const {exportOds,importOds}=await import('../src/sheets/ods');
+ const {wb,sh}=sheetWith(series);
+ Object.keys(metrics).forEach((f,i)=>{sh.cells[key(i,2)]={f};});
+ const bytes=await exportOds(wb);
+ const ev=new Evaluator(await importOds(bytes));
+ Object.entries(metrics).forEach(([f,v],i)=>{
+   expect(run(f,series),f).toBeCloseTo(v,9);
+   expect(ev.value(0,i,2),f).toBeCloseTo(v,9);
+ });
+ expect(run('TRIMMEAN(A1:A5,0.4)',[[1],[2],[3],[4],[100]])).toBe(3);
+ expect(run('CORREL(A1:A5,B1:B4)',series)).toBe('#N/D!');
+ expect(run('STEYX(A1:A2,B1:B2)',series)).toBe('#DZIEL/0!');
+ expect(run('STANDARDIZE(1,2,0)')).toBe('#LICZBA!');
+ expect(run('SKEW(1,1,1)')).toBe('#DZIEL/0!');
+ expect(run('RSQ(A1:A3,B1:B3)',[[1,2],[2,3],[3,2]])).toBeCloseTo(0);
+});
+
+it('raty, amortyzacja i przepływy po zapisie arkusza',async()=>{
+ const data=[[0.1,-1000],[0.05,100],[0,200],[null,900]];
+ const expected:Record<string,number>={
+  "FVSCHEDULE(1000,A1:A3)": 1155,
+  "MIRR(B1:B4,0.1,0.12)": 0.07705645653067994,
+  "RRI(2,100,121)": 0.1,
+  "PDURATION(0.1,100,121)": 2,
+  "ISPMT(0.1,1,4,1000)": -75,
+  "DDB(1000,100,5,2)": 240,
+  "NPER(0.1,0,-100,121)": 2,
+  "IPMT(0.01,2,12,1000)": -9.211512113216584,
+  "PPMT(0.01,1,12,1000)": -78.8487886783416,
+  "CUMIPMT(0.01,12,1000,1,12,0)": -66.18546414009916,
+  "CUMPRINC(0.01,12,1000,1,12,1)": -1000
+};
+ const {wb,sh}=sheetWith(data);
+ Object.keys(expected).forEach((f,i)=>{ sh.cells[key(i,2)]={f}; });
+ const {exportOds,importOds}=await import('../src/sheets/ods');
+ const {exportXlsx,importXlsx}=await import('../src/sheets/xlsx');
+ const bytes=await exportOds(wb);
+ const ods=new Evaluator(await importOds(bytes));
+ const xlsx=new Evaluator(await importXlsx(await exportXlsx(wb)));
+ Object.entries(expected).forEach(([f,value],i)=>{
+   expect(run(f,data),f).toBeCloseTo(value,8);
+   expect(ods.value(0,i,2),f).toBeCloseTo(value,8);
+   expect(xlsx.value(0,i,2),f).toBeCloseTo(value,8);
+ });
+ expect(run('IPMT(0.1,1,6,100,0,1)')).toBe(0);
+ expect(run('PPMT(0,2,10,100)')).toBe(-10);
+ expect(run('NPER(0,-10,100)')).toBe(10);
+ expect(run('DDB(100,90,5,1)')).toBe(10);
+ expect(run('MIRR(A1:A3,0.1,0.1)',data)).toBe('#DZIEL/0!');
+ for(const f of ['IPMT(0.05,0,5,100)','RRI(0,1,2)','PDURATION(0,1,2)','CUMPRINC(0.1,12,100,7,3,0)'])
+   expect(run(f)).toBe('#LICZBA!');
+ for(const due of [0,1]) {
+   const sum=[2,3,4,5].reduce((s,k)=>s+Number(run('IPMT(0.01,'+k+',12,1000,0,'+due+')')),0);
+   expect(run('CUMIPMT(0.01,12,1000,2,5,'+due+')')).toBeCloseTo(sum,8);
+ }
+});

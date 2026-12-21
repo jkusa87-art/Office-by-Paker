@@ -2,26 +2,45 @@
 import { Node } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
-import { parseCsv } from '../sheets/csv';
+import { parseCsv, parseSeparated } from '../sheets/csv';
 
 export interface MergeData { fields: string[]; rows: Record<string, string>[] }
 
 /** Pierwszy wiersz to nazwy pól; puste wiersze pomijamy. */
 export function tableToData(table: string[][]): MergeData {
-  const head = table[0] ?? [];
+  const first = table.findIndex(row => row.some(v => v.trim()));
+  const head = table[first] ?? [];
   const cols = head.map((h, i) => ({ name: h.trim(), i })).filter((c) => c.name);
-  const rows = table.slice(1).filter((r) => r.some((v) => v.trim()))
+  const used = new Set<string>();
+  const reserved = new Set(cols.map(c => c.name));
+  for (const c of cols) {
+    const base = c.name;
+    let suffix = 2;
+    while (used.has(c.name)) {
+      do { c.name = base + ' (' + suffix++ + ')'; } while (reserved.has(c.name));
+    }
+    used.add(c.name);
+  }
+  const rows = table.slice(first + 1).filter(r => cols.some(c => r[c.i]?.trim()))
     .map((r) => Object.fromEntries(cols.map((c) => [c.name, r[c.i] ?? ''])));
   return { fields: cols.map((c) => c.name), rows };
 }
 
 export async function readData(file: File): Promise<MergeData> {
   const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-  if (ext === 'csv' || ext === 'tsv' || ext === 'txt') return tableToData(parseCsv(await file.text()));
+  if (ext === 'csv' || ext === 'tsv' || ext === 'txt') {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const encoding = bytes[0] === 255 && bytes[1] === 254 ? 'utf-16le'
+      : bytes[0] === 254 && bytes[1] === 255 ? 'utf-16be' : 'utf-8';
+    let text: string;
+    try { text = new TextDecoder(encoding,{fatal:true}).decode(bytes); }
+    catch { text = new TextDecoder('windows-1250').decode(bytes); }
+    return tableToData(ext === 'tsv' ? parseSeparated(text,'\t') : parseCsv(text));
+  }
   const { exportCsv } = await import('../sheets/csv');
   const buf = await file.arrayBuffer();
   const wb = ext === 'ods' ? await (await import('../sheets/ods')).importOds(buf) : await (await import('../sheets/xlsx')).importXlsx(buf);
-  return tableToData(parseCsv(exportCsv(wb, 0, ';')));
+  return tableToData(parseSeparated(exportCsv(wb, 0, ';').replace(/^\uFEFF/,''),';'));
 }
 
 const previewKey = new PluginKey<Record<string, string> | null>('mergePreview');
@@ -54,7 +73,7 @@ export const MergeField = Node.create({
           if (!row) return null;
           const out: Decoration[] = [];
           state.doc.descendants((n, pos) => {
-            if (n.type.name === 'mergeField' && n.attrs.name in row) out.push(Decoration.node(pos, pos + n.nodeSize, {}, { value: row[n.attrs.name] }));
+            if (n.type.name === 'mergeField' && Object.prototype.hasOwnProperty.call(row,n.attrs.name)) out.push(Decoration.node(pos, pos + n.nodeSize, {}, { value: row[n.attrs.name] }));
           });
           return DecorationSet.create(state.doc, out);
         },
@@ -71,8 +90,14 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
     // w kopiach zakładki i komentarze by się dublowały
     const marks = n.marks?.filter((m) => first ? true : m.type !== 'bookmark' && m.type !== 'comment');
     if (n.type === 'mergeField') {
-      const v = row[n.attrs?.name] ?? '';
-      return v ? [{ type: 'text', text: v.replace(/\s*\r?\n\s*/g, ' '), marks }] : [];
+      const name = n.attrs?.name;
+      if (!Object.prototype.hasOwnProperty.call(row,name)) throw new Error('Brak kolumny: ' + name);
+      const parts: J[] = [];
+      row[name].split(/\r\n?|\n/).forEach((line,i) => {
+        if (i) parts.push({type:'hardBreak'});
+        if (line) parts.push({type:'text',text:line,marks});
+      });
+      return parts;
     }
     const out: J = { ...n };
     if (marks) out.marks = marks;
@@ -81,7 +106,8 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
   };
   const content: J[] = [];
   rows.forEach((row, i) => {
-    if (i) content.push({ type: 'pageBreak' });
+    if (i && content[content.length-1]?.type !== 'pageBreak' && doc.content?.[0]?.type !== 'pageBreak')
+      content.push({ type: 'pageBreak' });
     content.push(...(doc.content ?? []).flatMap((n) => fill(n, row, i === 0)));
   });
   return { type: 'doc', content };

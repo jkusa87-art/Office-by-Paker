@@ -5,6 +5,7 @@ import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import type { Node as PMNode } from '@tiptap/pm/model';
 
+const fieldOrdinals = 'pierwsze drugie trzecie czwarte piate szoste siodme osme dziewiate dziesiate jedenaste dwunaste trzynaste czternaste pietnaste szesnaste siedemnaste osiemnaste dziewietnaste dwudzieste'.split(' ');
 const digitWords = ['zero', 'jeden', 'dwa', 'trzy', 'cztery', 'piec', 'szesc', 'siedem', 'osiem', 'dziewiec'];
 function spokenDigits(text: string): string | null {
   if (!text || /[^\p{L}\d\s]/u.test(text)) return null;
@@ -42,6 +43,16 @@ function amountGroup(words: string[]): number | null {
 
 // Liczebniki dotyczą kwot, roczników i przebiegu. W numerach kont nie sumujemy grup cyfr.
 function amountDigits(text: string): string | null {
+  text = text.trim().replace(/\b(tys|mln)\.?(?=\s|$)/gi, (_, unit: string) => unit.toLowerCase() === 'tys' ? 'tysięcy' : 'milionów');
+  const half = /^(pol|poltora) (tysiaca|miliona)$/.exec(norm(text));
+  if (half && /^[\p{L}\s]+$/u.test(text)) return String((half[1] === 'pol' ? 5 : 15) * (half[2] === 'tysiaca' ? 100 : 100000));
+  // Shift decimal digits as text. Never round a fractional remainder.
+  const scaled = /^(\d+)[,.](\d+)\s*(tysi(?:ąc|ące|ęcy|ac|ace|ecy)|milion(?:y|ów|ow)?)$/i.exec(text);
+  if (scaled) {
+    const places = scaled[3].toLowerCase().startsWith('t') ? 3 : 6;
+    if (scaled[2].length > places) return null;
+    return (scaled[1] + scaled[2].padEnd(places, '0')).replace(/^0+(?=\d)/, '');
+  }
   const digits = spokenDigits(text);
   if (digits !== null) return digits;
   if (!/^[\p{L}\d\s]+$/u.test(text)) return null;
@@ -62,12 +73,28 @@ function amountDigits(text: string): string | null {
   return rest === null ? null : String(total + rest);
 }
 
+// Expand explicit repetitions only in identifiers, never in amounts or measurements.
+function identifierDigits(text: string) {
+  const expanded = text.replace(/(^|\s)(dwa|trzy|cztery|[234])\s+razy\s+(zero|jeden|dwa|trzy|cztery|pięć|piec|sześć|szesc|siedem|osiem|dziewięć|dziewiec|\d)(?=\s|$)/gi,
+    (match, space, count, digit) => {
+      const value = spokenDigits(digit);
+      return value ? space + value.repeat(Number(spokenDigits(count))) : match;
+    });
+  return spokenDigits(expanded);
+}
+
+const phoneLabel = /^(?:numer telefonu|telefon(?: komórkowy| kontaktowy)?|tel\.?)(?:\s*:\s*|\s+)/i;
+const mailLabel = /^(?:adres\s+)?(?:e[ -]?mail|mejl)(?:\s*:\s*|\s+)/i;
+
 /** Rozpoznaj tylko kompletny kontakt. Nie łącz dowolnych słów z sąsiednich pól. */
 function contactValue(text: string, phone: boolean, mail: boolean): string | null {
-  if (mail && (text.includes('@') || /\bmalpa\b/.test(norm(text)))) {
-    const symbols: Record<string, string> = { malpa: '@', kropka: '.', myslnik: '-', podkreslenie: '_', plus: '+' };
-    const address = text.replace(/(^|\s)(małpa|malpa|kropka|myślnik|myslnik|podkreślenie|podkreslenie|plus)(?=\s|$)/gi,
-      (_, _space, name: string) => symbols[norm(name)]).replace(/\s*([@._+-])\s*/g, '$1');
+  if (mail && (text.includes('@') || /\bmalp(?:a|ka)\b/.test(norm(text)))) {
+    const symbols: Record<string, string> = { malpa: '@', malpka: '@', kropka: '.', myslnik: '-', minus: '-', podkreslenie: '_', dolny_myslnik: '_', dolna_kreska: '_', plus: '+' };
+    const address = text.replace(mailLabel, '')
+      .replace(/\bkropka\s+pe\s+el$/i, '.pl')
+      .replace(/(^|\s)(małpka|malpka|małpa|malpa|kropka|dolny\s+my[sś]lnik|dolna\s+kreska|my[sś]lnik|minus|podkre[sś]lenie|plus)(?=\s|$)/gi,
+        (_, _space, name: string) => symbols[norm(name).replace(' ', '_')])
+      .replace(/\s*([@._+-])\s*/g, '$1');
     const [local, domain, extra] = address.split('@');
     if (extra !== undefined || !local || !domain || !domain.includes('.')) return null;
     if (!/^[a-z0-9_+-]+(?:\.[a-z0-9_+-]+)*$/i.test(local)) return null;
@@ -75,24 +102,37 @@ function contactValue(text: string, phone: boolean, mail: boolean): string | nul
     return local + '@' + domain.toLowerCase();
   }
   if (phone) {
+    const number = text.replace(phoneLabel, '');
     const prefix = /^(?:plus\s+|\+\s*)/i;
-    const digits = spokenDigits(text.replace(prefix, '').replace(/(\d)-(?=\d)/g, '$1'));
-    if (digits && digits.length <= 15) return (prefix.test(text) ? '+' : '') + digits;
+    const body = number.replace(prefix, '').replace(/^\((\d{2,4})\)\s*/, '$1 ')
+      .replace(/(\d)\s*[-–‑]\s*(?=\d)/g, '$1 ');
+    // Only explicit pauses distinguish a spoken group from consecutive digits.
+    const groups = body.split(/\s*[,;]\s*/);
+    const digits = groups.length === 1 ? identifierDigits(body) : groups.map(group =>
+      identifierDigits(group) ?? (group && /^[\p{L}\s]+$/u.test(group) ? amountGroup(norm(group).split(' ')) : null)
+    ).reduce<string | null>((all, part) => all === null || !part ? null : all + part, '');
+    if (digits && digits.length <= 15 && (groups.length === 1 || digits.length >= 7)) return (prefix.test(number) ? '+' : '') + digits;
   }
   return null;
 }
 
 export function senderLine(line: string): string {
-  const match = /^(telefon|tel\.?|e-?mail|adres e-?mail)(?:\s*:\s*|\s+)/i.exec(line);
-  const label = match?.[1] ?? '';
-  const phone = /^tel/i.test(label);
-  const value = contactValue(line.slice(match?.[0].length ?? 0).trim().replace(/[.!?]$/, ''), phone, !phone);
+  const label = (phoneLabel.exec(line) ?? mailLabel.exec(line))?.[0].replace(/[:\s]+$/, '') ?? '';
+  const phone = phoneLabel.test(line);
+  const value = contactValue(line.trim().replace(/[.!?]$/, ''), phone, !phone);
   return value ? (label ? label + ': ' : '') + value : line;
 }
 
 export function identifierWarning(label: string, value: string): string {
   const name = norm(label);
   if (!value.trim()) return '';
+  const raw = value.trim();
+  if (name === 'vin' && !/^[A-HJ-NPR-Z0-9]{17}$/i.test(raw)) return 'Sprawdź VIN. Oczekuję 17 znaków bez liter I, O i Q.';
+  if (name === 'seria i numer' && !/^[a-z]{3}\s?\d{6}$/i.test(raw)) return 'Sprawdź serię i numer dowodu.';
+  if (name === 'kod pocztowy' && !/^\d\d-?\d{3}$/.test(raw)) return 'Sprawdź kod pocztowy. Oczekuję pięciu cyfr.';
+  if (name === 'dzien' && !/^(?:0?[1-9]|[12]\d|3[01])$/.test(raw)) return 'Sprawdź dzień miesiąca.';
+  if (/^numer (konta|rachunku)$/.test(name) && /^(?:pl|pe el|\d)/i.test(raw) &&
+      !/^(?:PL)?\d{26}$/i.test(raw.replace(/\s/g,''))) return 'Sprawdź numer rachunku. Dla polskiego konta oczekuję 26 cyfr.';
   const digits = value.trim().replace(/(\d)[-– ](?=\d)/g, '$1');
   if (name === 'pesel' && !/^\d{11}$/.test(digits)) return 'PESEL powinien mieć 11 cyfr.';
   if (name === 'nip' && !/^\d{10}$/.test(digits)) return 'NIP powinien mieć 10 cyfr.';
@@ -105,9 +145,72 @@ export function spokenField(label: string, value: string): string {
   const name = norm(label);
   const text = value.trim().replace(/[.!?]$/, '');
   // Nie dopisuj domyślnie przyszłego roku do dat decyzji, zakupu lub zawarcia umowy.
-  if (/^data(?: |$)/.test(name) && /\b(?:\d{4}|dwa tysiace|dwutysiecznego|dwutysieczny|dzis|dzisiaj|jutro|pojutrze|wczoraj)\b/.test(norm(text))) {
+  if (/^data(?: |$)/.test(name) && /\b(?:\d{4}|dwa tysiace|dwutysiecznego|dwutysieczny|dzis|dzisiaj|dzisiejsza|obecna|aktualna|jutro|pojutrze|wczoraj|przedwczoraj|za|temu|roku|miesiaca|kwartalu|ostatnia?|zeszl[ya]|minion[ya]|najblizsz[ya])\b/.test(norm(text))) {
     const date = parseSpokenDate(text);
     if (date) return date.split('-').reverse().join('.');
+  }
+  if (name === 'seria i numer') {
+    const id = /^([a-z]\s*[a-z]\s*[a-z])[\s-]*(.+)$/i.exec(text);
+    const digits = id && identifierDigits(id[2]);
+    return id && digits?.length === 6 ? id[1].replace(/\s/g,'').toUpperCase() + digits : value;
+  }
+  if (name === 'dzien') {
+    if (!/^[\p{L}\d\s]+$/u.test(text)) return value;
+    const ordinal = norm(text).replace(/\s+dnia(?: miesiaca)?$/, '');
+    const units = 'pierwszego drugiego trzeciego czwartego piatego szostego siodmego osmego dziewiatego dziesiatego jedenastego dwunastego trzynastego czternastego pietnastego szesnastego siedemnastego osiemnastego dziewietnastego'.split(' ');
+    const day = /^(dwudziestego|trzydziestego)(?: (\w+))?$/.exec(ordinal);
+    if (day) {
+      const unit = day[2] ? units.indexOf(day[2]) + 1 : 0;
+      const result = (day[1] === 'dwudziestego' ? 20 : 30) + unit;
+      return (day[2] && (!unit || unit > 9)) || result > 31 ? value : String(result);
+    }
+    const result = units.indexOf(ordinal) + 1 || Number(amountDigits(ordinal));
+    return result >= 1 && result <= 31 ? String(result) : value;
+  }
+  if (name === 'liczba' || name === '7 14') {
+    const days = amountDigits(text.replace(/\s+(?:dni|dzień)$/i,''));
+    return days && (name !== '7 14' || /^(7|14)$/.test(days)) ? days : value;
+  }
+  if (/^m[²2]$/i.test(label.trim())) {
+    const area = text.replace(/^(?:powierzchnia lokalu|powierzchnia)\s*:?\s+/i, '').replace(/\s*(?:m[²2]|metr(?:y|ów|a)? kwadratow(?:y|e|ych|ego))$/i,'');
+    const half = /^(.+)\s+i\s+p[oó][łl]$/i.exec(area);
+    if (half) {
+      const whole = amountDigits(half[1]);
+      return whole ? whole + ',5' : value;
+    }
+    const parts = area.split(/\s*(?:przecinek|[,.])\s*/i);
+    const whole = amountDigits(parts[0]), fraction = parts.length === 2 ? amountDigits(parts[1]) : null;
+    if (whole && parts.length === 1) return whole;
+    return whole && fraction ? whole + ',' + fraction : value;
+  }
+  if (name === 'adres' || name === 'adres lokalu' || name === 'kod pocztowy') {
+    const spoken = text.replace(/(^|\s)kod pocztowy\s+((?:(?:zero|jeden|dwa|trzy|cztery|pięć|sześć|siedem|osiem|dziewięć|\d+)(?:\s+|$)){1,5})/i,
+      (all,space,words) => {
+        const digits = spokenDigits(words.trim());
+        return digits?.length === 5 ? space + digits.slice(0,2) + '-' + digits.slice(2) + (/\s$/.test(words) ? ' ' : '') : all;
+      });
+    if (spoken !== text && name !== 'kod pocztowy') return spoken;
+    if (name === 'kod pocztowy' && /^\d\d-\d{3}$/.test(spoken)) return spoken;
+    const postal = text.replace(/(?:^|\s)kod pocztowy\s+(\d{2})[\s-]?(\d{3})(?=\s|$)/i, ' $1-$2').trim();
+    if (postal !== text) return postal;
+    if (name === 'kod pocztowy') {
+      const raw = text.replace(/^kod pocztowy\s+/i, '');
+      const halves = raw.split(/\s+(?:my[sś]lnik|minus|kreska)\s+/i);
+      if (halves.length > 1) {
+        const [left, right] = halves.map(identifierDigits);
+        return halves.length === 2 && left?.length === 2 && right?.length === 3 ? left + '-' + right : value;
+      }
+      const code = identifierDigits(raw);
+      if (code?.length === 5) return code.slice(0, 2) + '-' + code.slice(2);
+    }
+  }
+  if (/^numer (konta|rachunku)$/.test(name) && /^(?:pl|pe el)(?=\s|\d)/i.test(text)) {
+    const account = identifierDigits(text.replace(/^(pl|pe el)\s*/i, ''));
+    return account?.length === 26 ? 'PL' + account : value;
+  }
+  if (name === 'numer rejestracyjny') {
+    const plate = text.split(/\s+/).map(s => spokenDigits(s) ?? s).join('');
+    if (/^[A-Za-z]{2,3}(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{4,5}$/.test(plate)) return plate.toUpperCase();
   }
   if (name === 'vin') {
     // Join dictated groups only for complete VINs. Never guess O/0 or I/1.
@@ -115,42 +218,68 @@ export function spokenField(label: string, value: string): string {
     return /^[A-HJ-NPR-Z0-9]{17}$/i.test(vin) ? vin.toUpperCase() : value;
   }
   if (name === 'przebieg w km') {
-    const distance = text.replace(/\s*(?:km|kilometr(?:y|ów)?)$/i, '');
+    const distance = text.replace(/^przebieg(?: wynosi)?\s*:?\s+/i, '').replace(/\s*(?:km|kilometr(?:y|ów)?)$/i, '');
     return amountDigits(distance) ?? value;
   }
   if (name === 'rok' || name === 'rok produkcji') {
-    const year = amountDigits(text.replace(/\s+(?:rok|roku|r)$/i, ''));
+    const raw = text.replace(/^(?:rok produkcji|rocznik)\s*:?\s+/i, '').replace(/\s+(?:rok|roku|r)$/i, '');
+    const year = amountDigits(raw);
+    if (!year && /^(?:dwa tysiace|dwutysieczn)/.test(norm(raw)) && /^[\p{L}\s]+$/u.test(raw)) {
+      const date = parseSpokenDate('1 stycznia ' + raw);
+      if (date) return date.slice(0,4);
+    }
     return year && /^[12]\d{3}$/.test(year) ? year : value;
   }
-  const phone = /^(telefon|numer telefonu|telefon e mail)$/.test(name);
+  const phone = /^(tel|telefon|telefon komorkowy|telefon kontaktowy|numer telefonu|telefon e mail)$/.test(name);
   const mail = /^(?:adres )?e ?mail$/.test(name) || name === 'telefon e mail';
   if (phone || mail) return contactValue(text, phone, mail) ?? value;
   if (/^(pesel|nip|nip lub pesel|numer konta|numer rachunku)$/.test(name)) {
     const grouped = text.replace(/(\d)[-–](?=\d)/g, '$1');
-    const digits = spokenDigits(grouped);
+    const prefix = /^(?:numer\s+)?(nip|pesel)(?:\s*:\s*|\s+)/i.exec(grouped);
+    if (prefix) {
+      const kind = prefix[1].toLowerCase();
+      if (name !== kind && name !== 'nip lub pesel') return value;
+      const number = identifierDigits(grouped.slice(prefix[0].length));
+      return number && !identifierWarning(kind, number) ? number : value;
+    }
+    const digits = identifierDigits(grouped);
+    if (/\brazy\b/i.test(text) && (!digits || identifierWarning(label, digits))) return value;
     if (grouped !== text && (!digits || identifierWarning(label, digits) || name.startsWith('numer '))) return value;
     return digits ?? value;
   }
-  if (/^(kwota|cena|kwota brutto netto)$/.test(name)) {
-    const numeric = /^(\d[\d ]*)[,.](\d{1,2})\s*(?:zł(?:otych|oty|ote)?)?$/i.exec(text);
-    if (numeric) return numeric[1].replace(/ /g, '') + ',' + numeric[2].padEnd(2, '0');
-    // Końcowe „złotych” dotyczy całej kwoty. Po przecinku jedna cyfra oznacza dziesiąte.
-    const decimal = /^(.*?)\s*(?:przecinek|,)\s*(.*?)\s*zł(?:otych|oty|ote)?$/i.exec(text);
+  if (/^(?:kwota|cena)(?: brutto netto| brutto| netto)?$/.test(name)) {
+    const money = text.replace(/^(?:kwota|cena)(?: wynosi)?\s*:?\s+/i, '')
+      .replace(/^(?:PLN|zł)\s+/i, '')
+      .replace(/(?:PLN|z[lł](?:otych|oty|ote|otego)?)(?=\s|\d|,|$)/gi, 'zł')
+      .replace(/(\d)[\u00a0\u202f](?=\d)/g, '$1 ');
+    const hundredths = /^(.+?)(?:\s*zł)?\s+(?:i\s+)?(\d{1,2})\s*\/\s*100(?:\s*zł)?$/i.exec(money);
+    if (hundredths) {
+      const whole = amountDigits(hundredths[1]);
+      return whole ? whole + ',' + hundredths[2].padStart(2,'0') : value;
+    }
+    const half = /^(.+)\s+i\s+p[oó][łl](?:\s+zł)?$/i.exec(money);
+    if (half) {
+      const whole = amountDigits(half[1]);
+      return whole ? whole + ',50' : value;
+    }
+    const small = /^(.+?)\s*(?:gr|grosz|grosze|groszy)$/i.exec(money);
+    if (small) {
+      const cents = amountDigits(small[1]);
+      if (cents && cents.length <= 2) return '0,' + cents.padStart(2,'0');
+    }
+    const units = /^(.+?)\s*zł(?:\s*,?\s*(?:i\s+)?(.+?)(?:\s*(?:gr|grosz|grosze|groszy))?)?$/i.exec(money);
+    if (units?.[2]) {
+      const whole = amountDigits(units[1]), cents = amountDigits(units[2]);
+      return whole && cents && cents.length <= 2 ? whole + ',' + cents.padStart(2, '0') : value;
+    }
+    const raw = (units?.[1] ?? money).trim();
+    const whole = amountDigits(raw);
+    if (whole) return whole;
+    const decimal = /^(.+?)\s*(?:przecinek|[,.])\s*(.+)$/i.exec(raw);
     if (decimal) {
-      const whole = amountDigits(decimal[1]);
-      const fraction = amountDigits(decimal[2]);
-      return whole && fraction && fraction.length <= 2 ? whole + ',' + fraction.padEnd(2, '0') : value;
+      const integer = amountDigits(decimal[1]), fraction = amountDigits(decimal[2]);
+      if (integer && fraction && fraction.length <= 2) return integer + ',' + fraction.padEnd(2,'0');
     }
-    const amount = /^(.*?)\s*(?:zł(?:otych|oty|ote)?|przecinek|,)\s*(.*?)\s*(?:gr|grosz|grosze|groszy)?$/i.exec(text);
-    if (amount) {
-      const whole = amountDigits(amount[1]);
-      const cents = amountDigits(amount[2].replace(/^i\s+/i, ''));
-      if (whole && cents && cents.length <= 2) {
-        const fraction = /zł|gr/i.test(text) ? cents.padStart(2, '0') : cents.padEnd(2, '0');
-        return whole + ',' + fraction;
-      }
-    }
-    return amountDigits(text.replace(/\s+zł(?:otych|oty|ote)?$/i, '')) ?? value;
   }
   return value;
 }
@@ -212,11 +341,13 @@ function selectFieldRange(editor: Editor, h: Hit) {
 }
 
 /** Zaznacza następne pole za kursorem (po ostatnim wraca do pierwszego). Zwraca liczbę pól w dokumencie. */
-export function nextField(editor: Editor): number {
+export function nextField(editor: Editor, backwards = false): number {
   const hits = findFields(editor.state.doc);
   if (!hits.length) return 0;
   const pos = editor.state.selection.to;
-  const h = hits.find((x) => x.from >= pos) ?? hits[0];
+  const h = backwards
+    ? [...hits].reverse().find(x=>x.to<=editor.state.selection.from) ?? hits[hits.length-1]
+    : hits.find((x) => x.from >= pos) ?? hits[0];
   selectFieldRange(editor, h);
   return hits.length;
 }
@@ -255,7 +386,7 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
     const warning = identifierWarning(field.placeholder, field.value);
     if (warning) await speak('Sprawdź pole numer ' + (n + 1) + '. ' + warning);
   }
-  const summary = 'Powiedz odczytaj pola, odczytaj pole numer dwa, popraw pole numer dwa, wyczyść pole numer dwa, wstecz, wstaw pola albo zatrzymaj.';
+  const summary = 'Powiedz odczytaj pola, odczytaj puste pola, uzupełnij puste pole, odczytaj pole numer dwa, popraw pole numer dwa, wyczyść pole numer dwa, wstecz, wstaw pola albo zatrzymaj.';
   const drafts = new Map<number, string[]>();
   function stop() {
     if (!listening) return;
@@ -267,6 +398,12 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
     if (!editor.isDestroyed) editor.commands.focus();
   };
   editor.once('destroy', close);
+  const history: { field: HTMLInputElement; before: string; after: string }[] = [];
+  function updateField(field: HTMLInputElement, after: string) {
+    if (field.value === after) return;
+    history.push({field, before: field.value, after});
+    field.value = after;
+  }
   async function dictateFields() {
     if (!speechInSupported() || listening) return;
     listening = true;
@@ -287,28 +424,68 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
           onSilence: () => { cmd = 'zatrzymaj'; },
           interrupt: said => {
             raw = splitNext(said).text;
+            const ordinal = /^(odczytaj|popraw|zmień|zmien|wyczyść|wyczysc)\s+(\S+)\s+pole(?=\s|[.!?]?$)/i.exec(raw);
+            if (ordinal) {
+              const number = fieldOrdinals.indexOf(norm(ordinal[2])) + 1;
+              if (number) raw = ordinal[1] + ' pole ' + number + raw.slice(ordinal[0].length);
+            }
             const word = norm(raw);
-            if (input && !/^(odczytaj|popraw|zmien|wyczysc) pole /.test(word) && !/^(wstecz|powtorz pytanie|pomin|zatrzymaj|anuluj|cofnij fragment)$/.test(word)) return false;
+            if (input && !/^(odczytaj|popraw|zmien|wyczysc) pole /.test(word) && !/^(cofnij zmiane|odczytaj odpowiedz|odczytaj pola|odczytaj dane|odczytaj puste pola|wstecz|powtorz pytanie|pomin|zatrzymaj|anuluj|cofnij fragment)$/.test(word)) return false;
             cmd = word; return true;
           },
         });
         if (!alive() || cmd === 'zatrzymaj' || cmd === 'anuluj') return;
+        if (cmd === 'cofnij zmiane') {
+          const last = history.pop();
+          if (last && last.field.value === last.after) {
+            last.field.value = last.before;
+            await speak('Cofnięto zmianę pola numer ' + (inputs.indexOf(last.field) + 1));
+          } else await speak('Brak zmiany do cofnięcia.');
+          continue;
+        }
         if (cmd === 'wstecz') { correcting = false; index = Math.max(0, index - 1); continue; }
         if (cmd === 'powtorz pytanie') continue;
         if (cmd === 'cofnij fragment') { draft.pop(); continue; }
+        if (cmd === 'odczytaj odpowiedz' && input) {
+          await speak(draft.join(' ') || input.value.trim() || 'Brak bieżącej odpowiedzi.');
+          continue;
+        }
+        if (cmd === 'odczytaj pola' || cmd === 'odczytaj dane' || cmd === 'odczytaj puste pola') {
+          let count = 0;
+          for (const [n, field] of inputs.entries()) {
+            if (!alive()) return;
+            if (cmd === 'odczytaj puste pola' && field.value.trim()) continue;
+            await speak(describeField(field, n));
+            count++;
+          }
+          if (!count && alive()) await speak('Wszystkie pola są wypełnione.');
+          continue;
+        }
         if (!input || /^(odczytaj|popraw|zmien|wyczysc) pole /.test(cmd)) {
-          if (cmd === 'wstaw pola' || cmd === 'wstaw do dokumentu') { submit(); return; }
-          if (cmd === 'odczytaj pola' || cmd === 'odczytaj dane') {
-            for (const [n, field] of inputs.entries()) {
-              if (!alive()) return;
-              await speak(describeField(field, n));
-            }
+          if (!input && (cmd === 'uzupelnij puste pole' || cmd === 'pierwsze puste pole')) {
+            const empty = inputs.findIndex(field => !field.value.trim());
+            if (empty < 0) await speak('Wszystkie pola są wypełnione.');
+            else { index = empty; correcting = true; }
             continue;
           }
+          if (cmd === 'wstaw pola' || cmd === 'wstaw do dokumentu') { submit(); return; }
           const change = /^(odczytaj|popraw|zmień|zmien|wyczyść|wyczysc)\s+pole\s+(?:(?:numer|nr\.?)\s+)?(.+?)(?:\s+na\s+(.+))?$/i.exec(raw);
           if (!change) { await speak('Nie rozpoznano polecenia.'); continue; }
           const number = amountDigits(change[2].replace(/[.,!?]$/, ''));
-          const target = Number(number) - 1;
+          let target = Number(number) - 1;
+          if (!number) {
+            const key = norm(change[2]);
+            const candidates = inputs.filter(field => {
+              const label = norm(field.placeholder);
+              return key === label || key === norm(field.dataset.prompt || '') ||
+                (field.placeholder === 'm²' && key === 'powierzchnia');
+            });
+            if (candidates.length > 1) {
+              await speak('Kilka pól ma tę nazwę. Podaj numer pola: ' + candidates.map(field => inputs.indexOf(field)+1).join(', '));
+              continue;
+            }
+            if (candidates.length === 1) target = inputs.indexOf(candidates[0]);
+          }
           const field = inputs[target];
           if (!field) { await speak('Podaj numer pola od jeden do ' + inputs.length + '.'); continue; }
           if (norm(change[1]) === 'odczytaj') {
@@ -322,9 +499,9 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
           }
           if (norm(change[1]) === 'wyczysc') {
             if (change[3]) { await speak('Aby skasować odpowiedź, podaj tylko numer pola.'); continue; }
-            field.value = '';
+            updateField(field, '');
           } else if (change[3]) {
-            field.value = spokenField(field.placeholder, change[3]);
+            updateField(field, spokenField(field.placeholder, change[3]));
           } else {
             index = target;
             correcting = true;
@@ -336,7 +513,7 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
           continue;
         }
         if (parts.length) {
-          input.value = spokenField(input.placeholder, parts.join(' '));
+          updateField(input, spokenField(input.placeholder, parts.join(' ')));
           await checkNumber(input, index);
           if (!alive()) return;
         }
@@ -364,7 +541,7 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
     stop();
     if (selected !== index) correcting = index === inputs.length || correcting;
     index = selected;
-    if (event.type === 'input') drafts.delete(index);
+    if (event.type === 'input') { drafts.delete(index); history.length = 0; }
   }
   bg.addEventListener('input', selectField);
   bg.addEventListener('focusin', event => { if (!listening) selectField(event); });

@@ -6,7 +6,7 @@ import { ask, askVision, loadAiSettings, type ImgIn } from '../ai/core';
 import { mdToHtml } from '../ai/core';
 import { DOC_TYPES, type WizCtx } from './doctemplates';
 import { appendTemplate, fillFieldsDialog, senderLine } from './formfields';
-import { listen, speak, stopListening, stopSpeaking, speechInSupported, pickBest, parseSpokenDate, norm, askUntilNext, splitNext, NEXT_INTRO } from '../speech';
+import { listen, speak, stopListening, stopSpeaking, speechInSupported, pickBest, parseSpokenDate, spokenToday, norm, askUntilNext, splitNext, NEXT_INTRO } from '../speech';
 
 const TYPE_KEYS: Record<string, string> = { list: 'list', 'umowa-auto': 'samochod auto pojazd samochodu kupna sprzedazy', 'odwolanie-decyzja': 'odwolanie decyzja decyzji urzad administracyjna', 'odwolanie-sad': 'sad sadu pismo pozew sadowe', wypowiedzenie: 'wypowiedzenie umowy abonament', reklamacja: 'reklamacja reklamacje towar', pelnomocnictwo: 'pelnomocnictwo upowaznienie', podanie: 'podanie wniosek prosba', wezwanie: 'wezwanie zaplaty dlug naleznosc', 'umowa-najmu': 'najem najmu mieszkanie wynajem', 'umowa-zlecenie': 'zlecenie zlecenia', oswiadczenie: 'oswiadczenie', rezygnacja: 'praca pracy rezygnacja etat', inny: 'inny inne' };
 
@@ -14,6 +14,12 @@ const contracts: Record<string, [string, string]> = {
   'umowa-auto': ['Sprzedający', 'Kupujący'],
   'umowa-najmu': ['Wynajmujący', 'Najemca'],
   'umowa-zlecenie': ['Zleceniodawca', 'Zleceniobiorca'],
+};
+
+const partyForms: Record<string, string> = {
+  Sprzedający: 'sprzedajacego', Kupujący: 'kupujacego',
+  Wynajmujący: 'wynajmujacego', Najemca: 'najemcy',
+  Zleceniodawca: 'zleceniodawcy', Zleceniobiorca: 'zleceniobiorcy',
 };
 
 function contractDetails(c: WizCtx, type: string, pair: [string, string]) {
@@ -222,7 +228,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     if (id === 'w-tone') { const n = norm(t); if (!/formal|swobod|luzn|zwyk|prywat|urzed|oficjal/.test(n)) return false; setSel('w-tone', /nieformal|swobod|luzn|zwyk|prywat/.test(n) ? 'n' : 'f'); return true; }
     if (id === 'w-date') {
       const n = norm(t);
-      if (/dzis|obecn/.test(n)) { setSel('w-date', 'today'); return true; }
+      if (spokenToday(n)) { setSel('w-date', 'today'); return true; }
       if (SKIP.test(n) || /bez daty|nie wiem/.test(n)) { setSel('w-date', 'none'); return true; }
       const d = parseSpokenDate(t); if (!d) return false;
       setSel('w-date', 'pick'); g<HTMLInputElement>('w-dpick').value = d; return true;
@@ -231,8 +237,8 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     const marks: Record<string, string> = { przecinek: ', ' };
     if (el.tagName === 'TEXTAREA') Object.assign(marks, { 'nowa linia': '\n', 'nowy akapit': '\n' });
     if (id === 'w-to' && roles()) Object.assign(marks, { 'nowa linia': '; ', 'nowy akapit': '; ' });
-    if (id === 'w-topic') Object.assign(marks, { kropka: '. ', 'znak zapytania': '? ', wykrzyknik: '! ', dwukropek: ': ' });
-    t = t.replace(/(^|\s)(przecinek|nowa linia|nowy akapit|kropka|znak zapytania|wykrzyknik|dwukropek)(?=\s|$)/gi,
+    if (id === 'w-topic') Object.assign(marks, { kropka: '. ', 'znak zapytania': '? ', wykrzyknik: '! ', dwukropek: ': ', średnik: '; ', srednik: '; ', myślnik: ' — ', myslnik: ' — ', wielokropek: '… ' });
+    t = t.replace(/(^|\s)(przecinek|nowa linia|nowy akapit|kropka|znak zapytania|wykrzyknik|dwukropek|średnik|srednik|myślnik|myslnik|wielokropek)(?=\s|$)/gi,
       (match, _, word: string) => marks[word.toLowerCase()] ?? match).replace(/ +\n *|\n +/g, '\n').replace(/ {2,}/g, ' ').trim();
     if (id === 'w-from') t = t.split('\n').map(senderLine).join('\n');
     const cap = t.charAt(0).toUpperCase() + t.slice(1);
@@ -304,26 +310,53 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     try {
       if (i === 0 && !drafts.size) await speak(NEXT_INTRO + ' Możesz też powiedzieć wstecz, powtórz pytanie, popraw adresata na Jan Kowalski, cofnij fragment lub zatrzymaj. Na końcu możesz powiedzieć odczytaj dane.');
 
+      const controls = [...flow.map(f => f.id), 'w-dpick'].map(id => g<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(id));
+      const snapshot = () => controls.map(el => el.value);
+      const history: string[][] = [];
+      let before: string[] | undefined;
       while (alive()) {
         const it = flow[i];
+        const firstReview = !before;
+        if (!it) {
+          const values = snapshot();
+          if (before && values.some((v, j) => v !== before![j])) {
+            history.push(before);
+            if (history.length > 30) history.shift();
+          }
+          before = values;
+        }
         step = it ? it.step : N; show();
         const draft = drafts.get(i) ?? [];
         drafts.set(i, draft);
         let command = '', correction = '';
+        let partyPart = '';
         let paused = false;
         const pair = roles();
         const question = pair && it?.id === 'w-to' ? pair[1] + '. Podaj imię i nazwisko lub nazwę. Przed adresem powiedz nowa linia. Na końcu powiedz dalej.'
           : pair && it?.id === 'w-from' ? pair[0] + '. Podaj imię i nazwisko lub nazwę. Powiedz nowa linia, podaj adres i powiedz dalej.'
           : it ? it.q : 'Powiedz utwórz z szablonu, utwórz z szablonu i wypełnij pola, generuj z AI, popraw i nazwę pola lub zatrzymaj, aby sprawdzić dane.';
-        const review = !it && pair ? bg.querySelector('.wiz-sum')!.textContent + '. Sprawdź dane. Możesz powiedzieć popraw adresata, nadawcę lub miejscowość. ' : '';
+        const review = !it && pair && firstReview ? bg.querySelector('.wiz-sum')!.textContent + '. Sprawdź dane. Możesz powiedzieć popraw adresata, nadawcę lub miejscowość. ' : '';
         const parts = await askUntilNext(review + question, {
           alive, draft, onSilence: () => { paused = true; }, status: t => { if (alive()) vstat.textContent = t; },
           interrupt: said => {
             const raw = splitNext(said).text;
+            if (!it) {
+              const append = /^(dodaj załącznik|dodaj zalacznik|dopisz do treści|dopisz do tresci)\s+(.+)$/i.exec(raw);
+              if (append) { command = norm(append[1]); correction = append[2]; return true; }
+            }
+            const party = pair && /^(?:popraw|zmień|zmien)\s+(adres|imię i nazwisko|imie i nazwisko|nazwę|nazwe)\s+(\S+?)[:,]?\s+na\s+(.+)$/i.exec(raw);
+            if (party && pair) {
+              const side = pair.findIndex(role => partyForms[role] === norm(party[2]));
+              if (side < 0) { command = 'inna strona'; return true; }
+              command = side === 0 ? 'popraw nadawce' : 'popraw adresata';
+              partyPart = norm(party[1]);
+              correction = party[3];
+              return true;
+            }
             const change = /^(?:popraw|zmień|zmien)\s+(\S+?)[:,]?\s+na\s+(.+)$/i.exec(raw);
             const n = change ? 'popraw ' + norm(change[1]) : norm(raw);
             if (change) correction = change[2];
-            if (!it || /^(cofnij fragment|odczytaj dane|odczytaj odpowiedz|wstecz|powtorz( pytanie)?|pomin|zatrzymaj|anuluj)$/.test(n) ||
+            if (!it || /^(wyczysc odpowiedz|cofnij fragment|odczytaj dane|odczytaj odpowiedz|wstecz|powtorz( pytanie)?|pomin|zatrzymaj|anuluj)$/.test(n) ||
                 (n.startsWith('popraw ') && Object.prototype.hasOwnProperty.call(fields, n.slice(7)))) {
               command = n; return true;
             }
@@ -337,6 +370,87 @@ export function openWizard(root: HTMLElement, editor: Editor) {
           return;
         }
         if (command === 'anuluj') { drafts.clear(); i = 0; resume = -1; return; }
+        if (!it && command === 'cofnij zmiane') {
+          const old = history.pop();
+          if (old) {
+            controls.forEach((el, j) => {
+              if (el.value === old[j]) return;
+              if (el.tagName === 'SELECT') setSel(el.id, old[j]);
+              else el.value = old[j];
+              drafts.delete(j);
+            });
+            before = snapshot();
+          }
+          await speak(old ? 'Cofnięto zmianę.' : 'Nie ma zmian do cofnięcia.');
+          continue;
+        }
+        if (!it && pair) {
+          const parties = [g<HTMLTextAreaElement>('w-from'), g<HTMLInputElement>('w-to')];
+          const lines = parties.map((el, j) => el.value.split(j ? ';' : '\n').map(s => s.trim()));
+          const put = (j: number, parts: string[]) => {
+            parties[j].value = parts.join(j ? '; ' : '\n');
+            drafts.delete(flow.findIndex(f => f.id === parties[j].id));
+          };
+          if (command === 'zamien strony umowy') {
+            if (lines[0].some(s => s.includes(';'))) {
+              await speak('Usuń średniki z danych pierwszej strony przed zamianą.');
+              continue;
+            }
+            put(0, lines[1]); put(1, lines[0]);
+            await speak('Zamieniono strony umowy.');
+            continue;
+          }
+          const action = /^(wyczysc adres|odczytaj dane|skopiuj adres do|wyczysc dane) (\S+)$/.exec(command);
+          if (action) {
+            const j = pair.findIndex(role => partyForms[role] === action[2]);
+            if (j < 0) { await speak('Nie rozpoznano strony umowy.'); continue; }
+            if (action[1] === 'odczytaj dane') {
+              await speak(pair[j] + '. ' + (lines[j].join(', ') || 'Brak danych.'));
+              continue;
+            }
+            if (action[1] === 'skopiuj adres do') {
+              const address = lines[1-j].slice(1).filter(Boolean);
+              if (!lines[j][0] || !address.length || (j && address.some(s => s.includes(';')))) {
+                await speak('Sprawdź nazwę strony i adres źródłowy.');
+                continue;
+              }
+              put(j, [lines[j][0], ...address]);
+            } else put(j, action[1] === 'wyczysc adres' ? [lines[j][0]] : []);
+            await speak('Zaktualizowano dane.');
+            continue;
+          }
+        }
+        if (!it && command.startsWith('odczytaj ') && command !== 'odczytaj dane' && command !== 'odczytaj odpowiedz') {
+          const key = command.slice(9);
+          if (Object.prototype.hasOwnProperty.call(fields, key)) {
+            const el = g<HTMLInputElement | HTMLSelectElement>(fields[key]);
+            const value = el.id === 'w-date' ? ctx().date : el instanceof HTMLSelectElement ? el.selectedOptions[0].text : el.value;
+            await speak(value || 'Brak danych.');
+            continue;
+          }
+        }
+        if (it && command === 'wyczysc odpowiedz') {
+          draft.length = 0;
+          await speak('Zacznij odpowiedź od początku.');
+          continue;
+        }
+        if (!it && command === 'dopisz do tresci' && correction) {
+          await speak(applySpoken('w-topic', correction, false) ? 'Dopisano treść.' : 'Nie rozpoznano treści.');
+          continue;
+        }
+        if (!it && (command === 'dodaj zalacznik' || command === 'usun ostatni zalacznik')) {
+          const field = g<HTMLInputElement>('w-att');
+          const items = field.value.split(',').map(s => s.trim()).filter(Boolean);
+          if (command === 'usun ostatni zalacznik') {
+            await speak(items.pop() ? 'Usunięto ostatni załącznik.' : 'Nie ma załączników.');
+            if (!alive()) return;
+            field.value = items.join(', ');
+          } else if (correction && applySpoken('w-att', correction, true)) {
+            field.value = [...items, field.value].join(', ');
+            await speak('Dodano załącznik.');
+          }
+          continue;
+        }
         if (command === 'cofnij fragment') {
           await speak(draft.pop() ? 'Usunięto ostatni fragment.' : 'Nie ma fragmentów do usunięcia.');
           continue;
@@ -357,12 +471,46 @@ export function openWizard(root: HTMLElement, editor: Editor) {
           for (const line of summary) { if (!alive()) return; await speak(line); }
           continue;
         }
+        if (!it && command.startsWith('wyczysc ')) {
+          const key = command.slice(8);
+          const id = Object.prototype.hasOwnProperty.call(fields, key) ? fields[key] : '';
+          if (id && !['w-type','w-tone'].includes(id)) {
+            if (id === 'w-date') setSel(id, 'none');
+            else g<HTMLInputElement>(id).value = '';
+            drafts.delete(flow.findIndex(f => f.id === id));
+            await speak('Wyczyszczono pole.');
+          } else await speak('Nie można wyczyścić tego pola.');
+          continue;
+        }
         if (command === 'wstecz') { i = Math.max(0, i - 1); resume = -1; continue; }
         if (command.startsWith('powtorz')) continue;
+        if (command === 'inna strona') {
+          await speak('Nie rozpoznano strony tej umowy. Zachowano poprzednie dane.');
+          continue;
+        }
         if (command.startsWith('popraw ')) {
           const index = flow.findIndex(item => item.id === fields[command.slice(7)]);
           if (index >= 0 && correction) {
-            if (applySpoken(flow[index].id, correction, true)) {
+            const id = flow[index].id;
+            const field = g<HTMLInputElement | HTMLTextAreaElement>(id);
+            const previous = field.value;
+            const separator = id === 'w-to' ? ';' : '\n';
+            if (partyPart === 'adres' && !previous.split(separator)[0].trim()) {
+              await speak('Najpierw podaj imię i nazwisko lub nazwę strony umowy.');
+              continue;
+            }
+            if (applySpoken(id, correction, true)) {
+              if (partyPart) {
+                const [name, ...address] = previous.split(separator).map(s => s.trim());
+                const updated = field.value.split(separator).map(s => s.trim());
+                if (!updated[0] || (partyPart !== 'adres' && updated.length > 1)) {
+                  field.value = previous;
+                  await speak('Popraw tylko jedno pole. Zachowano poprzednie dane.');
+                  continue;
+                }
+                field.value = (partyPart === 'adres' ? [name, ...updated] : [updated[0], ...address])
+                  .join(id === 'w-to' ? '; ' : '\n');
+              }
               drafts.delete(index);
               await speak('Zmieniono pole.');
               if (index === i) { i = resume >= 0 ? resume : i + 1; resume = -1; }

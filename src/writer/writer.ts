@@ -1,12 +1,12 @@
 import { mountPrintLayout, layoutColumns, measureBlocks, paginate } from './pagination';
-import { documentGuard } from '../navigation';
+import { documentGuard, draftQueue } from '../navigation';
 import { Editor } from '@tiptap/core';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { createExtensions } from './extensions';
 import { listChanges, resolveChanges, keepSelectionAsDeleted } from './track';
 import { esc, sizeToPt, tasksFromHtml } from '../io/util';
-import { toast, dialog, download, readAsDataUrl, isCapturing } from '../ui';
+import { toast, dialog, download, readAsDataUrl } from '../ui';
 import { printJob, type PrintJob } from '../printing';
 import { mountShare } from '../share';
 import { mountAiPanel } from '../ai/panel';
@@ -224,13 +224,16 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   }
 
   // ---------- wczytywanie / zapis
+  let resetMerge = () => {};
   function setHtml(html: string) {
+    resetMerge();
     editor.commands.setContent(tasksFromHtml(html), { emitUpdate: true, parseOptions: { preserveWhitespace: 'full' } });
   }
   const textToHtml = (t: string) =>
     t.replace(/\r\n?/g, '\n').split('\n').map((l) => `<p>${esc(l)}</p>`).join('');
 
   async function openFile(file: File) {
+    if (baseline && (dirty || state() !== baseline) && !confirm('Otworzyć inny plik i porzucić niezapisane zmiany?')) return;
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
     try {
       const dec = (ext === 'docx' || ext === 'docm' || ext === 'dotx' || ext === 'dotm' || ext === 'odt') ? await readMaybeEncrypted(root, file) : null;
@@ -243,6 +246,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       else { toast(root, `Nieobsługiwany format: .${ext}`); return; }
       title.value = file.name.replace(/\.[^.]+$/, '');
       editor.commands.setTextSelection(0);
+      drafts.cancel();
       dirty = false; baseline = state();
       void addRecent(file, 'dokumenty');
       toast(root, `Otwarto: ${file.name}`);
@@ -256,48 +260,67 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     return { name: (title.value.trim() || 'Dokument').replace(/[\\/:*?"<>|]+/g, '_'), paper: { width: Math.min(w, h), height: Math.max(w, h) }, landscape: w > h };
   }
 
-  async function save(fmt: Fmt | 'print') {
+  async function save(fmt: Fmt | 'print', deliver = download) {
     if (fmt === 'print') {
       try { await printJob(docJob()); } catch (e) { toast(root, `Nie udało się drukować: ${(e as Error).message}`); }
       return;
     }
     const name = (title.value.trim() || 'Dokument').replace(/[\\/:*?"<>|]+/g, '_');
-    const capturing = isCapturing();
+    const capturing = deliver !== download;
     const savingState = state();
     try {
+      const snapshot = JSON.parse(savingState);
       if (fmt === 'docx') {
         const { exportDocx } = await import('../io/docx-export');
-        if (!(await download(`${name}.docx`, (await exportDocx(editor.getJSON() as any, name, page)) as BlobPart, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'))) return;
+        if (!(await deliver(`${name}.docx`, (await exportDocx(snapshot.json, name, snapshot.page)) as BlobPart, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'))) return;
       } else if (fmt === 'odt') {
         const { exportOdt } = await import('../io/odt-export');
-        const odtJson: any = editor.getJSON();
-        if (!(await download(`${name}.odt`, (await exportOdt(odtJson, name, page)) as BlobPart, 'application/vnd.oasis.opendocument.text'))) return;
+        if (!(await deliver(`${name}.odt`, (await exportOdt(snapshot.json, name, snapshot.page)) as BlobPart, 'application/vnd.oasis.opendocument.text'))) return;
       } else if (fmt === 'html') {
         const html = `<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>${esc(name)}</title><style>body{font-family:Calibri,Arial,sans-serif;max-width:800px;margin:2em auto;line-height:1.5}p[data-pstyle=title]{font-size:26pt;font-weight:700}p[data-pstyle=subtitle]{font-size:14pt;color:#555}table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px 8px}img{max-width:100%}</style></head><body>${staticToc(editor.getHTML())}</body></html>`;
-        if (!(await download(`${name}.html`, html, 'text/html'))) return;
+        if (!(await deliver(`${name}.html`, html, 'text/html'))) return;
       } else {
-        if (!(await download(`${name}.txt`, editor.getText({ blockSeparator: '\n' }), 'text/plain'))) return;
+        if (!(await deliver(`${name}.txt`, editor.getText({ blockSeparator: '\n' }), 'text/plain'))) return;
       }
       if (capturing) return;
       if (state() !== savingState) return;
-      lastFmt = fmt; if (fmt === 'docx' || fmt === 'odt') { dirty = false; baseline = state(); }
+      lastFmt = fmt; if (fmt === 'docx' || fmt === 'odt') { dirty = false; baseline = state(); persistDraft(); }
       $('saved').textContent = `Zapisano ${new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })}`;
     } catch (e) {
+      if (capturing) throw e;
       toast(root, `Błąd zapisu: ${(e as Error).message}`);
     }
   }
 
   // ---------- szkic w localStorage
-  let saveTimer: number | undefined;
-  const persistDraft = () => {
-    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ title: title.value, json: editor.getJSON(), fmt: lastFmt, page })); } catch { /* za duży lub niedostępny */ }
+  let restoredSelection = false;
+  const draftState = () => {
+    const {from, to} = editor.state.selection;
+    return JSON.stringify({title:title.value, json:editor.getJSON(), fmt:lastFmt, page, from, to});
   };
+  const drafts = draftQueue(() => {
+    localStorage.setItem(DRAFT_KEY, draftState());
+    if ($('saved').textContent === 'Błąd zapisu szkicu') $('saved').textContent = 'Zapisano roboczo';
+  }, 1500, () => {
+    $('saved').textContent = 'Błąd zapisu szkicu';
+    toast(root, 'Nie udało się zapisać szkicu. Zapisz plik ręcznie.');
+  });
+  const persistDraft = () => { drafts.schedule(); drafts.flush(); };
   baseline = state();
   if (initial) await openFile(initial);
   else {
     try {
       const d = JSON.parse(localStorage.getItem(DRAFT_KEY) ?? 'null');
-      if (d?.json) { editor.commands.setContent(d.json); title.value = d.title || title.value; lastFmt = d.fmt || 'docx'; if (d.page) { page = normalizePage(d.page); applyPage(); } toast(root, 'Przywrócono ostatnią wersję roboczą'); }
+      if (d?.json?.type === 'doc') {
+        editor.commands.setContent(d.json);
+        if (typeof d.title === 'string') title.value = d.title;
+        lastFmt = ['docx','odt','txt','html'].includes(d.fmt) ? d.fmt : 'docx';
+        if (d.page) { page = normalizePage(d.page); applyPage(); }
+        if (Number.isInteger(d.from) && Number.isInteger(d.to) && d.from > 0 && d.from <= d.to && d.to < editor.state.doc.content.size) {
+          restoredSelection = editor.commands.setTextSelection({from:d.from,to:d.to});
+        }
+        toast(root, 'Przywrócono ostatnią wersję roboczą');
+      }
     } catch { /* ignoruj */ }
   }
 
@@ -374,20 +397,31 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     editor.view.dispatch(editor.state.tr.setMeta(previewMeta, on ? merge.rows[mergeRow]! : null));
     $('mm-pos').textContent = merge.rows.length ? `${mergeRow + 1} / ${merge.rows.length}` : '–';
   };
+  let mergeRequest = 0;
+  resetMerge = () => {
+    mergeRequest++;
+    merge = {fields:[],rows:[]}; mergeRow = 0;
+    $('mm-name').textContent = 'brak danych';
+    $<HTMLInputElement>('mm-prev').checked = false;
+    showPreview();
+  };
   on('merge', () => { mbar.hidden = !mbar.hidden; if (mbar.hidden) { $<HTMLInputElement>('mm-prev').checked = false; showPreview(); } });
   $('mm-close').addEventListener('click', () => { mbar.hidden = true; $<HTMLInputElement>('mm-prev').checked = false; showPreview(); });
   $('mm-load').addEventListener('click', () => $<HTMLInputElement>('mm-file').click());
   $<HTMLInputElement>('mm-file').addEventListener('change', async (e) => {
     const input = e.target as HTMLInputElement, f = input.files?.[0]; input.value = '';
     if (!f) return;
+    resetMerge();
+    const request = mergeRequest;
     try {
       const data = await readData(f);
+      if (request !== mergeRequest || editor.isDestroyed) return;
       if (!data.fields.length || !data.rows.length) { toast(root, 'Plik nie ma danych. Pierwszy wiersz to nazwy pól, kolejne to rekordy.'); return; }
       merge = data; mergeRow = 0;
       $('mm-name').textContent = `${f.name} (${data.rows.length})`;
       showPreview();
       toast(root, `Wczytano rekordów: ${data.rows.length}. Teraz wstaw pola w treści.`);
-    } catch (err) { toast(root, `Nie udało się wczytać danych: ${(err as Error).message}`); }
+    } catch (err) { if (request !== mergeRequest || editor.isDestroyed) return; toast(root, `Nie udało się wczytać danych: ${(err as Error).message}`); }
   });
   $('mm-field').addEventListener('click', () => {
     const put = (name: string) => editor.chain().focus().insertContent({ type: 'mergeField', attrs: { name } }).run();
@@ -400,11 +434,15 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const saveMerged = async (fmt: 'docx' | 'odt') => {
     if (!merge.rows.length) { toast(root, 'Najpierw wczytaj dane (CSV, XLSX lub ODS).'); return; }
     const name = (title.value.trim() || 'Dokument').replace(/[\\/:*?"<>|]+/g, '_') + ' - seryjnie';
-    const doc: any = mergeDocument(editor.getJSON() as any, merge.rows);
+    const rows = merge.rows;
     try {
+      let hasFields = false;
+      editor.state.doc.descendants(n => { if (n.type.name === 'mergeField') hasFields = true; });
+      if (!hasFields) { toast(root,'Wstaw pole korespondencji przed scaleniem.'); return; }
+      const doc: any = mergeDocument(editor.getJSON() as any, rows);
       if (fmt === 'docx') { const { exportDocx } = await import('../io/docx-export'); download(`${name}.docx`, (await exportDocx(doc, name, page)) as BlobPart, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'); }
       else { const { exportOdt } = await import('../io/odt-export'); download(`${name}.odt`, (await exportOdt(doc, name, page)) as BlobPart, 'application/vnd.oasis.opendocument.text'); }
-      toast(root, `Scalono rekordów: ${merge.rows.length}.`);
+      toast(root, `Scalono rekordów: ${rows.length}.`);
     } catch (err) { toast(root, `Błąd scalania: ${(err as Error).message}`); }
   };
   $('mm-docx').addEventListener('click', () => void saveMerged('docx'));
@@ -847,8 +885,10 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   $('open').addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) void openFile(f); fileInput.value = ''; });
   $('new').addEventListener('click', () => {
-    if (dirty && !confirm('Są niezapisane zmiany. Utworzyć nowy dokument?')) return;
+    if ((dirty || state() !== baseline) && !confirm('Są niezapisane zmiany. Utworzyć nowy dokument?')) return;
+    resetMerge();
     editor.commands.setContent('<p></p>'); title.value = 'Dokument bez nazwy'; dirty = false; page = defaultPage(); applyPage();
+    drafts.cancel(); lastFmt = 'docx'; baseline = state();
     try { localStorage.removeItem(DRAFT_KEY); } catch { /* */ }
   });
   const menu = $('savemenu');
@@ -869,13 +909,13 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     else if (e.key === 'p') { e.preventDefault(); void save('print'); }
   };
   document.addEventListener('keydown', onKey);
-  mountShare(root, docJob);
+  mountShare(root, docJob, (fmt, deliver) => save(fmt as Fmt, deliver));
   const beforeUnload = (e: BeforeUnloadEvent) => { if (dirty || state() !== baseline) e.preventDefault(); };
   window.addEventListener('beforeunload', beforeUnload);
   window.addEventListener('paker:leave', () => {
     document.removeEventListener('keydown', onKey);
     window.removeEventListener('beforeunload', beforeUnload);
-    clearTimeout(saveTimer);
+    drafts.cancel();
     unmountPrint();
     resizePages.disconnect();
     editor.view.dom.removeEventListener('load', scheduleMarks, true);
@@ -1028,13 +1068,12 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   editor.on('transaction', ({transaction}) => { refresh(); if (transaction.docChanged) scheduleMarks(); });
   editor.on('update', () => {
     dirty = true;
-    clearTimeout(saveTimer);
-    saveTimer = window.setTimeout(persistDraft, 1500);
+    drafts.schedule();
   });
-  title.addEventListener('input', () => { dirty = true; clearTimeout(saveTimer); saveTimer = window.setTimeout(persistDraft, 1500); });
+  title.addEventListener('input', () => { dirty = true; drafts.schedule(); });
   refresh();
   // Na telefonie klawiaturę otwiera dopiero dotknięcie dokumentu.
-  if (!isPhone()) editor.commands.focus('start');
+  if (!isPhone()) editor.commands.focus(restoredSelection ? undefined : 'start');
 
   const ai = mountAiPanel(root, {
     app: 'dokumenty',
@@ -1107,7 +1146,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   window.addEventListener('paker:leave', () => window.removeEventListener('keydown', onFindKey), { once: true });
   return documentGuard(root, {
     dirty: () => dirty || state() !== baseline,
-    saveDraft: () => { localStorage.setItem(DRAFT_KEY, state()); clearTimeout(saveTimer); },
-    discard: () => { localStorage.removeItem(DRAFT_KEY); clearTimeout(saveTimer); },
+    saveDraft: () => { localStorage.setItem(DRAFT_KEY, draftState()); drafts.cancel(); },
+    discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },
   });
 }

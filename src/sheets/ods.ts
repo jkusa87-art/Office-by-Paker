@@ -1,11 +1,12 @@
 // Import i eksport ODS (OpenDocument Spreadsheet, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { Cell, Sheet, SheetImage, Style, Workbook, addr, key, newSheet, parseAddr } from './model';
+import { Cell, Sheet, Style, Workbook, addr, key, newSheet, parseAddr } from './model';
 import { ChartDef, ChartType, readChartData } from './chart';
 import { CondRule, cellsToRects, condFromOds, condToOds, dvFromOds, dvToOds, parseOdsRange } from './rules';
 import { Err, Evaluator, isErr, mapRefs, xlLet } from './formula';
 import { parseFmt, dateToSerial, serialToDate, formatValue } from './format';
-import { bytesToDataUri, dataUriToBytes, esc, mimeFromName } from '../io/util';
+import { dataUriToBytes, esc, extFromMime, imageSize } from '../io/util';
+import { packageImage } from '../io/package-image';
 // XML normalizuje surowe znaki odstępu w atrybutach. Calc czyta też treść akapitów.
 const stringAttr = (s: string) => esc(s).replace(/\n/g, '&#10;').replace(/\r/g, '&#13;').replace(/\t/g, '&#9;');
 const paragraphs = (s: string) => s.split(/\r\n?|\n/).map(line => {
@@ -60,9 +61,9 @@ export function odfToExcel(f: string): string {
   );
 }
 // Funkcje nowsze niż ODF: LibreOffice rozpoznaje je w ODS tylko z prefiksem COM.MICROSOFT. (parametry LET/LAMBDA z _xlpm.)
-const ODF_MS_FN = /(XLOOKUP|XMATCH|FILTER|SORT|SORTBY|UNIQUE|SEQUENCE|RANDARRAY)\(/gi;
+const ODF_MS_FN = /(TEXTJOIN|CONCAT|XLOOKUP|XMATCH|FILTER|SORT|SORTBY|UNIQUE|SEQUENCE|RANDARRAY)\(/gi;
 export function excelToOdf(f: string): string {
-  f = mapOutsideStrings(xlLet(f), (p) => p.replace(/_xlfn\.(?:_xlws\.)?/g, 'COM.MICROSOFT.').replace(ODF_MS_FN, (match, n: string, at: number, text: string) =>
+  f = mapOutsideStrings(xlLet(f), (p) => p.replace(/_xlfn\.(?=(?:RRI|PDURATION|PHI|GAUSS)\()/gi,'').replace(/_xlfn\.(?:_xlws\.)?/g, 'COM.MICROSOFT.').replace(ODF_MS_FN, (match, n: string, at: number, text: string) =>
     at && /[.\w]/.test(text[at-1]) ? match : `COM.MICROSOFT.${n.toUpperCase()}(`));
   const mapped = mapRefs(f, (sheet, c1, r1, c2, r2) => {
     const sp = sheet ? (/[^\p{L}\p{N}_]/u.test(sheet) ? `$'${sheet}'` : `$${sheet}`) : '';
@@ -79,11 +80,49 @@ function kids(el: Element): Element[] {
   return out;
 }
 const cmToPx = (v: string | null): number | null => {
-  const m = /^([\d.]+)(cm|mm|in|pt)$/.exec(v ?? '');
+  const m = /^(\d+(?:\.\d*)?|\.\d+)(cm|mm|in|pt|px|pc)$/.exec(v?.trim() ?? '');
   if (!m) return null;
   const n = parseFloat(m[1]);
+  if (m[2] === 'pc' || m[2] === 'px') return Math.round(n * (m[2] === 'pc' ? 16 : 1));
   return Math.round(m[2] === 'cm' ? (n * 96) / 2.54 : m[2] === 'mm' ? (n * 96) / 25.4 : m[2] === 'in' ? n * 96 : (n * 96) / 72);
 };
+
+function addressList(value: string) {
+  const ranges: string[] = [];
+  let quoted = false, token = '';
+  for (const ch of value) {
+    if (ch === "'") quoted = !quoted;
+    if (!quoted && /\s/.test(ch)) {
+      if (token) ranges.push(token);
+      token = '';
+    } else token += ch;
+  }
+  if (token) ranges.push(token);
+  return ranges;
+}
+
+function framePx(el: Element, name: string) {
+  const value = A(el, NS.svg, name)?.trim() ?? '';
+  const negative = value.startsWith('-') && (name === 'x' || name === 'y');
+  const px = cmToPx(negative ? value.slice(1) : value);
+  return px && Number.isFinite(px) ? (negative ? -px : px) : 0;
+}
+
+// Skip runs of default-size rows/columns, including distant anchors.
+function locate(offset: number, sizes: Record<number, number>, step: number, limit: number) {
+  let index = 0;
+  for (const key of Object.keys(sizes)) {
+    const next = Number(key);
+    if (next >= limit || offset < (next - index) * step) break;
+    offset -= (next - index) * step;
+    index = next;
+    if (offset < sizes[next]) return [index, offset];
+    offset -= sizes[next];
+    index++;
+  }
+  const jump = Math.max(0, Math.min(limit - index, Math.floor(offset / step)));
+  return [index + jump, offset - jump * step];
+}
 
 function dataStyleToFmt(el: Element): string {
   const parts: string[] = [];
@@ -93,7 +132,7 @@ function dataStyleToFmt(el: Element): string {
     const long = A(c, NS.number, 'style') === 'long';
     switch (c.localName) {
       case 'number': {
-        const dec = parseInt(A(c, NS.number, 'decimal-places') ?? '0', 10) || 0;
+        const dec = Math.min(100, Math.max(0, parseInt(A(c, NS.number, 'decimal-places') ?? '0', 10) || 0));
         const grp = A(c, NS.number, 'grouping') === 'true';
         parts.push((grp ? '#,##0' : '0') + (dec ? '.' + '0'.repeat(dec) : ''));
         break;
@@ -136,34 +175,61 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
   const cellStyles = new Map<string, Style>();
   const colWidth = new Map<string, number>();
   const rowHeight = new Map<string, number>();
-  for (const st of docs.flatMap((d) => Array.from(d.getElementsByTagNameNS(NS.style, 'style')))) {
+  // Styles can refer to parents defined later or in styles.xml. Resolve independently
+  // for each family, cutting cycles without recursively traversing the call stack.
+  const definitions = new Map<string, Element>();
+  for (const d of docs) for (const st of Array.from(d.getElementsByTagNameNS(NS.style, 'style'))) {
+    const family = A(st, NS.style, 'family');
+    if (family && ['table-cell', 'table-column', 'table-row'].includes(family))
+      definitions.set(family + ':' + A(st, NS.style, 'name'), st);
+  }
+  const ordered: Element[] = [];
+  const visited = new Set<Element>();
+  for (const def of definitions.values()) {
+    const chain: Element[] = [];
+    let item: Element | undefined = def;
+    while (item && !visited.has(item)) {
+      visited.add(item);
+      chain.push(item);
+      const parentName: string | null = A(item, NS.style, 'parent-style-name');
+      item = parentName ? definitions.get(A(item, NS.style, 'family') + ':' + parentName) : undefined;
+    }
+    while (chain.length) ordered.push(chain.pop()!);
+  }
+  for (const st of ordered) {
+    const parent = A(st, NS.style, 'parent-style-name') ?? '';
     const name = A(st, NS.style, 'name');
     if (!name) continue;
     const fam = A(st, NS.style, 'family');
     if (fam === 'table-row') {
       const p = kids(st).find((k) => k.localName === 'table-row-properties');
-      const h = cmToPx(p ? A(p, NS.style, 'row-height') : null);
-      if (h) rowHeight.set(name, h);
+      const h = cmToPx(p ? A(p, NS.style, 'row-height') ?? A(p, NS.style, 'min-row-height') : null);
+      const height = h ?? rowHeight.get(parent);
+      if (height) rowHeight.set(name, height);
     } else if (fam === 'table-column') {
       const p = kids(st).find((k) => k.localName === 'table-column-properties');
       const w = cmToPx(p ? A(p, NS.style, 'column-width') : null);
-      if (w) colWidth.set(name, w);
+      const width = w ?? colWidth.get(parent);
+      if (width) colWidth.set(name, width);
     } else if (fam === 'table-cell') {
-      const s: Style = {};
+      const s: Style = { ...cellStyles.get(parent) };
       for (const p of kids(st)) {
         if (p.localName === 'text-properties') {
-          const w = A(p, NS.fo, 'font-weight'); if (w === 'bold') s.b = true;
-          if (A(p, NS.fo, 'font-style') === 'italic') s.i = true;
-          const u = A(p, NS.style, 'text-underline-style'); if (u && u !== 'none') s.u = true;
+          const w = A(p, NS.fo, 'font-weight'); if (w) s.b = w === 'bold' || /^[6-9]00$/.test(w);
+          const slant = A(p, NS.fo, 'font-style'); if (slant) s.i = slant === 'italic' || slant === 'oblique';
+          const u = A(p, NS.style, 'text-underline-style'); if (u) s.u = u !== 'none';
           const c = A(p, NS.fo, 'color'); if (c && /^#[0-9a-f]{6}$/i.test(c)) s.color = c.toLowerCase();
           const fn = A(p, NS.style, 'font-name') ?? A(p, NS.fo, 'font-family'); if (fn) s.font = fn.replace(/^['"]|['"]$/g, '');
           const fs = /^([\d.]+)pt$/.exec(A(p, NS.fo, 'font-size') ?? ''); if (fs) s.size = parseFloat(fs[1]);
         } else if (p.localName === 'table-cell-properties') {
-          const bg = A(p, NS.fo, 'background-color'); if (bg && /^#[0-9a-f]{6}$/i.test(bg)) s.bg = bg.toLowerCase();
+          const bg = A(p, NS.fo, 'background-color'); if (bg === 'transparent') delete s.bg; else if (bg && /^#[0-9a-f]{6}$/i.test(bg)) s.bg = bg.toLowerCase();
           const on = (n: string) => { const v = A(p, NS.fo, n); return !!v && v !== 'none' && !/^0(\.0+)?(pt|cm|mm|in)\b/.test(v); };
-          const all = on('border'); let bd = '';
+          const all = on('border');
+          const reset = A(p, NS.fo, 'border') !== null;
+          if (reset) { delete s.bw; delete s.bc; }
+          let bd = '';
           for (const [ch, n] of [['t', 'border-top'], ['b', 'border-bottom'], ['l', 'border-left'], ['r', 'border-right']] as const) {
-            const v = A(p, NS.fo, n); if (v !== null ? on(n) : all) bd += ch;
+            const v = A(p, NS.fo, n); if (v !== null ? on(n) : reset ? all : s.bd?.includes(ch)) bd += ch;
           }
           if (bd) {
             s.bd = bd;
@@ -177,8 +243,9 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
               const col = /#[0-9a-f]{6}/i.exec(v)?.[0].toLowerCase(); if (col && col !== '#000000') s.bc = col;
             }
           }
+          else { delete s.bd; delete s.bw; delete s.bc; }
           const va = A(p, NS.style, 'vertical-align'); if (va === 'middle' || va === 'top' || va === 'bottom') s.va = va;
-          if (A(p, NS.fo, 'wrap-option') === 'wrap') s.wrap = true;
+          const wrap = A(p, NS.fo, 'wrap-option'); if (wrap) s.wrap = wrap === 'wrap';
         } else if (p.localName === 'paragraph-properties') {
           const al = A(p, NS.fo, 'text-align');
           if (al === 'center') s.align = 'center'; else if (al === 'end' || al === 'right') s.align = 'right'; else if (al === 'start' || al === 'left') s.align = 'left';
@@ -198,7 +265,10 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
         if (x.nodeType === 3) s += x.nodeValue;
         else if (x.nodeType === 1) {
           const e = x as Element;
-          if (e.localName === 's') s += ' '.repeat(parseInt(A(e, NS.text, 'c') ?? '1', 10) || 1);
+          if (e.localName === 's') {
+            const count = Number(A(e,NS.text,'c') ?? 1);
+            s += ' '.repeat(Number.isInteger(count) && count > 0 && count <= 65536 ? count : 1);
+          }
           else if (e.localName === 'tab') s += '\t';
           else if (e.localName === 'line-break') s += '\n';
           else s += flat(e);
@@ -215,7 +285,7 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
   for (const t of Array.from(doc.getElementsByTagNameNS(NS.table, 'table'))) {
     if (t.parentElement?.localName === 'table-cell') continue;
     const sh: Sheet = newSheet(A(t, NS.table, 'name') ?? `Arkusz${wb.sheets.length + 1}`);
-    if (A(t, NS.table, 'protected') === 'true') sh.protect = true;
+    if (/^(true|1)$/.test(A(t, NS.table, 'protected') ?? '')) sh.protect = true;
     try {
       const CE0 = 'urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0';
       for (const g of Array.from(t.getElementsByTagNameNS(CE0, 'sparkline-group'))) {
@@ -233,15 +303,22 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       }
     } catch { /* opcjonalne */ }
     wb.sheets.push(sh);
+    const columnStyle: string[] = [];
+    let remainingCells = 1000000;
+    const repeat = (el:Element, axis:'rows'|'columns') => {
+      const n = Number(A(el,NS.table,'number-'+axis+'-repeated'));
+      return Number.isSafeInteger(n) && n > 0 ? n : 1;
+    };
     let col = 0;
-    const walkCols = (parent: Element) => {
+    const walkCols = (parent: Element, collapsed = false) => {
+      collapsed ||= /^(false|0)$/.test(A(parent, NS.table, 'display') ?? '');
       for (const c of kids(parent)) {
         if (c.localName === 'table-column') {
-          const rep = Math.min(parseInt(A(c, NS.table, 'number-columns-repeated') ?? '1', 10) || 1, 200);
+          const rep = Math.min(repeat(c,'columns'),16384-col);
           const w = colWidth.get(A(c, NS.table, 'style-name') ?? '');
           const vis = A(c, NS.table, 'visibility');
-          for (let i = 0; i < rep; i++) { if (w) sh.colW[col] = w; if (vis === 'collapse' || vis === 'filter') (sh.hiddenCols ??= {})[col] = true; col++; }
-        } else if (c.localName === 'table-column-group' || c.localName === 'table-header-columns' || c.localName === 'table-columns') walkCols(c);
+          for (let i = 0; i < rep; i++) { columnStyle[col] = A(c,NS.table,'default-cell-style-name') ?? ''; if (w) sh.colW[col] = w; if (collapsed || vis === 'collapse' || vis === 'filter') (sh.hiddenCols ??= {})[col] = true; col++; }
+        } else if (c.localName === 'table-column-group' || c.localName === 'table-header-columns' || c.localName === 'table-columns') walkCols(c, collapsed);
       }
     };
     walkCols(t);
@@ -249,31 +326,49 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
     const dvCells = new Map<string, [number, number][]>();
     let r = 0;
     const pendingImgs: { r: number; c: number; fr: Element }[] = [];
-    const walkRows = (parent: Element) => {
+    const queueFrames = (parent: Element, r: number, c: number) => {
+      for (const el of kids(parent)) {
+        if (el.namespaceURI !== NS.draw) continue;
+        if (el.localName === 'frame') pendingImgs.push({ r, c, fr: el });
+        else if (el.localName === 'a' || el.localName === 'g') queueFrames(el, r, c);
+      }
+    };
+    const walkRows = (parent: Element, collapsed = false) => {
+      collapsed ||= /^(false|0)$/.test(A(parent, NS.table, 'display') ?? '');
       for (const row of kids(parent)) {
-        if (row.localName === 'table-row-group' || row.localName === 'table-header-rows' || row.localName === 'table-rows') { walkRows(row); continue; }
+        if (row.localName === 'table-row-group' || row.localName === 'table-header-rows' || row.localName === 'table-rows') { walkRows(row, collapsed); continue; }
         if (row.localName !== 'table-row') continue;
-        const rowRep = Math.min(parseInt(A(row, NS.table, 'number-rows-repeated') ?? '1', 10) || 1, 1000);
+        const rowRep = repeat(row,'rows');
+        if (rowRep > 1048576-r) throw new Error('Zbyt wiele wierszy w arkuszu ODS.');
+        const rowStyle = A(row,NS.table,'default-cell-style-name');
         const rh = rowHeight.get(A(row, NS.table, 'style-name') ?? '');
-        if (A(row, NS.table, 'visibility') === 'collapse' || A(row, NS.table, 'visibility') === 'filter') { sh.hidden ??= {}; for (let k = 0; k < rowRep; k++) sh.hidden[r + k] = true; }
+        if (collapsed || A(row, NS.table, 'visibility') === 'collapse' || A(row, NS.table, 'visibility') === 'filter') { sh.hidden ??= {}; for (let k = 0; k < rowRep; k++) sh.hidden[r + k] = true; }
         if (rh) { sh.rowH ??= {}; for (let k = 0; k < rowRep; k++) sh.rowH[r + k] = Math.round(rh); }
         const cells: { c: number; cell: Cell; rs: number; cs: number }[] = [];
         let c = 0;
         for (const ce of kids(row)) {
           if (ce.localName === 'covered-table-cell') { c += parseInt(A(ce, NS.table, 'number-columns-repeated') ?? '1', 10) || 1; continue; }
           if (ce.localName !== 'table-cell') continue;
-          for (const fr of kids(ce)) if (fr.localName === 'frame') pendingImgs.push({ r, c, fr });
-          const rep = Math.min(parseInt(A(ce, NS.table, 'number-columns-repeated') ?? '1', 10) || 1, 200);
+          queueFrames(ce, r, c);
+          const rep = repeat(ce,'columns');
+          if (rep > 16384-c) throw new Error('Zbyt wiele kolumn w arkuszu ODS.');
           const dvn = A(ce, NS.table, 'content-validation-name');
-          if (dvn) { const L = dvCells.get(dvn) ?? dvCells.set(dvn, []).get(dvn)!; for (let i = 0; i < rep; i++) for (let k = 0; k < Math.min(rowRep, 200); k++) L.push([r + k, c + i]); }
+          if (dvn && rowRep * rep > 1) {
+            const rule = dvFromOds(dvCond.get(dvn) ?? '');
+            if (rule) (sh.dv ??= []).push({ ...rule, r1:r, c1:c, r2:r+rowRep-1, c2:c+rep-1 });
+          } else if (dvn) {
+            const list = dvCells.get(dvn) ?? dvCells.set(dvn, []).get(dvn)!;
+            list.push([r,c]);
+          }
           const vt = A(ce, NS.office, 'value-type');
           const formula = A(ce, NS.table, 'formula');
-          const style = cellStyles.get(A(ce, NS.table, 'style-name') ?? '');
+          const styleName = A(ce, NS.table, 'style-name') || rowStyle;
+          const style = cellStyles.get(styleName ?? '');
           const cell: Cell = {};
           if (style && Object.keys(style).length) cell.s = { ...style };
           if (vt === 'float' || vt === 'currency') cell.v = Number(A(ce, NS.office, 'value'));
           else if (vt === 'percentage') { cell.v = Number(A(ce, NS.office, 'value')); cell.s = { ...cell.s, fmt: cell.s?.fmt ?? '0%' }; }
-          else if (vt === 'boolean') cell.v = A(ce, NS.office, 'boolean-value') === 'true';
+          else if (vt === 'boolean') cell.v = /^(true|1)$/.test(A(ce, NS.office, 'boolean-value') ?? '');
           else if (vt === 'time') {
             const match = /^(-)?P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$/.exec(A(ce, NS.office, 'time-value') ?? '');
             if (match && match.slice(2).some(Boolean)) {
@@ -295,17 +390,22 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
           const has = cell.v !== undefined || cell.f !== undefined || cell.s || cell.note;
           const cs = parseInt(A(ce, NS.table, 'number-columns-spanned') ?? '1', 10) || 1;
           const rs = parseInt(A(ce, NS.table, 'number-rows-spanned') ?? '1', 10) || 1;
-          if (has) {
-            const n = cell.v === undefined && cell.f === undefined ? Math.min(rep, 1) : rep;
-            for (let i = 0; i < n; i++) cells.push({ c: c + i, cell: { ...cell, s: cell.s ? { ...cell.s } : undefined }, rs, cs });
+          if (has || cs > 1 || rs > 1) {
+            remainingCells -= rowRep * rep;
+            if (remainingCells < 0) throw new Error('Zbyt duża liczba komórek w arkuszu ODS.');
+            for (let i = 0; i < rep; i++) {
+              const inherited = !styleName && cellStyles.get(columnStyle[c+i]);
+              const s = inherited ? {...cell.s,...inherited} : cell.s;
+              cells.push({ c:c+i, cell:{...cell,s}, rs, cs });
+            }
           }
           c += rep;
         }
         const reps = cells.length ? rowRep : 1;
         for (let k = 0; k < reps; k++) {
           for (const x of cells) {
-            sh.cells[key(r + k, x.c)] = { ...x.cell };
-            if ((x.cs > 1 || x.rs > 1) && k === 0) sh.merges.push({ r1: r, c1: x.c, r2: r + x.rs - 1, c2: x.c + x.cs - 1 });
+            sh.cells[key(r + k, x.c)] = { ...x.cell, s:x.cell.s ? {...x.cell.s} : undefined };
+            if ((x.cs > 1 || x.rs > 1) && (x.rs === 1 || k === 0)) sh.merges.push({ r1: r+k, c1: x.c, r2: r+k + x.rs - 1, c2: x.c + x.cs - 1 });
           }
         }
         r += rowRep;
@@ -318,7 +418,7 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
     }
     for (const cfs of Array.from(t.getElementsByTagNameNS('urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0', 'conditional-format'))) {
       const CE = 'urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0';
-      for (const rg of (cfs.getAttributeNS(CE, 'target-range-address') ?? '').split(/\s+/)) {
+      for (const rg of addressList(cfs.getAttributeNS(CE, 'target-range-address') ?? '')) {
         const g = parseOdsRange(rg); if (!g) continue;
         const entries = Array.from(cfs.getElementsByTagNameNS(CE, 'color-scale-entry')).map((e) => e.getAttributeNS(CE, 'color') ?? '').filter((c) => /^#[0-9a-f]{6}$/i.test(c)).map((c) => c.toLowerCase());
         if (entries.length === 2 || entries.length === 3) (sh.scales ??= []).push({ ...g, colors: entries });
@@ -331,51 +431,58 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
     }
     // obrazy: w komórce (przesunięcie względem komórki) lub w table:shapes (położenie bezwzględne)
     const shapes = kids(t).find((k) => k.localName === 'shapes');
-    if (shapes) for (const fr of kids(shapes)) if (fr.localName === 'frame') pendingImgs.push({ r: -1, c: -1, fr });
+    if (shapes) queueFrames(shapes, -1, -1);
     for (const p of pendingImgs) {
       const obj = kids(p.fr).find((k) => k.localName === 'object');
-      if (obj) {
+      if (obj) chartAttempt: {
         try {
           const href = (A(obj, NS.xlink, 'href') ?? '').replace(/^\.\//, '').replace(/\/$/, '');
-          const cx = await zip.file(`${href}/content.xml`)?.async('string'); if (!cx) continue;
+          const cx = await zip.file(`${href}/content.xml`)?.async('string'); if (!cx) break chartAttempt;
           const cd = new DOMParser().parseFromString(cx, 'application/xml'); const CH = 'urn:oasis:names:tc:opendocument:xmlns:chart:1.0';
-          const chart = cd.getElementsByTagNameNS(CH, 'chart')[0]; const plot = cd.getElementsByTagNameNS(CH, 'plot-area')[0]; if (!chart || !plot) continue;
+          const chart = cd.getElementsByTagNameNS(CH, 'chart')[0]; const plot = cd.getElementsByTagNameNS(CH, 'plot-area')[0]; if (!chart || !plot) break chartAttempt;
           const cls = chart.getAttributeNS(CH, 'class') ?? '';
           const vert = Array.from(cd.getElementsByTagNameNS(NS.style, 'chart-properties')).some((e) => e.getAttributeNS(CH, 'vertical') === 'true');
           const type: ChartType = /circle|ring/.test(cls) ? 'pie' : /area/.test(cls) ? 'area' : /scatter/.test(cls) ? 'scatter' : /line/.test(cls) ? 'line' : vert ? 'bar' : 'column';
           const addrs = [plot.getAttributeNS(NS.table, 'cell-range-address'), ...Array.from(cd.getElementsByTagNameNS(CH, 'series')).map((s) => s.getAttributeNS(CH, 'values-cell-range-address'))].filter(Boolean) as string[];
           let r1 = 1e9, c1 = 1e9, r2 = -1, c2 = -1;
-          for (const a of addrs) for (const part of a.split(/\s+/)) { const g = parseOdsRange(part); if (g) { r1 = Math.min(r1, g.r1); c1 = Math.min(c1, g.c1); r2 = Math.max(r2, g.r2); c2 = Math.max(c2, g.c2); } }
-          if (r2 < 0) continue;
+          for (const a of addrs) for (const part of addressList(a)) { const g = parseOdsRange(part); if (g) { r1 = Math.min(r1, g.r1); c1 = Math.min(c1, g.c1); r2 = Math.max(r2, g.r2); c2 = Math.max(c2, g.c2); } }
+          if (r2 < 0) break chartAttempt;
           if (!plot.getAttributeNS(NS.table, 'cell-range-address')) { // zakres z serii: dołącz kolumnę kategorii i nagłówek
             const cat = cd.getElementsByTagNameNS(CH, 'categories')[0]?.getAttributeNS(NS.table, 'cell-range-address'); const g = cat ? parseOdsRange(cat) : null;
             if (g) { c1 = Math.min(c1, g.c1); r1 = Math.min(r1, g.r1 - 1); }
           }
           const title = Array.from(chart.children).find((k) => k.localName === 'title')?.textContent?.trim() ?? '';
-          const px2 = (n: string) => cmToPx(A(p.fr, NS.svg, n)) ?? 0;
+          const px2 = (n: string) => framePx(p.fr, n);
           let x = px2('x') + 48, y = px2('y') + 24;
           if (p.r >= 0) { let ox = 0; for (let i = 0; i < p.c; i++) ox += sh.colW[i] ?? 96; let oy = 0; for (let i = 0; i < p.r; i++) oy += sh.rowH?.[i] ?? 24; x += ox; y += oy; }
           (sh.charts ??= []).push({ id: 'ch' + Math.random().toString(36).slice(2, 8), type, title, r1: Math.max(0, r1), c1, r2, c2, x, y, w: Math.max(200, px2('width')), h: Math.max(140, px2('height')) });
-        } catch { /* uszkodzony wykres nie blokuje */ }
-        continue;
+          continue;
+        } catch { /* Try the preview when a chart is unreadable. */ }
       }
-      const img = kids(p.fr).find((k) => k.localName === 'image');
-      const href = img ? A(img, NS.xlink, 'href') : null;
-      const file = href && !/^(https?:|data:)/.test(href) ? zip.file(href) : null;
-      if (!file) continue;
-      const bytes = await file.async('uint8array');
-      const mime = mimeFromName(href!);
-      if (!mime) continue;
-      const px = (n: string) => cmToPx(A(p.fr, NS.svg, n)) ?? 0;
-      let { r: ar, c: ac } = p; let dx = px('x'), dy = px('y');
-      if (ar < 0) { // położenie bezwzględne -> komórka
-        let y = 0; ar = 0; while (y + (sh.rowH?.[ar] ?? 24) <= dy && ar < 5000) { y += sh.rowH?.[ar] ?? 24; ar++; }
-        let x = 0; ac = 0; while (x + (sh.colW[ac] ?? 96) <= dx && ac < 500) { x += sh.colW[ac] ?? 96; ac++; }
-        dx -= x; dy -= y;
+      let src: string | null = null;
+      for (const img of kids(p.fr)) {
+        if (img.localName !== 'image') continue;
+        const href = A(img, NS.xlink, 'href');
+        if (href) src = await packageImage(zip, href);
+        if (src) break;
       }
-      const w = px('width'), h = px('height');
-      if (!w || !h) continue;
-      (sh.images ??= []).push({ src: bytesToDataUri(bytes, mime), r: ar, c: ac, dx, dy, w, h } as SheetImage);
+      if (!src) continue;
+      const px = (n: string) => framePx(p.fr, n);
+      let { r: ar, c: ac } = p;
+      let dx = px('x'), dy = px('y');
+      if (ar < 0) {
+        [ar, dy] = locate(dy, sh.rowH ?? {}, 24, 1048575);
+        [ac, dx] = locate(dx, sh.colW, 96, 16383);
+      }
+      let w = px('width'), h = px('height');
+      if (!w || !h) {
+        const image = dataUriToBytes(src);
+        const size = image && imageSize(image.bytes);
+        if (!size || size.w <= 0 || size.h <= 0) continue;
+        w ||= h ? Math.max(1, Math.round(h * size.w / size.h)) : size.w;
+        h ||= Math.max(1, Math.round(w * size.h / size.w));
+      }
+      (sh.images ??= []).push({ src, r: ar, c: ac, dx, dy, w, h });
     }
   }
   try {
@@ -502,7 +609,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
   const tables = wb.sheets.map((sh, si) => {
     let maxR = -1, maxC = -1;
     for (const g of [...(sh.dv ?? [])]) { maxR = Math.max(maxR, Math.min(g.r2, 5000)); maxC = Math.max(maxC, Math.min(g.c2, 200)); }
-    const sq = /^[A-Za-z0-9_]+$/.test(sh.name) ? sh.name : `'${sh.name.replace(/'/g, "''")}'`;
+    const sq = esc(/^[A-Za-z0-9_]+$/.test(sh.name) ? sh.name : `'${sh.name.replace(/'/g, "''")}'`);
     const dvName = new Map<string, string>();
     for (const g of sh.dv ?? []) {
       const nm = `val${dvDefs.length + 1}`;
@@ -526,12 +633,12 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     for (const c of Object.keys(sh.colW).concat(Object.keys(sh.hiddenCols ?? {}))) maxC = Math.max(maxC, Number(c));
     for (const r0 of Object.keys(sh.rowH ?? {})) maxR = Math.max(maxR, Number(r0));
     for (const im of sh.images ?? []) { maxR = Math.max(maxR, im.r); maxC = Math.max(maxC, im.c); }
-    const lastDataRow = maxR;
     for (const r of Object.keys(sh.hidden ?? {})) maxR = Math.max(maxR, Number(r));
     const frames = new Map<string, string[]>();
     for (const im of sh.images ?? []) {
       const d = dataUriToBytes(im.src); if (!d) continue;
-      const ext = d.mime.split('/')[1].replace('jpeg', 'jpg'); const name = `Pictures/img${pictures.length + 1}.${ext}`;
+      const ext = extFromMime(d.mime); if (!ext) continue;
+      const name = `Pictures/img${pictures.length + 1}.${ext}`;
       pictures.push({ name, bytes: d.bytes, mime: d.mime });
       const k = key(im.r, im.c);
       (frames.get(k) ?? frames.set(k, []).get(k)!).push(`<draw:frame draw:style-name="gr1" draw:name="obraz${pictures.length}" svg:x="${cm2(im.dx)}" svg:y="${cm2(im.dy)}" svg:width="${cm2(im.w)}" svg:height="${cm2(im.h)}"><draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>`);
@@ -566,18 +673,31 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     const spillV = ev.spillOf(si);
     const arrDims = new Map<string, [number, number]>();
     for (const [k, cell] of Object.entries(sh.cells)) { if (cell.f === undefined) continue; const [r0, c0] = k.split(',').map(Number); const d = ev.arrayDims(si, r0, c0); if (d) arrDims.set(k, d); }
+    const lastCol = new Map<number,number>();
+    for (const addresses of [Object.keys(sh.cells),master.keys(),covered.keys(),spillV.keys(),dvName.keys(),frames.keys()]) {
+      for (const address of addresses) {
+        const [row,column] = address.split(',').map(Number);
+        lastCol.set(row,Math.max(column,lastCol.get(row) ?? -1));
+      }
+    }
     for (let r = 0; r <= maxR; r++) {
+      if (!lastCol.has(r) && !sh.hidden?.[r] && !sh.rowH?.[r]) {
+        const first = r;
+        while (r < maxR && !lastCol.has(r+1) && !sh.hidden?.[r+1] && !sh.rowH?.[r+1]) r++;
+        x += `<table:table-row table:number-rows-repeated="${r-first+1}"><table:table-cell/></table:table-row>`;
+        continue;
+      }
       x += `<table:table-row${sh.hidden?.[r] ? ' table:visibility="collapse"' : ''}${sh.rowH?.[r] ? ` table:style-name="${rowStyle(sh.rowH[r])}"` : ''}>`;
-      if (r > lastDataRow) {
+      if (!lastCol.has(r)) {
         x += '<table:table-cell/></table:table-row>';
         continue;
       }
       let gap = 0;
       const flushGap = () => { if (gap) { x += `<table:table-cell${gap > 1 ? ` table:number-columns-repeated="${gap}"` : ''}/>`; gap = 0; } };
-      for (let c = 0; c <= maxC; c++) {
+      for (let c = 0; c <= lastCol.get(r)!; c++) {
         const k = key(r, c);
         if (covered.has(k)) { flushGap(); x += '<table:covered-table-cell/>'; continue; }
-        const cell = sh.cells[k];
+        const cell = sh.cells[k] ?? (master.has(k) ? {} : undefined);
         if (!cell && spillV.has(k)) {
           flushGap(); const sv = spillV.get(k);
           if (typeof sv === 'number') x += `<table:covered-table-cell office:value-type="float" office:value="${sv}"><text:p>${sv}</text:p></table:covered-table-cell>`;
@@ -608,7 +728,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         }
         else if (typeof v === 'number') x += `<table:table-cell${attrs}${f} office:value-type="${fmt.pct ? 'percentage' : 'float'}" office:value="${v}"><text:p>${v}</text:p>${fr}</table:table-cell>`;
         else if (typeof v === 'boolean') x += `<table:table-cell${attrs}${f} office:value-type="boolean" office:boolean-value="${v}"><text:p>${v ? 'TRUE' : 'FALSE'}</text:p>${fr}</table:table-cell>`;
-        else x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value="${stringAttr(v)}">${paragraphs(v)}</table:table-cell>`;
+        else x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value="${stringAttr(v)}">${paragraphs(v)}${fr}</table:table-cell>`;
         if (cell.note) {
           const piece = x.slice(startLen); const ann = `<office:annotation><dc:creator>Paker</dc:creator>${paragraphs(cell.note)}</office:annotation>`;
           const i = piece.indexOf('>'); const head = piece.slice(0, i + 1);

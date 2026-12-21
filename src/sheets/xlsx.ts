@@ -6,6 +6,13 @@ import { Cell, Merge, Sheet, Style, Workbook, addr, colIndex, colName, key, newS
 import type { Sparkline } from './rules';
 import { ARRAY_FN, Err, Evaluator, isErr, shiftFormula, xlLet } from './formula';
 import { esc } from '../io/util';
+import { dateToSerial, parseFmt } from './format';
+
+const decodeString = (s:string) => s.replace(/_x([\da-f]{4})_/gi, (_,hex) => String.fromCharCode(parseInt(hex,16)));
+const encodeString = (s:string) => esc(s.replace(/_(?=x[\da-f]{4}_)|[\x00-\x08\x0b-\x0d\x0e-\x1f]/gi,
+  ch => '_x' + ch.charCodeAt(0).toString(16).padStart(4,'0') + '_'));
+const richText = (node:Element) => Array.from(node.getElementsByTagNameNS(S_NS,'t'))
+  .filter(t=>t.parentElement?.localName !== 'rPh').map(t=>decodeString(t.textContent ?? '')).join('');
 import { readRules, writeRules } from './rules';
 
 const S_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
@@ -13,7 +20,8 @@ const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationship
 
 const BUILTIN_FMT: Record<number, string> = {
   1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00', 9: '0%', 10: '0.00%',
-  14: 'dd.mm.yyyy', 15: 'dd.mm.yyyy', 16: 'dd.mm.yyyy', 17: 'dd.mm.yyyy', 22: 'dd.mm.yyyy hh:mm',
+  14: 'dd.mm.yyyy', 15: 'dd.mm.yyyy', 16: 'dd.mm.yyyy', 17: 'dd.mm.yyyy', 20: 'hh:mm', 21: 'hh:mm:ss', 22: 'dd.mm.yyyy hh:mm',
+  45: 'mm:ss', 46: '[h]:mm:ss',
 };
 
 function kids(el: Element, name?: string): Element[] {
@@ -22,10 +30,48 @@ function kids(el: Element, name?: string): Element[] {
   return out;
 }
 const kid = (el: Element | null | undefined, name: string) => (el ? kids(el, name)[0] ?? null : null);
-const rgb = (e: Element | null): string | undefined => {
-  const v = e?.getAttribute('rgb');
-  return v && /^[0-9a-f]{6,8}$/i.test(v) ? '#' + v.slice(-6).toLowerCase() : undefined;
-};
+const indexedPalette = (
+  '000000 ffffff ff0000 00ff00 0000ff ffff00 ff00ff 00ffff ' +
+  '000000 ffffff ff0000 00ff00 0000ff ffff00 ff00ff 00ffff ' +
+  '800000 008000 000080 808000 800080 008080 c0c0c0 808080 ' +
+  '9999ff 993366 ffffcc ccffff 660066 ff8080 0066cc ccccff ' +
+  '000080 ff00ff ffff00 00ffff 800080 800000 008080 0000ff ' +
+  '00ccff ccffff ccffcc ffff99 99ccff ff99cc cc99ff ffcc99 ' +
+  '3366ff 33cccc 99cc00 ffcc00 ff9900 ff6600 666699 969696 ' +
+  '003366 339966 003300 333300 993300 993366 333399 333333'
+).split(' ');
+
+// Excel tints change HSL luminance while keeping hue and saturation.
+function tinted(hex: string, tint: number) {
+  const channels = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const light = (Math.max(...channels) + Math.min(...channels)) / 2;
+  const target = tint < 0 ? light * (1 + tint) : light + (1 - light) * tint;
+  const scale = light === 0 || light === 1 ? 0 : Math.min(target, 1 - target) / Math.min(light, 1 - light);
+  return channels.map(c => Math.round(255 * (target + (c - light) * scale)).toString(16).padStart(2, '0')).join('');
+}
+
+function colorReader(styles: Document, theme: Document | null) {
+  const scheme = theme?.getElementsByTagNameNS('*', 'clrScheme')[0];
+  const colors = ['lt1','dk1','lt2','dk2','accent1','accent2','accent3','accent4','accent5','accent6','hlink','folHlink'].map(name => {
+    const node = kid(scheme, name)?.firstElementChild;
+    return node?.getAttribute(node.localName === 'sysClr' ? 'lastClr' : 'val');
+  });
+  const indexed = kid(kid(styles.documentElement, 'colors'), 'indexedColors');
+  const custom = indexed ? kids(indexed, 'rgbColor').map(c => c.getAttribute('rgb')) : [];
+  return (e: Element | null): string | undefined => {
+    if (!e) return undefined;
+    let value = e.getAttribute('rgb');
+    if (!value && e.hasAttribute('theme')) value = colors[Number(e.getAttribute('theme'))] ?? null;
+    if (!value && e.hasAttribute('indexed')) {
+      const index = Number(e.getAttribute('indexed'));
+      value = custom[index] ?? indexedPalette[index];
+    }
+    if (!value || !/^(?:[0-9a-f]{2})?[0-9a-f]{6}$/i.test(value)) return undefined;
+    const hex = value.slice(-6).toLowerCase();
+    const tint = Number(e.getAttribute('tint'));
+    return '#' + (tint && Math.abs(tint) <= 1 ? tinted(hex, tint) : hex);
+  };
+}
 
 export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbook> {
   const zip = await JSZip.loadAsync(data);
@@ -34,6 +80,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   const wbXml = await read('xl/workbook.xml');
   if (!wbXml) throw new Error('To nie jest poprawny plik XLSX (brak xl/workbook.xml).');
   const wbDoc = parse(wbXml);
+  const macDates = ['1','true'].includes(wbDoc.getElementsByTagNameNS(S_NS,'workbookPr')[0]?.getAttribute('date1904') ?? '');
   const rels = new Map<string, string>();
   const relXml = await read('xl/_rels/workbook.xml.rels');
   if (relXml) for (const r of Array.from(parse(relXml).getElementsByTagName('Relationship'))) rels.set(r.getAttribute('Id') ?? '', r.getAttribute('Target') ?? '');
@@ -43,7 +90,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   const ssXml = await read('xl/sharedStrings.xml');
   if (ssXml) {
     for (const si of Array.from(parse(ssXml).getElementsByTagNameNS(S_NS, 'si'))) {
-      shared.push(Array.from(si.getElementsByTagNameNS(S_NS, 't')).filter((t) => t.parentElement?.localName !== 'rPh').map((t) => t.textContent ?? '').join(''));
+      shared.push(richText(si));
     }
   }
 
@@ -52,11 +99,14 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   const stXml = await read('xl/styles.xml');
   if (stXml) {
     const sd = parse(stXml);
+    const themePath = [...rels.values()].find(path => /(?:^|\/)theme\/[^/]+\.xml$/i.test(path)) ?? 'theme/theme1.xml';
+    const theme = await read(themePath.startsWith('/') ? themePath.slice(1) : 'xl/' + themePath.replace(/^\.\//, ''));
+    const rgb = colorReader(sd, theme ? parse(theme) : null);
     const numFmts = new Map<number, string>();
     for (const n of Array.from(sd.getElementsByTagNameNS(S_NS, 'numFmt'))) numFmts.set(parseInt(n.getAttribute('numFmtId') ?? '0', 10), n.getAttribute('formatCode') ?? '');
     const fonts = kids(kid(sd.documentElement, 'fonts') ?? sd.documentElement, 'font').map((f) => ({
-      b: !!kid(f, 'b') && kid(f, 'b')!.getAttribute('val') !== '0',
-      i: !!kid(f, 'i') && kid(f, 'i')!.getAttribute('val') !== '0',
+      b: !!kid(f, 'b') && !['0','false','off'].includes(kid(f,'b')!.getAttribute('val') ?? ''),
+      i: !!kid(f, 'i') && !['0','false','off'].includes(kid(f,'i')!.getAttribute('val') ?? ''),
       u: !!kid(f, 'u') && kid(f, 'u')!.getAttribute('val') !== 'none',
       color: rgb(kid(f, 'color')),
       name: kid(f, 'name')?.getAttribute('val') ?? undefined,
@@ -77,24 +127,30 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       const pf = kid(f, 'patternFill');
       return pf && pf.getAttribute('patternType') === 'solid' ? rgb(kid(pf, 'fgColor')) : undefined;
     });
+    const baseStyles = kid(sd.documentElement, 'cellStyleXfs');
+    const bases = baseStyles ? kids(baseStyles, 'xf') : [];
     const cx = kid(sd.documentElement, 'cellXfs');
     for (const xf of kids(cx ?? sd.documentElement, 'xf')) {
       const st: Style = {};
-      const f = fonts[parseInt(xf.getAttribute('fontId') ?? '0', 10)];
+      const base = xf.hasAttribute('xfId') ? bases[Number(xf.getAttribute('xfId'))] : undefined;
+      const inherit = (name: string) => base && ['0','false'].includes(xf.getAttribute('apply' + name) ?? '');
+      const component = (name: string, attr: string) =>
+        Number((inherit(name) ? null : xf.getAttribute(attr)) ?? base?.getAttribute(attr) ?? 0);
+      const f = fonts[component('Font', 'fontId')];
       if (f?.b) st.b = true; if (f?.i) st.i = true; if (f?.u) st.u = true;
       if (f?.color && f.color !== '#000000') st.color = f.color;
       if (f?.name && f.name !== 'Calibri') st.font = f.name;
       if (f?.sz && f.sz !== 11) st.size = f.sz;
-      const bdr = borders[parseInt(xf.getAttribute('borderId') ?? '0', 10)]; if (bdr?.bd) { st.bd = bdr.bd; if (bdr.bw) st.bw = bdr.bw; if (bdr.bc) st.bc = bdr.bc; }
-      const alEl = kid(xf, 'alignment');
+      const bdr = borders[component('Border', 'borderId')]; if (bdr?.bd) { st.bd = bdr.bd; if (bdr.bw) st.bw = bdr.bw; if (bdr.bc) st.bc = bdr.bc; }
+      const alEl = (inherit('Alignment') ? null : kid(xf, 'alignment')) ?? kid(base, 'alignment');
       const vv = alEl?.getAttribute('vertical'); if (vv === 'top') st.va = 'top'; else if (vv === 'center') st.va = 'middle'; else if (vv === 'bottom' && alEl?.hasAttribute('vertical')) st.va = 'bottom';
       if (alEl?.getAttribute('wrapText') === '1' || alEl?.getAttribute('wrapText') === 'true') st.wrap = true;
-      const bg = fills[parseInt(xf.getAttribute('fillId') ?? '0', 10)];
+      const bg = fills[component('Fill', 'fillId')];
       if (bg) st.bg = bg;
-      const id = parseInt(xf.getAttribute('numFmtId') ?? '0', 10);
+      const id = component('NumberFormat', 'numFmtId');
       const code = numFmts.get(id) ?? BUILTIN_FMT[id];
       if (code && code !== 'General') st.fmt = code;
-      const al = kid(xf, 'alignment')?.getAttribute('horizontal');
+      const al = alEl?.getAttribute('horizontal');
       if (al === 'center') st.align = 'center'; else if (al === 'right') st.align = 'right'; else if (al === 'left') st.align = 'left';
       xfs.push(st);
     }
@@ -108,28 +164,48 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   // wykresy nowego typu (cx) odwołują się do ukrytych nazw _xlchart.* ze skoroszytu
   const chartNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: d.textContent ?? '' })).filter((d) => d.name.startsWith('_xlchart.'));
   if (chartNames.length) wb.chartNames = chartNames;
-  const userNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).filter((d) => !d.getAttribute('hidden') && !d.hasAttribute('localSheetId')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: (d.textContent ?? '').trim() })).filter((d) => d.name && !d.name.startsWith('_') && /^((?:'[^']+'|[\p{L}_][\p{L}\p{N}_ .]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(d.ref));
+  const userNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).filter((d) => !['1','true'].includes(d.getAttribute('hidden') ?? '') && !d.hasAttribute('localSheetId')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: (d.textContent ?? '').trim() })).filter((d) => d.name && !d.name.startsWith('_') && /^((?:'[^']+'|[\p{L}_][\p{L}\p{N}_ .]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(d.ref));
   if (userNames.length) wb.names = userNames;
   for (const sEl of Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'sheet'))) {
     const name = sEl.getAttribute('name') ?? `Arkusz${wb.sheets.length + 1}`;
     const rid = sEl.getAttributeNS(R_NS, 'id') ?? sEl.getAttribute('r:id') ?? '';
     let target = rels.get(rid) ?? '';
     target = target.startsWith('/') ? target.slice(1) : 'xl/' + target;
+    if (!zip.file(target)) {
+      try { target = decodeURIComponent(target); } catch { /* retain original path */ }
+    }
     const xml = await read(target);
     const sh = newSheet(name);
     sh.origName = name;
     wb.sheets.push(sh);
     if (!xml) continue;
     const doc = parse(xml);
+    const columnStyles = new Map<number,string>();
     for (const col of Array.from(doc.getElementsByTagNameNS(S_NS, 'col'))) {
       const w = parseFloat(col.getAttribute('width') ?? '');
-      const min = parseInt(col.getAttribute('min') ?? '1', 10), max = Math.min(parseInt(col.getAttribute('max') ?? '1', 10), 200);
+      const min = Math.max(1,Number(col.getAttribute('min') ?? 1)), max = Math.min(Number(col.getAttribute('max') ?? 1), 16384);
+      const style = col.getAttribute('style');
+      if (style) for (let c=min;c<=max;c++) columnStyles.set(c-1,style);
       if (col.getAttribute('hidden') === '1' || col.getAttribute('hidden') === 'true') for (let c = min; c <= max; c++) (sh.hiddenCols ??= {})[c - 1] = true;
       if (!w) continue;
       for (let c = min; c <= max; c++) sh.colW[c - 1] = Math.round(w * 7 + 5);
     }
+    let nextRow = 0;
+    const sheetCells: Element[] = [];
     for (const row of Array.from(doc.getElementsByTagNameNS(S_NS, 'row'))) {
-      const rr = parseInt(row.getAttribute('r') ?? '0', 10) - 1; if (rr < 0) continue;
+      const rr = row.hasAttribute('r') ? Number(row.getAttribute('r'))-1 : nextRow;
+      if (!Number.isInteger(rr) || rr < 0 || rr >= 1048576) continue;
+      nextRow = rr+1;
+      let nextCol = 0;
+      for (const cell of kids(row,'c')) {
+        if (!cell.hasAttribute('r')) cell.setAttribute('r',addr(rr,nextCol));
+        const loc = parseAddr(cell.getAttribute('r') ?? '');
+        if (!loc) continue;
+        nextCol = loc.c+1;
+        const style = row.getAttribute('s') ?? columnStyles.get(loc.c);
+        if (!cell.hasAttribute('s') && style) cell.setAttribute('s',style);
+        sheetCells.push(cell);
+      }
       const ht = parseFloat(row.getAttribute('ht') ?? '');
       if (ht > 0 && !['0', 'false'].includes(row.getAttribute('customHeight') ?? '')) (sh.rowH ??= {})[rr] = Math.round((ht * 96) / 72);
       if (row.getAttribute('hidden') === '1' || row.getAttribute('hidden') === 'true') (sh.hidden ??= {})[rr] = true;
@@ -160,12 +236,18 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
         let t = rel.getAttribute('Target') ?? ''; t = t.startsWith('/') ? t.slice(1) : (dir + t).split('/').reduce<string[]>((a, p) => { if (p === '..') a.pop(); else if (p !== '.') a.push(p); return a; }, []).join('/');
         const cx = await read(t); if (!cx) continue;
         for (const cm of Array.from(parse(cx).getElementsByTagNameNS(S_NS, 'comment'))) {
-          const txt = Array.from(cm.getElementsByTagNameNS(S_NS, 't')).map((z) => z.textContent ?? '').join('').trim();
+          const txt = richText(cm);
           if (txt) cmts.set(cm.getAttribute('ref') ?? '', txt);
         }
       }
     } catch { /* notatki opcjonalne */ }
-    for (const cEl of Array.from(doc.getElementsByTagNameNS(S_NS, 'c'))) {
+    for (const cell of sheetCells) {
+      const f = kid(cell,'f');
+      if (f?.getAttribute('t') !== 'shared' || !f.textContent) continue;
+      const loc = parseAddr(cell.getAttribute('r')!);
+      if (loc) sharedF.set(f.getAttribute('si') ?? '', {f:f.textContent,...loc});
+    }
+    for (const cEl of sheetCells) {
       const a = parseAddr(cEl.getAttribute('r') ?? '');
       if (!a) continue;
       const t = cEl.getAttribute('t');
@@ -175,12 +257,24 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       const st = styleOf(parseInt(cEl.getAttribute('s') ?? '0', 10));
       if (st) cell.s = st;
       let val: Cell['v'];
-      if (t === 's') val = shared[parseInt(vEl?.textContent ?? '0', 10)];
-      else if (t === 'inlineStr') val = Array.from(cEl.getElementsByTagNameNS(S_NS, 't')).map((x) => x.textContent ?? '').join('');
-      else if (t === 'b') val = vEl?.textContent === '1';
-      else if (t === 'str') val = vEl?.textContent ?? '';
+      if (t === 's') val = shared[parseInt(vEl?.textContent ?? '', 10)];
+      else if (t === 'inlineStr') val = richText(cEl);
+      else if (t === 'b') val = ['1','true'].includes(vEl?.textContent ?? '');
+      else if (t === 'str') val = decodeString(vEl?.textContent ?? '');
       else if (t === 'e') val = undefined;
-      else if (vEl && vEl.textContent !== '') val = Number(vEl.textContent);
+      else if (t === 'd' && vEl?.textContent) {
+        const iso = vEl.textContent;
+        const date = new Date(iso.includes('T') && !/(?:Z|[+-]\d\d:\d\d)$/i.test(iso) ? iso+'Z' : iso);
+        if (Number.isFinite(date.getTime())) {
+          val = dateToSerial(date);
+          cell.s = {...st,fmt:st?.fmt ?? (iso.includes('T') ? 'dd.mm.yyyy hh:mm:ss' : 'dd.mm.yyyy')};
+        } else val = iso;
+      } else if (vEl?.textContent?.trim()) {
+        const number = Number(vEl.textContent);
+        const fmt = parseFmt(st?.fmt);
+        val = !Number.isFinite(number) ? vEl.textContent :
+          macDates && fmt.kind === 'date' && /[dy]/i.test(fmt.date.replace(/"[^"]*"/g,'')) ? number + 1462 : number;
+      }
       if (val !== undefined) cell.v = val;
       if (fEl) {
         let f = fEl.textContent ?? '';
@@ -189,7 +283,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
           if (f) sharedF.set(si, { f, r: a.r, c: a.c });
           else { const m = sharedF.get(si); if (m) f = shiftFormula(m.f, a.r - m.r, a.c - m.c); }
         }
-        f = f.replace(/_xlfn\._xlws\./g, '').replace(/_xlfn\./g, '').replace(/_xlpm\./g, '');
+        f = f.replace(/"(?:[^"]|"")*"|_xlfn\.(?:_xlws\.)?|_xlpm\./gi, part => part.startsWith('"') ? part : '');
         if (f) cell.f = f;
         if (f && ARRAY_FN.test(f) && fEl.getAttribute('ref')) arrayRefs.push(fEl.getAttribute('ref')!);
       }
@@ -202,7 +296,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       for (let r = p.r; r <= q.r; r++) for (let c = p.c; c <= q.c; c++) {
         if (r === p.r && c === p.c) continue;
         const k = key(r, c), ce = sh.cells[k];
-        if (ce && ce.f === undefined) { if (ce.s) delete ce.v; else delete sh.cells[k]; }
+        if (ce && ce.f === undefined) { if (ce.s || ce.note) delete ce.v; else delete sh.cells[k]; }
       }
     }
   }
@@ -320,9 +414,10 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
         const sAttr = cell.s ? ` s="${styleId(cell.s)}"` : '';
         if (cell.f !== undefined) {
           const v = ev.value(si, r, c);
-          const aref = arrRef.get(key(r, c)); const ft = xlLet(cell.f).replace(/\b(FILTER|SORT)\(/g, '_xlfn._xlws.$1(').replace(/\b(UNIQUE|SEQUENCE)\(/g, '_xlfn.$1('); const f = aref ? `<f t="array" ref="${aref}">${esc(ft)}</f>` : `<f>${esc(ft)}</f>`;
+          const aref = arrRef.get(key(r, c)); const ft = xlLet(cell.f).replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\b(FILTER|SORT|UNIQUE|SEQUENCE|ISOWEEKNUM|UNICHAR|UNICODE|BASE|DECIMAL)\(/gi,
+            (token, fn: string | undefined) => !fn ? token : (/^(FILTER|SORT)$/i.test(fn) ? '_xlfn._xlws.' : '_xlfn.') + fn.toUpperCase() + '('); const f = aref ? `<f t="array" ref="${aref}">${esc(ft)}</f>` : `<f>${esc(ft)}</f>`;
           if (isErr(v)) return `<c r="${ref}"${sAttr} t="e">${f}<v>${esc((v as Err).code)}</v></c>`;
-          if (typeof v === 'string') return `<c r="${ref}"${sAttr} t="str">${f}<v>${esc(v)}</v></c>`;
+          if (typeof v === 'string') return `<c r="${ref}"${sAttr} t="str">${f}<v>${encodeString(v)}</v></c>`;
           if (typeof v === 'boolean') return `<c r="${ref}"${sAttr} t="b">${f}<v>${v ? 1 : 0}</v></c>`;
           return `<c r="${ref}"${sAttr}>${f}${v === null ? '' : `<v>${v}</v>`}</c>`;
         }
@@ -349,7 +444,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
     `<borders count="${borders.length}">${borders.join('')}</borders>` +
     `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
     `<cellXfs count="${xfs.length}">${xfs.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>${rules.dxfs}</styleSheet>`;
-  const sstXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><sst xmlns="${S_NS}" count="${sst.length}" uniqueCount="${sst.length}">${sst.map((s) => `<si><t xml:space="preserve">${esc(s)}</t></si>`).join('')}</sst>`;
+  const sstXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><sst xmlns="${S_NS}" count="${sst.length}" uniqueCount="${sst.length}">${sst.map((s) => `<si><t xml:space="preserve">${encodeString(s)}</t></si>`).join('')}</sst>`;
   const safeName = (n: string) => esc(n.replace(/[\\/?*[\]:]/g, '_').slice(0, 31));
   const wbXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="${S_NS}" xmlns:r="${R_NS}"><bookViews><workbookView/></bookViews><sheets>${wb.sheets.map((s, i) => `<sheet name="${safeName(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>${wb.chartNames?.length || wb.names?.length ? `<definedNames>${(wb.names ?? []).map((d) => `<definedName name="${esc(d.name)}">${esc(d.ref)}</definedName>`).join('')}${(wb.chartNames ?? []).map((d) => `<definedName name="${esc(d.name)}" hidden="1">${renameRefs(`<f>${esc(d.ref)}</f>`, renames).slice(3, -4)}</definedName>`).join('')}</definedNames>` : ''}</workbook>`;
   const n = wb.sheets.length;
@@ -367,7 +462,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
     const notes = Object.entries(wb.sheets[si].cells).filter(([, c]) => c.note).map(([k, c]) => { const [r, cc] = k.split(',').map(Number); return { r, c: cc, ref: addr(r, cc), t: c.note! }; });
     if (!notes.length) continue;
     const n1 = si + 1;
-    zip.file(`xl/comments${n1}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><comments xmlns="${S_NS}"><authors><author>Paker</author></authors><commentList>${notes.map((n) => `<comment ref="${n.ref}" authorId="0"><text><r><t xml:space="preserve">${esc(n.t)}</t></r></text></comment>`).join('')}</commentList></comments>`);
+    zip.file(`xl/comments${n1}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><comments xmlns="${S_NS}"><authors><author>Paker</author></authors><commentList>${notes.map((n) => `<comment ref="${n.ref}" authorId="0"><text><r><t xml:space="preserve">${encodeString(n.t)}</t></r></text></comment>`).join('')}</commentList></comments>`);
     zip.file(`xl/drawings/vmlDrawing${n1}.vml`, `<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="${n1}"/></o:shapelayout><v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>${notes.map((n, i) => `<v:shape id="_x0000_s${n1 * 1000 + i + 1}" type="#_x0000_t202" style="position:absolute;margin-left:80pt;margin-top:2pt;width:140pt;height:60pt;z-index:${i + 1};visibility:hidden" fillcolor="#ffffe1" o:insetmode="auto"><v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/><v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>${n.c + 1}, 15, ${n.r}, 2, ${n.c + 3}, 15, ${n.r + 3}, 16</x:Anchor><x:AutoFill>False</x:AutoFill><x:Row>${n.r}</x:Row><x:Column>${n.c}</x:Column></x:ClientData></v:shape>`).join('')}</xml>`);
     const relPath = `xl/worksheets/_rels/sheet${n1}.xml.rels`;
     const add = `<Relationship Id="rId90" Type="${R_NS}/comments" Target="../comments${n1}.xml"/><Relationship Id="rId91" Type="${R_NS}/vmlDrawing" Target="../drawings/vmlDrawing${n1}.vml"/>`;

@@ -92,12 +92,12 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   const initial = fileFromArgs(process.argv);
   ipcMain.handle('initial-file', () => (initial ? readFile(initial) : null));
-  ipcMain.handle('save-pdf', async (e, name) => {
+  ipcMain.handle('save-pdf', async (e, name, background) => {
     const safe = String(name || 'dokument.pdf').replace(/[^\w.\- ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+/g, '_');
-    const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('documents'), safe.endsWith('.pdf') ? safe : safe + '.pdf'), filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+    const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('documents'), safe.toLowerCase().endsWith('.pdf') ? safe : safe + '.pdf'), filters: [{ name: 'PDF', extensions: ['pdf'] }] });
     if (r.canceled || !r.filePath) return false;
-    const data = await win.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true });
-    fs.writeFileSync(r.filePath, data);
+    const data = await win.webContents.printToPDF({ printBackground: background !== false, preferCSSPageSize: true });
+    await fs.promises.writeFile(r.filePath, data);
     return true;
   });
   registerPrintAndShare();

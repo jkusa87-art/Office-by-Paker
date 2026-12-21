@@ -1,0 +1,49 @@
+import { test, expect } from 'vitest';
+import JSZip from 'jszip';
+import { importDocx } from '../src/io/docx-import';
+import { exportDocx } from '../src/io/docx-export';
+import { importOdt } from '../src/io/odt-import';
+
+async function docx(body: string) {
+  const zip = new JSZip();
+  zip.file('word/document.xml', `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><w:body>${body}</w:body></w:document>`);
+  return (await importDocx(await zip.generateAsync({type:'uint8array'}))).html;
+}
+const run = (text:string) => '<w:r><w:t>'+text+'</w:t></w:r>';
+const start = (instr:string) => `<w:fldChar w:fldCharType="begin"/><w:instrText>${instr}</w:instrText><w:fldChar w:fldCharType="separate"/>`;
+const end = '<w:fldChar w:fldCharType="end"/>';
+
+test('malformed field preserves visible text, packed and nested fields render once', async () => {
+  const html = await docx(`<w:p><w:fldSimple w:instr="REF ">${run('cached')}</w:fldSimple>
+    <w:r><w:rPr><w:b/></w:rPr><w:t>A</w:t>${start('REF link')}${start('SEQ item')}<w:t>3</w:t>${end}${end}<w:t>B</w:t></w:r></w:p>`);
+  expect(html).toContain('cached<strong>A</strong><span data-xref="link">3</span><strong>B</strong>');
+});
+
+test('accept moved text and choose a single compatibility fallback at both levels', async () => {
+  const choice = (s:string) => `<mc:AlternateContent><mc:Choice>ignored</mc:Choice><mc:Fallback>${s}</mc:Fallback></mc:AlternateContent>`;
+  const html = await docx(choice(`<w:p><w:moveFrom>${run('old')}</w:moveFrom><w:moveTo>${run('new')}</w:moveTo>${choice(run('!'))}</w:p>`));
+  expect(html).toContain('>new!</p>');
+});
+
+test('DOCX local link stays an anchor on export and reimport', async () => {
+  const bytes = await exportDocx({type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'Link',marks:[{type:'link',attrs:{href:'#Intro'}}]}]}]});
+  const zip = await JSZip.loadAsync(bytes);
+  expect(await zip.file('word/document.xml')!.async('string')).toContain('w:anchor="Intro"');
+  expect((await importDocx(bytes)).html).toContain('<a href="#Intro">Link</a>');
+});
+
+test('ODT local links, linked frames, inline and standalone text boxes', async () => {
+  const zip = new JSZip();
+  zip.file('content.xml', `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+    xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"
+    xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+    <office:body><office:text><text:p><text:a xlink:href="#Intro">Link</text:a><draw:a xlink:href="https://example.org">
+    <draw:frame><draw:text-box><text:p>A</text:p><text:p>B</text:p></draw:text-box></draw:frame></draw:a></text:p>
+    <draw:frame><draw:text-box><text:h text:outline-level="2">Title</text:h><text:p>Body</text:p></draw:text-box></draw:frame>
+    </office:text></office:body></office:document-content>`);
+  const {html} = await importOdt(await zip.generateAsync({type:'uint8array'}));
+  expect(html).toContain('<a href="#Intro">Link</a>');
+  expect(html).toMatch(/<a href="https:\/\/example.org">\s*A<br>B<\/a>/);
+  expect(html).toMatch(/<h2[^>]*>Title<\/h2><p[^>]*>Body<\/p>/);
+});

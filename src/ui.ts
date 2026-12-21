@@ -29,37 +29,37 @@ export function dialog(root: HTMLElement, title: string, fields: { label: string
 
 export const isNative = () => !!(window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.();
 
-type Saved = { name: string; blob: Blob };
-let sink: ((f: Saved) => void) | null = null;
-/** Czy trwa przygotowywanie pliku do udostępnienia (wtedy nie oznaczamy go jako zapisanego). */
-export const isCapturing = () => !!sink;
-/** Uruchamia zwykły zapis, ale zamiast pobierać oddaje gotowy plik. */
-export function captureDownload(trigger: () => void): Promise<Saved> {
-  return new Promise((res, rej) => {
-    const t = setTimeout(() => { sink = null; rej(new Error('Nie udało się przygotować pliku.')); }, 30000);
-    sink = (f) => { clearTimeout(t); queueMicrotask(() => { sink = null; }); res(f); };
-    trigger();
+/** Route only this export to the share dialog, even if a normal save runs concurrently. */
+export async function captureDownload(trigger: (deliver: typeof download) => Promise<void>) {
+  let result: {name: string; blob: Blob} | undefined;
+  await trigger(async (name, data, mime) => {
+    result = { name, blob: new Blob([data], {type:mime}) };
+    return true;
   });
+  if (!result) throw new Error('Nie udało się przygotować pliku.');
+  return result;
 }
 
 /** Systemowe okno udostępniania w aplikacji na Androidzie. */
-export async function shareNative(name: string, blob: Blob) {
+export async function shareNative(name: string, blob: Blob, active: () => boolean = () => true) {
   const [{ Filesystem, Directory }, { Share }] = await Promise.all([import('@capacitor/filesystem'), import('@capacitor/share')]);
+  if (!active()) return;
   const data = (await readAsDataUrl(blob)).split(',')[1] ?? '';
+  if (!active()) return;
   const r = await Filesystem.writeFile({ path: name, data, directory: Directory.Cache });
+  if (!active()) return;
   try { await Share.share({ title: name, url: r.uri, dialogTitle: 'Udostępnij plik' }); } catch { /* użytkownik zamknął okno */ }
 }
 
 /** Zapis pliku: w przeglądarce/Electronie pobieranie, w aplikacji na Androidzie – do folderu Documents/Office by Paker w telefonie. */
 export async function download(name: string, data: BlobPart, mime: string): Promise<boolean> {
   const blob = new Blob([data], { type: mime });
-  if (sink) { sink({ name, blob }); return true; }
   if (isNative()) return nativeSave(name, blob);
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = name;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  try { document.body.appendChild(a); a.click(); }
+  finally { a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000); }
   return true;
 }
 

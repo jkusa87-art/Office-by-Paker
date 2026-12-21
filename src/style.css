@@ -597,3 +597,9 @@ html.paker-bar body>header,html.paker-bar body>div>header,html.paker-bar #app>he
     margin-left:max(0px, (100% - var(--paper-width) * var(--paper-scale)) / 2);
   }
 }
+
+
+/* PakerSoft: kontrast i czytelność sterowania */
+:root { --muted:#475569; }
+.tile em { color:color-mix(in srgb,var(--c) 66%,black); }
+
