@@ -1,3 +1,4 @@
+import {cellBorder, mountBorders} from './borders';
 import { prepareScan } from '../ai/scan';
 import { documentSaves } from '../ui';
 import { printTable } from './printTable';
@@ -11,7 +12,7 @@ import { MAX_ROWS, MAX_COLS, Cell, Sheet, Style, Workbook, addr, colName, getCel
 import { Evaluator, adjustFormula, isErr, normalizeFormula, shiftFormula } from './formula';
 import { formatValue, parseFmt } from './format';
 import { esc } from '../io/util';
-import { showCtxMenu } from '../ctxpopup';
+import { showCtxMenu, closeCtxMenu as closeCtx } from '../ctxpopup';
 import { openTableWizard, tableValue, type TableSpec } from './wizard';
 import { createVoice, toNum } from '../voicecmd';
 import { PIVOT_LABEL, PivotFn, buildPivot } from './pivot';
@@ -889,6 +890,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   // ---------- mysz
   let dragging = false;
   gridEl.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || (e.ctrlKey && /Mac/.test(navigator.platform))) return;
     const t = e.target as HTMLElement;
     const rz = t.closest<HTMLElement>('[data-rz]');
     if (rz) { startResize(e, Number(rz.dataset.rz)); return; }
@@ -1179,24 +1181,25 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   function formatDialog() {
     const cur = getCell(sheet(), sel.ar, sel.ac)?.s ?? {};
     const bg = document.createElement('div'); bg.className = 'modal-bg';
-    bg.innerHTML = `<form class="modal wide"><h3>Formatuj komórki</h3>
+    bg.innerHTML = `<form class="modal wide cell-format"><h3>Formatuj komórki</h3>
       <div class="grid2"><label>Czcionka<select id="fc-font"><option value="">(bez zmian)</option>${FONT_LIST.map((f) => `<option ${f === cur.font ? 'selected' : ''}>${f}</option>`).join('')}</select></label>
       <label>Rozmiar (pt)<input id="fc-size" type="number" min="6" max="72" step="any" value="${cur.size ?? ''}" placeholder="bez zmian"></label></div>
-      <div class="grid2"><label>Obramowanie<select id="fc-bd"><option value="">(bez zmian)</option><option value="all">Wszystkie krawędzie</option><option value="outer">Tylko zewnętrzne</option><option value="top">Góra</option><option value="bottom">Dół</option><option value="left">Lewa</option><option value="right">Prawa</option><option value="none">Brak obramowania</option></select></label>
-      <label>Pozycja w pionie<select id="fc-va"><option value="">(bez zmian)</option><option value="top">Do góry</option><option value="middle">Środek</option><option value="bottom">Do dołu</option></select></label></div>
+      <div class="border-heading">Obramowanie <span id="fc-caption" aria-live="polite"></span></div><div id="fc-bd"></div>
+      <label>Pozycja w pionie<select id="fc-va"><option value="">(bez zmian)</option><option value="top">Do góry</option><option value="middle">Środek</option><option value="bottom">Do dołu</option></select></label>
       <div class="grid2"><label>Grubość linii<select id="fc-bw"><option value="">(bez zmian)</option><option value="thin">Cienka</option><option value="medium">Średnia</option><option value="thick">Gruba</option></select></label>
       <label>Kolor linii<select id="fc-bc"><option value="">(bez zmian)</option><option value="#000000">Czarny</option><option value="#808080">Szary</option><option value="#c00000">Czerwony</option><option value="#2f855a">Zielony</option><option value="#2b6cb0">Niebieski</option></select></label></div>
       <div class="grid2"><label>Zawijanie tekstu<select id="fc-wrap"><option value="">(bez zmian)</option><option value="on">Włącz</option><option value="off">Wyłącz</option></select></label>
       <label>Kolor tła<select id="fc-bgc"><option value="">(bez zmian)</option><option value="none">Brak</option></select></label></div>
       <div class="row"><span class="spacer"></span><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">OK</button></div></form>`;
     root.appendChild(bg);
+    const borderMode = mountBorders(bg, cur, range());
     const g = <T extends HTMLElement>(id: string) => bg.querySelector<T>('#' + id)!;
     const close = () => { bg.remove(); wrap.focus(); };
     bg.querySelector('[data-x=cancel]')!.addEventListener('click', close);
     bg.addEventListener('mousedown', (e) => { if (e.target === bg) close(); });
     bg.querySelector('form')!.addEventListener('submit', (e) => {
       e.preventDefault();
-      const font = g<HTMLSelectElement>('fc-font').value, size = parseFloat(g<HTMLInputElement>('fc-size').value), bd = g<HTMLSelectElement>('fc-bd').value;
+      const font = g<HTMLSelectElement>('fc-font').value, size = parseFloat(g<HTMLInputElement>('fc-size').value), bd = borderMode();
       const va = g<HTMLSelectElement>('fc-va').value as Style['va'] | '', wr = g<HTMLSelectElement>('fc-wrap').value, bgc = g<HTMLSelectElement>('fc-bgc').value;
       const bw = g<HTMLSelectElement>('fc-bw').value, bc = g<HTMLSelectElement>('fc-bc').value;
       const { r1, r2, c1, c2 } = range();
@@ -1205,10 +1208,10 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         const s: Style = { ...cell.s };
         if (font) s.font = font; if (size > 0) s.size = size;
         if (va) s.va = va; if (wr) s.wrap = wr === 'on' ? true : undefined; if (bgc === 'none') delete s.bg;
-        const add = (ch: string) => { if (!(s.bd ?? '').includes(ch)) s.bd = (s.bd ?? '') + ch; };
-        if (bd === 'none') delete s.bd; else if (bd === 'all') s.bd = 'tblr';
-        else if (bd === 'outer') { if (r === r1) add('t'); if (r === r2) add('b'); if (c === c1) add('l'); if (c === c2) add('r'); }
-        else if (bd === 'top' && r === r1) add('t'); else if (bd === 'bottom' && r === r2) add('b'); else if (bd === 'left' && c === c1) add('l'); else if (bd === 'right' && c === c2) add('r');
+        if (bd) {
+          const edges = cellBorder(bd,{r1,r2,c1,c2},r,c);
+          if (edges) s.bd = edges; else delete s.bd;
+        }
         if (bw) s.bw = bw === 'thin' ? undefined : (bw as Style['bw']);
         if (bc) s.bc = bc === '#000000' ? undefined : bc;
         if (!s.bd) { delete s.bw; delete s.bc; }
@@ -1404,8 +1407,6 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const clearFilter = () => { if (!Object.keys(sheet().hidden ?? {}).length) return; change(() => { delete sheet().hidden; }); toast(root, 'Pokazano wszystkie wiersze.'); };
 
   // ---------- menu prawego przycisku
-  let menuEl: HTMLElement | null = null;
-  const closeCtx = () => { menuEl?.remove(); menuEl = null; };
   async function pasteFrom(text: string) {
     const { r1, c1 } = range();
     change(() => {
@@ -1445,15 +1446,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       ...(Object.keys(sheet().hiddenCols ?? {}).length ? ([['Pokaż wszystkie kolumny', showCols]] as [string, () => void][]) : []),
       ...(Object.keys(sheet().hidden ?? {}).length ? ([['Pokaż wszystkie wiersze', clearFilter]] as [string, () => void][]) : []),
     ];
-    menuEl = document.createElement('div'); menuEl.className = 'ctxmenu';
-    menuEl.innerHTML = items.map((it, i) => (it === '-' ? '<hr>' : `<button data-i="${i}" type="button">${esc(it[0])}</button>`)).join('');
-    document.body.appendChild(menuEl);
-    const mw = menuEl.offsetWidth, mh = menuEl.offsetHeight;
-    menuEl.style.left = Math.min(e.clientX, innerWidth - mw - 6) + 'px'; menuEl.style.top = Math.min(e.clientY, innerHeight - mh - 6) + 'px';
-    menuEl.addEventListener('click', (ev) => { const b = (ev.target as HTMLElement).closest<HTMLElement>('button'); if (!b) return; const it = items[+b.dataset.i!]; closeCtx(); if (it !== '-') void it[1](); });
-    const away = (ev: Event) => { if (menuEl && !menuEl.contains(ev.target as Node)) { closeCtx(); document.removeEventListener('mousedown', away, true); } };
-    document.addEventListener('mousedown', away, true);
-    window.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeCtx(); }, { once: true });
+    showCtxMenu(e.clientX, e.clientY, items);
   });
   wrap.addEventListener('scroll', closeCtx);
 
