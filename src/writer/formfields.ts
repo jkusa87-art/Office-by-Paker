@@ -113,7 +113,7 @@ export function spokenField(label: string, value: string): string {
   const name = norm(label);
   const text = value.trim().replace(/[.!?]$/, '');
   // Nie dopisuj domyślnie przyszłego roku do dat decyzji, zakupu lub zawarcia umowy.
-  if (/^data(?: |$)/.test(name) && /\b(?:\d{4}|dwa tysiace|dwutysiecznego|dwutysieczny|dzis|dzisiaj|jutro|pojutrze|wczoraj|za|temu)\b/.test(norm(text))) {
+  if (/^data(?: |$)/.test(name) && /\b(?:\d{4}|dwa tysiace|dwutysiecznego|dwutysieczny|dzis|dzisiaj|dzisiejsza|obecna|aktualna|jutro|pojutrze|wczoraj|przedwczoraj|za|temu|roku|miesiaca|kwartalu|ostatnia?|zeszl[ya]|minion[ya]|najblizsz[ya])\b/.test(norm(text))) {
     const date = parseSpokenDate(text);
     if (date) return date.split('-').reverse().join('.');
   }

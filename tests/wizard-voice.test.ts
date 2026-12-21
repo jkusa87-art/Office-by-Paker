@@ -436,3 +436,12 @@ it('uzupełnia najem po nazwach pól, rozróżnia strony i nie zgaduje kwoty',as
   expect(read('Wynajmujący — PESEL')).toBe('');
   expect(fields.filter(f=>f.placeholder==='kwota').map(f=>f.value)).toEqual(['','']);
 });
+
+it('odrzuca zanegowaną dzisiejszą datę i przyjmuje poprawioną datę urzędową', async () => {
+  start(['list dalej', 'Jan dalej', 'formalny dalej', 'Warszawa dalej',
+    'nie dzisiaj dalej', 'z dnia 5 kwietnia 2029 roku dalej', 'Anna dalej',
+    'Potwierdzam odbiór dalej', 'dalej', 'utwórz z szablonu']);
+  await vi.waitFor(() => expect(document.querySelector('.wiz')).toBeNull());
+  expect(editor.getText()).toContain('5 kwietnia 2029');
+  expect(editor.getText()).toContain('Potwierdzam odbiór');
+});

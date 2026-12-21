@@ -223,10 +223,31 @@ function spokenNumber(words: string[]): number | null {
   return (tens + 2) * 10 + last;
 }
 
+export function spokenToday(text: string): boolean {
+  return /^(?:(?:na |z )?(?:dzis|dzisiaj)|(?:data )?(?:dzisiejsza|obecna|aktualna)(?: dat[ae])?|z dzisiejsza data)$/.test(norm(text));
+}
+
 /** „20 grudnia”, „5 marca 2027” → data ISO (YYYY-MM-DD) albo null. */
 export function parseSpokenDate(t: string, now = new Date()): string | null {
   const iso = (y: number, m: number, d: number) => [y, String(m).padStart(2, '0'), String(d).padStart(2, '0')].join('-');
-  let n = norm(t).replace(/^dnia /, '').replace(/ (roku|rok|r)$/, '');
+  let n = norm(t).replace(/^(?:z dnia|w dniu|dnia|na dzien|data z dnia) /, '');
+  if (spokenToday(n)) return iso(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  n = n.replace(/^na (jutro|pojutrze)$/, '$1').replace(/^po jutrze$/, 'pojutrze');
+  const boundary = /^(poczatek|koniec|pierwszy dzien|ostatni dzien) (?:(tego|biezacego|przyszlego|nastepnego|poprzedniego|zeszlego) )?(miesiaca|kwartalu|roku)$/.exec(n);
+  if (boundary) {
+    const span = boundary[3] === 'roku' ? 12 : boundary[3] === 'kwartalu' ? 3 : 1;
+    const shift = /^(przyszlego|nastepnego)$/.test(boundary[2]) ? 1 : /^(poprzedniego|zeszlego)$/.test(boundary[2]) ? -1 : 0;
+    const end = boundary[1] === 'koniec' || boundary[1] === 'ostatni dzien';
+    const month = (Math.floor(now.getMonth() / span) + shift + Number(end)) * span;
+    const date = new Date(now.getFullYear(), month, end ? 0 : 1);
+    return iso(date.getFullYear(), date.getMonth() + 1, date.getDate());
+  }
+  const qualified = /^(.+) (tego|biezacego|przyszlego|nastepnego|zeszlego|poprzedniego) roku$/.exec(n);
+  if (qualified) {
+    const delta = /^(przyszlego|nastepnego)$/.test(qualified[2]) ? 1 : /^(zeszlego|poprzedniego)$/.test(qualified[2]) ? -1 : 0;
+    n = qualified[1] + ' ' + (now.getFullYear() + delta);
+  }
+  if (!/^za /.test(n)) n = n.replace(/ (roku|rok|r)$/, '');
   n = n.replace(/^(\d{4}) (\d{1,2}) (\d{1,2})$/, '$3 $2 $1');
   const spokenYear = / (?:dwa tysiace (.+)|dwutysieczn(?:y|ego))$/.exec(n);
   if (spokenYear) {
@@ -234,21 +255,25 @@ export function parseSpokenDate(t: string, now = new Date()): string | null {
     if (suffix === null) return null;
     n = n.slice(0, spokenYear.index) + ' ' + (2000 + suffix);
   }
-  if (n === 'dzis' || n === 'dzisiaj') return iso(now.getFullYear(), now.getMonth() + 1, now.getDate());
-  const weekday = /^(?:w |we |na |w najblizszy |w najblizsza )?(poniedzialek|wtorek|sroda|srode|czwartek|piatek|sobota|sobote|niedziela|niedziele)$/.exec(n);
+
+  const weekday = /^(?:w |we |na )?(?:(?:najblizsz[ya]|ostatnia?|zeszl[ya]|minion[ya]) )?(poniedzialek|wtorek|sroda|srode|czwartek|piatek|sobota|sobote|niedziela|niedziele)$/.exec(n);
   if (weekday) {
     const day = ['niedziel','poniedzial','wtor','srod','czwart','piat','sobot'].findIndex(prefix => weekday[1].startsWith(prefix));
     const date = new Date(now);
-    date.setDate(now.getDate() + ((day - now.getDay() + 7) % 7 || 7));
+    const past = /(?:^| )(?:ostatni|zeszl|minion)/.test(n);
+    const difference = past ? -((now.getDay() - day + 7) % 7 || 7) : ((day - now.getDay() + 7) % 7 || 7);
+    date.setDate(now.getDate() + difference);
     return iso(date.getFullYear(), date.getMonth() + 1, date.getDate());
   }
+  n = n.replace(/^za pol roku$/, 'za 6 miesiecy').replace(/^pol roku temu$/, '6 miesiecy temu')
+    .replace(/^za poltora roku$/, 'za 18 miesiecy').replace(/^poltora roku temu$/, '18 miesiecy temu');
   const months = /^(?:za (.+)|(.+) temu)$/.exec(n);
   if (months) {
-    const unit = /^(?:(.+) )?(miesiac|miesiace|miesiecy)$/.exec(months[1] || months[2]);
+    const unit = /^(?:(.+) )?(miesiac|miesiace|miesiecy|rok|lata|lat)$/.exec(months[1] || months[2]);
     if (unit) {
-      const count = unit[1] ? (/^\d{1,2}$/.test(unit[1]) ? Number(unit[1]) : spokenNumber(unit[1].split(' '))) : unit[2] === 'miesiac' ? 1 : 0;
+      const count = unit[1] ? (/^\d{1,2}$/.test(unit[1]) ? Number(unit[1]) : spokenNumber(unit[1].split(' '))) : /^(miesiac|rok)$/.test(unit[2]) ? 1 : 0;
       if (!count) return null;
-      const date = new Date(now.getFullYear(), now.getMonth() + (months[1] ? count : -count), 1);
+      const date = new Date(now.getFullYear(), now.getMonth() + (months[1] ? count : -count) * (unit[2].startsWith('mies') ? 1 : 12), 1);
       const last = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
       return iso(date.getFullYear(), date.getMonth() + 1, Math.min(last, now.getDate()));
     }
@@ -267,9 +292,9 @@ export function parseSpokenDate(t: string, now = new Date()): string | null {
     date.setDate(now.getDate() + count * (unit[2].startsWith('ty') ? 7 : 1) * (relative[1] ? 1 : -1));
     return iso(date.getFullYear(), date.getMonth() + 1, date.getDate());
   }
-  if (['jutro', 'pojutrze', 'wczoraj'].includes(n)) {
+  if (['jutro', 'pojutrze', 'wczoraj', 'przedwczoraj', 'przed wczoraj'].includes(n)) {
     const date = new Date(now);
-    date.setDate(now.getDate() + (n === 'jutro' ? 1 : n === 'pojutrze' ? 2 : -1));
+    date.setDate(now.getDate() + (n === 'jutro' ? 1 : n === 'pojutrze' ? 2 : n === 'wczoraj' ? -1 : -2));
     return iso(date.getFullYear(), date.getMonth() + 1, date.getDate());
   }
   const parts = n.split(' ');

@@ -6,7 +6,7 @@ import { ask, askVision, loadAiSettings, type ImgIn } from '../ai/core';
 import { mdToHtml } from '../ai/core';
 import { DOC_TYPES, type WizCtx } from './doctemplates';
 import { appendTemplate, fillFieldsDialog, senderLine } from './formfields';
-import { listen, speak, stopListening, stopSpeaking, speechInSupported, pickBest, parseSpokenDate, norm, askUntilNext, splitNext, NEXT_INTRO } from '../speech';
+import { listen, speak, stopListening, stopSpeaking, speechInSupported, pickBest, parseSpokenDate, spokenToday, norm, askUntilNext, splitNext, NEXT_INTRO } from '../speech';
 
 const TYPE_KEYS: Record<string, string> = { list: 'list', 'umowa-auto': 'samochod auto pojazd samochodu kupna sprzedazy', 'odwolanie-decyzja': 'odwolanie decyzja decyzji urzad administracyjna', 'odwolanie-sad': 'sad sadu pismo pozew sadowe', wypowiedzenie: 'wypowiedzenie umowy abonament', reklamacja: 'reklamacja reklamacje towar', pelnomocnictwo: 'pelnomocnictwo upowaznienie', podanie: 'podanie wniosek prosba', wezwanie: 'wezwanie zaplaty dlug naleznosc', 'umowa-najmu': 'najem najmu mieszkanie wynajem', 'umowa-zlecenie': 'zlecenie zlecenia', oswiadczenie: 'oswiadczenie', rezygnacja: 'praca pracy rezygnacja etat', inny: 'inny inne' };
 
@@ -228,7 +228,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     if (id === 'w-tone') { const n = norm(t); if (!/formal|swobod|luzn|zwyk|prywat|urzed|oficjal/.test(n)) return false; setSel('w-tone', /nieformal|swobod|luzn|zwyk|prywat/.test(n) ? 'n' : 'f'); return true; }
     if (id === 'w-date') {
       const n = norm(t);
-      if (/dzis|obecn/.test(n)) { setSel('w-date', 'today'); return true; }
+      if (spokenToday(n)) { setSel('w-date', 'today'); return true; }
       if (SKIP.test(n) || /bez daty|nie wiem/.test(n)) { setSel('w-date', 'none'); return true; }
       const d = parseSpokenDate(t); if (!d) return false;
       setSel('w-date', 'pick'); g<HTMLInputElement>('w-dpick').value = d; return true;
