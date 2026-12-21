@@ -11,7 +11,7 @@ import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet 
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { MAX_ROWS, MAX_COLS, Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange } from './model';
-import { Evaluator, adjustFormula, renameReferences, isErr, normalizeFormula, shiftFormula } from './formula';
+import { Evaluator, adjustFormula, invalidateSheet, renameReferences, isErr, normalizeFormula, shiftFormula } from './formula';
 import { formatValue, parseFmt } from './format';
 import { esc } from '../io/util';
 import { showCtxMenu, closeCtxMenu as closeCtx } from '../ctxpopup';
@@ -1512,7 +1512,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       const owner = name.ref.slice(0,bang).replace(/^'|'$/g,'').replace(/''/g,"'");
       if (owner.toLowerCase() !== sh.name.toLowerCase()) continue;
       const ref = adjustFormula(name.ref.slice(bang+1),sh.name,sh.name,axis,index,delta);
-      name.ref = name.ref.slice(0,bang+1) + ref;
+      name.ref = ref==='#REF!' ? ref : name.ref.slice(0,bang+1) + ref;
     }
     if (sh.printAreas) sh.printAreas = sh.printAreas.flatMap(a => shiftRect(a,axis,index,delta) ?? []);
     if (sh.cf) sh.cf = sh.cf.flatMap((g) => { const n = shiftRect(g, axis, index, delta); return n ? [{ ...g, ...n }] : []; });
@@ -1568,7 +1568,16 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     root.querySelector('#delsheet')?.addEventListener('click', () => {
       if (!confirm(`Usunąć arkusz „${sheet().name}”?`)) return;
       if (editing) commitEdit('none');
-      change(() => { wb.sheets.splice(si, 1); si = Math.max(0, si - 1); restoreView(); }); renderTabs();
+      change(() => {
+        const [deleted] = wb.sheets.splice(si,1);
+        for (const other of wb.sheets) for (const cell of Object.values(other.cells)) {
+          if (cell.f) cell.f = invalidateSheet(cell.f,deleted.name);
+        }
+        for (const d of wb.names ?? []) d.ref = invalidateSheet(d.ref,deleted.name);
+        si = Math.max(0,si-1);
+        restoreView();
+      });
+      renderTabs();
     });
   }
 

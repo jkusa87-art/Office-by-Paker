@@ -521,6 +521,10 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       }
     }
   } catch { /* brak ustawień widoku */ }
+  for (const nr of Array.from(doc.getElementsByTagNameNS(NS.table, 'named-expression'))) {
+    const name=A(nr,NS.table,'name');
+    if (name && /^(?:of:)?=?#REF!$/i.test(A(nr,NS.table,'expression') ?? '')) (wb.names ??= []).push({name,ref:'#REF!'});
+  }
   for (const nr of Array.from(doc.getElementsByTagNameNS(NS.table, 'named-range'))) {
     const nm = A(nr, NS.table, 'name'); const ra = A(nr, NS.table, 'cell-range-address');
     if (!nm || !ra) continue;
@@ -751,7 +755,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         const v = cell.f !== undefined ? ev.value(si, r, c) : cell.v ?? null;
         const fmt = parseFmt(cell.s?.fmt);
         if (v === null) x += fr ? `<table:table-cell${attrs}${f}>${fr}</table:table-cell>` : `<table:table-cell${attrs}${f}/>`;
-        else if (isErr(v)) x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value=""><text:p>${esc((v as Err).code)}</text:p>${fr}</table:table-cell>`;
+        else if (isErr(v)) x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value="" calcext:value-type="error"><text:p>${esc(v.code==="#ADR!"?"#REF!":v.code)}</text:p>${fr}</table:table-cell>`;
         else if (typeof v === 'number' && fmt.kind === 'date' && Number.isFinite(serialToDate(v).getTime())) {
           const time = timeOnly(fmt.date);
           const iso = time ? durationXml(v) : serialToDate(v).toISOString().replace(/T00:00:00\.000Z$|(?:\.000)?Z$/, '');
@@ -798,7 +802,9 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
 
   const content = `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${NS_DECL} office:version="1.3"><office:font-face-decls/>` +
     `<office:automatic-styles>${colStyleXml.join('')}${rowStyleXml.join('')}${dataStyleXml.join('')}${cellStyleXml.join('')}${condStyleXml.join('')}<style:style style:name="gr1" style:family="graphic"><style:graphic-properties style:protect="size" fo:border="none" fo:padding="0cm"/></style:style></office:automatic-styles>` +
-    `<office:body><office:spreadsheet>${dvDefs.length ? `<table:content-validations>${dvDefs.join('')}</table:content-validations>` : ''}${tables.join('')}${wb.names?.length ? `<table:named-expressions>${wb.names.map((d) => { const m = /^(?:'((?:[^']|'')+)'|([^!]+))!(.+)$/.exec(d.ref); const sn = m ? (m[1] ?? m[2]).replace(/''/g, "'") : wb.sheets[0].name; const rg = (m ? m[3] : d.ref).split(':').map((x) => "$'" + sn.replace(/'/g,"''") + "'." + x.replace(/\$/g, '').replace(/^([A-Za-z]+)(\d+)$/, '$$$1$$$2')); return `<table:named-range table:name="${esc(d.name)}" table:base-cell-address="${esc(rg[0])}" table:cell-range-address="${esc(rg.join(':'))}"/>`; }).join('')}</table:named-expressions>` : ''}</office:spreadsheet></office:body></office:document-content>`;
+    `<office:body><office:spreadsheet>${dvDefs.length ? `<table:content-validations>${dvDefs.join('')}</table:content-validations>` : ''}${tables.join('')}${wb.names?.length ? `<table:named-expressions>${wb.names.map((d) => {
+      if (d.ref==='#REF!') return '<table:named-expression table:name="'+esc(d.name)+'" table:base-cell-address="$'+esc("'"+wb.sheets[0].name.replace(/'/g,"''")+"'")+'.$A$1" table:expression="of:=#REF!"/>';
+      const m = /^(?:'((?:[^']|'')+)'|([^!]+))!(.+)$/.exec(d.ref); const sn = m ? (m[1] ?? m[2]).replace(/''/g, "'") : wb.sheets[0].name; const rg = (m ? m[3] : d.ref).split(':').map((x) => "$'" + sn.replace(/'/g,"''") + "'." + x.replace(/\$/g, '').replace(/^([A-Za-z]+)(\d+)$/, '$$$1$$$2')); return `<table:named-range table:name="${esc(d.name)}" table:base-cell-address="${esc(rg[0])}" table:cell-range-address="${esc(rg.join(':'))}"/>`; }).join('')}</table:named-expressions>` : ''}</office:spreadsheet></office:body></office:document-content>`;
   const styles = `<?xml version="1.0" encoding="UTF-8"?><office:document-styles ${NS_DECL} office:version="1.3"><office:styles>` +
     `<style:default-style style:family="table-cell"><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="11pt"/></style:default-style>` +
     `<style:style style:name="Default" style:family="table-cell"/></office:styles></office:document-styles>`;

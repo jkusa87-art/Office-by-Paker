@@ -165,7 +165,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   // wykresy nowego typu (cx) odwołują się do ukrytych nazw _xlchart.* ze skoroszytu
   const chartNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: d.textContent ?? '' })).filter((d) => d.name.startsWith('_xlchart.'));
   if (chartNames.length) wb.chartNames = chartNames;
-  const userNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).filter((d) => !['1','true'].includes(d.getAttribute('hidden') ?? '') && !d.hasAttribute('localSheetId')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: (d.textContent ?? '').trim() })).filter((d) => d.name && !d.name.startsWith('_') && /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_ .]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(d.ref));
+  const userNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).filter((d) => !['1','true'].includes(d.getAttribute('hidden') ?? '') && !d.hasAttribute('localSheetId')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: (d.textContent ?? '').trim() })).filter((d) => d.name && !d.name.startsWith('_') && (d.ref==='#REF!' || /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_ .]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(d.ref)));
   const areas = new Map<number,Merge[]>();
   for (const d of Array.from(wbDoc.getElementsByTagNameNS(S_NS,'definedName'))) {
     if (d.getAttribute('name')?.toLowerCase() !== '_xlnm.print_area' || !d.hasAttribute('localSheetId')) continue;
@@ -426,7 +426,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
           const v = ev.value(si, r, c);
           const aref = arrRef.get(key(r, c)); const ft = xlLet(cell.f).replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\b(FILTER|SORT|UNIQUE|SEQUENCE|ISOWEEKNUM|UNICHAR|UNICODE|BASE|DECIMAL)\(/gi,
             (token, fn: string | undefined) => !fn ? token : (/^(FILTER|SORT)$/i.test(fn) ? '_xlfn._xlws.' : '_xlfn.') + fn.toUpperCase() + '('); const f = aref ? `<f t="array" ref="${aref}">${esc(ft)}</f>` : `<f>${esc(ft)}</f>`;
-          if (isErr(v)) return `<c r="${ref}"${sAttr} t="e">${f}<v>${esc((v as Err).code)}</v></c>`;
+          if (isErr(v)) return `<c r="${ref}"${sAttr} t="e">${f}<v>${esc(v.code==='#ADR!'?'#REF!':v.code)}</v></c>`;
           if (typeof v === 'string') return `<c r="${ref}"${sAttr} t="str">${f}<v>${encodeString(v)}</v></c>`;
           if (typeof v === 'boolean') return `<c r="${ref}"${sAttr} t="b">${f}<v>${v ? 1 : 0}</v></c>`;
           return `<c r="${ref}"${sAttr}>${f}${v === null ? '' : `<v>${v}</v>`}</c>`;

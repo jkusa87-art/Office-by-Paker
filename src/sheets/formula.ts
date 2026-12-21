@@ -50,7 +50,7 @@ const PL: Record<string, string> = {
 };
 
 // ---------------- tokenizer ----------------
-type Tok = { t: 'num' | 'str' | 'ref' | 'id' | 'op' | 'sep' | 'lp' | 'rp'; v: string };
+type Tok = { t: 'badref' | 'num' | 'str' | 'ref' | 'id' | 'op' | 'sep' | 'lp' | 'rp'; v: string };
 function tokenize(src: string): Tok[] {
   const out: Tok[] = [];
   let i = 0;
@@ -66,6 +66,8 @@ function tokenize(src: string): Tok[] {
       out.push({ t: 'str', v: s }); i = j + 1; continue;
     }
     const rest = src.slice(i);
+    const bad = /^#(?:REF|ADR)!/i.exec(rest);
+    if (bad) { out.push({t:'badref',v:'#REF!'}); i += bad[0].length; continue; }
     let m = /^(\d+([.]\d*)?|[.]\d+)([eE][+-]?\d+)?/.exec(rest);
     if (m) { out.push({ t: 'num', v: m[0] }); i += m[0].length; continue; }
     // referencja (opcjonalnie z arkuszem) lub zakres
@@ -85,6 +87,7 @@ function tokenize(src: string): Tok[] {
 
 // ---------------- parser ----------------
 export type Node =
+  | { t: 'badref' }
   | { t: 'num'; v: number } | { t: 'str'; v: string } | { t: 'bool'; v: boolean }
   | { t: 'ref'; sheet?: string; r: number; c: number }
   | { t: 'range'; sheet?: string; r1: number; c1: number; r2: number; c2: number }
@@ -95,6 +98,11 @@ export type Node =
 export function sheetPrefix(name?:string):string {
   if (!name) return '';
   return /^[\p{L}_][\p{L}\p{N}_]*$/u.test(name) ? name+'!' : "'"+name.replace(/'/g,"''")+"'!";
+}
+
+export function invalidateSheet(src:string, name:string):string {
+  return mapRefs(src,(sheet,_c,_r,_c2,_r2,raw)=>
+    sheet?.toLowerCase()===name.toLowerCase() ? '#REF!' : raw);
 }
 
 export function renameReferences(src:string, oldName:string, newName:string):string {
@@ -131,6 +139,7 @@ export function parseFormula(src: string): Node {
     switch (tk.t) {
       case 'num': return { t: 'num', v: parseFloat(tk.v) };
       case 'str': return { t: 'str', v: tk.v };
+      case 'badref': return {t:'badref'};
       case 'ref': return parseRef(tk.v);
       case 'lp': { const e = expr(1); if (next()?.t !== 'rp') throw new Err('#BŁĄD!'); return e; }
       case 'id': {
@@ -288,6 +297,7 @@ export class Evaluator {
 
   private ev(n: Node, si: number): Val | Val[][] {
     switch (n.t) {
+      case 'badref': return new Err('#ADR!');
       case 'num': case 'str': case 'bool': return n.v;
       case 'val' as never: return (n as unknown as { v: Val }).v;
       case 'name': {
@@ -1197,12 +1207,12 @@ function criterion(c: Val): (v: Val) => boolean {
 
 // ---------------- narzędzia: przepisywanie referencji ----------------
 /** Zamienia referencje w formule funkcją f(sheet, r, c) -> tekst; reszta formuły bez zmian. */
-export function mapRefs(src: string, f: (sheet: string | undefined, c1: string, r1: string, c2?: string, r2?: string) => string): string {
+export function mapRefs(src: string, f: (sheet: string | undefined, c1: string, r1: string, c2: string | undefined, r2: string | undefined, raw: string) => string): string {
   const re = /("([^"]|"")*")|((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?::(\$?)([A-Za-z]{1,3})(\$?)(\d+))?(?![\p{L}\p{N}_(])/gu;
   return src.replace(re, (m, str, _a, sheetPart, d1, c1, d2, r1, d3, c2, d4, r2, offset) => {
     if (str || (offset && /[\p{L}\p{N}_.]/u.test(src[offset-1]))) return m;
     const sheet = sheetPart ? sheetPart.slice(0, -1).replace(/^'|'$/g, '').replace(/''/g, "'") : undefined;
-    return f(sheet, d1 + c1.toUpperCase(), d2 + r1, c2 ? d3 + c2.toUpperCase() : undefined, c2 ? d4 + r2 : undefined);
+    return f(sheet, d1 + c1.toUpperCase(), d2 + r1, c2 ? d3 + c2.toUpperCase() : undefined, c2 ? d4 + r2 : undefined, m);
   });
 }
 
@@ -1212,12 +1222,13 @@ export function shiftFormula(src: string, dr: number, dc: number): string {
     const ac = c.startsWith('$'), ar = r.startsWith('$');
     const ci = colIndex(c.replace('$', '')) + (ac ? 0 : dc);
     const ri = parseInt(r.replace('$', ''), 10) + (ar ? 0 : dr);
-    if (ci < 0 || ri < 1) return '#ADR!';
+    if (ci < 0 || ci >= 16384 || ri < 1 || ri > 1048576) return '#REF!';
     return `${ac ? '$' : ''}${colName(ci)}${ar ? '$' : ''}${ri}`;
   };
   return mapRefs(src, (sheet, c1, r1, c2, r2) => {
     const pre = sheetPrefix(sheet);
-    return pre + sh(c1, r1) + (c2 ? ':' + sh(c2, r2!) : '');
+    const a=sh(c1,r1), b=c2 ? sh(c2,r2!) : '';
+    return a==='#REF!' || b==='#REF!' ? '#REF!' : pre+a+(b?':'+b:'');
   });
 }
 
@@ -1240,14 +1251,17 @@ export function adjustFormula(src: string, curSheet: string, targetSheet: string
       const cc = part(c), rr = part(r);
       let ci = colIndex(cc.v), ri = parseInt(rr.v, 10) - 1;
       const na = axis === 'col' ? adj(ci, isEnd, single) : adj(ri, isEnd, single);
-      if (na === null || na < 0) return null;
+      if (na === null || na < 0 || na >= (axis==='col'?16384:1048576)) return null;
       if (axis === 'col') ci = na; else ri = na;
       return `${cc.abs}${colName(ci)}${rr.abs}${ri + 1}`;
     };
     const pre = sheetPrefix(sheet);
-    if (!c2) { const a = one(c1, r1, false, true); return a ? pre + a : '#ADR!'; }
-    const a = one(c1, r1, false, false), b = one(c2, r2!, true, false);
-    if (!a || !b) return '#ADR!';
+    if (!c2) { const a = one(c1, r1, false, true); return a ? pre + a : '#REF!'; }
+    const value = (c:string,r:string) => axis==='col' ? colIndex(part(c).v) : Number(part(r).v)-1;
+    const start=value(c1,r1), end=value(c2,r2!);
+    if (delta<0 && Math.min(start,end)>=index && Math.max(start,end)<index-delta) return '#REF!';
+    const a = one(c1,r1,start>end,false), b = one(c2,r2!,start<=end,false);
+    if (!a || !b) return '#REF!';
     return pre + a + ':' + b;
   });
 }
