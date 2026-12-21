@@ -1,3 +1,4 @@
+import { prepareScan } from '../ai/scan';
 import { wizardRequest } from '../ai/wizardRequest';
 // Kreator dokumentu: prowadzi użytkownika pytaniami, a następnie składa gotowe pismo (z AI lub z szablonu).
 import type { Editor } from '@tiptap/core';
@@ -109,7 +110,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
       bg.querySelector('.wiz-sum')!.textContent = [g<HTMLSelectElement>('w-type').selectedOptions[0].text, roles()[0] + ': ' + (c.from?.join(', ') || 'do uzupełnienia'), roles()[1] + ': ' + (c.to || 'do uzupełnienia'), c.place, c.date].filter(Boolean).join(' · ');
     } else if (step === N) bg.querySelector('.wiz-sum')!.textContent = `${DOC_TYPES.find((t) => t.id === g<HTMLSelectElement>('w-type').value)!.label}${g<HTMLInputElement>('w-to').value ? ' — do: ' + g<HTMLInputElement>('w-to').value : ''}.`;
   };
-  const close = () => { generation.cancel(); stopVoice(); editor.off('destroy', close); bg.remove(); if (!editor.isDestroyed) editor.commands.focus(); };
+  const close = () => { pendingScan?.cancel(); generation.cancel(); stopVoice(); editor.off('destroy', close); bg.remove(); if (!editor.isDestroyed) editor.commands.focus(); };
   editor.once('destroy', close);
   btn('cancel').addEventListener('click', close);
   btn('next').addEventListener('click', () => { stopVoice(); step = Math.min(N, step + 1); show(); });
@@ -147,16 +148,32 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     if (n) { toast(root, `Dokument gotowy. Do uzupełnienia: ${n} pól.`); fillFieldsDialog(root, editor, toast, dictateRemaining, hits); } else toast(root, 'Dokument gotowy.');
   }
   let pic: ImgIn | null = null;
-  g<HTMLInputElement>('w-img').addEventListener('change', async () => {
-    const file = g<HTMLInputElement>('w-img').files?.[0]; const st = bg.querySelector<HTMLElement>('.wiz-imgst')!;
-    if (!file) { pic = null; st.textContent = ''; return; }
-    // zmniejsz do ok. 1600 px, żeby nie wysyłać ogromnych plików
-    const url = URL.createObjectURL(file); const im = new Image();
-    await new Promise<void>((ok) => { im.onload = () => ok(); im.onerror = () => ok(); im.src = url; });
-    const k = Math.min(1, 1600 / Math.max(im.naturalWidth || 1, im.naturalHeight || 1)); const cv = document.createElement('canvas');
-    cv.width = Math.round((im.naturalWidth || 1) * k); cv.height = Math.round((im.naturalHeight || 1) * k); cv.getContext('2d')!.drawImage(im, 0, 0, cv.width, cv.height); URL.revokeObjectURL(url);
-    pic = { mime: 'image/jpeg', b64: cv.toDataURL('image/jpeg', 0.85).split(',')[1] };
-    st.textContent = `Dołączono: ${file.name}. Użyj „Generuj z AI” — szablon nie odczyta zdjęcia.`;
+  let pendingScan: ReturnType<typeof prepareScan> | undefined;
+  const scanInput = g<HTMLInputElement>('w-img');
+  scanInput.addEventListener('change', async () => {
+    generation.cancel();
+    pendingScan?.cancel();
+    pendingScan = undefined;
+    pic = null;
+    const file = scanInput.files?.[0];
+    const st = bg.querySelector<HTMLElement>('.wiz-imgst')!;
+    btn('ai').disabled = !!file;
+    st.textContent = file ? 'Odczytuję zdjęcie…' : '';
+    if (!file) return;
+    let task: ReturnType<typeof prepareScan> | undefined;
+    try {
+      pendingScan = task = prepareScan(file,1600,0.85);
+      const image = await task.result;
+      if (!image || task !== pendingScan || !bg.isConnected) return;
+      pic = image;
+      st.textContent = 'Dołączono: ' + file.name + '. Użyj „Generuj z AI” — szablon nie odczyta zdjęcia.';
+    } catch {
+      if (task !== pendingScan || !bg.isConnected) return;
+      scanInput.value = '';
+      st.textContent = 'Nie udało się odczytać zdjęcia. Wybierz inny plik.';
+    } finally {
+      if (task === pendingScan) { pendingScan = undefined; btn('ai').disabled = false; }
+    }
   });
   btn('tpl').addEventListener('click', () => {
     stopVoice();

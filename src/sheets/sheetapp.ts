@@ -1,3 +1,4 @@
+import { prepareScan } from '../ai/scan';
 import { documentSaves } from '../ui';
 import { printTable } from './printTable';
 import { documentGuard, draftQueue } from '../navigation';
@@ -657,11 +658,9 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       const file = inp.files?.[0]; if (!file) return;
       toast(root, 'Odczytuję tabelę ze zdjęcia…');
       try {
-        const url = URL.createObjectURL(file); const im = new Image();
-        await new Promise<void>((ok) => { im.onload = () => ok(); im.onerror = () => ok(); im.src = url; });
-        const k = Math.min(1, 1800 / Math.max(im.naturalWidth || 1, im.naturalHeight || 1)); const cv = document.createElement('canvas');
-        cv.width = Math.round((im.naturalWidth || 1) * k); cv.height = Math.round((im.naturalHeight || 1) * k); cv.getContext('2d')!.drawImage(im, 0, 0, cv.width, cv.height); URL.revokeObjectURL(url);
-        const out = await askVision(s, 'Odczytujesz tabele ze zdjęć i skanów. Zwróć WYŁĄCZNIE tabelę w formacie Markdown (| a | b |), bez komentarzy. Zachowaj liczby dokładnie tak, jak są na zdjęciu; nieczytelne komórki zostaw puste.', 'Odczytaj tabelę z tego zdjęcia.', [{ mime: 'image/jpeg', b64: cv.toDataURL('image/jpeg', 0.88).split(',')[1] }]);
+        const image = await prepareScan(file,1800,0.88).result;
+        if (!image) return;
+        const out = await askVision(s, 'Odczytujesz tabele ze zdjęć i skanów. Zwróć WYŁĄCZNIE tabelę w formacie Markdown (| a | b |), bez komentarzy. Zachowaj liczby dokładnie tak, jak są na zdjęciu; nieczytelne komórki zostaw puste.', 'Odczytaj tabelę z tego zdjęcia.', [image]);
         const t = extractTable(out); if (!t) { toast(root, 'Nie udało się odczytać tabeli ze zdjęcia.'); return; }
         change(() => t.forEach((ro, i) => ro.forEach((v, j) => setCell(sheet(), sel.ar + i, sel.ac + j, parseUser(v, undefined)))));
         toast(root, `Wstawiono tabelę: ${t.length} wierszy.`);
