@@ -329,9 +329,10 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   };
   const inBookmarks = (html: string) => (html ? [...openBm.values()].reduce((h, name) => `<span data-bm="${esc(name)}">${h}</span>`, html) : '');
   /** SEQ i REF zamieniamy na nasze pola; inne pola zostają zwykłym tekstem (wynik). */
-  const ownField = (instr: string) => /^\s*(SEQ|REF|MERGEFIELD)\s/i.test(instr);
+  const fieldCode = /^\s*(SEQ|REF|MERGEFIELD)\s+(?:"([^"]+)"|([^\s"\\]+))/i;
+  const ownField = (instr: string) => fieldCode.test(instr);
   const fieldHtml = (instr: string, result: string): string => {
-    const m = /^\s*(SEQ|REF|MERGEFIELD)\s+(?:"([^"]+)"|(\S+))/i.exec(instr)!;
+    const m = fieldCode.exec(instr)!;
     const arg = m[2] ?? m[3];
     if (m[1].toUpperCase() === 'MERGEFIELD') return `<span data-merge="${esc(arg)}">«${esc(arg)}»</span>`;
     return m[1].toUpperCase() === 'SEQ'
@@ -344,10 +345,28 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     return inlineChildren(p, base, headLevel, null);
   };
 
+  // A single Word run can contain field boundaries, instructions and visible text.
+  function* inlineParts(parent: Element) {
+    for (const child of kids(parent)) {
+      if (child.localName !== 'r' || !(kid(child, 'fldChar') || kid(child, 'instrText'))) {
+        yield child;
+        continue;
+      }
+      const props = kid(child, 'rPr');
+      for (const part of kids(child)) {
+        if (part === props) continue;
+        const run = child.cloneNode(false) as Element;
+        if (props && !['fldChar', 'instrText'].includes(part.localName)) run.appendChild(props.cloneNode(true));
+        run.appendChild(part.cloneNode(true));
+        yield run;
+      }
+    }
+  }
+
   async function inlineChildren(parent: Element, base: RunProps, headLevel: number, link: string | null): Promise<string> {
     let out = '';
     const open: string[] = [];
-    for (const c of kids(parent)) {
+    for (const c of inlineParts(parent)) {
       switch (c.localName) {
         case 'commentRangeStart': {
           const id = wattr(c, 'id') ?? ''; const cm = comments.get(id);
@@ -364,7 +383,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           if (fc === 'separate') { if (top) top.separated = true; break; }
           if (fc === 'end') {
             const f = openFields.pop();
-            if (f && ownField(f.instr)) out += inBookmarks(fieldHtml(f.instr, f.result));
+            if (f && ownField(f.instr) && !openFields.some(parent => ownField(parent.instr))) out += inBookmarks(fieldHtml(f.instr, f.result));
             break;
           }
           const own = openFields.find((f) => ownField(f.instr));
@@ -381,7 +400,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         case 'hyperlink': {
           const rid = wattr(c, 'id', R);
           const rel = rid ? rels.get(rid) : undefined;
-          const href = rel && rel.mode === 'External' ? rel.target : null;
+          const anchor = wattr(c, 'anchor');
+          const href = rel?.mode === 'External' ? rel.target : anchor ? '#' + anchor : null;
           const inner = await inlineChildren(c, base, headLevel, href);
           out += href ? `<a href="${esc(href)}">${inner}</a>` : inner;
           break;
@@ -397,7 +417,12 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           if (ownField(instr)) { out += inBookmarks(fieldHtml(instr, Array.from(c.getElementsByTagNameNS(W, 't')).map((t) => t.textContent ?? '').join(''))); break; }
           out += await inlineChildren(c, base, headLevel, link); break;
         }
-        case 'smartTag': case 'sdtContent': case 'customXml':
+        case 'AlternateContent': {
+          const content = kid(c, 'Fallback') ?? kid(c, 'Choice');
+          if (content) out += await inlineChildren(content, base, headLevel, link);
+          break;
+        }
+        case 'moveTo': case 'smartTag': case 'sdtContent': case 'customXml':
           out += await inlineChildren(c, base, headLevel, link); break;
         case 'sdt': { const sc = kid(c, 'sdtContent'); if (sc) out += await inlineChildren(sc, base, headLevel, link); break; }
         default: break; // proofErr, pPr itd. pomijamy
@@ -616,6 +641,10 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       } else if (name === 'tbl') {
         closeAll();
         out += await tableHtml(el);
+      } else if (name === 'AlternateContent') {
+        closeAll();
+        const content = kid(el, 'Fallback') ?? kid(el, 'Choice');
+        if (content) out += await blocks(content);
       } else if (name === 'sdt') {
         closeAll();
         const sc = kid(el, 'sdtContent');

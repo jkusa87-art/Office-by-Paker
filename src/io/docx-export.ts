@@ -3,7 +3,7 @@ import { tableWidths } from './util';
 // Eksport JSON-a ProseMirror -> DOCX (biblioteka `docx`, licencja MIT).
 import { parseEq, type Eq } from '../writer/equation';
 import { PageBreak,
-  AlignmentType, BorderStyle, CommentRangeEnd, CommentRangeStart, CommentReference, DeletedTextRun, InsertedTextRun, Document, ExternalHyperlink, FootnoteReferenceRun, EndnoteReferenceRun, Footer, Header, HeadingLevel, HorizontalPositionAlign, HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType, TextWrappingSide, ImageRun, Math as DMath, MathRun, MathFraction, MathSuperScript, MathSubScript, MathRadical, LevelFormat,
+  AlignmentType, BorderStyle, CommentRangeEnd, CommentRangeStart, CommentReference, DeletedTextRun, InsertedTextRun, Document, InternalHyperlink, ExternalHyperlink, FootnoteReferenceRun, EndnoteReferenceRun, Footer, Header, HeadingLevel, HorizontalPositionAlign, HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType, TextWrappingSide, ImageRun, Math as DMath, MathRun, MathFraction, MathSuperScript, MathSubScript, MathRadical, LevelFormat,
   PageNumber, PageOrientation, Packer, Paragraph, Tab, TabStopType, ShadingType, Table, TableCell, TableRow, TableLayoutType, TextRun, UnderlineType, WidthType,
 } from 'docx';
 import { PageSetup, defaultPage, contentCm, cmToTwip } from './page';
@@ -126,8 +126,8 @@ function omml(x: Eq): any[] {
   }
 }
 
-function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | ExternalHyperlink | ImageRun | FootnoteReferenceRun)[] {
-  const out: (TextRun | ExternalHyperlink | ImageRun | FootnoteReferenceRun | CommentRangeStart | CommentRangeEnd)[] = [];
+function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | InternalHyperlink | ExternalHyperlink | ImageRun | FootnoteReferenceRun)[] {
+  const out: (TextRun | InternalHyperlink | ExternalHyperlink | ImageRun | FootnoteReferenceRun | CommentRangeStart | CommentRangeEnd)[] = [];
   let cur: number | null = null;
   const closeCm = () => { if (cur !== null) { out.push(new CommentRangeEnd(cur)); out.push(new TextRun({ children: [new CommentReference(cur)] })); cur = null; } };
   for (const n of nodes ?? []) {
@@ -157,10 +157,11 @@ function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | ExternalHyper
       parts.forEach((part, idx) => {
         const opts = runOpts({ ...n, text: part }, idx > 0 ? { break: 1 } : {});
         if (link?.attrs?.href) {
-          out.push(new ExternalHyperlink({
-            link: link.attrs.href,
-            children: [new TextRun(tabbed({ ...opts, color: opts.color ?? '0563C1', underline: opts.underline ?? { type: UnderlineType.SINGLE } }) as any)],
-          }));
+          const href = String(link.attrs.href);
+          const children = [new TextRun(tabbed({ ...opts, color: opts.color ?? '0563C1', underline: opts.underline ?? { type: UnderlineType.SINGLE } }) as any)];
+          out.push(href.startsWith('#') && href.length > 1
+            ? new InternalHyperlink({ anchor: href.slice(1), children })
+            : new ExternalHyperlink({ link: href, children }));
         } else {
           const ins = n.marks?.find((m) => m.type === 'insertion'), del = n.marks?.find((m) => m.type === 'deletion');
           const chg = (m: any) => ({ id: ++CHG_N, author: String(m.attrs?.author || 'Autor'), date: String(m.attrs?.date || new Date().toISOString()) });

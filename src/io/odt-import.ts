@@ -253,6 +253,14 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   };
 
   async function frameHtml(el: Element): Promise<string> {
+    const box = kids(el).find(c => is(c, NS_DRAW, 'text-box'));
+    if (box) {
+      const lines: string[] = [];
+      for (const para of Array.from(box.getElementsByTagNameNS(NS_TEXT, '*'))) {
+        if (is(para, NS_TEXT, 'p') || is(para, NS_TEXT, 'h')) lines.push(await inline(para, resolveRun(para.getAttributeNS(NS_TEXT, 'style-name'))));
+      }
+      if (lines.some(Boolean)) return lines.join('<br>');
+    }
     let src: string | null = null;
     for (const img of kids(el).filter(c => is(c, NS_DRAW, 'image'))) {
       const href = img.getAttributeNS(NS_XLINK, 'href');
@@ -321,7 +329,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           case 'a': {
             const href = el.getAttributeNS(NS_XLINK, 'href');
             const inner = await inline(el, base);
-            out += href && !href.startsWith('#') ? `<a href="${esc(href)}">${inner}</a>` : inner;
+            out += href ? `<a href="${esc(href)}">${inner}</a>` : inner;
             break;
           }
           case 's': out += inBookmarks(runHtml(' '.repeat(spaceCount(el)), base)); break;
@@ -346,6 +354,10 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         }
       } else if (is(el, NS_DRAW, 'frame')) {
         out += await frameHtml(el);
+      } else if (is(el, NS_DRAW, 'a')) {
+        const href = el.getAttributeNS(NS_XLINK, 'href');
+        const inner = await inline(el, base);
+        out += href && inner ? `<a href="${esc(href)}">${inner}</a>` : inner;
       }
     }
     return out + '</span>'.repeat(openCm.length + openChg);
@@ -418,6 +430,8 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       } else if (is(el, NS_TABLE, 'table')) {
         out += await table(el);
       } else if (is(el, NS_DRAW, 'frame')) {
+        const box = kids(el).find(c => is(c, NS_DRAW, 'text-box'));
+        if (box) { out += await blocks(box, listKind, inItem); continue; }
         const f = await frameHtml(el);
         if (f) out += `<p>${f}</p>`;
       }
