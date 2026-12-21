@@ -63,12 +63,28 @@ function amountDigits(text: string): string | null {
   return rest === null ? null : String(total + rest);
 }
 
+// Expand explicit repetitions only in identifiers, never in amounts or measurements.
+function identifierDigits(text: string) {
+  const expanded = text.replace(/(^|\s)(dwa|trzy|cztery|[234])\s+razy\s+(zero|jeden|dwa|trzy|cztery|pięć|piec|sześć|szesc|siedem|osiem|dziewięć|dziewiec|\d)(?=\s|$)/gi,
+    (match, space, count, digit) => {
+      const value = spokenDigits(digit);
+      return value ? space + value.repeat(Number(spokenDigits(count))) : match;
+    });
+  return spokenDigits(expanded);
+}
+
+const phoneLabel = /^(?:numer telefonu|telefon(?: komórkowy| kontaktowy)?|tel\.?)(?:\s*:\s*|\s+)/i;
+const mailLabel = /^(?:adres\s+)?(?:e[ -]?mail|mejl)(?:\s*:\s*|\s+)/i;
+
 /** Rozpoznaj tylko kompletny kontakt. Nie łącz dowolnych słów z sąsiednich pól. */
 function contactValue(text: string, phone: boolean, mail: boolean): string | null {
-  if (mail && (text.includes('@') || /\bmalpa\b/.test(norm(text)))) {
-    const symbols: Record<string, string> = { malpa: '@', kropka: '.', myslnik: '-', podkreslenie: '_', plus: '+' };
-    const address = text.replace(/(^|\s)(małpa|malpa|kropka|myślnik|myslnik|podkreślenie|podkreslenie|plus)(?=\s|$)/gi,
-      (_, _space, name: string) => symbols[norm(name)]).replace(/\s*([@._+-])\s*/g, '$1');
+  if (mail && (text.includes('@') || /\bmalp(?:a|ka)\b/.test(norm(text)))) {
+    const symbols: Record<string, string> = { malpa: '@', malpka: '@', kropka: '.', myslnik: '-', minus: '-', podkreslenie: '_', dolny_myslnik: '_', dolna_kreska: '_', plus: '+' };
+    const address = text.replace(mailLabel, '')
+      .replace(/\bkropka\s+pe\s+el$/i, '.pl')
+      .replace(/(^|\s)(małpka|malpka|małpa|malpa|kropka|dolny\s+my[sś]lnik|dolna\s+kreska|my[sś]lnik|minus|podkre[sś]lenie|plus)(?=\s|$)/gi,
+        (_, _space, name: string) => symbols[norm(name).replace(' ', '_')])
+      .replace(/\s*([@._+-])\s*/g, '$1');
     const [local, domain, extra] = address.split('@');
     if (extra !== undefined || !local || !domain || !domain.includes('.')) return null;
     if (!/^[a-z0-9_+-]+(?:\.[a-z0-9_+-]+)*$/i.test(local)) return null;
@@ -76,18 +92,24 @@ function contactValue(text: string, phone: boolean, mail: boolean): string | nul
     return local + '@' + domain.toLowerCase();
   }
   if (phone) {
+    const number = text.replace(phoneLabel, '');
     const prefix = /^(?:plus\s+|\+\s*)/i;
-    const digits = spokenDigits(text.replace(prefix, '').replace(/(\d)-(?=\d)/g, '$1'));
-    if (digits && digits.length <= 15) return (prefix.test(text) ? '+' : '') + digits;
+    const body = number.replace(prefix, '').replace(/^\((\d{2,4})\)\s*/, '$1 ')
+      .replace(/(\d)\s*[-–‑]\s*(?=\d)/g, '$1 ');
+    // Only explicit pauses distinguish a spoken group from consecutive digits.
+    const groups = body.split(/\s*[,;]\s*/);
+    const digits = groups.length === 1 ? identifierDigits(body) : groups.map(group =>
+      identifierDigits(group) ?? (group && /^[\p{L}\s]+$/u.test(group) ? amountGroup(norm(group).split(' ')) : null)
+    ).reduce<string | null>((all, part) => all === null || !part ? null : all + part, '');
+    if (digits && digits.length <= 15 && (groups.length === 1 || digits.length >= 7)) return (prefix.test(number) ? '+' : '') + digits;
   }
   return null;
 }
 
 export function senderLine(line: string): string {
-  const match = /^(telefon|tel\.?|e-?mail|adres e-?mail)(?:\s*:\s*|\s+)/i.exec(line);
-  const label = match?.[1] ?? '';
-  const phone = /^tel/i.test(label);
-  const value = contactValue(line.slice(match?.[0].length ?? 0).trim().replace(/[.!?]$/, ''), phone, !phone);
+  const label = (phoneLabel.exec(line) ?? mailLabel.exec(line))?.[0].replace(/[:\s]+$/, '') ?? '';
+  const phone = phoneLabel.test(line);
+  const value = contactValue(line.trim().replace(/[.!?]$/, ''), phone, !phone);
   return value ? (label ? label + ': ' : '') + value : line;
 }
 
@@ -119,7 +141,7 @@ export function spokenField(label: string, value: string): string {
   }
   if (name === 'seria i numer') {
     const id = /^([a-z]\s*[a-z]\s*[a-z])[\s-]*(.+)$/i.exec(text);
-    const digits = id && spokenDigits(id[2]);
+    const digits = id && identifierDigits(id[2]);
     return id && digits?.length === 6 ? id[1].replace(/\s/g,'').toUpperCase() + digits : value;
   }
   if (name === 'dzien') {
@@ -157,12 +179,18 @@ export function spokenField(label: string, value: string): string {
     const postal = text.replace(/(?:^|\s)kod pocztowy\s+(\d{2})[\s-]?(\d{3})(?=\s|$)/i, ' $1-$2').trim();
     if (postal !== text) return postal;
     if (name === 'kod pocztowy') {
-      const code = spokenDigits(text);
+      const raw = text.replace(/^kod pocztowy\s+/i, '');
+      const halves = raw.split(/\s+(?:my[sś]lnik|minus|kreska)\s+/i);
+      if (halves.length > 1) {
+        const [left, right] = halves.map(identifierDigits);
+        return halves.length === 2 && left?.length === 2 && right?.length === 3 ? left + '-' + right : value;
+      }
+      const code = identifierDigits(raw);
       if (code?.length === 5) return code.slice(0, 2) + '-' + code.slice(2);
     }
   }
   if (/^numer (konta|rachunku)$/.test(name) && /^(?:pl|pe el)(?=\s|\d)/i.test(text)) {
-    const account = spokenDigits(text.replace(/^(pl|pe el)\s*/i, ''));
+    const account = identifierDigits(text.replace(/^(pl|pe el)\s*/i, ''));
     return account?.length === 26 ? 'PL' + account : value;
   }
   if (name === 'numer rejestracyjny') {
@@ -182,12 +210,20 @@ export function spokenField(label: string, value: string): string {
     const year = amountDigits(text.replace(/\s+(?:rok|roku|r)$/i, ''));
     return year && /^[12]\d{3}$/.test(year) ? year : value;
   }
-  const phone = /^(telefon|numer telefonu|telefon e mail)$/.test(name);
+  const phone = /^(tel|telefon|telefon komorkowy|telefon kontaktowy|numer telefonu|telefon e mail)$/.test(name);
   const mail = /^(?:adres )?e ?mail$/.test(name) || name === 'telefon e mail';
   if (phone || mail) return contactValue(text, phone, mail) ?? value;
   if (/^(pesel|nip|nip lub pesel|numer konta|numer rachunku)$/.test(name)) {
     const grouped = text.replace(/(\d)[-–](?=\d)/g, '$1');
-    const digits = spokenDigits(grouped);
+    const prefix = /^(?:numer\s+)?(nip|pesel)(?:\s*:\s*|\s+)/i.exec(grouped);
+    if (prefix) {
+      const kind = prefix[1].toLowerCase();
+      if (name !== kind && name !== 'nip lub pesel') return value;
+      const number = identifierDigits(grouped.slice(prefix[0].length));
+      return number && !identifierWarning(kind, number) ? number : value;
+    }
+    const digits = identifierDigits(grouped);
+    if (/\brazy\b/i.test(text) && (!digits || identifierWarning(label, digits))) return value;
     if (grouped !== text && (!digits || identifierWarning(label, digits) || name.startsWith('numer '))) return value;
     return digits ?? value;
   }
