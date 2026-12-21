@@ -1,3 +1,4 @@
+import { Selection as PMSelection } from '@tiptap/pm/state';
 import { calcHtml, calcTable, parseClipboardText, tableClipboardText } from './clipboard';
 import { documentSaves } from '../ui';
 import { mountPrintLayout, layoutColumns, measureBlocks, paginate } from './pagination';
@@ -312,7 +313,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   let restoredSelection = false;
   const draftState = () => {
     const {from, to} = editor.state.selection;
-    return JSON.stringify({title:title.value, json:editor.getJSON(), fmt:lastFmt, page, from, to});
+    return JSON.stringify({title:title.value, json:editor.getJSON(), fmt:lastFmt, page, from, to, selection:editor.state.selection.toJSON()});
   };
   const drafts = draftQueue(() => {
     localStorage.setItem(DRAFT_KEY, draftState());
@@ -332,7 +333,15 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
         if (typeof d.title === 'string') title.value = d.title;
         lastFmt = ['docx','odt','txt','html'].includes(d.fmt) ? d.fmt : 'docx';
         if (d.page) { page = normalizePage(d.page); applyPage(); }
-        if (Number.isInteger(d.from) && Number.isInteger(d.to) && d.from > 0 && d.from <= d.to && d.to < editor.state.doc.content.size) {
+        if (d.selection && ['text','node','cell','all'].includes(d.selection.type)) {
+          try {
+            const tr = editor.state.tr;
+            const selection = PMSelection.fromJSON(tr.doc, d.selection);
+            editor.view.dispatch(tr.setSelection(selection));
+            restoredSelection = true;
+          } catch { /* Older drafts and invalid positions use the legacy range below. */ }
+        }
+        if (!restoredSelection && Number.isInteger(d.from) && Number.isInteger(d.to) && d.from > 0 && d.from <= d.to && d.to < editor.state.doc.content.size) {
           restoredSelection = editor.commands.setTextSelection({from:d.from,to:d.to});
         }
         toast(root, 'Przywrócono ostatnią wersję roboczą');
@@ -1118,6 +1127,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     dirty = true;
     drafts.schedule();
   });
+  editor.on('selectionUpdate', () => { if (dirty) drafts.schedule(); });
   title.addEventListener('input', () => { dirty = true; drafts.schedule(); });
   refresh();
   // Na telefonie klawiaturę otwiera dopiero dotknięcie dokumentu.

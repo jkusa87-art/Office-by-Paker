@@ -74,12 +74,47 @@ it.each(['table','text'])('captures active slide %s editing without leaving edit
   expect(node.isConnected).toBe(true);
 });
 
-it('restores writer text selection when saving the next draft', async () => {
+it.each([undefined,{type:'cell',anchor:999,head:998}])('restores legacy text ranges when selection is missing or invalid (%j)', async selection => {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   const key = 'obp.writer.draft.v1';
   const json = {type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'abcd'}]}]};
-  localStorage.setItem(key,JSON.stringify({json,from:2,to:4,fmt:'bad'}));
+  localStorage.setItem(key,JSON.stringify({json,from:2,to:4,fmt:'bad',selection}));
   const main = root(); await mountWriter(main,null);
   main.querySelector('#title')!.dispatchEvent(new Event('input')); hide();
   expect(read(key)).toMatchObject({from:2,to:4,fmt:'docx'});
+});
+
+it.each(['backward','all','cell','node'])('restores a Writer %s selection across remount',async kind=>{
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const mount = async () => {
+    const main=root(); await mountWriter(main,null);
+    const editor=(main.querySelector('.ProseMirror') as HTMLElement & {editor:import('@tiptap/core').Editor}).editor;
+    return {main,editor};
+  };
+  const {main,editor}=await mount();
+  editor.commands.setContent('<p>abcd</p>');
+  if(kind==='backward') editor.commands.setTextSelection({from:4,to:2});
+  if(kind==='all') editor.commands.selectAll();
+  if(kind==='node') {
+    editor.commands.setContent('<p>Text</p><hr><p>End</p>');
+    editor.commands.setNodeSelection(6);
+  }
+  if(kind==='cell') {
+    editor.commands.setContent('<table><tr><td>A</td><td>B</td></tr></table>');
+    editor.commands.setCellSelection({anchorCell:2,headCell:7});
+  }
+  const expected=editor.state.selection.toJSON();
+  if(kind==='backward') expect(expected.anchor).toBe(4);
+  else expect(expected.type).toBe(kind);
+  hide(); leave(); main.remove();
+  expect((await mount()).editor.state.selection.toJSON()).toEqual(expected);
+});
+it('saves cursor movement after the last draft flush', async()=>{
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const main=root(); await mountWriter(main,null);
+  const editor=(main.querySelector('.ProseMirror') as HTMLElement & {editor:import('@tiptap/core').Editor}).editor;
+  editor.commands.setContent('<p>abcd</p>');
+  editor.commands.setTextSelection(1); hide();
+  editor.commands.setTextSelection(3); hide();
+  expect(read('obp.writer.draft.v1').from).toBe(3);
 });
