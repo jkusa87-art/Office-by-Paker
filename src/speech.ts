@@ -11,6 +11,8 @@ export function stopListening() {
   const prior = active;
   active = null;
   recording++;
+  cancelCapture?.();
+  cancelCapture = null;
   recStop?.();
   recStop = null;
   status('');
@@ -25,8 +27,11 @@ export async function listen(lang = 'pl-PL', uncertain?: () => void): Promise<st
   // W aplikacji desktopowej (Electron) rozpoznawanie przeglądarki nie działa, więc od razu nagrywamy.
   if (canRec() && (useRec || !Ctor() || !!(window as any).paker)) return listenRec();
   if (!Ctor()) throw new Error('Ta przeglądarka nie obsługuje rozpoznawania mowy. Użyj Chrome lub Edge albo wpisz tekst ręcznie.');
-  try { return await listenNative(lang, uncertain); }
+  const native = listenNative(lang, uncertain);
+  const token = recording;
+  try { return await native; }
   catch (e) {
+    if (token !== recording) return '';
     const code = (e as Error & { code?: string }).code;
     if (code && /network|service-not-allowed/.test(code) && canRec()) { useRec = true; return listenRec(); }
     throw e;
@@ -47,8 +52,11 @@ function listenNative(lang: string, uncertain?: () => void): Promise<string> {
       got = results.map(x => x[0]?.transcript ?? '').join(' ').trim();
     };
     r.onerror = (e) => {
+      if (active !== r) return;
       const m: Record<string, string> = { 'not-allowed': 'Brak zgody na mikrofon. Zezwól na dostęp do mikrofonu w ustawieniach przeglądarki.', 'service-not-allowed': 'Rozpoznawanie mowy jest zablokowane w tej przeglądarce.', network: 'Rozpoznawanie mowy wymaga połączenia z internetem.', 'audio-capture': 'Nie znaleziono mikrofonu.' };
       if (e.error !== 'no-speech' && e.error !== 'aborted') { fail = new Error(m[e.error] ?? `Błąd rozpoznawania mowy: ${e.error}`); (fail as Error & { code?: string }).code = e.error; }
+      else got = '';
+      r.onend?.();
     };
     r.onend = () => { if (active !== r) return resolve(''); active = null; recStop = null; if (!fail && uncertain && lowConfidence) { uncertain(); resolve(''); return; } fail ? reject(fail) : resolve(got); };
     try { r.start(); } catch (e) { active = null; recStop = null; reject(e as Error); }
@@ -64,9 +72,20 @@ function status(t: string) {
 }
 let recStop: (() => void) | null = null;
 let recording = 0;
+let cancelCapture: (() => void) | null = null;
 async function listenRec(): Promise<string> {
   stopListening();
   const token = recording;
+  const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
+  const cancelled = new Promise<string>(resolve => {
+    cancelCapture = () => { resolve(''); controller?.abort(); };
+  });
+  // Permission dialogs and local inference may not support cancellation.
+  try { return await Promise.race([capture(token, controller?.signal), cancelled]); }
+  finally { if (token === recording) cancelCapture = null; }
+}
+
+async function capture(token: number, signal?: AbortSignal): Promise<string> {
   let stream: MediaStream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
   catch { if (token !== recording) return ''; throw new Error('Brak zgody na mikrofon albo nie znaleziono mikrofonu. Sprawdź ustawienia prywatności systemu (Mikrofon).'); }
@@ -114,7 +133,7 @@ async function listenRec(): Promise<string> {
   if (token !== recording || !heard) return '';
   status('⏳ Rozpoznaję…');
   try {
-    const text = await transcribe(new Blob(chunks, { type: mr.mimeType || 'audio/webm' }), token);
+    const text = await transcribe(new Blob(chunks, { type: mr.mimeType || 'audio/webm' }), token, signal);
     return token === recording ? clean(text) : '';
   } catch (error) {
     if (token !== recording) return '';
@@ -126,18 +145,26 @@ async function listenRec(): Promise<string> {
 // Modele mowy opisują odgłosy w nawiasach („[muzyka]”, „*kaszel*”): to nie są wypowiedziane słowa.
 const clean = (t: string) => t.replace(/\[[^\]]*\]|\*[^*]*\*/g, ' ').replace(/^\s*\([^)]*\)\s*$/, '').replace(/\s+/g, ' ').trim();
 
-async function transcribe(blob: Blob, token: number): Promise<string> {
+async function transcribe(blob: Blob, token: number, signal?: AbortSignal): Promise<string> {
   const s = loadAiSettings();
   if (s?.consent && s.key) {
     try {
       const base = apiBase(s.baseUrl);
       if (s.provider === 'gemini') {
-        const b64 = await new Promise<string>((r) => { const f = new FileReader(); f.onload = () => r(String(f.result).split(',')[1]); f.readAsDataURL(blob); });
-        const res = await fetch(`${base}/models/${encodeURIComponent(s.model)}:generateContent`, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json', 'x-goog-api-key': s.key }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ inline_data: { mime_type: blob.type.split(';')[0], data: b64 } }, { text: 'Przepisz dokładnie, co zostało powiedziane po polsku. Zwróć tylko tekst, bez komentarzy. Jeśli nic nie słychać, zwróć pusty tekst.' }] }] }) });
+        const b64 = await new Promise<string>((resolve, reject) => {
+          const f = new FileReader();
+          f.onload = () => resolve(String(f.result).split(',')[1]);
+          f.onerror = f.onabort = () => reject(f.error ?? new Error('Błąd odczytu nagrania'));
+          f.readAsDataURL(blob);
+        });
+        if (token !== recording) return '';
+        const res = await fetch(`${base}/models/${encodeURIComponent(s.model)}:generateContent`, { method: 'POST', signal, redirect: 'error', headers: { 'content-type': 'application/json', 'x-goog-api-key': s.key }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ inline_data: { mime_type: blob.type.split(';')[0], data: b64 } }, { text: 'Przepisz dokładnie, co zostało powiedziane po polsku. Zwróć tylko tekst, bez komentarzy. Jeśli nic nie słychać, zwróć pusty tekst.' }] }] }) });
         if (res.ok) { const j = await res.json(); return (j?.candidates?.[0]?.content?.parts ?? []).map((c: { text?: string }) => c.text ?? '').join(''); }
       } else if (s.provider === 'openai') {
-        const fd = new FormData(); fd.append('file', blob, 'mowa.webm'); fd.append('model', 'whisper-1'); fd.append('language', 'pl');
-        const res = await fetch(`${base}/audio/transcriptions`, { method: 'POST', redirect: 'error', headers: { authorization: `Bearer ${s.key}` }, body: fd });
+        const extensions: Record<string,string> = { 'audio/mp4':'mp4', 'audio/x-m4a':'m4a', 'audio/ogg':'ogg', 'audio/wav':'wav', 'audio/mpeg':'mp3' };
+        const ext = extensions[blob.type.split(';')[0]] ?? 'webm';
+        const fd = new FormData(); fd.append('file', blob, 'mowa.' + ext); fd.append('model', 'whisper-1'); fd.append('language', 'pl');
+        const res = await fetch(`${base}/audio/transcriptions`, { method: 'POST', signal, redirect: 'error', headers: { authorization: `Bearer ${s.key}` }, body: fd });
         if (res.ok) { const j = await res.json(); return String(j.text ?? ''); }
       }
     } catch { /* spróbujemy lokalnie */ }
@@ -148,7 +175,11 @@ async function transcribe(blob: Blob, token: number): Promise<string> {
 let asr: Promise<(a: Float32Array, o: object) => Promise<{ text: string }>> | null = null;
 async function transcribeLocal(blob: Blob, token: number): Promise<string> {
   const AC = (window as any).AudioContext ?? (window as any).webkitAudioContext;
-  const c = new AC(); const dec = await c.decodeAudioData(await blob.arrayBuffer()); void c.close();
+  const c = new AC();
+  let dec: AudioBuffer;
+  try { dec = await c.decodeAudioData(await blob.arrayBuffer()); }
+  finally { void c.close(); }
+  if (token !== recording) return '';
   const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(dec.duration * 16000)), 16000);
   const src = off.createBufferSource(); src.buffer = dec; src.connect(off.destination); src.start();
   const pcm = (await off.startRendering()).getChannelData(0);

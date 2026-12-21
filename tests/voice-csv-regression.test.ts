@@ -21,7 +21,9 @@ test('cancel after upload',async()=>{
  const result=listen()
  await vi.advanceTimersByTimeAsync(31000)
  expect(fetch).toHaveBeenCalledOnce()
+ const signal = vi.mocked(fetch).mock.calls[0][1]?.signal
  stopListening()
+ expect(signal?.aborted).toBe(true)
  done({ok:true,json:async()=>({text:'stary wynik'})})
  expect(await result).toBe('')
 })
@@ -88,4 +90,99 @@ test('unavailable synthesis does not interrupt wizard', async () => {
   synthesis().speak.mockImplementation(() => { throw Error('unavailable') })
   await expect(speak('Pytanie')).resolves.toBeUndefined()
   expect(vi.getTimerCount()).toBe(0)
+})
+test('native error without end releases the wizard', async () => {
+  vi.stubGlobal('SpeechRecognition', class {
+    onerror!: (e: object) => void
+    start() { this.onerror({error:'not-allowed'}) }
+    abort() {}
+  })
+  await expect(Promise.race([listen(),new Promise(r=>setTimeout(r,20))])).rejects.toThrow('mikrofon')
+})
+
+test('cancel while permission prompt is still open', async () => {
+  vi.stubGlobal('paker', {})
+  vi.stubGlobal('MediaRecorder', class {})
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: () => new Promise(()=>{}) } })
+  const pending = listen()
+  stopListening()
+  expect(await Promise.race([pending,new Promise(r=>setTimeout(()=>r('waiting'),20))])).toBe('')
+})
+
+async function capture(provider: string) {
+  vi.useFakeTimers()
+  vi.stubGlobal('paker',{})
+  vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[]})}})
+  const close = vi.fn()
+  vi.stubGlobal('AudioContext',class {
+    createAnalyser(){return {getFloatTimeDomainData:(b:Float32Array)=>b.fill(0.25)}}
+    createMediaStreamSource(){return {connect(){}}}
+    close = close
+    decodeAudioData(){throw Error('decode')}
+  })
+  vi.stubGlobal('MediaRecorder',class {
+    mimeType='audio/mp4;codecs=mp4a.40.2'
+    onstop!: () => void
+    start() {}
+    stop() { this.onstop() }
+  })
+  vi.spyOn(ai,'loadAiSettings').mockReturnValue({consent:true,key:'test',provider,baseUrl:'https://example.invalid'} as any)
+  const send = vi.fn().mockResolvedValue({ok:true,json:async()=>({text:'tekst'})})
+  vi.stubGlobal('fetch',send)
+  const pending = listen().catch(()=> 'failed')
+  await vi.advanceTimersByTimeAsync(31000)
+  return {pending,send,close}
+}
+
+test('Safari mp4 recording uses a matching file extension', async () => {
+  const {pending,send} = await capture('openai')
+  expect(await pending).toBe('tekst')
+  expect(send.mock.calls[0][1].body.get('file').name).toBe('mowa.mp4')
+})
+
+test('cancel during Gemini encoding prevents a later upload', async () => {
+  let finish!: () => void
+  vi.stubGlobal('FileReader',class {
+    result='data:audio/mp4;base64,AAAA'
+    onload!: () => void
+    readAsDataURL(){finish=()=>this.onload()}
+  })
+  const {pending,send} = await capture('gemini')
+  stopListening()
+  finish()
+  expect(await pending).toBe('')
+  expect(send).not.toHaveBeenCalled()
+})
+
+test('failed local decoding closes both audio contexts', async () => {
+  const {pending,close} = await capture('local')
+  expect(await pending).toBe('failed')
+  expect(close).toHaveBeenCalledTimes(2)
+})
+
+test('failed Gemini encoding falls back instead of leaving the wizard waiting', async () => {
+  vi.stubGlobal('FileReader',class {
+    onerror?: () => void
+    readAsDataURL(){this.onerror?.()}
+  })
+  const {pending,send,close} = await capture('gemini')
+  expect(await Promise.race([pending,Promise.resolve('waiting')])).toBe('failed')
+  expect(send).not.toHaveBeenCalled()
+  expect(close).toHaveBeenCalledTimes(2)
+})
+
+test('cancel after native network error does not reopen the microphone', async () => {
+  const request = vi.fn()
+  vi.stubGlobal('navigator',{mediaDevices:{getUserMedia:request}})
+  vi.stubGlobal('MediaRecorder',class {})
+  vi.stubGlobal('SpeechRecognition', class {
+    onerror!: (e: object) => void
+    onend!: () => void
+    start() { this.onerror({error:'network'}); this.onend() }
+    abort() {}
+  })
+  const pending = listen()
+  stopListening()
+  expect(await pending).toBe('')
+  expect(request).not.toHaveBeenCalled()
 })
