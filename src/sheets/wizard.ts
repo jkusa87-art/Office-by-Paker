@@ -2,7 +2,8 @@
 import { esc } from '../io/util';
 import { toast } from '../ui';
 import { ask, loadAiSettings } from '../ai/core';
-import { listen, speak, stopListening, stopSpeaking, speechInSupported, pickBest, norm, askUntilNext, splitNext, NEXT_INTRO } from '../speech';
+import { speak, speechInSupported, pickBest, norm, spokenCount } from '../speech';
+import { guidedVoice } from '../guidedVoice';
 
 export type Kind = 'text' | 'num' | 'money' | 'date' | 'percent';
 export interface ColSpec { name: string; kind: Kind; sum?: boolean }
@@ -48,7 +49,6 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
   root.appendChild(bg);
   const g = <T extends HTMLElement>(id: string) => bg.querySelector<T>('#' + id)!;
   const btn = (x: string) => bg.querySelector<HTMLButtonElement>(`[data-x=${x}]`)!;
-  const vstat = bg.querySelector<HTMLElement>('.wiz-vstat')!;
   let step = 1; const N = 3;
   const show = () => {
     bg.querySelectorAll<HTMLElement>('section').forEach((s) => { s.hidden = Number(s.dataset.s) !== step; });
@@ -80,7 +80,7 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
   }
   async function go() {
     btn('go').disabled = true; btn('go').textContent = 'Tworzę…';
-    try { const spec = await build(); if (spec) { stopVoice(); close(); apply(spec); } }
+    try { const spec = await build(); if (spec && bg.isConnected) { stopVoice(); close(); apply(spec); } }
     catch (e) { toast(root, (e as Error).message); }
     btn('go').disabled = false; btn('go').textContent = 'Utwórz tabelę';
   }
@@ -90,17 +90,19 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
   btn('go').addEventListener('click', () => void go());
 
   // mikrofony przy polach
-  async function micFor(id: string, b: HTMLButtonElement) {
-    if (b.classList.contains('rec')) { stopListening(); return; }
-    b.classList.add('rec'); b.textContent = '⏺';
-    try { const said = await listen(); if (said) fillSpoken(id, splitNext(said).text || said); else toast(root, 'Nic nie usłyszałem.'); } catch (e) { toast(root, (e as Error).message); }
-    b.classList.remove('rec'); b.textContent = '🎤';
-  }
   function fillSpoken(id: string, said: string) {
     if (id === 't-pre') { const v = pickBest(said, PRESETS.map((p) => ({ value: p.id, keys: p.label + ' ' + p.keys }))) ?? 'ai'; g<HTMLSelectElement>('t-pre').value = v; g('t-pre').dispatchEvent(new Event('change')); if (v === 'ai') g<HTMLTextAreaElement>('t-desc').value = said; return; }
-    if (id === 't-cols') { const el = g<HTMLTextAreaElement>('t-cols'); el.value = (el.value.trim() ? el.value.trim() + ', ' : '') + said.replace(/\s+i\s+/g, ', '); return; }
+    if (id === 't-cols') {
+      const el = g<HTMLTextAreaElement>(id);
+      const names = said.replace(/\s+i\s+/gi, (match, offset) => {
+        const before = norm(said.slice(0,offset)), after = norm(said.slice(offset + match.length));
+        return /\bimie$/.test(before) && /^nazwisko\b/.test(after) ? match : ', ';
+      });
+      el.value = (el.value.trim() ? el.value.trim() + ', ' : '') + names;
+      return;
+    }
     const el = g<HTMLInputElement & HTMLTextAreaElement>(id);
-    el.value = id === 't-rows' ? String((said.match(/\d+/) ?? [el.value])[0]) : (el.value && el.tagName === 'TEXTAREA' ? el.value + ' ' : '') + said;
+    el.value = id === 't-rows' ? String(spokenCount(said) ?? el.value) : (el.value && el.tagName === 'TEXTAREA' ? el.value + ' ' : '') + said;
   }
   for (const id of ['t-pre', 't-title', 't-desc', 't-cols', 't-rows', 't-sum']) {
     const el = g(id); const w = el.parentElement!;
@@ -110,36 +112,36 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
   }
 
   // kreator głosowy
-  let voiceOn = false;
-  const stopVoice = () => { voiceOn = false; stopListening(); stopSpeaking(); vstat.textContent = ''; btn('voice').textContent = '🎙 Kreator głosowy'; };
-  const ask1 = async (q: string, sep = ' ', words?: string) => (await askUntilNext(q, { alive: () => voiceOn, words, status: (t) => { vstat.textContent = t; } })).join(sep);
-  btn('voice').addEventListener('click', async () => {
-    if (voiceOn) { stopVoice(); return; }
-    if (!speechInSupported()) { toast(root, 'Ta przeglądarka nie obsługuje rozpoznawania mowy. Użyj Chrome lub Edge.'); return; }
-    voiceOn = true; btn('voice').textContent = '⏹ Zatrzymaj';
-    try {
+  const preset = g<HTMLSelectElement>('t-pre');
+  const columns = g<HTMLTextAreaElement>('t-cols');
+  const { stop: stopVoice, single: micFor } = guidedVoice(root, bg, [
+    { id:'t-pre', prompt() {
       step = 1; show();
-      await speak(NEXT_INTRO);
-      const first = await ask1('Jaką tabelę chcesz stworzyć? Na przykład lista klientów, kosztorys, budżet domowy, harmonogram, zlecenia serwisowe, albo opisz własnymi słowami.'); if (!voiceOn) return;
-      const pre = pickBest(first, PRESETS.filter((p) => p.id !== 'own' && p.id !== 'ai').map((p) => ({ value: p.id, keys: p.label + ' ' + p.keys })));
-      if (pre) { g<HTMLSelectElement>('t-pre').value = pre; g('t-pre').dispatchEvent(new Event('change')); }
+      return 'Jaką tabelę chcesz stworzyć? Na przykład lista klientów, kosztorys, budżet domowy, harmonogram, zlecenia serwisowe, albo opisz własnymi słowami.';
+    }, accept(first) {
+      const pre = pickBest(first, PRESETS.filter(p => p.id !== 'own' && p.id !== 'ai').map(p => ({ value:p.id, keys:p.label + ' ' + p.keys })));
+      preset.value = pre ?? 'own';
+      if (pre) prefill();
+      else columns.value = '';
+    }},
+    { id:'t-cols', separator:', ', words:'dalej|koniec', prompt() {
       step = 2; show();
-      if (!pre) {
-        // własna tabela: nazwy kolumn można wymieniać po kolei, „dalej” kończy
-        g<HTMLSelectElement>('t-pre').value = 'own'; g<HTMLTextAreaElement>('t-cols').value = '';
-        const names = await ask1('Wymieniaj nazwy kolumn, a na koniec powiedz: dalej.', ', ', 'dalej|koniec'); if (!voiceOn) return;
-        if (!names) { toast(root, 'Nie podano kolumn.'); stopVoice(); return; }
-        g<HTMLTextAreaElement>('t-cols').value = names.replace(/[.!?](?=,|$)/g, ''); // „imię i nazwisko” to jedna kolumna
-      } else {
-        const extra = await ask1('Czy dodać jakieś kolumny do gotowego zestawu? Wymień je, albo powiedz samo: dalej.', ', '); if (!voiceOn) return;
-        if (extra && !/^nie\b/.test(norm(extra))) fillSpoken('t-cols', extra);
-      }
-      const rows = await ask1('Ile pustych wierszy przygotować?'); if (!voiceOn) return; if (/\d+/.test(rows)) fillSpoken('t-rows', rows);
-      const title = await ask1('Jaki tytuł nadać tabeli? Możesz powiedzieć: bez tytułu.'); if (!voiceOn) return;
-      if (title && !/^bez\b|^nie\b/.test(norm(title))) g<HTMLInputElement>('t-title').value = title.replace(/[.!?]$/, '');
-      step = 3; show();
-      stopVoice(); await speak('Tworzę tabelę.'); void go();
-    } catch (e) { toast(root, (e as Error).message); stopVoice(); }
+      return preset.value === 'own' ? 'Wymieniaj nazwy kolumn, a na koniec powiedz: dalej.'
+        : 'Czy dodać jakieś kolumny do gotowego zestawu? Wymień je, albo powiedz samo: dalej.';
+    }, accept(names) {
+      if (preset.value === 'own') {
+        if (!names && !columns.value.trim()) { toast(root,'Nie podano kolumn.'); return false; }
+        if (names) columns.value = names.replace(/[.!?](?=,|$)/g,'');
+      } else if (names && !/^nie\b/.test(norm(names))) fillSpoken('t-cols', names);
+    }},
+    { id:'t-rows', prompt:()=> 'Ile pustych wierszy przygotować?', accept(rows) { if (rows) fillSpoken('t-rows',rows); }},
+    { id:'t-title', prompt:()=> 'Jaki tytuł nadać tabeli? Możesz powiedzieć: bez tytułu.', accept(title) {
+      if (title) g<HTMLInputElement>('t-title').value = /^(bez tytulu|nie)$/.test(norm(title)) ? '' : title.replace(/[.!?]$/, '');
+    }}
+  ], fillSpoken, async alive => {
+    step = 3; show();
+    await speak('Tworzę tabelę.');
+    if (alive()) await go();
   });
   show();
 }

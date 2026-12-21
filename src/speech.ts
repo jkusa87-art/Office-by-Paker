@@ -265,6 +265,16 @@ const cardinalTens = 'dwadziescia trzydziesci czterdziesci piecdziesiat szescdzi
 const ordinalUnits = 'zero pierwszy drugi trzeci czwarty piaty szosty siodmy osmy dziewiaty dziesiaty jedenasty dwunasty trzynasty czternasty pietnasty szesnasty siedemnasty osiemnasty dziewietnasty'.split(' ');
 const ordinalTens = 'dwudziesty trzydziesty czterdziesty piecdziesiaty szescdziesiaty siedemdziesiaty osiemdziesiaty dziewiecdziesiaty'.split(' ');
 
+export function spokenCount(text: string): number | null {
+  const words = norm(text).split(' ').filter(w => w !== 'wierszy' && w !== 'wiersze' && w !== 'wiersz');
+  const start = words.findIndex(w => /^\d+$/.test(w) || cardinalUnits.includes(w) || cardinalTens.includes(w));
+  if (start < 0) return null;
+  const first = words[start];
+  if (/^\d+$/.test(first)) return Number(first);
+  if (first === 'zero') return 0;
+  return spokenNumber(words.slice(start,start+2)) ?? spokenNumber([first]);
+}
+
 function spokenNumber(words: string[]): number | null {
   if (words.length < 1 || words.length > 2) return null;
   const cardinal = cardinalUnits.includes(words[0]) || cardinalTens.includes(words[0]);

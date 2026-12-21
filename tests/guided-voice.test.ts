@@ -1,0 +1,91 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { openTableWizard } from '../src/sheets/wizard';
+import { openSlideWizard } from '../src/slides/wizard';
+
+afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); });
+function setup(table = false) {
+  const words: string[] = [];
+  const apply = vi.fn();
+  vi.stubGlobal('SpeechRecognition', class {
+    onresult!: (e: unknown) => void;
+    onend!: () => void;
+    start() {
+      queueMicrotask(() => {
+        const transcript = words.shift() ?? '';
+        this.onresult({results:[[{transcript,confidence:transcript === 'szum' ? .1 : .9}]]});
+        this.onend();
+      });
+    }
+    abort() { this.onend(); }
+  });
+  const root = document.body.appendChild(document.createElement('div'));
+  if (table) openTableWizard(root,apply);
+  else openSlideWizard(root,[{id:'a',name:'A'}],apply);
+  const voice = root.querySelector<HTMLButtonElement>('[data-x=voice]')!;
+  async function say(...parts: string[]) {
+    words.push(...parts);
+    voice.click();
+    await vi.waitFor(()=>expect(voice.textContent).toContain('Kreator'));
+  }
+  return {say,apply,words};
+}
+
+it('silence pauses slides and preserves the partial topic', async()=>{
+  const {say,apply}=setup();
+  await say('Zabytki');
+  expect(apply).not.toHaveBeenCalled();
+  await say('Krakowa dalej','trzy dalej','dalej','dalej','nie dalej');
+  expect(apply.mock.calls[0][0].title).toBe('Zabytki Krakowa');
+});
+it('resumes custom columns after a spoken pause', async()=>{
+  const {say,apply}=setup(true);
+  await say('własna dalej','Kod','zatrzymaj');
+  expect(apply).not.toHaveBeenCalled();
+  await say('Nazwa dalej','4 dalej','Katalog dalej');
+  expect(apply.mock.calls[0][0].cols.map((c:any)=>c.name)).toEqual(['Kod','Nazwa']);
+});
+it('undoes a fragment and clears a mistaken answer',async()=>{
+  const {say,apply}=setup();
+  await say('Błąd','wyczyść odpowiedź','Sport','test','cofnij fragment','dalej','dalej','dalej','dalej','dalej');
+  expect(apply.mock.calls[0][0].title).toBe('Sport');
+});
+it('does not split a compound header added to a preset',async()=>{
+  const {say,apply}=setup(true);
+  await say('lista klientów dalej','Imię i nazwisko dalej','5 dalej','dalej');
+  expect(apply.mock.calls[0][0].cols.at(-1).name).toBe('Imię i nazwisko');
+});
+it('recognizes spoken row counts',async()=>{
+  const {say,apply}=setup(true);
+  await say('własna dalej','Kod dalej','dwadzieścia pięć wierszy dalej','dalej');
+  expect(apply.mock.calls[0][0].emptyRows).toBe(25);
+});
+it.each(['anuluj','dalej','szum'])('protects the title against %s',async word=>{
+  const {words}=setup(true);
+  const input=document.querySelector<HTMLInputElement>('#t-title')!;
+  input.value='Dane';
+  words.push(word);
+  const mic=input.parentElement!.querySelector('button')!;
+  mic.click();
+  await vi.waitFor(()=>expect(mic.textContent).toBe('🎤'));
+  expect(input.value).toBe('Dane');
+});
+it('does not treat a positive response as negative because it contains nie',async()=>{
+  const {say}=setup();
+  const notes=document.querySelector<HTMLSelectElement>('#p-notes')!;
+  await say('Podróże dalej','dalej','dalej','dalej','oczywiście koniecznie dalej');
+  expect(notes.value).toBe('y');
+});
+it('manual changes supersede an unfinished voice draft',async()=>{
+  const {say,apply}=setup();
+  await say('Stary temat','zatrzymaj');
+  const topic=document.querySelector<HTMLInputElement>('#p-topic')!;
+  topic.value='Własny temat';
+  topic.dispatchEvent(new Event('input',{bubbles:true}));
+  await say('dalej','dalej','dalej','dalej','dalej');
+  expect(apply.mock.calls[0][0].title).toBe('Własny temat');
+});
+it('cancel at the last question does not create a table',async()=>{
+  const {say,apply}=setup(true);
+  await say('własna dalej','Kod dalej','3 dalej','anuluj');
+  expect(apply).not.toHaveBeenCalled();
+});

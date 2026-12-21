@@ -1,7 +1,8 @@
 // Kreator prezentacji: temat, liczba slajdów, styl → gotowy zestaw slajdów (AI lub szkic). Mikrofony przy polach i tryb głosowy.
 import { toast } from '../ui';
 import { ask, loadAiSettings } from '../ai/core';
-import { listen, speak, stopListening, stopSpeaking, speechInSupported, pickBest, norm, askUntilNext, splitNext, NEXT_INTRO } from '../speech';
+import { speak, speechInSupported, pickBest, norm } from '../speech';
+import { guidedVoice } from '../guidedVoice';
 import { toNum } from '../voicecmd';
 
 export interface SlideSpec { title: string; bullets: string[]; notes?: string }
@@ -22,7 +23,6 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
   root.appendChild(bg);
   const g = <T extends HTMLElement>(id: string) => bg.querySelector<T>('#' + id)!;
   const btn = (x: string) => bg.querySelector<HTMLButtonElement>(`[data-x=${x}]`)!;
-  const vstat = bg.querySelector<HTMLElement>('.wiz-vstat')!;
   bg.addEventListener('submit', (e) => e.preventDefault());
   const vals = () => ({ topic: g<HTMLInputElement>('p-topic').value.trim(), n: Math.max(1, Math.min(20, Number(g<HTMLInputElement>('p-n').value) || 6)), tone: g<HTMLSelectElement>('p-tone').value, det: g<HTMLTextAreaElement>('p-det').value.trim(), themeId: g<HTMLSelectElement>('p-theme').value, notes: g<HTMLSelectElement>('p-notes').value === 'y' });
 
@@ -45,7 +45,7 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
   btn('draft').addEventListener('click', () => finish(draft()));
   async function goAi() {
     btn('ai').disabled = true; btn('ai').textContent = 'Generuję…';
-    try { const d = await viaAi(); if (d) finish(d); } catch (e) { toast(root, (e as Error).message); }
+    try { const d = await viaAi(); if (d && bg.isConnected) finish(d); } catch (e) { toast(root, (e as Error).message); }
     btn('ai').disabled = false; btn('ai').textContent = '✨ Generuj z AI';
   }
   btn('ai').addEventListener('click', () => void goAi());
@@ -54,35 +54,28 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
     if (id === 'p-tone') { const n = norm(said); g<HTMLSelectElement>('p-tone').selectedIndex = /edukac|szkol|ucz/.test(n) ? 1 : /lu[zs]n|przyjazn|nieformal/.test(n) ? 2 : /formaln|urzed|oficjal/.test(n) ? 3 : 0; return; }
     if (id === 'p-n') { const k = (/\d+/.exec(said)?.[0]) ?? String(toNum(norm(said).split(' ').find((w) => toNum(w) !== null) ?? '') ?? ''); if (k) g<HTMLInputElement>('p-n').value = k; return; }
     if (id === 'p-theme') { const t = pickBest(said, themes.map((x) => ({ value: x.id, keys: x.name }))); if (t) g<HTMLSelectElement>('p-theme').value = t; return; }
-    if (id === 'p-notes') { g<HTMLSelectElement>('p-notes').value = /nie|bez/.test(norm(said)) ? 'n' : 'y'; return; }
+    if (id === 'p-notes') { g<HTMLSelectElement>('p-notes').value = /\b(nie|bez)\b/.test(norm(said)) ? 'n' : 'y'; return; }
     const el = g<HTMLInputElement & HTMLTextAreaElement>(id); const t = said.trim().replace(/[.!?]$/, '');
     el.value = el.tagName === 'TEXTAREA' && el.value ? el.value + '\n' + t : t;
-  }
-  async function micFor(id: string, b: HTMLButtonElement) {
-    if (b.classList.contains('rec')) { stopListening(); return; }
-    b.classList.add('rec'); b.textContent = '⏺';
-    try { const said = await listen(); if (said) fillSpoken(id, splitNext(said).text || said); else toast(root, 'Nic nie usłyszałem.'); } catch (e) { toast(root, (e as Error).message); }
-    b.classList.remove('rec'); b.textContent = '🎤';
   }
   for (const id of ['p-topic', 'p-n', 'p-tone', 'p-det', 'p-theme', 'p-notes']) {
     const w = g(id).parentElement!; const mb = document.createElement('button'); mb.type = 'button'; mb.className = 'wiz-mic'; mb.textContent = '🎤'; mb.title = 'Powiedz zamiast pisać';
     if (!speechInSupported()) { mb.disabled = true; mb.title = 'Rozpoznawanie mowy niedostępne w tej przeglądarce'; }
     mb.addEventListener('click', () => void micFor(id, mb)); w.appendChild(mb);
   }
-  let voiceOn = false;
-  const stopVoice = () => { voiceOn = false; stopListening(); stopSpeaking(); vstat.textContent = ''; btn('voice').textContent = '🎙 Kreator głosowy'; };
-  const ask1 = (q: string) => askUntilNext(q, { alive: () => voiceOn, status: (t) => { vstat.textContent = t; } });
-  btn('voice').addEventListener('click', async () => {
-    if (voiceOn) { stopVoice(); return; }
-    if (!speechInSupported()) { toast(root, 'Ta przeglądarka nie obsługuje rozpoznawania mowy. Użyj Chrome lub Edge.'); return; }
-    voiceOn = true; btn('voice').textContent = '⏹ Zatrzymaj';
-    try {
-      const flow: [string, string][] = [['p-topic', 'O czym ma być prezentacja?'], ['p-n', 'Ile slajdów z treścią przygotować?'], ['p-tone', 'Jaki ma być styl: biznesowy, edukacyjny, luźny czy formalny?'], ['p-det', 'Co koniecznie uwzględnić? Wymieniaj punkty, a na koniec powiedz: dalej.'], ['p-notes', 'Czy dodać notatki prelegenta do slajdów?']];
-      await speak(NEXT_INTRO);
-      for (const [id, q] of flow) { const said = (await ask1(q)).join(id === 'p-det' ? '\n' : ' '); if (!voiceOn) return; if (said && !/^(nic|pomin|nie wiem)$/.test(norm(said))) fillSpoken(id, said); }
-      if (!vals().topic) { toast(root, 'Nie podano tematu.'); stopVoice(); return; }
-      stopVoice(); const ai = loadAiSettings();
-      if (ai.consent && (ai.key || ai.provider === 'openai')) { await speak('Tworzę prezentację.'); void goAi(); } else { await speak('Tworzę szkic prezentacji.'); finish(draft()); }
-    } catch (e) { toast(root, (e as Error).message); stopVoice(); }
+  const flow: [string, string][] = [['p-topic', 'O czym ma być prezentacja?'], ['p-n', 'Ile slajdów z treścią przygotować?'], ['p-tone', 'Jaki ma być styl: biznesowy, edukacyjny, luźny czy formalny?'], ['p-det', 'Co koniecznie uwzględnić? Wymieniaj punkty, a na koniec powiedz: dalej.'], ['p-notes', 'Czy dodać notatki prelegenta do slajdów?']];
+  const { stop: stopVoice, single: micFor } = guidedVoice(root, bg, flow.map(([id,q]) => ({
+    id, prompt: () => q, separator: id === 'p-det' ? '\n' : ' ',
+    accept(said: string) { if (said && !/^(nic|pomin|nie wiem)$/.test(norm(said))) fillSpoken(id, said); }
+  })), fillSpoken, async alive => {
+    if (!vals().topic) { toast(root, 'Nie podano tematu.'); return; }
+    const ai = loadAiSettings();
+    if (ai.consent && (ai.key || ai.provider === 'openai')) {
+      await speak('Tworzę prezentację.');
+      if (alive()) await goAi();
+    } else {
+      await speak('Tworzę szkic prezentacji.');
+      if (alive()) finish(draft());
+    }
   });
 }
