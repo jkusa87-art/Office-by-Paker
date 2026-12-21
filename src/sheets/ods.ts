@@ -163,6 +163,16 @@ function dataStyleToFmt(el: Element): string {
   return code.replace(/%"%"/g, '%').replace(/"%"/g, '%');
 }
 
+function odsDateMillis(input: string): number {
+  const match = /^((?:\d{4}|[+-]\d{6})-\d\d-\d\d)(T\d\d:\d\d(?::\d\d(?:\.\d+)?)?)?(Z|[+-]\d\d:\d\d)?$/i.exec(input);
+  if (!match) return NaN;
+  const [, date, time, zone] = match;
+  // Validate the calendar day before timezone conversion. Date.parse rolls Feb 30 into March.
+  const day = new Date(date + 'T00:00:00Z');
+  if (!Number.isFinite(day.getTime()) || !day.toISOString().startsWith(date + 'T')) return NaN;
+  return Date.parse(date + (time || 'T00:00:00') + (zone || 'Z'));
+}
+
 export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workbook> {
   const zip = await JSZip.loadAsync(data);
   const xml = await zip.file('content.xml')?.async('string');
@@ -375,24 +385,34 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
           const style = cellStyles.get(styleName ?? '');
           const cell: Cell = {};
           if (style && Object.keys(style).length) cell.s = { ...style };
-          if (vt === 'float' || vt === 'currency') cell.v = Number(A(ce, NS.office, 'value'));
-          else if (vt === 'percentage') { cell.v = Number(A(ce, NS.office, 'value')); cell.s = { ...cell.s, fmt: cell.s?.fmt ?? '0%' }; }
-          else if (vt === 'boolean') cell.v = /^(true|1)$/.test(A(ce, NS.office, 'boolean-value') ?? '');
-          else if (vt === 'time') {
-            const match = /^(-)?P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$/.exec(A(ce, NS.office, 'time-value') ?? '');
-            if (match && match.slice(2).some(Boolean)) {
+          const attr = vt === 'boolean' || vt === 'date' || vt === 'time' ? vt + '-value' : 'value';
+          const raw = A(ce, NS.office, attr)?.trim() ?? '';
+          if (vt === 'float' || vt === 'currency' || vt === 'percentage') {
+            if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw) && Number.isFinite(Number(raw))) {
+              cell.v = Number(raw);
+              if (vt === 'percentage') cell.s = { ...cell.s, fmt: cell.s?.fmt ?? '0%' };
+            }
+          } else if (vt === 'boolean') {
+            if (/^(true|false|1|0)$/.test(raw)) cell.v = raw === 'true' || raw === '1';
+          } else if (vt === 'time') {
+            const match = /^(-)?P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$/.exec(raw);
+            if (match && !raw.endsWith('T') && match.slice(2).some(Boolean)) {
               const [, sign, days, hours, minutes, seconds] = match;
               const total = Number(days || 0) * 86400 + Number(hours || 0) * 3600 + Number(minutes || 0) * 60 + Number(seconds || 0);
-              cell.v = (sign ? -total : total) / 86400;
-              cell.s = { ...cell.s, fmt: cell.s?.fmt ?? (sign || total >= 86400 ? '[hh]:mm:ss' : 'hh:mm:ss') };
+              if (Number.isFinite(total)) {
+                cell.v = (sign ? -total : total) / 86400;
+                cell.s = { ...cell.s, fmt: cell.s?.fmt ?? (sign || total >= 86400 ? '[hh]:mm:ss' : 'hh:mm:ss') };
+              }
             }
           }
           else if (vt === 'date') {
-            const d = A(ce, NS.office, 'date-value') ?? '';
-            const ms = Date.parse(d.length === 10 ? d + 'T00:00:00Z' : /(?:Z|[+-]\d{2}:\d{2})$/i.test(d) ? d : d + 'Z');
-            if (!Number.isNaN(ms)) { cell.v = dateToSerial(new Date(ms)); cell.s = { ...cell.s, fmt: cell.s?.fmt ?? (d.includes('T') ? 'dd.mm.yyyy hh:mm:ss' : 'dd.mm.yyyy') }; }
+            const ms = odsDateMillis(raw);
+            if (!Number.isNaN(ms)) { cell.v = dateToSerial(new Date(ms)); cell.s = { ...cell.s, fmt: cell.s?.fmt ?? (/T/i.test(raw) ? 'dd.mm.yyyy hh:mm:ss' : 'dd.mm.yyyy') }; }
           } else if (vt === 'string') cell.v = A(ce, NS.office, 'string-value') ?? textOf(ce);
-          else if (!vt) { const tx = textOf(ce); if (tx) cell.v = tx; }
+          if (cell.v === undefined && !formula) {
+            const fallback = textOf(ce) || raw;
+            if (fallback) cell.v = fallback;
+          }
           if (formula) cell.f = odfToExcel(formula);
           const ann = kids(ce).find((z) => z.localName === 'annotation');
           if (ann) { const nt = textOf(ann); if (nt) cell.note = nt; }
