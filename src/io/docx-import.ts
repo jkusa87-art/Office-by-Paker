@@ -52,6 +52,65 @@ function onOff(el: Element | null): boolean | undefined {
   return !(v === '0' || v === 'false' || v === 'off');
 }
 
+// PAGE is rendered dynamically. Preserve cached values of unrelated fields such as NUMPAGES.
+function readHeaderFooter(d: Document) {
+  const pageField = (code: string) => /^\s*PAGE(?:\s|\\|$)/i.test(code);
+  const fields: { code: string; page: boolean }[] = [];
+  let text = '', num = false, right = false, hidden = 0;
+  const markPage = () => {
+    num = true;
+    text = text.replace(/\s*·\s*$/, '');
+  };
+  const pending: Element[] = [d.documentElement];
+  while (pending.length) {
+    const el = pending.pop()!;
+    if (el.namespaceURI === W) {
+      switch (el.localName) {
+        case 'del': case 'moveFrom': case 'rPr': continue;
+        case 'p': {
+          const props = kid(el, 'pPr');
+          const tabs = kid(props, 'tabs');
+          if (tabs && kids(tabs, 'tab').some(t => wattr(t, 'val') === 'right')) right = true;
+          const align = wattr(kid(props, 'jc'), 'val');
+          if (align === 'right' || align === 'end') right = true;
+          if (!hidden) text += ' ';
+          break;
+        }
+        case 'pPr': continue;
+        case 'fldSimple':
+          if (pageField(wattr(el, 'instr') ?? '')) { markPage(); continue; }
+          break;
+        case 'instrText':
+          if (fields.length) fields[fields.length - 1].code += el.textContent ?? '';
+          continue;
+        case 'fldChar': {
+          const type = wattr(el, 'fldCharType');
+          if (type === 'begin') fields.push({ code: '', page: false });
+          else if (type === 'separate' || type === 'end') {
+            const field = fields[fields.length - 1];
+            if (field && !field.page && pageField(field.code)) {
+              markPage();
+              field.page = true;
+              hidden++;
+            }
+            if (type === 'end' && fields.pop()?.page) hidden--;
+          }
+          continue;
+        }
+        case 't': if (!hidden) text += el.textContent ?? ''; continue;
+        case 'tab': case 'ptab':
+          if (!hidden) { text += ' '; right = true; }
+          continue;
+        case 'br': case 'cr': if (!hidden) text += ' '; continue;
+        case 'noBreakHyphen': if (!hidden) text += '‑'; continue;
+      }
+    }
+    for (let child = el.lastElementChild; child; child = child.previousElementSibling) pending.push(child);
+  }
+  const wm = Array.from(d.getElementsByTagNameNS('urn:schemas-microsoft-com:vml', 'textpath')).find(t => t.hasAttribute('string'))?.getAttribute('string') ?? '';
+  return { text: text.replace(/\s+/g, ' ').trim(), num, right, wm };
+}
+
 interface StyleDef {
   ppr: RawPara; isDefault: boolean;
   id: string; name: string; basedOn?: string; type: string;
@@ -669,36 +728,34 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       const n = (e: Element | null, a: string) => { const v = wattr(e, a); return v == null ? undefined : twipToCm(parseInt(v, 10)); };
       const w = n(sz, 'w'), h = n(sz, 'h');
       if (w && h) {
-        const refSect = [...sects].reverse().find((x) => x.getElementsByTagNameNS(W, 'headerReference').length || x.getElementsByTagNameNS(W, 'footerReference').length) ?? sp;
-        const textOf = async (kind: 'header' | 'footer', which = 'default', from: Element = refSect) => {
-          const ref = Array.from(from.getElementsByTagNameNS(W, kind + 'Reference')).find((r) => (wattr(r, 'type') ?? 'default') === which);
-          const rid = ref ? (ref.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') ?? '') : '';
+        const textOf = async (kind: 'header' | 'footer', which = 'default', from: Element = lastS) => {
+          // Each reference type inherits independently from the nearest previous section.
+          let ref: Element | undefined;
+          for (let i = sects.indexOf(from); i >= 0 && !ref; i--) {
+            ref = kids(sects[i], kind + 'Reference').find(r => (wattr(r, 'type') ?? 'default') === which);
+          }
+          const rid = wattr(ref, 'id', R) ?? '';
           const tgt = rels.get(rid)?.target;
           if (!tgt) return { text: '', num: false, right: false, wm: '' };
           const x = await read('word/' + tgt.replace(/^\/?(word\/)?/, ''));
           if (!x) return { text: '', num: false, right: false, wm: '' };
-          const d = parse(x);
-          const paras = Array.from(d.getElementsByTagNameNS(W, 'p'));
-          const text = paras.map((p) => Array.from(p.getElementsByTagNameNS(W, 't')).map((t) => t.textContent ?? '').join('')).join(' ').replace(/[\s·|–-]+$/, '').trim();
-          const num = /<w:fldSimple[^>]*PAGE|<w:instrText[^>]*>\s*PAGE|w:fldChar/.test(x) && /PAGE/.test(x);
-          const right = /<w:tab\/>|<w:tabs>|w:jc w:val="(right|end)"/.test(x);
-          const wm = /<v:textpath\b[^>]*\sstring="([^"]*)"/.exec(x)?.[1] ?? '';
-          return { text, num, right, wm: wm.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&') };
+          return readHeaderFooter(parse(x));
         };
         const cols = kid(sp, 'cols');
         const hd = await textOf('header'), ft = await textOf('footer');
         const first = titleSect ?? sp;
         const diffFirst = !!kid(first, 'titlePg') && onOff(kid(first, 'titlePg')) !== false;
-        const setX = await read('word/settings.xml'); const diffEven = !!setX && /<w:evenAndOddHeaders(?![^>]*w:val="(0|false)")/.test(setX);
+        const setX = await read('word/settings.xml');
+        const diffEven = !!setX && onOff(kid(parse(setX).documentElement, 'evenAndOddHeaders')) === true;
         const none = { text: '', num: false, right: false };
         const he = diffEven ? await textOf('header', 'even') : none, fe = diffEven ? await textOf('footer', 'even') : none;
         const hf1 = diffFirst ? await textOf('header', 'first', first) : { text: '' }, ff1 = diffFirst ? await textOf('footer', 'first', first) : { text: '' };
         page = normalizePage({
           w, h, landscape: wattr(sz, 'orient') === 'landscape',
           mt: n(mar, 'top'), mb: n(mar, 'bottom'), ml: n(mar, 'left'), mr: n(mar, 'right'),
-          header: hd.num ? hd.text.replace(/\s*·?\s*$/, '') : hd.text, footer: ft.num ? ft.text.replace(/\s*·?\s*$/, '') : ft.text,
+          header: hd.text, footer: ft.text,
           num: ft.num ? (ft.right ? 'footer-right' : 'footer-center') : hd.num ? 'header-right' : 'none',
-          diffEven, headerEven: he.num ? he.text.replace(/\s*·?\s*$/, '') : he.text, footerEven: fe.num ? fe.text.replace(/\s*·?\s*$/, '') : fe.text,
+          diffEven, headerEven: he.text, footerEven: fe.text,
           diffFirst, headerFirst: hf1.text, footerFirst: ff1.text,
           cols: parseInt(wattr(cols, 'num') ?? '1', 10) || 1, colGap: cols && wattr(cols, 'space') != null ? n(cols, 'space') : undefined,
           watermark: hd.wm,

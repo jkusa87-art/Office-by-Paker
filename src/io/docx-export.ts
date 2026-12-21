@@ -372,7 +372,7 @@ function hfParagraph(text: string, withNum: boolean, numRight: boolean, width: n
   const num = () => new TextRun({ children: [PageNumber.CURRENT], size: 20, color: '555555' });
   if (withNum && numRight) {
     if (text) kids.push(run(text));
-    kids.push(new TextRun({ children: ['\t'], size: 20 }), num());
+    kids.push(new TextRun({ children: [new Tab()], size: 20 }), num());
     return new Paragraph({ tabStops: [{ type: TabStopType.RIGHT, position: width }], children: kids });
   }
   if (text) kids.push(run(text));
