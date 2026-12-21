@@ -317,21 +317,45 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
   const themePath = [...presRels.values()].find((r) => r.type.endsWith('/theme'))?.target ?? 'ppt/theme/theme1.xml';
   const themeXml = await read(themePath);
   const scheme = new Map<string, string>();
+  const fonts = new Map<string, string>();
   if (themeXml) {
-    const cs = parse(themeXml).getElementsByTagNameNS(A, 'clrScheme')[0];
+    const theme = parse(themeXml);
+    for (const [family, alias] of [['majorFont','+mj-lt'], ['minorFont','+mn-lt']]) {
+      const font = kid(theme.getElementsByTagNameNS(A, family)[0], 'latin')?.getAttribute('typeface');
+      if (font) fonts.set(alias, font);
+    }
+    const cs = theme.getElementsByTagNameNS(A, 'clrScheme')[0];
     for (const c of cs ? kids(cs) : []) {
       const v = kid(c, 'srgbClr')?.getAttribute('val') ?? kid(c, 'sysClr')?.getAttribute('lastClr');
       if (v) scheme.set(c.localName, '#' + v.toLowerCase());
     }
   }
-  const schemeAlias: Record<string, string> = { tx1: 'dk1', bg1: 'lt1', tx2: 'dk2', bg2: 'lt2' };
-  const colorOf = (holder: Element | null | undefined): string | undefined => {
-    const fill = kid(holder, 'solidFill');
-    if (!fill) return undefined;
-    const rgb = kid(fill, 'srgbClr')?.getAttribute('val');
-    if (rgb) return '#' + rgb.toLowerCase();
-    const sc = kid(fill, 'schemeClr')?.getAttribute('val');
-    return sc ? scheme.get(schemeAlias[sc] ?? sc) : undefined;
+  const aliases: Record<string, string> = { tx1: 'dk1', bg1: 'lt1', tx2: 'dk2', bg2: 'lt2' };
+  const resolveColor = (holder: Element | null | undefined, mapping?: Element): string | undefined => {
+    if (!holder) return undefined;
+    const node = kids(holder).find(c => ['srgbClr','schemeClr','sysClr'].includes(c.localName));
+    if (!node) return undefined;
+    const key = node.getAttribute('val') ?? '';
+    const raw = node.localName === 'schemeClr' ? scheme.get(mapping?.getAttribute(key) ?? aliases[key] ?? key)?.slice(1)
+      : node.localName === 'sysClr' ? node.getAttribute('lastClr') : key;
+    if (!raw || !/^[0-9a-f]{6}$/i.test(raw)) return undefined;
+    let channels = [0,2,4].map(i => parseInt(raw.slice(i,i+2),16) / 255);
+    const clamp = (x: number) => Math.min(1, Math.max(0, x));
+    for (const op of kids(node)) {
+      const v = op.getAttribute('val');
+      if (!v) continue;
+      const amount = v.endsWith('%') ? Number(v.slice(0,-1))/100 : Number(v)/100000;
+      if (!Number.isFinite(amount)) continue;
+      if (op.localName === 'tint') channels = channels.map(c => clamp(1 - (1-c)*amount));
+      if (op.localName === 'shade') channels = channels.map(c => clamp(c*amount));
+      if (op.localName === 'lumMod' || op.localName === 'lumOff') {
+        const light = (Math.min(...channels) + Math.max(...channels))/2;
+        const target = clamp(op.localName === 'lumMod' ? light*amount : light+amount);
+        const scale = light === 0 || light === 1 ? 0 : Math.min(target,1-target)/Math.min(light,1-light);
+        channels = channels.map(c => clamp(target + (c-light)*scale));
+      }
+    }
+    return '#' + channels.map(c => Math.round(c*255).toString(16).padStart(2,'0')).join('');
   };
 
   const mediaCache = new Map<string, string>();
@@ -365,6 +389,11 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     const masterPath = [...lrels.values()].find((r: any) => r.type.endsWith('/slideMaster'))?.target as string | undefined;
     const masterDoc = masterPath && (await read(masterPath)) ? parse((await read(masterPath))!) : null;
 
+    const mapping = sdoc.getElementsByTagNameNS(A,'overrideClrMapping')[0]
+      ?? layoutDoc?.getElementsByTagNameNS(A,'overrideClrMapping')[0]
+      ?? masterDoc?.getElementsByTagNameNS(P,'clrMap')[0];
+    const colorOf = (holder: Element | null | undefined) => resolveColor(kid(holder, 'solidFill'), mapping);
+
     // pozycje placeholderów z layoutu / wzorca
     const phXf = (doc: Document | null, type: string | null, idx: string | null): Xf | null => {
       if (!doc) return null;
@@ -383,7 +412,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       if (!xf) return null;
       const off = kid(xf, 'off'), ext = kid(xf, 'ext');
       if (!off || !ext) return null;
-      return { fh: xf.getAttribute('flipH') === '1', fv: xf.getAttribute('flipV') === '1', x: parseInt(off.getAttribute('x') ?? '0', 10) / EMU, y: parseInt(off.getAttribute('y') ?? '0', 10) / EMU, w: parseInt(ext.getAttribute('cx') ?? '0', 10) / EMU, h: parseInt(ext.getAttribute('cy') ?? '0', 10) / EMU };
+      return { fh: /^(1|true)$/.test(xf.getAttribute('flipH') ?? ''), fv: /^(1|true)$/.test(xf.getAttribute('flipV') ?? ''), x: parseInt(off.getAttribute('x') ?? '0', 10) / EMU, y: parseInt(off.getAttribute('y') ?? '0', 10) / EMU, w: parseInt(ext.getAttribute('cx') ?? '0', 10) / EMU, h: parseInt(ext.getAttribute('cy') ?? '0', 10) / EMU };
     };
     const styleSize = (kind: 'title' | 'body' | 'other'): number | undefined => {
       const tag = kind === 'title' ? 'titleStyle' : kind === 'body' ? 'bodyStyle' : 'otherStyle';
@@ -396,11 +425,11 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     const slide: Slide = { els: [] };
     const section = sectionOf.get(sid.getAttribute('id') ?? '');
     if (section) slide.section = section;
-    if ([sdoc, layoutDoc].some((d) => d?.documentElement.getAttribute('showMasterSp') === '0')) slide.hideMaster = true;
+    if ([sdoc, layoutDoc].some((d) => /^(0|false)$/.test(d?.documentElement.getAttribute('showMasterSp') ?? ''))) slide.hideMaster = true;
     // tło
     const bgOf = (doc: Document | null): string | undefined => {
       const bgPr = doc?.getElementsByTagNameNS(P, 'bgPr')[0];
-      return bgPr ? colorOf(bgPr) : undefined;
+      return bgPr ? colorOf(bgPr) : resolveColor(doc?.getElementsByTagNameNS(P, 'bgRef')[0], mapping);
     };
     const tr = sdoc.getElementsByTagNameNS(P, 'transition')[0];
     if (tr) {
@@ -452,34 +481,35 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     };
     /** Kolor tekstu z <p:style><a:fontRef> (np. biały w kształtach z PowerPointa). */
     const fontRefColor = (node: Element): string | undefined => {
-      const fr = kid(kid(node, 'style'), 'fontRef'); const v = (kid(fr, 'schemeClr') ?? kid(fr, 'srgbClr'))?.getAttribute('val');
-      if (!v) return undefined;
-      if (v === 'lt1' || v === 'bg1') return '#ffffff';
-      return /^[0-9a-f]{6}$/i.test(v) ? '#' + v.toLowerCase() : undefined;
+      return resolveColor(kid(kid(node, 'style'), 'fontRef'), mapping);
     };
     const parasOf = (tx: Element | null, defSize: number | undefined, bulletDefault: boolean, bold: boolean, dAl: string | null = null, dfc?: string): Para[] => {
       const out: Para[] = [];
       for (const p of kids(tx ?? document.createElement('x'), 'p')) {
         const pPr = kid(p, 'pPr');
         const level = Number(pPr?.getAttribute('lvl') ?? 0) + 1;
-        const inherited = kid(kid(tx,'lstStyle'), 'lvl' + level + 'pPr');
-        const al = pPr?.getAttribute('algn') ?? inherited?.getAttribute('algn') ?? dAl;
+        const list = kid(tx,'lstStyle');
+        const inherited = kid(list, 'lvl' + level + 'pPr');
+        const general = kid(list, 'defPPr');
+        const generalRun = kid(general, 'defRPr');
+        const al = pPr?.getAttribute('algn') ?? inherited?.getAttribute('algn') ?? general?.getAttribute('algn') ?? dAl;
         const bullets = (el:Element|null) => kid(el,'buNone') ? false :
-          kid(el,'buChar') || kid(el,'buAutoNum') ? true : undefined;
-        const bullet = bullets(pPr) ?? bullets(inherited) ?? bulletDefault;
+          kid(el,'buChar') || kid(el,'buAutoNum') || kid(el,'buBlip') ? true : undefined;
+        const bullet = bullets(pPr) ?? bullets(inherited) ?? bullets(general) ?? bulletDefault;
         const dflt = kid(inherited,'defRPr'), para = kid(pPr,'defRPr');
         const runs: Run[] = [];
         const addRun = (rPr: Element | null, t: string) => {
           const r: Run = { t };
-          const prop = (k:string) => rPr?.getAttribute(k) ?? para?.getAttribute(k) ?? dflt?.getAttribute(k);
+          const prop = (k:string) => rPr?.getAttribute(k) ?? para?.getAttribute(k) ?? dflt?.getAttribute(k) ?? generalRun?.getAttribute(k);
           const szv = prop('sz');
           const size = szv ? parseInt(szv, 10) / 100 : defSize;
           if (size) r.size = size;
           const b = prop('b'); if (b === '1' || b === 'true' || (b == null && bold)) r.b = true;
           const i = prop('i'); if (i === '1' || i === 'true') r.i = true;
           const u = prop('u'); if (u && u !== 'none') r.u = true;
-          const c = colorOf(rPr) ?? colorOf(para) ?? colorOf(dflt) ?? dfc; if (c && c !== '#000000') r.color = c;
-          const f = (kid(rPr,'latin') ?? kid(para,'latin') ?? kid(dflt,'latin'))?.getAttribute('typeface'); if (f && !f.startsWith('+')) r.font = f;
+          const c = colorOf(rPr) ?? colorOf(para) ?? colorOf(dflt) ?? colorOf(generalRun) ?? dfc; if (c && c !== '#000000') r.color = c;
+          const f = (kid(rPr,'latin') ?? kid(para,'latin') ?? kid(dflt,'latin') ?? kid(generalRun,'latin'))?.getAttribute('typeface');
+          if (f) r.font = f.startsWith('+') ? fonts.get(f) : f;
           runs.push(r);
         };
         for (const c of kids(p)) {
@@ -487,7 +517,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           else if (c.localName === 'r' || c.localName === 'fld') addRun(kid(c, 'rPr'), kid(c, 't')?.textContent ?? '');
           else if (c.localName === 'br') addRun(kid(c, 'rPr'), '\n');
         }
-        out.push({ runs, align: al === 'ctr' ? 'center' : al === 'r' ? 'right' : al === 'just' ? 'justify' : undefined, bullet: bullet || undefined });
+        out.push({ runs, align: al === 'ctr' ? 'center' : al === 'r' ? 'right' : al === 'just' || al === 'justLow' || al === 'dist' ? 'justify' : undefined, bullet: bullet || undefined });
       }
       return out;
     };
@@ -592,20 +622,25 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           continue;
         }
         // sp
+        const style = kid(node,'style');
+        const refColor = (tag: string) => {
+          const ref = kid(style,tag);
+          return Number(ref?.getAttribute('idx')) > 0 ? resolveColor(ref, mapping) : undefined;
+        };
+        const fillEl = kid(spPr, 'noFill') ? undefined : colorOf(spPr) ?? refColor('fillRef');
         const geom = kid(spPr, 'prstGeom')?.getAttribute('prst');
-        const isTxBox = kid(nv, 'cNvSpPr')?.getAttribute('txBox') === '1';
-        const type: ElType = geom === 'triangle' ? 'triangle' : geom === 'diamond' ? 'diamond' : geom === 'rightArrow' ? 'rightArrow' : geom === 'ellipse' ? 'ellipse' : geom === 'roundRect' ? 'roundRect' : isTxBox || ph || !geom || geom === 'rect' && !kid(spPr, 'solidFill') ? 'text' : 'rect';
+        const isTxBox = /^(1|true)$/.test(kid(nv, 'cNvSpPr')?.getAttribute('txBox') ?? '');
+        const type: ElType = geom === 'triangle' ? 'triangle' : geom === 'diamond' ? 'diamond' : geom === 'rightArrow' ? 'rightArrow' : geom === 'ellipse' ? 'ellipse' : geom === 'roundRect' ? 'roundRect' : isTxBox || ph || !geom || geom === 'rect' && !fillEl ? 'text' : 'rect';
         const body = kid(node, 'txBody');
         const kind: 'title' | 'body' | 'other' = phType === 'title' || phType === 'ctrTitle' ? 'title' : phType === 'body' || (ph && !phType && phIdx !== null && phIdx !== '0') ? 'body' : 'other';
         const defSize = ph ? styleSize(kind) : styleSize('other') ?? 18;
         const bodyPr = kid(body, 'bodyPr');
         const anc = bodyPr?.getAttribute('anchor');
         const paras = parasOf(body, defSize, kind === 'body' && phType !== 'subTitle', false, ph ? phAlgn(phType, phIdx, kind) : null, fontRefColor(node));
-        const fillEl = kid(spPr, 'solidFill') ? colorOf(spPr) : undefined;
         const lnEl = kid(spPr, 'ln');
-        const line = kid(lnEl, 'noFill') ? undefined : colorOf(lnEl);
+        const line = kid(lnEl, 'noFill') ? undefined : colorOf(lnEl) ?? refColor('lnRef');
         const hasText = paras.some((p) => p.runs.some((r) => r.t.trim()));
-        if (type === 'text' && !hasText && !fillEl) continue;
+        if (type === 'text' && !hasText && !fillEl && !line) continue;
         els.push({
           id: newId(), type, ...pos, paras, fill: fillEl, line, lineW: lnEl?.getAttribute('w') ? parseInt(lnEl.getAttribute('w')!, 10) / EMU : 1,
           anchor: anc === 'ctr' ? 'middle' : anc === 'b' ? 'bottom' : anc === 't' ? 'top' : kind === 'title' ? 'middle' : type === 'text' ? 'top' : 'middle',
