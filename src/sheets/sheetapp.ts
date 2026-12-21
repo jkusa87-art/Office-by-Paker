@@ -7,12 +7,12 @@ import { mountMobile, isPhone } from '../mobile';
 import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet as sheetBox, shortcutsTable, openSite } from '../menubar';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
-import { Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange } from './model';
+import { MAX_ROWS, MAX_COLS, Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange } from './model';
 import { Evaluator, adjustFormula, isErr, normalizeFormula, shiftFormula } from './formula';
 import { formatValue, parseFmt } from './format';
 import { esc } from '../io/util';
 import { showCtxMenu } from '../ctxpopup';
-import { openTableWizard, type TableSpec } from './wizard';
+import { openTableWizard, tableValue, type TableSpec } from './wizard';
 import { createVoice, toNum } from '../voicecmd';
 import { PIVOT_LABEL, PivotFn, buildPivot } from './pivot';
 import { Sparkline, sparkSvg, ColorScale, scaleColor, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt } from './rules';
@@ -27,7 +27,7 @@ import { extractFormula, extractTable, askVision, loadAiSettings } from '../ai/c
 import { parseSeparated } from './csv';
 type Fmt = 'xlsx' | 'ods' | 'csv' | 'pdf';
 const DRAFT_KEY = 'obp.sheets.draft.v1';
-const ROW_H = 24, HEAD_H = 24, ROWHEAD_W = 48, DEF_COL_W = 96, MAX_ROWS = 100000, MAX_COLS = 200;
+const ROW_H = 24, HEAD_H = 24, ROWHEAD_W = 48, DEF_COL_W = 96;
 const FORMATS: [string, string][] = [
   ['', 'Ogólny'], ['0', 'Liczba 0'], ['0.00', 'Liczba 0,00'], ['#,##0.00', 'Tysiące 1 234,50'], ['0%', 'Procent 0%'],
   ['0.00%', 'Procent 0,00%'], ['#,##0.00 "zł"', 'Waluta zł'], ['dd.mm.yyyy', 'Data'],
@@ -718,15 +718,22 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
 
   // ---------- kreator tabeli: budowanie arkusza
   function buildFromSpec(sp: TableSpec) {
-    const empty = Object.keys(sheet().cells).length === 0;
+    const current = sheet();
+    const empty = !Object.keys(current.cells).length && !current.merges.length &&
+      !current.images?.length && !current.charts?.length && !current.spark?.length;
     change(() => {
       if (!empty) {
-        let nm = sp.title.replace(/[\\/?*[\]:]/g, ' ').slice(0, 28) || 'Tabela'; let k = 2; const base = nm;
-        while (wb.sheets.some((x) => x.name === nm)) nm = `${base} ${k++}`;
+        const base = sp.title.replace(/[\\/?*[\]:]/g, ' ').trim().slice(0,31).replace(/^'+|'+$/g,'') || 'Tabela';
+        const names = new Set(wb.sheets.map(s => s.name.toLowerCase()));
+        let nm = base, k = 2;
+        while (names.has(nm.toLowerCase())) {
+          const suffix = ' ' + k++;
+          nm = base.slice(0,31 - suffix.length) + suffix;
+        }
         wb.sheets.push(newSheet(nm)); si = wb.sheets.length - 1;
       }
       const sh = sheet(); const top = sp.title ? 2 : 0; const nC = sp.cols.length;
-      const FM: Record<string, string | undefined> = { money: '#,##0.00 "zł"', date: 'dd.mm.yyyy', percent: '0%', num: '0', text: undefined };
+      const FM: Record<string, string | undefined> = { money: '#,##0.00 "zł"', date: 'dd.mm.yyyy', time: 'hh:mm', percent: '0.00%', num: undefined, text: undefined };
       const bd = sp.borders ? 'tblr' : undefined;
       if (sp.title) setCell(sh, 0, 0, { v: sp.title, s: { b: true, size: 14 } });
       sp.cols.forEach((c, j) => {
@@ -737,12 +744,12 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       for (let i = 0; i < nRows; i++) for (let j = 0; j < nC; j++) {
         const v = sp.rows[i]?.[j]; const c = sp.cols[j];
         const s: Style = { ...(FM[c.kind] ? { fmt: FM[c.kind] } : {}), ...(bd ? { bd } : {}), ...(c.kind === 'text' ? {} : { align: 'right' as const }) };
-        if (c.kind === 'date') s.align = 'center';
+        if (c.kind === 'date' || c.kind === 'time') s.align = 'center';
         const cell: Cell = { s: Object.keys(s).length ? s : undefined };
-        if (v !== undefined && v !== '') cell.v = v;
+        if (v !== undefined && v !== '') cell.v = tableValue(v,c.kind);
         if (cell.v !== undefined || cell.s) setCell(sh, top + 1 + i, j, cell);
       }
-      if (sp.cols.some((c) => c.sum)) {
+      if (nRows && sp.cols.some((c) => c.sum)) {
         const r = top + 1 + nRows;
         setCell(sh, r, 0, { v: 'Razem', s: { b: true, bg: '#edf2f7', ...(bd ? { bd } : {}) } });
         sp.cols.forEach((c, j) => {

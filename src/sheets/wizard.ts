@@ -1,23 +1,45 @@
 import { wizardRequest, wizardJson } from '../ai/wizardRequest';
 // Kreator tabeli: pytania (tekstowo lub głosowo) → gotowy arkusz z nagłówkiem, formatami, obramowaniem i wierszem sumy.
+import { MAX_ROWS, MAX_COLS, parseInput } from './model';
 import { esc } from '../io/util';
 import { toast } from '../ui';
 import { ask, loadAiSettings } from '../ai/core';
 import { speak, speechInSupported, pickBest, norm, spokenCount } from '../speech';
 import { guidedVoice } from '../guidedVoice';
 
-export type Kind = 'text' | 'num' | 'money' | 'date' | 'percent';
+export type Kind = 'text' | 'num' | 'money' | 'date' | 'time' | 'percent';
 export interface ColSpec { name: string; kind: Kind; sum?: boolean }
 export interface TableSpec { title: string; cols: ColSpec[]; rows: (string | number)[][]; emptyRows: number; header: string; borders: boolean }
 
 export const guessKind = (n: string): Kind => {
   const t = norm(n);
+  if (n.includes('%')) return 'percent';
+  if (/^(godzina|godz|czas rozpoczecia|czas zakonczenia)( |$)/.test(t)) return 'time';
   if (/\b(zl\b|cena|kwota|wartosc|koszt|netto|brutto|suma|razem|oplata|naleznosc|wynagrodzenie|przychod|wydatek)/.test(t)) return 'money';
   if (/\b(data|termin|dnia)/.test(t)) return 'date';
-  if (/(vat|rabat|procent|%)/.test(t)) return 'percent';
+  if (/(vat|rabat|procent)/.test(t)) return 'percent';
   if (/\b(ilosc|szt|liczba|stan|godz|km|waga)/.test(t)) return 'num';
   return 'text';
 };
+/** Preserve identifiers and unrecognized data as text. Never interpret a generated string as a formula. */
+export function tableValue(value: string | number, kind: Kind): string | number {
+  if (typeof value !== 'string' || kind === 'text') return value;
+  let text = value.trim();
+  if (kind === 'date' || kind === 'time') {
+    const cell = parseInput(text);
+    const fmt = cell?.s?.fmt;
+    return typeof cell?.v === 'number' && fmt && (kind === 'date' ? fmt === 'dd.mm.yyyy' : fmt === 'hh:mm')
+      ? cell.v : value;
+  }
+  if (kind === 'money') text = text.replace(/^(?:PLN|zł)\s*|\s*(?:PLN|zł)$/gi,'');
+  if (/^[+-]?\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[,.]\d+)?%?$/.test(text)) text = text.replace(/[ \u00a0\u202f]/g,'');
+  if (kind === 'percent') text = text.replace(/\s+%$/,'%');
+  if (!/^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)%?$/.test(text) ||
+      (text.endsWith('%') && kind !== 'percent') || /^[+-]?\d{16,}/.test(text)) return value;
+  const parsed = parseInput(text)?.v;
+  return typeof parsed === 'number' && Number.isFinite(parsed) ? parsed : value;
+}
+
 const PRESETS: { id: string; label: string; keys: string; cols: string }[] = [
   { id: 'own', label: 'Własna tabela (podam kolumny)', keys: 'wlasna inna wlasne', cols: '' },
   { id: 'clients', label: 'Lista klientów', keys: 'klient klienci kontrahent', cols: 'Imię i nazwisko, Telefon, E-mail, Adres, Uwagi' },
@@ -65,13 +87,13 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
   const colsFromText = (t: string): ColSpec[] => t.split(/[,;\n]/).map((x) => x.trim()).filter(Boolean).map((name) => ({ name, kind: guessKind(name) }));
   async function build(signal?: AbortSignal): Promise<TableSpec | null> {
     const pre = g<HTMLSelectElement>('t-pre').value; const header = g<HTMLSelectElement>('t-hd').value; const borders = g<HTMLSelectElement>('t-bd').value === 'y';
-    const emptyRows = Math.max(0, Math.min(500, Number(g<HTMLInputElement>('t-rows').value) || 0));
+    const emptyRows = Math.max(0, Math.min(500, Math.trunc(Number(g<HTMLInputElement>('t-rows').value) || 0)));
     let spec: TableSpec = { title: g<HTMLInputElement>('t-title').value.trim(), cols: colsFromText(g<HTMLTextAreaElement>('t-cols').value), rows: [], emptyRows, header, borders };
     const sumNames = g<HTMLInputElement>('t-sum').value.split(',').map((x) => norm(x)).filter(Boolean);
     if (pre === 'ai') {
       const s = loadAiSettings();
       if (!s.consent || (!s.key && s.provider !== 'openai')) { toast(root, 'Najpierw skonfiguruj Asystenta AI (✨ Asystent → ⚙) albo wybierz gotowy rodzaj tabeli.'); return null; }
-      const out = await ask(s, 'Projektujesz tabele do arkusza kalkulacyjnego. Zwróć WYŁĄCZNIE JSON (bez komentarzy i bez bloku kodu): {"title":"","columns":[{"name":"","kind":"text|num|money|date|percent","sum":false}],"rows":[["..."]]}. Kolumny po polsku, 3–10 sztuk, sensowne dla opisu. "rows" tylko jeśli użytkownik podał konkretne dane (liczby jako liczby, daty jako tekst dd.mm.rrrr), inaczej []. Nie wymyślaj danych.', [{ role: 'user', text: g<HTMLTextAreaElement>('t-desc').value || 'tabela ogólna' }], signal);
+      const out = await ask(s, 'Projektujesz tabele do arkusza kalkulacyjnego. Zwróć WYŁĄCZNIE JSON (bez komentarzy i bez bloku kodu): {"title":"","columns":[{"name":"","kind":"text|num|money|date|time|percent","sum":false}],"rows":[["..."]]}. Kolumny po polsku, 3–10 sztuk, sensowne dla opisu. "rows" tylko jeśli użytkownik podał konkretne dane (liczby jako liczby, daty jako tekst dd.mm.rrrr, godziny jako hh:mm, procenty jako ułamki np. 0.23 dla 23%), inaczej []. Nie wymyślaj danych.', [{ role: 'user', text: g<HTMLTextAreaElement>('t-desc').value || 'tabela ogólna' }], signal);
       const j = wizardJson(out) as { title?: string; columns?: ColSpec[]; rows?: (string | number)[][] };
       if (!Array.isArray(j?.columns) || !j.columns.length ||
           j.columns.some(c => typeof c?.name !== 'string' || !c.name.trim())) {
@@ -79,7 +101,7 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
       }
       const cols = j.columns.map(c => ({
         name: c.name.trim(),
-        kind: (['text', 'num', 'money', 'date', 'percent'] as Kind[]).includes(c.kind) ? c.kind : guessKind(c.name),
+        kind: (['text', 'num', 'money', 'date', 'time', 'percent'] as Kind[]).includes(c.kind) ? c.kind : guessKind(c.name),
         sum: c.sum === true || String(c.sum).toLowerCase() === 'true',
       }));
       const rows = j.rows ?? [];
@@ -87,14 +109,28 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
           row.some(value => value != null && typeof value !== 'string' && !Number.isFinite(value)))) {
         throw new Error('Dane asystenta nie pasują do kolumn tabeli. Spróbuj ponownie.');
       }
-      if (cols.length > 16384 || (rows.length + emptyRows + 3) * cols.length > 1000000) {
+      if (cols.length > MAX_COLS || (rows.length + emptyRows + 3) * cols.length > 1000000) {
         throw new Error('Zbyt duża tabela. Poproś o mniej kolumn lub wierszy.');
       }
       spec = { ...spec, title: spec.title || (typeof j.title === 'string' ? j.title : ''), cols,
         rows: rows.map(row => cols.map((_,i) => row[i] ?? '')) };
     }
     if (!spec.cols.length) { toast(root, 'Podaj przynajmniej jedną kolumnę.'); return null; }
-    for (const c of spec.cols) { if (sumNames.length ? sumNames.some((n) => norm(c.name).includes(n)) : (c.kind === 'money' && !/^(cena|stawka)/.test(norm(c.name)) && pre !== 'ai')) c.sum = true; }
+    if (sumNames.length) {
+      const names = spec.cols.map(c => norm(c.name));
+      const exact = new Set(names);
+      spec.cols.forEach((c,i) => {
+        c.sum = sumNames.some(n => exact.has(n) ? names[i] === n : names[i].includes(n));
+      });
+    } else if (pre !== 'ai') {
+      for (const c of spec.cols) c.sum = c.kind === 'money' && !/^(cena|stawka)/.test(norm(c.name));
+    }
+    const height = spec.rows.length + emptyRows;
+    const total = height && spec.cols.some(c => c.sum) ? 1 : 0;
+    if (spec.cols.length > MAX_COLS || height + (spec.title ? 3 : 1) + total > MAX_ROWS) {
+      toast(root, 'Tabela wykracza poza granice arkusza. Zmniejsz liczbę kolumn lub wierszy.');
+      return null;
+    }
     return spec;
   }
   function go() {
