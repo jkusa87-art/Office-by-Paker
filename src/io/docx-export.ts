@@ -254,13 +254,18 @@ function paraProps(a: Record<string, any> | undefined, withIndent: boolean): Rec
 
 function listBlocks(node: PMNode, ctx: Ctx, level: number, ref: string | null): Block[] {
   const ordered = node.type === 'orderedList';
+  const start = Number(node.attrs?.start ?? 1);
+  const explicit = new Map([['a',LevelFormat.LOWER_LETTER],['A',LevelFormat.UPPER_LETTER],
+    ['i',LevelFormat.LOWER_ROMAN],['I',LevelFormat.UPPER_ROMAN],['1',LevelFormat.DECIMAL]]).get(node.attrs?.type);
+  if (explicit || start !== 1) ref = null;
   const reference = ordered ? (ref ?? `ol-${++ctx.olCount}`) : 'bullets';
   if (ordered && !ref) {
     ctx.numbering.push({
       reference,
       levels: Array.from({ length: 9 }, (_, i) => ({
         level: i,
-        format: node.attrs?.ls === 'outline' ? [LevelFormat.UPPER_ROMAN, LevelFormat.UPPER_LETTER, LevelFormat.DECIMAL, LevelFormat.LOWER_LETTER][i % 4] : node.attrs?.ls === 'legal' ? LevelFormat.DECIMAL : [LevelFormat.DECIMAL, LevelFormat.LOWER_LETTER, LevelFormat.LOWER_ROMAN][i % 3],
+        start: i === level && Number.isSafeInteger(start) && start >= 0 ? start : 1,
+        format: i === level && explicit && !node.attrs?.ls ? explicit : node.attrs?.ls === 'outline' ? [LevelFormat.UPPER_ROMAN, LevelFormat.UPPER_LETTER, LevelFormat.DECIMAL, LevelFormat.LOWER_LETTER][i % 4] : node.attrs?.ls === 'legal' ? LevelFormat.DECIMAL : [LevelFormat.DECIMAL, LevelFormat.LOWER_LETTER, LevelFormat.LOWER_ROMAN][i % 3],
         text: node.attrs?.ls === 'legal' ? Array.from({ length: i + 1 }, (_, k) => `%${k + 1}`).join('.') + '.' : `%${i + 1}.`,
         alignment: AlignmentType.LEFT,
         style: { paragraph: { indent: { left: 720 * (i + 1), hanging: 360 } } },
@@ -269,11 +274,13 @@ function listBlocks(node: PMNode, ctx: Ctx, level: number, ref: string | null): 
   }
   const out: Block[] = [];
   for (const item of node.content ?? []) {
+    let numbered = false;
     for (const child of item.content ?? []) {
       if (child.type === 'bulletList' || child.type === 'orderedList') {
         out.push(...listBlocks(child, ctx, Math.min(level + 1, 8), ordered && child.type === 'orderedList' ? reference : null));
       } else if (child.type === 'paragraph') {
-        out.push(paragraph(child, ctx, { numbering: { reference, level } }));
+        out.push(paragraph(child, ctx, numbered ? { indent: { left:720 * (level+1) } } : { numbering: { reference, level } }));
+        numbered = true;
       } else {
         out.push(...block(child, ctx));
       }
