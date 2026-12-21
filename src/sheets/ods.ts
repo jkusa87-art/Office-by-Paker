@@ -1,3 +1,4 @@
+import { readAreas, writeAreas } from './printAreas';
 // Import i eksport ODS (OpenDocument Spreadsheet, ISO/IEC 26300).
 import JSZip from 'jszip';
 import { Cell, Sheet, Style, Workbook, addr, key, newSheet, parseAddr } from './model';
@@ -304,6 +305,9 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
   for (const t of Array.from(doc.getElementsByTagNameNS(NS.table, 'table'))) {
     if (t.parentElement?.localName === 'table-cell') continue;
     const sh: Sheet = newSheet(A(t, NS.table, 'name') ?? `Arkusz${wb.sheets.length + 1}`);
+    const areas = A(t,NS.table,'print-ranges');
+    if (/^(false|0)$/.test(A(t,NS.table,'print') ?? '')) sh.printAreas = [];
+    else if (areas?.trim()) sh.printAreas = readAreas(areas);
     if (/^(true|1)$/.test(A(t, NS.table, 'protected') ?? '')) sh.protect = true;
     try {
       const CE0 = 'urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0';
@@ -682,7 +686,9 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       master.set(key(m.r1, m.c1), { rs: m.r2 - m.r1 + 1, cs: m.c2 - m.c1 + 1 });
       for (let r = m.r1; r <= m.r2; r++) for (let c = m.c1; c <= m.c2; c++) if (r !== m.r1 || c !== m.c1) covered.add(key(r, c));
     }
-    let x = `<table:table table:name="${esc(sh.name)}"${sh.protect ? ' table:protected="true"' : ''}>`;
+    const print = sh.printAreas === undefined ? '' : sh.printAreas.length
+      ? ' table:print-ranges="' + esc(writeAreas(sh.name,sh.printAreas,true)) + '"' : ' table:print="false"';
+    let x = `<table:table${print} table:name="${esc(sh.name)}"${sh.protect ? ' table:protected="true"' : ''}>`;
     const shapes: string[] = [];
     for (const d of sh.charts ?? []) {
       const data = readChartData((r, c) => (sh.cells[key(r, c)] ? ev.value(si, r, c) : null), d); if (!data.series.length) continue;

@@ -12,6 +12,8 @@ export interface SheetImage { src: string; r: number; c: number; dx: number; dy:
 export interface Cell { v?: number | string | boolean; f?: string; s?: Style; note?: string }
 export interface Merge { r1: number; c1: number; r2: number; c2: number }
 export interface Sheet {
+  visibility?: 'hidden' | 'veryHidden';
+  printAreas?: Merge[]; // undefined: automatic, []: excluded from print
   foreign?: import('./xlsx-foreign').ForeignObj[]; // zachowywane obiekty XLSX, których nie wyświetlamy
   origName?: string;               // nazwa w wczytanym pliku (do poprawiania odwołań)
   name: string;

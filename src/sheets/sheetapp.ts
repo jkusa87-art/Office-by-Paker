@@ -1,3 +1,4 @@
+import { pxToCell } from './xlsx-chart';
 import {cellBorder, mountBorders} from './borders';
 import { prepareScan } from '../ai/scan';
 import { documentSaves } from '../ui';
@@ -1479,6 +1480,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       for (const r0 of Object.keys(sh.hidden)) { const v = Number(r0); const nv = delta > 0 ? (v >= index ? v + delta : v) : v < index ? v : v >= index - delta ? v + delta : null; if (nv !== null) hh[nv] = true; }
       sh.hidden = hh;
     }
+    if (sh.printAreas) sh.printAreas = sh.printAreas.flatMap(a => shiftRect(a,axis,index,delta) ?? []);
     if (sh.cf) sh.cf = sh.cf.flatMap((g) => { const n = shiftRect(g, axis, index, delta); return n ? [{ ...g, ...n }] : []; });
     if (sh.scales) sh.scales = sh.scales.flatMap((g) => { const n = shiftRect(g, axis, index, delta); return n ? [{ ...g, ...n }] : []; });
     if (sh.spark) sh.spark = sh.spark.flatMap((g) => { const n = shiftRect(g, axis, index, delta); const sr = shiftRect(g.src, axis, index, delta); return n && sr ? [{ ...g, ...n, src: sr }] : []; });
@@ -1582,8 +1584,13 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   }
   function sheetsJob(): PrintJob {
     const parts = wb.sheets.map((sh, i) => {
+      if (sh.visibility || sh.printAreas?.length === 0) return '';
       let h = printTable(sh, (r,c) => ev.value(i,r,c), ev.spillOf(i));
       for (const ch of sh.charts ?? []) {
+        if (sh.printAreas) {
+          const {r,c} = pxToCell(sh,ch.x,ch.y);
+          if (!sh.printAreas.some(a => r>=a.r1 && r<=a.r2 && c>=a.c1 && c<=a.c2)) continue;
+        }
         const d = readChartData((r, c) => ev.value(i, r, c), ch);
         h += `<div style="margin-top:10pt;break-inside:avoid">${chartSvg(ch, d, 520, 320)}</div>`;
       }

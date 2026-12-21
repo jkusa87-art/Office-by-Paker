@@ -13,7 +13,7 @@ const qs = (n: string) => `'${n.replace(/'/g, "''")}'`;
 const abs = (r: number, c: number) => `$${colName(c)}$${r + 1}`;
 
 const colW = (sh: Sheet, c: number) => sh.colW[c] ?? DEF_COL_W;
-function pxToCell(sh: Sheet, x: number, y: number) {
+export function pxToCell(sh: Sheet, x: number, y: number) {
   let c = 0, cx = ROWHEAD_W; while (cx + colW(sh, c) <= x && c < 300) { cx += colW(sh, c); c++; }
   const r = Math.max(0, Math.floor((y - HEAD_H) / ROW_H));
   return { c, r, co: Math.max(0, Math.round((x - cx) * EMU)), ro: Math.max(0, Math.round((y - HEAD_H - r * ROW_H) * EMU)) };
