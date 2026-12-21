@@ -1,8 +1,9 @@
+import { packageImage } from './package-image';
 import { widthAttr } from './util';
 // Import ODT (OpenDocument Text) -> HTML dla edytora.
 import JSZip from 'jszip';
 import { Flow, flowData, ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
-import { esc, runHtml, RunProps, bytesToDataUri, mimeFromName } from './util';
+import { esc, runHtml, RunProps } from './util';
 
 const NS_TEXT = 'urn:oasis:names:tc:opendocument:xmlns:text:1.0';
 function spaceCount(el: Element): number {
@@ -251,27 +252,23 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     return null;
   };
 
-  const imageData = async (href: string): Promise<string | null> => {
-    const f = zip.file(href);
-    const mime = mimeFromName(href);
-    if (!f || !mime) return null;
-    return bytesToDataUri(await f.async('uint8array'), mime);
-  };
-
   async function frameHtml(el: Element): Promise<string> {
-    const img = el.getElementsByTagNameNS(NS_DRAW, 'image')[0];
-    const href = img?.getAttributeNS(NS_XLINK, 'href');
-    if (!img || !href || href.startsWith('http')) return '';
-    const src = await imageData(href);
+    let src: string | null = null;
+    for (const img of kids(el).filter(c => is(c, NS_DRAW, 'image'))) {
+      const href = img.getAttributeNS(NS_XLINK, 'href');
+      if (href) src = await packageImage(zip, href);
+      if (src) break;
+    }
     if (!src) return '';
     const w = toPx(el.getAttributeNS(NS_SVG, 'width'));
     const h = toPx(el.getAttributeNS(NS_SVG, 'height'));
-    const alt = el.getElementsByTagNameNS(NS_SVG, 'title')[0]?.textContent ?? '';
+    const title = el.getElementsByTagNameNS(NS_SVG, 'title')[0]?.textContent ?? '';
+    const alt = el.getElementsByTagNameNS(NS_SVG, 'desc')[0]?.textContent || title;
     const sn = el.getAttributeNS(NS_DRAW, 'style-name');
     const gp = sn ? Array.from(content.getElementsByTagNameNS(NS_STYLE, 'style')).find((x) => x.getAttributeNS(NS_STYLE, 'name') === sn)?.getElementsByTagNameNS(NS_STYLE, 'graphic-properties')[0] : null;
     const wrapA = gp && el.getAttributeNS(NS_TEXT, 'anchor-type') !== 'as-char' && /^(parallel|dynamic|left|right)$/.test(gp.getAttributeNS(NS_STYLE, 'wrap') ?? '')
       ? ((gp.getAttributeNS(NS_STYLE, 'horizontal-pos') ?? '') === 'right' || gp.getAttributeNS(NS_STYLE, 'wrap') === 'left' ? 'right' : 'left') : '';
-    return `<img src="${src}" alt="${esc(alt)}"${w && h ? ` width="${w}" height="${h}"` : ''}${wrapA ? ` data-wrap="${wrapA}"` : ''}>`;
+    return `<img src="${src}" alt="${esc(alt)}"${title && title !== alt ? ` title="${esc(title)}"` : ""}${w ? ` width="${w}"` : ""}${h ? ` height="${h}"` : ""}${wrapA ? ` data-wrap="${wrapA}"` : ''}>`;
   }
 
   // zakładki mogą zaczynać się w jednym akapicie, a kończyć w innym

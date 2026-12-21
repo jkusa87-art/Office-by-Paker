@@ -139,7 +139,7 @@ function frame(n: PMNode, ctx: Ctx): string {
   return (
     `<draw:frame draw:style-name="${n.attrs?.wrap === 'left' ? 'frL' : n.attrs?.wrap === 'right' ? 'frR' : 'fr1'}" draw:name="Obraz${ctx.frameN}" text:anchor-type="${n.attrs?.wrap === 'left' || n.attrs?.wrap === 'right' ? 'paragraph' : 'as-char'}" svg:width="${cm(w)}" svg:height="${cm(h)}">` +
     `<draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/>` +
-    `<svg:title>${esc(n.attrs?.alt ?? '')}</svg:title></draw:frame>`
+    `<svg:title>${esc(n.attrs?.title || n.attrs?.alt || '')}</svg:title><svg:desc>${esc(n.attrs?.alt ?? '')}</svg:desc></draw:frame>`
   );
 }
 

@@ -1,10 +1,11 @@
+import { packageImage } from './package-image';
 import { widthAttr } from './util';
 // Własny import DOCX -> HTML (dla edytora). Zachowuje wyrównanie, kolory, rozmiary, listy,
 // tabele (z scalaniem komórek), hiperłącza i obrazy.
 import JSZip from 'jszip';
 import { ommlToLinear } from '../writer/equation';
 import { Flow, flowData, ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
-import { esc, runHtml, RunProps, bytesToDataUri, mimeFromName } from './util';
+import { esc, runHtml, RunProps } from './util';
 
 function noteText(root: Element): string {
   return Array.from(root.getElementsByTagNameNS(W, 'p'), p =>
@@ -315,11 +316,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   async function imageFor(rid: string): Promise<string | null> {
     const rel = rels.get(rid);
     if (!rel || rel.mode === 'External') return null;
-    const path = rel.target.startsWith('/') ? rel.target.slice(1) : 'word/' + rel.target.replace(/^\.\//, '');
-    const mime = mimeFromName(path);
-    const f = zip.file(path);
-    if (!mime || !f) return null;
-    return bytesToDataUri(await f.async('uint8array'), mime);
+    return packageImage(zip, rel.target, 'word/');
   }
 
   // zakładki i pola mogą zaczynać się w jednym akapicie, a kończyć w innym
@@ -432,11 +429,12 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     for (const c of flat) {
       switch (c.localName) {
         case 't': case 'delText': buf += c.textContent ?? ''; break;
-        case 'tab': buf += '\t'; break;
-        case 'noBreakHyphen': buf += '-'; break;
+        case 'ptab': case 'tab': buf += '\t'; break;
+        case 'noBreakHyphen': buf += '‑'; break;
+        case 'softHyphen': buf += '\u00ad'; break;
         case 'endnoteReference': { flush(); out += `<sup data-footnote="${esc(endnotes.get(wattr(c, 'id') ?? '') ?? '')}" data-kind="end"></sup>`; break; }
         case 'footnoteReference': { flush(); out += `<sup data-footnote="${esc(footnotes.get(wattr(c, 'id') ?? '') ?? '')}"></sup>`; break; }
-        case 'br': {
+        case 'cr': case 'br': {
           const t = wattr(c, 'type');
           if (t === 'page') { flush(); out += PB; break; }
           if (t === 'column') break;
@@ -452,8 +450,9 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
             const cx = ext ? parseInt(ext.getAttribute('cx') ?? '0', 10) : 0;
             const cy = ext ? parseInt(ext.getAttribute('cy') ?? '0', 10) : 0;
             const dp = c.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing', 'docPr')[0];
-            const alt = dp?.getAttribute('descr') ?? '';
-            const wh = cx && cy ? ` width="${Math.round(cx / 9525)}" height="${Math.round(cy / 9525)}"` : '';
+            const title = dp?.getAttribute('title') ?? '';
+            const alt = dp?.getAttribute('descr') || title;
+            const wh = (cx > 0 ? ` width="${Math.max(1, Math.round(cx / 9525))}"` : "") + (cy > 0 ? ` height="${Math.max(1, Math.round(cy / 9525))}"` : "");
             const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
             const anc = c.getElementsByTagNameNS(WP, 'anchor')[0];
             let wrapA = '';
@@ -463,7 +462,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
               const off = parseInt(ph?.getElementsByTagNameNS(WP, 'posOffset')[0]?.textContent ?? '0', 10);
               wrapA = al === 'right' || (al !== 'left' && off > 2000000) ? 'right' : 'left';
             }
-            out += `<img src="${src}" alt="${esc(alt)}"${wh}${wrapA ? ` data-wrap="${wrapA}"` : ''}>`;
+            out += `<img src="${src}" alt="${esc(alt)}"${title ? ` title="${esc(title)}"` : ""}${wh}${wrapA ? ` data-wrap="${wrapA}"` : ''}>`;
           }
           break;
         }
