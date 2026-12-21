@@ -225,7 +225,14 @@ export function openWizard(root: HTMLElement, editor: Editor) {
       if (/^(to wszystkie|nie rozumiem|czy mozesz|prosze powtorzyc|dziekuje za uwage|wloz to)\b/.test(norm(t))) return false;
     }
     if (id === 'w-type') { const v = spokenType(t); if (!v) return false; setSel('w-type', v); return true; }
-    if (id === 'w-tone') { const n = norm(t); if (!/formal|swobod|luzn|zwyk|prywat|urzed|oficjal/.test(n)) return false; setSel('w-tone', /nieformal|swobod|luzn|zwyk|prywat/.test(n) ? 'n' : 'f'); return true; }
+    if (id === 'w-tone') {
+      const n = norm(t).replace(/\bnie (formal|oficjal)/g, 'nie$1');
+      const formal = /\b(?:formal|urzed|oficjal)/.test(n);
+      const casual = /\b(?:nieformal|nieoficjal|swobod|luzn|zwyk|prywat)/.test(n);
+      if (formal === casual) return false;
+      setSel('w-tone', casual ? 'n' : 'f');
+      return true;
+    }
     if (id === 'w-date') {
       const n = norm(t);
       if (spokenToday(n)) { setSel('w-date', 'today'); return true; }
@@ -240,6 +247,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     if (id === 'w-topic') Object.assign(marks, { kropka: '. ', 'znak zapytania': '? ', wykrzyknik: '! ', dwukropek: ': ', średnik: '; ', srednik: '; ', myślnik: ' — ', myslnik: ' — ', wielokropek: '… ' });
     t = t.replace(/(^|\s)(przecinek|nowa linia|nowy akapit|kropka|znak zapytania|wykrzyknik|dwukropek|średnik|srednik|myślnik|myslnik|wielokropek)(?=\s|$)/gi,
       (match, _, word: string) => marks[word.toLowerCase()] ?? match).replace(/ +\n *|\n +/g, '\n').replace(/ {2,}/g, ' ').trim();
+    if (!/[\p{L}\d]/u.test(t) && (id === 'w-from' || id === 'w-to')) return false;
     if (id === 'w-from') t = t.split('\n').map(senderLine).join('\n');
     const cap = t.charAt(0).toUpperCase() + t.slice(1);
     el.value = !replace && el.tagName === 'TEXTAREA' && el.value.trim() ? el.value.trimEnd() + (id === 'w-from' ? '\n' : ' ') + t : (id === 'w-topic' ? cap : t.replace(/[.!?]$/, ''));
@@ -297,6 +305,10 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     drafts.delete(field);
   });
   const fields: Record<string, string> = {
+    'typ dokumentu': 'w-type', 'rodzaj dokumentu': 'w-type', 'styl dokumentu': 'w-tone',
+    'date zawarcia umowy': 'w-date', 'date umowy': 'w-date', 'date dokumentu': 'w-date',
+    'miejsce zawarcia umowy': 'w-place', 'miasto': 'w-place',
+    'tresc dokumentu': 'w-topic', 'tresc pisma': 'w-topic', 'temat pisma': 'w-topic',
     typ: 'w-type', adresata: 'w-to', styl: 'w-tone', miejscowosc: 'w-place',
     date: 'w-date', nadawce: 'w-from', tresc: 'w-topic', temat: 'w-topic', zalaczniki: 'w-att',
   };
@@ -344,6 +356,10 @@ export function openWizard(root: HTMLElement, editor: Editor) {
               const append = /^(dodaj załącznik|dodaj zalacznik|dopisz do treści|dopisz do tresci)\s+(.+)$/i.exec(raw);
               if (append) { command = norm(append[1]); correction = append[2]; return true; }
             }
+            if (/^(?:popraw|zmien) (?:\S+ ){1,6}na .+ (?:popraw|zmien) (?:\S+ ){1,6}na /.test(norm(raw))) {
+              command = 'kilka poprawek';
+              return true;
+            }
             const party = pair && /^(?:popraw|zmień|zmien)\s+(adres|imię i nazwisko|imie i nazwisko|nazwę|nazwe)\s+(\S+?)[:,]?\s+na\s+(.+)$/i.exec(raw);
             if (party && pair) {
               const side = pair.findIndex(role => partyForms[role] === norm(party[2]));
@@ -353,8 +369,8 @@ export function openWizard(root: HTMLElement, editor: Editor) {
               correction = party[3];
               return true;
             }
-            const change = /^(?:popraw|zmień|zmien)\s+(\S+?)[:,]?\s+na\s+(.+)$/i.exec(raw);
-            const n = change ? 'popraw ' + norm(change[1]) : norm(raw);
+            const change = /^(?:popraw|zmień|zmien)\s+(.+?)[:,]?\s+na\s+(.+)$/i.exec(raw);
+            const n = change ? 'popraw ' + norm(change[1]) : norm(raw).replace(/^zmien /, 'popraw ');
             if (change) correction = change[2];
             if (!it || /^(wyczysc odpowiedz|cofnij fragment|odczytaj dane|odczytaj odpowiedz|wstecz|powtorz( pytanie)?|pomin|zatrzymaj|anuluj)$/.test(n) ||
                 (n.startsWith('popraw ') && Object.prototype.hasOwnProperty.call(fields, n.slice(7)))) {
@@ -484,6 +500,10 @@ export function openWizard(root: HTMLElement, editor: Editor) {
         }
         if (command === 'wstecz') { i = Math.max(0, i - 1); resume = -1; continue; }
         if (command.startsWith('powtorz')) continue;
+        if (command === 'kilka poprawek') {
+          await speak('Podaj po jednej poprawce. Zachowano poprzednie dane.');
+          continue;
+        }
         if (command === 'inna strona') {
           await speak('Nie rozpoznano strony tej umowy. Zachowano poprzednie dane.');
           continue;

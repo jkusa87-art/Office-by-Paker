@@ -445,3 +445,28 @@ it('odrzuca zanegowaną dzisiejszą datę i przyjmuje poprawioną datę urzędow
   expect(editor.getText()).toContain('5 kwietnia 2029');
   expect(editor.getText()).toContain('Potwierdzam odbiór');
 });
+
+it('rozpoznaje wielowyrazowe nazwy pól i zmienia datę bez zmiany danych stron',async()=>{
+  start(['umowa najmu dalej','Jan dalej','formalny dalej','Opole dalej','dzisiaj dalej','Anna dalej','pomiń','pomiń',
+    'zmień datę zawarcia umowy na 17 maja 2028','popraw miejsce zawarcia umowy na Zielona Góra',
+    'zmień styl dokumentu na swobodny','popraw treść dokumentu na nowy opis','zatrzymaj']);
+  await vi.waitFor(()=>expect(document.querySelector('.wiz-vstat')?.textContent).toContain('Wstrzymano'));
+  const field = (id:string)=>document.querySelector<HTMLInputElement>('#w-'+id)!.value;
+  expect(field('dpick')).toBe('2028-05-17');
+  expect(field('place')).toBe('Zielona Góra');
+  expect(field('tone')).toBe('n');
+  expect(field('topic')).toBe('Nowy opis');
+});
+it('nie wstawia drugiego polecenia do danych strony ani nie kasuje wartości pustą korektą',async()=>{
+  start(['umowa najmu dalej','Jan dalej','formalny dalej','Opole dalej','dzisiaj dalej','Anna nowa linia Rynek 1 dalej','pomiń','pomiń',
+    'zmień adres wynajmującego na Polna 4 i popraw adres najemcy na Mostowa 2',
+    'zmień adresata na nowa linia','zatrzymaj']);
+  await vi.waitFor(()=>expect(document.querySelector('.wiz-vstat')?.textContent).toContain('Wstrzymano'));
+  expect(document.querySelector<HTMLTextAreaElement>('#w-from')!.value).toBe('Anna\nRynek 1');
+  expect(document.querySelector<HTMLInputElement>('#w-to')!.value).toBe('Jan');
+});
+it.each([['nie formalny dalej','n'],['formalny dalej','f']])('rozpoznaje %s i odrzuca sprzeczne style',async(tone,expected)=>{
+  start(['list dalej','Jan dalej',tone,...(expected==='f'?['zmień styl na formalny albo swobodny']:[]),'zatrzymaj']);
+  await vi.waitFor(()=>expect(document.querySelector('.wiz-vstat')?.textContent).toContain('Wstrzymano'));
+  expect(document.querySelector<HTMLSelectElement>('#w-tone')!.value).toBe(expected);
+});
