@@ -165,7 +165,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   // wykresy nowego typu (cx) odwołują się do ukrytych nazw _xlchart.* ze skoroszytu
   const chartNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: d.textContent ?? '' })).filter((d) => d.name.startsWith('_xlchart.'));
   if (chartNames.length) wb.chartNames = chartNames;
-  const userNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).filter((d) => !['1','true'].includes(d.getAttribute('hidden') ?? '') && !d.hasAttribute('localSheetId')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: (d.textContent ?? '').trim() })).filter((d) => d.name && !d.name.startsWith('_') && /^((?:'[^']+'|[\p{L}_][\p{L}\p{N}_ .]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(d.ref));
+  const userNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).filter((d) => !['1','true'].includes(d.getAttribute('hidden') ?? '') && !d.hasAttribute('localSheetId')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: (d.textContent ?? '').trim() })).filter((d) => d.name && !d.name.startsWith('_') && /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_ .]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(d.ref));
   const areas = new Map<number,Merge[]>();
   for (const d of Array.from(wbDoc.getElementsByTagNameNS(S_NS,'definedName'))) {
     if (d.getAttribute('name')?.toLowerCase() !== '_xlnm.print_area' || !d.hasAttribute('localSheetId')) continue;

@@ -11,7 +11,7 @@ import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet 
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { MAX_ROWS, MAX_COLS, Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange } from './model';
-import { Evaluator, adjustFormula, isErr, normalizeFormula, shiftFormula } from './formula';
+import { Evaluator, adjustFormula, renameReferences, isErr, normalizeFormula, shiftFormula } from './formula';
 import { formatValue, parseFmt } from './format';
 import { esc } from '../io/util';
 import { showCtxMenu, closeCtxMenu as closeCtx } from '../ctxpopup';
@@ -1554,7 +1554,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         const old = wb.sheets[Number(b.dataset.i)].name;
         change(() => {
           wb.sheets[Number(b.dataset.i)].name = name;
-          for (const s2 of wb.sheets) for (const cell of Object.values(s2.cells)) if (cell.f) cell.f = cell.f.replace(new RegExp(`(^|[^\\p{L}\\p{N}_'])(${old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|'${old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}')!`, 'giu'), (_m, p) => `${p}${/[^\p{L}\p{N}_]/u.test(name) ? `'${name}'` : name}!`);
+          for (const s2 of wb.sheets) for (const cell of Object.values(s2.cells)) if (cell.f) cell.f = renameReferences(cell.f,old,name);
+          for (const d of wb.names ?? []) d.ref = renameReferences(d.ref,old,name);
         });
         renderTabs();
       });

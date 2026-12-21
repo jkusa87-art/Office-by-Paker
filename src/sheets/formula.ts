@@ -69,7 +69,7 @@ function tokenize(src: string): Tok[] {
     let m = /^(\d+([.]\d*)?|[.]\d+)([eE][+-]?\d+)?/.exec(rest);
     if (m) { out.push({ t: 'num', v: m[0] }); i += m[0].length; continue; }
     // referencja (opcjonalnie z arkuszem) lub zakres
-    m = /^((?:'[^']+'|[\p{L}_][\p{L}\p{N}_]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?(?![\p{L}\p{N}_(])/u.exec(rest);
+    m = /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?(?![\p{L}\p{N}_(])/u.exec(rest);
     if (m) { out.push({ t: 'ref', v: m[0] }); i += m[0].length; continue; }
     m = /^[\p{L}_][\p{L}\p{N}_.]*/u.exec(rest);
     if (m) { out.push({ t: 'id', v: m[0] }); i += m[0].length; continue; }
@@ -91,10 +91,25 @@ export type Node =
   | { t: 'bin'; op: string; a: Node; b: Node } | { t: 'un'; op: string; a: Node }
   | { t: 'pct'; a: Node } | { t: 'fn'; name: string; args: Node[] } | { t: 'name'; name: string };
 
+
+export function sheetPrefix(name?:string):string {
+  if (!name) return '';
+  return /^[\p{L}_][\p{L}\p{N}_]*$/u.test(name) ? name+'!' : "'"+name.replace(/'/g,"''")+"'!";
+}
+
+export function renameReferences(src:string, oldName:string, newName:string):string {
+  return src.replace(/"(?:[^"]|"")*"|('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!/gu,
+    (match, token:string|undefined, offset:number)=>{
+      if (!token || (offset && /[\p{L}\p{N}_.\]]/u.test(src[offset-1]))) return match;
+      const name=token.replace(/^'|'$/g,'').replace(/''/g,"'");
+      return name.toLowerCase()===oldName.toLowerCase() ? sheetPrefix(newName) : match;
+    });
+}
+
 function parseRef(v: string): Node {
   let sheet: string | undefined;
   const bang = v.lastIndexOf('!');
-  if (bang >= 0) { sheet = v.slice(0, bang).replace(/^'|'$/g, ''); v = v.slice(bang + 1); }
+  if (bang >= 0) { sheet = v.slice(0, bang).replace(/^'|'$/g, '').replace(/''/g, "'"); v = v.slice(bang + 1); }
   const one = (s: string) => { const m = /^\$?([A-Za-z]{1,3})\$?(\d+)$/.exec(s)!; return { c: colIndex(m[1]), r: parseInt(m[2], 10) - 1 }; };
   if (v.includes(':')) {
     const [a, b] = v.split(':').map(one);
@@ -1183,10 +1198,10 @@ function criterion(c: Val): (v: Val) => boolean {
 // ---------------- narzędzia: przepisywanie referencji ----------------
 /** Zamienia referencje w formule funkcją f(sheet, r, c) -> tekst; reszta formuły bez zmian. */
 export function mapRefs(src: string, f: (sheet: string | undefined, c1: string, r1: string, c2?: string, r2?: string) => string): string {
-  const re = /("([^"]|"")*")|((?:'[^']+'|[\p{L}_][\p{L}\p{N}_]*)!)?(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?::(\$?)([A-Za-z]{1,3})(\$?)(\d+))?(?![\p{L}\p{N}_(])/gu;
-  return src.replace(re, (m, str, _a, sheetPart, d1, c1, d2, r1, d3, c2, d4, r2) => {
-    if (str) return m;
-    const sheet = sheetPart ? sheetPart.slice(0, -1).replace(/^'|'$/g, '') : undefined;
+  const re = /("([^"]|"")*")|((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?::(\$?)([A-Za-z]{1,3})(\$?)(\d+))?(?![\p{L}\p{N}_(])/gu;
+  return src.replace(re, (m, str, _a, sheetPart, d1, c1, d2, r1, d3, c2, d4, r2, offset) => {
+    if (str || (offset && /[\p{L}\p{N}_.]/u.test(src[offset-1]))) return m;
+    const sheet = sheetPart ? sheetPart.slice(0, -1).replace(/^'|'$/g, '').replace(/''/g, "'") : undefined;
     return f(sheet, d1 + c1.toUpperCase(), d2 + r1, c2 ? d3 + c2.toUpperCase() : undefined, c2 ? d4 + r2 : undefined);
   });
 }
@@ -1201,7 +1216,7 @@ export function shiftFormula(src: string, dr: number, dc: number): string {
     return `${ac ? '$' : ''}${colName(ci)}${ar ? '$' : ''}${ri}`;
   };
   return mapRefs(src, (sheet, c1, r1, c2, r2) => {
-    const pre = sheet ? (/[^\p{L}\p{N}_]/u.test(sheet) ? `'${sheet}'!` : `${sheet}!`) : '';
+    const pre = sheetPrefix(sheet);
     return pre + sh(c1, r1) + (c2 ? ':' + sh(c2, r2!) : '');
   });
 }
@@ -1218,7 +1233,7 @@ export function adjustFormula(src: string, curSheet: string, targetSheet: string
   };
   return mapRefs(src, (sheet, c1, r1, c2, r2) => {
     if ((sheet ?? curSheet).toLowerCase() !== targetSheet.toLowerCase()) {
-      const pre = sheet ? (/[^\p{L}\p{N}_]/u.test(sheet) ? `'${sheet}'!` : `${sheet}!`) : '';
+      const pre = sheetPrefix(sheet);
       return pre + c1 + r1 + (c2 ? ':' + c2 + r2 : '');
     }
     const one = (c: string, r: string, isEnd: boolean, single: boolean): string | null => {
@@ -1229,7 +1244,7 @@ export function adjustFormula(src: string, curSheet: string, targetSheet: string
       if (axis === 'col') ci = na; else ri = na;
       return `${cc.abs}${colName(ci)}${rr.abs}${ri + 1}`;
     };
-    const pre = sheet ? (/[^\p{L}\p{N}_]/u.test(sheet) ? `'${sheet}'!` : `${sheet}!`) : '';
+    const pre = sheetPrefix(sheet);
     if (!c2) { const a = one(c1, r1, false, true); return a ? pre + a : '#ADR!'; }
     const a = one(c1, r1, false, false), b = one(c2, r2!, true, false);
     if (!a || !b) return '#ADR!';
@@ -1239,7 +1254,7 @@ export function adjustFormula(src: string, curSheet: string, targetSheet: string
 
 /** Formuła wpisana przez użytkownika -> postać zapisywana w plikach (angielskie nazwy, przecinki). */
 export function normalizeFormula(src: string): string {
-  return src.split(/("(?:[^"]|"")*")/).map((part, i) => {
+  return src.split(/("(?:[^"]|"")*"|'(?:[^']|'')*')/).map((part, i) => {
     if (i % 2) return part;
     return part
       .replace(/;/g, ',')

@@ -53,13 +53,13 @@ export function odfToExcel(f: string): string {
   return mapOutsideStrings(f, (part) =>
     part
       .replace(/COM\.MICROSOFT\./gi, '').replace(/_xlpm\./g, '')
-      .replace(/\[(\$?(?:'[^']+'|[^.\]:'\s]+)?)\.(\$?[A-Za-z]+\$?\d+)(?::(?:\$?(?:'[^']+'|[^.\]:'\s]+)?)?\.?(\$?[A-Za-z]+\$?\d+))?\]/g,
+      .replace(/\[(\$?(?:'(?:[^']|'')+'|[^.\]:'\s]+)?)\.(\$?[A-Za-z]+\$?\d+)(?::(?:\$?(?:'(?:[^']|'')+'|[^.\]:'\s]+)?)?\.?(\$?[A-Za-z]+\$?\d+))?\]/g,
         (_m, sheet: string, a: string, b?: string) => {
           const sn = sheet.replace(/^\$/, '');
           const pre = sn ? (/^'/.test(sn) ? sn : /[^\p{L}\p{N}_]/u.test(sn) ? `'${sn}'` : sn) + '!' : '';
           return pre + a + (b ? ':' + b : '');
         })
-      .replace(/;/g, ','),
+      .replace(/'(?:[^']|'')*'|;/g,m=>m===';'?',':m),
   );
 }
 // Funkcje nowsze niż ODF: LibreOffice rozpoznaje je w ODS tylko z prefiksem COM.MICROSOFT. (parametry LET/LAMBDA z _xlpm.)
@@ -68,10 +68,10 @@ export function excelToOdf(f: string): string {
   f = mapOutsideStrings(xlLet(f), (p) => p.replace(/_xlfn\.(?=(?:RRI|PDURATION|PHI|GAUSS)\()/gi,'').replace(/_xlfn\.(?:_xlws\.)?/g, 'COM.MICROSOFT.').replace(ODF_MS_FN, (match, n: string, at: number, text: string) =>
     at && /[.\w]/.test(text[at-1]) ? match : `COM.MICROSOFT.${n.toUpperCase()}(`));
   const mapped = mapRefs(f, (sheet, c1, r1, c2, r2) => {
-    const sp = sheet ? (/[^\p{L}\p{N}_]/u.test(sheet) ? `$'${sheet}'` : `$${sheet}`) : '';
+    const sp = sheet ? (/[^\p{L}\p{N}_]/u.test(sheet) ? `$'${sheet.replace(/'/g,"''")}'` : `$${sheet}`) : '';
     return `[${sp}.${c1}${r1}${c2 ? `:.${c2}${r2}` : ''}]`;
   });
-  return 'of:=' + mapOutsideStrings(mapped, (p) => p.replace(/,/g, ';'));
+  return 'of:=' + mapOutsideStrings(mapped, (p) => p.replace(/'(?:[^']|'')*'|,/g,m=>m===','?';':m));
 }
 
 // ---------- pomocnicze ----------
@@ -524,7 +524,7 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
   for (const nr of Array.from(doc.getElementsByTagNameNS(NS.table, 'named-range'))) {
     const nm = A(nr, NS.table, 'name'); const ra = A(nr, NS.table, 'cell-range-address');
     if (!nm || !ra) continue;
-    const parts = ra.replace(/\$/g, '').split(':').map((x) => { const i = x.lastIndexOf('.'); return { sh: x.slice(0, i).replace(/^'|'$/g, ''), a: x.slice(i + 1) }; });
+    const parts = ra.split(':').map((x) => { const i = x.lastIndexOf('.'); return { sh: x.slice(0, i).replace(/^\$/, '').replace(/^'|'$/g, '').replace(/''/g,"'"), a: x.slice(i + 1).replace(/\$/g,'') }; });
     const sn = parts[0].sh || wb.sheets[0]?.name; if (!sn) continue;
     (wb.names ??= []).push({ name: nm, ref: `'${sn.replace(/'/g, "''")}'!${parts[0].a}${parts[1] ? ':' + parts[1].a : ''}` });
   }
@@ -798,7 +798,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
 
   const content = `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${NS_DECL} office:version="1.3"><office:font-face-decls/>` +
     `<office:automatic-styles>${colStyleXml.join('')}${rowStyleXml.join('')}${dataStyleXml.join('')}${cellStyleXml.join('')}${condStyleXml.join('')}<style:style style:name="gr1" style:family="graphic"><style:graphic-properties style:protect="size" fo:border="none" fo:padding="0cm"/></style:style></office:automatic-styles>` +
-    `<office:body><office:spreadsheet>${dvDefs.length ? `<table:content-validations>${dvDefs.join('')}</table:content-validations>` : ''}${tables.join('')}${wb.names?.length ? `<table:named-expressions>${wb.names.map((d) => { const m = /^(?:'((?:[^']|'')+)'|([^!]+))!(.+)$/.exec(d.ref); const sn = m ? (m[1] ?? m[2]).replace(/''/g, "'") : wb.sheets[0].name; const rg = (m ? m[3] : d.ref).split(':').map((x) => '$' + sn + '.' + x.replace(/\$/g, '').replace(/^([A-Za-z]+)(\d+)$/, '$$$1$$$2')); return `<table:named-range table:name="${esc(d.name)}" table:base-cell-address="${rg[0]}" table:cell-range-address="${rg.join(':')}"/>`; }).join('')}</table:named-expressions>` : ''}</office:spreadsheet></office:body></office:document-content>`;
+    `<office:body><office:spreadsheet>${dvDefs.length ? `<table:content-validations>${dvDefs.join('')}</table:content-validations>` : ''}${tables.join('')}${wb.names?.length ? `<table:named-expressions>${wb.names.map((d) => { const m = /^(?:'((?:[^']|'')+)'|([^!]+))!(.+)$/.exec(d.ref); const sn = m ? (m[1] ?? m[2]).replace(/''/g, "'") : wb.sheets[0].name; const rg = (m ? m[3] : d.ref).split(':').map((x) => "$'" + sn.replace(/'/g,"''") + "'." + x.replace(/\$/g, '').replace(/^([A-Za-z]+)(\d+)$/, '$$$1$$$2')); return `<table:named-range table:name="${esc(d.name)}" table:base-cell-address="${esc(rg[0])}" table:cell-range-address="${esc(rg.join(':'))}"/>`; }).join('')}</table:named-expressions>` : ''}</office:spreadsheet></office:body></office:document-content>`;
   const styles = `<?xml version="1.0" encoding="UTF-8"?><office:document-styles ${NS_DECL} office:version="1.3"><office:styles>` +
     `<style:default-style style:family="table-cell"><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="11pt"/></style:default-style>` +
     `<style:style style:name="Default" style:family="table-cell"/></office:styles></office:document-styles>`;
