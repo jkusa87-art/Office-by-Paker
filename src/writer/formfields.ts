@@ -43,6 +43,16 @@ function amountGroup(words: string[]): number | null {
 
 // Liczebniki dotyczą kwot, roczników i przebiegu. W numerach kont nie sumujemy grup cyfr.
 function amountDigits(text: string): string | null {
+  text = text.trim().replace(/\b(tys|mln)\.?(?=\s|$)/gi, (_, unit: string) => unit.toLowerCase() === 'tys' ? 'tysięcy' : 'milionów');
+  const half = /^(pol|poltora) (tysiaca|miliona)$/.exec(norm(text));
+  if (half && /^[\p{L}\s]+$/u.test(text)) return String((half[1] === 'pol' ? 5 : 15) * (half[2] === 'tysiaca' ? 100 : 100000));
+  // Shift decimal digits as text. Never round a fractional remainder.
+  const scaled = /^(\d+)[,.](\d+)\s*(tysi(?:ąc|ące|ęcy|ac|ace|ecy)|milion(?:y|ów|ow)?)$/i.exec(text);
+  if (scaled) {
+    const places = scaled[3].toLowerCase().startsWith('t') ? 3 : 6;
+    if (scaled[2].length > places) return null;
+    return (scaled[1] + scaled[2].padEnd(places, '0')).replace(/^0+(?=\d)/, '');
+  }
   const digits = spokenDigits(text);
   if (digits !== null) return digits;
   if (!/^[\p{L}\d\s]+$/u.test(text)) return null;
@@ -162,7 +172,12 @@ export function spokenField(label: string, value: string): string {
     return days && (name !== '7 14' || /^(7|14)$/.test(days)) ? days : value;
   }
   if (/^m[²2]$/i.test(label.trim())) {
-    const area = text.replace(/\s*(?:m[²2]|metr(?:y|ów)? kwadratow(?:y|e|ych))$/i,'');
+    const area = text.replace(/^(?:powierzchnia lokalu|powierzchnia)\s*:?\s+/i, '').replace(/\s*(?:m[²2]|metr(?:y|ów|a)? kwadratow(?:y|e|ych|ego))$/i,'');
+    const half = /^(.+)\s+i\s+p[oó][łl]$/i.exec(area);
+    if (half) {
+      const whole = amountDigits(half[1]);
+      return whole ? whole + ',5' : value;
+    }
     const parts = area.split(/\s*(?:przecinek|[,.])\s*/i);
     const whole = amountDigits(parts[0]), fraction = parts.length === 2 ? amountDigits(parts[1]) : null;
     if (whole && parts.length === 1) return whole;
@@ -203,11 +218,16 @@ export function spokenField(label: string, value: string): string {
     return /^[A-HJ-NPR-Z0-9]{17}$/i.test(vin) ? vin.toUpperCase() : value;
   }
   if (name === 'przebieg w km') {
-    const distance = text.replace(/\s*(?:km|kilometr(?:y|ów)?)$/i, '');
+    const distance = text.replace(/^przebieg(?: wynosi)?\s*:?\s+/i, '').replace(/\s*(?:km|kilometr(?:y|ów)?)$/i, '');
     return amountDigits(distance) ?? value;
   }
   if (name === 'rok' || name === 'rok produkcji') {
-    const year = amountDigits(text.replace(/\s+(?:rok|roku|r)$/i, ''));
+    const raw = text.replace(/^(?:rok produkcji|rocznik)\s*:?\s+/i, '').replace(/\s+(?:rok|roku|r)$/i, '');
+    const year = amountDigits(raw);
+    if (!year && /^(?:dwa tysiace|dwutysieczn)/.test(norm(raw)) && /^[\p{L}\s]+$/u.test(raw)) {
+      const date = parseSpokenDate('1 stycznia ' + raw);
+      if (date) return date.slice(0,4);
+    }
     return year && /^[12]\d{3}$/.test(year) ? year : value;
   }
   const phone = /^(tel|telefon|telefon komorkowy|telefon kontaktowy|numer telefonu|telefon e mail)$/.test(name);
@@ -227,31 +247,39 @@ export function spokenField(label: string, value: string): string {
     if (grouped !== text && (!digits || identifierWarning(label, digits) || name.startsWith('numer '))) return value;
     return digits ?? value;
   }
-  if (/^(kwota|cena|kwota brutto netto)$/.test(name)) {
-    const small = /^(.+?)\s*(?:gr|grosz|grosze|groszy)$/i.exec(text);
+  if (/^(?:kwota|cena)(?: brutto netto| brutto| netto)?$/.test(name)) {
+    const money = text.replace(/^(?:kwota|cena)(?: wynosi)?\s*:?\s+/i, '')
+      .replace(/^(?:PLN|zł)\s+/i, '')
+      .replace(/(?:PLN|z[lł](?:otych|oty|ote|otego)?)(?=\s|\d|,|$)/gi, 'zł')
+      .replace(/(\d)[\u00a0\u202f](?=\d)/g, '$1 ');
+    const hundredths = /^(.+?)(?:\s*zł)?\s+(?:i\s+)?(\d{1,2})\s*\/\s*100(?:\s*zł)?$/i.exec(money);
+    if (hundredths) {
+      const whole = amountDigits(hundredths[1]);
+      return whole ? whole + ',' + hundredths[2].padStart(2,'0') : value;
+    }
+    const half = /^(.+)\s+i\s+p[oó][łl](?:\s+zł)?$/i.exec(money);
+    if (half) {
+      const whole = amountDigits(half[1]);
+      return whole ? whole + ',50' : value;
+    }
+    const small = /^(.+?)\s*(?:gr|grosz|grosze|groszy)$/i.exec(money);
     if (small) {
       const cents = amountDigits(small[1]);
       if (cents && cents.length <= 2) return '0,' + cents.padStart(2,'0');
     }
-    const numeric = /^(\d[\d ]*)[,.](\d{1,2})\s*(?:zł(?:otych|oty|ote)?)?$/i.exec(text);
-    if (numeric) return numeric[1].replace(/ /g, '') + ',' + numeric[2].padEnd(2, '0');
-    // Końcowe „złotych” dotyczy całej kwoty. Po przecinku jedna cyfra oznacza dziesiąte.
-    const decimal = /^(.*?)\s*(?:przecinek|,)\s*(.*?)\s*zł(?:otych|oty|ote)?$/i.exec(text);
+    const units = /^(.+?)\s*zł(?:\s*,?\s*(?:i\s+)?(.+?)(?:\s*(?:gr|grosz|grosze|groszy))?)?$/i.exec(money);
+    if (units?.[2]) {
+      const whole = amountDigits(units[1]), cents = amountDigits(units[2]);
+      return whole && cents && cents.length <= 2 ? whole + ',' + cents.padStart(2, '0') : value;
+    }
+    const raw = (units?.[1] ?? money).trim();
+    const whole = amountDigits(raw);
+    if (whole) return whole;
+    const decimal = /^(.+?)\s*(?:przecinek|[,.])\s*(.+)$/i.exec(raw);
     if (decimal) {
-      const whole = amountDigits(decimal[1]);
-      const fraction = amountDigits(decimal[2]);
-      return whole && fraction && fraction.length <= 2 ? whole + ',' + fraction.padEnd(2, '0') : value;
+      const integer = amountDigits(decimal[1]), fraction = amountDigits(decimal[2]);
+      if (integer && fraction && fraction.length <= 2) return integer + ',' + fraction.padEnd(2,'0');
     }
-    const amount = /^(.*?)\s*(?:zł(?:otych|oty|ote)?|przecinek|,)\s*(.*?)\s*(?:gr|grosz|grosze|groszy)?$/i.exec(text);
-    if (amount) {
-      const whole = amountDigits(amount[1]);
-      const cents = amountDigits(amount[2].replace(/^i\s+/i, ''));
-      if (whole && cents && cents.length <= 2) {
-        const fraction = /zł|gr/i.test(text) ? cents.padStart(2, '0') : cents.padEnd(2, '0');
-        return whole + ',' + fraction;
-      }
-    }
-    return amountDigits(text.replace(/\s+zł(?:otych|oty|ote)?$/i, '')) ?? value;
   }
   return value;
 }
