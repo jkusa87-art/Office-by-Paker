@@ -650,21 +650,68 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     change(() => forEachSel((r, c) => { const v = String(rawOf(r, c)).trim().toLowerCase(); if (v && (count.get(v) ?? 0) > 1) { const cell = getCell(sheet(), r, c) ?? {}; setCell(sheet(), r, c, { ...cell, s: { ...cell.s, bg: '#fed7d7' } }); n++; } }));
     void r1; void r2; void c1; void c2; toast(root, n ? `Podświetlono powtórzone komórki: ${n}.` : 'Brak powtórzeń.');
   }
+  function insertExtractedTable(rows: string[][], startRow: number, startCol: number) {
+    const sh = sheet();
+    if (sh.protect) { toast(root,'Arkusz jest chroniony.'); return; }
+    const width = rows.reduce((max,row) => Math.max(max,row.length),0);
+    if (startRow + rows.length > MAX_ROWS || startCol + width > MAX_COLS) {
+      toast(root,'Tabela wykracza poza granice arkusza.'); return;
+    }
+    if (sh.merges.some(m => m.r1 < startRow + rows.length && m.r2 >= startRow &&
+        m.c1 < startCol + width && m.c2 >= startCol)) {
+      toast(root,'Wybierz zakres bez scalonych komórek.'); return;
+    }
+    const spill = ev.spillOf(si);
+    let occupied = false;
+    for (const [i,row] of rows.entries()) for (const [j,text] of row.entries()) {
+      const r = startRow + i, c = startCol + j, prev = getCell(sh,r,c);
+      if (spill.has(key(r,c))) { toast(root,'Tabela nachodzi na wynik formuły tablicowej.'); return; }
+      const rule = validationAt(sh,r,c);
+      const error = rule && validateInput(rule,text,false);
+      if (error) { toast(root,addr(r,c) + ': ' + error); return; }
+      if (prev?.v != null || prev?.f !== undefined) occupied = true;
+    }
+    if (occupied && !confirm('Wstawienie tabeli zastąpi istniejące dane. Kontynuować?')) return;
+    change(() => rows.forEach((row,i) => row.forEach((text,j) => {
+      const r = startRow + i, c = startCol + j, prev = getCell(sh,r,c);
+      // A table contains data. Explicit formula insertion is a separate action.
+      const literal = text.startsWith('=') || /^[+-]?(?:0\d+|\d{16,})$/.test(text);
+      const cell = literal ? {v:text, s:prev?.s, note:prev?.note} : parseUser(text,prev);
+      setCell(sh,r,c,cell);
+    })));
+    toast(root, 'Wstawiono tabelę. Liczba wierszy: ' + rows.length + '.');
+  }
+
+  let cancelScan: (() => void) | undefined;
+  let leftWorkbook = false;
+  window.addEventListener('paker:leave', () => { leftWorkbook = true; cancelScan?.(); }, { once:true });
   function photoToSheet() {
+    const target = sheet(), {ar,ac} = sel;
+    if (target.protect) { toast(root,'Arkusz jest chroniony.'); return; }
     const s = loadAiSettings();
     if (!s.consent || (!s.key && s.provider !== 'openai')) { toast(root, 'Najpierw skonfiguruj Asystenta AI (✨ Asystent → ⚙).'); return; }
     const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
     inp.onchange = async () => {
       const file = inp.files?.[0]; if (!file) return;
+      if (leftWorkbook || target !== sheet() || target.protect) return;
+      cancelScan?.();
+      const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
+      let task: ReturnType<typeof prepareScan> | undefined;
+      let cancelled = false;
+      const cancel = () => { cancelled = true; task?.cancel(); controller?.abort(); };
+      cancelScan = cancel;
       toast(root, 'Odczytuję tabelę ze zdjęcia…');
       try {
-        const image = await prepareScan(file,1800,0.88).result;
-        if (!image) return;
-        const out = await askVision(s, 'Odczytujesz tabele ze zdjęć i skanów. Zwróć WYŁĄCZNIE tabelę w formacie Markdown (| a | b |), bez komentarzy. Zachowaj liczby dokładnie tak, jak są na zdjęciu; nieczytelne komórki zostaw puste.', 'Odczytaj tabelę z tego zdjęcia.', [image]);
+        task = prepareScan(file,1800,0.88);
+        const image = await task.result;
+        if (!image || cancelled || target !== sheet() || target.protect) return;
+        const out = await askVision(s, 'Odczytujesz tabele ze zdjęć i skanów. Zwróć WYŁĄCZNIE tabelę w formacie Markdown (| a | b |), bez komentarzy. Zachowaj liczby dokładnie tak, jak są na zdjęciu; nieczytelne komórki zostaw puste.', 'Odczytaj tabelę z tego zdjęcia.', [image],controller?.signal);
+        if (cancelled) return;
+        if (target !== sheet()) { toast(root,'Zmieniono arkusz. Nie wstawiono tabeli.'); return; }
         const t = extractTable(out); if (!t) { toast(root, 'Nie udało się odczytać tabeli ze zdjęcia.'); return; }
-        change(() => t.forEach((ro, i) => ro.forEach((v, j) => setCell(sheet(), sel.ar + i, sel.ac + j, parseUser(v, undefined)))));
-        toast(root, `Wstawiono tabelę: ${t.length} wierszy.`);
-      } catch (e) { toast(root, (e as Error).message); }
+        insertExtractedTable(t,ar,ac);
+      } catch (e) { if (!cancelled) toast(root, (e as Error).message); }
+      finally { if (cancelScan === cancel) cancelScan = undefined; }
     };
     inp.click();
   }
@@ -1655,7 +1702,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     ],
     actions: [
       { label: 'Wstaw formułę do aktywnej komórki', show: (a) => !!extractFormula(a), run: (a) => { const f = extractFormula(a)!; change(() => setCell(sheet(), sel.ar, sel.ac, parseUser(f, getCell(sheet(), sel.ar, sel.ac)))); } },
-      { label: 'Wstaw tabelę od aktywnej komórki', show: (a) => !!extractTable(a), run: (a) => { const t = extractTable(a)!; change(() => t.forEach((row, i) => row.forEach((v, j) => setCell(sheet(), sel.ar + i, sel.ac + j, parseUser(v, getCell(sheet(), sel.ar + i, sel.ac + j)))))); } },
+      { label: 'Wstaw tabelę od aktywnej komórki', show: (a) => !!extractTable(a), run: (a) => { const t = extractTable(a); if (t) insertExtractedTable(t,sel.ar,sel.ac); } },
     ],
   });
   root.querySelector('#ai')!.addEventListener('click', () => ai.toggle());

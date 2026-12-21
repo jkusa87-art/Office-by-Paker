@@ -69,9 +69,9 @@ export function scaleColor(colors: string[], v: number, lo: number, hi: number):
 export const validationAt = (sh: Sheet, r: number, c: number) => sh.dv?.find((g) => inRect(g, r, c));
 
 /** Zwraca komunikat błędu, jeśli wpis narusza regułę; null, gdy poprawny. */
-export function validateInput(g: Validation, text: string): string | null {
+export function validateInput(g: Validation, text: string, allowFormula = true): string | null {
   const t = text.trim();
-  if (t === '' || t.startsWith('=')) return null;
+  if (t === '' || (allowFormula && t.startsWith('='))) return null;
   if (g.kind === 'list') return (g.items ?? []).some((x) => x.toLowerCase() === t.toLowerCase()) ? null : `Dozwolone wartości: ${(g.items ?? []).join(', ')}`;
   const n = num(t);
   if (n === null) return 'Wpisz liczbę.';
