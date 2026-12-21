@@ -20,6 +20,17 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
     u.rows = Math.max(u.rows, sp.r1 + 1);
     u.cols = Math.max(u.cols, sp.c1 + 1);
   }
+  const images = (sh.images ?? []).filter(im =>
+    /^data:image\/(png|jpe?g|gif|webp|bmp|svg\+xml);base64,/i.test(im.src) &&
+    [im.r, im.c].every(n => Number.isInteger(n) && n >= 0) &&
+    [im.dx, im.dy, im.w, im.h].every(Number.isFinite) && im.w > 0 && im.h > 0 &&
+    !sh.hidden?.[im.r] && !sh.hiddenCols?.[im.c]);
+  for (const im of images) {
+    u.rows = Math.max(u.rows, im.r + 1);
+    u.cols = Math.max(u.cols, im.c + 1);
+  }
+  const tooLarge = 'Za duży zakres wydruku. Zmniejsz obszar arkusza.';
+  if (!(u.rows <= 1048576 && u.cols <= 16384)) throw new Error(tooLarge);
   const read = (r: number, c: number) => {
     const k = key(r,c), cell = sh.cells[k];
     return cell?.v !== undefined || cell?.f !== undefined ? value(r,c) : spill?.get(k) ?? null;
@@ -42,6 +53,7 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
     Array.from({length: end - start + 1}, (_, i) => start + i).filter(i => !hidden?.[i]);
   const rows = visibleRange(0, u.rows - 1, sh.hidden), cols = visibleRange(0, u.cols - 1, sh.hiddenCols);
   if (!rows.length || !cols.length) return '';
+  if (rows.length * cols.length > 1000000) throw new Error(tooLarge);
   const covered = new Set<string>(), spans = new Map<string, {cs: number; rs: number}>();
   for (const m of sh.merges) {
     const rr = visibleRange(m.r1, m.r2, sh.hidden);
@@ -53,7 +65,32 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
   const widths = cols.map(c => sh.colW[c] ?? 96);
   const total = widths.reduce((a,b) => a+b, 0);
   // A4 landscape, 12 mm margins on each side.
-  const scale = Math.min(1, (297 - 24) * 96 / 25.4 / total);
+  const pageWidth = (297 - 24) * 96 / 25.4;
+  const scale = Math.min(1, pageWidth / total);
+  const overlays = new Map<string,string>();
+  if (images.length) {
+    const x = new Map<number,number>(), y = new Map<number,number>();
+    let left = 0, top = 0;
+    cols.forEach((c,i) => { x.set(c,left); left += widths[i] * scale; });
+    rows.forEach(r => { y.set(r,top); top += sh.rowH?.[r] ?? 24; });
+    for (const im of images) {
+      let r = im.r, c = im.c;
+      if (covered.has(key(r,c))) {
+        const merge = sh.merges.find(m => inRect(m,r,c));
+        if (!merge) continue;
+        r = rows.find(i => i >= merge.r1)!;
+        c = cols.find(i => i >= merge.c1)!;
+      }
+      const k = key(r,c);
+      const px = x.get(im.c)! + im.dx * scale;
+      const py = y.get(im.r)! + im.dy;
+      const fit = Math.min(scale, (pageWidth - px) / im.w);
+      if (fit <= 0) continue;
+      const style = 'position:absolute;z-index:1;left:' + (px - x.get(c)!) +
+        'px;top:' + (py - y.get(r)!) + 'px;width:' + im.w * fit + 'px;height:' + im.h * fit + 'px';
+      overlays.set(k, (overlays.get(k) ?? '') + '<img alt="" src="' + esc(im.src) + '" style="' + style + '">');
+    }
+  }
   const group = widths.map(w => '<col style="width:' + w * scale + 'px">').join('');
   let h = '<h2 class="pt-title">' + esc(sh.name) + '</h2><table class="pt" style="table-layout:fixed;width:' +
     total * scale + 'px"><colgroup>' + group + '</colgroup><tbody>';
@@ -100,7 +137,8 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
       if (s?.wrap) st.push('white-space:pre-wrap', 'overflow-wrap:anywhere');
       if (s?.va) st.push('vertical-align:' + s.va);
       if (s?.size) st.push('font-size:' + s.size + 'pt');
-      h += `<td style="${esc(st.join(';'))}"${sp ? ` colspan="${sp.cs}" rowspan="${sp.rs}"` : ''}>${esc(formatValue(v, s?.fmt))}</td>`;
+      if (overlays.has(k)) st.push('position:relative');
+      h += `<td style="${esc(st.join(';'))}"${sp ? ` colspan="${sp.cs}" rowspan="${sp.rs}"` : ''}>${esc(formatValue(v, s?.fmt))}${overlays.get(k) ?? ''}</td>`;
     }
     h += '</tr>';
   }

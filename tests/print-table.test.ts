@@ -86,3 +86,46 @@ it('prints a sparkline beyond the data unless hidden', () => {
 it('keeps negative-only spark columns within the viewBox', () => {
   expect(sparkSvg([-3,-2],'column','red')).toContain('y="2"');
 });
+
+const logo = {src:'data:image/png;base64,AAAA',r:1,c:1,dx:3,dy:4,w:100,h:50};
+it('prints embedded images even on an otherwise empty sheet', () => {
+  const sh = newSheet('Logo');
+  sh.images = [logo];
+  const root = document.createElement('div');
+  root.innerHTML = printTable(sh,()=>null);
+  const img = root.querySelector('tr:nth-child(2) td:nth-child(2) img');
+  expect(img?.getAttribute('src')).toBe(logo.src);
+  expect(img?.getAttribute('style')).toContain('left:3px');
+  sh.hidden = {1:true};
+  expect(printTable(sh,()=>null)).not.toContain('<img');
+});
+
+it('fits oversized images inside the right print margin', () => {
+  const sh = newSheet('Banner');
+  sh.images = [{...logo,w:2000,h:1000}];
+  const root = document.createElement('div');
+  root.innerHTML = printTable(sh,()=>null);
+  const img = root.querySelector('img')!;
+  expect(parseFloat(img.style.width)).toBeCloseTo(273*96/25.4 - 99);
+  expect(parseFloat(img.style.height)).toBeCloseTo(parseFloat(img.style.width)/2);
+});
+
+it('rejects invalid print bounds before allocating the grid', () => {
+  const sh = newSheet('Corrupt');
+  sh.cells['0,16384'] = {v:1};
+  expect(()=>printTable(sh,()=>1)).toThrow(/druk/i);
+});
+
+it('rejects a sparse grid before traversing millions of empty cells', () => {
+  const sh = newSheet('Sparse');
+  sh.cells['9999,999'] = {v:1};
+  expect(()=>printTable(sh,()=>1)).toThrow(/druk/i);
+});
+
+it('preserves image offsets inside merged ranges', () => {
+  const sh = newSheet('Merged logo');
+  sh.merges = [{r1:0,c1:0,r2:1,c2:1}];
+  sh.images = [logo];
+  const html = printTable(sh,()=>null);
+  expect(html).toContain('left:99px;top:28px');
+});
