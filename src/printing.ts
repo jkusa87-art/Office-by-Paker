@@ -21,7 +21,7 @@ export interface DesktopBridge {
   printerProps(name: string): Promise<boolean>;
   print(o: PrintOptions | null): Promise<{ ok: boolean; reason: string }>;
   pdf(o: { printBackground: boolean }): Promise<Uint8Array>;
-  savePdf(name: string): Promise<boolean>;
+  savePdf(name: string, background?: boolean): Promise<boolean>;
   share(f: { name: string; data: Uint8Array; target: string }): Promise<{ copied: boolean }>;
 }
 export const desktop = (): DesktopBridge | null => { const p = (window as unknown as { paker?: DesktopBridge }).paker; return p?.printers ? p : null; };
@@ -32,7 +32,8 @@ let current: (() => void) | null = null;
 /** Wstawia arkusz wydruku do strony; zwraca funkcję sprzątającą. */
 function setup(job: PrintJob, forPdf: boolean): () => void {
   current?.();
-  const html = (forPdf && job.pdfHtml) || job.html, css = (forPdf && job.pdfCss) || job.css;
+  const html = (forPdf ? job.pdfHtml : undefined) ?? job.html, css = (forPdf && job.pdfCss) || job.css;
+  if (html === '') throw new Error('Brak widocznej treści do wydrukowania.');
   if (!html) return () => {};
   const root = document.createElement('div'); root.id = 'print-root'; root.innerHTML = html;
   const st = document.createElement('style'); st.id = 'print-style';
@@ -64,9 +65,11 @@ export async function printJob(job: PrintJob) {
   if (desktop()) { await printDialog(job); return; }
   if (isNative()) {
     // Android rysuje wydruk dopiero po wybraniu drukarki, więc arkusz zostaje do następnego wydruku lub wyjścia z pliku.
-    setup(job, false);
-    await readyForPrint();
-    await PakerPrint.print({ name: job.name, landscape: job.landscape });
+    const cleanup = setup(job, false);
+    try {
+      await readyForPrint();
+      await PakerPrint.print({ name: job.name, landscape: job.landscape });
+    } catch (error) { cleanup(); throw error; }
     return;
   }
   const done = setup(job, false);
@@ -76,42 +79,65 @@ export async function printJob(job: PrintJob) {
 /** „1-3, 5” → zakresy liczone od zera; null = błędny zapis. */
 export function parseRanges(t: string, pages: number): { from: number; to: number }[] | null {
   const out: { from: number; to: number }[] = [];
-  for (const part of t.split(/[,;]/).map((x) => x.trim()).filter(Boolean)) {
-    const m = /^(\d+)(?:\s*[-–]\s*(\d+))?$/.exec(part); if (!m) return null;
+  for (const part of t.split(/[,;]/).map((x) => x.trim())) {
+    const m = /^(\d+)(?:\s*[-–—]\s*(\d+))?$/.exec(part); if (!m) return null;
     const a = +m[1], b = +(m[2] ?? m[1]);
-    if (a < 1 || b < a || (pages > 0 && a > pages)) return null;
+    if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || a < 1 || b < a || (pages > 0 && a > pages)) return null;
     out.push({ from: a - 1, to: (pages > 0 ? Math.min(b, pages) : b) - 1 });
   }
-  return out.length ? out : null;
+  const merged: typeof out = [];
+  for (const range of out.sort((a,b) => a.from - b.from)) {
+    const prev = merged[merged.length - 1];
+    if (prev && range.from <= prev.to + 1) prev.to = Math.max(prev.to, range.to);
+    else merged.push(range);
+  }
+  return merged.length ? merged : null;
 }
 export const countPdfPages = (data: Uint8Array): number => (new TextDecoder('latin1').decode(data).match(/\/Type\s*\/Page(?![A-Za-z])/g) ?? []).length;
 
 /** Rysuje strony PDF w polu podglądu (do 30 pierwszych). */
-async function drawPages(data: Uint8Array, box: HTMLElement) {
+async function drawPages(data: Uint8Array, box: HTMLElement, active: () => boolean, onCount: (n: number) => void) {
   const pdfjs = await import('pdfjs-dist');
   pdfjs.GlobalWorkerOptions.workerSrc = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default;
-  const doc = await pdfjs.getDocument({ data: data.slice() }).promise;
-  const out: HTMLElement[] = [];
-  for (let i = 1; i <= Math.min(doc.numPages, 30); i++) {
-    const page = await doc.getPage(i); const view = page.getViewport({ scale: 1 });
-    const viewport = page.getViewport({ scale: 640 / Math.max(view.width, view.height) });
-    const c = document.createElement('canvas'); c.width = viewport.width; c.height = viewport.height;
-    await page.render({ canvasContext: c.getContext('2d')!, viewport }).promise;
-    out.push(c);
-  }
-  box.replaceChildren(...out);
-  if (doc.numPages > out.length) box.append(`…dalsze strony: ${doc.numPages - out.length}`);
-  await doc.destroy();
+  if (!active()) return;
+  const task = pdfjs.getDocument({ data: new Uint8Array(data) });
+  try {
+    const doc = await task.promise;
+    if (!active()) return;
+    onCount(doc.numPages);
+    const out: HTMLElement[] = [];
+    for (let i = 1; i <= Math.min(doc.numPages, 30); i++) {
+      if (!active()) return;
+      const page = await doc.getPage(i); const view = page.getViewport({ scale: 1 });
+      const viewport = page.getViewport({ scale: 640 / Math.max(view.width, view.height) });
+      const c = document.createElement('canvas'); c.width = viewport.width; c.height = viewport.height;
+      await page.render({ canvasContext: c.getContext('2d')!, viewport }).promise;
+      out.push(c);
+    }
+    if (!active()) return;
+    box.replaceChildren(...out);
+    if (doc.numPages > out.length) box.append(`…dalsze strony: ${doc.numPages - out.length}`);
+  } finally { await task.destroy(); }
 }
 
+let dialogId = 0;
+let dismiss: (() => void) | undefined;
 const KEY = 'obp.print.v1';
 async function printDialog(job: PrintJob) {
   const d = desktop()!;
   let saved: Partial<{ device: string; duplex: string; color: string }> = {};
   try { saved = JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { /* nic */ }
-  const { list, def, props } = await d.printers();
+  if (!saved || typeof saved !== 'object') saved = {};
+  const id = ++dialogId;
+  const invalidate = () => { ++dialogId; };
+  window.addEventListener('paker:leave', invalidate);
+  const { list, def, props } = await d.printers()
+    .catch(() => ({list: [], def: '', props: false}))
+    .finally(() => window.removeEventListener('paker:leave', invalidate));
+  if (id !== dialogId) return;
   const chosen = list.some((p) => p.name === saved.device) ? saved.device! : def;
-  document.querySelector('.printdlg')?.remove();
+  dismiss?.();
+  let done = setup(job, false);
   const bg = document.createElement('div'); bg.className = 'modal-bg printdlg';
   const opt = (v: string, l: string, sel?: string) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(l)}</option>`;
   bg.innerHTML = `<form class="modal pd"><h3>🖨 Drukuj</h3><div class="pd-main">
@@ -135,49 +161,82 @@ async function printDialog(job: PrintJob) {
   const btn = (x: string) => bg.querySelector<HTMLButtonElement>(`[data-x=${x}]`);
   const count = bg.querySelector<HTMLElement>('.pd-count')!, box = bg.querySelector<HTMLElement>('.pd-pages')!;
   let pages = 0;
-  let done = setup(job, false);
-  const close = () => { done(); bg.remove(); window.removeEventListener('paker:leave', close); };
+  let busy = false;
+  const close = () => { if (dismiss === close) dismiss = undefined; done(); bg.remove(); window.removeEventListener('paker:leave', close); };
+  dismiss = close;
   window.addEventListener('paker:leave', close);
   const say = (t: string) => { count.textContent = t; };
   let revision = 0;
   const preview = async () => {
     const request = ++revision;
+    const active = () => bg.isConnected && request === revision;
+    box.replaceChildren();
+    say('Przygotowuję podgląd…');
     try {
       await readyForPrint();
       if (!bg.isConnected || request !== revision) return;
       const data = await d.pdf({ printBackground: f('bgr').checked });
       if (!bg.isConnected || request !== revision) return;
       pages = countPdfPages(data); say(pages ? `Stron: ${pages}` : '');
-      await drawPages(data, box);
-    } catch { say('Nie udało się przygotować podglądu.'); }
+      await drawPages(data, box, active, n => { pages = n; say('Stron: ' + n); });
+    } catch { if (active()) say('Nie udało się przygotować podglądu.'); }
   };
   f('what').addEventListener('change', () => { f('range').hidden = f('what').value !== 'range'; });
   f('bgr').addEventListener('change', () => void preview());
   btn('cancel')!.addEventListener('click', close);
-  bg.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
-  btn('props')?.addEventListener('click', () => void d.printerProps(f('device').value));
-  btn('system')!.addEventListener('click', async () => { await d.print(null); close(); });
-  btn('pdf')!.addEventListener('click', async () => {
-    done = setup(job, true);
-    await readyForPrint();
-    const ok = await d.savePdf(`${job.name}.pdf`);
-    if (ok) close(); else done = setup(job, false);
+  bg.addEventListener('keydown', (e) => { if (!busy && e.key === 'Escape') close(); });
+  const run = async (action: () => Promise<void>, error: string) => {
+    if (busy) return;
+    busy = true;
+    ++revision;
+    const controls = Array.from(form.querySelectorAll<HTMLInputElement>('button,input,select'));
+    controls.forEach(el => el.disabled = true);
+    try {
+      await readyForPrint();
+      if (bg.isConnected) await action();
+    } catch { say(error); }
+    finally {
+      busy = false;
+      controls.forEach(el => el.disabled = false);
+    }
+  };
+  btn('props')?.addEventListener('click', async () => {
+    const device = f('device').value;
+    if (!device || !await d.printerProps(device).catch(() => false)) say('Nie można otworzyć właściwości drukarki.');
   });
+  btn('system')!.addEventListener('click', () => void run(async () => {
+    const result = await d.print(null);
+    if (result.ok) close();
+    else say(result.reason || 'Anulowano drukowanie.');
+  }, 'Nie udało się otworzyć okna drukowania.'));
+  btn('pdf')!.addEventListener('click', () => void run(async () => {
+    try {
+      done = setup(job, true);
+      await readyForPrint();
+      if (!bg.isConnected) return;
+      const name = /\.pdf$/i.test(job.name) ? job.name : job.name + '.pdf';
+      if (await d.savePdf(name, f('bgr').checked)) close();
+      else say('Anulowano zapis PDF.');
+    } finally { if (bg.isConnected) done = setup(job, false); }
+  }, 'Nie udało się zapisać pliku PDF.'));
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (busy) return;
     const device = f('device').value;
     if (!device) { say('Brak drukarki. Dodaj ją w ustawieniach systemu albo zapisz jako PDF.'); return; }
     const ranges = f('what').value === 'range' ? parseRanges(f('range').value, pages) : undefined;
     if (ranges === null) { say(`Błędny zakres stron${pages ? ` (dokument ma ${pages})` : ''}. Wpisz np. 1-3, 5.`); return; }
     try { localStorage.setItem(KEY, JSON.stringify({ device, duplex: f('duplex').value, color: f('color').value })); } catch { /* nic */ }
-    btn('print')!.disabled = true; say('Wysyłam do drukarki…');
-    const r = await d.print({
-      deviceName: device, copies: Math.min(99, Math.max(1, Number(f('copies').value) || 1)), collate: f('collate').checked,
-      color: f('color').value === 'color', duplexMode: f('duplex').value as PrintOptions['duplexMode'], pagesPerSheet: Number(f('pps').value),
-      printBackground: f('bgr').checked, pageRanges: ranges, landscape: job.landscape,
-      pageSize: { width: Math.round(job.paper.width * 1000), height: Math.round(job.paper.height * 1000) },
-    });
-    if (r.ok) close(); else { btn('print')!.disabled = false; say(`Nie udało się wydrukować${r.reason ? `: ${r.reason}` : '.'}`); }
+    await run(async () => {
+      say('Wysyłam do drukarki…');
+      const r = await d.print({
+        deviceName: device, copies: Math.min(99, Math.max(1, Number(f('copies').value) || 1)), collate: f('collate').checked,
+        color: f('color').value === 'color', duplexMode: f('duplex').value as PrintOptions['duplexMode'], pagesPerSheet: Number(f('pps').value),
+        printBackground: f('bgr').checked, pageRanges: ranges, landscape: job.landscape,
+        pageSize: { width: Math.round(job.paper.width * 1000), height: Math.round(job.paper.height * 1000) },
+      });
+      if (r.ok) close(); else { say(`Nie udało się wydrukować${r.reason ? `: ${r.reason}` : '.'}`); }
+    }, 'Nie udało się wysłać wydruku.');
   });
   f('device').focus();
   await preview();

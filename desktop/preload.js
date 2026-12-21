@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('paker', {
   initialFile: () => ipcRenderer.invoke('initial-file'),
-  savePdf: (name) => ipcRenderer.invoke('save-pdf', name),
+  savePdf: (name, background) => ipcRenderer.invoke('save-pdf', name, background),
   printers: () => ipcRenderer.invoke('printers'),
   printerProps: (name) => ipcRenderer.invoke('printer-props', name),
   print: (options) => ipcRenderer.invoke('print', options),
