@@ -277,11 +277,13 @@ function selectFieldRange(editor: Editor, h: Hit) {
 }
 
 /** Zaznacza następne pole za kursorem (po ostatnim wraca do pierwszego). Zwraca liczbę pól w dokumencie. */
-export function nextField(editor: Editor): number {
+export function nextField(editor: Editor, backwards = false): number {
   const hits = findFields(editor.state.doc);
   if (!hits.length) return 0;
   const pos = editor.state.selection.to;
-  const h = hits.find((x) => x.from >= pos) ?? hits[0];
+  const h = backwards
+    ? [...hits].reverse().find(x=>x.to<=editor.state.selection.from) ?? hits[hits.length-1]
+    : hits.find((x) => x.from >= pos) ?? hits[0];
   selectFieldRange(editor, h);
   return hits.length;
 }

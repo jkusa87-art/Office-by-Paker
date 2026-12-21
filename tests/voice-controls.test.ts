@@ -74,3 +74,69 @@ it('moves to both document edges', async () => {
   const html = await dictate('test','początek dokumentu','start','koniec dokumentu','finisz');
   expect(html).toContain('startTest finisz');
 });
+
+async function say(...words:string[]) {
+  simulate(words);
+  await toggleDictation(root,editor);
+}
+it('formats a single selected paragraph without touching its neighbors',async()=>{
+  await dictate('pierwszy','nowy akapit','drugi','zaznacz akapit','pogrub','interlinia półtora','zwiększ wcięcie','odstęp po akapicie 12 punktów');
+  const blocks=editor.getJSON().content!;
+  expect(blocks[0].content![0].marks).toBeUndefined();
+  expect(blocks[1].content![0].marks![0].type).toBe('bold');
+  expect(blocks[1].attrs).toMatchObject({lineHeight:'1.5',spaceAfter:12});
+  expect(blocks[1].attrs!.indentLeft).toBeGreaterThan(0);
+  await say('początek akapitu');
+  expect(editor.state.selection.$from.parentOffset).toBe(0);
+  await say('koniec akapitu');
+  expect(editor.state.selection.$from.parentOffset).toBe(5);
+});
+it('sets font and independently clears color and highlighting',async()=>{
+  await dictate('test','zaznacz wszystko','rozmiar czcionki czternaście','czcionka times new roman','kolor czerwony','zakreśl');
+  expect(editor.getHTML()).toContain('<mark');
+  await say('domyślny kolor tekstu','usuń zakreślenie');
+  expect(editor.getHTML()).not.toContain('<mark');
+  expect(editor.getHTML()).not.toContain('color:');
+  expect(editor.getHTML()).toContain('14pt');
+  expect(editor.getHTML()).toContain('Times New Roman');
+});
+it('dictates whitespace, time and a block quotation',async()=>{
+  await dictate('cytat blokowy','A','wstaw twardą spację','B','wstaw tabulator','wstaw godzinę');
+  expect(editor.getHTML()).toContain('blockquote');
+  expect(editor.getText()).toMatch(/A\u00a0B\t\d{1,2}:\d{2}/);
+});
+it('goes back to a merge placeholder and removes a link under cursor',async()=>{
+  editor=new Editor({extensions:createExtensions(),content:'<p><a href="https://example.org">Link</a> [wpisz: A] [wpisz: B]</p>'});
+  editor.commands.setTextSelection(2);
+  await say('usuń łącze','poprzednie pole');
+  expect(editor.getHTML()).not.toContain('href=');
+  const {from,to}=editor.state.selection;
+  expect(editor.state.doc.textBetween(from,to)).toBe('[wpisz: B]');
+});
+it('deletes a complete long word and respects paragraph boundaries',async()=>{
+  await dictate('a'.repeat(90),'usuń ostatnie słowo');
+  expect(editor.getText()).toBe('');
+  await say('test','nowy akapit','usuń ostatnie słowo');
+  expect(editor.state.doc.firstChild?.textContent).toBe('Test');
+});
+it('uses normal page breaks and does not split a table cell',async()=>{
+  await dictate('tekst','nowa strona','drugi');
+  expect(editor.getJSON().content!.map(n=>n.type)).toEqual(['paragraph','pageBreak','paragraph']);
+  await say('tabela 2 na 2','nowa strona','przełącz nagłówek tabeli','test','wstaw wiersz powyżej','wstaw kolumnę po lewej');
+  root.innerHTML=editor.getHTML();
+  expect(root.querySelectorAll('[data-page-break]')).toHaveLength(1);
+  const table=root.querySelector('table')!;
+  expect(table.rows).toHaveLength(3);
+  expect(table.querySelectorAll('th')).toHaveLength(0);
+  expect(table.rows[1].cells[1].textContent).toBe('Test');
+});
+it('merges and splits the selected table cells',async()=>{
+  await dictate('tabela 2 na 2');
+  const positions:number[]=[];
+  editor.state.doc.descendants((node,pos)=>{if(node.type.name==='tableCell')positions.push(pos);});
+  editor.commands.setCellSelection({anchorCell:positions[0],headCell:positions[1]});
+  await say('scal zaznaczone komórki');
+  expect(editor.getHTML()).toContain('colspan="2"');
+  await say('podziel komórkę');
+  expect(editor.getHTML()).not.toContain('colspan="2"');
+});
