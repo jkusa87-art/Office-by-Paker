@@ -71,3 +71,27 @@ test('validates column counts and invalid gaps on section import',async()=>{
     '<text:section text:style-name="S"><text:p>A</text:p></text:section>','');
   expect(html).toContain('data-gap="1.25"');
 });
+
+test('uses the inherited master of the opening heading rather than the first listed page',async()=>{
+  const {page}=await read('<style:style style:name="Lead" style:family="paragraph" style:parent-style-name="Base"/>',
+    '<text:h text:style-name="Lead">A</text:h>',pageStyles('','',
+    '<style:style style:name="Base" style:family="paragraph" style:master-page-name="Wide"/>')+
+    '<style:master-page style:name="Wide" style:page-layout-name="layout"><style:header><text:p>Active</text:p></style:header></style:master-page>');
+  expect(page?.header).toBe('Active');
+});
+test('keeps comments out of printed header text', async()=>{
+  const {page}=await read('','<text:p>A</text:p>',pageStyles('',
+    '<style:header><text:p>A<office:annotation><text:p>Internal</text:p></office:annotation>B</text:p></style:header>'));
+  expect(page?.header).toBe('AB');
+});
+test('uses paragraph alignment for page numbers without a tab',async()=>{
+  const {page}=await read('','<text:p>A</text:p>',pageStyles('',
+    '<style:footer><text:p text:style-name="Right"><text:page-number>3</text:page-number></text:p></style:footer>',
+    '<style:style style:name="Right" style:family="paragraph"><style:paragraph-properties fo:text-align="end"/></style:style>'));
+  expect(page?.num).toBe('footer-right');
+});
+test('ignores unrelated tabs and removes separators split across spans',async()=>{
+  const {page}=await read('','<text:p>A</text:p>',pageStyles('',
+    '<style:footer><text:p>A<text:tab/>B</text:p><text:p><text:span>Tom 2 · </text:span><text:span><text:page-number>3</text:page-number></text:span></text:p></style:footer>'));
+  expect(page).toMatchObject({footer:'A B Tom 2',num:'footer-center'});
+});

@@ -92,6 +92,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
 
   const styles = new Map<string, StyleDef>();
   const textStyles = new Map<string, StyleDef>();
+  const masterNames = new Map<string,string>();
   const sectionStyles = new Map<string, Element>();
   const columnStyles = new Map<string, number>();
   const cellStyles = new Map<string, { bg?: string; bd?: boolean }>();
@@ -140,6 +141,8 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       const align = pp?.getAttributeNS(NS_FO, 'text-align') ?? undefined;
       const family = st.getAttributeNS(NS_STYLE, 'family') ?? '';
       if (family && family !== 'paragraph' && family !== 'text') continue;
+      const master = st.getAttributeNS(NS_STYLE, 'master-page-name');
+      if (family !== 'text' && master) masterNames.set(name, master);
       const target = family === 'text' ? textStyles : styles;
       const pageBreak = (side: string) => {
         const value = pp?.getAttributeNS(NS_FO, side);
@@ -519,7 +522,17 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   try {
     if (shared) {
       const sd = shared;
-      const mp = sd.getElementsByTagNameNS(NS_STYLE, 'master-page')[0];
+      const masters = Array.from(sd.getElementsByTagNameNS(NS_STYLE, 'master-page'));
+      const opening = kids(body).find(el => is(el, NS_TEXT, 'p') || is(el, NS_TEXT, 'h') || is(el, NS_TABLE, 'table'));
+      let name = opening?.getAttributeNS(NS_TEXT, 'style-name');
+      const visited = new Set<string>();
+      while (name && !masterNames.has(name) && !visited.has(name)) {
+        visited.add(name);
+        name = styles.get(name)?.parent;
+      }
+      const active = name && masterNames.get(name);
+      const mp = masters.find(m => active && m.getAttributeNS(NS_STYLE, 'name') === active) ??
+        masters.find(m => m.getAttributeNS(NS_STYLE, 'name') === 'Standard') ?? masters[0];
       const lname = mp?.getAttributeNS(NS_STYLE, 'page-layout-name');
       const pl = Array.from(sd.getElementsByTagNameNS(NS_STYLE, 'page-layout')).find((l) => l.getAttributeNS(NS_STYLE, 'name') === lname);
       const pp = pl && Array.from(pl.children).find((c) => c.localName === 'page-layout-properties');
@@ -546,12 +559,29 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           if (!el) return { text: '', num: false, right: false };
           const plain = el.cloneNode(true) as Element;
           for (const sh of Array.from(plain.getElementsByTagName('*')).filter((e) => e.localName === 'custom-shape')) sh.remove();
+          for (const comment of Array.from(plain.getElementsByTagNameNS('urn:oasis:names:tc:opendocument:xmlns:office:1.0', 'annotation'))) comment.remove();
           const fields = Array.from(plain.getElementsByTagNameNS(NS_TEXT, 'page-number'));
           const num = fields.length > 0;
-          const right = plain.getElementsByTagNameNS(NS_TEXT, 'tab').length > 0;
+          let right = false;
           for (const field of fields) {
-            const prev = field.previousSibling;
-            if (prev?.nodeType === 3) prev.textContent = (prev.textContent ?? '').replace(/\s*·\s*$/, '');
+            let paragraph = field.parentElement;
+            while (paragraph && paragraph !== plain && !is(paragraph, NS_TEXT, 'p')) paragraph = paragraph.parentElement;
+            if (paragraph && paragraph !== plain) {
+              const align = resolveAlign(paragraph.getAttributeNS(NS_TEXT, 'style-name'));
+              if (align === 'right') right = true;
+              // Walk back over formatting spans, stopping at the first visible content.
+              const walker = plain.ownerDocument.createTreeWalker(paragraph, 5);
+              walker.currentNode = field;
+              for (let prev = walker.previousNode(); prev; prev = walker.previousNode()) {
+                if (prev.nodeType === 3 && prev.textContent?.trim()) {
+                  prev.textContent = prev.textContent.replace(/\s*·\s*$/, '');
+                  break;
+                }
+                if (prev.nodeType !== 1) continue;
+                if (is(prev as Element, NS_TEXT, 'tab')) { right = true; break; }
+                if (is(prev as Element, NS_TEXT, 'line-break')) break;
+              }
+            }
             field.remove();
           }
           for (const tag of ['tab', 'line-break', 's']) {
