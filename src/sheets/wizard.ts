@@ -4,7 +4,7 @@ import { MAX_ROWS, MAX_COLS, parseInput } from './model';
 import { esc } from '../io/util';
 import { toast } from '../ui';
 import { ask, loadAiSettings } from '../ai/core';
-import { speak, speechInSupported, pickBest, norm, spokenCount } from '../speech';
+import { speak, speechInSupported, pickBest, norm } from '../speech';
 import { guidedVoice } from '../guidedVoice';
 
 export type Kind = 'text' | 'num' | 'money' | 'date' | 'time' | 'percent';
@@ -154,7 +154,7 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
       return;
     }
     const el = g<HTMLInputElement & HTMLTextAreaElement>(id);
-    el.value = id === 't-rows' ? String(spokenCount(said) ?? el.value) : (el.value && el.tagName === 'TEXTAREA' ? el.value + ' ' : '') + said;
+    el.value = (el.value && el.tagName === 'TEXTAREA' ? el.value + ' ' : '') + said;
   }
   for (const id of ['t-pre', 't-title', 't-desc', 't-cols', 't-rows', 't-sum']) {
     const el = g(id); const w = el.parentElement!;

@@ -266,13 +266,21 @@ const ordinalUnits = 'zero pierwszy drugi trzeci czwarty piaty szosty siodmy osm
 const ordinalTens = 'dwudziesty trzydziesty czterdziesty piecdziesiaty szescdziesiaty siedemdziesiaty osiemdziesiaty dziewiecdziesiaty'.split(' ');
 
 export function spokenCount(text: string): number | null {
-  const words = norm(text).split(' ').filter(w => w !== 'wierszy' && w !== 'wiersze' && w !== 'wiersz');
-  const start = words.findIndex(w => /^\d+$/.test(w) || cardinalUnits.includes(w) || cardinalTens.includes(w));
-  if (start < 0) return null;
-  const first = words[start];
-  if (/^\d+$/.test(first)) return Number(first);
-  if (first === 'zero') return 0;
-  return spokenNumber(words.slice(start,start+2)) ?? spokenNumber([first]);
+  if (/[-\u2212\u2013\u2014]|\d\s*[.,]\s*\d/.test(text)) return null;
+  const words = norm(text).replace(/\b(jedna|jedno)\b/g, 'jeden').replace(/\bdwie\b/g, 'dwa')
+    .split(' ').filter(w => !/^(prosze|przygotuj|chce|poprosze|dodaj|utworz|zrob|niech|bedzie|pustych|puste|pusty|wierszy|wiersze|wiersz|slajdow|slajdy|slajd|z|trescia)$/.test(w));
+  if (words.length === 1 && /^\d+$/.test(words[0])) {
+    const n = Number(words[0]);
+    return Number.isSafeInteger(n) ? n : null;
+  }
+  if (words.length === 1 && words[0] === 'zero') return 0;
+  const hundreds = ['sto','dwiescie','trzysta','czterysta','piecset','szescset','siedemset','osiemset','dziewiecset'];
+  const base = (hundreds.indexOf(words[0]) + 1) * 100;
+  if (base) words.shift();
+  if (!words.length) return base || null;
+  if (!cardinalUnits.includes(words[0]) && !cardinalTens.includes(words[0])) return null;
+  const tail = spokenNumber(words);
+  return tail === null ? null : base + tail;
 }
 
 function spokenNumber(words: string[]): number | null {

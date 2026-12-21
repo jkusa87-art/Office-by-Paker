@@ -112,3 +112,54 @@ it('does not enter voice navigation as a slide topic',async()=>{
   mic.click(); await vi.waitFor(()=>expect(mic.textContent).toBe('🎤'));
   expect(topic.value).toBe('Dane');
 });
+it('returns to the previous question without mixing fields',async()=>{
+  const {say,apply}=setup();
+  await say('Sport dalej','błąd','wstecz','Historia dalej','trzy dalej','dalej','dalej','dalej');
+  expect(apply.mock.calls[0][0].title).toBe('Historia');
+  expect(apply.mock.calls[0][0].slides).toHaveLength(3);
+});
+it('repeats a question without adding the command to the topic',async()=>{
+  const {say,apply}=setup();
+  await say('Historia','powtórz','Polski dalej','dalej','dalej','dalej','dalej');
+  expect(apply.mock.calls[0][0].title).toBe('Historia Polski');
+});
+it('retries missing custom columns without a manual restart',async()=>{
+  const {say,apply}=setup(true);
+  await say('własna dalej','dalej','Kod dalej','3 dalej','dalej');
+  expect(apply.mock.calls[0]?.[0].cols[0].name).toBe('Kod');
+});
+it('understands hundreds in row counts',async()=>{
+  const {say,apply}=setup(true);
+  await say('własna dalej','Kod dalej','dwieście trzydzieści pięć wierszy dalej','dalej');
+  expect(apply.mock.calls[0][0].emptyRows).toBe(235);
+});
+it.each(['-3','pięć i pół','12,5','501','dwa lub trzy','minus siedem','dużo'])('retries invalid row count %s',async bad=>{
+  const {say,apply}=setup(true);
+  await say('własna dalej','Kod dalej',bad+' dalej','zero dalej','Dane dalej');
+  expect(apply.mock.calls[0][0].emptyRows).toBe(0);
+});
+it('does not silently clamp slide counts and resumes after pause',async()=>{
+  const {say,apply}=setup();
+  await say('Sport dalej','dwadzieścia jeden dalej','stop');
+  await say('pięć dalej','dalej','dalej','dalej');
+  expect(apply.mock.calls[0][0].slides).toHaveLength(5);
+});
+it('protects the previous number from invalid direct dictation',async()=>{
+  const {words}=setup();
+  const field=document.querySelector<HTMLInputElement>('#p-n')!;
+  field.value='7'; words.push('zero');
+  const mic=field.parentElement!.querySelector('button')!;
+  mic.click(); await vi.waitFor(()=>expect(mic.textContent).toBe('🎤'));
+  expect(field.value).toBe('7');
+});
+it('replaces only the last dictated details on going back',async()=>{
+  const {say,apply}=setup();
+  document.querySelector<HTMLTextAreaElement>('#p-det')!.value='Wstęp';
+  await say('Sport dalej','trzy dalej','dalej','Stary punkt dalej','wstecz','Nowy punkt dalej','nie dalej');
+  expect(apply.mock.calls[0][0].slides.map((s:any)=>s.title)).toEqual(['Wstęp','Nowy punkt','Slajd 3']);
+});
+it('keeps the slide count when the speaker does not know',async()=>{
+  const {say,apply}=setup();
+  await say('Sport dalej','nie wiem dalej','formalny dalej','dalej','nie dalej');
+  expect(apply.mock.calls[0]?.[0].slides).toHaveLength(6);
+});

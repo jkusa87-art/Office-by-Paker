@@ -1,4 +1,4 @@
-import { isWizardCommand, askUntilNext, listen, NEXT_INTRO, norm, speak, speechInSupported, splitNext, stopListening, stopSpeaking } from './speech';
+import { spokenCount, isWizardCommand, askUntilNext, listen, NEXT_INTRO, norm, speak, speechInSupported, splitNext, stopListening, stopSpeaking } from './speech';
 import { toast } from './ui';
 
 type Question = {
@@ -16,6 +16,7 @@ export function guidedVoice(root: HTMLElement, bg: HTMLElement, questions: Quest
   let session = 0, index = 0, active = false;
   let mic: HTMLButtonElement | null = null;
   let draft: string[] = [];
+  const appended = new Map<string,{before:string; after:string}>();
   function stop() {
     session++;
     if (mic || active) stopListening();
@@ -26,9 +27,19 @@ export function guidedVoice(root: HTMLElement, bg: HTMLElement, questions: Quest
     button.textContent = '🎙 Kreator głosowy';
   }
   function edited(id: string) {
+    appended.delete(id);
     if (questions[index]?.id === id) draft = [];
   }
   bg.addEventListener('input', e => { stop(); edited((e.target as HTMLElement).id); });
+  function checkedAnswer(id: string, text: string): string | null {
+    const field = bg.querySelector<HTMLInputElement>('#' + id);
+    if (!text || field?.type !== 'number') return text;
+    if (/^(nic|nie wiem)$/.test(norm(text))) return '';
+    const count = spokenCount(text);
+    if (count !== null && count >= Number(field.min) && count <= Number(field.max)) return String(count);
+    toast(root, 'Podaj liczbę całkowitą od ' + field.min + ' do ' + field.max + '.');
+    return null;
+  }
   async function single(id: string, b: HTMLButtonElement) {
     const cancel = mic === b;
     stop();
@@ -42,7 +53,9 @@ export function guidedVoice(root: HTMLElement, bg: HTMLElement, questions: Quest
       if (!said) { toast(root, uncertain ? 'Powtórz odpowiedź.' : 'Nic nie usłyszałem.'); return; }
       const text = splitNext(said).text;
       if (!text || isWizardCommand(text)) return;
-      fill(id,text);
+      const value = checkedAnswer(id,text);
+      if (!value) return;
+      fill(id,value);
       edited(id);
     } catch (e) { if (token === session) toast(root,(e as Error).message); }
     finally { if (token === session) stop(); }
@@ -65,23 +78,36 @@ export function guidedVoice(root: HTMLElement, bg: HTMLElement, questions: Quest
           onSilence:()=>{ command = 'zatrzymaj'; },
           interrupt:said=>{
             const n = norm(splitNext(said,q.words).text);
-            if (!/^(stop|zatrzymaj|anuluj|cofnij fragment|wyczysc odpowiedz|powtorz pytanie|pomin)$/.test(n)) return false;
+            if (!/^(stop|zatrzymaj|anuluj|cofnij fragment|wyczysc odpowiedz|powtorz( pytanie)?|wstecz|pomin)$/.test(n)) return false;
             command = n;
             return true;
           }
         });
         if (!alive()) return;
         if (command === 'stop' || command === 'zatrzymaj') return;
-        if (command === 'anuluj') { index = 0; draft = []; return; }
+        if (command === 'anuluj') { appended.clear(); index = 0; draft = []; return; }
         if (command === 'cofnij fragment') { draft.pop(); continue; }
         if (command === 'wyczysc odpowiedz') { draft = []; continue; }
-        if (command === 'powtorz pytanie') continue;
+        if (command === 'powtorz pytanie' || command === 'powtorz') continue;
+        if (command === 'wstecz') {
+          if (index > 0) { index--; draft = []; }
+          continue;
+        }
         draft = [];
-        if (q.accept(parts.join(q.separator ?? ' ')) === false) return;
+        const answer = checkedAnswer(q.id, parts.join(q.separator ?? ' '));
+        if (answer === null) continue;
+        // Correct a dictated addition without clearing earlier manual text.
+        const area = bg.querySelector<HTMLTextAreaElement>('textarea#' + q.id);
+        const previous = appended.get(q.id);
+        if (answer && area && previous && area.value === previous.after) area.value = previous.before;
+        const before = area?.value ?? '';
+        if (q.accept(answer) === false) continue;
+        if (area && answer) appended.set(q.id, {before, after:area.value});
         index++;
       }
       if (!alive()) return;
       index = 0;
+      appended.clear();
       await finish(alive);
     } catch (e) { if (alive()) toast(root,(e as Error).message); }
     finally { if (token === session) stop(); }

@@ -4,7 +4,6 @@ import { toast } from '../ui';
 import { ask, loadAiSettings } from '../ai/core';
 import { speak, speechInSupported, pickBest, norm } from '../speech';
 import { guidedVoice } from '../guidedVoice';
-import { toNum } from '../voicecmd';
 
 export interface SlideSpec { title: string; bullets: string[]; notes?: string }
 export interface DeckSpec { title: string; subtitle: string; slides: SlideSpec[]; themeId: string }
@@ -62,7 +61,7 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
 
   function fillSpoken(id: string, said: string) {
     if (id === 'p-tone') { const n = norm(said); g<HTMLSelectElement>('p-tone').selectedIndex = /edukac|szkol|ucz/.test(n) ? 1 : /lu[zs]n|przyjazn|nieformal/.test(n) ? 2 : /formaln|urzed|oficjal/.test(n) ? 3 : 0; return; }
-    if (id === 'p-n') { const k = (/\d+/.exec(said)?.[0]) ?? String(toNum(norm(said).split(' ').find((w) => toNum(w) !== null) ?? '') ?? ''); if (k) g<HTMLInputElement>('p-n').value = k; return; }
+    if (id === 'p-n') { g<HTMLInputElement>('p-n').value = said; return; }
     if (id === 'p-theme') { const t = pickBest(said, themes.map((x) => ({ value: x.id, keys: x.name }))); if (t) g<HTMLSelectElement>('p-theme').value = t; return; }
     if (id === 'p-notes') { g<HTMLSelectElement>('p-notes').value = /\b(nie|bez)\b/.test(norm(said)) ? 'n' : 'y'; return; }
     const el = g<HTMLInputElement & HTMLTextAreaElement>(id); const t = said.trim().replace(/[.!?]$/, '');
