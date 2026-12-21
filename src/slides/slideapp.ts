@@ -274,12 +274,23 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const selEls = () => slide().els.filter((e) => selIds().includes(e.id));
   let editing: string | null = null;
   let scale = 1;
-  let clip: El | null = null;
-  const undo: string[] = [];
-  const redo: string[] = [];
+  type Snapshot = { json: string; media: Deck['media'] };
+  let clip: { els: El[]; media: Deck['media'] } | null = null;
+  const undo: Snapshot[] = [];
+  const redo: Snapshot[] = [];
   let masterMode = false;
   const collapsed = new Set<string>();
-  const snap = () => JSON.stringify({ slides: deck.slides, master: deck.master, cur });
+  function mediaOf(elements: El[]) {
+    const media: Deck['media'] = {};
+    for (const e of elements) if (e.img && deck.media[e.img]) media[e.img] = deck.media[e.img];
+    return media;
+  }
+  // History shares immutable image strings instead of serializing them per edit.
+  const usedMedia = () => mediaOf(deck.slides.flatMap(sl => sl.els).concat(deck.master?.els ?? []));
+  const snap = (): Snapshot => ({
+    json: JSON.stringify({ slides: deck.slides, master: deck.master, cur, masterMode }),
+    media: usedMedia()
+  });
 
   const slide = () => (masterMode ? (deck.master ??= { els: [] }) : deck.slides[cur]);
   let syncMetaFn: () => void = () => {};
@@ -312,16 +323,19 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   stage.addEventListener('input', () => { if (editing) drafts.schedule(); });
   const draftSave = () => { drafts.schedule(); drafts.flush(); };
   /** Zatwierdza zmianę do historii; wywołuj po każdej zmianie modelu. */
-  function commit(before: string) {
-    if (before === snap()) return;
+  function commit(before: Snapshot) {
+    const after = snap();
+    if (before.json === after.json) return;
+    deck.media = after.media;
     undo.push(before); if (undo.length > 100) undo.shift();
     redo.length = 0;
     drafts.schedule();
   }
   const act = (fn: () => void) => { finishEdit(); const b = snap(); fn(); commit(b); render(); };
 
-  function restore(s: string) {
-    const o = JSON.parse(s); deck.slides = o.slides; deck.master = o.master; cur = Math.min(o.cur, deck.slides.length - 1); sel = null; multi.clear(); editing = null; render();
+  function restore(s: Snapshot) {
+    deck.media = { ...s.media };
+    const o = JSON.parse(s.json); masterMode = o.masterMode; deck.slides = o.slides; deck.master = o.master; cur = Math.min(o.cur, deck.slides.length - 1); sel = null; multi.clear(); editing = null; render();
     drafts.schedule();
   }
   function doUndo() { finishEdit(); const p = undo.pop(); if (p === undefined) return; redo.push(snap()); restore(p); }
@@ -542,16 +556,22 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   tool('sl-up', () => { if (cur > 0) act(() => { deck.slides[cur].section = deck.slides[cur - 1].section; [deck.slides[cur - 1], deck.slides[cur]] = [deck.slides[cur], deck.slides[cur - 1]]; cur--; }); });
   tool('sl-down', () => { if (cur < deck.slides.length - 1) act(() => { deck.slides[cur].section = deck.slides[cur + 1].section; [deck.slides[cur + 1], deck.slides[cur]] = [deck.slides[cur], deck.slides[cur + 1]]; cur++; }); });
 
-  function addEl(type: ElType, extra: Partial<El> = {}): El {
+  function addEl(type: ElType, extra: Partial<El> = {}, media?: string): El {
     const base: El = type === 'text'
       ? { id: newId(), type, x: 300, y: 220, w: 360, h: 80, paras: [{ runs: [{ t: 'Nowy tekst', size: 28 }] }] }
       : { id: newId(), type, x: 340, y: 195, w: 280, h: 150, fill: ACCENT, anchor: 'middle', paras: [{ runs: [{ t: '', size: 24, color: '#ffffff' }], align: 'center' }] };
     const e = { ...base, ...extra };
-    act(() => { slide().els.push(e); sel = e.id; });
+    act(() => {
+      if (media && e.img) deck.media[e.img] = media;
+      slide().els.push(e);
+      sel = e.id;
+      multi.clear();
+    });
     return e;
   }
   const CH_TYPES: [string, NonNullable<El['ch']>['type']][] = [['Kolumnowy', 'column'], ['Liniowy', 'line'], ['Kołowy', 'pie'], ['Słupkowy (poziomy)', 'bar'], ['Warstwowy', 'area'], ['Punktowy (XY)', 'scatter']];
   async function editChart(el?: El) {
+    const source = slide();
     const cur = el?.ch ?? { type: 'column' as const, title: 'Wykres', cats: ['Q1', 'Q2', 'Q3', 'Q4'], series: [{ name: 'Sprzedaż', vals: [12, 19, 8, 15] }, { name: 'Koszty', vals: [7, 11, 6, 9] }] };
     const r = await dialog(root, 'Wykres', [
       { label: 'Typ', value: CH_TYPES.find((t) => t[1] === cur.type)![0], options: CH_TYPES.map((t) => t[0]) },
@@ -561,11 +581,16 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (!r) return;
     const ch = { type: CH_TYPES.find((t) => t[0] === r[0])![1], title: r[1], ...parseChartData(r[2]) };
     const target: El = el ?? { id: newId(), type: 'chart', x: Math.round((deck.w - 640) / 2), y: 120, w: 640, h: 360, ch };
-    target.ch = ch;
-    const probe = { ...target } as El;
-    const png = await rasterizeChart(probe);
-    if (png) { const mid = target.img ?? 'm' + newId(); deck.media[mid] = png; target.img = mid; }
-    act(() => { if (!el) { slide().els.push(target); } sel = target.id; });
+    const png = await rasterizeChart({ ...target, ch });
+    if (disposed || source !== slide() || (el && !source.els.includes(el))) return;
+    act(() => {
+      target.ch = ch;
+      if (png) { target.img = 'm' + newId(); deck.media[target.img] = png; }
+      else delete target.img;
+      if (!el) source.els.push(target);
+      sel = target.id;
+      multi.clear();
+    });
   }
   tool('add-chart', () => void editChart());
   tool('add-table', async () => {
@@ -613,8 +638,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       const k = Math.min(1, Math.min(560,deck.w) / naturalWidth, Math.min(400,deck.h) / naturalHeight);
       const w = Math.max(1, Math.round(naturalWidth * k)), h = Math.max(1, Math.round(naturalHeight * k));
       const id = 'm' + newId();
-      deck.media[id] = uri;
-      addEl('image', { x: Math.round((deck.w - w) / 2), y: Math.round((deck.h - h) / 2), w, h, img: id, fill: undefined, paras: undefined });
+      addEl('image', { x: Math.round((deck.w - w) / 2), y: Math.round((deck.h - h) / 2), w, h, img: id, fill: undefined, paras: undefined }, uri);
     } catch {
       if (current()) toast(root, 'Nie udało się odczytać obrazu. Wybierz inny plik.');
     }
@@ -622,11 +646,45 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   $<HTMLInputElement>('imginput').addEventListener('change', async (ev) => { const f = (ev.target as HTMLInputElement).files?.[0]; if (f) await addImage(f); (ev.target as HTMLInputElement).value = ''; });
 
   const delEl = () => { if (sel && !editing) act(() => { const ids = selIds(); slide().els = slide().els.filter((e) => !ids.includes(e.id)); sel = null; multi.clear(); }); };
-  const dupEl = () => { if (selEl() && !editing) act(() => {
-    const gmap = new Map<string, string>(); const ids: string[] = [];
-    for (const e of selEls()) { const c = clone(e); c.id = newId(); c.x += 20; c.y += 20; if (c.grp) { if (!gmap.has(c.grp)) gmap.set(c.grp, 'g' + newId()); c.grp = gmap.get(c.grp); } slide().els.push(c); ids.push(c.id); }
-    sel = ids[ids.length - 1]; multi = new Set(ids.length > 1 ? ids : []);
-  }); };
+  function copySelection(cut = false) {
+    const els = selEls();
+    if (!els.length || editing) return false;
+    clip = { els: clone(els), media: mediaOf(els) };
+    if (cut) delEl();
+    return true;
+  }
+  function duplicate(els: El[], media: Deck['media']) {
+    const copies = clone(els);
+    const groups = new Map<string,string>(), images = new Map<string,string>();
+    act(() => {
+      for (const c of copies) {
+        c.id = newId(); c.x += 20; c.y += 20;
+        if (c.grp) {
+          if (!groups.has(c.grp)) groups.set(c.grp,'g' + newId());
+          c.grp = groups.get(c.grp);
+        }
+        if (c.img && media[c.img]) {
+          const old = c.img;
+          if (!images.has(old)) images.set(old, deck.media[old] && deck.media[old] !== media[old] ? 'm' + newId() : old);
+          c.img = images.get(old)!;
+          deck.media[c.img] = media[old];
+        }
+        slide().els.push(c);
+      }
+      sel = copies[copies.length - 1].id;
+      multi = new Set(copies.map(c => c.id));
+    });
+    return copies;
+  }
+  const paste = () => {
+    if (!clip) return;
+    const els = duplicate(clip.els,clip.media);
+    clip = { els: clone(els), media: mediaOf(els) };
+  };
+  const dupEl = () => {
+    const els = selEls();
+    if (els.length && !editing) duplicate(els,deck.media);
+  };
   tool('el-del', delEl); tool('el-dup', dupEl);
   tool('front', () => { const l = selEls(); if (l.length) act(() => { const a = slide().els; slide().els = [...a.filter((x) => !l.includes(x)), ...l]; }); });
   tool('back', () => { const l = selEls(); if (l.length) act(() => { const a = slide().els; slide().els = [...l, ...a.filter((x) => !l.includes(x))]; }); });
@@ -648,7 +706,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     act(() => { let pos = sorted[0][k]; for (const e of sorted) { e[k] = Math.round(pos); pos += e[sz] + gap; } });
   };
   const groupEls = () => { const l = selEls(); if (l.length < 2) { toast(root, 'Zaznacz co najmniej 2 obiekty (Shift+klik)'); return; } const g = 'g' + newId(); act(() => { l.forEach((e) => { e.grp = g; }); }); multi = new Set(l.map((e) => e.id)); drawHandles(); };
-  const ungroupEls = () => { const l = selEls(); if (!l.some((e) => e.grp)) return; act(() => { l.forEach((e) => { delete e.grp; }); multi.clear(); }); };
+  const ungroupEls = () => { const l = selEls(); if (!l.some((e) => e.grp)) return; act(() => { l.forEach((e) => { delete e.grp; }); }); };
   for (const [id, m] of [['al-l', 'l'], ['al-c', 'c'], ['al-r', 'r'], ['al-t', 't'], ['al-m', 'm'], ['al-b', 'b']] as const) tool(id, () => alignEls(m));
   tool('dist-h', () => distribute('h')); tool('dist-v', () => distribute('v')); tool('grp', groupEls); tool('ungrp', ungroupEls);
   tool('undo', doUndo); tool('redo', doRedo);
@@ -666,7 +724,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (!e) return;
     if (!hnd && ev.shiftKey) {
       if (!multi.size && sel) multi.add(sel);
-      if (multi.has(e.id)) multi.delete(e.id); else multi.add(e.id);
+      const members = e.grp ? slide().els.filter(x => x.grp === e.grp) : [e];
+      const remove = members.every(x => multi.has(x.id));
+      for (const member of members) {
+        if (remove) multi.delete(member.id);
+        else multi.add(member.id);
+      }
       sel = multi.size ? [...multi][multi.size - 1] : null; drawHandles(); syncTools(); ev.preventDefault(); return;
     }
     if (!hnd && !(multi.size > 1 && multi.has(e.id))) {
@@ -745,8 +808,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     else if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); doRedo(); }
     else if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); multi = new Set(slide().els.map((x) => x.id)); sel = [...multi][0] ?? null; renderStage(); }
     else if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); dupEl(); }
-    else if (mod && e.key.toLowerCase() === 'c') { const s = selEl(); if (s) clip = clone(s); }
-    else if (mod && e.key.toLowerCase() === 'v') { if (clip) { const c = clone(clip); c.id = newId(); c.x += 20; c.y += 20; act(() => { slide().els.push(c); sel = c.id; }); clip = clone(c); } }
+    else if (mod && !e.altKey && ['c','x'].includes(e.key.toLowerCase())) {
+      if (copySelection(e.key.toLowerCase() === 'x')) e.preventDefault();
+    }
+    else if (mod && !e.altKey && e.key.toLowerCase() === 'v' && clip) { e.preventDefault(); paste(); }
     else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); delEl(); }
     else if (e.key === 'Enter' && sel) { e.preventDefault(); startEdit(sel); }
     else if (mod && e.key.toLowerCase() === 'm') { e.preventDefault(); newSlide('content')(); }
@@ -766,6 +831,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const f = Array.from(e.clipboardData?.files ?? []).find((x) => x.type.startsWith('image/'));
     if (f) { e.preventDefault(); await addImage(f); }
   };
+  // A native copy in a text field replaces the internal object selection.
+  const nativeCopy = () => { clip = null; };
+  document.addEventListener('copy', nativeCopy);
+  document.addEventListener('cut', nativeCopy);
   document.addEventListener('paste', onPaste);
   const onResize = () => { if (root.isConnected) { fit(); drawHandles(); } };
   window.addEventListener('resize', onResize);
@@ -807,11 +876,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const newSection = () => void askSectionName('Nowa sekcja').then((n) => { if (n) act(() => { addSection(deck, cur, n); }); });
   const curSection = () => (masterMode ? undefined : deck.slides[cur].section);
   const inMaster = { disabled: () => masterMode };
-  let notesBefore = '';
+  let notesBefore: Snapshot | undefined;
   function commitNotes() {
     if (!notesBefore) return;
     commit(notesBefore);
-    notesBefore = '';
+    notesBefore = undefined;
   }
   notesEl.addEventListener('focus', finishEdit);
   notesEl.addEventListener('input', () => {
@@ -1017,10 +1086,19 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (editing && target.closest('.editing')) return; // zwykłe menu przeglądarki przy edycji tekstu
     ev.preventDefault();
     const hit = target.closest<HTMLElement>('.sel-el');
-    if (hit && !selIds().includes(hit.dataset.id!)) { sel = hit.dataset.id!; multi.clear(); drawHandles(); syncTools(); }
+    if (hit && !selIds().includes(hit.dataset.id!)) {
+      sel = hit.dataset.id!;
+      const group = selEl()?.grp;
+      multi = new Set(group ? slide().els.filter(el => el.grp === group).map(el => el.id) : []);
+      drawHandles(); syncTools();
+    }
     const e = hit ? selEl() : null;
-    const paste = () => { if (clip) { const c = clone(clip); c.id = newId(); c.x += 20; c.y += 20; act(() => { slide().els.push(c); sel = c.id; }); clip = clone(c); } };
-    const move = (d: -1 | 1) => act(() => { const a = slide().els; const l = selEls(); const idx = a.indexOf(l[d < 0 ? 0 : l.length - 1]); const to = idx + d; if (to < 0 || to >= a.length) return; const x = a.splice(idx, 1)[0]; a.splice(to, 0, x); });
+    const move = (d: -1 | 1) => act(() => {
+      const a = slide().els, ids = new Set(selIds());
+      for (let i = d > 0 ? a.length - 2 : 1; i >= 0 && i < a.length; i -= d) {
+        if (ids.has(a[i].id) && !ids.has(a[i+d].id)) [a[i],a[i+d]] = [a[i+d],a[i]];
+      }
+    });
     if (!e) {
       return showCtxMenu(ev.clientX, ev.clientY, [
         ['Wklej', paste], '-',
@@ -1030,7 +1108,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       ]);
     }
     const items: CtxEntry[] = [
-      ['Wytnij', () => { clip = clone(e); delEl(); }], ['Kopiuj', () => { clip = clone(e); }], ['Wklej', paste], ['Duplikuj', () => $('el-dup').click()], '-',
+      ['Wytnij', () => copySelection(true)], ['Kopiuj', () => copySelection()], ['Wklej', paste], ['Duplikuj', () => $('el-dup').click()], '-',
     ];
     if (e.type === 'text' || e.type === 'rect' || e.type === 'roundRect' || e.type === 'ellipse' || e.type === 'triangle' || e.type === 'diamond') items.push(['Pogrubienie', () => $('bold').click()], ['Pochylenie', () => $('italic').click()], ['Podkreślenie', () => $('underline').click()], '-');
     items.push(
@@ -1224,6 +1302,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   window.addEventListener('paker:leave', () => {
     disposed = true;
     drafts.cancel();
+    document.removeEventListener('copy', nativeCopy);
+    document.removeEventListener('cut', nativeCopy);
     document.removeEventListener('paste', onPaste);
     window.removeEventListener('resize', onResize);
     document.removeEventListener('keydown', onKey);
