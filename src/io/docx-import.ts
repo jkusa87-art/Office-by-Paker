@@ -15,7 +15,9 @@ function noteText(root: Element): string {
         switch (node.localName) {
           case 't': return node.textContent ?? '';
           case 'br': case 'cr': return '\n';
-          case 'tab': return '\t';
+          case 'ptab': case 'tab': return '\t';
+          case 'noBreakHyphen': return '\u2011';
+          case 'softHyphen': return '\u00ad';
           default: return '';
         }
       }).join('')).join('')).join('\n');

@@ -94,14 +94,16 @@ let CM_IDS = new Map<string, number>();
 type Mark = { kind: 'field'; instr: string; value: string } | { kind: 'bmStart'; name: string } | { kind: 'bmEnd'; name: string }
   | { kind: 'chgStart'; tag: 'ins' | 'del'; id: number; author: string; date: string } | { kind: 'chgEnd'; tag: 'ins' | 'del' };
 let MARKS: Mark[] = [];
+let markerId = 0;
 let BM: ReturnType<typeof bookmarkEdges> = { start: new Map(), end: new Map() };
-const holder = (m: Mark, opts: Record<string, any> = {}) => new TextRun({ ...opts, break: undefined, text: `\uE001${MARKS.push(m) - 1}\uE001` } as any);
+const holder = (m: Mark, opts: Record<string, any> = {}) => new TextRun({ ...opts, break: undefined, text: `\uE001${markerId}:${MARKS.push(m) - 1}\uE001` } as any);
 
-function fillMarks(xml: string): string {
+function fillMarks(xml: string, marks: Mark[], exportId: number): string {
   const ids = new Map<string, number>();
   const idOf = (name: string) => ids.get(name) ?? ids.set(name, ids.size + 1).get(name)!;
-  const out = xml.replace(/<w:r>(<w:rPr\/>|<w:rPr>(?:(?!<\/w:rPr>)[\s\S])*<\/w:rPr>)?<w:t(?: [^>]*)?>\uE001(\d+)\uE001<\/w:t><\/w:r>/g, (_all, rPr = '', i) => {
-    const m = MARKS[Number(i)]!;
+  const out = xml.replace(/<w:r>(<w:rPr\/>|<w:rPr>(?:(?!<\/w:rPr>)[\s\S])*<\/w:rPr>)?<w:t(?: [^>]*)?>\uE001(\d+):(\d+)\uE001<\/w:t><\/w:r>/g, (_all, rPr = '', id, i) => {
+    const m = marks[Number(i)];
+    if (!m || Number(id) !== exportId) return _all;
     if (m.kind === 'bmStart') return `<w:bookmarkStart w:id="${idOf(m.name)}" w:name="${esc(m.name)}"/>`;
     if (m.kind === 'bmEnd') return `<w:bookmarkEnd w:id="${idOf(m.name)}"/>`;
     if (m.kind === 'chgStart') return `<w:${m.tag} w:id="${m.id}" w:author="${esc(m.author)}" w:date="${esc(m.date)}">`;
@@ -134,7 +136,8 @@ function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | InternalHyper
     const cm = n.type === 'text' ? n.marks?.find((m) => m.type === 'comment') : undefined;
     const cid = cm ? (CM_IDS.get(String(cm.attrs?.id)) ?? (() => {
       const id = CM.length; CM_IDS.set(String(cm.attrs?.id), id);
-      CM.push({ id, author: String(cm.attrs?.author || 'Autor'), date: cm.attrs?.date ? new Date(String(cm.attrs.date)) : new Date(), children: noteParagraphs(cm.attrs?.text) });
+      const date = new Date(String(cm.attrs?.date ?? ''));
+      CM.push({ id, author: String(cm.attrs?.author || 'Autor'), date: Number.isFinite(date.getTime()) ? date : new Date(), children: noteParagraphs(cm.attrs?.text) });
       return id;
     })()) : null;
     if (cid !== cur) { closeCm(); if (cid !== null) { out.push(new CommentRangeStart(cid)); cur = cid; } }
@@ -385,6 +388,7 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
   CONTENT_WIDTH_DXA = cmToTwip(contentCm(page));
   FN = {}; FN_N = 0; EN = {}; EN_N = 0; CM = []; CM_IDS = new Map();
   json = expandToc(json);
+  markerId = Math.max(Date.now(), markerId + 1);
   MARKS = []; BM = bookmarkEdges(json);
   const ctx: Ctx = { area: printableArea(page), olCount: 0, numbering: [], inQuote: false };
   // strona tytułowa przy kilku kolumnach to osobna, jednokolumnowa sekcja
@@ -492,10 +496,13 @@ async function addWatermark(zip: JSZip, text: string) {
 }
 
 export async function exportDocx(json: PMNode, title?: string, page?: PageSetup): Promise<Uint8Array> {
-  const buf = await Packer.toArrayBuffer(buildDocx(json, title, page));
-  if (!MARKS.length && !page?.watermark) return new Uint8Array(buf);
+  const document = buildDocx(json, title, page);
+  // Capture before the first await. Another export can build its own fields during packing.
+  const marks = MARKS, exportId = markerId;
+  const buf = await Packer.toArrayBuffer(document);
+  if (!marks.length && !page?.watermark) return new Uint8Array(buf);
   const zip = await JSZip.loadAsync(buf);
-  if (MARKS.length) zip.file('word/document.xml', fillMarks(await zip.file('word/document.xml')!.async('string')));
+  if (marks.length) zip.file('word/document.xml', fillMarks(await zip.file('word/document.xml')!.async('string'), marks, exportId));
   if (page?.watermark) await addWatermark(zip, page.watermark);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
