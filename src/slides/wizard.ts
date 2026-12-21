@@ -1,3 +1,4 @@
+import { wizardRequest, wizardJson } from '../ai/wizardRequest';
 // Kreator prezentacji: temat, liczba slajdów, styl → gotowy zestaw slajdów (AI lub szkic). Mikrofony przy polach i tryb głosowy.
 import { toast } from '../ui';
 import { ask, loadAiSettings } from '../ai/core';
@@ -23,6 +24,7 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
   root.appendChild(bg);
   const g = <T extends HTMLElement>(id: string) => bg.querySelector<T>('#' + id)!;
   const btn = (x: string) => bg.querySelector<HTMLButtonElement>(`[data-x=${x}]`)!;
+  const generation = wizardRequest(bg, btn('ai'), 'Generuję…');
   bg.addEventListener('submit', (e) => e.preventDefault());
   const vals = () => ({ topic: g<HTMLInputElement>('p-topic').value.trim(), n: Math.max(1, Math.min(20, Number(g<HTMLInputElement>('p-n').value) || 6)), tone: g<HTMLSelectElement>('p-tone').value, det: g<HTMLTextAreaElement>('p-det').value.trim(), themeId: g<HTMLSelectElement>('p-theme').value, notes: g<HTMLSelectElement>('p-notes').value === 'y' });
 
@@ -31,22 +33,30 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
     const slides: SlideSpec[] = Array.from({ length: v.n }, (_, i) => ({ title: pts[i] ?? `Slajd ${i + 1}`, bullets: [''] }));
     return { title: v.topic || 'Tytuł prezentacji', subtitle: '', slides, themeId: v.themeId };
   }
-  async function viaAi(): Promise<DeckSpec | null> {
+  async function viaAi(signal?: AbortSignal): Promise<DeckSpec | null> {
     const s = loadAiSettings(); const v = vals();
     if (!v.topic) { toast(root, 'Podaj temat prezentacji.'); return null; }
     if (!s.consent || (!s.key && s.provider !== 'openai')) { toast(root, 'Najpierw skonfiguruj Asystenta AI (✨ Asystent → ⚙) albo użyj „Szkic bez AI”.'); return null; }
-    const out = await ask(s, 'Projektujesz prezentacje po polsku. Zwróć WYŁĄCZNIE JSON (bez komentarzy i bloku kodu): {"title":"","subtitle":"","slides":[{"title":"","bullets":["",""],"notes":""}]}. Każdy slajd ma krótki tytuł (do 7 słów) i 3–5 zwięzłych punktów (do 12 słów). "notes" to 2–3 zdania tego, co powiedzieć prelegentowi' + (v.notes ? '' : ' (pozostaw puste)') + '. Nie wymyślaj liczb ani faktów, których nie znasz; w takim miejscu napisz ogólnie.', [{ role: 'user', text: `Temat: ${v.topic}\nLiczba slajdów z treścią: ${v.n}\nStyl: ${v.tone}\nUwzględnić: ${v.det || '(dowolnie)'}` }]);
-    const j = JSON.parse(out.replace(/^```(?:json)?|```$/gim, '').trim()) as { title?: string; subtitle?: string; slides?: SlideSpec[] };
-    if (!j.slides?.length) throw new Error('Asystent nie zwrócił slajdów.');
-    return { title: j.title || v.topic, subtitle: j.subtitle ?? '', slides: j.slides.map((x) => ({ title: String(x.title ?? ''), bullets: (x.bullets ?? []).map(String), notes: v.notes ? x.notes : undefined })), themeId: v.themeId };
+    const out = await ask(s, 'Projektujesz prezentacje po polsku. Zwróć WYŁĄCZNIE JSON (bez komentarzy i bloku kodu): {"title":"","subtitle":"","slides":[{"title":"","bullets":["",""],"notes":""}]}. Każdy slajd ma krótki tytuł (do 7 słów) i 3–5 zwięzłych punktów (do 12 słów). "notes" to 2–3 zdania tego, co powiedzieć prelegentowi' + (v.notes ? '' : ' (pozostaw puste)') + '. Nie wymyślaj liczb ani faktów, których nie znasz; w takim miejscu napisz ogólnie.', [{ role: 'user', text: `Temat: ${v.topic}\nLiczba slajdów z treścią: ${v.n}\nStyl: ${v.tone}\nUwzględnić: ${v.det || '(dowolnie)'}` }], signal);
+    const j = wizardJson(out) as { title?: string; subtitle?: string; slides?: SlideSpec[] };
+    if (!Array.isArray(j?.slides) || !j.slides.length) throw new Error('Asystent nie zwrócił slajdów.');
+    const slides = j.slides.map((slide, i) => {
+      const bullets = slide?.bullets ?? [];
+      if (typeof slide?.title !== 'string' || !slide.title.trim() ||
+          !Array.isArray(bullets) || bullets.some(b => typeof b !== 'string') ||
+          (v.notes && slide.notes != null && typeof slide.notes !== 'string')) {
+        throw new Error('Asystent zwrócił nieprawidłowy slajd nr ' + (i + 1) + '. Spróbuj ponownie.');
+      }
+      return { title: slide.title.trim(), bullets, notes: v.notes ? slide.notes ?? undefined : undefined };
+    });
+    return { title: typeof j.title === 'string' && j.title.trim() || v.topic,
+      subtitle: typeof j.subtitle === 'string' ? j.subtitle : '', slides, themeId: v.themeId };
   }
-  const finish = (d: DeckSpec) => { stopVoice(); bg.remove(); apply(d); };
-  btn('cancel').addEventListener('click', () => { stopVoice(); bg.remove(); });
+  const finish = (d: DeckSpec) => { generation.cancel(); stopVoice(); bg.remove(); apply(d); };
+  btn('cancel').addEventListener('click', () => { generation.cancel(); stopVoice(); bg.remove(); });
   btn('draft').addEventListener('click', () => finish(draft()));
-  async function goAi() {
-    btn('ai').disabled = true; btn('ai').textContent = 'Generuję…';
-    try { const d = await viaAi(); if (d && bg.isConnected) finish(d); } catch (e) { toast(root, (e as Error).message); }
-    btn('ai').disabled = false; btn('ai').textContent = '✨ Generuj z AI';
+  function goAi() {
+    return generation.run(viaAi, finish, message => toast(root,message));
   }
   btn('ai').addEventListener('click', () => void goAi());
 

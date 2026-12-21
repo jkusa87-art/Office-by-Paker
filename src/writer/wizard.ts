@@ -1,3 +1,4 @@
+import { wizardRequest } from '../ai/wizardRequest';
 // Kreator dokumentu: prowadzi użytkownika pytaniami, a następnie składa gotowe pismo (z AI lub z szablonu).
 import type { Editor } from '@tiptap/core';
 import { esc } from '../io/util';
@@ -82,6 +83,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
   root.appendChild(bg);
   const g = <T extends HTMLElement>(id: string) => bg.querySelector<T>('#' + id)!;
   const btn = (x: string) => bg.querySelector<HTMLButtonElement>(`[data-x=${x}]`)!;
+  const generation = wizardRequest(bg, btn('ai'), 'Generuję…');
   const roles = () => contracts[g<HTMLSelectElement>('w-type').value];
   const toLabel = g('w-to').previousElementSibling!;
   const fromLabel = g('w-from').previousElementSibling!;
@@ -107,7 +109,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
       bg.querySelector('.wiz-sum')!.textContent = [g<HTMLSelectElement>('w-type').selectedOptions[0].text, roles()[0] + ': ' + (c.from?.join(', ') || 'do uzupełnienia'), roles()[1] + ': ' + (c.to || 'do uzupełnienia'), c.place, c.date].filter(Boolean).join(' · ');
     } else if (step === N) bg.querySelector('.wiz-sum')!.textContent = `${DOC_TYPES.find((t) => t.id === g<HTMLSelectElement>('w-type').value)!.label}${g<HTMLInputElement>('w-to').value ? ' — do: ' + g<HTMLInputElement>('w-to').value : ''}.`;
   };
-  const close = () => { stopVoice(); editor.off('destroy', close); bg.remove(); if (!editor.isDestroyed) editor.commands.focus(); };
+  const close = () => { generation.cancel(); stopVoice(); editor.off('destroy', close); bg.remove(); if (!editor.isDestroyed) editor.commands.focus(); };
   editor.once('destroy', close);
   btn('cancel').addEventListener('click', close);
   btn('next').addEventListener('click', () => { stopVoice(); step = Math.min(N, step + 1); show(); });
@@ -166,16 +168,12 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     const type = g<HTMLSelectElement>('w-type').value; const c = ctx(); const dt = DOC_TYPES.find((t) => t.id === type)!;
     const s = loadAiSettings();
     if (!s.consent || (!s.key && s.provider !== 'openai')) { toast(root, 'Najpierw skonfiguruj Asystenta AI (przycisk ✨ Asystent → ⚙) albo użyj „Z szablonu”.'); return; }
-    btn('ai').disabled = true; btn('ai').textContent = 'Generuję…';
     const system = 'Jesteś ekspertem od pism i dokumentów w Polsce. Piszesz po polsku, poprawnym, naturalnym językiem, w stylu ' + (c.formal ? 'formalnym' : 'swobodnym') + '. Zwróć WYŁĄCZNIE treść dokumentu w Markdown: najpierw tytuł (linia zaczynająca się od „# ”, pomiń dla zwykłego listu), potem treść i formułę zakończenia. NIE pisz nagłówka z miejscowością, datą, danymi nadawcy ani adresata, NIE pisz podpisu ani listy załączników – program doda je sam. Nie wymyślaj faktów, kwot, numerów, dat ani danych osobowych: każdą brakującą daną zapisz jako pole w formacie [wpisz: opis]. Powołuj się na przepisy tylko wtedy, gdy jesteś ich pewien. Bez komentarzy poza dokumentem.';
     const prompt = `Rodzaj dokumentu: ${dt.ai}.\nAdresat: ${c.to || '(nie podano)'}.\nMiejscowość: ${c.place || '(brak)'}; data: ${c.date}.\nOpis sprawy od użytkownika: ${c.topic || '(brak — zaproponuj ogólny wzór z polami [wpisz: …])'}.\nZałączniki: ${g<HTMLInputElement>('w-att').value || 'brak'}.`;
-    try {
-      const out = pic ? await askVision(s, system + ' Na załączonym zdjęciu jest pismo, na które użytkownik odpowiada: odczytaj je (nadawcę, sygnaturę, daty, żądania, terminy) i przygotuj odpowiedź zgodną z jego treścią i opisem użytkownika. Powołaj się w odpowiedzi na znak sprawy i datę pisma, jeśli są czytelne.', prompt, [pic]) : await ask(s, system, [{ role: 'user', text: prompt }]);
-      insert(assemble(c, out, type));
-    } catch (e) {
-      btn('ai').disabled = false; btn('ai').textContent = '✨ Generuj z AI';
-      toast(root, (e as Error).message + ' Możesz użyć „Z szablonu”.');
-    }
+    await generation.run(signal => pic ? askVision(s, system + ' Na załączonym zdjęciu jest pismo, na które użytkownik odpowiada: odczytaj je (nadawcę, sygnaturę, daty, żądania, terminy) i przygotuj odpowiedź zgodną z jego treścią i opisem użytkownika. Powołaj się w odpowiedzi na znak sprawy i datę pisma, jeśli są czytelne.', prompt, [pic], signal)
+      : ask(s, system, [{ role: 'user', text: prompt }], signal),
+      out => insert(assemble(c, out, type)),
+      message => toast(root, message + ' Możesz użyć „Z szablonu”.'));
   });
 
   // ---------- mikrofony przy polach i kreator głosowy

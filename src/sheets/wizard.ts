@@ -1,3 +1,4 @@
+import { wizardRequest, wizardJson } from '../ai/wizardRequest';
 // Kreator tabeli: pytania (tekstowo lub głosowo) → gotowy arkusz z nagłówkiem, formatami, obramowaniem i wierszem sumy.
 import { esc } from '../io/util';
 import { toast } from '../ui';
@@ -49,6 +50,7 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
   root.appendChild(bg);
   const g = <T extends HTMLElement>(id: string) => bg.querySelector<T>('#' + id)!;
   const btn = (x: string) => bg.querySelector<HTMLButtonElement>(`[data-x=${x}]`)!;
+  const generation = wizardRequest(bg, btn('go'), 'Tworzę…');
   let step = 1; const N = 3;
   const show = () => {
     bg.querySelectorAll<HTMLElement>('section').forEach((s) => { s.hidden = Number(s.dataset.s) !== step; });
@@ -57,11 +59,11 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
   };
   const prefill = () => { const p = PRESETS.find((x) => x.id === g<HTMLSelectElement>('t-pre').value)!; if (p.cols) g<HTMLTextAreaElement>('t-cols').value = p.cols; };
   g('t-pre').addEventListener('change', prefill); prefill();
-  const close = () => { bg.remove(); };
+  const close = () => { generation.cancel(); bg.remove(); };
   bg.addEventListener('submit', (e) => e.preventDefault());
 
   const colsFromText = (t: string): ColSpec[] => t.split(/[,;\n]/).map((x) => x.trim()).filter(Boolean).map((name) => ({ name, kind: guessKind(name) }));
-  async function build(): Promise<TableSpec | null> {
+  async function build(signal?: AbortSignal): Promise<TableSpec | null> {
     const pre = g<HTMLSelectElement>('t-pre').value; const header = g<HTMLSelectElement>('t-hd').value; const borders = g<HTMLSelectElement>('t-bd').value === 'y';
     const emptyRows = Math.max(0, Math.min(500, Number(g<HTMLInputElement>('t-rows').value) || 0));
     let spec: TableSpec = { title: g<HTMLInputElement>('t-title').value.trim(), cols: colsFromText(g<HTMLTextAreaElement>('t-cols').value), rows: [], emptyRows, header, borders };
@@ -69,20 +71,34 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
     if (pre === 'ai') {
       const s = loadAiSettings();
       if (!s.consent || (!s.key && s.provider !== 'openai')) { toast(root, 'Najpierw skonfiguruj Asystenta AI (✨ Asystent → ⚙) albo wybierz gotowy rodzaj tabeli.'); return null; }
-      const out = await ask(s, 'Projektujesz tabele do arkusza kalkulacyjnego. Zwróć WYŁĄCZNIE JSON (bez komentarzy i bez bloku kodu): {"title":"","columns":[{"name":"","kind":"text|num|money|date|percent","sum":false}],"rows":[["..."]]}. Kolumny po polsku, 3–10 sztuk, sensowne dla opisu. "rows" tylko jeśli użytkownik podał konkretne dane (liczby jako liczby, daty jako tekst dd.mm.rrrr), inaczej []. Nie wymyślaj danych.', [{ role: 'user', text: g<HTMLTextAreaElement>('t-desc').value || 'tabela ogólna' }]);
-      const j = JSON.parse(out.replace(/^```(?:json)?|```$/gim, '').trim()) as { title?: string; columns?: ColSpec[]; rows?: (string | number)[][] };
-      if (!j.columns?.length) throw new Error('Asystent nie zaproponował kolumn.');
-      spec = { ...spec, title: spec.title || j.title || '', cols: j.columns.map((c) => ({ name: String(c.name), kind: (['text', 'num', 'money', 'date', 'percent'] as Kind[]).includes(c.kind) ? c.kind : guessKind(String(c.name)), sum: !!c.sum })), rows: j.rows ?? [] };
+      const out = await ask(s, 'Projektujesz tabele do arkusza kalkulacyjnego. Zwróć WYŁĄCZNIE JSON (bez komentarzy i bez bloku kodu): {"title":"","columns":[{"name":"","kind":"text|num|money|date|percent","sum":false}],"rows":[["..."]]}. Kolumny po polsku, 3–10 sztuk, sensowne dla opisu. "rows" tylko jeśli użytkownik podał konkretne dane (liczby jako liczby, daty jako tekst dd.mm.rrrr), inaczej []. Nie wymyślaj danych.', [{ role: 'user', text: g<HTMLTextAreaElement>('t-desc').value || 'tabela ogólna' }], signal);
+      const j = wizardJson(out) as { title?: string; columns?: ColSpec[]; rows?: (string | number)[][] };
+      if (!Array.isArray(j?.columns) || !j.columns.length ||
+          j.columns.some(c => typeof c?.name !== 'string' || !c.name.trim())) {
+        throw new Error('Asystent nie podał prawidłowych nazw kolumn.');
+      }
+      const cols = j.columns.map(c => ({
+        name: c.name.trim(),
+        kind: (['text', 'num', 'money', 'date', 'percent'] as Kind[]).includes(c.kind) ? c.kind : guessKind(c.name),
+        sum: c.sum === true || String(c.sum).toLowerCase() === 'true',
+      }));
+      const rows = j.rows ?? [];
+      if (!Array.isArray(rows) || rows.some(row => !Array.isArray(row) || row.length > cols.length ||
+          row.some(value => value != null && typeof value !== 'string' && !Number.isFinite(value)))) {
+        throw new Error('Dane asystenta nie pasują do kolumn tabeli. Spróbuj ponownie.');
+      }
+      if (cols.length > 16384 || (rows.length + emptyRows + 3) * cols.length > 1000000) {
+        throw new Error('Zbyt duża tabela. Poproś o mniej kolumn lub wierszy.');
+      }
+      spec = { ...spec, title: spec.title || (typeof j.title === 'string' ? j.title : ''), cols,
+        rows: rows.map(row => cols.map((_,i) => row[i] ?? '')) };
     }
     if (!spec.cols.length) { toast(root, 'Podaj przynajmniej jedną kolumnę.'); return null; }
     for (const c of spec.cols) { if (sumNames.length ? sumNames.some((n) => norm(c.name).includes(n)) : (c.kind === 'money' && !/^(cena|stawka)/.test(norm(c.name)) && pre !== 'ai')) c.sum = true; }
     return spec;
   }
-  async function go() {
-    btn('go').disabled = true; btn('go').textContent = 'Tworzę…';
-    try { const spec = await build(); if (spec && bg.isConnected) { stopVoice(); close(); apply(spec); } }
-    catch (e) { toast(root, (e as Error).message); }
-    btn('go').disabled = false; btn('go').textContent = 'Utwórz tabelę';
+  function go() {
+    return generation.run(build, spec => { stopVoice(); close(); apply(spec); }, message => toast(root,message));
   }
   btn('cancel').addEventListener('click', () => { stopVoice(); close(); });
   btn('next').addEventListener('click', () => { step = Math.min(N, step + 1); show(); });
