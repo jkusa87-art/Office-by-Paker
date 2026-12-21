@@ -278,13 +278,31 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   let syncMetaFn: () => void = () => {};
   const selEl = () => slide().els.find((e) => e.id === sel) ?? null;
 
+  function liveEdit(id: string, el: El): Partial<El> | undefined {
+    const node = Array.from(stage.querySelectorAll<HTMLElement>('[data-id]')).find(item => item.dataset.id === id);
+    if (!node) return;
+    if (el.type === 'table') {
+      const rows = Array.from(node.querySelectorAll<HTMLTableRowElement>('table.editing tr'));
+      if (rows.length) return { cells: rows.map(row => Array.from(row.cells, td => (td.innerText ?? td.textContent ?? '').replace(/\n+$/, ''))) };
+    } else {
+      const text = node.querySelector<HTMLElement>('.txt.editing');
+      if (text) return { paras: htmlToParas(text) };
+    }
+  }
+  function draftState() {
+    const current = editing && slide().els.find(el => el.id === editing);
+    const patch = current && liveEdit(current.id, current);
+    const saved = {deck, title:title.value, fmt:lastFmt, cur, masterMode};
+    return patch ? JSON.stringify(saved, (_, value) => value === current ? {...current, ...patch} : value) : JSON.stringify(saved);
+  }
   const drafts = draftQueue(() => {
-    localStorage.setItem(DRAFT_KEY, state());
+    localStorage.setItem(DRAFT_KEY, draftState());
     $('saved').textContent = 'Zapisano roboczo';
   }, 600, () => {
     $('saved').textContent = 'Błąd zapisu szkicu';
     toast(root, 'Nie udało się zapisać szkicu. Zapisz plik ręcznie.');
   });
+  stage.addEventListener('input', () => { if (editing) drafts.schedule(); });
   const draftSave = () => { drafts.schedule(); drafts.flush(); };
   /** Zatwierdza zmianę do historii; wywołuj po każdej zmianie modelu. */
   function commit(before: string) {
@@ -425,21 +443,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   function finishEdit() {
     if (!editing) return;
     const id = editing; editing = null;
-    const d = stage.querySelector<HTMLElement>(`[data-id="${id}"] .editing`);
-    const el = slide().els.find((e) => e.id === id);
-    if (el?.type === 'table') {
-      const b = snap();
-      const rows = Array.from(stage.querySelectorAll<HTMLElement>(`[data-id="${id}"] tr`));
-      el.cells = rows.map((tr) => Array.from(tr.querySelectorAll('td')).map((td) => td.innerText.replace(/\n+$/, '')));
-      const real = Array.from(stage.querySelectorAll<HTMLElement>(`[data-id="${id}"] tr`)).reduce((a, tr) => a + tr.getBoundingClientRect().height, 0);
-      commit(b); renderStage(); renderThumbs();
-      void real;
-      return;
-    }
-    if (d && el) {
-      const b = snap();
-      el.paras = htmlToParas(d);
-      commit(b);
+    const el = slide().els.find(e => e.id === id);
+    const patch = el && liveEdit(id, el);
+    if (el && patch) {
+      const before = snap();
+      Object.assign(el, patch);
+      commit(before);
     }
     renderStage(); renderThumbs();
   }
@@ -1060,7 +1069,15 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   else {
     try {
       const raw = localStorage.getItem(DRAFT_KEY);
-      if (raw) { const o = JSON.parse(raw); if (o.deck?.slides?.length) { deck = o.deck; lastFmt = o.fmt === 'odp' ? 'odp' : 'pptx'; title.value = o.title || title.value; } }
+      const o = raw && JSON.parse(raw);
+      if (Array.isArray(o?.deck?.slides) && o.deck.slides.length && o.deck.slides.every((s: Slide) => Array.isArray(s?.els))) {
+        deck = o.deck;
+        deck.media ??= {};
+        if (Number.isInteger(o.cur) && deck.slides[o.cur]) cur = o.cur;
+        masterMode = o.masterMode === true && Array.isArray(deck.master?.els);
+        lastFmt = o.fmt === 'odp' ? 'odp' : 'pptx';
+        if (typeof o.title === 'string') title.value = o.title;
+      }
     } catch { /* uszkodzony szkic */ }
     render();
   }
@@ -1161,7 +1178,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   return documentGuard(root, {
     prepare: finishEdit,
     dirty: () => state() !== baseline,
-    saveDraft: () => { localStorage.setItem(DRAFT_KEY, state()); drafts.cancel(); },
+    saveDraft: () => { localStorage.setItem(DRAFT_KEY, draftState()); drafts.cancel(); },
     discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },
   });
 }

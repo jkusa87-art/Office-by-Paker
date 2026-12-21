@@ -70,16 +70,25 @@ export function documentGuard(root: HTMLElement, options: {
 export function draftQueue(write: () => void, delay: number, warn: () => void) {
   let timer: number | undefined, deadline: number | undefined;
   let queued = false, active = true, warned = false;
-  function cancel() {
+  let failures = 0;
+  function clearPending() {
     clearTimeout(timer); clearTimeout(deadline);
     deadline = timer = undefined; queued = false;
   }
+  function cancel() {
+    clearPending();
+    failures = 0;
+    warned = false;
+  }
   function flush() {
     if (!active || !queued) return;
-    cancel();
-    try { write(); warned = false; }
+    clearPending();
+    try { write(); warned = false; failures = 0; }
     catch {
       queued = true;
+      // Bounded retries for transient storage errors. Keep the latest state queued.
+      failures++;
+      if (failures <= 3) timer = window.setTimeout(flush, 5000 * 2 ** (failures - 1));
       if (!warned) { warned = true; warn(); }
     }
   }
@@ -91,11 +100,18 @@ export function draftQueue(write: () => void, delay: number, warn: () => void) {
     deadline ??= window.setTimeout(flush, 10000);
   }
   const visibility = () => { if (document.hidden || warned) flush(); };
+  const retry = () => { if (warned) flush(); };
+  window.addEventListener('pageshow', retry);
+  window.addEventListener('beforeunload', flush);
+  document.addEventListener('freeze', flush);
   document.addEventListener('visibilitychange', visibility);
   window.addEventListener('pagehide', flush);
   window.addEventListener('paker:leave', () => {
     active = false; cancel();
     document.removeEventListener('visibilitychange', visibility);
+    window.removeEventListener('pageshow', retry);
+    window.removeEventListener('beforeunload', flush);
+    document.removeEventListener('freeze', flush);
     window.removeEventListener('pagehide', flush);
   }, {once:true});
   return {schedule, flush, cancel};

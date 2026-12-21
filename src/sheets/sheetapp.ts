@@ -143,8 +143,13 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   function undo() { if (!undoStack.length) return; redoStack.push(snapshot()); restore(undoStack.pop()!); }
   function redo() { if (!redoStack.length) return; undoStack.push(snapshot()); restore(redoStack.pop()!); }
 
+  const draftState = () => JSON.stringify({
+    title: title.value, wb, fmt: lastFmt, si, sel,
+    pending: editing && editor.value !== editing.orig
+      ? { r: editing.r, c: editing.c, text: editor.value } : undefined,
+  });
   const drafts = draftQueue(() => {
-    localStorage.setItem(DRAFT_KEY, state());
+    localStorage.setItem(DRAFT_KEY, draftState());
     if ($('saved').textContent === 'Błąd zapisu szkicu') $('saved').textContent = 'Zapisano roboczo';
   }, 1500, () => {
     $('saved').textContent = 'Błąd zapisu szkicu';
@@ -391,6 +396,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if (sheet().protect) { toast(root, 'Arkusz jest chroniony. Wybierz Dane → Chroń / odblokuj arkusz.'); return; }
     editing = { r, c, orig: rawOf(r, c) };
     editor.value = initialText ?? editing.orig;
+    if (initialText !== undefined) persistSoon();
     placeEditor();
     editor.hidden = false;
     editor.focus();
@@ -401,6 +407,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if (!editing) return;
     const { r, c } = editing;
     const text = editor.value;
+    if (text !== editing.orig) persistSoon();
     editing = null; editor.hidden = true;
     const dv = validationAt(sheet(), r, c); const bad = dv && text !== rawOf(r, c) ? validateInput(dv, text) : null;
     if (bad) { toast(root, 'Niedozwolona wartość. ' + bad); render(); }
@@ -411,9 +418,9 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if (move === 'down') select(r + 1, c); else if (move === 'right') select(r, c + 1);
     else if (move === 'up') select(Math.max(0, r - 1), c); else if (move === 'left') select(r, Math.max(0, c - 1));
   }
-  function cancelEdit() { editing = null; editor.hidden = true; wrap.focus(); render(); }
+  function cancelEdit() { if (editing && editing.orig !== editor.value) persistSoon(); editing = null; editor.hidden = true; wrap.focus(); render(); }
 
-  editor.addEventListener('input', () => { fx.value = editor.value; });
+  editor.addEventListener('input', () => { persistSoon(); fx.value = editor.value; });
   editor.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); commitEdit(e.shiftKey ? 'up' : 'down'); }
     else if (e.key === 'Tab') { e.preventDefault(); commitEdit(e.shiftKey ? 'left' : 'right'); }
@@ -422,10 +429,10 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   });
   editor.addEventListener('blur', () => { if (editing && document.activeElement !== fx) commitEdit('none'); });
   fx.addEventListener('focus', () => { if (!editing) editing = { r: sel.ar, c: sel.ac, orig: rawOf(sel.ar, sel.ac) }; editor.value = fx.value; });
-  fx.addEventListener('input', () => { editor.value = fx.value; });
+  fx.addEventListener('input', () => { persistSoon(); editor.value = fx.value; });
   fx.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); editor.value = fx.value; commitEdit('down'); }
-    else if (e.key === 'Escape') { e.preventDefault(); editing = null; fx.value = rawOf(sel.ar, sel.ac); wrap.focus(); }
+    else if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
   });
 
   // ---------- obrazy: zaznaczanie, przesuwanie, zmiana rozmiaru, usuwanie
@@ -1585,22 +1592,37 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   menu.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.addEventListener('click', () => { closeMenu(); void save(b.dataset.fmt as Fmt); }));
   root.addEventListener('dragover', (e) => e.preventDefault());
   root.addEventListener('drop', (e) => { const f = (e as DragEvent).dataTransfer?.files?.[0]; if (f) { e.preventDefault(); void openFile(f); } });
-  const beforeUnload = (e: BeforeUnloadEvent) => { if (dirty || state() !== baseline) e.preventDefault(); };
+  const beforeUnload = (e: BeforeUnloadEvent) => { if (dirty || (editing && editor.value !== editing.orig) || state() !== baseline) e.preventDefault(); };
   window.addEventListener('beforeunload', beforeUnload);
   window.addEventListener('paker:leave', () => { drafts.cancel(); document.removeEventListener('mouseup', stopDrag); window.removeEventListener('beforeunload', beforeUnload); }, { once: true });
   title.addEventListener('input', () => { dirty = true; persistSoon(); });
 
+  let resumeEdit: {r:number; c:number; text:string} | undefined;
+  const validCell = (r:number,c:number) => Number.isInteger(r) && r >= 0 && r < MAX_ROWS && Number.isInteger(c) && c >= 0 && c < MAX_COLS;
   // ---------- start
   baseline = state();
   if (initial) await openFile(initial);
   else {
     try {
       const d = JSON.parse(localStorage.getItem(DRAFT_KEY) ?? 'null');
-      if (d?.wb?.sheets?.length) { wb = d.wb; title.value = d.title || title.value; lastFmt = d.fmt || 'xlsx'; ev = new Evaluator(wb); toast(root, 'Przywrócono ostatnią wersję roboczą'); }
+      if (Array.isArray(d?.wb?.sheets) && d.wb.sheets.length && d.wb.sheets.every((s: Sheet) => s?.cells && s.colW && Array.isArray(s.merges))) {
+        wb = d.wb;
+        if (typeof d.title === 'string') title.value = d.title;
+        lastFmt = ['xlsx','ods','csv'].includes(d.fmt) ? d.fmt : 'xlsx';
+        if (Number.isInteger(d.si) && wb.sheets[d.si]) si = d.si;
+        if (d.sel && validCell(d.sel.ar,d.sel.ac) && validCell(d.sel.fr,d.sel.fc)) sel = d.sel;
+        if (d.pending && validCell(d.pending.r,d.pending.c) && typeof d.pending.text === 'string') resumeEdit = d.pending;
+        ev = new Evaluator(wb);
+        toast(root, 'Przywrócono ostatnią wersję roboczą');
+      }
     } catch { /* */ }
   }
   void parseAddr;
   renderTabs(); render(); wrap.focus();
+  if (resumeEdit) {
+    select(resumeEdit.r, resumeEdit.c);
+    startEdit(resumeEdit.r, resumeEdit.c, resumeEdit.text);
+  } else if (sel.ar || sel.ac) scrollTo(sel.ar, sel.ac);
 
   const gridText = (r1: number, r2: number, c1: number, c2: number, max = 400) => {
     const lines: string[] = [];
@@ -1714,7 +1736,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   return documentGuard(root, {
     prepare: () => commitEdit(),
     dirty: () => dirty || state() !== baseline,
-    saveDraft: () => { localStorage.setItem(DRAFT_KEY, state()); drafts.cancel(); },
+    saveDraft: () => { localStorage.setItem(DRAFT_KEY, draftState()); drafts.cancel(); },
     discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },
   });
 }

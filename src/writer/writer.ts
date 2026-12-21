@@ -293,8 +293,13 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   }
 
   // ---------- szkic w localStorage
+  let restoredSelection = false;
+  const draftState = () => {
+    const {from, to} = editor.state.selection;
+    return JSON.stringify({title:title.value, json:editor.getJSON(), fmt:lastFmt, page, from, to});
+  };
   const drafts = draftQueue(() => {
-    localStorage.setItem(DRAFT_KEY, state());
+    localStorage.setItem(DRAFT_KEY, draftState());
     if ($('saved').textContent === 'Błąd zapisu szkicu') $('saved').textContent = 'Zapisano roboczo';
   }, 1500, () => {
     $('saved').textContent = 'Błąd zapisu szkicu';
@@ -306,7 +311,16 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   else {
     try {
       const d = JSON.parse(localStorage.getItem(DRAFT_KEY) ?? 'null');
-      if (d?.json) { editor.commands.setContent(d.json); title.value = d.title || title.value; lastFmt = d.fmt || 'docx'; if (d.page) { page = normalizePage(d.page); applyPage(); } toast(root, 'Przywrócono ostatnią wersję roboczą'); }
+      if (d?.json?.type === 'doc') {
+        editor.commands.setContent(d.json);
+        if (typeof d.title === 'string') title.value = d.title;
+        lastFmt = ['docx','odt','txt','html'].includes(d.fmt) ? d.fmt : 'docx';
+        if (d.page) { page = normalizePage(d.page); applyPage(); }
+        if (Number.isInteger(d.from) && Number.isInteger(d.to) && d.from > 0 && d.from <= d.to && d.to < editor.state.doc.content.size) {
+          restoredSelection = editor.commands.setTextSelection({from:d.from,to:d.to});
+        }
+        toast(root, 'Przywrócono ostatnią wersję roboczą');
+      }
     } catch { /* ignoruj */ }
   }
 
@@ -1059,7 +1073,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   title.addEventListener('input', () => { dirty = true; drafts.schedule(); });
   refresh();
   // Na telefonie klawiaturę otwiera dopiero dotknięcie dokumentu.
-  if (!isPhone()) editor.commands.focus('start');
+  if (!isPhone()) editor.commands.focus(restoredSelection ? undefined : 'start');
 
   const ai = mountAiPanel(root, {
     app: 'dokumenty',
@@ -1132,7 +1146,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   window.addEventListener('paker:leave', () => window.removeEventListener('keydown', onFindKey), { once: true });
   return documentGuard(root, {
     dirty: () => dirty || state() !== baseline,
-    saveDraft: () => { localStorage.setItem(DRAFT_KEY, state()); drafts.cancel(); },
+    saveDraft: () => { localStorage.setItem(DRAFT_KEY, draftState()); drafts.cancel(); },
     discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },
   });
 }
