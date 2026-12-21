@@ -12,7 +12,7 @@ export interface ColorScale extends Rect { colors: string[] }
 export interface Sparkline extends Rect { src: Rect; type: 'line' | 'column'; color: string }
 export function sparkSvg(vals: (number | null)[], type: 'line' | 'column', color: string): string {
   const nums = vals.filter((x): x is number => typeof x === 'number'); if (!nums.length) return '';
-  const hi = nums.reduce((a,b) => Math.max(a,b));
+  const hi = nums.reduce((a,b) => Math.max(a,b), type === 'column' ? 0 : -Infinity);
   const mn = nums.reduce((a,b) => Math.min(a,b), type === 'column' ? 0 : Infinity);
   const span = hi - mn || 1; const W = 100, H = 24, n = vals.length;
   const y = (v: number) => (H - 2 - ((v - mn) / span) * (H - 4)).toFixed(1);

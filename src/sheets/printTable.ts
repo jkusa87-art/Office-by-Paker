@@ -1,6 +1,7 @@
 import { key, usedRange, type Sheet } from './model';
 import type { Val } from './formula';
 import { formatValue } from './format';
+import { condFor, inRect, scaleColor, sparkSvg, type ColorScale } from './rules';
 import { esc } from '../io/util';
 
 export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spill?: ReadonlyMap<string, Val>): string {
@@ -13,6 +14,29 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
   for (const m of sh.merges) {
     u.rows = Math.max(u.rows, m.r2 + 1);
     u.cols = Math.max(u.cols, m.c2 + 1);
+  }
+  const sparks = new Map(sh.spark?.map(sp => [key(sp.r1, sp.c1), sp]));
+  for (const sp of sparks.values()) {
+    u.rows = Math.max(u.rows, sp.r1 + 1);
+    u.cols = Math.max(u.cols, sp.c1 + 1);
+  }
+  const read = (r: number, c: number) => {
+    const k = key(r,c), cell = sh.cells[k];
+    return cell?.v !== undefined || cell?.f !== undefined ? value(r,c) : spill?.get(k) ?? null;
+  };
+  const bounds = new Map<ColorScale, [number, number]>();
+  function scaleFill(g: ColorScale, v: number) {
+    if (!bounds.has(g)) {
+      let lo = Infinity, hi = -Infinity;
+      for (let r = Math.max(0,g.r1); r <= g.r2 && r < u.rows; r++) {
+        for (let c = Math.max(0,g.c1); c <= g.c2 && c < u.cols; c++) {
+          const n = read(r,c);
+          if (typeof n === 'number') { lo = Math.min(lo,n); hi = Math.max(hi,n); }
+        }
+      }
+      bounds.set(g,[lo,hi]);
+    }
+    return scaleColor(g.colors, v, ...bounds.get(g)!);
   }
   const visibleRange = (start: number, end: number, hidden?: Record<number, boolean>) =>
     Array.from({length: end - start + 1}, (_, i) => start + i).filter(i => !hidden?.[i]);
@@ -39,15 +63,44 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
       const k = key(r,c);
       if (covered.has(k)) continue;
       const sp = spans.get(k);
-      const cell = sh.cells[k], v = cell?.v !== undefined || cell?.f !== undefined ? value(r,c) : spill?.get(k) ?? null, s = cell?.s;
+      const v = read(r,c), s = sh.cells[k]?.s;
+      const rule = sh.cf?.length ? condFor(sh,r,c,v) : undefined;
+      const scaleRule = typeof v === 'number' && sh.scales?.find(g => inRect(g,r,c));
+      const bg = rule?.bg ?? s?.bg ?? (scaleRule && typeof v === 'number' && scaleFill(scaleRule,v));
+      const color = rule?.color ?? s?.color;
       const align = s?.align ?? (typeof v === 'number' ? 'right' : typeof v === 'boolean' ? 'center' : 'left');
       const st = [`text-align:${align}`];
-      if (s?.b) st.push('font-weight:700'); if (s?.i) st.push('font-style:italic'); if (s?.u) st.push('text-decoration:underline');
-      if (s?.color) st.push(`color:${s.color}`); if (s?.bg) st.push(`background:${s.bg}`);
+      if (s?.b || rule?.b) st.push('font-weight:700'); if (s?.i) st.push('font-style:italic'); if (s?.u) st.push('text-decoration:underline');
+      if (color) st.push('color:' + color);
+      if (bg) st.push('background:' + bg);
+      if (s?.font) st.push("font-family:'" + s.font.replace(/['\\]/g,'') + "',Calibri,Carlito,Arial,sans-serif");
+      if (s?.bd) {
+        const width = s.bw === 'thick' ? 3 : s.bw === 'medium' ? 2 : 1;
+        for (const side of ['top','bottom','left','right']) {
+          if (s.bd.includes(side[0])) st.push('border-' + side + ':' + width + 'px solid ' + (s.bc ?? '#111'));
+        }
+      }
+      const spark = sparks.get(k);
+      if (spark) {
+        const {src, type, color} = spark;
+        const width = src.c2 - src.c1 + 1;
+        const vals: (number | null)[] = [];
+        for (let rr = src.r1; rr <= src.r2 && rr < u.rows; rr++) {
+          for (let cc = src.c1; cc <= src.c2 && cc < u.cols; cc++) {
+            const n = read(rr,cc);
+            vals[(rr - src.r1) * width + cc - src.c1] = typeof n === 'number' ? n : null;
+          }
+        }
+        const count = width * (src.r2 - src.r1 + 1);
+        if (count > vals.length && count <= 1048576) vals.length = count;
+        const svg = sparkSvg(vals,type,color);
+        if (svg) st.push('background-image:url("data:image/svg+xml,' + encodeURIComponent(svg) + '")',
+          'background-repeat:no-repeat','background-size:calc(100% - 6px) 70%','background-position:center');
+      }
       if (s?.wrap) st.push('white-space:pre-wrap', 'overflow-wrap:anywhere');
       if (s?.va) st.push('vertical-align:' + s.va);
       if (s?.size) st.push('font-size:' + s.size + 'pt');
-      h += `<td style="${st.join(';')}"${sp ? ` colspan="${sp.cs}" rowspan="${sp.rs}"` : ''}>${esc(formatValue(v, s?.fmt))}</td>`;
+      h += `<td style="${esc(st.join(';'))}"${sp ? ` colspan="${sp.cs}" rowspan="${sp.rs}"` : ''}>${esc(formatValue(v, s?.fmt))}</td>`;
     }
     h += '</tr>';
   }
