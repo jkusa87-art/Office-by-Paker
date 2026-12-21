@@ -276,3 +276,31 @@ it('odrzuca niepoprawne pozycje i zbyt duże wyniki tekstowe',()=>{
     'REPLACE("abc",1,-1,"b")','CONCAT(REPT("a",32767),"b")','TEXTJOIN("-",TRUE,REPT("a",32766),"b")',
     'SUBSTITUTE(REPT("a",20000),"a","zz")']) expect(run(f),f).toBe('#ARG!');
 });
+
+const series=[[1,3],[2,5],[3,7],[4,9],[5,11]];
+const metrics:Record<string,number>={
+ 'DEVSQ(A1:A5)':10,'SKEW(A1:A5)':0,'KURT(A1:A5)':-1.2,
+ 'TRIMMEAN(A1:A5,0.4)':3,'STANDARDIZE(8,5,2)':1.5,
+ 'FISHER(0.5)':0.549306144334,'FISHERINV(0.5)':0.46211715726,
+ 'PHI(0)':0.398942280401,'GAUSS(1)':0.341344746069,
+ 'RSQ(B1:B5,A1:A5)':1,'COVAR(B1:B5,A1:A5)':4,'STEYX(B1:B5,A1:A5)':0,
+ 'FORECAST(7,B1:B5,A1:A5)':15,'SUMX2MY2(B1:B5,A1:A5)':230,
+ 'SUMX2PY2(B1:B5,A1:A5)':340,'SUMXMY2(B1:B5,A1:A5)':90,
+};
+it('statystyki i prognozy po zapisie ODS',async()=>{
+ const {exportOds,importOds}=await import('../src/sheets/ods');
+ const {wb,sh}=sheetWith(series);
+ Object.keys(metrics).forEach((f,i)=>{sh.cells[key(i,2)]={f};});
+ const bytes=await exportOds(wb);
+ const ev=new Evaluator(await importOds(bytes));
+ Object.entries(metrics).forEach(([f,v],i)=>{
+   expect(run(f,series),f).toBeCloseTo(v,9);
+   expect(ev.value(0,i,2),f).toBeCloseTo(v,9);
+ });
+ expect(run('TRIMMEAN(A1:A5,0.4)',[[1],[2],[3],[4],[100]])).toBe(3);
+ expect(run('CORREL(A1:A5,B1:B4)',series)).toBe('#N/D!');
+ expect(run('STEYX(A1:A2,B1:B2)',series)).toBe('#DZIEL/0!');
+ expect(run('STANDARDIZE(1,2,0)')).toBe('#LICZBA!');
+ expect(run('SKEW(1,1,1)')).toBe('#DZIEL/0!');
+ expect(run('RSQ(A1:A3,B1:B3)',[[1,2],[2,3],[3,2]])).toBeCloseTo(0);
+});

@@ -571,7 +571,6 @@ export class Evaluator {
     const isNa = (v: Val) => isErr(v) && v.code === '#N/D!';
     const sorted = (i: number) => flatNums(i).sort((a, b) => a - b);
     const percentile = (xs: number[], p: number) => { if (!xs.length || p < 0 || p > 1) return new Err('#LICZBA!'); const k = (xs.length - 1) * p, f = Math.floor(k), c = Math.ceil(k); return xs[f] + (xs[c] - xs[f]) * (k - f); };
-    const pairsXY = () => { const a = rng(0).flat(), b = rng(1).flat(); const xs: number[] = [], ys: number[] = []; a.forEach((v, i) => { if (typeof v === 'number' && typeof b[i] === 'number') { ys.push(v); xs.push(b[i] as number); } }); return { xs, ys }; };
     const mean = (x: number[]) => x.reduce((a, b) => a + b, 0) / x.length;
     switch (name) {
       // ---- matematyczne
@@ -670,12 +669,83 @@ export class Evaluator {
       case 'MODE': { const x = flatNums(0); const c = new Map<number, number>(); for (const v of x) c.set(v, (c.get(v) ?? 0) + 1); let best: number | null = null, bc = 1; for (const [v, k] of c) if (k > bc) { best = v; bc = k; } return best ?? new Err('#N/D!'); }
       case 'PERCENTILE': { const p = n(1); return isErr(p) ? p : percentile(sorted(0), p); }
       case 'QUARTILE': { const q = n(1); return isErr(q) ? q : q < 0 || q > 4 ? new Err('#LICZBA!') : percentile(sorted(0), Math.floor(q) / 4); }
-      case 'CORREL': case 'SLOPE': case 'INTERCEPT': {
-        const { xs, ys } = pairsXY(); if (xs.length < 2) return new Err('#DZIEL/0!');
+      case 'DEVSQ': case 'SKEW': case 'KURT': case 'TRIMMEAN': {
+        const raw = this.flat(name === 'TRIMMEAN' ? args.slice(0,1) : args,si,true);
+        const err = raw.find(isErr); if (err) return err;
+        const values = raw as number[], count = values.length;
+        if (!count) return new Err('#DZIEL/0!');
+        if (name === 'TRIMMEAN') {
+          const fraction = n(1); if (isErr(fraction)) return fraction;
+          if (fraction < 0 || fraction >= 1) return new Err('#LICZBA!');
+          const trim = Math.floor(count*fraction/2);
+          return mean(values.sort((a,b)=>a-b).slice(trim,count-trim));
+        }
+        const avg = mean(values);
+        const ss = values.reduce((s,x)=>s+(x-avg)**2,0);
+        if (name === 'DEVSQ') return NUM(ss);
+        if (!ss || count < (name === 'SKEW' ? 3 : 4)) return new Err('#DZIEL/0!');
+        const sd = Math.sqrt(ss/(count-1));
+        const moment = values.reduce((s,x)=>s+((x-avg)/sd)**(name === 'SKEW' ? 3 : 4),0);
+        if (name === 'SKEW') return NUM(count*moment/((count-1)*(count-2)));
+        return NUM((count*(count+1)*moment/(count-1)-3*(count-1)**2)/((count-2)*(count-3)));
+      }
+      case 'STANDARDIZE': {
+        const value=n(0), average=n(1), sd=n(2);
+        if (isErr(value)) return value;
+        if (isErr(average)) return average;
+        if (isErr(sd)) return sd;
+        return sd <= 0 ? new Err('#LICZBA!') : NUM((value-average)/sd);
+      }
+      case 'FISHER': case 'FISHERINV': case 'PHI': case 'GAUSS': {
+        const x=n(0); if (isErr(x)) return x;
+        if (name==='FISHER') return NUM(Math.atanh(x));
+        if (name==='FISHERINV') return Math.tanh(x);
+        const density = Math.exp(-x*x/2)/Math.sqrt(2*Math.PI);
+        if (name==='PHI') return density;
+        if (Math.abs(x)>9) return Math.sign(x)/2;
+        let term=x, sum=x;
+        for (let k=3;k<501;k+=2) {
+          term *= x*x/k;
+          if (sum+term===sum) break;
+          sum += term;
+        }
+        return sum*density;
+      }
+      case 'CORREL': case 'PEARSON': case 'SLOPE': case 'INTERCEPT': case 'RSQ':
+      case 'COVAR': case 'STEYX': case 'FORECAST': case 'SUMX2MY2': case 'SUMX2PY2': case 'SUMXMY2': {
+        const offset = name === 'FORECAST' ? 1 : 0;
+        if (args.length !== offset+2) return new Err('#ARG!');
+        const a = rng(offset).flat(), b = rng(offset+1).flat();
+        if (a.length !== b.length) return new Err('#N/D!');
+        const error = a.find(isErr) ?? b.find(isErr); if (error) return error;
+        const xs:number[] = [], ys:number[] = [];
+        for (let i=0;i<a.length;i++) {
+          const x=b[i],y=a[i];
+          if (typeof x==='number' && typeof y==='number') {xs.push(x); ys.push(y);}
+        }
+        if (name.startsWith('SUMX')) return NUM(xs.reduce((s,x,i)=>{
+          const y=ys[i];
+          return s + (name==='SUMXMY2' ? (y-x)**2 : name==='SUMX2MY2' ? y*y-x*x : y*y+x*x);
+        },0));
+        if (!xs.length) return new Err('#DZIEL/0!');
         const mx = mean(xs), my = mean(ys); let sxy = 0, sxx = 0, syy = 0;
-        xs.forEach((x, i) => { sxy += (x - mx) * (ys[i] - my); sxx += (x - mx) ** 2; syy += (ys[i] - my) ** 2; });
-        if (name === 'CORREL') return sxx && syy ? sxy / Math.sqrt(sxx * syy) : new Err('#DZIEL/0!');
-        if (!sxx) return new Err('#DZIEL/0!'); const b = sxy / sxx; return name === 'SLOPE' ? b : my - b * mx;
+        xs.forEach((x,i)=>{ sxy+=(x-mx)*(ys[i]-my);sxx+=(x-mx)**2;syy+=(ys[i]-my)**2; });
+        if (name==='COVAR') return NUM(sxy/xs.length);
+        if (!sxx) return new Err('#DZIEL/0!');
+        if (name==='CORREL'||name==='PEARSON'||name==='RSQ') {
+          if (!syy) return new Err('#DZIEL/0!');
+          const r=sxy/Math.sqrt(sxx)/Math.sqrt(syy);
+          return NUM(name==='RSQ' ? r*r : r);
+        }
+        const slope=sxy/sxx;
+        if (name==='FORECAST') {
+          const x=n(0); return isErr(x) ? x : NUM(my+slope*(x-mx));
+        }
+        if (name==='STEYX') {
+          if (xs.length<3) return new Err('#DZIEL/0!');
+          return NUM(Math.sqrt(xs.reduce((s,x,i)=>s+(ys[i]-my-slope*(x-mx))**2,0)/(xs.length-2)));
+        }
+        return NUM(name==='SLOPE' ? slope : my-slope*mx);
       }
       case 'COUNTIFS': { const ok = matchAll(0); return isErr(ok) ? ok : ok.length; }
       case 'SUMIFS': case 'AVERAGEIFS': case 'MAXIFS': case 'MINIFS': {
@@ -1098,7 +1168,7 @@ export function normalizeFormula(src: string): string {
 }
 
 /** Dla Excela: LET/LAMBDA -> _xlfn.* i parametry z prefiksem _xlpm. */
-const XL_FN = /^(XLOOKUP|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY)$/i;
+const XL_FN = /^(PHI|GAUSS|XLOOKUP|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY)$/i;
 export function xlLet(f: string): string {
   if (!/\b(XLOOKUP|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY)\s*\(/i.test(f)) return f;
   let toks: Tok[];
