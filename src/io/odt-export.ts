@@ -25,6 +25,7 @@ const cm = (px: number) => `${(px * PX_TO_CM).toFixed(3)}cm`;
 
 
 class Ctx {
+  listFormats = new Set<string>();
   area: ReturnType<typeof printableArea>;
   constructor(public page: PageSetup) { this.area = printableArea(page); }
   textStyles = new Map<string, string>(); // klucz -> nazwa
@@ -249,10 +250,19 @@ function inheritLs(n: PMNode, ls: string) {
 
 function list(n: PMNode, ctx: Ctx): string {
   if (n.type === 'orderedList' && n.attrs?.ls) inheritLs(n, n.attrs.ls);
-  const style = n.type === 'orderedList' ? (n.attrs?.ls === 'legal' ? 'L3' : n.attrs?.ls === 'outline' ? 'L4' : 'L2') : 'L1';
+  let style = n.type === 'orderedList' ? (n.attrs?.ls === 'legal' ? 'L3' : n.attrs?.ls === 'outline' ? 'L4' : 'L2') : 'L1';
+  const type = n.attrs?.type;
+  if (style === 'L2' && typeof type === 'string' && /^[aAiI1]$/.test(type)) {
+    style = 'List' + type.charCodeAt(0);
+    ctx.listFormats.add(type);
+  }
+  const start = Number(n.attrs?.start ?? 1);
+  let first = true;
   let h = `<text:list text:style-name="${style}">`;
   for (const item of n.content ?? []) {
-    h += '<text:list-item>';
+    const restart = first && n.type === 'orderedList' && Number.isSafeInteger(start) && start >= 0 && start !== 1;
+    h += restart ? '<text:list-item text:start-value="' + start + '">' : '<text:list-item>';
+    first = false;
     for (const c of item.content ?? []) h += c.type === 'paragraph' ? para(c, ctx, 'Standard', true) : block(c, ctx, 'Standard');
     h += '</text:list-item>';
   }
@@ -338,14 +348,14 @@ function block(n: PMNode, ctx: Ctx, parent = 'Standard'): string {
   }
 }
 
-const listLevels = (kind: 'bullet' | 'number', variant?: 'legal' | 'outline') =>
+const listLevels = (kind: 'bullet' | 'number', variant?: 'legal' | 'outline', fixed?: string) =>
   Array.from({ length: 10 }, (_, i) => {
     const lvl = i + 1;
     const props = `<style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="${(1.27 * lvl).toFixed(2)}cm" fo:text-indent="-0.635cm" fo:margin-left="${(1.27 * lvl).toFixed(2)}cm"/></style:list-level-properties>`;
     if (kind === 'bullet') {
       return `<text:list-level-style-bullet text:level="${lvl}" text:bullet-char="${['•', '◦', '▪'][i % 3]}">${props}</text:list-level-style-bullet>`;
     }
-    const fmt = variant === 'outline' ? ['I', 'A', '1', 'a'][i % 4] : variant === 'legal' ? '1' : ['1', 'a', 'i'][i % 3];
+    const fmt = fixed || (variant === 'outline' ? ['I', 'A', '1', 'a'][i % 4] : variant === 'legal' ? '1' : ['1', 'a', 'i'][i % 3]);
     if (variant === 'legal') return `<text:list-level-style-number text:level="${lvl}" style:num-suffix="." style:num-format="1" text:display-levels="${lvl}">${props}</text:list-level-style-number>`;
     return `<text:list-level-style-number text:level="${lvl}" style:num-suffix="." style:num-format="${fmt}">${props}</text:list-level-style-number>`;
   }).join('');
@@ -480,6 +490,8 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
     `<text:list-style style:name="L2">${listLevels('number')}</text:list-style>` +
     `<text:list-style style:name="L3">${listLevels('number', 'legal')}</text:list-style>` +
     `<text:list-style style:name="L4">${listLevels('number', 'outline')}</text:list-style>` +
+    Array.from(ctx.listFormats, type => '<text:list-style style:name="List' + type.charCodeAt(0) + '">' +
+      listLevels('number',undefined,type) + '</text:list-style>').join('') +
     `${colsStyle}${[...ctx.secStyles].join('')}</office:automatic-styles>` +
     `<office:body><office:text>${ctx.regions.length ? `<text:tracked-changes text:track-changes="false">${ctx.regions.join('')}</text:tracked-changes>` : ''}${ctx.sequences.size ? `<text:sequence-decls>${[...ctx.sequences].map((s) => `<text:sequence-decl text:display-outline-level="0" text:name="${esc(s)}"/>`).join('')}</text:sequence-decls>` : ''}${bodyXml}</office:text></office:body></office:document-content>`;
 

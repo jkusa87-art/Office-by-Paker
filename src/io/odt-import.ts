@@ -96,7 +96,15 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   const sectionStyles = new Map<string, Element>();
   const columnStyles = new Map<string, number>();
   const cellStyles = new Map<string, { bg?: string; bd?: boolean }>();
-  const listKinds = new Map<string, 'ul' | 'ol'>();
+  const listLevels = new Map<string,Map<number,Element>>();
+  const listEnds = new Map<string,{next:number; style:string}>();
+  const numberedEnds = new Map<string,number>();
+  const lastNumbers = new Map<string,number>();
+  const startOf = (node?: Element) => {
+    const raw = node?.getAttributeNS(NS_TEXT,'start-value');
+    const n = Number(raw);
+    return raw && Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+  };
   const listLsMap = new Map<string, string>();
 
   const collect = (root: Document) => {
@@ -158,11 +166,18 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     }
     for (const ls of Array.from(root.getElementsByTagNameNS(NS_TEXT, 'list-style'))) {
       const name = ls.getAttributeNS(NS_STYLE, 'name');
-      const first = kids(ls)[0];
-      if (name && first) listKinds.set(name, first.localName === 'list-level-style-number' ? 'ol' : 'ul');
-      if (name && first?.localName === 'list-level-style-number') {
-        if (first.getAttributeNS(NS_STYLE, 'num-format') === 'I') listLsMap.set(name, 'outline');
-        else if (parseInt(kids(ls)[1]?.getAttributeNS(NS_TEXT, 'display-levels') ?? '1', 10) > 1) listLsMap.set(name, 'legal');
+      if (!name) continue;
+      const levels = new Map<number,Element>();
+      for (const level of kids(ls)) {
+        if (level.namespaceURI === NS_TEXT && level.localName.startsWith('list-level-style-'))
+          levels.set(Number(level.getAttributeNS(NS_TEXT,'level')) || 1,level);
+      }
+      listLevels.set(name,levels);
+      const first = levels.get(1), second = levels.get(2);
+      listLsMap.delete(name);
+      if (first?.localName === 'list-level-style-number') {
+        if (first.getAttributeNS(NS_STYLE,'num-format') === 'I' && second?.getAttributeNS(NS_STYLE,'num-format') === 'A') listLsMap.set(name,'outline');
+        else if (Number(second?.getAttributeNS(NS_TEXT,'display-levels')) > 1) listLsMap.set(name,'legal');
       }
     }
   };
@@ -374,7 +389,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   const tc: { v: { count: number; gap: number } | null } = { v: null };
 
   // ---------- bloki
-  async function blocks(container: Element, listKind: 'ul' | 'ol' = 'ul', inItem = false): Promise<string> {
+  async function blocks(container: Element, listKind: 'ul' | 'ol' = 'ul', inItem = false, parentStyle = '', depth = 1): Promise<string> {
     let out = '';
     for (const el of kids(container)) {
       if (el.namespaceURI === NS_TEXT) {
@@ -387,7 +402,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             const g = col?.getAttributeNS(NS_FO, 'column-gap') ?? '';
             const width = cm(g);
             const gap = width != null && width >= 0 ? width : 1.25;
-            const inner = await blocks(el, listKind, inItem);
+            const inner = await blocks(el, listKind, inItem, parentStyle, depth);
             if (count > 1 && !sc?.getAttributeNS(NS_STYLE, 'name')?.startsWith('obpCols' + count + '_') && !el.nextElementSibling && out.endsWith('<div data-page-break></div>')) { tc.v = { count, gap }; out += inner; }
             else out += col ? `<div data-columns data-count="${count}" data-gap="${gap}">${inner}</div>` : inner;
             break;
@@ -417,29 +432,73 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             if (!inItem && hasBreak(sn, 'breakAfter')) out += '<div data-page-break></div>';
             break;
           }
+          case 'numbered-paragraph':
           case 'list': {
-            const sn = el.getAttributeNS(NS_TEXT, 'style-name');
-            const kind = (sn && listKinds.get(sn)) || listKind;
-            let h = `<${kind}${kind === 'ol' && sn && listLsMap.has(sn) ? ` data-ls="${listLsMap.get(sn)}"` : ''}>`;
-            for (const li of kids(el)) {
-              if (li.localName !== 'list-item' && li.localName !== 'list-header') continue;
-              let inner = await blocks(li, kind, true);
-              if (!inner) inner = '<p></p>';
-              if (!/^<p[ >]/.test(inner)) inner = '<p></p>' + inner;
-              h += `<li>${inner}</li>`;
+            const numbered = el.localName === 'numbered-paragraph';
+            const ref = el.getAttributeNS(NS_TEXT,'continue-list');
+            const prior = ref ? listEnds.get(ref) : undefined;
+            const sn = el.getAttributeNS(NS_TEXT,'style-name') || prior?.style || parentStyle;
+            const levels = listLevels.get(sn);
+            const levelNo = numbered ? Number(el.getAttributeNS(NS_TEXT,'level')) || 1 : depth;
+            const level = levels?.get(levelNo) ?? levels?.get(1);
+            const kind = level ? (level.localName === 'list-level-style-number' ? 'ol' : 'ul') : numbered ? 'ol' : listKind;
+            const fmt = level?.getAttributeNS(NS_STYLE,'num-format') ?? '';
+            const ls = listLsMap.get(sn);
+            const attrs = kind === 'ul' ? '' : ls ? ' data-ls="' + ls + '"' :
+              /^[aAiI]$/.test(fmt) ? ' type="' + fmt + '"' : '';
+            if (numbered) {
+              const key = levelNo + ':' + (el.getAttributeNS(NS_TEXT,'list-id') || sn);
+              const number = startOf(el) ?? numberedEnds.get(key) ?? startOf(level) ?? 1;
+              const start = kind === 'ol' && number !== 1 ? ' start="' + number + '"' : '';
+              const content = await blocks(el,kind,true,sn,levelNo+1);
+              out += '<' + kind + attrs + start + '><li>' + (content || '<p></p>') + '</li></' + kind + '>';
+              numberedEnds.set(key,number+1);
+              break;
             }
-            out += h + `</${kind}>`;
+            const key = depth + ':' + sn;
+            const resume = /^(true|1)$/.test(el.getAttributeNS(NS_TEXT,'continue-numbering') ?? '');
+            let next = (ref ? prior?.next : resume ? lastNumbers.get(key) : undefined) ?? startOf(level) ?? 1;
+            let open = false;
+            for (const li of kids(el)) {
+              if (is(li, NS_TEXT, 'list-header')) {
+                if (open) { out += '</' + kind + '>'; open = false; }
+                out += await blocks(li,kind,true,sn,depth+1);
+                continue;
+              }
+              if (!is(li, NS_TEXT, 'list-item')) continue;
+              const restart = kind === 'ol' ? startOf(li) : undefined;
+              if (restart !== undefined && restart !== next) {
+                if (open) out += '</ol>';
+                open = false;
+                next = restart;
+              }
+              if (!open) {
+                const start = kind === 'ol' && next !== 1 ? ' start="' + next + '"' : '';
+                out += '<' + kind + attrs + start + '>';
+                open = true;
+              }
+              let inner = await blocks(li,kind,true,sn,depth+1);
+              if (!/^<p[ >]/.test(inner)) inner = '<p></p>' + inner;
+              out += '<li>' + inner + '</li>';
+              next++;
+            }
+            if (open) out += '</' + kind + '>';
+            if (kind === 'ol') {
+              lastNumbers.set(key,next);
+              const id = el.getAttributeNS('http://www.w3.org/XML/1998/namespace','id');
+              if (id) listEnds.set(id,{next,style:sn});
+            }
             break;
           }
           case 'section': case 'index-body': case 'table-of-content': case 'alphabetical-index': case 'illustration-index':
-            out += await blocks(el, listKind, inItem); break;
+            out += await blocks(el, listKind, inItem, parentStyle, depth); break;
           default: break;
         }
       } else if (is(el, NS_TABLE, 'table')) {
         out += await table(el);
       } else if (is(el, NS_DRAW, 'frame')) {
         const box = kids(el).find(c => is(c, NS_DRAW, 'text-box'));
-        if (box) { out += await blocks(box, listKind, inItem); continue; }
+        if (box) { out += await blocks(box, listKind, inItem, parentStyle, depth); continue; }
         const f = await frameHtml(el);
         if (f) out += `<p>${f}</p>`;
       }
