@@ -1193,7 +1193,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       <label>Kolor tła<select id="fc-bgc"><option value="">(bez zmian)</option><option value="none">Brak</option></select></label></div>
       <div class="row"><span class="spacer"></span><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">OK</button></div></form>`;
     root.appendChild(bg);
-    const borderMode = mountBorders(bg, cur, range());
+    const borderMode = mountBorders(bg, cur, range(), sheet());
     const g = <T extends HTMLElement>(id: string) => bg.querySelector<T>('#' + id)!;
     const close = () => { bg.remove(); wrap.focus(); };
     bg.querySelector('[data-x=cancel]')!.addEventListener('click', close);
@@ -1210,7 +1210,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         if (font) s.font = font; if (size > 0) s.size = size;
         if (va) s.va = va; if (wr) s.wrap = wr === 'on' ? true : undefined; if (bgc === 'none') delete s.bg;
         if (bd) {
-          const edges = cellBorder(bd,{r1,r2,c1,c2},r,c);
+          const edges = cellBorder(bd,{r1,r2,c1,c2},r,c,s.bd);
           if (edges) s.bd = edges; else delete s.bd;
         }
         if (bw) s.bw = bw === 'thin' ? undefined : (bw as Style['bw']);

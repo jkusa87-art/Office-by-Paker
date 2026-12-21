@@ -27,7 +27,7 @@ it('preserves C4:F14 on a right click in E11 and formats all 44 cells',async()=>
   document.querySelector<HTMLButtonElement>('[data-border=all]')!.click();
   const color=document.querySelector<HTMLSelectElement>('#fc-bc')!;
   color.value='#c00000'; color.dispatchEvent(new Event('change'));
-  expect(document.querySelector('.border-preview path:last-child')?.getAttribute('stroke')).toBe('#c00000');
+  expect(document.querySelector<HTMLElement>('#fc-bd')!.style.getPropertyValue('--edge-color')).toBe('#c00000');
   document.querySelector<HTMLButtonElement>('.modal .primary')!.click();
   window.dispatchEvent(new Event('pagehide'));
   const cells=JSON.parse(localStorage.getItem('obp.sheets.draft.v1')!).wb.sheets[0].cells;
@@ -45,13 +45,13 @@ it('keeps menu labels and actions accessible through the icons',()=>{
 it('replaces an existing grid with a frame without leaving inner lines',async()=>{
   const {cellBorder}=await import('../src/sheets/borders');
   const box={r1:3,c1:2,r2:13,c2:5};
-  expect(cellBorder('outer',box,3,2,'tblr')).toBe('tl');
-  expect(cellBorder('outer',box,10,4,'tblr')).toBe('');
-  expect(cellBorder('outer',box,13,5,'tblr')).toBe('br');
-  expect(cellBorder('rows',box,10,4)).toBe('tb');
-  expect(cellBorder('cols',box,10,4)).toBe('lr');
-  expect(cellBorder('inner',box,3,2)).toBe('br');
-  expect(cellBorder('none',box,3,2,'tblr')).toBe('');
+  expect(cellBorder({t:true,b:true,l:true,r:true,h:false,v:false},box,3,2,'tblr')).toBe('tl');
+  expect(cellBorder({t:true,b:true,l:true,r:true,h:false,v:false},box,10,4,'tblr')).toBe('');
+  expect(cellBorder({t:true,b:true,l:true,r:true,h:false,v:false},box,13,5,'tblr')).toBe('br');
+  expect(cellBorder({h:true},box,10,4)).toBe('tb');
+  expect(cellBorder({v:true},box,10,4)).toBe('lr');
+  expect(cellBorder({h:true,v:true},box,3,2)).toBe('br');
+  expect(cellBorder({t:false,b:false,l:false,r:false,h:false,v:false},box,3,2,'tblr')).toBe('');
 });
 it('does not apply pending border changes on cancel',async()=>{
   await open();
@@ -60,4 +60,43 @@ it('does not apply pending border changes on cancel',async()=>{
   document.querySelector<HTMLButtonElement>('.modal [data-x=cancel]')!.click();
   expect(cell(3,2).style.borderTopStyle).toBe('');
   expect(document.querySelector<HTMLInputElement>('#cellname')!.value).toBe('C4:F14');
+});
+it('changes individual edges and restores them on reopening',async()=>{
+  await open();
+  const click=(selector:string)=>document.querySelector<HTMLButtonElement>(selector)!.click();
+  const press=(edge:string)=>click('[data-edge='+edge+']');
+  const state=(edge:string)=>document.querySelector('[data-edge='+edge+']')!.getAttribute('aria-pressed');
+  click('#fmtcells');
+  expect(document.querySelectorAll('.border-square button')).toHaveLength(6);
+  press('l'); press('b'); press('h'); press('r'); press('r');
+  click('.cell-format .primary');
+  expect(cell(3,2).style.borderLeftStyle).toBe('solid');
+  expect(cell(10,4).style.borderTopStyle).toBe('solid');
+  expect(cell(13,5).style.borderBottomStyle).toBe('solid');
+  expect(cell(13,5).style.borderRightStyle).toBe('');
+  click('#fmtcells');
+  expect(['t','b','l','r','h','v'].map(state)).toEqual(['false','true','true','false','true','false']);
+  press('h'); click('.cell-format .primary');
+  expect(cell(10,4).style.borderTopStyle).toBe('');
+  expect(cell(3,2).style.borderLeftStyle).toBe('solid');
+  expect(cell(13,5).style.borderBottomStyle).toBe('solid');
+});
+it('omits inner lines when formatting one cell',async()=>{
+  await open(1,1);
+  document.querySelector<HTMLButtonElement>('#fmtcells')!.click();
+  expect(document.querySelectorAll('.border-square button')).toHaveLength(4);
+  expect(document.querySelector('[data-edge=h],[data-edge=v]')).toBeNull();
+});
+it('preserves partially formatted edges when toggling another line',async()=>{
+  const {mountBorders,cellBorder}=await import('../src/sheets/borders');
+  const {newSheet}=await import('../src/sheets/model');
+  const sh=newSheet('Data'); sh.cells['0,0']={s:{bd:'tb'}};
+  const bg=document.createElement('div');
+  bg.innerHTML='<div id="fc-bd"></div><span id="fc-caption"></span><select id="fc-bc"></select><select id="fc-bw"></select>';
+  const box={r1:0,c1:0,r2:1,c2:1};
+  const changes=mountBorders(bg,{},box,sh);
+  expect(bg.querySelector('[data-edge=t]')!.getAttribute('aria-pressed')).toBe('mixed');
+  bg.querySelector<HTMLButtonElement>('[data-edge=l]')!.click();
+  expect(cellBorder(changes()!,box,0,0,'tb')).toBe('tbl');
+  expect(cellBorder(changes()!,box,0,1)).toBe('');
 });

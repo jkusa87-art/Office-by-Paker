@@ -1,53 +1,84 @@
-import type { Merge, Style } from './model';
+import type { Merge, Sheet, Style } from './model';
 
-const presets = [
-  ['none','Brak obramowania',''],
-  ['left','Lewa krawędź','l'], ['right','Prawa krawędź','r'], ['lr','Lewa i prawa','lr'],
-  ['top','Górna krawędź','t'], ['bottom','Dolna krawędź','b'], ['tb','Góra i dół','tb'],
-  ['outer','Tylko zewnętrzne','tblr'], ['rows','Ramka i wiersze','tblrh'],
-  ['cols','Ramka i kolumny','tblrv'], ['inner','Tylko wewnętrzne','hv'],
-  ['all','Wszystkie krawędzie','tblrhv'],
-];
-const lines: Record<string,string> = {
-  t:'M3 3H27', b:'M3 27H27', l:'M3 3V27', r:'M27 3V27', h:'M3 15H27', v:'M15 3V27',
+const labels = {
+  t:'Górna krawędź', b:'Dolna krawędź', l:'Lewa krawędź', r:'Prawa krawędź',
+  h:'Linie między wierszami', v:'Linie między kolumnami',
 };
-function pattern(edges:string) {
-  return Array.from(edges, e=>lines[e] ?? '').join(' ');
-}
-export function cellBorder(mode:string, box:Merge, r:number, c:number, old='') {
-  if (!mode) return old;
-  const mask=presets.find(p=>p[0]===mode)?.[2] ?? '';
-  const outside=[r===box.r1,r===box.r2,c===box.c1,c===box.c2];
-  return Array.from('tblr').filter((side,i)=>mask.includes(outside[i]?side:i<2?'h':'v')).join('');
+type Edge = keyof typeof labels;
+type Changes = Partial<Record<Edge,boolean>>;
+const sides = ['t','b','l','r'] as const;
+
+export function cellBorder(changes:Changes, box:Merge, r:number, c:number, old='') {
+  const edges:Edge[] = [r===box.r1?'t':'h', r===box.r2?'b':'h', c===box.c1?'l':'v', c===box.c2?'r':'v'];
+  return sides.filter((side,i)=>changes[edges[i]] ?? old.includes(side)).join('');
 }
 
-export function mountBorders(bg: HTMLElement, cur:Style, box:Merge) {
+// Count each shared boundary once, even if the file draws it on both cells.
+function existing(sh:Sheet, box:Merge) {
+  const {r1,r2,c1,c2}=box;
+  const rows=r2-r1+1, cols=c2-c1+1;
+  const total={t:cols,b:cols,l:rows,r:rows,h:(rows-1)*cols,v:(cols-1)*rows};
+  const count={t:0,b:0,l:0,r:0,h:0,v:0};
+  const at=(r:number,c:number)=>sh.cells[r+','+c]?.s?.bd ?? '';
+  function visit(r:number,c:number){
+    const bd=at(r,c);
+    if (!bd) return;
+    if (bd.includes('t')) { if (r===r1) count.t++; else count.h++; }
+    if (bd.includes('b')) { if (r===r2) count.b++; else if (!at(r+1,c).includes('t')) count.h++; }
+    if (bd.includes('l')) { if (c===c1) count.l++; else count.v++; }
+    if (bd.includes('r')) { if (c===c2) count.r++; else if (!at(r,c+1).includes('l')) count.v++; }
+  }
+  if (rows*cols<4096) {
+    for(let r=r1;r<=r2;r++) for(let c=c1;c<=c2;c++) visit(r,c);
+  } else {
+    for(const key of Object.keys(sh.cells)){
+      const [r,c]=key.split(',').map(Number);
+      if(r>=r1 && r<=r2 && c>=c1 && c<=c2) visit(r,c);
+    }
+  }
+  return {total,count};
+}
+
+export function mountBorders(bg: HTMLElement, cur:Style, box:Merge, sh:Sheet) {
   const panel=bg.querySelector<HTMLElement>('#fc-bd')!;
   const color=bg.querySelector<HTMLSelectElement>('#fc-bc')!;
   const weight=bg.querySelector<HTMLSelectElement>('#fc-bw')!;
-  const shape=(edges:string)=>`<svg viewBox="0 0 30 30" aria-hidden="true" fill="none">
-    <path d="${pattern('tblrhv')}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="2 2"/>
-    <path d="${pattern(edges)}" stroke="currentColor" stroke-width="2" stroke-linecap="square"/></svg>`;
-  panel.innerHTML=`<div class="border-options" role="group" aria-label="Obramowanie">${presets.map(([id,label,edges])=>
-    `<button type="button" data-border="${id}" title="${label}" aria-label="${label}" aria-pressed="false">${shape(edges)}</button>`).join('')}</div>
-    <div class="border-preview">${shape('')}</div>`;
-  const buttons=panel.querySelectorAll<HTMLButtonElement>('button');
-  const preview=panel.querySelector<SVGPathElement>('.border-preview path:last-child')!;
   const caption=bg.querySelector<HTMLElement>('#fc-caption')!;
-  let mode='';
-  function refresh(){
-    const preset=presets.find(p=>p[0]===mode);
-    const edges=preset?.[2] ?? cur.bd ?? '';
-    const bw=weight.value || cur.bw;
-    caption.textContent=preset?.[1] ?? 'Bez zmian';
-    preview.setAttribute('d',pattern(edges.replace(box.r1===box.r2?'h':'','').replace(box.c1===box.c2?'v':'','')));
-    preview.setAttribute('stroke',color.value || (cur.bc && /^#[0-9a-f]{6}$/i.test(cur.bc)?cur.bc:'#111111'));
-    preview.setAttribute('stroke-width',bw==='thick'?'3':bw==='medium'?'2':'1');
-    buttons.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.border===mode)));
+  const {total,count}=existing(sh,box);
+  const edges=(Object.keys(labels) as Edge[]).filter(e=>total[e]>0);
+  const changes:Changes={};
+  panel.innerHTML=`<div class="border-square" role="group" aria-label="Krawędzie zaznaczenia">
+    ${edges.map(e=>`<button type="button" data-edge="${e}" aria-label="${labels[e]}" title="${labels[e]}"></button>`).join('')}
+    </div><div class="border-actions">
+    <span>Kliknij linię, aby ją dodać lub usunąć.</span>
+    <button type="button" data-border="all">Wszystkie linie</button>
+    ${edges.length>4?'<button type="button" data-border="outer">Tylko ramka</button>':''}
+    <button type="button" data-border="none">Usuń wszystkie</button>
+    </div>`;
+  const buttons=panel.querySelectorAll<HTMLButtonElement>('[data-edge]');
+  function state(e:Edge){
+    return changes[e] ?? (count[e]===0 ? false : count[e]===total[e] ? true : 'mixed');
   }
-  buttons.forEach(b=>b.addEventListener('click',()=>{mode=mode===b.dataset.border?'':b.dataset.border!;refresh();}));
+  function refresh(){
+    const bw=weight.value || cur.bw;
+    panel.style.setProperty('--edge-color',color.value || (cur.bc && /^#[0-9a-f]{6}$/i.test(cur.bc)?cur.bc:'#111111'));
+    panel.style.setProperty('--edge-width',bw==='thick'?'4px':bw==='medium'?'3px':'2px');
+    buttons.forEach(b=>b.setAttribute('aria-pressed',String(state(b.dataset.edge as Edge))));
+    caption.textContent=edges.some(e=>state(e)==='mixed')?'Różne obramowania':
+      edges.every(e=>state(e))?'Wszystkie linie':edges.every(e=>!state(e))?'Brak obramowania':
+      edges.every(e=>state(e)==='tblr'.includes(e))?'Tylko ramka':'Własne obramowanie';
+  }
+  buttons.forEach(b=>b.addEventListener('click',()=>{
+    const e=b.dataset.edge as Edge;
+    changes[e]=state(e)!==true;
+    refresh();
+  }));
+  panel.querySelectorAll<HTMLButtonElement>('[data-border]').forEach(b=>b.addEventListener('click',()=>{
+    for(const e of edges) changes[e]=b.dataset.border==='all' || (b.dataset.border==='outer' && 'tblr'.includes(e));
+    refresh();
+  }));
   color.addEventListener('change',refresh);
   weight.addEventListener('change',refresh);
   refresh();
-  return ()=>mode;
+  return ()=>Object.keys(changes).length ? changes : null;
 }
