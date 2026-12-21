@@ -1,3 +1,4 @@
+import { columns, rows } from './axisGeometry';
 // Wykresy w pliku XLSX (DrawingML): zapis i odczyt kolumnowych, liniowych i kołowych.
 import type JSZip from 'jszip';
 import { ChartData, ChartDef, ChartType, PALETTE, readChartData } from './chart';
@@ -7,45 +8,10 @@ import { bytesToDataUri, dataUriToBytes, mimeFromName } from '../io/util';
 
 const C_NS = 'http://schemas.openxmlformats.org/drawingml/2006/chart', A_NS = 'http://schemas.openxmlformats.org/drawingml/2006/main';
 const XDR = 'http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing', R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
-const EMU = 9525, ROW_H = 24, HEAD_H = 24, ROWHEAD_W = 48, DEF_COL_W = 96;
+const EMU = 9525, HEAD_H = 24, ROWHEAD_W = 48;
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const qs = (n: string) => `'${n.replace(/'/g, "''")}'`;
 const abs = (r: number, c: number) => `$${colName(c)}$${r + 1}`;
-
-function axis(size:number, limit:number, custom:Record<number,number> = {}, hidden:Record<number,boolean> = {}) {
-  const width = (i:number) => hidden[i] ? 0 : custom[i] ?? size;
-  // Skip uniform stretches, including cells far beyond the visible editor grid.
-  function offset(index:number) {
-    const end = Number.isFinite(index) ? Math.min(limit, Math.max(0,index)) : 0;
-    if (end < 256) {
-      let sum = 0;
-      for (let i=0; i<end; i++) sum+=width(i);
-      return sum;
-    }
-    let pos = end * size;
-    for (const k of Object.keys(custom)) if (+k < end && !hidden[+k]) pos += custom[+k] - size;
-    for (const k of Object.keys(hidden)) if (+k < end && hidden[+k]) pos -= size;
-    return pos;
-  }
-  function locate(px:number) {
-    const target = Math.max(0,px);
-    let i=0, pos=0;
-    const changes = new Set([...Object.keys(custom), ...Object.keys(hidden)]);
-    for (const k of Array.from(changes, Number).sort((a,b)=>a-b)) {
-      if (k >= limit || k < i || !Number.isInteger(k)) continue;
-      const start = pos + (k-i)*size;
-      if (target < start) break;
-      const end = start + width(k);
-      if (target < end) return {index:k,delta:target-start};
-      i=k+1; pos=end;
-    }
-    const index=Math.min(limit-1,i+Math.floor((target-pos)/size));
-    return {index,delta:Math.max(0,target-pos-(index-i)*size)};
-  }
-  return {offset,locate};
-}
-const columns = (sh:Sheet) => axis(DEF_COL_W,16384,sh.colW,sh.hiddenCols);
-const rows = (sh:Sheet) => axis(ROW_H,1048576,sh.rowH,sh.hidden);
 
 export function pxToCell(sh: Sheet, x: number, y: number) {
   const c=columns(sh).locate(x-ROWHEAD_W), r=rows(sh).locate(y-HEAD_H);

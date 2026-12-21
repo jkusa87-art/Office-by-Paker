@@ -1,3 +1,4 @@
+import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
 import { readAreas, writeAreas } from './printAreas';
 // Import i eksport ODS (OpenDocument Spreadsheet, ISO/IEC 26300).
 import JSZip from 'jszip';
@@ -107,22 +108,6 @@ function framePx(el: Element, name: string) {
   const negative = value.startsWith('-') && (name === 'x' || name === 'y');
   const px = cmToPx(negative ? value.slice(1) : value);
   return px && Number.isFinite(px) ? (negative ? -px : px) : 0;
-}
-
-// Skip runs of default-size rows/columns, including distant anchors.
-function locate(offset: number, sizes: Record<number, number>, step: number, limit: number) {
-  let index = 0;
-  for (const key of Object.keys(sizes)) {
-    const next = Number(key);
-    if (next >= limit || offset < (next - index) * step) break;
-    offset -= (next - index) * step;
-    index = next;
-    if (offset < sizes[next]) return [index, offset];
-    offset -= sizes[next];
-    index++;
-  }
-  const jump = Math.max(0, Math.min(limit - index, Math.floor(offset / step)));
-  return [index + jump, offset - jump * step];
 }
 
 function dataStyleToFmt(el: Element): string {
@@ -487,7 +472,10 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
           const title = Array.from(chart.children).find((k) => k.localName === 'title')?.textContent?.trim() ?? '';
           const px2 = (n: string) => framePx(p.fr, n);
           let x = px2('x') + 48, y = px2('y') + 24;
-          if (p.r >= 0) { let ox = 0; for (let i = 0; i < p.c; i++) ox += sh.colW[i] ?? 96; let oy = 0; for (let i = 0; i < p.r; i++) oy += sh.rowH?.[i] ?? 24; x += ox; y += oy; }
+          if (p.r >= 0) {
+            x += columnAxis(sh).offset(p.c);
+            y += rowAxis(sh).offset(p.r);
+          }
           (sh.charts ??= []).push({ id: 'ch' + Math.random().toString(36).slice(2, 8), type, title, r1: Math.max(0, r1), c1, r2, c2, x, y, w: Math.max(200, px2('width')), h: Math.max(140, px2('height')) });
           continue;
         } catch { /* Try the preview when a chart is unreadable. */ }
@@ -504,8 +492,9 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       let { r: ar, c: ac } = p;
       let dx = px('x'), dy = px('y');
       if (ar < 0) {
-        [ar, dy] = locate(dy, sh.rowH ?? {}, 24, 1048575);
-        [ac, dx] = locate(dx, sh.colW, 96, 16383);
+        const row = rowAxis(sh).locate(dy), col = columnAxis(sh).locate(dx);
+        ar = row.index; dy = row.delta;
+        ac = col.index; dx = col.delta;
       }
       let w = px('width'), h = px('height');
       if (!w || !h) {
@@ -677,8 +666,12 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       const ext = extFromMime(d.mime); if (!ext) continue;
       const name = `Pictures/img${pictures.length + 1}.${ext}`;
       pictures.push({ name, bytes: d.bytes, mime: d.mime });
-      const k = key(im.r, im.c);
-      (frames.get(k) ?? frames.set(k, []).get(k)!).push(`<draw:frame draw:style-name="gr1" draw:name="obraz${pictures.length}" svg:x="${cm2(im.dx)}" svg:y="${cm2(im.dy)}" svg:width="${cm2(im.w)}" svg:height="${cm2(im.h)}"><draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>`);
+      // Covered cells have no content in ODS. Move the frame to the merge origin.
+      const merge = sh.merges.find(m=>im.r>=m.r1 && im.r<=m.r2 && im.c>=m.c1 && im.c<=m.c2);
+      const k = merge ? key(merge.r1,merge.c1) : key(im.r,im.c);
+      const dx = im.dx + (merge ? columnAxis(sh).offset(im.c)-columnAxis(sh).offset(merge.c1) : 0);
+      const dy = im.dy + (merge ? rowAxis(sh).offset(im.r)-rowAxis(sh).offset(merge.r1) : 0);
+      (frames.get(k) ?? frames.set(k, []).get(k)!).push(`<draw:frame draw:style-name="gr1" draw:name="obraz${pictures.length}" svg:x="${cm2(dx)}" svg:y="${cm2(dy)}" svg:width="${cm2(im.w)}" svg:height="${cm2(im.h)}"><draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>`);
     }
     const covered = new Set<string>();
     const master = new Map<string, { rs: number; cs: number }>();

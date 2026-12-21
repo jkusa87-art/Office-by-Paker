@@ -3,7 +3,7 @@ import JSZip from 'jszip';
 import { importOds, exportOds } from '../src/sheets/ods';
 import { newSheet } from '../src/sheets/model';
 
-const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQLykCAAG7AQb9xsCFAAAAAElFTkSuQmCC';
 const image = '<draw:image xlink:href="./Pictures/a%20b.png"/>';
 async function fixture(shapes: string, cells = '') {
   const zip = new JSZip();
@@ -62,4 +62,42 @@ test('ODS charts and conditional rules survive quoted sheet names', async () => 
   expect(back.charts?.[0]).toMatchObject({...rect,title:'Trend'});
   expect(back.cf?.[0]).toMatchObject({...rect,op:'gt',b:true});
   expect(back.scales).toEqual(sheet.scales);
+});
+test('page anchored images skip collapsed ODS axes',async()=>{
+  const sh=newSheet('Data');
+  sh.hidden={0:true}; sh.hiddenCols={0:true};
+  sh.rowH={0:60}; sh.colW={0:150};
+  const zip=await JSZip.loadAsync(await exportOds({sheets:[sh]}));
+  zip.file('Pictures/a b.png',png,{base64:true});
+  const xml=await zip.file('content.xml')!.async('string');
+  zip.file('content.xml',xml.replace(/<table:table table:name="Data"[^>]*>/,m=>m+'<table:shapes><draw:frame svg:x="3px" svg:y="6px">'+image+'</draw:frame></table:shapes>'));
+  const back=await importOds(await zip.generateAsync({type:'uint8array'}));
+  expect(back.sheets[0].images?.[0]).toMatchObject({c:1,r:1,dx:3,dy:6});
+});
+test('retains images anchored inside merged cells at the same visual position',async()=>{
+  const sh=newSheet('Data');
+  sh.merges=[{r1:0,c1:0,r2:2,c2:2}]; sh.cells['0,0']={v:'A'};
+  sh.rowH={0:60}; sh.colW={0:150};
+  sh.images=[{src:'data:image/png;base64,'+png,r:1,c:1,dx:3,dy:6,w:20,h:30}];
+  const bytes=await exportOds({sheets:[sh]});
+  if(process.env.OBP_MERGED_EXPORT) (await import('node:fs')).writeFileSync('../merged259.ods',bytes);
+  const back=await importOds(bytes);
+  expect(back.sheets[0].images?.[0]).toMatchObject({c:0,r:0,dx:153,dy:66,w:20,h:30});
+});
+test('cell-anchored charts do not count collapsed dimensions twice',async()=>{
+  const sh=newSheet('Data');
+  sh.hidden={0:true}; sh.hiddenCols={0:true}; sh.rowH={0:60}; sh.colW={0:150};
+  sh.cells={'0,0':{v:'A'},'0,1':{v:'Y'},'1,0':{v:'B'},'1,1':{v:5}};
+  sh.charts=[{id:'one',type:'line',title:'Trend',r1:0,c1:0,r2:1,c2:1,x:51,y:30,w:300,h:200}];
+  const zip=await JSZip.loadAsync(await exportOds({sheets:[sh]}));
+  let xml=await zip.file('content.xml')!.async('string');
+  const frame=xml.match(/<draw:frame[^]*?<\/draw:frame>/)![0];
+  xml=xml.replace(frame,'').replace(/(<text:p>5<\/text:p>)/,'$1'+frame);
+  zip.file('content.xml',xml);
+  const back=await importOds(await zip.generateAsync({type:'uint8array'}));
+  expect(back.sheets[0].charts?.[0]).toMatchObject({x:51,y:30});
+});
+test.runIf(!!process.env.OBP_MERGED_CALC)('Calc preserves the merged image and its offsets',async()=>{
+  const back=await importOds((await import('node:fs')).readFileSync('../lo241/merged259.ods'));
+  expect(back.sheets[0].images?.[0]).toMatchObject({c:0,r:0,dx:153,dy:66,w:20,h:30});
 });
