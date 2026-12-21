@@ -14,7 +14,7 @@ import { openTableWizard, type TableSpec } from './wizard';
 import { createVoice, toNum } from '../voicecmd';
 import { PIVOT_LABEL, PivotFn, buildPivot } from './pivot';
 import { Sparkline, sparkSvg, ColorScale, scaleColor, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt } from './rules';
-import { dialog, download, toast, isCapturing } from '../ui';
+import { dialog, download, toast } from '../ui';
 import { printJob, type PrintJob } from '../printing';
 import { mountShare } from '../share';
 import { mountAiPanel } from '../ai/panel';
@@ -1502,21 +1502,23 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     }).filter(Boolean);
     return { name: baseName(), paper: { width: 210, height: 297 }, landscape: true, html: parts.map(part => '<section class="print-sheet">' + part + '</section>').join(''), css: 'size:A4 landscape; margin:12mm' };
   }
-  async function save(fmt: Fmt) {
+  async function save(fmt: Fmt, deliver = download) {
     commitEdit();
     if (fmt === 'pdf') { try { await printJob(sheetsJob()); } catch (e) { toast(root, `Nie udało się drukować: ${(e as Error).message}`); } return; }
-    const capturing = isCapturing();
+    const capturing = deliver !== download;
     const savingState = state();
+    const name = baseName(), index = si;
     try {
-      if (fmt === 'xlsx') { const { exportXlsx } = await import('./xlsx'); if (!(await download(`${baseName()}.xlsx`, (await exportXlsx(wb)) as BlobPart, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'))) return; }
-      else if (fmt === 'ods') { const { exportOds } = await import('./ods'); if (!(await download(`${baseName()}.ods`, (await exportOds(wb)) as BlobPart, 'application/vnd.oasis.opendocument.spreadsheet'))) return; }
-      else { const { exportCsv } = await import('./csv'); if (!(await download(`${baseName()}.csv`, exportCsv(wb, si), 'text/csv;charset=utf-8'))) return; }
-      if (fmt !== 'xlsx' && wb.sheets.some((s) => s.foreign?.length)) toast(root, 'Uwaga: nieobsługiwane wykresy i kształty zapisują się tylko w XLSX.');
+      const snapshot: Workbook = JSON.parse(savingState).wb;
+      if (fmt === 'xlsx') { const { exportXlsx } = await import('./xlsx'); if (!(await deliver(`${name}.xlsx`, (await exportXlsx(snapshot)) as BlobPart, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'))) return; }
+      else if (fmt === 'ods') { const { exportOds } = await import('./ods'); if (!(await deliver(`${name}.ods`, (await exportOds(snapshot)) as BlobPart, 'application/vnd.oasis.opendocument.spreadsheet'))) return; }
+      else { const { exportCsv } = await import('./csv'); if (!(await deliver(`${name}.csv`, exportCsv(snapshot, index), 'text/csv;charset=utf-8'))) return; }
+      if (fmt !== 'xlsx' && snapshot.sheets.some((s) => s.foreign?.length)) toast(root, 'Uwaga: nieobsługiwane wykresy i kształty zapisują się tylko w XLSX.');
       if (capturing) return;
       if (state() !== savingState) return;
       lastFmt = fmt; if (fmt !== 'csv') { dirty = false; baseline = state(); drafts.schedule(); drafts.flush(); }
       $('saved').textContent = `Zapisano ${new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })}`;
-    } catch (e) { toast(root, `Błąd zapisu: ${(e as Error).message}`); }
+    } catch (e) { if (capturing) throw e; toast(root, `Błąd zapisu: ${(e as Error).message}`); }
   }
   // ---------- pasek menu
   const press = (id: string) => () => root.querySelector<HTMLElement>('#' + id)?.click();
@@ -1577,7 +1579,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     try { localStorage.removeItem(DRAFT_KEY); } catch { /* */ }
     renderTabs(); render();
   });
-  mountShare(root, sheetsJob);
+  mountShare(root, sheetsJob, (fmt, deliver) => save(fmt as Fmt, deliver));
   const menu = $('savemenu');
   const closeMenu = mountSaveMenu($('save'), menu);
   menu.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.addEventListener('click', () => { closeMenu(); void save(b.dataset.fmt as Fmt); }));

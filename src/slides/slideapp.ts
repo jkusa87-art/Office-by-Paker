@@ -13,7 +13,7 @@ import { mountAiPanel } from '../ai/panel';
 import { extractSlides } from '../ai/core';
 import { openSlideWizard, type DeckSpec } from './wizard';
 import { createVoice } from '../voicecmd';
-import { dialog, download, readAsDataUrl, toast, isCapturing } from '../ui';
+import { dialog, download, readAsDataUrl, toast } from '../ui';
 import { printJob, type PrintJob } from '../printing';
 import { mountShare } from '../share';
 
@@ -929,15 +929,16 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       pdfHtml: pages(true), pdfCss: `size:${(deck.w / 72).toFixed(3)}in ${(deck.h / 72).toFixed(3)}in; margin:0` };
   }
 
-  async function save(fmt: 'pptx' | 'odp' | 'pdf') {
+  async function save(fmt: 'pptx' | 'odp' | 'pdf', deliver = download) {
     finishEdit();
-    const capturing = isCapturing();
+    const capturing = deliver !== download;
     const savingState = state();
     try {
       if (fmt === 'pdf') { await printJob(slidesJob()); return; }
       const name = (title.value.trim() || 'Prezentacja').replace(/[\\/:*?"<>|]/g, '_');
-      const data = fmt === 'odp' ? await (await import('./odp')).exportOdp(deck) : await (await import('./pptx')).exportPptx(deck);
-      if (!(await download(`${name}.${fmt}`, data as BlobPart, fmt === 'odp' ? 'application/vnd.oasis.opendocument.presentation' : 'application/vnd.openxmlformats-officedocument.presentationml.presentation'))) return;
+      const snapshot: Deck = JSON.parse(savingState).deck;
+      const data = fmt === 'odp' ? await (await import('./odp')).exportOdp(snapshot) : await (await import('./pptx')).exportPptx(snapshot);
+      if (!(await deliver(`${name}.${fmt}`, data as BlobPart, fmt === 'odp' ? 'application/vnd.oasis.opendocument.presentation' : 'application/vnd.openxmlformats-officedocument.presentationml.presentation'))) return;
       if (capturing) return;
       if (state() === savingState) { lastFmt = fmt; baseline = state(); draftSave(); }
       toast(root, `Zapisano ${name}.${fmt}`);
@@ -946,7 +947,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       toast(root, 'Błąd zapisu lub drukowania: ' + (error as Error).message);
     }
   }
-  mountShare(root, slidesJob);
+  mountShare(root, slidesJob, (fmt, deliver) => save(fmt as 'pptx' | 'odp', deliver));
   const menu = $('savemenu');
   mountSaveMenu($('save'), menu);
   menu.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.addEventListener('click', () => save(b.dataset.fmt as 'pptx' | 'odp' | 'pdf')));

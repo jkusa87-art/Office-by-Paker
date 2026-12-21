@@ -10,15 +10,17 @@ const TARGETS: [string, string, string][] = [
   ['mail', '📧 Program pocztowy', 'mailto:'],
 ];
 
-export function mountShare(root: HTMLElement, job: () => PrintJob) {
+type ShareExport = (format: string, deliver: typeof download) => Promise<void>;
+
+export function mountShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport) {
   const save = root.querySelector('#save'); if (!save) return;
   const b = document.createElement('button'); b.type = 'button'; b.className = 'btn'; b.id = 'share';
   b.textContent = '📤 Udostępnij'; b.title = 'Wyślij plik przez WhatsApp, Messenger lub e-mail';
   const wrap = save.parentElement!; wrap.parentElement!.insertBefore(b, wrap);
-  b.addEventListener('click', () => openShare(root, job));
+  b.addEventListener('click', () => openShare(root, job, prepare));
 }
 
-function openShare(root: HTMLElement, job: () => PrintJob) {
+function openShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport) {
   const d = desktop(), native = isNative();
   const formats = Array.from(root.querySelectorAll<HTMLButtonElement>('#savemenu button'))
     .filter((x) => !/^(print|pdf)$/.test(x.dataset.fmt ?? '')).map((x) => [x.dataset.fmt!, x.textContent!]);
@@ -39,18 +41,24 @@ function openShare(root: HTMLElement, job: () => PrintJob) {
   const file = async (): Promise<{ name: string; blob: Blob }> => {
     const fmt = sel.value;
     if (fmt === 'pdf') { const j = job(); return { name: `${j.name}.pdf`, blob: new Blob([(await pdfOf(j)) as BlobPart], { type: 'application/pdf' }) }; }
-    return captureDownload(() => root.querySelector<HTMLButtonElement>(`#savemenu button[data-fmt="${fmt}"]`)!.click());
+    return captureDownload(deliver => prepare(fmt, deliver));
   };
+  let busy = false;
   bg.addEventListener('click', async (e) => {
     const t = (e.target as HTMLElement).closest<HTMLElement>('[data-t]')?.dataset.t;
     if (e.target === bg || t === 'close') { close(); return; }
-    if (!t) return;
+    if (!t || busy || !bg.isConnected) return;
+    busy = true;
+    sel.disabled = true;
     note.textContent = 'Przygotowuję plik…';
     try {
       const { name, blob } = await file();
-      if (native) { await shareNative(name, blob); close(); return; }
+      if (!bg.isConnected) return;
+      if (native) { await shareNative(name, blob, () => bg.isConnected); close(); return; }
       if (d) {
-        const r = await d.share({ name, data: new Uint8Array(await blob.arrayBuffer()), target: t });
+        const data = new Uint8Array(await blob.arrayBuffer());
+        if (!bg.isConnected) return;
+        const r = await d.share({ name, data, target: t });
         note.textContent = t === 'folder' ? 'Plik jest zaznaczony w folderze. Możesz go przeciągnąć do dowolnej aplikacji.'
           : r.copied ? `„${name}” jest skopiowany. W otwartym oknie wybierz rozmowę lub napisz wiadomość i naciśnij Ctrl+V.`
             : `Otworzyłem też folder z plikiem „${name}”. Przeciągnij go do wiadomości.`;
@@ -58,11 +66,12 @@ function openShare(root: HTMLElement, job: () => PrintJob) {
       }
       const f = new File([blob], name, { type: blob.type });
       if (navigator.canShare?.({ files: [f] })) { await navigator.share({ files: [f], title: name }); close(); return; }
-      download(name, blob, blob.type);
+      if (!await download(name, blob, blob.type) || !bg.isConnected) return;
       window.open(TARGETS.find((x) => x[0] === t)![2], '_blank', 'noopener');
       note.textContent = `Pobrałem „${name}”. Dołącz go w otwartym oknie (przeciągnij z folderu Pobrane).`;
     } catch (err) {
-      if ((err as Error).name !== 'AbortError') note.textContent = `Nie udało się udostępnić: ${(err as Error).message}`;
-    }
+      if ((err as Error).name === 'AbortError') note.textContent = '';
+      else note.textContent = `Nie udało się udostępnić: ${(err as Error).message}`;
+    } finally { busy = false; sel.disabled = false; }
   });
 }

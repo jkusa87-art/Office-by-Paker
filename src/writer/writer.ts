@@ -6,7 +6,7 @@ import { readMaybeEncrypted } from '../io/unlock';
 import { createExtensions } from './extensions';
 import { listChanges, resolveChanges, keepSelectionAsDeleted } from './track';
 import { esc, sizeToPt, tasksFromHtml } from '../io/util';
-import { toast, dialog, download, readAsDataUrl, isCapturing } from '../ui';
+import { toast, dialog, download, readAsDataUrl } from '../ui';
 import { printJob, type PrintJob } from '../printing';
 import { mountShare } from '../share';
 import { mountAiPanel } from '../ai/panel';
@@ -260,33 +260,34 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     return { name: (title.value.trim() || 'Dokument').replace(/[\\/:*?"<>|]+/g, '_'), paper: { width: Math.min(w, h), height: Math.max(w, h) }, landscape: w > h };
   }
 
-  async function save(fmt: Fmt | 'print') {
+  async function save(fmt: Fmt | 'print', deliver = download) {
     if (fmt === 'print') {
       try { await printJob(docJob()); } catch (e) { toast(root, `Nie udało się drukować: ${(e as Error).message}`); }
       return;
     }
     const name = (title.value.trim() || 'Dokument').replace(/[\\/:*?"<>|]+/g, '_');
-    const capturing = isCapturing();
+    const capturing = deliver !== download;
     const savingState = state();
     try {
+      const snapshot = JSON.parse(savingState);
       if (fmt === 'docx') {
         const { exportDocx } = await import('../io/docx-export');
-        if (!(await download(`${name}.docx`, (await exportDocx(editor.getJSON() as any, name, page)) as BlobPart, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'))) return;
+        if (!(await deliver(`${name}.docx`, (await exportDocx(snapshot.json, name, snapshot.page)) as BlobPart, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'))) return;
       } else if (fmt === 'odt') {
         const { exportOdt } = await import('../io/odt-export');
-        const odtJson: any = editor.getJSON();
-        if (!(await download(`${name}.odt`, (await exportOdt(odtJson, name, page)) as BlobPart, 'application/vnd.oasis.opendocument.text'))) return;
+        if (!(await deliver(`${name}.odt`, (await exportOdt(snapshot.json, name, snapshot.page)) as BlobPart, 'application/vnd.oasis.opendocument.text'))) return;
       } else if (fmt === 'html') {
         const html = `<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>${esc(name)}</title><style>body{font-family:Calibri,Arial,sans-serif;max-width:800px;margin:2em auto;line-height:1.5}p[data-pstyle=title]{font-size:26pt;font-weight:700}p[data-pstyle=subtitle]{font-size:14pt;color:#555}table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px 8px}img{max-width:100%}</style></head><body>${staticToc(editor.getHTML())}</body></html>`;
-        if (!(await download(`${name}.html`, html, 'text/html'))) return;
+        if (!(await deliver(`${name}.html`, html, 'text/html'))) return;
       } else {
-        if (!(await download(`${name}.txt`, editor.getText({ blockSeparator: '\n' }), 'text/plain'))) return;
+        if (!(await deliver(`${name}.txt`, editor.getText({ blockSeparator: '\n' }), 'text/plain'))) return;
       }
       if (capturing) return;
       if (state() !== savingState) return;
       lastFmt = fmt; if (fmt === 'docx' || fmt === 'odt') { dirty = false; baseline = state(); persistDraft(); }
       $('saved').textContent = `Zapisano ${new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })}`;
     } catch (e) {
+      if (capturing) throw e;
       toast(root, `Błąd zapisu: ${(e as Error).message}`);
     }
   }
@@ -894,7 +895,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     else if (e.key === 'p') { e.preventDefault(); void save('print'); }
   };
   document.addEventListener('keydown', onKey);
-  mountShare(root, docJob);
+  mountShare(root, docJob, (fmt, deliver) => save(fmt as Fmt, deliver));
   const beforeUnload = (e: BeforeUnloadEvent) => { if (dirty || state() !== baseline) e.preventDefault(); };
   window.addEventListener('beforeunload', beforeUnload);
   window.addEventListener('paker:leave', () => {
