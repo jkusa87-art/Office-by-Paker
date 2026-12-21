@@ -61,3 +61,28 @@ it('inherits paragraph and list-level formatting while honoring explicit overrid
   expect(para.runs[0]).toMatchObject({i:true,u:true,font:'Arial',color:'#abcdef',size:26});
   expect(para.runs[0].b).toBeFalsy();
 });
+
+async function changedTable(edit:(s:string)=>string){
+  const zip=await JSZip.loadAsync(await sample());
+  const path='ppt/slides/slide1.xml';
+  zip.file(path,edit(await zip.file(path)!.async('string')));
+  return (await importPptx(await zip.generateAsync({type:'uint8array'}))).slides[0].els[0];
+}
+it('recognizes Impress styled headers unless firstRow is explicitly disabled',async()=>{
+  expect((await changedTable(s=>s.replace(' firstRow="1"',''))).hdr).toBe(true);
+  expect((await changedTable(s=>s.replace('firstRow="1"','firstRow="0"'))).hdr).toBe(false);
+});
+it('does not turn explicit noFill borders into visible gridlines',async()=>{
+  const t=await changedTable(s=>s.replace(/<a:(ln[LTRB]) [^>]+>.*?<\/a:\1>/g,'<a:$1><a:noFill/></a:$1>'));
+  expect(t.lineW).toBe(0);
+  const deck=newDeck();deck.slides=[{els:[t]}];
+  const xml=await (await JSZip.loadAsync(await exportPptx(deck))).file('ppt/slides/slide1.xml')!.async('string');
+  expect(xml).toContain('<a:lnL><a:noFill/></a:lnL>');
+});
+it('uses a visible table edge when the first edge is transparent',async()=>{
+  const t=await changedTable(s=>s.replace(/<a:lnL [^>]+>.*?<\/a:lnL>/g,'<a:lnL w="0"><a:noFill/></a:lnL>'));
+  expect(t.lineW).toBe(3);
+});
+it('rejects excessive grid padding before building a dense matrix',async()=>{
+  await expect(changedTable(s=>s.replace('<a:tblGrid>','<a:tblGrid>'+'<a:gridCol/>'.repeat(1100)).replace('</a:tbl>','<a:tr/>'.repeat(1000)+'</a:tbl>'))).rejects.toThrow('Zbyt duża tabela');
+});

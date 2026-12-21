@@ -169,7 +169,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
         const rows = el.cells.length, cols = el.cells[0].length;
         const cw = el.colW?.length === cols ? el.colW : Array(cols).fill(1 / cols);
         const fs = Math.round((el.fs ?? 18) * 100);
-        const bd = (tag: string) => `<a:${tag} w="${emu(el.lineW ?? 1)}">${fillXml(el.line ?? '#999999')}</a:${tag}>`;
+        const bd = (tag: string) => el.lineW === 0 ? `<a:${tag}><a:noFill/></a:${tag}>` : `<a:${tag} w="${emu(el.lineW ?? 1)}">${fillXml(el.line ?? '#999999')}</a:${tag}>`;
         const grid = cw.map((f) => `<a:gridCol w="${emu(el.w * f)}"/>`).join('');
         const trs = el.cells.map((row, ri) => {
           const head = !!el.hdr && ri === 0;
@@ -581,30 +581,46 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           if (!tbl) { els.push({ id: newId(), type: 'rect', ...pos, fill: '#f1f1f1', line: '#bbbbbb', anchor: 'middle', paras: [{ runs: [{ t: '[Wykres lub obiekt – nieobsługiwany]', size: 14, color: '#777777' }], align: 'center' }] }); continue; }
           const cols = kids(kid(tbl, 'tblGrid') ?? tbl, 'gridCol').map((c) => parseInt(c.getAttribute('w') ?? '0', 10) / EMU * tf.sx);
           const rowsT = kids(tbl, 'tr');
-          let borderWidth: number | undefined;
+          const maxColumns = Math.min(4096, Math.floor(1000000 / Math.max(1, rowsT.length)));
+          if (rowsT.length > 4096 || cols.length > maxColumns) throw new Error('Zbyt duża tabela na slajdzie.');
+          let borderWidth: number | undefined, hiddenBorder = false;
+          let styledHeader = true, contrastingBody = false;
           const cells: string[][] = [];
           const heights: number[] = [];
-          let hgt = 0, firstFill: string | undefined, bodyFill = false, fs0 = 0, lineC: string | undefined;
+          let hgt = 0, firstFill: string | undefined, fs0 = 0, lineC: string | undefined;
           rowsT.forEach((tr, ri) => {
             heights.push(parseInt(tr.getAttribute('h') ?? '0', 10) / EMU * tf.sy);
             hgt += heights[ri];
             const row: string[] = [];
-            for (const tc of kids(tr, 'tc')) {
+            const rowCells = kids(tr, 'tc');
+            if (rowCells.length > maxColumns) throw new Error('Zbyt duża tabela na slajdzie.');
+            for (const tc of rowCells) {
               const paras = parasOf(kid(tc, 'txBody'), 18, false, false);
               row.push(paras.map((p) => p.runs.map((r) => r.t).join('')).join('\n'));
               const r0 = paras[0]?.runs[0]; if (r0?.size && !fs0) fs0 = r0.size;
               const tcPr = kid(tc, 'tcPr');
-              if (ri === 0 && !firstFill) firstFill = colorOf(tcPr);
-              const ln = kid(tcPr,'lnL') ?? kid(tcPr,'lnT') ?? kid(tcPr,'lnR') ?? kid(tcPr,'lnB');
-              if (ln && !lineC) lineC = colorOf(ln);
-              if (ln?.hasAttribute('w') && borderWidth === undefined) borderWidth = Number(ln.getAttribute('w')) / EMU;
+              const fill = colorOf(tcPr);
+              // Impress may omit firstRow but explicitly format every header cell.
+              if (ri === 0) {
+                firstFill ??= fill;
+                if (!fill || fill !== firstFill || !r0?.b || r0.color?.toLowerCase() !== '#ffffff') styledHeader = false;
+              } else if (fill && fill !== firstFill) contrastingBody = true;
+              for (const side of ['lnL','lnT','lnR','lnB']) {
+                const ln = kid(tcPr,side);
+                if (!ln) continue;
+                if (kid(ln,'noFill') || ln.getAttribute('w') === '0') { hiddenBorder = true; continue; }
+                lineC ??= colorOf(ln);
+                const width = Number(ln.getAttribute('w')) / EMU;
+                if (Number.isFinite(width) && width > 0) borderWidth ??= width;
+              }
             }
             while (row.length < cols.length) row.push('');
             cells.push(row);
           });
-          void bodyFill;
+          if (hiddenBorder && !lineC && borderWidth === undefined) borderWidth = 0;
           if (!cells.length) continue;
-          const hdr = /^(1|true)$/.test(kid(tbl,'tblPr')?.getAttribute('firstRow') ?? '');
+          const flag = kid(tbl,'tblPr')?.getAttribute('firstRow');
+          const hdr = flag == null ? styledHeader && contrastingBody : /^(1|true)$/.test(flag);
           const count = cells.reduce((n,row)=>Math.max(n,row.length),cols.length);
           if (!count) continue;
           for (const row of cells) while (row.length < count) row.push('');
