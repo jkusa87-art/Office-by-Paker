@@ -1,13 +1,14 @@
 // Wykresy arkusza: dane z zakresu komórek → SVG (kolumnowy, liniowy, kołowy).
 export type ChartType = 'column' | 'line' | 'pie' | 'bar' | 'area' | 'scatter';
-export interface ChartDef { id: string; type: ChartType; title: string; r1: number; c1: number; r2: number; c2: number; x: number; y: number; w: number; h: number }
+export interface ChartDef { sourceDeleted?: boolean; id: string; type: ChartType; title: string; r1: number; c1: number; r2: number; c2: number; x: number; y: number; w: number; h: number }
 export interface ChartData { cats: string[]; series: { name: string; vals: number[]; col?: number }[]; meta?: { catCol: number | null; headerRow: boolean; firstData: number } }
 
 export const PALETTE = ['#2b6cb0', '#dd6b20', '#2f855a', '#b83280', '#805ad5', '#d69e2e', '#319795', '#e53e3e'];
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
 /** Z zakresu wyciąga kategorie (pierwsza kolumna tekstowa) i serie (kolumny liczbowe; nagłówek, jeśli tekst). */
-export function readChartData(get: (r: number, c: number) => unknown, d: Pick<ChartDef, 'r1' | 'c1' | 'r2' | 'c2'> & { type?: ChartType }): ChartData {
+export function readChartData(get: (r: number, c: number) => unknown, d: Pick<ChartDef, 'r1' | 'c1' | 'r2' | 'c2'> & { type?: ChartType; sourceDeleted?: boolean }): ChartData {
+  if (d.sourceDeleted) return {cats:[],series:[]};
   const isNum = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
   const txt = (v: unknown) => (v === null || v === undefined ? '' : String(v));
   let { r1, c1 } = d; const { r2, c2 } = d;

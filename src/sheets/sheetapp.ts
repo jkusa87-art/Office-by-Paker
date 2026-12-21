@@ -1,3 +1,4 @@
+import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
 import { pxToCell } from './xlsx-chart';
 import {cellBorder, mountBorders} from './borders';
 import { prepareScan } from '../ai/scan';
@@ -354,7 +355,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   let imgSig = '';
   function renderImages() {
     const list = sheet().images ?? [];
-    const sig = si + ':' + list.length + ':' + prefix()?.length + ':' + list.map((i) => `${i.r},${i.c},${i.dx},${i.dy},${i.w},${i.h},${i.src.length}`).join('|') + JSON.stringify(sheet().colW) + (offsKey);
+    const sig = si + ':' + list.length + ':' + prefix()?.length + ':' + list.map((i) => `${i.r},${i.c},${i.dx},${i.dy},${i.w},${i.h},${i.src.length}`).join('|') + JSON.stringify([sheet().colW,sheet().hiddenCols]) + offsKey;
     if (sig === imgSig) return; imgSig = sig;
     imageLayer.innerHTML = list.map((im) => `<img class="sheet-img" src="${im.src}" draggable="false" style="left:${colX(im.c) + im.dx}px;top:${HEAD_H + rowY(im.r) + im.dy}px;width:${im.w}px;height:${im.h}px">`).join('');
     try { placeImgSel(); } catch { /* przed inicjalizacją */ }
@@ -1453,6 +1454,13 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
 
   function shiftAxis(axis: 'row' | 'col', index: number, delta: number) {
     const sh = sheet();
+    const axisOf = axis === 'row' ? rowAxis : columnAxis;
+    const origin = axis === 'row' ? HEAD_H : ROWHEAD_W;
+    const dimension = axis === 'row' ? 'r' : 'c';
+    const coord = axis === 'row' ? 'y' : 'x';
+    const shifted = (v:number) => v < index ? v : Math.max(index,v+delta);
+    const oldAxis = axisOf(sh);
+    const anchors = sh.charts?.map(chart => oldAxis.locate(chart[coord]-origin));
     const moved: Record<string, Cell> = {};
     for (const [k, cell] of Object.entries(sh.cells)) {
       let [r, c] = k.split(',').map(Number);
@@ -1475,22 +1483,45 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       for (const [r0, x] of Object.entries(sh.rowH)) { const v = Number(r0); const nv = delta > 0 ? (v >= index ? v + delta : v) : v < index ? v : v >= index - delta ? v + delta : null; if (nv !== null) w[nv] = x; }
       sh.rowH = w;
     }
-    if (axis === 'row' && sh.hidden) {
-      const hh: Record<number, true> = {};
-      for (const r0 of Object.keys(sh.hidden)) { const v = Number(r0); const nv = delta > 0 ? (v >= index ? v + delta : v) : v < index ? v : v >= index - delta ? v + delta : null; if (nv !== null) hh[nv] = true; }
-      sh.hidden = hh;
+    const visibility = axis === 'row' ? 'hidden' : 'hiddenCols';
+    const hidden = sh[visibility];
+    if (hidden) {
+      const updated: Record<number,true> = {};
+      for (const k of Object.keys(hidden)) {
+        const v=Number(k);
+        if (delta < 0 && v >= index && v < index-delta) continue;
+        updated[shifted(v)] = true;
+      }
+      sh[visibility] = updated;
+    }
+    for (const image of sh.images ?? []) image[dimension] = shifted(image[dimension]);
+    if (sh.charts && anchors) {
+      const newAxis = axisOf(sh);
+      sh.charts.forEach((chart,i) => {
+        const anchor = anchors[i];
+        chart[coord] = origin + newAxis.offset(shifted(anchor.index)) + anchor.delta;
+        const source = shiftRect(chart,axis,index,delta);
+        if (source) Object.assign(chart,source);
+        else chart.sourceDeleted = true;
+      });
+    }
+    // Only names explicitly bound to this sheet have an unambiguous target.
+    for (const name of wb.names ?? []) {
+      const bang = name.ref.lastIndexOf('!');
+      if (bang < 0) continue;
+      const owner = name.ref.slice(0,bang).replace(/^'|'$/g,'').replace(/''/g,"'");
+      if (owner.toLowerCase() !== sh.name.toLowerCase()) continue;
+      const ref = adjustFormula(name.ref.slice(bang+1),sh.name,sh.name,axis,index,delta);
+      name.ref = name.ref.slice(0,bang+1) + ref;
     }
     if (sh.printAreas) sh.printAreas = sh.printAreas.flatMap(a => shiftRect(a,axis,index,delta) ?? []);
     if (sh.cf) sh.cf = sh.cf.flatMap((g) => { const n = shiftRect(g, axis, index, delta); return n ? [{ ...g, ...n }] : []; });
     if (sh.scales) sh.scales = sh.scales.flatMap((g) => { const n = shiftRect(g, axis, index, delta); return n ? [{ ...g, ...n }] : []; });
     if (sh.spark) sh.spark = sh.spark.flatMap((g) => { const n = shiftRect(g, axis, index, delta); const sr = shiftRect(g.src, axis, index, delta); return n && sr ? [{ ...g, ...n, src: sr }] : []; });
     if (sh.dv) sh.dv = sh.dv.flatMap((g) => { const n = shiftRect(g, axis, index, delta); return n ? [{ ...g, ...n }] : []; });
-    sh.merges = sh.merges.flatMap((m) => {
-      const lo = axis === 'row' ? m.r1 : m.c1, hi = axis === 'row' ? m.r2 : m.c2;
-      let nlo = lo, nhi = hi;
-      if (delta > 0) { if (lo >= index) nlo += delta; if (hi >= index) nhi += delta; }
-      else { const n = -delta; const f = (i: number, end: boolean) => (i < index ? i : i >= index + n ? i - n : end ? index - 1 : index); nlo = f(lo, false); nhi = f(hi, true); if (nhi < nlo) return []; }
-      return [axis === 'row' ? { ...m, r1: nlo, r2: nhi } : { ...m, c1: nlo, c2: nhi }];
+    sh.merges = sh.merges.flatMap(m => {
+      const next = shiftRect(m,axis,index,delta);
+      return next && (next.r1 !== next.r2 || next.c1 !== next.c2) ? [next] : [];
     });
     for (const s2 of wb.sheets) for (const cell of Object.values(s2.cells)) {
       if (cell.f !== undefined) cell.f = adjustFormula(cell.f, s2.name, sh.name, axis, index, delta);
