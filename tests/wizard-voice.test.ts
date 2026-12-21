@@ -534,3 +534,15 @@ it('ponawia wybraną datę wraz z widocznością kalendarza', async () => {
   expect(fieldValue('dpick')).toBe('2028-05-15');
   expect(document.querySelector<HTMLInputElement>('#w-dpick')!.hidden).toBe(false);
 });
+it.each([['tone','n'],['date','none']])('zachowuje wybór %s przy samym zdarzeniu change po cofnięciu',async(id,value)=>{
+  const words=[...reviewWords,'popraw adresata na Adam','zatrzymaj'];
+  const voice=await pausedVoice(words);
+  const el=document.querySelector<HTMLSelectElement>('#w-'+id)!;
+  el.value=value;
+  el.dispatchEvent(new Event('change',{bubbles:true}));
+  words.push('cofnij zmianę','zatrzymaj');
+  voice.click();
+  await vi.waitFor(()=>expect(words).toHaveLength(0));
+  expect(fieldValue('to')).toBe('Jan');
+  expect(el.value).toBe(value);
+});

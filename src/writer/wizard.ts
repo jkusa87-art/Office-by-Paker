@@ -331,12 +331,17 @@ export function openWizard(root: HTMLElement, editor: Editor) {
       for (const state of [...history, before]) state[j] = controls[j].value;
     }
   }
-  bg.addEventListener('input', event => {
+  function manualEdit(event: Event) {
     const id = (event.target as HTMLElement).id;
     const field = flow.findIndex(item => item.id === (id === 'w-dpick' ? 'w-date' : id));
     if (field < 0) return;
     stopVoice();
     keepField(flow[field].id);
+  }
+  bg.addEventListener('input', manualEdit);
+  // Some browser controls emit only change. Internal setSel events do not bubble.
+  bg.addEventListener('change', event => {
+    if ((event.target as HTMLElement).matches('select, input[type=date]')) manualEdit(event);
   });
   const fields: Record<string, string> = {
     'typ dokumentu': 'w-type', 'rodzaj dokumentu': 'w-type', 'styl dokumentu': 'w-tone',
