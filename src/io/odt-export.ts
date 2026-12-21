@@ -365,7 +365,7 @@ function withWatermark(xml: string, pg: PageSetup, tag: string): string {
   const wm = odtWatermark(pg);
   if (!wm) return xml;
   if (!xml) return `<style:${tag}><text:p text:style-name="HFCenter">${wm}</text:p></style:${tag}>`;
-  return xml.replace(/<text:p([^>]*?)\/>/, `<text:p$1>${wm}</text:p>`).replace(new RegExp(`(<style:${tag}><text:p[^>]*>)(?!<draw:)`), `$1${wm}`);
+  return xml.replace(/<text:p([^>]*?)\/>/, (_, attrs) => `<text:p${attrs}>${wm}</text:p>`).replace(new RegExp(`(<style:${tag}><text:p[^>]*>)(?!<draw:)`), (_, start) => start + wm);
 }
 
 function odtHf(pg: PageSetup, kind: 'header' | 'footer', even = false): string {
@@ -385,6 +385,26 @@ const odtFirst = (pg: PageSetup, kind: 'header' | 'footer'): string =>
   pg.diffFirst ? `<style:${kind}-first><text:p text:style-name="HFCenter">${esc(kind === 'header' ? pg.headerFirst : pg.footerFirst)}</text:p></style:${kind}-first>` : '';
 
 const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
+  // ODF reserves the header and footer inside the text area, unlike PageSetup.
+  function band(kind: 'header' | 'footer', margin: number) {
+    const ordinary = odtHf(pg, kind);
+    const even = pg.diffEven ? odtHf(pg, kind, true) : '';
+    const first = pg.diffFirst && (kind === 'header' ? pg.headerFirst : pg.footerFirst);
+    const enabled = ordinary || even || first || (kind === 'header' && pg.watermark);
+    if (!enabled) return { margin, height: 0, xml: '' };
+    const height = Math.min(1, Math.max(0, margin / 2));
+    const wrap = (tag: string, value: string) => {
+      const xml = value || `<style:${tag}><text:p text:style-name="HFCenter"/></style:${tag}>`;
+      return kind === 'header' ? withWatermark(xml, pg, tag) : xml;
+    };
+    return {
+      margin: Number((margin - height).toFixed(6)), height,
+      xml: wrap(kind, ordinary) +
+        (pg.diffEven ? wrap(kind + '-left', even) : '') +
+        (pg.diffFirst ? wrap(kind + '-first', odtFirst(pg, kind)) : ''),
+    };
+  }
+  const header = band('header', pg.mt), footer = band('footer', pg.mb);
   const head = (n: number, size: number) =>
     `<style:style style:name="Heading_20_${n}" style:display-name="Heading ${n}" style:family="paragraph" style:parent-style-name="Heading" style:next-style-name="Standard" style:default-outline-level="${n}" style:class="text">` +
     (n === 1 ? '<style:paragraph-properties fo:margin-top="0.635cm"/>' : '') +
@@ -408,9 +428,9 @@ const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
     named.join('') + `</office:styles>` +
     `<office:automatic-styles>` +
     (pg.watermark ? `<style:style style:name="obpWM" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="solid" draw:fill-color="#c0c0c0" draw:opacity="50%" draw:auto-grow-height="false" draw:auto-grow-width="false" fo:min-width="16cm" fo:min-height="4cm" style:wrap="run-through" style:run-through="background" style:number-wrapped-paragraphs="no-limit" style:vertical-pos="middle" style:vertical-rel="page-content" style:horizontal-pos="center" style:horizontal-rel="page-content"/></style:style>` : '') +
-    `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="${pageW(pg)}cm" fo:page-height="${pageH(pg)}cm" style:print-orientation="${pg.landscape ? 'landscape' : 'portrait'}" fo:margin-top="${pg.mt}cm" fo:margin-bottom="${pg.mb}cm" fo:margin-left="${pg.ml}cm" fo:margin-right="${pg.mr}cm">${pg.cols > 1 ? `<style:columns fo:column-count="${pg.cols}" fo:column-gap="${pg.colGap}cm"/>` : ''}</style:page-layout-properties>` +
-    `<style:header-style><style:header-footer-properties fo:min-height="0cm" fo:margin-bottom="0.3cm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="0cm" fo:margin-top="0.3cm"/></style:footer-style></style:page-layout></office:automatic-styles>` +
-    `<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1">${withWatermark(odtHf(pg, 'header'), pg, 'header')}${pg.diffEven ? withWatermark(odtHf(pg, 'header', true) || '<style:header-left><text:p text:style-name="HFCenter"/></style:header-left>', pg, 'header-left') : ''}${pg.diffFirst ? withWatermark(odtFirst(pg, 'header'), pg, 'header-first') : ''}${odtHf(pg, 'footer')}${pg.diffEven ? odtHf(pg, 'footer', true) || '<style:footer-left><text:p text:style-name="HFCenter"/></style:footer-left>' : ''}${odtFirst(pg, 'footer')}</style:master-page></office:master-styles>` +
+    `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="${pageW(pg)}cm" fo:page-height="${pageH(pg)}cm" style:print-orientation="${pg.landscape ? 'landscape' : 'portrait'}" fo:margin-top="${header.margin}cm" fo:margin-bottom="${footer.margin}cm" fo:margin-left="${pg.ml}cm" fo:margin-right="${pg.mr}cm">${pg.cols > 1 ? `<style:columns fo:column-count="${pg.cols}" fo:column-gap="${pg.colGap}cm"/>` : ''}</style:page-layout-properties>` +
+    `<style:header-style><style:header-footer-properties fo:min-height="${header.height}cm" fo:margin-bottom="${Math.min(0.3, header.height / 3)}cm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="${footer.height}cm" fo:margin-top="${Math.min(0.3, footer.height / 3)}cm"/></style:footer-style></style:page-layout></office:automatic-styles>` +
+    `<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1">${header.xml}${footer.xml}</style:master-page></office:master-styles>` +
     `</office:document-styles>`
   );
 };
