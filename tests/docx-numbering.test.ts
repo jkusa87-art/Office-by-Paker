@@ -79,3 +79,18 @@ it('resets nested counters after a new parent item',async()=>{
   const div=await read(await doc('<ol><li><p>A</p>'+nested+'</li><li><p>B</p>'+nested+'</li></ol>'));
   expect(Array.from(div.querySelectorAll<HTMLOListElement>('ol ol'),e=>e.start)).toEqual([1,1]);
 });
+it('restores continued list items without swallowing following body text',async()=>{
+  const data=await doc('<ol><li><p>A</p><p><strong>B</strong></p></li><li><p>C</p></li></ol><p>D</p>');
+  const div=await read(data);
+  expect(div.querySelectorAll('ol')).toHaveLength(1);
+  expect(div.querySelector('li > p + p strong')?.textContent).toBe('B');
+  expect(div.lastElementChild?.textContent).toBe('D');
+});
+it('returns from a nested bullet to a continued parent paragraph',async()=>{
+  const data=await doc('<ol><li><p>A</p><ul><li><p>B</p><p>C</p></li></ul><p>D</p></li><li><p>E</p></li></ol>');
+  if(process.env.OBP_DOCX_SAMPLE)writeFileSync('../list217.docx',data);
+  const div=await read(process.env.OBP_LO_CONT?readFileSync('../lo199/list217.docx'):data);
+  expect(div.querySelector('ul li p + p')?.textContent).toBe('C');
+  expect(div.querySelector('ol > li > ul + p')?.textContent).toBe('D');
+  expect(div.querySelector('ol > li + li')?.textContent).toBe('E');
+});

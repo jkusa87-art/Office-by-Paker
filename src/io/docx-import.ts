@@ -520,7 +520,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     return out;
   }
 
-  function paraInfo(p: Element) {
+  function paraInfo(p: Element, openLevels: number[]) {
     const pPr = kid(p, 'pPr');
     const sid = wattr(kid(pPr, 'pStyle'), 'val') ?? undefined;
     const ch = chain(sid);
@@ -543,7 +543,11 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       if (/^subtitle$/i.test(s.name)) { pstyle = 'subtitle'; break; }
     }
     if (!heading && !pstyle && outline != null && outline >= 0 && outline <= 5) heading = outline + 1;
-    const isList = !!numId && numId !== '0' && !heading;
+    const continued = /^ListContinue([1-9]?)$/i.exec(sid ?? '') ??
+      /^List Continue(?: ([1-9]))?$/i.exec(ch[0]?.name ?? '');
+    const continuation = continued && !heading && !pstyle && (!numId || numId === '0') &&
+      openLevels.includes(Number(continued[1] || 1) - 1) ? Number(continued[1] || 1) - 1 : null;
+    const isList = continuation !== null || !!numId && numId !== '0' && !heading;
     const direct = rawPara(pPr);
     // w listach bierzemy tylko odstępy zapisane wprost (układ list daje edytor)
     let raw: RawPara = { ...direct, left: undefined, right: undefined, first: undefined };
@@ -558,12 +562,12 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     if (quoteStyle) def.indentLeft = 1.27;
     let fmt = flowData(raw) + paraData(diffPara(paraFmtOf(raw, !isList), def));
     const own = sid ? ch[0] : undefined;
-    if (own && !heading && !pstyle && !quoteStyle && own.name && !/^(normal|default paragraph font|list paragraph|body text|standardowy|akapit z listą)$/i.test(own.name)) fmt += ` data-sname="${own.name.replace(/[&"<>]/g, '')}"`;
+    if (continuation === null && own && !heading && !pstyle && !quoteStyle && own.name && !/^(normal|default paragraph font|list paragraph|body text|standardowy|akapit z listą)$/i.test(own.name)) fmt += ` data-sname="${own.name.replace(/[&"<>]/g, '')}"`;
     let base: RunProps = {};
     for (const s of [...ch].reverse()) base = { ...base, ...s.rpr };
     const align = jc === 'center' ? 'center' : jc === 'right' || jc === 'end' ? 'right' : jc === 'both' || jc === 'distribute' ? 'justify' : null;
     return {
-      breakBefore:raw.breakBefore, heading: Math.min(heading, 6), pstyle, align, base, quote: quoteStyle, fmt,
+      continuation, breakBefore:raw.breakBefore, heading: Math.min(heading, 6), pstyle, align, base, quote: quoteStyle, fmt,
       numId: numId && numId !== '0' ? numId : null, ilvl: parseInt(ilvl ?? '0', 10) || 0,
     };
   }
@@ -609,7 +613,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       if (name === 'p') {
         const sect = container.localName === 'body' ? kid(kid(el, 'pPr'), 'sectPr') : null;
         if (sect && sect !== titleSect) pendingSect = sect;
-        const info = paraInfo(el);
+        const info = paraInfo(el, stack.map(t => t.level));
         let inner = await parHtml(el, info.base, info.heading || (info.pstyle ? 1 : 0));
         const ps = info.pstyle ? ` data-pstyle="${info.pstyle}"` : '';
         if (info.breakBefore && container.localName !== 'tc') {
@@ -638,6 +642,11 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           continue;
         }
         inner = inner.split(PB).join('');
+        if (info.continuation !== null) {
+          while (stack[stack.length - 1].level > info.continuation) closeTop();
+          out += '<p' + alignAttr(info.align) + info.fmt + '>' + inner + '</p>';
+          continue;
+        }
         const L = info.ilvl;
         const level = info.numId ? concreteLevels.get(info.numId)?.get(L) : undefined;
         if (info.numId && !info.heading && level?.fmt !== 'none') {

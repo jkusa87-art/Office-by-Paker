@@ -252,6 +252,16 @@ function paraProps(a: Record<string, any> | undefined, withIndent: boolean): Rec
   return { ...(Object.keys(spacing).length ? { spacing } : {}), ...(Object.keys(indent).length ? { indent } : {}) };
 }
 
+function listContinuation(ctx: Ctx, level: number): string {
+  const id = 'ListContinue' + (level + 1);
+  ctx.styles ??= new Map();
+  if (!ctx.styles.has(id)) ctx.styles.set(id, {
+    id, name: 'List Continue ' + (level + 1), basedOn: 'Normal', next: id,
+    paragraph: { indent: { left: 720 * (level + 1) } },
+  });
+  return id;
+}
+
 function listBlocks(node: PMNode, ctx: Ctx, level: number, ref: string | null): Block[] {
   const ordered = node.type === 'orderedList';
   const start = Number(node.attrs?.start ?? 1);
@@ -279,7 +289,7 @@ function listBlocks(node: PMNode, ctx: Ctx, level: number, ref: string | null): 
       if (child.type === 'bulletList' || child.type === 'orderedList') {
         out.push(...listBlocks(child, ctx, Math.min(level + 1, 8), ordered && child.type === 'orderedList' ? reference : null));
       } else if (child.type === 'paragraph') {
-        out.push(paragraph(child, ctx, numbered ? { indent: { left:720 * (level+1) } } : { numbering: { reference, level } }));
+        out.push(paragraph(child, ctx, numbered ? { style: listContinuation(ctx, level) } : { numbering: { reference, level } }));
         numbered = true;
       } else {
         out.push(...block(child, ctx));
