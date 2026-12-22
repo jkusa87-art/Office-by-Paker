@@ -1,7 +1,13 @@
 ﻿Office by Paker – Copyright © 2026 PakerSoft (pakersoft.com)
 
-PL/EN: Darmowe, wolne oprogramowanie na licencji MIT / Free software under the MIT license.
-Program nie wyświetla reklam i nie zbiera danych /
+PL: Office by Paker jest darmowym, wolnym oprogramowaniem na licencji MIT (tekst poniżej).
+Możesz go używać bezpłatnie w domu, w firmie, w szkole i w urzędzie. Program nie wyświetla reklam z zewnątrz i nie zbiera danych.
+EN: Office by Paker is free software licensed under the MIT License (text below).
+You may use it free of charge at home, at work, at school and in public offices.
+Kod źródłowy / Source code: https://github.com/jkusa87-art/Office-by-Paker
+Składniki obce / Third-party components: TipTap / ProseMirror (MIT), docx (MIT), JSZip (MIT), PDF.js (Apache-2.0), core-js (MIT), Lucide (ISC), Capacitor (MIT), Electron (MIT)
+
+------------------------------------------------------------
 
 MIT License
 

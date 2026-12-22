@@ -1,5 +1,7 @@
 # Office by Paker
 
+[English](README.en.md)
+
 Pakiet biurowy z rodziny Paker: **Dokumenty**, **Tabele** i **Prezentacje** – wszystkie działają w przeglądarce, pliki są przetwarzane lokalnie.
 Własny silnik plików – formaty ODF (ODT/ODS/ODP) i OOXML (DOCX/XLSX/PPTX) bez zewnętrznych silników copyleft.
 
