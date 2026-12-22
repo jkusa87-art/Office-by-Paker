@@ -32,6 +32,7 @@ VIAddVersionKey "CompanyName" "Paker"
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
 !include "nsDialogs.nsh"
+!include "skroty.nsh"
 
 !define MUI_ICON "icon.ico"
 !define MUI_UNICON "icon.ico"
@@ -346,6 +347,7 @@ Section "Uninstall"
   !insertmacro OpenWithDel pptm
   !insertmacro OpenWithDel odp
   DeleteRegKey HKLM "Software\Paker\Office"
+  !insertmacro PakerUsunSkroty "$INSTDIR\${EXE}" all
   Delete "$SMPROGRAMS\Office by Paker.lnk"
   ${un.GetFileName} "$INSTDIR" $0
   ${If} $0 == "Office by Paker"
