@@ -255,7 +255,7 @@
     document.body.appendChild(sdlg); document.addEventListener('keydown', setKey, true);
   }
   function mountSettings() {
-    if (sbtn || inBrowser() || !bar) return;
+    if (sbtn || !bar) return;
     sbtn = document.createElement('button'); sbtn.id = 'paker-settings'; sbtn.type = 'button'; sbtn.setAttribute('data-notr', ''); sbtn.innerHTML = GEAR;
     var upd = function () { sbtn.title = sbtn.ariaLabel = setText(0); };
     upd(); sbtn.addEventListener('click', openSettings); bar.appendChild(sbtn);
