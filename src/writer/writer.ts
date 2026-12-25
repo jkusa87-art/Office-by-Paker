@@ -1,3 +1,6 @@
+import { Selection as PMSelection } from '@tiptap/pm/state';
+import { calcHtml, calcTable, parseClipboardText, tableClipboardText } from './clipboard';
+import { documentSaves } from '../ui';
 import { mountPrintLayout, layoutColumns, measureBlocks, paginate } from './pagination';
 import { documentGuard, draftQueue } from '../navigation';
 import { Editor } from '@tiptap/core';
@@ -117,6 +120,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   let dirty = false;
   let baseline = '';
   const state = () => JSON.stringify({ title: title.value, json: editor.getJSON(), fmt: lastFmt, page });
+  const saves = documentSaves();
   let lastFmt: Fmt = 'docx';
   let page: PageSetup = defaultPage();
   let ruler: ReturnType<typeof mountRuler> | null = null;
@@ -188,7 +192,11 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     editorProps: {
       attributes: { class: 'doc', spellcheck: 'true', lang: 'pl' },
       scrollMargin: { top: 48, bottom: 24, left: 5, right: 5 }, scrollThreshold: { top: 40, bottom: 16, left: 0, right: 0 },
-      handlePaste: (_v, ev) => {
+      transformPastedHTML: calcHtml,
+      clipboardTextParser: parseClipboardText,
+      clipboardTextSerializer: tableClipboardText,
+      handlePaste: (_v, ev, slice) => {
+        if (slice.content.firstChild?.type.spec.tableRole || ev.clipboardData?.getData?.('text/html')?.match(/<table\b/i)) return false;
         const f = Array.from(ev.clipboardData?.files ?? []).find((x) => x.type.startsWith('image/'));
         if (f) { void insertImage(f); return true; }
         return false;
@@ -217,8 +225,15 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   ruler.set(pref(RULER_KEY, true));
   applyPage(); // teraz istnieje już treść (kolumny)
 
+  function pasteTarget() {
+    const { doc, selection } = editor.state;
+    return () => !editor.isDestroyed && root.isConnected &&
+      editor.state.doc === doc && editor.state.selection.eq(selection);
+  }
   async function insertImage(f: Blob) {
+    const active = pasteTarget();
     const src = await readAsDataUrl(f);
+    if (!active()) return;
     keepSelectionAsDeleted(editor);
     editor.chain().focus().setImage({ src }).run();
   }
@@ -247,7 +262,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       title.value = file.name.replace(/\.[^.]+$/, '');
       editor.commands.setTextSelection(0);
       drafts.cancel();
-      dirty = false; baseline = state();
+      saves.reset(); dirty = false; baseline = state();
       void addRecent(file, 'dokumenty');
       toast(root, `Otwarto: ${file.name}`);
     } catch (e) {
@@ -260,13 +275,14 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     return { name: (title.value.trim() || 'Dokument').replace(/[\\/:*?"<>|]+/g, '_'), paper: { width: Math.min(w, h), height: Math.max(w, h) }, landscape: w > h };
   }
 
-  async function save(fmt: Fmt | 'print', deliver = download) {
+  async function save(fmt: Fmt | 'print', deliver = download, reuse = false) {
     if (fmt === 'print') {
       try { await printJob(docJob()); } catch (e) { toast(root, `Nie udało się drukować: ${(e as Error).message}`); }
       return;
     }
     const name = (title.value.trim() || 'Dokument').replace(/[\\/:*?"<>|]+/g, '_');
     const capturing = deliver !== download;
+    if (!capturing) deliver = saves.writer(reuse);
     const savingState = state();
     try {
       const snapshot = JSON.parse(savingState);
@@ -286,6 +302,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       if (state() !== savingState) return;
       lastFmt = fmt; if (fmt === 'docx' || fmt === 'odt') { dirty = false; baseline = state(); persistDraft(); }
       $('saved').textContent = `Zapisano ${new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })}`;
+      return true;
     } catch (e) {
       if (capturing) throw e;
       toast(root, `Błąd zapisu: ${(e as Error).message}`);
@@ -296,7 +313,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   let restoredSelection = false;
   const draftState = () => {
     const {from, to} = editor.state.selection;
-    return JSON.stringify({title:title.value, json:editor.getJSON(), fmt:lastFmt, page, from, to});
+    return JSON.stringify({title:title.value, json:editor.getJSON(), fmt:lastFmt, page, from, to, selection:editor.state.selection.toJSON()});
   };
   const drafts = draftQueue(() => {
     localStorage.setItem(DRAFT_KEY, draftState());
@@ -316,7 +333,15 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
         if (typeof d.title === 'string') title.value = d.title;
         lastFmt = ['docx','odt','txt','html'].includes(d.fmt) ? d.fmt : 'docx';
         if (d.page) { page = normalizePage(d.page); applyPage(); }
-        if (Number.isInteger(d.from) && Number.isInteger(d.to) && d.from > 0 && d.from <= d.to && d.to < editor.state.doc.content.size) {
+        if (d.selection && ['text','node','cell','all'].includes(d.selection.type)) {
+          try {
+            const tr = editor.state.tr;
+            const selection = PMSelection.fromJSON(tr.doc, d.selection);
+            editor.view.dispatch(tr.setSelection(selection));
+            restoredSelection = true;
+          } catch { /* Older drafts and invalid positions use the legacy range below. */ }
+        }
+        if (!restoredSelection && Number.isInteger(d.from) && Number.isInteger(d.to) && d.from > 0 && d.from <= d.to && d.to < editor.state.doc.content.size) {
           restoredSelection = editor.commands.setTextSelection({from:d.from,to:d.to});
         }
         toast(root, 'Przywrócono ostatnią wersję roboczą');
@@ -332,7 +357,11 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   on('bold', () => editor.chain().toggleBold().run());
   on('italic', () => editor.chain().toggleItalic().run());
   on('underline', () => editor.chain().toggleUnderline().run());
-  document.addEventListener('keydown', (e) => { if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'm') { e.preventDefault(); addComment(); } });
+  const addCommentShortcut = (e: KeyboardEvent) => {
+    if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'm') { e.preventDefault(); addComment(); }
+  };
+  document.addEventListener('keydown', addCommentShortcut);
+  window.addEventListener('paker:leave', () => document.removeEventListener('keydown', addCommentShortcut), {once:true});
   on('toc', () => {
     let has = false; editor.state.doc.descendants((n) => { if (n.type.name === 'toc') has = true; });
     if (has) { toast(root, 'Spis treści już jest w dokumencie — odświeża się sam.'); return; }
@@ -585,7 +614,11 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     toast(root, s.enabled ? `Śledzenie zmian włączone (autor: ${s.author}).` : 'Śledzenie zmian wyłączone.');
   };
   on('track', toggleTrack);
-  document.addEventListener('keydown', (e) => { if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'e') { e.preventDefault(); toggleTrack(); } });
+  const toggleTrackShortcut = (e: KeyboardEvent) => {
+    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'e') { e.preventDefault(); toggleTrack(); }
+  };
+  document.addEventListener('keydown', toggleTrackShortcut);
+  window.addEventListener('paker:leave', () => document.removeEventListener('keydown', toggleTrackShortcut), {once:true});
   on('cmtpanel', () => { cmtOpen = !cmtOpen; renderComments(); });
   renderComments();
   on('strike', () => editor.chain().toggleStrike().run());
@@ -775,8 +808,32 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const paste = async (plain: boolean) => {
     editor.commands.focus();
     try {
-      if (!plain) for (const it of await navigator.clipboard.read()) if (it.types.includes('text/html')) { editor.view.pasteHTML(await (await it.getType('text/html')).text()); return; }
-      editor.view.pasteText(await navigator.clipboard.readText());
+      const clipboard = navigator.clipboard;
+      const active = pasteTarget();
+      const event = new Event('paste') as ClipboardEvent;
+      if (!plain && clipboard?.read) {
+        try {
+          const items = await clipboard.read();
+          const rich = items.find(it => it.types.includes('text/html'));
+          if (rich) {
+            const html = await (await rich.getType('text/html')).text();
+            if (!active()) return;
+            if (html.trim() && editor.view.pasteHTML(html,event)) return;
+          }
+          const picture = items.find(it => it.types.includes('image/png'));
+          if (picture) {
+            const file = await picture.getType('image/png');
+            if (active()) await insertImage(file);
+            return;
+          }
+        } catch { /* Older browsers may only grant readText. */ }
+      }
+      if (!active()) return;
+      const text = await clipboard.readText();
+      if (!text || !active()) return;
+      const table = !plain && calcTable(text);
+      if (table) editor.view.pasteHTML(table,event);
+      else editor.view.pasteText(text,event);
     } catch { toast(root, 'Nie udało się odczytać schowka — użyj Ctrl+V.'); }
   };
   const inTable = { disabled: () => !editor.isActive('table') };
@@ -787,13 +844,13 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const pickTemplate = () => sheet(root, 'Nowy z szablonu', `<div class="tpls">${TEMPLATES.map((x) => `<button type="button" data-v="${x.id}"><b>${esc(x.name)}</b><span>${esc(x.desc)}</span></button>`).join('')}</div>`, (id) => {
     const tpl = TEMPLATES.find((x) => x.id === id);
     if (!tpl || (dirty && !confirm('Są niezapisane zmiany. Utworzyć dokument z szablonu?'))) return;
-    page = defaultPage(); applyPage(); setHtml(tpl.html); title.value = tpl.name; dirty = false;
+    saves.reset(); page = defaultPage(); applyPage(); setHtml(tpl.html); title.value = tpl.name; dirty = false;
   });
   mountImageResize(editor, imageArea);
   mountContextMenu(editor, { root, get pageW() { return imageArea(); }, paste, press: (id) => press(id === 'caption' ? 'cap' : id)(), addComment });
   mountMenuBar(root.querySelector('.toolbar')!, [
     ['Plik', [
-      item('Nowy', press('new')), item('Nowy z szablonu…', () => pickTemplate()), item('Otwórz…', press('open'), 'Ctrl+O'), item('Zapisz', () => void save(lastFmt), 'Ctrl+S'), '-',
+      item('Nowy', press('new')), item('Nowy z szablonu…', () => pickTemplate()), item('Otwórz…', press('open'), 'Ctrl+O'), item('Zapisz', () => void save(lastFmt, download, true), 'Ctrl+S'), '-',
       item('Zapisz jako Word (.docx)', () => void save('docx')), item('Zapisz jako OpenDocument (.odt)', () => void save('odt')),
       item('Zapisz jako stronę HTML', () => void save('html')), item('Zapisz jako tekst (.txt)', () => void save('txt')), '-',
       item('Układ strony…', press('pagesetup')), item('Drukuj…', () => void save('print'), 'Ctrl+P'), item('Udostępnij…', press('share')),
@@ -888,7 +945,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     if ((dirty || state() !== baseline) && !confirm('Są niezapisane zmiany. Utworzyć nowy dokument?')) return;
     resetMerge();
     editor.commands.setContent('<p></p>'); title.value = 'Dokument bez nazwy'; dirty = false; page = defaultPage(); applyPage();
-    drafts.cancel(); lastFmt = 'docx'; baseline = state();
+    saves.reset(); drafts.cancel(); lastFmt = 'docx'; baseline = state();
     try { localStorage.removeItem(DRAFT_KEY); } catch { /* */ }
   });
   const menu = $('savemenu');
@@ -904,7 +961,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   });
   const onKey = (e: KeyboardEvent) => {
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-    if (e.key === 's') { e.preventDefault(); void save(lastFmt); }
+    if (e.key === 's') { e.preventDefault(); void save(lastFmt, download, true); }
     else if (e.key === 'o') { e.preventDefault(); fileInput.click(); }
     else if (e.key === 'p') { e.preventDefault(); void save('print'); }
   };
@@ -1070,6 +1127,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     dirty = true;
     drafts.schedule();
   });
+  editor.on('selectionUpdate', () => { if (dirty) drafts.schedule(); });
   title.addEventListener('input', () => { dirty = true; drafts.schedule(); });
   refresh();
   // Na telefonie klawiaturę otwiera dopiero dotknięcie dokumentu.
@@ -1122,7 +1180,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const mpress = (id: string) => () => $(id).click();
   const mInTable = () => editor.isActive('table');
   mountMobile(root, {
-    save: () => void save(lastFmt),
+    save: () => void save(lastFmt, download, true),
     // Kolejność i działy jak w Dokumentach Google.
     bar: [
       { id: 'bold', label: '<b>B</b>', title: 'Pogrubienie' }, { id: 'italic', label: '<i>I</i>', title: 'Pochylenie' }, { id: 'underline', label: '<u>U</u>', title: 'Podkreślenie' },
@@ -1145,6 +1203,8 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   });
   window.addEventListener('paker:leave', () => window.removeEventListener('keydown', onFindKey), { once: true });
   return documentGuard(root, {
+    discardFile: () => { dirty = false; baseline = state(); },
+    saveFile: () => save(lastFmt === 'odt' ? 'odt' : 'docx', download, true),
     dirty: () => dirty || state() !== baseline,
     saveDraft: () => { localStorage.setItem(DRAFT_KEY, draftState()); drafts.cancel(); },
     discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },

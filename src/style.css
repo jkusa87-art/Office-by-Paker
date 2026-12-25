@@ -219,8 +219,9 @@ td.c.hasnote { position:relative; } td.c.hasnote::after { content:''; position:a
 @media print { .sheet-imgs { display:block; } }
 
 /* Menu prawego przycisku */
-.ctxmenu { position:fixed; z-index:60; min-width:240px; max-height:calc(100vh - 12px); overflow-y:auto; background:#fff; border:1px solid var(--line); border-radius:10px; box-shadow:0 10px 30px rgba(0,0,0,.2); padding:5px; }
-.ctxmenu button { display:block; width:100%; text-align:left; background:none; border:0; padding:7px 12px; border-radius:6px; font:inherit; font-size:13.5px; cursor:pointer; color:var(--ink); } .ctxmenu button:hover { background:#edf2f7; }
+.ctxmenu { box-sizing:border-box; max-width:calc(100vw - 12px); position:fixed; z-index:60; min-width:240px; max-height:calc(100vh - 12px); overflow-y:auto; background:#fff; border:1px solid var(--line); border-radius:10px; box-shadow:0 10px 30px rgba(0,0,0,.2); padding:5px; }
+.ctxmenu svg { flex:none; width:17px; height:17px; color:inherit; pointer-events:none; }
+.ctxmenu button { display:flex; align-items:center; gap:10px; overflow-wrap:anywhere; width:100%; text-align:left; background:none; border:0; padding:7px 12px; border-radius:6px; font:inherit; font-size:13.5px; cursor:pointer; color:var(--ink); } .ctxmenu button:hover { background:#edf2f7; }
 .ctxmenu hr { border:0; border-top:1px solid var(--line); margin:4px 2px; }
 
 /* Komentarze */
@@ -603,3 +604,25 @@ html.paker-bar body>header,html.paker-bar body>div>header,html.paker-bar #app>he
 :root { --muted:#475569; }
 .tile em { color:color-mix(in srgb,var(--c) 66%,black); }
 
+
+.modal.cell-format { max-height:94vh; overflow:auto; }
+.cell-format .grid2 { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.cell-format select,.cell-format input { min-width:0; width:100%; }
+.border-heading { display:flex; justify-content:space-between; color:var(--ink); font-size:13px; margin-bottom:-5px; }
+#fc-caption { color:var(--muted); }
+#fc-bd { display:flex; align-items:center; gap:20px; padding:8px 12px; border:1px solid var(--line); border-radius:9px; }
+.border-square { position:relative; flex:none; width:154px; height:154px; background:white; }
+.border-square button { position:absolute; border:0; background:none; cursor:pointer; padding:0; border-radius:5px; height:28px; width:126px; left:14px; top:0; }
+.border-square [data-edge=b] { top:126px; }
+.border-square [data-edge=h] { top:63px; }
+.border-square [data-edge=l],.border-square [data-edge=v],.border-square [data-edge=r] { transform:rotate(90deg); top:63px; }
+.border-square [data-edge=l] { left:-49px; }
+.border-square [data-edge=r] { left:77px; }
+.border-square button::after { content:""; position:absolute; left:-1px; right:-1px; top:50%; transform:translateY(-50%); border-top:1.5px dashed #94a3b8; }
+.border-square button[aria-pressed=true]::after { border-top:var(--edge-width) solid var(--edge-color); }
+.border-square button[aria-pressed=mixed]::after { border-top:var(--edge-width) dotted var(--edge-color); }
+.border-square button:hover,.border-square button:focus-visible { background:rgba(47,133,90,.13); z-index:1; }
+.border-actions { display:grid; gap:5px; flex:1; font-size:13px; color:var(--muted); }
+.border-actions button { padding:6px; border-radius:6px; border:1px solid var(--line); color:var(--ink); background:#fff; font:inherit; cursor:pointer; }
+.border-actions button:hover { background:#edf2f7; }
+@media(max-width:420px) { #fc-bd { flex-direction:column; gap:6px; } .border-actions { width:100%; } }

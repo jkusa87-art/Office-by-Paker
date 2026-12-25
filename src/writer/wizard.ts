@@ -1,3 +1,5 @@
+import { prepareScan } from '../ai/scan';
+import { wizardRequest } from '../ai/wizardRequest';
 // Kreator dokumentu: prowadzi użytkownika pytaniami, a następnie składa gotowe pismo (z AI lub z szablonu).
 import type { Editor } from '@tiptap/core';
 import { esc } from '../io/util';
@@ -6,7 +8,7 @@ import { ask, askVision, loadAiSettings, type ImgIn } from '../ai/core';
 import { mdToHtml } from '../ai/core';
 import { DOC_TYPES, type WizCtx } from './doctemplates';
 import { appendTemplate, fillFieldsDialog, senderLine } from './formfields';
-import { listen, speak, stopListening, stopSpeaking, speechInSupported, pickBest, parseSpokenDate, spokenToday, norm, askUntilNext, splitNext, NEXT_INTRO } from '../speech';
+import { isWizardCommand, listen, speak, stopListening, stopSpeaking, speechInSupported, pickBest, parseSpokenDate, spokenToday, norm, askUntilNext, splitNext, NEXT_INTRO } from '../speech';
 
 const TYPE_KEYS: Record<string, string> = { list: 'list', 'umowa-auto': 'samochod auto pojazd samochodu kupna sprzedazy', 'odwolanie-decyzja': 'odwolanie decyzja decyzji urzad administracyjna', 'odwolanie-sad': 'sad sadu pismo pozew sadowe', wypowiedzenie: 'wypowiedzenie umowy abonament', reklamacja: 'reklamacja reklamacje towar', pelnomocnictwo: 'pelnomocnictwo upowaznienie', podanie: 'podanie wniosek prosba', wezwanie: 'wezwanie zaplaty dlug naleznosc', 'umowa-najmu': 'najem najmu mieszkanie wynajem', 'umowa-zlecenie': 'zlecenie zlecenia', oswiadczenie: 'oswiadczenie', rezygnacja: 'praca pracy rezygnacja etat', inny: 'inny inne' };
 
@@ -82,6 +84,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
   root.appendChild(bg);
   const g = <T extends HTMLElement>(id: string) => bg.querySelector<T>('#' + id)!;
   const btn = (x: string) => bg.querySelector<HTMLButtonElement>(`[data-x=${x}]`)!;
+  const generation = wizardRequest(bg, btn('ai'), 'Generuję…');
   const roles = () => contracts[g<HTMLSelectElement>('w-type').value];
   const toLabel = g('w-to').previousElementSibling!;
   const fromLabel = g('w-from').previousElementSibling!;
@@ -107,7 +110,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
       bg.querySelector('.wiz-sum')!.textContent = [g<HTMLSelectElement>('w-type').selectedOptions[0].text, roles()[0] + ': ' + (c.from?.join(', ') || 'do uzupełnienia'), roles()[1] + ': ' + (c.to || 'do uzupełnienia'), c.place, c.date].filter(Boolean).join(' · ');
     } else if (step === N) bg.querySelector('.wiz-sum')!.textContent = `${DOC_TYPES.find((t) => t.id === g<HTMLSelectElement>('w-type').value)!.label}${g<HTMLInputElement>('w-to').value ? ' — do: ' + g<HTMLInputElement>('w-to').value : ''}.`;
   };
-  const close = () => { stopVoice(); editor.off('destroy', close); bg.remove(); if (!editor.isDestroyed) editor.commands.focus(); };
+  const close = () => { pendingScan?.cancel(); generation.cancel(); stopVoice(); editor.off('destroy', close); bg.remove(); if (!editor.isDestroyed) editor.commands.focus(); };
   editor.once('destroy', close);
   btn('cancel').addEventListener('click', close);
   btn('next').addEventListener('click', () => { stopVoice(); step = Math.min(N, step + 1); show(); });
@@ -145,16 +148,32 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     if (n) { toast(root, `Dokument gotowy. Do uzupełnienia: ${n} pól.`); fillFieldsDialog(root, editor, toast, dictateRemaining, hits); } else toast(root, 'Dokument gotowy.');
   }
   let pic: ImgIn | null = null;
-  g<HTMLInputElement>('w-img').addEventListener('change', async () => {
-    const file = g<HTMLInputElement>('w-img').files?.[0]; const st = bg.querySelector<HTMLElement>('.wiz-imgst')!;
-    if (!file) { pic = null; st.textContent = ''; return; }
-    // zmniejsz do ok. 1600 px, żeby nie wysyłać ogromnych plików
-    const url = URL.createObjectURL(file); const im = new Image();
-    await new Promise<void>((ok) => { im.onload = () => ok(); im.onerror = () => ok(); im.src = url; });
-    const k = Math.min(1, 1600 / Math.max(im.naturalWidth || 1, im.naturalHeight || 1)); const cv = document.createElement('canvas');
-    cv.width = Math.round((im.naturalWidth || 1) * k); cv.height = Math.round((im.naturalHeight || 1) * k); cv.getContext('2d')!.drawImage(im, 0, 0, cv.width, cv.height); URL.revokeObjectURL(url);
-    pic = { mime: 'image/jpeg', b64: cv.toDataURL('image/jpeg', 0.85).split(',')[1] };
-    st.textContent = `Dołączono: ${file.name}. Użyj „Generuj z AI” — szablon nie odczyta zdjęcia.`;
+  let pendingScan: ReturnType<typeof prepareScan> | undefined;
+  const scanInput = g<HTMLInputElement>('w-img');
+  scanInput.addEventListener('change', async () => {
+    generation.cancel();
+    pendingScan?.cancel();
+    pendingScan = undefined;
+    pic = null;
+    const file = scanInput.files?.[0];
+    const st = bg.querySelector<HTMLElement>('.wiz-imgst')!;
+    btn('ai').disabled = !!file;
+    st.textContent = file ? 'Odczytuję zdjęcie…' : '';
+    if (!file) return;
+    let task: ReturnType<typeof prepareScan> | undefined;
+    try {
+      pendingScan = task = prepareScan(file,1600,0.85);
+      const image = await task.result;
+      if (!image || task !== pendingScan || !bg.isConnected) return;
+      pic = image;
+      st.textContent = 'Dołączono: ' + file.name + '. Użyj „Generuj z AI” — szablon nie odczyta zdjęcia.';
+    } catch {
+      if (task !== pendingScan || !bg.isConnected) return;
+      scanInput.value = '';
+      st.textContent = 'Nie udało się odczytać zdjęcia. Wybierz inny plik.';
+    } finally {
+      if (task === pendingScan) { pendingScan = undefined; btn('ai').disabled = false; }
+    }
   });
   btn('tpl').addEventListener('click', () => {
     stopVoice();
@@ -166,16 +185,12 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     const type = g<HTMLSelectElement>('w-type').value; const c = ctx(); const dt = DOC_TYPES.find((t) => t.id === type)!;
     const s = loadAiSettings();
     if (!s.consent || (!s.key && s.provider !== 'openai')) { toast(root, 'Najpierw skonfiguruj Asystenta AI (przycisk ✨ Asystent → ⚙) albo użyj „Z szablonu”.'); return; }
-    btn('ai').disabled = true; btn('ai').textContent = 'Generuję…';
     const system = 'Jesteś ekspertem od pism i dokumentów w Polsce. Piszesz po polsku, poprawnym, naturalnym językiem, w stylu ' + (c.formal ? 'formalnym' : 'swobodnym') + '. Zwróć WYŁĄCZNIE treść dokumentu w Markdown: najpierw tytuł (linia zaczynająca się od „# ”, pomiń dla zwykłego listu), potem treść i formułę zakończenia. NIE pisz nagłówka z miejscowością, datą, danymi nadawcy ani adresata, NIE pisz podpisu ani listy załączników – program doda je sam. Nie wymyślaj faktów, kwot, numerów, dat ani danych osobowych: każdą brakującą daną zapisz jako pole w formacie [wpisz: opis]. Powołuj się na przepisy tylko wtedy, gdy jesteś ich pewien. Bez komentarzy poza dokumentem.';
     const prompt = `Rodzaj dokumentu: ${dt.ai}.\nAdresat: ${c.to || '(nie podano)'}.\nMiejscowość: ${c.place || '(brak)'}; data: ${c.date}.\nOpis sprawy od użytkownika: ${c.topic || '(brak — zaproponuj ogólny wzór z polami [wpisz: …])'}.\nZałączniki: ${g<HTMLInputElement>('w-att').value || 'brak'}.`;
-    try {
-      const out = pic ? await askVision(s, system + ' Na załączonym zdjęciu jest pismo, na które użytkownik odpowiada: odczytaj je (nadawcę, sygnaturę, daty, żądania, terminy) i przygotuj odpowiedź zgodną z jego treścią i opisem użytkownika. Powołaj się w odpowiedzi na znak sprawy i datę pisma, jeśli są czytelne.', prompt, [pic]) : await ask(s, system, [{ role: 'user', text: prompt }]);
-      insert(assemble(c, out, type));
-    } catch (e) {
-      btn('ai').disabled = false; btn('ai').textContent = '✨ Generuj z AI';
-      toast(root, (e as Error).message + ' Możesz użyć „Z szablonu”.');
-    }
+    await generation.run(signal => pic ? askVision(s, system + ' Na załączonym zdjęciu jest pismo, na które użytkownik odpowiada: odczytaj je (nadawcę, sygnaturę, daty, żądania, terminy) i przygotuj odpowiedź zgodną z jego treścią i opisem użytkownika. Powołaj się w odpowiedzi na znak sprawy i datę pisma, jeśli są czytelne.', prompt, [pic], signal)
+      : ask(s, system, [{ role: 'user', text: prompt }], signal),
+      out => insert(assemble(c, out, type)),
+      message => toast(root, message + ' Możesz użyć „Z szablonu”.'));
   });
 
   // ---------- mikrofony przy polach i kreator głosowy
@@ -225,7 +240,14 @@ export function openWizard(root: HTMLElement, editor: Editor) {
       if (/^(to wszystkie|nie rozumiem|czy mozesz|prosze powtorzyc|dziekuje za uwage|wloz to)\b/.test(norm(t))) return false;
     }
     if (id === 'w-type') { const v = spokenType(t); if (!v) return false; setSel('w-type', v); return true; }
-    if (id === 'w-tone') { const n = norm(t); if (!/formal|swobod|luzn|zwyk|prywat|urzed|oficjal/.test(n)) return false; setSel('w-tone', /nieformal|swobod|luzn|zwyk|prywat/.test(n) ? 'n' : 'f'); return true; }
+    if (id === 'w-tone') {
+      const n = norm(t).replace(/\bnie (formal|oficjal)/g, 'nie$1');
+      const formal = /\b(?:formal|urzed|oficjal)/.test(n);
+      const casual = /\b(?:nieformal|nieoficjal|swobod|luzn|zwyk|prywat)/.test(n);
+      if (formal === casual) return false;
+      setSel('w-tone', casual ? 'n' : 'f');
+      return true;
+    }
     if (id === 'w-date') {
       const n = norm(t);
       if (spokenToday(n)) { setSel('w-date', 'today'); return true; }
@@ -240,6 +262,8 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     if (id === 'w-topic') Object.assign(marks, { kropka: '. ', 'znak zapytania': '? ', wykrzyknik: '! ', dwukropek: ': ', średnik: '; ', srednik: '; ', myślnik: ' — ', myslnik: ' — ', wielokropek: '… ' });
     t = t.replace(/(^|\s)(przecinek|nowa linia|nowy akapit|kropka|znak zapytania|wykrzyknik|dwukropek|średnik|srednik|myślnik|myslnik|wielokropek)(?=\s|$)/gi,
       (match, _, word: string) => marks[word.toLowerCase()] ?? match).replace(/ +\n *|\n +/g, '\n').replace(/ {2,}/g, ' ').trim();
+    if (!t) return false;
+    if (!/[\p{L}\d]/u.test(t) && (id === 'w-from' || id === 'w-to')) return false;
     if (id === 'w-from') t = t.split('\n').map(senderLine).join('\n');
     const cap = t.charAt(0).toUpperCase() + t.slice(1);
     el.value = !replace && el.tagName === 'TEXTAREA' && el.value.trim() ? el.value.trimEnd() + (id === 'w-from' ? '\n' : ' ') + t : (id === 'w-topic' ? cap : t.replace(/[.!?]$/, ''));
@@ -251,12 +275,15 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     const token = session;
     mic = b; b.classList.add('rec'); b.textContent = '⏺';
     try {
-      const said = await listen();
+      let uncertain = false;
+      const said = await listen('pl-PL', () => { uncertain = true; });
       if (token !== session) return;
+      if (uncertain) { toast(root, 'Niepewne rozpoznanie. Powtórz odpowiedź.'); return; }
       const answer = splitNext(said).text;
+      if (isWizardCommand(answer)) return;
       if (!said) toast(root, 'Nic nie usłyszałem.');
       else if (answer && !SKIP.test(norm(answer))) {
-        if (applySpoken(id, answer)) drafts.delete(flow.findIndex(item => item.id === id));
+        if (applySpoken(id, answer)) keepField(id);
         else toast(root, 'Nie rozpoznano odpowiedzi. Spróbuj ponownie.');
       }
     } catch (e) { if (token === session) toast(root, (e as Error).message); }
@@ -289,14 +316,38 @@ export function openWizard(root: HTMLElement, editor: Editor) {
   }
   let i = 0, resume = -1;
   const drafts = new Map<number, string[]>();
-  bg.addEventListener('input', event => {
+  const controls = [...flow.map(f => f.id), 'w-dpick'].map(id => g<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(id));
+  const snapshot = () => controls.map(el => el.value);
+  const history: string[][] = [];
+  let before: string[] | undefined;
+  const redo: string[][] = [];
+  // Manual edits and individual microphones must survive undo of unrelated voice corrections.
+  function keepField(id: string) {
+    const field = flow.findIndex(item => item.id === id);
+    drafts.delete(field);
+    if (!before) return;
+    redo.length = 0;
+    for (const j of id === 'w-date' ? [field, flow.length] : [field]) {
+      for (const state of [...history, before]) state[j] = controls[j].value;
+    }
+  }
+  function manualEdit(event: Event) {
     const id = (event.target as HTMLElement).id;
     const field = flow.findIndex(item => item.id === (id === 'w-dpick' ? 'w-date' : id));
     if (field < 0) return;
     stopVoice();
-    drafts.delete(field);
+    keepField(flow[field].id);
+  }
+  bg.addEventListener('input', manualEdit);
+  // Some browser controls emit only change. Internal setSel events do not bubble.
+  bg.addEventListener('change', event => {
+    if ((event.target as HTMLElement).matches('select, input[type=date]')) manualEdit(event);
   });
   const fields: Record<string, string> = {
+    'typ dokumentu': 'w-type', 'rodzaj dokumentu': 'w-type', 'styl dokumentu': 'w-tone',
+    'date zawarcia umowy': 'w-date', 'date umowy': 'w-date', 'date dokumentu': 'w-date',
+    'miejsce zawarcia umowy': 'w-place', 'miasto': 'w-place',
+    'tresc dokumentu': 'w-topic', 'tresc pisma': 'w-topic', 'temat pisma': 'w-topic',
     typ: 'w-type', adresata: 'w-to', styl: 'w-tone', miejscowosc: 'w-place',
     date: 'w-date', nadawce: 'w-from', tresc: 'w-topic', temat: 'w-topic', zalaczniki: 'w-att',
   };
@@ -310,16 +361,13 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     try {
       if (i === 0 && !drafts.size) await speak(NEXT_INTRO + ' Możesz też powiedzieć wstecz, powtórz pytanie, popraw adresata na Jan Kowalski, cofnij fragment lub zatrzymaj. Na końcu możesz powiedzieć odczytaj dane.');
 
-      const controls = [...flow.map(f => f.id), 'w-dpick'].map(id => g<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(id));
-      const snapshot = () => controls.map(el => el.value);
-      const history: string[][] = [];
-      let before: string[] | undefined;
       while (alive()) {
         const it = flow[i];
         const firstReview = !before;
         if (!it) {
           const values = snapshot();
           if (before && values.some((v, j) => v !== before![j])) {
+            redo.length = 0;
             history.push(before);
             if (history.length > 30) history.shift();
           }
@@ -344,6 +392,10 @@ export function openWizard(root: HTMLElement, editor: Editor) {
               const append = /^(dodaj załącznik|dodaj zalacznik|dopisz do treści|dopisz do tresci)\s+(.+)$/i.exec(raw);
               if (append) { command = norm(append[1]); correction = append[2]; return true; }
             }
+            if (/^(?:popraw|zmien) (?:\S+ ){1,6}na .+ (?:popraw|zmien) (?:\S+ ){1,6}na /.test(norm(raw))) {
+              command = 'kilka poprawek';
+              return true;
+            }
             const party = pair && /^(?:popraw|zmień|zmien)\s+(adres|imię i nazwisko|imie i nazwisko|nazwę|nazwe)\s+(\S+?)[:,]?\s+na\s+(.+)$/i.exec(raw);
             if (party && pair) {
               const side = pair.findIndex(role => partyForms[role] === norm(party[2]));
@@ -353,8 +405,8 @@ export function openWizard(root: HTMLElement, editor: Editor) {
               correction = party[3];
               return true;
             }
-            const change = /^(?:popraw|zmień|zmien)\s+(\S+?)[:,]?\s+na\s+(.+)$/i.exec(raw);
-            const n = change ? 'popraw ' + norm(change[1]) : norm(raw);
+            const change = /^(?:popraw|zmień|zmien)\s+(.+?)[:,]?\s+na\s+(.+)$/i.exec(raw);
+            const n = change ? 'popraw ' + norm(change[1]) : norm(raw).replace(/^zmien /, 'popraw ');
             if (change) correction = change[2];
             if (!it || /^(wyczysc odpowiedz|cofnij fragment|odczytaj dane|odczytaj odpowiedz|wstecz|powtorz( pytanie)?|pomin|zatrzymaj|anuluj)$/.test(n) ||
                 (n.startsWith('popraw ') && Object.prototype.hasOwnProperty.call(fields, n.slice(7)))) {
@@ -369,19 +421,26 @@ export function openWizard(root: HTMLElement, editor: Editor) {
           vstat.textContent = 'Wstrzymano. Kliknij „Kreator głosowy”, aby kontynuować.';
           return;
         }
-        if (command === 'anuluj') { drafts.clear(); i = 0; resume = -1; return; }
-        if (!it && command === 'cofnij zmiane') {
-          const old = history.pop();
+        if (command === 'anuluj') { drafts.clear(); history.length = redo.length = 0; before = undefined; i = 0; resume = -1; return; }
+        if (!it && /^(cofnij|ponow) zmiane$/.test(command)) {
+          const undo = command === 'cofnij zmiane';
+          const source = undo ? history : redo;
+          const current = snapshot();
+          let old = source.pop();
+          while (old && old.every((v,j) => v === current[j])) old = source.pop();
           if (old) {
+            (undo ? redo : history).push(current);
+            const restored = old;
             controls.forEach((el, j) => {
-              if (el.value === old[j]) return;
-              if (el.tagName === 'SELECT') setSel(el.id, old[j]);
-              else el.value = old[j];
+              if (el.value === restored[j]) return;
+              if (el.tagName === 'SELECT') setSel(el.id, restored[j]);
+              else el.value = restored[j];
               drafts.delete(j);
             });
             before = snapshot();
           }
-          await speak(old ? 'Cofnięto zmianę.' : 'Nie ma zmian do cofnięcia.');
+          await speak(undo ? (old ? 'Cofnięto zmianę.' : 'Nie ma zmian do cofnięcia.')
+            : (old ? 'Ponowiono zmianę.' : 'Nie ma zmian do ponowienia.'));
           continue;
         }
         if (!it && pair) {
@@ -484,6 +543,10 @@ export function openWizard(root: HTMLElement, editor: Editor) {
         }
         if (command === 'wstecz') { i = Math.max(0, i - 1); resume = -1; continue; }
         if (command.startsWith('powtorz')) continue;
+        if (command === 'kilka poprawek') {
+          await speak('Podaj po jednej poprawce. Zachowano poprzednie dane.');
+          continue;
+        }
         if (command === 'inna strona') {
           await speak('Nie rozpoznano strony tej umowy. Zachowano poprzednie dane.');
           continue;
@@ -517,7 +580,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
             } else await speak('Nie rozpoznano poprawki. Zachowano poprzednią wartość.');
             continue;
           }
-          if (index >= 0) { if (resume < 0 && index < i) resume = i; i = index; continue; }
+          if (index >= 0) { if (resume < 0 && index !== i) resume = i; i = index; continue; }
         }
         if (!it) {
           if (/^(utworz |generuj )?z szablonu( i wypelnij pola)?$/.test(command)) {

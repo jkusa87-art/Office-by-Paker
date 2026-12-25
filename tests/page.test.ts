@@ -85,3 +85,28 @@ describe('spis ilustracji', () => {
     expect(out.content.map((p) => p.content?.[0]?.text)).toEqual(['Spis ilustracji', 'Rysunek 1: Wykres', 'Rysunek 1: Wykres', 'Zwykły']);
   });
 });
+
+it('reserves ODT header and footer space inside the supplied margins', async () => {
+  const page = {...defaultPage(), header:'Raport', footer:'Stopka', mt:2.54, mb:3};
+  const bytes = await exportOdt(doc,'Margins',page);
+  const xml = await (await JSZip.loadAsync(bytes)).file('styles.xml')!.async('string');
+  expect(xml).toContain('fo:margin-top="1.54cm" fo:margin-bottom="2cm"');
+  expect(xml.match(/fo:min-height="1cm"/g)).toHaveLength(2);
+  expect((await importOdt(bytes)).page).toMatchObject({mt:2.54,mb:3});
+});
+
+it('activates the base header for even-only text without creating phantom footers', async () => {
+  const page = {...defaultPage(),diffEven:true,headerEven:'Lewa',diffFirst:true,headerFirst:'Pierwsza'};
+  const bytes = await exportOdt(doc,'Variants',page);
+  const xml = await (await JSZip.loadAsync(bytes)).file('styles.xml')!.async('string');
+  expect(xml).toContain('<style:header>');
+  expect(xml).not.toContain('<style:footer-left>');
+  expect(xml).not.toContain('<style:footer-first>');
+  expect((await importOdt(bytes)).page).toMatchObject({header:'',headerFirst:'Pierwsza',headerEven:'Lewa'});
+});
+
+it('keeps literal replacement tokens in ODT watermark text', async () => {
+  const page = {...defaultPage(),watermark:'$1 i $&',header:'Firma'};
+  const bytes = await exportOdt(doc,'Watermark',page);
+  expect((await importOdt(bytes)).page?.watermark).toBe(page.watermark);
+});

@@ -1,3 +1,4 @@
+import { parseCsv } from '../io/delimited';
 // Asystent AI: klient trzech rodzajów API (własny klucz użytkownika) i pomocnicze parsery odpowiedzi.
 export type Provider = 'openai' | 'anthropic' | 'gemini';
 export interface AiSettings { provider: Provider; baseUrl: string; model: string; key: string; consent: boolean }
@@ -154,14 +155,27 @@ export function extractFormula(answer: string): string | null {
 
 /** Tabela z odpowiedzi (Markdown | a | b | albo TSV/CSV) → wiersze komórek. */
 export function extractTable(answer: string): string[][] | null {
-  const lines = answer.replace(/```[a-z]*\n?/gi, '').split('\n').map((l) => l.trim()).filter(Boolean);
-  const md = lines.filter((l) => l.startsWith('|') && l.endsWith('|'));
-  let rows: string[][] = [];
-  if (md.length >= 2) rows = md.filter((l) => !/^\|[\s:|-]+\|$/.test(l)).map((l) => l.slice(1, -1).split('|').map((c) => c.trim()));
-  else {
-    const tab = lines.filter((l) => l.includes('\t'));
-    if (tab.length >= 2) rows = tab.map((l) => l.split('\t'));
-    else { const csv = lines.filter((l) => (l.match(/[;,]/g) ?? []).length >= 1 && !/[.!?]$/.test(l)); if (csv.length >= 2) rows = csv.map((l) => l.split(/[;,]/).map((c) => c.trim())); }
+  const lines = answer.split(/\r\n?|\n/).filter(l => l.trim() && !/^\s*\x60{3}/.test(l));
+  const md = lines.map(l=>l.trim()).filter(l => l.startsWith('|') && l.endsWith('|'));
+  let rows: string[][];
+  if (md.length >= 2) {
+    rows = md.map(line => {
+      const fields: string[] = [];
+      let field = '';
+      for (let i = 1; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === '\\' && i + 1 < line.length - 1 && /[|\\]/.test(line[i+1])) field += line[++i];
+        else if (ch === '|') { fields.push(field.trim()); field = ''; }
+        else field += ch;
+      }
+      return fields;
+    });
+    if (rows[1].every(c => /^:?-+:?$/.test(c))) rows.splice(1,1);
+  } else {
+    const tab = lines.filter(l => l.includes('\t'));
+    const data = tab.length >= 2 ? tab : lines.filter(l => /[;,]/.test(l) && !/[.!?]$/.test(l.trim()));
+    rows = parseCsv(data.join('\n')).map(row => row.map(c => c.trim()));
+    if (rows.some(row => row.length < 2)) return null;
   }
   return rows.length >= 2 ? rows : null;
 }

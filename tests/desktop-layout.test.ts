@@ -38,7 +38,8 @@ it('repeated print previews leave the editable document untouched', () => {
 
 it('fits tall slides to A4 and exports the original PDF size', () => {
   const portrait = slidePrintSize(540,720,false);
-  expect(portrait.height).toBeLessThanOrEqual(194 * 96 / 25.4);
+  expect(portrait.width).toBeLessThanOrEqual(194 * 96 / 25.4);
+  expect(portrait.height).toBeLessThanOrEqual(281 * 96 / 25.4);
   expect(portrait.width/portrait.height).toBeCloseTo(0.75);
   expect(slidePrintSize(720,540,true)).toMatchObject({width:960,height:720});
 });

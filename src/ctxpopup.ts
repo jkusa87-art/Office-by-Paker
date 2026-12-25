@@ -1,22 +1,35 @@
-// Wspólne wyskakujące menu kontekstowe (prawy przycisk myszy).
-import { esc } from './io/util';
+import { contextIcon } from './contextIcons';
 
 export type CtxEntry = [string, () => unknown] | '-';
-let current: HTMLElement | null = null;
-export const closeCtxMenu = () => { current?.remove(); current = null; };
+let dismiss: (() => void) | undefined;
+export const closeCtxMenu = () => dismiss?.();
 
 export function showCtxMenu(x: number, y: number, items: CtxEntry[]) {
   closeCtxMenu();
-  const menu = document.createElement('div'); menu.className = 'ctxmenu';
-  menu.innerHTML = items.map((it, i) => (it === '-' ? '<hr>' : `<button data-i="${i}" type="button">${esc(it[0])}</button>`)).join('');
-  document.body.appendChild(menu); current = menu;
+  const menu = document.createElement('div');
+  menu.className = 'ctxmenu';
+  items.forEach((it,i) => {
+    if (it === '-') { menu.appendChild(document.createElement('hr')); return; }
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.i = String(i);
+    button.append(contextIcon(it[0]), it[0]);
+    button.addEventListener('click', () => { closeCtxMenu(); void it[1](); });
+    menu.appendChild(button);
+  });
+  document.body.appendChild(menu);
   menu.style.left = Math.max(4, Math.min(x, innerWidth - menu.offsetWidth - 6)) + 'px';
   menu.style.top = Math.max(4, Math.min(y, innerHeight - menu.offsetHeight - 6)) + 'px';
-  menu.addEventListener('click', (ev) => {
-    const b = (ev.target as HTMLElement).closest<HTMLElement>('button'); if (!b) return;
-    const it = items[+b.dataset.i!]; closeCtxMenu(); if (it !== '-') void it[1]();
-  });
-  const away = (ev: Event) => { if (current && !current.contains(ev.target as Node)) { closeCtxMenu(); document.removeEventListener('mousedown', away, true); } };
+  const away = (ev: Event) => { if (!menu.contains(ev.target as Node)) closeCtxMenu(); };
+  const key = (ev: KeyboardEvent) => { if (ev.key === 'Escape') closeCtxMenu(); };
+  dismiss = () => {
+    menu.remove();
+    document.removeEventListener('mousedown', away, true);
+    window.removeEventListener('keydown', key);
+    window.removeEventListener('paker:leave', closeCtxMenu);
+    dismiss = undefined;
+  };
   document.addEventListener('mousedown', away, true);
-  window.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeCtxMenu(); }, { once: true });
+  window.addEventListener('keydown', key);
+  window.addEventListener('paker:leave', closeCtxMenu);
 }

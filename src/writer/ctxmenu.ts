@@ -1,8 +1,9 @@
+import { showCtxMenu, closeCtxMenu as close } from '../ctxpopup';
 import { isPhone } from '../mobile';
 // Menu kontekstowe (prawy przycisk myszy) w Dokumentach: tekst, łącza, tabele i obrazy.
 import type { Editor } from '@tiptap/core';
 import { NodeSelection, TextSelection } from '@tiptap/pm/state';
-import { esc, dataUriToBytes } from '../io/util';
+import { dataUriToBytes } from '../io/util';
 import { dialog, download, readAsDataUrl, toast } from '../ui';
 
 type Entry = [string, () => unknown] | '-';
@@ -101,8 +102,6 @@ export function moveImage(editor: Editor, dir: -1 | 1): boolean {
 
 // ---------- menu ----------
 export function mountContextMenu(editor: Editor, h: CtxHelpers) {
-  let menu: HTMLElement | null = null;
-  const close = () => { menu?.remove(); menu = null; };
   const ed = () => editor.chain().focus();
   const imgAttr = (a: Record<string, any>) => () => editor.chain().focus().updateAttributes('image', a).run();
 
@@ -214,19 +213,7 @@ export function mountContextMenu(editor: Editor, h: CtxHelpers) {
     const items: Entry[] = selectedImage(editor)
       ? imageEntries()
       : [...textEntries(!editor.state.selection.empty), ...(editor.isActive('table') ? tableEntries() : [])];
-    menu = document.createElement('div'); menu.className = 'ctxmenu';
-    menu.innerHTML = items.map((it, i) => (it === '-' ? '<hr>' : `<button data-i="${i}" type="button">${esc(it[0])}</button>`)).join('');
-    document.body.appendChild(menu);
-    const mw = menu.offsetWidth, mh = menu.offsetHeight;
-    menu.style.left = Math.max(4, Math.min(e.clientX, innerWidth - mw - 6)) + 'px';
-    menu.style.top = Math.max(4, Math.min(e.clientY, innerHeight - mh - 6)) + 'px';
-    menu.addEventListener('click', (ev) => {
-      const b = (ev.target as HTMLElement).closest<HTMLElement>('button'); if (!b) return;
-      const it = items[+b.dataset.i!]; close(); if (it !== '-') void it[1]();
-    });
-    const away = (ev: Event) => { if (menu && !menu.contains(ev.target as Node)) { close(); document.removeEventListener('mousedown', away, true); } };
-    document.addEventListener('mousedown', away, true);
-    window.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') close(); }, { once: true });
+    showCtxMenu(e.clientX, e.clientY, items);
   });
   h.root.querySelector('#sheetwrap, .page-scroll, #scroller')?.addEventListener('scroll', close);
 }

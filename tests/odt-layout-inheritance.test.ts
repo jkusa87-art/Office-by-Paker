@@ -41,3 +41,57 @@ test('ODT page dimensions, margin overrides, columns, fields and header whitespa
   expect(page?.ml).toBeCloseTo(1.2);
   expect(page?.colGap).toBeCloseTo(1.27);
 });
+
+const pageStyles = (parts:string,header:string,extra='') => extra +
+  '<style:page-layout style:name="layout"><style:page-layout-properties fo:page-width="29.7cm" fo:page-height="21cm" fo:margin="1.251cm"/>'+parts+'</style:page-layout>'+
+  '<style:master-page style:name="Standard" style:page-layout-name="layout">'+header+'</style:master-page>';
+
+test('adds LibreOffice header and footer reserved heights to text margins', async()=>{
+  const {page}=await read('', '<text:p>A</text:p>',pageStyles(
+    '<style:header-style><style:header-footer-properties fo:min-height="1.289cm"/></style:header-style>'+
+    '<style:footer-style><style:header-footer-properties svg:height="12mm" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"/></style:footer-style>',
+    '<style:header><text:p>H</text:p></style:header><style:footer><text:p>F</text:p></style:footer>'));
+  expect(page?.mt).toBeCloseTo(2.54);
+  expect(page?.mb).toBeCloseTo(2.451);
+});
+test('ignores disabled master page content and disabled first and even overrides',async()=>{
+  const {page}=await read('', '<text:p>A</text:p>',pageStyles('',
+    '<style:header style:display="false"><text:p>Obsolete</text:p></style:header>'+
+    '<style:footer-left style:display="false"/><style:header-first style:display="false"/>'));
+  expect(page).toMatchObject({header:'',diffFirst:false,diffEven:false});
+});
+test('reads shared section columns despite colliding paragraph names and converts picas',async()=>{
+  const {html}=await read('<style:style style:name="S" style:family="paragraph"/>',
+    '<text:section text:style-name="S"><text:p>A</text:p></text:section>',
+    '<style:style style:name="S" style:family="section"><style:section-properties><style:columns fo:column-count="2" fo:column-gap="3pc"/></style:section-properties></style:style>');
+  expect(html).toContain('data-count="2" data-gap="1.27"');
+});
+test('validates column counts and invalid gaps on section import',async()=>{
+  const {html}=await read('<style:style style:name="S" style:family="section"><style:section-properties><style:columns fo:column-count="2" fo:column-gap="invalid"/></style:section-properties></style:style>',
+    '<text:section text:style-name="S"><text:p>A</text:p></text:section>','');
+  expect(html).toContain('data-gap="1.25"');
+});
+
+test('uses the inherited master of the opening heading rather than the first listed page',async()=>{
+  const {page}=await read('<style:style style:name="Lead" style:family="paragraph" style:parent-style-name="Base"/>',
+    '<text:h text:style-name="Lead">A</text:h>',pageStyles('','',
+    '<style:style style:name="Base" style:family="paragraph" style:master-page-name="Wide"/>')+
+    '<style:master-page style:name="Wide" style:page-layout-name="layout"><style:header><text:p>Active</text:p></style:header></style:master-page>');
+  expect(page?.header).toBe('Active');
+});
+test('keeps comments out of printed header text', async()=>{
+  const {page}=await read('','<text:p>A</text:p>',pageStyles('',
+    '<style:header><text:p>A<office:annotation><text:p>Internal</text:p></office:annotation>B</text:p></style:header>'));
+  expect(page?.header).toBe('AB');
+});
+test('uses paragraph alignment for page numbers without a tab',async()=>{
+  const {page}=await read('','<text:p>A</text:p>',pageStyles('',
+    '<style:footer><text:p text:style-name="Right"><text:page-number>3</text:page-number></text:p></style:footer>',
+    '<style:style style:name="Right" style:family="paragraph"><style:paragraph-properties fo:text-align="end"/></style:style>'));
+  expect(page?.num).toBe('footer-right');
+});
+test('ignores unrelated tabs and removes separators split across spans',async()=>{
+  const {page}=await read('','<text:p>A</text:p>',pageStyles('',
+    '<style:footer><text:p>A<text:tab/>B</text:p><text:p><text:span>Tom 2 · </text:span><text:span><text:page-number>3</text:page-number></text:span></text:p></style:footer>'));
+  expect(page).toMatchObject({footer:'A B Tom 2',num:'footer-center'});
+});

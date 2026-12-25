@@ -1,3 +1,5 @@
+import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
+import { readAreas, writeAreas } from './printAreas';
 // Import i eksport ODS (OpenDocument Spreadsheet, ISO/IEC 26300).
 import JSZip from 'jszip';
 import { Cell, Sheet, Style, Workbook, addr, key, newSheet, parseAddr } from './model';
@@ -51,13 +53,13 @@ export function odfToExcel(f: string): string {
   return mapOutsideStrings(f, (part) =>
     part
       .replace(/COM\.MICROSOFT\./gi, '').replace(/_xlpm\./g, '')
-      .replace(/\[(\$?(?:'[^']+'|[^.\]:'\s]+)?)\.(\$?[A-Za-z]+\$?\d+)(?::(?:\$?(?:'[^']+'|[^.\]:'\s]+)?)?\.?(\$?[A-Za-z]+\$?\d+))?\]/g,
+      .replace(/\[(\$?(?:'(?:[^']|'')+'|[^.\]:'\s]+)?)\.(\$?[A-Za-z]+\$?\d+)(?::(?:\$?(?:'(?:[^']|'')+'|[^.\]:'\s]+)?)?\.?(\$?[A-Za-z]+\$?\d+))?\]/g,
         (_m, sheet: string, a: string, b?: string) => {
           const sn = sheet.replace(/^\$/, '');
           const pre = sn ? (/^'/.test(sn) ? sn : /[^\p{L}\p{N}_]/u.test(sn) ? `'${sn}'` : sn) + '!' : '';
           return pre + a + (b ? ':' + b : '');
         })
-      .replace(/;/g, ','),
+      .replace(/'(?:[^']|'')*'|;/g,m=>m===';'?',':m),
   );
 }
 // Funkcje nowsze niż ODF: LibreOffice rozpoznaje je w ODS tylko z prefiksem COM.MICROSOFT. (parametry LET/LAMBDA z _xlpm.)
@@ -66,10 +68,10 @@ export function excelToOdf(f: string): string {
   f = mapOutsideStrings(xlLet(f), (p) => p.replace(/_xlfn\.(?=(?:RRI|PDURATION|PHI|GAUSS)\()/gi,'').replace(/_xlfn\.(?:_xlws\.)?/g, 'COM.MICROSOFT.').replace(ODF_MS_FN, (match, n: string, at: number, text: string) =>
     at && /[.\w]/.test(text[at-1]) ? match : `COM.MICROSOFT.${n.toUpperCase()}(`));
   const mapped = mapRefs(f, (sheet, c1, r1, c2, r2) => {
-    const sp = sheet ? (/[^\p{L}\p{N}_]/u.test(sheet) ? `$'${sheet}'` : `$${sheet}`) : '';
+    const sp = sheet ? (/[^\p{L}\p{N}_]/u.test(sheet) ? `$'${sheet.replace(/'/g,"''")}'` : `$${sheet}`) : '';
     return `[${sp}.${c1}${r1}${c2 ? `:.${c2}${r2}` : ''}]`;
   });
-  return 'of:=' + mapOutsideStrings(mapped, (p) => p.replace(/,/g, ';'));
+  return 'of:=' + mapOutsideStrings(mapped, (p) => p.replace(/'(?:[^']|'')*'|,/g,m=>m===','?';':m));
 }
 
 // ---------- pomocnicze ----------
@@ -108,22 +110,6 @@ function framePx(el: Element, name: string) {
   return px && Number.isFinite(px) ? (negative ? -px : px) : 0;
 }
 
-// Skip runs of default-size rows/columns, including distant anchors.
-function locate(offset: number, sizes: Record<number, number>, step: number, limit: number) {
-  let index = 0;
-  for (const key of Object.keys(sizes)) {
-    const next = Number(key);
-    if (next >= limit || offset < (next - index) * step) break;
-    offset -= (next - index) * step;
-    index = next;
-    if (offset < sizes[next]) return [index, offset];
-    offset -= sizes[next];
-    index++;
-  }
-  const jump = Math.max(0, Math.min(limit - index, Math.floor(offset / step)));
-  return [index + jump, offset - jump * step];
-}
-
 function dataStyleToFmt(el: Element): string {
   const parts: string[] = [];
   const lit = (t: string) => (t ? `"${t.replace(/"/g, '')}"` : '');
@@ -143,15 +129,34 @@ function dataStyleToFmt(el: Element): string {
       case 'day-of-week': parts.push(long ? 'dddd' : 'ddd'); break;
       case 'month': parts.push(A(c, NS.number, 'textual') === 'true' ? (long ? 'mmmm' : 'mmm') : (long ? 'mm' : 'm')); break;
       case 'year': parts.push(long ? 'yyyy' : 'yy'); break;
-      case 'hours': parts.push(A(el, NS.number, 'truncate-on-overflow') === 'false' ? '[hh]' : 'hh'); break;
-      case 'minutes': parts.push('mm'); break;
-      case 'seconds': parts.push('ss'); break;
+      case 'hours': {
+        const hour = long ? 'hh' : 'h';
+        parts.push(['false','0'].includes(A(el, NS.number, 'truncate-on-overflow') ?? '') ? '[' + hour + ']' : hour);
+        break;
+      }
+      case 'minutes': parts.push(long ? 'mm' : 'm'); break;
+      case 'seconds': {
+        const dec = Math.min(3, Math.max(0, Number(A(c, NS.number, 'decimal-places')) || 0));
+        parts.push((long ? 'ss' : 's') + (dec ? '.' + '0'.repeat(dec) : ''));
+        break;
+      }
+      case 'am-pm': parts.push('AM/PM'); break;
       default: break;
     }
   }
   let code = parts.join('');
   if (el.localName === 'percentage-style' && !code.includes('%')) code += '%';
   return code.replace(/%"%"/g, '%').replace(/"%"/g, '%');
+}
+
+function odsDateMillis(input: string): number {
+  const match = /^((?:\d{4}|[+-]\d{6})-\d\d-\d\d)(T\d\d:\d\d(?::\d\d(?:\.\d+)?)?)?(Z|[+-]\d\d:\d\d)?$/i.exec(input);
+  if (!match) return NaN;
+  const [, date, time, zone] = match;
+  // Validate the calendar day before timezone conversion. Date.parse rolls Feb 30 into March.
+  const day = new Date(date + 'T00:00:00Z');
+  if (!Number.isFinite(day.getTime()) || !day.toISOString().startsWith(date + 'T')) return NaN;
+  return Date.parse(date + (time || 'T00:00:00') + (zone || 'Z'));
 }
 
 export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workbook> {
@@ -285,6 +290,9 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
   for (const t of Array.from(doc.getElementsByTagNameNS(NS.table, 'table'))) {
     if (t.parentElement?.localName === 'table-cell') continue;
     const sh: Sheet = newSheet(A(t, NS.table, 'name') ?? `Arkusz${wb.sheets.length + 1}`);
+    const areas = A(t,NS.table,'print-ranges');
+    if (/^(false|0)$/.test(A(t,NS.table,'print') ?? '')) sh.printAreas = [];
+    else if (areas?.trim()) sh.printAreas = readAreas(areas);
     if (/^(true|1)$/.test(A(t, NS.table, 'protected') ?? '')) sh.protect = true;
     try {
       const CE0 = 'urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0';
@@ -366,24 +374,34 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
           const style = cellStyles.get(styleName ?? '');
           const cell: Cell = {};
           if (style && Object.keys(style).length) cell.s = { ...style };
-          if (vt === 'float' || vt === 'currency') cell.v = Number(A(ce, NS.office, 'value'));
-          else if (vt === 'percentage') { cell.v = Number(A(ce, NS.office, 'value')); cell.s = { ...cell.s, fmt: cell.s?.fmt ?? '0%' }; }
-          else if (vt === 'boolean') cell.v = /^(true|1)$/.test(A(ce, NS.office, 'boolean-value') ?? '');
-          else if (vt === 'time') {
-            const match = /^(-)?P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$/.exec(A(ce, NS.office, 'time-value') ?? '');
-            if (match && match.slice(2).some(Boolean)) {
+          const attr = vt === 'boolean' || vt === 'date' || vt === 'time' ? vt + '-value' : 'value';
+          const raw = A(ce, NS.office, attr)?.trim() ?? '';
+          if (vt === 'float' || vt === 'currency' || vt === 'percentage') {
+            if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw) && Number.isFinite(Number(raw))) {
+              cell.v = Number(raw);
+              if (vt === 'percentage') cell.s = { ...cell.s, fmt: cell.s?.fmt ?? '0%' };
+            }
+          } else if (vt === 'boolean') {
+            if (/^(true|false|1|0)$/.test(raw)) cell.v = raw === 'true' || raw === '1';
+          } else if (vt === 'time') {
+            const match = /^(-)?P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$/.exec(raw);
+            if (match && !raw.endsWith('T') && match.slice(2).some(Boolean)) {
               const [, sign, days, hours, minutes, seconds] = match;
               const total = Number(days || 0) * 86400 + Number(hours || 0) * 3600 + Number(minutes || 0) * 60 + Number(seconds || 0);
-              cell.v = (sign ? -total : total) / 86400;
-              cell.s = { ...cell.s, fmt: cell.s?.fmt ?? (sign || total >= 86400 ? '[hh]:mm:ss' : 'hh:mm:ss') };
+              if (Number.isFinite(total)) {
+                cell.v = (sign ? -total : total) / 86400;
+                cell.s = { ...cell.s, fmt: cell.s?.fmt ?? (sign || total >= 86400 ? '[hh]:mm:ss' : 'hh:mm:ss') };
+              }
             }
           }
           else if (vt === 'date') {
-            const d = A(ce, NS.office, 'date-value') ?? '';
-            const ms = Date.parse(d.length === 10 ? d + 'T00:00:00Z' : /(?:Z|[+-]\d{2}:\d{2})$/i.test(d) ? d : d + 'Z');
-            if (!Number.isNaN(ms)) { cell.v = dateToSerial(new Date(ms)); cell.s = { ...cell.s, fmt: cell.s?.fmt ?? (d.includes('T') ? 'dd.mm.yyyy hh:mm:ss' : 'dd.mm.yyyy') }; }
+            const ms = odsDateMillis(raw);
+            if (!Number.isNaN(ms)) { cell.v = dateToSerial(new Date(ms)); cell.s = { ...cell.s, fmt: cell.s?.fmt ?? (/T/i.test(raw) ? 'dd.mm.yyyy hh:mm:ss' : 'dd.mm.yyyy') }; }
           } else if (vt === 'string') cell.v = A(ce, NS.office, 'string-value') ?? textOf(ce);
-          else if (!vt) { const tx = textOf(ce); if (tx) cell.v = tx; }
+          if (cell.v === undefined && !formula) {
+            const fallback = textOf(ce) || raw;
+            if (fallback) cell.v = fallback;
+          }
           if (formula) cell.f = odfToExcel(formula);
           const ann = kids(ce).find((z) => z.localName === 'annotation');
           if (ann) { const nt = textOf(ann); if (nt) cell.note = nt; }
@@ -454,7 +472,10 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
           const title = Array.from(chart.children).find((k) => k.localName === 'title')?.textContent?.trim() ?? '';
           const px2 = (n: string) => framePx(p.fr, n);
           let x = px2('x') + 48, y = px2('y') + 24;
-          if (p.r >= 0) { let ox = 0; for (let i = 0; i < p.c; i++) ox += sh.colW[i] ?? 96; let oy = 0; for (let i = 0; i < p.r; i++) oy += sh.rowH?.[i] ?? 24; x += ox; y += oy; }
+          if (p.r >= 0) {
+            x += columnAxis(sh).offset(p.c);
+            y += rowAxis(sh).offset(p.r);
+          }
           (sh.charts ??= []).push({ id: 'ch' + Math.random().toString(36).slice(2, 8), type, title, r1: Math.max(0, r1), c1, r2, c2, x, y, w: Math.max(200, px2('width')), h: Math.max(140, px2('height')) });
           continue;
         } catch { /* Try the preview when a chart is unreadable. */ }
@@ -471,8 +492,9 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       let { r: ar, c: ac } = p;
       let dx = px('x'), dy = px('y');
       if (ar < 0) {
-        [ar, dy] = locate(dy, sh.rowH ?? {}, 24, 1048575);
-        [ac, dx] = locate(dx, sh.colW, 96, 16383);
+        const row = rowAxis(sh).locate(dy), col = columnAxis(sh).locate(dx);
+        ar = row.index; dy = row.delta;
+        ac = col.index; dx = col.delta;
       }
       let w = px('width'), h = px('height');
       if (!w || !h) {
@@ -499,10 +521,14 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       }
     }
   } catch { /* brak ustawień widoku */ }
+  for (const nr of Array.from(doc.getElementsByTagNameNS(NS.table, 'named-expression'))) {
+    const name=A(nr,NS.table,'name');
+    if (name && /^(?:of:)?=?#REF!$/i.test(A(nr,NS.table,'expression') ?? '')) (wb.names ??= []).push({name,ref:'#REF!'});
+  }
   for (const nr of Array.from(doc.getElementsByTagNameNS(NS.table, 'named-range'))) {
     const nm = A(nr, NS.table, 'name'); const ra = A(nr, NS.table, 'cell-range-address');
     if (!nm || !ra) continue;
-    const parts = ra.replace(/\$/g, '').split(':').map((x) => { const i = x.lastIndexOf('.'); return { sh: x.slice(0, i).replace(/^'|'$/g, ''), a: x.slice(i + 1) }; });
+    const parts = ra.split(':').map((x) => { const i = x.lastIndexOf('.'); return { sh: x.slice(0, i).replace(/^\$/, '').replace(/^'|'$/g, '').replace(/''/g,"'"), a: x.slice(i + 1).replace(/\$/g,'') }; });
     const sn = parts[0].sh || wb.sheets[0]?.name; if (!sn) continue;
     (wb.names ??= []).push({ name: nm, ref: `'${sn.replace(/'/g, "''")}'!${parts[0].a}${parts[1] ? ':' + parts[1].a : ''}` });
   }
@@ -523,7 +549,7 @@ function durationXml(v: number) {
 
 function dateFmtToOdf(code: string): string {
   const out: string[] = [];
-  const re = /"[^"]*"|\[hh?\]|yyyy|yy|m{1,4}|d{1,4}|hh?|ss?|[^ymdhs"\[]+/gi;
+  const re = /"[^"]*"|\[hh?\]|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh?|ss?(?:[.,]0{1,3})?|[^aymdhs"\[]+/gi;
   let prev = '';
   for (const tok of code.match(re) ?? []) {
     const t = tok.toLowerCase();
@@ -533,10 +559,14 @@ function dateFmtToOdf(code: string): string {
     else if (t === 'mmmm' || t === 'mmm') out.push('<number:month number:textual="true" number:style="' + (t === 'mmmm' ? 'long' : 'short') + '"/>');
     else if (t === 'dd') out.push('<number:day number:style="long"/>');
     else if (t === 'd') out.push('<number:day/>');
-    else if (/^\[?hh?\]?$/.test(t)) out.push('<number:hours number:style="long"/>');
-    else if (t === 'ss' || t === 's') out.push('<number:seconds number:style="long"/>');
+    else if (t === 'am/pm') out.push('<number:am-pm/>');
+    else if (/^\[?hh?\]?$/.test(t)) out.push(t.includes('hh') ? '<number:hours number:style="long"/>' : '<number:hours/>');
+    else if (t.startsWith('s')) {
+      const digits = t.split(/[.,]/)[1]?.length;
+      out.push('<number:seconds' + (t.startsWith('ss') ? ' number:style="long"' : '') + (digits ? ' number:decimal-places="' + digits + '"' : '') + '/>');
+    }
     else if (t === 'mm' || t === 'm') {
-      out.push(timeOnly(code) || prev.includes(':') || out.some((x) => x.startsWith('<number:hours')) && !prev ? '<number:minutes number:style="long"/>' : `<number:month${t === 'mm' ? ' number:style="long"' : ''}/>`);
+      out.push(timeOnly(code) || prev.includes(':') || out.some((x) => x.startsWith('<number:hours')) && !prev ? (t === 'mm' ? '<number:minutes number:style="long"/>' : '<number:minutes/>') : `<number:month${t === 'mm' ? ' number:style="long"' : ''}/>`);
     } else out.push(`<number:text>${esc(tok.replace(/^"|"$/g, ''))}</number:text>`);
     prev = tok;
   }
@@ -640,8 +670,12 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       const ext = extFromMime(d.mime); if (!ext) continue;
       const name = `Pictures/img${pictures.length + 1}.${ext}`;
       pictures.push({ name, bytes: d.bytes, mime: d.mime });
-      const k = key(im.r, im.c);
-      (frames.get(k) ?? frames.set(k, []).get(k)!).push(`<draw:frame draw:style-name="gr1" draw:name="obraz${pictures.length}" svg:x="${cm2(im.dx)}" svg:y="${cm2(im.dy)}" svg:width="${cm2(im.w)}" svg:height="${cm2(im.h)}"><draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>`);
+      // Covered cells have no content in ODS. Move the frame to the merge origin.
+      const merge = sh.merges.find(m=>im.r>=m.r1 && im.r<=m.r2 && im.c>=m.c1 && im.c<=m.c2);
+      const k = merge ? key(merge.r1,merge.c1) : key(im.r,im.c);
+      const dx = im.dx + (merge ? columnAxis(sh).offset(im.c)-columnAxis(sh).offset(merge.c1) : 0);
+      const dy = im.dy + (merge ? rowAxis(sh).offset(im.r)-rowAxis(sh).offset(merge.r1) : 0);
+      (frames.get(k) ?? frames.set(k, []).get(k)!).push(`<draw:frame draw:style-name="gr1" draw:name="obraz${pictures.length}" svg:x="${cm2(dx)}" svg:y="${cm2(dy)}" svg:width="${cm2(im.w)}" svg:height="${cm2(im.h)}"><draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>`);
     }
     const covered = new Set<string>();
     const master = new Map<string, { rs: number; cs: number }>();
@@ -649,7 +683,9 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       master.set(key(m.r1, m.c1), { rs: m.r2 - m.r1 + 1, cs: m.c2 - m.c1 + 1 });
       for (let r = m.r1; r <= m.r2; r++) for (let c = m.c1; c <= m.c2; c++) if (r !== m.r1 || c !== m.c1) covered.add(key(r, c));
     }
-    let x = `<table:table table:name="${esc(sh.name)}"${sh.protect ? ' table:protected="true"' : ''}>`;
+    const print = sh.printAreas === undefined ? '' : sh.printAreas.length
+      ? ' table:print-ranges="' + esc(writeAreas(sh.name,sh.printAreas,true)) + '"' : ' table:print="false"';
+    let x = `<table:table${print} table:name="${esc(sh.name)}"${sh.protect ? ' table:protected="true"' : ''}>`;
     const shapes: string[] = [];
     for (const d of sh.charts ?? []) {
       const data = readChartData((r, c) => (sh.cells[key(r, c)] ? ev.value(si, r, c) : null), d); if (!data.series.length) continue;
@@ -719,7 +755,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         const v = cell.f !== undefined ? ev.value(si, r, c) : cell.v ?? null;
         const fmt = parseFmt(cell.s?.fmt);
         if (v === null) x += fr ? `<table:table-cell${attrs}${f}>${fr}</table:table-cell>` : `<table:table-cell${attrs}${f}/>`;
-        else if (isErr(v)) x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value=""><text:p>${esc((v as Err).code)}</text:p>${fr}</table:table-cell>`;
+        else if (isErr(v)) x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value="" calcext:value-type="error"><text:p>${esc(v.code==="#ADR!"?"#REF!":v.code)}</text:p>${fr}</table:table-cell>`;
         else if (typeof v === 'number' && fmt.kind === 'date' && Number.isFinite(serialToDate(v).getTime())) {
           const time = timeOnly(fmt.date);
           const iso = time ? durationXml(v) : serialToDate(v).toISOString().replace(/T00:00:00\.000Z$|(?:\.000)?Z$/, '');
@@ -766,7 +802,9 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
 
   const content = `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${NS_DECL} office:version="1.3"><office:font-face-decls/>` +
     `<office:automatic-styles>${colStyleXml.join('')}${rowStyleXml.join('')}${dataStyleXml.join('')}${cellStyleXml.join('')}${condStyleXml.join('')}<style:style style:name="gr1" style:family="graphic"><style:graphic-properties style:protect="size" fo:border="none" fo:padding="0cm"/></style:style></office:automatic-styles>` +
-    `<office:body><office:spreadsheet>${dvDefs.length ? `<table:content-validations>${dvDefs.join('')}</table:content-validations>` : ''}${tables.join('')}${wb.names?.length ? `<table:named-expressions>${wb.names.map((d) => { const m = /^(?:'((?:[^']|'')+)'|([^!]+))!(.+)$/.exec(d.ref); const sn = m ? (m[1] ?? m[2]).replace(/''/g, "'") : wb.sheets[0].name; const rg = (m ? m[3] : d.ref).split(':').map((x) => '$' + sn + '.' + x.replace(/\$/g, '').replace(/^([A-Za-z]+)(\d+)$/, '$$$1$$$2')); return `<table:named-range table:name="${esc(d.name)}" table:base-cell-address="${rg[0]}" table:cell-range-address="${rg.join(':')}"/>`; }).join('')}</table:named-expressions>` : ''}</office:spreadsheet></office:body></office:document-content>`;
+    `<office:body><office:spreadsheet>${dvDefs.length ? `<table:content-validations>${dvDefs.join('')}</table:content-validations>` : ''}${tables.join('')}${wb.names?.length ? `<table:named-expressions>${wb.names.map((d) => {
+      if (d.ref==='#REF!') return '<table:named-expression table:name="'+esc(d.name)+'" table:base-cell-address="$'+esc("'"+wb.sheets[0].name.replace(/'/g,"''")+"'")+'.$A$1" table:expression="of:=#REF!"/>';
+      const m = /^(?:'((?:[^']|'')+)'|([^!]+))!(.+)$/.exec(d.ref); const sn = m ? (m[1] ?? m[2]).replace(/''/g, "'") : wb.sheets[0].name; const rg = (m ? m[3] : d.ref).split(':').map((x) => "$'" + sn.replace(/'/g,"''") + "'." + x.replace(/\$/g, '').replace(/^([A-Za-z]+)(\d+)$/, '$$$1$$$2')); return `<table:named-range table:name="${esc(d.name)}" table:base-cell-address="${esc(rg[0])}" table:cell-range-address="${esc(rg.join(':'))}"/>`; }).join('')}</table:named-expressions>` : ''}</office:spreadsheet></office:body></office:document-content>`;
   const styles = `<?xml version="1.0" encoding="UTF-8"?><office:document-styles ${NS_DECL} office:version="1.3"><office:styles>` +
     `<style:default-style style:family="table-cell"><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="11pt"/></style:default-style>` +
     `<style:style style:name="Default" style:family="table-cell"/></office:styles></office:document-styles>`;

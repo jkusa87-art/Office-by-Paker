@@ -1,7 +1,7 @@
 // Import i eksport PPTX (PresentationML) – własna implementacja na JSZip.
 import JSZip from 'jszip';
 import { isLine, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
-import { bytesToDataUri, colorToHex, dataUriToBytes, esc, extFromMime, mimeFromName } from '../io/util';
+import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
 import { slideChartXml } from '../sheets/xlsx-chart';
 import { exportXlsx } from '../sheets/xlsx';
 import { newWorkbook, setCell } from '../sheets/model';
@@ -169,7 +169,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
         const rows = el.cells.length, cols = el.cells[0].length;
         const cw = el.colW?.length === cols ? el.colW : Array(cols).fill(1 / cols);
         const fs = Math.round((el.fs ?? 18) * 100);
-        const bd = (tag: string) => `<a:${tag} w="${emu(el.lineW ?? 1)}">${fillXml(el.line ?? '#999999')}</a:${tag}>`;
+        const bd = (tag: string) => el.lineW === 0 ? `<a:${tag}><a:noFill/></a:${tag}>` : `<a:${tag} w="${emu(el.lineW ?? 1)}">${fillXml(el.line ?? '#999999')}</a:${tag}>`;
         const grid = cw.map((f) => `<a:gridCol w="${emu(el.w * f)}"/>`).join('');
         const trs = el.cells.map((row, ri) => {
           const head = !!el.hdr && ri === 0;
@@ -441,14 +441,39 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     const nxml = notesPath ? await read(notesPath) : null;
     if (nxml) {
       const nd = parse(nxml);
+      // Resolve compatibility branches before walking shapes, so a fallback
+      // never repeats the text of the selected representation.
+      const mc = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
+      for (const group of Array.from(nd.getElementsByTagNameNS(mc,'AlternateContent')).reverse()) {
+        const choices = kids(group,'Choice');
+        const branch = choices.find(c => c.getElementsByTagNameNS(A,'t').length) ?? kid(group,'Fallback') ?? choices[0];
+        if (branch) group.replaceWith(...kids(branch));
+      }
       for (const sp of Array.from(nd.getElementsByTagNameNS(P, 'sp'))) {
         const ph = sp.getElementsByTagNameNS(P, 'ph')[0];
         if (!ph || ['body','obj'].includes(ph.getAttribute('type') ?? 'obj')) {
-          const lines = Array.from(sp.getElementsByTagNameNS(A, 'p')).map(p =>
-            Array.from(p.getElementsByTagNameNS(A, '*')).map(node => {
+          const counters: number[] = [];
+          const lines = kids(kid(sp,'txBody') ?? sp,'p').map(p => {
+            const text = kids(p).map(node => {
               if (node.localName === 'br') return '\n';
-              return node.localName === 't' ? node.textContent ?? '' : '';
-            }).join(''));
+              if (node.localName === 'fld' && node.getAttribute('type') === 'slidenum') return String(deck.slides.length + 1);
+              return kid(node,'t')?.textContent ?? '';
+            }).join('');
+            const props = kid(p,'pPr');
+            const level = Math.min(8,Math.max(0,parseInt(props?.getAttribute('lvl') ?? '0',10) || 0));
+            counters.length = level + 1;
+            const auto = kid(props,'buAutoNum');
+            if (!auto) counters[level] = 0;
+            if (!text.trim()) return text;
+            let marker = kid(props,'buChar')?.getAttribute('char') ?? '';
+            if (auto) {
+              const start = Number(auto.getAttribute('startAt')) || 1;
+              const n = counters[level] = counters[level] ? counters[level] + 1 : start;
+              const type = auto.getAttribute('type') ?? '';
+              marker = type.endsWith('ParenBoth') ? '(' + n + ')' : n + (type.endsWith('ParenR') ? ')' : type.endsWith('Plain') ? '' : '.');
+            }
+            return marker ? '  '.repeat(level) + marker + ' ' + text : text;
+          });
           const txt = lines.join('\n');
           if (txt.trim()) slide.notes = slide.notes ? slide.notes + '\n' + txt : txt;
         }
@@ -534,8 +559,23 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const off = kid(gx, 'off'), ext = kid(gx, 'ext'), co = kid(gx, 'chOff'), ce = kid(gx, 'chExt');
           if (off && ext && co && ce) {
             const g = (e: Element, a: string) => parseInt(e.getAttribute(a) ?? '0', 10) / EMU;
-            const sx = g(ce, 'cx') ? g(ext, 'cx') / g(ce, 'cx') : 1, sy = g(ce, 'cy') ? g(ext, 'cy') / g(ce, 'cy') : 1;
+            const scale = (axis: string) => g(ce,axis) > 0 && g(ext,axis) > 0 ? g(ext,axis) / g(ce,axis) : 1;
+            const sx = scale('cx'), sy = scale('cy');
             await walk(node, { ox: tf.ox + (g(off, 'x') - g(co, 'x') * sx) * tf.sx, oy: tf.oy + (g(off, 'y') - g(co, 'y') * sy) * tf.sy, sx: tf.sx * sx, sy: tf.sy * sy }, els, rels, master);
+            const flipX = /^(1|true)$/.test(gx?.getAttribute('flipH') ?? '');
+            const flipY = /^(1|true)$/.test(gx?.getAttribute('flipV') ?? '');
+            if (flipX || flipY) {
+              const twiceX = 2 * tf.ox + (2 * g(off,'x') + (g(ext,'cx') || g(ce,'cx'))) * tf.sx;
+              const twiceY = 2 * tf.oy + (2 * g(off,'y') + (g(ext,'cy') || g(ce,'cy'))) * tf.sy;
+              for (const child of els.slice(first)) {
+                if (flipX) child.x = twiceX - child.x - child.w;
+                if (flipY) child.y = twiceY - child.y - child.h;
+                if (isLine(child.type)) {
+                  if (flipX) child.fh = !child.fh;
+                  if (flipY) child.fv = !child.fv;
+                }
+              }
+            }
           } else await walk(node, tf, els, rels, master);
           if (els.length > first + 1) {
             const group = newId();
@@ -546,8 +586,13 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         if (name === 'cxnSp') {
           curSpid = kid(kid(node, 'nvCxnSpPr'), 'cNvPr')?.getAttribute('id') ?? '';
           const spc = kid(node, 'spPr'); const xc = xfOf(kid(spc, 'xfrm')); if (!xc) continue;
-          const lnc = kid(spc, 'ln'); const arrow = !!lnc && (['tailEnd', 'headEnd'] as const).some((t) => { const e = kid(lnc, t); return e && e.getAttribute('type') && e.getAttribute('type') !== 'none'; });
-          els.push({ id: newId(), type: arrow ? 'arrow' : 'line', x: tf.ox + xc.x * tf.sx, y: tf.oy + xc.y * tf.sy, w: xc.w * tf.sx, h: xc.h * tf.sy, line: colorOf(lnc) ?? '#333333', lineW: lnc?.getAttribute('w') ? parseInt(lnc.getAttribute('w')!, 10) / EMU : 1, fh: xc.fh || undefined, fv: xc.fv || undefined });
+          const lnc = kid(spc, 'ln'); const marker = (end: string) => {
+            const type = kid(lnc,end)?.getAttribute('type');
+            return !!type && type !== 'none';
+          };
+          const reverse = marker('headEnd') && !marker('tailEnd');
+          const arrow = reverse || marker('tailEnd');
+          els.push({ id: newId(), type: arrow ? 'arrow' : 'line', x: tf.ox + xc.x * tf.sx, y: tf.oy + xc.y * tf.sy, w: xc.w * tf.sx, h: xc.h * tf.sy, line: colorOf(lnc) ?? '#333333', lineW: lnc?.getAttribute('w') ? parseInt(lnc.getAttribute('w')!, 10) / EMU : 1, fh: (xc.fh !== reverse) || undefined, fv: (xc.fv !== reverse) || undefined });
           continue;
         }
         if (name !== 'sp' && name !== 'pic' && name !== 'graphicFrame') continue;
@@ -581,30 +626,46 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           if (!tbl) { els.push({ id: newId(), type: 'rect', ...pos, fill: '#f1f1f1', line: '#bbbbbb', anchor: 'middle', paras: [{ runs: [{ t: '[Wykres lub obiekt – nieobsługiwany]', size: 14, color: '#777777' }], align: 'center' }] }); continue; }
           const cols = kids(kid(tbl, 'tblGrid') ?? tbl, 'gridCol').map((c) => parseInt(c.getAttribute('w') ?? '0', 10) / EMU * tf.sx);
           const rowsT = kids(tbl, 'tr');
-          let borderWidth: number | undefined;
+          const maxColumns = Math.min(4096, Math.floor(1000000 / Math.max(1, rowsT.length)));
+          if (rowsT.length > 4096 || cols.length > maxColumns) throw new Error('Zbyt duża tabela na slajdzie.');
+          let borderWidth: number | undefined, hiddenBorder = false;
+          let styledHeader = true, contrastingBody = false;
           const cells: string[][] = [];
           const heights: number[] = [];
-          let hgt = 0, firstFill: string | undefined, bodyFill = false, fs0 = 0, lineC: string | undefined;
+          let hgt = 0, firstFill: string | undefined, fs0 = 0, lineC: string | undefined;
           rowsT.forEach((tr, ri) => {
             heights.push(parseInt(tr.getAttribute('h') ?? '0', 10) / EMU * tf.sy);
             hgt += heights[ri];
             const row: string[] = [];
-            for (const tc of kids(tr, 'tc')) {
+            const rowCells = kids(tr, 'tc');
+            if (rowCells.length > maxColumns) throw new Error('Zbyt duża tabela na slajdzie.');
+            for (const tc of rowCells) {
               const paras = parasOf(kid(tc, 'txBody'), 18, false, false);
               row.push(paras.map((p) => p.runs.map((r) => r.t).join('')).join('\n'));
               const r0 = paras[0]?.runs[0]; if (r0?.size && !fs0) fs0 = r0.size;
               const tcPr = kid(tc, 'tcPr');
-              if (ri === 0 && !firstFill) firstFill = colorOf(tcPr);
-              const ln = kid(tcPr,'lnL') ?? kid(tcPr,'lnT') ?? kid(tcPr,'lnR') ?? kid(tcPr,'lnB');
-              if (ln && !lineC) lineC = colorOf(ln);
-              if (ln?.hasAttribute('w') && borderWidth === undefined) borderWidth = Number(ln.getAttribute('w')) / EMU;
+              const fill = colorOf(tcPr);
+              // Impress may omit firstRow but explicitly format every header cell.
+              if (ri === 0) {
+                firstFill ??= fill;
+                if (!fill || fill !== firstFill || !r0?.b || r0.color?.toLowerCase() !== '#ffffff') styledHeader = false;
+              } else if (fill && fill !== firstFill) contrastingBody = true;
+              for (const side of ['lnL','lnT','lnR','lnB']) {
+                const ln = kid(tcPr,side);
+                if (!ln) continue;
+                if (kid(ln,'noFill') || ln.getAttribute('w') === '0') { hiddenBorder = true; continue; }
+                lineC ??= colorOf(ln);
+                const width = Number(ln.getAttribute('w')) / EMU;
+                if (Number.isFinite(width) && width > 0) borderWidth ??= width;
+              }
             }
             while (row.length < cols.length) row.push('');
             cells.push(row);
           });
-          void bodyFill;
+          if (hiddenBorder && !lineC && borderWidth === undefined) borderWidth = 0;
           if (!cells.length) continue;
-          const hdr = /^(1|true)$/.test(kid(tbl,'tblPr')?.getAttribute('firstRow') ?? '');
+          const flag = kid(tbl,'tblPr')?.getAttribute('firstRow');
+          const hdr = flag == null ? styledHeader && contrastingBody : /^(1|true)$/.test(flag);
           const count = cells.reduce((n,row)=>Math.max(n,row.length),cols.length);
           if (!count) continue;
           for (const row of cells) while (row.length < count) row.push('');

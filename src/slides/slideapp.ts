@@ -1,3 +1,5 @@
+import { parseSeparated } from '../io/delimited';
+import { documentSaves } from '../ui';
 import { slidePrintSize } from './printSize';
 import { documentGuard, draftQueue } from '../navigation';
 // Edytor Prezentacje: miniatury, scena 960x540, obiekty (tekst, kształty, obrazy), pokaz slajdów.
@@ -17,6 +19,20 @@ import { dialog, download, readAsDataUrl, toast } from '../ui';
 import { printJob, type PrintJob } from '../printing';
 import { mountShare } from '../share';
 
+const slideMime = 'application/x-paker-slide-selection';
+type ObjectClip = { els: El[]; media: Deck['media']; token: string; fallbackText?: string };
+// The system clipboard carries a reference only. Never deserialize outside objects.
+let sharedClip: ObjectClip | null = null;
+
+function selectionText(els: El[], page: number) {
+  const quote = (s:string) => /["\t\r\n]/.test(s) ? '"' + s.replace(/"/g,'""') + '"' : s;
+  return els.map(el => {
+    if (el.cells) return el.cells.map(row => row.map(quote).join('\t')).join('\n');
+    if (el.ch) return el.ch.title;
+    return el.paras?.map(p => p.runs.map(r => r.t).join('')).join('\n').split(NUM_FIELD).join(String(page)) || el.alt || '';
+  }).filter(Boolean).join('\n');
+}
+
 const DRAFT_KEY = 'obp.slides.draft.v1';
 const ACCENT = '#dd6b20';
 const FONTS = ['Arial', 'Calibri', 'Georgia', 'Times New Roman', 'Verdana', 'Courier New'];
@@ -30,6 +46,7 @@ const toHex = (c: string) => {
 };
 
 /** Rysuje slajd (w jednostkach 960x540) do kontenera. */
+let markerSequence = 0;
 export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: string) {
   box.innerHTML = '';
   box.style.width = deck.w + 'px';
@@ -44,13 +61,17 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
     Object.assign(d.style, { left: el.x + 'px', top: el.y + 'px', width: el.w + 'px', height: el.h + 'px' });
     if (isLine(el.type) || el.type === 'triangle' || el.type === 'diamond' || el.type === 'rightArrow') {
       const W = el.w, H = el.h, ns = 'http://www.w3.org/2000/svg';
-      const svg = document.createElementNS(ns, 'svg'); svg.setAttribute('width', String(W)); svg.setAttribute('height', String(H)); svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+      const vw = Math.max(1,W), vh = Math.max(1,H);
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('width', String(vw)); svg.setAttribute('height', String(vh));
+      svg.setAttribute('viewBox', '0 0 ' + vw + ' ' + vh);
       svg.style.cssText = 'position:absolute;left:0;top:0;overflow:visible;pointer-events:none';
       const sw = el.lineW ?? (isLine(el.type) ? 3 : 1); const col = el.line ?? (isLine(el.type) ? '#333333' : undefined);
       if (isLine(el.type)) {
+        const markerId = 'slide-arrow-' + (++markerSequence);
         const x1 = el.fh ? W : 0, x2 = el.fh ? 0 : W, y1 = el.fv ? H : 0, y2 = el.fv ? 0 : H;
-        if (el.type === 'arrow') svg.innerHTML = `<defs><marker id="mk${el.id}" markerWidth="4" markerHeight="4" refX="3.2" refY="2" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L4,2 L0,4 z" fill="${col}"/></marker></defs>`;
-        svg.innerHTML += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="${sw}"${el.type === 'arrow' ? ` marker-end="url(#mk${el.id})"` : ''}/>`;
+        if (el.type === 'arrow') svg.innerHTML = `<defs><marker id="${markerId}" markerWidth="4" markerHeight="4" refX="3.2" refY="2" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L4,2 L0,4 z" fill="${col}"/></marker></defs>`;
+        svg.innerHTML += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="${sw}"${el.type === 'arrow' ? ` marker-end="url(#${markerId})"` : ''}/>`;
         d.style.minHeight = '12px'; d.style.minWidth = '12px';
       } else {
         const pts = el.type === 'triangle' ? [[W / 2, 0], [W, H], [0, H]] : el.type === 'diamond' ? [[W / 2, 0], [W, H / 2], [W / 2, H], [0, H / 2]] : [[0, H * 0.25], [W * 0.6, H * 0.25], [W * 0.6, 0], [W, H / 2], [W * 0.6, H], [W * 0.6, H * 0.75], [0, H * 0.75]];
@@ -258,6 +279,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
 
   let deck: Deck = newDeck();
   let baseline = '';
+  const saves = documentSaves();
   let lastFmt: 'pptx' | 'odp' = 'pptx';
   const state = () => JSON.stringify({ deck, title: title.value, fmt: lastFmt });
   let cur = 0;
@@ -267,12 +289,24 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const selEls = () => slide().els.filter((e) => selIds().includes(e.id));
   let editing: string | null = null;
   let scale = 1;
-  let clip: El | null = null;
-  const undo: string[] = [];
-  const redo: string[] = [];
+  type Snapshot = { json: string; media: Deck['media'] };
+  let clip: ObjectClip | null = null;
+  let menuFallback = false;
+  const undo: Snapshot[] = [];
+  const redo: Snapshot[] = [];
   let masterMode = false;
   const collapsed = new Set<string>();
-  const snap = () => JSON.stringify({ slides: deck.slides, master: deck.master, cur });
+  function mediaOf(elements: El[]) {
+    const media: Deck['media'] = {};
+    for (const e of elements) if (e.img && deck.media[e.img]) media[e.img] = deck.media[e.img];
+    return media;
+  }
+  // History shares immutable image strings instead of serializing them per edit.
+  const usedMedia = () => mediaOf(deck.slides.flatMap(sl => sl.els).concat(deck.master?.els ?? []));
+  const snap = (): Snapshot => ({
+    json: JSON.stringify({ slides: deck.slides, master: deck.master, cur, masterMode }),
+    media: usedMedia()
+  });
 
   const slide = () => (masterMode ? (deck.master ??= { els: [] }) : deck.slides[cur]);
   let syncMetaFn: () => void = () => {};
@@ -305,16 +339,19 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   stage.addEventListener('input', () => { if (editing) drafts.schedule(); });
   const draftSave = () => { drafts.schedule(); drafts.flush(); };
   /** Zatwierdza zmianę do historii; wywołuj po każdej zmianie modelu. */
-  function commit(before: string) {
-    if (before === snap()) return;
+  function commit(before: Snapshot) {
+    const after = snap();
+    if (before.json === after.json) return;
+    deck.media = after.media;
     undo.push(before); if (undo.length > 100) undo.shift();
     redo.length = 0;
     drafts.schedule();
   }
   const act = (fn: () => void) => { finishEdit(); const b = snap(); fn(); commit(b); render(); };
 
-  function restore(s: string) {
-    const o = JSON.parse(s); deck.slides = o.slides; deck.master = o.master; cur = Math.min(o.cur, deck.slides.length - 1); sel = null; multi.clear(); editing = null; render();
+  function restore(s: Snapshot) {
+    deck.media = { ...s.media };
+    const o = JSON.parse(s.json); masterMode = o.masterMode; deck.slides = o.slides; deck.master = o.master; cur = Math.min(o.cur, deck.slides.length - 1); sel = null; multi.clear(); editing = null; render();
     drafts.schedule();
   }
   function doUndo() { finishEdit(); const p = undo.pop(); if (p === undefined) return; redo.push(snap()); restore(p); }
@@ -441,6 +478,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
 
   // ---------- edycja tekstu ----------
   function finishEdit() {
+    commitNotes();
     if (!editing) return;
     const id = editing; editing = null;
     const el = slide().els.find(e => e.id === id);
@@ -534,16 +572,22 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   tool('sl-up', () => { if (cur > 0) act(() => { deck.slides[cur].section = deck.slides[cur - 1].section; [deck.slides[cur - 1], deck.slides[cur]] = [deck.slides[cur], deck.slides[cur - 1]]; cur--; }); });
   tool('sl-down', () => { if (cur < deck.slides.length - 1) act(() => { deck.slides[cur].section = deck.slides[cur + 1].section; [deck.slides[cur + 1], deck.slides[cur]] = [deck.slides[cur], deck.slides[cur + 1]]; cur++; }); });
 
-  function addEl(type: ElType, extra: Partial<El> = {}): El {
+  function addEl(type: ElType, extra: Partial<El> = {}, media?: string): El {
     const base: El = type === 'text'
       ? { id: newId(), type, x: 300, y: 220, w: 360, h: 80, paras: [{ runs: [{ t: 'Nowy tekst', size: 28 }] }] }
       : { id: newId(), type, x: 340, y: 195, w: 280, h: 150, fill: ACCENT, anchor: 'middle', paras: [{ runs: [{ t: '', size: 24, color: '#ffffff' }], align: 'center' }] };
     const e = { ...base, ...extra };
-    act(() => { slide().els.push(e); sel = e.id; });
+    act(() => {
+      if (media && e.img) deck.media[e.img] = media;
+      slide().els.push(e);
+      sel = e.id;
+      multi.clear();
+    });
     return e;
   }
   const CH_TYPES: [string, NonNullable<El['ch']>['type']][] = [['Kolumnowy', 'column'], ['Liniowy', 'line'], ['Kołowy', 'pie'], ['Słupkowy (poziomy)', 'bar'], ['Warstwowy', 'area'], ['Punktowy (XY)', 'scatter']];
   async function editChart(el?: El) {
+    const source = slide();
     const cur = el?.ch ?? { type: 'column' as const, title: 'Wykres', cats: ['Q1', 'Q2', 'Q3', 'Q4'], series: [{ name: 'Sprzedaż', vals: [12, 19, 8, 15] }, { name: 'Koszty', vals: [7, 11, 6, 9] }] };
     const r = await dialog(root, 'Wykres', [
       { label: 'Typ', value: CH_TYPES.find((t) => t[1] === cur.type)![0], options: CH_TYPES.map((t) => t[0]) },
@@ -553,11 +597,16 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (!r) return;
     const ch = { type: CH_TYPES.find((t) => t[0] === r[0])![1], title: r[1], ...parseChartData(r[2]) };
     const target: El = el ?? { id: newId(), type: 'chart', x: Math.round((deck.w - 640) / 2), y: 120, w: 640, h: 360, ch };
-    target.ch = ch;
-    const probe = { ...target } as El;
-    const png = await rasterizeChart(probe);
-    if (png) { const mid = target.img ?? 'm' + newId(); deck.media[mid] = png; target.img = mid; }
-    act(() => { if (!el) { slide().els.push(target); } sel = target.id; });
+    const png = await rasterizeChart({ ...target, ch });
+    if (disposed || source !== slide() || (el && !source.els.includes(el))) return;
+    act(() => {
+      target.ch = ch;
+      if (png) { target.img = 'm' + newId(); deck.media[target.img] = png; }
+      else delete target.img;
+      if (!el) source.els.push(target);
+      sel = target.id;
+      multi.clear();
+    });
   }
   tool('add-chart', () => void editChart());
   tool('add-table', async () => {
@@ -586,23 +635,91 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   tool('add-arrow', () => addEl('arrow', { x: 300, y: 270, w: 300, h: 0, line: '#333333', lineW: 3, fill: undefined, paras: undefined }));
   tool('flip', () => { const e = selEl(); if (e) act(() => { e.fv = !e.fv; }); });
   tool('add-img', () => $('imginput').click());
+  let disposed = false;
   async function addImage(f: Blob) {
-    const uri = await readAsDataUrl(f);
-    const size = await new Promise<{ w: number; h: number }>((res) => { const im = new Image(); im.onload = () => res({ w: im.naturalWidth, h: im.naturalHeight }); im.onerror = () => res({ w: 400, h: 300 }); im.src = uri; });
-    const k = Math.min(1, 560 / size.w, 400 / size.h);
-    const w = Math.round(size.w * k), h = Math.round(size.h * k);
-    const id = 'm' + newId();
-    deck.media[id] = uri;
-    addEl('image', { x: Math.round((deck.w - w) / 2), y: Math.round((deck.h - h) / 2), w, h, img: id, fill: undefined, paras: undefined });
+    const target = slide();
+    const current = () => !disposed && root.isConnected && slide() === target;
+    try {
+      const uri = await readAsDataUrl(f);
+      if (!current()) return;
+      const image = new Image();
+      await new Promise<void>((resolve,reject) => {
+        image.onload = () => resolve();
+        image.onerror = () => reject(new Error('image'));
+        image.src = uri;
+      });
+      if (!current()) return;
+      const {naturalWidth, naturalHeight} = image;
+      if (!naturalWidth || !naturalHeight) throw new Error('size');
+      const k = Math.min(1, Math.min(560,deck.w) / naturalWidth, Math.min(400,deck.h) / naturalHeight);
+      const w = Math.max(1, Math.round(naturalWidth * k)), h = Math.max(1, Math.round(naturalHeight * k));
+      const id = 'm' + newId();
+      addEl('image', { x: Math.round((deck.w - w) / 2), y: Math.round((deck.h - h) / 2), w, h, img: id, fill: undefined, paras: undefined }, uri);
+    } catch {
+      if (current()) toast(root, 'Nie udało się odczytać obrazu. Wybierz inny plik.');
+    }
   }
   $<HTMLInputElement>('imginput').addEventListener('change', async (ev) => { const f = (ev.target as HTMLInputElement).files?.[0]; if (f) await addImage(f); (ev.target as HTMLInputElement).value = ''; });
 
   const delEl = () => { if (sel && !editing) act(() => { const ids = selIds(); slide().els = slide().els.filter((e) => !ids.includes(e.id)); sel = null; multi.clear(); }); };
-  const dupEl = () => { if (selEl() && !editing) act(() => {
-    const gmap = new Map<string, string>(); const ids: string[] = [];
-    for (const e of selEls()) { const c = clone(e); c.id = newId(); c.x += 20; c.y += 20; if (c.grp) { if (!gmap.has(c.grp)) gmap.set(c.grp, 'g' + newId()); c.grp = gmap.get(c.grp); } slide().els.push(c); ids.push(c.id); }
-    sel = ids[ids.length - 1]; multi = new Set(ids.length > 1 ? ids : []);
-  }); };
+  function copySelection(cut = false, data?: DataTransfer) {
+    const els = selEls();
+    if (!els.length || editing) return false;
+    const text = selectionText(els,cur+1);
+    const token = newId() + '-' + Math.random();
+    let fallbackText: string | undefined;
+    if (data) {
+      try { data.setData('text/plain',text); }
+      catch { toast(root,'Nie udało się zapisać schowka.'); return false; }
+      try { data.setData(slideMime,token); }
+      catch { if (!text) { toast(root,'Schowek nie obsługuje tego obiektu.'); return false; } fallbackText = text; }
+    }
+    clip = { els: clone(els), media: mediaOf(els), token, fallbackText };
+    menuFallback = false;
+    if (data) sharedClip = clip;
+    if (cut) delEl();
+    return true;
+  }
+  function copyFromMenu(cut: boolean) {
+    // A user-initiated menu command can trigger a real copy event on desktop.
+    const previous = clip;
+    try { document.execCommand('copy'); } catch { /* local clipboard below */ }
+    if (clip && clip !== previous) {
+      if (cut) delEl();
+    } else menuFallback = copySelection(cut);
+  }
+  function duplicate(els: El[], media: Deck['media']) {
+    const copies = clone(els);
+    const groups = new Map<string,string>(), images = new Map<string,string>();
+    act(() => {
+      for (const c of copies) {
+        c.id = newId(); c.x += 20; c.y += 20;
+        if (c.grp) {
+          if (!groups.has(c.grp)) groups.set(c.grp,'g' + newId());
+          c.grp = groups.get(c.grp);
+        }
+        if (c.img && media[c.img]) {
+          const old = c.img;
+          if (!images.has(old)) images.set(old, deck.media[old] && deck.media[old] !== media[old] ? 'm' + newId() : old);
+          c.img = images.get(old)!;
+          deck.media[c.img] = media[old];
+        }
+        slide().els.push(c);
+      }
+      sel = copies[copies.length - 1].id;
+      multi = new Set(copies.map(c => c.id));
+    });
+    return copies;
+  }
+  const paste = () => {
+    if (!clip) return;
+    const els = duplicate(clip.els,clip.media);
+    clip = { ...clip, els: clone(els), media: mediaOf(els) };
+  };
+  const dupEl = () => {
+    const els = selEls();
+    if (els.length && !editing) duplicate(els,deck.media);
+  };
   tool('el-del', delEl); tool('el-dup', dupEl);
   tool('front', () => { const l = selEls(); if (l.length) act(() => { const a = slide().els; slide().els = [...a.filter((x) => !l.includes(x)), ...l]; }); });
   tool('back', () => { const l = selEls(); if (l.length) act(() => { const a = slide().els; slide().els = [...l, ...a.filter((x) => !l.includes(x))]; }); });
@@ -624,7 +741,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     act(() => { let pos = sorted[0][k]; for (const e of sorted) { e[k] = Math.round(pos); pos += e[sz] + gap; } });
   };
   const groupEls = () => { const l = selEls(); if (l.length < 2) { toast(root, 'Zaznacz co najmniej 2 obiekty (Shift+klik)'); return; } const g = 'g' + newId(); act(() => { l.forEach((e) => { e.grp = g; }); }); multi = new Set(l.map((e) => e.id)); drawHandles(); };
-  const ungroupEls = () => { const l = selEls(); if (!l.some((e) => e.grp)) return; act(() => { l.forEach((e) => { delete e.grp; }); multi.clear(); }); };
+  const ungroupEls = () => { const l = selEls(); if (!l.some((e) => e.grp)) return; act(() => { l.forEach((e) => { delete e.grp; }); }); };
   for (const [id, m] of [['al-l', 'l'], ['al-c', 'c'], ['al-r', 'r'], ['al-t', 't'], ['al-m', 'm'], ['al-b', 'b']] as const) tool(id, () => alignEls(m));
   tool('dist-h', () => distribute('h')); tool('dist-v', () => distribute('v')); tool('grp', groupEls); tool('ungrp', ungroupEls);
   tool('undo', doUndo); tool('redo', doRedo);
@@ -642,7 +759,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (!e) return;
     if (!hnd && ev.shiftKey) {
       if (!multi.size && sel) multi.add(sel);
-      if (multi.has(e.id)) multi.delete(e.id); else multi.add(e.id);
+      const members = e.grp ? slide().els.filter(x => x.grp === e.grp) : [e];
+      const remove = members.every(x => multi.has(x.id));
+      for (const member of members) {
+        if (remove) multi.delete(member.id);
+        else multi.add(member.id);
+      }
       sel = multi.size ? [...multi][multi.size - 1] : null; drawHandles(); syncTools(); ev.preventDefault(); return;
     }
     if (!hnd && !(multi.size > 1 && multi.has(e.id))) {
@@ -706,18 +828,29 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   // ---------- klawiatura ----------
   const onKey = (e: KeyboardEvent) => {
     if (!root.isConnected) { document.removeEventListener('keydown', onKey); return; }
-    if (show) return;
+    if (show || e.defaultPrevented || e.isComposing) return;
     const tag = (e.target as HTMLElement).tagName;
     const inField = tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
     const mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.altKey && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      if (!e.repeat) void save(lastFmt, download, !e.shiftKey);
+      return;
+    }
     if (editing) { if (e.key === 'Escape') { finishEdit(); drawHandles(); } return; }
     if (inField) return;
     if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); }
     else if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); doRedo(); }
     else if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); multi = new Set(slide().els.map((x) => x.id)); sel = [...multi][0] ?? null; renderStage(); }
     else if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); dupEl(); }
-    else if (mod && e.key.toLowerCase() === 'c') { const s = selEl(); if (s) clip = clone(s); }
-    else if (mod && e.key.toLowerCase() === 'v') { if (clip) { const c = clone(clip); c.id = newId(); c.x += 20; c.y += 20; act(() => { slide().els.push(c); sel = c.id; }); clip = clone(c); } }
+    else if (mod && !e.altKey && ['c','x','v'].includes(e.key.toLowerCase()) && typeof ClipboardEvent !== 'undefined' && !(e.key.toLowerCase() === 'v' && menuFallback && clip)) {
+      // Wait for copy/cut/paste to see the actual current system clipboard.
+      return;
+    }
+    else if (mod && !e.altKey && ['c','x'].includes(e.key.toLowerCase())) {
+      if (copySelection(e.key.toLowerCase() === 'x')) e.preventDefault();
+    }
+    else if (mod && !e.altKey && e.key.toLowerCase() === 'v' && clip) { e.preventDefault(); paste(); }
     else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); delEl(); }
     else if (e.key === 'Enter' && sel) { e.preventDefault(); startEdit(sel); }
     else if (mod && e.key.toLowerCase() === 'm') { e.preventDefault(); newSlide('content')(); }
@@ -731,17 +864,57 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     else if (e.key === 'PageUp' || (!sel && e.key === 'ArrowUp')) { if (cur > 0) { cur--; sel = null; render(); } }
   };
   document.addEventListener('keydown', onKey);
-  document.addEventListener('paste', async (e) => {
-    if (!root.isConnected || editing || show) return;
-    const f = Array.from(e.clipboardData?.files ?? []).find((x) => x.type.startsWith('image/'));
-    if (f) { e.preventDefault(); await addImage(f); }
-  });
-  window.addEventListener('resize', () => { if (root.isConnected) { fit(); drawHandles(); } });
+  const objectEvent = (e: ClipboardEvent) => root.isConnected && !editing && !show && !e.defaultPrevented &&
+    !(e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"], .modal-bg, .ai-panel'));
+  const onPaste = async (e: ClipboardEvent) => {
+    const data = e.clipboardData;
+    if (!objectEvent(e) || !data) return;
+    menuFallback = false;
+    const token = data.getData?.(slideMime);
+    if (sharedClip && ((token && sharedClip.token === token) ||
+        (!token && sharedClip.fallbackText && sharedClip.fallbackText === data.getData?.('text/plain') && !data.files?.length))) {
+      e.preventDefault();
+      if (clip?.token !== sharedClip.token) clip = sharedClip;
+      paste();
+      return;
+    }
+    const f = Array.from(data.files ?? []).find(x => x.type.startsWith('image/'));
+    if (f) { e.preventDefault(); clip = null; await addImage(f); return; }
+    const text = data.getData?.('text/plain');
+    if (!text?.trim()) return;
+    e.preventDefault();
+    clip = null;
+    if (text.includes('\t')) {
+      const rows = parseSeparated(text,'\t');
+      const cols = rows.reduce((max,row)=>Math.max(max,row.length),0);
+      if (cols > 1 && rows.length <= 20 && cols <= 10) {
+        const w = Math.min(600,deck.w), h = Math.min(rows.length*40,deck.h);
+        const table = makeTable(rows.length,cols,(deck.w-w)/2,(deck.h-h)/2,w);
+        table.h = h;
+        table.cells = rows.map(row=>Array.from({length:cols},(_,i)=>row[i] ?? ''));
+        addEl('table',table);
+        return;
+      }
+    }
+    const lines = text.split(/\r\n?|\n/);
+    const w = Math.min(deck.w,600), h = Math.min(deck.h,Math.max(80,lines.length*32));
+    addEl('text',{ x:(deck.w-w)/2, y:(deck.h-h)/2, w,h,
+      paras:lines.map(t=>({runs:[{t,size:24}]})) });
+  };
+  const nativeCopy = (e: ClipboardEvent) => {
+    if (!objectEvent(e)) { clip = null; sharedClip = null; return; }
+    if (e.clipboardData && copySelection(e.type === 'cut', e.clipboardData)) e.preventDefault();
+  };
+  document.addEventListener('copy', nativeCopy);
+  document.addEventListener('cut', nativeCopy);
+  document.addEventListener('paste', onPaste);
+  const onResize = () => { if (root.isConnected) { fit(); drawHandles(); } };
+  window.addEventListener('resize', onResize);
 
   const mpress = (id: string) => () => $(id).click();
   const newSlide = (layout: string) => () => { const s = $<HTMLSelectElement>('layout'); s.value = layout; s.dispatchEvent(new Event('change')); };
   mountMobile(root, {
-    save: () => void save(lastFmt),
+    save: () => void save(lastFmt, download, true),
     bar: [
       { run: newSlide('content'), label: '＋▭', title: 'Nowy slajd' }, { id: 'add-text', label: 'T', title: 'Pole tekstowe' }, { id: 'add-img', label: '🖼', title: 'Obraz' },
       { id: 'bold', label: '<b>B</b>', title: 'Pogrubienie' }, { id: 'italic', label: '<i>I</i>', title: 'Pochylenie' },
@@ -775,11 +948,19 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const newSection = () => void askSectionName('Nowa sekcja').then((n) => { if (n) act(() => { addSection(deck, cur, n); }); });
   const curSection = () => (masterMode ? undefined : deck.slides[cur].section);
   const inMaster = { disabled: () => masterMode };
-  let notesBefore = '';
-  notesEl.addEventListener('focus', () => { notesBefore = snap(); });
-  notesEl.addEventListener('input', () => { slide().notes = notesEl.value || undefined; drafts.schedule(); });
-  notesEl.addEventListener('blur', () => { if (notesBefore) commit(notesBefore); notesBefore = ''; });
-  notesEl.addEventListener('keydown', (e) => e.stopPropagation());
+  let notesBefore: Snapshot | undefined;
+  function commitNotes() {
+    if (!notesBefore) return;
+    commit(notesBefore);
+    notesBefore = undefined;
+  }
+  notesEl.addEventListener('focus', finishEdit);
+  notesEl.addEventListener('input', () => {
+    if (!notesBefore) notesBefore = snap();
+    slide().notes = notesEl.value || undefined;
+    drafts.schedule();
+  });
+  notesEl.addEventListener('blur', commitNotes);
   transEl.addEventListener('change', () => { const v = (transEl.value || undefined) as Slide['transition']; act(() => { slide().transition = v; }); });
   $('anim').addEventListener('change', () => { const v = ($('anim') as HTMLSelectElement).value as El['anim'] || undefined; act(() => { for (const e of selEls()) { if (v) e.anim = v; else delete e.anim; } }); });
   $('trans-all').addEventListener('click', () => { const v = (transEl.value || undefined) as Slide['transition']; act(() => { deck.slides.forEach((s) => { s.transition = v; }); }); toast(root, v ? 'Przejście zastosowane do wszystkich slajdów' : 'Usunięto przejścia ze wszystkich slajdów'); });
@@ -916,14 +1097,18 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       lastFmt = ext === 'odp' ? 'odp' : 'pptx';
       deck = d; cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0;
       title.value = f.name.replace(/\.[^.]+$/, '');
-      render(); baseline = state(); draftSave(); void addRecent(f, 'prezentacje'); toast(root, `Otwarto: ${f.name}`);
+      saves.reset(); render(); baseline = state(); draftSave(); void addRecent(f, 'prezentacje'); toast(root, `Otwarto: ${f.name}`);
     } catch (e) { console.error(e); toast(root, 'Nie udało się otworzyć pliku: ' + (e as Error).message); }
   }
   function slidesJob(): PrintJob {
+    const paper = slidePrintSize(deck.w, deck.h, false);
+    const digital = slidePrintSize(deck.w, deck.h, true);
     const pages = (pdf: boolean) => deck.slides.map((sl) => {
-      const {width,height,scale} = slidePrintSize(deck.w, deck.h, pdf);
+      const {width,height,scale,left,top} = pdf ? digital : paper;
       const frame = document.createElement('div');
       frame.className = 'pslide';
+      frame.style.left = left + 'px';
+      frame.style.top = top + 'px';
       frame.style.width = width + 'px';
       frame.style.height = height + 'px';
       const box = frame.appendChild(document.createElement('div'));
@@ -933,14 +1118,15 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       box.style.transform = 'scale(' + scale + ')';
       return frame.outerHTML;
     }).join('');
-    return { name: (title.value.trim() || 'Prezentacja').replace(/[\\/:*?"<>|]+/g, '_'), paper: { width: 210, height: 297 }, landscape: true,
-      html: pages(false), css: 'size:A4 landscape; margin:8mm',
-      pdfHtml: pages(true), pdfCss: `size:${(deck.w / 72).toFixed(3)}in ${(deck.h / 72).toFixed(3)}in; margin:0` };
+    return { name: (title.value.trim() || 'Prezentacja').replace(/[\\/:*?"<>|]+/g, '_'), paper: { width: 210, height: 297 }, landscape: paper.landscape,
+      html: pages(false), css: paper.landscape ? 'size:A4 landscape; margin:8mm' : 'size:A4 portrait; margin:8mm',
+      pdfHtml: pages(true), pdfCss: `size:${deck.w}pt ${deck.h}pt; margin:0` };
   }
 
-  async function save(fmt: 'pptx' | 'odp' | 'pdf', deliver = download) {
+  async function save(fmt: 'pptx' | 'odp' | 'pdf', deliver = download, reuse = false) {
     finishEdit();
     const capturing = deliver !== download;
+    if (!capturing) deliver = saves.writer(reuse);
     const savingState = state();
     try {
       if (fmt === 'pdf') { await printJob(slidesJob()); return; }
@@ -949,8 +1135,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       const data = fmt === 'odp' ? await (await import('./odp')).exportOdp(snapshot) : await (await import('./pptx')).exportPptx(snapshot);
       if (!(await deliver(`${name}.${fmt}`, data as BlobPart, fmt === 'odp' ? 'application/vnd.oasis.opendocument.presentation' : 'application/vnd.openxmlformats-officedocument.presentationml.presentation'))) return;
       if (capturing) return;
-      if (state() === savingState) { lastFmt = fmt; baseline = state(); draftSave(); }
+      if (state() !== savingState) return;
+      lastFmt = fmt; baseline = state(); draftSave();
       toast(root, `Zapisano ${name}.${fmt}`);
+      return true;
     } catch (error) {
       if (capturing) throw error;
       toast(root, 'Błąd zapisu lub drukowania: ' + (error as Error).message);
@@ -970,10 +1158,19 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (editing && target.closest('.editing')) return; // zwykłe menu przeglądarki przy edycji tekstu
     ev.preventDefault();
     const hit = target.closest<HTMLElement>('.sel-el');
-    if (hit && !selIds().includes(hit.dataset.id!)) { sel = hit.dataset.id!; multi.clear(); drawHandles(); syncTools(); }
+    if (hit && !selIds().includes(hit.dataset.id!)) {
+      sel = hit.dataset.id!;
+      const group = selEl()?.grp;
+      multi = new Set(group ? slide().els.filter(el => el.grp === group).map(el => el.id) : []);
+      drawHandles(); syncTools();
+    }
     const e = hit ? selEl() : null;
-    const paste = () => { if (clip) { const c = clone(clip); c.id = newId(); c.x += 20; c.y += 20; act(() => { slide().els.push(c); sel = c.id; }); clip = clone(c); } };
-    const move = (d: -1 | 1) => act(() => { const a = slide().els; const l = selEls(); const idx = a.indexOf(l[d < 0 ? 0 : l.length - 1]); const to = idx + d; if (to < 0 || to >= a.length) return; const x = a.splice(idx, 1)[0]; a.splice(to, 0, x); });
+    const move = (d: -1 | 1) => act(() => {
+      const a = slide().els, ids = new Set(selIds());
+      for (let i = d > 0 ? a.length - 2 : 1; i >= 0 && i < a.length; i -= d) {
+        if (ids.has(a[i].id) && !ids.has(a[i+d].id)) [a[i],a[i+d]] = [a[i+d],a[i]];
+      }
+    });
     if (!e) {
       return showCtxMenu(ev.clientX, ev.clientY, [
         ['Wklej', paste], '-',
@@ -983,7 +1180,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       ]);
     }
     const items: CtxEntry[] = [
-      ['Wytnij', () => { clip = clone(e); delEl(); }], ['Kopiuj', () => { clip = clone(e); }], ['Wklej', paste], ['Duplikuj', () => $('el-dup').click()], '-',
+      ['Wytnij', () => copyFromMenu(true)], ['Kopiuj', () => copyFromMenu(false)], ['Wklej', paste], ['Duplikuj', () => $('el-dup').click()], '-',
     ];
     if (e.type === 'text' || e.type === 'rect' || e.type === 'roundRect' || e.type === 'ellipse' || e.type === 'triangle' || e.type === 'diamond') items.push(['Pogrubienie', () => $('bold').click()], ['Pochylenie', () => $('italic').click()], ['Podkreślenie', () => $('underline').click()], '-');
     items.push(
@@ -1059,7 +1256,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   $('new').addEventListener('click', async () => {
     const r = await dialog(root, 'Nowa prezentacja? Niezapisane zmiany przepadną.', []);
     if (!r) return;
-    deck = newDeck(); cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0; title.value = 'Prezentacja bez nazwy'; lastFmt = 'pptx'; render(); baseline = state(); draftSave();
+    deck = newDeck(); cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0; title.value = 'Prezentacja bez nazwy'; lastFmt = 'pptx'; saves.reset(); render(); baseline = state(); draftSave();
   });
   title.addEventListener('input', () => { drafts.schedule(); });
 
@@ -1174,8 +1371,19 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   (window as unknown as { __slides?: unknown }).__slides = { get deck() { return deck; }, get cur() { return cur; }, play, save };
   const beforeUnload = (e: BeforeUnloadEvent) => { if (editing || state() !== baseline) e.preventDefault(); };
   window.addEventListener('beforeunload', beforeUnload);
-  window.addEventListener('paker:leave', () => { drafts.cancel(); document.removeEventListener('keydown', onKey); window.removeEventListener('beforeunload', beforeUnload); }, { once: true });
+  window.addEventListener('paker:leave', () => {
+    disposed = true;
+    drafts.cancel();
+    document.removeEventListener('copy', nativeCopy);
+    document.removeEventListener('cut', nativeCopy);
+    document.removeEventListener('paste', onPaste);
+    window.removeEventListener('resize', onResize);
+    document.removeEventListener('keydown', onKey);
+    window.removeEventListener('beforeunload', beforeUnload);
+  }, { once: true });
   return documentGuard(root, {
+    discardFile: () => { baseline = state(); },
+    saveFile: () => save(lastFmt, download, true),
     prepare: finishEdit,
     dirty: () => state() !== baseline,
     saveDraft: () => { localStorage.setItem(DRAFT_KEY, draftState()); drafts.cancel(); },

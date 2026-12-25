@@ -74,13 +74,16 @@ function amountDigits(text: string): string | null {
 }
 
 // Expand explicit repetitions only in identifiers, never in amounts or measurements.
-function identifierDigits(text: string) {
-  const expanded = text.replace(/(^|\s)(dwa|trzy|cztery|[234])\s+razy\s+(zero|jeden|dwa|trzy|cztery|pięć|piec|sześć|szesc|siedem|osiem|dziewięć|dziewiec|\d)(?=\s|$)/gi,
+function expandRepeatedDigits(text: string) {
+  return text.replace(/(^|\s)(dwa|trzy|cztery|pięć|piec|sześć|szesc|siedem|osiem|dziewięć|dziewiec|[2-9])\s+razy\s+(zero|jeden|dwa|trzy|cztery|pięć|piec|sześć|szesc|siedem|osiem|dziewięć|dziewiec|\d)(?=\s|$)/gi,
     (match, space, count, digit) => {
       const value = spokenDigits(digit);
       return value ? space + value.repeat(Number(spokenDigits(count))) : match;
     });
-  return spokenDigits(expanded);
+}
+
+function identifierDigits(text: string) {
+  return spokenDigits(expandRepeatedDigits(text));
 }
 
 const phoneLabel = /^(?:numer telefonu|telefon(?: komórkowy| kontaktowy)?|tel\.?)(?:\s*:\s*|\s+)/i;
@@ -150,7 +153,8 @@ export function spokenField(label: string, value: string): string {
     if (date) return date.split('-').reverse().join('.');
   }
   if (name === 'seria i numer') {
-    const id = /^([a-z]\s*[a-z]\s*[a-z])[\s-]*(.+)$/i.exec(text);
+    const raw = text.replace(/^(?:seria i numer(?: dowodu(?: osobistego)?)?|dow[oó]d osobisty|numer dowodu(?: osobistego)?)(?:\s*:\s*|\s+)/i, '');
+    const id = /^([a-z]\s*[a-z]\s*[a-z])[\s-]*(.+)$/i.exec(raw);
     const digits = id && identifierDigits(id[2]);
     return id && digits?.length === 6 ? id[1].replace(/\s/g,'').toUpperCase() + digits : value;
   }
@@ -184,6 +188,13 @@ export function spokenField(label: string, value: string): string {
     return whole && fraction ? whole + ',' + fraction : value;
   }
   if (name === 'adres' || name === 'adres lokalu' || name === 'kod pocztowy') {
+    const separated = text.replace(/(^|\s)kod pocztowy(?:\s*:\s*|\s+)((?:[\p{L}\d]+\s+){1,2})(?:my[sś]lnik|minus|kreska)\s+((?:(?:zero|jeden|dwa|trzy|cztery|pięć|piec|sześć|szesc|siedem|osiem|dziewięć|dziewiec|\d+)(?![\p{L}\d])\s*)+)/iu,
+      (all,space,left,right) => {
+        const prefix = spokenDigits(left.trim()), suffix = spokenDigits(right.trim());
+        return prefix?.length === 2 && suffix?.length === 3
+          ? space + prefix + '-' + suffix + right.slice(right.trimEnd().length) : all;
+      });
+    if (separated !== text && (name !== 'kod pocztowy' || /^\d{2}-\d{3}$/.test(separated))) return separated;
     const spoken = text.replace(/(^|\s)kod pocztowy\s+((?:(?:zero|jeden|dwa|trzy|cztery|pięć|sześć|siedem|osiem|dziewięć|\d+)(?:\s+|$)){1,5})/i,
       (all,space,words) => {
         const digits = spokenDigits(words.trim());
@@ -204,17 +215,23 @@ export function spokenField(label: string, value: string): string {
       if (code?.length === 5) return code.slice(0, 2) + '-' + code.slice(2);
     }
   }
-  if (/^numer (konta|rachunku)$/.test(name) && /^(?:pl|pe el)(?=\s|\d)/i.test(text)) {
-    const account = identifierDigits(text.replace(/^(pl|pe el)\s*/i, ''));
-    return account?.length === 26 ? 'PL' + account : value;
+  if (/^numer (konta|rachunku)$/.test(name)) {
+    const raw = text.replace(/^(?:numer (?:konta|rachunku)(?: bankowego)?|iban)(?:\s*:\s*|\s+)/i,'');
+    const prefix = /^(?:pl|pe el)(?=\s|\d)\s*/i.exec(raw);
+    if (raw !== text || prefix) {
+      const digits = identifierDigits(raw.slice(prefix?.[0].length ?? 0));
+      return digits?.length === 26 ? (prefix ? 'PL' : '') + digits : value;
+    }
   }
   if (name === 'numer rejestracyjny') {
-    const plate = text.split(/\s+/).map(s => spokenDigits(s) ?? s).join('');
+    const raw = text.replace(/^(?:numer|nr\.?) rejestracyjny(?:\s*:\s*|\s+)/i,'');
+    const plate = expandRepeatedDigits(raw).split(/\s+/).map(s => spokenDigits(s) ?? s).join('');
     if (/^[A-Za-z]{2,3}(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{4,5}$/.test(plate)) return plate.toUpperCase();
   }
   if (name === 'vin') {
     // Join dictated groups only for complete VINs. Never guess O/0 or I/1.
-    const vin = text.split(/\s+/).map(part => spokenDigits(part) ?? part).join('');
+    const raw = text.replace(/^(?:numer\s+)?vin(?:\s*:\s*|\s+)/i,'');
+    const vin = expandRepeatedDigits(raw).split(/\s+/).map(part => spokenDigits(part) ?? part).join('');
     return /^[A-HJ-NPR-Z0-9]{17}$/i.test(vin) ? vin.toUpperCase() : value;
   }
   if (name === 'przebieg w km') {

@@ -10,7 +10,7 @@ const TARGETS: [string, string, string][] = [
   ['mail', '📧 Program pocztowy', 'mailto:'],
 ];
 
-type ShareExport = (format: string, deliver: typeof download) => Promise<void>;
+type ShareExport = (format: string, deliver: typeof download) => Promise<unknown>;
 
 export function mountShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport) {
   const save = root.querySelector('#save'); if (!save) return;
@@ -41,7 +41,7 @@ function openShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport)
   const file = async (): Promise<{ name: string; blob: Blob }> => {
     const fmt = sel.value;
     if (fmt === 'pdf') { const j = job(); return { name: `${j.name}.pdf`, blob: new Blob([(await pdfOf(j)) as BlobPart], { type: 'application/pdf' }) }; }
-    return captureDownload(deliver => prepare(fmt, deliver));
+    return captureDownload(async deliver => { await prepare(fmt, deliver); });
   };
   let busy = false;
   bg.addEventListener('click', async (e) => {

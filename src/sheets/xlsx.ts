@@ -1,3 +1,4 @@
+import { readAreas, writeAreas } from './printAreas';
 // Import i eksport XLSX (Office Open XML SpreadsheetML) – własna implementacja na JSZip.
 import { writeSheetCharts, readSheetCharts } from './xlsx-chart';
 import { renameRefs } from './xlsx-foreign';
@@ -164,7 +165,12 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   // wykresy nowego typu (cx) odwołują się do ukrytych nazw _xlchart.* ze skoroszytu
   const chartNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: d.textContent ?? '' })).filter((d) => d.name.startsWith('_xlchart.'));
   if (chartNames.length) wb.chartNames = chartNames;
-  const userNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).filter((d) => !['1','true'].includes(d.getAttribute('hidden') ?? '') && !d.hasAttribute('localSheetId')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: (d.textContent ?? '').trim() })).filter((d) => d.name && !d.name.startsWith('_') && /^((?:'[^']+'|[\p{L}_][\p{L}\p{N}_ .]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(d.ref));
+  const userNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).filter((d) => !['1','true'].includes(d.getAttribute('hidden') ?? '') && !d.hasAttribute('localSheetId')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: (d.textContent ?? '').trim() })).filter((d) => d.name && !d.name.startsWith('_') && (d.ref==='#REF!' || /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_ .]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(d.ref)));
+  const areas = new Map<number,Merge[]>();
+  for (const d of Array.from(wbDoc.getElementsByTagNameNS(S_NS,'definedName'))) {
+    if (d.getAttribute('name')?.toLowerCase() !== '_xlnm.print_area' || !d.hasAttribute('localSheetId')) continue;
+    areas.set(Number(d.getAttribute('localSheetId')),readAreas(d.textContent ?? ''));
+  }
   if (userNames.length) wb.names = userNames;
   for (const sEl of Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'sheet'))) {
     const name = sEl.getAttribute('name') ?? `Arkusz${wb.sheets.length + 1}`;
@@ -176,6 +182,10 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     }
     const xml = await read(target);
     const sh = newSheet(name);
+    const state = sEl.getAttribute('state');
+    if (state === 'hidden' || state === 'veryHidden') sh.visibility = state;
+    const ranges = areas.get(wb.sheets.length);
+    if (ranges) sh.printAreas = ranges;
     sh.origName = name;
     wb.sheets.push(sh);
     if (!xml) continue;
@@ -416,7 +426,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
           const v = ev.value(si, r, c);
           const aref = arrRef.get(key(r, c)); const ft = xlLet(cell.f).replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\b(FILTER|SORT|UNIQUE|SEQUENCE|ISOWEEKNUM|UNICHAR|UNICODE|BASE|DECIMAL)\(/gi,
             (token, fn: string | undefined) => !fn ? token : (/^(FILTER|SORT)$/i.test(fn) ? '_xlfn._xlws.' : '_xlfn.') + fn.toUpperCase() + '('); const f = aref ? `<f t="array" ref="${aref}">${esc(ft)}</f>` : `<f>${esc(ft)}</f>`;
-          if (isErr(v)) return `<c r="${ref}"${sAttr} t="e">${f}<v>${esc((v as Err).code)}</v></c>`;
+          if (isErr(v)) return `<c r="${ref}"${sAttr} t="e">${f}<v>${esc(v.code==='#ADR!'?'#REF!':v.code)}</v></c>`;
           if (typeof v === 'string') return `<c r="${ref}"${sAttr} t="str">${f}<v>${encodeString(v)}</v></c>`;
           if (typeof v === 'boolean') return `<c r="${ref}"${sAttr} t="b">${f}<v>${v ? 1 : 0}</v></c>`;
           return `<c r="${ref}"${sAttr}>${f}${v === null ? '' : `<v>${v}</v>`}</c>`;
@@ -445,8 +455,11 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
     `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
     `<cellXfs count="${xfs.length}">${xfs.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>${rules.dxfs}</styleSheet>`;
   const sstXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><sst xmlns="${S_NS}" count="${sst.length}" uniqueCount="${sst.length}">${sst.map((s) => `<si><t xml:space="preserve">${encodeString(s)}</t></si>`).join('')}</sst>`;
-  const safeName = (n: string) => esc(n.replace(/[\\/?*[\]:]/g, '_').slice(0, 31));
-  const wbXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="${S_NS}" xmlns:r="${R_NS}"><bookViews><workbookView/></bookViews><sheets>${wb.sheets.map((s, i) => `<sheet name="${safeName(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>${wb.chartNames?.length || wb.names?.length ? `<definedNames>${(wb.names ?? []).map((d) => `<definedName name="${esc(d.name)}">${esc(d.ref)}</definedName>`).join('')}${(wb.chartNames ?? []).map((d) => `<definedName name="${esc(d.name)}" hidden="1">${renameRefs(`<f>${esc(d.ref)}</f>`, renames).slice(3, -4)}</definedName>`).join('')}</definedNames>` : ''}</workbook>`;
+  const cleanName = (n: string) => n.replace(/[\\/?*[\]:]/g, '_').slice(0, 31);
+  const safeName = (n:string) => esc(cleanName(n));
+  const printNames = wb.sheets.map((sh,i) => sh.printAreas?.length
+    ? '<definedName name="_xlnm.Print_Area" localSheetId="' + i + '">' + esc(writeAreas(cleanName(sh.name),sh.printAreas,false)) + '</definedName>' : '').join('');
+  const wbXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="${S_NS}" xmlns:r="${R_NS}"><bookViews><workbookView/></bookViews><sheets>${wb.sheets.map((s, i) => `<sheet name="${safeName(s.name)}"${s.visibility === "hidden" || s.visibility === "veryHidden" ? ` state="${s.visibility}"` : ""} sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>${printNames || wb.chartNames?.length || wb.names?.length ? `<definedNames>${printNames}${(wb.names ?? []).map((d) => `<definedName name="${esc(d.name)}">${esc(d.ref)}</definedName>`).join('')}${(wb.chartNames ?? []).map((d) => `<definedName name="${esc(d.name)}" hidden="1">${renameRefs(`<f>${esc(d.ref)}</f>`, renames).slice(3, -4)}</definedName>`).join('')}</definedNames>` : ''}</workbook>`;
   const n = wb.sheets.length;
   const wbRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
     wb.sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${R_NS}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('') +

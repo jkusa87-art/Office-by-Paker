@@ -1,3 +1,8 @@
+import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
+import { pxToCell } from './xlsx-chart';
+import {cellBorder, mountBorders} from './borders';
+import { prepareScan } from '../ai/scan';
+import { documentSaves } from '../ui';
 import { printTable } from './printTable';
 import { documentGuard, draftQueue } from '../navigation';
 // Interfejs edytora Tabele: siatka z wirtualnym przewijaniem, edycja, formuły, formatowanie, zakładki.
@@ -5,12 +10,12 @@ import { mountMobile, isPhone } from '../mobile';
 import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet as sheetBox, shortcutsTable, openSite } from '../menubar';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
-import { Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange } from './model';
-import { Evaluator, adjustFormula, isErr, normalizeFormula, shiftFormula } from './formula';
+import { MAX_ROWS, MAX_COLS, Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange } from './model';
+import { Evaluator, adjustFormula, invalidateSheet, renameReferences, isErr, normalizeFormula, shiftFormula } from './formula';
 import { formatValue, parseFmt } from './format';
 import { esc } from '../io/util';
-import { showCtxMenu } from '../ctxpopup';
-import { openTableWizard, type TableSpec } from './wizard';
+import { showCtxMenu, closeCtxMenu as closeCtx } from '../ctxpopup';
+import { openTableWizard, tableValue, type TableSpec } from './wizard';
 import { createVoice, toNum } from '../voicecmd';
 import { PIVOT_LABEL, PivotFn, buildPivot } from './pivot';
 import { Sparkline, sparkSvg, ColorScale, scaleColor, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt } from './rules';
@@ -25,7 +30,7 @@ import { extractFormula, extractTable, askVision, loadAiSettings } from '../ai/c
 import { parseSeparated } from './csv';
 type Fmt = 'xlsx' | 'ods' | 'csv' | 'pdf';
 const DRAFT_KEY = 'obp.sheets.draft.v1';
-const ROW_H = 24, HEAD_H = 24, ROWHEAD_W = 48, DEF_COL_W = 96, MAX_ROWS = 100000, MAX_COLS = 200;
+const ROW_H = 24, HEAD_H = 24, ROWHEAD_W = 48, DEF_COL_W = 96;
 const FORMATS: [string, string][] = [
   ['', 'Ogólny'], ['0', 'Liczba 0'], ['0.00', 'Liczba 0,00'], ['#,##0.00', 'Tysiące 1 234,50'], ['0%', 'Procent 0%'],
   ['0.00%', 'Procent 0,00%'], ['#,##0.00 "zł"', 'Waluta zł'], ['dd.mm.yyyy', 'Data'],
@@ -91,6 +96,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   let dirty = false;
   let baseline = '';
   const state = () => JSON.stringify({ title: title.value, wb, fmt: lastFmt });
+  const saves = documentSaves();
   let lastFmt: Fmt = 'xlsx';
   let undoStack: string[] = [], redoStack: string[] = [];
   let clip: { text: string; cells: (Cell | undefined)[][]; r: number; c: number; sheet: string; token: string; cut: boolean } | null = null;
@@ -143,13 +149,26 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   function undo() { if (!undoStack.length) return; redoStack.push(snapshot()); restore(undoStack.pop()!); }
   function redo() { if (!redoStack.length) return; undoStack.push(snapshot()); restore(redoStack.pop()!); }
 
+  type SheetView = { sel: Sel; left: number; top: number };
+  const views = new WeakMap<Sheet, SheetView>();
+  const currentView = (): SheetView => ({sel:{...sel}, left:wrap.scrollLeft, top:wrap.scrollTop});
+  const draftOwners = new WeakSet<Workbook>();
+  let pendingScroll: Pick<SheetView, 'left' | 'top'> | undefined;
+  let lastRange = '';
+  function restoreView() {
+    const view = views.get(sheet());
+    sel = view ? {...view.sel} : {ar:0, ac:0, fr:0, fc:0};
+    pendingScroll = view ?? {left:0, top:0};
+  }
   const draftState = () => JSON.stringify({
     title: title.value, wb, fmt: lastFmt, si, sel,
+    views: wb.sheets.map((s,i) => i === si ? currentView() : views.get(s)),
     pending: editing && editor.value !== editing.orig
       ? { r: editing.r, c: editing.c, text: editor.value } : undefined,
   });
   const drafts = draftQueue(() => {
     localStorage.setItem(DRAFT_KEY, draftState());
+    draftOwners.add(wb);
     if ($('saved').textContent === 'Błąd zapisu szkicu') $('saved').textContent = 'Zapisano roboczo';
   }, 1500, () => {
     $('saved').textContent = 'Błąd zapisu szkicu';
@@ -164,12 +183,21 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     return s;
   };
   function render() {
+    const rangeKey = [si,sel.ar,sel.ac,sel.fr,sel.fc].join(',');
+    if (lastRange && lastRange !== rangeKey && (dirty || draftOwners.has(wb))) persistSoon();
+    lastRange = rangeKey;
     scaleCache.clear();
     const { rows, cols } = dims();
     const spacer = $('spacer');
     let totalW = ROWHEAD_W; for (let c = 0; c < cols; c++) totalW += colW(c);
     spacer.style.width = totalW + 'px';
     spacer.style.height = HEAD_H + rowY(rows) + 'px';
+    // Apply after sizing the target sheet so the previous sheet cannot clamp the offset.
+    if (pendingScroll) {
+      wrap.scrollLeft = pendingScroll.left;
+      wrap.scrollTop = pendingScroll.top;
+      pendingScroll = undefined;
+    }
     const top = wrap.scrollTop, h = wrap.clientHeight || 600;
     const fz = sheet().freeze ?? { rows: 0, cols: 0 };
     const frozenRows = Math.min(fz.rows, rows), frozenCols = Math.min(fz.cols, cols);
@@ -327,7 +355,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   let imgSig = '';
   function renderImages() {
     const list = sheet().images ?? [];
-    const sig = si + ':' + list.length + ':' + prefix()?.length + ':' + list.map((i) => `${i.r},${i.c},${i.dx},${i.dy},${i.w},${i.h},${i.src.length}`).join('|') + JSON.stringify(sheet().colW) + (offsKey);
+    const sig = si + ':' + list.length + ':' + prefix()?.length + ':' + list.map((i) => `${i.r},${i.c},${i.dx},${i.dy},${i.w},${i.h},${i.src.length}`).join('|') + JSON.stringify([sheet().colW,sheet().hiddenCols]) + offsKey;
     if (sig === imgSig) return; imgSig = sig;
     imageLayer.innerHTML = list.map((im) => `<img class="sheet-img" src="${im.src}" draggable="false" style="left:${colX(im.c) + im.dx}px;top:${HEAD_H + rowY(im.r) + im.dy}px;width:${im.w}px;height:${im.h}px">`).join('');
     try { placeImgSel(); } catch { /* przed inicjalizacją */ }
@@ -647,38 +675,90 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     change(() => forEachSel((r, c) => { const v = String(rawOf(r, c)).trim().toLowerCase(); if (v && (count.get(v) ?? 0) > 1) { const cell = getCell(sheet(), r, c) ?? {}; setCell(sheet(), r, c, { ...cell, s: { ...cell.s, bg: '#fed7d7' } }); n++; } }));
     void r1; void r2; void c1; void c2; toast(root, n ? `Podświetlono powtórzone komórki: ${n}.` : 'Brak powtórzeń.');
   }
+  function insertExtractedTable(rows: string[][], startRow: number, startCol: number) {
+    const sh = sheet();
+    if (sh.protect) { toast(root,'Arkusz jest chroniony.'); return; }
+    const width = rows.reduce((max,row) => Math.max(max,row.length),0);
+    if (startRow + rows.length > MAX_ROWS || startCol + width > MAX_COLS) {
+      toast(root,'Tabela wykracza poza granice arkusza.'); return;
+    }
+    if (sh.merges.some(m => m.r1 < startRow + rows.length && m.r2 >= startRow &&
+        m.c1 < startCol + width && m.c2 >= startCol)) {
+      toast(root,'Wybierz zakres bez scalonych komórek.'); return;
+    }
+    const spill = ev.spillOf(si);
+    let occupied = false;
+    for (const [i,row] of rows.entries()) for (const [j,text] of row.entries()) {
+      const r = startRow + i, c = startCol + j, prev = getCell(sh,r,c);
+      if (spill.has(key(r,c))) { toast(root,'Tabela nachodzi na wynik formuły tablicowej.'); return; }
+      const rule = validationAt(sh,r,c);
+      const error = rule && validateInput(rule,text,false);
+      if (error) { toast(root,addr(r,c) + ': ' + error); return; }
+      if (prev?.v != null || prev?.f !== undefined) occupied = true;
+    }
+    if (occupied && !confirm('Wstawienie tabeli zastąpi istniejące dane. Kontynuować?')) return;
+    change(() => rows.forEach((row,i) => row.forEach((text,j) => {
+      const r = startRow + i, c = startCol + j, prev = getCell(sh,r,c);
+      // A table contains data. Explicit formula insertion is a separate action.
+      const literal = text.startsWith('=') || /^[+-]?(?:0\d+|\d{16,})$/.test(text);
+      const cell = literal ? {v:text, s:prev?.s, note:prev?.note} : parseUser(text,prev);
+      setCell(sh,r,c,cell);
+    })));
+    toast(root, 'Wstawiono tabelę. Liczba wierszy: ' + rows.length + '.');
+  }
+
+  let cancelScan: (() => void) | undefined;
+  let leftWorkbook = false;
+  window.addEventListener('paker:leave', () => { leftWorkbook = true; cancelScan?.(); }, { once:true });
   function photoToSheet() {
+    const target = sheet(), {ar,ac} = sel;
+    if (target.protect) { toast(root,'Arkusz jest chroniony.'); return; }
     const s = loadAiSettings();
     if (!s.consent || (!s.key && s.provider !== 'openai')) { toast(root, 'Najpierw skonfiguruj Asystenta AI (✨ Asystent → ⚙).'); return; }
     const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
     inp.onchange = async () => {
       const file = inp.files?.[0]; if (!file) return;
+      if (leftWorkbook || target !== sheet() || target.protect) return;
+      cancelScan?.();
+      const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
+      let task: ReturnType<typeof prepareScan> | undefined;
+      let cancelled = false;
+      const cancel = () => { cancelled = true; task?.cancel(); controller?.abort(); };
+      cancelScan = cancel;
       toast(root, 'Odczytuję tabelę ze zdjęcia…');
       try {
-        const url = URL.createObjectURL(file); const im = new Image();
-        await new Promise<void>((ok) => { im.onload = () => ok(); im.onerror = () => ok(); im.src = url; });
-        const k = Math.min(1, 1800 / Math.max(im.naturalWidth || 1, im.naturalHeight || 1)); const cv = document.createElement('canvas');
-        cv.width = Math.round((im.naturalWidth || 1) * k); cv.height = Math.round((im.naturalHeight || 1) * k); cv.getContext('2d')!.drawImage(im, 0, 0, cv.width, cv.height); URL.revokeObjectURL(url);
-        const out = await askVision(s, 'Odczytujesz tabele ze zdjęć i skanów. Zwróć WYŁĄCZNIE tabelę w formacie Markdown (| a | b |), bez komentarzy. Zachowaj liczby dokładnie tak, jak są na zdjęciu; nieczytelne komórki zostaw puste.', 'Odczytaj tabelę z tego zdjęcia.', [{ mime: 'image/jpeg', b64: cv.toDataURL('image/jpeg', 0.88).split(',')[1] }]);
+        task = prepareScan(file,1800,0.88);
+        const image = await task.result;
+        if (!image || cancelled || target !== sheet() || target.protect) return;
+        const out = await askVision(s, 'Odczytujesz tabele ze zdjęć i skanów. Zwróć WYŁĄCZNIE tabelę w formacie Markdown (| a | b |), bez komentarzy. Zachowaj liczby dokładnie tak, jak są na zdjęciu; nieczytelne komórki zostaw puste.', 'Odczytaj tabelę z tego zdjęcia.', [image],controller?.signal);
+        if (cancelled) return;
+        if (target !== sheet()) { toast(root,'Zmieniono arkusz. Nie wstawiono tabeli.'); return; }
         const t = extractTable(out); if (!t) { toast(root, 'Nie udało się odczytać tabeli ze zdjęcia.'); return; }
-        change(() => t.forEach((ro, i) => ro.forEach((v, j) => setCell(sheet(), sel.ar + i, sel.ac + j, parseUser(v, undefined)))));
-        toast(root, `Wstawiono tabelę: ${t.length} wierszy.`);
-      } catch (e) { toast(root, (e as Error).message); }
+        insertExtractedTable(t,ar,ac);
+      } catch (e) { if (!cancelled) toast(root, (e as Error).message); }
+      finally { if (cancelScan === cancel) cancelScan = undefined; }
     };
     inp.click();
   }
 
   // ---------- kreator tabeli: budowanie arkusza
   function buildFromSpec(sp: TableSpec) {
-    const empty = Object.keys(sheet().cells).length === 0;
+    const current = sheet();
+    const empty = !Object.keys(current.cells).length && !current.merges.length &&
+      !current.images?.length && !current.charts?.length && !current.spark?.length;
     change(() => {
       if (!empty) {
-        let nm = sp.title.replace(/[\\/?*[\]:]/g, ' ').slice(0, 28) || 'Tabela'; let k = 2; const base = nm;
-        while (wb.sheets.some((x) => x.name === nm)) nm = `${base} ${k++}`;
+        const base = sp.title.replace(/[\\/?*[\]:]/g, ' ').trim().slice(0,31).replace(/^'+|'+$/g,'') || 'Tabela';
+        const names = new Set(wb.sheets.map(s => s.name.toLowerCase()));
+        let nm = base, k = 2;
+        while (names.has(nm.toLowerCase())) {
+          const suffix = ' ' + k++;
+          nm = base.slice(0,31 - suffix.length) + suffix;
+        }
         wb.sheets.push(newSheet(nm)); si = wb.sheets.length - 1;
       }
       const sh = sheet(); const top = sp.title ? 2 : 0; const nC = sp.cols.length;
-      const FM: Record<string, string | undefined> = { money: '#,##0.00 "zł"', date: 'dd.mm.yyyy', percent: '0%', num: '0', text: undefined };
+      const FM: Record<string, string | undefined> = { money: '#,##0.00 "zł"', date: 'dd.mm.yyyy', time: 'hh:mm', percent: '0.00%', num: undefined, text: undefined };
       const bd = sp.borders ? 'tblr' : undefined;
       if (sp.title) setCell(sh, 0, 0, { v: sp.title, s: { b: true, size: 14 } });
       sp.cols.forEach((c, j) => {
@@ -689,12 +769,12 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       for (let i = 0; i < nRows; i++) for (let j = 0; j < nC; j++) {
         const v = sp.rows[i]?.[j]; const c = sp.cols[j];
         const s: Style = { ...(FM[c.kind] ? { fmt: FM[c.kind] } : {}), ...(bd ? { bd } : {}), ...(c.kind === 'text' ? {} : { align: 'right' as const }) };
-        if (c.kind === 'date') s.align = 'center';
+        if (c.kind === 'date' || c.kind === 'time') s.align = 'center';
         const cell: Cell = { s: Object.keys(s).length ? s : undefined };
-        if (v !== undefined && v !== '') cell.v = v;
+        if (v !== undefined && v !== '') cell.v = tableValue(v,c.kind);
         if (cell.v !== undefined || cell.s) setCell(sh, top + 1 + i, j, cell);
       }
-      if (sp.cols.some((c) => c.sum)) {
+      if (nRows && sp.cols.some((c) => c.sum)) {
         const r = top + 1 + nRows;
         setCell(sh, r, 0, { v: 'Razem', s: { b: true, bg: '#edf2f7', ...(bd ? { bd } : {}) } });
         sp.cols.forEach((c, j) => {
@@ -812,6 +892,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   // ---------- mysz
   let dragging = false;
   gridEl.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || (e.ctrlKey && /Mac/.test(navigator.platform))) return;
     const t = e.target as HTMLElement;
     const rz = t.closest<HTMLElement>('[data-rz]');
     if (rz) { startResize(e, Number(rz.dataset.rz)); return; }
@@ -882,7 +963,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); dirty = true; persistSoon(); };
     document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
   }
-  wrap.addEventListener('scroll', () => { if (!editing) requestAnimationFrame(render); else placeEditor(); });
+  wrap.addEventListener('scroll', () => { if (dirty || draftOwners.has(wb)) persistSoon(); if (!editing) requestAnimationFrame(render); else placeEditor(); });
   const resizeGrid = () => { if (wrap.isConnected) render(); };
   const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(resizeGrid) : null;
   if (ro) ro.observe(wrap);
@@ -945,7 +1026,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         case 'a': e.preventDefault(); sel = { ar: 0, ac: 0, fr: dims().rows - 1, fc: dims().cols - 1 }; return render();
         case 'd': e.preventDefault(); return fill('down');
         case 'r': e.preventDefault(); return fill('right');
-        case 's': e.preventDefault(); return void save(lastFmt);
+        case 's': e.preventDefault(); return void save(lastFmt, download, true);
         case 'o': e.preventDefault(); return $<HTMLInputElement>('fileinput').click();
         default: return;
       }
@@ -1102,24 +1183,25 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   function formatDialog() {
     const cur = getCell(sheet(), sel.ar, sel.ac)?.s ?? {};
     const bg = document.createElement('div'); bg.className = 'modal-bg';
-    bg.innerHTML = `<form class="modal wide"><h3>Formatuj komórki</h3>
+    bg.innerHTML = `<form class="modal wide cell-format"><h3>Formatuj komórki</h3>
       <div class="grid2"><label>Czcionka<select id="fc-font"><option value="">(bez zmian)</option>${FONT_LIST.map((f) => `<option ${f === cur.font ? 'selected' : ''}>${f}</option>`).join('')}</select></label>
       <label>Rozmiar (pt)<input id="fc-size" type="number" min="6" max="72" step="any" value="${cur.size ?? ''}" placeholder="bez zmian"></label></div>
-      <div class="grid2"><label>Obramowanie<select id="fc-bd"><option value="">(bez zmian)</option><option value="all">Wszystkie krawędzie</option><option value="outer">Tylko zewnętrzne</option><option value="top">Góra</option><option value="bottom">Dół</option><option value="left">Lewa</option><option value="right">Prawa</option><option value="none">Brak obramowania</option></select></label>
-      <label>Pozycja w pionie<select id="fc-va"><option value="">(bez zmian)</option><option value="top">Do góry</option><option value="middle">Środek</option><option value="bottom">Do dołu</option></select></label></div>
+      <div class="border-heading">Obramowanie <span id="fc-caption" aria-live="polite"></span></div><div id="fc-bd"></div>
+      <label>Pozycja w pionie<select id="fc-va"><option value="">(bez zmian)</option><option value="top">Do góry</option><option value="middle">Środek</option><option value="bottom">Do dołu</option></select></label>
       <div class="grid2"><label>Grubość linii<select id="fc-bw"><option value="">(bez zmian)</option><option value="thin">Cienka</option><option value="medium">Średnia</option><option value="thick">Gruba</option></select></label>
       <label>Kolor linii<select id="fc-bc"><option value="">(bez zmian)</option><option value="#000000">Czarny</option><option value="#808080">Szary</option><option value="#c00000">Czerwony</option><option value="#2f855a">Zielony</option><option value="#2b6cb0">Niebieski</option></select></label></div>
       <div class="grid2"><label>Zawijanie tekstu<select id="fc-wrap"><option value="">(bez zmian)</option><option value="on">Włącz</option><option value="off">Wyłącz</option></select></label>
       <label>Kolor tła<select id="fc-bgc"><option value="">(bez zmian)</option><option value="none">Brak</option></select></label></div>
       <div class="row"><span class="spacer"></span><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">OK</button></div></form>`;
     root.appendChild(bg);
+    const borderMode = mountBorders(bg, cur, range(), sheet());
     const g = <T extends HTMLElement>(id: string) => bg.querySelector<T>('#' + id)!;
     const close = () => { bg.remove(); wrap.focus(); };
     bg.querySelector('[data-x=cancel]')!.addEventListener('click', close);
     bg.addEventListener('mousedown', (e) => { if (e.target === bg) close(); });
     bg.querySelector('form')!.addEventListener('submit', (e) => {
       e.preventDefault();
-      const font = g<HTMLSelectElement>('fc-font').value, size = parseFloat(g<HTMLInputElement>('fc-size').value), bd = g<HTMLSelectElement>('fc-bd').value;
+      const font = g<HTMLSelectElement>('fc-font').value, size = parseFloat(g<HTMLInputElement>('fc-size').value), bd = borderMode();
       const va = g<HTMLSelectElement>('fc-va').value as Style['va'] | '', wr = g<HTMLSelectElement>('fc-wrap').value, bgc = g<HTMLSelectElement>('fc-bgc').value;
       const bw = g<HTMLSelectElement>('fc-bw').value, bc = g<HTMLSelectElement>('fc-bc').value;
       const { r1, r2, c1, c2 } = range();
@@ -1128,10 +1210,10 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         const s: Style = { ...cell.s };
         if (font) s.font = font; if (size > 0) s.size = size;
         if (va) s.va = va; if (wr) s.wrap = wr === 'on' ? true : undefined; if (bgc === 'none') delete s.bg;
-        const add = (ch: string) => { if (!(s.bd ?? '').includes(ch)) s.bd = (s.bd ?? '') + ch; };
-        if (bd === 'none') delete s.bd; else if (bd === 'all') s.bd = 'tblr';
-        else if (bd === 'outer') { if (r === r1) add('t'); if (r === r2) add('b'); if (c === c1) add('l'); if (c === c2) add('r'); }
-        else if (bd === 'top' && r === r1) add('t'); else if (bd === 'bottom' && r === r2) add('b'); else if (bd === 'left' && c === c1) add('l'); else if (bd === 'right' && c === c2) add('r');
+        if (bd) {
+          const edges = cellBorder(bd,{r1,r2,c1,c2},r,c,s.bd);
+          if (edges) s.bd = edges; else delete s.bd;
+        }
         if (bw) s.bw = bw === 'thin' ? undefined : (bw as Style['bw']);
         if (bc) s.bc = bc === '#000000' ? undefined : bc;
         if (!s.bd) { delete s.bw; delete s.bc; }
@@ -1327,8 +1409,6 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const clearFilter = () => { if (!Object.keys(sheet().hidden ?? {}).length) return; change(() => { delete sheet().hidden; }); toast(root, 'Pokazano wszystkie wiersze.'); };
 
   // ---------- menu prawego przycisku
-  let menuEl: HTMLElement | null = null;
-  const closeCtx = () => { menuEl?.remove(); menuEl = null; };
   async function pasteFrom(text: string) {
     const { r1, c1 } = range();
     change(() => {
@@ -1368,20 +1448,19 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       ...(Object.keys(sheet().hiddenCols ?? {}).length ? ([['Pokaż wszystkie kolumny', showCols]] as [string, () => void][]) : []),
       ...(Object.keys(sheet().hidden ?? {}).length ? ([['Pokaż wszystkie wiersze', clearFilter]] as [string, () => void][]) : []),
     ];
-    menuEl = document.createElement('div'); menuEl.className = 'ctxmenu';
-    menuEl.innerHTML = items.map((it, i) => (it === '-' ? '<hr>' : `<button data-i="${i}" type="button">${esc(it[0])}</button>`)).join('');
-    document.body.appendChild(menuEl);
-    const mw = menuEl.offsetWidth, mh = menuEl.offsetHeight;
-    menuEl.style.left = Math.min(e.clientX, innerWidth - mw - 6) + 'px'; menuEl.style.top = Math.min(e.clientY, innerHeight - mh - 6) + 'px';
-    menuEl.addEventListener('click', (ev) => { const b = (ev.target as HTMLElement).closest<HTMLElement>('button'); if (!b) return; const it = items[+b.dataset.i!]; closeCtx(); if (it !== '-') void it[1](); });
-    const away = (ev: Event) => { if (menuEl && !menuEl.contains(ev.target as Node)) { closeCtx(); document.removeEventListener('mousedown', away, true); } };
-    document.addEventListener('mousedown', away, true);
-    window.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeCtx(); }, { once: true });
+    showCtxMenu(e.clientX, e.clientY, items);
   });
   wrap.addEventListener('scroll', closeCtx);
 
   function shiftAxis(axis: 'row' | 'col', index: number, delta: number) {
     const sh = sheet();
+    const axisOf = axis === 'row' ? rowAxis : columnAxis;
+    const origin = axis === 'row' ? HEAD_H : ROWHEAD_W;
+    const dimension = axis === 'row' ? 'r' : 'c';
+    const coord = axis === 'row' ? 'y' : 'x';
+    const shifted = (v:number) => v < index ? v : Math.max(index,v+delta);
+    const oldAxis = axisOf(sh);
+    const anchors = sh.charts?.map(chart => oldAxis.locate(chart[coord]-origin));
     const moved: Record<string, Cell> = {};
     for (const [k, cell] of Object.entries(sh.cells)) {
       let [r, c] = k.split(',').map(Number);
@@ -1404,21 +1483,45 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       for (const [r0, x] of Object.entries(sh.rowH)) { const v = Number(r0); const nv = delta > 0 ? (v >= index ? v + delta : v) : v < index ? v : v >= index - delta ? v + delta : null; if (nv !== null) w[nv] = x; }
       sh.rowH = w;
     }
-    if (axis === 'row' && sh.hidden) {
-      const hh: Record<number, true> = {};
-      for (const r0 of Object.keys(sh.hidden)) { const v = Number(r0); const nv = delta > 0 ? (v >= index ? v + delta : v) : v < index ? v : v >= index - delta ? v + delta : null; if (nv !== null) hh[nv] = true; }
-      sh.hidden = hh;
+    const visibility = axis === 'row' ? 'hidden' : 'hiddenCols';
+    const hidden = sh[visibility];
+    if (hidden) {
+      const updated: Record<number,true> = {};
+      for (const k of Object.keys(hidden)) {
+        const v=Number(k);
+        if (delta < 0 && v >= index && v < index-delta) continue;
+        updated[shifted(v)] = true;
+      }
+      sh[visibility] = updated;
     }
+    for (const image of sh.images ?? []) image[dimension] = shifted(image[dimension]);
+    if (sh.charts && anchors) {
+      const newAxis = axisOf(sh);
+      sh.charts.forEach((chart,i) => {
+        const anchor = anchors[i];
+        chart[coord] = origin + newAxis.offset(shifted(anchor.index)) + anchor.delta;
+        const source = shiftRect(chart,axis,index,delta);
+        if (source) Object.assign(chart,source);
+        else chart.sourceDeleted = true;
+      });
+    }
+    // Only names explicitly bound to this sheet have an unambiguous target.
+    for (const name of wb.names ?? []) {
+      const bang = name.ref.lastIndexOf('!');
+      if (bang < 0) continue;
+      const owner = name.ref.slice(0,bang).replace(/^'|'$/g,'').replace(/''/g,"'");
+      if (owner.toLowerCase() !== sh.name.toLowerCase()) continue;
+      const ref = adjustFormula(name.ref.slice(bang+1),sh.name,sh.name,axis,index,delta);
+      name.ref = ref==='#REF!' ? ref : name.ref.slice(0,bang+1) + ref;
+    }
+    if (sh.printAreas) sh.printAreas = sh.printAreas.flatMap(a => shiftRect(a,axis,index,delta) ?? []);
     if (sh.cf) sh.cf = sh.cf.flatMap((g) => { const n = shiftRect(g, axis, index, delta); return n ? [{ ...g, ...n }] : []; });
     if (sh.scales) sh.scales = sh.scales.flatMap((g) => { const n = shiftRect(g, axis, index, delta); return n ? [{ ...g, ...n }] : []; });
     if (sh.spark) sh.spark = sh.spark.flatMap((g) => { const n = shiftRect(g, axis, index, delta); const sr = shiftRect(g.src, axis, index, delta); return n && sr ? [{ ...g, ...n, src: sr }] : []; });
     if (sh.dv) sh.dv = sh.dv.flatMap((g) => { const n = shiftRect(g, axis, index, delta); return n ? [{ ...g, ...n }] : []; });
-    sh.merges = sh.merges.flatMap((m) => {
-      const lo = axis === 'row' ? m.r1 : m.c1, hi = axis === 'row' ? m.r2 : m.c2;
-      let nlo = lo, nhi = hi;
-      if (delta > 0) { if (lo >= index) nlo += delta; if (hi >= index) nhi += delta; }
-      else { const n = -delta; const f = (i: number, end: boolean) => (i < index ? i : i >= index + n ? i - n : end ? index - 1 : index); nlo = f(lo, false); nhi = f(hi, true); if (nhi < nlo) return []; }
-      return [axis === 'row' ? { ...m, r1: nlo, r2: nhi } : { ...m, c1: nlo, c2: nhi }];
+    sh.merges = sh.merges.flatMap(m => {
+      const next = shiftRect(m,axis,index,delta);
+      return next && (next.r1 !== next.r2 || next.c1 !== next.c2) ? [next] : [];
     });
     for (const s2 of wb.sheets) for (const cell of Object.values(s2.cells)) {
       if (cell.f !== undefined) cell.f = adjustFormula(cell.f, s2.name, sh.name, axis, index, delta);
@@ -1435,7 +1538,15 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     t.innerHTML = wb.sheets.map((s, i) => `<button class="tab${i === si ? ' on' : ''}" data-i="${i}" title="Dwukrotne kliknięcie: zmień nazwę">${esc(s.name)}</button>`).join('') +
       `<button class="tab add" id="addsheet" title="Nowy arkusz">＋</button>` + (wb.sheets.length > 1 ? `<button class="tab add" id="delsheet" title="Usuń bieżący arkusz">🗑</button>` : '');
     t.querySelectorAll<HTMLButtonElement>('.tab[data-i]').forEach((b) => {
-      b.addEventListener('click', () => { if (editing) commitEdit('none'); si = Number(b.dataset.i); sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; wrap.scrollTop = 0; renderTabs(); render(); });
+      b.addEventListener('click', () => {
+        const next = Number(b.dataset.i);
+        if (next === si) return;
+        if (editing) commitEdit('none');
+        views.set(sheet(), currentView());
+        si = next;
+        restoreView();
+        renderTabs(); render();
+      });
       b.addEventListener('dblclick', async () => {
         const r = await dialog(root, 'Nazwa arkusza', [{ label: 'Nazwa', value: wb.sheets[Number(b.dataset.i)].name }]);
         const name = r?.[0].trim().replace(/[\\/?*[\]:]/g, '_').slice(0, 31);
@@ -1443,18 +1554,30 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         const old = wb.sheets[Number(b.dataset.i)].name;
         change(() => {
           wb.sheets[Number(b.dataset.i)].name = name;
-          for (const s2 of wb.sheets) for (const cell of Object.values(s2.cells)) if (cell.f) cell.f = cell.f.replace(new RegExp(`(^|[^\\p{L}\\p{N}_'])(${old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|'${old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}')!`, 'giu'), (_m, p) => `${p}${/[^\p{L}\p{N}_]/u.test(name) ? `'${name}'` : name}!`);
+          for (const s2 of wb.sheets) for (const cell of Object.values(s2.cells)) if (cell.f) cell.f = renameReferences(cell.f,old,name);
+          for (const d of wb.names ?? []) d.ref = renameReferences(d.ref,old,name);
         });
         renderTabs();
       });
     });
     root.querySelector('#addsheet')?.addEventListener('click', () => {
+      if (editing) commitEdit('none');
       let n = wb.sheets.length + 1; while (wb.sheets.some((s) => s.name === `Arkusz${n}`)) n++;
-      change(() => { wb.sheets.push(newSheet(`Arkusz${n}`)); si = wb.sheets.length - 1; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; }); renderTabs();
+      change(() => { views.set(sheet(),currentView()); wb.sheets.push(newSheet(`Arkusz${n}`)); si = wb.sheets.length - 1; restoreView(); }); renderTabs();
     });
     root.querySelector('#delsheet')?.addEventListener('click', () => {
       if (!confirm(`Usunąć arkusz „${sheet().name}”?`)) return;
-      change(() => { wb.sheets.splice(si, 1); si = Math.max(0, si - 1); }); renderTabs();
+      if (editing) commitEdit('none');
+      change(() => {
+        const [deleted] = wb.sheets.splice(si,1);
+        for (const other of wb.sheets) for (const cell of Object.values(other.cells)) {
+          if (cell.f) cell.f = invalidateSheet(cell.f,deleted.name);
+        }
+        for (const d of wb.names ?? []) d.ref = invalidateSheet(d.ref,deleted.name);
+        si = Math.max(0,si-1);
+        restoreView();
+      });
+      renderTabs();
     });
   }
 
@@ -1473,7 +1596,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       else if (ext === 'csv' || ext === 'tsv' || ext === 'txt') { const { importCsv } = await import('./csv'); wb = { sheets: [importCsv(await file.text(), file.name.replace(/\.[^.]+$/, '').slice(0, 31), ext === 'tsv')] }; lastFmt = 'csv'; }
       else { toast(root, `Nieobsługiwany format: .${ext}`); return; }
       title.value = file.name.replace(/\.[^.]+$/, '');
-      si = 0; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; undoStack = []; redoStack = []; ev = new Evaluator(wb); dirty = false; baseline = state();
+      si = 0; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; undoStack = []; redoStack = []; ev = new Evaluator(wb); saves.reset(); dirty = false; baseline = state();
       drafts.cancel();
       wrap.scrollTop = 0; renderTabs(); render();
       void addRecent(file, 'tabele');
@@ -1502,8 +1625,13 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   }
   function sheetsJob(): PrintJob {
     const parts = wb.sheets.map((sh, i) => {
+      if (sh.visibility || sh.printAreas?.length === 0) return '';
       let h = printTable(sh, (r,c) => ev.value(i,r,c), ev.spillOf(i));
       for (const ch of sh.charts ?? []) {
+        if (sh.printAreas) {
+          const {r,c} = pxToCell(sh,ch.x,ch.y);
+          if (!sh.printAreas.some(a => r>=a.r1 && r<=a.r2 && c>=a.c1 && c<=a.c2)) continue;
+        }
         const d = readChartData((r, c) => ev.value(i, r, c), ch);
         h += `<div style="margin-top:10pt;break-inside:avoid">${chartSvg(ch, d, 520, 320)}</div>`;
       }
@@ -1511,10 +1639,11 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     }).filter(Boolean);
     return { name: baseName(), paper: { width: 210, height: 297 }, landscape: true, html: parts.map(part => '<section class="print-sheet">' + part + '</section>').join(''), css: 'size:A4 landscape; margin:12mm' };
   }
-  async function save(fmt: Fmt, deliver = download) {
+  async function save(fmt: Fmt, deliver = download, reuse = false) {
     commitEdit();
     if (fmt === 'pdf') { try { await printJob(sheetsJob()); } catch (e) { toast(root, `Nie udało się drukować: ${(e as Error).message}`); } return; }
     const capturing = deliver !== download;
+    if (!capturing) deliver = saves.writer(reuse);
     const savingState = state();
     const name = baseName(), index = si;
     try {
@@ -1527,6 +1656,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       if (state() !== savingState) return;
       lastFmt = fmt; if (fmt !== 'csv') { dirty = false; baseline = state(); drafts.schedule(); drafts.flush(); }
       $('saved').textContent = `Zapisano ${new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })}`;
+      return true;
     } catch (e) { if (capturing) throw e; toast(root, `Błąd zapisu: ${(e as Error).message}`); }
   }
   // ---------- pasek menu
@@ -1536,7 +1666,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   mountMenuBar(root.querySelector('.toolbar')!, [
     ['Plik', [
       item('Nowy', press('new')), item('Otwórz…', press('open'), 'Ctrl+O'), item('Scal pliki…', press('mergefiles')), '-',
-      item('Zapisz', () => void save(lastFmt), 'Ctrl+S'), item('Zapisz jako Excel (.xlsx)', () => void save('xlsx')), item('Zapisz jako OpenDocument (.ods)', () => void save('ods')), item('Zapisz arkusz jako CSV', () => void save('csv')), '-',
+      item('Zapisz', () => void save(lastFmt, download, true), 'Ctrl+S'), item('Zapisz jako Excel (.xlsx)', () => void save('xlsx')), item('Zapisz jako OpenDocument (.ods)', () => void save('ods')), item('Zapisz arkusz jako CSV', () => void save('csv')), '-',
       item('Drukuj…', () => void save('pdf'), 'Ctrl+P'), item('Udostępnij…', press('share')),
     ]],
     ['Edycja', [
@@ -1584,7 +1714,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   $('new').addEventListener('click', () => {
     if ((dirty || state() !== baseline) && !confirm('Są niezapisane zmiany. Utworzyć nowy skoroszyt?')) return;
     wb = newWorkbook(); si = 0; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; undoStack = []; redoStack = []; ev = new Evaluator(wb); dirty = false; title.value = 'Skoroszyt bez nazwy';
-    drafts.cancel(); lastFmt = 'xlsx'; baseline = state();
+    saves.reset(); drafts.cancel(); lastFmt = 'xlsx'; baseline = state();
     try { localStorage.removeItem(DRAFT_KEY); } catch { /* */ }
     renderTabs(); render();
   });
@@ -1609,6 +1739,12 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       const d = JSON.parse(localStorage.getItem(DRAFT_KEY) ?? 'null');
       if (Array.isArray(d?.wb?.sheets) && d.wb.sheets.length && d.wb.sheets.every((s: Sheet) => s?.cells && s.colW && Array.isArray(s.merges))) {
         wb = d.wb;
+        draftOwners.add(wb);
+        if (Array.isArray(d.views)) wb.sheets.forEach((s,i) => {
+          const v = d.views[i];
+          if (v?.sel && validCell(v.sel.ar,v.sel.ac) && validCell(v.sel.fr,v.sel.fc) &&
+              Number.isFinite(v.left) && v.left >= 0 && Number.isFinite(v.top) && v.top >= 0) views.set(s,v);
+        });
         if (typeof d.title === 'string') title.value = d.title;
         lastFmt = ['xlsx','ods','csv'].includes(d.fmt) ? d.fmt : 'xlsx';
         if (Number.isInteger(d.si) && wb.sheets[d.si]) si = d.si;
@@ -1624,6 +1760,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   if (resumeEdit) {
     select(resumeEdit.r, resumeEdit.c);
     startEdit(resumeEdit.r, resumeEdit.c, resumeEdit.text);
+  } else if (views.has(sheet())) {
+    restoreView(); render();
   } else if (sel.ar || sel.ac) scrollTo(sel.ar, sel.ac);
 
   const gridText = (r1: number, r2: number, c1: number, c2: number, max = 400) => {
@@ -1652,7 +1790,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     ],
     actions: [
       { label: 'Wstaw formułę do aktywnej komórki', show: (a) => !!extractFormula(a), run: (a) => { const f = extractFormula(a)!; change(() => setCell(sheet(), sel.ar, sel.ac, parseUser(f, getCell(sheet(), sel.ar, sel.ac)))); } },
-      { label: 'Wstaw tabelę od aktywnej komórki', show: (a) => !!extractTable(a), run: (a) => { const t = extractTable(a)!; change(() => t.forEach((row, i) => row.forEach((v, j) => setCell(sheet(), sel.ar + i, sel.ac + j, parseUser(v, getCell(sheet(), sel.ar + i, sel.ac + j)))))); } },
+      { label: 'Wstaw tabelę od aktywnej komórki', show: (a) => !!extractTable(a), run: (a) => { const t = extractTable(a); if (t) insertExtractedTable(t,sel.ar,sel.ac); } },
     ],
   });
   root.querySelector('#ai')!.addEventListener('click', () => ai.toggle());
@@ -1722,7 +1860,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const mpress = (id: string) => () => $(id).click();
   const chart = (type: string) => () => { const s = $<HTMLSelectElement>('mkchart'); s.value = type; s.dispatchEvent(new Event('change')); };
   mountMobile(root, {
-    save: () => void save(lastFmt),
+    save: () => void save(lastFmt, download, true),
     bar: [
       { id: 'bold', label: '<b>B</b>', title: 'Pogrubienie' }, { id: 'italic', label: '<i>I</i>', title: 'Pochylenie' },
       { color: 'color', label: 'A', title: 'Kolor tekstu' }, { color: 'fill', label: '🪣', title: 'Wypełnienie' },
@@ -1736,9 +1874,11 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   });
   window.addEventListener('paker:leave', () => window.removeEventListener('keydown', onFindKey), { once: true });
   return documentGuard(root, {
+    discardFile: () => { dirty = false; baseline = state(); },
+    saveFile: () => save(lastFmt === 'ods' ? 'ods' : 'xlsx', download, true),
     prepare: () => commitEdit(),
     dirty: () => dirty || state() !== baseline,
     saveDraft: () => { localStorage.setItem(DRAFT_KEY, draftState()); drafts.cancel(); },
-    discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },
+    discard: () => { localStorage.removeItem(DRAFT_KEY); draftOwners.delete(wb); drafts.cancel(); },
   });
 }

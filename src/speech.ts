@@ -11,6 +11,8 @@ export function stopListening() {
   const prior = active;
   active = null;
   recording++;
+  cancelCapture?.();
+  cancelCapture = null;
   recStop?.();
   recStop = null;
   status('');
@@ -25,8 +27,11 @@ export async function listen(lang = 'pl-PL', uncertain?: () => void): Promise<st
   // W aplikacji desktopowej (Electron) rozpoznawanie przeglądarki nie działa, więc od razu nagrywamy.
   if (canRec() && (useRec || !Ctor() || !!(window as any).paker)) return listenRec();
   if (!Ctor()) throw new Error('Ta przeglądarka nie obsługuje rozpoznawania mowy. Użyj Chrome lub Edge albo wpisz tekst ręcznie.');
-  try { return await listenNative(lang, uncertain); }
+  const native = listenNative(lang, uncertain);
+  const token = recording;
+  try { return await native; }
   catch (e) {
+    if (token !== recording) return '';
     const code = (e as Error & { code?: string }).code;
     if (code && /network|service-not-allowed/.test(code) && canRec()) { useRec = true; return listenRec(); }
     throw e;
@@ -47,8 +52,11 @@ function listenNative(lang: string, uncertain?: () => void): Promise<string> {
       got = results.map(x => x[0]?.transcript ?? '').join(' ').trim();
     };
     r.onerror = (e) => {
+      if (active !== r) return;
       const m: Record<string, string> = { 'not-allowed': 'Brak zgody na mikrofon. Zezwól na dostęp do mikrofonu w ustawieniach przeglądarki.', 'service-not-allowed': 'Rozpoznawanie mowy jest zablokowane w tej przeglądarce.', network: 'Rozpoznawanie mowy wymaga połączenia z internetem.', 'audio-capture': 'Nie znaleziono mikrofonu.' };
       if (e.error !== 'no-speech' && e.error !== 'aborted') { fail = new Error(m[e.error] ?? `Błąd rozpoznawania mowy: ${e.error}`); (fail as Error & { code?: string }).code = e.error; }
+      else got = '';
+      r.onend?.();
     };
     r.onend = () => { if (active !== r) return resolve(''); active = null; recStop = null; if (!fail && uncertain && lowConfidence) { uncertain(); resolve(''); return; } fail ? reject(fail) : resolve(got); };
     try { r.start(); } catch (e) { active = null; recStop = null; reject(e as Error); }
@@ -64,9 +72,20 @@ function status(t: string) {
 }
 let recStop: (() => void) | null = null;
 let recording = 0;
+let cancelCapture: (() => void) | null = null;
 async function listenRec(): Promise<string> {
   stopListening();
   const token = recording;
+  const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
+  const cancelled = new Promise<string>(resolve => {
+    cancelCapture = () => { resolve(''); controller?.abort(); };
+  });
+  // Permission dialogs and local inference may not support cancellation.
+  try { return await Promise.race([capture(token, controller?.signal), cancelled]); }
+  finally { if (token === recording) cancelCapture = null; }
+}
+
+async function capture(token: number, signal?: AbortSignal): Promise<string> {
   let stream: MediaStream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
   catch { if (token !== recording) return ''; throw new Error('Brak zgody na mikrofon albo nie znaleziono mikrofonu. Sprawdź ustawienia prywatności systemu (Mikrofon).'); }
@@ -78,43 +97,68 @@ async function listenRec(): Promise<string> {
   let mr: MediaRecorder;
   try {
     ctx = new AC() as AudioContext; const an = ctx.createAnalyser(); an.fftSize = 1024; ctx.createMediaStreamSource(stream).connect(an);
-    void ctx.resume?.();
     const buf = new Float32Array(an.fftSize);
-    mr = new MediaRecorder(stream); mr.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-    const done = new Promise<void>((r) => { mr.onstop = () => r(); });
-    mr.start(); status('🎤 Mów… (nagrywam)');
-    const t0 = Date.now(); let lastVoice = Date.now(); let floor = Infinity, peak = -Infinity;
-    await new Promise<void>((res) => {
-      recStop = res;
-      const tick = () => {
-        if (token !== recording) return res();
-        an.getFloatTimeDomainData(buf); let sum = 0; for (const v of buf) sum += v * v; const rms = Math.sqrt(sum / buf.length);
-        // Poziom tła to najcichszy dotąd fragment; limit progu sprawia, że słychać też kogoś, kto mówi od pierwszej chwili.
-        if (rms > 0) floor = Math.min(floor, rms);
-        const thr = Math.min(0.03, Math.max(0.008, (floor === Infinity ? 0 : floor) * 2.5));
-        if (rms > thr) {
-          const now = Date.now();
-          // Ignore isolated clicks, but retain the start of the utterance in the recording.
-          if (heard || now - peak <= 240) { heard = true; lastVoice = now; }
-          peak = now;
-        }
-        const el = Date.now() - t0;
-        if ((heard && Date.now() - lastVoice > 1550) || (!heard && el > 9000) || el > 30000) return res();
-        setTimeout(tick, 40);
+    const bytes = typeof an.getFloatTimeDomainData === 'function' ? null : new Uint8Array(an.fftSize);
+    mr = new MediaRecorder(stream);
+    mr.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    const t0 = Date.now(); let lastVoice = t0; let floor = Infinity, peak = -Infinity;
+    await new Promise<void>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout>;
+      let finished = false;
+      const finish = (error?: Error) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        mr.onstop = mr.onerror = mr.ondataavailable = null;
+        if (error) reject(error); else resolve();
       };
+      recStop = () => finish();
+      mr.onstop = () => finish();
+      mr.onerror = () => finish(new Error('Błąd nagrywania. Sprawdź mikrofon i spróbuj ponownie.'));
+      const tick = () => {
+        if (finished) return;
+        if (token !== recording) return finish();
+        try {
+          if (bytes) {
+            an.getByteTimeDomainData(bytes);
+            for (let i = 0; i < bytes.length; i++) buf[i] = (bytes[i] - 128) / 128;
+          } else an.getFloatTimeDomainData(buf);
+          let sum = 0; for (const v of buf) sum += v * v;
+          const rms = Math.sqrt(sum / buf.length);
+          // Poziom tła to najcichszy dotąd fragment; limit progu sprawia, że słychać też kogoś, kto mówi od pierwszej chwili.
+          if (rms > 0) floor = Math.min(floor, rms);
+          const thr = Math.min(0.03, Math.max(0.008, (floor === Infinity ? 0 : floor) * 2.5));
+          if (rms > thr) {
+            const now = Date.now();
+            // Ignore isolated clicks, but retain the start of the utterance in the recording.
+            if (heard || now - peak <= 240) { heard = true; lastVoice = now; }
+            peak = now;
+          }
+          const el = Date.now() - t0;
+          if ((heard && Date.now() - lastVoice > 1550) || (!heard && el > 9000) || el > 30000) {
+            // Wait for the final dataavailable event, but never block on a missing stop.
+            timer = setTimeout(() => finish(new Error('Nie udało się zakończyć nagrania. Spróbuj ponownie.')), 4000);
+            if (mr.state !== 'inactive') mr.stop();
+            return;
+          }
+          timer = setTimeout(tick, 40);
+        } catch { finish(new Error('Błąd nagrywania. Sprawdź mikrofon.')); }
+      };
+      ctx?.resume?.()?.catch(() => finish(new Error('Nie udało się uruchomić mikrofonu.')));
+      mr.start();
+      if (!finished) status('🎤 Mów… (nagrywam)');
       tick();
     });
-    if (mr.state !== 'inactive') mr.stop();
-    await done;
   } finally {
     if (token === recording) { recStop = null; status(''); }
     stream.getTracks().forEach(t => t.stop());
     void ctx?.close();
   }
   if (token !== recording || !heard) return '';
+  if (!chunks.length) throw new Error('Nagranie jest puste. Sprawdź mikrofon i spróbuj ponownie.');
   status('⏳ Rozpoznaję…');
   try {
-    const text = await transcribe(new Blob(chunks, { type: mr.mimeType || 'audio/webm' }), token);
+    const text = await transcribe(new Blob(chunks, { type: mr.mimeType || 'audio/webm' }), token, signal);
     return token === recording ? clean(text) : '';
   } catch (error) {
     if (token !== recording) return '';
@@ -126,18 +170,26 @@ async function listenRec(): Promise<string> {
 // Modele mowy opisują odgłosy w nawiasach („[muzyka]”, „*kaszel*”): to nie są wypowiedziane słowa.
 const clean = (t: string) => t.replace(/\[[^\]]*\]|\*[^*]*\*/g, ' ').replace(/^\s*\([^)]*\)\s*$/, '').replace(/\s+/g, ' ').trim();
 
-async function transcribe(blob: Blob, token: number): Promise<string> {
+async function transcribe(blob: Blob, token: number, signal?: AbortSignal): Promise<string> {
   const s = loadAiSettings();
   if (s?.consent && s.key) {
     try {
       const base = apiBase(s.baseUrl);
       if (s.provider === 'gemini') {
-        const b64 = await new Promise<string>((r) => { const f = new FileReader(); f.onload = () => r(String(f.result).split(',')[1]); f.readAsDataURL(blob); });
-        const res = await fetch(`${base}/models/${encodeURIComponent(s.model)}:generateContent`, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json', 'x-goog-api-key': s.key }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ inline_data: { mime_type: blob.type.split(';')[0], data: b64 } }, { text: 'Przepisz dokładnie, co zostało powiedziane po polsku. Zwróć tylko tekst, bez komentarzy. Jeśli nic nie słychać, zwróć pusty tekst.' }] }] }) });
+        const b64 = await new Promise<string>((resolve, reject) => {
+          const f = new FileReader();
+          f.onload = () => resolve(String(f.result).split(',')[1]);
+          f.onerror = f.onabort = () => reject(f.error ?? new Error('Błąd odczytu nagrania'));
+          f.readAsDataURL(blob);
+        });
+        if (token !== recording) return '';
+        const res = await fetch(`${base}/models/${encodeURIComponent(s.model)}:generateContent`, { method: 'POST', signal, redirect: 'error', headers: { 'content-type': 'application/json', 'x-goog-api-key': s.key }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ inline_data: { mime_type: blob.type.split(';')[0], data: b64 } }, { text: 'Przepisz dokładnie, co zostało powiedziane po polsku. Zwróć tylko tekst, bez komentarzy. Jeśli nic nie słychać, zwróć pusty tekst.' }] }] }) });
         if (res.ok) { const j = await res.json(); return (j?.candidates?.[0]?.content?.parts ?? []).map((c: { text?: string }) => c.text ?? '').join(''); }
       } else if (s.provider === 'openai') {
-        const fd = new FormData(); fd.append('file', blob, 'mowa.webm'); fd.append('model', 'whisper-1'); fd.append('language', 'pl');
-        const res = await fetch(`${base}/audio/transcriptions`, { method: 'POST', redirect: 'error', headers: { authorization: `Bearer ${s.key}` }, body: fd });
+        const extensions: Record<string,string> = { 'audio/mp4':'mp4', 'audio/x-m4a':'m4a', 'audio/ogg':'ogg', 'audio/wav':'wav', 'audio/mpeg':'mp3' };
+        const ext = extensions[blob.type.split(';')[0]] ?? 'webm';
+        const fd = new FormData(); fd.append('file', blob, 'mowa.' + ext); fd.append('model', 'whisper-1'); fd.append('language', 'pl');
+        const res = await fetch(`${base}/audio/transcriptions`, { method: 'POST', signal, redirect: 'error', headers: { authorization: `Bearer ${s.key}` }, body: fd });
         if (res.ok) { const j = await res.json(); return String(j.text ?? ''); }
       }
     } catch { /* spróbujemy lokalnie */ }
@@ -148,7 +200,11 @@ async function transcribe(blob: Blob, token: number): Promise<string> {
 let asr: Promise<(a: Float32Array, o: object) => Promise<{ text: string }>> | null = null;
 async function transcribeLocal(blob: Blob, token: number): Promise<string> {
   const AC = (window as any).AudioContext ?? (window as any).webkitAudioContext;
-  const c = new AC(); const dec = await c.decodeAudioData(await blob.arrayBuffer()); void c.close();
+  const c = new AC();
+  let dec: AudioBuffer;
+  try { dec = await c.decodeAudioData(await blob.arrayBuffer()); }
+  finally { void c.close(); }
+  if (token !== recording) return '';
   const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(dec.duration * 16000)), 16000);
   const src = off.createBufferSource(); src.buffer = dec; src.connect(off.destination); src.start();
   const pcm = (await off.startRendering()).getChannelData(0);
@@ -208,6 +264,24 @@ const cardinalUnits = 'zero jeden dwa trzy cztery piec szesc siedem osiem dziewi
 const cardinalTens = 'dwadziescia trzydziesci czterdziesci piecdziesiat szescdziesiat siedemdziesiat osiemdziesiat dziewiecdziesiat'.split(' ');
 const ordinalUnits = 'zero pierwszy drugi trzeci czwarty piaty szosty siodmy osmy dziewiaty dziesiaty jedenasty dwunasty trzynasty czternasty pietnasty szesnasty siedemnasty osiemnasty dziewietnasty'.split(' ');
 const ordinalTens = 'dwudziesty trzydziesty czterdziesty piecdziesiaty szescdziesiaty siedemdziesiaty osiemdziesiaty dziewiecdziesiaty'.split(' ');
+
+export function spokenCount(text: string): number | null {
+  if (/[-\u2212\u2013\u2014]|\d\s*[.,]\s*\d/.test(text)) return null;
+  const words = norm(text).replace(/\b(jedna|jedno)\b/g, 'jeden').replace(/\bdwie\b/g, 'dwa')
+    .split(' ').filter(w => !/^(prosze|przygotuj|chce|poprosze|dodaj|utworz|zrob|niech|bedzie|pustych|puste|pusty|wierszy|wiersze|wiersz|slajdow|slajdy|slajd|z|trescia)$/.test(w));
+  if (words.length === 1 && /^\d+$/.test(words[0])) {
+    const n = Number(words[0]);
+    return Number.isSafeInteger(n) ? n : null;
+  }
+  if (words.length === 1 && words[0] === 'zero') return 0;
+  const hundreds = ['sto','dwiescie','trzysta','czterysta','piecset','szescset','siedemset','osiemset','dziewiecset'];
+  const base = (hundreds.indexOf(words[0]) + 1) * 100;
+  if (base) words.shift();
+  if (!words.length) return base || null;
+  if (!cardinalUnits.includes(words[0]) && !cardinalTens.includes(words[0])) return null;
+  const tail = spokenNumber(words);
+  return tail === null ? null : base + tail;
+}
 
 function spokenNumber(words: string[]): number | null {
   if (words.length < 1 || words.length > 2) return null;
@@ -319,6 +393,10 @@ export function pickBest(t: string, opts: { value: string; keys: string }[]): st
 // ---------- kreatory głosowe: „dalej” kończy odpowiedź, samo „dalej” pomija pytanie
 export const NEXT_HINT = '„dalej” = następne, samo „dalej” = pomiń';
 export const NEXT_INTRO = 'Po każdej odpowiedzi powiedz: dalej. Aby pominąć pytanie, powiedz samo: dalej.';
+export function isWizardCommand(text: string): boolean {
+  return /^(stop|zatrzymaj|anuluj|pomin|wstecz|powtorz( pytanie)?|odczytaj (dane|odpowiedz)|cofnij (fragment|zmiane)|ponow zmiane|wyczysc odpowiedz)$/.test(norm(text));
+}
+
 /** Odcina słowo kończące z końca wypowiedzi („Jan Kowalski, dalej.” → „Jan Kowalski”). Liczy się tylko ostatnie słowo. */
 export function splitNext(said: string, words = 'dalej'): { text: string; next: boolean } {
   const m = new RegExp(`(^|[\\s,.;:!?…–-])(?:${words})[\\s.!?,…]*$`, 'i').exec(said);

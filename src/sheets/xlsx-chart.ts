@@ -1,3 +1,4 @@
+import { columns, rows } from './axisGeometry';
 // Wykresy w pliku XLSX (DrawingML): zapis i odczyt kolumnowych, liniowych i kołowych.
 import type JSZip from 'jszip';
 import { ChartData, ChartDef, ChartType, PALETTE, readChartData } from './chart';
@@ -7,20 +8,17 @@ import { bytesToDataUri, dataUriToBytes, mimeFromName } from '../io/util';
 
 const C_NS = 'http://schemas.openxmlformats.org/drawingml/2006/chart', A_NS = 'http://schemas.openxmlformats.org/drawingml/2006/main';
 const XDR = 'http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing', R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
-const EMU = 9525, ROW_H = 24, HEAD_H = 24, ROWHEAD_W = 48, DEF_COL_W = 96;
+const EMU = 9525, HEAD_H = 24, ROWHEAD_W = 48;
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const qs = (n: string) => `'${n.replace(/'/g, "''")}'`;
 const abs = (r: number, c: number) => `$${colName(c)}$${r + 1}`;
 
-const colW = (sh: Sheet, c: number) => sh.colW[c] ?? DEF_COL_W;
-function pxToCell(sh: Sheet, x: number, y: number) {
-  let c = 0, cx = ROWHEAD_W; while (cx + colW(sh, c) <= x && c < 300) { cx += colW(sh, c); c++; }
-  const r = Math.max(0, Math.floor((y - HEAD_H) / ROW_H));
-  return { c, r, co: Math.max(0, Math.round((x - cx) * EMU)), ro: Math.max(0, Math.round((y - HEAD_H - r * ROW_H) * EMU)) };
+export function pxToCell(sh: Sheet, x: number, y: number) {
+  const c=columns(sh).locate(x-ROWHEAD_W), r=rows(sh).locate(y-HEAD_H);
+  return {c:c.index,r:r.index,co:Math.round(c.delta*EMU),ro:Math.round(r.delta*EMU)};
 }
 function cellToPx(sh: Sheet, c: number, r: number, co: number, ro: number) {
-  let x = ROWHEAD_W; for (let i = 0; i < c; i++) x += colW(sh, i);
-  return { x: x + co / EMU, y: HEAD_H + r * ROW_H + ro / EMU };
+  return {x:ROWHEAD_W+columns(sh).offset(c)+co/EMU,y:HEAD_H+rows(sh).offset(r)+ro/EMU};
 }
 
 function chartXml(d: ChartDef, data: ChartData, sheetName: string): string {
@@ -121,7 +119,7 @@ export async function readSheetCharts(zip: JSZip, sheetPath: string, sheetDoc: D
     const boxOf = () => {
       const direct = (n: string) => Array.from(anc.children).find((e) => e.localName === n);
       const fr = direct('from'), to = direct('to'), ex = direct('ext'), pos = direct('pos');
-      const p = pos ? { x: +(pos.getAttribute('x') ?? 0) / EMU, y: +(pos.getAttribute('y') ?? 0) / EMU } : cellToPx(sh, n1(fr, 'col'), n1(fr, 'row'), n1(fr, 'colOff'), n1(fr, 'rowOff'));
+      const p = pos ? { x: ROWHEAD_W + +(pos.getAttribute('x') ?? 0) / EMU, y: HEAD_H + +(pos.getAttribute('y') ?? 0) / EMU } : cellToPx(sh, n1(fr, 'col'), n1(fr, 'row'), n1(fr, 'colOff'), n1(fr, 'rowOff'));
       let w = 440, h = 300;
       if (ex?.getAttribute('cx')) { w = Math.round(+ex.getAttribute('cx')! / EMU); h = Math.round(+ex.getAttribute('cy')! / EMU); }
       else if (to) { const q = cellToPx(sh, n1(to, 'col'), n1(to, 'row'), n1(to, 'colOff'), n1(to, 'rowOff')); w = Math.round(q.x - p.x); h = Math.round(q.y - p.y); }
@@ -133,8 +131,9 @@ export async function readSheetCharts(zip: JSZip, sheetPath: string, sheetDoc: D
       const blip = byLocal(pic, 'blip')[0]; const mpath = drels.get(blip?.getAttributeNS(R_NS, 'embed') ?? blip?.getAttribute('r:embed') ?? '');
       const mime = mpath ? mimeFromName(mpath) : null; const bytes = mpath && mime ? await zip.file(mpath)?.async('uint8array') : null;
       if (bytes && mime) {
-        const fr = byLocal(anc, 'from')[0], { w, h } = boxOf();
-        if (w > 0 && h > 0) (sh.images ??= []).push({ src: bytesToDataUri(bytes, mime), r: n1(fr, 'row'), c: n1(fr, 'col'), dx: Math.round(n1(fr, 'colOff') / EMU), dy: Math.round(n1(fr, 'rowOff') / EMU), w, h });
+        const fr = byLocal(anc, 'from')[0], { x,y,w,h } = boxOf();
+        const point = fr ? {r:n1(fr,'row'), c:n1(fr,'col'), ro:n1(fr,'rowOff'), co:n1(fr,'colOff')} : pxToCell(sh,x,y);
+        if (w > 0 && h > 0) (sh.images ??= []).push({ src: bytesToDataUri(bytes, mime), r:point.r, c:point.c, dx:Math.round(point.co / EMU), dy:Math.round(point.ro / EMU), w, h });
       } else await keep('Obraz (nieobsługiwany format)');
       continue;
     }
@@ -151,12 +150,7 @@ export async function readSheetCharts(zip: JSZip, sheetPath: string, sheetDoc: D
       : k === 'lineChart' && ['', 'standard'].includes(val('grouping')) ? 'line' : k === 'pieChart' ? 'pie' : null;
     const hasRefs = byLocal(cd, 'ser').some((s) => refOf(byLocal(byLocal(s, 'val')[0] ?? byLocal(s, 'yVal')[0] ?? s, 'f')[0]?.textContent));
     if (!type || !hasRefs) { await keep(chartLabel(cd)); continue; }
-    const num = (e: Element | undefined, n: string) => parseInt(byLocal(e ?? anc, n)[0]?.textContent ?? '0', 10);
-    const from = byLocal(anc, 'from')[0]; const p = cellToPx(sh, num(from, 'col'), num(from, 'row'), num(from, 'colOff'), num(from, 'rowOff'));
-    let w = 440, h = 300;
-    const ext = byLocal(anc, 'ext')[0];
-    if (ext?.getAttribute('cx')) { w = Math.round(+ext.getAttribute('cx')! / EMU); h = Math.round(+ext.getAttribute('cy')! / EMU); }
-    else { const to = byLocal(anc, 'to')[0]; if (to) { const q = cellToPx(sh, num(to, 'col'), num(to, 'row'), num(to, 'colOff'), num(to, 'rowOff')); w = Math.round(q.x - p.x); h = Math.round(q.y - p.y); } }
+    const p = boxOf(), {w,h} = p;
     const sers = byLocal(cd, 'ser');
     const valRefs = sers.map((s) => refOf(byLocal(byLocal(s, 'val')[0] ?? s, 'f')[0]?.textContent)).filter((x) => !!x) as NonNullable<ReturnType<typeof refOf>>[];
     if (!valRefs.length) continue;

@@ -15,7 +15,9 @@ function noteText(root: Element): string {
         switch (node.localName) {
           case 't': return node.textContent ?? '';
           case 'br': case 'cr': return '\n';
-          case 'tab': return '\t';
+          case 'ptab': case 'tab': return '\t';
+          case 'noBreakHyphen': return '\u2011';
+          case 'softHyphen': return '\u00ad';
           default: return '';
         }
       }).join('')).join('')).join('\n');
@@ -117,7 +119,7 @@ interface StyleDef {
   id: string; name: string; basedOn?: string; type: string;
   jc?: string; numId?: string; ilvl?: string; outline?: number; rpr: RunProps;
 }
-interface LevelDef { fmt: string; text?: string }
+interface LevelDef { fmt: string; text?: string; start: number }
 
 /** Surowe wartości w:spacing i w:ind (twipy), łączone po kolei: domyślne → style → akapit. */
 interface RawPara extends Flow { breakBefore?: boolean; before?: number; after?: number; line?: number; lineRule?: string; left?: number; right?: number; first?: number }
@@ -252,31 +254,51 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   // --- numeracja
   const numToAbstract = new Map<string, string>();
   const abstractLevels = new Map<string, Map<number, LevelDef>>();
+  const concreteLevels = new Map<string,Map<number,LevelDef>>();
+  const overrideStarts = new Map<string,Set<number>>();
+  function levelDef(l: Element | null, base?: LevelDef, override?: Element | null): LevelDef {
+    const start = Number(wattr(override ?? null,'val') ?? wattr(kid(l,'start'),'val') ?? base?.start ?? 1);
+    return {
+      start: Number.isSafeInteger(start) && start >= 0 ? start : 1,
+      fmt: wattr(kid(l,'numFmt'),'val') ?? base?.fmt ?? 'decimal',
+      text: wattr(kid(l,'lvlText'),'val') ?? base?.text ?? ''
+    };
+  }
   if (numXml) {
     const nd = parse(numXml);
     for (const a of Array.from(nd.getElementsByTagNameNS(W, 'abstractNum'))) {
       const lv = new Map<number, LevelDef>();
       for (const l of kids(a, 'lvl')) {
-        lv.set(parseInt(wattr(l, 'ilvl') ?? '0', 10), { fmt: wattr(kid(l, 'numFmt'), 'val') ?? 'decimal', text: wattr(kid(l, 'lvlText'), 'val') ?? '' });
+        lv.set(parseInt(wattr(l, 'ilvl') ?? '0', 10), levelDef(l));
       }
       abstractLevels.set(wattr(a, 'abstractNumId') ?? '', lv);
     }
     for (const n of Array.from(nd.getElementsByTagNameNS(W, 'num'))) {
       const aid = wattr(kid(n, 'abstractNumId'), 'val');
-      if (aid != null) numToAbstract.set(wattr(n, 'numId') ?? '', aid);
+      if (aid == null) continue;
+      const id = wattr(n,'numId') ?? '';
+      numToAbstract.set(id,aid);
+      const levels = new Map(abstractLevels.get(aid));
+      const starts = new Set<number>();
+      for (const o of kids(n,'lvlOverride')) {
+        const i = Number(wattr(o,'ilvl'));
+        const start = kid(o,'startOverride');
+        if (start) starts.add(i);
+        levels.set(i,levelDef(kid(o,'lvl'),levels.get(i),start));
+      }
+      concreteLevels.set(id,levels);
+      overrideStarts.set(id,starts);
     }
   }
   const listLs = (numId: string): string => {
-    const lv = abstractLevels.get(numToAbstract.get(numId) ?? '');
+    const lv = concreteLevels.get(numId);
     if (!lv) return '';
-    if (lv.get(0)?.fmt === 'upperRoman') return ' data-ls="outline"';
+    if (lv.get(0)?.fmt === 'upperRoman' && lv.get(1)?.fmt === 'upperLetter') return ' data-ls="outline"';
     if (/%1\.%2/.test(lv.get(1)?.text ?? '')) return ' data-ls="legal"';
     return '';
   };
-  const listIsBullet = (numId: string, ilvl: number): boolean => {
-    const lv = abstractLevels.get(numToAbstract.get(numId) ?? '')?.get(ilvl);
-    return !lv || lv.fmt === 'bullet' || lv.fmt === 'none';
-  };
+  const listTypes = new Map([['lowerRoman','i'],['upperRoman','I'],['lowerLetter','a'],['upperLetter','A']]);
+  const counters = new Map<string,Map<number,number>>();
 
   function parseRPr(rpr: Element | null): RunProps {
     const p: RunProps = {}; let posSz = false;
@@ -498,7 +520,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     return out;
   }
 
-  function paraInfo(p: Element) {
+  function paraInfo(p: Element, openLevels: number[]) {
     const pPr = kid(p, 'pPr');
     const sid = wattr(kid(pPr, 'pStyle'), 'val') ?? undefined;
     const ch = chain(sid);
@@ -521,7 +543,11 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       if (/^subtitle$/i.test(s.name)) { pstyle = 'subtitle'; break; }
     }
     if (!heading && !pstyle && outline != null && outline >= 0 && outline <= 5) heading = outline + 1;
-    const isList = !!numId && numId !== '0' && !heading;
+    const continued = /^ListContinue([1-9]?)$/i.exec(sid ?? '') ??
+      /^List Continue(?: ([1-9]))?$/i.exec(ch[0]?.name ?? '');
+    const continuation = continued && !heading && !pstyle && (!numId || numId === '0') &&
+      openLevels.includes(Number(continued[1] || 1) - 1) ? Number(continued[1] || 1) - 1 : null;
+    const isList = continuation !== null || !!numId && numId !== '0' && !heading;
     const direct = rawPara(pPr);
     // w listach bierzemy tylko odstępy zapisane wprost (układ list daje edytor)
     let raw: RawPara = { ...direct, left: undefined, right: undefined, first: undefined };
@@ -536,12 +562,12 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     if (quoteStyle) def.indentLeft = 1.27;
     let fmt = flowData(raw) + paraData(diffPara(paraFmtOf(raw, !isList), def));
     const own = sid ? ch[0] : undefined;
-    if (own && !heading && !pstyle && !quoteStyle && own.name && !/^(normal|default paragraph font|list paragraph|body text|standardowy|akapit z listą)$/i.test(own.name)) fmt += ` data-sname="${own.name.replace(/[&"<>]/g, '')}"`;
+    if (continuation === null && own && !heading && !pstyle && !quoteStyle && own.name && !/^(normal|default paragraph font|list paragraph|body text|standardowy|akapit z listą)$/i.test(own.name)) fmt += ` data-sname="${own.name.replace(/[&"<>]/g, '')}"`;
     let base: RunProps = {};
     for (const s of [...ch].reverse()) base = { ...base, ...s.rpr };
     const align = jc === 'center' ? 'center' : jc === 'right' || jc === 'end' ? 'right' : jc === 'both' || jc === 'distribute' ? 'justify' : null;
     return {
-      breakBefore:raw.breakBefore, heading: Math.min(heading, 6), pstyle, align, base, quote: quoteStyle, fmt,
+      continuation, breakBefore:raw.breakBefore, heading: Math.min(heading, 6), pstyle, align, base, quote: quoteStyle, fmt,
       numId: numId && numId !== '0' ? numId : null, ilvl: parseInt(ilvl ?? '0', 10) || 0,
     };
   }
@@ -587,7 +613,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       if (name === 'p') {
         const sect = container.localName === 'body' ? kid(kid(el, 'pPr'), 'sectPr') : null;
         if (sect && sect !== titleSect) pendingSect = sect;
-        const info = paraInfo(el);
+        const info = paraInfo(el, stack.map(t => t.level));
         let inner = await parHtml(el, info.base, info.heading || (info.pstyle ? 1 : 0));
         const ps = info.pstyle ? ` data-pstyle="${info.pstyle}"` : '';
         if (info.breakBefore && container.localName !== 'tc') {
@@ -616,15 +642,37 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           continue;
         }
         inner = inner.split(PB).join('');
-        if (info.numId && !info.heading) {
-          const tag = listIsBullet(info.numId, info.ilvl) ? 'ul' : 'ol';
-          const L = info.ilvl;
+        if (info.continuation !== null) {
+          while (stack[stack.length - 1].level > info.continuation) closeTop();
+          out += '<p' + alignAttr(info.align) + info.fmt + '>' + inner + '</p>';
+          continue;
+        }
+        const L = info.ilvl;
+        const level = info.numId ? concreteLevels.get(info.numId)?.get(L) : undefined;
+        if (info.numId && !info.heading && level?.fmt !== 'none') {
+          const tag = !level || level.fmt === 'bullet' ? 'ul' : 'ol';
           while (stack.length && stack[stack.length - 1].level > L) closeTop();
           const top = stack[stack.length - 1];
+          // Writer can emit a one-item restart followed by the unmodified base instance.
+          if (top?.level === L && top.numId !== info.numId && top.tag === tag &&
+              overrideStarts.get(top.numId)?.has(L) && !overrideStarts.get(info.numId)?.has(L) &&
+              numToAbstract.get(top.numId) === numToAbstract.get(info.numId) &&
+              concreteLevels.get(top.numId)?.get(L)?.fmt === level?.fmt) {
+            counters.set(info.numId,new Map(counters.get(top.numId)));
+            top.numId = info.numId;
+          }
+          const levels = counters.get(info.numId) ?? new Map<number,number>();
+          counters.set(info.numId,levels);
+          for (const deeper of levels.keys()) if (deeper > L) levels.delete(deeper);
+          const number = levels.get(L) ?? level?.start ?? 1;
+          levels.set(L,number + 1);
           if (top && top.level === L && (top.numId !== info.numId || top.tag !== tag)) closeTop();
           const top2 = stack[stack.length - 1];
           if (!top2 || top2.level < L) {
-            out += `<${tag}${tag === 'ol' && L === 0 ? listLs(info.numId) : ''}>`;
+            const style = tag === 'ol' && L === 0 ? listLs(info.numId) : '';
+            const type = level && listTypes.get(level.fmt);
+            const start = tag === 'ol' && number !== 1 ? ' start="' + number + '"' : '';
+            out += '<' + tag + style + (type && !style ? ' type="' + type + '"' : '') + start + '>';
             stack.push({ level: L, tag, numId: info.numId });
           } else {
             out += '</li>';

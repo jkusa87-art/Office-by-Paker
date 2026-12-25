@@ -63,3 +63,33 @@ it('retains a validation range past 200 repeated rows',async()=>{
   const sh=(await importOds(await zip.generateAsync({type:'uint8array'}))).sheets[0];
   expect(sh.dv?.[0]).toMatchObject({kind:'whole',min:1,max:10,r2:349});
 });
+
+it.each([
+  ['float','','Brak pomiaru'],['percentage','value="1e999"','za dużo'],
+  ['currency','value="0x12"','18 PLN?'],['float','value="NaN"','n/d'],
+  ['boolean','boolean-value="maybe"','nie ustalono'],['boolean','','brak'],
+  ['date','date-value="2027-02-29"','29.02.2027'],
+  ['date','date-value="2024-04-31T12:30:00"','31 kwietnia'],
+  ['time','time-value="P2DT"','błędny czas'],
+  ['time','time-value="PT'+'9'.repeat(320)+'H"','za długo'],
+  ['custom','', 'tekst dostawcy'],
+])('preserves displayed %s instead of fabricating a value for %s',async(type,attribute,text)=>{
+  const sh=await fixture('<table:table-row><table:table-cell office:value-type="'+type+'" '+(attribute?'office:'+attribute:'')+'><text:p>'+text+'</text:p></table:table-cell></table:table-row>');
+  expect(sh.cells['0,0']?.v).toBe(text);
+});
+
+it('keeps zero, false, scientific notation, leap dates and timezone offsets',async()=>{
+  const sh=await fixture(`<table:table-row>
+    <table:table-cell office:value-type="float" office:value="0"/>
+    <table:table-cell office:value-type="boolean" office:boolean-value=" 0 "/>
+    <table:table-cell office:value-type="boolean" office:boolean-value=" true "/>
+    <table:table-cell office:value-type="float" office:value=" -1.25e+2 "/>
+    <table:table-cell office:value-type="date" office:date-value="2028-02-29T01:00:00+02:00"/>
+    <table:table-cell office:value-type="time" office:time-value="-P1DT12H"/>
+    <table:table-cell office:value-type="float"/>
+    <table:table-cell office:value-type="date" office:date-value="2027-02-29"/>
+  </table:table-row>`);
+  expect([0,1,2,3,4,5,6,7].map(i=>sh.cells['0,'+i]?.v)).toEqual([
+    0,false,true,-125,Date.parse('2028-02-28T23:00:00Z')/86400000+25569,-1.5,undefined,'2027-02-29'
+  ]);
+});

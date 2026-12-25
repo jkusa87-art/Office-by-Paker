@@ -25,6 +25,7 @@ const cm = (px: number) => `${(px * PX_TO_CM).toFixed(3)}cm`;
 
 
 class Ctx {
+  listFormats = new Set<string>();
   area: ReturnType<typeof printableArea>;
   constructor(public page: PageSetup) { this.area = printableArea(page); }
   textStyles = new Map<string, string>(); // klucz -> nazwa
@@ -111,19 +112,15 @@ function noteParagraphs(value: unknown, standard = false): string {
   }).join('');
 }
 
-function spaces(text: string): string {
-  // ODF zwija białe znaki: wielokrotne spacje i tabulatory trzeba zapisać jawnie.
-  let out = '';
-  let run = 0;
-  for (const ch of text) {
-    if (ch === ' ') { run++; continue; }
-    if (run) { out += run === 1 ? ' ' : ` <text:s text:c="${run - 1}"/>`; run = 0; }
-    if (ch === '\t') out += '<text:tab/>';
-    else if (ch === '\n') out += '<text:line-break/>';
-    else out += esc(ch).replace(/&quot;/g, '"');
-  }
-  if (run) out += run === 1 ? ' ' : ` <text:s text:c="${run - 1}"/>`;
-  return out;
+function spaces(text: string, start = true, end = true): string {
+  return esc(text.replace(/\r\n?/g, '\n')).replace(/&quot;/g, '"')
+    .replace(/ +/g, (run, offset, source) => {
+      const after = offset + run.length;
+      const atStart = offset === 0 ? start : /[\t\n]/.test(source[offset-1]);
+      const atEnd = after === source.length ? end : /[\t\n]/.test(source[after]);
+      return run.length === 1 && !atStart && !atEnd ? ' ' : '<text:s text:c="' + run.length + '"/>';
+    })
+    .replace(/\t/g, '<text:tab/>').replace(/\n/g, '<text:line-break/>');
 }
 
 function frame(n: PMNode, ctx: Ctx): string {
@@ -203,7 +200,7 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
       out += style ? `<text:span text:style-name="${style}">${seg}</text:span>` : seg;
     } else if (n.type === 'text') {
       const { style, link } = ctx.textStyle(n.marks ?? []);
-      let seg = spaces(n.text ?? '');
+      let seg = spaces(n.text ?? '', i === 0 || list[i-1].type === 'hardBreak', i === list.length-1 || list[i+1].type === 'hardBreak');
       if (style) seg = `<text:span text:style-name="${style}">${seg}</text:span>`;
       if (link) seg = `<text:a xlink:type="simple" xlink:href="${esc(link)}">${seg}</text:a>`;
       out += seg;
@@ -253,10 +250,19 @@ function inheritLs(n: PMNode, ls: string) {
 
 function list(n: PMNode, ctx: Ctx): string {
   if (n.type === 'orderedList' && n.attrs?.ls) inheritLs(n, n.attrs.ls);
-  const style = n.type === 'orderedList' ? (n.attrs?.ls === 'legal' ? 'L3' : n.attrs?.ls === 'outline' ? 'L4' : 'L2') : 'L1';
+  let style = n.type === 'orderedList' ? (n.attrs?.ls === 'legal' ? 'L3' : n.attrs?.ls === 'outline' ? 'L4' : 'L2') : 'L1';
+  const type = n.attrs?.type;
+  if (style === 'L2' && typeof type === 'string' && /^[aAiI1]$/.test(type)) {
+    style = 'List' + type.charCodeAt(0);
+    ctx.listFormats.add(type);
+  }
+  const start = Number(n.attrs?.start ?? 1);
+  let first = true;
   let h = `<text:list text:style-name="${style}">`;
   for (const item of n.content ?? []) {
-    h += '<text:list-item>';
+    const restart = first && n.type === 'orderedList' && Number.isSafeInteger(start) && start >= 0 && start !== 1;
+    h += restart ? '<text:list-item text:start-value="' + start + '">' : '<text:list-item>';
+    first = false;
     for (const c of item.content ?? []) h += c.type === 'paragraph' ? para(c, ctx, 'Standard', true) : block(c, ctx, 'Standard');
     h += '</text:list-item>';
   }
@@ -342,14 +348,14 @@ function block(n: PMNode, ctx: Ctx, parent = 'Standard'): string {
   }
 }
 
-const listLevels = (kind: 'bullet' | 'number', variant?: 'legal' | 'outline') =>
+const listLevels = (kind: 'bullet' | 'number', variant?: 'legal' | 'outline', fixed?: string) =>
   Array.from({ length: 10 }, (_, i) => {
     const lvl = i + 1;
     const props = `<style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="${(1.27 * lvl).toFixed(2)}cm" fo:text-indent="-0.635cm" fo:margin-left="${(1.27 * lvl).toFixed(2)}cm"/></style:list-level-properties>`;
     if (kind === 'bullet') {
       return `<text:list-level-style-bullet text:level="${lvl}" text:bullet-char="${['•', '◦', '▪'][i % 3]}">${props}</text:list-level-style-bullet>`;
     }
-    const fmt = variant === 'outline' ? ['I', 'A', '1', 'a'][i % 4] : variant === 'legal' ? '1' : ['1', 'a', 'i'][i % 3];
+    const fmt = fixed || (variant === 'outline' ? ['I', 'A', '1', 'a'][i % 4] : variant === 'legal' ? '1' : ['1', 'a', 'i'][i % 3]);
     if (variant === 'legal') return `<text:list-level-style-number text:level="${lvl}" style:num-suffix="." style:num-format="1" text:display-levels="${lvl}">${props}</text:list-level-style-number>`;
     return `<text:list-level-style-number text:level="${lvl}" style:num-suffix="." style:num-format="${fmt}">${props}</text:list-level-style-number>`;
   }).join('');
@@ -369,7 +375,7 @@ function withWatermark(xml: string, pg: PageSetup, tag: string): string {
   const wm = odtWatermark(pg);
   if (!wm) return xml;
   if (!xml) return `<style:${tag}><text:p text:style-name="HFCenter">${wm}</text:p></style:${tag}>`;
-  return xml.replace(/<text:p([^>]*?)\/>/, `<text:p$1>${wm}</text:p>`).replace(new RegExp(`(<style:${tag}><text:p[^>]*>)(?!<draw:)`), `$1${wm}`);
+  return xml.replace(/<text:p([^>]*?)\/>/, (_, attrs) => `<text:p${attrs}>${wm}</text:p>`).replace(new RegExp(`(<style:${tag}><text:p[^>]*>)(?!<draw:)`), (_, start) => start + wm);
 }
 
 function odtHf(pg: PageSetup, kind: 'header' | 'footer', even = false): string {
@@ -389,6 +395,26 @@ const odtFirst = (pg: PageSetup, kind: 'header' | 'footer'): string =>
   pg.diffFirst ? `<style:${kind}-first><text:p text:style-name="HFCenter">${esc(kind === 'header' ? pg.headerFirst : pg.footerFirst)}</text:p></style:${kind}-first>` : '';
 
 const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
+  // ODF reserves the header and footer inside the text area, unlike PageSetup.
+  function band(kind: 'header' | 'footer', margin: number) {
+    const ordinary = odtHf(pg, kind);
+    const even = pg.diffEven ? odtHf(pg, kind, true) : '';
+    const first = pg.diffFirst && (kind === 'header' ? pg.headerFirst : pg.footerFirst);
+    const enabled = ordinary || even || first || (kind === 'header' && pg.watermark);
+    if (!enabled) return { margin, height: 0, xml: '' };
+    const height = Math.min(1, Math.max(0, margin / 2));
+    const wrap = (tag: string, value: string) => {
+      const xml = value || `<style:${tag}><text:p text:style-name="HFCenter"/></style:${tag}>`;
+      return kind === 'header' ? withWatermark(xml, pg, tag) : xml;
+    };
+    return {
+      margin: Number((margin - height).toFixed(6)), height,
+      xml: wrap(kind, ordinary) +
+        (pg.diffEven ? wrap(kind + '-left', even) : '') +
+        (pg.diffFirst ? wrap(kind + '-first', odtFirst(pg, kind)) : ''),
+    };
+  }
+  const header = band('header', pg.mt), footer = band('footer', pg.mb);
   const head = (n: number, size: number) =>
     `<style:style style:name="Heading_20_${n}" style:display-name="Heading ${n}" style:family="paragraph" style:parent-style-name="Heading" style:next-style-name="Standard" style:default-outline-level="${n}" style:class="text">` +
     (n === 1 ? '<style:paragraph-properties fo:margin-top="0.635cm"/>' : '') +
@@ -412,9 +438,9 @@ const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
     named.join('') + `</office:styles>` +
     `<office:automatic-styles>` +
     (pg.watermark ? `<style:style style:name="obpWM" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="solid" draw:fill-color="#c0c0c0" draw:opacity="50%" draw:auto-grow-height="false" draw:auto-grow-width="false" fo:min-width="16cm" fo:min-height="4cm" style:wrap="run-through" style:run-through="background" style:number-wrapped-paragraphs="no-limit" style:vertical-pos="middle" style:vertical-rel="page-content" style:horizontal-pos="center" style:horizontal-rel="page-content"/></style:style>` : '') +
-    `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="${pageW(pg)}cm" fo:page-height="${pageH(pg)}cm" style:print-orientation="${pg.landscape ? 'landscape' : 'portrait'}" fo:margin-top="${pg.mt}cm" fo:margin-bottom="${pg.mb}cm" fo:margin-left="${pg.ml}cm" fo:margin-right="${pg.mr}cm">${pg.cols > 1 ? `<style:columns fo:column-count="${pg.cols}" fo:column-gap="${pg.colGap}cm"/>` : ''}</style:page-layout-properties>` +
-    `<style:header-style><style:header-footer-properties fo:min-height="0cm" fo:margin-bottom="0.3cm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="0cm" fo:margin-top="0.3cm"/></style:footer-style></style:page-layout></office:automatic-styles>` +
-    `<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1">${withWatermark(odtHf(pg, 'header'), pg, 'header')}${pg.diffEven ? withWatermark(odtHf(pg, 'header', true) || '<style:header-left><text:p text:style-name="HFCenter"/></style:header-left>', pg, 'header-left') : ''}${pg.diffFirst ? withWatermark(odtFirst(pg, 'header'), pg, 'header-first') : ''}${odtHf(pg, 'footer')}${pg.diffEven ? odtHf(pg, 'footer', true) || '<style:footer-left><text:p text:style-name="HFCenter"/></style:footer-left>' : ''}${odtFirst(pg, 'footer')}</style:master-page></office:master-styles>` +
+    `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="${pageW(pg)}cm" fo:page-height="${pageH(pg)}cm" style:print-orientation="${pg.landscape ? 'landscape' : 'portrait'}" fo:margin-top="${header.margin}cm" fo:margin-bottom="${footer.margin}cm" fo:margin-left="${pg.ml}cm" fo:margin-right="${pg.mr}cm">${pg.cols > 1 ? `<style:columns fo:column-count="${pg.cols}" fo:column-gap="${pg.colGap}cm"/>` : ''}</style:page-layout-properties>` +
+    `<style:header-style><style:header-footer-properties fo:min-height="${header.height}cm" fo:margin-bottom="${Math.min(0.3, header.height / 3)}cm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="${footer.height}cm" fo:margin-top="${Math.min(0.3, footer.height / 3)}cm"/></style:footer-style></style:page-layout></office:automatic-styles>` +
+    `<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1">${header.xml}${footer.xml}</style:master-page></office:master-styles>` +
     `</office:document-styles>`
   );
 };
@@ -464,6 +490,8 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
     `<text:list-style style:name="L2">${listLevels('number')}</text:list-style>` +
     `<text:list-style style:name="L3">${listLevels('number', 'legal')}</text:list-style>` +
     `<text:list-style style:name="L4">${listLevels('number', 'outline')}</text:list-style>` +
+    Array.from(ctx.listFormats, type => '<text:list-style style:name="List' + type.charCodeAt(0) + '">' +
+      listLevels('number',undefined,type) + '</text:list-style>').join('') +
     `${colsStyle}${[...ctx.secStyles].join('')}</office:automatic-styles>` +
     `<office:body><office:text>${ctx.regions.length ? `<text:tracked-changes text:track-changes="false">${ctx.regions.join('')}</text:tracked-changes>` : ''}${ctx.sequences.size ? `<text:sequence-decls>${[...ctx.sequences].map((s) => `<text:sequence-decl text:display-outline-level="0" text:name="${esc(s)}"/>`).join('')}</text:sequence-decls>` : ''}${bodyXml}</office:text></office:body></office:document-content>`;
 
