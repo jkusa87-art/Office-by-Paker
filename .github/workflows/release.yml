@@ -301,7 +301,7 @@ jobs:
           for f in Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe"; do test -s "$f"; done
           sha256sum Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" > SHA256SUMS.txt
           [[ "$(gh release view --json tagName --jq .tagName)" == "$PREVIOUS" ]]
-          gh release create "$TAG" --target "${{ github.sha }}" --draft --title "Office by Paker ${TAG#v}" --notes "Dezinstalator usuwa skróty programu z pulpitu i menu Start, a obce zostawia. Linki i dolny pasek prowadzą na pakersoft.com. / The uninstaller removes the program’s shortcuts from the desktop and Start menu and leaves others alone. Links and the bottom bar point to pakersoft.com." Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" SHA256SUMS.txt
+          gh release create "$TAG" --target "${{ github.sha }}" --draft --title "Office by Paker ${TAG#v}" --notes "Strona startowa mieści się w oknie na komputerze i telefonie. Ustawienia i dolny pasek według wspólnego standardu. Instalator podaje wydawcę pakersoft.com i właściwą licencję. / The start page fits the window on computers and phones. Settings and the bottom bar follow the common standard. The installer shows pakersoft.com as the publisher and the correct licence." Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" SHA256SUMS.txt
           gh release download "$TAG" --dir ../verified
           for f in Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" SHA256SUMS.txt; do cmp "$f" "../verified/$f"; done
           (cd ../verified && sha256sum --check SHA256SUMS.txt)
