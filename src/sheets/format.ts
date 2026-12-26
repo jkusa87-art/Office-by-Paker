@@ -38,9 +38,9 @@ const weekdays = 'niedziela poniedziałek wtorek środa czwartek piątek sobota'
 const shortWeekdays = 'niedz. pon. wt. śr. czw. pt. sob.'.split(' ');
 
 function fmtDate(v: number, code: string): string {
-  const elapsed = /\[(?:hh?|mm?|ss?)\]/i.test(code.replace(/"[^"]*"/g, ''));
+  const tokens = code.replace(/"[^"]*"|\\./g, ' ');
+  const elapsed = /\[(?:hh?|mm?|ss?)\]/i.test(tokens);
   if (elapsed && v < 0) return '-' + fmtDate(-v, code);
-  const tokens = code.replace(/"[^"]*"/g, ' ');
   const fraction = /(?:ss?|\[ss?\])[.,](0{1,3})(?!0)/i.exec(tokens);
   if (fraction) {
     const units = 86400 * 10 ** fraction[1].length;
@@ -50,9 +50,10 @@ function fmtDate(v: number, code: string): string {
   const d = serialToDate(v);
   if (!Number.isFinite(d.getTime())) return '#LICZBA!';
   const Y = d.getUTCFullYear(), M = d.getUTCMonth() + 1, D = d.getUTCDate(), h = d.getUTCHours(), mi = d.getUTCMinutes(), s = d.getUTCSeconds();
-  const hasDay = /(?:^|[^d])d{1,2}(?!d)/i.test(code.replace(/"[^"]*"/g, " "));
-  return code.replace(/"([^"]*)"|\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh|h|ss?(?:[.,]0{1,3})?/gi, (tok: string, lit: string | undefined, off: number, whole: string) => {
+  const hasDay = /(?:^|[^d])d{1,2}(?!d)/i.test(tokens);
+  return code.replace(/"([^"]*)"|\\(.)|\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh|h|ss?(?:[.,]0{1,3})?/gi, (tok: string, lit: string | undefined, escaped: string | undefined, off: number, whole: string) => {
     if (lit !== undefined) return lit;
+    if (escaped !== undefined) return escaped;
     const t = tok.toLowerCase();
     const duration = /^\[(hh?|mm?|ss?)\](?:[.,](0{1,3}))?$/.exec(t);
     if (duration) {
@@ -101,6 +102,16 @@ export function formatValue(v: Val, code?: string): string {
   if (typeof v === 'boolean') return v ? 'PRAWDA' : 'FAŁSZ';
   if (typeof v === 'string') return v;
   if (!Number.isFinite(v)) return '#LICZBA!';
+  // Common Excel scientific pattern: one leading digit, required decimal
+  // places and a padded exponent. More complex engineering formats remain general.
+  const sci = code && /^0(?:\.(0{1,15}))?E([+-])(0{1,8})$/i.exec(code);
+  if (sci) {
+    const [mantissa, rawExponent] = v.toExponential(sci[1]?.length ?? 0).split('e');
+    const exponent = Number(rawExponent);
+    return mantissa.replace('.', ',') + 'E' +
+      (exponent < 0 ? '-' : sci[2] === '+' ? '+' : '') +
+      String(Math.abs(exponent)).padStart(sci[3].length, '0');
+  }
   const f = parseFmt(code);
   if (f.kind === 'general') return general(v);
   if (f.kind === 'date') return fmtDate(v, f.date);
