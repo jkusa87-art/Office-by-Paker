@@ -28,6 +28,7 @@ jobs:
           [[ "$GITHUB_REF_NAME" == release-approved-v0.65.38 ]]
           [[ "$T" == "v$(node -p "require('./package.json').version")" ]]
           [[ "$T" == "v$(node -p "require('./desktop/package.json').version")" ]]
+          node -e 'for (const dir of [".","./desktop"]) { const p=require(dir+"/package.json"), l=require(dir+"/package-lock.json"); if (p.version!==l.version || p.version!==l.packages[""].version) process.exit(1); }'
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
           test -s release-notes/v0.65.38.md
           [[ "$(grep -c '^- P01-[0-9][0-9][0-9]: ' release-notes/v0.65.38.md)" == 100 ]]
@@ -271,6 +272,22 @@ jobs:
           $ErrorActionPreference = 'Stop'
           gh release download ${{ needs.version.outputs.previous }} --pattern Office-Windows.exe --dir previous
           if ($LASTEXITCODE -ne 0) { throw 'Previous installer download failed' }
+          $oldSignature = Get-AuthenticodeSignature -FilePath 'previous/Office-Windows.exe'
+          $newSignature = Get-AuthenticodeSignature -FilePath 'candidate/Office-Windows.exe'
+          Write-Host "Authenticode: previous=$($oldSignature.Status), candidate=$($newSignature.Status)"
+          if ($oldSignature.Status -notin @('Valid','NotSigned') -or $newSignature.Status -notin @('Valid','NotSigned')) {
+            throw 'Invalid or untrusted Windows installer signature'
+          }
+          if ($oldSignature.Status -eq 'Valid' -and ($newSignature.Status -ne 'Valid' -or $oldSignature.SignerCertificate.Thumbprint -ne $newSignature.SignerCertificate.Thumbprint)) {
+            throw 'Windows signing continuity requires review'
+          }
+          if ($newSignature.Status -eq 'NotSigned') {
+            Write-Host 'NOTICE: Windows installer remains unsigned, like the previous stable installer; no Authenticode certificate is claimed.'
+          }
+          $versioned = 'candidate/Office-Setup-' + ('${{ needs.version.outputs.tag }}'.Substring(1)) + '.exe'
+          if ((Get-FileHash 'candidate/Office-Windows.exe').Hash -ne (Get-FileHash $versioned).Hash) {
+            throw 'Versioned and unversioned installer differ'
+          }
           $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PakerOffice'
           function Install-Office([string]$path, [string]$expected) {
             $p = Start-Process -FilePath (Resolve-Path $path) -ArgumentList '/S' -Wait -PassThru
@@ -309,5 +326,7 @@ jobs:
           gh release download "$TAG" --dir ../verified
           for f in Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" SHA256SUMS.txt; do cmp "$f" "../verified/$f"; done
           (cd ../verified && sha256sum --check SHA256SUMS.txt)
+          [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" == true ]]
+          [[ "$(gh release view "$TAG" --json body --jq .body)" == "$(cat ../source/release-notes/v0.65.38.md)" ]]
           gh release edit "$TAG" --draft=false --latest
           gh release view "$TAG" --json isDraft,tagName,url
