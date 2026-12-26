@@ -12,8 +12,8 @@ const validRect=(m:Merge)=>[m.r1,m.r2,m.c1,m.c2].every(Number.isInteger) && m.r1
 function rangeError(wb:Workbook,si:number,rect:Merge):string|undefined {
   const sh=wb.sheets[si];
   if(!sh || sh.protect) return 'Arkusz jest chroniony.';
-  if(!validRect(rect)) return 'Nieprawidłowy zakres wypełnienia.';
-  if((rect.r2-rect.r1+1)*(rect.c2-rect.c1+1)>100000) return 'Wypełnij mniejszy zakres (do 100 000 komórek).';
+  if(!validRect(rect)) return 'Nieprawidłowy zakres operacji.';
+  if((rect.r2-rect.r1+1)*(rect.c2-rect.c1+1)>100000) return 'Wybierz mniejszy zakres (do 100 000 komórek).';
   if(sh.merges.some(m=>intersects(m,rect))) return 'Wybierz zakres bez scalonych komórek.';
   const spill=new Evaluator(wb).spillOf(si);
   for(let r=rect.r1;r<=rect.r2;r++) for(let c=rect.c1;c<=rect.c2;c++){
@@ -39,6 +39,14 @@ function validatedPlan(wb:Workbook,si:number,writes:Write[]):FillPlan {
     }
   }
   return {ok:true,writes};
+}
+
+/** Common preflight for an atomic cell-range write, including paste. */
+export function planCellWrites(wb:Workbook,si:number,rect:Merge,writes:Write[]):FillPlan {
+  const err=rangeError(wb,si,rect);if(err)return fail(err);
+  if(writes.some(w=>!Number.isInteger(w.r)||!Number.isInteger(w.c)||w.r<rect.r1||w.r>rect.r2||w.c<rect.c1||w.c>rect.c2))
+    return fail('Nieprawidłowa komórka docelowa.');
+  return validatedPlan(wb,si,writes);
 }
 
 const shifted=(source:Cell|undefined,dr:number,dc:number):Cell|undefined=>source?{
