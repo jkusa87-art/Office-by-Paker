@@ -318,7 +318,14 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       return formatValue(cell.v, elapsed ? clock : 'dd.mm.yyyy' + (cell.v % 1 || /h/i.test(code) ? ' ' + clock : ''));
     }
     if (typeof cell.v === 'boolean') return cell.v ? 'TRUE' : 'FALSE';
-    if (typeof cell.v === 'number' && cell.s?.fmt?.includes('%')) return String(parseFloat((cell.v * 100).toPrecision(12))).replace('.', ',') + '%';
+    if (typeof cell.v === 'number' && parseFmt(cell.s?.fmt).pct) {
+      const percent = cell.v * 100;
+      if (Number.isFinite(percent)) {
+        const text = String(Number(percent.toPrecision(15)));
+        if (!/e/i.test(text) && Number(text + 'e-2') === cell.v) return text.replace('.', ',') + '%';
+      }
+      // Use the underlying number if percent notation cannot round-trip exactly.
+    }
     return cell.v === undefined ? '' : String(cell.v).replace(/(\d)\.(\d)/, (m, a, b) => (typeof cell.v === 'number' ? `${a},${b}` : m));
   };
 
@@ -462,6 +469,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
 
   editor.addEventListener('input', () => { persistSoon(); fx.value = editor.value; });
   editor.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
     if (e.key === 'Enter') { e.preventDefault(); commitEdit(e.shiftKey ? 'up' : 'down'); }
     else if (e.key === 'Tab') { e.preventDefault(); commitEdit(e.shiftKey ? 'left' : 'right'); }
     else if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
@@ -471,6 +479,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   fx.addEventListener('focus', () => { if (!editing) editing = { r: sel.ar, c: sel.ac, orig: rawOf(sel.ar, sel.ac) }; editor.value = fx.value; });
   fx.addEventListener('input', () => { persistSoon(); editor.value = fx.value; });
   fx.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') { e.preventDefault(); editor.value = fx.value; commitEdit('down'); }
     else if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
   });
@@ -575,20 +584,32 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
 
   function insertImage() {
     if (sheet().protect) { toast(root, 'Arkusz jest chroniony.'); return; }
+    const owner = sheet(), {ar, ac} = sel, before = state();
+    const current = () => !leftWorkbook && root.isConnected && sheet() === owner && !owner.protect &&
+      sel.ar === ar && sel.ac === ac && state() === before;
+    const failed = () => { if (current()) toast(root,'Nie udało się odczytać obrazu.'); };
     const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
     inp.onchange = () => {
-      const f = inp.files?.[0]; if (!f) return;
+      const f = inp.files?.[0]; if (!f || !current()) return;
       const rd = new FileReader();
+      rd.onerror = failed;
       rd.onload = () => {
-        const src = String(rd.result), img = new Image();
+        if (!current() || typeof rd.result !== 'string') return;
+        const src = rd.result, img = new Image();
+        img.onerror = failed;
         img.onload = () => {
-          let w = img.naturalWidth || 200, h = img.naturalHeight || 100; if (w > 400) { h = Math.round(h * 400 / w); w = 400; }
-          change(() => { (sheet().images ??= []).push({ src, r: sel.ar, c: sel.ac, dx: 0, dy: 0, w, h }); });
-          imgSig = ''; renderImages(); selImg = sheet().images![sheet().images!.length - 1]; placeImgSel();
+          if (!current()) return;
+          const {naturalWidth, naturalHeight} = img;
+          if (!Number.isFinite(naturalWidth) || !Number.isFinite(naturalHeight) || naturalWidth <= 0 || naturalHeight <= 0) { failed(); return; }
+          const k = Math.min(1,400/naturalWidth,400/naturalHeight);
+          const w = Math.max(1,Math.round(naturalWidth*k)), h = Math.max(1,Math.round(naturalHeight*k));
+          const picture = {src,r:ar,c:ac,dx:0,dy:0,w,h};
+          change(() => { (owner.images ??= []).push(picture); });
+          imgSig = ''; renderImages(); selImg = picture; placeImgSel();
         };
         img.src = src;
       };
-      rd.readAsDataURL(f);
+      try { rd.readAsDataURL(f); } catch { failed(); }
     };
     inp.click();
   }
@@ -627,15 +648,22 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     window.addEventListener('keydown',escape,true);
   }
   function autofitCol(c: number) {
-    const cv = document.createElement('canvas').getContext('2d')!; let best = 40;
-    const rows = dims().rows;
-    for (let r = 0; r < Math.min(rows, 5000); r++) {
-      const cell = getCell(sheet(), r, c); if (!cell) continue;
-      const st = cell.s; cv.font = `${st?.i ? 'italic ' : ''}${st?.b ? 'bold ' : ''}${Math.round((st?.size ?? 11) * 4 / 3)}px ${st?.font ?? 'Calibri'}, Arial, sans-serif`;
+    const cv = document.createElement('canvas').getContext('2d'); if (!cv) return;
+    let best = 40;
+    const sh = sheet(), occupied = new Set([...Object.keys(sh.cells), ...ev.spillOf(si).keys()]);
+    for (const k of occupied) {
+      const [r,col] = k.split(',').map(Number);
+      if (col !== c || r < 0 || r >= MAX_ROWS) continue;
+      const st = getCell(sh,r,c)?.s; cv.font = `${st?.i ? 'italic ' : ''}${st?.b ? 'bold ' : ''}${Math.round((st?.size ?? 11) * 4 / 3)}px ${st?.font ?? 'Calibri'}, Arial, sans-serif`;
       const txt = formatValue(ev.value(si, r, c), st?.fmt);
-      for (const ln of txt.split('\n')) best = Math.max(best, cv.measureText(ln).width + 14);
+      for (const ln of txt.split('\n')) {
+        const measured = cv.measureText(ln).width;
+        if (Number.isFinite(measured)) best = Math.max(best, measured + 14);
+      }
+      if (best >= 600) break;
     }
-    change(() => { sheet().colW[c] = Math.min(600, Math.round(best)); });
+    const width = Math.min(600, Math.round(best));
+    if (width !== sh.colW[c]) change(() => { sh.colW[c] = width; });
   }
   function startFillDrag(e: MouseEvent) {
     e.preventDefault(); e.stopPropagation(); wrap.focus();
@@ -725,6 +753,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     toast(root,`Zmieniono komórek: ${plan.writes.length}.`);
   }
   function highlightDuplicates() {
+    if (!selectionFits() || sheet().protect) { if (sheet().protect) toast(root,'Arkusz jest chroniony.'); return; }
     const { r1, r2, c1, c2 } = range(); const count = new Map<string, number>();
     forEachSel((r, c) => { const v = String(rawOf(r, c)).trim().toLowerCase(); if (v) count.set(v, (count.get(v) ?? 0) + 1); });
     let n = 0;
@@ -989,15 +1018,23 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const painterBtn = $('painter');
   const painterOff = () => { painter = undefined; painterSticky = false; painterBtn.classList.remove('on'); };
   painterBtn.addEventListener('click', () => { if (painter !== undefined) { painterOff(); return; } painter = { ...(getCell(sheet(), sel.ar, sel.ac)?.s ?? {}) }; painterBtn.classList.add('on'); toast(root, 'Zaznacz komórki, które mają dostać to formatowanie.'); wrap.focus(); });
-  painterBtn.addEventListener('dblclick', () => { painterSticky = true; });
-  document.addEventListener('mouseup', () => {
-    if (painter === undefined || !dragging) return;
-    const ps = painter;
+  painterBtn.addEventListener('dblclick', () => {
+    painter = { ...(getCell(sheet(), sel.ar, sel.ac)?.s ?? {}) };
+    painterSticky = true; painterBtn.classList.add('on');
+  });
+  const paintSelection = () => {
+    if (painter === undefined || !dragging || leftWorkbook || !root.isConnected) return;
+    const ps = painter, owner = sheet(), original = {...sel};
     setTimeout(() => {
+      if (leftWorkbook || !root.isConnected || sheet() !== owner || painter !== ps ||
+          sel.ar !== original.ar || sel.ac !== original.ac || sel.fr !== original.fr || sel.fc !== original.fc) return;
       if (!painterSticky) painterOff();
+      if (!selectionFits()) return;
       change(() => forEachSel((r, c) => { const cell = getCell(sheet(), r, c) ?? {}; setCell(sheet(), r, c, { ...cell, s: Object.keys(ps ?? {}).length ? { ...ps } : undefined }); }));
     }, 0);
-  });
+  };
+  document.addEventListener('mouseup', paintSelection);
+  window.addEventListener('paker:leave',()=>document.removeEventListener('mouseup',paintSelection),{once:true});
   const stopDrag = () => { dragging = false; };
   document.addEventListener('mouseup', stopDrag);
   gridEl.addEventListener('dblclick', (e) => {
@@ -1020,11 +1057,16 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   }, {once:true});
 
   // ---------- klawiatura
+  function selectionFits() {
+    const {r1,r2,c1,c2} = range();
+    return pasteSize(r2-r1+1,c2-c1+1,r1,c1);
+  }
   function forEachSel(fn: (r: number, c: number) => void) {
     const { r1, r2, c1, c2 } = range();
-    for (let r = r1; r <= Math.min(r2, r1 + 20000); r++) for (let c = c1; c <= c2; c++) fn(r, c);
+    for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) fn(r, c);
   }
   function styleSel(patch: (s: Style) => void) {
+    if (!selectionFits()) return;
     change(() => forEachSel((r, c) => {
       const cell = getCell(sheet(), r, c) ?? {};
       const s: Style = { ...cell.s };
@@ -1036,7 +1078,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const toggle = (k: 'b' | 'i' | 'u') => { const on = !getCell(sheet(), sel.ar, sel.ac)?.s?.[k]; styleSel((s) => { s[k] = on; }); };
 
   wrap.addEventListener('keydown', (e) => {
-    if (editing) return;
+    if (editing || e.isComposing || e.keyCode === 229) return;
     const mod = e.ctrlKey || e.metaKey;
     const move = (dr: number, dc: number) => {
       e.preventDefault();
@@ -1275,7 +1317,14 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
 
   // ---------- formatowanie komórek (okno)
   const FONT_LIST = ['Calibri', 'Arial', 'Cambria', 'Courier New', 'Georgia', 'Tahoma', 'Times New Roman', 'Verdana'];
+  function selectionOwner() {
+    const owner = sheet(), before = {...sel};
+    return () => !leftWorkbook && root.isConnected && sheet() === owner &&
+      sel.ar === before.ar && sel.ac === before.ac && sel.fr === before.fr && sel.fc === before.fc;
+  }
   function formatDialog() {
+    if (!selectionFits()) return;
+    const current = selectionOwner();
     const cur = getCell(sheet(), sel.ar, sel.ac)?.s ?? {};
     const bg = document.createElement('div'); bg.className = 'modal-bg';
     bg.innerHTML = `<form class="modal wide cell-format"><h3>Formatuj komórki</h3>
@@ -1296,6 +1345,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     bg.addEventListener('mousedown', (e) => { if (e.target === bg) close(); });
     bg.querySelector('form')!.addEventListener('submit', (e) => {
       e.preventDefault();
+      if (!current() || !selectionFits()) { close(); return; }
       const font = g<HTMLSelectElement>('fc-font').value, size = parseFloat(g<HTMLInputElement>('fc-size').value), bd = borderMode();
       const va = g<HTMLSelectElement>('fc-va').value as Style['va'] | '', wr = g<HTMLSelectElement>('fc-wrap').value, bgc = g<HTMLSelectElement>('fc-bgc').value;
       const bw = g<HTMLSelectElement>('fc-bw').value, bc = g<HTMLSelectElement>('fc-bc').value;
@@ -1335,13 +1385,14 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     ['Biały → niebieski', ['#ffffff', '#5a8ac6']], ['Usuń skale z zaznaczenia', null],
   ];
   async function sparkDialog() {
-    const g = range();
+    if (!selectionFits()) return;
+    const g = range(), current = selectionOwner();
     const r = await dialog(root, 'Minigrafy', [
       { label: `Zakres docelowy ${rangeLabel(g)} — zakres danych (np. A1:F5)`, value: '' },
       { label: 'Rodzaj', value: 'Liniowy', options: ['Liniowy', 'Słupkowy', 'Usuń minigrafy'] },
       { label: 'Kolor', value: '#2b6cb0', type: 'color' },
     ]);
-    if (!r) return;
+    if (!r || !current()) return;
     const inG = (x: Sparkline) => x.r1 >= g.r1 && x.r1 <= g.r2 && x.c1 >= g.c1 && x.c1 <= g.c2;
     if (r[1] === 'Usuń minigrafy') { change(() => { const sh = sheet(); sh.spark = (sh.spark ?? []).filter((x) => !inG(x)); if (!sh.spark.length) delete sh.spark; }); return; }
     const m = /^\s*\$?([A-Za-z]+)\$?(\d+)\s*(?::\s*\$?([A-Za-z]+)\$?(\d+))?\s*$/.exec(r[0]);
@@ -1349,6 +1400,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if (!a || !b) { toast(root, 'Podaj zakres danych, np. A1:F5.'); return; }
     const src = { r1: Math.min(a.r, b.r), c1: Math.min(a.c, b.c), r2: Math.max(a.r, b.r), c2: Math.max(a.c, b.c) };
     const nr = g.r2 - g.r1 + 1, nc = g.c2 - g.c1 + 1, sr = src.r2 - src.r1 + 1, sc = src.c2 - src.c1 + 1;
+    if (!pasteSize(sr,sc,src.r1,src.c1)) return;
     const out: Sparkline[] = [];
     const type = r[1] === 'Słupkowy' ? 'column' : 'line';
     for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) {
@@ -1365,9 +1417,10 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     change(() => { const sh = sheet(); sh.spark = [...(sh.spark ?? []).filter((x) => !inG(x)), ...out]; });
   }
   async function scaleDialog() {
-    const g = range();
+    if (!selectionFits()) return;
+    const g = range(), current = selectionOwner();
     const r = await dialog(root, 'Skala kolorów', [{ label: `Zakres ${rangeLabel(g)} — wybierz skalę`, value: SCALES[2][0], options: SCALES.map((x) => x[0]) }]);
-    if (!r) return;
+    if (!r || !current()) return;
     const pick = SCALES.find((x) => x[0] === r[0]); if (!pick) return;
     change(() => {
       const sh = sheet();
