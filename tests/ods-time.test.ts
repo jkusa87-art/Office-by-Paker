@@ -3,6 +3,7 @@ import { newWorkbook } from '../src/sheets/model';
 import { exportOds, importOds } from '../src/sheets/ods';
 import { formatValue, dateToSerial } from '../src/sheets/format';
 import JSZip from 'jszip';
+import { exportXlsx, importXlsx } from '../src/sheets/xlsx';
 
 it('zapisuje daty, czas i sumy godzin jako natywne wartości ODS', async () => {
   const wb = newWorkbook();
@@ -72,4 +73,33 @@ it('preserves 12-hour clocks, short time components and fractional seconds in Ca
     expect(formatValue(cell.v!,cell.s?.fmt)).toBe(expected);
     expect(cell.v).toBeCloseTo(v,9);
   });
+});
+
+it('preserves elapsed minutes and seconds without wrapping at an hour or minute', async () => {
+  const values = [
+    [1.25, '[m]:ss', '1800:00'],
+    [0.125, '[mm]:ss', '180:00'],
+    [-90 / 86400, '[m]:ss', '-1:30'],
+    [90 / 86400, '[s]', '90'],
+    [1 / 86400, '[ss]', '01'],
+    [90.125 / 86400, '[s].000', '90,125'],
+    [59.999 / 86400, '[s].00', '60,00'],
+    [1.25, '[m]', '1800'],
+  ] as const;
+  const wb = newWorkbook();
+  values.forEach(([v, fmt, expected], i) => {
+    expect(formatValue(v, fmt)).toBe(expected);
+    wb.sheets[0].cells[i + ',0'] = { v, s: { fmt } };
+  });
+  const ods = await exportOds(wb);
+  const xml = await (await JSZip.loadAsync(ods)).file('content.xml')!.async('string');
+  expect(xml).toContain('number:truncate-on-overflow="false"><number:minutes');
+  expect(xml).toContain('number:truncate-on-overflow="false"><number:seconds');
+  for (const back of [await importOds(ods), await importXlsx(await exportXlsx(wb))]) {
+    values.forEach(([v, , expected], i) => {
+      const cell = back.sheets[0].cells[i + ',0'];
+      expect(cell.v).toBeCloseTo(v, 9);
+      expect(formatValue(cell.v!, cell.s?.fmt)).toBe(expected);
+    });
+  }
 });
