@@ -15,7 +15,7 @@ function setup(){
   mountImageResize(ed,()=>400);ed.commands.setNodeSelection(1);
   const handle=document.querySelector<HTMLElement>('.imgh[data-d="se"]')!;
   const fire=(target:EventTarget,type:string,x=100,id=1)=>target.dispatchEvent(Object.assign(new MouseEvent(type,{bubbles:true,cancelable:true,button:0,clientX:x}),{pointerId:id}));
-  const attrs=()=>ed.getJSON().content![0].content!.map(n=>({width:n.attrs!.width,height:n.attrs!.height}));
+  const attrs=()=>{const out:{width:unknown;height:unknown}[]=[];ed.state.doc.firstChild!.forEach(n=>out.push({width:n.attrs.width,height:n.attrs.height}));return out;};
   return {ed,handle,fire,attrs};
 }
 it('click without resizing keeps explicit width and height',()=>{
