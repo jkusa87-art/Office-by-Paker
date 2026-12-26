@@ -100,7 +100,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
           const st = tk('c', head ? el.fill ?? '#2b6cb0' : '#ffffff', head ? '#ffffff' : '#222222', head);
           return `<table:table-row table:style-name="${rowSt}">` + row.map((t) => `<table:table-cell table:style-name="${st}" office:value-type="string">${paragraphs(t)}</table:table-cell>`).join('') + '</table:table-row>';
         }).join('');
-        return `<draw:frame ${pos}><table:table table:name="Tabela${z}" table:use-first-row-styles="${!!el.hdr}">${colSt.map((c) => `<table:table-column table:style-name="${c}"/>`).join('')}${body}</table:table></draw:frame>`;
+        return `<draw:frame ${pos}><table:table table:name="Tabela${z}" table:use-first-row-styles="${!!el.hdr}">${colSt.map((c) => `<table:table-column table:style-name="${c}"/>`).join('')}${body}</table:table>${el.alt ? `<svg:desc>${esc(el.alt)}</svg:desc>` : ''}</draw:frame>`;
       }
       if (isLine(el.type)) {
         const ls = reg(gStyles, 'gr', 'ln' + el.type + el.line + el.lineW, (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="solid" svg:stroke-color="${hexc(el.line ?? '#333333')}" svg:stroke-width="${cm(el.lineW ?? 3)}"${el.type === 'arrow' ? ' draw:marker-end="Arrow" draw:marker-end-width="0.35cm" draw:marker-end-center="false"' : ''}/></style:style>`);
@@ -465,7 +465,8 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           };
           const rowH = totalHeight > 0 ? shares(heights,totalHeight,h) : undefined;
           const colW = widths.length === nc && sum > 0 ? shares(widths,sum,w) : Array(nc).fill(1 / nc);
-          if (cells.length) els.push({ id: newId(), type: 'table', ...pos, cells, colW, rowH, fs: firstRun?.size ?? fst?.run?.size ?? 18, hdr, fill: fst?.fillOn ? fst.fill : '#2b6cb0', line: fst?.stroke ?? '#999999', lineW: fst?.strokeW ?? 1 });
+          const alt = kids(node).find(c=>c.namespaceURI===NS.svg && c.localName==='desc')?.textContent?.trim() || kids(node).find(c=>c.namespaceURI===NS.svg && c.localName==='title')?.textContent?.trim() || undefined;
+          if (cells.length) els.push({ id: newId(), type: 'table', ...pos, cells, colW, rowH, alt, fs: firstRun?.size ?? fst?.run?.size ?? 18, hdr, fill: fst?.fillOn ? fst.fill : '#2b6cb0', line: fst?.stroke ?? '#999999', lineW: fst?.strokeW ?? 1 });
         }
         return;
       }

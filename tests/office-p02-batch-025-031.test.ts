@@ -31,10 +31,12 @@ it('P02-026 computes print color scales from sparse populated cells and spill re
  sh.cells={'0,0':{v:5},'99999,199':{v:15}};
  sh.printAreas=[{r1:0,c1:0,r2:0,c2:1}];
  sh.scales=[{r1:0,c1:0,r2:99999,c2:199,colors:['#ffffff','#000000']}];
+ let accesses=0;
+ sh.cells=new Proxy(sh.cells,{get(target,key,receiver){accesses++;return Reflect.get(target,key,receiver);}});
  const read=vi.fn((r:number,c:number)=>sh.cells[r+','+c]?.v??null);
  const html=printTable(sh,read,new Map([['0,1',15]]));
  expect(html).toContain('background:#ffffff');expect(html).toContain('background:#000000');
- expect(read.mock.calls.length).toBeLessThan(10);
+ expect(read.mock.calls.length).toBeLessThan(10);expect(accesses).toBeLessThan(50);
 });
 it('P02-027 keeps merged content and style when its anchor row or column is hidden, but not outside print range',()=>{
  const sh=newSheet('Merge');

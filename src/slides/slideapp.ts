@@ -114,6 +114,7 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
 export function tableDom(el: El, editable: boolean): HTMLElement {
   const t = document.createElement('table');
   t.className = 'sl-table' + (editable ? ' editing' : '');
+  if (el.alt?.trim()) t.setAttribute('aria-label',el.alt);
   const cells = el.cells ?? [];
   const cw = tableShares(el.colW, cells[0]?.length ?? 0);
   const rh = tableShares(el.rowH, cells.length);
@@ -144,8 +145,19 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
 export function parseChartData(text: string): { cats: string[]; series: { name: string; vals: number[] }[] } {
   const rows = parseCsv(text).filter(r => r.some(x => x.trim())).map(r => r.map(x => x.trim()));
   const head = rows.shift() ?? [];
-  const n = Math.max(1, ...rows.map((r) => r.length - 1), head.length - 1);
-  const series = Array.from({ length: n }, (_, i) => ({ name: head[i + 1] || `Seria ${i + 1}`, vals: rows.map((r) => { const v = parseFloat((r[i + 1] ?? '').replace(',', '.')); return Number.isFinite(v) ? v : 0; }) }));
+  const n = rows.reduce((max,row)=>Math.max(max,row.length-1),Math.max(1,head.length-1));
+  if (n>256 || n*rows.length>100000) throw new Error('Zbyt wiele danych wykresu.');
+  const series = Array.from({ length: n }, (_, i) => ({
+    name: head[i+1] || 'Seria ' + (i+1),
+    vals: rows.map((r,index)=>{
+      const raw=r[i+1] ?? '';
+      if (!raw) return 0;
+      const v=Number(raw.replace(',','.'));
+      if (!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?$/.test(raw) || !Number.isFinite(v))
+        throw new Error('Niepoprawna liczba w wierszu '+(index+2)+', kolumnie '+(i+2)+'.');
+      return v;
+    })
+  }));
   return { cats: rows.map((r) => r[0] ?? ''), series };
 }
 export const chartToText = (c: NonNullable<El['ch']>) => {
@@ -518,11 +530,21 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     $('tb-header').setAttribute('aria-pressed', String(e?.type === 'table' && !!e.hdr));
     $('tb-header').classList.toggle('active', e?.type === 'table' && !!e.hdr);
     const r = e?.paras?.[0]?.runs[0];
+    const size = $<HTMLSelectElement>('size');
+    size.querySelector('[data-imported-size]')?.remove();
+    if (e?.type==='table') {
+      const fs=String(e.fs ?? 18);
+      if (!Array.from(size.options).some(option=>option.value===fs)) {
+        const option=document.createElement('option');
+        option.value=fs;option.textContent=fs;option.dataset.importedSize='1';size.append(option);
+      }
+      size.value=fs;
+    }
     const on = (id: string, v: boolean) => $(id).classList.toggle('active', v);
     on('bold', !!r?.b); on('italic', !!r?.i); on('underline', !!r?.u);
     on('al-left', !e?.paras?.[0]?.align || e.paras[0].align === 'left'); on('al-center', e?.paras?.[0]?.align === 'center'); on('al-right', e?.paras?.[0]?.align === 'right');
     on('bullet', !!e?.paras?.[0]?.bullet);
-    if (r) { $<HTMLSelectElement>('size').value = String(r.size ?? 18); $<HTMLSelectElement>('font').value = r.font ?? DEF_FONT; if (r.color) $<HTMLInputElement>('color').value = r.color; }
+    if (r && e?.type!=='table') { $<HTMLSelectElement>('size').value = String(r.size ?? 18); $<HTMLSelectElement>('font').value = r.font ?? DEF_FONT; if (r.color) $<HTMLInputElement>('color').value = r.color; }
     $<HTMLInputElement>('bg').value = slideBg(deck, slide());
     if (e?.fill) $<HTMLInputElement>('fill').value = e.fill;
   }
@@ -581,7 +603,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (editing) { document.execCommand('styleWithCSS', false, 'true'); document.execCommand('foreColor', false, v); } else styleAll((r) => { r.color = v; });
   });
   $<HTMLSelectElement>('size').addEventListener('change', (ev) => {
-    const v = parseInt((ev.target as HTMLSelectElement).value, 10);
+    const v = Number((ev.target as HTMLSelectElement).value);
+    if (!Number.isFinite(v) || v<=0) return;
+    const table=selEl();
+    if (table?.type==='table') { act(()=>{table.fs=v;});return; }
     if (editing) { const d = stage.querySelector<HTMLElement>('.editing')!; d.querySelectorAll<HTMLElement>('span').forEach((s) => { s.style.fontSize = v + 'px'; }); return; }
     styleAll((r) => { r.size = v; });
   });
@@ -646,21 +671,22 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   }
   const CH_TYPES: [string, NonNullable<El['ch']>['type']][] = [['Kolumnowy', 'column'], ['Liniowy', 'line'], ['Kołowy', 'pie'], ['Słupkowy (poziomy)', 'bar'], ['Warstwowy', 'area'], ['Punktowy (XY)', 'scatter']];
   async function editChart(el?: El) {
-    const source = slide();
+    const source = slide(), original=el?.ch, before=JSON.stringify(original);
+    const current=()=>!disposed && root.isConnected && source===slide() && (!el || (source.els.includes(el) && el.ch===original && JSON.stringify(el.ch)===before));
     const cur = el?.ch ?? { type: 'column' as const, title: 'Wykres', cats: ['Q1', 'Q2', 'Q3', 'Q4'], series: [{ name: 'Sprzedaż', vals: [12, 19, 8, 15] }, { name: 'Koszty', vals: [7, 11, 6, 9] }] };
     const r = await dialog(root, 'Wykres', [
       { label: 'Typ', value: CH_TYPES.find((t) => t[1] === cur.type)![0], options: CH_TYPES.map((t) => t[0]) },
       { label: 'Tytuł', value: cur.title },
       { label: 'Dane (1. wiersz: nagłówki; potem: etykieta; wartość; …)', value: chartToText(cur), type: 'textarea' },
     ]);
-    if (!r || disposed || source !== slide() || (el && !source.els.includes(el))) return;
+    if (!r || !current()) return;
     let data: ReturnType<typeof parseChartData>;
     try { data = parseChartData(r[2]); }
     catch (error) { toast(root, 'Niepoprawne dane wykresu: ' + (error as Error).message); return; }
     const ch = { type: CH_TYPES.find((t) => t[0] === r[0])![1], title: r[1], ...data };
     const target: El = el ?? { id: newId(), type: 'chart', x: Math.round((deck.w - 640) / 2), y: 120, w: 640, h: 360, ch };
     const png = await rasterizeChart({ ...target, ch });
-    if (disposed || source !== slide() || (el && !source.els.includes(el))) return;
+    if (!current()) return;
     act(() => {
       target.ch = ch;
       if (png) { target.img = 'm' + newId(); deck.media[target.img] = png; }
@@ -1291,7 +1317,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       ['Animacja: brak', () => act(() => { for (const x of selEls()) delete x.anim; })], ['Animacja: pojawienie się', () => act(() => { for (const x of selEls()) x.anim = 'appear'; })],
       ['Animacja: zanik', () => act(() => { for (const x of selEls()) x.anim = 'fade'; })], ['Animacja: wycieranie', () => act(() => { for (const x of selEls()) x.anim = 'wipe'; })], '-',
     );
-    if (e.type === 'image' || e.type === 'chart') items.push(['Tekst alternatywny…', async () => { const owner=slide(), old=e.alt; if (!owner.els.includes(e)) return; const r = await dialog(root, 'Tekst alternatywny', [{ label: 'Opis dla czytników ekranu', value: old ?? '' }]); if (r && !disposed && root.isConnected && slide()===owner && owner.els.includes(e) && e.alt===old) act(() => { e.alt = r[0].trim() || undefined; }); }]);
+    if (e.type === 'image' || e.type === 'chart' || e.type === 'table') items.push(['Tekst alternatywny…', async () => { const owner=slide(), old=e.alt; if (!owner.els.includes(e)) return; const r = await dialog(root, 'Tekst alternatywny', [{ label: 'Opis dla czytników ekranu', value: old ?? '' }]); if (r && !disposed && root.isConnected && slide()===owner && owner.els.includes(e) && e.alt===old) act(() => { e.alt = r[0].trim() || undefined; }); }]);
     if (e.type === 'table') items.push(['Dodaj wiersz', () => $('tb-rowp').click()], ['Usuń wiersz', () => $('tb-rowm').click()], ['Dodaj kolumnę', () => $('tb-colp').click()], ['Usuń kolumnę', () => $('tb-colm').click()], ['Rozłóż równomiernie kolumny', () => $('tb-even-cols').click()], ['Rozłóż równomiernie wiersze', () => $('tb-even-rows').click()], [e.hdr ? 'Wyłącz nagłówek tabeli' : 'Włącz nagłówek tabeli', () => $('tb-header').click()], '-');
     items.push(['Usuń', delEl]);
     showCtxMenu(ev.clientX, ev.clientY, items);
