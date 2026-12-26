@@ -8,7 +8,7 @@ afterEach(()=>{
   document.body.replaceChildren(); localStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 const image='data:image/png;base64,AAAA';
-async function setup(count=2){
+async function setup(count=2, second=false){
   vi.stubGlobal('matchMedia',()=>({matches:false,addEventListener(){},removeEventListener(){}}));
   const root=document.body.appendChild(document.createElement('main'));
   const d=newDeck();
@@ -16,6 +16,7 @@ async function setup(count=2){
     id:'s'+i,type:i?'rect':'image',x:10*i,y:50,w:100,h:50,
     img:i?undefined:'m1',grp:i<2?'group':undefined
   }));
+  if(second)d.slides.push({...d.slides[0],els:d.slides[0].els.map(e=>({...e,x:e.x+100}))});
   d.media.m1=image;
   localStorage.setItem('obp.slides.draft.v1',JSON.stringify({deck:d,cur:0}));
   await mountSlides(root,null);
@@ -208,4 +209,27 @@ it('does not insert an external object payload with an unrecognized reference',a
   clipboard('paste',data);
   expect(els()).toHaveLength(3);
   expect(els()[2].type).toBe('text');
+});
+
+it('does not duplicate or copy stale selected object IDs after switching slides',async()=>{
+  const {key,deck}=await setup(2,true);
+  key('a');
+  key('PageDown',false);
+  key('d');
+  expect(deck.slides[1].els.map(e=>e.x)).toEqual([100,110]);
+  const data=transfer();
+  clipboard('copy',data);
+  expect(data.getData('application/x-paker-slide-selection')).toBe('');
+  key('a');key('d');
+  expect(deck.slides[1].els.map(e=>e.x)).toEqual([100,110,120,130]);
+  expect(deck.slides[0].els.map(e=>e.x)).toEqual([0,10]);
+});
+it('clears selection on thumbnail navigation even when object IDs repeat',async()=>{
+  const {key,deck,root}=await setup(2,true);
+  key('a');
+  root.querySelector<HTMLElement>('.thumb[data-i="1"]')!.click();
+  key('d');
+  expect(deck.slides[1].els).toHaveLength(2);
+  key('PageUp',false);key('d');
+  expect(deck.slides[0].els).toHaveLength(2);
 });
