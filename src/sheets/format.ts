@@ -3,7 +3,7 @@ import { Err, Val, isErr } from './formula';
 
 export interface Fmt {
   kind: 'general' | 'num' | 'date';
-  dec: number; thousands: boolean; pct: boolean; prefix: string; suffix: string; date: string;
+  dec: number; minInt?: number; minDec?: number; thousands: boolean; pct: boolean; prefix: string; suffix: string; date: string;
 }
 
 export function parseFmt(code: string | undefined): Fmt {
@@ -22,7 +22,7 @@ export function parseFmt(code: string | undefined): Fmt {
   const lastNum = placeholders[placeholders.length - 1].index!;
   const strip = (s: string) => s.replace(/"([^"]*)"|\\(.)|\[[^\]]*\]|%/g, (_match, quoted: string | undefined, escaped: string | undefined) => quoted ?? escaped ?? '');
   return {
-    kind: 'num', dec: (m[3] ?? '').length, thousands: m[2].includes(','), pct: plain.includes('%'),
+    kind: 'num', dec: (m[3] ?? '').length, minInt: (m[2].match(/0/g) ?? []).length, minDec: (m[3] ?? '').lastIndexOf('0') + 1, thousands: m[2].includes(','), pct: plain.includes('%'),
     prefix: strip(code.slice(0, first)), suffix: strip(code.slice(lastNum + 1)), date: '',
   };
 }
@@ -105,7 +105,7 @@ export function formatValue(v: Val, code?: string): string {
   if (f.kind === 'general') return general(v);
   if (f.kind === 'date') return fmtDate(v, f.date);
   // A malformed imported format must not throw RangeError in the grid renderer.
-  if (f.dec > 100) return general(v);
+  if (f.dec > 100 || (f.minInt ?? 0) > 100) return general(v);
   let x = f.pct ? v * 100 : v;
   if (!Number.isFinite(x) && f.pct) {
     const [mantissa, exponent] = Math.abs(v).toExponential(5).split('e');
@@ -114,7 +114,13 @@ export function formatValue(v: Val, code?: string): string {
   const neg = x < 0;
   x = Math.abs(x);
   let s = x.toFixed(f.dec);
-  if (f.thousands) { const [i, d] = s.split('.'); s = i.replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + (d ? '.' + d : ''); }
+  if (!/[eE]/.test(s)) {
+    let [integer, decimal = ''] = s.split('.');
+    integer = integer.padStart(f.minInt ?? 0, '0');
+    while (decimal.length > (f.minDec ?? f.dec) && decimal.endsWith('0')) decimal = decimal.slice(0, -1);
+    if (f.thousands) integer = integer.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+    s = integer + (decimal ? '.' + decimal : '');
+  }
   s = s.replace('.', ',');
   return (neg && Number(x.toFixed(f.dec)) !== 0 ? '-' : '') + f.prefix + s + (f.pct ? '%' : '') + f.suffix;
 }

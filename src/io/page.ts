@@ -71,9 +71,17 @@ export function printableArea(page: PageSetup, count = page.cols, gap = page.col
 }
 
 export function fitImage(natural: {w:number; h:number}, width: unknown, height: unknown, area: {w:number; h:number}) {
-  const ratio = natural.w / natural.h || 1;
-  const w = Number(width) > 0 ? Number(width) : Number(height) > 0 ? Number(height) * ratio : natural.w;
-  const h = Number(height) > 0 ? Number(height) : w / ratio;
-  const scale = Math.min(1, area.w / w, area.h / h);
-  return { w: Math.max(1, Math.round(w * scale)), h: Math.max(1, Math.round(h * scale)) };
+  const positive = (v: unknown): number | undefined => {
+    const n = typeof v === 'number' || typeof v === 'string' ? Number(v) : NaN;
+    return Number.isFinite(n) && n > 0 ? n : undefined;
+  };
+  const maxW = positive(area.w) ?? 1, maxH = positive(area.h) ?? 1;
+  const nw = positive(natural.w), nh = positive(natural.h);
+  const ratio = nw && nh ? positive(nw / nh) ?? 1 : 1;
+  const requestedW = positive(width), requestedH = positive(height);
+  const w = requestedW ?? (requestedH ? positive(requestedH * ratio) : nw) ?? Math.min(maxW, maxH);
+  const h = requestedH ?? positive(w / ratio) ?? Math.min(maxW, maxH);
+  const scale = Math.min(1, maxW / w, maxH / h);
+  return { w: Math.max(1, Math.min(Math.floor(maxW), Math.round(w * scale))),
+    h: Math.max(1, Math.min(Math.floor(maxH), Math.round(h * scale))) };
 }
