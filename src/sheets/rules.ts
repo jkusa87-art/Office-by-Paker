@@ -11,17 +11,18 @@ export interface ColorScale extends Rect { colors: string[] }
 /** Minigraf: komórka docelowa (r1,c1=r2,c2) pokazuje dane z zakresu src. */
 export interface Sparkline extends Rect { src: Rect; type: 'line' | 'column'; color: string }
 export function sparkSvg(vals: (number | null)[], type: 'line' | 'column', color: string): string {
-  const nums = vals.filter((x): x is number => typeof x === 'number'); if (!nums.length) return '';
+  const finite = (x:number|null): x is number => typeof x==='number' && Number.isFinite(x);
+  const nums=vals.filter(finite); if(!nums.length)return '';
   const hi = nums.reduce((a,b) => Math.max(a,b), type === 'column' ? 0 : -Infinity);
   const mn = nums.reduce((a,b) => Math.min(a,b), type === 'column' ? 0 : Infinity);
-  const span = hi - mn || 1; const W = 100, H = 24, n = vals.length;
-  const y = (v: number) => (H - 2 - ((v - mn) / span) * (H - 4)).toFixed(1);
+  const W=100,H=24,n=vals.length;
+  const y=(v:number)=>(H-2-valueFraction(v,mn,hi)*(H-4)).toFixed(1);
   let body = '';
   if (type === 'column') {
     const bw = W / n; const y0 = y(0);
-    vals.forEach((v, i) => { if (typeof v !== 'number') return; const yy = y(v); const top = Math.min(+yy, +y0), h = Math.max(1, Math.abs(+yy - +y0)); body += `<rect x="${(i * bw + bw * 0.15).toFixed(1)}" y="${top}" width="${(bw * 0.7).toFixed(1)}" height="${h}" fill="${color}"/>`; });
+    vals.forEach((v, i) => { if (!finite(v)) return; const yy = y(v); const top = Math.min(+yy, +y0), h = Math.max(1, Math.abs(+yy - +y0)); body += `<rect x="${(i * bw + bw * 0.15).toFixed(1)}" y="${top}" width="${(bw * 0.7).toFixed(1)}" height="${h}" fill="${color}"/>`; });
   } else {
-    const pts = vals.map((v, i) => (typeof v === 'number' ? `${(n === 1 ? W / 2 : (i / (n - 1)) * (W - 4) + 2).toFixed(1)},${y(v)}` : '')).filter(Boolean).join(' ');
+    const pts = vals.map((v, i) => (finite(v) ? `${(n === 1 ? W / 2 : (i / (n - 1)) * (W - 4) + 2).toFixed(1)},${y(v)}` : '')).filter(Boolean).join(' ');
     body = `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`;
   }
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${body}</svg>`;
@@ -59,14 +60,39 @@ export function condFor(sh: Sheet, r: number, c: number, v: unknown): CondRule |
 }
 
 const hex = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+function valueFraction(v:number,lo:number,hi:number):number{
+  if(!Number.isFinite(v)||!Number.isFinite(lo)||!Number.isFinite(hi)||hi<=lo)return 0;
+  if(v<=lo)return 0;if(v>=hi)return 1;
+  const span=hi-lo;
+  if(Number.isFinite(span))return (v-lo)/span;
+  const magnitude=Math.max(Math.abs(lo),Math.abs(hi));
+  return (v/magnitude-lo/magnitude)/(hi/magnitude-lo/magnitude);
+}
 /** Kolor skali dla wartości v z zakresu [lo, hi]. */
 export function scaleColor(colors: string[], v: number, lo: number, hi: number): string {
-  const t = hi > lo ? Math.min(1, Math.max(0, (v - lo) / (hi - lo))) : 0;
+  const t=valueFraction(v,lo,hi);
   const seg = colors.length === 3 ? (t < 0.5 ? [colors[0], colors[1], t * 2] : [colors[1], colors[2], (t - 0.5) * 2]) : [colors[0], colors[colors.length - 1], t];
   const a = hex(seg[0] as string), b = hex(seg[1] as string), k = seg[2] as number;
   return '#' + a.map((x, i) => Math.round(x + (b[i] - x) * k).toString(16).padStart(2, '0')).join('');
 }
 export const validationAt = (sh: Sheet, r: number, c: number) => sh.dv?.find((g) => inRect(g, r, c));
+
+/** Replace or clear validation only inside the selected rectangle. Preserve the
+ * order and properties of all remaining pieces, including partially overlapping rules. */
+export function replaceValidation(rules: readonly Validation[], target: Rect, rule?: Validation): Validation[] {
+  const rest = rules.flatMap(g => {
+    const r1=Math.max(g.r1,target.r1), r2=Math.min(g.r2,target.r2);
+    const c1=Math.max(g.c1,target.c1), c2=Math.min(g.c2,target.c2);
+    if(r1>r2||c1>c2)return [g];
+    const pieces:Validation[]=[];
+    if(g.r1<r1)pieces.push({...g,r2:r1-1});
+    if(g.r2>r2)pieces.push({...g,r1:r2+1});
+    if(g.c1<c1)pieces.push({...g,r1,r2,c2:c1-1});
+    if(g.c2>c2)pieces.push({...g,r1,r2,c1:c2+1});
+    return pieces;
+  });
+  return rule ? [...rest,{...rule,...target}] : rest;
+}
 
 /** Zwraca komunikat błędu, jeśli wpis narusza regułę; null, gdy poprawny. */
 export function validateInput(g: Validation, text: string, allowFormula = true): string | null {

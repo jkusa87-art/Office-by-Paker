@@ -19,7 +19,7 @@ import { showCtxMenu, closeCtxMenu as closeCtx } from '../ctxpopup';
 import { openTableWizard, tableValue, type TableSpec } from './wizard';
 import { createVoice, toNum } from '../voicecmd';
 import { PIVOT_LABEL, PivotFn, buildPivot } from './pivot';
-import { Sparkline, sparkSvg, ColorScale, scaleColor, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt } from './rules';
+import { Sparkline, sparkSvg, ColorScale, scaleColor, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt, replaceValidation } from './rules';
 import { dialog, download, toast } from '../ui';
 import { printJob, type PrintJob } from '../printing';
 import { mountShare } from '../share';
@@ -1402,7 +1402,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     });
   }
   function dvDialog() {
-    const { r1, r2, c1, c2 } = range(); const cur = validationAt(sheet(), r1, c1);
+    const target=range(),{r1,r2,c1,c2}=target,owner=sheet();
+    const cur=validationAt(owner,r1,c1);
     const m = modal(`<h3>Poprawność danych — ${esc(rangeLabel({ r1, c1, r2, c2 }))}</h3>
       <label>Zezwalaj na<select id="dv-kind"><option value="none">Dowolną wartość</option><option value="list" ${cur?.kind === 'list' ? 'selected' : ''}>Listę (rozwijana)</option><option value="whole" ${cur?.kind === 'whole' ? 'selected' : ''}>Liczbę całkowitą</option><option value="decimal" ${cur?.kind === 'decimal' ? 'selected' : ''}>Liczbę dziesiętną</option></select></label>
       <label id="dv-il">Elementy listy (po przecinku)<input id="dv-items" type="text" value="${esc((cur?.items ?? []).join(', '))}" placeholder="np. Tak, Nie, Może"></label>
@@ -1412,12 +1413,25 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     m.g('dv-kind').addEventListener('change', upd); upd();
     m.bg.querySelector('form')!.addEventListener('submit', (e) => {
       e.preventDefault();
-      const k = m.g<HTMLSelectElement>('dv-kind').value; const n = (id: string) => { const t = m.g<HTMLInputElement>(id).value.trim().replace(',', '.'); return t !== '' && isFinite(Number(t)) ? Number(t) : undefined; };
-      change(() => {
-        const rest = (sheet().dv ?? []).filter((g) => !(g.r1 >= r1 && g.r2 <= r2 && g.c1 >= c1 && g.c2 <= c2));
-        if (k === 'list') { const items = m.g<HTMLInputElement>('dv-items').value.split(',').map((x) => x.trim()).filter(Boolean); if (items.length) rest.push({ r1, c1, r2, c2, kind: 'list', items }); }
-        else if (k === 'whole' || k === 'decimal') rest.push({ r1, c1, r2, c2, kind: k, min: n('dv-min'), max: n('dv-max') } as Validation);
-        sheet().dv = rest.length ? rest : undefined; if (!rest.length) delete sheet().dv;
+      if (leftWorkbook || !root.isConnected || sheet()!==owner) { m.close(); return; }
+      if (owner.protect) { toast(root,'Arkusz jest chroniony.'); return; }
+      const k=m.g<HTMLSelectElement>('dv-kind').value;
+      const n=(id:string)=>{const t=m.g<HTMLInputElement>(id).value.trim().replace(',','.');return t===''?undefined:Number(t);};
+      let rule:Validation|undefined;
+      if(k==='list'){
+        const items=m.g<HTMLInputElement>('dv-items').value.split(',').map(x=>x.trim()).filter(Boolean);
+        if(!items.length){toast(root,'Podaj co najmniej jedną dozwoloną wartość.');return;}
+        rule={...target,kind:k,items};
+      }else if(k==='whole'||k==='decimal'){
+        const min=n('dv-min'),max=n('dv-max');
+        if([min,max].some(v=>v!==undefined&&!Number.isFinite(v))||(min!==undefined&&max!==undefined&&min>max)){
+          toast(root,'Podaj poprawne granice: minimum nie może być większe od maksimum.');return;
+        }
+        rule={...target,kind:k,min,max};
+      }
+      const rest=replaceValidation(owner.dv??[],target,rule);
+      if(JSON.stringify(rest)!==JSON.stringify(owner.dv??[]))change(()=>{
+        if(rest.length)owner.dv=rest;else delete owner.dv;
       });
       m.close();
     });
