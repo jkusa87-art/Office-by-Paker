@@ -83,7 +83,7 @@ npm test           # testy round-trip DOCX/ODT + zgodność z plikami z LibreOff
 
 ## Prywatność asystenta AI
 
-Edytory plików działają lokalnie; opcjonalny asystent wysyła zapytania do wybranego dostawcy. Domyślnie panel nie dołącza dokumentu. Możesz jawnie wybrać zaznaczenie lub cały dokument (do 24 tys. znaków). Wysyłana jest też ostatnia historia rozmowy. Kreatory i transkrypcja korzystają z tej samej zgody sesji; załączone zdjęcia i nagrania mogą być przesłane dostawcy.
+Edytory plików działają lokalnie; opcjonalny asystent wysyła zapytania do wybranego dostawcy. Domyślnie panel nie dołącza dokumentu. Możesz jawnie wybrać zaznaczenie lub cały dokument (do 24 tys. znaków). Historia jest dołączana wyłącznie po osobnym zaznaczeniu dla danego zapytania; może zawierać wcześniej dołączony dokument. Wybór kontekstu i historii resetuje się po wysłaniu. Kreatory i transkrypcja korzystają z tej samej zgody sesji; załączone zdjęcia i nagrania mogą być przesłane dostawcy.
 
 Klucz API i zgoda pozostają w pamięci bieżącej aplikacji i po ponownym uruchomieniu/odświeżeniu trzeba je podać ponownie. Starszy zapis klucza jest usuwany przy pierwszym załadowaniu ustawień. W przypadku wcześniej zapisanego klucza rozważ jego rotację. Adres API musi korzystać z HTTPS; HTTP działa tylko na adresie loopback (localhost, 127.0.0.1, ::1). Samo przechowywanie w pamięci nie zabezpiecza przed złośliwym kodem działającym w tym samym kontekście.
 

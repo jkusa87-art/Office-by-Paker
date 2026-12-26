@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { documentGuard, exclusive, draftQueue } from '../src/navigation';
+import { documentGuard, exclusive, draftQueue, closeSdkSettings } from '../src/navigation';
 
 describe('bezpieczne opuszczanie edytora', () => {
   function fixture(dirty = true) {
@@ -108,4 +108,16 @@ it('does not reopen the soft keyboard when cancelling on touch devices', async (
     root.querySelector<HTMLButtonElement>('[data-action=save]')!.click();
     expect(await retry).toBe(true);
   } finally { vi.unstubAllGlobals(); root.remove(); }
+});
+
+it('Android Back dismisses the appearance settings before any unsaved-document guard',()=>{
+  const root=document.createElement('main');
+  root.innerHTML='<div id="editor">Niezapisany dokument</div><div class="modal-bg"><button>Leave</button></div><div id="paker-set"><button class="ps-x">Close</button></div>';
+  const leave=vi.fn();root.querySelector('.modal-bg button')!.addEventListener('click',leave);
+  const close=vi.fn(()=>root.querySelector('#paker-set')!.remove());
+  root.querySelector('.ps-x')!.addEventListener('click',close);
+  expect(closeSdkSettings(root)).toBe(true);
+  expect(close).toHaveBeenCalledOnce();expect(leave).not.toHaveBeenCalled();
+  expect(root.querySelector('#editor')!.textContent).toBe('Niezapisany dokument');
+  expect(closeSdkSettings(root)).toBe(false);
 });
