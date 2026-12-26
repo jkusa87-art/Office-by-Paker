@@ -384,7 +384,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     const { from, to, empty, $from } = editor.state.selection;
     const range = empty ? [$from.start(), $from.end()] : [from, to];
     if (range[0] === range[1] || !$from.parent.isTextblock) { toast(root, 'Zaznacz tekst, który ma być zakładką.'); return; }
+    const current = pasteTarget();
     const r = await dialog(root, 'Nowa zakładka', [{ label: 'Nazwa (litery, cyfry, _)', value: '' }]);
+    if (!current()) return;
     const name = bookmarkName(r?.[0] ?? '');
     if (!name) { if (r) toast(root, 'Nazwa zakładki musi zaczynać się od litery.'); return; }
     addBookmark(editor, name, range[0], range[1]);
@@ -510,8 +512,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   });
   const EQ_HINT = 'Zapis: a/b ułamek, x^2 potęga, x_i indeks, sqrt(x) pierwiastek, alpha pi sigma… litery greckie, <= >= != +-';
   const editEq = (pos: number | null, cur: string) => {
+    const current = pasteTarget();
     void dialog(root, 'Równanie', [{ label: EQ_HINT, value: cur }]).then((r) => {
-      if (r == null) return;
+      if (r == null || !current()) return;
       const t = r[0].trim();
       if (pos == null) { if (t) editor.chain().focus().insertContent({ type: 'equation', attrs: { src: t } }).run(); return; }
       const node = editor.state.doc.nodeAt(pos); if (!node) return;
@@ -594,9 +597,10 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const addComment = () => {
     const { from, to, empty } = editor.state.selection;
     if (empty) { toast(root, 'Zaznacz fragment tekstu, który chcesz skomentować.'); return; }
+    const current = pasteTarget();
     let author = ''; try { author = localStorage.getItem('obp.author') ?? ''; } catch { /* brak */ }
     void dialog(root, 'Nowy komentarz', [{ label: 'Treść komentarza', value: '' }, { label: 'Autor', value: author || 'Autor' }]).then((r) => {
-      const t = r?.[0]?.trim(); if (!t) return;
+      const t = r?.[0]?.trim(); if (!t || !current()) return;
       const au = (r![1] ?? '').trim() || 'Autor'; try { localStorage.setItem('obp.author', au); } catch { /* brak */ }
       const mt = editor.schema.marks.comment;
       editor.view.dispatch(editor.state.tr.addMark(from, to, mt.create({ id: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), text: t, author: au, date: new Date().toISOString() })));
@@ -745,7 +749,14 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   // ---------- własne style akapitów (formatowanie zapamiętane z zaznaczenia)
   interface MyStyle { name: string; attrs: Record<string, any>; align?: string; b?: boolean; i?: boolean; u?: boolean; color?: string; font?: string; size?: string }
   const STYLES_KEY = 'obp-my-styles';
-  const loadStyles = (): MyStyle[] => { try { return JSON.parse(localStorage.getItem(STYLES_KEY) ?? '[]'); } catch { return []; } };
+  const loadStyles = (): MyStyle[] => {
+    try {
+      const value: unknown = JSON.parse(localStorage.getItem(STYLES_KEY) ?? '[]');
+      if (!Array.isArray(value)) return [];
+      return value.filter((s): s is MyStyle => !!s && typeof s.name === 'string' && !!s.name.trim() &&
+        !!s.attrs && typeof s.attrs === 'object' && !Array.isArray(s.attrs));
+    } catch { return []; }
+  };
   const saveStyles = (l: MyStyle[]) => { try { localStorage.setItem(STYLES_KEY, JSON.stringify(l)); } catch { /* brak miejsca */ } fillStyles(); };
   function fillStyles() {
     const sel = $<HTMLSelectElement>('mystyle');
@@ -782,7 +793,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     c.setTextSelection(empty ? from : { from, to }).run();
   }
   $<HTMLSelectElement>('mystyle').addEventListener('change', (e) => {
-    const sel = e.target as HTMLSelectElement; const st = loadStyles()[Number(sel.value)]; sel.value = '';
+    const sel = e.target as HTMLSelectElement; const st = sel.value === '' ? undefined : loadStyles()[Number(sel.value)]; sel.value = '';
     if (st) applyMyStyle(st);
   });
   async function deleteMyStyle() {
@@ -1013,8 +1024,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     const pos = editor.view.posAtDOM(el, 0);
     const node = editor.state.doc.nodeAt(pos);
     if (!node || node.type.name !== 'footnote') return;
+    const current = pasteTarget();
     void dialog(root, 'Przypis dolny (puste = usuń)', [{ label: 'Treść przypisu', value: String(node.attrs.text) }]).then((r) => {
-      if (r == null) return;
+      if (r == null || !current()) return;
       const t = r[0].trim();
       const tr = editor.state.tr;
       if (!t) tr.delete(pos, pos + node.nodeSize); else tr.setNodeMarkup(pos, undefined, { ...node.attrs, text: t });

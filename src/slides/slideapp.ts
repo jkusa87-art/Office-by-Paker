@@ -1,4 +1,4 @@
-import { parseSeparated } from '../io/delimited';
+import { parseCsv, parseSeparated } from '../io/delimited';
 import { documentSaves } from '../ui';
 import { slidePrintSize } from './printSize';
 import { documentGuard, draftQueue } from '../navigation';
@@ -142,20 +142,35 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
 
 /** Parsuje dane wykresu: 1. wiersz – nagłówki (Kategoria; Seria 1; …), kolejne – etykieta; wartości. */
 export function parseChartData(text: string): { cats: string[]; series: { name: string; vals: number[] }[] } {
-  const rows = text.split(/\n/).map((l) => l.split(/[;\t]/).map((x) => x.trim())).filter((r) => r.some((x) => x));
+  const rows = parseCsv(text).filter(r => r.some(x => x.trim())).map(r => r.map(x => x.trim()));
   const head = rows.shift() ?? [];
   const n = Math.max(1, ...rows.map((r) => r.length - 1), head.length - 1);
   const series = Array.from({ length: n }, (_, i) => ({ name: head[i + 1] || `Seria ${i + 1}`, vals: rows.map((r) => { const v = parseFloat((r[i + 1] ?? '').replace(',', '.')); return Number.isFinite(v) ? v : 0; }) }));
   return { cats: rows.map((r) => r[0] ?? ''), series };
 }
-export const chartToText = (c: NonNullable<El['ch']>) => ['Kategoria; ' + c.series.map((s) => s.name).join('; '), ...c.cats.map((k, i) => k + '; ' + c.series.map((s) => s.vals[i]).join('; '))].join('\n');
+export const chartToText = (c: NonNullable<El['ch']>) => {
+  const quote = (value: string) => /[;,"\t\r\n]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value;
+  return [['Kategoria', ...c.series.map(s => s.name)], ...c.cats.map((k,i) => [k, ...c.series.map(s => String(s.vals[i] ?? ''))])]
+    .map(row => row.map(quote).join(';')).join('\n');
+};
 /** Renderuje SVG wykresu do PNG (data URI) na potrzeby eksportu PPTX/ODP. */
 export function rasterizeChart(el: El): Promise<string | null> {
   return new Promise((res) => {
     try {
-      const svg = chartSvg({ type: el.ch!.type, title: el.ch!.title }, { cats: el.ch!.cats, series: el.ch!.series }, el.w, el.h);
+      if (!el.ch || !Number.isFinite(el.w) || !Number.isFinite(el.h) || el.w <= 0 || el.h <= 0) return res(null);
+      const svg = chartSvg({ type: el.ch.type, title: el.ch.title }, { cats: el.ch.cats, series: el.ch.series }, el.w, el.h);
       const im = new Image();
-      im.onload = () => { const c = document.createElement('canvas'); c.width = el.w * 2; c.height = el.h * 2; const g = c.getContext('2d'); if (!g) return res(null); g.drawImage(im, 0, 0, c.width, c.height); res(c.toDataURL('image/png')); };
+      im.onload = () => {
+        try {
+          const scale = Math.min(2, 4096 / el.w, 4096 / el.h);
+          const c = document.createElement('canvas');
+          c.width = Math.max(1, Math.round(el.w * scale)); c.height = Math.max(1, Math.round(el.h * scale));
+          const g = c.getContext('2d'); if (!g) return res(null);
+          g.drawImage(im, 0, 0, c.width, c.height);
+          const png = c.toDataURL('image/png');
+          res(png.startsWith('data:image/png;base64,') ? png : null);
+        } catch { res(null); }
+      };
       im.onerror = () => res(null);
       im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
     } catch { res(null); }

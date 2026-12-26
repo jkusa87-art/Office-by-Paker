@@ -1433,15 +1433,21 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     });
   }
   function noteDialog() {
-    const cur = getCell(sheet(), sel.ar, sel.ac)?.note ?? '';
+    const owner = sheet(), {ar, ac} = sel;
+    const cur = getCell(owner, ar, ac)?.note ?? '';
     const m = modal(`<h3>Notatka — ${esc(addr(sel.ar, sel.ac))}</h3>
       <label>Treść notatki<textarea id="nt-t" rows="5" style="width:100%">${esc(cur)}</textarea></label>
       <div class="row">${cur ? '<button type="button" class="btn" data-x="del">Usuń notatkę</button>' : ''}<span class="spacer"></span><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">OK</button></div>`);
-    const apply = (t: string) => change(() => {
-      const sh = sheet(); const k = key(sel.ar, sel.ac); const ce = sh.cells[k] ?? {};
-      if (t) ce.note = t; else delete ce.note;
-      setCell(sh, sel.ar, sel.ac, ce);
-    });
+    const apply = (t: string) => {
+      if (leftWorkbook || !root.isConnected || sheet() !== owner || sel.ar !== ar || sel.ac !== ac) return;
+      const old = getCell(owner, ar, ac);
+      if ((old?.note ?? '') !== cur || t === cur) return;
+      change(() => {
+        const ce = {...old};
+        if (t) ce.note = t; else delete ce.note;
+        setCell(owner, ar, ac, ce);
+      });
+    };
     m.bg.querySelector('form')!.addEventListener('submit', (e) => { e.preventDefault(); apply(m.g<HTMLTextAreaElement>('nt-t').value.trim()); m.close(); });
     m.bg.querySelector('[data-x=del]')?.addEventListener('click', () => { apply(''); m.close(); });
   }
@@ -1692,12 +1698,15 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         renderTabs(); render();
       });
       b.addEventListener('dblclick', async () => {
-        const r = await dialog(root, 'Nazwa arkusza', [{ label: 'Nazwa', value: wb.sheets[Number(b.dataset.i)].name }]);
+        const owner = wb.sheets[Number(b.dataset.i)], book = wb;
+        if (!owner || owner.protect) return;
+        const old = owner.name;
+        const r = await dialog(root, 'Nazwa arkusza', [{ label: 'Nazwa', value: old }]);
+        if (leftWorkbook || !root.isConnected || wb !== book || !wb.sheets.includes(owner) || owner.name !== old || owner.protect) return;
         const name = r?.[0].trim().replace(/[\\/?*[\]:]/g, '_').slice(0, 31);
-        if (!name || wb.sheets.some((s, i) => i !== Number(b.dataset.i) && s.name.toLowerCase() === name.toLowerCase())) return;
-        const old = wb.sheets[Number(b.dataset.i)].name;
+        if (!name || name === old || wb.sheets.some(s => s !== owner && s.name.toLowerCase() === name.toLowerCase())) return;
         change(() => {
-          wb.sheets[Number(b.dataset.i)].name = name;
+          owner.name = name;
           for (const s2 of wb.sheets) for (const cell of Object.values(s2.cells)) if (cell.f) cell.f = renameReferences(cell.f,old,name);
           for (const d of wb.names ?? []) d.ref = renameReferences(d.ref,old,name);
         });
