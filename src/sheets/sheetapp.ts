@@ -1,3 +1,4 @@
+import { planFill } from './fill';
 import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
 import { pxToCell } from './xlsx-chart';
 import {cellBorder, mountBorders} from './borders';
@@ -1041,11 +1042,10 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   });
 
   function fill(dir: 'down' | 'right') {
-    const { r1, r2, c1, c2 } = range();
-    change(() => {
-      if (dir === 'down') for (let c = c1; c <= c2; c++) { const src = getCell(sheet(), r1, c); for (let r = r1 + 1; r <= r2; r++) setCell(sheet(), r, c, src ? cloneShift(src, r - r1, 0) : undefined); }
-      else for (let r = r1; r <= r2; r++) { const src = getCell(sheet(), r, c1); for (let c = c1 + 1; c <= c2; c++) setCell(sheet(), r, c, src ? cloneShift(src, 0, c - c1) : undefined); }
-    });
+    const plan = planFill(wb, si, range(), dir);
+    if (!plan.ok) { toast(root, plan.error); return; }
+    if (!plan.writes.length) return;
+    change(() => plan.writes.forEach(({r,c,cell}) => setCell(sheet(), r, c, cell)));
   }
   const cloneShift = (cell: Cell, dr: number, dc: number): Cell => ({ ...cell, s: cell.s ? { ...cell.s } : undefined, f: cell.f !== undefined ? shiftFormula(cell.f, dr, dc) : undefined });
 
