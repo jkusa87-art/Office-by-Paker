@@ -117,9 +117,18 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
     const xs = cats.map((c) => Number(c.replace(',', '.')));
     const numX = xs.every((v) => Number.isFinite(v)) && cats.length > 0;
     const xv = numX ? xs : cats.map((_, i) => i + 1);
-    const xmin = xv.reduce((a,b) => Math.min(a,b), Infinity), xmax = xv.reduce((a,b) => Math.max(a,b), -Infinity), span = xmax - xmin || 1;
-    const px = (v: number) => left + 10 + ((v - xmin) / span) * (pw - 20);
-    for (let t = 0; t <= 4; t++) { const v = xmin + (span * t) / 4; body += `<line x1="${px(v)}" x2="${px(v)}" y1="${top}" y2="${top + ph}" stroke="#f0f4f8"/><text x="${px(v)}" y="${top + ph + 14}" text-anchor="middle" font-size="10" fill="#4a5568">${fmt(v)}</text>`; }
+    const xmin = xv.reduce((a,b) => Math.min(a,b), Infinity), xmax = xv.reduce((a,b) => Math.max(a,b), -Infinity);
+    // Scale before subtracting: opposite large finite values may have an infinite difference.
+    const magnitude = Math.max(Math.abs(xmin), Math.abs(xmax)) || 1;
+    const lo = xmin / magnitude, hi = xmax / magnitude, span = hi - lo;
+    const at = (fraction: number) => left + 10 + fraction * (pw - 20);
+    const px = (v: number) => at(span ? (v / magnitude - lo) / span : 0.5);
+    for (let t = 0; t <= (span ? 4 : 0); t++) {
+      const fraction = span ? t / 4 : 0.5;
+      const v = span ? (lo * (1-fraction) + hi * fraction) * magnitude : xmin;
+      const x = at(fraction);
+      body += `<line x1="${x}" x2="${x}" y1="${top}" y2="${top + ph}" stroke="#f0f4f8"/><text x="${x}" y="${top + ph + 14}" text-anchor="middle" font-size="10" fill="#4a5568">${fmt(v)}</text>`;
+    }
     series.forEach((s, k) => s.vals.forEach((v, i) => { body += `<circle cx="${px(xv[i]).toFixed(1)}" cy="${y(v).toFixed(1)}" r="4" fill="${PALETTE[k % PALETTE.length]}" fill-opacity=".85"><title>${esc(s.name)}: ${xv[i]} ; ${v}</title></circle>`; }));
   } else {
     series.forEach((s, k) => {

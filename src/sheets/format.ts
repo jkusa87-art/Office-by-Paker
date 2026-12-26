@@ -16,11 +16,13 @@ export function parseFmt(code: string | undefined): Fmt {
   }
   const m = /^([^0#]*)([0#][0#,]*)(?:\.([0#]+))?([^0#]*)$/.exec(plain);
   if (!m) return base;
-  const first = code.search(/[0#]/);
-  const lastNum = Math.max(code.lastIndexOf('0'), code.lastIndexOf('#'));
-  const strip = (s: string) => s.replace(/"([^"]*)"/g, '$1').replace(/\\(.)/g, '$1').replace(/\[[^\]]*\]/g, '').replace(/%/g, '');
+  // Quoted/escaped digits and percent signs are literal text, not placeholders.
+  const placeholders = [...code.matchAll(/"[^"]*"|\\.|\[[^\]]*\]|[0#]/g)].filter(t => t[0] === '0' || t[0] === '#');
+  const first = placeholders[0].index!;
+  const lastNum = placeholders[placeholders.length - 1].index!;
+  const strip = (s: string) => s.replace(/"([^"]*)"|\\(.)|\[[^\]]*\]|%/g, (_match, quoted: string | undefined, escaped: string | undefined) => quoted ?? escaped ?? '');
   return {
-    kind: 'num', dec: (m[3] ?? '').length, thousands: m[2].includes(','), pct: code.includes('%'),
+    kind: 'num', dec: (m[3] ?? '').length, thousands: m[2].includes(','), pct: plain.includes('%'),
     prefix: strip(code.slice(0, first)), suffix: strip(code.slice(lastNum + 1)), date: '',
   };
 }

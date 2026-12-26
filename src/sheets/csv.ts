@@ -23,13 +23,18 @@ export function exportCsv(wb: Workbook, si = 0, delim = ';'): string {
   const sh = wb.sheets[si];
   const ev = new Evaluator(wb);
   let maxR = -1, maxC = -1;
-  for (const k of Object.keys(sh.cells)) { const [r, c] = k.split(',').map(Number); maxR = Math.max(maxR, r); maxC = Math.max(maxC, c); }
+  const spill = ev.spillOf(si);
+  for (const k of [...Object.keys(sh.cells), ...spill.keys()]) { const [r, c] = k.split(',').map(Number); maxR = Math.max(maxR, r); maxC = Math.max(maxC, c); }
+  // Delimited formats cannot encode sparse ranges; reject oversized dense output
+  // before allocating rows, rather than hanging or silently truncating data.
+  if ((maxR + 1) * (maxC + 1) > 5000000) throw new Error('Za duży zakres eksportu CSV/TSV. Użyj XLSX lub ODS.');
   const lines: string[] = [];
   for (let r = 0; r <= maxR; r++) {
     const f: string[] = [];
     for (let c = 0; c <= maxC; c++) {
       const cell = sh.cells[key(r, c)];
-      let s = cell ? formatValue(ev.value(si, r, c), cell.s?.fmt) : '';
+      const k = key(r, c);
+      let s = spill.has(k) ? formatValue(spill.get(k), cell?.s?.fmt) : cell ? formatValue(ev.value(si, r, c), cell.s?.fmt) : '';
       if (s.includes(delim) || ((r === 0 || maxC === 0) && /[,;\t]/.test(s)) || /["\n\r]/.test(s) || s.trim() !== s || (!s && maxC === 0)) s = '"' + s.replace(/"/g, '""') + '"';
       f.push(s);
     }
