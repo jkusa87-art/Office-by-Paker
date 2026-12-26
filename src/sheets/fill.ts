@@ -7,31 +7,24 @@ type FillPlan = { ok: true; writes: Write[] } | { ok: false; error: string };
 const fail = (error: string): FillPlan => ({ok:false,error});
 const intersects = (a:Merge,b:Merge) => a.r1<=b.r2 && b.r1<=a.r2 && a.c1<=b.c2 && b.c1<=a.c2;
 
-/** Validate the complete edit before writing anything or adding an undo entry. */
-export function planFill(wb:Workbook, si:number, rect:Merge, dir:'down'|'right'):FillPlan {
-  const sh = wb.sheets[si];
-  if (!sh || sh.protect) return fail('Arkusz jest chroniony.');
-  const {r1,r2,c1,c2} = rect;
-  if (![r1,r2,c1,c2].every(Number.isInteger) || r1<0 || c1<0 || r2<r1 || c2<c1 || r2>=MAX_ROWS || c2>=MAX_COLS)
-    return fail('Nieprawidłowy zakres wypełnienia.');
-  const down = dir==='down';
-  if (down ? r1===r2 : c1===c2) return {ok:true,writes:[]};
-  if ((r2-r1+1)*(c2-c1+1)>100000) return fail('Wypełnij mniejszy zakres (do 100 000 komórek).');
-  if (sh.merges.some(m=>intersects(m,rect))) return fail('Wybierz zakres bez scalonych komórek.');
-  const spill = new Evaluator(wb).spillOf(si);
-  const writes:Write[]=[];
-  for(let r=r1;r<=r2;r++) for(let c=c1;c<=c2;c++) {
+const validRect=(m:Merge)=>[m.r1,m.r2,m.c1,m.c2].every(Number.isInteger) && m.r1>=0 && m.c1>=0 && m.r2>=m.r1 && m.c2>=m.c1 && m.r2<MAX_ROWS && m.c2<MAX_COLS;
+
+function rangeError(wb:Workbook,si:number,rect:Merge):string|undefined {
+  const sh=wb.sheets[si];
+  if(!sh || sh.protect) return 'Arkusz jest chroniony.';
+  if(!validRect(rect)) return 'Nieprawidłowy zakres wypełnienia.';
+  if((rect.r2-rect.r1+1)*(rect.c2-rect.c1+1)>100000) return 'Wypełnij mniejszy zakres (do 100 000 komórek).';
+  if(sh.merges.some(m=>intersects(m,rect))) return 'Wybierz zakres bez scalonych komórek.';
+  const spill=new Evaluator(wb).spillOf(si);
+  for(let r=rect.r1;r<=rect.r2;r++) for(let c=rect.c1;c<=rect.c2;c++){
     const existing=getCell(sh,r,c);
     if(spill.has(key(r,c)) || (existing?.f!==undefined && ARRAY_FN.test(existing.f)))
-      return fail('Zakres obejmuje formułę tablicową lub jej wynik: '+addr(r,c));
-    if(down ? r===r1 : c===c1) continue;
-    const source=getCell(sh,down?r1:r,down?c:c1);
-    const cell=source ? {...source,s:source.s?{...source.s}:undefined,
-      f:source.f===undefined?undefined:shiftFormula(source.f,down?r-r1:0,down?0:c-c1)} : undefined;
-    writes.push({r,c,cell});
+      return 'Zakres obejmuje formułę tablicową lub jej wynik: '+addr(r,c);
   }
-  // Evaluate validation against the proposed workbook, so relative formulas
-  // are checked in their new locations, not against the original source.
+}
+
+function validatedPlan(wb:Workbook,si:number,writes:Write[]):FillPlan {
+  const sh=wb.sheets[si];
   const validated=writes.filter(w=>validationAt(sh,w.r,w.c));
   if(validated.length){
     const candidate={...sh,cells:{...sh.cells}};
@@ -46,4 +39,62 @@ export function planFill(wb:Workbook, si:number, rect:Merge, dir:'down'|'right')
     }
   }
   return {ok:true,writes};
+}
+
+const shifted=(source:Cell|undefined,dr:number,dc:number):Cell|undefined=>source?{
+  ...source,s:source.s?{...source.s}:undefined,
+  f:source.f===undefined?undefined:shiftFormula(source.f,dr,dc)
+}:undefined;
+
+/** Validate the complete edit before writing anything or adding an undo entry. */
+export function planFill(wb:Workbook, si:number, rect:Merge, dir:'down'|'right'):FillPlan {
+  const sh=wb.sheets[si];
+  if(!sh || sh.protect) return fail('Arkusz jest chroniony.');
+  if(!validRect(rect)) return fail('Nieprawidłowy zakres wypełnienia.');
+  const {r1,r2,c1,c2}=rect,down=dir==='down';
+  if(down?r1===r2:c1===c2) return {ok:true,writes:[]};
+  const err=rangeError(wb,si,rect);if(err)return fail(err);
+  const writes:Write[]=[];
+  for(let r=r1;r<=r2;r++) for(let c=c1;c<=c2;c++) {
+    if(down?r===r1:c===c1)continue;
+    writes.push({r,c,cell:shifted(getCell(sh,down?r1:r,down?c:c1),down?r-r1:0,down?0:c-c1)});
+  }
+  return validatedPlan(wb,si,writes);
+}
+
+/** Plan an entire drag-fill (including numeric and text-number series) atomically. */
+export function planDragFill(wb:Workbook,si:number,src:Merge,tr:number,tc:number):FillPlan {
+  if(!validRect(src)|| !Number.isInteger(tr)|| !Number.isInteger(tc)||
+    tr<src.r2||tc<src.c2||(tr>src.r2&&tc>src.c2)) return fail('Nieprawidłowy zakres wypełnienia.');
+  if(tr===src.r2&&tc===src.c2)return {ok:true,writes:[]};
+  const rect={...src,r2:tr,c2:tc};
+  const err=rangeError(wb,si,rect);if(err)return fail(err);
+  const sh=wb.sheets[si], down=tr>src.r2;
+  const n=down?src.r2-src.r1+1:src.c2-src.c1+1;
+  const lines=down?src.c2-src.c1+1:src.r2-src.r1+1;
+  const total=down?tr-src.r2:tc-src.c2;
+  const writes:Write[]=[];
+  for(let li=0;li<lines;li++){
+    const cells=Array.from({length:n},(_,k)=>getCell(sh,down?src.r1+k:src.r1+li,down?src.c1+li:src.c1+k));
+    const nums=cells.map(x=>x&&x.f===undefined&&typeof x.v==='number'?x.v:null);
+    const allNum=n>=2&&nums.every(x=>x!==null);
+    const step=allNum?((nums[n-1] as number)-(nums[0] as number))/(n-1):0;
+    const m0=n===1&&cells[0]&&cells[0].f===undefined&&typeof cells[0].v==='string'?/^(.*?)(\d+)$/.exec(cells[0].v):null;
+    for(let k=1;k<=total;k++){
+      const r=down?src.r2+k:src.r1+li,c=down?src.c1+li:src.c2+k;
+      const i=(k-1)%n,base=cells[i];
+      let cell=shifted(base,down?r-(src.r1+i):0,down?0:c-(src.c1+i));
+      if(cell&&allNum){
+        const value=(nums[n-1] as number)+step*k;
+        if(!Number.isFinite(value))return fail(addr(r,c)+': wynik serii nie jest skończoną liczbą.');
+        cell.v=value;
+      }else if(cell&&m0){
+        const value=Number(m0[2])+k;
+        if(!Number.isSafeInteger(value))return fail(addr(r,c)+': numer serii przekracza bezpieczny zakres.');
+        cell.v=m0[1]+String(value).padStart(m0[2].length,'0');
+      }
+      writes.push({r,c,cell});
+    }
+  }
+  return validatedPlan(wb,si,writes);
 }
