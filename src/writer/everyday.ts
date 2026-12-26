@@ -4,7 +4,7 @@
 import { Extension, type Editor } from '@tiptap/core';
 import { Plugin, PluginKey, TextSelection, type EditorState } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
-import type { Mark, Node as PMNode } from '@tiptap/pm/model';
+import { Fragment, type Mark, type Node as PMNode } from '@tiptap/pm/model';
 import { changeIndent, currentPara, setPara } from './paragraph';
 import { PARA_KEYS } from '../io/para';
 import { esc } from '../io/util';
@@ -32,28 +32,30 @@ function markDecos(doc: PMNode): DecorationSet {
 /** Przenosi akapit (lub punkt listy) z zaznaczeniem o jedno miejsce w górę lub w dół. */
 export function moveBlock(editor: Editor, dir: -1 | 1): boolean {
   return editor.commands.command(({ state, tr, dispatch }) => {
-    const { $from, $to } = state.selection;
+    const sel = state.selection;
+    if (!(sel instanceof TextSelection)) return false;
+    const { $from, $to } = sel;
     let d = $from.depth;
     while (d > 0 && !$from.node(d).isTextblock) d--;
     if (d === 0) return false;
-    if (d > 1 && /^(listItem|taskItem)$/.test($from.node(d - 1).type.name)) d--; // cały punkt listy
+    if (d > 1 && /^(listItem|taskItem)$/.test($from.node(d - 1).type.name)) d--;
     const parent = $from.node(d - 1);
-    const sameParent = $to.depth >= d && $to.node(d - 1) === parent;
-    const i0 = $from.index(d - 1), i1 = sameParent ? $to.index(d - 1) : i0;
-    const start = $from.before(d);
-    let end = start; for (let i = i0; i <= i1; i++) end += parent.child(i).nodeSize;
-    if (dir < 0) {
-      if (i0 === 0) return false;
-      const nb = parent.child(i0 - 1);
-      if (dispatch) { tr.delete(start - nb.nodeSize, start); tr.insert(end - nb.nodeSize, nb); tr.scrollIntoView(); }
-    } else {
-      if (i1 >= parent.childCount - 1) return false;
-      const nb = parent.child(i1 + 1);
-      if (dispatch) {
-        const sel = state.selection;
-        tr.delete(end, end + nb.nodeSize); tr.insert(start, nb);
-        tr.setSelection(TextSelection.create(tr.doc, sel.from + nb.nodeSize, sel.to + nb.nodeSize)); tr.scrollIntoView();
-      }
+    // Moving only the first block of a selection across different parents
+    // can shift unrelated content or leave the selection outside the document.
+    if ($to.depth < d || $to.node(d - 1) !== parent) return false;
+    const i0 = $from.index(d - 1), i1 = $to.index(d - 1);
+    const adjacent = dir < 0 ? i0 - 1 : i1 + 1;
+    if (adjacent < 0 || adjacent >= parent.childCount) return false;
+    const neighbor = parent.child(adjacent);
+    const selected = Array.from({length:i1-i0+1}, (_,i) => parent.child(i0+i));
+    const replacement = Fragment.fromArray(dir < 0 ? [...selected,neighbor] : [neighbor,...selected]);
+    const first = Math.min(i0,adjacent), last = Math.max(i1,adjacent)+1;
+    if (!parent.canReplace(first,last,replacement)) return false;
+    if (dispatch) {
+      const start = $from.before(d) - (dir < 0 ? neighbor.nodeSize : 0);
+      tr.replaceWith(start,start+replacement.size,replacement);
+      const delta = dir * neighbor.nodeSize;
+      tr.setSelection(TextSelection.create(tr.doc,sel.anchor+delta,sel.head+delta)).scrollIntoView();
     }
     return true;
   });
