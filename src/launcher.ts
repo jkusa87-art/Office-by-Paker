@@ -2,7 +2,7 @@ import { getRecent, listRecent, removeRecent } from './recent';
 // Ekran startowy pakietu: wybór edytora albo otwarcie pliku (edytor dobierany po rozszerzeniu).
 const APPS = [
   { id: 'dokumenty', name: 'Dokumenty', tag: 'pisz i formatuj', color: '#2b6cb0', icon: 'writer', ready: true, exts: ['docx', 'docm', 'dotx', 'odt', 'txt', 'html', 'htm', 'md'], desc: 'Edytor tekstu: DOCX, ODT, TXT, HTML' },
-  { id: 'tabele', name: 'Tabele', tag: 'policzy wszystko', color: '#2f855a', icon: 'calc', ready: true, exts: ['xlsx', 'xlsm', 'xltx', 'ods', 'csv'], desc: 'Arkusze: XLSX, ODS, CSV' },
+  { id: 'tabele', name: 'Tabele', tag: 'policzy wszystko', color: '#2f855a', icon: 'calc', ready: true, exts: ['xlsx', 'xlsm', 'xltx', 'ods', 'csv', 'tsv'], desc: 'Arkusze: XLSX, ODS, CSV, TSV' },
   { id: 'prezentacje', name: 'Prezentacje', tag: 'pokaże wszystko', color: '#dd6b20', icon: 'impress', ready: true, exts: ['pptx', 'pptm', 'potx', 'ppsx', 'odp'], desc: 'Slajdy: PPTX, ODP' },
 ];
 
@@ -48,7 +48,7 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
     <section class="recent" id="recent" hidden><div class="rhead"><h2>Ostatnie pliki</h2><button class="btn small" id="rclear">Wyczyść listę</button></div><div class="rlist"></div></section>
     <p class="msg" id="msg"></p>
     ${isWeb() ? getSection() : ''}
-    <input type="file" id="fileinput" hidden accept=".docx,.docm,.dotx,.odt,.txt,.html,.htm,.md,.xlsx,.xlsm,.xltx,.ods,.csv,.pptx,.pptm,.potx,.ppsx,.odp">
+    <input type="file" id="fileinput" hidden accept=".docx,.docm,.dotx,.odt,.txt,.html,.htm,.md,.xlsx,.xlsm,.xltx,.ods,.csv,.tsv,.pptx,.pptm,.potx,.ppsx,.odp">
   </div>`;
 
   (window as unknown as { PakerI18n?: { initSelect: (e: Element | null) => void } }).PakerI18n?.initSelect(root.querySelector('#lang'));

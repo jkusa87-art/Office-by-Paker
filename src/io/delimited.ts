@@ -6,15 +6,22 @@ export function parseCsv(text: string): string[][] {
   let delim = directive?.[1] ?? directive?.[2] ?? ',';
   if (!directive) {
     const counts = new Map([['\t', 0], [';', 0], [',', 0]]);
-    // Skip blank lines for detection only, preserving their sheet positions.
-    const sample = text.replace(/^(?:[ ]*(?:\r\n?|\n))+/, '');
-    let quoted = false, offset = 0, decimalCommas = 0, hasDecimal = false;
+    // A report may begin with a single-cell title or a quoted multiline title.
+    // Find the first logical record that actually contains a separator.
+    const sample = text;
+    let quoted = false, offset = 0, recordStart = 0, decimalCommas = 0, hasDecimal = false;
     for (const ch of sample) {
       const pos = offset;
       offset += ch.length;
-      if (ch === '"' && (quoted || pos === 0 || counts.has(sample[pos-1]) || sample[pos-1] === '"')) quoted = !quoted;
+      if (ch === '"' && (quoted || pos === recordStart || counts.has(sample[pos-1]) || sample[pos-1] === '"')) quoted = !quoted;
       if (quoted) continue;
-      if (ch === '\n' || ch === '\r') break;
+      if (ch === '\n' || ch === '\r') {
+        if ([...counts.values()].some(n => n > 0)) break;
+        recordStart = offset;
+        decimalCommas = 0;
+        hasDecimal = false;
+        continue;
+      }
       // In headerless Polish data, each amount may contain a decimal comma.
       if (ch === ';') hasDecimal = false;
       if (ch === ',' && !hasDecimal && /[0-9]/.test(sample[pos - 1]) && /[0-9]/.test(sample[offset])) {

@@ -75,7 +75,7 @@ export async function download(name: string, data: BlobPart, mime: string): Prom
 async function deliverFile(name:string, data:BlobPart, mime:string, session?:string, reuse = false): Promise<boolean> {
   const blob = new Blob([data], { type: mime });
   const bridge = (window as Window & {paker?: {saveDocument?(name:string, bytes:Uint8Array, session?:string, reuse?:boolean):Promise<boolean>}}).paker;
-  if (bridge?.saveDocument && /\.(docx|odt|xlsx|ods|pptx|odp|txt|html|csv)$/i.test(name))
+  if (bridge?.saveDocument && /\.(docx|odt|xlsx|ods|pptx|odp|txt|html|csv|tsv)$/i.test(name))
     return bridge.saveDocument(name, new Uint8Array(await blob.arrayBuffer()), session, reuse);
   if (isNative()) return nativeSave(name, blob);
   const url = URL.createObjectURL(blob);

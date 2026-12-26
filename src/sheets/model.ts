@@ -74,7 +74,7 @@ export function usedRange(sh: Sheet): { rows: number; cols: number } {
 
 /** Daty kalendarzowe i czas w arkuszu są liczbami dni od 30.12.1899. */
 function calendarInput(t: string, style?: Style): Cell | undefined {
-  const match = /^(?:(?:(\d{1,2})\.(\d{1,2})\.(\d{4})|(\d{4})-(\d{2})-(\d{2}))(?:[ T](?=\d))?)?(-?\d{1,6}:\d{2}(?::\d{2})?)?$/.exec(t);
+  const match = /^(?:(?:(\d{1,2})\.(\d{1,2})\.(\d{4})|(\d{4})-(\d{2})-(\d{2}))(?:[ T](?=\d))?)?(-?\d{1,6}:\d{2}(?::\d{2}(?:[.,]\d{1,3})?)?)?$/.exec(t);
   if (!match || !t) return;
   let v = 0, fmt = '';
   if (match[1] || match[4]) {
@@ -87,12 +87,16 @@ function calendarInput(t: string, style?: Style): Cell | undefined {
   }
   if (match[7]) {
     const negative = match[7].startsWith('-');
-    const parts = match[7].replace(/^-/, '').split(':').map(Number);
+    const parts = match[7].replace(/^-/, '').split(':').map(part => Number(part.replace(',', '.')));
     const [hours, minutes, seconds = 0] = parts;
     const elapsed = negative || hours >= 24;
     if (minutes >= 60 || seconds >= 60 || (fmt && elapsed)) return;
     v += (negative ? -1 : 1) * (hours * 3600 + minutes * 60 + seconds) / 86400;
-    fmt += (fmt ? ' ' : '') + (elapsed ? '[hh]' : 'hh') + (parts.length === 3 ? ':mm:ss' : ':mm');
+    const fraction = /[.,](\d{1,3})$/.exec(match[7]);
+    const oldDuration = /\[(?:hh?|mm?|ss?)\]/i.test((style?.fmt ?? '').replace(/"[^"]*"/g, ''));
+    // Keep an explicitly selected elapsed-time unit when editing its value.
+    if (!fmt && oldDuration) return { v, s: { ...style, fmt: style!.fmt } };
+    fmt += (fmt ? ' ' : '') + (elapsed ? '[hh]' : 'hh') + (parts.length === 3 ? ':mm:ss' : ':mm') + (fraction ? '.' + '0'.repeat(fraction[1].length) : '');
   }
   return { v, s: { ...style, fmt } };
 }
