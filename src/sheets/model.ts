@@ -113,11 +113,11 @@ export function parseInput(text: string, prev?: Cell): Cell | undefined {
     return { v: Number.isFinite(value) ? value : text, s };
   }
   if (/[:.-]/.test(t)) { const date = calendarInput(t, s); if (date) return date; }
-  const pct = /^([+-]?\d+([.,]\d+)?)\s*%$/.exec(t);
+  const pct = /^([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+))(?:e([+-]?\d+))?\s*%$/i.exec(t);
   if (pct) {
     // Scale before conversion when the unscaled percentage exceeds Number.MAX_VALUE.
     const normalized = pct[1].replace(',', '.');
-    const v = Number(normalized + 'e-2');
+    const v = Number(normalized + 'e' + (Number(pct[2] ?? 0) - 2));
     return Number.isFinite(v) ? { v, s: { ...s, fmt: s?.fmt ?? '0%' } } : { v: text, s };
   }
   if (/^(true|prawda)$/i.test(t)) return { v: true, s };

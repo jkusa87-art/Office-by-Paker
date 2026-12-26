@@ -243,6 +243,7 @@ export function tableWidths(first: PMNode[], available: number): number[] {
 }
 
 export function widthAttr(grid: number[], start: number, span: number): string {
+  if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(span) || span <= 0) return '';
   const widths = grid.slice(start, start + span).map(Math.round);
-  return widths.length === span && widths.every(w => w > 0) ? ' colwidth="' + widths.join(',') + '"' : '';
+  return widths.length === span && widths.every(w => Number.isSafeInteger(w) && w > 0) ? ' colwidth="' + widths.join(',') + '"' : '';
 }

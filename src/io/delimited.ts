@@ -48,6 +48,7 @@ export function parseSeparated(text: string, delim: string): string[][] {
     else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(field); rows.push(row); row = []; field = ''; }
     else field += ch;
   }
+  if (q) throw new Error('Niezamknięte pole w cudzysłowie w pliku CSV/TSV.');
   if (field !== '' || row.length || text.endsWith('"')) { row.push(field); rows.push(row); }
   return rows;
 }

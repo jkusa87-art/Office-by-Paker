@@ -37,7 +37,12 @@ export const OP_LABEL: Record<CondOp, string> = {
 };
 export const inRect = (g: Rect, r: number, c: number) => r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2;
 
-const num = (s: string | undefined) => (s != null && s.trim() !== '' && isFinite(Number(s.replace(',', '.'))) ? Number(s.replace(',', '.')) : null);
+const num = (s: string | undefined) => {
+  const t = s?.trim() ?? '';
+  if (!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?$/i.test(t)) return null;
+  const n = Number(t.replace(',', '.'));
+  return Number.isFinite(n) ? n : null;
+};
 
 export function condMatch(rule: CondRule, v: unknown): boolean {
   const empty = v === null || v === undefined || v === '';
@@ -102,7 +107,7 @@ export function replaceValidation(rules: readonly Validation[], target: Rect, ru
 /** Zwraca komunikat błędu, jeśli wpis narusza regułę; null, gdy poprawny. */
 export function validateInput(g: Validation, text: string, allowFormula = true): string | null {
   const t = text.trim();
-  if (t === '' || (allowFormula && t.startsWith('='))) return null;
+  if (t === '' || (allowFormula && t.startsWith('=') && t.length > 1)) return null;
   if (g.kind === 'list') return (g.items ?? []).some((x) => x.toLowerCase() === t.toLowerCase()) ? null : `Dozwolone wartości: ${(g.items ?? []).join(', ')}`;
   const n = num(t);
   if (n === null) return 'Wpisz liczbę.';
