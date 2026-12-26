@@ -1,4 +1,4 @@
-import { planFill, planDragFill, planCellWrites, planSparseWrites } from './fill';
+import { planFill, planDragFill, planCellWrites, planSparseWrites, planSingleCellWrite } from './fill';
 import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
 import { pxToCell } from './xlsx-chart';
 import {cellBorder, mountBorders} from './borders';
@@ -429,6 +429,13 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   }
 
   // ---------- edycja
+  function applyCellInput(r:number,c:number,cell:Cell|undefined):boolean {
+    if(leftWorkbook || !root.isConnected)return false;
+    const plan=planSingleCellWrite(wb,si,r,c,cell);
+    if(!plan.ok){toast(root,plan.error);return false;}
+    change(()=>plan.writes.forEach(w=>setCell(sheet(),w.r,w.c,w.cell)));
+    return true;
+  }
   function startEdit(r: number, c: number, initialText?: string) {
     if (sheet().protect) { toast(root, 'Arkusz jest chroniony. Wybierz Dane → Chroń / odblokuj arkusz.'); return; }
     editing = { r, c, orig: rawOf(r, c) };
@@ -446,10 +453,10 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const text = editor.value;
     if (text !== editing.orig) persistSoon();
     editing = null; editor.hidden = true;
-    const dv = validationAt(sheet(), r, c); const bad = dv && text !== rawOf(r, c) ? validateInput(dv, text) : null;
-    if (bad) { toast(root, 'Niedozwolona wartość. ' + bad); render(); }
-    else if (text !== rawOf(r, c)) {
-      change(() => setCell(sheet(), r, c, parseUser(text, getCell(sheet(), r, c))));
+    if (text !== rawOf(r,c)) {
+      if(!applyCellInput(r,c,parseUser(text,getCell(sheet(),r,c)))) {
+        render();wrap.focus();return;
+      }
     } else render();
     wrap.focus();
     if (move === 'down') select(r + 1, c); else if (move === 'right') select(r, c + 1);
@@ -930,14 +937,10 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     command: (n) => sheetCommand(n),
     text: (said, literal) => {
       if (sheet().protect) { toast(root, 'Arkusz jest chroniony.'); return; }
-      if (literal) {
-        change(() => setCell(sheet(), sel.ar, sel.ac, {s:getCell(sheet(),sel.ar,sel.ac)?.s, note:getCell(sheet(),sel.ar,sel.ac)?.note, v:said}));
-        select(sel.ar+1, sel.ac);
-        return;
-      }
+      const {ar,ac}=sel,prev=getCell(sheet(),ar,ac);
       const t = said.trim().replace(/[.!?]$/, ''); const num = /^-?\d+([ ,.]\d+)*$/.test(t) ? t.replace(/\s/g, '') : t;
-      change(() => setCell(sheet(), sel.ar, sel.ac, parseUser(num, getCell(sheet(), sel.ar, sel.ac))));
-      select(sel.ar + 1, sel.ac);
+      const cell=literal?{s:prev?.s,note:prev?.note,v:said}:parseUser(num,prev);
+      if(applyCellInput(ar,ac,cell))select(ar+1,ac);
     },
   });
   $('voice').addEventListener('click', () => void sheetVoice.toggle());
@@ -1927,7 +1930,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       { label: 'Podsumuj dane', prompt: 'Podsumuj te dane: najważniejsze wnioski, wartości skrajne i zauważone problemy.' },
     ],
     actions: [
-      { label: 'Wstaw formułę do aktywnej komórki', show: (a) => !!extractFormula(a), run: (a) => { const f = extractFormula(a)!; change(() => setCell(sheet(), sel.ar, sel.ac, parseUser(f, getCell(sheet(), sel.ar, sel.ac)))); } },
+      { label: 'Wstaw formułę do aktywnej komórki', show: (a) => !!extractFormula(a), run: (a) => { const f=extractFormula(a);if(f)applyCellInput(sel.ar,sel.ac,parseUser(f,getCell(sheet(),sel.ar,sel.ac))); } },
       { label: 'Wstaw tabelę od aktywnej komórki', show: (a) => !!extractTable(a), run: (a) => { const t = extractTable(a); if (t) insertExtractedTable(t,sel.ar,sel.ac); } },
     ],
   });

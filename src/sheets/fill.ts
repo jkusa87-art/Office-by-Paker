@@ -41,6 +41,16 @@ function validatedPlan(wb:Workbook,si:number,writes:Write[]):FillPlan {
   return {ok:true,writes};
 }
 
+/** Editing one cell may replace a merge or array's anchor, but never its covered cells. */
+export function planSingleCellWrite(wb:Workbook,si:number,r:number,c:number,cell:Cell|undefined):FillPlan {
+  const sh=wb.sheets[si];
+  if(!sh||sh.protect)return fail('Arkusz jest chroniony.');
+  if(!validRect({r1:r,r2:r,c1:c,c2:c}))return fail('Nieprawidłowa komórka docelowa.');
+  if(sh.merges.some(m=>r>=m.r1&&r<=m.r2&&c>=m.c1&&c<=m.c2&&(r!==m.r1||c!==m.c1)))return fail('Edytuj pierwszą komórkę scalonego zakresu.');
+  if(new Evaluator(wb).spillOf(si).has(key(r,c)))return fail('Nie można zmienić wyniku formuły tablicowej. Edytuj jej źródło.');
+  return validatedPlan(wb,si,[{r,c,cell}]);
+}
+
 /** Common preflight for an atomic cell-range write, including paste. */
 export function planCellWrites(wb:Workbook,si:number,rect:Merge,writes:Write[]):FillPlan {
   const err=rangeError(wb,si,rect);if(err)return fail(err);
