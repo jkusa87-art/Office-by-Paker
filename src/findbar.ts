@@ -20,12 +20,11 @@ export function makeRegex(q: string, o: FindOpts): RegExp | null {
     if (!o.whole) return re;
     // WebKit before Safari 16.4 lacks lookbehind. Check the preceding code
     // point without consuming it or changing match offsets and capture groups.
-    const word = /^[\p{L}\p{M}\p{N}_]$/u;
+    const word = /[\p{L}\p{M}\p{N}_]$/u;
     re.exec = function (text: string) {
       let m: RegExpExecArray | null;
       while ((m = RegExp.prototype.exec.call(this, text))) {
-        const before = Array.from(text.slice(Math.max(0, m.index - 2), m.index)).pop() ?? '';
-        if (!word.test(before)) return m;
+        if (!word.test(text.slice(Math.max(0, m.index - 2), m.index))) return m;
         this.lastIndex = m.index + ((text.codePointAt(m.index) ?? 0) > 0xffff ? 2 : 1);
       }
       return null;
