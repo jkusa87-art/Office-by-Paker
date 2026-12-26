@@ -1046,10 +1046,14 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const toTsv = () => {
     const { r1, r2, c1, c2 } = range();
     const rows: string[] = [], cells: (Cell | undefined)[][] = [];
+    let length=0;
     for (let r = r1; r <= r2; r++) {
       const line: string[] = [], cl: (Cell | undefined)[] = [];
       for (let c = c1; c <= c2; c++) { const cell = getCell(sheet(), r, c); cl.push(cell ? { ...cell } : undefined); const value = formatValue(ev.value(si, r, c), cell?.s?.fmt);
-        line.push(/["\t\n\r]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value); }
+        const field=/["\t\n\r]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value;
+        length+=field.length+1;
+        if(length>10000000)return null;
+        line.push(field); }
       rows.push(line.join('\t')); cells.push(cl);
     }
     return { text: rows.join('\n'), cells, r: r1, c: c1 };
@@ -1058,14 +1062,22 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   function copySelection(e: ClipboardEvent, cut: boolean) {
     if (editing) return;
     e.preventDefault();
-    if (!e.clipboardData || (cut && sheet().protect)) return;
-    const t = toTsv(), token = Date.now() + '-' + Math.random();
+    if (!e.clipboardData) return;
+    const rect=range(),{r1,r2,c1,c2}=rect;
+    if(!pasteSize(r2-r1+1,c2-c1+1,r1,c1))return;
+    if(cut){
+      const preflight=planCellWrites(wb,si,rect,[]);
+      if(!preflight.ok){toast(root,preflight.error);return;}
+    }
+    const t=toTsv();
+    if(!t){toast(root,'Tekst schowka jest zbyt duży.');return;}
+    const token = Date.now() + '-' + Math.random();
     try { e.clipboardData.setData('text/plain', t.text); }
     catch { toast(root,'Nie udało się skopiować danych.'); return; }
     try { e.clipboardData.setData(clipType,token); }
-    catch { if (cut) { toast(root,'Skopiowano sam tekst. Oryginał pozostaje w arkuszu.'); return; } }
+    catch { clip=null; if (cut) toast(root,'Skopiowano sam tekst. Oryginał pozostaje w arkuszu.'); return; }
     clip = { ...t, sheet:sheet().name, token, cut };
-    if (cut) change(() => forEachSel((r,c) => setCell(sheet(),r,c,undefined)));
+    if(cut) change(()=>{for(let r=r1;r<=r2;r++)for(let c=c1;c<=c2;c++)setCell(sheet(),r,c,undefined);});
   }
   wrap.addEventListener('copy', e => copySelection(e,false));
   wrap.addEventListener('cut', e => copySelection(e,true));
@@ -1438,7 +1450,18 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       pasteText(text,valuesOnly);
     }catch{toast(root,'Przeglądarka zablokowała odczyt schowka — użyj Ctrl+V.');}
   }
-  const clearContents = () => change(() => forEachSel((r, c) => { const cell = getCell(sheet(), r, c); if (cell) setCell(sheet(), r, c, { s:cell.s, note:cell.note }); }));
+  const clearContents = () => {
+    const rect=range(),{r1,r2,c1,c2}=rect;
+    if(!pasteSize(r2-r1+1,c2-c1+1,r1,c1))return;
+    const writes:{r:number;c:number;cell:Cell|undefined}[]=[];
+    for(let r=r1;r<=r2;r++)for(let c=c1;c<=c2;c++){
+      const cell=getCell(sheet(),r,c);
+      if(cell&&(cell.v!==undefined||cell.f!==undefined))writes.push({r,c,cell:{s:cell.s,note:cell.note}});
+    }
+    const plan=planCellWrites(wb,si,rect,writes);
+    if(!plan.ok){toast(root,plan.error);return;}
+    if(plan.writes.length)change(()=>plan.writes.forEach(w=>setCell(sheet(),w.r,w.c,w.cell)));
+  };
   gridEl.addEventListener('contextmenu', (e) => {
     const td = (e.target as HTMLElement).closest<HTMLElement>('td.c'); if (!td) return;
     e.preventDefault(); closeCtx();
