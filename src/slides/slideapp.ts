@@ -402,6 +402,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     return h;
   }
   const askSectionName = async (value: string) => (await dialog(root, 'Sekcja', [{ label: 'Nazwa sekcji', value }]))?.[0]?.trim();
+  let draggedSlide: {owner:Deck;source:Slide}|null=null;
   function renderThumbs() {
     thumbs.innerHTML = '';
     if (masterMode) {
@@ -433,13 +434,20 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
           ['Rozpocznij pokaz od tego slajdu', () => $('play').click()],
         ]);
       });
-      w.addEventListener('dragstart', (e) => e.dataTransfer?.setData('text/slide', String(i)));
-      w.addEventListener('dragover', (e) => e.preventDefault());
+      w.addEventListener('dragstart', (e) => {
+        if(!e.dataTransfer)return;
+        draggedSlide={owner:deck,source:s};
+        e.dataTransfer.setData('text/slide', String(i));
+      });
+      w.addEventListener('dragend',()=>{draggedSlide=null;});
+      w.addEventListener('dragover', (e) => {if(draggedSlide?.owner===deck)e.preventDefault();});
       w.addEventListener('drop', (e) => {
         e.preventDefault(); e.stopPropagation();
-        const from = parseInt(e.dataTransfer?.getData('text/slide') ?? '', 10);
-        if (isNaN(from) || from === i) return;
-        act(() => { const sec = deck.slides[i].section; const [m] = deck.slides.splice(from, 1); m.section = sec; deck.slides.splice(i, 0, m); cur = i; });
+        const drag=draggedSlide;draggedSlide=null;
+        if(!drag||drag.owner!==deck||masterMode||disposed)return;
+        const from=deck.slides.indexOf(drag.source),to=deck.slides.indexOf(s);
+        if(from<0||to<0||from===to)return;
+        act(()=>{const sec=s.section;const [m]=deck.slides.splice(from,1);m.section=sec;deck.slides.splice(to,0,m);cur=to;sel=null;multi.clear();});
       });
       thumbs.appendChild(w);
     });
@@ -621,11 +629,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   }
   tool('add-chart', () => void editChart());
   tool('add-table', async () => {
+    const owner=slide();
     const v = await dialog(root, 'Tabela', [{ label: 'Wiersze', value: '4' }, { label: 'Kolumny', value: '3' }]);
-    if (!v) return;
+    if (!v||disposed||!root.isConnected||slide()!==owner) return;
     const r = Math.max(1, Math.min(20, parseInt(v[0], 10) || 4)), c = Math.max(1, Math.min(10, parseInt(v[1], 10) || 3));
     const e = makeTable(r, c, Math.round((deck.w - 600) / 2), 150);
-    act(() => { slide().els.push(e); sel = e.id; });
+    act(() => { owner.els.push(e); sel = e.id; multi.clear(); });
   });
   const tblOp = (op: 'addRow' | 'delRow' | 'addCol' | 'delCol') => {
     const a = document.activeElement as HTMLElement | null;

@@ -145,11 +145,19 @@ export function changeCase(editor: Editor, mode: CaseMode): boolean {
       if (b > a) segs.push({ pos: a, text: n.text!.slice(a - pos, b - pos), marks: n.marks });
       return false;
     });
-    // całość naraz (Tytułowe i Zdania potrzebują sąsiedztwa), a gdy zmienia się długość – kawałkami
-    const all = segs.map((s) => s.text).join('');
-    const conv = convertCase(all, mode);
-    let k = 0;
-    const parts = conv.length === all.length ? segs.map((s) => { const p = conv.slice(k, k + s.text.length); k += s.text.length; return p; }) : segs.map((s) => convertCase(s.text, mode));
+    // Keep word/sentence context across formatting marks, not across paragraph
+    // boundaries or inline atoms. Adjacent text segments have contiguous positions.
+    const groups: (typeof segs)[] = [];
+    for(const segment of segs) {
+      const group=groups[groups.length-1],prev=group?.[group.length-1];
+      if(prev && prev.pos+prev.text.length===segment.pos)group.push(segment);
+      else groups.push([segment]);
+    }
+    const parts=groups.flatMap(group=>{
+      const all=group.map(s=>s.text).join(''),conv=convertCase(all,mode);
+      let k=0;
+      return conv.length===all.length ? group.map(s=>{const p=conv.slice(k,k+s.text.length);k+=s.text.length;return p;}) : group.map(s=>convertCase(s.text,mode));
+    });
     for (let i = segs.length - 1; i >= 0; i--) {
       const s = segs[i]!, p = parts[i]!;
       if (p !== s.text) tr.replaceWith(s.pos, s.pos + s.text.length, state.schema.text(p, s.marks));
@@ -161,13 +169,16 @@ export function changeCase(editor: Editor, mode: CaseMode): boolean {
 
 function wordAt(state: EditorState, pos: number): { from: number; to: number } | null {
   const $p = state.doc.resolve(pos);
-  const text = $p.parent.textContent, off = $p.parentOffset;
   if (!$p.parent.isTextblock) return null;
+  // ProseMirror positions include inline atoms and hard breaks, while textContent
+  // omits them. Preserve their widths and treat them as word boundaries.
+  let text='';
+  $p.parent.forEach(n=>{text+=n.isText?n.text!:'\uFFFC'.repeat(n.nodeSize);});
+  const off=$p.parentOffset;
   let a = off, b = off;
   while (a > 0 && /[\p{L}\p{N}_'-]/u.test(text[a - 1]!)) a--;
   while (b < text.length && /[\p{L}\p{N}_'-]/u.test(text[b]!)) b++;
   if (a === b) return null;
-  // textContent liczy węzły nietekstowe jako 0 znaków – dla zwykłych akapitów to zgodne z pozycjami
   return { from: $p.start() + a, to: $p.start() + b };
 }
 
