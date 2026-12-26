@@ -41,7 +41,14 @@ export function documentGuard(root: HTMLElement, options: {
     }, {once:true});
   }
   let pending: Promise<boolean> | undefined;
+  let activeGuard = true;
+  let cancelPending: (() => void) | undefined;
+  window.addEventListener('paker:leave', () => {
+    activeGuard = false;
+    cancelPending?.();
+  }, {once:true});
   return async () => {
+    if (!activeGuard) return false;
     if (pending) return pending;
     const previous = document.activeElement;
     options.prepare?.();
@@ -51,10 +58,14 @@ export function documentGuard(root: HTMLElement, options: {
       bg.className = 'modal-bg leave-dialog';
       bg.innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-label="Niezapisane zmiany"><h3>Niezapisane zmiany</h3><p>Zachować dokument jako szkic roboczy? Możesz go później otworzyć w tym samym edytorze.</p><p role="alert"></p><div class="row"><button type="button" class="btn" data-action="cancel">Anuluj</button><button type="button" class="btn" data-action="discard">Odrzuć zmiany</button><button type="button" class="btn primary" data-action="save">Zachowaj szkic</button></div></div>';
       root.append(bg);
+      let finished = false;
       const finish = (ok: boolean) => {
+        if (finished) return;
+        finished = true;
         pending = undefined;
+        cancelPending = undefined;
         bg.remove();
-        if (!ok && previous instanceof HTMLElement && previous.isConnected) {
+        if (!ok && activeGuard && previous instanceof HTMLElement && previous.isConnected) {
           // Re-focusing an editor on a phone opens the IME and consumes the next Back.
           const touchEditor = previous.matches('input, textarea, [contenteditable="true"]') &&
             (navigator.maxTouchPoints > 0 || /Android/i.test(navigator.userAgent));
@@ -62,6 +73,7 @@ export function documentGuard(root: HTMLElement, options: {
         }
         resolve(ok);
       };
+      cancelPending = () => finish(false);
       bg.addEventListener('keydown', e => {
         e.stopPropagation();
         if (e.key === 'Escape') { e.preventDefault(); finish(false); }
@@ -74,6 +86,7 @@ export function documentGuard(root: HTMLElement, options: {
       });
       bg.querySelector<HTMLElement>('[data-action=cancel]')!.focus();
       bg.addEventListener('click', (e) => {
+        if (finished || !activeGuard) return;
         const action = (e.target as HTMLElement).closest<HTMLElement>('[data-action]')?.dataset.action;
         if (action === 'cancel' || e.target === bg) { finish(false); return; }
         if (action !== 'save' && action !== 'discard') return;
