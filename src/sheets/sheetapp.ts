@@ -1,4 +1,4 @@
-import { planFill } from './fill';
+import { planFill, planDragFill } from './fill';
 import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
 import { pxToCell } from './xlsx-chart';
 import {cellBorder, mountBorders} from './borders';
@@ -608,43 +608,36 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   }
   function startFillDrag(e: MouseEvent) {
     e.preventDefault(); e.stopPropagation(); wrap.focus();
-    const src = range(); let tr = src.r2, tc = src.c2;
-    const mv = (m: MouseEvent) => {
-      const td = document.elementFromPoint(m.clientX, m.clientY)?.closest<HTMLElement>('td.c'); if (!td) return;
-      const r = Number(td.dataset.r), c = Number(td.dataset.c);
+    if (sheet().protect) { toast(root, 'Arkusz jest chroniony.'); return; }
+    const src = range(), sourceSheet=sheet(), sourceIndex=si, original={...sel};
+    let tr=src.r2, tc=src.c2;
+    const active=()=>root.isConnected&&si===sourceIndex&&sheet()===sourceSheet;
+    const mv = (m:MouseEvent) => {
+      if(!active() || m.buttons===0){cancel();return;}
+      const td=document.elementFromPoint(m.clientX,m.clientY)?.closest<HTMLElement>('td.c');
+      if(!td||!gridEl.contains(td))return;
+      const r=Number(td.dataset.r), c=Number(td.dataset.c);
       if (Math.abs(r - src.r2) >= Math.abs(c - src.c2) || (r > src.r2 && c <= src.c2)) { tr = Math.max(src.r2, r); tc = src.c2; } else { tc = Math.max(src.c2, c); tr = src.r2; }
-      if (sel.fr !== tr || sel.fc !== tc) { sel = { ar: src.r1, ac: src.c1, fr: tr, fc: tc }; render(); }
+      if(sel.fr!==tr||sel.fc!==tc){sel={ar:src.r1,ac:src.c1,fr:tr,fc:tc};render();}
     };
-    const up = () => {
-      document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up);
-      if (tr === src.r2 && tc === src.c2) return;
-      change(() => autoFill(src, tr, tc));
+    const cleanup=()=>{
+      document.removeEventListener('mousemove',mv);document.removeEventListener('mouseup',up);
+      window.removeEventListener('blur',cancel);window.removeEventListener('paker:leave',cancel);
     };
-    document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
-  }
-  function autoFill(src: { r1: number; r2: number; c1: number; c2: number }, tr: number, tc: number) {
-    const down = tr > src.r2;
-    const n = down ? src.r2 - src.r1 + 1 : src.c2 - src.c1 + 1;
-    const lines = down ? src.c2 - src.c1 + 1 : src.r2 - src.r1 + 1;
-    for (let li = 0; li < lines; li++) {
-      const at = (k: number) => down ? [src.r1 + k, src.c1 + li] : [src.r1 + li, src.c1 + k];
-      const cells = Array.from({ length: n }, (_, k) => { const [r, c] = at(k); return getCell(sheet(), r, c); });
-      const nums = cells.map((x) => (x && x.f === undefined && typeof x.v === 'number' ? x.v : null));
-      const allNum = n >= 2 && nums.every((x) => x !== null);
-      const step = allNum ? ((nums[n - 1] as number) - (nums[0] as number)) / (n - 1) : 0;
-      const m0 = n === 1 && cells[0] && cells[0].f === undefined && typeof cells[0].v === 'string' ? /^(.*?)(\d+)$/.exec(cells[0].v) : null;
-      const total = (down ? tr - src.r2 : tc - src.c2);
-      for (let k = 1; k <= total; k++) {
-        const [r, c] = down ? [src.r2 + k, src.c1 + li] : [src.r1 + li, src.c2 + k];
-        const base = cells[(k - 1) % n];
-        let nc: Cell | undefined;
-        if (!base) nc = undefined;
-        else if (allNum) nc = { ...base, s: base.s ? { ...base.s } : undefined, v: (nums[n - 1] as number) + step * k };
-        else if (m0) nc = { ...base, s: base.s ? { ...base.s } : undefined, v: m0[1] + String(parseInt(m0[2], 10) + k).padStart(m0[2].length, '0') };
-        else { const off = down ? src.r2 + k - (src.r1 + ((k - 1) % n)) : 0, offc = down ? 0 : src.c2 + k - (src.c1 + ((k - 1) % n)); nc = cloneShift(base, off, offc); }
-        setCell(sheet(), r, c, nc);
-      }
-    }
+    const cancel=()=>{
+      cleanup();
+      if(active()){sel=original;render();}
+    };
+    const up=()=>{
+      cleanup();
+      if(!active())return;
+      if(tr===src.r2&&tc===src.c2){sel=original;render();return;}
+      const plan=planDragFill(wb,si,src,tr,tc);
+      if(!plan.ok){sel=original;render();toast(root,plan.error);return;}
+      if(plan.writes.length)change(()=>plan.writes.forEach(({r,c,cell})=>setCell(sheet(),r,c,cell)));
+    };
+    document.addEventListener('mousemove',mv);document.addEventListener('mouseup',up);
+    window.addEventListener('blur',cancel,{once:true});window.addEventListener('paker:leave',cancel,{once:true});
   }
 
   // ---------- czyszczenie danych i zdjęcie tabeli
