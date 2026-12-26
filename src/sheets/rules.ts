@@ -93,6 +93,8 @@ export function shiftRect(g: Rect, axis: 'row' | 'col', index: number, delta: nu
 // ---------- XLSX
 const sq = (g: Rect) => (g.r1 === g.r2 && g.c1 === g.c2 ? addr(g.r1, g.c1) : `${addr(g.r1, g.c1)}:${addr(g.r2, g.c2)}`);
 const lit = (s: string | undefined) => (num(s) !== null ? String(num(s)) : `"${(s ?? '').replace(/"/g, '""')}"`);
+// SEARCH interprets wildcard characters; the editor's contains rule is literal.
+const containsLiteral = (s:string) => '"' + s.replace(/[~*?]/g,'~$&').replace(/"/g,'""') + '"';
 const ARGB = (h?: string) => (h ? `FF${h.slice(1).toUpperCase()}` : undefined);
 const OPS: Record<string, string> = { gt: 'greaterThan', lt: 'lessThan', ge: 'greaterThanOrEqual', le: 'lessThanOrEqual', eq: 'equal', ne: 'notEqual', between: 'between' };
 
@@ -107,7 +109,7 @@ export function writeRules(sheets: Sheet[]): { dxfs: string; sheetXml: string[] 
       const tl = addr(g.r1, g.c1);
       let rule: string;
       if (g.op === 'between') rule = `<cfRule type="cellIs" dxfId="${id}" priority="${prio++}" operator="between"><formula>${esc(lit(g.v1))}</formula><formula>${esc(lit(g.v2))}</formula></cfRule>`;
-      else if (g.op === 'contains') rule = `<cfRule type="containsText" dxfId="${id}" priority="${prio++}" operator="containsText" text="${esc(g.v1 ?? '')}"><formula>NOT(ISERROR(SEARCH(${esc(lit(g.v1 ?? ''))},${tl})))</formula></cfRule>`;
+      else if (g.op === 'contains') rule = `<cfRule type="containsText" dxfId="${id}" priority="${prio++}" operator="containsText" text="${esc(g.v1 ?? '')}"><formula>NOT(ISERROR(SEARCH(${esc(containsLiteral(g.v1 ?? ''))},${tl})))</formula></cfRule>`;
       else if (g.op === 'empty') rule = `<cfRule type="containsBlanks" dxfId="${id}" priority="${prio++}"><formula>LEN(TRIM(${tl}))=0</formula></cfRule>`;
       else if (g.op === 'notempty') rule = `<cfRule type="notContainsBlanks" dxfId="${id}" priority="${prio++}"><formula>LEN(TRIM(${tl}))&gt;0</formula></cfRule>`;
       else rule = `<cfRule type="cellIs" dxfId="${id}" priority="${prio++}" operator="${OPS[g.op]}"><formula>${esc(lit(g.v1))}</formula></cfRule>`;
@@ -133,10 +135,12 @@ export function writeRules(sheets: Sheet[]): { dxfs: string; sheetXml: string[] 
 }
 
 const kidsOf = (el: Element, n: string) => Array.from(el.getElementsByTagName(n));
-const rectOf = (sqref: string): Rect | null => {
-  const [a, b] = sqref.split(' ')[0].split(':'); const p = parseAddr(a), q = parseAddr(b ?? a);
-  return p && q ? { r1: Math.min(p.r, q.r), c1: Math.min(p.c, q.c), r2: Math.max(p.r, q.r), c2: Math.max(p.c, q.c) } : null;
-};
+const rectsOf = (sqref: string): Rect[] => sqref.trim().split(/\s+/).flatMap(ref => {
+  const parts = ref.split(':');
+  if (parts.length > 2) return [];
+  const [a,b] = parts; const p = parseAddr(a), q = parseAddr(b ?? a);
+  return p && q ? [{r1:Math.min(p.r,q.r),c1:Math.min(p.c,q.c),r2:Math.max(p.r,q.r),c2:Math.max(p.c,q.c)}] : [];
+});
 const unlit = (f: string | null | undefined) => { const s = (f ?? '').trim(); const m = /^"(.*)"$/.exec(s); return m ? m[1].replace(/""/g, '"') : s; };
 const colorOf = (e: Element | null): string | undefined => { const v = e?.getAttribute('rgb'); return v && /^[0-9a-f]{6,8}$/i.test(v) ? '#' + v.slice(-6).toLowerCase() : undefined; };
 
@@ -149,8 +153,10 @@ export function readRules(sheetDoc: Document, stylesDoc: Document | null, sh: Sh
     return { b: !!font?.getElementsByTagName('b')[0], color: colorOf(font?.getElementsByTagName('color')[0] ?? null), bg: colorOf(pf?.getElementsByTagName('bgColor')[0] ?? null) ?? colorOf(pf?.getElementsByTagName('fgColor')[0] ?? null) };
   };
   const back: Record<string, CondOp> = { greaterThan: 'gt', lessThan: 'lt', greaterThanOrEqual: 'ge', lessThanOrEqual: 'le', equal: 'eq', notEqual: 'ne', between: 'between' };
+  const conditional: {priority:number;rule:CondRule}[] = [];
   for (const cf of kidsOf(sheetDoc.documentElement, 'conditionalFormatting')) {
-    const g = rectOf(cf.getAttribute('sqref') ?? ''); if (!g) continue;
+    const ranges = rectsOf(cf.getAttribute('sqref') ?? ''); if (!ranges.length) continue;
+    const g = ranges[0];
     for (const r of kidsOf(cf, 'cfRule')) {
       const type = r.getAttribute('type'); const fs = kidsOf(r, 'formula').map((f) => f.textContent ?? '');
       const st = style(parseInt(r.getAttribute('dxfId') ?? '-1', 10));
@@ -164,16 +170,24 @@ export function readRules(sheetDoc: Document, stylesDoc: Document | null, sh: Sh
       else if (type === 'containsText') rule = { ...g, op: 'contains', v1: r.getAttribute('text') ?? '' };
       else if (type === 'containsBlanks') rule = { ...g, op: 'empty' };
       else if (type === 'notContainsBlanks') rule = { ...g, op: 'notempty' };
-      if (rule) (sh.cf ??= []).push({ ...rule, ...st });
+      if (rule) {
+        const p = Number(r.getAttribute('priority'));
+        const priority = Number.isSafeInteger(p) && p > 0 ? p : Number.MAX_SAFE_INTEGER;
+        for (const range of ranges) conditional.push({priority,rule:{...rule,...st,...range}});
+      }
     }
   }
+  conditional.sort((a,b)=>a.priority-b.priority);
+  if (conditional.length) (sh.cf ??= []).push(...conditional.map(entry=>entry.rule));
   for (const d of kidsOf(sheetDoc.documentElement, 'dataValidation')) {
-    const g = rectOf(d.getAttribute('sqref') ?? ''); if (!g) continue;
+    const ranges = rectsOf(d.getAttribute('sqref') ?? ''); if (!ranges.length) continue;
+    for (const g of ranges) {
     const type = d.getAttribute('type'); const f1 = d.getElementsByTagName('formula1')[0]?.textContent ?? '', f2 = d.getElementsByTagName('formula2')[0]?.textContent ?? '';
     if (type === 'list' && /^".*"$/.test(f1.trim())) (sh.dv ??= []).push({ ...g, kind: 'list', items: unlit(f1).split(',').map((x) => x.trim()).filter(Boolean) });
     else if (type === 'whole' || type === 'decimal') {
       const op = d.getAttribute('operator') ?? 'between'; const a = num(f1) ?? undefined, b = num(f2) ?? undefined;
       (sh.dv ??= []).push({ ...g, kind: type, min: op === 'between' || op === 'greaterThanOrEqual' ? a : op === 'greaterThan' && a != null ? a : undefined, max: op === 'between' ? b : op === 'lessThanOrEqual' ? a : undefined });
+    }
     }
   }
 }

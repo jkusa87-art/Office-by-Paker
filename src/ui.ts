@@ -17,10 +17,39 @@ export function dialog(root: HTMLElement, title: string, fields: { label: string
     wrap.innerHTML = `<form class="modal"><h3>${esc(title)}</h3>
       ${fields.map((f, i) => f.options ? `<label>${esc(f.label)}<select name="f${i}">${f.options.map((o) => `<option${o === f.value ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select></label>` : f.type === 'textarea' ? `<label>${esc(f.label)}<textarea name="f${i}" rows="7" style="width:100%;font-family:monospace">${esc(f.value)}</textarea></label>` : `<label>${esc(f.label)}<input name="f${i}" type="${f.type ?? 'text'}" value="${esc(f.value)}"></label>`).join('')}
       <div class="row"><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">OK</button></div></form>`;
+    const previous = document.activeElement;
     root.appendChild(wrap);
     const form = wrap.querySelector('form')!;
-    (form.querySelector<HTMLElement>('input') ?? form.querySelector<HTMLElement>('.primary'))?.focus();
-    const done = (v: string[] | null) => { wrap.remove(); resolve(v); };
+    form.setAttribute('role','dialog');
+    form.setAttribute('aria-modal','true');
+    form.setAttribute('aria-label',title);
+    const controls = () => Array.from(form.querySelectorAll<HTMLElement>('input:not(:disabled):not([type=hidden]), select:not(:disabled), textarea:not(:disabled), button:not(:disabled)')).filter(el=>!el.hidden && !el.closest('[hidden]'));
+    let settled = false;
+    const done = (v: string[] | null, restore = true) => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener('paker:leave',leave);
+      wrap.remove();
+      if (restore && v === null && previous instanceof HTMLElement && previous.isConnected) {
+        const touchEditor = previous.matches('input,textarea,[contenteditable="true"]') &&
+          (navigator.maxTouchPoints > 0 || /Android/i.test(navigator.userAgent));
+        if (!touchEditor) previous.focus();
+      }
+      resolve(v);
+    };
+    const leave = () => done(null,false);
+    window.addEventListener('paker:leave',leave,{once:true});
+    wrap.addEventListener('keydown',e=>{
+      if(e.key==='Escape'){e.preventDefault();e.stopPropagation();done(null);return;}
+      if(e.key==='Tab'){
+        const items=controls();if(!items.length)return;
+        const i=items.indexOf(document.activeElement as HTMLElement);
+        if(i<0 || (e.shiftKey?i===0:i===items.length-1)){
+          e.preventDefault();e.stopPropagation();items[e.shiftKey?items.length-1:0].focus();
+        }
+      }
+    });
+    (form.querySelector<HTMLElement>('input:not([type=hidden]),select,textarea') ?? form.querySelector<HTMLElement>('.primary'))?.focus();
     form.addEventListener('submit', (e) => { e.preventDefault(); done(fields.map((_, i) => (form.elements.namedItem(`f${i}`) as HTMLInputElement).value)); });
     wrap.querySelector('[data-x=cancel]')!.addEventListener('click', () => done(null));
     wrap.addEventListener('mousedown', (e) => { if (e.target === wrap) done(null); });
