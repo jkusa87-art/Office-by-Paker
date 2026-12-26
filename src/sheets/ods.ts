@@ -112,6 +112,12 @@ function framePx(el: Element, name: string) {
 
 function dataStyleToFmt(el: Element): string {
   const parts: string[] = [];
+  let elapsedUnit = el.localName === 'time-style' && ['false','0'].includes(A(el, NS.number, 'truncate-on-overflow') ?? '');
+  const duration = (token: string) => {
+    const result = elapsedUnit ? '[' + token + ']' : token;
+    elapsedUnit = false;
+    return result;
+  };
   const lit = (t: string) => (t ? `"${t.replace(/"/g, '')}"` : '');
   for (const c of kids(el)) {
     if (c.namespaceURI !== NS.number) continue;
@@ -131,13 +137,13 @@ function dataStyleToFmt(el: Element): string {
       case 'year': parts.push(long ? 'yyyy' : 'yy'); break;
       case 'hours': {
         const hour = long ? 'hh' : 'h';
-        parts.push(['false','0'].includes(A(el, NS.number, 'truncate-on-overflow') ?? '') ? '[' + hour + ']' : hour);
+        parts.push(duration(hour));
         break;
       }
-      case 'minutes': parts.push(long ? 'mm' : 'm'); break;
+      case 'minutes': parts.push(duration(long ? 'mm' : 'm')); break;
       case 'seconds': {
         const dec = Math.min(3, Math.max(0, Number(A(c, NS.number, 'decimal-places')) || 0));
-        parts.push((long ? 'ss' : 's') + (dec ? '.' + '0'.repeat(dec) : ''));
+        parts.push(duration(long ? 'ss' : 's') + (dec ? '.' + '0'.repeat(dec) : ''));
         break;
       }
       case 'am-pm': parts.push('AM/PM'); break;
@@ -539,7 +545,7 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
 // ======================= eksport =======================
 function timeOnly(code: string) {
   const tokens = code.replace(/"[^"]*"/g, '');
-  return /[hs]/i.test(tokens) && !/[dy]/i.test(tokens);
+  return (/[hs]/i.test(tokens) || /\[mm?\]/i.test(tokens)) && !/[dy]/i.test(tokens);
 }
 
 function durationXml(v: number) {
@@ -549,7 +555,7 @@ function durationXml(v: number) {
 
 function dateFmtToOdf(code: string): string {
   const out: string[] = [];
-  const re = /"[^"]*"|\[hh?\]|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh?|ss?(?:[.,]0{1,3})?|[^aymdhs"\[]+/gi;
+  const re = /"[^"]*"|\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh?|ss?(?:[.,]0{1,3})?|[^aymdhs"\[]+/gi;
   let prev = '';
   for (const tok of code.match(re) ?? []) {
     const t = tok.toLowerCase();
@@ -561,9 +567,10 @@ function dateFmtToOdf(code: string): string {
     else if (t === 'd') out.push('<number:day/>');
     else if (t === 'am/pm') out.push('<number:am-pm/>');
     else if (/^\[?hh?\]?$/.test(t)) out.push(t.includes('hh') ? '<number:hours number:style="long"/>' : '<number:hours/>');
-    else if (t.startsWith('s')) {
+    else if (/^\[mm?\]$/.test(t)) out.push(t === '[mm]' ? '<number:minutes number:style="long"/>' : '<number:minutes/>');
+    else if (/^(?:ss?|\[ss?\])(?:[.,]0{1,3})?$/.test(t)) {
       const digits = t.split(/[.,]/)[1]?.length;
-      out.push('<number:seconds' + (t.startsWith('ss') ? ' number:style="long"' : '') + (digits ? ' number:decimal-places="' + digits + '"' : '') + '/>');
+      out.push('<number:seconds' + (/^(\[)?ss/.test(t) ? ' number:style="long"' : '') + (digits ? ' number:decimal-places="' + digits + '"' : '') + '/>');
     }
     else if (t === 'mm' || t === 'm') {
       out.push(timeOnly(code) || prev.includes(':') || out.some((x) => x.startsWith('<number:hours')) && !prev ? (t === 'mm' ? '<number:minutes number:style="long"/>' : '<number:minutes/>') : `<number:month${t === 'mm' ? ' number:style="long"' : ''}/>`);
@@ -587,7 +594,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     dataIds.set(fmt, id);
     const f = parseFmt(fmt);
     if (f.kind === 'date') {
-      if (timeOnly(f.date)) dataStyleXml.push(`<number:time-style style:name="${id}" number:truncate-on-overflow="${!/\[hh?\]/i.test(f.date)}">${dateFmtToOdf(f.date)}</number:time-style>`);
+      if (timeOnly(f.date)) dataStyleXml.push(`<number:time-style style:name="${id}" number:truncate-on-overflow="${!/\[(?:hh?|mm?|ss?)\]/i.test(f.date.replace(/"[^"]*"/g, ''))}">${dateFmtToOdf(f.date)}</number:time-style>`);
       else dataStyleXml.push(`<number:date-style style:name="${id}" number:language="pl" number:country="PL">${dateFmtToOdf(f.date)}</number:date-style>`);
     } else {
       const num = `<number:number number:decimal-places="${f.dec}" number:min-integer-digits="1"${f.thousands ? ' number:grouping="true"' : ''}/>`;

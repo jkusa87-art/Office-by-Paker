@@ -10,9 +10,9 @@ export function parseFmt(code: string | undefined): Fmt {
   const base: Fmt = { kind: 'general', dec: 0, thousands: false, pct: false, prefix: '', suffix: '', date: '' };
   if (!code || /^general$/i.test(code) || code === '@') return base;
   // wytnij cytowane teksty
-  const plain = code.replace(/"([^"]*)"|\\(.)/g, '\u0001').replace(/\[[^\]]*\]/g, '');
-  if (/[dmyhs]/i.test(plain.replace(/\u0001/g, '')) && !/[0#]/.test(plain.replace(/ss?[.,]0{1,3}(?!0)/gi, 'ss'))) {
-    return { ...base, kind: 'date', date: code.replace(/\[[^\]]*\]/g, token => /^\[hh?\]$/i.test(token) ? token : '') };
+  const plain = code.replace(/"([^"]*)"|\\(.)/g, '\u0001').replace(/\[[^\]]*\]/g, token => /^\[(?:hh?|mm?|ss?)\]$/i.test(token) ? token : '');
+  if (/\[(?:hh?|mm?|ss?)\]/i.test(plain) || /[dmyhs]/i.test(plain.replace(/\u0001/g, '')) && !/[0#]/.test(plain.replace(/ss?[.,]0{1,3}(?!0)/gi, 'ss'))) {
+    return { ...base, kind: 'date', date: code.replace(/\[[^\]]*\]/g, token => /^\[(?:hh?|mm?|ss?)\]$/i.test(token) ? token : '') };
   }
   const m = /^([^0#]*)([0#][0#,]*)(?:\.([0#]+))?([^0#]*)$/.exec(plain);
   if (!m) return base;
@@ -36,10 +36,10 @@ const weekdays = 'niedziela poniedziałek wtorek środa czwartek piątek sobota'
 const shortWeekdays = 'niedz. pon. wt. śr. czw. pt. sob.'.split(' ');
 
 function fmtDate(v: number, code: string): string {
-  const elapsed = /\[hh?\]/i.test(code);
+  const elapsed = /\[(?:hh?|mm?|ss?)\]/i.test(code.replace(/"[^"]*"/g, ''));
   if (elapsed && v < 0) return '-' + fmtDate(-v, code);
   const tokens = code.replace(/"[^"]*"/g, ' ');
-  const fraction = /ss?[.,](0{1,3})(?!0)/i.exec(tokens);
+  const fraction = /(?:ss?|\[ss?\])[.,](0{1,3})(?!0)/i.exec(tokens);
   if (fraction) {
     const units = 86400 * 10 ** fraction[1].length;
     v = Math.round(v * units) / units;
@@ -48,15 +48,21 @@ function fmtDate(v: number, code: string): string {
   const d = serialToDate(v);
   const Y = d.getUTCFullYear(), M = d.getUTCMonth() + 1, D = d.getUTCDate(), h = d.getUTCHours(), mi = d.getUTCMinutes(), s = d.getUTCSeconds();
   const hasDay = /(?:^|[^d])d{1,2}(?!d)/i.test(code.replace(/"[^"]*"/g, " "));
-  return code.replace(/"([^"]*)"|\[hh?\]|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh|h|ss?(?:[.,]0{1,3})?/gi, (tok: string, lit: string | undefined, off: number, whole: string) => {
+  return code.replace(/"([^"]*)"|\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh|h|ss?(?:[.,]0{1,3})?/gi, (tok: string, lit: string | undefined, off: number, whole: string) => {
     if (lit !== undefined) return lit;
     const t = tok.toLowerCase();
+    const duration = /^\[(hh?|mm?|ss?)\](?:[.,](0{1,3}))?$/.exec(t);
+    if (duration) {
+      const [unit, digits] = duration.slice(1);
+      const divisor = unit[0] === 'h' ? 3600000 : unit[0] === 'm' ? 60000 : 1000;
+      const ms = Math.round(v * 86400000);
+      return pad(Math.floor(ms / divisor), unit.length) + (digits && unit[0] === 's' ? ',' + pad(ms % 1000, 3).slice(0, digits.length) : '');
+    }
     if (/^ss?[.,]/.test(t)) {
       const [seconds, digits] = t.split(/[.,]/);
       return pad(s, seconds.length) + ',' + pad(d.getUTCMilliseconds(),3).slice(0,digits.length);
     }
     switch (t) {
-      case '[h]': case '[hh]': return pad(Math.floor(Math.round(v * 86400000) / 3600000), t.length - 2);
       case 'yyyy': return String(Y);
       case 'yy': return pad(Y % 100);
       case 'dddd': return weekdays[d.getUTCDay()];
