@@ -9,6 +9,7 @@ import { newWorkbook, setCell } from '../sheets/model';
 const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
 const P = 'http://schemas.openxmlformats.org/presentationml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const C = 'http://schemas.openxmlformats.org/drawingml/2006/chart';
 const NSD = `xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"`;
 const emu = (v: number) => Math.round(v * EMU);
 
@@ -24,8 +25,7 @@ const THEME = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><a:theme x
 
 /** Wykres PowerPointa (c:chart) -> dane wykresu prezentacji. */
 function parseChartXml(doc: Document): NonNullable<El['ch']> | null {
-  const C = 'http://schemas.openxmlformats.org/drawingml/2006/chart';
-  const plot = doc.getElementsByTagNameNS(C, 'plotArea')[0]; if (!plot) return null;
+   const plot = doc.getElementsByTagNameNS(C, 'plotArea')[0]; if (!plot) return null;
   let kind: Element | null = null;
   for (const c of Array.from(plot.children)) if (/(bar|line|pie|doughnut|area|scatter)Chart$/.test(c.localName) && !/3D$/.test(c.localName)) { kind = c; break; }
   if (!kind) return null;
@@ -34,16 +34,33 @@ function parseChartXml(doc: Document): NonNullable<El['ch']> | null {
   const pts = (el: Element | undefined): string[] => {
     if (!el) return [];
     const out: string[] = [];
-    for (const pt of Array.from(el.getElementsByTagNameNS(C, 'pt'))) { const i = parseInt(pt.getAttribute('idx') ?? '0', 10); out[i] = pt.getElementsByTagNameNS(C, 'v')[0]?.textContent ?? ''; }
+    const nodes = el.getElementsByTagNameNS(C, 'pt');
+    if (nodes.length > 100000) throw new Error('Zbyt duży wykres w pliku PPTX.');
+    for (const pt of Array.from(nodes)) {
+      const raw = pt.getAttribute('idx') ?? '';
+      const i = Number(raw);
+      if (!/^\d+$/.test(raw) || !Number.isSafeInteger(i) || i >= 100000)
+        throw new Error('Niepoprawny lub zbyt duży indeks danych wykresu PPTX.');
+      out[i] = pt.getElementsByTagNameNS(C, 'v')[0]?.textContent ?? '';
+    }
     return Array.from(out, (v) => v ?? '');
   };
   const first = (el: Element, n: string) => Array.from(el.children).find((e) => e.localName === n);
   const sers = Array.from(kind.children).filter((e) => e.localName === 'ser');
   if (!sers.length) return null;
+  if (sers.length > 256) throw new Error('Zbyt wiele serii wykresu PPTX.');
   const cats = pts(first(sers[0], nm === 'scatter' ? 'xVal' : 'cat'));
+  let maxPoints = cats.length;
   const series = sers.map((sr, i) => {
     const name = first(sr, 'tx')?.getElementsByTagNameNS(C, 'v')[0]?.textContent ?? `Seria ${i + 1}`;
-    const vals = pts(first(sr, nm === 'scatter' ? 'yVal' : 'val')).map((v) => parseFloat(v) || 0);
+    const values = pts(first(sr, nm === 'scatter' ? 'yVal' : 'val'));
+    maxPoints = Math.max(maxPoints, values.length);
+    if (maxPoints * sers.length > 100000) throw new Error('Zbyt duży wykres w pliku PPTX.');
+    const vals = values.map(v => {
+      const n = Number(v);
+      if (!Number.isFinite(n)) throw new Error('Niepoprawna wartość liczbowa wykresu PPTX.');
+      return n;
+    });
     return { name, vals };
   });
   const n = Math.max(cats.length, ...series.map((x) => x.vals.length));
@@ -617,7 +634,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         if (name === 'graphicFrame') { // tabela -> siatka prostokątów
           const tbl = node.getElementsByTagNameNS(A, 'tbl')[0];
           if (!tbl) {
-            const crid = node.getElementsByTagName('c:chart')[0]?.getAttributeNS(R, 'id') ?? node.getElementsByTagName('c:chart')[0]?.getAttribute('r:id');
+            const crid = node.getElementsByTagNameNS(C, 'chart')[0]?.getAttributeNS(R, 'id');
             const ct = crid ? rels.get(crid)?.target : null;
             const cx = ct ? await read(ct) : null;
             const ch = cx ? parseChartXml(parse(cx)) : null;

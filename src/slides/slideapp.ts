@@ -97,8 +97,8 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
     } else if (el.type === 'chart' && el.ch) {
       d.innerHTML = chartSvg({ type: el.ch.type, title: el.ch.title }, { cats: el.ch.cats, series: el.ch.series }, el.w, el.h).replace('<svg ', '<svg preserveAspectRatio="none" style="width:100%;height:100%;display:block" ');
     } else if (el.type === 'table') {
-      d.appendChild(tableDom(el, el.id === skip));
-    } else if (el.id !== skip && !isLine(el.type)) {
+      d.appendChild(tableDom(el, !under.includes(el) && el.id === skip));
+    } else if ((under.includes(el) || el.id !== skip) && !isLine(el.type)) {
       const t = document.createElement('div');
       t.className = 'txt';
       t.dataset.anchor = el.anchor ?? 'top';
@@ -329,7 +329,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const selEl = () => slide().els.find((e) => e.id === sel) ?? null;
 
   function liveEdit(id: string, el: El): Partial<El> | undefined {
-    const node = Array.from(stage.querySelectorAll<HTMLElement>('[data-id]')).find(item => item.dataset.id === id);
+    const node = Array.from(stage.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(item => item.dataset.id === id);
     if (!node) return;
     if (el.type === 'table') {
       const rows = Array.from(node.querySelectorAll<HTMLTableRowElement>('table.editing tr'));
@@ -497,7 +497,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (multi.size) multi = new Set([...multi].filter((id) => slide().els.some((x) => x.id === id)));
     const e = selEl();
     stage.querySelectorAll('.msel').forEach((n) => n.classList.remove('msel'));
-    if (multi.size > 1) multi.forEach((id) => stage.querySelector(`[data-id="${id}"]`)?.classList.add('msel'));
+    if (multi.size > 1) multi.forEach((id) => Array.from(stage.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node => node.dataset.id === id)?.classList.add('msel'));
     if (!e || editing || multi.size > 1) { handles.hidden = true; return; }
     handles.hidden = false;
     Object.assign(handles.style, { left: e.x * scale + 'px', top: e.y * scale + 'px', width: e.w * scale + 'px', height: e.h * scale + 'px' });
@@ -646,8 +646,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       { label: 'Tytuł', value: cur.title },
       { label: 'Dane (1. wiersz: nagłówki; potem: etykieta; wartość; …)', value: chartToText(cur), type: 'textarea' },
     ]);
-    if (!r) return;
-    const ch = { type: CH_TYPES.find((t) => t[0] === r[0])![1], title: r[1], ...parseChartData(r[2]) };
+    if (!r || disposed || source !== slide() || (el && !source.els.includes(el))) return;
+    let data: ReturnType<typeof parseChartData>;
+    try { data = parseChartData(r[2]); }
+    catch (error) { toast(root, 'Niepoprawne dane wykresu: ' + (error as Error).message); return; }
+    const ch = { type: CH_TYPES.find((t) => t[0] === r[0])![1], title: r[1], ...data };
     const target: El = el ?? { id: newId(), type: 'chart', x: Math.round((deck.w - 640) / 2), y: 120, w: 640, h: 360, ch };
     const png = await rasterizeChart({ ...target, ch });
     if (disposed || source !== slide() || (el && !source.els.includes(el))) return;
@@ -815,7 +818,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const target = ev.target as HTMLElement;
     if (editing && target.closest('.editing')) return;
     const hnd = target.closest<HTMLElement>('[data-h]');
-    const elDom = target.closest<HTMLElement>('.sel-el');
+    const elDom = target.closest<HTMLElement>('.sel-el:not(.mst)');
     if (editing) finishEdit();
     if (!hnd && !elDom) { sel = null; multi.clear(); drawHandles(); syncTools(); return; }
     const id = hnd ? sel : elDom!.dataset.id!;
@@ -847,7 +850,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
       moved = true;
       if (mode === 'move' && mates.length) {
-        for (const m2 of mates) { m2.x.x = Math.round(m2.ox + dx); m2.x.y = Math.round(m2.oy + dy); const dd = stage.querySelector<HTMLElement>(`[data-id="${m2.x.id}"]`); if (dd) Object.assign(dd.style, { left: m2.x.x + 'px', top: m2.x.y + 'px' }); }
+        for (const m2 of mates) { m2.x.x = Math.round(m2.ox + dx); m2.x.y = Math.round(m2.oy + dy); const dd = Array.from(stage.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node => node.dataset.id === m2.x.id); if (dd) Object.assign(dd.style, { left: m2.x.x + 'px', top: m2.x.y + 'px' }); }
       } else if (mode === 'move') { e.x = Math.round(o.x + dx); e.y = Math.round(o.y + dy); }
       else {
         let { x, y, w, h } = o;
@@ -860,7 +863,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         if (h < 20) { if (mode.includes('n')) y -= 20 - h; h = 20; }
         Object.assign(e, { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) });
       }
-      const d = stage.querySelector<HTMLElement>(`[data-id="${e.id}"]`);
+      const d = Array.from(stage.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node => node.dataset.id === e.id);
       if (d) Object.assign(d.style, { left: e.x + 'px', top: e.y + 'px', width: e.w + 'px', height: e.h + 'px' });
       drawHandles();
     };
@@ -878,7 +881,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     setTimeout(() => { const r = document.createRange(); r.selectNodeContents(td); const g = getSelection(); g?.removeAllRanges(); g?.addRange(r); }, 0);
   });
   frame.addEventListener('dblclick', (ev) => {
-    const d = (ev.target as HTMLElement).closest<HTMLElement>('.sel-el');
+    const d = (ev.target as HTMLElement).closest<HTMLElement>('.sel-el:not(.mst)');
     if (d && !editing) startEdit(d.dataset.id!);
     else if (!d && !editing) { /* dwuklik w tło: nic */ }
   });
@@ -951,7 +954,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     e.preventDefault();
     clip = null;
     if (text.includes('\t')) {
-      const rows = parseSeparated(text,'\t');
+      let rows: string[][];
+      try { rows = parseSeparated(text,'\t'); }
+      catch { rows = []; toast(root,'Niepoprawny TSV — wklejono jako zwykły tekst.'); }
       const cols = rows.reduce((max,row)=>Math.max(max,row.length),0);
       if (cols > 1 && rows.length <= 20 && cols <= 10) {
         const w = Math.min(600,deck.w), h = Math.min(rows.length*40,deck.h);
@@ -1057,7 +1062,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const animEls = () => deck.slides[i].els.filter((e) => e.anim);
     const applyAnim = (animate: boolean) => {
       animEls().forEach((e, k) => {
-        const d = box.querySelector<HTMLElement>(`[data-id="${e.id}"]`); if (!d) return;
+        const d = Array.from(box.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node => node.dataset.id === e.id); if (!d) return;
         if (k >= step) { d.style.visibility = 'hidden'; return; }
         if (animate && k === step - 1 && e.anim !== 'appear') { d.classList.add('an-' + e.anim); }
       });
@@ -1230,7 +1235,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const target = ev.target as HTMLElement;
     if (editing && target.closest('.editing')) return; // zwykłe menu przeglądarki przy edycji tekstu
     ev.preventDefault();
-    const hit = target.closest<HTMLElement>('.sel-el');
+    const hit = target.closest<HTMLElement>('.sel-el:not(.mst)');
     if (hit && !selIds().includes(hit.dataset.id!)) {
       sel = hit.dataset.id!;
       const group = selEl()?.grp;
