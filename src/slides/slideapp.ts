@@ -7,6 +7,7 @@ import { mountMobile, isPhone } from '../mobile';
 import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
+import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
 import { makeTable, tableEdit, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide } from './model';
 import { esc } from '../io/util';
@@ -1103,22 +1104,26 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   tool('play', () => play());
 
   // ---------- pliki ----------
+  const fileOpens = fileImportGate(() => state() + JSON.stringify(editing), () => !disposed && root.isConnected, () => toast(root, 'Przerwano otwieranie: prezentacja została zmieniona. Spróbuj ponownie.'));
+  window.addEventListener('paker:leave', fileOpens.close, {once:true});
   async function loadFile(f: File) {
     finishEdit();
     if (baseline && state() !== baseline && !confirm('Otworzyć inny plik i porzucić niezapisane zmiany?')) return;
+    const current = fileOpens.begin();
     const ext = f.name.split('.').pop()?.toLowerCase();
     try {
-      const buf = await readMaybeEncrypted(root, f);
-      if (!buf) return;
-      if (ext === 'pptm' || ext === 'potx' || ext === 'ppsx' || ext === 'ppsm') toast(root, ext === 'pptm' || ext === 'ppsm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym PPTX.' : 'Plik otwarty jako prezentacja.');
+      const buf = await readMaybeEncrypted(root, f, current);
+      if (!buf || !current()) return;
       const d = ext === 'odp' ? await (await import('./odp')).importOdp(buf) : await (await import('./pptx')).importPptx(buf);
       if (!d.slides.length) d.slides.push(blankSlide());
       for (const sl of d.slides) for (const e of sl.els) if (e.type === 'chart' && e.ch && !e.img) { const png = await rasterizeChart(e); if (png) { const mid = 'm' + newId(); d.media[mid] = png; e.img = mid; } }
+      if (!current()) return;
+      if (ext === 'pptm' || ext === 'potx' || ext === 'ppsx' || ext === 'ppsm') toast(root, ext === 'pptm' || ext === 'ppsm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym PPTX.' : 'Plik otwarty jako prezentacja.');
       lastFmt = ext === 'odp' ? 'odp' : 'pptx';
       deck = d; cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0;
       title.value = f.name.replace(/\.[^.]+$/, '');
       saves.reset(); render(); baseline = state(); draftSave(); void addRecent(f, 'prezentacje'); toast(root, `Otwarto: ${f.name}`);
-    } catch (e) { console.error(e); toast(root, 'Nie udało się otworzyć pliku: ' + (e as Error).message); }
+    } catch (e) { if (current()) { console.error(e); toast(root, 'Nie udało się otworzyć pliku: ' + (e as Error).message); } }
   }
   function slidesJob(): PrintJob {
     const paper = slidePrintSize(deck.w, deck.h, false);
@@ -1275,7 +1280,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) loadFile(f); fileInput.value = ''; });
   $('new').addEventListener('click', async () => {
     const r = await dialog(root, 'Nowa prezentacja? Niezapisane zmiany przepadną.', []);
-    if (!r) return;
+    if (!r || disposed || !root.isConnected) return;
+    fileOpens.invalidate();
     deck = newDeck(); cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0; title.value = 'Prezentacja bez nazwy'; lastFmt = 'pptx'; saves.reset(); render(); baseline = state(); draftSave();
   });
   title.addEventListener('input', () => { drafts.schedule(); });

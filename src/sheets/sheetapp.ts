@@ -12,6 +12,7 @@ import { mountMobile, isPhone } from '../mobile';
 import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet as sheetBox, shortcutsTable, openSite } from '../menubar';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
+import { fileImportGate } from '../io/importGate';
 import { MAX_ROWS, MAX_COLS, Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange } from './model';
 import { Evaluator, adjustFormula, invalidateSheet, renameReferences, isErr, normalizeFormula, shiftFormula } from './formula';
 import { formatValue, parseFmt } from './format';
@@ -1726,37 +1727,48 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
 
   // ---------- pliki
   const baseName = () => (title.value.trim() || 'Skoroszyt').replace(/[\\/:*?"<>|]+/g, '_');
+  const importState = () => state() + JSON.stringify(editing && [editing.r, editing.c, editor.value]);
+  const fileOpens = fileImportGate(importState, () => !leftWorkbook && root.isConnected, () => toast(root, 'Przerwano otwieranie: skoroszyt został zmieniony. Spróbuj ponownie.'));
+  window.addEventListener('paker:leave', fileOpens.close, {once:true});
   async function openFile(file: File) {
     commitEdit();
     if (baseline && (dirty || state() !== baseline) && !confirm('Otworzyć inny plik i porzucić niezapisane zmiany?')) return;
+    const current = fileOpens.begin();
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
     try {
-      const dec = (ext === 'xlsx' || ext === 'xlsm' || ext === 'xltx' || ext === 'xltm' || ext === 'ods') ? await readMaybeEncrypted(root, file) : null;
-      if ((ext === 'xlsx' || ext === 'xlsm' || ext === 'xltx' || ext === 'xltm' || ext === 'ods') && !dec) return;
-      if (ext === 'xlsm' || ext === 'xltx' || ext === 'xltm') toast(root, ext === 'xlsm' || ext === 'xltm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym XLSX.' : 'Szablon otwarty jako skoroszyt.');
-      if (ext === 'xlsx' || ext === 'xlsm' || ext === 'xltx' || ext === 'xltm') { const { importXlsx } = await import('./xlsx'); wb = await importXlsx(dec!); lastFmt = 'xlsx'; }
-      else if (ext === 'ods') { const { importOds } = await import('./ods'); wb = await importOds(dec!); lastFmt = 'ods'; }
-      else if (ext === 'csv' || ext === 'tsv' || ext === 'txt') { const { importCsv } = await import('./csv'); wb = { sheets: [importCsv(await file.text(), file.name.replace(/\.[^.]+$/, '').slice(0, 31), ext === 'tsv')] }; lastFmt = ext === 'tsv' ? 'tsv' : 'csv'; }
+      const dec = (ext === 'xlsx' || ext === 'xlsm' || ext === 'xltx' || ext === 'xltm' || ext === 'ods') ? await readMaybeEncrypted(root, file, current) : null;
+      if (!current() || ((ext === 'xlsx' || ext === 'xlsm' || ext === 'xltx' || ext === 'xltm' || ext === 'ods') && !dec)) return;
+      let imported: Workbook, format: Fmt;
+      if (ext === 'xlsx' || ext === 'xlsm' || ext === 'xltx' || ext === 'xltm') { const { importXlsx } = await import('./xlsx'); imported = await importXlsx(dec!); format = 'xlsx'; }
+      else if (ext === 'ods') { const { importOds } = await import('./ods'); imported = await importOds(dec!); format = 'ods'; }
+      else if (ext === 'csv' || ext === 'tsv' || ext === 'txt') { const { importCsv } = await import('./csv'); imported = { sheets: [importCsv(await file.text(), file.name.replace(/\.[^.]+$/, '').slice(0, 31), ext === 'tsv')] }; format = ext === 'tsv' ? 'tsv' : 'csv'; }
       else { toast(root, `Nieobsługiwany format: .${ext}`); return; }
+      if (!current()) return;
+      if (ext === 'xlsm' || ext === 'xltx' || ext === 'xltm') toast(root, ext === 'xlsm' || ext === 'xltm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym XLSX.' : 'Szablon otwarty jako skoroszyt.');
+      wb = imported; lastFmt = format;
       title.value = file.name.replace(/\.[^.]+$/, '');
       si = 0; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; undoStack = []; redoStack = []; ev = new Evaluator(wb); saves.reset(); dirty = false; baseline = state();
       drafts.cancel();
       wrap.scrollTop = 0; renderTabs(); render();
       void addRecent(file, 'tabele');
       toast(root, `Otwarto: ${file.name}`);
-    } catch (e) { toast(root, `Nie udało się otworzyć pliku: ${(e as Error).message}`); }
+    } catch (e) { if (current()) toast(root, `Nie udało się otworzyć pliku: ${(e as Error).message}`); }
   }
   async function mergeFiles(files: File[]) {
+    commitEdit();
+    const current = fileOpens.begin();
     try {
       const { mergeSheets } = await import('./merge');
       const parts = [];
       for (const f of files) {
+        if (!current()) return;
         const ext = f.name.split('.').pop()?.toLowerCase() ?? '';
         const base = f.name.replace(/\.[^.]+$/, '');
         if (ext === 'csv' || ext === 'tsv' || ext === 'txt') { const { importCsv } = await import('./csv'); parts.push({ name: base, sheet: importCsv(await f.text(), base.slice(0, 31), ext === 'tsv') }); }
         else if (ext === 'xlsx' || ext === 'xlsm') { const { importXlsx } = await import('./xlsx'); parts.push({ name: base, sheet: (await importXlsx(await f.arrayBuffer())).sheets[0] }); }
         else if (ext === 'ods') { const { importOds } = await import('./ods'); parts.push({ name: base, sheet: (await importOds(await f.arrayBuffer())).sheets[0] }); }
       }
+      if (!current()) return;
       if (parts.length < 2) { toast(root, 'Wybierz co najmniej dwa pliki (CSV, XLSX lub ODS).'); return; }
       const merged = mergeSheets(parts, 'Scalone');
       let nm = 'Scalone', k = 2; while (wb.sheets.some((s) => s.name === nm)) nm = `Scalone ${k++}`;
@@ -1764,7 +1776,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       change(() => { wb.sheets.push(merged); si = wb.sheets.length - 1; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; });
       renderTabs();
       toast(root, `Scalono ${parts.length} plików w nowym arkuszu „${nm}”. Pierwsza kolumna wskazuje plik źródłowy.`);
-    } catch (e) { toast(root, `Nie udało się scalić: ${(e as Error).message}`); }
+    } catch (e) { if (current()) toast(root, `Nie udało się scalić: ${(e as Error).message}`); }
   }
   function sheetsJob(): PrintJob {
     const parts = wb.sheets.map((sh, i) => {
@@ -1864,6 +1876,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) void openFile(f); fileInput.value = ''; });
   $('new').addEventListener('click', () => {
     if ((dirty || state() !== baseline) && !confirm('Są niezapisane zmiany. Utworzyć nowy skoroszyt?')) return;
+    fileOpens.invalidate();
     wb = newWorkbook(); si = 0; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; undoStack = []; redoStack = []; ev = new Evaluator(wb); dirty = false; title.value = 'Skoroszyt bez nazwy';
     saves.reset(); drafts.cancel(); lastFmt = 'xlsx'; baseline = state();
     try { localStorage.removeItem(DRAFT_KEY); } catch { /* */ }

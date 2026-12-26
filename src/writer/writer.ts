@@ -6,6 +6,7 @@ import { documentGuard, draftQueue } from '../navigation';
 import { Editor } from '@tiptap/core';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
+import { fileImportGate } from '../io/importGate';
 import { createExtensions } from './extensions';
 import { listChanges, resolveChanges, keepSelectionAsDeleted } from './track';
 import { esc, sizeToPt, tasksFromHtml } from '../io/util';
@@ -247,18 +248,24 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const textToHtml = (t: string) =>
     t.replace(/\r\n?/g, '\n').split('\n').map((l) => `<p>${esc(l)}</p>`).join('');
 
+  const fileOpens = fileImportGate(state, () => !editor.isDestroyed && root.isConnected, () => toast(root, 'Przerwano otwieranie: dokument został zmieniony. Spróbuj ponownie.'));
+  window.addEventListener('paker:leave', fileOpens.close, {once:true});
   async function openFile(file: File) {
     if (baseline && (dirty || state() !== baseline) && !confirm('Otworzyć inny plik i porzucić niezapisane zmiany?')) return;
+    const current = fileOpens.begin();
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
     try {
-      const dec = (ext === 'docx' || ext === 'docm' || ext === 'dotx' || ext === 'dotm' || ext === 'odt') ? await readMaybeEncrypted(root, file) : null;
-      if ((ext === 'docx' || ext === 'docm' || ext === 'dotx' || ext === 'dotm' || ext === 'odt') && !dec) return;
-      if (ext === 'docm' || ext === 'dotx' || ext === 'dotm') { toast(root, ext === 'docm' || ext === 'dotm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym DOCX.' : 'Szablon otwarty jako dokument.'); }
-      if (ext === 'docx' || ext === 'docm' || ext === 'dotx' || ext === 'dotm') { const { importDocx } = await import('../io/docx-import'); const r = await importDocx(dec!); setHtml(r.html); page = r.page ?? defaultPage(); applyPage(); lastFmt = 'docx'; }
-      else if (ext === 'odt') { const { importOdt } = await import('../io/odt-import'); const r = await importOdt(dec!); setHtml(r.html); page = r.page ?? defaultPage(); applyPage(); lastFmt = 'odt'; }
-      else if (ext === 'html' || ext === 'htm') { page = defaultPage(); applyPage(); setHtml(await file.text()); lastFmt = 'html'; }
-      else if (ext === 'txt' || ext === 'md') { page = defaultPage(); applyPage(); setHtml(textToHtml(await file.text())); lastFmt = 'txt'; }
+      const dec = (ext === 'docx' || ext === 'docm' || ext === 'dotx' || ext === 'dotm' || ext === 'odt') ? await readMaybeEncrypted(root, file, current) : null;
+      if (!current() || ((ext === 'docx' || ext === 'docm' || ext === 'dotx' || ext === 'dotm' || ext === 'odt') && !dec)) return;
+      let html: string, importedPage = defaultPage(), format: Fmt;
+      if (ext === 'docx' || ext === 'docm' || ext === 'dotx' || ext === 'dotm') { const { importDocx } = await import('../io/docx-import'); const r = await importDocx(dec!); html = r.html; importedPage = r.page ?? defaultPage(); format = 'docx'; }
+      else if (ext === 'odt') { const { importOdt } = await import('../io/odt-import'); const r = await importOdt(dec!); html = r.html; importedPage = r.page ?? defaultPage(); format = 'odt'; }
+      else if (ext === 'html' || ext === 'htm') { html = await file.text(); format = 'html'; }
+      else if (ext === 'txt' || ext === 'md') { html = textToHtml(await file.text()); format = 'txt'; }
       else { toast(root, `Nieobsługiwany format: .${ext}`); return; }
+      if (!current()) return;
+      if (ext === 'docm' || ext === 'dotx' || ext === 'dotm') { toast(root, ext === 'docm' || ext === 'dotm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym DOCX.' : 'Szablon otwarty jako dokument.'); }
+      setHtml(html); page = importedPage; applyPage(); lastFmt = format;
       title.value = file.name.replace(/\.[^.]+$/, '');
       editor.commands.setTextSelection(0);
       drafts.cancel();
@@ -266,7 +273,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       void addRecent(file, 'dokumenty');
       toast(root, `Otwarto: ${file.name}`);
     } catch (e) {
-      toast(root, `Nie udało się otworzyć pliku: ${(e as Error).message}`);
+      if (current()) toast(root, `Nie udało się otworzyć pliku: ${(e as Error).message}`);
     }
   }
 
@@ -844,6 +851,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const pickTemplate = () => sheet(root, 'Nowy z szablonu', `<div class="tpls">${TEMPLATES.map((x) => `<button type="button" data-v="${x.id}"><b>${esc(x.name)}</b><span>${esc(x.desc)}</span></button>`).join('')}</div>`, (id) => {
     const tpl = TEMPLATES.find((x) => x.id === id);
     if (!tpl || (dirty && !confirm('Są niezapisane zmiany. Utworzyć dokument z szablonu?'))) return;
+    fileOpens.invalidate();
     saves.reset(); page = defaultPage(); applyPage(); setHtml(tpl.html); title.value = tpl.name; dirty = false;
   });
   mountImageResize(editor, imageArea);
@@ -943,6 +951,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) void openFile(f); fileInput.value = ''; });
   $('new').addEventListener('click', () => {
     if ((dirty || state() !== baseline) && !confirm('Są niezapisane zmiany. Utworzyć nowy dokument?')) return;
+    fileOpens.invalidate();
     resetMerge();
     editor.commands.setContent('<p></p>'); title.value = 'Dokument bez nazwy'; dirty = false; page = defaultPage(); applyPage();
     saves.reset(); drafts.cancel(); lastFmt = 'docx'; baseline = state();
