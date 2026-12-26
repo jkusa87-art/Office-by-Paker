@@ -9,7 +9,7 @@ import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
-import { makeTable, tableEdit, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide } from './model';
+import { makeTable, tableEdit, tableShares, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide } from './model';
 import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -115,13 +115,13 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
   const t = document.createElement('table');
   t.className = 'sl-table' + (editable ? ' editing' : '');
   const cells = el.cells ?? [];
-  const cw = el.colW ?? [];
+  const cw = tableShares(el.colW, cells[0]?.length ?? 0);
+  const rh = tableShares(el.rowH, cells.length);
   const cg = document.createElement('colgroup');
   (cells[0] ?? []).forEach((_, i) => { const c = document.createElement('col'); c.style.width = ((cw[i] ?? 1 / (cells[0].length || 1)) * 100) + '%'; cg.appendChild(c); });
   t.appendChild(cg);
-  const rh = el.h / Math.max(cells.length, 1);
   cells.forEach((row, ri) => {
-    const tr = document.createElement('tr'); tr.style.height = (el.rowH ? el.h * el.rowH[ri] : rh) + 'px';
+    const tr = document.createElement('tr'); tr.style.height = (el.h * rh[ri]) + 'px';
     row.forEach((txt, ci) => {
       const td = document.createElement('td');
       td.dataset.r = String(ri); td.dataset.c = String(ci);
@@ -279,7 +279,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       <button class="tb" id="bullet" title="Punktory">•≡</button><span class="sep"></span>
       <button class="tb" id="al-l" title="Wyrównaj obiekty do lewej (Shift+klik zaznacza kilka)">⇤</button><button class="tb" id="al-c" title="Wyśrodkuj poziomo">⇹</button><button class="tb" id="al-r" title="Wyrównaj do prawej">⇥</button><button class="tb" id="al-t" title="Wyrównaj do góry">⤒</button><button class="tb" id="al-m" title="Wyśrodkuj pionowo">⇕</button><button class="tb" id="al-b" title="Wyrównaj do dołu">⤓</button><button class="tb txt" id="dist-h" title="Rozmieść poziomo (min. 3 obiekty)">↔ rozmieść</button><button class="tb txt" id="dist-v" title="Rozmieść pionowo (min. 3 obiekty)">↕ rozmieść</button><button class="tb txt" id="grp" title="Grupuj zaznaczone obiekty">grupuj</button><button class="tb txt" id="ungrp" title="Rozgrupuj">rozgrupuj</button><span class="sep"></span>
       <button class="tb txt" id="front" title="Na wierzch">▲ wierzch</button><button class="tb txt" id="back" title="Na spód">▼ spód</button>
-      <button class="tb txt" id="add-chart" title="Wstaw wykres (dwuklik edytuje dane)">📊 wykres</button><button class="tb txt" id="add-table" title="Wstaw tabelę">▦ tabela</button><span class="tablegrp" id="tblgrp"><button class="tb txt" id="tb-rowp" title="Dodaj wiersz (pod aktywną komórką)">+wiersz</button><button class="tb txt" id="tb-rowm" title="Usuń wiersz">−wiersz</button><button class="tb txt" id="tb-colp" title="Dodaj kolumnę (za aktywną komórką)">+kolumna</button><button class="tb txt" id="tb-colm" title="Usuń kolumnę">−kolumna</button></span>
+      <button class="tb txt" id="add-chart" title="Wstaw wykres (dwuklik edytuje dane)">📊 wykres</button><button class="tb txt" id="add-table" title="Wstaw tabelę">▦ tabela</button><span class="tablegrp" id="tblgrp"><button class="tb txt" id="tb-rowp" title="Dodaj wiersz (pod aktywną komórką)">+wiersz</button><button class="tb txt" id="tb-rowm" title="Usuń wiersz">−wiersz</button><button class="tb txt" id="tb-colp" title="Dodaj kolumnę (za aktywną komórką)">+kolumna</button><button class="tb txt" id="tb-colm" title="Usuń kolumnę">−kolumna</button><button class="tb txt" id="tb-even-cols" title="Rozłóż kolumny równomiernie">↔ kolumny</button><button class="tb txt" id="tb-even-rows" title="Rozłóż wiersze równomiernie">↕ wiersze</button><button class="tb txt" id="tb-header" title="Wiersz nagłówka" aria-pressed="false">Nagłówek</button></span>
       <button class="tb txt" id="el-dup" title="Duplikuj obiekt (Ctrl+D)">⧉ obiekt</button><button class="tb txt" id="el-del" title="Usuń obiekt (Del)">✕ obiekt</button>
     </div>
     <div class="slides-main">
@@ -508,6 +508,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const e = selEl();
     $<HTMLSelectElement>('anim').value = e?.anim ?? ''; ($('anim') as HTMLSelectElement).disabled = !e;
     $('tblgrp').style.display = e?.type === 'table' ? '' : 'none';
+    $('tb-header').setAttribute('aria-pressed', String(e?.type === 'table' && !!e.hdr));
+    $('tb-header').classList.toggle('active', e?.type === 'table' && !!e.hdr);
     const r = e?.paras?.[0]?.runs[0];
     const on = (id: string, v: boolean) => $(id).classList.toggle('active', v);
     on('bold', !!r?.b); on('italic', !!r?.i); on('underline', !!r?.u);
@@ -539,7 +541,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (el.type === 'chart') { void editChart(el); return; }
     if (el.type === 'table') {
       const owner = slide();
-      renderStage();
+      renderStage(); syncTools();
       setTimeout(() => {
         if (disposed || !stage.isConnected || editing !== id || slide() !== owner) return;
         Array.from(stage.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node => node.dataset.id === id)?.querySelector<HTMLElement>('td[contenteditable]')?.focus();
@@ -661,10 +663,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   tool('add-chart', () => void editChart());
   tool('add-table', async () => {
     const owner=slide();
-    const v = await dialog(root, 'Tabela', [{ label: 'Wiersze', value: '4' }, { label: 'Kolumny', value: '3' }]);
+    const v = await dialog(root, 'Tabela', [{ label: `Wiersze (1–${MAX_NEW_TABLE_ROWS})`, value: '4', type:'number' }, { label: `Kolumny (1–${MAX_NEW_TABLE_COLS})`, value: '3', type:'number' }]);
     if (!v||disposed||!root.isConnected||slide()!==owner) return;
-    const r = Math.max(1, Math.min(20, parseInt(v[0], 10) || 4)), c = Math.max(1, Math.min(10, parseInt(v[1], 10) || 3));
-    const e = makeTable(r, c, Math.round((deck.w - 600) / 2), 150);
+    const size = parseTableSize(v[0],v[1]);
+    if (!size) { toast(root, `Wpisz całkowitą liczbę wierszy (1–${MAX_NEW_TABLE_ROWS}) i kolumn (1–${MAX_NEW_TABLE_COLS}).`); return; }
+    const e = tableForSlide(size.rows,size.cols,deck.w,deck.h);
     act(() => { owner.els.push(e); sel = e.id; multi.clear(); });
   });
   const tblOp = (op: 'addRow' | 'delRow' | 'addCol' | 'delCol') => {
@@ -679,6 +682,13 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     });
   };
   tool('tb-rowp', () => tblOp('addRow')); tool('tb-rowm', () => tblOp('delRow')); tool('tb-colp', () => tblOp('addCol')); tool('tb-colm', () => tblOp('delCol'));
+  const formatTable = (change: (el: El) => void) => {
+    const e = selEl();
+    if (e?.type === 'table') act(() => change(e));
+  };
+  tool('tb-even-cols', () => formatTable(e => distributeTable(e,'columns')));
+  tool('tb-even-rows', () => formatTable(e => distributeTable(e,'rows')));
+  tool('tb-header', () => formatTable(e => { e.hdr = !e.hdr; }));
   tool('add-text', () => {
     const owner = slide(), e = addEl('text');
     setTimeout(() => { if (!disposed && root.isConnected && slide() === owner && owner.els.includes(e)) startEdit(e.id); }, 0);
@@ -1259,7 +1269,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       ['Animacja: zanik', () => act(() => { for (const x of selEls()) x.anim = 'fade'; })], ['Animacja: wycieranie', () => act(() => { for (const x of selEls()) x.anim = 'wipe'; })], '-',
     );
     if (e.type === 'image' || e.type === 'chart') items.push(['Tekst alternatywny…', async () => { const r = await dialog(root, 'Tekst alternatywny', [{ label: 'Opis dla czytników ekranu', value: e.alt ?? '' }]); if (r) act(() => { e.alt = r[0].trim() || undefined; }); }]);
-    if (e.type === 'table') items.push(['Dodaj wiersz', () => $('tb-rowp').click()], ['Usuń wiersz', () => $('tb-rowm').click()], ['Dodaj kolumnę', () => $('tb-colp').click()], ['Usuń kolumnę', () => $('tb-colm').click()], '-');
+    if (e.type === 'table') items.push(['Dodaj wiersz', () => $('tb-rowp').click()], ['Usuń wiersz', () => $('tb-rowm').click()], ['Dodaj kolumnę', () => $('tb-colp').click()], ['Usuń kolumnę', () => $('tb-colm').click()], ['Rozłóż równomiernie kolumny', () => $('tb-even-cols').click()], ['Rozłóż równomiernie wiersze', () => $('tb-even-rows').click()], [e.hdr ? 'Wyłącz nagłówek tabeli' : 'Włącz nagłówek tabeli', () => $('tb-header').click()], '-');
     items.push(['Usuń', delEl]);
     showCtxMenu(ev.clientX, ev.clientY, items);
   });
@@ -1293,6 +1303,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ['Format', [
       item('Pogrubienie', press('bold'), 'Ctrl+B', picked), item('Pochylenie', press('italic'), 'Ctrl+I', picked), item('Podkreślenie', press('underline'), 'Ctrl+U', picked), item('Punktory', press('bullet'), '', picked), '-',
       item('Na wierzch', press('front'), '', picked), item('Na spód', press('back'), '', picked), item('Odwróć w pionie', press('flip'), '', picked), '-',
+      item('Rozłóż równomiernie kolumny tabeli', press('tb-even-cols'), '', { disabled: () => selEl()?.type !== 'table' }),
+      item('Rozłóż równomiernie wiersze tabeli', press('tb-even-rows'), '', { disabled: () => selEl()?.type !== 'table' }),
+      item('Wiersz nagłówka tabeli', press('tb-header'), '', { disabled: () => selEl()?.type !== 'table', checked: () => !!selEl()?.hdr }), '-',
       ...THEMES.map((t) => item(`Motyw: ${t.name}`, choose('theme', t.id))),
     ]],
     ['Ułóż', [
