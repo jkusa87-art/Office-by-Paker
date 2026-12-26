@@ -678,7 +678,13 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   on('ol', () => editor.chain().toggleOrderedList().run());
   on('quote', () => editor.chain().toggleBlockquote().run());
   on('hr', () => editor.chain().setHorizontalRule().run());
-  on('clear', () => editor.chain().unsetAllMarks().run());
+  on('clear', () => {
+    const chain = editor.chain();
+    for (const mark of ['bold','italic','underline','strike','superscript','subscript','highlight','textStyle','code']) {
+      if (editor.schema.marks[mark]) chain.unsetMark(mark);
+    }
+    chain.run();
+  });
   // ---------- codzienne funkcje (jak w LibreOffice i Dokumentach Google)
   on('printbtn', () => void save('print'));
   on('task', () => editor.chain().toggleList('taskList', 'taskItem').run());
@@ -815,7 +821,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   $<HTMLSelectElement>('size').addEventListener('change', (e) => {
     const v = (e.target as HTMLSelectElement).value;
     const c = editor.chain().focus();
-    if (v === DEFAULT_SIZE) c.unsetFontSize().run(); else c.setFontSize(`${v}pt`).run();
+    if (Number.isFinite(Number(v)) && Number(v) > 0) c.setFontSize(`${v}pt`).run();
   });
   $<HTMLInputElement>('color').addEventListener('input', (e) => editor.chain().focus().setColor((e.target as HTMLInputElement).value).run());
   $<HTMLInputElement>('hilite').addEventListener('input', (e) => editor.chain().focus().setHighlight({ color: (e.target as HTMLInputElement).value }).run());
@@ -1035,9 +1041,10 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   });
 
   // ---------- liczba słów
+  const wordCount = (text: string) => (text.match(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu) ?? []).length;
   const showCounts = () => {
     const text = editor.getText({ blockSeparator: '\n' });
-    const words = (text.match(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu) ?? []).length;
+    const words = wordCount(text);
     let paras = 0; editor.state.doc.descendants((n) => { if (n.isTextblock && n.textContent.trim()) paras++; return true; });
     const noSp = text.replace(/\s/g, '').length;
     const wrap = document.createElement('div'); wrap.className = 'modal-bg';
@@ -1133,15 +1140,15 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     $<HTMLSelectElement>('style').value = lvl ? String(lvl) : (editor.getAttributes('paragraph').pstyle ?? 'p');
     const ts = editor.getAttributes('textStyle');
     $<HTMLSelectElement>('font').value = FONTS.includes((ts.fontFamily ?? '').replace(/["']/g, '')) ? (ts.fontFamily as string).replace(/["']/g, '') : '';
-    const pt = String(parseFloat(ts.fontSize ?? '') || DEFAULT_SIZE);
+    const pt = String(sizeToPt(ts.fontSize) ?? DEFAULT_SIZE);
     const sizeSel = $<HTMLSelectElement>('size');
     if (![...sizeSel.options].some((o) => o.value === pt)) sizeSel.add(new Option(pt, pt));
     sizeSel.value = pt;
     $('tablegroup').hidden = !editor.isActive('table');
     $('imggroup').hidden = !editor.isActive('image');
-    const text = editor.getText({ blockSeparator: ' ' });
-    const words = text.split(/\s+/).filter(Boolean).length;
-    $('stats').textContent = `Słowa: ${words} · Znaki: ${text.length} · str. ≈ ${pgCount}`;
+    const text = editor.getText({ blockSeparator: '\n' });
+    const words = wordCount(text);
+    $('stats').textContent = `Słowa: ${words} · Znaki: ${text.replace(/\n/g, '').length} · str. ≈ ${pgCount}`;
   };
   editor.on('transaction', ({transaction}) => { refresh(); if (transaction.docChanged) scheduleMarks(); });
   editor.on('update', () => {

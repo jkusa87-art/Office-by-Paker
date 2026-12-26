@@ -385,13 +385,20 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   function renderStage() {
     paintSlide(stage, deck, slide(), editing ?? undefined);
     if (editing) {
-      const d = stage.querySelector<HTMLElement>(`[data-id="${editing}"]`)!;
-      const el = slide().els.find((e) => e.id === editing)!;
-      const ed = document.createElement('div');
-      ed.className = 'txt editing'; ed.contentEditable = 'true'; ed.dataset.anchor = el.anchor ?? 'top';
-      ed.innerHTML = parasToHtml(el.paras ?? []);
-      d.appendChild(ed);
-      setTimeout(() => { ed.focus(); const r = document.createRange(); r.selectNodeContents(ed); getSelection()?.removeAllRanges(); getSelection()?.addRange(r); }, 0);
+      const id = editing, owner = slide();
+      const d = Array.from(stage.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node => node.dataset.id === id);
+      const el = owner.els.find(e => e.id === id);
+      if (!el || !d) editing = null;
+      else if (el.type !== 'table') {
+        const ed = document.createElement('div');
+        ed.className = 'txt editing'; ed.contentEditable = 'true'; ed.dataset.anchor = el.anchor ?? 'top';
+        ed.innerHTML = parasToHtml(el.paras ?? []);
+        d.appendChild(ed);
+        setTimeout(() => {
+          if (disposed || !ed.isConnected || editing !== id || slide() !== owner) return;
+          ed.focus(); const r = document.createRange(); r.selectNodeContents(ed); getSelection()?.removeAllRanges(); getSelection()?.addRange(r);
+        }, 0);
+      }
     }
     drawHandles();
   }
@@ -530,7 +537,15 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (!el || el.type === 'image') return;
     if (el.type !== 'chart') { editing = id; sel = id; }
     if (el.type === 'chart') { void editChart(el); return; }
-    if (el.type === 'table') { renderStage(); setTimeout(() => stage.querySelector<HTMLElement>(`[data-id="${id}"] td`)?.focus(), 0); return; }
+    if (el.type === 'table') {
+      const owner = slide();
+      renderStage();
+      setTimeout(() => {
+        if (disposed || !stage.isConnected || editing !== id || slide() !== owner) return;
+        Array.from(stage.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node => node.dataset.id === id)?.querySelector<HTMLElement>('td[contenteditable]')?.focus();
+      }, 0);
+      return;
+    }
     if (!el.paras?.length) el.paras = [{ runs: [{ t: '', size: 24 }] }];
     renderStage();
   }
@@ -595,7 +610,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   // ---------- slajdy / obiekty ----------
   $<HTMLSelectElement>('layout').addEventListener('change', (ev) => {
     const s = ev.target as HTMLSelectElement; const v = s.value; s.value = '';
-    if (!v) return;
+    if (!v || masterMode) return;
     act(() => { const ns = v === 'title' ? titleSlide() : v === 'blank' ? blankSlide() : v === 'two' ? twoColSlide() : v === 'picture' ? pictureSlide() : v === 'section' ? sectionSlide() : contentSlide(); const bg = slideBg(deck, deck.slides[cur]); const th = THEMES.find((t) => t.bg === bg && (bg !== '#ffffff' || !!deck.slides[cur].bg)); ns.section = deck.slides[cur].section; deck.slides.splice(cur + 1, 0, ns); if (th) applyTheme({ ...deck, slides: [ns] }, th); cur++; sel = null; });
   });
   $<HTMLSelectElement>('theme').addEventListener('change', (ev) => {
@@ -664,7 +679,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     });
   };
   tool('tb-rowp', () => tblOp('addRow')); tool('tb-rowm', () => tblOp('delRow')); tool('tb-colp', () => tblOp('addCol')); tool('tb-colm', () => tblOp('delCol'));
-  tool('add-text', () => { const e = addEl('text'); setTimeout(() => startEdit(e.id), 0); });
+  tool('add-text', () => {
+    const owner = slide(), e = addEl('text');
+    setTimeout(() => { if (!disposed && root.isConnected && slide() === owner && owner.els.includes(e)) startEdit(e.id); }, 0);
+  });
   tool('add-rect', () => addEl('rect')); tool('add-round', () => addEl('roundRect')); tool('add-ellipse', () => addEl('ellipse'));
   tool('add-tri', () => addEl('triangle')); tool('add-dia', () => addEl('diamond')); tool('add-rarr', () => addEl('rightArrow'));
   tool('add-line', () => addEl('line', { x: 300, y: 270, w: 300, h: 0, line: '#333333', lineW: 3, fill: undefined, paras: undefined }));
@@ -875,6 +893,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     }
     if (editing) { if (e.key === 'Escape') { finishEdit(); drawHandles(); } return; }
     if (inField) return;
+    if (masterMode && ((mod && e.key.toLowerCase() === 'm') || ['PageUp','PageDown'].includes(e.key) ||
+        (!sel && ['ArrowUp','ArrowDown'].includes(e.key)))) { e.preventDefault(); return; }
     if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); }
     else if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); doRedo(); }
     else if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); multi = new Set(slide().els.map((x) => x.id)); sel = [...multi][0] ?? null; renderStage(); }
@@ -948,7 +968,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   window.addEventListener('resize', onResize);
 
   const mpress = (id: string) => () => $(id).click();
-  const newSlide = (layout: string) => () => { const s = $<HTMLSelectElement>('layout'); s.value = layout; s.dispatchEvent(new Event('change')); };
+  const newSlide = (layout: string) => () => {
+    if (masterMode) return;
+    const s = $<HTMLSelectElement>('layout'); s.value = layout; s.dispatchEvent(new Event('change'));
+  };
   mountMobile(root, {
     save: () => void save(lastFmt, download, true),
     bar: [
@@ -1297,6 +1320,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const r = await dialog(root, 'Nowa prezentacja? Niezapisane zmiany przepadną.', []);
     if (!r || disposed || !root.isConnected) return;
     fileOpens.invalidate();
+    editing = null; notesBefore = undefined; multi.clear(); draggedSlide = null;
     deck = newDeck(); cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0; title.value = 'Prezentacja bez nazwy'; lastFmt = 'pptx'; saves.reset(); render(); baseline = state(); draftSave();
   });
   title.addEventListener('input', () => { drafts.schedule(); });
@@ -1352,6 +1376,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         const commands: Record<string,string> = { 'nastepny slajd':'ArrowRight', dalej:'ArrowRight', 'poprzedni slajd':'ArrowLeft', wstecz:'ArrowLeft', 'zakoncz pokaz':'Escape', 'czarny ekran':'b', 'bialy ekran':'w' };
         if (Object.prototype.hasOwnProperty.call(commands,n)) document.dispatchEvent(new KeyboardEvent('keydown',{key:commands[n]}));
         return true;
+      }
+      if (masterMode && (/^(nastepny slajd|dalej|nastepny|poprzedni slajd|wstecz|poprzedni|pierwszy slajd|ostatni slajd|nowy slajd|dodaj slajd|duplikuj slajd|kopiuj slajd|usun slajd|skasuj slajd)$/.test(n) ||
+          /^(?:idz do |przejdz do )?slajd(?:u)? (?:numer )?\d+$/.test(n))) {
+        toast(root,'Najpierw zakończ edycję wzorca.'); return true;
       }
       if (/^(nastepny slajd|dalej|nastepny)$/.test(n)) { cur = Math.min(deck.slides.length - 1, cur + 1); sel = null; render(); return true; }
       if (/^(poprzedni slajd|wstecz|poprzedni)$/.test(n)) { cur = Math.max(0, cur - 1); sel = null; render(); return true; }
