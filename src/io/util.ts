@@ -62,13 +62,23 @@ export function bytesToDataUri(bytes: Uint8Array, mime: string): string {
 export function dataUriToBytes(uri: string): { bytes: Uint8Array; mime: string } | null {
   const m = /^data:([^;,]+)(;base64)?,([\s\S]*)$/.exec(uri);
   if (!m) return null;
-  if (m[2]) {
-    const bin = atob(m[3]);
-    const b = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
-    return { bytes: b, mime: m[1] };
-  }
-  return { bytes: new TextEncoder().encode(decodeURIComponent(m[3])), mime: m[1] };
+  try {
+    if (m[2]) {
+      const bin = atob(m[3]);
+      const b = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+      return { bytes: b, mime: m[1] };
+    }
+    // A percent-escaped octet is a byte, not necessarily valid UTF-8.
+    const out: number[] = [];
+    const encoder = new TextEncoder();
+    for (const token of m[3].matchAll(/%[0-9a-f]{2}|[^%]+|%/gi)) {
+      if (token[0] === '%') return null;
+      if (token[0].startsWith('%')) out.push(parseInt(token[0].slice(1),16));
+      else for (const byte of encoder.encode(token[0])) out.push(byte);
+    }
+    return { bytes: Uint8Array.from(out), mime: m[1] };
+  } catch { return null; }
 }
 
 /** Rozmiar obrazu w pikselach odczytany z nagłówka (PNG, GIF, JPEG, BMP). */
@@ -114,10 +124,11 @@ export function colorToHex(c: string | undefined | null): string | null {
 /** Rozmiar czcionki CSS ('14px', '12pt') -> punkty. */
 export function sizeToPt(s: string | undefined | null): number | null {
   if (!s) return null;
-  const m = /^([\d.]+)\s*(px|pt)?$/.exec(s.trim());
+  const m = /^(\d+(?:\.\d*)?|\.\d+)\s*(px|pt)?$/i.exec(s.trim());
   if (!m) return null;
-  const v = parseFloat(m[1]);
-  return m[2] === 'px' ? Math.round(v * 75) / 100 : v;
+  const v = Number(m[1]);
+  if (!Number.isFinite(v) || v <= 0) return null;
+  return m[2]?.toLowerCase() === 'px' ? (v <= Number.MAX_VALUE / 75 ? Math.round(v * 75) / 100 : v * 0.75) : v;
 }
 
 // Minimalne typy dla JSON-a ProseMirror

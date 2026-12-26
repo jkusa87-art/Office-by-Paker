@@ -99,6 +99,7 @@ export const slideBg = (deck: Deck, s: Slide): string => s.bg || deck.master?.bg
 
 /** Zakłada nową sekcję od slajdu `at` do końca dotychczasowej. */
 export function addSection(deck: Deck, at: number, name: string): Section {
+  if (!Number.isInteger(at) || at < 0 || at >= deck.slides.length) throw new RangeError('Niepoprawny indeks slajdu.');
   const sec = { id: newId(), name }, old = deck.slides[at]?.section?.id;
   for (let i = at; i < deck.slides.length && deck.slides[i].section?.id === old; i++) deck.slides[i].section = sec;
   return sec;

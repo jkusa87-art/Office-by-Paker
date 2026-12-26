@@ -1,7 +1,7 @@
 // Formatowanie warunkowe i sprawdzanie poprawności danych (model, ocena, zapis/odczyt XLSX).
 import type { Sheet } from './model';
 import { addr, parseAddr } from './model';
-import { esc } from '../io/util';
+import { esc, colorToHex } from '../io/util';
 
 export type CondOp = 'gt' | 'lt' | 'ge' | 'le' | 'eq' | 'ne' | 'between' | 'contains' | 'empty' | 'notempty';
 export interface Rect { r1: number; c1: number; r2: number; c2: number }
@@ -13,6 +13,7 @@ export interface Sparkline extends Rect { src: Rect; type: 'line' | 'column'; co
 export function sparkSvg(vals: (number | null)[], type: 'line' | 'column', color: string): string {
   const finite = (x:number|null): x is number => typeof x==='number' && Number.isFinite(x);
   const nums=vals.filter(finite); if(!nums.length)return '';
+  color = '#' + (colorToHex(color) ?? '2B6CB0');
   const hi = nums.reduce((a,b) => Math.max(a,b), type === 'column' ? 0 : -Infinity);
   const mn = nums.reduce((a,b) => Math.min(a,b), type === 'column' ? 0 : Infinity);
   const W=100,H=24,n=vals.length;
@@ -70,6 +71,10 @@ function valueFraction(v:number,lo:number,hi:number):number{
 }
 /** Kolor skali dla wartości v z zakresu [lo, hi]. */
 export function scaleColor(colors: string[], v: number, lo: number, hi: number): string {
+  const valid = colors.map(colorToHex).filter((color): color is string => color !== null).map(color => '#' + color.toLowerCase());
+  if (!valid.length) return '#2b6cb0';
+  if (valid.length === 1) return valid[0];
+  colors = valid;
   const t=valueFraction(v,lo,hi);
   const seg = colors.length === 3 ? (t < 0.5 ? [colors[0], colors[1], t * 2] : [colors[1], colors[2], (t - 0.5) * 2]) : [colors[0], colors[colors.length - 1], t];
   const a = hex(seg[0] as string), b = hex(seg[1] as string), k = seg[2] as number;

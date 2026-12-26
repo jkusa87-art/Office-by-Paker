@@ -1,4 +1,4 @@
-import { Sheet, newSheet, parseInput, key } from './model';
+import { Sheet, newSheet, parseInput, key, MAX_ROWS, MAX_COLS } from './model';
 import { Evaluator } from './formula';
 import { formatValue } from './format';
 import { Workbook } from './model';
@@ -8,7 +8,10 @@ export { parseCsv, parseSeparated };
 
 export function importCsv(text: string, name = 'Arkusz1', tsv = false): Sheet {
   const sh = newSheet(name);
-  (tsv ? parseSeparated(text.replace(/^\uFEFF/, ''), '\t') : parseCsv(text)).forEach((row, r) => row.forEach((val, c) => {
+  const rows = tsv ? parseSeparated(text.replace(/^\uFEFF/, ''), '\t') : parseCsv(text);
+  if (rows.length > MAX_ROWS || rows.some(row => row.length > MAX_COLS))
+    throw new Error(`CSV/TSV przekracza zakres edytora (${MAX_ROWS} wierszy, ${MAX_COLS} kolumn).`);
+  rows.forEach((row, r) => row.forEach((val, c) => {
     if (val === '') return;
     // Identifiers and padded fields must survive numeric coercion and IEEE rounding.
     const literal = val.startsWith('=') || val !== val.trim() || /^[+-]?(?:0\d+|\d{16,})$/.test(val);
