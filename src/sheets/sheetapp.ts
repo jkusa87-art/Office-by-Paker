@@ -1,4 +1,4 @@
-import { planFill, planDragFill, planCellWrites } from './fill';
+import { planFill, planDragFill, planCellWrites, planSparseWrites } from './fill';
 import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
 import { pxToCell } from './xlsx-chart';
 import {cellBorder, mountBorders} from './borders';
@@ -1915,14 +1915,25 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     toast(root, 'Arkusz jest chroniony. Nie zmieniono danych.');
     return false;
   }
-  function replaceCell(r:number, c:number, re:RegExp, rep:string) {
-    const sh = sheet(), prev = getCell(sh,r,c);
-    const raw = rawOf(r,c);
-    const text = fo.regex ? raw.replace(re,rep) : raw.replace(re,()=>rep);
-    if (text === raw) return;
-    const next = text && typeof prev?.v === 'string' && prev.f === undefined
-      ? {v:text, s:prev.s} : parseUser(text,prev);
-    setCell(sh,r,c,prev?.note ? {...next,note:prev.note} : next);
+  function replacementWrites(hits:[number,number][],re:RegExp,rep:string) {
+    return hits.flatMap(([r,c])=>{
+      const prev=getCell(sheet(),r,c),raw=rawOf(r,c);
+      const text=fo.regex?raw.replace(re,rep):raw.replace(re,()=>rep);
+      if(text===raw)return [];
+      const next=text&&typeof prev?.v==='string'&&prev.f===undefined?{v:text,s:prev.s}:parseUser(text,prev);
+      const cell=prev?.note?{...next,note:prev.note}:next;
+      return [{r,c,cell}];
+    });
+  }
+  function applyReplacement(hits:[number,number][],rep:string):number {
+    if(!canReplace()||!hits.length)return 0;
+    if(hits.length>100000){toast(root,'Zbyt wiele trafień (limit 100 000).');return 0;}
+    const writes=replacementWrites(hits,makeRegex(fq,fo)!,rep);
+    if(!writes.length)return 0;
+    const plan=planSparseWrites(wb,si,writes);
+    if(!plan.ok){toast(root,plan.error);return 0;}
+    change(()=>plan.writes.forEach(({r,c,cell})=>setCell(sheet(),r,c,cell)));
+    return writes.length;
   }
   const find = mountFindBar(root, {
     seed: () => { const t = rawOf(sel.ar, sel.ac); return sel.ar === sel.fr && sel.ac === sel.fc && !t.startsWith('=') ? t : ''; },
@@ -1936,9 +1947,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       if (!fhits.some(([row,col]) => row === r && col === c)) {
         fgo(0); return finfo();
       }
-      if (!canReplace()) return finfo();
-      const re = makeRegex(fq,fo)!;
-      change(() => replaceCell(r,c,re,rep));
+      if (!applyReplacement([[r,c]],rep)) return finfo();
       fscan();
       const next = fhits.findIndex(([row,col]) => row > r || (row === r && col > c));
       fgo(next < 0 ? 0 : next);
@@ -1946,11 +1955,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     },
     replaceAll(rep) {
       fscan();
-      const n = fhits.length;
-      if (!n || !canReplace()) return 0;
-      const re = makeRegex(fq,fo)!;
-      change(() => { for (const [r,c] of fhits) replaceCell(r,c,re,rep); });
-      fscan(); fcur = 0; return n;
+      const n=applyReplacement(fhits,rep);
+      fscan(); fcur=0; return n;
     },
     clear() { fq = ''; fhits = []; wrap.focus(); },
   });
