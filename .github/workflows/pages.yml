@@ -1,19 +1,54 @@
 name: Strona
 on:
-  push: { branches: [main], paths: ['src/**', 'public/**', 'index.html', 'package.json', 'vite.config.ts'] }
+  # Changes to development sources must not deploy unreleased software.
+  push:
+    branches: [main]
+    paths: ['.github/workflows/pages.yml']
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
   workflow_dispatch:
-permissions: { contents: write }
+permissions:
+  contents: write
+concurrency:
+  group: office-stable-web-pages
+  cancel-in-progress: false
 jobs:
   deploy:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - run: npm ci && npm run build
-      - name: Publikacja w gałęzi gh-pages
+      - name: Resolve latest published stable release
+        id: stable
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq 'select(.draft == false and .prerelease == false) | .tag_name')
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.stable.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Verify published source and build
+        env:
+          STABLE_TAG: ${{ steps.stable.outputs.tag }}
+        run: |
+          [[ "v$(node -p "require('./package.json').version")" == "$STABLE_TAG" ]]
+          npm ci && npm run build
+      - name: Publish stable web build to gh-pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STABLE_TAG: ${{ steps.stable.outputs.tag }}
+        run: |
+          set -euo pipefail
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')
+          [[ "$latest" == "$STABLE_TAG" ]]
           cd dist && touch .nojekyll
           git init -q -b gh-pages && git config user.name "github-actions" && git config user.email "actions@github.com"
-          git add -A && git commit -qm "Deploy web build"
-          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" gh-pages
+          git add -A && git commit -qm "Deploy stable web build $STABLE_TAG"
+          git push -f "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" gh-pages
