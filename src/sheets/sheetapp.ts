@@ -1205,11 +1205,18 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const sortSel = (desc: boolean) => {
     let { r1, r2, c1, c2 } = range();
     if (r1 === r2 && c1 === c2) { const u = usedRange(sheet()); r1 = 0; r2 = u.rows - 1; c1 = 0; c2 = u.cols - 1; }
-    const rows: { cells: (Cell | undefined)[]; key: any }[] = [];
+    if (r2 < r1 || c2 < c1) return;
+    if (r2 >= MAX_ROWS || c2 >= MAX_COLS || (r2-r1+1)*(c2-c1+1)>100000) {
+      toast(root,'Sortuj mniejszy zakres w granicach edytora (do 100 000 komórek).'); return;
+    }
+    const rect={r1,r2,c1,c2};
+    const preflight=planCellWrites(wb,si,rect,[]);
+    if(!preflight.ok){toast(root,preflight.error);return;}
+    const rows: { cells: (Cell | undefined)[]; key: any; original:number }[] = [];
     for (let r = r1; r <= r2; r++) {
       const cells: (Cell | undefined)[] = [];
       for (let c = c1; c <= c2; c++) cells.push(getCell(sheet(), r, c));
-      rows.push({ cells, key: ev.value(si, r, sel.ac >= c1 && sel.ac <= c2 ? sel.ac : c1) });
+      rows.push({ cells, key: ev.value(si, r, sel.ac >= c1 && sel.ac <= c2 ? sel.ac : c1), original:r });
     }
     const rank = (v: any) => (v === null || v === '' ? 3 : typeof v === 'number' ? 0 : typeof v === 'string' ? 1 : 2);
     rows.sort((a, b) => {
@@ -1218,7 +1225,11 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       const d = ra !== rb ? ra - rb : ra === 0 ? a.key - b.key : String(a.key).localeCompare(String(b.key), 'pl', { sensitivity: 'base' });
       return desc ? -d : d;
     });
-    change(() => rows.forEach((row, i) => row.cells.forEach((cell, j) => setCell(sheet(), r1 + i, c1 + j, cell))));
+    const writes=rows.flatMap((row,i)=>row.original===r1+i?[]:row.cells.map((cell,j)=>({r:r1+i,c:c1+j,cell})));
+    if(!writes.length)return;
+    const plan=planCellWrites(wb,si,rect,writes);
+    if(!plan.ok){toast(root,plan.error);return;}
+    change(()=>plan.writes.forEach(({r,c,cell})=>setCell(sheet(),r,c,cell)));
   };
   click('freeze', () => {
     const sh = sheet();
@@ -1593,8 +1604,28 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       if (cell.f !== undefined) cell.f = adjustFormula(cell.f, s2.name, sh.name, axis, index, delta);
     }
   }
-  click('addrow', () => { const { r1, r2 } = range(); change(() => shiftAxis('row', r1, r2 - r1 + 1)); });
-  click('addcol', () => { const { c1, c2 } = range(); change(() => shiftAxis('col', c1, c2 - c1 + 1)); });
+  function insertAxis(axis:'row'|'col',index:number,count:number){
+    const sh=sheet(),row=axis==='row',limit=row?MAX_ROWS:MAX_COLS;
+    // Refuse the entire operation if existing content or metadata would move
+    // beyond the editable grid. Do not silently drop imported content.
+    const overflow=(v:number)=>v>=index&&v+count>=limit;
+    const rectOverflow=(rect:{r2:number;c2:number})=>overflow(row?rect.r2:rect.c2);
+    const geometry=row?rowAxis(sh):columnAxis(sh);
+    if(sh.protect){toast(root,'Arkusz jest chroniony.');return;}
+    if(index<0||count<1||index+count>limit||
+      Object.keys(sh.cells).some(k=>overflow(Number(k.split(',')[row?0:1])))||
+      Object.keys((row?sh.rowH:sh.colW)??{}).some(k=>overflow(+k))||
+      Object.keys((row?sh.hidden:sh.hiddenCols)??{}).some(k=>overflow(+k))||
+      [sh.merges,sh.printAreas??[],sh.cf??[],sh.scales??[],sh.dv??[],sh.spark??[]].some(list=>list.some(rectOverflow))||
+      sh.spark?.some(s=>rectOverflow(s.src))||
+      sh.images?.some(im=>overflow(row?im.r:im.c))||
+      sh.charts?.some(ch=>(!ch.sourceDeleted&&rectOverflow(ch))||overflow(geometry.locate((row?ch.y:ch.x)-(row?HEAD_H:ROWHEAD_W)).index))){
+      toast(root,'Wstawienie przesunęłoby dane lub ustawienia poza granice edytora. Nie zmieniono arkusza.');return;
+    }
+    change(()=>shiftAxis(axis,index,count));
+  }
+  click('addrow', () => { const { r1, r2 } = range(); insertAxis('row',r1,r2-r1+1); });
+  click('addcol', () => { const { c1, c2 } = range(); insertAxis('col',c1,c2-c1+1); });
   click('delrow', () => { const { r1, r2 } = range(); change(() => shiftAxis('row', r1, -(r2 - r1 + 1))); });
   click('delcol', () => { const { c1, c2 } = range(); change(() => shiftAxis('col', c1, -(c2 - c1 + 1))); });
 
