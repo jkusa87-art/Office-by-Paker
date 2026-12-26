@@ -71,12 +71,12 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       if (isLine(el.type)) {
         const markerId = 'slide-arrow-' + (++markerSequence);
         const x1 = el.fh ? W : 0, x2 = el.fh ? 0 : W, y1 = el.fv ? H : 0, y2 = el.fv ? 0 : H;
-        if (el.type === 'arrow') svg.innerHTML = `<defs><marker id="${markerId}" markerWidth="4" markerHeight="4" refX="3.2" refY="2" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L4,2 L0,4 z" fill="${col}"/></marker></defs>`;
-        svg.innerHTML += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="${sw}"${el.type === 'arrow' ? ` marker-end="url(#${markerId})"` : ''}/>`;
+        if (el.type === 'arrow') svg.innerHTML = `<defs><marker id="${markerId}" markerWidth="4" markerHeight="4" refX="3.2" refY="2" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L4,2 L0,4 z" fill="${esc(String(col))}"/></marker></defs>`;
+        svg.innerHTML += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"${el.type === 'arrow' ? ` marker-end="url(#${markerId})"` : ''}/>`;
         d.style.minHeight = '12px'; d.style.minWidth = '12px';
       } else {
         const pts = el.type === 'triangle' ? [[W / 2, 0], [W, H], [0, H]] : el.type === 'diamond' ? [[W / 2, 0], [W, H / 2], [W / 2, H], [0, H / 2]] : [[0, H * 0.25], [W * 0.6, H * 0.25], [W * 0.6, 0], [W, H / 2], [W * 0.6, H], [W * 0.6, H * 0.75], [0, H * 0.75]];
-        svg.innerHTML = `<polygon points="${pts.map((p) => p.join(',')).join(' ')}" fill="${el.fill || 'none'}" ${col ? `stroke="${col}" stroke-width="${sw}"` : ''}/>`;
+        svg.innerHTML = `<polygon points="${pts.map((p) => p.join(',')).join(' ')}" fill="${esc(String(el.fill || 'none'))}" ${col ? `stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"` : ''}/>`;
       }
       d.appendChild(svg);
     } else if (el.type !== 'text' && el.type !== 'image') {
@@ -184,9 +184,9 @@ export function parasToHtml(paras: Para[]): string {
         r.b ? 'font-weight:700' : '', r.i ? 'font-style:italic' : '', r.u ? 'text-decoration:underline' : '',
         r.color ? `color:${r.color}` : '', `font-size:${r.size ?? 18}px`, r.font ? `font-family:'${r.font}'` : '',
       ].filter(Boolean).join(';');
-      return `<span style="${st}">${esc(r.t) || '&#8203;'}</span>`;
+      return `<span style="${esc(st)}">${esc(r.t) || '&#8203;'}</span>`;
     }).join('');
-    return `<p class="${p.bullet ? 'bul' : ''}" style="text-align:${p.align ?? 'left'}">${inner || '<span>&#8203;</span>'}</p>`;
+    return `<p class="${p.bullet ? 'bul' : ''}" style="text-align:${esc(String(p.align ?? 'left'))}">${inner || '<span>&#8203;</span>'}</p>`;
   }).join('');
 }
 

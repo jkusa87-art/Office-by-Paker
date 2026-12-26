@@ -268,7 +268,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         const mg = masters.get(k);
         const span = mg ? `${mg.cs > 1 ? ` colspan="${mg.cs}"` : ''}${mg.rs > 1 ? ` rowspan="${mg.rs}"` : ''}` : '';
         const nt = sheet().cells[k]?.note; if (nt) cls.push('hasnote');
-        html += `<td class="${cls.join(' ')}"${nt ? ` title="${esc(nt)}"` : ''} data-r="${r}" data-c="${c}" style="${st.join(';')}"${span}>${esc(formatValue(v, s?.fmt))}</td>`;
+        html += `<td class="${cls.join(' ')}"${nt ? ` title="${esc(nt)}"` : ''} data-r="${r}" data-c="${c}" style="${esc(st.join(';'))}"${span}>${esc(formatValue(v, s?.fmt))}</td>`;
       }
       html += '</tr>';
     }
@@ -351,7 +351,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const sig = si + JSON.stringify(list) + JSON.stringify(datas) + foreign.map((f) => `${f.label}@${f.x},${f.y},${f.w},${f.h}`).join('|');
     if (sig === chartSig) return;
     chartSig = sig;
-    chartLayer.innerHTML = list.map((d, i) => `<div class="chart-box" data-id="${d.id}" style="left:${d.x}px;top:${d.y}px;width:${d.w}px;height:${d.h}px">
+    chartLayer.innerHTML = list.map((d, i) => `<div class="chart-box" data-id="${esc(d.id)}" style="left:${d.x}px;top:${d.y}px;width:${d.w}px;height:${d.h}px">
       <div class="chart-head" title="Przeciągnij, aby przesunąć; dwukrotne kliknięcie zmienia tytuł"><span>${esc(d.title || 'Wykres')}</span><span class="spacer"></span>
         <button data-t="column" title="Kolumnowy" class="${d.type === 'column' ? 'on' : ''}">▥</button><button data-t="line" title="Liniowy" class="${d.type === 'line' ? 'on' : ''}">⌇</button><button data-t="pie" title="Kołowy" class="${d.type === 'pie' ? 'on' : ''}">◔</button><button data-t="bar" title="Słupkowy poziomy" class="${d.type === 'bar' ? 'on' : ''}">☰</button><button data-t="area" title="Warstwowy" class="${d.type === 'area' ? 'on' : ''}">◭</button><button data-t="scatter" title="Punktowy XY" class="${d.type === 'scatter' ? 'on' : ''}">⁘</button><button data-x="1" title="Usuń wykres">✕</button></div>
       <div class="chart-body">${chartSvg(d, datas[i], d.w, d.h - 26)}</div><i class="chart-rz"></i></div>`).join('')
@@ -362,7 +362,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const list = sheet().images ?? [];
     const sig = si + ':' + list.length + ':' + prefix()?.length + ':' + list.map((i) => `${i.r},${i.c},${i.dx},${i.dy},${i.w},${i.h},${i.src.length}`).join('|') + JSON.stringify([sheet().colW,sheet().hiddenCols,resizePreview?.owner===sheet()?[resizePreview.axis,resizePreview.index,resizePreview.size]:null]) + offsKey;
     if (sig === imgSig) return; imgSig = sig;
-    imageLayer.innerHTML = list.map((im) => `<img class="sheet-img" src="${im.src}" draggable="false" style="left:${colX(im.c) + im.dx}px;top:${HEAD_H + rowY(im.r) + im.dy}px;width:${im.w}px;height:${im.h}px">`).join('');
+    imageLayer.innerHTML = list.map((im) => `<img class="sheet-img" src="${esc(im.src)}" draggable="false" style="left:${colX(im.c) + im.dx}px;top:${HEAD_H + rowY(im.r) + im.dy}px;width:${im.w}px;height:${im.h}px">`).join('');
     try { placeImgSel(); } catch { /* przed inicjalizacją */ }
   }
   const chartOf = (el: HTMLElement) => sheet().charts?.find((c) => c.id === el.closest<HTMLElement>('.chart-box')?.dataset.id);
