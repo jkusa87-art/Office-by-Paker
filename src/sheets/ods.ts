@@ -298,7 +298,7 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
     const sh: Sheet = newSheet(A(t, NS.table, 'name') ?? `Arkusz${wb.sheets.length + 1}`);
     const areas = A(t,NS.table,'print-ranges');
     if (/^(false|0)$/.test(A(t,NS.table,'print') ?? '')) sh.printAreas = [];
-    else if (areas?.trim()) sh.printAreas = readAreas(areas);
+    else if (areas?.trim()) sh.printAreas = readAreas(areas,sh.name);
     if (/^(true|1)$/.test(A(t, NS.table, 'protected') ?? '')) sh.protect = true;
     try {
       const CE0 = 'urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0';

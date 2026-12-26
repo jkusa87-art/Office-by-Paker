@@ -421,10 +421,17 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       else if (a === 'up' || a === 'down') act(() => { cur = moveSection(deck, id, a === 'up' ? -1 : 1); sel = null; });
       else if (a === 'del') act(() => removeSection(deck, id));
     });
-    h.querySelector('span')!.addEventListener('dblclick', () => void askSectionName(name).then((n) => { if (n) act(() => renameSection(deck, id, n)); }));
+    h.querySelector('span')!.addEventListener('dblclick', () => void renameSectionDialog(id));
     return h;
   }
   const askSectionName = async (value: string) => (await dialog(root, 'Sekcja', [{ label: 'Nazwa sekcji', value }]))?.[0]?.trim();
+  async function renameSectionDialog(id: string) {
+    const owner=deck, source=owner.slides.find(s=>s.section?.id===id), section=source?.section;
+    if (!source || !section || masterMode) return;
+    const n=await askSectionName(section.name);
+    if (n && !disposed && root.isConnected && !masterMode && deck===owner &&
+        owner.slides.includes(source) && source.section===section) act(()=>renameSection(owner,id,n));
+  }
   let draggedSlide: {owner:Deck;source:Slide}|null=null;
   function renderThumbs() {
     thumbs.innerHTML = '';
@@ -878,7 +885,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   frame.addEventListener('focusin', (ev) => {
     const td = (ev.target as HTMLElement).closest?.('td[contenteditable]') as HTMLElement | null;
     if (!td) return;
-    setTimeout(() => { const r = document.createRange(); r.selectNodeContents(td); const g = getSelection(); g?.removeAllRanges(); g?.addRange(r); }, 0);
+    setTimeout(() => {
+      if (disposed || !td.isConnected || document.activeElement!==td || !stage.contains(td)) return;
+      const r = document.createRange(); r.selectNodeContents(td); const g = getSelection(); g?.removeAllRanges(); g?.addRange(r);
+    }, 0);
   });
   frame.addEventListener('dblclick', (ev) => {
     const d = (ev.target as HTMLElement).closest<HTMLElement>('.sel-el:not(.mst)');
@@ -1019,7 +1029,14 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   }
   tool('master', () => setMaster(!masterMode)); tool('master-close', () => setMaster(false));
   const insertNum = () => addEl('text', { x: deck.w - 100, y: deck.h - 50, w: 80, h: 34, paras: [{ runs: [{ t: NUM_FIELD, size: 16, color: '#718096' }], align: 'right' }] });
-  const newSection = () => void askSectionName('Nowa sekcja').then((n) => { if (n) act(() => { addSection(deck, cur, n); }); });
+  const newSection = () => {
+    if (masterMode) return;
+    const owner=deck, source=slide(), previous=source.section;
+    void askSectionName('Nowa sekcja').then(n => {
+      if (n && !disposed && root.isConnected && !masterMode && deck===owner && slide()===source && source.section===previous)
+        act(()=>{addSection(owner,owner.slides.indexOf(source),n);});
+    });
+  };
   const curSection = () => (masterMode ? undefined : deck.slides[cur].section);
   const inMaster = { disabled: () => masterMode };
   let notesBefore: Snapshot | undefined;
@@ -1043,8 +1060,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   // ---------- pokaz slajdów ----------
   let show: HTMLElement | null = null;
   function play(from = cur, presenter = false) {
+    if (show || disposed || !root.isConnected || !deck.slides.length) return;
     finishEdit(); setMaster(false);
-    let i = from;
+    let i = Number.isInteger(from) ? Math.max(0,Math.min(deck.slides.length-1,from)) : cur;
     show = document.createElement('div'); show.className = 'show' + (presenter ? ' presenter' : '');
     const box = document.createElement('div'); box.className = 'stage showstage';
     let nextBox: HTMLElement | null = null, notesBox: HTMLElement | null = null, countEl: HTMLElement | null = null, timerEl: HTMLElement | null = null, mainEl: HTMLElement | null = null, nextWrap: HTMLElement | null = null;
@@ -1273,7 +1291,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       ['Animacja: brak', () => act(() => { for (const x of selEls()) delete x.anim; })], ['Animacja: pojawienie się', () => act(() => { for (const x of selEls()) x.anim = 'appear'; })],
       ['Animacja: zanik', () => act(() => { for (const x of selEls()) x.anim = 'fade'; })], ['Animacja: wycieranie', () => act(() => { for (const x of selEls()) x.anim = 'wipe'; })], '-',
     );
-    if (e.type === 'image' || e.type === 'chart') items.push(['Tekst alternatywny…', async () => { const r = await dialog(root, 'Tekst alternatywny', [{ label: 'Opis dla czytników ekranu', value: e.alt ?? '' }]); if (r) act(() => { e.alt = r[0].trim() || undefined; }); }]);
+    if (e.type === 'image' || e.type === 'chart') items.push(['Tekst alternatywny…', async () => { const owner=slide(), old=e.alt; if (!owner.els.includes(e)) return; const r = await dialog(root, 'Tekst alternatywny', [{ label: 'Opis dla czytników ekranu', value: old ?? '' }]); if (r && !disposed && root.isConnected && slide()===owner && owner.els.includes(e) && e.alt===old) act(() => { e.alt = r[0].trim() || undefined; }); }]);
     if (e.type === 'table') items.push(['Dodaj wiersz', () => $('tb-rowp').click()], ['Usuń wiersz', () => $('tb-rowm').click()], ['Dodaj kolumnę', () => $('tb-colp').click()], ['Usuń kolumnę', () => $('tb-colm').click()], ['Rozłóż równomiernie kolumny', () => $('tb-even-cols').click()], ['Rozłóż równomiernie wiersze', () => $('tb-even-rows').click()], [e.hdr ? 'Wyłącz nagłówek tabeli' : 'Włącz nagłówek tabeli', () => $('tb-header').click()], '-');
     items.push(['Usuń', delEl]);
     showCtxMenu(ev.clientX, ev.clientY, items);
@@ -1302,7 +1320,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Slajd wzorcowy', press('master'), '', { checked: () => masterMode }),
       item('Ukryj wzorzec na tym slajdzie', () => act(() => { const s = slide(); if (s.hideMaster) delete s.hideMaster; else s.hideMaster = true; }), '', { checked: () => !!slide().hideMaster, disabled: () => masterMode }), '-',
       item('Nowa sekcja od tego slajdu…', newSection, '', inMaster),
-      item('Zmień nazwę sekcji…', () => { const s = curSection(); if (s) void askSectionName(s.name).then((n) => { if (n) act(() => renameSection(deck, s.id, n)); }); }, '', { disabled: () => !curSection() }),
+      item('Zmień nazwę sekcji…', () => { const s = curSection(); if (s) void renameSectionDialog(s.id); }, '', { disabled: () => !curSection() }),
       item('Usuń sekcję', () => { const s = curSection(); if (s) act(() => removeSection(deck, s.id)); }, '', { disabled: () => !curSection() }),
     ]],
     ['Format', [

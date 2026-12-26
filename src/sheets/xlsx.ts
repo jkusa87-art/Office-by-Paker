@@ -166,10 +166,11 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   const chartNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: d.textContent ?? '' })).filter((d) => d.name.startsWith('_xlchart.'));
   if (chartNames.length) wb.chartNames = chartNames;
   const userNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).filter((d) => !['1','true'].includes(d.getAttribute('hidden') ?? '') && !d.hasAttribute('localSheetId')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: (d.textContent ?? '').trim() })).filter((d) => d.name && !d.name.startsWith('_') && (d.ref==='#REF!' || /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_ .]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(d.ref)));
-  const areas = new Map<number,Merge[]>();
+  const areas = new Map<number,string>();
   for (const d of Array.from(wbDoc.getElementsByTagNameNS(S_NS,'definedName'))) {
     if (d.getAttribute('name')?.toLowerCase() !== '_xlnm.print_area' || !d.hasAttribute('localSheetId')) continue;
-    areas.set(Number(d.getAttribute('localSheetId')),readAreas(d.textContent ?? ''));
+    const id = d.getAttribute('localSheetId')!;
+    if (/^\d+$/.test(id)) areas.set(Number(id),d.textContent ?? '');
   }
   if (userNames.length) wb.names = userNames;
   for (const sEl of Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'sheet'))) {
@@ -185,7 +186,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     const state = sEl.getAttribute('state');
     if (state === 'hidden' || state === 'veryHidden') sh.visibility = state;
     const ranges = areas.get(wb.sheets.length);
-    if (ranges) sh.printAreas = ranges;
+    if (ranges !== undefined) sh.printAreas = readAreas(ranges,name);
     sh.origName = name;
     wb.sheets.push(sh);
     if (!xml) continue;

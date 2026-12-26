@@ -49,14 +49,15 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
     return cell?.v !== undefined || cell?.f !== undefined ? value(r,c) : spill?.get(k) ?? null;
   };
   const bounds = new Map<ColorScale, [number, number]>();
+  const occupied = new Set([...Object.keys(sh.cells), ...(spill?.keys() ?? [])]);
   function scaleFill(g: ColorScale, v: number) {
     if (!bounds.has(g)) {
       let lo = Infinity, hi = -Infinity;
-      for (let r = Math.max(0,g.r1); r <= g.r2 && r < u.rows; r++) {
-        for (let c = Math.max(0,g.c1); c <= g.c2 && c < u.cols; c++) {
-          const n = read(r,c);
-          if (typeof n === 'number') { lo = Math.min(lo,n); hi = Math.max(hi,n); }
-        }
+      for (const address of occupied) {
+        const [r,c] = address.split(',').map(Number);
+        if (!Number.isInteger(r) || !Number.isInteger(c) || r<0 || c<0 || r>=u.rows || c>=u.cols || !inRect(g,r,c)) continue;
+        const n = read(r,c);
+        if (typeof n === 'number' && Number.isFinite(n)) { lo = Math.min(lo,n); hi = Math.max(hi,n); }
       }
       bounds.set(g,[lo,hi]);
     }
@@ -71,12 +72,13 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
     const rows = visibleRange(area?.r1 ?? 0, area?.r2 ?? u.rows - 1, sh.hidden), cols = visibleRange(area?.c1 ?? 0, area?.c2 ?? u.cols - 1, sh.hiddenCols);
     if (!rows.length || !cols.length) return '';
     if (rows.length * cols.length > 1000000) throw new Error(tooLarge);
-    const covered = new Set<string>(), spans = new Map<string, {cs: number; rs: number}>();
+    const covered = new Set<string>(), spans = new Map<string, {cs: number; rs: number; sourceR: number; sourceC: number}>();
     for (const m of sh.merges) {
       const rr = visibleRange(Math.max(m.r1,rows[0]), Math.min(m.r2,rows[rows.length-1]), sh.hidden);
       const cc = visibleRange(Math.max(m.c1,cols[0]), Math.min(m.c2,cols[cols.length-1]), sh.hiddenCols);
       if (!rr.length || !cc.length) continue;
-      spans.set(key(rr[0], cc[0]), {cs: cc.length, rs: rr.length});
+      const anchorInside = !area || inRect(area,m.r1,m.c1);
+      spans.set(key(rr[0], cc[0]), {cs: cc.length, rs: rr.length, sourceR: anchorInside ? m.r1 : rr[0], sourceC: anchorInside ? m.c1 : cc[0]});
       for (const r of rr) for (const c of cc) if (r !== rr[0] || c !== cc[0]) covered.add(key(r, c));
     }
     const widths = cols.map(c => dimension(sh.colW[c],96));
@@ -118,9 +120,10 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
         const k = key(r,c);
         if (covered.has(k)) continue;
         const sp = spans.get(k);
-        const v = read(r,c), s = sh.cells[k]?.s;
-        const rule = sh.cf?.length ? condFor(sh,r,c,v) : undefined;
-        const scaleRule = typeof v === 'number' && sh.scales?.find(g => inRect(g,r,c));
+        const sr = sp?.sourceR ?? r, sc = sp?.sourceC ?? c;
+        const v = read(sr,sc), s = sh.cells[key(sr,sc)]?.s;
+        const rule = sh.cf?.length ? condFor(sh,sr,sc,v) : undefined;
+        const scaleRule = typeof v === 'number' && sh.scales?.find(g => inRect(g,sr,sc));
         const bg = rule?.bg ?? s?.bg ?? (scaleRule && typeof v === 'number' && scaleFill(scaleRule,v));
         const color = rule?.color ?? s?.color;
         const align = s?.align ?? (typeof v === 'number' ? 'right' : typeof v === 'boolean' ? 'center' : 'left');

@@ -2,9 +2,9 @@ import { colName, parseAddr, type Merge } from './model';
 
 // Quoted sheet names can include spaces, commas and doubled apostrophes.
 // Calc also writes semicolons between non-contiguous XLSX areas.
-export function readAreas(text:string): Merge[] {
-  const ref = /(?:\$?(?:'(?:[^']|'')*'|[^'!.,;:\s]+)?[.!])?(\$?[A-Za-z]{1,3}\$?\d+)/y;
-  const source = text.trim().replace(/^=/,'');
+export function readAreas(text:string, sheetName?:string): Merge[] {
+  const ref = /(?:\$?('(?:[^']|'')*'|[^'!.,;:\s\[\]]+)?[.!])?(\$?[A-Za-z]{1,3}\$?\d+)/y;
+  const source = text.trim().replace(/^=/,'').trimStart();
   const result: Merge[] = [];
   let pos=0;
   function next() {
@@ -12,17 +12,29 @@ export function readAreas(text:string): Merge[] {
     const match=ref.exec(source);
     if (!match) return null;
     pos=ref.lastIndex;
-    return parseAddr(match[1]);
+    const name=match[1]?.replace(/^'|'$/g,'').replace(/''/g,"'");
+    if (name && (name.includes('[') || name.includes(']') ||
+        (sheetName !== undefined && name.toLowerCase() !== sheetName.toLowerCase()))) return null;
+    const cell=parseAddr(match[2]);
+    return cell ? {...cell,name} : null;
   }
   while (pos<source.length) {
     const start=next();
     let end=start;
-    if (source[pos]===':') { pos++; end=next(); }
-    // Never broaden a bad print area to the entire sheet.
-    if (!start || !end || (pos<source.length && !/[,;\s]/.test(source[pos]))) return [];
+    const colon=/^\s*:\s*/.exec(source.slice(pos));
+    if (colon) { pos+=colon[0].length; end=next(); }
+    // Never broaden a bad or foreign print area to the entire sheet.
+    if (!start || !end || (start.name && end.name && start.name.toLowerCase() !== end.name.toLowerCase()) ||
+        (pos<source.length && !/[,;\s]/.test(source[pos]))) return [];
     result.push({r1:Math.min(start.r,end.r), c1:Math.min(start.c,end.c),
       r2:Math.max(start.r,end.r), c2:Math.max(start.c,end.c)});
-    while (pos<source.length && /[,;\s]/.test(source[pos])) pos++;
+    if (result.length>1024) return [];
+    while (pos<source.length && /\s/.test(source[pos])) pos++;
+    if (source[pos]===',' || source[pos]===';') {
+      pos++;
+      while (pos<source.length && /\s/.test(source[pos])) pos++;
+      if (pos===source.length) return [];
+    }
   }
   return result;
 }
