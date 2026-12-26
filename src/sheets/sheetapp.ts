@@ -34,6 +34,9 @@ const ROW_H = 24, HEAD_H = 24, ROWHEAD_W = 48, DEF_COL_W = 96;
 const FORMATS: [string, string][] = [
   ['', 'Ogólny'], ['0', 'Liczba 0'], ['0.00', 'Liczba 0,00'], ['#,##0.00', 'Tysiące 1 234,50'], ['0%', 'Procent 0%'],
   ['0.00%', 'Procent 0,00%'], ['#,##0.00 "zł"', 'Waluta zł'], ['dd.mm.yyyy', 'Data'],
+  ['dd.mm.yyyy hh:mm:ss', 'Data i czas'], ['hh:mm', 'Czas (godz:min)'], ['hh:mm:ss', 'Czas (godz:min:sek)'],
+  ['[hh]:mm:ss', 'Czas trwania (godz:min:sek)'], ['[m]:ss', 'Czas trwania (min:sek)'],
+  ['[s].000', 'Czas trwania (sekundy, milisekundy)'], ['@', 'Tekst'],
 ];
 
 interface Sel { ar: number; ac: number; fr: number; fc: number } // kotwica (aktywna komórka) + koniec zaznaczenia
@@ -301,9 +304,11 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if (cell.f !== undefined) return '=' + cell.f;
     if (typeof cell.v === 'number' && parseFmt(cell.s?.fmt).kind === 'date') {
       const code = parseFmt(cell.s?.fmt).date.replace(/"[^"]*"/g, '');
-      const elapsed = !/[dy]/i.test(code) && /[hs]/i.test(code);
-      const hasSeconds = Math.round(cell.v * 86400) % 60 !== 0 || /s/i.test(code);
-      const clock = (elapsed && (cell.v >= 1 || cell.v < 0 || code.includes('[')) ? '[hh]' : 'hh') + (hasSeconds ? ':mm:ss' : ':mm');
+      const explicitDuration = /\[(?:hh?|mm?|ss?)\]/i.test(code);
+      const elapsed = !/[dy]/i.test(code) && (/[hs]/i.test(code) || explicitDuration);
+      const ms = Math.round(cell.v * 86400000);
+      const hasSeconds = ms % 60000 !== 0 || /s/i.test(code);
+      const clock = (elapsed && (cell.v >= 1 || cell.v < 0 || explicitDuration) ? '[hh]' : 'hh') + (hasSeconds ? ':mm:ss' : ':mm') + (ms % 1000 !== 0 ? '.000' : '');
       return formatValue(cell.v, elapsed ? clock : 'dd.mm.yyyy' + (cell.v % 1 || /h/i.test(code) ? ' ' + clock : ''));
     }
     if (typeof cell.v === 'boolean') return cell.v ? 'TRUE' : 'FALSE';
