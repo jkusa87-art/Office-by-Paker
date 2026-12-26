@@ -444,7 +444,18 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       thumbs.appendChild(w);
     });
   }
+  let renderedSlide: ReturnType<typeof slide> | undefined;
   function render() {
+    // IDs can repeat across imported slides; selections belong to the slide
+    // object, not just the ID. Never carry a selection into another slide.
+    const current=slide();
+    if(renderedSlide!==current||!sel||!current.els.some(e=>e.id===sel)){
+      sel=null;multi.clear();
+    }else{
+      const ids=new Set(current.els.map(e=>e.id));
+      for(const id of multi)if(!ids.has(id))multi.delete(id);
+    }
+    renderedSlide=current;
     fit(); renderStage(); renderThumbs(); syncTools(); syncMetaFn();
     $('stats').textContent = masterMode ? 'Slajd wzorcowy' : `Slajd ${cur + 1} z ${deck.slides.length}`;
   }
