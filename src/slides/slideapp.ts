@@ -1,4 +1,4 @@
-import { parseSeparated } from '../io/delimited';
+import { parseCsv, parseSeparated } from '../io/delimited';
 import { documentSaves } from '../ui';
 import { slidePrintSize } from './printSize';
 import { documentGuard, draftQueue } from '../navigation';
@@ -7,6 +7,7 @@ import { mountMobile, isPhone } from '../mobile';
 import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
+import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
 import { makeTable, tableEdit, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide } from './model';
 import { esc } from '../io/util';
@@ -70,12 +71,12 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       if (isLine(el.type)) {
         const markerId = 'slide-arrow-' + (++markerSequence);
         const x1 = el.fh ? W : 0, x2 = el.fh ? 0 : W, y1 = el.fv ? H : 0, y2 = el.fv ? 0 : H;
-        if (el.type === 'arrow') svg.innerHTML = `<defs><marker id="${markerId}" markerWidth="4" markerHeight="4" refX="3.2" refY="2" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L4,2 L0,4 z" fill="${col}"/></marker></defs>`;
-        svg.innerHTML += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="${sw}"${el.type === 'arrow' ? ` marker-end="url(#${markerId})"` : ''}/>`;
+        if (el.type === 'arrow') svg.innerHTML = `<defs><marker id="${markerId}" markerWidth="4" markerHeight="4" refX="3.2" refY="2" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L4,2 L0,4 z" fill="${esc(String(col))}"/></marker></defs>`;
+        svg.innerHTML += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"${el.type === 'arrow' ? ` marker-end="url(#${markerId})"` : ''}/>`;
         d.style.minHeight = '12px'; d.style.minWidth = '12px';
       } else {
         const pts = el.type === 'triangle' ? [[W / 2, 0], [W, H], [0, H]] : el.type === 'diamond' ? [[W / 2, 0], [W, H / 2], [W / 2, H], [0, H / 2]] : [[0, H * 0.25], [W * 0.6, H * 0.25], [W * 0.6, 0], [W, H / 2], [W * 0.6, H], [W * 0.6, H * 0.75], [0, H * 0.75]];
-        svg.innerHTML = `<polygon points="${pts.map((p) => p.join(',')).join(' ')}" fill="${el.fill || 'none'}" ${col ? `stroke="${col}" stroke-width="${sw}"` : ''}/>`;
+        svg.innerHTML = `<polygon points="${pts.map((p) => p.join(',')).join(' ')}" fill="${esc(String(el.fill || 'none'))}" ${col ? `stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"` : ''}/>`;
       }
       d.appendChild(svg);
     } else if (el.type !== 'text' && el.type !== 'image') {
@@ -131,7 +132,7 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
       td.style.background = head ? el.fill ?? '#2b6cb0' : '#ffffff';
       td.style.color = head ? '#ffffff' : '#222222';
       if (head) td.style.fontWeight = 'bold';
-      if (editable) td.contentEditable = 'true';
+      if (editable) { td.setAttribute('contenteditable','true'); td.tabIndex = 0; }
       tr.appendChild(td);
     });
     t.appendChild(tr);
@@ -141,20 +142,35 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
 
 /** Parsuje dane wykresu: 1. wiersz – nagłówki (Kategoria; Seria 1; …), kolejne – etykieta; wartości. */
 export function parseChartData(text: string): { cats: string[]; series: { name: string; vals: number[] }[] } {
-  const rows = text.split(/\n/).map((l) => l.split(/[;\t]/).map((x) => x.trim())).filter((r) => r.some((x) => x));
+  const rows = parseCsv(text).filter(r => r.some(x => x.trim())).map(r => r.map(x => x.trim()));
   const head = rows.shift() ?? [];
   const n = Math.max(1, ...rows.map((r) => r.length - 1), head.length - 1);
   const series = Array.from({ length: n }, (_, i) => ({ name: head[i + 1] || `Seria ${i + 1}`, vals: rows.map((r) => { const v = parseFloat((r[i + 1] ?? '').replace(',', '.')); return Number.isFinite(v) ? v : 0; }) }));
   return { cats: rows.map((r) => r[0] ?? ''), series };
 }
-export const chartToText = (c: NonNullable<El['ch']>) => ['Kategoria; ' + c.series.map((s) => s.name).join('; '), ...c.cats.map((k, i) => k + '; ' + c.series.map((s) => s.vals[i]).join('; '))].join('\n');
+export const chartToText = (c: NonNullable<El['ch']>) => {
+  const quote = (value: string) => /[;,"\t\r\n]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value;
+  return [['Kategoria', ...c.series.map(s => s.name)], ...c.cats.map((k,i) => [k, ...c.series.map(s => String(s.vals[i] ?? ''))])]
+    .map(row => row.map(quote).join(';')).join('\n');
+};
 /** Renderuje SVG wykresu do PNG (data URI) na potrzeby eksportu PPTX/ODP. */
 export function rasterizeChart(el: El): Promise<string | null> {
   return new Promise((res) => {
     try {
-      const svg = chartSvg({ type: el.ch!.type, title: el.ch!.title }, { cats: el.ch!.cats, series: el.ch!.series }, el.w, el.h);
+      if (!el.ch || !Number.isFinite(el.w) || !Number.isFinite(el.h) || el.w <= 0 || el.h <= 0) return res(null);
+      const svg = chartSvg({ type: el.ch.type, title: el.ch.title }, { cats: el.ch.cats, series: el.ch.series }, el.w, el.h);
       const im = new Image();
-      im.onload = () => { const c = document.createElement('canvas'); c.width = el.w * 2; c.height = el.h * 2; const g = c.getContext('2d'); if (!g) return res(null); g.drawImage(im, 0, 0, c.width, c.height); res(c.toDataURL('image/png')); };
+      im.onload = () => {
+        try {
+          const scale = Math.min(2, 4096 / el.w, 4096 / el.h);
+          const c = document.createElement('canvas');
+          c.width = Math.max(1, Math.round(el.w * scale)); c.height = Math.max(1, Math.round(el.h * scale));
+          const g = c.getContext('2d'); if (!g) return res(null);
+          g.drawImage(im, 0, 0, c.width, c.height);
+          const png = c.toDataURL('image/png');
+          res(png.startsWith('data:image/png;base64,') ? png : null);
+        } catch { res(null); }
+      };
       im.onerror = () => res(null);
       im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
     } catch { res(null); }
@@ -168,9 +184,9 @@ export function parasToHtml(paras: Para[]): string {
         r.b ? 'font-weight:700' : '', r.i ? 'font-style:italic' : '', r.u ? 'text-decoration:underline' : '',
         r.color ? `color:${r.color}` : '', `font-size:${r.size ?? 18}px`, r.font ? `font-family:'${r.font}'` : '',
       ].filter(Boolean).join(';');
-      return `<span style="${st}">${esc(r.t) || '&#8203;'}</span>`;
+      return `<span style="${esc(st)}">${esc(r.t) || '&#8203;'}</span>`;
     }).join('');
-    return `<p class="${p.bullet ? 'bul' : ''}" style="text-align:${p.align ?? 'left'}">${inner || '<span>&#8203;</span>'}</p>`;
+    return `<p class="${p.bullet ? 'bul' : ''}" style="text-align:${esc(String(p.align ?? 'left'))}">${inner || '<span>&#8203;</span>'}</p>`;
   }).join('');
 }
 
@@ -369,13 +385,20 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   function renderStage() {
     paintSlide(stage, deck, slide(), editing ?? undefined);
     if (editing) {
-      const d = stage.querySelector<HTMLElement>(`[data-id="${editing}"]`)!;
-      const el = slide().els.find((e) => e.id === editing)!;
-      const ed = document.createElement('div');
-      ed.className = 'txt editing'; ed.contentEditable = 'true'; ed.dataset.anchor = el.anchor ?? 'top';
-      ed.innerHTML = parasToHtml(el.paras ?? []);
-      d.appendChild(ed);
-      setTimeout(() => { ed.focus(); const r = document.createRange(); r.selectNodeContents(ed); getSelection()?.removeAllRanges(); getSelection()?.addRange(r); }, 0);
+      const id = editing, owner = slide();
+      const d = Array.from(stage.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node => node.dataset.id === id);
+      const el = owner.els.find(e => e.id === id);
+      if (!el || !d) editing = null;
+      else if (el.type !== 'table') {
+        const ed = document.createElement('div');
+        ed.className = 'txt editing'; ed.contentEditable = 'true'; ed.dataset.anchor = el.anchor ?? 'top';
+        ed.innerHTML = parasToHtml(el.paras ?? []);
+        d.appendChild(ed);
+        setTimeout(() => {
+          if (disposed || !ed.isConnected || editing !== id || slide() !== owner) return;
+          ed.focus(); const r = document.createRange(); r.selectNodeContents(ed); getSelection()?.removeAllRanges(); getSelection()?.addRange(r);
+        }, 0);
+      }
     }
     drawHandles();
   }
@@ -402,6 +425,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     return h;
   }
   const askSectionName = async (value: string) => (await dialog(root, 'Sekcja', [{ label: 'Nazwa sekcji', value }]))?.[0]?.trim();
+  let draggedSlide: {owner:Deck;source:Slide}|null=null;
   function renderThumbs() {
     thumbs.innerHTML = '';
     if (masterMode) {
@@ -433,13 +457,20 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
           ['Rozpocznij pokaz od tego slajdu', () => $('play').click()],
         ]);
       });
-      w.addEventListener('dragstart', (e) => e.dataTransfer?.setData('text/slide', String(i)));
-      w.addEventListener('dragover', (e) => e.preventDefault());
+      w.addEventListener('dragstart', (e) => {
+        if(!e.dataTransfer)return;
+        draggedSlide={owner:deck,source:s};
+        e.dataTransfer.setData('text/slide', String(i));
+      });
+      w.addEventListener('dragend',()=>{draggedSlide=null;});
+      w.addEventListener('dragover', (e) => {if(draggedSlide?.owner===deck)e.preventDefault();});
       w.addEventListener('drop', (e) => {
         e.preventDefault(); e.stopPropagation();
-        const from = parseInt(e.dataTransfer?.getData('text/slide') ?? '', 10);
-        if (isNaN(from) || from === i) return;
-        act(() => { const sec = deck.slides[i].section; const [m] = deck.slides.splice(from, 1); m.section = sec; deck.slides.splice(i, 0, m); cur = i; });
+        const drag=draggedSlide;draggedSlide=null;
+        if(!drag||drag.owner!==deck||masterMode||disposed)return;
+        const from=deck.slides.indexOf(drag.source),to=deck.slides.indexOf(s);
+        if(from<0||to<0||from===to)return;
+        act(()=>{const sec=s.section;const [m]=deck.slides.splice(from,1);m.section=sec;deck.slides.splice(to,0,m);cur=to;sel=null;multi.clear();});
       });
       thumbs.appendChild(w);
     });
@@ -506,7 +537,15 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (!el || el.type === 'image') return;
     if (el.type !== 'chart') { editing = id; sel = id; }
     if (el.type === 'chart') { void editChart(el); return; }
-    if (el.type === 'table') { renderStage(); setTimeout(() => stage.querySelector<HTMLElement>(`[data-id="${id}"] td`)?.focus(), 0); return; }
+    if (el.type === 'table') {
+      const owner = slide();
+      renderStage();
+      setTimeout(() => {
+        if (disposed || !stage.isConnected || editing !== id || slide() !== owner) return;
+        Array.from(stage.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node => node.dataset.id === id)?.querySelector<HTMLElement>('td[contenteditable]')?.focus();
+      }, 0);
+      return;
+    }
     if (!el.paras?.length) el.paras = [{ runs: [{ t: '', size: 24 }] }];
     renderStage();
   }
@@ -571,7 +610,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   // ---------- slajdy / obiekty ----------
   $<HTMLSelectElement>('layout').addEventListener('change', (ev) => {
     const s = ev.target as HTMLSelectElement; const v = s.value; s.value = '';
-    if (!v) return;
+    if (!v || masterMode) return;
     act(() => { const ns = v === 'title' ? titleSlide() : v === 'blank' ? blankSlide() : v === 'two' ? twoColSlide() : v === 'picture' ? pictureSlide() : v === 'section' ? sectionSlide() : contentSlide(); const bg = slideBg(deck, deck.slides[cur]); const th = THEMES.find((t) => t.bg === bg && (bg !== '#ffffff' || !!deck.slides[cur].bg)); ns.section = deck.slides[cur].section; deck.slides.splice(cur + 1, 0, ns); if (th) applyTheme({ ...deck, slides: [ns] }, th); cur++; sel = null; });
   });
   $<HTMLSelectElement>('theme').addEventListener('change', (ev) => {
@@ -621,11 +660,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   }
   tool('add-chart', () => void editChart());
   tool('add-table', async () => {
+    const owner=slide();
     const v = await dialog(root, 'Tabela', [{ label: 'Wiersze', value: '4' }, { label: 'Kolumny', value: '3' }]);
-    if (!v) return;
+    if (!v||disposed||!root.isConnected||slide()!==owner) return;
     const r = Math.max(1, Math.min(20, parseInt(v[0], 10) || 4)), c = Math.max(1, Math.min(10, parseInt(v[1], 10) || 3));
     const e = makeTable(r, c, Math.round((deck.w - 600) / 2), 150);
-    act(() => { slide().els.push(e); sel = e.id; });
+    act(() => { owner.els.push(e); sel = e.id; multi.clear(); });
   });
   const tblOp = (op: 'addRow' | 'delRow' | 'addCol' | 'delCol') => {
     const a = document.activeElement as HTMLElement | null;
@@ -639,7 +679,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     });
   };
   tool('tb-rowp', () => tblOp('addRow')); tool('tb-rowm', () => tblOp('delRow')); tool('tb-colp', () => tblOp('addCol')); tool('tb-colm', () => tblOp('delCol'));
-  tool('add-text', () => { const e = addEl('text'); setTimeout(() => startEdit(e.id), 0); });
+  tool('add-text', () => {
+    const owner = slide(), e = addEl('text');
+    setTimeout(() => { if (!disposed && root.isConnected && slide() === owner && owner.els.includes(e)) startEdit(e.id); }, 0);
+  });
   tool('add-rect', () => addEl('rect')); tool('add-round', () => addEl('roundRect')); tool('add-ellipse', () => addEl('ellipse'));
   tool('add-tri', () => addEl('triangle')); tool('add-dia', () => addEl('diamond')); tool('add-rarr', () => addEl('rightArrow'));
   tool('add-line', () => addEl('line', { x: 300, y: 270, w: 300, h: 0, line: '#333333', lineW: 3, fill: undefined, paras: undefined }));
@@ -850,6 +893,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     }
     if (editing) { if (e.key === 'Escape') { finishEdit(); drawHandles(); } return; }
     if (inField) return;
+    if (masterMode && ((mod && e.key.toLowerCase() === 'm') || ['PageUp','PageDown'].includes(e.key) ||
+        (!sel && ['ArrowUp','ArrowDown'].includes(e.key)))) { e.preventDefault(); return; }
     if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); }
     else if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); doRedo(); }
     else if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); multi = new Set(slide().els.map((x) => x.id)); sel = [...multi][0] ?? null; renderStage(); }
@@ -923,7 +968,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   window.addEventListener('resize', onResize);
 
   const mpress = (id: string) => () => $(id).click();
-  const newSlide = (layout: string) => () => { const s = $<HTMLSelectElement>('layout'); s.value = layout; s.dispatchEvent(new Event('change')); };
+  const newSlide = (layout: string) => () => {
+    if (masterMode) return;
+    const s = $<HTMLSelectElement>('layout'); s.value = layout; s.dispatchEvent(new Event('change'));
+  };
   mountMobile(root, {
     save: () => void save(lastFmt, download, true),
     bar: [
@@ -1094,22 +1142,26 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   tool('play', () => play());
 
   // ---------- pliki ----------
+  const fileOpens = fileImportGate(() => state() + JSON.stringify(editing), () => !disposed && root.isConnected, () => toast(root, 'Przerwano otwieranie: prezentacja została zmieniona. Spróbuj ponownie.'));
+  window.addEventListener('paker:leave', fileOpens.close, {once:true});
   async function loadFile(f: File) {
     finishEdit();
     if (baseline && state() !== baseline && !confirm('Otworzyć inny plik i porzucić niezapisane zmiany?')) return;
+    const current = fileOpens.begin();
     const ext = f.name.split('.').pop()?.toLowerCase();
     try {
-      const buf = await readMaybeEncrypted(root, f);
-      if (!buf) return;
-      if (ext === 'pptm' || ext === 'potx' || ext === 'ppsx' || ext === 'ppsm') toast(root, ext === 'pptm' || ext === 'ppsm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym PPTX.' : 'Plik otwarty jako prezentacja.');
+      const buf = await readMaybeEncrypted(root, f, current);
+      if (!buf || !current()) return;
       const d = ext === 'odp' ? await (await import('./odp')).importOdp(buf) : await (await import('./pptx')).importPptx(buf);
       if (!d.slides.length) d.slides.push(blankSlide());
       for (const sl of d.slides) for (const e of sl.els) if (e.type === 'chart' && e.ch && !e.img) { const png = await rasterizeChart(e); if (png) { const mid = 'm' + newId(); d.media[mid] = png; e.img = mid; } }
+      if (!current()) return;
+      if (ext === 'pptm' || ext === 'potx' || ext === 'ppsx' || ext === 'ppsm') toast(root, ext === 'pptm' || ext === 'ppsm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym PPTX.' : 'Plik otwarty jako prezentacja.');
       lastFmt = ext === 'odp' ? 'odp' : 'pptx';
       deck = d; cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0;
       title.value = f.name.replace(/\.[^.]+$/, '');
       saves.reset(); render(); baseline = state(); draftSave(); void addRecent(f, 'prezentacje'); toast(root, `Otwarto: ${f.name}`);
-    } catch (e) { console.error(e); toast(root, 'Nie udało się otworzyć pliku: ' + (e as Error).message); }
+    } catch (e) { if (current()) { console.error(e); toast(root, 'Nie udało się otworzyć pliku: ' + (e as Error).message); } }
   }
   function slidesJob(): PrintJob {
     const paper = slidePrintSize(deck.w, deck.h, false);
@@ -1266,7 +1318,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) loadFile(f); fileInput.value = ''; });
   $('new').addEventListener('click', async () => {
     const r = await dialog(root, 'Nowa prezentacja? Niezapisane zmiany przepadną.', []);
-    if (!r) return;
+    if (!r || disposed || !root.isConnected) return;
+    fileOpens.invalidate();
+    editing = null; notesBefore = undefined; multi.clear(); draggedSlide = null;
     deck = newDeck(); cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0; title.value = 'Prezentacja bez nazwy'; lastFmt = 'pptx'; saves.reset(); render(); baseline = state(); draftSave();
   });
   title.addEventListener('input', () => { drafts.schedule(); });
@@ -1322,6 +1376,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         const commands: Record<string,string> = { 'nastepny slajd':'ArrowRight', dalej:'ArrowRight', 'poprzedni slajd':'ArrowLeft', wstecz:'ArrowLeft', 'zakoncz pokaz':'Escape', 'czarny ekran':'b', 'bialy ekran':'w' };
         if (Object.prototype.hasOwnProperty.call(commands,n)) document.dispatchEvent(new KeyboardEvent('keydown',{key:commands[n]}));
         return true;
+      }
+      if (masterMode && (/^(nastepny slajd|dalej|nastepny|poprzedni slajd|wstecz|poprzedni|pierwszy slajd|ostatni slajd|nowy slajd|dodaj slajd|duplikuj slajd|kopiuj slajd|usun slajd|skasuj slajd)$/.test(n) ||
+          /^(?:idz do |przejdz do )?slajd(?:u)? (?:numer )?\d+$/.test(n))) {
+        toast(root,'Najpierw zakończ edycję wzorca.'); return true;
       }
       if (/^(nastepny slajd|dalej|nastepny)$/.test(n)) { cur = Math.min(deck.slides.length - 1, cur + 1); sel = null; render(); return true; }
       if (/^(poprzedni slajd|wstecz|poprzedni)$/.test(n)) { cur = Math.max(0, cur - 1); sel = null; render(); return true; }

@@ -34,13 +34,22 @@ export function readChartData(get: (r: number, c: number) => unknown, d: Pick<Ch
   return { cats, series, meta: { catCol: catCol ? d.c1 : null, headerRow, firstData } };
 }
 
-function niceMax(v: number): { max: number; step: number } {
-  if (v <= 0) return { max: 1, step: 0.25 };
-  const p = Math.pow(10, Math.floor(Math.log10(v)));
-  for (const m of [1, 2, 2.5, 5, 10]) if (v <= m * p) return { max: m * p, step: (m * p) / 5 };
-  return { max: 10 * p, step: 2 * p };
+function chartAxis(series: ChartData['series']) {
+  let lo=0,hi=0;
+  for(const s of series) for(const v of s.vals) if(Number.isFinite(v)){lo=Math.min(lo,v);hi=Math.max(hi,v);}
+  const magnitude=Math.max(-lo,hi) || 1;
+  const min=lo/magnitude,max=hi/magnitude;
+  const span=max-min || 1;
+  const raw=span/5,p=Math.pow(10,Math.floor(Math.log10(raw)));
+  const step=([1,2,2.5,5,10].find(m=>m*p>=raw) ?? 10)*p;
+  const first=Math.floor(min/step),last=Math.max(first+1,Math.ceil(max/step));
+  const lower=first*step,upper=last*step;
+  const ratio=(v:number)=>((v/magnitude)-lower)/(upper-lower);
+  const ticks=Array.from({length:last-first+1},(_,i)=>(first+i)*step).map(v=>({ratio:(v-lower)/(upper-lower),value:Math.max(-Number.MAX_VALUE,Math.min(Number.MAX_VALUE,v*magnitude))}));
+  return {ratio,ticks};
 }
-const fmt = (n: number) => (Math.abs(n) >= 1e6 ? (n / 1e6).toFixed(1) + ' mln' : Math.abs(n) >= 1e4 ? Math.round(n).toLocaleString('pl-PL') : String(Math.round(n * 100) / 100).replace('.', ','));
+
+const fmt = (n: number) => (Math.abs(n) >= 1e12 || (n !== 0 && Math.abs(n) < 0.01) ? n.toExponential(2).replace('.', ',') : Math.abs(n) >= 1e6 ? (n / 1e6).toFixed(1) + ' mln' : Math.abs(n) >= 1e4 ? Math.round(n).toLocaleString('pl-PL') : String(Math.round(n * 100) / 100).replace('.', ','));
 
 export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData, w: number, h: number): string {
   const { cats, series } = data;
@@ -51,13 +60,17 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
   const top = def.title ? 32 : 12, bottom = 28 + legendH;
   let body = '';
   if (def.type === 'pie') {
-    const vals = series[0].vals.map((v) => Math.max(0, v)); const sum = vals.reduce((a, b) => a + b, 0) || 1;
+    const raw = cats.map((_,i)=>Number.isFinite(series[0].vals[i])?Math.max(0,series[0].vals[i]):0);
+    const largest=raw.reduce((max,v)=>Math.max(max,v),0);
+    if(!largest)return head + title + '<text x="50%" y="50%" text-anchor="middle" fill="#718096">Brak dodatnich danych</text></svg>';
+    const vals=raw.map(v=>v/largest),sum=vals.reduce((a,b)=>a+b,0);
+    const positive=vals.filter(v=>v>0).length;
     const cx = w * 0.36, cy = top + (h - top - 12) / 2, rad = Math.max(20, Math.min(cx - 14, (h - top - 16) / 2));
     let a0 = -Math.PI / 2;
     vals.forEach((v, i) => {
       const a1 = a0 + (v / sum) * Math.PI * 2, large = a1 - a0 > Math.PI ? 1 : 0;
       const p = [cx + rad * Math.cos(a0), cy + rad * Math.sin(a0), cx + rad * Math.cos(a1), cy + rad * Math.sin(a1)];
-      if (v / sum > 0.9999) body += `<circle cx="${cx}" cy="${cy}" r="${rad}" fill="${PALETTE[i % PALETTE.length]}"/>`;
+      if (v > 0 && positive === 1) body += `<circle cx="${cx}" cy="${cy}" r="${rad}" fill="${PALETTE[i % PALETTE.length]}"/>`;
       else if (v > 0) body += `<path d="M${cx},${cy} L${p[0]},${p[1]} A${rad},${rad} 0 ${large} 1 ${p[2]},${p[3]} Z" fill="${PALETTE[i % PALETTE.length]}" stroke="#fff" stroke-width="1.5"/>`;
       a0 = a1;
     });
@@ -70,10 +83,9 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
   if (def.type === 'bar') {
     const labW = Math.min(110, 12 + cats.reduce((n,c) => Math.max(n, Math.min(c.length, 14)), 0) * 6);
     const l2 = labW, r2 = 16, pw2 = w - l2 - r2, ph2 = h - top - bottom;
-    const all2 = series.flatMap((s) => s.vals); const vmax2 = Math.max(0, ...all2), vmin2 = Math.min(0, ...all2);
-    const nm = niceMax(vmax2 || 1); const mn = vmin2 < 0 ? -niceMax(-vmin2).max : 0;
-    const xv = (v: number) => l2 + ((v - mn) / (nm.max - mn)) * pw2;
-    for (let v = mn; v <= nm.max + 1e-9; v += nm.step) body += `<line y1="${top}" y2="${top + ph2}" x1="${xv(v)}" x2="${xv(v)}" stroke="#e2e8f0"/><text y="${top + ph2 + 14}" x="${xv(v)}" text-anchor="middle" font-size="10" fill="#718096">${fmt(v)}</text>`;
+    const axis=chartAxis(series);
+    const xv = (v: number) => l2 + axis.ratio(v)*pw2;
+    for (const tick of axis.ticks) { const v=tick.value,x=l2+tick.ratio*pw2; body += `<line y1="${top}" y2="${top + ph2}" x1="${x}" x2="${x}" stroke="#e2e8f0"/><text y="${top + ph2 + 14}" x="${x}" text-anchor="middle" font-size="10" fill="#718096">${fmt(v)}</text>`; }
     body += `<line y1="${top}" y2="${top + ph2}" x1="${xv(0)}" x2="${xv(0)}" stroke="#a0aec0"/>`;
     const n2 = cats.length, band2 = ph2 / n2, gh = band2 * 0.76, bh = gh / series.length;
     cats.forEach((c, i) => { body += `<text x="${l2 - 6}" y="${top + band2 * (i + 0.5) + 4}" text-anchor="end" font-size="10" fill="#4a5568">${esc(c.slice(0, 14))}</text>`; });
@@ -88,10 +100,9 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
     return head + title + body + '</svg>';
   }
   const left = 46, right = 12, pw = w - left - right, ph = h - top - bottom;
-  const all = series.flatMap((s) => s.vals); const vmax = Math.max(0, ...all), vmin = Math.min(0, ...all);
-  const { max, step } = niceMax(vmax || 1); const min = vmin < 0 ? -niceMax(-vmin).max : 0;
-  const y = (v: number) => top + ph - ((v - min) / (max - min)) * ph;
-  for (let v = min; v <= max + 1e-9; v += step) body += `<line x1="${left}" x2="${w - right}" y1="${y(v)}" y2="${y(v)}" stroke="#e2e8f0"/><text x="${left - 6}" y="${y(v) + 4}" text-anchor="end" font-size="10" fill="#718096">${fmt(v)}</text>`;
+  const axis=chartAxis(series);
+  const y = (v: number) => top + ph - axis.ratio(v)*ph;
+  for (const tick of axis.ticks) { const v=tick.value,py=top+ph-tick.ratio*ph; body += `<line x1="${left}" x2="${w - right}" y1="${py}" y2="${py}" stroke="#e2e8f0"/><text x="${left - 6}" y="${py + 4}" text-anchor="end" font-size="10" fill="#718096">${fmt(v)}</text>`; }
   body += `<line x1="${left}" x2="${w - right}" y1="${y(0)}" y2="${y(0)}" stroke="#a0aec0"/>`;
   const n = cats.length, band = pw / n;
   const every = Math.ceil(n / Math.max(1, Math.floor(pw / 46)));
@@ -106,9 +117,18 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
     const xs = cats.map((c) => Number(c.replace(',', '.')));
     const numX = xs.every((v) => Number.isFinite(v)) && cats.length > 0;
     const xv = numX ? xs : cats.map((_, i) => i + 1);
-    const xmin = xv.reduce((a,b) => Math.min(a,b), Infinity), xmax = xv.reduce((a,b) => Math.max(a,b), -Infinity), span = xmax - xmin || 1;
-    const px = (v: number) => left + 10 + ((v - xmin) / span) * (pw - 20);
-    for (let t = 0; t <= 4; t++) { const v = xmin + (span * t) / 4; body += `<line x1="${px(v)}" x2="${px(v)}" y1="${top}" y2="${top + ph}" stroke="#f0f4f8"/><text x="${px(v)}" y="${top + ph + 14}" text-anchor="middle" font-size="10" fill="#4a5568">${fmt(v)}</text>`; }
+    const xmin = xv.reduce((a,b) => Math.min(a,b), Infinity), xmax = xv.reduce((a,b) => Math.max(a,b), -Infinity);
+    // Scale before subtracting: opposite large finite values may have an infinite difference.
+    const magnitude = Math.max(Math.abs(xmin), Math.abs(xmax)) || 1;
+    const lo = xmin / magnitude, hi = xmax / magnitude, span = hi - lo;
+    const at = (fraction: number) => left + 10 + fraction * (pw - 20);
+    const px = (v: number) => at(span ? (v / magnitude - lo) / span : 0.5);
+    for (let t = 0; t <= (span ? 4 : 0); t++) {
+      const fraction = span ? t / 4 : 0.5;
+      const v = span ? (lo * (1-fraction) + hi * fraction) * magnitude : xmin;
+      const x = at(fraction);
+      body += `<line x1="${x}" x2="${x}" y1="${top}" y2="${top + ph}" stroke="#f0f4f8"/><text x="${x}" y="${top + ph + 14}" text-anchor="middle" font-size="10" fill="#4a5568">${fmt(v)}</text>`;
+    }
     series.forEach((s, k) => s.vals.forEach((v, i) => { body += `<circle cx="${px(xv[i]).toFixed(1)}" cy="${y(v).toFixed(1)}" r="4" fill="${PALETTE[k % PALETTE.length]}" fill-opacity=".85"><title>${esc(s.name)}: ${xv[i]} ; ${v}</title></circle>`; }));
   } else {
     series.forEach((s, k) => {

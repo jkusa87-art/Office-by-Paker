@@ -22,7 +22,7 @@ function cellToPx(sh: Sheet, c: number, r: number, co: number, ro: number) {
 }
 
 function chartXml(d: ChartDef, data: ChartData, sheetName: string): string {
-  const sn = qs(sheetName), meta = data.meta!;
+  const sn = esc(qs(sheetName)), meta = data.meta!;
   const first = meta.firstData, last = d.r2;
   const catRef = meta.catCol !== null ? `${sn}!${abs(first, meta.catCol)}:${abs(last, meta.catCol)}` : null;
   const strCache = (vals: string[]) => `<c:strCache><c:ptCount val="${vals.length}"/>${vals.map((v, i) => `<c:pt idx="${i}"><c:v>${esc(v)}</c:v></c:pt>`).join('')}</c:strCache>`;

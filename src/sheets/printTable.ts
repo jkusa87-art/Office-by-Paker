@@ -7,6 +7,8 @@ import { esc } from '../io/util';
 export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spill?: ReadonlyMap<string, Val>): string {
   if (sh.visibility) return '';
   const tooLarge = 'Za du\u017cy zakres wydruku. Zmniejsz obszar arkusza.';
+  const dimension = (n: number | undefined, fallback:number) =>
+    typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= 1000000 ? n : fallback;
   if (sh.printAreas !== undefined) {
     if (sh.printAreas.length > 1024) throw new Error(tooLarge);
     let count = 0;
@@ -77,7 +79,7 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
       spans.set(key(rr[0], cc[0]), {cs: cc.length, rs: rr.length});
       for (const r of rr) for (const c of cc) if (r !== rr[0] || c !== cc[0]) covered.add(key(r, c));
     }
-    const widths = cols.map(c => sh.colW[c] ?? 96);
+    const widths = cols.map(c => dimension(sh.colW[c],96));
     const total = widths.reduce((a,b) => a+b, 0);
     // A4 landscape, 12 mm margins on each side.
     const pageWidth = (297 - 24) * 96 / 25.4;
@@ -87,7 +89,7 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
       const x = new Map<number,number>(), y = new Map<number,number>();
       let left = 0, top = 0;
       cols.forEach((c,i) => { x.set(c,left); left += widths[i] * scale; });
-      rows.forEach(r => { y.set(r,top); top += sh.rowH?.[r] ?? 24; });
+      rows.forEach(r => { y.set(r,top); top += dimension(sh.rowH?.[r],24); });
       for (const im of images) {
         if (area && !inRect(area,im.r,im.c)) continue;
         let r = im.r, c = im.c;
@@ -111,7 +113,7 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
     let h = '<h2 class="pt-title">' + esc(sh.name) + '</h2><table class="pt" style="table-layout:fixed;width:' +
       total * scale + 'px"><colgroup>' + group + '</colgroup><tbody>';
     for (const r of rows) {
-      h += '<tr style="height:' + (sh.rowH?.[r] ?? 24) + 'px">';
+      h += '<tr style="height:' + dimension(sh.rowH?.[r],24) + 'px">';
       for (const c of cols) {
         const k = key(r,c);
         if (covered.has(k)) continue;

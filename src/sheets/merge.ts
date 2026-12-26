@@ -1,4 +1,4 @@
-import { Cell, Sheet, getCell, newSheet, setCell, usedRange } from './model';
+import { MAX_ROWS, MAX_COLS, Cell, Sheet, getCell, newSheet, setCell, usedRange } from './model';
 
 export interface MergePart { name: string; sheet: Sheet }
 
@@ -17,7 +17,7 @@ export function mergeSheets(parts: MergePart[], name = 'Scalone'): Sheet {
   for (const { name: source, sheet } of parts) {
     const { cols } = usedRange(sheet);
     if (!cols) continue;
-    if (cols >= 16384) throw new Error('Brak miejsca na kolumnę z nazwą pliku.');
+    if (cols >= MAX_COLS) throw new Error('Brak miejsca na kolumnę z nazwą pliku.');
     const occurrences = new Map<string, number>();
     const mapping: number[] = [];
     for (let c = 0; c < cols; c++) {
@@ -32,7 +32,7 @@ export function mergeSheets(parts: MergePart[], name = 'Scalone'): Sheet {
       let target = columns.get(id);
       if (target === undefined) {
         target = columns.size + 1;
-        if (target >= 16384) throw new Error('Scalony arkusz przekracza limit 16 384 kolumn.');
+        if (target >= MAX_COLS) throw new Error(`Scalony arkusz przekracza limit ${MAX_COLS} kolumn edytora.`);
         columns.set(id, target);
         let unique = label;
         let next = suffix.get(key) ?? 2;
@@ -57,7 +57,7 @@ export function mergeSheets(parts: MergePart[], name = 'Scalone'): Sheet {
     for (const r of [...rows.keys()].sort((a, b) => a - b)) {
       const cells = rows.get(r)!;
       if (!cells.some(([, cell]) => hasData(cell))) continue;
-      if (++targetRow >= 1048576) throw new Error('Scalony arkusz przekracza limit 1 048 576 wierszy.');
+      if (++targetRow >= MAX_ROWS) throw new Error(`Scalony arkusz przekracza limit ${MAX_ROWS} wierszy edytora.`);
       setCell(out, targetRow, 0, { v: source });
       if (sheet.rowH?.[r]) (out.rowH ??= {})[targetRow] = sheet.rowH[r];
       for (const [c, cell] of cells) {

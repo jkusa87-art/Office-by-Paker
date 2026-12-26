@@ -1,7 +1,7 @@
 // Formatowanie warunkowe i sprawdzanie poprawności danych (model, ocena, zapis/odczyt XLSX).
 import type { Sheet } from './model';
 import { addr, parseAddr } from './model';
-import { esc } from '../io/util';
+import { esc, colorToHex } from '../io/util';
 
 export type CondOp = 'gt' | 'lt' | 'ge' | 'le' | 'eq' | 'ne' | 'between' | 'contains' | 'empty' | 'notempty';
 export interface Rect { r1: number; c1: number; r2: number; c2: number }
@@ -11,17 +11,19 @@ export interface ColorScale extends Rect { colors: string[] }
 /** Minigraf: komórka docelowa (r1,c1=r2,c2) pokazuje dane z zakresu src. */
 export interface Sparkline extends Rect { src: Rect; type: 'line' | 'column'; color: string }
 export function sparkSvg(vals: (number | null)[], type: 'line' | 'column', color: string): string {
-  const nums = vals.filter((x): x is number => typeof x === 'number'); if (!nums.length) return '';
+  const finite = (x:number|null): x is number => typeof x==='number' && Number.isFinite(x);
+  const nums=vals.filter(finite); if(!nums.length)return '';
+  color = '#' + (colorToHex(color) ?? '2B6CB0');
   const hi = nums.reduce((a,b) => Math.max(a,b), type === 'column' ? 0 : -Infinity);
   const mn = nums.reduce((a,b) => Math.min(a,b), type === 'column' ? 0 : Infinity);
-  const span = hi - mn || 1; const W = 100, H = 24, n = vals.length;
-  const y = (v: number) => (H - 2 - ((v - mn) / span) * (H - 4)).toFixed(1);
+  const W=100,H=24,n=vals.length;
+  const y=(v:number)=>(H-2-valueFraction(v,mn,hi)*(H-4)).toFixed(1);
   let body = '';
   if (type === 'column') {
     const bw = W / n; const y0 = y(0);
-    vals.forEach((v, i) => { if (typeof v !== 'number') return; const yy = y(v); const top = Math.min(+yy, +y0), h = Math.max(1, Math.abs(+yy - +y0)); body += `<rect x="${(i * bw + bw * 0.15).toFixed(1)}" y="${top}" width="${(bw * 0.7).toFixed(1)}" height="${h}" fill="${color}"/>`; });
+    vals.forEach((v, i) => { if (!finite(v)) return; const yy = y(v); const top = Math.min(+yy, +y0), h = Math.max(1, Math.abs(+yy - +y0)); body += `<rect x="${(i * bw + bw * 0.15).toFixed(1)}" y="${top}" width="${(bw * 0.7).toFixed(1)}" height="${h}" fill="${color}"/>`; });
   } else {
-    const pts = vals.map((v, i) => (typeof v === 'number' ? `${(n === 1 ? W / 2 : (i / (n - 1)) * (W - 4) + 2).toFixed(1)},${y(v)}` : '')).filter(Boolean).join(' ');
+    const pts = vals.map((v, i) => (finite(v) ? `${(n === 1 ? W / 2 : (i / (n - 1)) * (W - 4) + 2).toFixed(1)},${y(v)}` : '')).filter(Boolean).join(' ');
     body = `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`;
   }
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${body}</svg>`;
@@ -59,14 +61,43 @@ export function condFor(sh: Sheet, r: number, c: number, v: unknown): CondRule |
 }
 
 const hex = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+function valueFraction(v:number,lo:number,hi:number):number{
+  if(!Number.isFinite(v)||!Number.isFinite(lo)||!Number.isFinite(hi)||hi<=lo)return 0;
+  if(v<=lo)return 0;if(v>=hi)return 1;
+  const span=hi-lo;
+  if(Number.isFinite(span))return (v-lo)/span;
+  const magnitude=Math.max(Math.abs(lo),Math.abs(hi));
+  return (v/magnitude-lo/magnitude)/(hi/magnitude-lo/magnitude);
+}
 /** Kolor skali dla wartości v z zakresu [lo, hi]. */
 export function scaleColor(colors: string[], v: number, lo: number, hi: number): string {
-  const t = hi > lo ? Math.min(1, Math.max(0, (v - lo) / (hi - lo))) : 0;
+  const valid = colors.map(colorToHex).filter((color): color is string => color !== null).map(color => '#' + color.toLowerCase());
+  if (!valid.length) return '#2b6cb0';
+  if (valid.length === 1) return valid[0];
+  colors = valid;
+  const t=valueFraction(v,lo,hi);
   const seg = colors.length === 3 ? (t < 0.5 ? [colors[0], colors[1], t * 2] : [colors[1], colors[2], (t - 0.5) * 2]) : [colors[0], colors[colors.length - 1], t];
   const a = hex(seg[0] as string), b = hex(seg[1] as string), k = seg[2] as number;
   return '#' + a.map((x, i) => Math.round(x + (b[i] - x) * k).toString(16).padStart(2, '0')).join('');
 }
 export const validationAt = (sh: Sheet, r: number, c: number) => sh.dv?.find((g) => inRect(g, r, c));
+
+/** Replace or clear validation only inside the selected rectangle. Preserve the
+ * order and properties of all remaining pieces, including partially overlapping rules. */
+export function replaceValidation(rules: readonly Validation[], target: Rect, rule?: Validation): Validation[] {
+  const rest = rules.flatMap(g => {
+    const r1=Math.max(g.r1,target.r1), r2=Math.min(g.r2,target.r2);
+    const c1=Math.max(g.c1,target.c1), c2=Math.min(g.c2,target.c2);
+    if(r1>r2||c1>c2)return [g];
+    const pieces:Validation[]=[];
+    if(g.r1<r1)pieces.push({...g,r2:r1-1});
+    if(g.r2>r2)pieces.push({...g,r1:r2+1});
+    if(g.c1<c1)pieces.push({...g,r1,r2,c2:c1-1});
+    if(g.c2>c2)pieces.push({...g,r1,r2,c1:c2+1});
+    return pieces;
+  });
+  return rule ? [...rest,{...rule,...target}] : rest;
+}
 
 /** Zwraca komunikat błędu, jeśli wpis narusza regułę; null, gdy poprawny. */
 export function validateInput(g: Validation, text: string, allowFormula = true): string | null {
@@ -93,6 +124,8 @@ export function shiftRect(g: Rect, axis: 'row' | 'col', index: number, delta: nu
 // ---------- XLSX
 const sq = (g: Rect) => (g.r1 === g.r2 && g.c1 === g.c2 ? addr(g.r1, g.c1) : `${addr(g.r1, g.c1)}:${addr(g.r2, g.c2)}`);
 const lit = (s: string | undefined) => (num(s) !== null ? String(num(s)) : `"${(s ?? '').replace(/"/g, '""')}"`);
+// SEARCH interprets wildcard characters; the editor's contains rule is literal.
+const containsLiteral = (s:string) => '"' + s.replace(/[~*?]/g,'~$&').replace(/"/g,'""') + '"';
 const ARGB = (h?: string) => (h ? `FF${h.slice(1).toUpperCase()}` : undefined);
 const OPS: Record<string, string> = { gt: 'greaterThan', lt: 'lessThan', ge: 'greaterThanOrEqual', le: 'lessThanOrEqual', eq: 'equal', ne: 'notEqual', between: 'between' };
 
@@ -107,7 +140,7 @@ export function writeRules(sheets: Sheet[]): { dxfs: string; sheetXml: string[] 
       const tl = addr(g.r1, g.c1);
       let rule: string;
       if (g.op === 'between') rule = `<cfRule type="cellIs" dxfId="${id}" priority="${prio++}" operator="between"><formula>${esc(lit(g.v1))}</formula><formula>${esc(lit(g.v2))}</formula></cfRule>`;
-      else if (g.op === 'contains') rule = `<cfRule type="containsText" dxfId="${id}" priority="${prio++}" operator="containsText" text="${esc(g.v1 ?? '')}"><formula>NOT(ISERROR(SEARCH(${esc(lit(g.v1 ?? ''))},${tl})))</formula></cfRule>`;
+      else if (g.op === 'contains') rule = `<cfRule type="containsText" dxfId="${id}" priority="${prio++}" operator="containsText" text="${esc(g.v1 ?? '')}"><formula>NOT(ISERROR(SEARCH(${esc(containsLiteral(g.v1 ?? ''))},${tl})))</formula></cfRule>`;
       else if (g.op === 'empty') rule = `<cfRule type="containsBlanks" dxfId="${id}" priority="${prio++}"><formula>LEN(TRIM(${tl}))=0</formula></cfRule>`;
       else if (g.op === 'notempty') rule = `<cfRule type="notContainsBlanks" dxfId="${id}" priority="${prio++}"><formula>LEN(TRIM(${tl}))&gt;0</formula></cfRule>`;
       else rule = `<cfRule type="cellIs" dxfId="${id}" priority="${prio++}" operator="${OPS[g.op]}"><formula>${esc(lit(g.v1))}</formula></cfRule>`;
@@ -133,10 +166,12 @@ export function writeRules(sheets: Sheet[]): { dxfs: string; sheetXml: string[] 
 }
 
 const kidsOf = (el: Element, n: string) => Array.from(el.getElementsByTagName(n));
-const rectOf = (sqref: string): Rect | null => {
-  const [a, b] = sqref.split(' ')[0].split(':'); const p = parseAddr(a), q = parseAddr(b ?? a);
-  return p && q ? { r1: Math.min(p.r, q.r), c1: Math.min(p.c, q.c), r2: Math.max(p.r, q.r), c2: Math.max(p.c, q.c) } : null;
-};
+const rectsOf = (sqref: string): Rect[] => sqref.trim().split(/\s+/).flatMap(ref => {
+  const parts = ref.split(':');
+  if (parts.length > 2) return [];
+  const [a,b] = parts; const p = parseAddr(a), q = parseAddr(b ?? a);
+  return p && q ? [{r1:Math.min(p.r,q.r),c1:Math.min(p.c,q.c),r2:Math.max(p.r,q.r),c2:Math.max(p.c,q.c)}] : [];
+});
 const unlit = (f: string | null | undefined) => { const s = (f ?? '').trim(); const m = /^"(.*)"$/.exec(s); return m ? m[1].replace(/""/g, '"') : s; };
 const colorOf = (e: Element | null): string | undefined => { const v = e?.getAttribute('rgb'); return v && /^[0-9a-f]{6,8}$/i.test(v) ? '#' + v.slice(-6).toLowerCase() : undefined; };
 
@@ -149,8 +184,10 @@ export function readRules(sheetDoc: Document, stylesDoc: Document | null, sh: Sh
     return { b: !!font?.getElementsByTagName('b')[0], color: colorOf(font?.getElementsByTagName('color')[0] ?? null), bg: colorOf(pf?.getElementsByTagName('bgColor')[0] ?? null) ?? colorOf(pf?.getElementsByTagName('fgColor')[0] ?? null) };
   };
   const back: Record<string, CondOp> = { greaterThan: 'gt', lessThan: 'lt', greaterThanOrEqual: 'ge', lessThanOrEqual: 'le', equal: 'eq', notEqual: 'ne', between: 'between' };
+  const conditional: {priority:number;rule:CondRule}[] = [];
   for (const cf of kidsOf(sheetDoc.documentElement, 'conditionalFormatting')) {
-    const g = rectOf(cf.getAttribute('sqref') ?? ''); if (!g) continue;
+    const ranges = rectsOf(cf.getAttribute('sqref') ?? ''); if (!ranges.length) continue;
+    const g = ranges[0];
     for (const r of kidsOf(cf, 'cfRule')) {
       const type = r.getAttribute('type'); const fs = kidsOf(r, 'formula').map((f) => f.textContent ?? '');
       const st = style(parseInt(r.getAttribute('dxfId') ?? '-1', 10));
@@ -164,16 +201,24 @@ export function readRules(sheetDoc: Document, stylesDoc: Document | null, sh: Sh
       else if (type === 'containsText') rule = { ...g, op: 'contains', v1: r.getAttribute('text') ?? '' };
       else if (type === 'containsBlanks') rule = { ...g, op: 'empty' };
       else if (type === 'notContainsBlanks') rule = { ...g, op: 'notempty' };
-      if (rule) (sh.cf ??= []).push({ ...rule, ...st });
+      if (rule) {
+        const p = Number(r.getAttribute('priority'));
+        const priority = Number.isSafeInteger(p) && p > 0 ? p : Number.MAX_SAFE_INTEGER;
+        for (const range of ranges) conditional.push({priority,rule:{...rule,...st,...range}});
+      }
     }
   }
+  conditional.sort((a,b)=>a.priority-b.priority);
+  if (conditional.length) (sh.cf ??= []).push(...conditional.map(entry=>entry.rule));
   for (const d of kidsOf(sheetDoc.documentElement, 'dataValidation')) {
-    const g = rectOf(d.getAttribute('sqref') ?? ''); if (!g) continue;
+    const ranges = rectsOf(d.getAttribute('sqref') ?? ''); if (!ranges.length) continue;
+    for (const g of ranges) {
     const type = d.getAttribute('type'); const f1 = d.getElementsByTagName('formula1')[0]?.textContent ?? '', f2 = d.getElementsByTagName('formula2')[0]?.textContent ?? '';
     if (type === 'list' && /^".*"$/.test(f1.trim())) (sh.dv ??= []).push({ ...g, kind: 'list', items: unlit(f1).split(',').map((x) => x.trim()).filter(Boolean) });
     else if (type === 'whole' || type === 'decimal') {
       const op = d.getAttribute('operator') ?? 'between'; const a = num(f1) ?? undefined, b = num(f2) ?? undefined;
       (sh.dv ??= []).push({ ...g, kind: type, min: op === 'between' || op === 'greaterThanOrEqual' ? a : op === 'greaterThan' && a != null ? a : undefined, max: op === 'between' ? b : op === 'lessThanOrEqual' ? a : undefined });
+    }
     }
   }
 }

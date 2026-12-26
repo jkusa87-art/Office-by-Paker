@@ -62,13 +62,23 @@ export function bytesToDataUri(bytes: Uint8Array, mime: string): string {
 export function dataUriToBytes(uri: string): { bytes: Uint8Array; mime: string } | null {
   const m = /^data:([^;,]+)(;base64)?,([\s\S]*)$/.exec(uri);
   if (!m) return null;
-  if (m[2]) {
-    const bin = atob(m[3]);
-    const b = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
-    return { bytes: b, mime: m[1] };
-  }
-  return { bytes: new TextEncoder().encode(decodeURIComponent(m[3])), mime: m[1] };
+  try {
+    if (m[2]) {
+      const bin = atob(m[3]);
+      const b = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+      return { bytes: b, mime: m[1] };
+    }
+    // A percent-escaped octet is a byte, not necessarily valid UTF-8.
+    const out: number[] = [];
+    const encoder = new TextEncoder();
+    for (const token of m[3].matchAll(/%[0-9a-f]{2}|[^%]+|%/gi)) {
+      if (token[0] === '%') return null;
+      if (token[0].startsWith('%')) out.push(parseInt(token[0].slice(1),16));
+      else for (const byte of encoder.encode(token[0])) out.push(byte);
+    }
+    return { bytes: Uint8Array.from(out), mime: m[1] };
+  } catch { return null; }
 }
 
 /** Rozmiar obrazu w pikselach odczytany z nagłówka (PNG, GIF, JPEG, BMP). */
@@ -86,13 +96,21 @@ export function imageSize(b: Uint8Array): { w: number; h: number } | null {
   }
   if (b.length > 4 && b[0] === 0xff && b[1] === 0xd8) {
     let i = 2;
-    while (i + 9 < b.length) {
-      if (b[i] !== 0xff) { i++; continue; }
-      const marker = b[i + 1];
+    while (i < b.length) {
+      if (b[i++] !== 0xff) return null;
+      while (i < b.length && b[i] === 0xff) i++;
+      const marker = b[i++];
+      if (marker === undefined || marker === 0 || marker === 0xd9 || marker === 0xda) return null;
+      if (marker === 0x01 || marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+      if (i + 1 >= b.length) return null;
+      const len = (b[i] << 8) | b[i + 1];
+      if (len < 2 || i + len > b.length) return null;
       if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-        return { h: (b[i + 5] << 8) | b[i + 6], w: (b[i + 7] << 8) | b[i + 8] };
+        if (len < 8) return null;
+        const h = (b[i + 3] << 8) | b[i + 4], w = (b[i + 5] << 8) | b[i + 6];
+        return w > 0 && h > 0 ? {w,h} : null;
       }
-      i += 2 + ((b[i + 2] << 8) | b[i + 3]);
+      i += len;
     }
   }
   return null;
@@ -114,10 +132,11 @@ export function colorToHex(c: string | undefined | null): string | null {
 /** Rozmiar czcionki CSS ('14px', '12pt') -> punkty. */
 export function sizeToPt(s: string | undefined | null): number | null {
   if (!s) return null;
-  const m = /^([\d.]+)\s*(px|pt)?$/.exec(s.trim());
+  const m = /^(\d+(?:\.\d*)?|\.\d+)\s*(px|pt)?$/i.exec(s.trim());
   if (!m) return null;
-  const v = parseFloat(m[1]);
-  return m[2] === 'px' ? Math.round(v * 75) / 100 : v;
+  const v = Number(m[1]);
+  if (!Number.isFinite(v) || v <= 0) return null;
+  return m[2]?.toLowerCase() === 'px' ? (v <= Number.MAX_VALUE / 75 ? Math.round(v * 75) / 100 : v * 0.75) : v;
 }
 
 // Minimalne typy dla JSON-a ProseMirror
@@ -172,9 +191,15 @@ export function tasksFromHtml(html: string): string {
     while (isTask(cur)) {
       const next: Element | null = cur.nextElementSibling;
       const li = d.createElement('li'); li.setAttribute('data-type', 'taskItem'); li.setAttribute('data-checked', String((cur.textContent ?? '').startsWith('☑')));
-      // usuń znak pola z pierwszego węzła tekstowego
-      const w = d.createTreeWalker(cur, NodeFilter.SHOW_TEXT); const t = w.nextNode() as Text | null;
-      if (t) t.data = t.data.replace(/^\s*[☐☑]\s?/, '');
+      // The marker and following space may be split across formatted runs.
+      let remaining = /^[☐☑]\s/.exec(cur.textContent ?? '')?.[0].length ?? 0;
+      const w = d.createTreeWalker(cur, NodeFilter.SHOW_TEXT);
+      while (remaining > 0) {
+        const t = w.nextNode() as Text | null;
+        if (!t) break;
+        const consumed = Math.min(remaining,t.data.length);
+        t.deleteData(0,consumed); remaining -= consumed;
+      }
       li.appendChild(cur); ul.appendChild(li); cur = next;
     }
   }
@@ -194,14 +219,27 @@ export function bookmarkEdges(json: PMNode): { start: Map<PMNode, string[]>; end
 }
 
 export function tableWidths(first: PMNode[], available: number): number[] {
-  const widths = first.flatMap(cell => Array.from({length: Number(cell.attrs?.colspan) || 1},
-    (_, i) => Math.max(0, Number(cell.attrs?.colwidth?.[i]) || 0)));
-  if (!widths.length) return [available];
+  const area = Number.isFinite(available) && available > 0 ? available : 1;
+  const widths: number[] = [];
+  for (const cell of first) {
+    const raw = Number(cell.attrs?.colspan ?? 1);
+    const span = Number.isSafeInteger(raw) && raw > 0 ? raw : 1;
+    if (span > 4096 - widths.length) throw new Error('Zbyt szeroka tabela: ponad 4096 kolumn.');
+    for (let i = 0; i < span; i++) {
+      const w = Number(cell.attrs?.colwidth?.[i]);
+      widths.push(Number.isFinite(w) && w > 0 ? w : 0);
+    }
+  }
+  if (!widths.length) return [area];
   const sum = widths.reduce((a,b) => a+b, 0);
   const missing = widths.filter(w => !w).length;
-  const fallback = Math.max(25, (available - sum) / (missing || 1));
-  const scale = Math.min(1, available / (sum + missing * fallback));
-  return widths.map(w => (w || fallback) * scale);
+  const fallback = Math.max(25, (area - sum) / (missing || 1));
+  const filled = widths.map(w => w || fallback);
+  const max = Math.max(...filled);
+  const relative = filled.map(w => w / max);
+  const total = relative.reduce((a,b) => a+b,0);
+  if (max <= area / total) return filled;
+  return relative.map(w => w * (area / total));
 }
 
 export function widthAttr(grid: number[], start: number, span: number): string {

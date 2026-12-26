@@ -27,7 +27,15 @@ export function makeTable(rows: number, cols: number, x = 180, y = 150, w = 600)
 export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol', at?: number) {
   const c = el.cells; if (!c) return;
   const rows = c.length, cols = c[0]?.length ?? 0;
-  if (op === 'addRow' || op === 'delRow') {
+  if (!rows || !cols) return;
+  const rowOp = op === 'addRow' || op === 'delRow';
+  const adding = op === 'addRow' || op === 'addCol';
+  const count = rowOp ? rows : cols;
+  const index = at ?? (adding ? count : count - 1);
+  // Negative or stale indices must not delete an unrelated row/column.
+  if (!Number.isInteger(index) || index < 0 || index >= count + (adding ? 1 : 0)) return;
+  if (!adding && count <= 1) return;
+  if (rowOp) {
     const heights = c.map((_, i) => el.h * (el.rowH?.[i] ?? 1 / rows));
     if (op === 'addRow') {
       c.splice(at ?? rows, 0, Array(cols).fill(''));
@@ -91,6 +99,7 @@ export const slideBg = (deck: Deck, s: Slide): string => s.bg || deck.master?.bg
 
 /** Zakłada nową sekcję od slajdu `at` do końca dotychczasowej. */
 export function addSection(deck: Deck, at: number, name: string): Section {
+  if (!Number.isInteger(at) || at < 0 || at >= deck.slides.length) throw new RangeError('Niepoprawny indeks slajdu.');
   const sec = { id: newId(), name }, old = deck.slides[at]?.section?.id;
   for (let i = at; i < deck.slides.length && deck.slides[i].section?.id === old; i++) deck.slides[i].section = sec;
   return sec;

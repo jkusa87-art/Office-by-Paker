@@ -6,6 +6,7 @@ import { documentGuard, draftQueue } from '../navigation';
 import { Editor } from '@tiptap/core';
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
+import { fileImportGate } from '../io/importGate';
 import { createExtensions } from './extensions';
 import { listChanges, resolveChanges, keepSelectionAsDeleted } from './track';
 import { esc, sizeToPt, tasksFromHtml } from '../io/util';
@@ -247,18 +248,24 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const textToHtml = (t: string) =>
     t.replace(/\r\n?/g, '\n').split('\n').map((l) => `<p>${esc(l)}</p>`).join('');
 
+  const fileOpens = fileImportGate(state, () => !editor.isDestroyed && root.isConnected, () => toast(root, 'Przerwano otwieranie: dokument został zmieniony. Spróbuj ponownie.'));
+  window.addEventListener('paker:leave', fileOpens.close, {once:true});
   async function openFile(file: File) {
     if (baseline && (dirty || state() !== baseline) && !confirm('Otworzyć inny plik i porzucić niezapisane zmiany?')) return;
+    const current = fileOpens.begin();
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
     try {
-      const dec = (ext === 'docx' || ext === 'docm' || ext === 'dotx' || ext === 'dotm' || ext === 'odt') ? await readMaybeEncrypted(root, file) : null;
-      if ((ext === 'docx' || ext === 'docm' || ext === 'dotx' || ext === 'dotm' || ext === 'odt') && !dec) return;
-      if (ext === 'docm' || ext === 'dotx' || ext === 'dotm') { toast(root, ext === 'docm' || ext === 'dotm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym DOCX.' : 'Szablon otwarty jako dokument.'); }
-      if (ext === 'docx' || ext === 'docm' || ext === 'dotx' || ext === 'dotm') { const { importDocx } = await import('../io/docx-import'); const r = await importDocx(dec!); setHtml(r.html); page = r.page ?? defaultPage(); applyPage(); lastFmt = 'docx'; }
-      else if (ext === 'odt') { const { importOdt } = await import('../io/odt-import'); const r = await importOdt(dec!); setHtml(r.html); page = r.page ?? defaultPage(); applyPage(); lastFmt = 'odt'; }
-      else if (ext === 'html' || ext === 'htm') { page = defaultPage(); applyPage(); setHtml(await file.text()); lastFmt = 'html'; }
-      else if (ext === 'txt' || ext === 'md') { page = defaultPage(); applyPage(); setHtml(textToHtml(await file.text())); lastFmt = 'txt'; }
+      const dec = (ext === 'docx' || ext === 'docm' || ext === 'dotx' || ext === 'dotm' || ext === 'odt') ? await readMaybeEncrypted(root, file, current) : null;
+      if (!current() || ((ext === 'docx' || ext === 'docm' || ext === 'dotx' || ext === 'dotm' || ext === 'odt') && !dec)) return;
+      let html: string, importedPage = defaultPage(), format: Fmt;
+      if (ext === 'docx' || ext === 'docm' || ext === 'dotx' || ext === 'dotm') { const { importDocx } = await import('../io/docx-import'); const r = await importDocx(dec!); html = r.html; importedPage = r.page ?? defaultPage(); format = 'docx'; }
+      else if (ext === 'odt') { const { importOdt } = await import('../io/odt-import'); const r = await importOdt(dec!); html = r.html; importedPage = r.page ?? defaultPage(); format = 'odt'; }
+      else if (ext === 'html' || ext === 'htm') { html = await file.text(); format = 'html'; }
+      else if (ext === 'txt' || ext === 'md') { html = textToHtml(await file.text()); format = 'txt'; }
       else { toast(root, `Nieobsługiwany format: .${ext}`); return; }
+      if (!current()) return;
+      if (ext === 'docm' || ext === 'dotx' || ext === 'dotm') { toast(root, ext === 'docm' || ext === 'dotm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym DOCX.' : 'Szablon otwarty jako dokument.'); }
+      setHtml(html); page = importedPage; applyPage(); lastFmt = format;
       title.value = file.name.replace(/\.[^.]+$/, '');
       editor.commands.setTextSelection(0);
       drafts.cancel();
@@ -266,7 +273,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       void addRecent(file, 'dokumenty');
       toast(root, `Otwarto: ${file.name}`);
     } catch (e) {
-      toast(root, `Nie udało się otworzyć pliku: ${(e as Error).message}`);
+      if (current()) toast(root, `Nie udało się otworzyć pliku: ${(e as Error).message}`);
     }
   }
 
@@ -377,7 +384,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     const { from, to, empty, $from } = editor.state.selection;
     const range = empty ? [$from.start(), $from.end()] : [from, to];
     if (range[0] === range[1] || !$from.parent.isTextblock) { toast(root, 'Zaznacz tekst, który ma być zakładką.'); return; }
+    const current = pasteTarget();
     const r = await dialog(root, 'Nowa zakładka', [{ label: 'Nazwa (litery, cyfry, _)', value: '' }]);
+    if (!current()) return;
     const name = bookmarkName(r?.[0] ?? '');
     if (!name) { if (r) toast(root, 'Nazwa zakładki musi zaczynać się od litery.'); return; }
     addBookmark(editor, name, range[0], range[1]);
@@ -503,8 +512,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   });
   const EQ_HINT = 'Zapis: a/b ułamek, x^2 potęga, x_i indeks, sqrt(x) pierwiastek, alpha pi sigma… litery greckie, <= >= != +-';
   const editEq = (pos: number | null, cur: string) => {
+    const current = pasteTarget();
     void dialog(root, 'Równanie', [{ label: EQ_HINT, value: cur }]).then((r) => {
-      if (r == null) return;
+      if (r == null || !current()) return;
       const t = r[0].trim();
       if (pos == null) { if (t) editor.chain().focus().insertContent({ type: 'equation', attrs: { src: t } }).run(); return; }
       const node = editor.state.doc.nodeAt(pos); if (!node) return;
@@ -587,9 +597,10 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const addComment = () => {
     const { from, to, empty } = editor.state.selection;
     if (empty) { toast(root, 'Zaznacz fragment tekstu, który chcesz skomentować.'); return; }
+    const current = pasteTarget();
     let author = ''; try { author = localStorage.getItem('obp.author') ?? ''; } catch { /* brak */ }
     void dialog(root, 'Nowy komentarz', [{ label: 'Treść komentarza', value: '' }, { label: 'Autor', value: author || 'Autor' }]).then((r) => {
-      const t = r?.[0]?.trim(); if (!t) return;
+      const t = r?.[0]?.trim(); if (!t || !current()) return;
       const au = (r![1] ?? '').trim() || 'Autor'; try { localStorage.setItem('obp.author', au); } catch { /* brak */ }
       const mt = editor.schema.marks.comment;
       editor.view.dispatch(editor.state.tr.addMark(from, to, mt.create({ id: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), text: t, author: au, date: new Date().toISOString() })));
@@ -667,7 +678,13 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   on('ol', () => editor.chain().toggleOrderedList().run());
   on('quote', () => editor.chain().toggleBlockquote().run());
   on('hr', () => editor.chain().setHorizontalRule().run());
-  on('clear', () => editor.chain().unsetAllMarks().run());
+  on('clear', () => {
+    const chain = editor.chain();
+    for (const mark of ['bold','italic','underline','strike','superscript','subscript','highlight','textStyle','code']) {
+      if (editor.schema.marks[mark]) chain.unsetMark(mark);
+    }
+    chain.run();
+  });
   // ---------- codzienne funkcje (jak w LibreOffice i Dokumentach Google)
   on('printbtn', () => void save('print'));
   on('task', () => editor.chain().toggleList('taskList', 'taskItem').run());
@@ -738,7 +755,14 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   // ---------- własne style akapitów (formatowanie zapamiętane z zaznaczenia)
   interface MyStyle { name: string; attrs: Record<string, any>; align?: string; b?: boolean; i?: boolean; u?: boolean; color?: string; font?: string; size?: string }
   const STYLES_KEY = 'obp-my-styles';
-  const loadStyles = (): MyStyle[] => { try { return JSON.parse(localStorage.getItem(STYLES_KEY) ?? '[]'); } catch { return []; } };
+  const loadStyles = (): MyStyle[] => {
+    try {
+      const value: unknown = JSON.parse(localStorage.getItem(STYLES_KEY) ?? '[]');
+      if (!Array.isArray(value)) return [];
+      return value.filter((s): s is MyStyle => !!s && typeof s.name === 'string' && !!s.name.trim() &&
+        !!s.attrs && typeof s.attrs === 'object' && !Array.isArray(s.attrs));
+    } catch { return []; }
+  };
   const saveStyles = (l: MyStyle[]) => { try { localStorage.setItem(STYLES_KEY, JSON.stringify(l)); } catch { /* brak miejsca */ } fillStyles(); };
   function fillStyles() {
     const sel = $<HTMLSelectElement>('mystyle');
@@ -775,7 +799,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     c.setTextSelection(empty ? from : { from, to }).run();
   }
   $<HTMLSelectElement>('mystyle').addEventListener('change', (e) => {
-    const sel = e.target as HTMLSelectElement; const st = loadStyles()[Number(sel.value)]; sel.value = '';
+    const sel = e.target as HTMLSelectElement; const st = sel.value === '' ? undefined : loadStyles()[Number(sel.value)]; sel.value = '';
     if (st) applyMyStyle(st);
   });
   async function deleteMyStyle() {
@@ -797,7 +821,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   $<HTMLSelectElement>('size').addEventListener('change', (e) => {
     const v = (e.target as HTMLSelectElement).value;
     const c = editor.chain().focus();
-    if (v === DEFAULT_SIZE) c.unsetFontSize().run(); else c.setFontSize(`${v}pt`).run();
+    if (Number.isFinite(Number(v)) && Number(v) > 0) c.setFontSize(`${v}pt`).run();
   });
   $<HTMLInputElement>('color').addEventListener('input', (e) => editor.chain().focus().setColor((e.target as HTMLInputElement).value).run());
   $<HTMLInputElement>('hilite').addEventListener('input', (e) => editor.chain().focus().setHighlight({ color: (e.target as HTMLInputElement).value }).run());
@@ -844,6 +868,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const pickTemplate = () => sheet(root, 'Nowy z szablonu', `<div class="tpls">${TEMPLATES.map((x) => `<button type="button" data-v="${x.id}"><b>${esc(x.name)}</b><span>${esc(x.desc)}</span></button>`).join('')}</div>`, (id) => {
     const tpl = TEMPLATES.find((x) => x.id === id);
     if (!tpl || (dirty && !confirm('Są niezapisane zmiany. Utworzyć dokument z szablonu?'))) return;
+    fileOpens.invalidate();
     saves.reset(); page = defaultPage(); applyPage(); setHtml(tpl.html); title.value = tpl.name; dirty = false;
   });
   mountImageResize(editor, imageArea);
@@ -943,6 +968,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) void openFile(f); fileInput.value = ''; });
   $('new').addEventListener('click', () => {
     if ((dirty || state() !== baseline) && !confirm('Są niezapisane zmiany. Utworzyć nowy dokument?')) return;
+    fileOpens.invalidate();
     resetMerge();
     editor.commands.setContent('<p></p>'); title.value = 'Dokument bez nazwy'; dirty = false; page = defaultPage(); applyPage();
     saves.reset(); drafts.cancel(); lastFmt = 'docx'; baseline = state();
@@ -1004,8 +1030,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     const pos = editor.view.posAtDOM(el, 0);
     const node = editor.state.doc.nodeAt(pos);
     if (!node || node.type.name !== 'footnote') return;
+    const current = pasteTarget();
     void dialog(root, 'Przypis dolny (puste = usuń)', [{ label: 'Treść przypisu', value: String(node.attrs.text) }]).then((r) => {
-      if (r == null) return;
+      if (r == null || !current()) return;
       const t = r[0].trim();
       const tr = editor.state.tr;
       if (!t) tr.delete(pos, pos + node.nodeSize); else tr.setNodeMarkup(pos, undefined, { ...node.attrs, text: t });
@@ -1014,9 +1041,10 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   });
 
   // ---------- liczba słów
+  const wordCount = (text: string) => (text.match(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu) ?? []).length;
   const showCounts = () => {
     const text = editor.getText({ blockSeparator: '\n' });
-    const words = (text.match(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu) ?? []).length;
+    const words = wordCount(text);
     let paras = 0; editor.state.doc.descendants((n) => { if (n.isTextblock && n.textContent.trim()) paras++; return true; });
     const noSp = text.replace(/\s/g, '').length;
     const wrap = document.createElement('div'); wrap.className = 'modal-bg';
@@ -1112,15 +1140,15 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     $<HTMLSelectElement>('style').value = lvl ? String(lvl) : (editor.getAttributes('paragraph').pstyle ?? 'p');
     const ts = editor.getAttributes('textStyle');
     $<HTMLSelectElement>('font').value = FONTS.includes((ts.fontFamily ?? '').replace(/["']/g, '')) ? (ts.fontFamily as string).replace(/["']/g, '') : '';
-    const pt = String(parseFloat(ts.fontSize ?? '') || DEFAULT_SIZE);
+    const pt = String(sizeToPt(ts.fontSize) ?? DEFAULT_SIZE);
     const sizeSel = $<HTMLSelectElement>('size');
     if (![...sizeSel.options].some((o) => o.value === pt)) sizeSel.add(new Option(pt, pt));
     sizeSel.value = pt;
     $('tablegroup').hidden = !editor.isActive('table');
     $('imggroup').hidden = !editor.isActive('image');
-    const text = editor.getText({ blockSeparator: ' ' });
-    const words = text.split(/\s+/).filter(Boolean).length;
-    $('stats').textContent = `Słowa: ${words} · Znaki: ${text.length} · str. ≈ ${pgCount}`;
+    const text = editor.getText({ blockSeparator: '\n' });
+    const words = wordCount(text);
+    $('stats').textContent = `Słowa: ${words} · Znaki: ${text.replace(/\n/g, '').length} · str. ≈ ${pgCount}`;
   };
   editor.on('transaction', ({transaction}) => { refresh(); if (transaction.docChanged) scheduleMarks(); });
   editor.on('update', () => {

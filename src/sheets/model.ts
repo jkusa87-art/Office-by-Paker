@@ -114,7 +114,12 @@ export function parseInput(text: string, prev?: Cell): Cell | undefined {
   }
   if (/[:.-]/.test(t)) { const date = calendarInput(t, s); if (date) return date; }
   const pct = /^([+-]?\d+([.,]\d+)?)\s*%$/.exec(t);
-  if (pct) return { v: parseFloat(pct[1].replace(',', '.')) / 100, s: { ...s, fmt: s?.fmt ?? '0%' } };
+  if (pct) {
+    // Scale before conversion when the unscaled percentage exceeds Number.MAX_VALUE.
+    const normalized = pct[1].replace(',', '.');
+    const v = Number(normalized + 'e-2');
+    return Number.isFinite(v) ? { v, s: { ...s, fmt: s?.fmt ?? '0%' } } : { v: text, s };
+  }
   if (/^(true|prawda)$/i.test(t)) return { v: true, s };
   if (/^(false|fałsz)$/i.test(t)) return { v: false, s };
   return { v: text, s };

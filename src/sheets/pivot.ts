@@ -1,15 +1,22 @@
+import { MAX_ROWS, MAX_COLS } from './model';
 // Tabela przestawna: grupuje dane z zakresu (pierwszy wiersz = nagłówki) i zwraca gotową tabelę wartości.
 export type PivotFn = 'sum' | 'count' | 'avg' | 'min' | 'max';
 export const PIVOT_LABEL: Record<PivotFn, string> = { sum: 'Suma', count: 'Liczba', avg: 'Średnia', min: 'Minimum', max: 'Maksimum' };
 export interface PivotSpec { rowField: number; colField: number | null; valField: number; fn: PivotFn }
 
 const label = (v: unknown) => (v === null || v === undefined || v === '' ? '(puste)' : String(v));
-interface Group { n: number; value: number }
+interface Group { n: number; value: number; sum?: number }
 function add(group: Group, x: number, fn: PivotFn) {
+  if (fn === 'avg') {
+    const sum = group.n ? (group.sum === undefined ? undefined : group.sum + x) : x;
+    group.sum = sum !== undefined && Number.isFinite(sum) ? sum : undefined;
+  }
   if (!group.n) group.value = x;
   else if (fn === 'min') group.value = Math.min(group.value,x);
   else if (fn === 'max') group.value = Math.max(group.value,x);
+  else if (fn === 'avg') group.value = group.sum !== undefined ? group.sum/(group.n+1) : group.value*(group.n/(group.n+1)) + x/(group.n+1);
   else group.value += x;
+  if (!Number.isFinite(group.value)) throw new RangeError('Wynik tabeli przestawnej przekracza zakres liczbowy.');
   group.n++;
 }
 
@@ -27,16 +34,16 @@ export function buildPivot(rows: unknown[][], spec: PivotSpec): (string | number
   function result(g?: Group) {
     if (spec.fn === 'count') return g?.n ?? 0;
     if (!g?.n) return null;
-    return spec.fn === 'avg' ? g.value/g.n : g.value;
+    return g.value;
   }
-  const num = (v: unknown) => (typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' && isFinite(Number(v.replace(',', '.'))) ? Number(v.replace(',', '.')) : null);
+  const num = (v: unknown) => (typeof v === 'number' ? (Number.isFinite(v) ? v : null) : typeof v === 'string' && v.trim() !== '' && isFinite(Number(v.replace(',', '.'))) ? Number(v.replace(',', '.')) : null);
   for (let i=1; i<rows.length; i++) {
     const r = rows[i];
     const a = label(r[spec.rowField]); const b = spec.colField === null ? '' : label(r[spec.colField]);
     const row = group(rowAll,a);
     const col = spec.colField === null ? null : group(colAll,b);
-    if (col && (rowAll.size + 2) * (colAll.size + 2) > 1000000)
-      throw new RangeError('Tabela przestawna przekracza milion komórek. Ogranicz liczbę kategorii.');
+    if (rowAll.size + 2 > MAX_ROWS || (col && (colAll.size + 2 > MAX_COLS || (rowAll.size + 2) * (colAll.size + 2) > 1000000)))
+      throw new RangeError('Tabela przestawna przekracza granice edytora (liczba kategorii lub limit miliona pól).');
     const raw = r[spec.valField]; const x = spec.fn === 'count' ? (raw === null || raw === undefined || raw === '' ? null : 1) : num(raw);
     if (x === null) continue;
     add(row,x,spec.fn);

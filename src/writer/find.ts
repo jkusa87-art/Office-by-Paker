@@ -94,7 +94,9 @@ export function writerFindAdapter(editor: Editor): FindAdapter {
       const s = st(); if (!s.hits.length) return { index: 0, total: 0 };
       const h = s.hits[s.cur];
       const text = replacement(h, r);
-      editor.view.dispatch(editor.state.tr.insertText(text, h.from, h.to));
+      if (text !== editor.state.doc.textBetween(h.from,h.to,'','\n')) {
+        editor.view.dispatch(editor.state.tr.insertText(text, h.from, h.to));
+      }
       const n = st();
       if (n.hits.length) {
         const next = n.hits.findIndex(hit => hit.from >= h.from + text.length);
@@ -105,9 +107,15 @@ export function writerFindAdapter(editor: Editor): FindAdapter {
     replaceAll(r) {
       const s = st(); if (!s.hits.length) return 0;
       const tr = editor.state.tr;
-      for (const h of [...s.hits].reverse()) tr.insertText(replacement(h, r), h.from, h.to);
-      editor.view.dispatch(tr);
-      return s.hits.length;
+      let changed = 0;
+      for (const h of [...s.hits].reverse()) {
+        const text = replacement(h,r);
+        if (text === editor.state.doc.textBetween(h.from,h.to,'','\n')) continue;
+        tr.insertText(text,h.from,h.to);
+        changed++;
+      }
+      if (changed) editor.view.dispatch(tr);
+      return changed;
     },
     clear() { editor.view.dispatch(editor.state.tr.setMeta(key, { q: '', cur: 0 })); },
   };

@@ -40,7 +40,8 @@ export const paperName = (p: PageSetup): string => {
 /** Normalizuje stronę odczytaną z pliku (wymiary zawsze w pionie, sensowne zakresy). */
 export function normalizePage(p: Partial<PageSetup> & { w: number; h: number }): PageSetup {
   const d = defaultPage();
-  let { w, h } = p; let landscape = !!p.landscape;
+  const dimension = (v:number, fallback:number) => Number.isFinite(v) && v > 0 ? v : fallback;
+  let w=dimension(p.w,d.w),h=dimension(p.h,d.h); let landscape = !!p.landscape;
   if (w > h) { [w, h] = [h, w]; landscape = true; }
   const m = (v: number | undefined, def: number) => (v == null || !isFinite(v) || v < 0 || v > 15 ? def : v);
   const out: PageSetup = {
@@ -51,7 +52,13 @@ export function normalizePage(p: Partial<PageSetup> & { w: number; h: number }):
     diffFirst: !!p.diffFirst, headerFirst: p.headerFirst ?? '', footerFirst: p.footerFirst ?? '',
     cols: Math.min(3, Math.max(1, Math.round(p.cols || 1))), colGap: m(p.colGap, d.colGap), watermark: (p.watermark ?? '').trim().slice(0, 60),
   };
-  if (pageW(out) - out.ml - out.mr < 2) { out.ml = d.ml; out.mr = d.mr; }
+  const margins = (length:number,a:number,b:number):[number,number] => {
+    const available=Math.max(0,length-Math.min(2,length/2));
+    return a+b>available ? [a*available/(a+b),b*available/(a+b)] : [a,b];
+  };
+  [out.ml,out.mr]=margins(pageW(out),out.ml,out.mr);
+  [out.mt,out.mb]=margins(pageH(out),out.mt,out.mb);
+  if(out.cols>1)out.colGap=Math.min(out.colGap,Math.max(0,(pageW(out)-out.ml-out.mr)/(2*(out.cols-1))));
   return out;
 }
 
@@ -64,9 +71,17 @@ export function printableArea(page: PageSetup, count = page.cols, gap = page.col
 }
 
 export function fitImage(natural: {w:number; h:number}, width: unknown, height: unknown, area: {w:number; h:number}) {
-  const ratio = natural.w / natural.h || 1;
-  const w = Number(width) > 0 ? Number(width) : Number(height) > 0 ? Number(height) * ratio : natural.w;
-  const h = Number(height) > 0 ? Number(height) : w / ratio;
-  const scale = Math.min(1, area.w / w, area.h / h);
-  return { w: Math.max(1, Math.round(w * scale)), h: Math.max(1, Math.round(h * scale)) };
+  const positive = (v: unknown): number | undefined => {
+    const n = typeof v === 'number' || typeof v === 'string' ? Number(v) : NaN;
+    return Number.isFinite(n) && n > 0 ? n : undefined;
+  };
+  const maxW = positive(area.w) ?? 1, maxH = positive(area.h) ?? 1;
+  const nw = positive(natural.w), nh = positive(natural.h);
+  const ratio = nw && nh ? positive(nw / nh) ?? 1 : 1;
+  const requestedW = positive(width), requestedH = positive(height);
+  const w = requestedW ?? (requestedH ? positive(requestedH * ratio) : nw) ?? Math.min(maxW, maxH);
+  const h = requestedH ?? positive(w / ratio) ?? Math.min(maxW, maxH);
+  const scale = Math.min(1, maxW / w, maxH / h);
+  return { w: Math.max(1, Math.min(Math.floor(maxW), Math.round(w * scale))),
+    h: Math.max(1, Math.min(Math.floor(maxH), Math.round(h * scale))) };
 }
