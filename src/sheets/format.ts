@@ -48,6 +48,7 @@ function fmtDate(v: number, code: string): string {
   }
   const clock12 = /am\/pm/i.test(tokens);
   const d = serialToDate(v);
+  if (!Number.isFinite(d.getTime())) return '#LICZBA!';
   const Y = d.getUTCFullYear(), M = d.getUTCMonth() + 1, D = d.getUTCDate(), h = d.getUTCHours(), mi = d.getUTCMinutes(), s = d.getUTCSeconds();
   const hasDay = /(?:^|[^d])d{1,2}(?!d)/i.test(code.replace(/"[^"]*"/g, " "));
   return code.replace(/"([^"]*)"|\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh|h|ss?(?:[.,]0{1,3})?/gi, (tok: string, lit: string | undefined, off: number, whole: string) => {
@@ -99,10 +100,17 @@ export function formatValue(v: Val, code?: string): string {
   if (isErr(v)) return (v as Err).code;
   if (typeof v === 'boolean') return v ? 'PRAWDA' : 'FAŁSZ';
   if (typeof v === 'string') return v;
+  if (!Number.isFinite(v)) return '#LICZBA!';
   const f = parseFmt(code);
   if (f.kind === 'general') return general(v);
   if (f.kind === 'date') return fmtDate(v, f.date);
+  // A malformed imported format must not throw RangeError in the grid renderer.
+  if (f.dec > 100) return general(v);
   let x = f.pct ? v * 100 : v;
+  if (!Number.isFinite(x) && f.pct) {
+    const [mantissa, exponent] = Math.abs(v).toExponential(5).split('e');
+    return (v < 0 ? '-' : '') + f.prefix + mantissa.replace('.', ',') + 'E+' + (Number(exponent) + 2) + '%' + f.suffix;
+  }
   const neg = x < 0;
   x = Math.abs(x);
   let s = x.toFixed(f.dec);

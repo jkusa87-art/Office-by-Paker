@@ -44,13 +44,17 @@ const DATA: Record<(typeof PARA_KEYS)[number], string> = {
 export { DATA as PARA_DATA };
 
 /** Atrybuty data-* do znacznika w HTML importera. */
-export const paraData = (f: ParaFmt): string => PARA_KEYS.map((k) => (f[k] == null ? '' : ` ${DATA[k]}="${f[k]}"`)).join('');
+export const paraData = (f: ParaFmt): string => PARA_KEYS.map(k => {
+  const v=f[k];
+  if(v==null || (k==='lineHeight' ? !parseLine(String(v)) : typeof v!=='number'||!Number.isFinite(v)))return '';
+  return ` ${DATA[k]}="${v}"`;
+}).join('');
 
 export function parseLine(v: string): { mode: 'auto' | 'exact' | 'atLeast'; n: number } | null {
-  const m = /^(min)?\s*([\d.]+)\s*(pt)?$/.exec(v.trim().replace(',', '.'));
+  const m = /^(min)?\s*(\d+(?:\.\d*)?|\.\d+)\s*(pt)?$/.exec(v.trim().replace(',', '.'));
   if (!m) return null;
   const n = parseFloat(m[2]);
-  if (!(n > 0)) return null;
+  if (!Number.isFinite(n) || !(n > 0)) return null;
   if (!m[3]) return m[1] || n > 10 ? null : { mode: 'auto', n };
   return { mode: m[1] ? 'atLeast' : 'exact', n };
 }

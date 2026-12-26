@@ -4,15 +4,21 @@ import type { Evaluator } from './formula';
 // Walk occupied cells rather than truncating the selection or scanning its entire area.
 export function selectionStats(sh:Sheet,ev:Evaluator,si:number,box:Merge) {
   let n=0,sum=0,mean=0,count=0;
-  const keys=new Set([...Object.keys(sh.cells),...ev.spillOf(si).keys()]);
-  for(const k of keys) {
-    const [r,c]=k.split(',').map(Number);
-    if(r<box.r1||r>box.r2||c<box.c1||c>box.c2)continue;
+  const visit=(r:number,c:number)=>{
     const v=ev.value(si,r,c);
     if(v!==null&&v!=='')count++;
     if(typeof v==='number'&&Number.isFinite(v)){
       n++;sum+=v;
       mean=mean*((n-1)/n)+v/n;
+    }
+  };
+  if((box.r2-box.r1+1)*(box.c2-box.c1+1)<=1024){
+    for(let r=box.r1;r<=box.r2;r++)for(let c=box.c1;c<=box.c2;c++)visit(r,c);
+  }else{
+    const keys=new Set([...Object.keys(sh.cells),...ev.spillOf(si).keys()]);
+    for(const k of keys){
+      const [r,c]=k.split(',').map(Number);
+      if(r>=box.r1&&r<=box.r2&&c>=box.c1&&c<=box.c2)visit(r,c);
     }
   }
   return {n,sum,mean,count};
