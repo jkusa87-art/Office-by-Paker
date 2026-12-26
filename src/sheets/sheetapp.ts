@@ -1,4 +1,4 @@
-import { planFill, planDragFill } from './fill';
+import { planFill, planDragFill, planCellWrites } from './fill';
 import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
 import { pxToCell } from './xlsx-chart';
 import {cellBorder, mountBorders} from './borders';
@@ -1069,34 +1069,53 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   }
   wrap.addEventListener('copy', e => copySelection(e,false));
   wrap.addEventListener('cut', e => copySelection(e,true));
-  wrap.addEventListener('paste', e => {
-    if (editing) return;
-    e.preventDefault();
-    const data = e.clipboardData;
-    if (!data) return;
-    const text = data.getData('text/plain');
-    const local = clip && data.getData(clipType) === clip.token ? clip : null;
-    if (!local && !text) return;
-    const { r1,c1 } = range();
-    const lines = local ? [] : parseSeparated(text.replace(/\r\n?/g,'\n'),'\t');
-    const height = local ? local.cells.length : lines.length;
-    const width = local ? local.cells[0].length : lines.reduce((w,line)=>Math.max(w,line.length),0);
-    if (!height || !width) return;
-    if (r1 + height > MAX_ROWS || c1 + width > MAX_COLS) {
-      toast(root,'Dane nie mieszczą się w arkuszu. Wybierz inną komórkę.'); return;
+  function pasteSize(height:number,width:number,r1:number,c1:number):boolean {
+    if(!height||!width)return false;
+    if(r1+height>MAX_ROWS||c1+width>MAX_COLS||height*width>100000){
+      toast(root,'Dane nie mieszczą się w dozwolonym zakresie (do 100 000 komórek).');return false;
     }
-    change(() => {
-      if (local) {
-        const dr = local.cut ? 0 : r1-local.r, dc = local.cut ? 0 : c1-local.c;
-        local.cells.forEach((row,i) => row.forEach((cell,j) =>
-          setCell(sheet(),r1+i,c1+j,cell ? cloneShift(cell,dr,dc) : undefined)));
-        if (local.cut) { local.cut = false; local.r = r1; local.c = c1; }
-      } else {
-        lines.forEach((line,i) => line.forEach((val,j) =>
-          setCell(sheet(),r1+i,c1+j,parseUser(val,getCell(sheet(),r1+i,c1+j)))));
-      }
-      sel = { ar:r1, ac:c1, fr:r1+height-1, fc:c1+width-1 };
+    return true;
+  }
+  function applyPaste(r1:number,c1:number,height:number,width:number,writes:{r:number;c:number;cell:Cell|undefined}[],after?:()=>void){
+    const plan=planCellWrites(wb,si,{r1,c1,r2:r1+height-1,c2:c1+width-1},writes);
+    if(!plan.ok){toast(root,plan.error);return;}
+    if(!plan.writes.length)return;
+    change(()=>{
+      plan.writes.forEach(w=>setCell(sheet(),w.r,w.c,w.cell));
+      after?.();
+      sel={ar:r1,ac:c1,fr:r1+height-1,fc:c1+width-1};
     });
+  }
+  function pasteText(text:string,valuesOnly=false){
+    if(!text)return;
+    if(text.length>10000000){toast(root,'Tekst schowka jest zbyt duży.');return;}
+    const {r1,c1}=range();
+    const lines=parseSeparated(text.replace(/\r\n?/g,'\n'),'\t');
+    const height=lines.length,width=lines.reduce((w,line)=>Math.max(w,line.length),0);
+    if(!pasteSize(height,width,r1,c1))return;
+    const writes:{r:number;c:number;cell:Cell|undefined}[]=[];
+    lines.forEach((line,i)=>line.forEach((val,j)=>{
+      const r=r1+i,c=c1+j,prev=getCell(sheet(),r,c),parsed=parseUser(val,prev);
+      // A values-only text paste never turns formula-looking text into a formula,
+      // and retains the destination style and note, not inferred number formats.
+      const cell=valuesOnly?{v:parsed?.f!==undefined?val:parsed?.v,s:prev?.s,note:prev?.note}:parsed;
+      writes.push({r,c,cell});
+    }));
+    applyPaste(r1,c1,height,width,writes);
+  }
+  wrap.addEventListener('paste', e => {
+    if(editing)return;
+    e.preventDefault();
+    const data=e.clipboardData;
+    if(!data)return;
+    const local=clip&&data.getData(clipType)===clip.token?clip:null;
+    if(!local){pasteText(data.getData('text/plain'));return;}
+    const {r1,c1}=range(),height=local.cells.length,width=local.cells.reduce((w,line)=>Math.max(w,line.length),0);
+    if(!pasteSize(height,width,r1,c1))return;
+    const dr=local.cut?0:r1-local.r,dc=local.cut?0:c1-local.c;
+    const writes:{r:number;c:number;cell:Cell|undefined}[]=[];
+    local.cells.forEach((row,i)=>row.forEach((cell,j)=>writes.push({r:r1+i,c:c1+j,cell:cell?cloneShift(cell,dr,dc):undefined})));
+    applyPaste(r1,c1,height,width,writes,()=>{if(local.cut){local.cut=false;local.r=r1;local.c=c1;}});
   });
   // ---------- pasek narzędzi
   const click = (id: string, fn: () => void) => $(id).addEventListener('click', () => { fn(); wrap.focus(); });
@@ -1408,13 +1427,16 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const clearFilter = () => { if (!Object.keys(sheet().hidden ?? {}).length) return; change(() => { delete sheet().hidden; }); toast(root, 'Pokazano wszystkie wiersze.'); };
 
   // ---------- menu prawego przycisku
-  async function pasteFrom(text: string) {
-    const { r1, c1 } = range();
-    change(() => {
-      const lines = text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n');
-      lines.forEach((line, i) => line.split('\t').forEach((val, j) => setCell(sheet(), r1 + i, c1 + j, parseUser(val, getCell(sheet(), r1 + i, c1 + j)))));
-      sel = { ar: r1, ac: c1, fr: r1 + lines.length - 1, fc: c1 + lines[0].split('\t').length - 1 };
-    });
+  async function readClip(valuesOnly=false){
+    const origin=sheet(),original={...sel};
+    try{
+      const text=await navigator.clipboard.readText();
+      if(!root.isConnected)return;
+      if(sheet()!==origin||sel.ar!==original.ar||sel.ac!==original.ac||sel.fr!==original.fr||sel.fc!==original.fc){
+        toast(root,'Zmieniono zaznaczenie — wklejanie anulowane.');return;
+      }
+      pasteText(text,valuesOnly);
+    }catch{toast(root,'Przeglądarka zablokowała odczyt schowka — użyj Ctrl+V.');}
   }
   const clearContents = () => change(() => forEachSel((r, c) => { const cell = getCell(sheet(), r, c); if (cell) setCell(sheet(), r, c, { s:cell.s, note:cell.note }); }));
   gridEl.addEventListener('contextmenu', (e) => {
@@ -1426,8 +1448,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const items: ([string, () => void] | '-')[] = [
       ['Wytnij', () => { wrap.focus(); document.execCommand('cut'); }],
       ['Kopiuj', () => { wrap.focus(); document.execCommand('copy'); }],
-      ['Wklej', async () => { try { await pasteFrom(await navigator.clipboard.readText()); } catch { toast(root, 'Przeglądarka zablokowała odczyt schowka — użyj Ctrl+V.'); } }],
-      ['Wklej tylko wartości', async () => { try { await pasteFrom(await navigator.clipboard.readText()); } catch { toast(root, 'Przeglądarka zablokowała odczyt schowka — użyj Ctrl+V.'); } }],
+      ['Wklej', () => void readClip()],
+      ['Wklej tylko wartości', () => void readClip(true)],
       '-',
       ['Wstaw wiersz powyżej', () => $('addrow').click()],
       ['Wstaw kolumnę z lewej', () => $('addcol').click()],
@@ -1669,7 +1691,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   // ---------- pasek menu
   const press = (id: string) => () => root.querySelector<HTMLElement>('#' + id)?.click();
   const chartType = (v: string) => () => { const s = $<HTMLSelectElement>('mkchart'); s.value = v; s.dispatchEvent(new Event('change')); };
-  const readClip = async () => { try { await pasteFrom(await navigator.clipboard.readText()); } catch { toast(root, 'Przeglądarka zablokowała odczyt schowka — użyj Ctrl+V.'); } };
+
   mountMenuBar(root.querySelector('.toolbar')!, [
     ['Plik', [
       item('Nowy', press('new')), item('Otwórz…', press('open'), 'Ctrl+O'), item('Scal pliki…', press('mergefiles')), '-',
