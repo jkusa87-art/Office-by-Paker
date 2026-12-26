@@ -28,7 +28,7 @@ import { mountFindBar, makeRegex, type FindOpts } from '../findbar';
 import { extractFormula, extractTable, askVision, loadAiSettings } from '../ai/core';
 
 import { parseSeparated } from './csv';
-type Fmt = 'xlsx' | 'ods' | 'csv' | 'pdf';
+type Fmt = 'xlsx' | 'ods' | 'csv' | 'tsv' | 'pdf';
 const DRAFT_KEY = 'obp.sheets.draft.v1';
 const ROW_H = 24, HEAD_H = 24, ROWHEAD_W = 48, DEF_COL_W = 96;
 const FORMATS: [string, string][] = [
@@ -60,6 +60,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
           <button data-fmt="xlsx">Skoroszyt Excel (.xlsx)</button>
           <button data-fmt="ods">Arkusz OpenDocument (.ods)</button>
           <button data-fmt="csv">Tekst CSV (.csv) – bieżący arkusz</button>
+          <button data-fmt="tsv">Tekst TSV (.tsv) – bieżący arkusz</button>
           <hr><button data-fmt="pdf">Drukuj… (także do PDF)</button>
         </div>
       </div>
@@ -1598,7 +1599,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       if (ext === 'xlsm' || ext === 'xltx' || ext === 'xltm') toast(root, ext === 'xlsm' || ext === 'xltm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym XLSX.' : 'Szablon otwarty jako skoroszyt.');
       if (ext === 'xlsx' || ext === 'xlsm' || ext === 'xltx' || ext === 'xltm') { const { importXlsx } = await import('./xlsx'); wb = await importXlsx(dec!); lastFmt = 'xlsx'; }
       else if (ext === 'ods') { const { importOds } = await import('./ods'); wb = await importOds(dec!); lastFmt = 'ods'; }
-      else if (ext === 'csv' || ext === 'tsv' || ext === 'txt') { const { importCsv } = await import('./csv'); wb = { sheets: [importCsv(await file.text(), file.name.replace(/\.[^.]+$/, '').slice(0, 31), ext === 'tsv')] }; lastFmt = 'csv'; }
+      else if (ext === 'csv' || ext === 'tsv' || ext === 'txt') { const { importCsv } = await import('./csv'); wb = { sheets: [importCsv(await file.text(), file.name.replace(/\.[^.]+$/, '').slice(0, 31), ext === 'tsv')] }; lastFmt = ext === 'tsv' ? 'tsv' : 'csv'; }
       else { toast(root, `Nieobsługiwany format: .${ext}`); return; }
       title.value = file.name.replace(/\.[^.]+$/, '');
       si = 0; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; undoStack = []; redoStack = []; ev = new Evaluator(wb); saves.reset(); dirty = false; baseline = state();
@@ -1655,11 +1656,19 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       const snapshot: Workbook = JSON.parse(savingState).wb;
       if (fmt === 'xlsx') { const { exportXlsx } = await import('./xlsx'); if (!(await deliver(`${name}.xlsx`, (await exportXlsx(snapshot)) as BlobPart, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'))) return; }
       else if (fmt === 'ods') { const { exportOds } = await import('./ods'); if (!(await deliver(`${name}.ods`, (await exportOds(snapshot)) as BlobPart, 'application/vnd.oasis.opendocument.spreadsheet'))) return; }
-      else { const { exportCsv } = await import('./csv'); if (!(await deliver(`${name}.csv`, exportCsv(snapshot, index), 'text/csv;charset=utf-8'))) return; }
+      else {
+        const { exportCsv } = await import('./csv');
+        const tsv = fmt === 'tsv';
+        if (!(await deliver(`${name}.${tsv ? 'tsv' : 'csv'}`, exportCsv(snapshot, index, tsv ? '\t' : ';'), tsv ? 'text/tab-separated-values;charset=utf-8' : 'text/csv;charset=utf-8'))) return;
+      }
       if (fmt !== 'xlsx' && snapshot.sheets.some((s) => s.foreign?.length)) toast(root, 'Uwaga: nieobsługiwane wykresy i kształty zapisują się tylko w XLSX.');
       if (capturing) return;
       if (state() !== savingState) return;
-      lastFmt = fmt; if (fmt !== 'csv') { dirty = false; baseline = state(); drafts.schedule(); drafts.flush(); }
+      // Delimited formats cannot store all workbook data. Keep the full
+      // editable workbook in the draft and retain the unsaved-changes guard.
+      lastFmt = fmt;
+      if (fmt !== 'csv' && fmt !== 'tsv') { dirty = false; baseline = state(); }
+      drafts.schedule(); drafts.flush();
       $('saved').textContent = `Zapisano ${new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' })}`;
       return true;
     } catch (e) { if (capturing) throw e; toast(root, `Błąd zapisu: ${(e as Error).message}`); }
@@ -1671,7 +1680,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   mountMenuBar(root.querySelector('.toolbar')!, [
     ['Plik', [
       item('Nowy', press('new')), item('Otwórz…', press('open'), 'Ctrl+O'), item('Scal pliki…', press('mergefiles')), '-',
-      item('Zapisz', () => void save(lastFmt, download, true), 'Ctrl+S'), item('Zapisz jako Excel (.xlsx)', () => void save('xlsx')), item('Zapisz jako OpenDocument (.ods)', () => void save('ods')), item('Zapisz arkusz jako CSV', () => void save('csv')), '-',
+      item('Zapisz', () => void save(lastFmt, download, true), 'Ctrl+S'), item('Zapisz jako Excel (.xlsx)', () => void save('xlsx')), item('Zapisz jako OpenDocument (.ods)', () => void save('ods')), item('Zapisz arkusz jako CSV', () => void save('csv')), item('Zapisz arkusz jako TSV', () => void save('tsv')), '-',
       item('Drukuj…', () => void save('pdf'), 'Ctrl+P'), item('Udostępnij…', press('share')),
     ]],
     ['Edycja', [
@@ -1751,7 +1760,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
               Number.isFinite(v.left) && v.left >= 0 && Number.isFinite(v.top) && v.top >= 0) views.set(s,v);
         });
         if (typeof d.title === 'string') title.value = d.title;
-        lastFmt = ['xlsx','ods','csv'].includes(d.fmt) ? d.fmt : 'xlsx';
+        lastFmt = ['xlsx','ods','csv','tsv'].includes(d.fmt) ? d.fmt : 'xlsx';
         if (Number.isInteger(d.si) && wb.sheets[d.si]) si = d.si;
         if (d.sel && validCell(d.sel.ar,d.sel.ac) && validCell(d.sel.fr,d.sel.fc)) sel = d.sel;
         if (d.pending && validCell(d.pending.r,d.pending.c) && typeof d.pending.text === 'string') resumeEdit = d.pending;

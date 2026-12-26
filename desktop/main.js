@@ -123,7 +123,7 @@ else {
   async function saveDocument(e, name, data, session, reuse) {
     if (e.sender !== win.webContents || !(data instanceof Uint8Array)) return false;
     const safe = path.basename(String(name)).replace(/[\\/:*?"<>|]+/g, '_');
-    if (!/\.(docx|odt|xlsx|ods|pptx|odp|txt|html|csv)$/i.test(safe)) return false;
+    if (!/\.(docx|odt|xlsx|ods|pptx|odp|txt|html|csv|tsv)$/i.test(safe)) return false;
     const ext = path.extname(safe).slice(1);
     const previous = session && target?.session === session && target.ext === ext ? target : null;
     const matches = async () => previous && await fingerprint(previous.path).catch(() => null) === previous.stamp;
