@@ -49,6 +49,21 @@ export function planCellWrites(wb:Workbook,si:number,rect:Merge,writes:Write[]):
   return validatedPlan(wb,si,writes);
 }
 
+/** Preflight disjoint writes without treating untouched cells between them as targets. */
+export function planSparseWrites(wb:Workbook,si:number,writes:Write[]):FillPlan {
+  const sh=wb.sheets[si];
+  if(!sh||sh.protect)return fail('Arkusz jest chroniony.');
+  if(writes.length>100000)return fail('Wybierz mniej komórek (do 100 000).');
+  if(writes.some(({r,c})=>!validRect({r1:r,r2:r,c1:c,c2:c})))return fail('Nieprawidłowa komórka docelowa.');
+  const spill=new Evaluator(wb).spillOf(si);
+  for(const {r,c} of writes){
+    if(sh.merges.some(m=>r>=m.r1&&r<=m.r2&&c>=m.c1&&c<=m.c2))return fail(addr(r,c)+': komórka scalona.');
+    const cell=getCell(sh,r,c);
+    if(spill.has(key(r,c))||(cell?.f!==undefined&&ARRAY_FN.test(cell.f)))return fail(addr(r,c)+': formuła tablicowa lub jej wynik.');
+  }
+  return validatedPlan(wb,si,writes);
+}
+
 const shifted=(source:Cell|undefined,dr:number,dc:number):Cell|undefined=>source?{
   ...source,s:source.s?{...source.s}:undefined,
   f:source.f===undefined?undefined:shiftFormula(source.f,dr,dc)
