@@ -17,7 +17,7 @@ it('P01-035: case change at the cursor uses the real position after an inline fi
  changeCase(ed,'upper');
  const json=ed.getJSON().content![0].content!;
  expect(json.some(n=>n.type==='seqField')).toBe(true);
- expect(json.filter(n=>n.type==='text').map(n=>n.text).join('')).toBe('przed  NASTĘPNE');
+ expect(json.filter(n=>n.type==='text').map(n=>'text' in n ? n.text : '').join('')).toBe('przed  NASTĘPNE');
 });
 it('P01-036: title/sentence case restarts after paragraph boundaries without losing marks',()=>{
  const ed=editor('<p>ala <strong>ma</strong> kota</p><p>drugi akapit</p>');
