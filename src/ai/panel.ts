@@ -34,15 +34,21 @@ export function mountAiPanel(root: HTMLElement, host: AiHost): { toggle(): void 
     </div>
     <div class="ai-quick"></div>
     <div class="ai-log" role="log"></div>
-    <div class="ai-in"><textarea rows="3" placeholder="${esc(host.placeholder)}"></textarea><div class="ai-row"><label class="ai-ctx">Kontekst (historia rozmowy też jest wysyłana): <select data-f="context"><option value="none">bez dokumentu</option><option value="selection">zaznaczenie</option><option value="document">cały dokument (do 24 tys. znaków)</option></select></label><span class="spacer"></span><button class="btn" data-a="stop" hidden>Stop</button><button class="btn primary" data-a="send">Wyślij</button></div></div>`;
+    <div class="ai-in"><textarea rows="3" placeholder="${esc(host.placeholder)}"></textarea><label class="ai-consent"><input type="checkbox" data-f="history"> Dołącz historię rozmowy do tego zapytania (może zawierać wcześniej dołączony dokument).</label><div class="ai-row"><label class="ai-ctx">Kontekst tego zapytania: <select data-f="context"><option value="none">bez dokumentu</option><option value="selection">zaznaczenie</option><option value="document">cały dokument (do 24 tys. znaków)</option></select></label><span class="spacer"></span><button class="btn" data-a="stop" hidden>Stop</button><button class="btn primary" data-a="send">Wyślij</button></div></div>`;
   root.appendChild(el);
   const $ = <T extends HTMLElement>(s: string) => el.querySelector<T>(s)!;
   const log = $('.ai-log'), ta = $<HTMLTextAreaElement>('textarea'), setBox = $('.ai-set');
   const field = (f: string) => el.querySelector<HTMLInputElement & HTMLSelectElement>(`[data-f="${f}"]`)!;
 
+  function resetScope() { field('context').value='none'; field('history').checked=false; }
+  function clearConversation() {
+    busy?.abort();
+    msgs.length=0; log.innerHTML=''; resetScope();
+  }
+  function hidePanel() { busy?.abort(); resetScope(); el.hidden=true; }
   function refreshSettings() {
     const current = loadAiSettings();
-    if (JSON.stringify(current) !== JSON.stringify(settings)) { msgs.length = 0; log.innerHTML = ''; }
+    if (JSON.stringify(current) !== JSON.stringify(settings)) clearConversation();
     settings = current;
   }
   function fillSettings() {
@@ -96,17 +102,21 @@ export function mountAiPanel(root: HTMLElement, host: AiHost): { toggle(): void 
     const label = mode === 'selection' ? 'Zaznaczony fragment' : 'Dokument';
     const full = body.trim() ? `${text}\n\n--- ${label} ---\n${body.slice(0, 24000)}` : text;
     bubble('user', text + (body.trim() ? `\n(${label.toLowerCase()}: ${Math.min(body.length, 24000)} znaków)` : ''));
-    msgs.push({ role: 'user', text: full });
+    const request:Msg={role:'user',text:full};
+    const outgoing=field('history').checked?[...msgs.slice(-10),request]:[request];
+    resetScope();
     ta.value = '';
     const wait = bubble('assistant', '…');
-    busy = new AbortController(); $('[data-a="stop"]').hidden = false; $('[data-a="send"]').setAttribute('disabled', '');
+    const controller=new AbortController();
+    busy = controller; $('[data-a="stop"]').hidden = false; $('[data-a="send"]').setAttribute('disabled', '');
     try {
-      const answer = await ask(settings, host.system, msgs.slice(-12), busy.signal);
-      msgs.push({ role: 'assistant', text: answer });
+      const answer = await ask(settings, host.system, outgoing, controller.signal);
+      if(controller.signal.aborted)return;
+      msgs.push(request,{ role: 'assistant', text: answer });
       wait.querySelector('.ai-text')!.textContent = answer;
       addActions(wait, answer);
     } catch (e) {
-      msgs.pop();
+      if(!wait.isConnected)return;
       wait.className = 'ai-msg err'; wait.querySelector('.ai-text')!.textContent = (e as Error).name === 'AbortError' ? 'Przerwano.' : (e as Error).message;
       if (/zgodę|klucz/i.test((e as Error).message)) setBox.hidden = false;
     } finally { busy = null; $('[data-a="stop"]').hidden = true; $('[data-a="send"]').removeAttribute('disabled'); log.scrollTop = log.scrollHeight; }
@@ -114,18 +124,19 @@ export function mountAiPanel(root: HTMLElement, host: AiHost): { toggle(): void 
 
   el.addEventListener('click', (e) => {
     const a = (e.target as HTMLElement).closest<HTMLElement>('[data-a]')?.dataset.a;
-    if (a === 'close') el.hidden = true;
+    if (a === 'close') hidePanel();
     else if (a === 'settings') { if (setBox.hidden) { refreshSettings(); fillSettings(); } setBox.hidden = !setBox.hidden; }
     else if (a === 'saveset') {
       if (busy) { toast(root, 'Najpierw zatrzymaj bieżące zapytanie.'); return; }
-      try { readSettings(); msgs.length = 0; log.innerHTML = ''; setBox.hidden = true; toast(root, 'Ustawienia asystenta zapisane'); }
+      try { readSettings(); clearConversation(); setBox.hidden = true; toast(root, 'Ustawienia asystenta zapisane'); }
       catch (err) { toast(root, (err as Error).message); }
     }
-    else if (a === 'clear') { msgs.length = 0; log.innerHTML = ''; }
+    else if (a === 'clear') clearConversation();
     else if (a === 'send') void send();
     else if (a === 'stop') busy?.abort();
   });
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void send(); } e.stopPropagation(); });
   el.addEventListener('keydown', (e) => e.stopPropagation());
-  return { toggle: () => { el.hidden = !el.hidden; if (!el.hidden) { refreshSettings(); fillSettings(); ta.focus(); } } };
+  window.addEventListener('paker:leave',clearConversation,{once:true});
+  return { toggle: () => { if(!el.hidden)hidePanel(); else { el.hidden=false; refreshSettings(); fillSettings(); ta.focus(); } } };
 }

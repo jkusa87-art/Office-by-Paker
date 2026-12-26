@@ -7,7 +7,7 @@ import { mountLauncher } from './launcher';
 import { initNativeOpen } from './native';
 import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
-import { exclusive, type LeaveGuard } from './navigation';
+import { closeSdkSettings, exclusive, type LeaveGuard } from './navigation';
 
 let app = document.getElementById('app')!;
 let currentHash = location.hash || '#/';
@@ -64,6 +64,7 @@ async function start() {
   if (Capacitor.getPlatform() === 'android') {
     await App.addListener('backButton', () => {
       if (mounting) return;
+      if (closeSdkSettings(document)) return;
       const overlay = Array.from(document.querySelectorAll<HTMLElement>('.modal-bg, .m-sheet-bg')).pop();
       if (overlay) {
         const cancel = overlay.querySelector<HTMLElement>('[data-action=cancel], [data-x=cancel], [data-t=close]');

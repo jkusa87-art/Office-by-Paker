@@ -139,3 +139,11 @@ export function draftQueue(write: () => void, delay: number, warn: () => void) {
   }, {once:true});
   return {schedule, flush, cancel};
 }
+
+/** Android Back closes the shared appearance dialog before leaving the editor. */
+export function closeSdkSettings(root: ParentNode): boolean {
+  const close=root.querySelector<HTMLElement>('#paker-set .ps-x');
+  if(!close)return false;
+  close.click();
+  return true;
+}
