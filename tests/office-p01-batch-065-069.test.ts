@@ -6,6 +6,9 @@ import {mountSheets} from '../src/sheets/sheetapp';
 import {mountSlides} from '../src/slides/slideapp';
 import type {Editor} from '@tiptap/core';
 
+// jsdom does not implement Range layout. Provide geometry, not a bypass of editor commands.
+if (!Range.prototype.getClientRects) Object.defineProperty(Range.prototype,'getClientRects',{configurable:true,value:()=>[]});
+if (!Range.prototype.getBoundingClientRect) Object.defineProperty(Range.prototype,'getBoundingClientRect',{configurable:true,value:()=>new DOMRect()});
 const leave=()=>window.dispatchEvent(new Event('paker:leave'));
 const root=()=>document.body.appendChild(document.createElement('main'));
 const pick=(main:HTMLElement,files:File[],id='fileinput')=>{

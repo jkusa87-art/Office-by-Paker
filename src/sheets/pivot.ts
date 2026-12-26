@@ -5,12 +5,16 @@ export const PIVOT_LABEL: Record<PivotFn, string> = { sum: 'Suma', count: 'Liczb
 export interface PivotSpec { rowField: number; colField: number | null; valField: number; fn: PivotFn }
 
 const label = (v: unknown) => (v === null || v === undefined || v === '' ? '(puste)' : String(v));
-interface Group { n: number; value: number }
+interface Group { n: number; value: number; sum?: number }
 function add(group: Group, x: number, fn: PivotFn) {
+  if (fn === 'avg') {
+    const sum = group.n ? (group.sum === undefined ? undefined : group.sum + x) : x;
+    group.sum = sum !== undefined && Number.isFinite(sum) ? sum : undefined;
+  }
   if (!group.n) group.value = x;
   else if (fn === 'min') group.value = Math.min(group.value,x);
   else if (fn === 'max') group.value = Math.max(group.value,x);
-  else if (fn === 'avg') group.value = group.value*(group.n/(group.n+1)) + x/(group.n+1);
+  else if (fn === 'avg') group.value = group.sum !== undefined ? group.sum/(group.n+1) : group.value*(group.n/(group.n+1)) + x/(group.n+1);
   else group.value += x;
   if (!Number.isFinite(group.value)) throw new RangeError('Wynik tabeli przestawnej przekracza zakres liczbowy.');
   group.n++;
@@ -39,7 +43,7 @@ export function buildPivot(rows: unknown[][], spec: PivotSpec): (string | number
     const row = group(rowAll,a);
     const col = spec.colField === null ? null : group(colAll,b);
     if (rowAll.size + 2 > MAX_ROWS || (col && (colAll.size + 2 > MAX_COLS || (rowAll.size + 2) * (colAll.size + 2) > 1000000)))
-      throw new RangeError('Tabela przestawna przekracza granice edytora. Ogranicz liczbę kategorii.');
+      throw new RangeError('Tabela przestawna przekracza granice edytora (liczba kategorii lub limit miliona pól).');
     const raw = r[spec.valField]; const x = spec.fn === 'count' ? (raw === null || raw === undefined || raw === '' ? null : 1) : num(raw);
     if (x === null) continue;
     add(row,x,spec.fn);

@@ -132,7 +132,7 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
       td.style.background = head ? el.fill ?? '#2b6cb0' : '#ffffff';
       td.style.color = head ? '#ffffff' : '#222222';
       if (head) td.style.fontWeight = 'bold';
-      if (editable) td.contentEditable = 'true';
+      if (editable) { td.setAttribute('contenteditable','true'); td.tabIndex = 0; }
       tr.appendChild(td);
     });
     t.appendChild(tr);
