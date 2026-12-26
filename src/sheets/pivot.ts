@@ -9,7 +9,9 @@ function add(group: Group, x: number, fn: PivotFn) {
   if (!group.n) group.value = x;
   else if (fn === 'min') group.value = Math.min(group.value,x);
   else if (fn === 'max') group.value = Math.max(group.value,x);
+  else if (fn === 'avg') group.value = group.value*(group.n/(group.n+1)) + x/(group.n+1);
   else group.value += x;
+  if (!Number.isFinite(group.value)) throw new RangeError('Wynik tabeli przestawnej przekracza zakres liczbowy.');
   group.n++;
 }
 
@@ -27,9 +29,9 @@ export function buildPivot(rows: unknown[][], spec: PivotSpec): (string | number
   function result(g?: Group) {
     if (spec.fn === 'count') return g?.n ?? 0;
     if (!g?.n) return null;
-    return spec.fn === 'avg' ? g.value/g.n : g.value;
+    return g.value;
   }
-  const num = (v: unknown) => (typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' && isFinite(Number(v.replace(',', '.'))) ? Number(v.replace(',', '.')) : null);
+  const num = (v: unknown) => (typeof v === 'number' ? (Number.isFinite(v) ? v : null) : typeof v === 'string' && v.trim() !== '' && isFinite(Number(v.replace(',', '.'))) ? Number(v.replace(',', '.')) : null);
   for (let i=1; i<rows.length; i++) {
     const r = rows[i];
     const a = label(r[spec.rowField]); const b = spec.colField === null ? '' : label(r[spec.colField]);
