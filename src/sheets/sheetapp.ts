@@ -670,31 +670,56 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
 
   // ---------- czyszczenie danych i zdjęcie tabeli
   function removeDuplicates() {
-    const { r1, r2, c1, c2 } = range();
-    if (r1 === r2) { toast(root, 'Zaznacz zakres z kilkoma wierszami (razem z kolumnami, po których porównujemy).'); return; }
-    const seen = new Set<string>(); const keep: Record<number, Cell | undefined>[] = []; let removed = 0;
-    for (let r = r1; r <= r2; r++) {
-      const row: Record<number, Cell | undefined> = {}; const kk: string[] = [];
-      for (let c = c1; c <= c2; c++) { const cell = getCell(sheet(), r, c); row[c] = cell; kk.push(String(rawOf(r, c)).trim().toLowerCase()); }
-      const k = kk.join('\u0001'); if (kk.every((x) => x === '')) { keep.push(row); continue; }
-      if (seen.has(k)) { removed++; continue; } seen.add(k); keep.push(row);
+    const rect=range(),{r1,r2,c1,c2}=rect;
+    if(r1===r2){toast(root,'Zaznacz zakres z kilkoma wierszami (razem z kolumnami, po których porównujemy).');return;}
+    if(!pasteSize(r2-r1+1,c2-c1+1,r1,c1))return;
+    const preflight=planCellWrites(wb,si,rect,[]);
+    if(!preflight.ok){toast(root,preflight.error);return;}
+    const seen=new Set<string>(),keep:(Cell|undefined)[][]=[];
+    let removed=0;
+    for(let r=r1;r<=r2;r++){
+      const row:(Cell|undefined)[]=[],parts:string[]=[];
+      for(let c=c1;c<=c2;c++){row.push(getCell(sheet(),r,c));parts.push(rawOf(r,c).trim().toLowerCase());}
+      const k=JSON.stringify(parts);
+      if(parts.every(x=>x==='')){keep.push(row);continue;}
+      if(seen.has(k)){removed++;continue;}seen.add(k);keep.push(row);
     }
-    if (!removed) { toast(root, 'Nie znaleziono duplikatów.'); return; }
-    change(() => {
-      for (let i = 0; i < r2 - r1 + 1; i++) for (let c = c1; c <= c2; c++) setCell(sheet(), r1 + i, c, i < keep.length ? keep[i][c] : undefined);
-    });
-    toast(root, `Usunięto duplikatów: ${removed}.`);
+    if(!removed){toast(root,'Nie znaleziono duplikatów.');return;}
+    const writes:{r:number;c:number;cell:Cell|undefined}[]=[];
+    for(let r=r1;r<=r2;r++)for(let c=c1;c<=c2;c++){
+      const cell=keep[r-r1]?.[c-c1];
+      if(cell!==getCell(sheet(),r,c))writes.push({r,c,cell});
+    }
+    const plan=planCellWrites(wb,si,rect,writes);
+    if(!plan.ok){toast(root,plan.error);return;}
+    if(plan.writes.length)change(()=>plan.writes.forEach(w=>setCell(sheet(),w.r,w.c,w.cell)));
+    toast(root,`Usunięto duplikatów: ${removed}.`);
   }
   async function cleanText() {
-    const r = await dialog(root, 'Oczyść tekst w zaznaczeniu', [{ label: 'Wielkość liter', value: 'bez zmian', options: ['bez zmian', 'WIELKIE', 'małe', 'Każde Słowo Wielką'] }, { label: 'Usuń zbędne spacje (początek, koniec, podwójne)', value: 'tak', options: ['tak', 'nie'] }]);
-    if (!r) return; let n = 0;
-    change(() => forEachSel((rr, cc) => {
-      const cell = getCell(sheet(), rr, cc); if (!cell || cell.f !== undefined || typeof cell.v !== 'string') return;
-      let t = cell.v; if (r[1] === 'tak') t = t.replace(/\s+/g, ' ').trim();
-      if (r[0] === 'WIELKIE') t = t.toLocaleUpperCase('pl'); else if (r[0] === 'małe') t = t.toLocaleLowerCase('pl'); else if (r[0].startsWith('Każde')) t = t.toLocaleLowerCase('pl').replace(/(^|\s|-)(\p{L})/gu, (_m, a: string, b: string) => a + b.toLocaleUpperCase('pl'));
-      if (t !== cell.v) { setCell(sheet(), rr, cc, { ...cell, v: t }); n++; }
-    }));
-    toast(root, `Zmieniono komórek: ${n}.`);
+    const initial=range(),origin=sheet(),original={...sel};
+    if(origin.protect){toast(root,'Arkusz jest chroniony.');return;}
+    if(!pasteSize(initial.r2-initial.r1+1,initial.c2-initial.c1+1,initial.r1,initial.c1))return;
+    const options=await dialog(root,'Oczyść tekst w zaznaczeniu',[{label:'Wielkość liter',value:'bez zmian',options:['bez zmian','WIELKIE','małe','Każde Słowo Wielką']},{label:'Usuń zbędne spacje (początek, koniec, podwójne)',value:'tak',options:['tak','nie']}]);
+    if(!options||!root.isConnected)return;
+    if(sheet()!==origin||sel.ar!==original.ar||sel.ac!==original.ac||sel.fr!==original.fr||sel.fc!==original.fc){
+      toast(root,'Zmieniono zaznaczenie — czyszczenie anulowane.');return;
+    }
+    const writes:{r:number;c:number;cell:Cell|undefined}[]=[];
+    for(let r=initial.r1;r<=initial.r2;r++)for(let c=initial.c1;c<=initial.c2;c++){
+      const cell=getCell(origin,r,c);
+      if(!cell||cell.f!==undefined||typeof cell.v!=='string')continue;
+      let t=cell.v;
+      if(options[1]==='tak')t=t.replace(/\s+/g,' ').trim();
+      if(options[0]==='WIELKIE')t=t.toLocaleUpperCase('pl');
+      else if(options[0]==='małe')t=t.toLocaleLowerCase('pl');
+      else if(options[0].startsWith('Każde'))t=t.toLocaleLowerCase('pl').replace(/(^|\s|-)(\p{L})/gu,(_m,a:string,b:string)=>a+b.toLocaleUpperCase('pl'));
+      if(t!==cell.v)writes.push({r,c,cell:{...cell,v:t}});
+    }
+    if(!writes.length){toast(root,'Nie zmieniono tekstu.');return;}
+    const plan=planSparseWrites(wb,si,writes);
+    if(!plan.ok){toast(root,plan.error);return;}
+    change(()=>plan.writes.forEach(w=>setCell(sheet(),w.r,w.c,w.cell)));
+    toast(root,`Zmieniono komórek: ${plan.writes.length}.`);
   }
   function highlightDuplicates() {
     const { r1, r2, c1, c2 } = range(); const count = new Map<string, number>();
@@ -1162,20 +1187,27 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   $<HTMLInputElement>('fill').addEventListener('input', (e) => { const v = (e.target as HTMLInputElement).value; styleSel((s) => { s.bg = v; }); });
   $<HTMLSelectElement>('numfmt').addEventListener('change', (e) => { const v = (e.target as HTMLSelectElement).value; styleSel((s) => { s.fmt = v || undefined; }); wrap.focus(); });
   click('merge', () => {
-    const { r1, r2, c1, c2 } = range();
-    const sh = sheet();
-    const existing = sh.merges.findIndex((m) => m.r1 <= r2 && m.r2 >= r1 && m.c1 <= c2 && m.c2 >= c1);
-    change(() => {
-      if (existing >= 0) sh.merges = sh.merges.filter((m) => !(m.r1 <= r2 && m.r2 >= r1 && m.c1 <= c2 && m.c2 >= c1));
-      else if (r1 !== r2 || c1 !== c2) {
-        for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) if (r !== r1 || c !== c1) { const cell = getCell(sh, r, c); if (cell) setCell(sh, r, c, cell.s ? { s: cell.s } : undefined); }
-        sh.merges.push({ r1, c1, r2, c2 });
+    const rect=range(),{r1,r2,c1,c2}=rect,sh=sheet();
+    if(sh.protect){toast(root,'Arkusz jest chroniony.');return;}
+    if(!pasteSize(r2-r1+1,c2-c1+1,r1,c1))return;
+    const overlaps=(m:{r1:number;r2:number;c1:number;c2:number})=>m.r1<=r2&&m.r2>=r1&&m.c1<=c2&&m.c2>=c1;
+    if(sh.merges.some(overlaps)){change(()=>{sh.merges=sh.merges.filter(m=>!overlaps(m));});return;}
+    if(r1===r2&&c1===c2)return;
+    const preflight=planCellWrites(wb,si,rect,[]);
+    if(!preflight.ok){toast(root,preflight.error);return;}
+    for(let r=r1;r<=r2;r++)for(let c=c1;c<=c2;c++){
+      if(r===r1&&c===c1)continue;
+      const cell=getCell(sh,r,c);
+      if(cell&&(cell.f!==undefined||(cell.v!==undefined&&cell.v!=='')||cell.note)){
+        toast(root,'Scalanie anulowane: zakres zawiera dane lub notatki poza pierwszą komórką.');return;
       }
-    });
+    }
+    change(()=>{sh.merges.push(rect);});
   });
   click('sum', () => {
     const { r1,r2,c1,c2 } = range();
     const sh = sheet();
+    if(!pasteSize(r2-r1+1,c2-c1+1,r1,c1))return;
     const sums: [number,number,string][] = [];
     if (r1 === r2 && c1 === c2) {
       let top = r1, left = c1;
@@ -1198,9 +1230,10 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         toast(root,'Autosuma wymaga pustych, niescalonych komórek na wyniki.'); return;
       }
     }
-    change(() => {
-      for (const [r,c,ref] of sums) setCell(sh,r,c,{...getCell(sh,r,c),f:'SUM('+ref+')'});
-    });
+    const writes=sums.map(([r,c,ref])=>({r,c,cell:{...getCell(sh,r,c),f:'SUM('+ref+')'}}));
+    const plan=planSparseWrites(wb,si,writes);
+    if(!plan.ok){toast(root,plan.error);return;}
+    change(()=>plan.writes.forEach(w=>setCell(sh,w.r,w.c,w.cell)));
   });
   const sortSel = (desc: boolean) => {
     let { r1, r2, c1, c2 } = range();
