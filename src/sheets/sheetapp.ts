@@ -1,3 +1,4 @@
+import { selectionStats, dataRowSet } from './selectionStats';
 import { planFill, planDragFill, planCellWrites, planSparseWrites, planSingleCellWrite } from './fill';
 import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
 import { pxToCell } from './xlsx-chart';
@@ -333,21 +334,15 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if (![...nf.options].some((o) => o.value === f)) nf.add(new Option(f, f));
     nf.value = f;
     // statystyki zaznaczenia
-    let n = 0, sum = 0, cnt = 0;
-    for (let r = r1; r <= Math.min(r2, r1 + 5000); r++) for (let c = c1; c <= c2; c++) {
-      if (!sheet().cells[key(r, c)]) continue;
-      const v = ev.value(si, r, c);
-      if (v !== null && v !== '') cnt++;
-      if (typeof v === 'number') { n++; sum += v; }
-    }
-    $('stats').textContent = n > 1 ? `Suma: ${formatValue(sum)} · Średnia: ${formatValue(sum / n)} · Liczba: ${cnt}` : cnt > 1 ? `Liczba: ${cnt}` : '';
+    const {n,sum,mean,count:cnt} = selectionStats(sheet(),ev,si,{r1,r2,c1,c2});
+    $('stats').textContent = n > 1 ? `Suma: ${Number.isFinite(sum) ? formatValue(sum) : 'poza zakresem'} · Średnia: ${formatValue(mean)} · Liczba: ${cnt}` : cnt > 1 ? `Liczba: ${cnt}` : '';
   }
 
   // ---------- wykresy (warstwa nad siatką)
   const imageLayer = $('images');
   const chartLayer = $('charts');
   let chartSig = '';
-  const chartData = (d: ChartDef) => readChartData((r, c) => (getCell(sheet(), r, c) ? ev.value(si, r, c) : null), d);
+  const chartData = (d: ChartDef) => readChartData((r, c) => ev.value(si, r, c), d);
   function renderCharts() {
     const list = sheet().charts ?? [];
     const datas = list.map(chartData);
@@ -1452,6 +1447,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   function pivotDialog() {
     const { r1, r2, c1, c2 } = range();
     if (r2 - r1 < 1 || c2 - c1 < 1) { toast(root, 'Zaznacz dane z nagłówkami (min. 2 wiersze i 2 kolumny), np. całą tabelę.'); return; }
+    if(!pasteSize(r2-r1+1,c2-c1+1,r1,c1))return;
     const heads: string[] = []; for (let c = c1; c <= c2; c++) heads.push(String(ev.value(si, r1, c) ?? `Kolumna ${colName(c)}`));
     const opts = (sel: number, none = false) => (none ? '<option value="-1">(brak)</option>' : '') + heads.map((h, i) => `<option value="${i}" ${i === sel ? 'selected' : ''}>${esc(h)}</option>`).join('');
     const m = modal(`<h3>Tabela przestawna — ${esc(rangeLabel({ r1, c1, r2, c2 }))}</h3>
@@ -1486,10 +1482,10 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
 
   // ---------- filtr wg wartości (ukrywanie wierszy)
   function filterByCell() {
-    const sh = sheet(); const rowHas = (r: number) => Object.keys(sh.cells).some((k) => { const [rr] = k.split(',').map(Number); return rr === r && (sh.cells[k].v !== undefined || sh.cells[k].f !== undefined); });
+    const sh = sheet(), occupied = dataRowSet(sh,ev,si);
     let top = sel.ar, bottom = sel.ar;
-    while (top > 0 && rowHas(top - 1)) top--;
-    while (rowHas(bottom + 1)) bottom++;
+    while (top > 0 && occupied.has(top - 1)) top--;
+    while (bottom + 1 < MAX_ROWS && occupied.has(bottom + 1)) bottom++;
     if (sel.ar === top) { toast(root, 'Zaznacz komórkę pod nagłówkiem (w wierszu z danymi), po której filtrować.'); return; }
     const txt = (r: number) => formatValue(ev.value(si, r, sel.ac), getCell(sh, r, sel.ac)?.s?.fmt);
     const want = txt(sel.ar);
