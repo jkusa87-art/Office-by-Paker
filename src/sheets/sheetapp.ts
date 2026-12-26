@@ -112,14 +112,16 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   };
   const sheet = (): Sheet => wb.sheets[si];
   const range = () => ({ r1: Math.min(sel.ar, sel.fr), r2: Math.max(sel.ar, sel.fr), c1: Math.min(sel.ac, sel.fc), c2: Math.max(sel.ac, sel.fc) });
-  const colW = (c: number) => (sheet().hiddenCols?.[c] ? 0 : sheet().colW[c] ?? DEF_COL_W);
+  let resizePreview:{owner:Sheet;axis:'row'|'col';index:number;size:number}|null=null;
+  const previewSize=(axis:'row'|'col',index:number)=>resizePreview?.owner===sheet()&&resizePreview.axis===axis&&resizePreview.index===index?resizePreview.size:undefined;
+  const colW = (c: number) => (sheet().hiddenCols?.[c] ? 0 : previewSize('col',c) ?? sheet().colW[c] ?? DEF_COL_W);
   const dims = () => { const u = usedRange(sheet()); return { rows: Math.min(Math.max(u.rows + 40, 100, sel.fr + 20), MAX_ROWS), cols: Math.min(Math.max(u.cols + 4, 26, sel.fc + 3), MAX_COLS) }; };
   const colX = (c: number) => { let x = ROWHEAD_W; for (let i = 0; i < c; i++) x += colW(i); return x; };
   // wysokości wierszy: domyślnie ROW_H; arkusze z własnymi wysokościami liczą sumy prefiksowe
   let offs: number[] | null = null, offsKey = '';
-  const rowHt = (r: number) => (sheet().hidden?.[r] ? 0 : sheet().rowH?.[r] ?? ROW_H);
+  const rowHt = (r: number) => (sheet().hidden?.[r] ? 0 : previewSize('row',r) ?? sheet().rowH?.[r] ?? ROW_H);
   const prefix = (): number[] | null => {
-    const rh = sheet().rowH, hid = sheet().hidden;
+    const rh = resizePreview?.owner===sheet()&&resizePreview.axis==='row'?{...sheet().rowH,[resizePreview.index]:resizePreview.size}:sheet().rowH, hid = sheet().hidden;
     if ((!rh || !Object.keys(rh).length) && (!hid || !Object.keys(hid).length)) {
       offs = null; offsKey = ''; return null;
     }
@@ -362,7 +364,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   let imgSig = '';
   function renderImages() {
     const list = sheet().images ?? [];
-    const sig = si + ':' + list.length + ':' + prefix()?.length + ':' + list.map((i) => `${i.r},${i.c},${i.dx},${i.dy},${i.w},${i.h},${i.src.length}`).join('|') + JSON.stringify([sheet().colW,sheet().hiddenCols]) + offsKey;
+    const sig = si + ':' + list.length + ':' + prefix()?.length + ':' + list.map((i) => `${i.r},${i.c},${i.dx},${i.dy},${i.w},${i.h},${i.src.length}`).join('|') + JSON.stringify([sheet().colW,sheet().hiddenCols,resizePreview?.owner===sheet()?[resizePreview.axis,resizePreview.index,resizePreview.size]:null]) + offsKey;
     if (sig === imgSig) return; imgSig = sig;
     imageLayer.innerHTML = list.map((im) => `<img class="sheet-img" src="${im.src}" draggable="false" style="left:${colX(im.c) + im.dx}px;top:${HEAD_H + rowY(im.r) + im.dy}px;width:${im.w}px;height:${im.h}px">`).join('');
     try { placeImgSel(); } catch { /* przed inicjalizacją */ }
@@ -588,12 +590,38 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     inp.click();
   }
   // ---------- zmiana wysokości wiersza, autodopasowanie kolumny, uchwyt wypełniania
-  function startRowResize(e: MouseEvent, r: number) {
-    e.preventDefault(); e.stopPropagation();
-    const y0 = e.clientY, h0 = rowHt(r) || ROW_H;
-    const mv = (m: MouseEvent) => { (sheet().rowH ??= {})[r] = Math.max(10, Math.round(h0 + m.clientY - y0)); offs = null; offsKey = ''; render(); };
-    const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); dirty = true; persistSoon(); };
-    document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+  function startRowResize(e: MouseEvent, r: number) { startAxisResize(e,r,'row'); }
+  function startAxisResize(e:MouseEvent,index:number,axis:'row'|'col'){
+    e.preventDefault();e.stopPropagation();
+    if(sheet().protect){toast(root,'Arkusz jest chroniony.');return;}
+    const owner=sheet(),row=axis==='row',minimum=row?10:30;
+    const start=row?e.clientY:e.clientX, original=row?(rowHt(index)||ROW_H):colW(index);
+    const active=()=>root.isConnected&&!leftWorkbook&&sheet()===owner;
+    const clearPreview=()=>{resizePreview=null;offs=null;offsKey='';};
+    const cleanup=()=>{
+      document.removeEventListener('mousemove',move);document.removeEventListener('mouseup',up);
+      window.removeEventListener('blur',cancel);window.removeEventListener('paker:leave',leave);
+      window.removeEventListener('keydown',escape,true);
+    };
+    const leave=()=>{cleanup();clearPreview();};
+    const cancel=()=>{leave();if(active())render();};
+    const escape=(event:KeyboardEvent)=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();cancel();}};
+    const move=(m:MouseEvent)=>{
+      if(!active()||owner.protect||m.buttons===0){cancel();return;}
+      const value=Math.max(minimum,Math.round(original+(row?m.clientY:m.clientX)-start));
+      if(!Number.isFinite(value))return;
+      resizePreview={owner,axis,index,size:value};offs=null;offsKey='';render();
+    };
+    const up=()=>{
+      const value=resizePreview?.size;
+      leave();
+      if(!active())return;
+      if(owner.protect||value===undefined||value===original){render();return;}
+      change(()=>{if(row)(owner.rowH??={})[index]=value;else owner.colW[index]=value;});
+    };
+    document.addEventListener('mousemove',move);document.addEventListener('mouseup',up);
+    window.addEventListener('blur',cancel);window.addEventListener('paker:leave',leave);
+    window.addEventListener('keydown',escape,true);
   }
   function autofitCol(c: number) {
     const cv = document.createElement('canvas').getContext('2d')!; let best = 40;
@@ -956,13 +984,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const td = (e.target as HTMLElement).closest<HTMLElement>('td.c');
     if (td) startEdit(Number(td.dataset.r), Number(td.dataset.c));
   });
-  function startResize(e: MouseEvent, c: number) {
-    e.preventDefault();
-    const x0 = e.clientX, w0 = colW(c);
-    const mv = (ev2: MouseEvent) => { sheet().colW[c] = Math.max(30, w0 + ev2.clientX - x0); render(); };
-    const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); dirty = true; persistSoon(); };
-    document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
-  }
+  function startResize(e: MouseEvent, c: number) { startAxisResize(e,c,'col'); }
   wrap.addEventListener('scroll', () => { if (dirty || draftOwners.has(wb)) persistSoon(); if (!editing) requestAnimationFrame(render); else placeEditor(); });
   const resizeGrid = () => { if (wrap.isConnected) render(); };
   const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(resizeGrid) : null;
