@@ -54,6 +54,9 @@ function kid(el: Element | null | undefined, name: string): Element | null {
   for (let c = el.firstElementChild; c; c = c.nextElementSibling) if (c.localName === name) return c;
   return null;
 }
+function wordKid(el: Element | null | undefined, name: string): Element | null {
+  return el ? kids(el, name).find(e=>e.namespaceURI===W) ?? null : null;
+}
 function wattr(el: Element | null | undefined, name: string, ns = W): string | null {
   if (!el) return null;
   return el.getAttributeNS(ns, name) ?? el.getAttribute((ns === W ? 'w:' : 'r:') + name);
@@ -359,33 +362,33 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   function parseRPr(rpr: Element | null): RunProps {
     const p: RunProps = {}; let posSz = false;
     if (!rpr) return p;
-    const b = onOff(kid(rpr, 'b')); if (b !== undefined) p.b = b;
-    const i = onOff(kid(rpr, 'i')); if (i !== undefined) p.i = i;
-    const st = onOff(kid(rpr, 'strike')) ?? onOff(kid(rpr, 'dstrike')); if (st !== undefined) p.s = st;
-    const va = wattr(kid(rpr, 'vertAlign'), 'val');
+    const b = onOff(wordKid(rpr, 'b')); if (b !== undefined) p.b = b;
+    const i = onOff(wordKid(rpr, 'i')); if (i !== undefined) p.i = i;
+    const st = onOff(wordKid(rpr, 'strike')) ?? onOff(wordKid(rpr, 'dstrike')); if (st !== undefined) p.s = st;
+    const va = wattr(wordKid(rpr, 'vertAlign'), 'val');
     if (va === 'superscript' || va === 'subscript' || va === 'baseline') {
       p.sup = va === 'superscript';
       p.sub = va === 'subscript';
     } else if (!va) {
-      const pos = Number(wattr(kid(rpr, 'position'), 'val') ?? NaN);
+      const pos = Number(wattr(wordKid(rpr, 'position'), 'val') ?? NaN);
       if (Number.isFinite(pos)) { p.sup = pos > 0; p.sub = pos < 0; posSz = pos !== 0; }
     }
-    const u = kid(rpr, 'u');
+    const u = wordKid(rpr, 'u');
     if (u) p.u = (wattr(u, 'val') ?? 'single') !== 'none';
-    const c = wattr(kid(rpr, 'color'), 'val');
+    const c = wattr(wordKid(rpr, 'color'), 'val');
     if (c === 'auto') p.color = undefined;
     else if (c && /^[0-9a-f]{6}$/i.test(c)) p.color = '#' + c.toLowerCase();
-    const sz = wattr(kid(rpr, 'sz'), 'val');
+    const sz = wattr(wordKid(rpr, 'sz'), 'val');
     if (sz && /^\d+$/.test(sz) && !posSz) p.size = `${parseInt(sz, 10) / 2}pt`;
-    const hl = wattr(kid(rpr, 'highlight'), 'val');
+    const hl = wattr(wordKid(rpr, 'highlight'), 'val');
     if (hl && HIGHLIGHTS[hl]) p.bg = HIGHLIGHTS[hl];
     else {
-      const fill = wattr(kid(rpr, 'shd'), 'fill');
-      if (fill === 'auto' || wattr(kid(rpr, 'shd'), 'val') === 'nil') p.bg = undefined;
+      const fill = wattr(wordKid(rpr, 'shd'), 'fill');
+      if (fill === 'auto' || wattr(wordKid(rpr, 'shd'), 'val') === 'nil') p.bg = undefined;
       else if (fill && /^[0-9a-f]{6}$/i.test(fill)) p.bg = '#' + fill.toLowerCase();
       else if (hl === 'none') p.bg = undefined;
     }
-    const f = kid(rpr, 'rFonts');
+    const f = wordKid(rpr, 'rFonts');
     const font = wattr(f, 'ascii') ?? wattr(f, 'hAnsi');
     if (font) p.font = font;
     return p;
@@ -514,8 +517,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   }
 
   async function runToHtml(r: Element, base: RunProps, headLevel: number, _link: string | null): Promise<string> {
-    const direct = parseRPr(kid(r, 'rPr'));
-    const rstyle = wattr(kid(kid(r, 'rPr'), 'rStyle'), 'val') ?? undefined;
+    const direct = parseRPr(wordKid(r, 'rPr'));
+    const rstyle = wattr(wordKid(wordKid(r, 'rPr'), 'rStyle'), 'val') ?? undefined;
     let props: RunProps = { ...base };
     for (const s of chain(rstyle).reverse()) props = { ...props, ...s.rpr };
     props = { ...props, ...direct };

@@ -700,8 +700,9 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
             const size = n / EMU * scale;
             return /^\d+$/.test(raw) && Number.isSafeInteger(n) && Number.isFinite(size) && size > 0 ? size : 0;
           };
-          const cols = kids(kid(tbl, 'tblGrid') ?? tbl, 'gridCol').map((c) => tableExtent(c, 'w', tf.sx));
-          const rowsT = kids(tbl, 'tr');
+          const tableKid = (el: Element, name: string) => kids(el,name).find(e=>e.namespaceURI===A) ?? null;
+          const cols = kids(tableKid(tbl,'tblGrid') ?? tbl, 'gridCol').filter(e=>e.namespaceURI===A).map((c) => tableExtent(c, 'w', tf.sx));
+          const rowsT = kids(tbl, 'tr').filter(e=>e.namespaceURI===A);
           const maxColumns = Math.min(4096, Math.floor(1000000 / Math.max(1, rowsT.length)));
           if (rowsT.length > 4096 || cols.length > maxColumns) throw new Error('Zbyt duża tabela na slajdzie.');
           let borderWidth: number | undefined, hiddenBorder = false;
@@ -713,10 +714,10 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
             heights.push(tableExtent(tr, 'h', tf.sy));
             hgt += heights[ri];
             const row: string[] = [];
-            const rowCells = kids(tr, 'tc');
+            const rowCells = kids(tr, 'tc').filter(e=>e.namespaceURI===A);
             if (rowCells.length > maxColumns) throw new Error('Zbyt duża tabela na slajdzie.');
             for (const tc of rowCells) {
-              const paras = parasOf(kid(tc, 'txBody'), 18, false, false);
+              const paras = parasOf(tableKid(tc, 'txBody'), 18, false, false);
               row.push(paras.map((p) => p.runs.map((r) => r.t).join('')).join('\n'));
               const r0 = paras[0]?.runs[0]; if (r0?.size && !fs0) fs0 = r0.size;
               const tcPr = kid(tc, 'tcPr');

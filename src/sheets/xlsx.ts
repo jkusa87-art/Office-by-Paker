@@ -131,7 +131,8 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     const theme = await read(themePath.startsWith('/') ? themePath.slice(1) : 'xl/' + themePath.replace(/^\.\//, ''));
     const rgb = colorReader(sd, theme ? parse(theme) : null);
     const numFmts = new Map<number, string>();
-    for (const n of Array.from(sd.getElementsByTagNameNS(S_NS, 'numFmt'))) numFmts.set(parseInt(n.getAttribute('numFmtId') ?? '0', 10), n.getAttribute('formatCode') ?? '');
+    const numberFormats = kids(sd.documentElement,'numFmts').find(e=>e.namespaceURI===S_NS);
+    for (const n of numberFormats ? kids(numberFormats,'numFmt').filter(e=>e.namespaceURI===S_NS) : []) numFmts.set(parseInt(n.getAttribute('numFmtId') ?? '0', 10), n.getAttribute('formatCode') ?? '');
     const fonts = kids(kid(sd.documentElement, 'fonts') ?? sd.documentElement, 'font').map((f) => ({
       b: !!kid(f, 'b') && !['0','false','off'].includes(kid(f,'b')!.getAttribute('val') ?? ''),
       i: !!kid(f, 'i') && !['0','false','off'].includes(kid(f,'i')!.getAttribute('val') ?? ''),
@@ -256,7 +257,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       for (const cell of kids(row,'c').filter(e => e.namespaceURI === S_NS)) {
         if (!cell.hasAttribute('r')) cell.setAttribute('r',addr(rr,nextCol));
         const loc = parseAddr(cell.getAttribute('r') ?? '');
-        if (!loc) continue;
+        if (!loc) throw new Error('Uszkodzony plik XLSX (niepoprawny adres komórki).');
         const cellKey = key(loc.r, loc.c);
         if (seenCells.has(cellKey)) throw new Error('Uszkodzony plik XLSX (powielona komórka).');
         seenCells.add(cellKey);
