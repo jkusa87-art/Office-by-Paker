@@ -450,7 +450,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
           return `<c r="${ref}"${sAttr}>${f}${v === null ? '' : `<v>${v}</v>`}</c>`;
         }
         const spilled=spill.get(key(r,c));
-        if(spill.has(key(r,c))&&isErr(spilled))return `<c r="${ref}"${sAttr} t="e"><v>${esc(spilled.code==='#ROZLANIE!'?'#SPILL!':spilled.code==='#ADR!'?'#REF!':spilled.code)}</v></c>`;
+        if(isErr(spilled))return `<c r="${ref}"${sAttr} t="e"><v>${esc(spilled.code==='#ROZLANIE!'?'#SPILL!':spilled.code==='#ADR!'?'#REF!':spilled.code)}</v></c>`;
         if(spill.has(key(r,c))&&spilled!==null&&spilled!==undefined)cell={...cell,v:spilled};
         if (cell.v === undefined) return `<c r="${ref}"${sAttr}/>`;
         if (typeof cell.v === 'number') return `<c r="${ref}"${sAttr}><v>${cell.v}</v></c>`;

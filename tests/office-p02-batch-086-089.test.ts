@@ -34,7 +34,8 @@ describe('Office P02 — Agile header validation',()=>{
     const parse=(over:Record<string,string>)=>agileCipher(n=>({...good,...over})[n]??'');
     expect(parse({}).bits).toBe(256);
     expect(parse({keyBits:'128'}).bits).toBe(128);
-    for(const bad of [{cipherChaining:'ChainingModeCFB'},{cipherAlgorithm:'RC2'},{blockSize:'8'},{keyBits:'512'},
-      {hashSize:'1'},{saltSize:'17'},{saltSize:'0'}]) expect(()=>parse(bad)).toThrow(Unsupported);
+    const invalid: Record<string,string>[] = [{cipherChaining:'ChainingModeCFB'},{cipherAlgorithm:'RC2'},{blockSize:'8'},{keyBits:'512'},
+      {hashSize:'1'},{saltSize:'17'},{saltSize:'0'}];
+    for(const bad of invalid) expect(()=>parse(bad)).toThrow(Unsupported);
   });
 });
