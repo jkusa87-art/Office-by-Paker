@@ -101,6 +101,21 @@ export function imageSize(b: Uint8Array): { w: number; h: number } | null {
     if (header < 40 || header > b.length - 14) return null;
     return positive(dv.getInt32(18,true),Math.abs(dv.getInt32(22,true)));
   }
+  if (signature([82,73,70,70]) && b.length >= 20 && [87,69,66,80].every((v,i)=>b[i+8]===v)) {
+    const end = dv.getUint32(4,true) + 8, size = dv.getUint32(16,true);
+    if (end > b.length || end < 20 || size + 20 + (size % 2) > end) return null;
+    const chunk = String.fromCharCode(...b.subarray(12,16));
+    const u24 = (p: number) => b[p] + b[p+1]*256 + b[p+2]*65536;
+    if (chunk === 'VP8X' && size === 10) return positive(1+u24(24),1+u24(27));
+    if (chunk === 'VP8L' && size >= 5 && b[20] === 0x2f) {
+      const bits = dv.getUint32(21,true);
+      if (bits >>> 29) return null;
+      return positive(1+(bits & 0x3fff),1+((bits >>> 14)&0x3fff));
+    }
+    if (chunk === 'VP8 ' && size >= 10 && !(b[20]&1) && b[23]===0x9d && b[24]===1 && b[25]===0x2a)
+      return positive(dv.getUint16(26,true)&0x3fff,dv.getUint16(28,true)&0x3fff);
+    return null;
+  }
   if (b.length > 4 && b[0] === 0xff && b[1] === 0xd8) {
     let i = 2;
     while (i < b.length) {
@@ -131,8 +146,18 @@ export function colorToHex(c: string | undefined | null): string | null {
   if (m) return m[1].toUpperCase();
   m = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(c);
   if (m) return (m[1] + m[1] + m[2] + m[2] + m[3] + m[3]).toUpperCase();
-  m = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i.exec(c);
-  if (m) return [m[1], m[2], m[3]].map((n) => Math.min(255, +n).toString(16).padStart(2, '0')).join('').toUpperCase();
+  m = /^rgba?\(([^()]*)\)$/i.exec(c);
+  if (m) {
+    const body = m[1].trim();
+    const parts = body.includes(',') ? body.split(',').map(s=>s.trim()) : body.split('/')[0].trim().split(/\s+/);
+    const alpha = body.includes(',') ? parts[3] : body.split('/')[1]?.trim();
+    if (body.includes(',') ? parts.length < 3 || parts.length > 4 : parts.length !== 3 || body.split('/').length > 2) return null;
+    const numeric = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)%?$/;
+    if (alpha !== undefined && (!numeric.test(alpha) || !Number.isFinite(parseFloat(alpha)))) return null;
+    const channels = parts.slice(0,3);
+    if (channels.some(s=>!numeric.test(s) || !Number.isFinite(parseFloat(s)))) return null;
+    return channels.map(s=>Math.round(Math.max(0,Math.min(255,parseFloat(s)*(s.endsWith('%')?255/100:1)))).toString(16).padStart(2,'0')).join('').toUpperCase();
+  }
   return null;
 }
 

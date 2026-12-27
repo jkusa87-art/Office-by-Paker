@@ -1,3 +1,4 @@
+import { parseOfficeXml } from '../io/office-xml';
 // Import i eksport ODP (OpenDocument Presentation, ISO/IEC 26300).
 import JSZip from 'jszip';
 import { tableShares, isLine, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
@@ -191,11 +192,14 @@ interface St { family: string; parent?: string; run: Partial<Run>; align?: strin
 
 export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
-  const parse = (s: string) => new DOMParser().parseFromString(s, 'application/xml');
+  const parse = parseOfficeXml;
   const cx = await zip.file('content.xml')?.async('string');
   if (!cx) throw new Error('To nie jest poprawny plik ODP (brak content.xml).');
   const sx = await zip.file('styles.xml')?.async('string');
   const content = parse(cx), stylesDoc = sx ? parse(sx) : null;
+  const body = kids(content.documentElement).find(el => el.namespaceURI === NS.office && el.localName === 'body');
+  const presentation = body && kids(body).find(el => el.namespaceURI === NS.office && el.localName === 'presentation');
+  if (!presentation) throw new Error('Uszkodzony plik ODP (brak prezentacji).');
   const docs = stylesDoc ? [stylesDoc, content] : [content];
 
   const fontNames = new Map<string,string>();
@@ -483,7 +487,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     for (const c of kids(mp)) if (!c.getAttributeNS(NS.presentation, 'class')) await handle(c, master.els);
     if (master.els.length || master.bg) deck.master = master;
   }
-  const pages = Array.from(content.getElementsByTagNameNS(NS.draw, 'page'));
+  const pages = kids(presentation).filter(el => el.namespaceURI === NS.draw && el.localName === 'page');
   for (const page of pages) {
     const slide: Slide = { els: [] };
     const ps = merged(A(page, NS.draw, 'style-name'), 'drawing-page');

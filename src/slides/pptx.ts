@@ -1,3 +1,4 @@
+import { parseOfficeXml, officeRelationships, internalPartPath } from '../io/office-xml';
 // Import i eksport PPTX (PresentationML) – własna implementacja na JSZip.
 import JSZip from 'jszip';
 import { tableShares, isLine, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
@@ -302,29 +303,37 @@ interface Xf { fh?: boolean; fv?: boolean; x: number; y: number; w: number; h: n
 export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
   const read = (p: string) => zip.file(p)?.async('string') ?? Promise.resolve(null);
-  const parse = (s: string) => new DOMParser().parseFromString(s, 'application/xml');
+  const parse = parseOfficeXml;
   const presXml = await read('ppt/presentation.xml');
   if (!presXml) throw new Error('To nie jest poprawny plik PPTX (brak ppt/presentation.xml).');
   const pres = parse(presXml);
+  if (pres.documentElement.namespaceURI !== P || pres.documentElement.localName !== 'presentation')
+    throw new Error('Uszkodzony plik PPTX (brak prezentacji).');
   const sz = pres.getElementsByTagNameNS(P, 'sldSz')[0];
-  const deck: Deck = { w: Math.round(parseInt(sz?.getAttribute('cx') ?? '12192000', 10) / EMU), h: Math.round(parseInt(sz?.getAttribute('cy') ?? '6858000', 10) / EMU), slides: [], media: {} };
+  const dimension = (name: string, fallback: number) => {
+    if (!sz) return fallback;
+    const raw = sz.getAttribute(name) ?? '';
+    const n = Number(raw), pt = Math.round(n / EMU);
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || pt <= 0 || n > 2147483647)
+      throw new Error('Niepoprawny rozmiar slajdu PPTX.');
+    return pt;
+  };
+  const deck: Deck = { w: dimension('cx', 960), h: dimension('cy', 540), slides: [], media: {} };
 
   const relsOf = async (part: string): Promise<Map<string, { target: string; type: string }>> => {
     const dir = part.slice(0, part.lastIndexOf('/'));
     const xml = await read(`${dir}/_rels/${part.slice(part.lastIndexOf('/') + 1)}.rels`);
     const m = new Map<string, { target: string; type: string }>();
-    if (xml) for (const r of Array.from(parse(xml).getElementsByTagName('Relationship'))) {
-      let t = r.getAttribute('Target') ?? '';
-      if (r.getAttribute('TargetMode') !== 'External') {
-        const parts = (t.startsWith('/') ? t.slice(1) : `${dir}/${t}`).split('/');
-        const out: string[] = [];
-        for (const p of parts) { if (p === '..') out.pop(); else if (p !== '.') out.push(p); }
-        t = out.join('/');
-        if (t.includes('%') && !zip.file(t)) {
-          try { t = decodeURIComponent(t); } catch { /* use original path */ }
-        }
+    if (xml) for (const r of officeRelationships(parse(xml))) {
+      // This resolver is used only for local slide/layout/theme/image/chart/notes parts.
+      if (r.getAttribute('TargetMode') === 'External') continue;
+      let t = internalPartPath(part, r.getAttribute('Target') ?? '');
+      if (!t) continue;
+      if (t.includes('%') && !zip.file(t)) {
+        try { t = t.split('/').map(decodeURIComponent).join('/'); } catch { /* use original path */ }
       }
-      m.set(r.getAttribute('Id') ?? '', { target: t, type: r.getAttribute('Type') ?? '' });
+      const id = r.getAttribute('Id');
+      if (id) m.set(id, { target: t, type: r.getAttribute('Type') ?? '' });
     }
     return m;
   };
@@ -395,10 +404,13 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
   let deckMasterPath: string | undefined;
   for (const sid of sldIds) {
     const rel = presRels.get(sid.getAttributeNS(R, 'id') ?? sid.getAttribute('r:id') ?? '');
-    if (!rel) continue;
+    if (!rel || !rel.type.endsWith('/slide')) throw new Error('Uszkodzony plik PPTX (brak relacji slajdu).');
     const sxml = await read(rel.target);
-    if (!sxml) continue;
+    if (!sxml) throw new Error('Uszkodzony plik PPTX (brak pliku slajdu).');
     const sdoc = parse(sxml);
+    if (sdoc.documentElement.namespaceURI !== P || sdoc.documentElement.localName !== 'sld' ||
+        !sdoc.getElementsByTagNameNS(P, 'spTree').length)
+      throw new Error('Uszkodzony plik PPTX (niepoprawny slajd).');
     const srels = await relsOf(rel.target);
     const layoutPath = [...srels.values()].find((r) => r.type.endsWith('/slideLayout'))?.target;
     const layoutDoc = layoutPath && (await read(layoutPath)) ? parse((await read(layoutPath))!) : null;

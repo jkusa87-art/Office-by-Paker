@@ -1,3 +1,4 @@
+import { parseOfficeXml } from './office-xml';
 import { packageImage } from './package-image';
 import { widthAttr } from './util';
 // Import ODT (OpenDocument Text) -> HTML dla edytora.
@@ -84,7 +85,7 @@ function odtPara(pp: Element | undefined): ParaFmt & Flow {
 
 export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html: string; page?: PageSetup }> {
   const zip = await JSZip.loadAsync(data);
-  const parse = (s: string) => new DOMParser().parseFromString(s, 'application/xml');
+  const parse = parseOfficeXml;
   const contentStr = await zip.file('content.xml')?.async('string');
   if (!contentStr) throw new Error('To nie jest poprawny plik ODT (brak content.xml).');
   const stylesStr = await zip.file('styles.xml')?.async('string');
