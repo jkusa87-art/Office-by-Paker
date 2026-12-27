@@ -202,14 +202,14 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
       if (isLine(el.type)) {
         const fl = `${el.fh ? ' flipH="1"' : ''}${el.fv ? ' flipV="1"' : ''}`;
         const xf2 = `<a:xfrm${fl}><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></a:xfrm>`;
-        shapes += `<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="${id}" name="${el.type === 'arrow' ? 'Strzałka' : 'Linia'} ${id}"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>` +
+        shapes += `<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="${id}" name="${el.type === 'arrow' ? 'Strzałka' : 'Linia'} ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>` +
           `<p:spPr>${xf2}<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="${emu(el.lineW ?? 3)}">${fillXml(el.line ?? '#333333')}${el.type === 'arrow' ? '<a:tailEnd type="triangle"/>' : ''}</a:ln></p:spPr></p:cxnSp>`;
         return;
       }
       const prst = el.type === 'triangle' ? 'triangle' : el.type === 'diamond' ? 'diamond' : el.type === 'rightArrow' ? 'rightArrow' : el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'roundRect' : 'rect';
       const ln = el.line ? `<a:ln w="${emu(el.lineW ?? 1)}">${fillXml(el.line)}</a:ln>` : '<a:ln><a:noFill/></a:ln>';
       const anchor = el.anchor === 'middle' ? 'ctr' : el.anchor === 'bottom' ? 'b' : 't';
-      shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${el.type === 'text' ? 'Pole tekstowe' : 'Kształt'} ${id}"/><p:cNvSpPr${el.type === 'text' ? ' txBox="1"' : ''}/><p:nvPr/></p:nvSpPr>` +
+      shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${el.type === 'text' ? 'Pole tekstowe' : 'Kształt'} ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvSpPr${el.type === 'text' ? ' txBox="1"' : ''}/><p:nvPr/></p:nvSpPr>` +
         `<p:spPr>${xfrm}<a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>${fillXml(el.fill)}${ln}</p:spPr>` +
         `<p:txBody><a:bodyPr wrap="square" lIns="91440" tIns="45720" rIns="91440" bIns="45720" rtlCol="0" anchor="${anchor}"><a:noAutofit/></a:bodyPr><a:lstStyle/>${parasXml(el.paras, num)}</p:txBody></p:sp>`;
     });
@@ -309,7 +309,9 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
   const pres = parse(presXml);
   if (pres.documentElement.namespaceURI !== P || pres.documentElement.localName !== 'presentation')
     throw new Error('Uszkodzony plik PPTX (brak prezentacji).');
-  const sz = pres.getElementsByTagNameNS(P, 'sldSz')[0];
+  const sizes = kids(pres.documentElement).filter(el => el.namespaceURI === P && el.localName === 'sldSz');
+  if (sizes.length > 1) throw new Error('Uszkodzony plik PPTX (powielony rozmiar slajdu).');
+  const sz = sizes[0];
   const dimension = (name: string, fallback: number) => {
     if (!sz) return fallback;
     const raw = sz.getAttribute(name) ?? '';
@@ -324,7 +326,11 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     const dir = part.slice(0, part.lastIndexOf('/'));
     const xml = await read(`${dir}/_rels/${part.slice(part.lastIndexOf('/') + 1)}.rels`);
     const m = new Map<string, { target: string; type: string }>();
+    const seenIds = new Set<string>();
     if (xml) for (const r of officeRelationships(parse(xml))) {
+      const id = r.getAttribute('Id');
+      if (!id || seenIds.has(id)) throw new Error('Uszkodzony plik PPTX (niejednoznaczny identyfikator relacji).');
+      seenIds.add(id);
       // This resolver is used only for local slide/layout/theme/image/chart/notes parts.
       if (r.getAttribute('TargetMode') === 'External') continue;
       let t = internalPartPath(part, r.getAttribute('Target') ?? '');
@@ -332,8 +338,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       if (t.includes('%') && !zip.file(t)) {
         try { t = t.split('/').map(decodeURIComponent).join('/'); } catch { /* use original path */ }
       }
-      const id = r.getAttribute('Id');
-      if (id) m.set(id, { target: t, type: r.getAttribute('Type') ?? '' });
+      m.set(id, { target: t, type: r.getAttribute('Type') ?? '' });
     }
     return m;
   };
@@ -395,21 +400,40 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     return id;
   };
 
-  const sldIds = Array.from(pres.getElementsByTagNameNS(P, 'sldId'));
+  const slideLists = kids(pres.documentElement).filter(el => el.namespaceURI === P && el.localName === 'sldIdLst');
+  if (slideLists.length > 1) throw new Error('Uszkodzony plik PPTX (powielona lista slajdów).');
+  const sldIds = slideLists.length ? kids(slideLists[0]).filter(el => el.namespaceURI === P && el.localName === 'sldId') : [];
+  const seenSlides = new Set<number>();
+  const seenSlideRels = new Set<string>();
+  for (const sid of sldIds) {
+    const raw = sid.getAttribute('id') ?? '';
+    const n = Number(raw);
+    const relId = sid.getAttributeNS(R, 'id') ?? sid.getAttribute('r:id') ?? '';
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n < 256 || n > 2147483647 ||
+        seenSlides.has(n) || !relId || seenSlideRels.has(relId))
+      throw new Error('Uszkodzony plik PPTX (niejednoznaczny identyfikator slajdu).');
+    seenSlides.add(n);
+    seenSlideRels.add(relId);
+  }
   const sectionOf = new Map<string, Section>();
   for (const sec of Array.from(pres.getElementsByTagNameNS(P14, 'section'))) {
     const section = { id: newId(), name: sec.getAttribute('name') ?? 'Sekcja' };
     for (const x of Array.from(sec.getElementsByTagNameNS(P14, 'sldId'))) sectionOf.set(x.getAttribute('id') ?? '', section);
   }
   let deckMasterPath: string | undefined;
+  const seenSlideParts = new Set<string>();
   for (const sid of sldIds) {
     const rel = presRels.get(sid.getAttributeNS(R, 'id') ?? sid.getAttribute('r:id') ?? '');
     if (!rel || !rel.type.endsWith('/slide')) throw new Error('Uszkodzony plik PPTX (brak relacji slajdu).');
+    if (seenSlideParts.has(rel.target)) throw new Error('Uszkodzony plik PPTX (powielony plik slajdu).');
+    seenSlideParts.add(rel.target);
     const sxml = await read(rel.target);
     if (!sxml) throw new Error('Uszkodzony plik PPTX (brak pliku slajdu).');
     const sdoc = parse(sxml);
-    if (sdoc.documentElement.namespaceURI !== P || sdoc.documentElement.localName !== 'sld' ||
-        !sdoc.getElementsByTagNameNS(P, 'spTree').length)
+    const slideRoot = sdoc.documentElement;
+    const commonSlides = kids(slideRoot).filter(el => el.namespaceURI === P && el.localName === 'cSld');
+    const shapeTrees = commonSlides.length === 1 ? kids(commonSlides[0]).filter(el => el.namespaceURI === P && el.localName === 'spTree') : [];
+    if (slideRoot.namespaceURI !== P || slideRoot.localName !== 'sld' || shapeTrees.length !== 1)
       throw new Error('Uszkodzony plik PPTX (niepoprawny slajd).');
     const srels = await relsOf(rel.target);
     const layoutPath = [...srels.values()].find((r) => r.type.endsWith('/slideLayout'))?.target;
@@ -437,11 +461,18 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       }
       return null;
     };
+    const coordinate = (el: Element, key: string, extent = false): number => {
+      const raw = el.getAttribute(key) ?? '';
+      const value = Number(raw);
+      if (!/^[+-]?\d+$/.test(raw) || !Number.isSafeInteger(value) || (extent && value < 0))
+        throw new Error('Niepoprawna geometria obiektu PPTX.');
+      return value / EMU;
+    };
     const xfOf = (xf: Element | null): Xf | null => {
       if (!xf) return null;
       const off = kid(xf, 'off'), ext = kid(xf, 'ext');
       if (!off || !ext) return null;
-      return { fh: /^(1|true)$/.test(xf.getAttribute('flipH') ?? ''), fv: /^(1|true)$/.test(xf.getAttribute('flipV') ?? ''), x: parseInt(off.getAttribute('x') ?? '0', 10) / EMU, y: parseInt(off.getAttribute('y') ?? '0', 10) / EMU, w: parseInt(ext.getAttribute('cx') ?? '0', 10) / EMU, h: parseInt(ext.getAttribute('cy') ?? '0', 10) / EMU };
+      return { fh: /^(1|true)$/.test(xf.getAttribute('flipH') ?? ''), fv: /^(1|true)$/.test(xf.getAttribute('flipV') ?? ''), x: coordinate(off,'x'), y: coordinate(off,'y'), w: coordinate(ext,'cx',true), h: coordinate(ext,'cy',true) };
     };
     const styleSize = (kind: 'title' | 'body' | 'other'): number | undefined => {
       const tag = kind === 'title' ? 'titleStyle' : kind === 'body' ? 'bodyStyle' : 'otherStyle';
@@ -539,8 +570,10 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     };
     const parasOf = (tx: Element | null, defSize: number | undefined, bulletDefault: boolean, bold: boolean, dAl: string | null = null, dfc?: string): Para[] => {
       const out: Para[] = [];
-      for (const p of kids(tx ?? document.createElement('x'), 'p')) {
-        const pPr = kid(p, 'pPr');
+      const drawingKid = (el: Element | null | undefined, name: string) =>
+        el ? kids(el, name).find(e => e.namespaceURI === A) ?? null : null;
+      for (const p of kids(tx ?? document.createElement('x'), 'p').filter(e => e.namespaceURI === A)) {
+        const pPr = drawingKid(p, 'pPr');
         const level = Number(pPr?.getAttribute('lvl') ?? 0) + 1;
         const list = kid(tx,'lstStyle');
         const inherited = kid(list, 'lvl' + level + 'pPr');
@@ -567,9 +600,10 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           runs.push(r);
         };
         for (const c of kids(p)) {
-          if (c.localName === 'fld' && c.getAttribute('type') === 'slidenum') addRun(kid(c, 'rPr'), NUM_FIELD);
-          else if (c.localName === 'r' || c.localName === 'fld') addRun(kid(c, 'rPr'), kid(c, 't')?.textContent ?? '');
-          else if (c.localName === 'br') addRun(kid(c, 'rPr'), '\n');
+          if (c.namespaceURI !== A) continue;
+          if (c.localName === 'fld' && c.getAttribute('type') === 'slidenum') addRun(drawingKid(c, 'rPr'), NUM_FIELD);
+          else if (c.localName === 'r' || c.localName === 'fld') addRun(drawingKid(c, 'rPr'), drawingKid(c, 't')?.textContent ?? '');
+          else if (c.localName === 'br') addRun(drawingKid(c, 'rPr'), '\n');
         }
         out.push({ runs, align: al === 'ctr' ? 'center' : al === 'r' ? 'right' : al === 'just' || al === 'justLow' || al === 'dist' ? 'justify' : undefined, bullet: bullet || undefined });
       }
@@ -581,15 +615,20 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     let curSpid = '';
     const walk = async (tree: Element, tf: Tf, els: El[], rels: Map<string, { target: string; type: string }>, master = false) => {
       for (const node of kids(tree)) {
+        if (node.namespaceURI !== P) continue;
         const name = node.localName;
         if (name === 'grpSp') {
           const first = els.length;
-          const gx = kid(kid(node, 'grpSpPr'), 'xfrm');
-          const off = kid(gx, 'off'), ext = kid(gx, 'ext'), co = kid(gx, 'chOff'), ce = kid(gx, 'chExt');
+          const groupPr = kids(node, 'grpSpPr').find(e => e.namespaceURI === P);
+          const drawingChild = (el: Element | null | undefined, name: string) =>
+            el ? kids(el, name).find(e => e.namespaceURI === A) ?? null : null;
+          const gx = drawingChild(groupPr, 'xfrm');
+          const off = drawingChild(gx, 'off'), ext = drawingChild(gx, 'ext'), co = drawingChild(gx, 'chOff'), ce = drawingChild(gx, 'chExt');
           if (off && ext && co && ce) {
-            const g = (e: Element, a: string) => parseInt(e.getAttribute(a) ?? '0', 10) / EMU;
-            const scale = (axis: string) => g(ce,axis) > 0 && g(ext,axis) > 0 ? g(ext,axis) / g(ce,axis) : 1;
-            const sx = scale('cx'), sy = scale('cy');
+            const g = (e: Element, a: string) => coordinate(e, a, a === 'cx' || a === 'cy');
+            const groupW = g(ext,'cx'), groupH = g(ext,'cy'), childW = g(ce,'cx'), childH = g(ce,'cy');
+            const sx = groupW > 0 && childW > 0 ? groupW / childW : 1;
+            const sy = groupH > 0 && childH > 0 ? groupH / childH : 1;
             await walk(node, { ox: tf.ox + (g(off, 'x') - g(co, 'x') * sx) * tf.sx, oy: tf.oy + (g(off, 'y') - g(co, 'y') * sy) * tf.sy, sx: tf.sx * sx, sy: tf.sy * sy }, els, rels, master);
             const flipX = /^(1|true)$/.test(gx?.getAttribute('flipH') ?? '');
             const flipY = /^(1|true)$/.test(gx?.getAttribute('flipV') ?? '');
@@ -613,7 +652,9 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           continue;
         }
         if (name === 'cxnSp') {
-          curSpid = kid(kid(node, 'nvCxnSpPr'), 'cNvPr')?.getAttribute('id') ?? '';
+          const cnv = kid(kid(node, 'nvCxnSpPr'), 'cNvPr');
+          curSpid = cnv?.getAttribute('id') ?? '';
+          const alt = attrOf(cnv,'descr')?.trim() || attrOf(cnv,'title') || '';
           const spc = kid(node, 'spPr'); const xc = xfOf(kid(spc, 'xfrm')); if (!xc) continue;
           const lnc = kid(spc, 'ln'); const marker = (end: string) => {
             const type = kid(lnc,end)?.getAttribute('type');
@@ -621,7 +662,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           };
           const reverse = marker('headEnd') && !marker('tailEnd');
           const arrow = reverse || marker('tailEnd');
-          els.push({ id: newId(), type: arrow ? 'arrow' : 'line', x: tf.ox + xc.x * tf.sx, y: tf.oy + xc.y * tf.sy, w: xc.w * tf.sx, h: xc.h * tf.sy, line: colorOf(lnc) ?? '#333333', lineW: lnc?.getAttribute('w') ? parseInt(lnc.getAttribute('w')!, 10) / EMU : 1, fh: (xc.fh !== reverse) || undefined, fv: (xc.fv !== reverse) || undefined });
+          els.push({ id: newId(), type: arrow ? 'arrow' : 'line', alt, x: tf.ox + xc.x * tf.sx, y: tf.oy + xc.y * tf.sy, w: xc.w * tf.sx, h: xc.h * tf.sy, line: colorOf(lnc) ?? '#333333', lineW: lnc?.getAttribute('w') ? parseInt(lnc.getAttribute('w')!, 10) / EMU : 1, fh: (xc.fh !== reverse) || undefined, fv: (xc.fv !== reverse) || undefined });
           continue;
         }
         if (name !== 'sp' && name !== 'pic' && name !== 'graphicFrame') continue;
@@ -653,8 +694,15 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
             if (ch) { els.push({ id: newId(), type: 'chart', ...pos, ch, alt }); continue; }
           }
           if (!tbl) { els.push({ id: newId(), type: 'rect', ...pos, fill: '#f1f1f1', line: '#bbbbbb', anchor: 'middle', paras: [{ runs: [{ t: '[Wykres lub obiekt – nieobsługiwany]', size: 14, color: '#777777' }], align: 'center' }] }); continue; }
-          const cols = kids(kid(tbl, 'tblGrid') ?? tbl, 'gridCol').map((c) => parseInt(c.getAttribute('w') ?? '0', 10) / EMU * tf.sx);
-          const rowsT = kids(tbl, 'tr');
+          const tableExtent = (el: Element, attr: string, scale: number) => {
+            const raw = el.getAttribute(attr) ?? '';
+            const n = Number(raw);
+            const size = n / EMU * scale;
+            return /^\d+$/.test(raw) && Number.isSafeInteger(n) && Number.isFinite(size) && size > 0 ? size : 0;
+          };
+          const tableKid = (el: Element, name: string) => kids(el,name).find(e=>e.namespaceURI===A) ?? null;
+          const cols = kids(tableKid(tbl,'tblGrid') ?? tbl, 'gridCol').filter(e=>e.namespaceURI===A).map((c) => tableExtent(c, 'w', tf.sx));
+          const rowsT = kids(tbl, 'tr').filter(e=>e.namespaceURI===A);
           const maxColumns = Math.min(4096, Math.floor(1000000 / Math.max(1, rowsT.length)));
           if (rowsT.length > 4096 || cols.length > maxColumns) throw new Error('Zbyt duża tabela na slajdzie.');
           let borderWidth: number | undefined, hiddenBorder = false;
@@ -663,13 +711,13 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const heights: number[] = [];
           let hgt = 0, firstFill: string | undefined, fs0 = 0, lineC: string | undefined;
           rowsT.forEach((tr, ri) => {
-            heights.push(parseInt(tr.getAttribute('h') ?? '0', 10) / EMU * tf.sy);
+            heights.push(tableExtent(tr, 'h', tf.sy));
             hgt += heights[ri];
             const row: string[] = [];
-            const rowCells = kids(tr, 'tc');
+            const rowCells = kids(tr, 'tc').filter(e=>e.namespaceURI===A);
             if (rowCells.length > maxColumns) throw new Error('Zbyt duża tabela na slajdzie.');
             for (const tc of rowCells) {
-              const paras = parasOf(kid(tc, 'txBody'), 18, false, false);
+              const paras = parasOf(tableKid(tc, 'txBody'), 18, false, false);
               row.push(paras.map((p) => p.runs.map((r) => r.t).join('')).join('\n'));
               const r0 = paras[0]?.runs[0]; if (r0?.size && !fs0) fs0 = r0.size;
               const tcPr = kid(tc, 'tcPr');
@@ -730,14 +778,14 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const lnEl = kid(spPr, 'ln');
         const line = kid(lnEl, 'noFill') ? undefined : colorOf(lnEl) ?? refColor('lnRef');
         const hasText = paras.some((p) => p.runs.some((r) => r.t.trim()));
-        if (type === 'text' && !hasText && !fillEl && !line) continue;
+        if (type === 'text' && !hasText && !fillEl && !line && !alt && (ph || !isTxBox)) continue;
         els.push({
-          id: newId(), type, ...pos, paras, fill: fillEl, line, lineW: lnEl?.getAttribute('w') ? parseInt(lnEl.getAttribute('w')!, 10) / EMU : 1,
+          id: newId(), type, ...pos, paras, alt, fill: fillEl, line, lineW: lnEl?.getAttribute('w') ? parseInt(lnEl.getAttribute('w')!, 10) / EMU : 1,
           anchor: anc === 'ctr' ? 'middle' : anc === 'b' ? 'bottom' : anc === 't' ? 'top' : kind === 'title' ? 'middle' : type === 'text' ? 'top' : 'middle',
         });
       }
     };
-    const tree = sdoc.getElementsByTagNameNS(P, 'spTree')[0];
+    const tree = shapeTrees[0];
     const spOf = new Map<string, El>();
     const push0 = slide.els.push.bind(slide.els);
     slide.els.push = (...x: El[]) => { for (const e of x) if (curSpid && !spOf.has(curSpid)) spOf.set(curSpid, e); return push0(...x); };

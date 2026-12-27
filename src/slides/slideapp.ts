@@ -10,7 +10,7 @@ import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
-import { tl, makeTable, tableEdit, tableShares, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide } from './model';
+import { tl, makeTable, tableEdit, tableShares, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate } from './model';
 import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -471,8 +471,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         showCtxMenu(e.clientX, e.clientY, [
           ['Duplikuj slajd', () => $('sl-dup').click()], ['Usuń slajd', () => $('sl-del').click()], '-',
           ['Przesuń w górę', () => $('sl-up').click()], ['Przesuń w dół', () => $('sl-down').click()], '-',
-          ['Nowy slajd: tytuł i punkty', () => act(() => { deck.slides.splice(i + 1, 0, contentSlide()); cur = i + 1; sel = null; })],
-          ['Nowy slajd: pusty', () => act(() => { deck.slides.splice(i + 1, 0, blankSlide()); cur = i + 1; sel = null; })], '-',
+          ['Nowy slajd: tytuł i punkty', newSlide('content')],
+          ['Nowy slajd: pusty', newSlide('blank')], '-',
           [deck.slides[i].hideMaster ? 'Pokaż wzorzec na tym slajdzie' : 'Ukryj wzorzec na tym slajdzie', () => act(() => { const s = slide(); if (s.hideMaster) delete s.hideMaster; else s.hideMaster = true; })],
           ['Rozpocznij pokaz od tego slajdu', () => $('play').click()],
         ]);
@@ -646,7 +646,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   $<HTMLSelectElement>('layout').addEventListener('change', (ev) => {
     const s = ev.target as HTMLSelectElement; const v = s.value; s.value = '';
     if (!v || masterMode) return;
-    act(() => { const ns = v === 'title' ? titleSlide() : v === 'blank' ? blankSlide() : v === 'two' ? twoColSlide() : v === 'picture' ? pictureSlide() : v === 'section' ? sectionSlide() : contentSlide(); const bg = slideBg(deck, deck.slides[cur]); const th = THEMES.find((t) => t.bg === bg && (bg !== '#ffffff' || !!deck.slides[cur].bg)); ns.section = deck.slides[cur].section; deck.slides.splice(cur + 1, 0, ns); if (th) applyTheme({ ...deck, slides: [ns] }, th); cur++; sel = null; });
+    act(() => { const ns = v === 'title' ? titleSlide() : v === 'blank' ? blankSlide() : v === 'two' ? twoColSlide() : v === 'picture' ? pictureSlide() : v === 'section' ? sectionSlide() : contentSlide(); const bg = slideBg(deck, deck.slides[cur]); const th = THEMES.find((t) => t.bg === bg && (bg !== '#ffffff' || !!deck.slides[cur].bg)); ns.section = deck.slides[cur].section; deck.slides.splice(cur + 1, 0, ns); if (th) applyTheme({ ...deck, slides: [ns], master: undefined }, th); fitSlideTemplate(ns, deck.w, deck.h); cur++; sel = null; });
   });
   $<HTMLSelectElement>('theme').addEventListener('change', (ev) => {
     const s = ev.target as HTMLSelectElement; const t = THEMES.find((x) => x.id === s.value); s.value = '';
@@ -1424,6 +1424,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (only) { deck.slides.splice(0, 1, ...list); cur = 0; } else { deck.slides.splice(cur + 1, 0, ...list); cur += 1; }
       sel = null;
       const th = THEMES.find((t) => t.id === d.themeId); if (th) applyTheme(deck, th);
+      for (const ns of list) fitSlideTemplate(ns, deck.w, deck.h);
     });
     toast(root, 'Prezentacja gotowa. Popraw teksty ręcznie lub poproś asystenta o zmiany.');
   }
@@ -1455,7 +1456,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (/^(pokaz od biezacego slajdu|pokaz od tego slajdu)$/.test(n)) { play(cur); return true; }
       if (/^(pierwszy slajd)$/.test(n)) { cur = 0; sel = null; render(); return true; }
       if (/^(ostatni slajd)$/.test(n)) { cur = deck.slides.length - 1; sel = null; render(); return true; }
-      if (/^(nowy slajd|dodaj slajd)$/.test(n)) { act(() => { const ns = contentSlide(); ns.section = deck.slides[cur].section; deck.slides.splice(cur + 1, 0, ns); cur++; sel = null; }); return true; }
+      if (/^(nowy slajd|dodaj slajd)$/.test(n)) { newSlide('content')(); return true; }
       if (/^(duplikuj slajd|kopiuj slajd)$/.test(n)) { $('sl-dup').click(); return true; }
       if (/^(usun slajd|skasuj slajd)$/.test(n)) { if (deck.slides.length > 1) act(() => { deck.slides.splice(cur, 1); cur = Math.min(cur, deck.slides.length - 1); sel = null; }); return true; }
       if (/^(pokaz|uruchom pokaz|rozpocznij pokaz|odtworz)$/.test(n)) { play(0); return true; }
@@ -1492,6 +1493,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
           sl.els[0].paras = [{ runs: [{ t: s.title, size: 40, b: true }] }];
           sl.els[1].paras = (s.bullets.length ? s.bullets : ['']).map((b) => ({ runs: [{ t: b, size: 26 }], bullet: true }));
           sl.section = deck.slides[cur].section;
+          fitSlideTemplate(sl, deck.w, deck.h);
           deck.slides.splice(cur + 1 + i, 0, sl);
         });
         cur += 1; sel = null;

@@ -90,6 +90,13 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   if (!contentStr) throw new Error('To nie jest poprawny plik ODT (brak content.xml).');
   const stylesStr = await zip.file('styles.xml')?.async('string');
   const content = parse(contentStr);
+  const officeNS = 'urn:oasis:names:tc:opendocument:xmlns:office:1.0';
+  const root = content.documentElement;
+  const bodies = kids(root).filter(el => is(el, officeNS, 'body'));
+  const texts = bodies.length === 1 ? kids(bodies[0]).filter(el => is(el, officeNS, 'text')) : [];
+  if (root.namespaceURI !== officeNS || !['document-content','document'].includes(root.localName) || texts.length !== 1)
+    throw new Error('Uszkodzony plik ODT (brak prawidłowej treści dokumentu).');
+  const body = texts[0];
 
   const styles = new Map<string, StyleDef>();
   const textStyles = new Map<string, StyleDef>();
@@ -366,8 +373,9 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           case 'change-end': { const c = chg(el.getAttributeNS(NS_TEXT, 'change-id')); if (c && c.kind === 'insertion' && openChg > 0) { out += '</span>'; openChg--; } break; }
           case 'change': { const id = el.getAttributeNS(NS_TEXT, 'change-id'); const c = chg(id); if (c && c.kind === 'deletion' && c.text) out += `<span data-del ${chgAttr(id!, c)}>${c.text.split('\n').map(line => runHtml(line.replace(/ {2,}|^ | $/g, spaces => '\u00a0'.repeat(spaces.length)), base)).join('<br>')}</span>`; break; }
           case 'note': {
-            const body = Array.from(el.children).find((c) => c.localName === 'note-body');
-            const txt = body ? noteText(body) : '';
+            const bodies = kids(el).filter(c => is(c, NS_TEXT, 'note-body'));
+            if (bodies.length > 1) throw new Error('Niejednoznaczna treść przypisu ODT.');
+            const txt = bodies[0] ? noteText(bodies[0]) : '';
             if (el.getAttributeNS(NS_TEXT, 'note-class') === 'endnote') out += `<sup data-footnote="${esc(txt)}" data-kind="end"></sup>`; else out += `<sup data-footnote="${esc(txt)}"></sup>`;
             break;
           }
@@ -510,9 +518,12 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   async function table(tbl: Element): Promise<string> {
     const grid: number[] = [], defaults: string[] = [];
     const count = (el: Element, attr: string, limit: number) => {
-      const n = Number(el.getAttributeNS(NS_TABLE, attr) ?? 1);
+      const raw = el.getAttributeNS(NS_TABLE, attr) ?? '1';
+      const n = Number(raw);
+      if (!/^\+?\d+$/.test(raw.trim()) || !Number.isSafeInteger(n) || n < 1)
+        throw new Error('Niepoprawny rozmiar tabeli ODT.');
       if (limit < 1 || n > limit) throw new Error('Zbyt duża tabela ODT. Podziel ją na mniejsze części.');
-      return Number.isInteger(n) && n > 0 ? n : 1;
+      return n;
     };
     function columns(parent: Element) {
       for (const column of kids(parent)) {
@@ -540,11 +551,18 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           let rowH = '<tr>';
           let col = 0;
           for (const cell of kids(c)) {
-            if (is(cell, NS_TABLE, 'covered-table-cell')) col += Number(cell.getAttributeNS(NS_TABLE, 'number-columns-repeated')) || 1;
+            if (is(cell, NS_TABLE, 'covered-table-cell')) {
+              // Covered positions also consume logical columns, even when they emit no HTML.
+              const raw = cell.getAttributeNS(NS_TABLE, 'number-columns-repeated') ?? '1';
+              const covered = Number(raw);
+              if (!/^\d+$/.test(raw) || !Number.isSafeInteger(covered) || covered < 1 || covered > 16384 - col)
+                throw new Error('Niepoprawny rozmiar tabeli ODT.');
+              col += covered;
+            }
             if (!is(cell, NS_TABLE, 'table-cell')) continue;
             const cs = count(cell, 'number-columns-spanned', 16384);
             const rs = count(cell, 'number-rows-spanned', 100000);
-            const rep = count(cell, 'number-columns-repeated', Math.min(16384, Math.floor(remaining / reps)));
+            const rep = count(cell, 'number-columns-repeated', Math.min(16384 - col, Math.floor(remaining / reps)));
             remaining -= reps * rep;
             let inner = await blocks(cell);
             if (!inner) {
@@ -575,8 +593,6 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     return `<table><tbody>${rowsHtml}</tbody></table>`;
   }
 
-  const body = content.getElementsByTagNameNS('urn:oasis:names:tc:opendocument:xmlns:office:1.0', 'text')[0];
-  if (!body) throw new Error('Uszkodzony plik ODT (brak treści dokumentu).');
   const html = await blocks(body);
   let page: PageSetup | undefined;
   try {

@@ -7,13 +7,21 @@ import { Cell, Merge, Sheet, Style, Workbook, addr, colIndex, colName, key, newS
 import type { Sparkline } from './rules';
 import { ARRAY_FN, Err, Evaluator, isErr, shiftFormula, xlLet } from './formula';
 import { esc } from '../io/util';
+import { parseOfficeXml, officeRelationships, internalPartPath } from '../io/office-xml';
 import { dateToSerial, parseFmt } from './format';
 
 const decodeString = (s:string) => s.replace(/_x([\da-f]{4})_/gi, (_,hex) => String.fromCharCode(parseInt(hex,16)));
 const encodeString = (s:string) => esc(s.replace(/_(?=x[\da-f]{4}_)|[\x00-\x08\x0b-\x0d\x0e-\x1f]/gi,
   ch => '_x' + ch.charCodeAt(0).toString(16).padStart(4,'0') + '_'));
-const richText = (node:Element) => Array.from(node.getElementsByTagNameNS(S_NS,'t'))
-  .filter(t=>t.parentElement?.localName !== 'rPh').map(t=>decodeString(t.textContent ?? '')).join('');
+const richText = (node:Element) => {
+  const direct = (el: Element, name: string) => kids(el, name).find(e => e.namespaceURI === S_NS);
+  const holder = node.localName === 'c' ? direct(node,'is') : node.localName === 'comment' ? direct(node,'text') : node;
+  if (!holder) return '';
+  return kids(holder).filter(e=>e.namespaceURI===S_NS).map(e=>{
+    const t=e.localName==='t' ? e : e.localName==='r' ? direct(e,'t') : undefined;
+    return t ? decodeString(t.textContent ?? '') : '';
+  }).join('');
+};
 import { readRules, writeRules } from './rules';
 
 const S_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
@@ -80,17 +88,36 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   const parse = (s: string) => new DOMParser().parseFromString(s, 'application/xml');
   const wbXml = await read('xl/workbook.xml');
   if (!wbXml) throw new Error('To nie jest poprawny plik XLSX (brak xl/workbook.xml).');
-  const wbDoc = parse(wbXml);
-  const macDates = ['1','true'].includes(wbDoc.getElementsByTagNameNS(S_NS,'workbookPr')[0]?.getAttribute('date1904') ?? '');
+  const wbDoc = parseOfficeXml(wbXml);
+  const root = wbDoc.documentElement;
+  const sheetLists = kids(root, 'sheets').filter(e => e.namespaceURI === S_NS);
+  if (root.namespaceURI !== S_NS || root.localName !== 'workbook' || sheetLists.length !== 1)
+    throw new Error('Uszkodzony plik XLSX (niepoprawna lista arkuszy).');
+  const sheetEntries = kids(sheetLists[0], 'sheet').filter(e => e.namespaceURI === S_NS);
+  const wbProperties = kids(root, 'workbookPr').filter(e => e.namespaceURI === S_NS);
+  if (wbProperties.length > 1) throw new Error('Uszkodzony plik XLSX (powielone właściwości skoroszytu).');
+  const macDates = ['1','true'].includes(wbProperties[0]?.getAttribute('date1904') ?? '');
   const rels = new Map<string, string>();
   const relXml = await read('xl/_rels/workbook.xml.rels');
-  if (relXml) for (const r of Array.from(parse(relXml).getElementsByTagName('Relationship'))) rels.set(r.getAttribute('Id') ?? '', r.getAttribute('Target') ?? '');
+  if (relXml) {
+    const ids = new Set<string>();
+    for (const r of officeRelationships(parseOfficeXml(relXml))) {
+      const id = r.getAttribute('Id') ?? '';
+      if (!id || ids.has(id)) throw new Error('Uszkodzony plik XLSX (niejednoznaczna relacja skoroszytu).');
+      ids.add(id);
+      if (r.getAttribute('TargetMode') === 'External') continue;
+      rels.set(id, r.getAttribute('Target') ?? '');
+    }
+  }
 
   // wspólne napisy
   const shared: string[] = [];
   const ssXml = await read('xl/sharedStrings.xml');
   if (ssXml) {
-    for (const si of Array.from(parse(ssXml).getElementsByTagNameNS(S_NS, 'si'))) {
+    const ssRoot = parseOfficeXml(ssXml).documentElement;
+    if (ssRoot.namespaceURI !== S_NS || ssRoot.localName !== 'sst')
+      throw new Error('Uszkodzony plik XLSX (niepoprawna tabela tekstów).');
+    for (const si of kids(ssRoot, 'si').filter(e => e.namespaceURI === S_NS)) {
       shared.push(richText(si));
     }
   }
@@ -104,7 +131,8 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     const theme = await read(themePath.startsWith('/') ? themePath.slice(1) : 'xl/' + themePath.replace(/^\.\//, ''));
     const rgb = colorReader(sd, theme ? parse(theme) : null);
     const numFmts = new Map<number, string>();
-    for (const n of Array.from(sd.getElementsByTagNameNS(S_NS, 'numFmt'))) numFmts.set(parseInt(n.getAttribute('numFmtId') ?? '0', 10), n.getAttribute('formatCode') ?? '');
+    const numberFormats = kids(sd.documentElement,'numFmts').find(e=>e.namespaceURI===S_NS);
+    for (const n of numberFormats ? kids(numberFormats,'numFmt').filter(e=>e.namespaceURI===S_NS) : []) numFmts.set(parseInt(n.getAttribute('numFmtId') ?? '0', 10), n.getAttribute('formatCode') ?? '');
     const fonts = kids(kid(sd.documentElement, 'fonts') ?? sd.documentElement, 'font').map((f) => ({
       b: !!kid(f, 'b') && !['0','false','off'].includes(kid(f,'b')!.getAttribute('val') ?? ''),
       i: !!kid(f, 'i') && !['0','false','off'].includes(kid(f,'i')!.getAttribute('val') ?? ''),
@@ -161,27 +189,34 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     return s && Object.keys(s).length ? { ...s } : undefined;
   };
 
+  const nameLists = kids(root, 'definedNames').filter(e => e.namespaceURI === S_NS);
+  if (nameLists.length > 1) throw new Error('Uszkodzony plik XLSX (powielona lista nazw).');
+  const names = nameLists.length ? kids(nameLists[0], 'definedName').filter(e => e.namespaceURI === S_NS) : [];
   const wb: Workbook = { sheets: [] };
   // wykresy nowego typu (cx) odwołują się do ukrytych nazw _xlchart.* ze skoroszytu
-  const chartNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: d.textContent ?? '' })).filter((d) => d.name.startsWith('_xlchart.'));
+  const chartNames = names.map((d) => ({ name: d.getAttribute('name') ?? '', ref: d.textContent ?? '' })).filter((d) => d.name.startsWith('_xlchart.'));
   if (chartNames.length) wb.chartNames = chartNames;
-  const userNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).filter((d) => !['1','true'].includes(d.getAttribute('hidden') ?? '') && !d.hasAttribute('localSheetId')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: (d.textContent ?? '').trim() })).filter((d) => d.name && !d.name.startsWith('_') && (d.ref==='#REF!' || /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_ .]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(d.ref)));
+  const userNames = names.filter((d) => !['1','true'].includes(d.getAttribute('hidden') ?? '') && !d.hasAttribute('localSheetId')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: (d.textContent ?? '').trim() })).filter((d) => d.name && !d.name.startsWith('_') && (d.ref==='#REF!' || /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_ .]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(d.ref)));
   const areas = new Map<number,string>();
-  for (const d of Array.from(wbDoc.getElementsByTagNameNS(S_NS,'definedName'))) {
+  for (const d of names) {
     if (d.getAttribute('name')?.toLowerCase() !== '_xlnm.print_area' || !d.hasAttribute('localSheetId')) continue;
     const id = d.getAttribute('localSheetId')!;
     if (/^\d+$/.test(id)) areas.set(Number(id),d.textContent ?? '');
   }
   if (userNames.length) wb.names = userNames;
-  for (const sEl of Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'sheet'))) {
+  const seenSheetParts = new Set<string>();
+  for (const sEl of sheetEntries) {
     const name = sEl.getAttribute('name') ?? `Arkusz${wb.sheets.length + 1}`;
     const rid = sEl.getAttributeNS(R_NS, 'id') ?? sEl.getAttribute('r:id') ?? '';
-    let target = rels.get(rid) ?? '';
-    target = target.startsWith('/') ? target.slice(1) : 'xl/' + target;
+    let target = internalPartPath('xl/workbook.xml', rels.get(rid) ?? '');
+    if (!rid || !target) throw new Error('Uszkodzony plik XLSX (brak pliku arkusza).');
     if (!zip.file(target)) {
       try { target = decodeURIComponent(target); } catch { /* retain original path */ }
     }
     const xml = await read(target);
+    if (!xml) throw new Error('Uszkodzony plik XLSX (brak pliku arkusza).');
+    if (seenSheetParts.has(target)) throw new Error('Uszkodzony plik XLSX (powielony plik arkusza).');
+    seenSheetParts.add(target);
     const sh = newSheet(name);
     const state = sEl.getAttribute('state');
     if (state === 'hidden' || state === 'veryHidden') sh.visibility = state;
@@ -189,10 +224,18 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     if (ranges !== undefined) sh.printAreas = readAreas(ranges,name);
     sh.origName = name;
     wb.sheets.push(sh);
-    if (!xml) continue;
-    const doc = parse(xml);
+    const doc = parseOfficeXml(xml);
+    const sheetRoot = doc.documentElement;
+    // Chartsheets were previously represented as empty sheets; do not silently
+    // accept a wrong root or an ambiguous/missing data section in a worksheet.
+    if (sheetRoot.namespaceURI !== S_NS || !['worksheet','chartsheet'].includes(sheetRoot.localName))
+      throw new Error('Uszkodzony plik XLSX (niepoprawny arkusz).');
+    const dataSections = kids(sheetRoot, 'sheetData').filter(e => e.namespaceURI === S_NS);
+    if (sheetRoot.localName === 'worksheet' && dataSections.length !== 1)
+      throw new Error('Uszkodzony plik XLSX (niepoprawne dane arkusza).');
     const columnStyles = new Map<number,string>();
-    for (const col of Array.from(doc.getElementsByTagNameNS(S_NS, 'col'))) {
+    const colGroups = kids(sheetRoot,'cols').filter(e=>e.namespaceURI===S_NS);
+    for (const col of colGroups.flatMap(g=>kids(g,'col').filter(e=>e.namespaceURI===S_NS))) {
       const w = parseFloat(col.getAttribute('width') ?? '');
       const min = Math.max(1,Number(col.getAttribute('min') ?? 1)), max = Math.min(Number(col.getAttribute('max') ?? 1), 16384);
       const style = col.getAttribute('style');
@@ -203,15 +246,21 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     }
     let nextRow = 0;
     const sheetCells: Element[] = [];
-    for (const row of Array.from(doc.getElementsByTagNameNS(S_NS, 'row'))) {
-      const rr = row.hasAttribute('r') ? Number(row.getAttribute('r'))-1 : nextRow;
-      if (!Number.isInteger(rr) || rr < 0 || rr >= 1048576) continue;
+    const seenCells = new Set<string>();
+    for (const row of (dataSections.length === 1 ? kids(dataSections[0], 'row').filter(e => e.namespaceURI === S_NS) : [])) {
+      const rawRow = row.getAttribute('r');
+      const rr = rawRow === null ? nextRow : Number(rawRow)-1;
+      if ((rawRow !== null && !/^\d+$/.test(rawRow)) || !Number.isSafeInteger(rr) || rr < 0 || rr >= 1048576)
+        throw new Error('Uszkodzony plik XLSX (niepoprawny numer wiersza).');
       nextRow = rr+1;
       let nextCol = 0;
-      for (const cell of kids(row,'c')) {
+      for (const cell of kids(row,'c').filter(e => e.namespaceURI === S_NS)) {
         if (!cell.hasAttribute('r')) cell.setAttribute('r',addr(rr,nextCol));
         const loc = parseAddr(cell.getAttribute('r') ?? '');
-        if (!loc) continue;
+        if (!loc) throw new Error('Uszkodzony plik XLSX (niepoprawny adres komórki).');
+        const cellKey = key(loc.r, loc.c);
+        if (seenCells.has(cellKey)) throw new Error('Uszkodzony plik XLSX (powielona komórka).');
+        seenCells.add(cellKey);
         nextCol = loc.c+1;
         const style = row.getAttribute('s') ?? columnStyles.get(loc.c);
         if (!cell.hasAttribute('s') && style) cell.setAttribute('s',style);
@@ -222,16 +271,22 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       if (row.getAttribute('hidden') === '1' || row.getAttribute('hidden') === 'true') (sh.hidden ??= {})[rr] = true;
     }
     try { readSparks(doc, sh); } catch { /* opcjonalne */ }
-    const sp = doc.getElementsByTagNameNS(S_NS, 'sheetProtection')[0];
+    const protections = kids(sheetRoot, 'sheetProtection').filter(e => e.namespaceURI === S_NS);
+    if (protections.length > 1) throw new Error('Uszkodzony plik XLSX (powielona ochrona arkusza).');
+    const sp = protections[0];
     if (sp && ['1', 'true'].includes(sp.getAttribute('sheet') ?? '')) sh.protect = true;
-    const pane = doc.getElementsByTagNameNS(S_NS, 'pane')[0];
+    const views = kids(sheetRoot,'sheetViews').find(e=>e.namespaceURI===S_NS);
+    const primaryView = views && kids(views,'sheetView').find(e=>e.namespaceURI===S_NS);
+    const pane = primaryView && kids(primaryView,'pane').find(e=>e.namespaceURI===S_NS);
     if (pane && pane.getAttribute('state')?.startsWith('frozen')) {
       const fr = parseInt(pane.getAttribute('ySplit') ?? '0', 10) || 0, fc = parseInt(pane.getAttribute('xSplit') ?? '0', 10) || 0;
       if (fr || fc) sh.freeze = { rows: fr, cols: fc };
     }
     try { readRules(doc, stXml ? parse(stXml) : null, sh); } catch { /* reguły opcjonalne */ }
     try { await readSheetCharts(zip, target, doc, sh); } catch { /* uszkodzony wykres nie blokuje otwarcia */ }
-    for (const m of Array.from(doc.getElementsByTagNameNS(S_NS, 'mergeCell'))) {
+    const mergeLists = kids(sheetRoot, 'mergeCells').filter(e => e.namespaceURI === S_NS);
+    if (mergeLists.length > 1) throw new Error('Uszkodzony plik XLSX (powielona lista scaleń).');
+    for (const m of mergeLists.length ? kids(mergeLists[0], 'mergeCell').filter(e => e.namespaceURI === S_NS) : []) {
       const [a, b] = (m.getAttribute('ref') ?? '').split(':').map((x) => parseAddr(x));
       if (a && b) sh.merges.push({ r1: a.r, c1: a.c, r2: b.r, c2: b.c });
     }
@@ -252,23 +307,38 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
         }
       }
     } catch { /* notatki opcjonalne */ }
+    const cellPart = (el: Element, name: string) => {
+      const parts = kids(el, name).filter(n => n.namespaceURI === S_NS);
+      if (parts.length > 1) throw new Error('Uszkodzony plik XLSX (niejednoznaczna zawartość komórki).');
+      return parts[0] ?? null;
+    };
     for (const cell of sheetCells) {
-      const f = kid(cell,'f');
+      const f = cellPart(cell,'f');
       if (f?.getAttribute('t') !== 'shared' || !f.textContent) continue;
       const loc = parseAddr(cell.getAttribute('r')!);
-      if (loc) sharedF.set(f.getAttribute('si') ?? '', {f:f.textContent,...loc});
+      const si = f.getAttribute('si') ?? '';
+      if (!/^\d+$/.test(si) || !loc || sharedF.has(si))
+        throw new Error('Uszkodzony plik XLSX (niejednoznaczna formuła współdzielona).');
+      sharedF.set(si, {f:f.textContent,...loc});
     }
     for (const cEl of sheetCells) {
       const a = parseAddr(cEl.getAttribute('r') ?? '');
       if (!a) continue;
       const t = cEl.getAttribute('t');
-      const vEl = kid(cEl, 'v');
-      const fEl = kid(cEl, 'f');
+      const vEl = cellPart(cEl, 'v');
+      const fEl = cellPart(cEl, 'f');
       const cell: Cell = {};
       const st = styleOf(parseInt(cEl.getAttribute('s') ?? '0', 10));
       if (st) cell.s = st;
       let val: Cell['v'];
-      if (t === 's') val = shared[parseInt(vEl?.textContent ?? '', 10)];
+      if (t === 's') {
+        if (vEl) {
+          const index = (vEl.textContent ?? '').trim();
+          if (!/^\d+$/.test(index) || !Number.isSafeInteger(Number(index)) || Number(index) >= shared.length)
+            throw new Error('Uszkodzony plik XLSX (niepoprawny indeks tekstu).');
+          val = shared[Number(index)];
+        }
+      }
       else if (t === 'inlineStr') val = richText(cEl);
       else if (t === 'b') val = ['1','true'].includes(vEl?.textContent ?? '');
       else if (t === 'str') val = decodeString(vEl?.textContent ?? '');
@@ -291,8 +361,11 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
         let f = fEl.textContent ?? '';
         if (fEl.getAttribute('t') === 'shared') {
           const si = fEl.getAttribute('si') ?? '';
-          if (f) sharedF.set(si, { f, r: a.r, c: a.c });
-          else { const m = sharedF.get(si); if (m) f = shiftFormula(m.f, a.r - m.r, a.c - m.c); }
+          if (!f) {
+            const m = sharedF.get(si);
+            if (!m) throw new Error('Uszkodzony plik XLSX (brak formuły współdzielonej).');
+            f = shiftFormula(m.f, a.r - m.r, a.c - m.c);
+          }
         }
         f = f.replace(/"(?:[^"]|"")*"|_xlfn\.(?:_xlws\.)?|_xlpm\./gi, part => part.startsWith('"') ? part : '');
         if (f) cell.f = f;

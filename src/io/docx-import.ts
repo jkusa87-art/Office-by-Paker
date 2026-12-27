@@ -1,4 +1,4 @@
-import { parseOfficeXml, officeRelationships } from './office-xml';
+import { parseOfficeXml, officeRelationships, internalPartPath } from './office-xml';
 import { packageImage } from './package-image';
 import { widthAttr } from './util';
 // Własny import DOCX -> HTML (dla edytora). Zachowuje wyrównanie, kolory, rozmiary, listy,
@@ -9,8 +9,16 @@ import { Flow, flowData, ParaFmt, ParaKind, paraDefaults, diffPara, paraData } f
 import { esc, runHtml, RunProps } from './util';
 
 function noteText(root: Element): string {
-  return Array.from(root.getElementsByTagNameNS(W, 'p'), p =>
-    Array.from(p.getElementsByTagNameNS(W, 'r'), r =>
+  // A move-from revision can contain ordinary w:t nodes, not just delText.
+  const visible = (el: Element, boundary: Element, excludeNestedParagraph = false) => {
+    for (let a = el.parentElement; a && a !== boundary; a = a.parentElement) {
+      if (a.namespaceURI === W && (['del', 'moveFrom'].includes(a.localName) ||
+          (excludeNestedParagraph && a.localName === 'p'))) return false;
+    }
+    return true;
+  };
+  return Array.from(root.getElementsByTagNameNS(W, 'p')).filter(p => visible(p, root)).map(p =>
+    Array.from(p.getElementsByTagNameNS(W, 'r')).filter(r => visible(r, p, true)).map(r =>
       Array.from(r.children, node => {
         if (node.namespaceURI !== W) return '';
         switch (node.localName) {
@@ -45,6 +53,9 @@ function kid(el: Element | null | undefined, name: string): Element | null {
   if (!el) return null;
   for (let c = el.firstElementChild; c; c = c.nextElementSibling) if (c.localName === name) return c;
   return null;
+}
+function wordKid(el: Element | null | undefined, name: string): Element | null {
+  return el ? kids(el, name).find(e=>e.namespaceURI===W) ?? null : null;
 }
 function wattr(el: Element | null | undefined, name: string, ns = W): string | null {
   if (!el) return null;
@@ -167,14 +178,34 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const docXml = await read('word/document.xml');
   if (!docXml) throw new Error('To nie jest poprawny plik DOCX (brak word/document.xml).');
   const doc = parse(docXml);
+  const root = doc.documentElement;
+  const bodies = Array.from(root.children).filter(el => el.namespaceURI === W && el.localName === 'body');
+  if (root.namespaceURI !== W || root.localName !== 'document' || bodies.length !== 1)
+    throw new Error('Uszkodzony plik DOCX (brak prawidłowej treści dokumentu).');
+  const body = bodies[0];
   const stylesXml = await read('word/styles.xml');
   const numXml = await read('word/numbering.xml');
   const relsXml = await read('word/_rels/document.xml.rels');
 
+  // Part tables must not let a nested record or duplicate identifier replace
+  // a legitimate note/comment. Accept only the actual direct part records.
+  function records(xml: string, plural: string, singular: string): Element[] {
+    const part = parse(xml).documentElement;
+    if (part.namespaceURI !== W || part.localName !== plural)
+      throw new Error('Niepoprawna część przypisów lub komentarzy DOCX.');
+    const seen = new Set<string>();
+    const items = Array.from(part.children).filter(el => el.namespaceURI === W && el.localName === singular);
+    for (const item of items) {
+      const id = wattr(item, 'id');
+      if (!id || seen.has(id)) throw new Error('Niejednoznaczny identyfikator przypisu lub komentarza DOCX.');
+      seen.add(id);
+    }
+    return items;
+  }
   const endnotes = new Map<string, string>();
   const enXml = await read('word/endnotes.xml');
   if (enXml) {
-    for (const f of Array.from(parse(enXml).getElementsByTagNameNS(W, 'endnote'))) {
+    for (const f of records(enXml, 'endnotes', 'endnote')) {
       const t = wattr(f, 'type');
       if (t === 'separator' || t === 'continuationSeparator' || t === 'continuationNotice') continue;
       endnotes.set(wattr(f, 'id') ?? '', noteText(f));
@@ -183,7 +214,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const footnotes = new Map<string, string>();
   const fnXml = await read('word/footnotes.xml');
   if (fnXml) {
-    for (const f of Array.from(parse(fnXml).getElementsByTagNameNS(W, 'footnote'))) {
+    for (const f of records(fnXml, 'footnotes', 'footnote')) {
       const t = wattr(f, 'type');
       if (t === 'separator' || t === 'continuationSeparator' || t === 'continuationNotice') continue;
       const txt = noteText(f);
@@ -194,7 +225,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const comments = new Map<string, { text: string; author: string; date: string }>();
   const cmXml = await read('word/comments.xml');
   if (cmXml) {
-    for (const c of Array.from(parse(cmXml).getElementsByTagNameNS(W, 'comment'))) {
+    for (const c of records(cmXml, 'comments', 'comment')) {
       const txt = noteText(c);
       comments.set(wattr(c, 'id') ?? '', { text: txt, author: wattr(c, 'author') ?? '', date: wattr(c, 'date') ?? '' });
     }
@@ -204,15 +235,22 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const rels = new Map<string, { target: string; mode: string | null }>();
   if (relsXml) {
     for (const r of officeRelationships(parse(relsXml), true)) {
-      rels.set(r.getAttribute('Id') ?? '', { target: r.getAttribute('Target') ?? '', mode: r.getAttribute('TargetMode') });
+      const id = r.getAttribute('Id');
+      if (!id || rels.has(id)) throw new Error('Niejednoznaczna relacja DOCX.');
+      rels.set(id, { target: r.getAttribute('Target') ?? '', mode: r.getAttribute('TargetMode') });
     }
   }
 
   // --- style
   const styles = new Map<string, StyleDef>();
-  if (stylesXml) {
-    for (const s of Array.from(parse(stylesXml).getElementsByTagNameNS(W, 'style'))) {
+  const styleRoot = stylesXml ? parse(stylesXml).documentElement : null;
+  const wordChildren = (el: Element | null, name: string) =>
+    el ? Array.from(el.children).filter(c => c.namespaceURI === W && c.localName === name) : [];
+  if (styleRoot) {
+    if (styleRoot.namespaceURI !== W || styleRoot.localName !== 'styles') throw new Error('Niepoprawna część stylów DOCX.');
+    for (const s of wordChildren(styleRoot, 'style')) {
       const id = wattr(s, 'styleId') ?? '';
+      if (!id || styles.has(id)) throw new Error('Niejednoznaczny identyfikator stylu DOCX.');
       const pPr = kid(s, 'pPr');
       const numPr = kid(pPr, 'numPr');
       styles.set(id, {
@@ -230,15 +268,19 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   }
   // Domyślna czcionka/rozmiar dokumentu – nie zapisujemy ich w każdym przebiegu.
   const defaults: RunProps = {};
-  if (stylesXml) {
-    const sd = parse(stylesXml);
-    const dd = sd.getElementsByTagNameNS(W, 'rPrDefault')[0];
-    Object.assign(defaults, parseRPr(kid(dd ?? null, 'rPr')));
+  const defaultGroups = wordChildren(styleRoot, 'docDefaults');
+  if (defaultGroups.length > 1) throw new Error('Niejednoznaczne ustawienia domyślne DOCX.');
+  const defaultGroup = defaultGroups[0] ?? null;
+  const runDefaults = wordChildren(defaultGroup, 'rPrDefault');
+  const paragraphDefaults = wordChildren(defaultGroup, 'pPrDefault');
+  if (runDefaults.length > 1 || paragraphDefaults.length > 1) throw new Error('Niejednoznaczne ustawienia domyślne DOCX.');
+  if (styleRoot) {
+    Object.assign(defaults, parseRPr(wordChildren(runDefaults[0] ?? null, 'rPr')[0] ?? null));
     for (const st of styles.values()) {
       if (st.type === 'paragraph' && /^normal$/i.test(st.name)) Object.assign(defaults, st.rpr);
     }
   }
-  const paraBase: RawPara = stylesXml ? rawPara(kid(parse(stylesXml).getElementsByTagNameNS(W, 'pPrDefault')[0] ?? null, 'pPr')) : {};
+  const paraBase: RawPara = rawPara(wordChildren(paragraphDefaults[0] ?? null, 'pPr')[0] ?? null);
   const defaultStyle = Array.from(styles.values()).find((s) => s.type === 'paragraph' && s.isDefault)?.id;
   const chain = (id: string | undefined): StyleDef[] => {
     const out: StyleDef[] = [];
@@ -266,23 +308,39 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     };
   }
   if (numXml) {
-    const nd = parse(numXml);
-    for (const a of Array.from(nd.getElementsByTagNameNS(W, 'abstractNum'))) {
+    const nd = parse(numXml).documentElement;
+    if (nd.namespaceURI !== W || nd.localName !== 'numbering') throw new Error('Niepoprawna część numeracji DOCX.');
+    const levelIndex = (el: Element) => {
+      const raw = wattr(el, 'ilvl');
+      if (raw == null || !/^\d+$/.test(raw) || Number(raw) > 8) throw new Error('Niepoprawny poziom numeracji DOCX.');
+      return Number(raw);
+    };
+    for (const a of wordChildren(nd, 'abstractNum')) {
+      const id = wattr(a, 'abstractNumId') ?? '';
+      if (!id || abstractLevels.has(id)) throw new Error('Niejednoznaczna numeracja DOCX.');
       const lv = new Map<number, LevelDef>();
-      for (const l of kids(a, 'lvl')) {
-        lv.set(parseInt(wattr(l, 'ilvl') ?? '0', 10), levelDef(l));
+      for (const l of wordChildren(a, 'lvl')) {
+        const i = levelIndex(l);
+        if (lv.has(i)) throw new Error('Niejednoznaczna numeracja DOCX.');
+        lv.set(i, levelDef(l));
       }
-      abstractLevels.set(wattr(a, 'abstractNumId') ?? '', lv);
+      abstractLevels.set(id, lv);
     }
-    for (const n of Array.from(nd.getElementsByTagNameNS(W, 'num'))) {
-      const aid = wattr(kid(n, 'abstractNumId'), 'val');
-      if (aid == null) continue;
+    const seenNums = new Set<string>();
+    for (const n of wordChildren(nd, 'num')) {
       const id = wattr(n,'numId') ?? '';
+      if (!id || seenNums.has(id)) throw new Error('Niejednoznaczna numeracja DOCX.');
+      seenNums.add(id);
+      const aid = wattr(wordChildren(n, 'abstractNumId')[0] ?? null, 'val');
+      if (aid == null) continue;
       numToAbstract.set(id,aid);
       const levels = new Map(abstractLevels.get(aid));
       const starts = new Set<number>();
-      for (const o of kids(n,'lvlOverride')) {
-        const i = Number(wattr(o,'ilvl'));
+      const seenOverrides = new Set<number>();
+      for (const o of wordChildren(n,'lvlOverride')) {
+        const i = levelIndex(o);
+        if (seenOverrides.has(i)) throw new Error('Niejednoznaczna numeracja DOCX.');
+        seenOverrides.add(i);
         const start = kid(o,'startOverride');
         if (start) starts.add(i);
         levels.set(i,levelDef(kid(o,'lvl'),levels.get(i),start));
@@ -304,33 +362,33 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   function parseRPr(rpr: Element | null): RunProps {
     const p: RunProps = {}; let posSz = false;
     if (!rpr) return p;
-    const b = onOff(kid(rpr, 'b')); if (b !== undefined) p.b = b;
-    const i = onOff(kid(rpr, 'i')); if (i !== undefined) p.i = i;
-    const st = onOff(kid(rpr, 'strike')) ?? onOff(kid(rpr, 'dstrike')); if (st !== undefined) p.s = st;
-    const va = wattr(kid(rpr, 'vertAlign'), 'val');
+    const b = onOff(wordKid(rpr, 'b')); if (b !== undefined) p.b = b;
+    const i = onOff(wordKid(rpr, 'i')); if (i !== undefined) p.i = i;
+    const st = onOff(wordKid(rpr, 'strike')) ?? onOff(wordKid(rpr, 'dstrike')); if (st !== undefined) p.s = st;
+    const va = wattr(wordKid(rpr, 'vertAlign'), 'val');
     if (va === 'superscript' || va === 'subscript' || va === 'baseline') {
       p.sup = va === 'superscript';
       p.sub = va === 'subscript';
     } else if (!va) {
-      const pos = Number(wattr(kid(rpr, 'position'), 'val') ?? NaN);
+      const pos = Number(wattr(wordKid(rpr, 'position'), 'val') ?? NaN);
       if (Number.isFinite(pos)) { p.sup = pos > 0; p.sub = pos < 0; posSz = pos !== 0; }
     }
-    const u = kid(rpr, 'u');
+    const u = wordKid(rpr, 'u');
     if (u) p.u = (wattr(u, 'val') ?? 'single') !== 'none';
-    const c = wattr(kid(rpr, 'color'), 'val');
+    const c = wattr(wordKid(rpr, 'color'), 'val');
     if (c === 'auto') p.color = undefined;
     else if (c && /^[0-9a-f]{6}$/i.test(c)) p.color = '#' + c.toLowerCase();
-    const sz = wattr(kid(rpr, 'sz'), 'val');
+    const sz = wattr(wordKid(rpr, 'sz'), 'val');
     if (sz && /^\d+$/.test(sz) && !posSz) p.size = `${parseInt(sz, 10) / 2}pt`;
-    const hl = wattr(kid(rpr, 'highlight'), 'val');
+    const hl = wattr(wordKid(rpr, 'highlight'), 'val');
     if (hl && HIGHLIGHTS[hl]) p.bg = HIGHLIGHTS[hl];
     else {
-      const fill = wattr(kid(rpr, 'shd'), 'fill');
-      if (fill === 'auto' || wattr(kid(rpr, 'shd'), 'val') === 'nil') p.bg = undefined;
+      const fill = wattr(wordKid(rpr, 'shd'), 'fill');
+      if (fill === 'auto' || wattr(wordKid(rpr, 'shd'), 'val') === 'nil') p.bg = undefined;
       else if (fill && /^[0-9a-f]{6}$/i.test(fill)) p.bg = '#' + fill.toLowerCase();
       else if (hl === 'none') p.bg = undefined;
     }
-    const f = kid(rpr, 'rFonts');
+    const f = wordKid(rpr, 'rFonts');
     const font = wattr(f, 'ascii') ?? wattr(f, 'hAnsi');
     if (font) p.font = font;
     return p;
@@ -371,6 +429,10 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   // A single Word run can contain field boundaries, instructions and visible text.
   function* inlineParts(parent: Element) {
     for (const child of kids(parent)) {
+      const word = child.namespaceURI === W;
+      const math = child.namespaceURI === 'http://schemas.openxmlformats.org/officeDocument/2006/math' && ['oMath','oMathPara'].includes(child.localName);
+      const alternate = child.namespaceURI === 'http://schemas.openxmlformats.org/markup-compatibility/2006' && child.localName === 'AlternateContent';
+      if (!word && !math && !alternate) continue;
       if (child.localName !== 'r' || !(kid(child, 'fldChar') || kid(child, 'instrText'))) {
         yield child;
         continue;
@@ -455,8 +517,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   }
 
   async function runToHtml(r: Element, base: RunProps, headLevel: number, _link: string | null): Promise<string> {
-    const direct = parseRPr(kid(r, 'rPr'));
-    const rstyle = wattr(kid(kid(r, 'rPr'), 'rStyle'), 'val') ?? undefined;
+    const direct = parseRPr(wordKid(r, 'rPr'));
+    const rstyle = wattr(wordKid(wordKid(r, 'rPr'), 'rStyle'), 'val') ?? undefined;
     let props: RunProps = { ...base };
     for (const s of chain(rstyle).reverse()) props = { ...props, ...s.rpr };
     props = { ...props, ...direct };
@@ -475,6 +537,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       } else flat.push(c);
     }
     for (const c of flat) {
+      if (c.namespaceURI !== W) continue;
       switch (c.localName) {
         case 't': case 'delText': buf += c.textContent ?? ''; break;
         case 'ptab': case 'tab': buf += '\t'; break;
@@ -577,7 +640,18 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
 
   // strona tytułowa: pierwsza sekcja ma jedną kolumnę, dalsze kilka
   const colsOf = (s: Element) => parseInt(wattr(kid(s, 'cols'), 'num') ?? '1', 10) || 1;
-  const allSects = Array.from(doc.getElementsByTagNameNS(W, 'sectPr'));
+  // Section properties inside revision history or extension elements are not
+  // live sections. Use the same body-level paragraphs as the section renderer.
+  const allSects: Element[] = [];
+  for (const el of Array.from(body.children)) {
+    if (el.namespaceURI !== W) continue;
+    if (el.localName === 'sectPr') allSects.push(el);
+    else if (el.localName === 'p') {
+      const props = Array.from(el.children).find(c => c.namespaceURI === W && c.localName === 'pPr');
+      const sect = props && Array.from(props.children).find(c => c.namespaceURI === W && c.localName === 'sectPr');
+      if (sect) allSects.push(sect);
+    }
+  }
   const lastSect = allSects[allSects.length - 1];
   const titleSect = allSects.length >= 2 && colsOf(allSects[0]!) === 1 && colsOf(lastSect!) > 1 &&
     allSects[0]!.parentElement?.localName === 'pPr' && wattr(kid(allSects[1]!, 'type'), 'val') !== 'continuous' ? allSects[0]! : null;
@@ -609,6 +683,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
 
     let pendingSect: Element | null = null;
     for (const el of kids(container)) {
+      if (el.namespaceURI !== W && !(el.namespaceURI === 'http://schemas.openxmlformats.org/markup-compatibility/2006' && el.localName === 'AlternateContent')) continue;
       const name = el.localName;
       if (pendingSect) { closeAll(); out += marker(pendingSect); pendingSect = null; }
       if (name === 'p') {
@@ -722,8 +797,12 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       return result;
     };
     const count = (el: Element | null, fallback: number) => {
-      const n = Number(wattr(el,'val'));
-      return Number.isInteger(n) && n > 0 && n <= 16384 ? n : fallback;
+      if (!el) return fallback;
+      const raw = wattr(el,'val') ?? '';
+      const n = Number(raw);
+      if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n < (fallback === 0 ? 0 : 1) || n > 16384)
+        throw new Error('Niepoprawny zakres komórki tabeli DOCX.');
+      return n;
     };
     let open = new Map<number, Cell>();
     for (const tr of structural(tbl,'tr')) {
@@ -735,6 +814,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       let col = 0;
       const gap = (span: number) => {
         if (!span) return;
+        if (span > 16384 - col) throw new Error('Zbyt wiele kolumn w tabeli DOCX.');
         row.push({el:null,col,span,rowspan:1,header});
         col += span;
       };
@@ -743,6 +823,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         const tcPr = kid(tc,'tcPr');
         if (kid(tcPr,'cellDel')) continue;
         const span = count(kid(tcPr,'gridSpan'),1);
+        if (span > 16384 - col) throw new Error('Zbyt wiele kolumn w tabeli DOCX.');
         const width = kid(tcPr,'tcW');
         const twips = Number(wattr(width,'w'));
         if (span === 1 && !grid[col] && wattr(width,'type') === 'dxa' && twips > 0 && Number.isFinite(twips))
@@ -786,15 +867,13 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     return h + '</tbody></table>';
   }
 
-  const body = doc.getElementsByTagNameNS(W, 'body')[0];
-  if (!body) throw new Error('Uszkodzony plik DOCX (brak treści dokumentu).');
   let html = await blocks(body);
   html = wrapSections(html, lastSect ? colsOf(lastSect) : 1);
   if (!html) html = '<p></p>';
   // --- ustawienia strony (ostatnia sekcja dokumentu)
   let page: PageSetup | undefined;
   try {
-    const sects = Array.from(doc.getElementsByTagNameNS(W, 'sectPr'));
+    const sects = allSects;
     // sekcje bez własnych nagłówków dziedziczą je po poprzednich; układ strony bierzemy z ostatniej sekcji,
     // chyba że ma inną orientację niż pierwsza (np. pojedyncza strona pozioma na końcu) – wtedy z pierwszej
     const lastS = sects[sects.length - 1], firstS = sects[0];
@@ -812,9 +891,15 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
             ref = kids(sects[i], kind + 'Reference').find(r => (wattr(r, 'type') ?? 'default') === which);
           }
           const rid = wattr(ref, 'id', R) ?? '';
-          const tgt = rels.get(rid)?.target;
-          if (!tgt) return { text: '', num: false, right: false, wm: '' };
-          const x = await read('word/' + tgt.replace(/^\/?(word\/)?/, ''));
+          const rel = rels.get(rid);
+          const target = rel && rel.mode !== 'External' ? internalPartPath('word/document.xml', rel.target) : null;
+          if (!target) return { text: '', num: false, right: false, wm: '' };
+          let x = await read(target);
+          if (!x) {
+            // OPC part names may encode spaces; internalPartPath already
+            // rejected encoded separators and encoded dot segments.
+            try { x = await read(decodeURIComponent(target)); } catch { /* literal percent */ }
+          }
           if (!x) return { text: '', num: false, right: false, wm: '' };
           return readHeaderFooter(parse(x));
         };
