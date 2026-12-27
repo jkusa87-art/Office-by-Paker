@@ -87,7 +87,9 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   if (root.namespaceURI !== S_NS || root.localName !== 'workbook' || sheetLists.length !== 1)
     throw new Error('Uszkodzony plik XLSX (niepoprawna lista arkuszy).');
   const sheetEntries = kids(sheetLists[0], 'sheet').filter(e => e.namespaceURI === S_NS);
-  const macDates = ['1','true'].includes(wbDoc.getElementsByTagNameNS(S_NS,'workbookPr')[0]?.getAttribute('date1904') ?? '');
+  const wbProperties = kids(root, 'workbookPr').filter(e => e.namespaceURI === S_NS);
+  if (wbProperties.length > 1) throw new Error('Uszkodzony plik XLSX (powielone właściwości skoroszytu).');
+  const macDates = ['1','true'].includes(wbProperties[0]?.getAttribute('date1904') ?? '');
   const rels = new Map<string, string>();
   const relXml = await read('xl/_rels/workbook.xml.rels');
   if (relXml) for (const r of Array.from(parse(relXml).getElementsByTagName('Relationship'))) rels.set(r.getAttribute('Id') ?? '', r.getAttribute('Target') ?? '');
@@ -96,7 +98,10 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   const shared: string[] = [];
   const ssXml = await read('xl/sharedStrings.xml');
   if (ssXml) {
-    for (const si of Array.from(parse(ssXml).getElementsByTagNameNS(S_NS, 'si'))) {
+    const ssRoot = parseOfficeXml(ssXml).documentElement;
+    if (ssRoot.namespaceURI !== S_NS || ssRoot.localName !== 'sst')
+      throw new Error('Uszkodzony plik XLSX (niepoprawna tabela tekstów).');
+    for (const si of kids(ssRoot, 'si').filter(e => e.namespaceURI === S_NS)) {
       shared.push(richText(si));
     }
   }
@@ -167,13 +172,16 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     return s && Object.keys(s).length ? { ...s } : undefined;
   };
 
+  const nameLists = kids(root, 'definedNames').filter(e => e.namespaceURI === S_NS);
+  if (nameLists.length > 1) throw new Error('Uszkodzony plik XLSX (powielona lista nazw).');
+  const names = nameLists.length ? kids(nameLists[0], 'definedName').filter(e => e.namespaceURI === S_NS) : [];
   const wb: Workbook = { sheets: [] };
   // wykresy nowego typu (cx) odwołują się do ukrytych nazw _xlchart.* ze skoroszytu
-  const chartNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: d.textContent ?? '' })).filter((d) => d.name.startsWith('_xlchart.'));
+  const chartNames = names.map((d) => ({ name: d.getAttribute('name') ?? '', ref: d.textContent ?? '' })).filter((d) => d.name.startsWith('_xlchart.'));
   if (chartNames.length) wb.chartNames = chartNames;
-  const userNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).filter((d) => !['1','true'].includes(d.getAttribute('hidden') ?? '') && !d.hasAttribute('localSheetId')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: (d.textContent ?? '').trim() })).filter((d) => d.name && !d.name.startsWith('_') && (d.ref==='#REF!' || /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_ .]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(d.ref)));
+  const userNames = names.filter((d) => !['1','true'].includes(d.getAttribute('hidden') ?? '') && !d.hasAttribute('localSheetId')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: (d.textContent ?? '').trim() })).filter((d) => d.name && !d.name.startsWith('_') && (d.ref==='#REF!' || /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_ .]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(d.ref)));
   const areas = new Map<number,string>();
-  for (const d of Array.from(wbDoc.getElementsByTagNameNS(S_NS,'definedName'))) {
+  for (const d of names) {
     if (d.getAttribute('name')?.toLowerCase() !== '_xlnm.print_area' || !d.hasAttribute('localSheetId')) continue;
     const id = d.getAttribute('localSheetId')!;
     if (/^\d+$/.test(id)) areas.set(Number(id),d.textContent ?? '');
@@ -217,6 +225,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     }
     let nextRow = 0;
     const sheetCells: Element[] = [];
+    const seenCells = new Set<string>();
     for (const row of (dataSections.length === 1 ? kids(dataSections[0], 'row').filter(e => e.namespaceURI === S_NS) : [])) {
       const rr = row.hasAttribute('r') ? Number(row.getAttribute('r'))-1 : nextRow;
       if (!Number.isInteger(rr) || rr < 0 || rr >= 1048576) continue;
@@ -226,6 +235,9 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
         if (!cell.hasAttribute('r')) cell.setAttribute('r',addr(rr,nextCol));
         const loc = parseAddr(cell.getAttribute('r') ?? '');
         if (!loc) continue;
+        const cellKey = key(loc.r, loc.c);
+        if (seenCells.has(cellKey)) throw new Error('Uszkodzony plik XLSX (powielona komórka).');
+        seenCells.add(cellKey);
         nextCol = loc.c+1;
         const style = row.getAttribute('s') ?? columnStyles.get(loc.c);
         if (!cell.hasAttribute('s') && style) cell.setAttribute('s',style);
@@ -236,7 +248,9 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       if (row.getAttribute('hidden') === '1' || row.getAttribute('hidden') === 'true') (sh.hidden ??= {})[rr] = true;
     }
     try { readSparks(doc, sh); } catch { /* opcjonalne */ }
-    const sp = doc.getElementsByTagNameNS(S_NS, 'sheetProtection')[0];
+    const protections = kids(sheetRoot, 'sheetProtection').filter(e => e.namespaceURI === S_NS);
+    if (protections.length > 1) throw new Error('Uszkodzony plik XLSX (powielona ochrona arkusza).');
+    const sp = protections[0];
     if (sp && ['1', 'true'].includes(sp.getAttribute('sheet') ?? '')) sh.protect = true;
     const pane = doc.getElementsByTagNameNS(S_NS, 'pane')[0];
     if (pane && pane.getAttribute('state')?.startsWith('frozen')) {
@@ -282,7 +296,12 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       const st = styleOf(parseInt(cEl.getAttribute('s') ?? '0', 10));
       if (st) cell.s = st;
       let val: Cell['v'];
-      if (t === 's') val = shared[parseInt(vEl?.textContent ?? '', 10)];
+      if (t === 's') {
+        const index = (vEl?.textContent ?? '').trim();
+        if (!/^\d+$/.test(index) || !Number.isSafeInteger(Number(index)) || Number(index) >= shared.length)
+          throw new Error('Uszkodzony plik XLSX (niepoprawny indeks tekstu).');
+        val = shared[Number(index)];
+      }
       else if (t === 'inlineStr') val = richText(cEl);
       else if (t === 'b') val = ['1','true'].includes(vEl?.textContent ?? '');
       else if (t === 'str') val = decodeString(vEl?.textContent ?? '');
