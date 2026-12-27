@@ -77,19 +77,22 @@ export const newId = () => `e${Date.now().toString(36)}${(counter++).toString(36
 export const newDeck = (): Deck => ({ w: 960, h: 540, slides: [titleSlide()], media: {} });
 export const text = (t: string, o: Partial<Run> = {}): Para => ({ runs: [{ t, ...o }] });
 
+/** Tekst wstawiany do nowego slajdu w języku programu. */
+export const tl = (t: string): string => (globalThis as { PakerI18n?: { T?: (k: string) => string } }).PakerI18n?.T?.(t) ?? t;
+
 export function titleSlide(): Slide {
   return {
     els: [
-      { id: newId(), type: 'text', x: 80, y: 170, w: 800, h: 110, anchor: 'middle', paras: [{ ...text('Tytuł prezentacji', { size: 54, b: true }), align: 'center' }] },
-      { id: newId(), type: 'text', x: 160, y: 300, w: 640, h: 60, anchor: 'top', paras: [{ ...text('Podtytuł', { size: 28, color: '#666666' }), align: 'center' }] },
+      { id: newId(), type: 'text', x: 80, y: 170, w: 800, h: 110, anchor: 'middle', paras: [{ ...text(tl('Tytuł prezentacji'), { size: 54, b: true }), align: 'center' }] },
+      { id: newId(), type: 'text', x: 160, y: 300, w: 640, h: 60, anchor: 'top', paras: [{ ...text(tl('Podtytuł'), { size: 28, color: '#666666' }), align: 'center' }] },
     ],
   };
 }
 export function contentSlide(): Slide {
   return {
     els: [
-      { id: newId(), type: 'text', x: 60, y: 30, w: 840, h: 80, anchor: 'middle', paras: [text('Tytuł slajdu', { size: 40, b: true })] },
-      { id: newId(), type: 'text', x: 60, y: 130, w: 840, h: 360, anchor: 'top', paras: [{ ...text('Pierwszy punkt', { size: 26 }), bullet: true }, { ...text('Drugi punkt', { size: 26 }), bullet: true }] },
+      { id: newId(), type: 'text', x: 60, y: 30, w: 840, h: 80, anchor: 'middle', paras: [text(tl('Tytuł slajdu'), { size: 40, b: true })] },
+      { id: newId(), type: 'text', x: 60, y: 130, w: 840, h: 360, anchor: 'top', paras: [{ ...text(tl('Pierwszy punkt'), { size: 26 }), bullet: true }, { ...text(tl('Drugi punkt'), { size: 26 }), bullet: true }] },
     ],
   };
 }
@@ -138,22 +141,22 @@ export const plain = (el: El): string => (el.paras ?? []).map((p) => p.runs.map(
 
 export function sectionSlide(): Slide {
   return { els: [
-    { id: newId(), type: 'text', x: 80, y: 190, w: 800, h: 100, anchor: 'middle', paras: [{ ...text('Nowa sekcja', { size: 60, b: true }), align: 'left' }] },
+    { id: newId(), type: 'text', x: 80, y: 190, w: 800, h: 100, anchor: 'middle', paras: [{ ...text(tl('Nowa sekcja'), { size: 60, b: true }), align: 'left' }] },
     { id: newId(), type: 'rect', x: 80, y: 300, w: 160, h: 6, fill: '#2b6cb0', paras: [{ runs: [{ t: '', size: 12 }] }] },
   ] };
 }
 export function twoColSlide(): Slide {
-  const col = (x: number, h: string) => ({ id: newId(), type: 'text' as const, x, y: 130, w: 400, h: 360, anchor: 'top' as const, paras: [{ ...text(h, { size: 26 }), bullet: true }, { ...text('Kolejny punkt', { size: 26 }), bullet: true }] });
+  const col = (x: number, h: string) => ({ id: newId(), type: 'text' as const, x, y: 130, w: 400, h: 360, anchor: 'top' as const, paras: [{ ...text(h, { size: 26 }), bullet: true }, { ...text(tl('Kolejny punkt'), { size: 26 }), bullet: true }] });
   return { els: [
-    { id: newId(), type: 'text', x: 60, y: 30, w: 840, h: 80, anchor: 'middle', paras: [text('Tytuł slajdu', { size: 40, b: true })] },
-    col(60, 'Lewa kolumna'), col(500, 'Prawa kolumna'),
+    { id: newId(), type: 'text', x: 60, y: 30, w: 840, h: 80, anchor: 'middle', paras: [text(tl('Tytuł slajdu'), { size: 40, b: true })] },
+    col(60, tl('Lewa kolumna')), col(500, tl('Prawa kolumna')),
   ] };
 }
 export function pictureSlide(): Slide {
   return { els: [
-    { id: newId(), type: 'text', x: 60, y: 30, w: 840, h: 80, anchor: 'middle', paras: [text('Tytuł slajdu', { size: 40, b: true })] },
-    { id: newId(), type: 'rect', x: 60, y: 130, w: 520, h: 360, fill: '#e2e8f0', anchor: 'middle', paras: [{ runs: [{ t: 'Tu wstaw obraz', size: 22, color: '#718096' }], align: 'center' }] },
-    { id: newId(), type: 'text', x: 610, y: 130, w: 290, h: 360, anchor: 'top', paras: [{ ...text('Opis obrazu', { size: 24 }), bullet: true }] },
+    { id: newId(), type: 'text', x: 60, y: 30, w: 840, h: 80, anchor: 'middle', paras: [text(tl('Tytuł slajdu'), { size: 40, b: true })] },
+    { id: newId(), type: 'rect', x: 60, y: 130, w: 520, h: 360, fill: '#e2e8f0', anchor: 'middle', paras: [{ runs: [{ t: tl('Tu wstaw obraz'), size: 22, color: '#718096' }], align: 'center' }] },
+    { id: newId(), type: 'text', x: 610, y: 130, w: 290, h: 360, anchor: 'top', paras: [{ ...text(tl('Opis obrazu'), { size: 24 }), bullet: true }] },
   ] };
 }
 
