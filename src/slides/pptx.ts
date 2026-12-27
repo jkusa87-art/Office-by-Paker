@@ -309,7 +309,9 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
   const pres = parse(presXml);
   if (pres.documentElement.namespaceURI !== P || pres.documentElement.localName !== 'presentation')
     throw new Error('Uszkodzony plik PPTX (brak prezentacji).');
-  const sz = pres.getElementsByTagNameNS(P, 'sldSz')[0];
+  const sizes = kids(pres.documentElement).filter(el => el.namespaceURI === P && el.localName === 'sldSz');
+  if (sizes.length > 1) throw new Error('Uszkodzony plik PPTX (powielony rozmiar slajdu).');
+  const sz = sizes[0];
   const dimension = (name: string, fallback: number) => {
     if (!sz) return fallback;
     const raw = sz.getAttribute(name) ?? '';

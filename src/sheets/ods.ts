@@ -208,9 +208,12 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
   const xml = await zip.file('content.xml')?.async('string');
   if (!xml) throw new Error('To nie jest poprawny plik ODS (brak content.xml).');
   const doc = parseOdsXml(xml);
-  const body = kids(doc.documentElement).find(e=>e.namespaceURI===NS.office && e.localName==='body');
-  const spreadsheet = body && kids(body).find(e=>e.namespaceURI===NS.office && e.localName==='spreadsheet');
-  if (!spreadsheet) throw new Error('To nie jest arkusz ODS (brak office:spreadsheet).');
+  const root = doc.documentElement;
+  const bodies = kids(root).filter(e=>e.namespaceURI===NS.office && e.localName==='body');
+  const spreadsheets = bodies.length === 1 ? kids(bodies[0]).filter(e=>e.namespaceURI===NS.office && e.localName==='spreadsheet') : [];
+  if (root.namespaceURI !== NS.office || root.localName !== 'document-content' || spreadsheets.length !== 1)
+    throw new Error('To nie jest arkusz ODS (brak lub powielony office:spreadsheet).');
+  const spreadsheet = spreadsheets[0];
 
   const stylesStr = await zip.file('styles.xml')?.async('string');
   const stylesDoc = stylesStr !== undefined ? parseOdsXml(stylesStr) : null;

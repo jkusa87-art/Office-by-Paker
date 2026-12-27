@@ -7,6 +7,7 @@ import { Cell, Merge, Sheet, Style, Workbook, addr, colIndex, colName, key, newS
 import type { Sparkline } from './rules';
 import { ARRAY_FN, Err, Evaluator, isErr, shiftFormula, xlLet } from './formula';
 import { esc } from '../io/util';
+import { parseOfficeXml } from '../io/office-xml';
 import { dateToSerial, parseFmt } from './format';
 
 const decodeString = (s:string) => s.replace(/_x([\da-f]{4})_/gi, (_,hex) => String.fromCharCode(parseInt(hex,16)));
@@ -80,7 +81,12 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   const parse = (s: string) => new DOMParser().parseFromString(s, 'application/xml');
   const wbXml = await read('xl/workbook.xml');
   if (!wbXml) throw new Error('To nie jest poprawny plik XLSX (brak xl/workbook.xml).');
-  const wbDoc = parse(wbXml);
+  const wbDoc = parseOfficeXml(wbXml);
+  const root = wbDoc.documentElement;
+  const sheetLists = kids(root, 'sheets').filter(e => e.namespaceURI === S_NS);
+  if (root.namespaceURI !== S_NS || root.localName !== 'workbook' || sheetLists.length !== 1)
+    throw new Error('Uszkodzony plik XLSX (niepoprawna lista arkuszy).');
+  const sheetEntries = kids(sheetLists[0], 'sheet').filter(e => e.namespaceURI === S_NS);
   const macDates = ['1','true'].includes(wbDoc.getElementsByTagNameNS(S_NS,'workbookPr')[0]?.getAttribute('date1904') ?? '');
   const rels = new Map<string, string>();
   const relXml = await read('xl/_rels/workbook.xml.rels');
@@ -173,7 +179,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     if (/^\d+$/.test(id)) areas.set(Number(id),d.textContent ?? '');
   }
   if (userNames.length) wb.names = userNames;
-  for (const sEl of Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'sheet'))) {
+  for (const sEl of sheetEntries) {
     const name = sEl.getAttribute('name') ?? `Arkusz${wb.sheets.length + 1}`;
     const rid = sEl.getAttributeNS(R_NS, 'id') ?? sEl.getAttribute('r:id') ?? '';
     let target = rels.get(rid) ?? '';
@@ -182,6 +188,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       try { target = decodeURIComponent(target); } catch { /* retain original path */ }
     }
     const xml = await read(target);
+    if (!rid || !rels.has(rid) || !xml) throw new Error('Uszkodzony plik XLSX (brak pliku arkusza).');
     const sh = newSheet(name);
     const state = sEl.getAttribute('state');
     if (state === 'hidden' || state === 'veryHidden') sh.visibility = state;
@@ -189,8 +196,15 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     if (ranges !== undefined) sh.printAreas = readAreas(ranges,name);
     sh.origName = name;
     wb.sheets.push(sh);
-    if (!xml) continue;
-    const doc = parse(xml);
+    const doc = parseOfficeXml(xml);
+    const sheetRoot = doc.documentElement;
+    // Chartsheets were previously represented as empty sheets; do not silently
+    // accept a wrong root or an ambiguous/missing data section in a worksheet.
+    if (sheetRoot.namespaceURI !== S_NS || !['worksheet','chartsheet'].includes(sheetRoot.localName))
+      throw new Error('Uszkodzony plik XLSX (niepoprawny arkusz).');
+    const dataSections = kids(sheetRoot, 'sheetData').filter(e => e.namespaceURI === S_NS);
+    if (sheetRoot.localName === 'worksheet' && dataSections.length !== 1)
+      throw new Error('Uszkodzony plik XLSX (niepoprawne dane arkusza).');
     const columnStyles = new Map<number,string>();
     for (const col of Array.from(doc.getElementsByTagNameNS(S_NS, 'col'))) {
       const w = parseFloat(col.getAttribute('width') ?? '');
@@ -203,12 +217,12 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     }
     let nextRow = 0;
     const sheetCells: Element[] = [];
-    for (const row of Array.from(doc.getElementsByTagNameNS(S_NS, 'row'))) {
+    for (const row of (dataSections.length === 1 ? kids(dataSections[0], 'row').filter(e => e.namespaceURI === S_NS) : [])) {
       const rr = row.hasAttribute('r') ? Number(row.getAttribute('r'))-1 : nextRow;
       if (!Number.isInteger(rr) || rr < 0 || rr >= 1048576) continue;
       nextRow = rr+1;
       let nextCol = 0;
-      for (const cell of kids(row,'c')) {
+      for (const cell of kids(row,'c').filter(e => e.namespaceURI === S_NS)) {
         if (!cell.hasAttribute('r')) cell.setAttribute('r',addr(rr,nextCol));
         const loc = parseAddr(cell.getAttribute('r') ?? '');
         if (!loc) continue;
