@@ -548,11 +548,18 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           let rowH = '<tr>';
           let col = 0;
           for (const cell of kids(c)) {
-            if (is(cell, NS_TABLE, 'covered-table-cell')) col += Number(cell.getAttributeNS(NS_TABLE, 'number-columns-repeated')) || 1;
+            if (is(cell, NS_TABLE, 'covered-table-cell')) {
+              // Covered positions also consume logical columns, even when they emit no HTML.
+              const raw = cell.getAttributeNS(NS_TABLE, 'number-columns-repeated') ?? '1';
+              const covered = Number(raw);
+              if (!/^\d+$/.test(raw) || !Number.isSafeInteger(covered) || covered < 1 || covered > 16384 - col)
+                throw new Error('Niepoprawny rozmiar tabeli ODT.');
+              col += covered;
+            }
             if (!is(cell, NS_TABLE, 'table-cell')) continue;
             const cs = count(cell, 'number-columns-spanned', 16384);
             const rs = count(cell, 'number-rows-spanned', 100000);
-            const rep = count(cell, 'number-columns-repeated', Math.min(16384, Math.floor(remaining / reps)));
+            const rep = count(cell, 'number-columns-repeated', Math.min(16384 - col, Math.floor(remaining / reps)));
             remaining -= reps * rep;
             let inner = await blocks(cell);
             if (!inner) {

@@ -240,9 +240,14 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
 
   // --- style
   const styles = new Map<string, StyleDef>();
-  if (stylesXml) {
-    for (const s of Array.from(parse(stylesXml).getElementsByTagNameNS(W, 'style'))) {
+  const styleRoot = stylesXml ? parse(stylesXml).documentElement : null;
+  const wordChildren = (el: Element | null, name: string) =>
+    el ? Array.from(el.children).filter(c => c.namespaceURI === W && c.localName === name) : [];
+  if (styleRoot) {
+    if (styleRoot.namespaceURI !== W || styleRoot.localName !== 'styles') throw new Error('Niepoprawna część stylów DOCX.');
+    for (const s of wordChildren(styleRoot, 'style')) {
       const id = wattr(s, 'styleId') ?? '';
+      if (!id || styles.has(id)) throw new Error('Niejednoznaczny identyfikator stylu DOCX.');
       const pPr = kid(s, 'pPr');
       const numPr = kid(pPr, 'numPr');
       styles.set(id, {
@@ -260,15 +265,19 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   }
   // Domyślna czcionka/rozmiar dokumentu – nie zapisujemy ich w każdym przebiegu.
   const defaults: RunProps = {};
-  if (stylesXml) {
-    const sd = parse(stylesXml);
-    const dd = sd.getElementsByTagNameNS(W, 'rPrDefault')[0];
-    Object.assign(defaults, parseRPr(kid(dd ?? null, 'rPr')));
+  const defaultGroups = wordChildren(styleRoot, 'docDefaults');
+  if (defaultGroups.length > 1) throw new Error('Niejednoznaczne ustawienia domyślne DOCX.');
+  const defaultGroup = defaultGroups[0] ?? null;
+  const runDefaults = wordChildren(defaultGroup, 'rPrDefault');
+  const paragraphDefaults = wordChildren(defaultGroup, 'pPrDefault');
+  if (runDefaults.length > 1 || paragraphDefaults.length > 1) throw new Error('Niejednoznaczne ustawienia domyślne DOCX.');
+  if (styleRoot) {
+    Object.assign(defaults, parseRPr(wordChildren(runDefaults[0] ?? null, 'rPr')[0] ?? null));
     for (const st of styles.values()) {
       if (st.type === 'paragraph' && /^normal$/i.test(st.name)) Object.assign(defaults, st.rpr);
     }
   }
-  const paraBase: RawPara = stylesXml ? rawPara(kid(parse(stylesXml).getElementsByTagNameNS(W, 'pPrDefault')[0] ?? null, 'pPr')) : {};
+  const paraBase: RawPara = rawPara(wordChildren(paragraphDefaults[0] ?? null, 'pPr')[0] ?? null);
   const defaultStyle = Array.from(styles.values()).find((s) => s.type === 'paragraph' && s.isDefault)?.id;
   const chain = (id: string | undefined): StyleDef[] => {
     const out: StyleDef[] = [];
@@ -296,23 +305,39 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     };
   }
   if (numXml) {
-    const nd = parse(numXml);
-    for (const a of Array.from(nd.getElementsByTagNameNS(W, 'abstractNum'))) {
+    const nd = parse(numXml).documentElement;
+    if (nd.namespaceURI !== W || nd.localName !== 'numbering') throw new Error('Niepoprawna część numeracji DOCX.');
+    const levelIndex = (el: Element) => {
+      const raw = wattr(el, 'ilvl');
+      if (raw == null || !/^\d+$/.test(raw) || Number(raw) > 8) throw new Error('Niepoprawny poziom numeracji DOCX.');
+      return Number(raw);
+    };
+    for (const a of wordChildren(nd, 'abstractNum')) {
+      const id = wattr(a, 'abstractNumId') ?? '';
+      if (!id || abstractLevels.has(id)) throw new Error('Niejednoznaczna numeracja DOCX.');
       const lv = new Map<number, LevelDef>();
-      for (const l of kids(a, 'lvl')) {
-        lv.set(parseInt(wattr(l, 'ilvl') ?? '0', 10), levelDef(l));
+      for (const l of wordChildren(a, 'lvl')) {
+        const i = levelIndex(l);
+        if (lv.has(i)) throw new Error('Niejednoznaczna numeracja DOCX.');
+        lv.set(i, levelDef(l));
       }
-      abstractLevels.set(wattr(a, 'abstractNumId') ?? '', lv);
+      abstractLevels.set(id, lv);
     }
-    for (const n of Array.from(nd.getElementsByTagNameNS(W, 'num'))) {
-      const aid = wattr(kid(n, 'abstractNumId'), 'val');
-      if (aid == null) continue;
+    const seenNums = new Set<string>();
+    for (const n of wordChildren(nd, 'num')) {
       const id = wattr(n,'numId') ?? '';
+      if (!id || seenNums.has(id)) throw new Error('Niejednoznaczna numeracja DOCX.');
+      seenNums.add(id);
+      const aid = wattr(wordChildren(n, 'abstractNumId')[0] ?? null, 'val');
+      if (aid == null) continue;
       numToAbstract.set(id,aid);
       const levels = new Map(abstractLevels.get(aid));
       const starts = new Set<number>();
-      for (const o of kids(n,'lvlOverride')) {
-        const i = Number(wattr(o,'ilvl'));
+      const seenOverrides = new Set<number>();
+      for (const o of wordChildren(n,'lvlOverride')) {
+        const i = levelIndex(o);
+        if (seenOverrides.has(i)) throw new Error('Niejednoznaczna numeracja DOCX.');
+        seenOverrides.add(i);
         const start = kid(o,'startOverride');
         if (start) starts.add(i);
         levels.set(i,levelDef(kid(o,'lvl'),levels.get(i),start));
