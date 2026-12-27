@@ -22,6 +22,12 @@ function axis(size:number, limit:number, custom:Record<number,number> = {}, hidd
   }
   function locate(px:number) {
     const target = Number.isFinite(px) ? Math.max(0,px) : 0;
+    const total = offset(limit);
+    if (target >= total) {
+      let last = limit - 1;
+      while (last >= 0 && hidden[last]) last--;
+      return last < 0 ? {index:0,delta:0} : {index:last,delta:width(last)};
+    }
     let i=0, pos=0;
     const changes = new Set([...Object.keys(custom), ...Object.keys(hidden)]);
     for (const k of Array.from(changes, Number).sort((a,b)=>a-b)) {

@@ -715,7 +715,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (!e || e.type !== 'table') return;
     const r = td ? +td.dataset.r! : undefined, c = td ? +td.dataset.c! : undefined;
     act(() => {
-      tableEdit(e, op, op === 'addRow' ? (r === undefined ? undefined : r + 1) : op === 'addCol' ? (c === undefined ? undefined : c + 1) : op === 'delRow' ? r : c);
+      if (tableEdit(e, op, op === 'addRow' ? (r === undefined ? undefined : r + 1) : op === 'addCol' ? (c === undefined ? undefined : c + 1) : op === 'delRow' ? r : c) === false)
+        toast(root,'Zbyt duża tabela na slajdzie.');
     });
   };
   tool('tb-rowp', () => tblOp('addRow')); tool('tb-rowm', () => tblOp('delRow')); tool('tb-colp', () => tblOp('addCol')); tool('tb-colm', () => tblOp('delCol'));

@@ -73,6 +73,10 @@ export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol',
   // Negative or stale indices must not delete an unrelated row/column.
   if (!Number.isInteger(index) || index < 0 || index >= count + (adding ? 1 : 0)) return;
   if (!adding && count <= 1) return;
+  if (adding) {
+    const nextRows = rows + (rowOp ? 1 : 0), nextCols = cols + (rowOp ? 0 : 1);
+    if (nextRows > 4096 || nextCols > 4096 || nextRows * nextCols > 1000000) return false;
+  }
   if (rowOp) {
     const heights = tableShares(el.rowH, rows).map(v => el.h * v);
     if (op === 'addRow') {
