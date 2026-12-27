@@ -7,7 +7,7 @@ import { Cell, Merge, Sheet, Style, Workbook, addr, colIndex, colName, key, newS
 import type { Sparkline } from './rules';
 import { ARRAY_FN, Err, Evaluator, isErr, shiftFormula, xlLet } from './formula';
 import { esc } from '../io/util';
-import { parseOfficeXml } from '../io/office-xml';
+import { parseOfficeXml, officeRelationships, internalPartPath } from '../io/office-xml';
 import { dateToSerial, parseFmt } from './format';
 
 const decodeString = (s:string) => s.replace(/_x([\da-f]{4})_/gi, (_,hex) => String.fromCharCode(parseInt(hex,16)));
@@ -92,7 +92,16 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   const macDates = ['1','true'].includes(wbProperties[0]?.getAttribute('date1904') ?? '');
   const rels = new Map<string, string>();
   const relXml = await read('xl/_rels/workbook.xml.rels');
-  if (relXml) for (const r of Array.from(parse(relXml).getElementsByTagName('Relationship'))) rels.set(r.getAttribute('Id') ?? '', r.getAttribute('Target') ?? '');
+  if (relXml) {
+    const ids = new Set<string>();
+    for (const r of officeRelationships(parseOfficeXml(relXml))) {
+      const id = r.getAttribute('Id') ?? '';
+      if (!id || ids.has(id)) throw new Error('Uszkodzony plik XLSX (niejednoznaczna relacja skoroszytu).');
+      ids.add(id);
+      if (r.getAttribute('TargetMode') === 'External') continue;
+      rels.set(id, r.getAttribute('Target') ?? '');
+    }
+  }
 
   // wspólne napisy
   const shared: string[] = [];
@@ -190,13 +199,13 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   for (const sEl of sheetEntries) {
     const name = sEl.getAttribute('name') ?? `Arkusz${wb.sheets.length + 1}`;
     const rid = sEl.getAttributeNS(R_NS, 'id') ?? sEl.getAttribute('r:id') ?? '';
-    let target = rels.get(rid) ?? '';
-    target = target.startsWith('/') ? target.slice(1) : 'xl/' + target;
+    let target = internalPartPath('xl/workbook.xml', rels.get(rid) ?? '');
+    if (!rid || !target) throw new Error('Uszkodzony plik XLSX (brak pliku arkusza).');
     if (!zip.file(target)) {
       try { target = decodeURIComponent(target); } catch { /* retain original path */ }
     }
     const xml = await read(target);
-    if (!rid || !rels.has(rid) || !xml) throw new Error('Uszkodzony plik XLSX (brak pliku arkusza).');
+    if (!xml) throw new Error('Uszkodzony plik XLSX (brak pliku arkusza).');
     const sh = newSheet(name);
     const state = sEl.getAttribute('state');
     if (state === 'hidden' || state === 'veryHidden') sh.visibility = state;
@@ -297,10 +306,12 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       if (st) cell.s = st;
       let val: Cell['v'];
       if (t === 's') {
-        const index = (vEl?.textContent ?? '').trim();
-        if (!/^\d+$/.test(index) || !Number.isSafeInteger(Number(index)) || Number(index) >= shared.length)
-          throw new Error('Uszkodzony plik XLSX (niepoprawny indeks tekstu).');
-        val = shared[Number(index)];
+        if (vEl) {
+          const index = (vEl.textContent ?? '').trim();
+          if (!/^\d+$/.test(index) || !Number.isSafeInteger(Number(index)) || Number(index) >= shared.length)
+            throw new Error('Uszkodzony plik XLSX (niepoprawny indeks tekstu).');
+          val = shared[Number(index)];
+        }
       }
       else if (t === 'inlineStr') val = richText(cEl);
       else if (t === 'b') val = ['1','true'].includes(vEl?.textContent ?? '');

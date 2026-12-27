@@ -42,6 +42,8 @@ it('P03-049: XLSX refuses broken shared string indexes instead of losing text', 
     await expect(importXlsx(await edited(source,sheetPath,s=>s.replace('<v>0</v>','<v>'+index+'</v>')))).rejects.toThrow(/indeks tekstu/);
   }
   expect((await importXlsx(source)).sheets[0].cells['0,0'].v).toBe('actual');
+  const absent = await edited(source,sheetPath,s=>s.replace('<v>0</v>',''));
+  expect((await importXlsx(absent)).sheets[0].cells['0,0']?.v).toBeUndefined();
 });
 it('P03-050: XLSX duplicate cell addresses cannot silently overwrite existing values', async () => {
   const wb = newWorkbook(); wb.sheets[0].cells['0,0'] = {v:42};
