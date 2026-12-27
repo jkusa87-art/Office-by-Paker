@@ -262,18 +262,19 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       const display=p ? A(p,NS.table,'display') : null;
       tableHidden.set(name, display==='false'||display==='0' ? true : display==='true'||display==='1' ? false : tableHidden.get(parent) ?? false);
     } else if (fam === 'table-row') {
-      const p = kids(st).find((k) => k.localName === 'table-row-properties');
+      const p = kids(st).find((k) => k.namespaceURI === NS.style && k.localName === 'table-row-properties');
       const h = cmToPx(p ? A(p, NS.style, 'row-height') ?? A(p, NS.style, 'min-row-height') : null);
       const height = h ?? rowHeight.get(parent);
       if (height) rowHeight.set(name, height);
     } else if (fam === 'table-column') {
-      const p = kids(st).find((k) => k.localName === 'table-column-properties');
+      const p = kids(st).find((k) => k.namespaceURI === NS.style && k.localName === 'table-column-properties');
       const w = cmToPx(p ? A(p, NS.style, 'column-width') : null);
       const width = w ?? colWidth.get(parent);
       if (width) colWidth.set(name, width);
     } else if (fam === 'table-cell') {
       const s: Style = { ...cellStyles.get(parent) };
       for (const p of kids(st)) {
+        if (p.namespaceURI !== NS.style) continue;
         if (p.localName === 'text-properties') {
           const w = A(p, NS.fo, 'font-weight'); if (w) s.b = w === 'bold' || /^[6-9]00$/.test(w);
           const slant = A(p, NS.fo, 'font-style'); if (slant) s.i = slant === 'italic' || slant === 'oblique';
@@ -318,13 +319,14 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
   }
 
   const textOf = (cell: Element): string => {
-    const ps = Array.from(cell.children).filter((c) => c.localName === 'p');
+    const ps = Array.from(cell.children).filter((c) => c.namespaceURI === NS.text && c.localName === 'p');
     const flat = (n: Node): string => {
       let s = '';
       for (let x = n.firstChild; x; x = x.nextSibling) {
         if (x.nodeType === 3) s += x.nodeValue;
         else if (x.nodeType === 1) {
           const e = x as Element;
+          if (e.namespaceURI !== NS.text) continue;
           if (e.localName === 's') {
             const count = Number(A(e,NS.text,'c') ?? 1);
             s += ' '.repeat(Number.isInteger(count) && count > 0 && count <= 65536 ? count : 1);
@@ -371,13 +373,18 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
     let remainingCells = 1000000;
     let remainingMergeCells=2097152;
     const repeat = (el:Element, axis:'rows'|'columns') => {
-      const n = Number(A(el,NS.table,'number-'+axis+'-repeated'));
-      return Number.isSafeInteger(n) && n > 0 ? n : 1;
+      const raw = A(el,NS.table,'number-'+axis+'-repeated');
+      if (raw === null) return 1;
+      const n = Number(raw);
+      if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n < 1)
+        throw new Error('Niepoprawna liczba powtórzeń w arkuszu ODS.');
+      return n;
     };
     let col = 0;
     const walkCols = (parent: Element, collapsed = false) => {
       collapsed ||= /^(false|0)$/.test(A(parent, NS.table, 'display') ?? '');
       for (const c of kids(parent)) {
+        if (c.namespaceURI !== NS.table) continue;
         if (c.localName === 'table-column') {
           const rep = Math.min(repeat(c,'columns'),16384-col);
           const w = colWidth.get(A(c, NS.table, 'style-name') ?? '');
@@ -401,6 +408,7 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
     const walkRows = (parent: Element, collapsed = false) => {
       collapsed ||= /^(false|0)$/.test(A(parent, NS.table, 'display') ?? '');
       for (const row of kids(parent)) {
+        if (row.namespaceURI !== NS.table) continue;
         if (row.localName === 'table-row-group' || row.localName === 'table-header-rows' || row.localName === 'table-rows') { walkRows(row, collapsed); continue; }
         if (row.localName !== 'table-row') continue;
         const rowRep = repeat(row,'rows');
@@ -412,6 +420,7 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
         const cells: { c: number; cell: Cell; rs: number; cs: number }[] = [];
         let c = 0;
         for (const ce of kids(row)) {
+          if (ce.namespaceURI !== NS.table) continue;
           if (ce.localName === 'covered-table-cell') {
             const rep=repeat(ce,'columns');
             if (rep>16384-c) throw new Error('Zbyt wiele kolumn w arkuszu ODS.');
@@ -426,7 +435,7 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
             // Cached values are derived from the matrix anchor, not independent input.
             // Retain explicit cell formatting and annotations without making a spill collision.
             const style=cellStyles.get(A(ce,NS.table,'style-name') ?? '');
-            const ann=kids(ce).find(z=>z.localName==='annotation');
+            const ann=kids(ce).find(z=>z.namespaceURI===NS.office && z.localName==='annotation');
             const note=ann ? textOf(ann) : '';
             if ((style && Object.keys(style).length) || note) {
               remainingCells-=rowRep*rep;
@@ -484,12 +493,13 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
             if (fallback) cell.v = fallback;
           }
           if (formula) cell.f = odfToExcel(formula);
-          const ann = kids(ce).find((z) => z.localName === 'annotation');
+          const ann = kids(ce).find((z) => z.namespaceURI === NS.office && z.localName === 'annotation');
           if (ann) { const nt = textOf(ann); if (nt) cell.note = nt; }
           const has = cell.v !== undefined || cell.f !== undefined || cell.s || cell.note;
-          const cs=Number(A(ce,NS.table,'number-columns-spanned') ?? '1');
-          const rs=Number(A(ce,NS.table,'number-rows-spanned') ?? '1');
-          if (!Number.isSafeInteger(cs)||!Number.isSafeInteger(rs)||cs<1||rs<1)
+          const rawCs=A(ce,NS.table,'number-columns-spanned') ?? '1';
+          const rawRs=A(ce,NS.table,'number-rows-spanned') ?? '1';
+          const cs=Number(rawCs), rs=Number(rawRs);
+          if (!/^\d+$/.test(rawCs)||!/^\d+$/.test(rawRs)||!Number.isSafeInteger(cs)||!Number.isSafeInteger(rs)||cs<1||rs<1)
             throw new Error('Niepoprawny zakres scalonych komórek ODS.');
           if (cs>1 || rs>1) {
             checkedOdsMergeArea(r,c+rep-1,r+(rs===1?rowRep-1:0)+rs-1,c+rep+cs-2);

@@ -20,8 +20,8 @@ const slide = 'ppt/slides/slide1.xml', sheet = 'xl/worksheets/sheet1.xml';
 it('P03-077: grouped PPTX geometry validates integer coordinates and ignores foreign transforms',async()=>{
   const deck=newDeck();
   deck.slides[0].els=[
-    {id:'a',type:'rect',x:10,y:20,w:30,h:40,grp:'g'},
-    {id:'b',type:'rect',x:50,y:60,w:30,h:40,grp:'g'}
+    {id:'a',type:'rect',x:10,y:20,w:30,h:40,fill:'#336699',grp:'g'},
+    {id:'b',type:'rect',x:50,y:60,w:30,h:40,fill:'#669933',grp:'g'}
   ];
   const source=await exportPptx(deck);
   const a=(await importPptx(source)).slides[0].els;
