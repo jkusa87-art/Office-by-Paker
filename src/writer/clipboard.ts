@@ -6,7 +6,9 @@ import { esc } from '../io/util';
 /** Only infer a spreadsheet for rectangular, multi-row tabular data. */
 export function calcTable(text: string): string | undefined {
   if (!text.includes('\t') || !/[\r\n]/.test(text)) return;
-  const rows = parseSeparated(text,'\t');
+  let rows: string[][];
+  try { rows = parseSeparated(text,'\t'); }
+  catch { return undefined; } // Malformed tabular text remains available for literal paste.
   const width = rows[0]?.length;
   if (rows.length < 2 || width < 2 || rows.length * width > 50000 || rows.some(r => r.length !== width)) return;
   return '<table><tbody>' + rows.map(row => '<tr>' + row.map(value =>

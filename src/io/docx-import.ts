@@ -1,3 +1,4 @@
+import { parseOfficeXml, officeRelationships } from './office-xml';
 import { packageImage } from './package-image';
 import { widthAttr } from './util';
 // Własny import DOCX -> HTML (dla edytora). Zachowuje wyrównanie, kolory, rozmiary, listy,
@@ -161,7 +162,7 @@ const PB = '\uE000PB\uE000'; // chwilowy znacznik podziału strony
 export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxImportResult> {
   const zip = await JSZip.loadAsync(data);
   const read = async (p: string) => zip.file(p)?.async('string') ?? null;
-  const parse = (s: string) => new DOMParser().parseFromString(s, 'application/xml');
+  const parse = parseOfficeXml;
 
   const docXml = await read('word/document.xml');
   if (!docXml) throw new Error('To nie jest poprawny plik DOCX (brak word/document.xml).');
@@ -202,7 +203,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   // --- relacje
   const rels = new Map<string, { target: string; mode: string | null }>();
   if (relsXml) {
-    for (const r of Array.from(parse(relsXml).getElementsByTagName('Relationship'))) {
+    for (const r of officeRelationships(parse(relsXml), true)) {
       rels.set(r.getAttribute('Id') ?? '', { target: r.getAttribute('Target') ?? '', mode: r.getAttribute('TargetMode') });
     }
   }

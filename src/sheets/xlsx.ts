@@ -166,10 +166,11 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   const chartNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: d.textContent ?? '' })).filter((d) => d.name.startsWith('_xlchart.'));
   if (chartNames.length) wb.chartNames = chartNames;
   const userNames = Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'definedName')).filter((d) => !['1','true'].includes(d.getAttribute('hidden') ?? '') && !d.hasAttribute('localSheetId')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: (d.textContent ?? '').trim() })).filter((d) => d.name && !d.name.startsWith('_') && (d.ref==='#REF!' || /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_ .]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(d.ref)));
-  const areas = new Map<number,Merge[]>();
+  const areas = new Map<number,string>();
   for (const d of Array.from(wbDoc.getElementsByTagNameNS(S_NS,'definedName'))) {
     if (d.getAttribute('name')?.toLowerCase() !== '_xlnm.print_area' || !d.hasAttribute('localSheetId')) continue;
-    areas.set(Number(d.getAttribute('localSheetId')),readAreas(d.textContent ?? ''));
+    const id = d.getAttribute('localSheetId')!;
+    if (/^\d+$/.test(id)) areas.set(Number(id),d.textContent ?? '');
   }
   if (userNames.length) wb.names = userNames;
   for (const sEl of Array.from(wbDoc.getElementsByTagNameNS(S_NS, 'sheet'))) {
@@ -185,7 +186,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     const state = sEl.getAttribute('state');
     if (state === 'hidden' || state === 'veryHidden') sh.visibility = state;
     const ranges = areas.get(wb.sheets.length);
-    if (ranges) sh.printAreas = ranges;
+    if (ranges !== undefined) sh.printAreas = readAreas(ranges,name);
     sh.origName = name;
     wb.sheets.push(sh);
     if (!xml) continue;
@@ -235,7 +236,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       if (a && b) sh.merges.push({ r1: a.r, c1: a.c, r2: b.r, c2: b.c });
     }
     const sharedF = new Map<string, { f: string; r: number; c: number }>();
-    const arrayRefs: string[] = [];
+    const arrayRefs: {ref:string;r:number;c:number}[] = [];
     // notatki (comments)
     const cmts = new Map<string, string>();
     try {
@@ -295,19 +296,35 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
         }
         f = f.replace(/"(?:[^"]|"")*"|_xlfn\.(?:_xlws\.)?|_xlpm\./gi, part => part.startsWith('"') ? part : '');
         if (f) cell.f = f;
-        if (f && ARRAY_FN.test(f) && fEl.getAttribute('ref')) arrayRefs.push(fEl.getAttribute('ref')!);
+        if (f && ARRAY_FN.test(f) && fEl.getAttribute('t') === 'array' && fEl.getAttribute('ref')) arrayRefs.push({ref:fEl.getAttribute('ref')!,r:a.r,c:a.c});
       }
       if (cell.v !== undefined || cell.f !== undefined || cell.s) sh.cells[key(a.r, a.c)] = cell;
     }
     for (const [ref, txt] of cmts) { const a = parseAddr(ref); if (!a) continue; const k = key(a.r, a.c); (sh.cells[k] ??= {}).note = txt; }
     // zbuforowane wartości rozlanej tablicy usuwamy – silnik rozleje je sam
-    for (const ref of arrayRefs) {
-      const [p, q] = ref.split(':').map((z) => parseAddr(z)); if (!p || !q) continue;
-      for (let r = p.r; r <= q.r; r++) for (let c = p.c; c <= q.c; c++) {
-        if (r === p.r && c === p.c) continue;
-        const k = key(r, c), ce = sh.cells[k];
-        if (ce && ce.f === undefined) { if (ce.s || ce.note) delete ce.v; else delete sh.cells[k]; }
-      }
+    // Only explicitly declared, correctly anchored array ranges may discard caches.
+    const arrayAreas = arrayRefs.flatMap(({ref,r,c})=>{
+      const pair=ref.split(':');
+      if(pair.length!==2)return [];
+      const [p,q]=pair.map(z=>parseAddr(z));
+      return p&&q&&p.r===r&&p.c===c&&q.r>=r&&q.c>=c&&(q.r-r+1)*(q.c-c+1)<=2097152?[{p,q}]:[];
+    });
+    const clearCache=(k:string)=>{
+      const ce=sh.cells[k];
+      if(!ce||ce.f!==undefined||ce.v===undefined)return;
+      if(ce.s||ce.note)delete ce.v;else delete sh.cells[k];
+    };
+    // Small ranges use direct lookups; large ranges scan only occupied keys.
+    // Reject metadata beyond the evaluator's supported array size.
+    const large=arrayAreas.filter(({p,q})=>(q.r-p.r+1)*(q.c-p.c+1)>1024);
+    for(const {p,q} of arrayAreas){
+      if((q.r-p.r+1)*(q.c-p.c+1)>1024)continue;
+      for(let r=p.r;r<=q.r;r++)for(let c=p.c;c<=q.c;c++)
+        if(r!==p.r||c!==p.c)clearCache(key(r,c));
+    }
+    if(large.length)for(const k of Object.keys(sh.cells)){
+      const [r,c]=k.split(',').map(Number);
+      if(large.some(({p,q})=>r>=p.r&&r<=q.r&&c>=p.c&&c<=q.c&&(r!==p.r||c!==p.c)))clearCache(k);
     }
   }
   if (!wb.sheets.length) wb.sheets.push(newSheet('Arkusz1'));
@@ -411,7 +428,8 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
       const [r, c] = k.split(',').map(Number); const d = ev.arrayDims(si, r, c);
       if (d) arrRef.set(k, `${addr(r, c)}:${addr(r + d[0] - 1, c + d[1] - 1)}`);
     }
-    for (const [k, v] of ev.spillOf(si)) if (!sh.cells[k]) allCells.push([k, v === null || isErr(v) ? {} : { v: v as Cell['v'] }]);
+    const spill=ev.spillOf(si);
+    for(const [k,v] of spill)if(!sh.cells[k])allCells.push([k,v===null||isErr(v)?{}:{v:v as Cell['v']}]);
     for (const [k, cell] of allCells) {
       const [r, c] = k.split(',').map(Number);
       if (!byRow.has(r)) byRow.set(r, []);
@@ -426,11 +444,14 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
           const v = ev.value(si, r, c);
           const aref = arrRef.get(key(r, c)); const ft = xlLet(cell.f).replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\b(FILTER|SORT|UNIQUE|SEQUENCE|ISOWEEKNUM|UNICHAR|UNICODE|BASE|DECIMAL)\(/gi,
             (token, fn: string | undefined) => !fn ? token : (/^(FILTER|SORT)$/i.test(fn) ? '_xlfn._xlws.' : '_xlfn.') + fn.toUpperCase() + '('); const f = aref ? `<f t="array" ref="${aref}">${esc(ft)}</f>` : `<f>${esc(ft)}</f>`;
-          if (isErr(v)) return `<c r="${ref}"${sAttr} t="e">${f}<v>${esc(v.code==='#ADR!'?'#REF!':v.code)}</v></c>`;
+          if (isErr(v)) return `<c r="${ref}"${sAttr} t="e">${f}<v>${esc(v.code==='#ADR!'?'#REF!':v.code==='#ROZLANIE!'?'#SPILL!':v.code)}</v></c>`;
           if (typeof v === 'string') return `<c r="${ref}"${sAttr} t="str">${f}<v>${encodeString(v)}</v></c>`;
           if (typeof v === 'boolean') return `<c r="${ref}"${sAttr} t="b">${f}<v>${v ? 1 : 0}</v></c>`;
           return `<c r="${ref}"${sAttr}>${f}${v === null ? '' : `<v>${v}</v>`}</c>`;
         }
+        const spilled=spill.get(key(r,c));
+        if(isErr(spilled))return `<c r="${ref}"${sAttr} t="e"><v>${esc(spilled.code==='#ROZLANIE!'?'#SPILL!':spilled.code==='#ADR!'?'#REF!':spilled.code)}</v></c>`;
+        if(spill.has(key(r,c))&&spilled!==null&&spilled!==undefined)cell={...cell,v:spilled};
         if (cell.v === undefined) return `<c r="${ref}"${sAttr}/>`;
         if (typeof cell.v === 'number') return `<c r="${ref}"${sAttr}><v>${cell.v}</v></c>`;
         if (typeof cell.v === 'boolean') return `<c r="${ref}"${sAttr} t="b"><v>${cell.v ? 1 : 0}</v></c>`;

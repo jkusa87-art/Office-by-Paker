@@ -390,7 +390,7 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
     const ctx = heading ? '' : doc.textBetween(Math.max(0, h.from - 28), h.from, ' ', ' ').trim();
     return `<label>${esc(prompt)}<small>${ctx ? '…' + esc(ctx) : ''}</small><input data-i="${i}" data-prompt="${esc(prompt)}" placeholder="${esc(label)}"></label>`;
   }).join('');
-  bg.innerHTML = `<form class="modal wide fillfields"><h3>Wypełnij pola (${hits.length})</h3><div class="ff-list">${rows}</div><p class="wiz-note">Pole zostawione puste pozostanie w dokumencie do późniejszego uzupełnienia.</p><div class="row"><button type="button" class="btn" data-x="cancel">Anuluj</button><span class="spacer"></span><button class="btn primary">Wstaw do dokumentu</button></div></form>`;
+  bg.innerHTML = `<form class="modal wide fillfields" role="dialog" aria-modal="true" aria-label="Wypełnij pola"><h3>Wypełnij pola (${hits.length})</h3><div class="ff-list">${rows}</div><p class="wiz-note">Pole zostawione puste pozostanie w dokumencie do późniejszego uzupełnienia.</p><div class="row"><button type="button" class="btn" data-x="cancel">Anuluj</button><span class="spacer"></span><button class="btn primary">Wstaw do dokumentu</button></div></form>`;
   root.appendChild(bg);
   const inputs = Array.from(bg.querySelectorAll<HTMLInputElement>('input'));
   const note = bg.querySelector<HTMLElement>('.wiz-note')!;
@@ -550,7 +550,16 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
         if (index < inputs.length) selectField(e);
         void dictateFields();
       }
-    } else if (e.key === 'Escape' || e.key === 'Tab') stop();
+    } else if (e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation();
+      if (listening) stop(); else close();
+    } else if (e.key === 'Tab') {
+      stop();
+      const controls = Array.from(bg.querySelectorAll<HTMLElement>('input:not([disabled]),button:not([disabled])'));
+      const first=controls[0],last=controls[controls.length-1];
+      if(e.shiftKey && document.activeElement===first && last){e.preventDefault();last.focus();}
+      else if(!e.shiftKey && document.activeElement===last && first){e.preventDefault();first.focus();}
+    }
   });
   function selectField(event: Event) {
     const selected = inputs.indexOf(event.target as HTMLInputElement);

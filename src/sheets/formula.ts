@@ -24,6 +24,7 @@ function roundDecimal(x: number, digits: number, mode: string): number | Err {
 
 export class Lambda { constructor(public params: string[], public body: Node) {} }
 export const isErr = (v: unknown): v is Err => v instanceof Err;
+const finiteResult = (v: number): number | Err => Number.isFinite(v) ? v : new Err('#LICZBA!');
 
 const PL: Record<string, string> = {
   'SUMA': 'SUM', 'ŚREDNIA': 'AVERAGE', 'ILE.LICZB': 'COUNT', 'ILE.NIEPUSTYCH': 'COUNTA', 'JEŻELI': 'IF',
@@ -63,6 +64,7 @@ function tokenize(src: string): Tok[] {
         if (src[j] === '"') { if (src[j + 1] === '"') { s += '"'; j += 2; continue; } break; }
         s += src[j++];
       }
+      if (j >= src.length) throw new Err('#BŁĄD!');
       out.push({ t: 'str', v: s }); i = j + 1; continue;
     }
     const rest = src.slice(i);
@@ -119,12 +121,14 @@ function parseRef(v: string): Node {
   const bang = v.lastIndexOf('!');
   if (bang >= 0) { sheet = v.slice(0, bang).replace(/^'|'$/g, '').replace(/''/g, "'"); v = v.slice(bang + 1); }
   const one = (s: string) => { const m = /^\$?([A-Za-z]{1,3})\$?(\d+)$/.exec(s)!; return { c: colIndex(m[1]), r: parseInt(m[2], 10) - 1 }; };
+  const valid = ({r,c}: {r:number;c:number}) => Number.isInteger(r) && r >= 0 && r < 1048576 && Number.isInteger(c) && c >= 0 && c < 16384;
   if (v.includes(':')) {
     const [a, b] = v.split(':').map(one);
+    if (!valid(a) || !valid(b)) return { t: 'badref' };
     return { t: 'range', sheet, r1: Math.min(a.r, b.r), c1: Math.min(a.c, b.c), r2: Math.max(a.r, b.r), c2: Math.max(a.c, b.c) };
   }
   const a = one(v);
-  return { t: 'ref', sheet, r: a.r, c: a.c };
+  return valid(a) ? { t: 'ref', sheet, r: a.r, c: a.c } : { t: 'badref' };
 }
 
 export function parseFormula(src: string): Node {
@@ -199,7 +203,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY)\s*\(/i;
+export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ)\s*\(/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -207,7 +211,9 @@ export class Evaluator {
   private asts = new Map<string, Node | Err>();
   private spills = new Map<number, Map<string, Val>>();
   private building = new Set<number>();
+  private arrayAnchors = new Map<number, Map<string, {blocked:boolean; dims:[number,number] | null}>>();
   private nameAsts = new Map<string, Node>();
+  private activeNames = new Set<string>();
   private scope: Map<string, Val | Val[][]>[] = [];
   constructor(private wb: Workbook) {}
 
@@ -216,23 +222,36 @@ export class Evaluator {
     let m = this.spills.get(si);
     if (m) return m;
     m = new Map(); this.spills.set(si, m); this.building.add(si);
+    const anchors = new Map<string,{blocked:boolean; dims:[number,number] | null}>();
+    this.arrayAnchors.set(si,anchors);
     const sh = this.wb.sheets[si];
-    for (const k of Object.keys(sh.cells)) {
-      const cell = sh.cells[k];
-      if (cell.f === undefined || !ARRAY_FN.test(cell.f)) continue;
-      const [r0, c0] = k.split(',').map(Number);
-      try {
-        const ast = parseFormula(cell.f);
-        const out = this.ev(ast, si);
-        if (!Array.isArray(out)) continue;
-        out.forEach((row, i) => row.forEach((v, j) => {
-          if (i === 0 && j === 0) return;
-          const kk = `${r0 + i},${c0 + j}`;
-          if (!sh.cells[kk] || (sh.cells[kk].v === undefined && sh.cells[kk].f === undefined)) m!.set(kk, v);
-        }));
-      } catch { /* pomiń */ }
-    }
-    this.building.delete(si);
+    try {
+      // Stable traversal even if the workbook was populated in a different order.
+      const keys = Object.keys(sh.cells).filter(k=>ARRAY_FN.test(sh.cells[k].f ?? ''));
+      keys.sort((a,b)=>{const [ar,ac]=a.split(',').map(Number),[br,bc]=b.split(',').map(Number);return ar-br||ac-bc;});
+      for (const k of keys) {
+        const cell = sh.cells[k], [r0,c0] = k.split(',').map(Number);
+        try {
+          const ast = parseFormula(cell.f!);
+          const out = this.ev(ast, si);
+          if (!Array.isArray(out) || !out.length || !out[0]?.length) continue;
+          const h=out.length,w=out[0].length;
+          if(h===1&&w===1)continue;
+          const r2=r0+h-1,c2=c0+w-1;
+          let blocked=r0<0||c0<0||r2>=1048576||c2>=16384||
+            sh.merges.some(x=>x.r1<=r2&&x.r2>=r0&&x.c1<=c2&&x.c2>=c0);
+          // Validate every destination before exposing any of the results.
+          for(let i=0;!blocked&&i<h;i++)for(let j=0;j<w;j++){
+            if(!i&&!j)continue;
+            const dest=`${r0+i},${c0+j}`,other=sh.cells[dest];
+            if(m.has(dest)||other?.v!==undefined||other?.f!==undefined){blocked=true;break;}
+          }
+          if(blocked){anchors.set(k,{blocked:true,dims:null});continue;}
+          anchors.set(k,{blocked:false,dims:[h,w]});
+          out.forEach((row,i)=>row.forEach((v,j)=>{if(i||j)m!.set(`${r0+i},${c0+j}`,v);}));
+        } catch { /* scalar evaluation reports the formula error */ }
+      }
+    } finally { this.building.delete(si); }
     return m;
   }
 
@@ -246,8 +265,13 @@ export class Evaluator {
     const k = `${si}:${r},${c}`;
     if (this.memo.has(k)) return this.memo.get(k)!;
     const cell = getCell(this.wb.sheets[si], r, c);
+    if(cell?.f!==undefined&&ARRAY_FN.test(cell.f)){
+      if(!this.building.has(si))this.spillOf(si);
+      const result=this.arrayAnchors.get(si)?.get(`${r},${c}`);
+      if(result?.blocked)return new Err('#ROZLANIE!');
+    }
     let v: Val;
-    if (!cell || (cell.f === undefined && cell.v === undefined)) v = this.building.has(si) ? null : (this.spillOf(si).get(`${r},${c}`) ?? null);
+    if (!cell || (cell.f === undefined && cell.v === undefined)) v = (this.spillOf(si).get(`${r},${c}`) ?? null);
     else if (cell.f !== undefined) {
       if (this.stack.has(k)) return new Err('#CYKL!');
       this.stack.add(k);
@@ -263,18 +287,16 @@ export class Evaluator {
       if (isErr(v) && v.code === '#NAZWA?' && cell.v !== undefined) v = cell.v;
       this.stack.delete(k);
     } else v = cell.v ?? null;
-    this.memo.set(k, v);
+    if (typeof v === 'number') v = finiteResult(v);
+    // Values evaluated while a spill map is incomplete are provisional.
+    if(!this.building.size)this.memo.set(k, v);
     return v;
   }
 
   /** Rozmiar [wiersze, kolumny] wyniku tablicowego formuły w komórce (lub null). */
   arrayDims(si: number, r: number, c: number): [number, number] | null {
-    const cell = getCell(this.wb.sheets[si], r, c);
-    if (!cell?.f || !ARRAY_FN.test(cell.f)) return null;
-    try {
-      const out = this.ev(parseFormula(cell.f), si);
-      return Array.isArray(out) && (out.length > 1 || out[0].length > 1) ? [out.length, out[0].length] : null;
-    } catch { return null; }
+    this.spillOf(si);
+    return this.arrayAnchors.get(si)?.get(`${r},${c}`)?.dims ?? null;
   }
 
   private lookup(k: string): Val | Val[][] | undefined {
@@ -298,7 +320,8 @@ export class Evaluator {
   private ev(n: Node, si: number): Val | Val[][] {
     switch (n.t) {
       case 'badref': return new Err('#ADR!');
-      case 'num': case 'str': case 'bool': return n.v;
+      case 'num': return finiteResult(n.v);
+      case 'str': case 'bool': return n.v;
       case 'val' as never: return (n as unknown as { v: Val }).v;
       case 'name': {
         for (let i = this.scope.length - 1; i >= 0; i--) { const sv = this.scope[i].get(n.name.toLowerCase()); if (sv !== undefined) return sv; }
@@ -307,7 +330,11 @@ export class Evaluator {
         let nd = this.nameAsts.get(d.ref);
         if (!nd) { try { nd = parseFormula(d.ref); } catch { nd = new Err('#ADR!') as unknown as Node; } this.nameAsts.set(d.ref, nd); }
         if (nd instanceof Err) return nd;
-        return this.ev(nd, si);
+        const key = si + ':' + d.name.toLowerCase();
+        if (this.activeNames.has(key) || this.activeNames.size >= 256) return new Err('#CYKL!');
+        this.activeNames.add(key);
+        try { return this.ev(nd, si); }
+        finally { this.activeNames.delete(key); }
       }
       case 'ref': {
         const s = this.sheetIdx(n.sheet, si);
@@ -347,15 +374,18 @@ export class Evaluator {
         if (isErr(x)) return x;
         if (isErr(y)) return y;
         switch (n.op) {
-          case '+': return x + y;
-          case '-': return x - y;
-          case '*': return x * y;
-          case '/': return y === 0 ? new Err('#DZIEL/0!') : x / y;
+          case '+': return finiteResult(x + y);
+          case '-': return finiteResult(x - y);
+          case '*': return finiteResult(x * y);
+          case '/': return y === 0 ? new Err('#DZIEL/0!') : finiteResult(x / y);
           case '^': { const r = Math.pow(x, y); return Number.isFinite(r) ? r : new Err('#LICZBA!'); }
         }
         return new Err('#BŁĄD!');
       }
-      case 'fn': return this.call(n.name, n.args, si);
+      case 'fn': {
+        const result = this.call(n.name, n.args, si);
+        return typeof result === 'number' ? finiteResult(result) : result;
+      }
     }
   }
 
@@ -363,10 +393,10 @@ export class Evaluator {
     const s = this.scalar(v);
     if (isErr(s)) return s;
     if (s === null || s === '') return 0;
-    if (typeof s === 'number') return s;
+    if (typeof s === 'number') return finiteResult(s);
     if (typeof s === 'boolean') return s ? 1 : 0;
     const n = Number(String(s).replace(',', '.'));
-    return Number.isNaN(n) ? new Err('#ARG!') : n;
+    return Number.isNaN(n) ? new Err('#ARG!') : finiteResult(n);
   }
   str(v: Val): string {
     if (v === null) return '';
@@ -932,7 +962,10 @@ export class Evaluator {
         const R = n(0, 1), C = n(1, 1), st = n(2, 1), sp = n(3, 1); const e = bad(R, C, st, sp); if (e) return e;
         if (typeof R !== 'number' || typeof C !== 'number' || typeof st !== 'number' || typeof sp !== 'number') return new Err('#WARTOŚĆ!');
         if (R < 1 || C < 1) return new Err('#WARTOŚĆ!');
-        return Array.from({ length: R }, (_, i) => Array.from({ length: C }, (_, j) => st + (i * C + j) * sp));
+        const rows = Math.trunc(R), cols = Math.trunc(C);
+        if (!Number.isSafeInteger(rows) || !Number.isSafeInteger(cols) ||
+          rows > 1048576 || cols > 16384 || rows * cols > 2097152) return new Err('#LICZBA!');
+        return Array.from({ length: rows }, (_, i) => Array.from({ length: cols }, (_, j) => finiteResult(st + (i * cols + j) * sp)));
       }
       case 'TRANSPOSE': return args.length ? transpose(rng(0)) : new Err('#ARG!');
       case 'UNIQUE': {

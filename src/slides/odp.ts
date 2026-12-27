@@ -1,6 +1,7 @@
+import { parseOfficeXml } from '../io/office-xml';
 // Import i eksport ODP (OpenDocument Presentation, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { isLine, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
+import { tableShares, isLine, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
 
 const NS = {
@@ -89,18 +90,18 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       }
       if (el.type === 'table' && el.cells?.length) {
         const rows = el.cells.length, cols = el.cells[0].length;
-        const cw = el.colW?.length === cols ? el.colW : Array(cols).fill(1 / cols);
+        const cw = tableShares(el.colW, cols), rh = tableShares(el.rowH, rows);
         const fs = el.fs ?? 18;
         const tk = (kind: string, bg: string, fg: string, bold: boolean) => reg(gStyles, 'tc', JSON.stringify([kind,bg,fg,bold,el.line,el.lineW,fs]), (n) => `<style:style style:name="${n}" style:family="table-cell"><style:table-cell-properties fo:background-color="${bg}" fo:border="${el.lineW === 0 ? 'none' : (el.lineW ?? 1) + 'pt solid ' + (el.line ?? '#999999')}" style:vertical-align="middle" fo:padding="0.15cm"/><style:text-properties fo:font-size="${fs}pt" fo:color="${fg}"${bold ? ' fo:font-weight="bold"' : ''}/></style:style>`);
         const colSt = cw.map((f, i) => reg(gStyles, 'tcol', `${i}:${f}:${el.w}`, (n) => `<style:style style:name="${n}" style:family="table-column"><style:table-column-properties style:column-width="${cm(el.w * f)}"/></style:style>`));
         const body = el.cells.map((row, ri) => {
-          const height = el.h * (el.rowH?.[ri] ?? 1 / rows);
+          const height = el.h * rh[ri];
           const rowSt = reg(gStyles, 'trow', String(height), (n) => `<style:style style:name="${n}" style:family="table-row"><style:table-row-properties style:row-height="${cm(height)}"/></style:style>`);
           const head = !!el.hdr && ri === 0;
           const st = tk('c', head ? el.fill ?? '#2b6cb0' : '#ffffff', head ? '#ffffff' : '#222222', head);
           return `<table:table-row table:style-name="${rowSt}">` + row.map((t) => `<table:table-cell table:style-name="${st}" office:value-type="string">${paragraphs(t)}</table:table-cell>`).join('') + '</table:table-row>';
         }).join('');
-        return `<draw:frame ${pos}><table:table table:name="Tabela${z}" table:use-first-row-styles="${!!el.hdr}">${colSt.map((c) => `<table:table-column table:style-name="${c}"/>`).join('')}${body}</table:table></draw:frame>`;
+        return `<draw:frame ${pos}><table:table table:name="Tabela${z}" table:use-first-row-styles="${!!el.hdr}">${colSt.map((c) => `<table:table-column table:style-name="${c}"/>`).join('')}${body}</table:table>${el.alt ? `<svg:desc>${esc(el.alt)}</svg:desc>` : ''}</draw:frame>`;
       }
       if (isLine(el.type)) {
         const ls = reg(gStyles, 'gr', 'ln' + el.type + el.line + el.lineW, (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="solid" svg:stroke-color="${hexc(el.line ?? '#333333')}" svg:stroke-width="${cm(el.lineW ?? 3)}"${el.type === 'arrow' ? ' draw:marker-end="Arrow" draw:marker-end-width="0.35cm" draw:marker-end-center="false"' : ''}/></style:style>`);
@@ -191,11 +192,14 @@ interface St { family: string; parent?: string; run: Partial<Run>; align?: strin
 
 export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
-  const parse = (s: string) => new DOMParser().parseFromString(s, 'application/xml');
+  const parse = parseOfficeXml;
   const cx = await zip.file('content.xml')?.async('string');
   if (!cx) throw new Error('To nie jest poprawny plik ODP (brak content.xml).');
   const sx = await zip.file('styles.xml')?.async('string');
   const content = parse(cx), stylesDoc = sx ? parse(sx) : null;
+  const body = kids(content.documentElement).find(el => el.namespaceURI === NS.office && el.localName === 'body');
+  const presentation = body && kids(body).find(el => el.namespaceURI === NS.office && el.localName === 'presentation');
+  if (!presentation) throw new Error('Uszkodzony plik ODP (brak prezentacji).');
   const docs = stylesDoc ? [stylesDoc, content] : [content];
 
   const fontNames = new Map<string,string>();
@@ -465,7 +469,8 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           };
           const rowH = totalHeight > 0 ? shares(heights,totalHeight,h) : undefined;
           const colW = widths.length === nc && sum > 0 ? shares(widths,sum,w) : Array(nc).fill(1 / nc);
-          if (cells.length) els.push({ id: newId(), type: 'table', ...pos, cells, colW, rowH, fs: firstRun?.size ?? fst?.run?.size ?? 18, hdr, fill: fst?.fillOn ? fst.fill : '#2b6cb0', line: fst?.stroke ?? '#999999', lineW: fst?.strokeW ?? 1 });
+          const alt = kids(node).find(c=>c.namespaceURI===NS.svg && c.localName==='desc')?.textContent?.trim() || kids(node).find(c=>c.namespaceURI===NS.svg && c.localName==='title')?.textContent?.trim() || undefined;
+          if (cells.length) els.push({ id: newId(), type: 'table', ...pos, cells, colW, rowH, alt, fs: firstRun?.size ?? fst?.run?.size ?? 18, hdr, fill: fst?.fillOn ? fst.fill : '#2b6cb0', line: fst?.stroke ?? '#999999', lineW: fst?.strokeW ?? 1 });
         }
         return;
       }
@@ -482,7 +487,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     for (const c of kids(mp)) if (!c.getAttributeNS(NS.presentation, 'class')) await handle(c, master.els);
     if (master.els.length || master.bg) deck.master = master;
   }
-  const pages = Array.from(content.getElementsByTagNameNS(NS.draw, 'page'));
+  const pages = kids(presentation).filter(el => el.namespaceURI === NS.draw && el.localName === 'page');
   for (const page of pages) {
     const slide: Slide = { els: [] };
     const ps = merged(A(page, NS.draw, 'style-name'), 'drawing-page');

@@ -1,6 +1,7 @@
+import { parseOfficeXml, officeRelationships, internalPartPath } from '../io/office-xml';
 // Import i eksport PPTX (PresentationML) – własna implementacja na JSZip.
 import JSZip from 'jszip';
-import { isLine, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
+import { tableShares, isLine, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
 import { slideChartXml } from '../sheets/xlsx-chart';
 import { exportXlsx } from '../sheets/xlsx';
@@ -9,6 +10,7 @@ import { newWorkbook, setCell } from '../sheets/model';
 const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
 const P = 'http://schemas.openxmlformats.org/presentationml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const C = 'http://schemas.openxmlformats.org/drawingml/2006/chart';
 const NSD = `xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"`;
 const emu = (v: number) => Math.round(v * EMU);
 
@@ -24,8 +26,7 @@ const THEME = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><a:theme x
 
 /** Wykres PowerPointa (c:chart) -> dane wykresu prezentacji. */
 function parseChartXml(doc: Document): NonNullable<El['ch']> | null {
-  const C = 'http://schemas.openxmlformats.org/drawingml/2006/chart';
-  const plot = doc.getElementsByTagNameNS(C, 'plotArea')[0]; if (!plot) return null;
+   const plot = doc.getElementsByTagNameNS(C, 'plotArea')[0]; if (!plot) return null;
   let kind: Element | null = null;
   for (const c of Array.from(plot.children)) if (/(bar|line|pie|doughnut|area|scatter)Chart$/.test(c.localName) && !/3D$/.test(c.localName)) { kind = c; break; }
   if (!kind) return null;
@@ -34,16 +35,33 @@ function parseChartXml(doc: Document): NonNullable<El['ch']> | null {
   const pts = (el: Element | undefined): string[] => {
     if (!el) return [];
     const out: string[] = [];
-    for (const pt of Array.from(el.getElementsByTagNameNS(C, 'pt'))) { const i = parseInt(pt.getAttribute('idx') ?? '0', 10); out[i] = pt.getElementsByTagNameNS(C, 'v')[0]?.textContent ?? ''; }
+    const nodes = el.getElementsByTagNameNS(C, 'pt');
+    if (nodes.length > 100000) throw new Error('Zbyt duży wykres w pliku PPTX.');
+    for (const pt of Array.from(nodes)) {
+      const raw = pt.getAttribute('idx') ?? '';
+      const i = Number(raw);
+      if (!/^\d+$/.test(raw) || !Number.isSafeInteger(i) || i >= 100000)
+        throw new Error('Niepoprawny lub zbyt duży indeks danych wykresu PPTX.');
+      out[i] = pt.getElementsByTagNameNS(C, 'v')[0]?.textContent ?? '';
+    }
     return Array.from(out, (v) => v ?? '');
   };
   const first = (el: Element, n: string) => Array.from(el.children).find((e) => e.localName === n);
   const sers = Array.from(kind.children).filter((e) => e.localName === 'ser');
   if (!sers.length) return null;
+  if (sers.length > 256) throw new Error('Zbyt wiele serii wykresu PPTX.');
   const cats = pts(first(sers[0], nm === 'scatter' ? 'xVal' : 'cat'));
+  let maxPoints = cats.length;
   const series = sers.map((sr, i) => {
     const name = first(sr, 'tx')?.getElementsByTagNameNS(C, 'v')[0]?.textContent ?? `Seria ${i + 1}`;
-    const vals = pts(first(sr, nm === 'scatter' ? 'yVal' : 'val')).map((v) => parseFloat(v) || 0);
+    const values = pts(first(sr, nm === 'scatter' ? 'yVal' : 'val'));
+    maxPoints = Math.max(maxPoints, values.length);
+    if (maxPoints * sers.length > 100000) throw new Error('Zbyt duży wykres w pliku PPTX.');
+    const vals = values.map(v => {
+      const n = Number(v);
+      if (!Number.isFinite(n)) throw new Error('Niepoprawna wartość liczbowa wykresu PPTX.');
+      return n;
+    });
     return { name, vals };
   });
   const n = Math.max(cats.length, ...series.map((x) => x.vals.length));
@@ -167,13 +185,13 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
       }
       if (el.type === 'table' && el.cells?.length) {
         const rows = el.cells.length, cols = el.cells[0].length;
-        const cw = el.colW?.length === cols ? el.colW : Array(cols).fill(1 / cols);
+        const cw = tableShares(el.colW, cols), rh = tableShares(el.rowH, rows);
         const fs = Math.round((el.fs ?? 18) * 100);
         const bd = (tag: string) => el.lineW === 0 ? `<a:${tag}><a:noFill/></a:${tag}>` : `<a:${tag} w="${emu(el.lineW ?? 1)}">${fillXml(el.line ?? '#999999')}</a:${tag}>`;
         const grid = cw.map((f) => `<a:gridCol w="${emu(el.w * f)}"/>`).join('');
         const trs = el.cells.map((row, ri) => {
           const head = !!el.hdr && ri === 0;
-          return `<a:tr h="${emu(el.h * (el.rowH?.[ri] ?? 1 / rows))}">` + row.map((t) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${t.split('\n').map((ln) => `<a:p><a:r><a:rPr lang="pl-PL" sz="${fs}"${head ? ' b="1"' : ''}>${fillXml(head ? '#ffffff' : '#222222')}</a:rPr><a:t>${esc(ln)}</a:t></a:r></a:p>`).join('')}</a:txBody><a:tcPr anchor="ctr">${bd('lnL')}${bd('lnR')}${bd('lnT')}${bd('lnB')}${fillXml(head ? el.fill ?? '#2b6cb0' : '#ffffff')}</a:tcPr></a:tc>`).join('') + '</a:tr>';
+          return `<a:tr h="${emu(el.h * rh[ri])}">` + row.map((t) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${t.split('\n').map((ln) => `<a:p><a:r><a:rPr lang="pl-PL" sz="${fs}"${head ? ' b="1"' : ''}>${fillXml(head ? '#ffffff' : '#222222')}</a:rPr><a:t>${esc(ln)}</a:t></a:r></a:p>`).join('')}</a:txBody><a:tcPr anchor="ctr">${bd('lnL')}${bd('lnR')}${bd('lnT')}${bd('lnB')}${fillXml(head ? el.fill ?? '#2b6cb0' : '#ffffff')}</a:tcPr></a:tc>`).join('') + '</a:tr>';
         }).join('');
         shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="Tabela ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>` +
           `<p:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></p:xfrm>` +
@@ -285,29 +303,37 @@ interface Xf { fh?: boolean; fv?: boolean; x: number; y: number; w: number; h: n
 export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
   const read = (p: string) => zip.file(p)?.async('string') ?? Promise.resolve(null);
-  const parse = (s: string) => new DOMParser().parseFromString(s, 'application/xml');
+  const parse = parseOfficeXml;
   const presXml = await read('ppt/presentation.xml');
   if (!presXml) throw new Error('To nie jest poprawny plik PPTX (brak ppt/presentation.xml).');
   const pres = parse(presXml);
+  if (pres.documentElement.namespaceURI !== P || pres.documentElement.localName !== 'presentation')
+    throw new Error('Uszkodzony plik PPTX (brak prezentacji).');
   const sz = pres.getElementsByTagNameNS(P, 'sldSz')[0];
-  const deck: Deck = { w: Math.round(parseInt(sz?.getAttribute('cx') ?? '12192000', 10) / EMU), h: Math.round(parseInt(sz?.getAttribute('cy') ?? '6858000', 10) / EMU), slides: [], media: {} };
+  const dimension = (name: string, fallback: number) => {
+    if (!sz) return fallback;
+    const raw = sz.getAttribute(name) ?? '';
+    const n = Number(raw), pt = Math.round(n / EMU);
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || pt <= 0 || n > 2147483647)
+      throw new Error('Niepoprawny rozmiar slajdu PPTX.');
+    return pt;
+  };
+  const deck: Deck = { w: dimension('cx', 960), h: dimension('cy', 540), slides: [], media: {} };
 
   const relsOf = async (part: string): Promise<Map<string, { target: string; type: string }>> => {
     const dir = part.slice(0, part.lastIndexOf('/'));
     const xml = await read(`${dir}/_rels/${part.slice(part.lastIndexOf('/') + 1)}.rels`);
     const m = new Map<string, { target: string; type: string }>();
-    if (xml) for (const r of Array.from(parse(xml).getElementsByTagName('Relationship'))) {
-      let t = r.getAttribute('Target') ?? '';
-      if (r.getAttribute('TargetMode') !== 'External') {
-        const parts = (t.startsWith('/') ? t.slice(1) : `${dir}/${t}`).split('/');
-        const out: string[] = [];
-        for (const p of parts) { if (p === '..') out.pop(); else if (p !== '.') out.push(p); }
-        t = out.join('/');
-        if (t.includes('%') && !zip.file(t)) {
-          try { t = decodeURIComponent(t); } catch { /* use original path */ }
-        }
+    if (xml) for (const r of officeRelationships(parse(xml))) {
+      // This resolver is used only for local slide/layout/theme/image/chart/notes parts.
+      if (r.getAttribute('TargetMode') === 'External') continue;
+      let t = internalPartPath(part, r.getAttribute('Target') ?? '');
+      if (!t) continue;
+      if (t.includes('%') && !zip.file(t)) {
+        try { t = t.split('/').map(decodeURIComponent).join('/'); } catch { /* use original path */ }
       }
-      m.set(r.getAttribute('Id') ?? '', { target: t, type: r.getAttribute('Type') ?? '' });
+      const id = r.getAttribute('Id');
+      if (id) m.set(id, { target: t, type: r.getAttribute('Type') ?? '' });
     }
     return m;
   };
@@ -378,10 +404,13 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
   let deckMasterPath: string | undefined;
   for (const sid of sldIds) {
     const rel = presRels.get(sid.getAttributeNS(R, 'id') ?? sid.getAttribute('r:id') ?? '');
-    if (!rel) continue;
+    if (!rel || !rel.type.endsWith('/slide')) throw new Error('Uszkodzony plik PPTX (brak relacji slajdu).');
     const sxml = await read(rel.target);
-    if (!sxml) continue;
+    if (!sxml) throw new Error('Uszkodzony plik PPTX (brak pliku slajdu).');
     const sdoc = parse(sxml);
+    if (sdoc.documentElement.namespaceURI !== P || sdoc.documentElement.localName !== 'sld' ||
+        !sdoc.getElementsByTagNameNS(P, 'spTree').length)
+      throw new Error('Uszkodzony plik PPTX (niepoprawny slajd).');
     const srels = await relsOf(rel.target);
     const layoutPath = [...srels.values()].find((r) => r.type.endsWith('/slideLayout'))?.target;
     const layoutDoc = layoutPath && (await read(layoutPath)) ? parse((await read(layoutPath))!) : null;
@@ -617,7 +646,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         if (name === 'graphicFrame') { // tabela -> siatka prostokątów
           const tbl = node.getElementsByTagNameNS(A, 'tbl')[0];
           if (!tbl) {
-            const crid = node.getElementsByTagName('c:chart')[0]?.getAttributeNS(R, 'id') ?? node.getElementsByTagName('c:chart')[0]?.getAttribute('r:id');
+            const crid = node.getElementsByTagNameNS(C, 'chart')[0]?.getAttributeNS(R, 'id');
             const ct = crid ? rels.get(crid)?.target : null;
             const cx = ct ? await read(ct) : null;
             const ch = cx ? parseChartXml(parse(cx)) : null;

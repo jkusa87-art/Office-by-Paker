@@ -2,7 +2,7 @@ import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
 import { readAreas, writeAreas } from './printAreas';
 // Import i eksport ODS (OpenDocument Spreadsheet, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { Cell, Sheet, Style, Workbook, addr, key, newSheet, parseAddr } from './model';
+import { Cell, Sheet, Style, Workbook, addr, key, newSheet, parseAddr, MAX_ROWS, MAX_COLS } from './model';
 import { ChartDef, ChartType, readChartData } from './chart';
 import { CondRule, cellsToRects, condFromOds, condToOds, dvFromOds, dvToOds, parseOdsRange } from './rules';
 import { Err, Evaluator, isErr, mapRefs, xlLet } from './formula';
@@ -111,7 +111,17 @@ function framePx(el: Element, name: string) {
 }
 
 function dataStyleToFmt(el: Element): string {
+  if(el.localName==='text-style') {
+    const content=kids(el).filter(c=>c.namespaceURI===NS.number);
+    return content.length===1 && content[0].localName==='text-content' ? '@' : 'General';
+  }
   const parts: string[] = [];
+  const intAttr=(e:Element,name:string,fallback:number,min:number,max:number)=>{
+    const raw=A(e,NS.number,name);
+    if(raw===null || raw===undefined || raw.trim()==='')return fallback;
+    const n=Number(raw);
+    return Number.isSafeInteger(n) ? Math.min(max,Math.max(min,n)) : fallback;
+  };
   let elapsedUnit = el.localName === 'time-style' && ['false','0'].includes(A(el, NS.number, 'truncate-on-overflow') ?? '');
   const duration = (token: string) => {
     const result = elapsedUnit ? '[' + token + ']' : token;
@@ -124,9 +134,23 @@ function dataStyleToFmt(el: Element): string {
     const long = A(c, NS.number, 'style') === 'long';
     switch (c.localName) {
       case 'number': {
-        const dec = Math.min(100, Math.max(0, parseInt(A(c, NS.number, 'decimal-places') ?? '0', 10) || 0));
-        const grp = A(c, NS.number, 'grouping') === 'true';
-        parts.push((grp ? '#,##0' : '0') + (dec ? '.' + '0'.repeat(dec) : ''));
+        const dec=intAttr(c,'decimal-places',0,0,100);
+        const minDec=intAttr(c,'min-decimal-places',A(c,NS.number,'decimal-replacement')===''?0:dec,0,dec);
+        const minInt=intAttr(c,'min-integer-digits',1,0,100);
+        const grp=['true','1'].includes(A(c,NS.number,'grouping') ?? '');
+        const integer=grp ? (minInt<=3 ? '#,'+'#'.repeat(3-Math.max(1,minInt))+'0'.repeat(Math.max(1,minInt)) : '#,'+'0'.repeat(minInt)) : ('0'.repeat(minInt)||'#');
+        parts.push(integer+(dec?'.'+'0'.repeat(minDec)+'#'.repeat(dec-minDec):''));
+        break;
+      }
+      case 'scientific-number': {
+        const dec=intAttr(c,'decimal-places',0,0,15);
+        const minDec=intAttr(c,'min-decimal-places',dec,0,dec);
+        const exp=intAttr(c,'min-exponent-digits',1,1,8);
+        const minInt=intAttr(c,'min-integer-digits',1,0,100);
+        const interval=intAttr(c,'exponent-interval',1,1,100);
+        if(minInt!==1 || interval!==1 || minDec!==dec) return 'General';
+        const sign=['false','0'].includes(A(c,NS.number,'forced-exponent-sign') ?? '')?'-':'+';
+        parts.push('0'+(dec?'.'+'0'.repeat(dec):'')+'E'+sign+'0'.repeat(exp));
         break;
       }
       case 'text': parts.push(lit(c.textContent ?? '')); break;
@@ -165,18 +189,35 @@ function odsDateMillis(input: string): number {
   return Date.parse(date + (time || 'T00:00:00') + (zone || 'Z'));
 }
 
+// Both import and export use the same bounds; do not expand untrusted merged areas.
+function checkedOdsMergeArea(r1:number,c1:number,r2:number,c2:number):number {
+  if (![r1,c1,r2,c2].every(Number.isSafeInteger) || r1<0 || c1<0 ||
+      r2<r1 || c2<c1 || r2>=1048576 || c2>=16384)
+    throw new Error('Niepoprawny zakres scalonych komórek ODS.');
+  return (r2-r1+1)*(c2-c1+1);
+}
+function parseOdsXml(xml:string):Document {
+  const d=new DOMParser().parseFromString(xml,'application/xml');
+  if (d.documentElement.localName==='parsererror' ||
+      d.getElementsByTagNameNS('http://www.mozilla.org/newlayout/xml/parsererror.xml','parsererror').length)
+    throw new Error('Niepoprawny XML w pliku ODS.');
+  return d;
+}
 export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workbook> {
   const zip = await JSZip.loadAsync(data);
   const xml = await zip.file('content.xml')?.async('string');
   if (!xml) throw new Error('To nie jest poprawny plik ODS (brak content.xml).');
-  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const doc = parseOdsXml(xml);
+  const body = kids(doc.documentElement).find(e=>e.namespaceURI===NS.office && e.localName==='body');
+  const spreadsheet = body && kids(body).find(e=>e.namespaceURI===NS.office && e.localName==='spreadsheet');
+  if (!spreadsheet) throw new Error('To nie jest arkusz ODS (brak office:spreadsheet).');
 
   const stylesStr = await zip.file('styles.xml')?.async('string');
-  const stylesDoc = stylesStr ? new DOMParser().parseFromString(stylesStr, 'application/xml') : null;
+  const stylesDoc = stylesStr !== undefined ? parseOdsXml(stylesStr) : null;
   const docs = stylesDoc ? [stylesDoc, doc] : [doc]; // LibreOffice trzyma style danych w styles.xml
   const dataFmts = new Map<string, string>();
   for (const d of docs) {
-    for (const tag of ['number-style', 'percentage-style', 'currency-style', 'date-style', 'time-style']) {
+    for (const tag of ['number-style', 'percentage-style', 'currency-style', 'date-style', 'time-style', 'text-style']) {
       for (const e of Array.from(d.getElementsByTagNameNS(NS.number, tag))) {
         const n = A(e, NS.style, 'name');
         if (n) dataFmts.set(n, dataStyleToFmt(e));
@@ -186,12 +227,13 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
   const cellStyles = new Map<string, Style>();
   const colWidth = new Map<string, number>();
   const rowHeight = new Map<string, number>();
+  const tableHidden = new Map<string, boolean>();
   // Styles can refer to parents defined later or in styles.xml. Resolve independently
   // for each family, cutting cycles without recursively traversing the call stack.
   const definitions = new Map<string, Element>();
   for (const d of docs) for (const st of Array.from(d.getElementsByTagNameNS(NS.style, 'style'))) {
     const family = A(st, NS.style, 'family');
-    if (family && ['table-cell', 'table-column', 'table-row'].includes(family))
+    if (family && ['table-cell', 'table-column', 'table-row', 'table'].includes(family))
       definitions.set(family + ':' + A(st, NS.style, 'name'), st);
   }
   const ordered: Element[] = [];
@@ -212,7 +254,11 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
     const name = A(st, NS.style, 'name');
     if (!name) continue;
     const fam = A(st, NS.style, 'family');
-    if (fam === 'table-row') {
+    if (fam === 'table') {
+      const p=kids(st).find(k=>k.namespaceURI===NS.style && k.localName==='table-properties');
+      const display=p ? A(p,NS.table,'display') : null;
+      tableHidden.set(name, display==='false'||display==='0' ? true : display==='true'||display==='1' ? false : tableHidden.get(parent) ?? false);
+    } else if (fam === 'table-row') {
       const p = kids(st).find((k) => k.localName === 'table-row-properties');
       const h = cmToPx(p ? A(p, NS.style, 'row-height') ?? A(p, NS.style, 'min-row-height') : null);
       const height = h ?? rowHeight.get(parent);
@@ -293,12 +339,13 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
   const dvCond = new Map<string, string>();
   for (const v of Array.from(doc.getElementsByTagNameNS(NS.table, 'content-validation'))) dvCond.set(A(v, NS.table, 'name') ?? '', A(v, NS.table, 'condition') ?? '');
   const wb: Workbook = { sheets: [] };
-  for (const t of Array.from(doc.getElementsByTagNameNS(NS.table, 'table'))) {
-    if (t.parentElement?.localName === 'table-cell') continue;
+  // Only top-level spreadsheet tables are worksheets, not nested tables in cells or drawings.
+  for (const t of kids(spreadsheet).filter(e=>e.namespaceURI===NS.table && e.localName==='table')) {
     const sh: Sheet = newSheet(A(t, NS.table, 'name') ?? `Arkusz${wb.sheets.length + 1}`);
+    if (tableHidden.get(A(t,NS.table,'style-name') ?? '')) sh.visibility='hidden';
     const areas = A(t,NS.table,'print-ranges');
     if (/^(false|0)$/.test(A(t,NS.table,'print') ?? '')) sh.printAreas = [];
-    else if (areas?.trim()) sh.printAreas = readAreas(areas);
+    else if (areas?.trim()) sh.printAreas = readAreas(areas,sh.name);
     if (/^(true|1)$/.test(A(t, NS.table, 'protected') ?? '')) sh.protect = true;
     try {
       const CE0 = 'urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0';
@@ -319,6 +366,7 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
     wb.sheets.push(sh);
     const columnStyle: string[] = [];
     let remainingCells = 1000000;
+    let remainingMergeCells=2097152;
     const repeat = (el:Element, axis:'rows'|'columns') => {
       const n = Number(A(el,NS.table,'number-'+axis+'-repeated'));
       return Number.isSafeInteger(n) && n > 0 ? n : 1;
@@ -361,7 +409,31 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
         const cells: { c: number; cell: Cell; rs: number; cs: number }[] = [];
         let c = 0;
         for (const ce of kids(row)) {
-          if (ce.localName === 'covered-table-cell') { c += parseInt(A(ce, NS.table, 'number-columns-repeated') ?? '1', 10) || 1; continue; }
+          if (ce.localName === 'covered-table-cell') {
+            const rep=repeat(ce,'columns');
+            if (rep>16384-c) throw new Error('Zbyt wiele kolumn w arkuszu ODS.');
+            const dvn=A(ce,NS.table,'content-validation-name');
+            if(dvn && rowRep*rep>1) {
+              const rule=dvFromOds(dvCond.get(dvn) ?? '');
+              if(rule)(sh.dv ??= []).push({...rule,r1:r,c1:c,r2:r+rowRep-1,c2:c+rep-1});
+            } else if(dvn) {
+              const list=dvCells.get(dvn) ?? dvCells.set(dvn,[]).get(dvn)!;
+              list.push([r,c]);
+            }
+            // Cached values are derived from the matrix anchor, not independent input.
+            // Retain explicit cell formatting and annotations without making a spill collision.
+            const style=cellStyles.get(A(ce,NS.table,'style-name') ?? '');
+            const ann=kids(ce).find(z=>z.localName==='annotation');
+            const note=ann ? textOf(ann) : '';
+            if ((style && Object.keys(style).length) || note) {
+              remainingCells-=rowRep*rep;
+              if (remainingCells<0) throw new Error('Zbyt duża liczba komórek w arkuszu ODS.');
+              for(let i=0;i<rep;i++) cells.push({c:c+i,cell:{s:style ? {...style}:undefined,note:note||undefined},rs:1,cs:1});
+            }
+            queueFrames(ce,r,c);
+            c+=rep;
+            continue;
+          }
           if (ce.localName !== 'table-cell') continue;
           queueFrames(ce, r, c);
           const rep = repeat(ce,'columns');
@@ -412,8 +484,15 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
           const ann = kids(ce).find((z) => z.localName === 'annotation');
           if (ann) { const nt = textOf(ann); if (nt) cell.note = nt; }
           const has = cell.v !== undefined || cell.f !== undefined || cell.s || cell.note;
-          const cs = parseInt(A(ce, NS.table, 'number-columns-spanned') ?? '1', 10) || 1;
-          const rs = parseInt(A(ce, NS.table, 'number-rows-spanned') ?? '1', 10) || 1;
+          const cs=Number(A(ce,NS.table,'number-columns-spanned') ?? '1');
+          const rs=Number(A(ce,NS.table,'number-rows-spanned') ?? '1');
+          if (!Number.isSafeInteger(cs)||!Number.isSafeInteger(rs)||cs<1||rs<1)
+            throw new Error('Niepoprawny zakres scalonych komórek ODS.');
+          if (cs>1 || rs>1) {
+            checkedOdsMergeArea(r,c+rep-1,r+(rs===1?rowRep-1:0)+rs-1,c+rep+cs-2);
+            remainingMergeCells-=rs*cs*rep*(rs===1?rowRep:1);
+            if(remainingMergeCells<0) throw new Error('Zbyt duży zakres scalonych komórek ODS.');
+          }
           if (has || cs > 1 || rs > 1) {
             remainingCells -= rowRep * rep;
             if (remainingCells < 0) throw new Error('Zbyt duża liczba komórek w arkuszu ODS.');
@@ -519,9 +598,10 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       const sd = new DOMParser().parseFromString(setXml, 'application/xml'); const CF = 'urn:oasis:names:tc:opendocument:xmlns:config:1.0';
       for (const e of Array.from(sd.getElementsByTagNameNS(CF, 'config-item-map-entry'))) {
         const nm = e.getAttributeNS(CF, 'name'); const sh = wb.sheets.find((s) => s.name === nm); if (!sh) continue;
-        const get = (n: string) => { const it = Array.from(e.children).find((k) => k.localName === 'config-item' && k.getAttributeNS(CF, 'name') === n); return it ? parseInt(it.textContent ?? '0', 10) || 0 : 0; };
+        const get = (n: string) => { const it = Array.from(e.children).find((k) => k.localName === 'config-item' && k.getAttributeNS(CF, 'name') === n); const raw=it?.textContent?.trim() ?? ''; return /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : 0; };
         if (get('HorizontalSplitMode') === 2 || get('VerticalSplitMode') === 2) {
-          const cols = get('HorizontalSplitMode') === 2 ? get('HorizontalSplitPosition') : 0, rows = get('VerticalSplitMode') === 2 ? get('VerticalSplitPosition') : 0;
+          const cols0 = get('HorizontalSplitMode') === 2 ? get('HorizontalSplitPosition') : 0, rows0 = get('VerticalSplitMode') === 2 ? get('VerticalSplitPosition') : 0;
+          const cols=cols0<MAX_COLS ? cols0 : 0, rows=rows0<MAX_ROWS ? rows0 : 0;
           if (cols || rows) sh.freeze = { rows, cols };
         }
       }
@@ -534,9 +614,18 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
   for (const nr of Array.from(doc.getElementsByTagNameNS(NS.table, 'named-range'))) {
     const nm = A(nr, NS.table, 'name'); const ra = A(nr, NS.table, 'cell-range-address');
     if (!nm || !ra) continue;
-    const parts = ra.split(':').map((x) => { const i = x.lastIndexOf('.'); return { sh: x.slice(0, i).replace(/^\$/, '').replace(/^'|'$/g, '').replace(/''/g,"'"), a: x.slice(i + 1).replace(/\$/g,'') }; });
-    const sn = parts[0].sh || wb.sheets[0]?.name; if (!sn) continue;
-    (wb.names ??= []).push({ name: nm, ref: `'${sn.replace(/'/g, "''")}'!${parts[0].a}${parts[1] ? ':' + parts[1].a : ''}` });
+    // Colons and apostrophes inside a quoted sheet name are not range separators.
+    const re = /^(?:\$?('(?:[^']|'')*'|[^'!.,;:\s\[\]]+)?\.)?(\$?[A-Za-z]{1,3}\$?\d+)(?:\s*:\s*(?:\$?('(?:[^']|'')*'|[^'!.,;:\s\[\]]+)?\.)?(\$?[A-Za-z]{1,3}\$?\d+))?$/;
+    const unquote=(v?:string)=>v?.replace(/^'|'$/g,'').replace(/''/g,"'");
+    const m=re.exec(ra.trim());
+    const base=re.exec(A(nr,NS.table,'base-cell-address')?.trim() ?? '');
+    const sn=unquote(m?.[1]) ?? unquote(base?.[1]) ?? wb.sheets[0]?.name;
+    const sheet=wb.sheets.find(sh=>sh.name===sn);
+    const first=m && parseAddr(m[2]), last=m?.[4] ? parseAddr(m[4]) : null;
+    const other=unquote(m?.[3]);
+    const valid=!!(m && sheet && first && (!m[4]||last) && (!other||other===sn));
+    const ref=valid && sheet && first ? "'"+sheet.name.replace(/'/g,"''")+"'!"+addr(first.r,first.c)+(last?':'+addr(last.r,last.c):'') : '#REF!';
+    (wb.names ??= []).push({name:nm,ref});
   }
   if (!wb.sheets.length) wb.sheets.push(newSheet('Arkusz1'));
   return wb;
@@ -593,11 +682,16 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     id = `N${dataIds.size + 1}`;
     dataIds.set(fmt, id);
     const f = parseFmt(fmt);
-    if (f.kind === 'date') {
+    const sci=/^0(?:\.(0{1,15}))?E([+-])(0{1,8})$/i.exec(fmt);
+    if (fmt==='@') {
+      dataStyleXml.push(`<number:text-style style:name="${id}"><number:text-content/></number:text-style>`);
+    } else if (sci) {
+      dataStyleXml.push(`<number:number-style style:name="${id}"><number:scientific-number number:decimal-places="${sci[1]?.length ?? 0}" number:min-integer-digits="1" number:min-exponent-digits="${sci[3].length}" number:forced-exponent-sign="${sci[2]==='+'}" number:exponent-interval="1"/></number:number-style>`);
+    } else if (f.kind === 'date') {
       if (timeOnly(f.date)) dataStyleXml.push(`<number:time-style style:name="${id}" number:truncate-on-overflow="${!/\[(?:hh?|mm?|ss?)\]/i.test(f.date.replace(/"[^"]*"/g, ''))}">${dateFmtToOdf(f.date)}</number:time-style>`);
       else dataStyleXml.push(`<number:date-style style:name="${id}" number:language="pl" number:country="PL">${dateFmtToOdf(f.date)}</number:date-style>`);
     } else {
-      const num = `<number:number number:decimal-places="${f.dec}" number:min-integer-digits="1"${f.thousands ? ' number:grouping="true"' : ''}/>`;
+      const num = `<number:number number:decimal-places="${f.dec}" number:min-decimal-places="${f.minDec ?? f.dec}" number:min-integer-digits="${f.minInt ?? 1}"${f.thousands ? ' number:grouping="true"' : ''}/>`;
       const pre = f.prefix ? `<number:text>${esc(f.prefix)}</number:text>` : '';
       const suf = f.suffix ? `<number:text>${esc(f.suffix)}</number:text>` : '';
       dataStyleXml.push(f.pct
@@ -642,6 +736,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
   };
 
   const dvDefs: string[] = []; const condStyleXml: string[] = [];
+  const tableStyleXml = '<style:style style:name="pakerHiddenSheet" style:family="table"><style:table-properties table:display="false"/></style:style>';
   const chartObjs: { name: string; xml: string }[] = [];
   const tables = wb.sheets.map((sh, si) => {
     let maxR = -1, maxC = -1;
@@ -686,16 +781,19 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     }
     const covered = new Set<string>();
     const master = new Map<string, { rs: number; cs: number }>();
+    let remainingMergeCells=2097152;
     for (const m of sh.merges) {
+      remainingMergeCells-=checkedOdsMergeArea(m.r1,m.c1,m.r2,m.c2);
+      if(remainingMergeCells<0) throw new Error('Zbyt duży zakres scalonych komórek ODS.');
       master.set(key(m.r1, m.c1), { rs: m.r2 - m.r1 + 1, cs: m.c2 - m.c1 + 1 });
       for (let r = m.r1; r <= m.r2; r++) for (let c = m.c1; c <= m.c2; c++) if (r !== m.r1 || c !== m.c1) covered.add(key(r, c));
     }
     const print = sh.printAreas === undefined ? '' : sh.printAreas.length
       ? ' table:print-ranges="' + esc(writeAreas(sh.name,sh.printAreas,true)) + '"' : ' table:print="false"';
-    let x = `<table:table${print} table:name="${esc(sh.name)}"${sh.protect ? ' table:protected="true"' : ''}>`;
+    let x = `<table:table${print} table:name="${esc(sh.name)}"${sh.visibility ? ' table:style-name="pakerHiddenSheet"' : ''}${sh.protect ? ' table:protected="true"' : ''}>`;
     const shapes: string[] = [];
     for (const d of sh.charts ?? []) {
-      const data = readChartData((r, c) => (sh.cells[key(r, c)] ? ev.value(si, r, c) : null), d); if (!data.series.length) continue;
+      const data = readChartData((r, c) => ev.value(si, r, c), d); if (!data.series.length) continue;
       const nm = `Object ${chartObjs.length + 1}`; const meta = data.meta!;
       const sref = (r: number, c: number) => `${sq}.${addr(r, c)}`;
       const cls = d.type === 'pie' ? 'chart:circle' : d.type === 'line' ? 'chart:line' : d.type === 'area' ? 'chart:area' : d.type === 'scatter' ? 'chart:scatter' : 'chart:bar';
@@ -741,15 +839,21 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         const k = key(r, c);
         if (covered.has(k)) { flushGap(); x += '<table:covered-table-cell/>'; continue; }
         const cell = sh.cells[k] ?? (master.has(k) ? {} : undefined);
-        if (!cell && spillV.has(k)) {
-          flushGap(); const sv = spillV.get(k);
-          if (typeof sv === 'number') x += `<table:covered-table-cell office:value-type="float" office:value="${sv}"><text:p>${sv}</text:p></table:covered-table-cell>`;
-          else if (typeof sv === 'string') x += `<table:covered-table-cell office:value-type="string" office:string-value="${stringAttr(sv)}">${paragraphs(sv)}</table:covered-table-cell>`;
-          else x += '<table:covered-table-cell/>';
-          continue;
-        }
         const fr = frames.get(k)?.join('') ?? '';
         const dvn = dvName.get(k); const dva = dvn ? ` table:content-validation-name="${dvn}"` : '';
+        if (spillV.has(k)) {
+          flushGap(); const sv = spillV.get(k);
+          const st=cellStyle(cell?.s);
+          const attrs=dva+(st ? ` table:style-name="${st}"` : '');
+          const ann=cell?.note ? `<office:annotation><dc:creator>Paker</dc:creator>${paragraphs(cell.note)}</office:annotation>` : '';
+          let valueAttrs='', body='';
+          if (typeof sv === 'number') { valueAttrs=` office:value-type="float" office:value="${sv}"`; body=`<text:p>${sv}</text:p>`; }
+          else if (typeof sv === 'string') { valueAttrs=` office:value-type="string" office:string-value="${stringAttr(sv)}"`; body=paragraphs(sv); }
+          else if (typeof sv === 'boolean') { valueAttrs=` office:value-type="boolean" office:boolean-value="${sv}"`; body=`<text:p>${sv?'TRUE':'FALSE'}</text:p>`; }
+          else if (isErr(sv)) { valueAttrs=' office:value-type="string" office:string-value="" calcext:value-type="error"'; body=`<text:p>${esc(sv.code==='#ADR!'?'#REF!':sv.code)}</text:p>`; }
+          x += `<table:covered-table-cell${attrs}${valueAttrs}>${ann}${body}${fr}</table:covered-table-cell>`;
+          continue;
+        }
         if (!cell && !fr && !dvn) { gap++; continue; }
         if (!cell) { flushGap(); x += `<table:table-cell${dva}>${fr}</table:table-cell>`; continue; }
         flushGap();
@@ -808,7 +912,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
   });
 
   const content = `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${NS_DECL} office:version="1.3"><office:font-face-decls/>` +
-    `<office:automatic-styles>${colStyleXml.join('')}${rowStyleXml.join('')}${dataStyleXml.join('')}${cellStyleXml.join('')}${condStyleXml.join('')}<style:style style:name="gr1" style:family="graphic"><style:graphic-properties style:protect="size" fo:border="none" fo:padding="0cm"/></style:style></office:automatic-styles>` +
+    `<office:automatic-styles>${colStyleXml.join('')}${rowStyleXml.join('')}${dataStyleXml.join('')}${cellStyleXml.join('')}${condStyleXml.join('')}${tableStyleXml}<style:style style:name="gr1" style:family="graphic"><style:graphic-properties style:protect="size" fo:border="none" fo:padding="0cm"/></style:style></office:automatic-styles>` +
     `<office:body><office:spreadsheet>${dvDefs.length ? `<table:content-validations>${dvDefs.join('')}</table:content-validations>` : ''}${tables.join('')}${wb.names?.length ? `<table:named-expressions>${wb.names.map((d) => {
       if (d.ref==='#REF!') return '<table:named-expression table:name="'+esc(d.name)+'" table:base-cell-address="$'+esc("'"+wb.sheets[0].name.replace(/'/g,"''")+"'")+'.$A$1" table:expression="of:=#REF!"/>';
       const m = /^(?:'((?:[^']|'')+)'|([^!]+))!(.+)$/.exec(d.ref); const sn = m ? (m[1] ?? m[2]).replace(/''/g, "'") : wb.sheets[0].name; const rg = (m ? m[3] : d.ref).split(':').map((x) => "$'" + sn.replace(/'/g,"''") + "'." + x.replace(/\$/g, '').replace(/^([A-Za-z]+)(\d+)$/, '$$$1$$$2')); return `<table:named-range table:name="${esc(d.name)}" table:base-cell-address="${esc(rg[0])}" table:cell-range-address="${esc(rg.join(':'))}"/>`; }).join('')}</table:named-expressions>` : ''}</office:spreadsheet></office:body></office:document-content>`;

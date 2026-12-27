@@ -24,7 +24,11 @@ export function sparkSvg(vals: (number | null)[], type: 'line' | 'column', color
     vals.forEach((v, i) => { if (!finite(v)) return; const yy = y(v); const top = Math.min(+yy, +y0), h = Math.max(1, Math.abs(+yy - +y0)); body += `<rect x="${(i * bw + bw * 0.15).toFixed(1)}" y="${top}" width="${(bw * 0.7).toFixed(1)}" height="${h}" fill="${color}"/>`; });
   } else {
     const pts = vals.map((v, i) => (finite(v) ? `${(n === 1 ? W / 2 : (i / (n - 1)) * (W - 4) + 2).toFixed(1)},${y(v)}` : '')).filter(Boolean).join(' ');
-    body = `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`;
+    if (nums.length === 1) {
+      // A one-point polyline has no visible segment. Keep its actual slot in the series.
+      const [x, yy] = pts.split(',');
+      body = `<circle cx="${x}" cy="${yy}" r="2" fill="${color}"/>`;
+    } else body = `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`;
   }
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${body}</svg>`;
 }
@@ -37,7 +41,12 @@ export const OP_LABEL: Record<CondOp, string> = {
 };
 export const inRect = (g: Rect, r: number, c: number) => r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2;
 
-const num = (s: string | undefined) => (s != null && s.trim() !== '' && isFinite(Number(s.replace(',', '.'))) ? Number(s.replace(',', '.')) : null);
+const num = (s: string | undefined) => {
+  const t = s?.trim() ?? '';
+  if (!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?$/i.test(t)) return null;
+  const n = Number(t.replace(',', '.'));
+  return Number.isFinite(n) ? n : null;
+};
 
 export function condMatch(rule: CondRule, v: unknown): boolean {
   const empty = v === null || v === undefined || v === '';
@@ -102,7 +111,7 @@ export function replaceValidation(rules: readonly Validation[], target: Rect, ru
 /** Zwraca komunikat błędu, jeśli wpis narusza regułę; null, gdy poprawny. */
 export function validateInput(g: Validation, text: string, allowFormula = true): string | null {
   const t = text.trim();
-  if (t === '' || (allowFormula && t.startsWith('='))) return null;
+  if (t === '' || (allowFormula && t.startsWith('=') && t.length > 1)) return null;
   if (g.kind === 'list') return (g.items ?? []).some((x) => x.toLowerCase() === t.toLowerCase()) ? null : `Dozwolone wartości: ${(g.items ?? []).join(', ')}`;
   const n = num(t);
   if (n === null) return 'Wpisz liczbę.';
@@ -126,7 +135,10 @@ const sq = (g: Rect) => (g.r1 === g.r2 && g.c1 === g.c2 ? addr(g.r1, g.c1) : `${
 const lit = (s: string | undefined) => (num(s) !== null ? String(num(s)) : `"${(s ?? '').replace(/"/g, '""')}"`);
 // SEARCH interprets wildcard characters; the editor's contains rule is literal.
 const containsLiteral = (s:string) => '"' + s.replace(/[~*?]/g,'~$&').replace(/"/g,'""') + '"';
-const ARGB = (h?: string) => (h ? `FF${h.slice(1).toUpperCase()}` : undefined);
+const ARGB = (h?: string): string | undefined => {
+  const rgb = typeof h === 'string' ? colorToHex(h) : null;
+  return rgb ? 'FF' + rgb : undefined;
+};
 const OPS: Record<string, string> = { gt: 'greaterThan', lt: 'lessThan', ge: 'greaterThanOrEqual', le: 'lessThanOrEqual', eq: 'equal', ne: 'notEqual', between: 'between' };
 
 /** Zwraca {dxfs, perSheet}: dxfs idą do styles.xml, perSheet to XML wstawiany po mergeCells. */
@@ -136,7 +148,8 @@ export function writeRules(sheets: Sheet[]): { dxfs: string; sheetXml: string[] 
     let x = '', prio = 1;
     for (const g of sh.cf ?? []) {
       const id = dxfs.length;
-      dxfs.push(`<dxf>${g.color || g.b ? `<font>${g.b ? '<b/>' : ''}${g.color ? `<color rgb="${ARGB(g.color)}"/>` : ''}</font>` : ''}${g.bg ? `<fill><patternFill patternType="solid"><fgColor rgb="${ARGB(g.bg)}"/><bgColor rgb="${ARGB(g.bg)}"/></patternFill></fill>` : ''}</dxf>`);
+      const fg = ARGB(g.color), bg = ARGB(g.bg);
+      dxfs.push(`<dxf>${fg || g.b ? `<font>${g.b ? '<b/>' : ''}${fg ? `<color rgb="${fg}"/>` : ''}</font>` : ''}${bg ? `<fill><patternFill patternType="solid"><fgColor rgb="${bg}"/><bgColor rgb="${bg}"/></patternFill></fill>` : ''}</dxf>`);
       const tl = addr(g.r1, g.c1);
       let rule: string;
       if (g.op === 'between') rule = `<cfRule type="cellIs" dxfId="${id}" priority="${prio++}" operator="between"><formula>${esc(lit(g.v1))}</formula><formula>${esc(lit(g.v2))}</formula></cfRule>`;
@@ -147,9 +160,12 @@ export function writeRules(sheets: Sheet[]): { dxfs: string; sheetXml: string[] 
       x += `<conditionalFormatting sqref="${sq(g)}">${rule}</conditionalFormatting>`;
     }
     for (const g of sh.scales ?? []) {
-      const three = g.colors.length === 3;
+      const valid = g.colors.map(ARGB).filter((c): c is string => !!c);
+      // Match the displayed fallback/interpolation when imported palette entries are invalid.
+      const colors = valid.length === 3 ? valid : [valid[0] ?? 'FF2B6CB0', valid[valid.length - 1] ?? 'FF2B6CB0'];
+      const three = colors.length === 3;
       const cfvo = three ? '<cfvo type="min"/><cfvo type="percentile" val="50"/><cfvo type="max"/>' : '<cfvo type="min"/><cfvo type="max"/>';
-      x += `<conditionalFormatting sqref="${sq(g)}"><cfRule type="colorScale" priority="${prio++}"><colorScale>${cfvo}${g.colors.map((c) => `<color rgb="${ARGB(c)}"/>`).join('')}</colorScale></cfRule></conditionalFormatting>`;
+      x += `<conditionalFormatting sqref="${sq(g)}"><cfRule type="colorScale" priority="${prio++}"><colorScale>${cfvo}${colors.map((c) => `<color rgb="${c}"/>`).join('')}</colorScale></cfRule></conditionalFormatting>`;
     }
     if (sh.dv?.length) {
       x += `<dataValidations count="${sh.dv.length}">` + sh.dv.map((g) => {
@@ -165,7 +181,7 @@ export function writeRules(sheets: Sheet[]): { dxfs: string; sheetXml: string[] 
   return { dxfs: dxfs.length ? `<dxfs count="${dxfs.length}">${dxfs.join('')}</dxfs>` : '', sheetXml };
 }
 
-const kidsOf = (el: Element, n: string) => Array.from(el.getElementsByTagName(n));
+const kidsOf = (el: Element | null | undefined, n: string): Element[] => el ? Array.from(el.getElementsByTagNameNS(el.namespaceURI, n)) : [];
 const rectsOf = (sqref: string): Rect[] => sqref.trim().split(/\s+/).flatMap(ref => {
   const parts = ref.split(':');
   if (parts.length > 2) return [];
@@ -179,9 +195,12 @@ export function readRules(sheetDoc: Document, stylesDoc: Document | null, sh: Sh
   const dxf = stylesDoc ? kidsOf(stylesDoc.documentElement, 'dxf') : [];
   const style = (i: number) => {
     const d = dxf[i]; if (!d) return {};
-    const font = d.getElementsByTagName('font')[0]; const fill = d.getElementsByTagName('fill')[0];
-    const pf = fill?.getElementsByTagName('patternFill')[0];
-    return { b: !!font?.getElementsByTagName('b')[0], color: colorOf(font?.getElementsByTagName('color')[0] ?? null), bg: colorOf(pf?.getElementsByTagName('bgColor')[0] ?? null) ?? colorOf(pf?.getElementsByTagName('fgColor')[0] ?? null) };
+    const font = kidsOf(d, 'font')[0]; const fill = kidsOf(d, 'fill')[0];
+    const pf = kidsOf(fill, 'patternFill')[0];
+    const bold = kidsOf(font, 'b')[0];
+    const fg = colorOf(kidsOf(pf, 'fgColor')[0] ?? null);
+    const bg = colorOf(kidsOf(pf, 'bgColor')[0] ?? null);
+    return { b: !!bold && !/^(?:0|false|off)$/i.test(bold.getAttribute('val') ?? ''), color: colorOf(kidsOf(font, 'color')[0] ?? null), bg: pf?.getAttribute('patternType') === 'solid' ? fg ?? bg : bg ?? fg };
   };
   const back: Record<string, CondOp> = { greaterThan: 'gt', lessThan: 'lt', greaterThanOrEqual: 'ge', lessThanOrEqual: 'le', equal: 'eq', notEqual: 'ne', between: 'between' };
   const conditional: {priority:number;rule:CondRule}[] = [];
@@ -197,7 +216,7 @@ export function readRules(sheetDoc: Document, stylesDoc: Document | null, sh: Sh
         continue;
       }
       let rule: CondRule | null = null;
-      if (type === 'cellIs' && back[r.getAttribute('operator') ?? '']) rule = { ...g, op: back[r.getAttribute('operator')!], v1: unlit(fs[0]), v2: fs[1] != null ? unlit(fs[1]) : undefined };
+      if (type === 'cellIs' && Object.prototype.hasOwnProperty.call(back, r.getAttribute('operator') ?? '')) rule = { ...g, op: back[r.getAttribute('operator')!], v1: unlit(fs[0]), v2: fs[1] != null ? unlit(fs[1]) : undefined };
       else if (type === 'containsText') rule = { ...g, op: 'contains', v1: r.getAttribute('text') ?? '' };
       else if (type === 'containsBlanks') rule = { ...g, op: 'empty' };
       else if (type === 'notContainsBlanks') rule = { ...g, op: 'notempty' };
@@ -213,7 +232,7 @@ export function readRules(sheetDoc: Document, stylesDoc: Document | null, sh: Sh
   for (const d of kidsOf(sheetDoc.documentElement, 'dataValidation')) {
     const ranges = rectsOf(d.getAttribute('sqref') ?? ''); if (!ranges.length) continue;
     for (const g of ranges) {
-    const type = d.getAttribute('type'); const f1 = d.getElementsByTagName('formula1')[0]?.textContent ?? '', f2 = d.getElementsByTagName('formula2')[0]?.textContent ?? '';
+    const type = d.getAttribute('type'); const f1 = kidsOf(d, 'formula1')[0]?.textContent ?? '', f2 = kidsOf(d, 'formula2')[0]?.textContent ?? '';
     if (type === 'list' && /^".*"$/.test(f1.trim())) (sh.dv ??= []).push({ ...g, kind: 'list', items: unlit(f1).split(',').map((x) => x.trim()).filter(Boolean) });
     else if (type === 'whole' || type === 'decimal') {
       const op = d.getAttribute('operator') ?? 'between'; const a = num(f1) ?? undefined, b = num(f2) ?? undefined;

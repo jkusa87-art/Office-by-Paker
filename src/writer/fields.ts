@@ -53,6 +53,53 @@ export function listBookmarks(doc: PMNode): BookmarkInfo[] {
   return [...out.values()];
 }
 
+// Resolve the graph of references from source text, not from stale cached xref
+// display values. This makes refresh idempotent even for self-referential bookmarks.
+export const CYCLIC_REF = 'Błąd: cykliczny odsyłacz';
+export const COMPLEX_REF = 'Błąd: zbyt złożony odsyłacz';
+type RefPart = string | {target:string};
+type RefValue = {text:string; error?:true};
+function bookmarkValues(doc: PMNode) {
+  const sources = new Map<string,{to:number; parts:RefPart[]}>();
+  doc.descendants((n,pos)=>{
+    if (!n.isInline) return true;
+    for (const mark of n.marks) {
+      if (mark.type.name !== 'bookmark') continue;
+      const name = String(mark.attrs.name ?? '');
+      let source = sources.get(name);
+      if (!source) sources.set(name,source={to:pos,parts:[]});
+      if (pos > source.to) source.parts.push(' ');
+      source.to = pos+n.nodeSize;
+      source.parts.push(deleted(n) ? '' : n.isText ? n.text! :
+        n.type.name === 'xref' ? {target:String(n.attrs.target ?? '')} : leaf(n) || '');
+    }
+    return false;
+  });
+  const memo = new Map<string,RefValue>(), active = new Set<string>();
+  const error = (text:string):RefValue=>({text,error:true});
+  const resolve = (name:string):RefValue => {
+    const cached=memo.get(name);
+    if(cached) return cached;
+    if(active.has(name)) return error(CYCLIC_REF);
+    if(active.size>=64) return error(COMPLEX_REF);
+    const source=sources.get(name);
+    if(!source) return {text:MISSING};
+    active.add(name);
+    let result:RefValue={text:''};
+    try {
+      for(const part of source.parts){
+        const value:RefValue=typeof part==='string'?{text:part}:resolve(part.target);
+        if(value.error){result=value;break;}
+        if(result.text.length+value.text.length>1000000){result=error(COMPLEX_REF);break;}
+        result.text+=value.text;
+      }
+    } finally {active.delete(name);}
+    memo.set(name,result);
+    return result;
+  };
+  return (name:string)=>resolve(name).text;
+}
+
 /** Numeruje podpisy i odświeża odsyłacze. Zwraca null, gdy nic się nie zmieniło. */
 function refresh(state: EditorState): Transaction | null {
   const tr = state.tr;
@@ -68,10 +115,10 @@ function refresh(state: EditorState): Transaction | null {
     return false;
   });
   if (!fields) return null;
-  const marks = new Map(listBookmarks(tr.doc).map((b) => [b.name, b.text]));
+  const resolveBookmark = bookmarkValues(tr.doc);
   tr.doc.descendants((n, pos) => {
     if (n.type.name !== 'xref') return true;
-    const text = marks.get(n.attrs.target) ?? MISSING;
+    const text = resolveBookmark(String(n.attrs.target ?? ''));
     if (text !== n.attrs.text) tr.setNodeMarkup(pos, undefined, { ...n.attrs, text }, n.marks);
     return false;
   });
@@ -99,7 +146,11 @@ export const Fields = Extension.create({
 });
 
 /** Nazwa zakładki zgodna z Wordem: litery, cyfry i _, zaczyna się od litery, do 40 znaków. */
-export const bookmarkName = (s: string): string => s.trim().replace(/\s+/g, '_').replace(/[^\p{L}\p{N}_]/gu, '').replace(/^[\p{N}_]+/u, '').slice(0, 40);
+export const bookmarkName = (s: string): string => {
+  const cleaned=s.trim().replace(/\s+/g, '_').replace(/[^\p{L}\p{N}_]/gu, '').replace(/^[\p{N}_]+/u, '');
+  // Word's 40 UTF-16-unit limit must not split an astral Unicode letter.
+  return cleaned.slice(0,40).replace(/[\uD800-\uDBFF]$/,'');
+};
 
 export function addBookmark(editor: Editor, name: string, from: number, to: number) {
   const type = editor.schema.marks.bookmark!;

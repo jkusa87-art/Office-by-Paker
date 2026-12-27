@@ -17,10 +17,48 @@ export interface El {
   ch?: { type: 'column' | 'line' | 'pie' | 'bar' | 'area' | 'scatter'; title: string; cats: string[]; series: { name: string; vals: number[] }[] };
 }
 
+/** Dodatnie udziały szerokości/wysokości o sumie 1; uszkodzone proporcje zastępuje równymi. */
+export function tableShares(values: number[] | undefined, count: number): number[] {
+  if (count <= 0) return [];
+  const equal = () => Array<number>(count).fill(1 / count);
+  if (!values || values.length !== count || values.some(v => !Number.isFinite(v) || v <= 0)) return equal();
+  const max = values.reduce((a,b) => Math.max(a,b), 0);
+  const scaled = values.map(v => v / max);
+  if (scaled.some(v => v === 0)) return equal();
+  const sum = scaled.reduce((a,b) => a+b, 0);
+  const normalized = scaled.map(v => v / sum);
+  return normalized.some(v => v === 0) ? equal() : normalized;
+}
+
+/** Równy rozkład w obrębie istniejącej tabeli; położenie, rozmiar i treść pozostają bez zmian. */
+export function distributeTable(el: El, axis: 'rows' | 'columns') {
+  if (el.type !== 'table' || !el.cells?.length || !el.cells[0]?.length) return;
+  if (axis === 'rows') el.rowH = tableShares(undefined, el.cells.length);
+  else el.colW = tableShares(undefined, el.cells[0].length);
+}
+
+export const MAX_NEW_TABLE_ROWS = 20, MAX_NEW_TABLE_COLS = 10;
+export function parseTableSize(rowText: string, colText: string): {rows:number; cols:number} | null {
+  const size = (text: string, limit: number) => {
+    const n = Number(text.trim());
+    return /^\d+$/.test(text.trim()) && Number.isInteger(n) && n >= 1 && n <= limit ? n : null;
+  };
+  const rows = size(rowText, MAX_NEW_TABLE_ROWS), cols = size(colText, MAX_NEW_TABLE_COLS);
+  return rows !== null && cols !== null ? {rows,cols} : null;
+}
+
 /** Nowa tabela rows×cols (pierwszy wiersz jako nagłówek). */
 export function makeTable(rows: number, cols: number, x = 180, y = 150, w = 600): El {
   const cells = Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => (r === 0 ? `Kolumna ${c + 1}` : '')));
   return { id: newId(), type: 'table', x, y, w, h: rows * 40, cells, colW: Array(cols).fill(1 / cols), fs: 18, hdr: true, fill: '#2b6cb0', line: '#999999', lineW: 1 };
+}
+
+/** Umieszcza nową tabelę na środku slajdu, także w formacie pionowym lub niestandardowym. */
+export function tableForSlide(rows: number, cols: number, sw: number, sh: number): El {
+  const width = Math.min(600, sw * 0.8), height = Math.min(rows * 40, sh * 0.75);
+  const el = makeTable(rows, cols, (sw-width)/2, (sh-height)/2, width);
+  el.h = height;
+  return el;
 }
 
 /** Dodaje/usuwa wiersz lub kolumnę tabeli (na pozycji `at`, domyślnie na końcu). */
@@ -36,7 +74,7 @@ export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol',
   if (!Number.isInteger(index) || index < 0 || index >= count + (adding ? 1 : 0)) return;
   if (!adding && count <= 1) return;
   if (rowOp) {
-    const heights = c.map((_, i) => el.h * (el.rowH?.[i] ?? 1 / rows));
+    const heights = tableShares(el.rowH, rows).map(v => el.h * v);
     if (op === 'addRow') {
       c.splice(at ?? rows, 0, Array(cols).fill(''));
       heights.splice(at ?? rows, 0, el.h / Math.max(rows, 1));
@@ -48,7 +86,7 @@ export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol',
     if (el.h > 0) el.rowH = heights.map(h => h / el.h);
     return;
   }
-  const widths = el.colW?.length === cols ? [...el.colW] : Array(cols).fill(1 / cols);
+  const widths = tableShares(el.colW, cols);
   if (op === 'addCol') {
     c.forEach(row => row.splice(at ?? cols, 0, ''));
     widths.splice(at ?? cols, 0, 1 / Math.max(1, cols));

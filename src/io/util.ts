@@ -2,7 +2,7 @@
 
 /** Strip characters disallowed by XML 1.0, preserving tabs and paragraph breaks. */
 export function escapeXml(s: string): string {
-  return esc(s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, ''));
+  return esc(s.replace(/[\uD800-\uDFFF]/gu, '\uFFFD').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, ''));
 }
 
 export function esc(s: string): string {
@@ -37,7 +37,7 @@ const MIME_BY_EXT: Record<string, string> = {
 };
 export function mimeFromName(name: string): string | null {
   const ext = name.split('.').pop()?.toLowerCase() ?? '';
-  return MIME_BY_EXT[ext] ?? null;
+  return Object.prototype.hasOwnProperty.call(MIME_BY_EXT, ext) ? MIME_BY_EXT[ext] : null;
 }
 export function extFromMime(mime: string): string | null {
   switch (mime) {
@@ -83,16 +83,38 @@ export function dataUriToBytes(uri: string): { bytes: Uint8Array; mime: string }
 
 /** Rozmiar obrazu w pikselach odczytany z nagłówka (PNG, GIF, JPEG, BMP). */
 export function imageSize(b: Uint8Array): { w: number; h: number } | null {
-  if (b.length > 24 && b[0] === 0x89 && b[1] === 0x50) {
-    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
-    return { w: dv.getUint32(16), h: dv.getUint32(20) };
+  const positive = (w: number, h: number) => w > 0 && h > 0 ? {w,h} : null;
+  const signature = (bytes: number[]) => bytes.every((v,i) => b[i] === v);
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  if (signature([137,80,78,71,13,10,26,10])) {
+    if (b.length < 33 || dv.getUint32(8) !== 13 || ![73,72,68,82].every((v,i)=>b[12+i]===v)) return null;
+    const w=dv.getUint32(16), h=dv.getUint32(20);
+    return w <= 0x7fffffff && h <= 0x7fffffff ? positive(w,h) : null;
   }
-  if (b.length > 10 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) {
-    return { w: b[6] | (b[7] << 8), h: b[8] | (b[9] << 8) };
+  if (signature([71,73,70,56,55,97]) || signature([71,73,70,56,57,97])) {
+    return b.length >= 13 ? positive(dv.getUint16(6,true),dv.getUint16(8,true)) : null;
   }
-  if (b.length > 26 && b[0] === 0x42 && b[1] === 0x4d) {
-    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
-    return { w: dv.getInt32(18, true), h: Math.abs(dv.getInt32(22, true)) };
+  if (signature([66,77])) {
+    if (b.length < 18) return null;
+    const header = dv.getUint32(14,true);
+    if (header === 12) return b.length >= 26 ? positive(dv.getUint16(18,true),dv.getUint16(20,true)) : null;
+    if (header < 40 || header > b.length - 14) return null;
+    return positive(dv.getInt32(18,true),Math.abs(dv.getInt32(22,true)));
+  }
+  if (signature([82,73,70,70]) && b.length >= 20 && [87,69,66,80].every((v,i)=>b[i+8]===v)) {
+    const end = dv.getUint32(4,true) + 8, size = dv.getUint32(16,true);
+    if (end > b.length || end < 20 || size + 20 + (size % 2) > end) return null;
+    const chunk = String.fromCharCode(...b.subarray(12,16));
+    const u24 = (p: number) => b[p] + b[p+1]*256 + b[p+2]*65536;
+    if (chunk === 'VP8X' && size === 10) return positive(1+u24(24),1+u24(27));
+    if (chunk === 'VP8L' && size >= 5 && b[20] === 0x2f) {
+      const bits = dv.getUint32(21,true);
+      if (bits >>> 29) return null;
+      return positive(1+(bits & 0x3fff),1+((bits >>> 14)&0x3fff));
+    }
+    if (chunk === 'VP8 ' && size >= 10 && !(b[20]&1) && b[23]===0x9d && b[24]===1 && b[25]===0x2a)
+      return positive(dv.getUint16(26,true)&0x3fff,dv.getUint16(28,true)&0x3fff);
+    return null;
   }
   if (b.length > 4 && b[0] === 0xff && b[1] === 0xd8) {
     let i = 2;
@@ -124,8 +146,18 @@ export function colorToHex(c: string | undefined | null): string | null {
   if (m) return m[1].toUpperCase();
   m = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(c);
   if (m) return (m[1] + m[1] + m[2] + m[2] + m[3] + m[3]).toUpperCase();
-  m = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i.exec(c);
-  if (m) return [m[1], m[2], m[3]].map((n) => Math.min(255, +n).toString(16).padStart(2, '0')).join('').toUpperCase();
+  m = /^rgba?\(([^()]*)\)$/i.exec(c);
+  if (m) {
+    const body = m[1].trim();
+    const parts = body.includes(',') ? body.split(',').map(s=>s.trim()) : body.split('/')[0].trim().split(/\s+/);
+    const alpha = body.includes(',') ? parts[3] : body.split('/')[1]?.trim();
+    if (body.includes(',') ? parts.length < 3 || parts.length > 4 : parts.length !== 3 || body.split('/').length > 2) return null;
+    const numeric = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)%?$/;
+    if (alpha !== undefined && (!numeric.test(alpha) || !Number.isFinite(parseFloat(alpha)))) return null;
+    const channels = parts.slice(0,3);
+    if (channels.some(s=>!numeric.test(s) || !Number.isFinite(parseFloat(s)))) return null;
+    return channels.map(s=>Math.round(Math.max(0,Math.min(255,(s.endsWith('%')?parseFloat(s)/100*255:parseFloat(s))))).toString(16).padStart(2,'0')).join('').toUpperCase();
+  }
   return null;
 }
 
@@ -149,7 +181,7 @@ export interface PMNode {
 export function expandToc(json: PMNode): PMNode {
   const heads: { level: number; text: string }[] = [];
   const text = (n: PMNode): string => (n.type === 'text' ? n.text ?? '' : n.type === 'seqField' ? String(n.attrs?.n ?? 1) : n.type === 'xref' ? String(n.attrs?.text ?? '') : n.type === 'mergeField' ? `«${n.attrs?.name}»` : (n.content ?? []).map(text).join(''));
-  const walk = (n: PMNode) => { if (n.type === 'heading' && text(n).trim()) heads.push({ level: Number(n.attrs?.level) || 1, text: text(n).trim() }); (n.content ?? []).forEach(walk); };
+  const walk = (n: PMNode) => { if (n.type === 'heading' && text(n).trim()) heads.push({ level: Number.isInteger(Number(n.attrs?.level)) ? Math.max(1, Math.min(6, Number(n.attrs?.level))) : 1, text: text(n).trim() }); (n.content ?? []).forEach(walk); };
   walk(json);
   const caps: string[] = [];
   const walkC = (n: PMNode) => { if (n.type === 'paragraph' && /^(Rysunek|Tabela|Ilustracja)\s+\d+\b/.test(text(n).trim())) caps.push(text(n).trim()); (n.content ?? []).forEach(walkC); };
@@ -243,6 +275,7 @@ export function tableWidths(first: PMNode[], available: number): number[] {
 }
 
 export function widthAttr(grid: number[], start: number, span: number): string {
+  if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(span) || span <= 0) return '';
   const widths = grid.slice(start, start + span).map(Math.round);
-  return widths.length === span && widths.every(w => w > 0) ? ' colwidth="' + widths.join(',') + '"' : '';
+  return widths.length === span && widths.every(w => Number.isSafeInteger(w) && w > 0) ? ' colwidth="' + widths.join(',') + '"' : '';
 }

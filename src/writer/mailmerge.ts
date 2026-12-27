@@ -32,11 +32,16 @@ export async function readData(file: File): Promise<MergeData> {
     const bytes = new Uint8Array(await file.arrayBuffer());
     const encoding = bytes[0] === 255 && bytes[1] === 254 ? 'utf-16le'
       : bytes[0] === 254 && bytes[1] === 255 ? 'utf-16be' : 'utf-8';
+    const explicitUnicode = encoding !== 'utf-8' || (bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191);
     let text: string;
     try { text = new TextDecoder(encoding,{fatal:true}).decode(bytes); }
-    catch { text = new TextDecoder('windows-1250').decode(bytes); }
+    catch {
+      if (explicitUnicode) throw new Error('Niepoprawne kodowanie Unicode pliku danych.');
+      text = new TextDecoder('windows-1250').decode(bytes);
+    }
     return tableToData(ext === 'tsv' ? parseSeparated(text,'\t') : parseCsv(text));
   }
+  if (!['xlsx', 'xlsm', 'ods'].includes(ext)) throw new Error('Nieobsługiwany format danych korespondencji seryjnej.');
   const { exportCsv } = await import('../sheets/csv');
   const buf = await file.arrayBuffer();
   const wb = ext === 'ods' ? await (await import('../sheets/ods')).importOds(buf) : await (await import('../sheets/xlsx')).importXlsx(buf);
@@ -86,19 +91,40 @@ type J = { type: string; attrs?: Record<string, any>; marks?: { type: string; at
 
 /** Dokument wynikowy: kopia na każdy rekord, rozdzielone podziałem strony. */
 export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
+  if (!rows.length) throw new Error('Brak rekordów do scalenia.');
+  // Bound the expanded document before allocating millions of nodes or runs.
+  const MAX_NODES = 200000, MAX_TEXT = 20000000;
+  let nodes = 0, characters = 0;
+  function account(count: number, length = 0) {
+    nodes += count; characters += length;
+    if (nodes > MAX_NODES || characters > MAX_TEXT)
+      throw new Error('Dokument seryjny jest za duży. Podziel rekordy na mniejsze partie.');
+  }
   const fill = (n: J, row: Record<string, string>, first: boolean): J[] => {
     // w kopiach zakładki i komentarze by się dublowały
     const marks = n.marks?.filter((m) => first ? true : m.type !== 'bookmark' && m.type !== 'comment');
     if (n.type === 'mergeField') {
       const name = n.attrs?.name;
       if (!Object.prototype.hasOwnProperty.call(row,name)) throw new Error('Brak kolumny: ' + name);
+      const value = row[name];
+      // Count line boundaries without first allocating the complete split array.
+      let lines = 1;
+      for (let i=0; i<value.length; i++) {
+        if (value[i] === '\r' || value[i] === '\n') {
+          lines++;
+          if (value[i] === '\r' && value[i+1] === '\n') i++;
+          if (lines > MAX_NODES) throw new Error('Dokument seryjny jest za duży. Podziel rekordy na mniejsze partie.');
+        }
+      }
+      account(2 * lines - 1, value.length);
       const parts: J[] = [];
-      row[name].split(/\r\n?|\n/).forEach((line,i) => {
+      value.split(/\r\n?|\n/).forEach((line,i) => {
         if (i) parts.push({type:'hardBreak'});
         if (line) parts.push({type:'text',text:line,marks});
       });
       return parts;
     }
+    account(1, n.text?.length ?? 0);
     const out: J = { ...n };
     if (marks) out.marks = marks;
     if (n.content) out.content = n.content.flatMap((c) => fill(c, row, first));
@@ -106,8 +132,10 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
   };
   const content: J[] = [];
   rows.forEach((row, i) => {
-    if (i && content[content.length-1]?.type !== 'pageBreak' && doc.content?.[0]?.type !== 'pageBreak')
+    if (i && content[content.length-1]?.type !== 'pageBreak' && doc.content?.[0]?.type !== 'pageBreak') {
+      account(1);
       content.push({ type: 'pageBreak' });
+    }
     content.push(...(doc.content ?? []).flatMap((n) => fill(n, row, i === 0)));
   });
   return { type: 'doc', content };

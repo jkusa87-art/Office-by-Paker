@@ -15,8 +15,10 @@ export function importCsv(text: string, name = 'Arkusz1', tsv = false): Sheet {
     if (val === '') return;
     // Identifiers and padded fields must survive numeric coercion and IEEE rounding.
     const literal = val.startsWith('=') || val !== val.trim() || /^[+-]?(?:0\d+|\d{16,})$/.test(val);
-    const grouped = /^[+-]?[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+[,.]\d+$/.test(val);
-    const cell = literal ? { v: val } : parseInput(grouped ? val.replace(/[ \u00a0\u202f]/g, '') : val);
+    const grouped = /^[+-]?[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+(?:[,.]\d+)?$/.test(val);
+    const ungrouped = grouped ? val.replace(/[ \u00a0\u202f]/g, '') : val;
+    const longGroupedInteger = grouped && /^[+-]?\d{16,}$/.test(ungrouped);
+    const cell = literal || longGroupedInteger ? { v: val } : parseInput(ungrouped);
     if (cell) sh.cells[key(r, c)] = cell;
   }));
   return sh;

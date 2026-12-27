@@ -43,7 +43,11 @@ export function setPara(editor: Editor, fn: (attrs: Record<string, any>) => Para
     const { from, to } = state.selection;
     state.doc.nodesBetween(from, to, (node, pos) => {
       if (node.type.name !== 'paragraph' && node.type.name !== 'heading') return true;
-      if (dispatch) tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...fn(node.attrs) });
+      if (dispatch) {
+        const patch = fn(node.attrs);
+        if (Object.entries(patch).some(([key,value]) => !Object.is(node.attrs[key],value)))
+          tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...patch });
+      }
       return false;
     });
     return true;
@@ -62,8 +66,9 @@ export function currentPara(editor: Editor): Required<{ [K in keyof ParaFmt]: No
 
 /** Zwiększa lub zmniejsza wcięcie; w listach przenosi punkt o poziom. */
 export function changeIndent(editor: Editor, dir: 1 | -1): boolean {
-  if (editor.isActive('listItem')) {
-    if (dir > 0) editor.commands.sinkListItem('listItem'); else editor.commands.liftListItem('listItem');
+  const listType = editor.isActive('taskItem') ? 'taskItem' : editor.isActive('listItem') ? 'listItem' : null;
+  if (listType) {
+    if (dir > 0) editor.commands.sinkListItem(listType); else editor.commands.liftListItem(listType);
     return true;
   }
   return setPara(editor, (a) => {

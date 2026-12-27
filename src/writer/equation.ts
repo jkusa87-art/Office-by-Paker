@@ -11,12 +11,22 @@ const SYM: Record<string, string> = {
 const OPS: [string, string][] = [['<=', '≤'], ['>=', '≥'], ['!=', '≠'], ['+-', '±'], ['->', '→'], ['=>', '⇒']];
 
 export function parseEq(src: string): Eq {
+  // Keep the original text editable when an imported expression would exceed
+  // the parser/renderer's safe recursion budget.
+  let depth = 0, operators = 0;
+  if (src.length > 4096) return { k: 't', s: src };
+  for (const ch of src) {
+    if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if (ch === '/' || ch === '^' || ch === '_') operators++;
+    if (depth > 64 || operators > 256) return { k: 't', s: src };
+  }
   let i = 0;
   const peek = () => src[i];
   const skipWs = () => { while (i < src.length && src[i] === ' ') i++; };
-  const seq = (): Eq[] => {
+  const seq = (nested = false): Eq[] => {
     const out: Eq[] = [];
-    while (i < src.length && peek() !== ')') {
+    while (i < src.length && (!nested || peek() !== ')')) {
       if (peek() === ' ') { i++; continue; }
       out.push(frac());
     }
@@ -40,13 +50,21 @@ export function parseEq(src: string): Eq {
   const atom = (): Eq => {
     if (i >= src.length) return { k: 't', s: '' };
     const ch = src[i];
-    if (ch === '(') { i++; const c = seq(); if (peek() === ')') i++; return { k: 'grp', c }; }
+    if (ch === '(') {
+      i++; const c = seq(true);
+      if (peek() !== ')') return { k: 'seq', c: [{ k: 't', s: '(' }, ...c] };
+      i++; return { k: 'grp', c };
+    }
     if (ch === ')') { i++; return { k: 't', s: ')' }; }
     for (const [a, b] of OPS) if (src.startsWith(a, i)) { i += a.length; return { k: 't', s: b }; }
     if (/[A-Za-z]/.test(ch)) {
       let w = ''; while (i < src.length && /[A-Za-z]/.test(src[i])) w += src[i++];
-      if (w === 'sqrt' && peek() === '(') { i++; const c = seq(); if (peek() === ')') i++; return { k: 'rad', c }; }
-      if (SYM[w]) return { k: 't', s: SYM[w] };
+      if (w === 'sqrt' && peek() === '(') {
+        i++; const c = seq(true);
+        if (peek() !== ')') return { k: 'seq', c: [{ k: 't', s: 'sqrt(' }, ...c] };
+        i++; return { k: 'rad', c };
+      }
+      if (Object.prototype.hasOwnProperty.call(SYM, w)) return { k: 't', s: SYM[w] };
       // słowo = funkcja (sin, log…) zostaje w całości, pojedyncze litery to zmienne
       if (/^(sin|cos|tan|tg|ctg|log|ln|lim|exp|max|min)$/.test(w)) return { k: 't', s: w };
       i -= w.length - 1; return { k: 't', s: w[0] };
