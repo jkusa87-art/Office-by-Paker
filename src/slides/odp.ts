@@ -218,6 +218,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     if (!name) continue;
     const s: St = { family: A(st, NS.style, 'family') ?? '', parent: A(st, NS.style, 'parent-style-name') ?? undefined, run: {} };
     for (const p of kids(st)) {
+      if (p.namespaceURI !== NS.style) continue;
       if (s.family === 'table-cell' && ['table-cell-properties','paragraph-properties'].includes(p.localName)) {
         const common = A(p,NS.fo,'border');
         const sides = ['left','top','right','bottom'].map(side => A(p,NS.fo,'border-' + side) ?? common);
@@ -414,8 +415,9 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       const x = toPt(A(node, NS.svg, 'x')), y = toPt(A(node, NS.svg, 'y')), w = toPt(A(node, NS.svg, 'width')), h = toPt(A(node, NS.svg, 'height'));
       if (w === null || h === null) return;
       const pst = merged(A(node, NS.presentation, 'style-name'), 'presentation');
-      const gst = { ...pst, ...merged(A(node, NS.draw, 'style-name'), 'graphic') };
-      const base: Partial<Run> = { ...pst.run, ...gst.run };
+      const graphic = merged(A(node, NS.draw, 'style-name'), 'graphic');
+      const gst = { ...pst, ...graphic, run: { ...pst.run, ...graphic.run } };
+      const base: Partial<Run> = gst.run;
       const anchor = (gst.anchor ?? pst.anchor) as El['anchor'] | undefined;
       const pos = { x: dx + (x ?? 0) - (reversed ? w : 0), y: dy + (y ?? 0) - (reversed ? h : 0), w, h };
       if (ln === 'frame') {
@@ -472,10 +474,14 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           const hdr = headerFlag == null
             ? !!owned('table-header-rows').length || !!(fst?.fillOn && fst.fill && fst.fill !== '#ffffff')
             : headerFlag === 'true' || headerFlag === '1';
-          const widths = columns.map((c) => toPt(merged(A(c, NS.table, 'style-name'), 'table-column').colw ?? null) ?? 0);
+          const positiveExtent = (v: string | null): number => {
+            const n = toPt(v);
+            return n !== null && Number.isFinite(n) && n > 0 ? n : 0;
+          };
+          const widths = columns.map((c) => positiveExtent(merged(A(c, NS.table, 'style-name'), 'table-column').colw ?? null));
           while (widths.length < nc) widths.push(0);
           const sum = widths.reduce((a2, b2) => a2 + b2, 0);
-          const heights = rowsT.map(r => toPt(merged(A(r, NS.table, 'style-name'), 'table-row').rowh ?? null) ?? 0);
+          const heights = rowsT.map(r => positiveExtent(merged(A(r, NS.table, 'style-name'), 'table-row').rowh ?? null));
           const totalHeight = heights.reduce((a,b) => a+b, 0);
           const shares = (values: number[], total: number, extent: number) => {
             const missing = values.filter(v => v <= 0).length;
@@ -489,7 +495,8 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         }
         return;
       }
-      const geo = ln === 'ellipse' || ln === 'circle' ? 'ellipse' : ln === 'rect' && (toPt(A(node, NS.draw, 'corner-radius')) ?? 0) > 0 ? 'round-rectangle' : kids(node).find((c) => c.localName === 'enhanced-geometry') ? A(kids(node).find((c) => c.localName === 'enhanced-geometry')!, NS.draw, 'type') : 'rectangle';
+      const enhanced = kids(node).find(c => c.namespaceURI === NS.draw && c.localName === 'enhanced-geometry');
+      const geo = ln === 'ellipse' || ln === 'circle' ? 'ellipse' : ln === 'rect' && (toPt(A(node, NS.draw, 'corner-radius')) ?? 0) > 0 ? 'round-rectangle' : enhanced ? A(enhanced, NS.draw, 'type') : 'rectangle';
       const type: ElType = geo === 'isosceles-triangle' ? 'triangle' : geo === 'diamond' ? 'diamond' : geo === 'right-arrow' ? 'rightArrow' : geo === 'ellipse' ? 'ellipse' : geo === 'round-rectangle' ? 'roundRect' : 'rect';
       els.push({ id: newId(), type, ...pos, alt: description, paras: parasOf(node, base, false), fill: gst.fillOn ? gst.fill ?? '#729fcf' : undefined, line: gst.strokeOn ? gst.stroke ?? '#3465a4' : undefined, lineW: gst.strokeW, anchor: anchor ?? 'middle' });
     };
