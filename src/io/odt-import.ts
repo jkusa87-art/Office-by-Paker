@@ -518,9 +518,12 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   async function table(tbl: Element): Promise<string> {
     const grid: number[] = [], defaults: string[] = [];
     const count = (el: Element, attr: string, limit: number) => {
-      const n = Number(el.getAttributeNS(NS_TABLE, attr) ?? 1);
+      const raw = el.getAttributeNS(NS_TABLE, attr) ?? '1';
+      const n = Number(raw);
+      if (!/^\+?\d+$/.test(raw.trim()) || !Number.isSafeInteger(n) || n < 1)
+        throw new Error('Niepoprawny rozmiar tabeli ODT.');
       if (limit < 1 || n > limit) throw new Error('Zbyt duża tabela ODT. Podziel ją na mniejsze części.');
-      return Number.isInteger(n) && n > 0 ? n : 1;
+      return n;
     };
     function columns(parent: Element) {
       for (const column of kids(parent)) {

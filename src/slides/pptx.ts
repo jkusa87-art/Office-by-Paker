@@ -326,7 +326,11 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     const dir = part.slice(0, part.lastIndexOf('/'));
     const xml = await read(`${dir}/_rels/${part.slice(part.lastIndexOf('/') + 1)}.rels`);
     const m = new Map<string, { target: string; type: string }>();
+    const seenIds = new Set<string>();
     if (xml) for (const r of officeRelationships(parse(xml))) {
+      const id = r.getAttribute('Id');
+      if (!id || seenIds.has(id)) throw new Error('Uszkodzony plik PPTX (niejednoznaczny identyfikator relacji).');
+      seenIds.add(id);
       // This resolver is used only for local slide/layout/theme/image/chart/notes parts.
       if (r.getAttribute('TargetMode') === 'External') continue;
       let t = internalPartPath(part, r.getAttribute('Target') ?? '');
@@ -334,8 +338,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       if (t.includes('%') && !zip.file(t)) {
         try { t = t.split('/').map(decodeURIComponent).join('/'); } catch { /* use original path */ }
       }
-      const id = r.getAttribute('Id');
-      if (id) m.set(id, { target: t, type: r.getAttribute('Type') ?? '' });
+      m.set(id, { target: t, type: r.getAttribute('Type') ?? '' });
     }
     return m;
   };
@@ -400,6 +403,18 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
   const slideLists = kids(pres.documentElement).filter(el => el.namespaceURI === P && el.localName === 'sldIdLst');
   if (slideLists.length > 1) throw new Error('Uszkodzony plik PPTX (powielona lista slajdów).');
   const sldIds = slideLists.length ? kids(slideLists[0]).filter(el => el.namespaceURI === P && el.localName === 'sldId') : [];
+  const seenSlides = new Set<number>();
+  const seenSlideRels = new Set<string>();
+  for (const sid of sldIds) {
+    const raw = sid.getAttribute('id') ?? '';
+    const n = Number(raw);
+    const relId = sid.getAttributeNS(R, 'id') ?? sid.getAttribute('r:id') ?? '';
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n < 256 || n > 2147483647 ||
+        seenSlides.has(n) || !relId || seenSlideRels.has(relId))
+      throw new Error('Uszkodzony plik PPTX (niejednoznaczny identyfikator slajdu).');
+    seenSlides.add(n);
+    seenSlideRels.add(relId);
+  }
   const sectionOf = new Map<string, Section>();
   for (const sec of Array.from(pres.getElementsByTagNameNS(P14, 'section'))) {
     const section = { id: newId(), name: sec.getAttribute('name') ?? 'Sekcja' };
