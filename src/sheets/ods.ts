@@ -112,6 +112,12 @@ function framePx(el: Element, name: string) {
 
 function dataStyleToFmt(el: Element): string {
   const parts: string[] = [];
+  const intAttr=(e:Element,name:string,fallback:number,min:number,max:number)=>{
+    const raw=A(e,NS.number,name);
+    if(raw===null || raw===undefined || raw.trim()==='')return fallback;
+    const n=Number(raw);
+    return Number.isSafeInteger(n) ? Math.min(max,Math.max(min,n)) : fallback;
+  };
   let elapsedUnit = el.localName === 'time-style' && ['false','0'].includes(A(el, NS.number, 'truncate-on-overflow') ?? '');
   const duration = (token: string) => {
     const result = elapsedUnit ? '[' + token + ']' : token;
@@ -124,9 +130,23 @@ function dataStyleToFmt(el: Element): string {
     const long = A(c, NS.number, 'style') === 'long';
     switch (c.localName) {
       case 'number': {
-        const dec = Math.min(100, Math.max(0, parseInt(A(c, NS.number, 'decimal-places') ?? '0', 10) || 0));
-        const grp = A(c, NS.number, 'grouping') === 'true';
-        parts.push((grp ? '#,##0' : '0') + (dec ? '.' + '0'.repeat(dec) : ''));
+        const dec=intAttr(c,'decimal-places',0,0,100);
+        const minDec=intAttr(c,'min-decimal-places',A(c,NS.number,'decimal-replacement')===''?0:dec,0,dec);
+        const minInt=intAttr(c,'min-integer-digits',1,0,100);
+        const grp=['true','1'].includes(A(c,NS.number,'grouping') ?? '');
+        const integer=grp ? (minInt<=3 ? '#,'+'#'.repeat(3-Math.max(1,minInt))+'0'.repeat(Math.max(1,minInt)) : '#,'+'0'.repeat(minInt)) : ('0'.repeat(minInt)||'#');
+        parts.push(integer+(dec?'.'+'0'.repeat(minDec)+'#'.repeat(dec-minDec):''));
+        break;
+      }
+      case 'scientific-number': {
+        const dec=intAttr(c,'decimal-places',0,0,15);
+        const minDec=intAttr(c,'min-decimal-places',dec,0,dec);
+        const exp=intAttr(c,'min-exponent-digits',1,1,8);
+        const minInt=intAttr(c,'min-integer-digits',1,0,100);
+        const interval=intAttr(c,'exponent-interval',1,1,100);
+        if(minInt!==1 || interval!==1 || minDec!==dec) return 'General';
+        const sign=['false','0'].includes(A(c,NS.number,'forced-exponent-sign') ?? '')?'-':'+';
+        parts.push('0'+(dec?'.'+'0'.repeat(dec):'')+'E'+sign+'0'.repeat(exp));
         break;
       }
       case 'text': parts.push(lit(c.textContent ?? '')); break;
@@ -631,11 +651,14 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     id = `N${dataIds.size + 1}`;
     dataIds.set(fmt, id);
     const f = parseFmt(fmt);
-    if (f.kind === 'date') {
+    const sci=/^0(?:\.(0{1,15}))?E([+-])(0{1,8})$/i.exec(fmt);
+    if (sci) {
+      dataStyleXml.push(`<number:number-style style:name="${id}"><number:scientific-number number:decimal-places="${sci[1]?.length ?? 0}" number:min-integer-digits="1" number:min-exponent-digits="${sci[3].length}" number:forced-exponent-sign="${sci[2]==='+'}" number:exponent-interval="1"/></number:number-style>`);
+    } else if (f.kind === 'date') {
       if (timeOnly(f.date)) dataStyleXml.push(`<number:time-style style:name="${id}" number:truncate-on-overflow="${!/\[(?:hh?|mm?|ss?)\]/i.test(f.date.replace(/"[^"]*"/g, ''))}">${dateFmtToOdf(f.date)}</number:time-style>`);
       else dataStyleXml.push(`<number:date-style style:name="${id}" number:language="pl" number:country="PL">${dateFmtToOdf(f.date)}</number:date-style>`);
     } else {
-      const num = `<number:number number:decimal-places="${f.dec}" number:min-integer-digits="1"${f.thousands ? ' number:grouping="true"' : ''}/>`;
+      const num = `<number:number number:decimal-places="${f.dec}" number:min-decimal-places="${f.minDec ?? f.dec}" number:min-integer-digits="${f.minInt ?? 1}"${f.thousands ? ' number:grouping="true"' : ''}/>`;
       const pre = f.prefix ? `<number:text>${esc(f.prefix)}</number:text>` : '';
       const suf = f.suffix ? `<number:text>${esc(f.suffix)}</number:text>` : '';
       dataStyleXml.push(f.pct
