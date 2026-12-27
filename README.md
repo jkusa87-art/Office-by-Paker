@@ -8,6 +8,7 @@
   <a href="https://github.com/jkusa87-art/Office-by-Paker/releases"><img src="https://img.shields.io/github/downloads/jkusa87-art/Office-by-Paker/total?label=pobrania&style=for-the-badge" alt="Liczba pobrań"></a>
   <a href="LICENSE.txt"><img src="https://img.shields.io/badge/licencja-MIT-green?style=for-the-badge" alt="MIT"></a>
   <img src="https://img.shields.io/badge/działa%20na-Windows%20%7C%20Android%20%7C%20Linux-blue?style=for-the-badge" alt="Windows | Android | Linux">
+  <a href="https://pakersoft.com/pomoc/?app=office&lang=pl"><img src="https://img.shields.io/badge/instrukcja-jak%20to%20działa-7c3aed?style=for-the-badge" alt="Instrukcja: jak to działa"></a>
   <a href="https://pakersoft.com/?app=office"><img src="https://img.shields.io/badge/strona-pakersoft.com-c2410c?style=for-the-badge" alt="pakersoft.com"></a>
 </p>
 
@@ -32,6 +33,16 @@ Windows może pokazać ostrzeżenie SmartScreen, bo pliki nie mają płatnego po
 Bez instalowania: **[otwórz w przeglądarce](https://pakersoft.com/Office-by-Paker/)**.
 
 Wszystkie programy zainstalujesz i zaktualizujesz jednym kliknięciem w **[Menedżerze Paker](https://github.com/jkusa87-art/Paker-Menedzer)**.
+
+## 🎬 Jak to działa
+
+Krótkie animowane instrukcje krok po kroku, do obejrzenia albo przeczytania: **[zobacz wszystkie](https://pakersoft.com/pomoc/?app=office&lang=pl)**.
+
+- [Zacznij pracę](https://pakersoft.com/pomoc/?app=office&lang=pl&g=0)
+- [Napisz dokument](https://pakersoft.com/pomoc/?app=office&lang=pl&g=1)
+- [Policz w tabeli](https://pakersoft.com/pomoc/?app=office&lang=pl&g=2)
+- [Zrób prezentację](https://pakersoft.com/pomoc/?app=office&lang=pl&g=3)
+- [Zapisz i wyślij](https://pakersoft.com/pomoc/?app=office&lang=pl&g=4)
 
 ## 💬 Uwagi i pomysły
 
