@@ -203,7 +203,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY)\s*\(/i;
+export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ)\s*\(/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -211,6 +211,7 @@ export class Evaluator {
   private asts = new Map<string, Node | Err>();
   private spills = new Map<number, Map<string, Val>>();
   private building = new Set<number>();
+  private arrayAnchors = new Map<number, Map<string, {value:Val; dims:[number,number] | null}>>();
   private nameAsts = new Map<string, Node>();
   private activeNames = new Set<string>();
   private scope: Map<string, Val | Val[][]>[] = [];
@@ -221,23 +222,36 @@ export class Evaluator {
     let m = this.spills.get(si);
     if (m) return m;
     m = new Map(); this.spills.set(si, m); this.building.add(si);
+    const anchors = new Map<string,{value:Val; dims:[number,number] | null}>();
+    this.arrayAnchors.set(si,anchors);
     const sh = this.wb.sheets[si];
-    for (const k of Object.keys(sh.cells)) {
-      const cell = sh.cells[k];
-      if (cell.f === undefined || !ARRAY_FN.test(cell.f)) continue;
-      const [r0, c0] = k.split(',').map(Number);
-      try {
-        const ast = parseFormula(cell.f);
-        const out = this.ev(ast, si);
-        if (!Array.isArray(out)) continue;
-        out.forEach((row, i) => row.forEach((v, j) => {
-          if (i === 0 && j === 0) return;
-          const kk = `${r0 + i},${c0 + j}`;
-          if (!sh.cells[kk] || (sh.cells[kk].v === undefined && sh.cells[kk].f === undefined)) m!.set(kk, v);
-        }));
-      } catch { /* pomiń */ }
-    }
-    this.building.delete(si);
+    try {
+      // Stable traversal even if the workbook was populated in a different order.
+      const keys = Object.keys(sh.cells).filter(k=>ARRAY_FN.test(sh.cells[k].f ?? ''));
+      keys.sort((a,b)=>{const [ar,ac]=a.split(',').map(Number),[br,bc]=b.split(',').map(Number);return ar-br||ac-bc;});
+      for (const k of keys) {
+        const cell = sh.cells[k], [r0,c0] = k.split(',').map(Number);
+        try {
+          const ast = parseFormula(cell.f!);
+          const out = this.ev(ast, si);
+          if (!Array.isArray(out) || !out.length || !out[0]?.length) continue;
+          const h=out.length,w=out[0].length;
+          if(h===1&&w===1){anchors.set(k,{value:out[0][0],dims:null});continue;}
+          const r2=r0+h-1,c2=c0+w-1;
+          let blocked=r0<0||c0<0||r2>=1048576||c2>=16384||
+            sh.merges.some(x=>x.r1<=r2&&x.r2>=r0&&x.c1<=c2&&x.c2>=c0);
+          // Validate every destination before exposing any of the results.
+          for(let i=0;!blocked&&i<h;i++)for(let j=0;j<w;j++){
+            if(!i&&!j)continue;
+            const dest=`${r0+i},${c0+j}`,other=sh.cells[dest];
+            if(m.has(dest)||other?.v!==undefined||other?.f!==undefined){blocked=true;break;}
+          }
+          if(blocked){anchors.set(k,{value:new Err('#ROZLANIE!'),dims:null});continue;}
+          anchors.set(k,{value:out[0][0],dims:[h,w]});
+          out.forEach((row,i)=>row.forEach((v,j)=>{if(i||j)m!.set(`${r0+i},${c0+j}`,v);}));
+        } catch { /* scalar evaluation reports the formula error */ }
+      }
+    } finally { this.building.delete(si); }
     return m;
   }
 
@@ -251,6 +265,11 @@ export class Evaluator {
     const k = `${si}:${r},${c}`;
     if (this.memo.has(k)) return this.memo.get(k)!;
     const cell = getCell(this.wb.sheets[si], r, c);
+    if(cell?.f!==undefined&&ARRAY_FN.test(cell.f)&&!this.building.has(si)){
+      this.spillOf(si);
+      const result=this.arrayAnchors.get(si)?.get(`${r},${c}`);
+      if(result)return result.value;
+    }
     let v: Val;
     if (!cell || (cell.f === undefined && cell.v === undefined)) v = this.building.has(si) ? null : (this.spillOf(si).get(`${r},${c}`) ?? null);
     else if (cell.f !== undefined) {
@@ -269,18 +288,15 @@ export class Evaluator {
       this.stack.delete(k);
     } else v = cell.v ?? null;
     if (typeof v === 'number') v = finiteResult(v);
-    this.memo.set(k, v);
+    // Values evaluated while a spill map is incomplete are provisional.
+    if(!this.building.size)this.memo.set(k, v);
     return v;
   }
 
   /** Rozmiar [wiersze, kolumny] wyniku tablicowego formuły w komórce (lub null). */
   arrayDims(si: number, r: number, c: number): [number, number] | null {
-    const cell = getCell(this.wb.sheets[si], r, c);
-    if (!cell?.f || !ARRAY_FN.test(cell.f)) return null;
-    try {
-      const out = this.ev(parseFormula(cell.f), si);
-      return Array.isArray(out) && (out.length > 1 || out[0].length > 1) ? [out.length, out[0].length] : null;
-    } catch { return null; }
+    this.spillOf(si);
+    return this.arrayAnchors.get(si)?.get(`${r},${c}`)?.dims ?? null;
   }
 
   private lookup(k: string): Val | Val[][] | undefined {
