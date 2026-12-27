@@ -9,7 +9,7 @@ import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
-import { makeTable, tableEdit, tableShares, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide } from './model';
+import { tl, makeTable, tableEdit, tableShares, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide } from './model';
 import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -1409,7 +1409,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   function buildFromSpec(d: DeckSpec) {
     act(() => {
       masterMode = false;
-      const only = deck.slides.length === 1 && deck.slides[0].els.every((e) => !e.paras || /^(Tytuł prezentacji|Podtytuł|Tytuł|Kliknij|)$/.test((e.paras ?? []).map((p) => p.runs.map((r) => r.t).join('')).join('').trim()));
+      const only = deck.slides.length === 1 && deck.slides[0].els.every((e) => !e.paras || ['', 'Tytuł', 'Kliknij', 'Tytuł prezentacji', 'Podtytuł', tl('Tytuł prezentacji'), tl('Podtytuł')].includes((e.paras ?? []).map((p) => p.runs.map((r) => r.t).join('')).join('').trim()));
       const ts = titleSlide();
       ts.els[0].paras = [{ runs: [{ t: d.title, size: 54, b: true }], align: 'center' }];
       ts.els[1].paras = [{ runs: [{ t: d.subtitle || ' ', size: 28, color: '#666666' }], align: 'center' }];
