@@ -36,7 +36,15 @@ export function buildPivot(rows: unknown[][], spec: PivotSpec): (string | number
     if (!g?.n) return null;
     return g.value;
   }
-  const num = (v: unknown) => (typeof v === 'number' ? (Number.isFinite(v) ? v : null) : typeof v === 'string' && v.trim() !== '' && isFinite(Number(v.replace(',', '.'))) ? Number(v.replace(',', '.')) : null);
+  const num = (v: unknown): number | null => {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+    if (typeof v !== 'string') return null;
+    const t = v.trim();
+    // Use the decimal syntax accepted by sheet editing, not JS-specific 0x/0b/0o literals.
+    if (!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?$/i.test(t)) return null;
+    const n = Number(t.replace(',', '.'));
+    return Number.isFinite(n) ? n : null;
+  };
   for (let i=1; i<rows.length; i++) {
     const r = rows[i];
     const a = label(r[spec.rowField]); const b = spec.colField === null ? '' : label(r[spec.colField]);

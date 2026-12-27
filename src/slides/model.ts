@@ -1,3 +1,5 @@
+import { T } from '../i18n';
+
 // Model prezentacji. Współrzędne w punktach (1 pt = 12700 EMU); slajd 16:9 to 960 x 540.
 export interface Run { t: string; b?: boolean; i?: boolean; u?: boolean; color?: string; size?: number; font?: string }
 export interface Para { runs: Run[]; align?: 'left' | 'center' | 'right' | 'justify'; bullet?: boolean }
@@ -49,7 +51,7 @@ export function parseTableSize(rowText: string, colText: string): {rows:number; 
 
 /** Nowa tabela rows×cols (pierwszy wiersz jako nagłówek). */
 export function makeTable(rows: number, cols: number, x = 180, y = 150, w = 600): El {
-  const cells = Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => (r === 0 ? `Kolumna ${c + 1}` : '')));
+  const cells = Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => (r === 0 ? T('Kolumna {0}', c + 1) : '')));
   return { id: newId(), type: 'table', x, y, w, h: rows * 40, cells, colW: Array(cols).fill(1 / cols), fs: 18, hdr: true, fill: '#2b6cb0', line: '#999999', lineW: 1 };
 }
 

@@ -29,7 +29,8 @@ export function selectionStats(sh:Sheet,ev:Evaluator,si:number,box:Merge) {
 export function dataRowSet(sh:Sheet,ev:Evaluator,si:number) {
   const rows=new Set<number>();
   for(const [k,cell] of Object.entries(sh.cells)){
-    if(cell.v===undefined&&cell.f===undefined)continue;
+    // A literal empty string is a blank row, but a formula still occupies its cell.
+    if((cell.v===undefined||cell.v==='')&&cell.f===undefined)continue;
     const r=Number(k.split(',')[0]);
     if(r>=0&&r<MAX_ROWS)rows.add(r);
   }
