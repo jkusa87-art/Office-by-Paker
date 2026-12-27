@@ -537,8 +537,11 @@ export class Evaluator {
         if (name === 'BYROW') return M(args[0]).map((row) => [sc(this.invoke(lam, [[row]], si))]);
         if (name === 'BYCOL') { const m = M(args[0]); return [m[0].map((_, j) => sc(this.invoke(lam, [m.map((r) => [r[j]])], si)))]; }
         if (name === 'MAKEARRAY') {
+          if (args.length !== 3 || lam.params.length !== 2) return new Err('#ARG!');
           const R = this.num(this.ev(args[0], si)), C = this.num(this.ev(args[1], si));
-          if (isErr(R) || isErr(C) || R < 1 || C < 1 || R * C > 100000) return new Err('#ARG!');
+          if (isErr(R)) return R;
+          if (isErr(C)) return C;
+          if (!Number.isInteger(R) || !Number.isInteger(C) || R < 1 || C < 1 || R * C > 100000) return new Err('#ARG!');
           return Array.from({ length: R }, (_, i) => Array.from({ length: C }, (_, j) => sc(this.invoke(lam, [i + 1, j + 1], si))));
         }
         // REDUCE / SCAN: (początek; tablica; funkcja)
@@ -571,8 +574,18 @@ export class Evaluator {
         const s = [...(x as number[])].sort((a, b) => a - b), m = s.length >> 1;
         return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
       }
-      case 'COUNT': return nums().filter((x) => !isErr(x)).length;
-      case 'COUNTA': { let k = 0; for (const a of args) for (const v of this.cells(a, si)) if (v !== null && v !== '') k++; return k; }
+      case 'COUNT': {
+        let count = 0;
+        for (const a of args) {
+          const value = this.ev(a, si);
+          if (Array.isArray(value)) {
+            for (const row of value) for (const v of row) if (typeof v === 'number') count++;
+          } else if (typeof value === 'number') count++;
+          else if (a.t !== 'ref' && a.t !== 'range' && a.t !== 'name' && value !== null && value !== '' && !isErr(value) && !isErr(this.num(value))) count++;
+        }
+        return count;
+      }
+      case 'COUNTA': { let k = 0; for (const a of args) for (const v of this.cells(a, si)) if (v !== null) k++; return k; }
       case 'COUNTBLANK': { let k = 0; for (const a of args) for (const v of this.cells(a, si)) if (v === null || v === '') k++; return k; }
       case 'IF': {
         const c = arg(0); if (isErr(c)) return c;
@@ -891,8 +904,14 @@ export class Evaluator {
       // ---- logika i informacja
       case 'IFS': { if (args.length < 2 || args.length % 2 !== 0 || args.length > 254) return new Err('#ARG!'); for (let i = 0; i + 1 < args.length; i += 2) { const c = arg(i); if (isErr(c)) return c; if (this.truthy(c)) return arg(i + 1); } return new Err('#N/D!'); }
       case 'SWITCH': {
+        if (args.length < 3 || args.length > 254) return new Err('#ARG!');
         const v = arg(0); if (isErr(v)) return v;
-        let i = 1; for (; i + 1 < args.length; i += 2) if (compare(v, arg(i), '=') === true) return arg(i + 1);
+        let i = 1;
+        for (; i + 1 < args.length; i += 2) {
+          const candidate = arg(i);
+          if (isErr(candidate)) return candidate;
+          if (compare(v, candidate, '=')) return arg(i + 1);
+        }
         return i < args.length ? arg(i) : new Err('#N/D!');
       }
       case 'XOR': { const vs = args.flatMap((a) => this.cells(a, si)).filter((v) => v !== null && v !== ''); const error = vs.find(isErr); if (error) return error; return vs.filter(v => this.truthy(v)).length % 2 === 1; }
@@ -1117,7 +1136,11 @@ export class Evaluator {
         const result = horizontal ? ret.map(row => [row[best] ?? 0]) : [ret[best].map(v => v ?? 0)];
         return result.length === 1 && result[0].length === 1 ? result[0][0] : result;
       }
-      case 'CHOOSE': { const k = n(0); if (isErr(k)) return k; return args[k] ? this.scalar(this.ev(args[k], si)) : new Err('#ARG!'); }
+      case 'CHOOSE': {
+        const k = n(0); if (isErr(k)) return k;
+        const index = Math.trunc(k);
+        return index >= 1 && index <= 254 && args[index] ? this.ev(args[index], si) : new Err('#ARG!');
+      }
       case 'ROW': case 'COLUMN': { const a = args[0] as any; if (a?.t === 'ref') return name === 'ROW' ? a.r + 1 : a.c + 1; return new Err('#ARG!'); }
       case 'ROWS': return rng(0).length;
       case 'COLUMNS': return rng(0)[0]?.length ?? 0;
@@ -1176,7 +1199,10 @@ export class Evaluator {
       }
       case 'DAYS': { const a = n(0), b = n(1); return bad(a, b) ?? Math.floor(a as number) - Math.floor(b as number); }
       case 'DATEDIF': {
-        const a = n(0), b = n(1); if (bad(a, b)) return bad(a, b)!; const u = this.str(arg(2)).toUpperCase();
+        if (args.length !== 3) return new Err('#ARG!');
+        const a = n(0), b = n(1); if (bad(a, b)) return bad(a, b)!;
+        const unit = arg(2); if (isErr(unit)) return unit;
+        const u = this.str(unit).toUpperCase();
         if ((a as number) > (b as number)) return new Err('#LICZBA!');
         const d1 = serialDate(a as number), d2 = serialDate(b as number);
         let months = (d2.getUTCFullYear() - d1.getUTCFullYear()) * 12 + d2.getUTCMonth() - d1.getUTCMonth(); if (d2.getUTCDate() < d1.getUTCDate()) months--;
