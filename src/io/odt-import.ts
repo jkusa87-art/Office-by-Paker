@@ -373,8 +373,9 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           case 'change-end': { const c = chg(el.getAttributeNS(NS_TEXT, 'change-id')); if (c && c.kind === 'insertion' && openChg > 0) { out += '</span>'; openChg--; } break; }
           case 'change': { const id = el.getAttributeNS(NS_TEXT, 'change-id'); const c = chg(id); if (c && c.kind === 'deletion' && c.text) out += `<span data-del ${chgAttr(id!, c)}>${c.text.split('\n').map(line => runHtml(line.replace(/ {2,}|^ | $/g, spaces => '\u00a0'.repeat(spaces.length)), base)).join('<br>')}</span>`; break; }
           case 'note': {
-            const body = Array.from(el.children).find((c) => c.localName === 'note-body');
-            const txt = body ? noteText(body) : '';
+            const bodies = kids(el).filter(c => is(c, NS_TEXT, 'note-body'));
+            if (bodies.length > 1) throw new Error('Niejednoznaczna treść przypisu ODT.');
+            const txt = bodies[0] ? noteText(bodies[0]) : '';
             if (el.getAttributeNS(NS_TEXT, 'note-class') === 'endnote') out += `<sup data-footnote="${esc(txt)}" data-kind="end"></sup>`; else out += `<sup data-footnote="${esc(txt)}"></sup>`;
             break;
           }

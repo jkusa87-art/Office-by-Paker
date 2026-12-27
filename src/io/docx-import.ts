@@ -1,4 +1,4 @@
-import { parseOfficeXml, officeRelationships } from './office-xml';
+import { parseOfficeXml, officeRelationships, internalPartPath } from './office-xml';
 import { packageImage } from './package-image';
 import { widthAttr } from './util';
 // Własny import DOCX -> HTML (dla edytora). Zachowuje wyrównanie, kolory, rozmiary, listy,
@@ -9,8 +9,16 @@ import { Flow, flowData, ParaFmt, ParaKind, paraDefaults, diffPara, paraData } f
 import { esc, runHtml, RunProps } from './util';
 
 function noteText(root: Element): string {
-  return Array.from(root.getElementsByTagNameNS(W, 'p'), p =>
-    Array.from(p.getElementsByTagNameNS(W, 'r'), r =>
+  // A move-from revision can contain ordinary w:t nodes, not just delText.
+  const visible = (el: Element, boundary: Element, excludeNestedParagraph = false) => {
+    for (let a = el.parentElement; a && a !== boundary; a = a.parentElement) {
+      if (a.namespaceURI === W && (['del', 'moveFrom'].includes(a.localName) ||
+          (excludeNestedParagraph && a.localName === 'p'))) return false;
+    }
+    return true;
+  };
+  return Array.from(root.getElementsByTagNameNS(W, 'p')).filter(p => visible(p, root)).map(p =>
+    Array.from(p.getElementsByTagNameNS(W, 'r')).filter(r => visible(r, p, true)).map(r =>
       Array.from(r.children, node => {
         if (node.namespaceURI !== W) return '';
         switch (node.localName) {
@@ -176,10 +184,25 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const numXml = await read('word/numbering.xml');
   const relsXml = await read('word/_rels/document.xml.rels');
 
+  // Part tables must not let a nested record or duplicate identifier replace
+  // a legitimate note/comment. Accept only the actual direct part records.
+  function records(xml: string, plural: string, singular: string): Element[] {
+    const part = parse(xml).documentElement;
+    if (part.namespaceURI !== W || part.localName !== plural)
+      throw new Error('Niepoprawna część przypisów lub komentarzy DOCX.');
+    const seen = new Set<string>();
+    const items = Array.from(part.children).filter(el => el.namespaceURI === W && el.localName === singular);
+    for (const item of items) {
+      const id = wattr(item, 'id');
+      if (!id || seen.has(id)) throw new Error('Niejednoznaczny identyfikator przypisu lub komentarza DOCX.');
+      seen.add(id);
+    }
+    return items;
+  }
   const endnotes = new Map<string, string>();
   const enXml = await read('word/endnotes.xml');
   if (enXml) {
-    for (const f of Array.from(parse(enXml).getElementsByTagNameNS(W, 'endnote'))) {
+    for (const f of records(enXml, 'endnotes', 'endnote')) {
       const t = wattr(f, 'type');
       if (t === 'separator' || t === 'continuationSeparator' || t === 'continuationNotice') continue;
       endnotes.set(wattr(f, 'id') ?? '', noteText(f));
@@ -188,7 +211,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const footnotes = new Map<string, string>();
   const fnXml = await read('word/footnotes.xml');
   if (fnXml) {
-    for (const f of Array.from(parse(fnXml).getElementsByTagNameNS(W, 'footnote'))) {
+    for (const f of records(fnXml, 'footnotes', 'footnote')) {
       const t = wattr(f, 'type');
       if (t === 'separator' || t === 'continuationSeparator' || t === 'continuationNotice') continue;
       const txt = noteText(f);
@@ -199,7 +222,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const comments = new Map<string, { text: string; author: string; date: string }>();
   const cmXml = await read('word/comments.xml');
   if (cmXml) {
-    for (const c of Array.from(parse(cmXml).getElementsByTagNameNS(W, 'comment'))) {
+    for (const c of records(cmXml, 'comments', 'comment')) {
       const txt = noteText(c);
       comments.set(wattr(c, 'id') ?? '', { text: txt, author: wattr(c, 'author') ?? '', date: wattr(c, 'date') ?? '' });
     }
@@ -209,7 +232,9 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const rels = new Map<string, { target: string; mode: string | null }>();
   if (relsXml) {
     for (const r of officeRelationships(parse(relsXml), true)) {
-      rels.set(r.getAttribute('Id') ?? '', { target: r.getAttribute('Target') ?? '', mode: r.getAttribute('TargetMode') });
+      const id = r.getAttribute('Id');
+      if (!id || rels.has(id)) throw new Error('Niejednoznaczna relacja DOCX.');
+      rels.set(id, { target: r.getAttribute('Target') ?? '', mode: r.getAttribute('TargetMode') });
     }
   }
 
@@ -582,7 +607,18 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
 
   // strona tytułowa: pierwsza sekcja ma jedną kolumnę, dalsze kilka
   const colsOf = (s: Element) => parseInt(wattr(kid(s, 'cols'), 'num') ?? '1', 10) || 1;
-  const allSects = Array.from(doc.getElementsByTagNameNS(W, 'sectPr'));
+  // Section properties inside revision history or extension elements are not
+  // live sections. Use the same body-level paragraphs as the section renderer.
+  const allSects: Element[] = [];
+  for (const el of Array.from(body.children)) {
+    if (el.namespaceURI !== W) continue;
+    if (el.localName === 'sectPr') allSects.push(el);
+    else if (el.localName === 'p') {
+      const props = Array.from(el.children).find(c => c.namespaceURI === W && c.localName === 'pPr');
+      const sect = props && Array.from(props.children).find(c => c.namespaceURI === W && c.localName === 'sectPr');
+      if (sect) allSects.push(sect);
+    }
+  }
   const lastSect = allSects[allSects.length - 1];
   const titleSect = allSects.length >= 2 && colsOf(allSects[0]!) === 1 && colsOf(lastSect!) > 1 &&
     allSects[0]!.parentElement?.localName === 'pPr' && wattr(kid(allSects[1]!, 'type'), 'val') !== 'continuous' ? allSects[0]! : null;
@@ -797,7 +833,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   // --- ustawienia strony (ostatnia sekcja dokumentu)
   let page: PageSetup | undefined;
   try {
-    const sects = Array.from(doc.getElementsByTagNameNS(W, 'sectPr'));
+    const sects = allSects;
     // sekcje bez własnych nagłówków dziedziczą je po poprzednich; układ strony bierzemy z ostatniej sekcji,
     // chyba że ma inną orientację niż pierwsza (np. pojedyncza strona pozioma na końcu) – wtedy z pierwszej
     const lastS = sects[sects.length - 1], firstS = sects[0];
@@ -815,9 +851,15 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
             ref = kids(sects[i], kind + 'Reference').find(r => (wattr(r, 'type') ?? 'default') === which);
           }
           const rid = wattr(ref, 'id', R) ?? '';
-          const tgt = rels.get(rid)?.target;
-          if (!tgt) return { text: '', num: false, right: false, wm: '' };
-          const x = await read('word/' + tgt.replace(/^\/?(word\/)?/, ''));
+          const rel = rels.get(rid);
+          const target = rel && rel.mode !== 'External' ? internalPartPath('word/document.xml', rel.target) : null;
+          if (!target) return { text: '', num: false, right: false, wm: '' };
+          let x = await read(target);
+          if (!x) {
+            // OPC part names may encode spaces; internalPartPath already
+            // rejected encoded separators and encoded dot segments.
+            try { x = await read(decodeURIComponent(target)); } catch { /* literal percent */ }
+          }
           if (!x) return { text: '', num: false, right: false, wm: '' };
           return readHeaderFooter(parse(x));
         };
