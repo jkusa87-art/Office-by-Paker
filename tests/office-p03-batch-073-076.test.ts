@@ -49,7 +49,13 @@ it('P03-076: invalid PPTX table measurements are treated as unspecified rather t
   t.h=100;t.colW=[0.4,0.6];t.rowH=[0.4,0.6];t.cells=[['A','B'],['C','D']];
   deck.slides[0].els=[t];
   const source=await exportPptx(deck);
-  const modified=await edited(source,{[slidePath]:s=>s.replace('<a:gridCol w="762000"/>','<a:gridCol w="12x"/>').replace('<a:tr h="762000">','<a:tr h="-100"/>')});
+  const baseline=(await importPptx(source)).slides[0].els[0];
+  expect(baseline.cells).toEqual(t.cells);
+  const modified=await edited(source,{[slidePath]:s=>{
+    expect(s).toContain('<a:gridCol w="762000"/>');
+    expect(s).toContain('<a:tr h="762000">');
+    return s.replace('<a:gridCol w="762000"/>','<a:gridCol w="12x"/>').replace('<a:tr h="762000">','<a:tr h="-100">');
+  }});
   const result=(await importPptx(modified)).slides[0].els[0];
   expect(result.cells).toEqual(t.cells);
   expect(result.h).toBe(100);
