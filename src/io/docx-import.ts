@@ -530,6 +530,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       } else flat.push(c);
     }
     for (const c of flat) {
+      if (c.namespaceURI !== W) continue;
       switch (c.localName) {
         case 't': case 'delText': buf += c.textContent ?? ''; break;
         case 'ptab': case 'tab': buf += '\t'; break;

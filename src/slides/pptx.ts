@@ -461,17 +461,17 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       }
       return null;
     };
+    const coordinate = (el: Element, key: string, extent = false): number => {
+      const raw = el.getAttribute(key) ?? '';
+      const value = Number(raw);
+      if (!/^[+-]?\d+$/.test(raw) || !Number.isSafeInteger(value) || (extent && value < 0))
+        throw new Error('Niepoprawna geometria obiektu PPTX.');
+      return value / EMU;
+    };
     const xfOf = (xf: Element | null): Xf | null => {
       if (!xf) return null;
       const off = kid(xf, 'off'), ext = kid(xf, 'ext');
       if (!off || !ext) return null;
-      const coordinate = (el: Element, key: string, extent = false): number => {
-        const raw = el.getAttribute(key) ?? '';
-        const value = Number(raw);
-        if (!/^[+-]?\d+$/.test(raw) || !Number.isSafeInteger(value) || (extent && value < 0))
-          throw new Error('Niepoprawna geometria obiektu PPTX.');
-        return value / EMU;
-      };
       return { fh: /^(1|true)$/.test(xf.getAttribute('flipH') ?? ''), fv: /^(1|true)$/.test(xf.getAttribute('flipV') ?? ''), x: coordinate(off,'x'), y: coordinate(off,'y'), w: coordinate(ext,'cx',true), h: coordinate(ext,'cy',true) };
     };
     const styleSize = (kind: 'title' | 'body' | 'other'): number | undefined => {
@@ -570,8 +570,10 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     };
     const parasOf = (tx: Element | null, defSize: number | undefined, bulletDefault: boolean, bold: boolean, dAl: string | null = null, dfc?: string): Para[] => {
       const out: Para[] = [];
-      for (const p of kids(tx ?? document.createElement('x'), 'p')) {
-        const pPr = kid(p, 'pPr');
+      const drawingKid = (el: Element | null | undefined, name: string) =>
+        el ? kids(el, name).find(e => e.namespaceURI === A) ?? null : null;
+      for (const p of kids(tx ?? document.createElement('x'), 'p').filter(e => e.namespaceURI === A)) {
+        const pPr = drawingKid(p, 'pPr');
         const level = Number(pPr?.getAttribute('lvl') ?? 0) + 1;
         const list = kid(tx,'lstStyle');
         const inherited = kid(list, 'lvl' + level + 'pPr');
@@ -598,9 +600,10 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           runs.push(r);
         };
         for (const c of kids(p)) {
-          if (c.localName === 'fld' && c.getAttribute('type') === 'slidenum') addRun(kid(c, 'rPr'), NUM_FIELD);
-          else if (c.localName === 'r' || c.localName === 'fld') addRun(kid(c, 'rPr'), kid(c, 't')?.textContent ?? '');
-          else if (c.localName === 'br') addRun(kid(c, 'rPr'), '\n');
+          if (c.namespaceURI !== A) continue;
+          if (c.localName === 'fld' && c.getAttribute('type') === 'slidenum') addRun(drawingKid(c, 'rPr'), NUM_FIELD);
+          else if (c.localName === 'r' || c.localName === 'fld') addRun(drawingKid(c, 'rPr'), drawingKid(c, 't')?.textContent ?? '');
+          else if (c.localName === 'br') addRun(drawingKid(c, 'rPr'), '\n');
         }
         out.push({ runs, align: al === 'ctr' ? 'center' : al === 'r' ? 'right' : al === 'just' || al === 'justLow' || al === 'dist' ? 'justify' : undefined, bullet: bullet || undefined });
       }
@@ -616,12 +619,16 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const name = node.localName;
         if (name === 'grpSp') {
           const first = els.length;
-          const gx = kid(kid(node, 'grpSpPr'), 'xfrm');
-          const off = kid(gx, 'off'), ext = kid(gx, 'ext'), co = kid(gx, 'chOff'), ce = kid(gx, 'chExt');
+          const groupPr = kids(node, 'grpSpPr').find(e => e.namespaceURI === P);
+          const drawingChild = (el: Element | null | undefined, name: string) =>
+            el ? kids(el, name).find(e => e.namespaceURI === A) ?? null : null;
+          const gx = drawingChild(groupPr, 'xfrm');
+          const off = drawingChild(gx, 'off'), ext = drawingChild(gx, 'ext'), co = drawingChild(gx, 'chOff'), ce = drawingChild(gx, 'chExt');
           if (off && ext && co && ce) {
-            const g = (e: Element, a: string) => parseInt(e.getAttribute(a) ?? '0', 10) / EMU;
-            const scale = (axis: string) => g(ce,axis) > 0 && g(ext,axis) > 0 ? g(ext,axis) / g(ce,axis) : 1;
-            const sx = scale('cx'), sy = scale('cy');
+            const g = (e: Element, a: string) => coordinate(e, a, a === 'cx' || a === 'cy');
+            const groupW = g(ext,'cx'), groupH = g(ext,'cy'), childW = g(ce,'cx'), childH = g(ce,'cy');
+            const sx = groupW > 0 && childW > 0 ? groupW / childW : 1;
+            const sy = groupH > 0 && childH > 0 ? groupH / childH : 1;
             await walk(node, { ox: tf.ox + (g(off, 'x') - g(co, 'x') * sx) * tf.sx, oy: tf.oy + (g(off, 'y') - g(co, 'y') * sy) * tf.sy, sx: tf.sx * sx, sy: tf.sy * sy }, els, rels, master);
             const flipX = /^(1|true)$/.test(gx?.getAttribute('flipH') ?? '');
             const flipY = /^(1|true)$/.test(gx?.getAttribute('flipV') ?? '');

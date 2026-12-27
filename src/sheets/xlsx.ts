@@ -196,6 +196,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     if (/^\d+$/.test(id)) areas.set(Number(id),d.textContent ?? '');
   }
   if (userNames.length) wb.names = userNames;
+  const seenSheetParts = new Set<string>();
   for (const sEl of sheetEntries) {
     const name = sEl.getAttribute('name') ?? `Arkusz${wb.sheets.length + 1}`;
     const rid = sEl.getAttributeNS(R_NS, 'id') ?? sEl.getAttribute('r:id') ?? '';
@@ -206,6 +207,8 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     }
     const xml = await read(target);
     if (!xml) throw new Error('Uszkodzony plik XLSX (brak pliku arkusza).');
+    if (seenSheetParts.has(target)) throw new Error('Uszkodzony plik XLSX (powielony plik arkusza).');
+    seenSheetParts.add(target);
     const sh = newSheet(name);
     const state = sEl.getAttribute('state');
     if (state === 'hidden' || state === 'veryHidden') sh.visibility = state;
@@ -268,7 +271,9 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     }
     try { readRules(doc, stXml ? parse(stXml) : null, sh); } catch { /* reguły opcjonalne */ }
     try { await readSheetCharts(zip, target, doc, sh); } catch { /* uszkodzony wykres nie blokuje otwarcia */ }
-    for (const m of Array.from(doc.getElementsByTagNameNS(S_NS, 'mergeCell'))) {
+    const mergeLists = kids(sheetRoot, 'mergeCells').filter(e => e.namespaceURI === S_NS);
+    if (mergeLists.length > 1) throw new Error('Uszkodzony plik XLSX (powielona lista scaleń).');
+    for (const m of mergeLists.length ? kids(mergeLists[0], 'mergeCell').filter(e => e.namespaceURI === S_NS) : []) {
       const [a, b] = (m.getAttribute('ref') ?? '').split(':').map((x) => parseAddr(x));
       if (a && b) sh.merges.push({ r1: a.r, c1: a.c, r2: b.r, c2: b.c });
     }
@@ -289,18 +294,26 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
         }
       }
     } catch { /* notatki opcjonalne */ }
+    const cellPart = (el: Element, name: string) => {
+      const parts = kids(el, name).filter(n => n.namespaceURI === S_NS);
+      if (parts.length > 1) throw new Error('Uszkodzony plik XLSX (niejednoznaczna zawartość komórki).');
+      return parts[0] ?? null;
+    };
     for (const cell of sheetCells) {
-      const f = kid(cell,'f');
+      const f = cellPart(cell,'f');
       if (f?.getAttribute('t') !== 'shared' || !f.textContent) continue;
       const loc = parseAddr(cell.getAttribute('r')!);
-      if (loc) sharedF.set(f.getAttribute('si') ?? '', {f:f.textContent,...loc});
+      const si = f.getAttribute('si') ?? '';
+      if (!/^\d+$/.test(si) || !loc || sharedF.has(si))
+        throw new Error('Uszkodzony plik XLSX (niejednoznaczna formuła współdzielona).');
+      sharedF.set(si, {f:f.textContent,...loc});
     }
     for (const cEl of sheetCells) {
       const a = parseAddr(cEl.getAttribute('r') ?? '');
       if (!a) continue;
       const t = cEl.getAttribute('t');
-      const vEl = kid(cEl, 'v');
-      const fEl = kid(cEl, 'f');
+      const vEl = cellPart(cEl, 'v');
+      const fEl = cellPart(cEl, 'f');
       const cell: Cell = {};
       const st = styleOf(parseInt(cEl.getAttribute('s') ?? '0', 10));
       if (st) cell.s = st;
@@ -335,8 +348,11 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
         let f = fEl.textContent ?? '';
         if (fEl.getAttribute('t') === 'shared') {
           const si = fEl.getAttribute('si') ?? '';
-          if (f) sharedF.set(si, { f, r: a.r, c: a.c });
-          else { const m = sharedF.get(si); if (m) f = shiftFormula(m.f, a.r - m.r, a.c - m.c); }
+          if (!f) {
+            const m = sharedF.get(si);
+            if (!m) throw new Error('Uszkodzony plik XLSX (brak formuły współdzielonej).');
+            f = shiftFormula(m.f, a.r - m.r, a.c - m.c);
+          }
         }
         f = f.replace(/"(?:[^"]|"")*"|_xlfn\.(?:_xlws\.)?|_xlpm\./gi, part => part.startsWith('"') ? part : '');
         if (f) cell.f = f;
