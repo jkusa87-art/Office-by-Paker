@@ -748,7 +748,7 @@ export class Evaluator {
         const f: Record<string, (v: number) => number> = { SIN: Math.sin, COS: Math.cos, TAN: Math.tan, ASIN: Math.asin, ACOS: Math.acos, ATAN: Math.atan, DEGREES: (v) => v * 180 / Math.PI, RADIANS: (v) => v * Math.PI / 180 };
         return NUM(f[name](x));
       }
-      case 'ATAN2': { const x = n(0), y = n(1); return bad(x, y) ?? Math.atan2(y as number, x as number); }
+      case 'ATAN2': { const x = n(0), y = n(1); if (isErr(x)) return x; if (isErr(y)) return y; return x === 0 && y === 0 ? new Err('#DZIEL/0!') : Math.atan2(y, x); }
       case 'SIGN': { const x = n(0); return isErr(x) ? x : Math.sign(x); }
       case 'TRUNC': { const x = n(0), d = n(1, 0); if (bad(x, d)) return bad(x, d)!; return roundDecimal(x as number, d as number, name); }
       case 'CEILING': case 'FLOOR': case 'MROUND': {
@@ -778,12 +778,13 @@ export class Evaluator {
       }
       case 'SUMSQ': { const x = this.flat(args, si, true); return x.find(isErr) ?? (x as number[]).reduce((a, b) => a + b * b, 0); }
       case 'SUMPRODUCT': {
-        const arrs = args.map((_, i) => rng(i).flat()); const len = arrs[0]?.length ?? 0;
-        if (arrs.some((a) => a.length !== len)) return new Err('#ARG!');
-        let s = 0; for (let i = 0; i < len; i++) { let p = 1; for (const a of arrs) { const v = a[i]; p *= typeof v === 'number' ? v : 0; } s += p; } return s;
+        const grids = args.map((_, i) => rng(i));
+        if (!grids.length || grids.some(g => g.length !== grids[0].length || g[0]?.length !== grids[0][0]?.length)) return new Err('#ARG!');
+        const arrs = grids.map(g => g.flat()); const len = arrs[0].length;
+        let s = 0; for (let i = 0; i < len; i++) { let p = 1; for (const a of arrs) { const v = a[i]; if (isErr(v)) return v; p *= typeof v === 'number' ? v : 0; } s += p; } return s;
       }
       case 'RAND': return Math.random();
-      case 'RANDBETWEEN': { const a = n(0), b = n(1); return bad(a, b) ?? Math.floor((a as number) + Math.random() * ((b as number) - (a as number) + 1)); }
+      case 'RANDBETWEEN': { const a = n(0), b = n(1); if (isErr(a)) return a; if (isErr(b)) return b; const lo = Math.ceil(a), hi = Math.floor(b); if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || lo > hi || !Number.isSafeInteger(hi - lo + 1)) return new Err('#LICZBA!'); return lo + Math.floor(Math.random() * (hi - lo + 1)); }
       // ---- statystyka
       case 'LARGE': case 'SMALL': { const k = n(1); if (isErr(k)) return k; const x = sorted(0); if (k < 1 || k > x.length) return new Err('#LICZBA!'); return name === 'LARGE' ? x[x.length - k] : x[k - 1]; }
       case 'RANK': { const v = n(0); if (isErr(v)) return v; const x = sorted(1); const asc = args[2] ? this.truthy(arg(2)) : false; if (!x.includes(v)) return new Err('#N/D!'); return (asc ? x.filter((y) => y < v) : x.filter((y) => y > v)).length + 1; }
@@ -893,7 +894,7 @@ export class Evaluator {
         let i = 1; for (; i + 1 < args.length; i += 2) if (compare(v, arg(i), '=') === true) return arg(i + 1);
         return i < args.length ? arg(i) : new Err('#N/D!');
       }
-      case 'XOR': { const bs = args.flatMap((a) => this.cells(a, si)).filter((v) => v !== null && v !== '').map((v) => this.truthy(v)); return bs.filter(Boolean).length % 2 === 1; }
+      case 'XOR': { const vs = args.flatMap((a) => this.cells(a, si)).filter((v) => v !== null && v !== ''); const error = vs.find(isErr); if (error) return error; return vs.filter(v => this.truthy(v)).length % 2 === 1; }
       case 'IFNA': { const v = arg(0); return isNa(v) ? arg(1) : v; }
       case 'TRUE': return true;
       case 'FALSE': return false;
@@ -1016,9 +1017,9 @@ export class Evaluator {
         const k = Math.trunc(value);
         return !Number.isFinite(k) || k < 1 || k > 255 ? new Err('#ARG!') : String.fromCodePoint(k);
       }
-      case 'CODE': return this.str(arg(0)).codePointAt(0) ?? new Err('#ARG!');
+      case 'CODE': { const v = arg(0); return isErr(v) ? v : this.str(v).codePointAt(0) ?? new Err('#ARG!'); }
       case 'VALUE': { const v = arg(0); if (isErr(v) || typeof v === 'number') return v; const x = Number(this.str(v).replace(/\s/g, '').replace(',', '.').replace(/%$/, '')); return Number.isNaN(x) ? new Err('#ARG!') : /%\s*$/.test(this.str(v)) ? x / 100 : x; }
-      case 'TEXT': { const v = arg(0); return isErr(v) ? v : formatValue(v, this.str(arg(1))); }
+      case 'TEXT': { const v = arg(0); if (isErr(v)) return v; const fmt = arg(1); return isErr(fmt) ? fmt : formatValue(v, this.str(fmt)); }
       // ---- wyszukiwanie
       case 'INDEX': {
         const t = rng(0); const r = n(1, 0), c = n(2, 0); if (bad(r, c)) return bad(r, c)!;
@@ -1271,7 +1272,7 @@ export class Evaluator {
         if (name === 'FV') return R === 0 ? -(B + A * N) : -(B * f + A * ann);                                // A = rata, B = wartość bieżąca
         return R === 0 ? -(B + A * N) : -(B + A * ann) / f;                                                   // A = rata, B = wartość przyszła
       }
-      case 'NPV': { const r = n(0); if (isErr(r)) return r; const vs = args.slice(1).flatMap((_, i) => flatNums(i + 1)); return vs.reduce((s, v, i) => s + v / Math.pow(1 + r, i + 1), 0); }
+      case 'NPV': { const r = n(0); if (isErr(r)) return r; const values = args.slice(1).flatMap((_, i) => rng(i + 1).flat()); const error = values.find(isErr); if (error) return error; const vs = values.filter((v): v is number => typeof v === 'number'); return vs.reduce((s, v, i) => s + v / Math.pow(1 + r, i + 1), 0); }
       default: return new Err('#NAZWA?');
     }
   }
