@@ -18,6 +18,13 @@ it('P03-084: ODS repetition rejects invalid counts before they change positions'
     await expect(load(row(cell('A'),'table:number-rows-repeated="'+raw+'"'))).rejects.toThrow(/liczba powtórzeń/);
   }
   await expect(load('<table:table-column table:number-columns-repeated="1e2"/>'+row(cell('A')))).rejects.toThrow(/liczba powtórzeń/);
+  // Preserve P02-061: a malformed covered placeholder consumes exactly one
+  // column, while an otherwise valid count past the sheet still fails.
+  for(const raw of ['0','-1','1.5','2x','1e2','']){
+    const recovered=await load(row(cell('A')+'<table:covered-table-cell table:number-columns-repeated="'+raw+'"/>'+cell('C')));
+    expect(recovered.cells['0,2'].v).toBe('C');
+  }
+  await expect(load(row(cell('A')+'<table:covered-table-cell table:number-columns-repeated="16384"/>'+cell('C')))).rejects.toThrow(/kolumn/);
 });
 it('P03-085: foreign row, column and cell structures cannot shift genuine ODS data',async()=>{
   const foreign='<x:table-row><table:table-cell><text:p>Ghost</text:p></table:table-cell></x:table-row>';

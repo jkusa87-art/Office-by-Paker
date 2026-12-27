@@ -376,8 +376,13 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       const raw = A(el,NS.table,'number-'+axis+'-repeated');
       if (raw === null) return 1;
       const n = Number(raw);
-      if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n < 1)
+      if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n < 1) {
+        // Preserve the established recovery for malformed covered placeholders:
+        // they represent no independent input and must consume exactly one cell,
+        // never move the cursor backwards or hide following values.
+        if (el.namespaceURI === NS.table && el.localName === 'covered-table-cell' && axis === 'columns') return 1;
         throw new Error('Niepoprawna liczba powtórzeń w arkuszu ODS.');
+      }
       return n;
     };
     let col = 0;
