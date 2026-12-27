@@ -111,7 +111,9 @@ export function parseResponse(p: Provider, j: any): string {
 export function inProgramLanguage(system: string): string {
   const i = (globalThis as { PakerI18n?: { lang?: string; names?: Record<string, string> } }).PakerI18n;
   const name = i?.lang && i.lang !== 'pl' ? i.names?.[i.lang] : undefined;
-  return name ? system.replace('Odpowiadaj po polsku', `Odpowiadaj w języku: ${name}`) : system;
+  return name ? system.replace('Odpowiadaj po polsku', `Odpowiadaj w języku: ${name}`)
+    .replace('Projektujesz prezentacje po polsku', `Projektujesz prezentacje w języku: ${name}`)
+    .replace('Kolumny po polsku', `Kolumny w języku: ${name}`) : system;
 }
 export async function ask(s: AiSettings, system: string, msgs: Msg[], signal?: AbortSignal): Promise<string> {
   if (!s.consent) throw new Error('Najpierw zaznacz zgodę na wysyłanie treści do wybranego dostawcy.');

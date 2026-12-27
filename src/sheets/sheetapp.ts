@@ -1,3 +1,4 @@
+import { T } from '../i18n';
 import { selectionStats, dataRowSet } from './selectionStats';
 import { planFill, planDragFill, planCellWrites, planSparseWrites, planSingleCellWrite } from './fill';
 import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
@@ -50,7 +51,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     <div class="topbar">
       <a class="home" href="#/" title="Wróć do pakietu">Office <b>by Paker</b></a>
       <span class="appname" style="background:#2f855a">Tabele</span>
-      <input id="title" class="doc-title" value="Skoroszyt bez nazwy" spellcheck="false">
+      <input id="title" class="doc-title" value="${T('Skoroszyt bez nazwy')}" spellcheck="false">
       <div class="spacer"></div>
       <button class="btn" id="find" title="Znajdź i zamień (Ctrl+F / Ctrl+H)">🔍 Znajdź</button>
       <button class="btn" id="ai" title="Asystent AI (własny klucz API)">✨ Asystent</button>
@@ -861,7 +862,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       }
       if (nRows && sp.cols.some((c) => c.sum)) {
         const r = top + 1 + nRows;
-        setCell(sh, r, 0, { v: 'Razem', s: { b: true, bg: '#edf2f7', ...(bd ? { bd } : {}) } });
+        setCell(sh, r, 0, { v: T('Razem'), s: { b: true, bg: '#edf2f7', ...(bd ? { bd } : {}) } });
         sp.cols.forEach((c, j) => {
           if (j === 0 && !c.sum) return;
           const cl = colName(j);
@@ -1939,7 +1940,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   $('new').addEventListener('click', () => {
     if ((dirty || state() !== baseline) && !confirm('Są niezapisane zmiany. Utworzyć nowy skoroszyt?')) return;
     fileOpens.invalidate();
-    wb = newWorkbook(); si = 0; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; undoStack = []; redoStack = []; ev = new Evaluator(wb); dirty = false; title.value = 'Skoroszyt bez nazwy';
+    wb = newWorkbook(); si = 0; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; undoStack = []; redoStack = []; ev = new Evaluator(wb); dirty = false; title.value = T('Skoroszyt bez nazwy');
     saves.reset(); drafts.cancel(); lastFmt = 'xlsx'; baseline = state();
     try { localStorage.removeItem(DRAFT_KEY); } catch { /* */ }
     renderTabs(); render();

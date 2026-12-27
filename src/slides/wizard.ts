@@ -1,6 +1,7 @@
 import { wizardRequest, wizardJson } from '../ai/wizardRequest';
 // Kreator prezentacji: temat, liczba slajdów, styl → gotowy zestaw slajdów (AI lub szkic). Mikrofony przy polach i tryb głosowy.
 import { toast } from '../ui';
+import { T } from '../i18n';
 import { ask, loadAiSettings } from '../ai/core';
 import { speak, speechInSupported, pickBest, norm } from '../speech';
 import { guidedVoice } from '../guidedVoice';
@@ -29,8 +30,8 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
 
   function draft(): DeckSpec {
     const v = vals(); const pts = v.det.split('\n').map((x) => x.trim()).filter(Boolean);
-    const slides: SlideSpec[] = Array.from({ length: v.n }, (_, i) => ({ title: pts[i] ?? `Slajd ${i + 1}`, bullets: [''] }));
-    return { title: v.topic || 'Tytuł prezentacji', subtitle: '', slides, themeId: v.themeId };
+    const slides: SlideSpec[] = Array.from({ length: v.n }, (_, i) => ({ title: pts[i] ?? T('Slajd {0}', i + 1), bullets: [''] }));
+    return { title: v.topic || T('Tytuł prezentacji'), subtitle: '', slides, themeId: v.themeId };
   }
   async function viaAi(signal?: AbortSignal): Promise<DeckSpec | null> {
     const s = loadAiSettings(); const v = vals();

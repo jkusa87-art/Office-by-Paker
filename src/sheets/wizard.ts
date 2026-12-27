@@ -3,6 +3,7 @@ import { wizardRequest, wizardJson } from '../ai/wizardRequest';
 import { MAX_ROWS, MAX_COLS, parseInput } from './model';
 import { esc } from '../io/util';
 import { toast } from '../ui';
+import { T } from '../i18n';
 import { ask, loadAiSettings } from '../ai/core';
 import { speak, speechInSupported, pickBest, norm } from '../speech';
 import { guidedVoice } from '../guidedVoice';
@@ -51,6 +52,11 @@ const PRESETS: { id: string; label: string; keys: string; cols: string }[] = [
   { id: 'repair', label: 'Zlecenia serwisowe', keys: 'serwis naprawa zlecenie zlecenia sprzet', cols: 'Nr zlecenia, Data przyjęcia, Klient, Telefon, Sprzęt, Usterka, Koszt, Status' },
   { id: 'ai', label: 'Opiszę własnymi słowami (asystent AI)', keys: 'opis asystent ai', cols: '' },
 ];
+/** Nazwy gotowych kolumn w języku programu; rodzaj danych rozpoznajemy po polskim pierwowzorze. */
+const presetCols = (cols: string) => cols.split(', ').map((c) => T(c)).join(', ');
+const polishName = (name: string) => PRESETS.flatMap((p) => p.cols.split(', ')).find((c) => c && T(c).toLowerCase() === name.trim().toLowerCase()) ?? name;
+/** Klucz porównania nazw; norm() usuwa litery spoza alfabetu łacińskiego. */
+const nameKey = (t: string) => /[^\u0000-\u024f]/.test(t) ? t.trim().toLowerCase() : norm(t);
 const HEADERS: [string, string][] = [['#2b6cb0', 'Niebieski'], ['#2f855a', 'Zielony'], ['#4a5568', 'Szary'], ['#c05621', 'Pomarańczowy'], ['#6b46c1', 'Fioletowy']];
 
 export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void) {
@@ -79,17 +85,17 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
     bg.querySelector('.wiz-step')!.textContent = `(krok ${step} z ${N})`;
     btn('back').hidden = step === 1; btn('next').hidden = step === N; btn('go').hidden = step !== N;
   };
-  const prefill = () => { const p = PRESETS.find((x) => x.id === g<HTMLSelectElement>('t-pre').value)!; if (p.cols) g<HTMLTextAreaElement>('t-cols').value = p.cols; };
+  const prefill = () => { const p = PRESETS.find((x) => x.id === g<HTMLSelectElement>('t-pre').value)!; if (p.cols) g<HTMLTextAreaElement>('t-cols').value = presetCols(p.cols); };
   g('t-pre').addEventListener('change', prefill); prefill();
   const close = () => { generation.cancel(); bg.remove(); };
   bg.addEventListener('submit', (e) => e.preventDefault());
 
-  const colsFromText = (t: string): ColSpec[] => t.split(/[,;\n]/).map((x) => x.trim()).filter(Boolean).map((name) => ({ name, kind: guessKind(name) }));
+  const colsFromText = (t: string): ColSpec[] => t.split(/[,;\n]/).map((x) => x.trim()).filter(Boolean).map((name) => ({ name, kind: guessKind(polishName(name)) }));
   async function build(signal?: AbortSignal): Promise<TableSpec | null> {
     const pre = g<HTMLSelectElement>('t-pre').value; const header = g<HTMLSelectElement>('t-hd').value; const borders = g<HTMLSelectElement>('t-bd').value === 'y';
     const emptyRows = Math.max(0, Math.min(500, Math.trunc(Number(g<HTMLInputElement>('t-rows').value) || 0)));
     let spec: TableSpec = { title: g<HTMLInputElement>('t-title').value.trim(), cols: colsFromText(g<HTMLTextAreaElement>('t-cols').value), rows: [], emptyRows, header, borders };
-    const sumNames = g<HTMLInputElement>('t-sum').value.split(',').map((x) => norm(x)).filter(Boolean);
+    const sumNames = g<HTMLInputElement>('t-sum').value.split(',').map((x) => nameKey(x)).filter(Boolean);
     if (pre === 'ai') {
       const s = loadAiSettings();
       if (!s.consent || (!s.key && s.provider !== 'openai')) { toast(root, 'Najpierw skonfiguruj Asystenta AI (✨ Asystent → ⚙) albo wybierz gotowy rodzaj tabeli.'); return null; }
@@ -117,13 +123,13 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
     }
     if (!spec.cols.length) { toast(root, 'Podaj przynajmniej jedną kolumnę.'); return null; }
     if (sumNames.length) {
-      const names = spec.cols.map(c => norm(c.name));
+      const names = spec.cols.map(c => nameKey(c.name));
       const exact = new Set(names);
       spec.cols.forEach((c,i) => {
         c.sum = sumNames.some(n => exact.has(n) ? names[i] === n : names[i].includes(n));
       });
     } else if (pre !== 'ai') {
-      for (const c of spec.cols) c.sum = c.kind === 'money' && !/^(cena|stawka)/.test(norm(c.name));
+      for (const c of spec.cols) c.sum = c.kind === 'money' && !/^(cena|stawka)/.test(norm(polishName(c.name)));
     }
     const height = spec.rows.length + emptyRows;
     const total = height && spec.cols.some(c => c.sum) ? 1 : 0;

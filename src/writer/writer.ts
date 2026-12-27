@@ -1,3 +1,4 @@
+import { T } from '../i18n';
 import { Selection as PMSelection } from '@tiptap/pm/state';
 import { calcHtml, calcTable, parseClipboardText, tableClipboardText } from './clipboard';
 import { documentSaves } from '../ui';
@@ -51,7 +52,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     <div class="topbar">
       <a class="home" href="#/" title="Wróć do pakietu">Office <b>by Paker</b></a>
       <span class="appname">Dokumenty</span>
-      <input id="title" class="doc-title" value="Dokument bez nazwy" spellcheck="false" title="Nazwa dokumentu">
+      <input id="title" class="doc-title" value="${T('Dokument bez nazwy')}" spellcheck="false" title="Nazwa dokumentu">
       <div class="spacer"></div>
       <button class="btn" id="pagesetup" title="Układ strony: marginesy, orientacja, rozmiar, nagłówek i stopka">📄 Układ strony</button>
       <button class="btn" id="find" title="Znajdź i zamień (Ctrl+F / Ctrl+H)">🔍 Znajdź</button>
@@ -413,7 +414,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const pickTitlePage = () => sheet(root, 'Strona tytułowa', `<div class="tpls">${TITLE_PAGES.map((t) => `<button type="button" data-v="${t.id}"><b>${t.name}</b><span>${t.desc}</span></button>`).join('')}</div>`, (id) => {
     let author = ''; try { author = localStorage.getItem('obp.author') ?? ''; } catch { /* brak */ }
     void dialog(root, 'Strona tytułowa', [
-      { label: 'Tytuł', value: title.value === 'Dokument bez nazwy' ? '' : title.value }, { label: 'Podtytuł', value: '' }, { label: 'Autor', value: author },
+      { label: 'Tytuł', value: title.value === T('Dokument bez nazwy') ? '' : title.value }, { label: 'Podtytuł', value: '' }, { label: 'Autor', value: author },
       { label: 'Firma / uczelnia', value: '' }, { label: 'Miejsce i data', value: new Date().toLocaleDateString('pl-PL') },
     ]).then((r) => {
       if (!r) return;
@@ -970,7 +971,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     if ((dirty || state() !== baseline) && !confirm('Są niezapisane zmiany. Utworzyć nowy dokument?')) return;
     fileOpens.invalidate();
     resetMerge();
-    editor.commands.setContent('<p></p>'); title.value = 'Dokument bez nazwy'; dirty = false; page = defaultPage(); applyPage();
+    editor.commands.setContent('<p></p>'); title.value = T('Dokument bez nazwy'); dirty = false; page = defaultPage(); applyPage();
     saves.reset(); drafts.cancel(); lastFmt = 'docx'; baseline = state();
     try { localStorage.removeItem(DRAFT_KEY); } catch { /* */ }
   });

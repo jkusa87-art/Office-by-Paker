@@ -4,6 +4,25 @@ const fs = require('fs');
 const { execFile, spawn } = require('child_process');
 
 let win = null;
+// Okna i menu systemowe: brak podpowiedzi, dodaj do słownika, wytnij, kopiuj, wklej, zaznacz wszystko, pytanie o zapis, zapisz, nie zapisuj, anuluj.
+const TEXTS = {
+  pl: ['(brak podpowiedzi)', 'Dodaj „{0}” do słownika', 'Wytnij', 'Kopiuj', 'Wklej', 'Zaznacz wszystko', 'Czy zapisać zmiany przed zamknięciem?', 'Zapisz', 'Nie zapisuj', 'Anuluj'],
+  en: ['(no suggestions)', 'Add “{0}” to dictionary', 'Cut', 'Copy', 'Paste', 'Select all', 'Save changes before closing?', 'Save', 'Don’t save', 'Cancel'],
+  de: ['(keine Vorschläge)', '„{0}“ zum Wörterbuch hinzufügen', 'Ausschneiden', 'Kopieren', 'Einfügen', 'Alles markieren', 'Änderungen vor dem Schließen speichern?', 'Speichern', 'Nicht speichern', 'Abbrechen'],
+  fr: ['(aucune suggestion)', 'Ajouter « {0} » au dictionnaire', 'Couper', 'Copier', 'Coller', 'Tout sélectionner', 'Enregistrer les modifications avant de fermer ?', 'Enregistrer', 'Ne pas enregistrer', 'Annuler'],
+  es: ['(sin sugerencias)', 'Añadir «{0}» al diccionario', 'Cortar', 'Copiar', 'Pegar', 'Seleccionar todo', '¿Guardar los cambios antes de cerrar?', 'Guardar', 'No guardar', 'Cancelar'],
+  it: ['(nessun suggerimento)', 'Aggiungi «{0}» al dizionario', 'Taglia', 'Copia', 'Incolla', 'Seleziona tutto', 'Salvare le modifiche prima di chiudere?', 'Salva', 'Non salvare', 'Annulla'],
+  pt: ['(sem sugestões)', 'Adicionar «{0}» ao dicionário', 'Cortar', 'Copiar', 'Colar', 'Selecionar tudo', 'Guardar as alterações antes de fechar?', 'Guardar', 'Não guardar', 'Cancelar'],
+  nl: ['(geen suggesties)', '‘{0}’ aan woordenboek toevoegen', 'Knippen', 'Kopiëren', 'Plakken', 'Alles selecteren', 'Wijzigingen opslaan voor het sluiten?', 'Opslaan', 'Niet opslaan', 'Annuleren'],
+  cs: ['(žádné návrhy)', 'Přidat „{0}“ do slovníku', 'Vyjmout', 'Kopírovat', 'Vložit', 'Vybrat vše', 'Uložit změny před zavřením?', 'Uložit', 'Neukládat', 'Zrušit'],
+  sk: ['(žiadne návrhy)', 'Pridať „{0}“ do slovníka', 'Vystrihnúť', 'Kopírovať', 'Vložiť', 'Vybrať všetko', 'Uložiť zmeny pred zatvorením?', 'Uložiť', 'Neukladať', 'Zrušiť'],
+  uk: ['(немає підказок)', 'Додати «{0}» до словника', 'Вирізати', 'Копіювати', 'Вставити', 'Виділити все', 'Зберегти зміни перед закриттям?', 'Зберегти', 'Не зберігати', 'Скасувати'],
+  ru: ['(нет подсказок)', 'Добавить «{0}» в словарь', 'Вырезать', 'Копировать', 'Вставить', 'Выделить всё', 'Сохранить изменения перед закрытием?', 'Сохранить', 'Не сохранять', 'Отмена'],
+  tr: ['(öneri yok)', '“{0}” sözcüğünü sözlüğe ekle', 'Kes', 'Kopyala', 'Yapıştır', 'Tümünü seç', 'Kapatmadan önce değişiklikler kaydedilsin mi?', 'Kaydet', 'Kaydetme', 'İptal'],
+  zh: ['（无建议）', '将“{0}”添加到词典', '剪切', '复制', '粘贴', '全选', '关闭前是否保存更改？', '保存', '不保存', '取消'],
+};
+let lang = 'pl';
+ipcMain.on('lang', (_e, value) => { if (Object.prototype.hasOwnProperty.call(TEXTS, value)) lang = value; });
 const OK_URL = /^(https?:|mailto:)/i;
 const EXTS = /\.(docx|docm|dotx|odt|txt|html?|md|xlsx|xlsm|xltx|xltm|ods|csv|tsv|pptx|pptm|potx|ppsx|ppsm|odp)$/i;
 
@@ -22,14 +41,14 @@ function createWindow() {
   // Polska pisownia (słowniki pobiera Chromium przy pierwszym użyciu; na Windows działa też systemowa).
   try { win.webContents.session.setSpellCheckerLanguages(['pl', 'en-US']); } catch { /* brak słownika */ }
   win.webContents.on('context-menu', (_e, params) => {
-    const items = [];
+    const items = [], t = TEXTS[lang];
     for (const w of params.dictionarySuggestions || []) items.push({ label: w, click: () => win.webContents.replaceMisspelling(w) });
     if (params.misspelledWord) {
-      if (!items.length) items.push({ label: '(brak podpowiedzi)', enabled: false });
-      items.push({ label: `Dodaj „${params.misspelledWord}” do słownika`, click: () => win.webContents.session.addWordToSpellCheckerDictionary(params.misspelledWord) }, { type: 'separator' });
+      if (!items.length) items.push({ label: t[0], enabled: false });
+      items.push({ label: t[1].replace('{0}', () => params.misspelledWord), click: () => win.webContents.session.addWordToSpellCheckerDictionary(params.misspelledWord) }, { type: 'separator' });
     }
-    if (params.isEditable) items.push({ role: 'cut', label: 'Wytnij' }, { role: 'copy', label: 'Kopiuj' }, { role: 'paste', label: 'Wklej' }, { role: 'selectAll', label: 'Zaznacz wszystko' });
-    else if (params.selectionText) items.push({ role: 'copy', label: 'Kopiuj' });
+    if (params.isEditable) items.push({ role: 'cut', label: t[2] }, { role: 'copy', label: t[3] }, { role: 'paste', label: t[4] }, { role: 'selectAll', label: t[5] });
+    else if (params.selectionText) items.push({ role: 'copy', label: t[3] });
     if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
   });
   win.loadFile(path.join(__dirname, 'app', 'index.html'));
@@ -39,8 +58,8 @@ function createWindow() {
     if (savingOnClose) return;
     const choice = dialog.showMessageBoxSync(win, {
       type: 'question', noLink: true, title: 'Office by Paker',
-      message: 'Czy zapisać zmiany przed zamknięciem?',
-      buttons: ['Zapisz', 'Nie zapisuj', 'Anuluj'], defaultId: 0, cancelId: 2,
+      message: TEXTS[lang][6],
+      buttons: TEXTS[lang].slice(7), defaultId: 0, cancelId: 2,
     });
     if (choice === 0 || choice === 1) {
       savingOnClose = true;
