@@ -696,7 +696,7 @@ export class Evaluator {
       return ok;
     };
     const isNa = (v: Val) => isErr(v) && v.code === '#N/D!';
-    const sorted = (i: number) => flatNums(i).sort((a, b) => a - b);
+    const sorted = (i: number): number[] | Err => { const values = rng(i).flat(); const error = values.find(isErr); return error ?? values.filter((v): v is number => typeof v === 'number').sort((a,b) => a-b); };
     const percentile = (xs: number[], p: number) => { if (!xs.length || p < 0 || p > 1) return new Err('#LICZBA!'); const k = (xs.length - 1) * p, f = Math.floor(k), c = Math.ceil(k); return xs[f] + (xs[c] - xs[f]) * (k - f); };
     const mean = (x: number[]) => x.reduce((a, b) => a + b, 0) / x.length;
     switch (name) {
@@ -759,7 +759,8 @@ export class Evaluator {
       case 'EVEN': case 'ODD': { const x = n(0); if (isErr(x)) return x; const a = Math.ceil(Math.abs(x)); const r = name === 'EVEN' ? (a % 2 ? a + 1 : a) : (a % 2 ? a : a + 1); return Math.sign(x) * r || (name === 'EVEN' ? 0 : 1); }
       case 'FACT': { const x = n(0); if (isErr(x)) return x; if (x < 0 || x > 170) return new Err('#LICZBA!'); let r = 1; for (let i = 2; i <= Math.floor(x); i++) r *= i; return r; }
       case 'GCD': case 'LCM': {
-        const xs = args.flatMap((_, i) => flatNums(i)).map((v) => Math.floor(v)); if (!xs.length || xs.some((v) => v < 0)) return new Err('#LICZBA!');
+        const values = args.flatMap((_, i) => rng(i).flat()); const error = values.find(isErr); if (error) return error;
+        const xs = values.filter((v): v is number => typeof v === 'number').map(Math.floor); if (!xs.length || xs.some((v) => v < 0)) return new Err('#LICZBA!');
         const g = (a: number, b: number): number => (b ? g(b, a % b) : a);
         return xs.reduce((a, b) => (name === 'GCD' ? g(a, b) : (a / (g(a, b) || 1)) * b));
       }
@@ -786,17 +787,17 @@ export class Evaluator {
       case 'RAND': return Math.random();
       case 'RANDBETWEEN': { const a = n(0), b = n(1); if (isErr(a)) return a; if (isErr(b)) return b; const lo = Math.ceil(a), hi = Math.floor(b); if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || lo > hi || !Number.isSafeInteger(hi - lo + 1)) return new Err('#LICZBA!'); return lo + Math.floor(Math.random() * (hi - lo + 1)); }
       // ---- statystyka
-      case 'LARGE': case 'SMALL': { const k = n(1); if (isErr(k)) return k; const x = sorted(0); if (k < 1 || k > x.length) return new Err('#LICZBA!'); return name === 'LARGE' ? x[x.length - k] : x[k - 1]; }
-      case 'RANK': { const v = n(0); if (isErr(v)) return v; const x = sorted(1); const asc = args[2] ? this.truthy(arg(2)) : false; if (!x.includes(v)) return new Err('#N/D!'); return (asc ? x.filter((y) => y < v) : x.filter((y) => y > v)).length + 1; }
+      case 'LARGE': case 'SMALL': { const k = n(1); if (isErr(k)) return k; const x = sorted(0); if (isErr(x)) return x; if (k < 1 || k > x.length) return new Err('#LICZBA!'); return name === 'LARGE' ? x[x.length - k] : x[k - 1]; }
+      case 'RANK': { const v = n(0); if (isErr(v)) return v; const x = sorted(1); if (isErr(x)) return x; const order = args[2] ? arg(2) : false; if (isErr(order)) return order; const asc = this.truthy(order); if (!x.includes(v)) return new Err('#N/D!'); return (asc ? x.filter((y) => y < v) : x.filter((y) => y > v)).length + 1; }
       case 'STDEV': case 'STDEVP': case 'VAR': case 'VARP': {
         const x = this.flat(args, si, true); const error = x.find(isErr); if (error) return error; const xs = x as number[];
         const pop = name.endsWith('P'); if (xs.length < (pop ? 1 : 2)) return new Err('#DZIEL/0!');
         const m = mean(xs); const v = xs.reduce((a, b) => a + (b - m) ** 2, 0) / (xs.length - (pop ? 0 : 1));
         return name.startsWith('STDEV') ? Math.sqrt(v) : v;
       }
-      case 'MODE': { const x = flatNums(0); const c = new Map<number, number>(); for (const v of x) c.set(v, (c.get(v) ?? 0) + 1); let best: number | null = null, bc = 1; for (const [v, k] of c) if (k > bc) { best = v; bc = k; } return best ?? new Err('#N/D!'); }
-      case 'PERCENTILE': { const p = n(1); return isErr(p) ? p : percentile(sorted(0), p); }
-      case 'QUARTILE': { const q = n(1); return isErr(q) ? q : q < 0 || q > 4 ? new Err('#LICZBA!') : percentile(sorted(0), Math.floor(q) / 4); }
+      case 'MODE': { const values = args.flatMap((_, i) => rng(i).flat()); const error = values.find(isErr); if (error) return error; const x = values.filter((v): v is number => typeof v === 'number'); const c = new Map<number, number>(); for (const v of x) c.set(v, (c.get(v) ?? 0) + 1); let best: number | null = null, bc = 1; for (const [v, k] of c) if (k > bc) { best = v; bc = k; } return best ?? new Err('#N/D!'); }
+      case 'PERCENTILE': { const p = n(1); if (isErr(p)) return p; const x = sorted(0); return isErr(x) ? x : percentile(x, p); }
+      case 'QUARTILE': { const q = n(1); if (isErr(q)) return q; const x = sorted(0); return isErr(x) ? x : q < 0 || q > 4 ? new Err('#LICZBA!') : percentile(x, Math.floor(q) / 4); }
       case 'DEVSQ': case 'SKEW': case 'KURT': case 'TRIMMEAN': {
         const raw = this.flat(name === 'TRIMMEAN' ? args.slice(0,1) : args,si,true);
         const err = raw.find(isErr); if (err) return err;
@@ -888,7 +889,7 @@ export class Evaluator {
         return xs.length ? (name === 'MAXIFS' ? xs.reduce((a,b) => Math.max(a,b)) : xs.reduce((a,b) => Math.min(a,b))) : 0;
       }
       // ---- logika i informacja
-      case 'IFS': { for (let i = 0; i + 1 < args.length; i += 2) { const c = arg(i); if (isErr(c)) return c; if (this.truthy(c)) return arg(i + 1); } return new Err('#N/D!'); }
+      case 'IFS': { if (args.length < 2 || args.length % 2 !== 0 || args.length > 254) return new Err('#ARG!'); for (let i = 0; i + 1 < args.length; i += 2) { const c = arg(i); if (isErr(c)) return c; if (this.truthy(c)) return arg(i + 1); } return new Err('#N/D!'); }
       case 'SWITCH': {
         const v = arg(0); if (isErr(v)) return v;
         let i = 1; for (; i + 1 < args.length; i += 2) if (compare(v, arg(i), '=') === true) return arg(i + 1);
@@ -901,7 +902,12 @@ export class Evaluator {
       case 'NA': return new Err('#N/D!');
       case 'ISNUMBER': return typeof arg(0) === 'number';
       case 'ISTEXT': return typeof arg(0) === 'string';
-      case 'ISBLANK': { const v = arg(0); return v === null || v === ''; }
+      case 'ISBLANK': {
+        if (args.length !== 1) return new Err('#ARG!');
+        const a = args[0];
+        if (a.t === 'ref') { const index = this.sheetIdx(a.sheet,si); if (index < 0) return false; const cell = getCell(this.wb.sheets[index],a.r,a.c); if (cell?.f !== undefined || cell?.v !== undefined) return false; if (this.spillOf(index).has(`${a.r},${a.c}`)) return false; }
+        return arg(0) === null;
+      }
       case 'ISERROR': return isErr(arg(0));
       case 'ISNA': return isNa(arg(0));
       case 'ISLOGICAL': return typeof arg(0) === 'boolean';
@@ -1028,7 +1034,7 @@ export class Evaluator {
         return t[rr - 1]?.[cc - 1] ?? new Err('#ADR!');
       }
       case 'MATCH': {
-        const key = arg(0); const t = rng(1).flat(); const type = args[2] ? n(2) : 1; if (isErr(type)) return type;
+        if (args.length < 2 || args.length > 3) return new Err('#ARG!'); const key = arg(0); if (isErr(key)) return key; const t = rng(1).flat(); const type = args[2] ? n(2) : 1; if (isErr(type)) return type;
         if (type === 0) { const i = t.findIndex((v) => criterion(key)(v)); return i < 0 ? new Err('#N/D!') : i + 1; }
         let at = -1; for (let i = 0; i < t.length; i++) { const v = t[i]; if (typeof v !== typeof key) continue; if (type > 0 ? (v as number) <= (key as number) : (v as number) >= (key as number)) at = i; else if (type > 0) break; }
         return at < 0 ? new Err('#N/D!') : at + 1;
