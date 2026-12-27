@@ -1,17 +1,18 @@
 import {expect,it} from 'vitest';
 import {escapeXml,mimeFromName,imageSize,expandToc,type PMNode} from '../src/io/util';
-import {exportDocx} from '../src/io/docx-export';
-import {importDocx} from '../src/io/docx-import';
-import {exportOdt} from '../src/io/odt-export';
-import {importOdt} from '../src/io/odt-import';
+import {exportPptx,importPptx} from '../src/slides/pptx';
+import {exportOdp,importOdp} from '../src/slides/odp';
+import {newDeck} from '../src/slides/model';
 
 it('P02-046 invalid UTF-16 is replaced in XML exports without corrupting valid supplementary characters',async()=>{
  const input='A\uD800B\uDC00C😀 &';
  expect(escapeXml(input)).toBe('A\uFFFDB\uFFFDC😀 &amp;');
- const doc:PMNode={type:'doc',content:[{type:'paragraph',content:[{type:'text',text:input}]}]};
- for(const [save,open] of [[exportDocx,importDocx],[exportOdt,importOdt]] as const){
-  const result=await open(await save(doc,'Test'));
-  expect(result.html).toContain('A\uFFFDB\uFFFDC😀 &amp;');
+ expect(escapeXml('\uD800\u0000\uDC00')).toBe('\uFFFD\uFFFD');
+ const deck=newDeck();
+ deck.slides[0].els[0].paras=[{runs:[{t:input}]}];
+ for(const [save,open] of [[exportPptx,importPptx],[exportOdp,importOdp]] as const){
+  const result=await open(await save(deck));
+  expect(result.slides[0].els[0].paras![0].runs.map(r=>r.t).join('')).toBe('A\uFFFDB\uFFFDC😀 &');
  }
 });
 it('P02-047 unsupported file extensions never resolve to inherited JS properties',()=>{

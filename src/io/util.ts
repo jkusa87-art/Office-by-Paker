@@ -2,7 +2,7 @@
 
 /** Strip characters disallowed by XML 1.0, preserving tabs and paragraph breaks. */
 export function escapeXml(s: string): string {
-  return esc(s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '').replace(/[\uD800-\uDFFF]/gu, '\uFFFD'));
+  return esc(s.replace(/[\uD800-\uDFFF]/gu, '\uFFFD').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, ''));
 }
 
 export function esc(s: string): string {
