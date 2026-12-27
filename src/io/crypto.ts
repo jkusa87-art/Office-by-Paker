@@ -63,6 +63,7 @@ export function readCfb(buf: ArrayBuffer | Uint8Array): Map<string, Uint8Array> 
     const secs = chain(start, fat, sectorCount, allocation), capacity = secs.length * ss;
     const length = size ?? capacity;
     if (!Number.isSafeInteger(length) || length < 0 || length > capacity) invalid('niepełny strumień');
+    for (const sector of secs) allocation.add(sector);
     const out = new Uint8Array(length);
     for (let i = 0; i < secs.length && i * ss < length; i++) out.set(sector(secs[i]).subarray(0, length - i * ss), i * ss);
     return out;
@@ -90,13 +91,14 @@ export function readCfb(buf: ArrayBuffer | Uint8Array): Map<string, Uint8Array> 
   const miniStream = readChain(root.start, root.size);
   const miniFat: number[] = [];
   if (nMiniFat) { const mf = readChain(miniFatStart, nMiniFat * ss); const mv = new DataView(mf.buffer, mf.byteOffset, mf.byteLength); for (let i = 0; i < mf.length / 4; i++) miniFat.push(mv.getUint32(i * 4, true)); }
-  const out = new Map<string, Uint8Array>();
+  const out = new Map<string, Uint8Array>(), usedMini = new Set<number>();
   for (const e of ents) {
     if (e.type !== 2) continue;
     if (!e.size) { out.set(e.name, new Uint8Array()); continue; }
     if (e.size < miniCutoff) {
-      const secs = chain(e.start, miniFat, Math.floor(miniStream.length / ms));
+      const secs = chain(e.start, miniFat, Math.floor(miniStream.length / ms), usedMini);
       if (e.size > secs.length * ms) invalid('niepełny ministrumień');
+      for (const sector of secs) usedMini.add(sector);
       const o = new Uint8Array(e.size);
       for (let i = 0; i < secs.length && i * ms < e.size; i++) o.set(miniStream.subarray(secs[i] * ms, secs[i] * ms + Math.min(ms, e.size - i * ms)), i * ms);
       out.set(e.name, o);
@@ -105,11 +107,52 @@ export function readCfb(buf: ArrayBuffer | Uint8Array): Map<string, Uint8Array> 
   return out;
 }
 
-const HASH: Record<string, string> = { SHA1: 'SHA-1', SHA256: 'SHA-256', SHA384: 'SHA-384', SHA512: 'SHA-512' };
+// Accept the spellings used by ECMA-376 producers and reject inherited object keys.
+export function agileHash(value: string): { name: string; size: number } {
+  switch (value) {
+    case 'SHA1': case 'SHA-1': return {name:'SHA-1',size:20};
+    case 'SHA256': case 'SHA-256': return {name:'SHA-256',size:32};
+    case 'SHA384': case 'SHA-384': return {name:'SHA-384',size:48};
+    case 'SHA512': case 'SHA-512': return {name:'SHA-512',size:64};
+    default: throw new Unsupported('Nieobsługiwany algorytm skrótu.');
+  }
+}
+function unsigned(value: string, label: string): number {
+  if (!/^\d+$/.test(value)) throw new Unsupported('Niepoprawny parametr szyfrowania: ' + label);
+  const n = Number(value);
+  if (!Number.isSafeInteger(n)) throw new Unsupported('Niepoprawny parametr szyfrowania: ' + label);
+  return n;
+}
+export function agileSpin(value: string): number {
+  const n = unsigned(value, 'spinCount');
+  if (n > 10000000) throw new Unsupported('Niepoprawny parametr szyfrowania: spinCount');
+  return n;
+}
+export function agileCipher(get: (name:string)=>string) {
+  const alg = agileHash(get('hashAlgorithm'));
+  const bits = unsigned(get('keyBits'),'keyBits');
+  const block = unsigned(get('blockSize'),'blockSize');
+  const saltSize = unsigned(get('saltSize'),'saltSize');
+  const hashSize = unsigned(get('hashSize'),'hashSize');
+  if (get('cipherAlgorithm') !== 'AES' || get('cipherChaining') !== 'ChainingModeCBC' ||
+      ![128,192,256].includes(bits) || block !== 16 || saltSize < 1 || saltSize > 65536 || hashSize !== alg.size)
+    throw new Unsupported('Nieobsługiwane lub niepoprawne parametry szyfrowania AES-CBC.');
+  const salt = b64(get('saltValue'));
+  if (salt.length !== saltSize) throw new Unsupported('Niepoprawna długość soli szyfrowania.');
+  return {alg:alg.name,bits,block,salt,hashSize,saltSize};
+}
+export function encryptedPackageSize(pkg: Uint8Array): number {
+  if (pkg.length < 8) throw new Unsupported('Niepełny nagłówek zaszyfrowanego pakietu.');
+  const size = Number(new DataView(pkg.buffer,pkg.byteOffset,8).getBigUint64(0,true));
+  if (!Number.isSafeInteger(size) || size <= 0 || size > pkg.length - 8 ||
+      Math.ceil(size / 16) * 16 !== pkg.length - 8)
+    throw new Unsupported('Niepoprawny rozmiar zaszyfrowanego pakietu.');
+  return size;
+}
 const concat = (...a: Uint8Array[]) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let p = 0; for (const x of a) { o.set(x, p); p += x.length; } return o; };
 const le32 = (n: number) => new Uint8Array([n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255]);
 const b64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-const hash = async (alg: string, d: Uint8Array) => new Uint8Array(await subtle().digest(HASH[alg], d as BufferSource));
+const hash = async (alg: string, d: Uint8Array) => new Uint8Array(await subtle().digest(agileHash(alg).name, d as BufferSource));
 const fit = (d: Uint8Array, n: number) => { if (d.length >= n) return d.slice(0, n); const o = new Uint8Array(n).fill(0x36); o.set(d); return o; };
 
 /** AES-CBC bez dopełnienia: dokładamy blok, który po odszyfrowaniu daje poprawne PKCS7. */
@@ -130,6 +173,8 @@ export async function decryptOoxml(buf: ArrayBuffer | Uint8Array, password: stri
   const streams = readCfb(buf);
   const info = streams.get('EncryptionInfo'), pkg = streams.get('EncryptedPackage');
   if (!info || !pkg) throw new Unsupported('To nie jest zaszyfrowany plik Office.');
+  if (info.length < 8) throw new Unsupported('Niepełny nagłówek szyfrowania.');
+  const size = encryptedPackageSize(pkg);
   const major = info[0] | (info[1] << 8), minor = info[2] | (info[3] << 8);
   if (major !== 4 || minor !== 4) throw new Unsupported('Ten typ szyfrowania (starszy niż Office 2010) nie jest obsługiwany.');
   const xml = new TextDecoder().decode(info.subarray(8));
@@ -137,9 +182,10 @@ export async function decryptOoxml(buf: ArrayBuffer | Uint8Array, password: stri
   const kd = doc.getElementsByTagName('keyData')[0];
   const ke = Array.from(doc.getElementsByTagName('*')).find((e) => e.localName === 'encryptedKey');
   if (!kd || !ke) throw new Unsupported('Nie rozpoznano nagłówka szyfrowania.');
-  const alg = attr(ke, 'hashAlgorithm'), spin = +attr(ke, 'spinCount'), keyBits = +attr(ke, 'keyBits'), block = +attr(ke, 'blockSize') || 16;
-  if (!HASH[alg] || attr(ke, 'cipherAlgorithm') !== 'AES') throw new Unsupported('Nieobsługiwany algorytm szyfrowania.');
-  const salt = b64(attr(ke, 'saltValue'));
+  const {alg,bits:keyBits,block,salt,saltSize,hashSize} = agileCipher(n=>attr(ke,n));
+  const {alg:dAlg,bits:dBits,block:dBlock,salt:dSalt} = agileCipher(n=>attr(kd,n));
+  if (alg !== dAlg) throw new Unsupported('Niezgodny algorytm skrótu nagłówka i pakietu.');
+  const spin = agileSpin(attr(ke,'spinCount'));
   const pw = new Uint8Array(password.length * 2); for (let i = 0; i < password.length; i++) { pw[i * 2] = password.charCodeAt(i) & 255; pw[i * 2 + 1] = password.charCodeAt(i) >> 8; }
   let h = await hash(alg, concat(salt, pw));
   for (let i = 0; i < spin; i++) h = await hash(alg, concat(le32(i), h));
@@ -147,13 +193,13 @@ export async function decryptOoxml(buf: ArrayBuffer | Uint8Array, password: stri
   const iv = fit(salt, block);
   const vIn = await aesCbcNoPad(await derive([0xfe, 0xa7, 0xd2, 0x76, 0x3b, 0x4b, 0x9e, 0x79]), iv, b64(attr(ke, 'encryptedVerifierHashInput')));
   const vVal = await aesCbcNoPad(await derive([0xd7, 0xaa, 0x0f, 0x6d, 0x30, 0x61, 0x34, 0x4e]), iv, b64(attr(ke, 'encryptedVerifierHashValue')));
-  const want = await hash(alg, vIn.subarray(0, +attr(ke, 'saltSize') || vIn.length));
-  const hs = +attr(ke, 'hashSize') || want.length;
+  const want = await hash(alg, vIn.subarray(0, saltSize));
+  const hs = hashSize;
+  if (vIn.length < saltSize || vVal.length < hs) throw new Unsupported('Niepełny weryfikator hasła.');
   for (let i = 0; i < hs; i++) if (want[i] !== vVal[i]) throw new WrongPassword();
-  const secret = (await aesCbcNoPad(await derive([0x14, 0x6e, 0x0b, 0xe7, 0xab, 0xac, 0xd0, 0xd6]), iv, b64(attr(ke, 'encryptedKeyValue')))).slice(0, keyBits / 8);
-  const dAlg = attr(kd, 'hashAlgorithm'), dSalt = b64(attr(kd, 'saltValue')), dBlock = +attr(kd, 'blockSize') || 16;
-  const size = Number(new DataView(pkg.buffer, pkg.byteOffset, 8).getBigUint64(0, true));
-  const body = pkg.subarray(8), out = new Uint8Array(Math.ceil(body.length / 4096) * 4096);
+  const secret = (await aesCbcNoPad(await derive([0x14, 0x6e, 0x0b, 0xe7, 0xab, 0xac, 0xd0, 0xd6]), iv, b64(attr(ke, 'encryptedKeyValue')))).slice(0, dBits / 8);
+  if (secret.length !== dBits / 8) throw new Unsupported('Niepełny klucz pakietu.');
+  const body = pkg.subarray(8), out = new Uint8Array(body.length);
   for (let i = 0, seg = 0; i < body.length; i += 4096, seg++) {
     const chunk = body.subarray(i, Math.min(i + 4096, body.length));
     const len = Math.floor(chunk.length / 16) * 16; if (!len) break;

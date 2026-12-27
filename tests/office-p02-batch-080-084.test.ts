@@ -61,4 +61,13 @@ describe('Office P02 — CFB import safety', () => {
     const x=fixture(); x.d.setUint32(2*SS+120,513,true);
     expect(()=>readCfb(x.b)).toThrow(/niepełny strumień/);
   });
+  it('P02-085 rejects cross-linked streams instead of repeatedly allocating the same sectors', () => {
+    const {b,d}=fixture();
+    const first=2*SS+128, second=first+128;
+    b.set(b.slice(first,first+128),second);
+    d.setUint16(second,'X'.charCodeAt(0),true);
+    expect(()=>readCfb(b)).toThrow(/łańcuch/);
+    const x=fixture(); x.d.setUint32(60,1,true);
+    expect(()=>readCfb(x.b)).toThrow(/łańcuch/);
+  });
 });
