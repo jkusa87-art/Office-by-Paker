@@ -90,6 +90,13 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   if (!contentStr) throw new Error('To nie jest poprawny plik ODT (brak content.xml).');
   const stylesStr = await zip.file('styles.xml')?.async('string');
   const content = parse(contentStr);
+  const officeNS = 'urn:oasis:names:tc:opendocument:xmlns:office:1.0';
+  const root = content.documentElement;
+  const bodies = kids(root).filter(el => is(el, officeNS, 'body'));
+  const texts = bodies.length === 1 ? kids(bodies[0]).filter(el => is(el, officeNS, 'text')) : [];
+  if (root.namespaceURI !== officeNS || !['document-content','document'].includes(root.localName) || texts.length !== 1)
+    throw new Error('Uszkodzony plik ODT (brak prawidłowej treści dokumentu).');
+  const body = texts[0];
 
   const styles = new Map<string, StyleDef>();
   const textStyles = new Map<string, StyleDef>();
@@ -575,8 +582,6 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     return `<table><tbody>${rowsHtml}</tbody></table>`;
   }
 
-  const body = content.getElementsByTagNameNS('urn:oasis:names:tc:opendocument:xmlns:office:1.0', 'text')[0];
-  if (!body) throw new Error('Uszkodzony plik ODT (brak treści dokumentu).');
   const html = await blocks(body);
   let page: PageSetup | undefined;
   try {

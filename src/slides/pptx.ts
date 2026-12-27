@@ -202,14 +202,14 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
       if (isLine(el.type)) {
         const fl = `${el.fh ? ' flipH="1"' : ''}${el.fv ? ' flipV="1"' : ''}`;
         const xf2 = `<a:xfrm${fl}><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></a:xfrm>`;
-        shapes += `<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="${id}" name="${el.type === 'arrow' ? 'Strzałka' : 'Linia'} ${id}"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>` +
+        shapes += `<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="${id}" name="${el.type === 'arrow' ? 'Strzałka' : 'Linia'} ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>` +
           `<p:spPr>${xf2}<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="${emu(el.lineW ?? 3)}">${fillXml(el.line ?? '#333333')}${el.type === 'arrow' ? '<a:tailEnd type="triangle"/>' : ''}</a:ln></p:spPr></p:cxnSp>`;
         return;
       }
       const prst = el.type === 'triangle' ? 'triangle' : el.type === 'diamond' ? 'diamond' : el.type === 'rightArrow' ? 'rightArrow' : el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'roundRect' : 'rect';
       const ln = el.line ? `<a:ln w="${emu(el.lineW ?? 1)}">${fillXml(el.line)}</a:ln>` : '<a:ln><a:noFill/></a:ln>';
       const anchor = el.anchor === 'middle' ? 'ctr' : el.anchor === 'bottom' ? 'b' : 't';
-      shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${el.type === 'text' ? 'Pole tekstowe' : 'Kształt'} ${id}"/><p:cNvSpPr${el.type === 'text' ? ' txBox="1"' : ''}/><p:nvPr/></p:nvSpPr>` +
+      shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${el.type === 'text' ? 'Pole tekstowe' : 'Kształt'} ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvSpPr${el.type === 'text' ? ' txBox="1"' : ''}/><p:nvPr/></p:nvSpPr>` +
         `<p:spPr>${xfrm}<a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>${fillXml(el.fill)}${ln}</p:spPr>` +
         `<p:txBody><a:bodyPr wrap="square" lIns="91440" tIns="45720" rIns="91440" bIns="45720" rtlCol="0" anchor="${anchor}"><a:noAutofit/></a:bodyPr><a:lstStyle/>${parasXml(el.paras, num)}</p:txBody></p:sp>`;
     });
@@ -613,7 +613,9 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           continue;
         }
         if (name === 'cxnSp') {
-          curSpid = kid(kid(node, 'nvCxnSpPr'), 'cNvPr')?.getAttribute('id') ?? '';
+          const cnv = kid(kid(node, 'nvCxnSpPr'), 'cNvPr');
+          curSpid = cnv?.getAttribute('id') ?? '';
+          const alt = attrOf(cnv,'descr')?.trim() || attrOf(cnv,'title') || '';
           const spc = kid(node, 'spPr'); const xc = xfOf(kid(spc, 'xfrm')); if (!xc) continue;
           const lnc = kid(spc, 'ln'); const marker = (end: string) => {
             const type = kid(lnc,end)?.getAttribute('type');
@@ -621,7 +623,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           };
           const reverse = marker('headEnd') && !marker('tailEnd');
           const arrow = reverse || marker('tailEnd');
-          els.push({ id: newId(), type: arrow ? 'arrow' : 'line', x: tf.ox + xc.x * tf.sx, y: tf.oy + xc.y * tf.sy, w: xc.w * tf.sx, h: xc.h * tf.sy, line: colorOf(lnc) ?? '#333333', lineW: lnc?.getAttribute('w') ? parseInt(lnc.getAttribute('w')!, 10) / EMU : 1, fh: (xc.fh !== reverse) || undefined, fv: (xc.fv !== reverse) || undefined });
+          els.push({ id: newId(), type: arrow ? 'arrow' : 'line', alt, x: tf.ox + xc.x * tf.sx, y: tf.oy + xc.y * tf.sy, w: xc.w * tf.sx, h: xc.h * tf.sy, line: colorOf(lnc) ?? '#333333', lineW: lnc?.getAttribute('w') ? parseInt(lnc.getAttribute('w')!, 10) / EMU : 1, fh: (xc.fh !== reverse) || undefined, fv: (xc.fv !== reverse) || undefined });
           continue;
         }
         if (name !== 'sp' && name !== 'pic' && name !== 'graphicFrame') continue;
@@ -730,9 +732,9 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const lnEl = kid(spPr, 'ln');
         const line = kid(lnEl, 'noFill') ? undefined : colorOf(lnEl) ?? refColor('lnRef');
         const hasText = paras.some((p) => p.runs.some((r) => r.t.trim()));
-        if (type === 'text' && !hasText && !fillEl && !line) continue;
+        if (type === 'text' && !hasText && !fillEl && !line && !alt && (ph || !isTxBox)) continue;
         els.push({
-          id: newId(), type, ...pos, paras, fill: fillEl, line, lineW: lnEl?.getAttribute('w') ? parseInt(lnEl.getAttribute('w')!, 10) / EMU : 1,
+          id: newId(), type, ...pos, paras, alt, fill: fillEl, line, lineW: lnEl?.getAttribute('w') ? parseInt(lnEl.getAttribute('w')!, 10) / EMU : 1,
           anchor: anc === 'ctr' ? 'middle' : anc === 'b' ? 'bottom' : anc === 't' ? 'top' : kind === 'title' ? 'middle' : type === 'text' ? 'top' : 'middle',
         });
       }

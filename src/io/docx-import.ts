@@ -167,6 +167,11 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const docXml = await read('word/document.xml');
   if (!docXml) throw new Error('To nie jest poprawny plik DOCX (brak word/document.xml).');
   const doc = parse(docXml);
+  const root = doc.documentElement;
+  const bodies = Array.from(root.children).filter(el => el.namespaceURI === W && el.localName === 'body');
+  if (root.namespaceURI !== W || root.localName !== 'document' || bodies.length !== 1)
+    throw new Error('Uszkodzony plik DOCX (brak prawidłowej treści dokumentu).');
+  const body = bodies[0];
   const stylesXml = await read('word/styles.xml');
   const numXml = await read('word/numbering.xml');
   const relsXml = await read('word/_rels/document.xml.rels');
@@ -786,8 +791,6 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     return h + '</tbody></table>';
   }
 
-  const body = doc.getElementsByTagNameNS(W, 'body')[0];
-  if (!body) throw new Error('Uszkodzony plik DOCX (brak treści dokumentu).');
   let html = await blocks(body);
   html = wrapSections(html, lastSect ? colsOf(lastSect) : 1);
   if (!html) html = '<p></p>';
