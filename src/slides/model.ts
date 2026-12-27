@@ -136,6 +136,22 @@ export function contentSlide(): Slide {
 }
 export const blankSlide = (): Slide => ({ els: [] });
 
+/** The built-in layouts use a 960×540 design canvas. Fit a newly created
+ * template into the actual slide without stretching or moving existing slides. */
+export function fitSlideTemplate(slide: Slide, w: number, h: number): Slide {
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return slide;
+  const scale = Math.min(w / 960, h / 540);
+  const dx = (w - 960 * scale) / 2, dy = (h - 540 * scale) / 2;
+  for (const e of slide.els) {
+    e.x = dx + e.x * scale; e.y = dy + e.y * scale;
+    e.w *= scale; e.h *= scale;
+    if (e.lineW !== undefined) e.lineW *= scale;
+    for (const para of e.paras ?? []) for (const run of para.runs)
+      run.size = (run.size ?? DEF_SIZE) * scale;
+  }
+  return slide;
+}
+
 export const slideBg = (deck: Deck, s: Slide): string => s.bg || deck.master?.bg || '#ffffff';
 
 /** Zakłada nową sekcję od slajdu `at` do końca dotychczasowej. */
