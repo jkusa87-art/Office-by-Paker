@@ -211,47 +211,98 @@ export class Evaluator {
   private asts = new Map<string, Node | Err>();
   private spills = new Map<number, Map<string, Val>>();
   private building = new Set<number>();
-  private arrayAnchors = new Map<number, Map<string, {blocked:boolean; dims:[number,number] | null}>>();
+  private arrayAnchors = new Map<number, Map<string, {blocked:boolean; dims:[number,number] | null; first?:Val}>>();
+  private spillFallback = new Map<number, Map<string, Val>>();
+  private spillTrace = new Map<number, {
+    anchor:string;
+    provisional:Map<string,Map<string,Val>>;
+    dependencies:Map<string,Set<string>>;
+  }>();
   private nameAsts = new Map<string, Node>();
   private activeNames = new Set<string>();
   private scope: Map<string, Val | Val[][]>[] = [];
   constructor(private wb: Workbook) {}
 
-  /** Wyniki tablicowe (FILTER/SORT/UNIQUE/SEQUENCE) rozlewane na sąsiednie puste komórki. */
+  /** Wyniki tablicowe rozlewane atomowo; ponawiamy tylko odczyty zależne od
+   * dzieci, których wynik nie był jeszcze dostępny w bieżącym przebiegu. */
   spillOf(si: number): Map<string, Val> {
-    let m = this.spills.get(si);
-    if (m) return m;
-    m = new Map(); this.spills.set(si, m); this.building.add(si);
-    const anchors = new Map<string,{blocked:boolean; dims:[number,number] | null}>();
-    this.arrayAnchors.set(si,anchors);
+    const existing = this.spills.get(si);
+    if (existing) return existing;
     const sh = this.wb.sheets[si];
+    const keys = Object.keys(sh.cells).filter(k=>ARRAY_FN.test(sh.cells[k].f ?? ''));
+    keys.sort((a,b)=>{const [ar,ac]=a.split(',').map(Number),[br,bc]=b.split(',').map(Number);return ar-br||ac-bc;});
+    const same=(a:Val,b:Val)=>a===b||(isErr(a)&&isErr(b)&&a.code===b.code);
+    let m = new Map<string,Val>();
+    let prior = new Map<string,Val>();
+    this.building.add(si);
     try {
-      // Stable traversal even if the workbook was populated in a different order.
-      const keys = Object.keys(sh.cells).filter(k=>ARRAY_FN.test(sh.cells[k].f ?? ''));
-      keys.sort((a,b)=>{const [ar,ac]=a.split(',').map(Number),[br,bc]=b.split(',').map(Number);return ar-br||ac-bc;});
-      for (const k of keys) {
-        const cell = sh.cells[k], [r0,c0] = k.split(',').map(Number);
-        try {
-          const ast = parseFormula(cell.f!);
-          const out = this.ev(ast, si);
-          if (!Array.isArray(out) || !out.length || !out[0]?.length) continue;
-          const h=out.length,w=out[0].length;
-          if(h===1&&w===1)continue;
-          const r2=r0+h-1,c2=c0+w-1;
-          let blocked=r0<0||c0<0||r2>=1048576||c2>=16384||
-            sh.merges.some(x=>x.r1<=r2&&x.r2>=r0&&x.c1<=c2&&x.c2>=c0);
-          // Validate every destination before exposing any of the results.
-          for(let i=0;!blocked&&i<h;i++)for(let j=0;j<w;j++){
-            if(!i&&!j)continue;
-            const dest=`${r0+i},${c0+j}`,other=sh.cells[dest];
-            if(m.has(dest)||other?.v!==undefined||other?.f!==undefined){blocked=true;break;}
+      // A forward dependency may require another pass. Most sheets need just
+      // one; bound the work and report an error rather than keep stale numbers.
+      const limit=Math.min(keys.length+1,16);
+      for(let pass=0;pass<limit;pass++){
+        m=new Map();this.spills.set(si,m);
+        const anchors=new Map<string,{blocked:boolean;dims:[number,number]|null;first?:Val}>();
+        this.arrayAnchors.set(si,anchors);
+        this.spillFallback.set(si,prior);
+        const trace={anchor:'',provisional:new Map<string,Map<string,Val>>(),dependencies:new Map<string,Set<string>>()};
+        this.spillTrace.set(si,trace);
+        const owners=new Map<string,string>();
+        for(const k of keys){
+          trace.anchor=k;
+          trace.provisional.set(k,new Map());
+          trace.dependencies.set(k,new Set());
+          const cell=sh.cells[k],[r0,c0]=k.split(',').map(Number);
+          try{
+            const out=this.ev(parseFormula(cell.f!),si);
+            if(!Array.isArray(out)||!out.length||!out[0]?.length)continue;
+            const h=out.length,w=out[0].length;
+            if(h===1&&w===1){anchors.set(k,{blocked:false,dims:null,first:out[0][0]});continue;}
+            const r2=r0+h-1,c2=c0+w-1;
+            let blocked=r0<0||c0<0||r2>=1048576||c2>=16384||
+              sh.merges.some(x=>x.r1<=r2&&x.r2>=r0&&x.c1<=c2&&x.c2>=c0);
+            for(let i=0;!blocked&&i<h;i++)for(let j=0;j<w;j++){
+              if(!i&&!j)continue;
+              const dest=`${r0+i},${c0+j}`,other=sh.cells[dest];
+              if(m.has(dest)||other?.v!==undefined||other?.f!==undefined){blocked=true;break;}
+            }
+            if(blocked){anchors.set(k,{blocked:true,dims:null});continue;}
+            anchors.set(k,{blocked:false,dims:[h,w],first:out[0][0]});
+            out.forEach((row,i)=>row.forEach((v,j)=>{if(i||j){const dest=`${r0+i},${c0+j}`;m.set(dest,v);owners.set(dest,k);}}));
+          }catch{ /* scalar evaluation reports the formula error */ }
+        }
+        trace.anchor='';
+        const unstable=new Set<string>();
+        for(const [anchor,reads] of trace.provisional){
+          for(const [coord,value] of reads){
+            if(!same(value,m.get(coord)??null)){unstable.add(anchor);break;}
           }
-          if(blocked){anchors.set(k,{blocked:true,dims:null});continue;}
-          anchors.set(k,{blocked:false,dims:[h,w]});
-          out.forEach((row,i)=>row.forEach((v,j)=>{if(i||j)m!.set(`${r0+i},${c0+j}`,v);}));
-        } catch { /* scalar evaluation reports the formula error */ }
+        }
+        if(!unstable.size)break;
+        if(pass+1===limit){
+          // Do not export inconsistent caches after exhausting the bound.
+          // Preserve unrelated arrays; propagate the failure through actual
+          // references to affected anchors and their spill children.
+          let changed=true;
+          while(changed){
+            changed=false;
+            for(const [anchor,deps] of trace.dependencies){
+              if(unstable.has(anchor))continue;
+              for(const coord of deps){
+                if(unstable.has(owners.get(coord)??coord)){unstable.add(anchor);changed=true;break;}
+              }
+            }
+          }
+          for(const [coord,owner] of owners)if(unstable.has(owner))m.delete(coord);
+          for(const anchor of unstable)anchors.set(anchor,{blocked:false,dims:null,first:new Err('#BŁĄD!')});
+          break;
+        }
+        prior=m;
       }
-    } finally { this.building.delete(si); }
+    } finally {
+      this.spillTrace.delete(si);
+      this.spillFallback.delete(si);
+      this.building.delete(si);
+    }
     return m;
   }
 
@@ -265,13 +316,31 @@ export class Evaluator {
     const k = `${si}:${r},${c}`;
     if (this.memo.has(k)) return this.memo.get(k)!;
     const cell = getCell(this.wb.sheets[si], r, c);
+    const coord=`${r},${c}`,trace=this.spillTrace.get(si);
+    const deps=trace?.dependencies.get(trace.anchor);
     if(cell?.f!==undefined&&ARRAY_FN.test(cell.f)){
+      deps?.add(coord);
       if(!this.building.has(si))this.spillOf(si);
-      const result=this.arrayAnchors.get(si)?.get(`${r},${c}`);
+      const result=this.arrayAnchors.get(si)?.get(coord);
       if(result?.blocked)return new Err('#ROZLANIE!');
+      if(result?.first!==undefined){
+        const first=result.first;
+        if((first as unknown) instanceof Lambda)return new Err('#ARG!');
+        if(isErr(first)&&first.code==='#NAZWA?'&&cell.v!==undefined)return cell.v;
+        return typeof first==='number'?finiteResult(first):first;
+      }
     }
     let v: Val;
-    if (!cell || (cell.f === undefined && cell.v === undefined)) v = (this.spillOf(si).get(`${r},${c}`) ?? null);
+    if (!cell || (cell.f === undefined && cell.v === undefined)) {
+      const current=this.spillOf(si);
+      const present=current.has(coord);
+      v=present?current.get(coord)!:(this.spillFallback.get(si)?.get(coord)??null);
+      deps?.add(coord);
+      if(!present){
+        const reads=trace?.provisional.get(trace.anchor);
+        if(reads&&!reads.has(coord))reads.set(coord,v);
+      }
+    }
     else if (cell.f !== undefined) {
       if (this.stack.has(k)) return new Err('#CYKL!');
       this.stack.add(k);
