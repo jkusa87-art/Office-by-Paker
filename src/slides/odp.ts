@@ -420,7 +420,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       const pos = { x: dx + (x ?? 0) - (reversed ? w : 0), y: dy + (y ?? 0) - (reversed ? h : 0), w, h };
       if (ln === 'frame') {
         const images = kids(node).filter(c => c.namespaceURI === NS.draw && c.localName === 'image');
-        const tb = kids(node).find((c) => c.localName === 'text-box');
+        const tb = kids(node).find((c) => c.namespaceURI === NS.draw && c.localName === 'text-box');
         const tbl = kids(node).find((c) => c.namespaceURI === NS.table && c.localName === 'table');
         // Impress embeds a fallback picture alongside its editable table.
         const hasTable = tbl && tbl.getElementsByTagNameNS(NS.table,'table-row').length > 0;
@@ -442,7 +442,10 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           const expand = (nodes: Element[], axis: 'rows' | 'columns', limit: number) => {
             const out: Element[] = [];
             for (const node of nodes) {
-              const repeat = Math.max(1, parseInt(A(node, NS.table, 'number-' + axis + '-repeated') ?? '1', 10) || 1);
+              const raw = A(node, NS.table, 'number-' + axis + '-repeated') ?? '1';
+              const repeat = Number(raw);
+              if (!/^\+?\d+$/.test(raw.trim()) || !Number.isSafeInteger(repeat) || repeat < 1)
+                throw new Error('Niepoprawna liczba powtórzeń tabeli ODP.');
               if (out.length + repeat > limit) throw new Error('Zbyt duża tabela na slajdzie.');
               for (let i = 0; i < repeat; i++) out.push(node);
             }
@@ -455,11 +458,11 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           });
           const rowsT = expand(owned('table-row'), 'rows', 4096);
           const maxColumns = Math.min(4096, Math.floor(1000000 / Math.max(1, rowsT.length)));
-          const cells: string[][] = rowsT.map((row) => expand(kids(row).filter(c => c.localName === 'table-cell' || c.localName === 'covered-table-cell'), 'columns', maxColumns).map((cell) => cell.localName === 'covered-table-cell' ? '' : parasOf(cell, base, false).map((p) => p.runs.map((r) => r.t).join('')).join('\n')));
+          const cells: string[][] = rowsT.map((row) => expand(kids(row).filter(c => c.namespaceURI === NS.table && (c.localName === 'table-cell' || c.localName === 'covered-table-cell')), 'columns', maxColumns).map((cell) => cell.localName === 'covered-table-cell' ? '' : parasOf(cell, base, false).map((p) => p.runs.map((r) => r.t).join('')).join('\n')));
           const columns = expand(owned('table-column'), 'columns', maxColumns);
           const nc = Math.max(1, columns.length, ...cells.map((r) => r.length));
           cells.forEach((r) => { while (r.length < nc) r.push(''); });
-          const first = rowsT[0] ? kids(rowsT[0]).find((c) => c.localName === 'table-cell') : undefined;
+          const first = rowsT[0] ? kids(rowsT[0]).find((c) => c.namespaceURI === NS.table && c.localName === 'table-cell') : undefined;
           const headerFlag = A(tbl, NS.table, 'use-first-row-styles');
           const style = first && (A(first, NS.table, 'style-name') ||
             A(rowsT[0], NS.table, 'default-cell-style-name') ||
