@@ -168,6 +168,65 @@ export class Unsupported extends Error {}
 
 const attr = (el: Element, n: string) => el.getAttribute(n) ?? '';
 
+const ENCRYPTION_NS = 'http://schemas.microsoft.com/office/2006/encryption';
+const PASSWORD_NS = 'http://schemas.microsoft.com/office/2006/keyEncryptor/password';
+export function readAgileHeader(xml: string) {
+  const doc = new DOMParser().parseFromString(xml, 'application/xml'), root = doc.documentElement;
+  const children = (parent: Element, ns: string, name: string) =>
+    Array.from(parent.children).filter(el => el.namespaceURI === ns && el.localName === name);
+  if (doc.doctype || doc.getElementsByTagNameNS('*','parsererror').length ||
+      root?.namespaceURI !== ENCRYPTION_NS || root.localName !== 'encryption')
+    throw new Unsupported('Niepoprawny XML nagłówka szyfrowania.');
+  const data = children(root, ENCRYPTION_NS, 'keyData');
+  const containers = children(root, ENCRYPTION_NS, 'keyEncryptors');
+  const integrity = children(root, ENCRYPTION_NS, 'dataIntegrity');
+  if (data.length !== 1 || containers.length !== 1 || integrity.length > 1)
+    throw new Unsupported('Niepoprawna struktura nagłówka szyfrowania.');
+  const passwords = children(containers[0], ENCRYPTION_NS, 'keyEncryptor')
+    .filter(el => attr(el,'uri') === PASSWORD_NS);
+  const keys = passwords.flatMap(el => children(el, PASSWORD_NS, 'encryptedKey'));
+  if (passwords.length !== 1 || keys.length !== 1)
+    throw new Unsupported('Nie rozpoznano klucza szyfrowania hasłem.');
+  return {kd:data[0],ke:keys[0],integrity:integrity[0]};
+}
+const padded = (n: number) => Math.ceil(n / 16) * 16;
+function cipherBytes(value: string, lengths: number[], label: string): Uint8Array {
+  const max = Math.max(...lengths);
+  const compact = value.replace(/\s/g,'');
+  if (!compact || compact.length > 4 * Math.ceil(max / 3))
+    throw new Unsupported('Niepoprawna długość pola: ' + label);
+  let bytes: Uint8Array;
+  try { bytes = b64(compact); } catch { throw new Unsupported('Niepoprawne kodowanie pola: ' + label); }
+  if (!lengths.includes(bytes.length)) throw new Unsupported('Niepoprawna długość pola: ' + label);
+  return bytes;
+}
+export function readPasswordCiphertexts(ke: Element, saltSize: number, hashSize: number, dataBits: number) {
+  return {
+    verifier: cipherBytes(attr(ke,'encryptedVerifierHashInput'),[padded(saltSize)],'encryptedVerifierHashInput'),
+    verifierHash: cipherBytes(attr(ke,'encryptedVerifierHashValue'),[padded(hashSize)],'encryptedVerifierHashValue'),
+    key: cipherBytes(attr(ke,'encryptedKeyValue'),[padded(dataBits / 8)],'encryptedKeyValue'),
+  };
+}
+
+/** Verify the complete encrypted stream, including its 8-byte length field, before exposing plaintext. */
+async function verifyAgileIntegrity(secret: Uint8Array, alg: string, salt: Uint8Array, block: number,
+  saltSize: number, hashSize: number, pkg: Uint8Array, integrity: Element): Promise<void> {
+  // MS-OFFCRYPTO describes a salt-sized HMAC key; producers also use a hash-sized key.
+  const lengths = [...new Set([saltSize,hashSize])];
+  const encKey = cipherBytes(attr(integrity,'encryptedHmacKey'),lengths.map(padded),'encryptedHmacKey');
+  const encValue = cipherBytes(attr(integrity,'encryptedHmacValue'),[padded(hashSize)],'encryptedHmacValue');
+  const iv = async (key: number[]) => fit(await hash(alg,concat(salt,new Uint8Array(key))),block);
+  const macKey = await aesCbcNoPad(secret,await iv([0x5f,0xb2,0xad,0x01,0x0c,0xb9,0xe1,0xf6]),encKey);
+  const expected = (await aesCbcNoPad(secret,await iv([0xa0,0x67,0x7f,0x02,0xb2,0x2c,0x84,0x33]),encValue)).subarray(0,hashSize);
+  for (const n of lengths) {
+    if (padded(n) !== macKey.length) continue;
+    const k = await subtle().importKey('raw',macKey.subarray(0,n) as BufferSource,{name:'HMAC',hash:alg},false,['verify']);
+    if (await subtle().verify('HMAC',k,expected as BufferSource,pkg as BufferSource)) return;
+  }
+  throw new Unsupported('Niezgodna suma integralności zaszyfrowanego dokumentu.');
+}
+
+
 /** Zwraca zwykły plik (ZIP) odszyfrowany podanym hasłem. */
 export async function decryptOoxml(buf: ArrayBuffer | Uint8Array, password: string): Promise<Uint8Array> {
   const streams = readCfb(buf);
@@ -178,27 +237,26 @@ export async function decryptOoxml(buf: ArrayBuffer | Uint8Array, password: stri
   const major = info[0] | (info[1] << 8), minor = info[2] | (info[3] << 8);
   if (major !== 4 || minor !== 4) throw new Unsupported('Ten typ szyfrowania (starszy niż Office 2010) nie jest obsługiwany.');
   const xml = new TextDecoder().decode(info.subarray(8));
-  const doc = new DOMParser().parseFromString(xml.slice(xml.indexOf('<')), 'application/xml');
-  const kd = doc.getElementsByTagName('keyData')[0];
-  const ke = Array.from(doc.getElementsByTagName('*')).find((e) => e.localName === 'encryptedKey');
-  if (!kd || !ke) throw new Unsupported('Nie rozpoznano nagłówka szyfrowania.');
+  const {kd,ke,integrity} = readAgileHeader(xml.slice(xml.indexOf('<')));
   const {alg,bits:keyBits,block,salt,saltSize,hashSize} = agileCipher(n=>attr(ke,n));
-  const {alg:dAlg,bits:dBits,block:dBlock,salt:dSalt} = agileCipher(n=>attr(kd,n));
+  const {alg:dAlg,bits:dBits,block:dBlock,salt:dSalt,saltSize:dSaltSize,hashSize:dHashSize} = agileCipher(n=>attr(kd,n));
   if (alg !== dAlg) throw new Unsupported('Niezgodny algorytm skrótu nagłówka i pakietu.');
   const spin = agileSpin(attr(ke,'spinCount'));
+  const fields = readPasswordCiphertexts(ke,saltSize,hashSize,dBits);
   const pw = new Uint8Array(password.length * 2); for (let i = 0; i < password.length; i++) { pw[i * 2] = password.charCodeAt(i) & 255; pw[i * 2 + 1] = password.charCodeAt(i) >> 8; }
   let h = await hash(alg, concat(salt, pw));
   for (let i = 0; i < spin; i++) h = await hash(alg, concat(le32(i), h));
   const derive = async (blockKey: number[]) => fit(await hash(alg, concat(h, new Uint8Array(blockKey))), keyBits / 8);
   const iv = fit(salt, block);
-  const vIn = await aesCbcNoPad(await derive([0xfe, 0xa7, 0xd2, 0x76, 0x3b, 0x4b, 0x9e, 0x79]), iv, b64(attr(ke, 'encryptedVerifierHashInput')));
-  const vVal = await aesCbcNoPad(await derive([0xd7, 0xaa, 0x0f, 0x6d, 0x30, 0x61, 0x34, 0x4e]), iv, b64(attr(ke, 'encryptedVerifierHashValue')));
+  const vIn = await aesCbcNoPad(await derive([0xfe, 0xa7, 0xd2, 0x76, 0x3b, 0x4b, 0x9e, 0x79]), iv, fields.verifier);
+  const vVal = await aesCbcNoPad(await derive([0xd7, 0xaa, 0x0f, 0x6d, 0x30, 0x61, 0x34, 0x4e]), iv, fields.verifierHash);
   const want = await hash(alg, vIn.subarray(0, saltSize));
   const hs = hashSize;
   if (vIn.length < saltSize || vVal.length < hs) throw new Unsupported('Niepełny weryfikator hasła.');
   for (let i = 0; i < hs; i++) if (want[i] !== vVal[i]) throw new WrongPassword();
-  const secret = (await aesCbcNoPad(await derive([0x14, 0x6e, 0x0b, 0xe7, 0xab, 0xac, 0xd0, 0xd6]), iv, b64(attr(ke, 'encryptedKeyValue')))).slice(0, dBits / 8);
+  const secret = (await aesCbcNoPad(await derive([0x14, 0x6e, 0x0b, 0xe7, 0xab, 0xac, 0xd0, 0xd6]), iv, fields.key)).slice(0, dBits / 8);
   if (secret.length !== dBits / 8) throw new Unsupported('Niepełny klucz pakietu.');
+  if (integrity) await verifyAgileIntegrity(secret,dAlg,dSalt,dBlock,dSaltSize,dHashSize,pkg,integrity);
   const body = pkg.subarray(8), out = new Uint8Array(body.length);
   for (let i = 0, seg = 0; i < body.length; i += 4096, seg++) {
     const chunk = body.subarray(i, Math.min(i + 4096, body.length));
