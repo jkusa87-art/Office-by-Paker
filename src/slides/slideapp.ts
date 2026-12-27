@@ -1,3 +1,4 @@
+import { T } from '../i18n';
 import { parseCsv, parseSeparated } from '../io/delimited';
 import { documentSaves } from '../ui';
 import { slidePrintSize } from './printSize';
@@ -251,7 +252,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     <div class="topbar">
       <a class="home" href="#/" title="Wróć do pakietu">Office <b>by Paker</b></a>
       <span class="appname" style="background:${ACCENT}">Prezentacje</span>
-      <input id="title" class="doc-title" value="Prezentacja bez nazwy" spellcheck="false">
+      <input id="title" class="doc-title" value="${T('Prezentacja bez nazwy')}" spellcheck="false">
       <div class="spacer"></div>
       <button class="btn" id="voice" title="Polecenia głosowe i dyktowanie punktów">🎙 Głos</button><button class="btn" id="slwiz" title="Kreator prezentacji: temat, liczba slajdów, styl">🎞 Kreator</button><button class="btn" id="ai" title="Asystent AI (własny klucz API)">✨ Asystent</button>
       <button class="btn" id="new">Nowa</button>
@@ -1383,7 +1384,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (!r || disposed || !root.isConnected) return;
     fileOpens.invalidate();
     editing = null; notesBefore = undefined; multi.clear(); draggedSlide = null;
-    deck = newDeck(); cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0; title.value = 'Prezentacja bez nazwy'; lastFmt = 'pptx'; saves.reset(); render(); baseline = state(); draftSave();
+    deck = newDeck(); cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0; title.value = T('Prezentacja bez nazwy'); lastFmt = 'pptx'; saves.reset(); render(); baseline = state(); draftSave();
   });
   title.addEventListener('input', () => { drafts.schedule(); });
 

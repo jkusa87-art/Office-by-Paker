@@ -1,4 +1,5 @@
 // Pola do uzupełnienia w dokumencie: tekst w nawiasach kwadratowych zaczynający się od „wpisz”, np. [wpisz: imię i nazwisko].
+import { T } from '../i18n';
 import { askUntilNext, speak, norm, parseSpokenDate, splitNext, stopListening, stopSpeaking, speechInSupported } from '../speech';
 import { Extension, type Editor } from '@tiptap/core';
 import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
@@ -387,8 +388,9 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
       break;
     }
     const prompt = heading ? heading + ' — ' + label : label;
+    const shown = heading ? T(heading) + ' — ' + T(label) : T(label);
     const ctx = heading ? '' : doc.textBetween(Math.max(0, h.from - 28), h.from, ' ', ' ').trim();
-    return `<label>${esc(prompt)}<small>${ctx ? '…' + esc(ctx) : ''}</small><input data-i="${i}" data-prompt="${esc(prompt)}" placeholder="${esc(label)}"></label>`;
+    return `<label>${esc(shown)}<small>${ctx ? '…' + esc(ctx) : ''}</small><input data-i="${i}" data-prompt="${esc(prompt)}" data-label="${esc(label)}" placeholder="${esc(T(label))}"></label>`;
   }).join('');
   bg.innerHTML = `<form class="modal wide fillfields" role="dialog" aria-modal="true" aria-label="Wypełnij pola"><h3>Wypełnij pola (${hits.length})</h3><div class="ff-list">${rows}</div><p class="wiz-note">Pole zostawione puste pozostanie w dokumencie do późniejszego uzupełnienia.</p><div class="row"><button type="button" class="btn" data-x="cancel">Anuluj</button><span class="spacer"></span><button class="btn primary">Wstaw do dokumentu</button></div></form>`;
   root.appendChild(bg);
@@ -398,9 +400,9 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
   note.textContent = hint;
   let index = 0, session = 0, listening = false, correcting = false;
   const describeField = (field: HTMLInputElement, n: number) =>
-    'Pole ' + (n + 1) + '. ' + (field.dataset.prompt || field.placeholder) + '. ' + (field.value.trim() || 'Puste.');
+    'Pole ' + (n + 1) + '. ' + (field.dataset.prompt || field.dataset.label) + '. ' + (field.value.trim() || 'Puste.');
   async function checkNumber(field: HTMLInputElement, n: number) {
-    const warning = identifierWarning(field.placeholder, field.value);
+    const warning = identifierWarning(field.dataset.label!, field.value);
     if (warning) await speak('Sprawdź pole numer ' + (n + 1) + '. ' + warning);
   }
   const summary = 'Powiedz odczytaj pola, odczytaj puste pola, uzupełnij puste pole, odczytaj pole numer dwa, popraw pole numer dwa, wyczyść pole numer dwa, wstecz, wstaw pola albo zatrzymaj.';
@@ -433,7 +435,7 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
         const draft = drafts.get(index) ?? [];
         drafts.set(index, draft);
         const prompt = input
-          ? 'Pole ' + (index + 1) + ' z ' + inputs.length + '. ' + (input.dataset.prompt || input.placeholder) + '. Powiedz wartość i dalej lub pomiń.'
+          ? 'Pole ' + (index + 1) + ' z ' + inputs.length + '. ' + (input.dataset.prompt || input.dataset.label) + '. Powiedz wartość i dalej lub pomiń.'
           : summary;
         let cmd = '', raw = '';
         const parts = await askUntilNext(prompt, {
@@ -493,9 +495,9 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
           if (!number) {
             const key = norm(change[2]);
             const candidates = inputs.filter(field => {
-              const label = norm(field.placeholder);
+              const label = norm(field.dataset.label!);
               return key === label || key === norm(field.dataset.prompt || '') ||
-                (field.placeholder === 'm²' && key === 'powierzchnia');
+                (field.dataset.label === 'm²' && key === 'powierzchnia');
             });
             if (candidates.length > 1) {
               await speak('Kilka pól ma tę nazwę. Podaj numer pola: ' + candidates.map(field => inputs.indexOf(field)+1).join(', '));
@@ -518,7 +520,7 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
             if (change[3]) { await speak('Aby skasować odpowiedź, podaj tylko numer pola.'); continue; }
             updateField(field, '');
           } else if (change[3]) {
-            updateField(field, spokenField(field.placeholder, change[3]));
+            updateField(field, spokenField(field.dataset.label!, change[3]));
           } else {
             index = target;
             correcting = true;
@@ -530,7 +532,7 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
           continue;
         }
         if (parts.length) {
-          updateField(input, spokenField(input.placeholder, parts.join(' ')));
+          updateField(input, spokenField(input.dataset.label!, parts.join(' ')));
           await checkNumber(input, index);
           if (!alive()) return;
         }

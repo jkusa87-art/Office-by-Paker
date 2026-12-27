@@ -4,6 +4,7 @@ import { wizardRequest } from '../ai/wizardRequest';
 import type { Editor } from '@tiptap/core';
 import { esc } from '../io/util';
 import { toast } from '../ui';
+import { T } from '../i18n';
 import { ask, askVision, loadAiSettings, type ImgIn } from '../ai/core';
 import { mdToHtml } from '../ai/core';
 import { DOC_TYPES, type WizCtx } from './doctemplates';
@@ -107,7 +108,7 @@ export function openWizard(root: HTMLElement, editor: Editor) {
     btn('back').hidden = step === 1; btn('next').hidden = step === N; btn('tpl').hidden = btn('ai').hidden = step !== N;
     if (step === N && roles()) {
       const c = ctx();
-      bg.querySelector('.wiz-sum')!.textContent = [g<HTMLSelectElement>('w-type').selectedOptions[0].text, roles()[0] + ': ' + (c.from?.join(', ') || 'do uzupełnienia'), roles()[1] + ': ' + (c.to || 'do uzupełnienia'), c.place, c.date].filter(Boolean).join(' · ');
+      bg.querySelector('.wiz-sum')!.textContent = [T(DOC_TYPES.find((t) => t.id === g<HTMLSelectElement>('w-type').value)!.label), T(roles()[0]) + ': ' + (c.from?.join(', ') || T('do uzupełnienia')), T(roles()[1]) + ': ' + (c.to || T('do uzupełnienia')), c.place, c.date].filter(Boolean).join(' · ');
     } else if (step === N) bg.querySelector('.wiz-sum')!.textContent = `${DOC_TYPES.find((t) => t.id === g<HTMLSelectElement>('w-type').value)!.label}${g<HTMLInputElement>('w-to').value ? ' — do: ' + g<HTMLInputElement>('w-to').value : ''}.`;
   };
   const close = () => { pendingScan?.cancel(); generation.cancel(); stopVoice(); editor.off('destroy', close); bg.remove(); if (!editor.isDestroyed) editor.commands.focus(); };
