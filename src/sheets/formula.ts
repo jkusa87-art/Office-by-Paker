@@ -1010,7 +1010,12 @@ export class Evaluator {
         const k = Math.trunc(code);
         return k < 1 || k > 0x10ffff || (k >= 0xd800 && k <= 0xdfff) ? new Err('#ARG!') : String.fromCodePoint(k);
       }
-      case 'CHAR': { const k = n(0); return isErr(k) ? k : String.fromCodePoint(k); }
+      case 'CHAR': {
+        if (!args.length) return new Err('#ARG!');
+        const value = n(0); if (isErr(value)) return value;
+        const k = Math.trunc(value);
+        return !Number.isFinite(k) || k < 1 || k > 255 ? new Err('#ARG!') : String.fromCodePoint(k);
+      }
       case 'CODE': return this.str(arg(0)).codePointAt(0) ?? new Err('#ARG!');
       case 'VALUE': { const v = arg(0); if (isErr(v) || typeof v === 'number') return v; const x = Number(this.str(v).replace(/\s/g, '').replace(',', '.').replace(/%$/, '')); return Number.isNaN(x) ? new Err('#ARG!') : /%\s*$/.test(this.str(v)) ? x / 100 : x; }
       case 'TEXT': { const v = arg(0); return isErr(v) ? v : formatValue(v, this.str(arg(1))); }
