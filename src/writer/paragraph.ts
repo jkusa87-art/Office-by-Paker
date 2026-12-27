@@ -19,8 +19,10 @@ export const ParaFormat = Extension.create({
         default: null, keepOnSplit: true,
         parseHTML: (el: HTMLElement) => {
           const v = el.getAttribute(PARA_DATA[k]);
-          if (v == null || v === '') return null;
-          return k === 'lineHeight' ? v : isFinite(Number(v)) ? Number(v) : null;
+          if (v == null || v.trim() === '') return null;
+          if (k === 'lineHeight') return v;
+          const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+          return decimal.test(v.trim()) && Number.isFinite(Number(v)) ? Number(v) : null;
         },
         renderHTML: (a: Record<string, any>) => (a[k] == null ? {} : { [PARA_DATA[k]]: String(a[k]), style: paraCss(k, a[k]) }),
       };
@@ -68,8 +70,7 @@ export function currentPara(editor: Editor): Required<{ [K in keyof ParaFmt]: No
 export function changeIndent(editor: Editor, dir: 1 | -1): boolean {
   const listType = editor.isActive('taskItem') ? 'taskItem' : editor.isActive('listItem') ? 'listItem' : null;
   if (listType) {
-    if (dir > 0) editor.commands.sinkListItem(listType); else editor.commands.liftListItem(listType);
-    return true;
+    return dir > 0 ? editor.commands.sinkListItem(listType) : editor.commands.liftListItem(listType);
   }
   return setPara(editor, (a) => {
     const v = Math.min(12, Math.max(0, Math.round(((a.indentLeft ?? 0) + dir * INDENT_STEP) * 100) / 100));

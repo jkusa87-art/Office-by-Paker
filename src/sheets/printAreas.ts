@@ -13,6 +13,9 @@ export function readAreas(text:string, sheetName?:string): Merge[] {
     if (!match) return null;
     pos=ref.lastIndex;
     const name=match[1]?.replace(/^'|'$/g,'').replace(/''/g,"'");
+    const prefix=match[0].slice(0,-match[2].length);
+    // ODF permits an unqualified local dot; XLSX never permits a bare !.
+    if (name === '' || (!name && prefix && prefix !== '.')) return null;
     if (name && (name.includes('[') || name.includes(']') ||
         (sheetName !== undefined && name.toLowerCase() !== sheetName.toLowerCase()))) return null;
     const cell=parseAddr(match[2]);

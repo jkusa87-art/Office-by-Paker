@@ -25,6 +25,12 @@ function rangeError(wb:Workbook,si:number,rect:Merge):string|undefined {
 
 function validatedPlan(wb:Workbook,si:number,writes:Write[]):FillPlan {
   const sh=wb.sheets[si];
+  const targets=new Set<string>();
+  for(const {r,c} of writes){
+    const target=key(r,c);
+    if(targets.has(target))return fail(addr(r,c)+': powielona komórka docelowa.');
+    targets.add(target);
+  }
   const validated=writes.filter(w=>validationAt(sh,w.r,w.c));
   if(validated.length){
     const candidate={...sh,cells:{...sh.cells}};

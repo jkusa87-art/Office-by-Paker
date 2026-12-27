@@ -13,6 +13,7 @@ type J = Record<string, unknown>;
 const p = (text: string, attrs: J = {}): J => ({ type: 'paragraph', attrs, ...(text ? { content: [{ type: 'text', text }] } : {}) });
 
 export function titleBlocks(id: string, d: TitleData): J[] {
+  if (![d.title,d.subtitle,d.author,d.org,d.date].some(value => value.trim())) return [];
   const align = id === 'left' ? 'left' : 'center';
   const a = (extra: J = {}) => ({ textAlign: align, ...extra });
   const out: J[] = [];
@@ -29,5 +30,6 @@ export function titleBlocks(id: string, d: TitleData): J[] {
 }
 
 export function insertTitlePage(editor: Editor, id: string, d: TitleData) {
-  editor.chain().focus().insertContentAt(0, titleBlocks(id, d)).run();
+  const blocks = titleBlocks(id, d);
+  return blocks.length ? editor.chain().focus().insertContentAt(0, blocks).run() : false;
 }
