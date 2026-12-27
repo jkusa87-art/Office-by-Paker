@@ -12,46 +12,94 @@ export const isCfb = (buf: ArrayBuffer | Uint8Array) => {
 /** Minimalny czytnik CFB (MS-CFB): zwraca strumienie po nazwie. */
 export function readCfb(buf: ArrayBuffer | Uint8Array): Map<string, Uint8Array> {
   const b = u8(buf);
+  const invalid = (reason: string): never => { throw new Unsupported('Uszkodzony kontener CFB: ' + reason); };
+  const END = 0xfffffffe, FREE = 0xffffffff;
+  if (b.length < 512 || !isCfb(b)) invalid('nagłówek');
   const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
-  const secShift = dv.getUint16(30, true), miniShift = dv.getUint16(32, true);
-  const ss = 1 << secShift, ms = 1 << miniShift;
+  const major = dv.getUint16(26, true), secShift = dv.getUint16(30, true), miniShift = dv.getUint16(32, true);
+  if (dv.getUint16(28, true) !== 0xfffe || !((major === 3 && secShift === 9) || (major === 4 && secShift === 12)) || miniShift !== 6)
+    invalid('rozmiar sektora lub wersja');
+  const ss = 2 ** secShift, ms = 2 ** miniShift;
+  if (b.length < 2 * ss || b.length % ss !== 0) invalid('niepełny sektor');
+  const sectorCount = b.length / ss - 1;
   const nFat = dv.getUint32(44, true), dirStart = dv.getUint32(48, true), miniCutoff = dv.getUint32(56, true);
   const miniFatStart = dv.getUint32(60, true), nMiniFat = dv.getUint32(64, true), difStart = dv.getUint32(68, true), nDif = dv.getUint32(72, true);
+  if (!nFat || nFat > sectorCount || nDif > sectorCount || nMiniFat > sectorCount || miniCutoff !== 4096)
+    invalid('liczba sektorów alokacji');
   const off = (s: number) => (s + 1) * ss;
-  const sector = (s: number) => b.subarray(off(s), off(s) + ss);
-  const fatSecs: number[] = [];
-  for (let i = 0; i < 109 && fatSecs.length < nFat; i++) fatSecs.push(dv.getUint32(76 + i * 4, true));
+  const sector = (s: number) => {
+    if (!Number.isInteger(s) || s < 0 || s >= sectorCount) invalid('sektor poza plikiem');
+    return b.subarray(off(s), off(s) + ss);
+  };
+  const view = (s: number) => { const data = sector(s); return new DataView(data.buffer, data.byteOffset, data.byteLength); };
+  const fatSecs: number[] = [], allocation = new Set<number>();
+  const addFat = (s: number) => {
+    if (s === FREE) return;
+    if (fatSecs.length >= nFat || allocation.has(s)) invalid('powtórzony lub nadmiarowy sektor FAT');
+    sector(s); allocation.add(s); fatSecs.push(s);
+  };
+  for (let i = 0; i < 109; i++) addFat(dv.getUint32(76 + i * 4, true));
   let d = difStart;
-  for (let k = 0; k < nDif && d < 0xfffffffa; k++) {
-    const sv = new DataView(b.buffer, b.byteOffset + off(d), ss);
-    for (let i = 0; i < ss / 4 - 1 && fatSecs.length < nFat; i++) fatSecs.push(sv.getUint32(i * 4, true));
+  for (let k = 0; k < nDif; k++) {
+    if (allocation.has(d)) invalid('cykl lub kolizja DIFAT');
+    const sv = view(d); allocation.add(d);
+    for (let i = 0; i < ss / 4 - 1; i++) addFat(sv.getUint32(i * 4, true));
     d = sv.getUint32(ss - 4, true);
   }
+  if (fatSecs.length !== nFat || (nDif > 0 && d !== END)) invalid('niezgodny FAT/DIFAT');
   const fat: number[] = [];
-  for (const s of fatSecs) { const sv = new DataView(b.buffer, b.byteOffset + off(s), ss); for (let i = 0; i < ss / 4; i++) fat.push(sv.getUint32(i * 4, true)); }
-  const chain = (start: number, table: number[]) => { const out: number[] = []; let s = start; while (s < 0xfffffffa && out.length < table.length + 1) { out.push(s); s = table[s]; } return out; };
-  const readChain = (start: number, size: number) => {
-    const secs = chain(start, fat); const out = new Uint8Array(secs.length * ss);
-    secs.forEach((s, i) => out.set(sector(s), i * ss)); return out.subarray(0, size);
+  for (const s of fatSecs) { const sv = view(s); for (let i = 0; i < ss / 4; i++) fat.push(sv.getUint32(i * 4, true)); }
+  const chain = (start: number, table: number[], limit: number, forbidden?: Set<number>) => {
+    const out: number[] = [], seen = new Set<number>(); let s = start;
+    while (s !== END) {
+      if (!Number.isInteger(s) || s < 0 || s >= table.length || s >= limit || seen.has(s) || forbidden?.has(s))
+        invalid('niepoprawny łańcuch sektorów');
+      seen.add(s); out.push(s); s = table[s];
+    }
+    return out;
   };
-  const dir = readChain(dirStart, chain(dirStart, fat).length * ss);
+  const readChain = (start: number, size?: number) => {
+    if (size === 0) return new Uint8Array();
+    const secs = chain(start, fat, sectorCount, allocation), capacity = secs.length * ss;
+    const length = size ?? capacity;
+    if (!Number.isSafeInteger(length) || length < 0 || length > capacity) invalid('niepełny strumień');
+    const out = new Uint8Array(length);
+    for (let i = 0; i < secs.length && i * ss < length; i++) out.set(sector(secs[i]).subarray(0, length - i * ss), i * ss);
+    return out;
+  };
+  const dir = readChain(dirStart);
   const dd = new DataView(dir.buffer, dir.byteOffset, dir.byteLength);
   const ents: { name: string; type: number; start: number; size: number }[] = [];
+  if (dir.length < 128 || dir[66] !== 5) invalid('brak katalogu głównego');
   for (let i = 0; i + 128 <= dir.length; i += 128) {
+    const type = dir[i + 66];
+    if (!type) continue;
     const nl = dd.getUint16(i + 64, true);
-    let name = ''; for (let k = 0; k < Math.max(0, nl / 2 - 1); k++) name += String.fromCharCode(dd.getUint16(i + k * 2, true));
-    ents.push({ name, type: dir[i + 66], start: dd.getUint32(i + 116, true), size: dd.getUint32(i + 120, true) });
+    if (nl < 2 || nl > 64 || nl % 2 !== 0 || dd.getUint16(i + nl - 2, true) !== 0) invalid('nazwa wpisu katalogu');
+    let name = '';
+    for (let k = 0; k < nl / 2 - 1; k++) {
+      const ch = dd.getUint16(i + k * 2, true);
+      if (!ch) invalid('nazwa wpisu katalogu');
+      name += String.fromCharCode(ch);
+    }
+    const size = major === 3 ? dd.getUint32(i + 120, true) : Number(dd.getBigUint64(i + 120, true));
+    if ((type === 2 || type === 5) && (!Number.isSafeInteger(size) || size > b.length)) invalid('rozmiar wpisu katalogu');
+    ents.push({ name, type, start: dd.getUint32(i + 116, true), size });
   }
   const root = ents[0];
-  const miniStream = root ? readChain(root.start, root.size) : new Uint8Array();
+  const miniStream = readChain(root.start, root.size);
   const miniFat: number[] = [];
-  if (nMiniFat) { const mf = readChain(miniFatStart, chain(miniFatStart, fat).length * ss); const mv = new DataView(mf.buffer, mf.byteOffset, mf.byteLength); for (let i = 0; i < mf.length / 4; i++) miniFat.push(mv.getUint32(i * 4, true)); }
+  if (nMiniFat) { const mf = readChain(miniFatStart, nMiniFat * ss); const mv = new DataView(mf.buffer, mf.byteOffset, mf.byteLength); for (let i = 0; i < mf.length / 4; i++) miniFat.push(mv.getUint32(i * 4, true)); }
   const out = new Map<string, Uint8Array>();
   for (const e of ents) {
     if (e.type !== 2) continue;
+    if (!e.size) { out.set(e.name, new Uint8Array()); continue; }
     if (e.size < miniCutoff) {
-      const secs = chain(e.start, miniFat); const o = new Uint8Array(secs.length * ms);
-      secs.forEach((s, i) => o.set(miniStream.subarray(s * ms, s * ms + ms), i * ms)); out.set(e.name, o.subarray(0, e.size));
+      const secs = chain(e.start, miniFat, Math.floor(miniStream.length / ms));
+      if (e.size > secs.length * ms) invalid('niepełny ministrumień');
+      const o = new Uint8Array(e.size);
+      for (let i = 0; i < secs.length && i * ms < e.size; i++) o.set(miniStream.subarray(secs[i] * ms, secs[i] * ms + Math.min(ms, e.size - i * ms)), i * ms);
+      out.set(e.name, o);
     } else out.set(e.name, readChain(e.start, e.size));
   }
   return out;
