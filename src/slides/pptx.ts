@@ -421,9 +421,12 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     for (const x of Array.from(sec.getElementsByTagNameNS(P14, 'sldId'))) sectionOf.set(x.getAttribute('id') ?? '', section);
   }
   let deckMasterPath: string | undefined;
+  const seenSlideParts = new Set<string>();
   for (const sid of sldIds) {
     const rel = presRels.get(sid.getAttributeNS(R, 'id') ?? sid.getAttribute('r:id') ?? '');
     if (!rel || !rel.type.endsWith('/slide')) throw new Error('Uszkodzony plik PPTX (brak relacji slajdu).');
+    if (seenSlideParts.has(rel.target)) throw new Error('Uszkodzony plik PPTX (powielony plik slajdu).');
+    seenSlideParts.add(rel.target);
     const sxml = await read(rel.target);
     if (!sxml) throw new Error('Uszkodzony plik PPTX (brak pliku slajdu).');
     const sdoc = parse(sxml);
@@ -462,7 +465,14 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       if (!xf) return null;
       const off = kid(xf, 'off'), ext = kid(xf, 'ext');
       if (!off || !ext) return null;
-      return { fh: /^(1|true)$/.test(xf.getAttribute('flipH') ?? ''), fv: /^(1|true)$/.test(xf.getAttribute('flipV') ?? ''), x: parseInt(off.getAttribute('x') ?? '0', 10) / EMU, y: parseInt(off.getAttribute('y') ?? '0', 10) / EMU, w: parseInt(ext.getAttribute('cx') ?? '0', 10) / EMU, h: parseInt(ext.getAttribute('cy') ?? '0', 10) / EMU };
+      const coordinate = (el: Element, key: string, extent = false): number => {
+        const raw = el.getAttribute(key) ?? '';
+        const value = Number(raw);
+        if (!/^[+-]?\d+$/.test(raw) || !Number.isSafeInteger(value) || (extent && value < 0))
+          throw new Error('Niepoprawna geometria obiektu PPTX.');
+        return value / EMU;
+      };
+      return { fh: /^(1|true)$/.test(xf.getAttribute('flipH') ?? ''), fv: /^(1|true)$/.test(xf.getAttribute('flipV') ?? ''), x: coordinate(off,'x'), y: coordinate(off,'y'), w: coordinate(ext,'cx',true), h: coordinate(ext,'cy',true) };
     };
     const styleSize = (kind: 'title' | 'body' | 'other'): number | undefined => {
       const tag = kind === 'title' ? 'titleStyle' : kind === 'body' ? 'bodyStyle' : 'otherStyle';
@@ -602,6 +612,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     let curSpid = '';
     const walk = async (tree: Element, tf: Tf, els: El[], rels: Map<string, { target: string; type: string }>, master = false) => {
       for (const node of kids(tree)) {
+        if (node.namespaceURI !== P) continue;
         const name = node.localName;
         if (name === 'grpSp') {
           const first = els.length;
@@ -676,7 +687,13 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
             if (ch) { els.push({ id: newId(), type: 'chart', ...pos, ch, alt }); continue; }
           }
           if (!tbl) { els.push({ id: newId(), type: 'rect', ...pos, fill: '#f1f1f1', line: '#bbbbbb', anchor: 'middle', paras: [{ runs: [{ t: '[Wykres lub obiekt – nieobsługiwany]', size: 14, color: '#777777' }], align: 'center' }] }); continue; }
-          const cols = kids(kid(tbl, 'tblGrid') ?? tbl, 'gridCol').map((c) => parseInt(c.getAttribute('w') ?? '0', 10) / EMU * tf.sx);
+          const tableExtent = (el: Element, attr: string, scale: number) => {
+            const raw = el.getAttribute(attr) ?? '';
+            const n = Number(raw);
+            const size = n / EMU * scale;
+            return /^\d+$/.test(raw) && Number.isSafeInteger(n) && Number.isFinite(size) && size > 0 ? size : 0;
+          };
+          const cols = kids(kid(tbl, 'tblGrid') ?? tbl, 'gridCol').map((c) => tableExtent(c, 'w', tf.sx));
           const rowsT = kids(tbl, 'tr');
           const maxColumns = Math.min(4096, Math.floor(1000000 / Math.max(1, rowsT.length)));
           if (rowsT.length > 4096 || cols.length > maxColumns) throw new Error('Zbyt duża tabela na slajdzie.');
@@ -686,7 +703,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const heights: number[] = [];
           let hgt = 0, firstFill: string | undefined, fs0 = 0, lineC: string | undefined;
           rowsT.forEach((tr, ri) => {
-            heights.push(parseInt(tr.getAttribute('h') ?? '0', 10) / EMU * tf.sy);
+            heights.push(tableExtent(tr, 'h', tf.sy));
             hgt += heights[ri];
             const row: string[] = [];
             const rowCells = kids(tr, 'tc');
