@@ -38,14 +38,15 @@ export function parseCsv(text: string): string[][] {
 
 export function parseSeparated(text: string, delim: string): string[][] {
   const rows: string[][] = [];
-  let row: string[] = [], field = '', q = false;
+  let row: string[] = [], field = '', q = false, closedQuote = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (q) {
-      if (ch === '"') { if (text[i + 1] === '"') { field += '"'; i++; } else q = false; } else field += ch;
-    } else if (ch === '"' && field === '') q = true;
-    else if (ch === delim) { row.push(field); field = ''; }
-    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(field); rows.push(row); row = []; field = ''; }
+      if (ch === '"') { if (text[i + 1] === '"') { field += '"'; i++; } else { q = false; closedQuote = true; } } else field += ch;
+    } else if (ch === delim) { row.push(field); field = ''; closedQuote = false; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(field); rows.push(row); row = []; field = ''; closedQuote = false; }
+    else if (closedQuote) throw new Error('Niepoprawny znak po zamknięciu pola CSV/TSV.');
+    else if (ch === '"' && field === '') q = true;
     else field += ch;
   }
   if (q) throw new Error('Niezamknięte pole w cudzysłowie w pliku CSV/TSV.');

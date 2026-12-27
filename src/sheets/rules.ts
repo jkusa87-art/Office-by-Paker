@@ -24,7 +24,11 @@ export function sparkSvg(vals: (number | null)[], type: 'line' | 'column', color
     vals.forEach((v, i) => { if (!finite(v)) return; const yy = y(v); const top = Math.min(+yy, +y0), h = Math.max(1, Math.abs(+yy - +y0)); body += `<rect x="${(i * bw + bw * 0.15).toFixed(1)}" y="${top}" width="${(bw * 0.7).toFixed(1)}" height="${h}" fill="${color}"/>`; });
   } else {
     const pts = vals.map((v, i) => (finite(v) ? `${(n === 1 ? W / 2 : (i / (n - 1)) * (W - 4) + 2).toFixed(1)},${y(v)}` : '')).filter(Boolean).join(' ');
-    body = `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`;
+    if (nums.length === 1) {
+      // A one-point polyline has no visible segment. Keep its actual slot in the series.
+      const [x, yy] = pts.split(',');
+      body = `<circle cx="${x}" cy="${yy}" r="2" fill="${color}"/>`;
+    } else body = `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`;
   }
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${body}</svg>`;
 }
@@ -186,7 +190,10 @@ export function readRules(sheetDoc: Document, stylesDoc: Document | null, sh: Sh
     const d = dxf[i]; if (!d) return {};
     const font = d.getElementsByTagName('font')[0]; const fill = d.getElementsByTagName('fill')[0];
     const pf = fill?.getElementsByTagName('patternFill')[0];
-    return { b: !!font?.getElementsByTagName('b')[0], color: colorOf(font?.getElementsByTagName('color')[0] ?? null), bg: colorOf(pf?.getElementsByTagName('bgColor')[0] ?? null) ?? colorOf(pf?.getElementsByTagName('fgColor')[0] ?? null) };
+    const bold = font?.getElementsByTagName('b')[0];
+    const fg = colorOf(pf?.getElementsByTagName('fgColor')[0] ?? null);
+    const bg = colorOf(pf?.getElementsByTagName('bgColor')[0] ?? null);
+    return { b: !!bold && !/^(?:0|false|off)$/i.test(bold.getAttribute('val') ?? ''), color: colorOf(font?.getElementsByTagName('color')[0] ?? null), bg: pf?.getAttribute('patternType') === 'solid' ? fg ?? bg : bg ?? fg };
   };
   const back: Record<string, CondOp> = { greaterThan: 'gt', lessThan: 'lt', greaterThanOrEqual: 'ge', lessThanOrEqual: 'le', equal: 'eq', notEqual: 'ne', between: 'between' };
   const conditional: {priority:number;rule:CondRule}[] = [];
@@ -202,7 +209,7 @@ export function readRules(sheetDoc: Document, stylesDoc: Document | null, sh: Sh
         continue;
       }
       let rule: CondRule | null = null;
-      if (type === 'cellIs' && back[r.getAttribute('operator') ?? '']) rule = { ...g, op: back[r.getAttribute('operator')!], v1: unlit(fs[0]), v2: fs[1] != null ? unlit(fs[1]) : undefined };
+      if (type === 'cellIs' && Object.prototype.hasOwnProperty.call(back, r.getAttribute('operator') ?? '')) rule = { ...g, op: back[r.getAttribute('operator')!], v1: unlit(fs[0]), v2: fs[1] != null ? unlit(fs[1]) : undefined };
       else if (type === 'containsText') rule = { ...g, op: 'contains', v1: r.getAttribute('text') ?? '' };
       else if (type === 'containsBlanks') rule = { ...g, op: 'empty' };
       else if (type === 'notContainsBlanks') rule = { ...g, op: 'notempty' };
