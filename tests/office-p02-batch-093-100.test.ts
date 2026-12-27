@@ -45,6 +45,10 @@ it('P02-095 rejects missing or invalid referenced slide parts instead of silentl
 it('P02-096 recognizes prefixed OPC relationships while ignoring foreign elements',async()=>{
   const ns='http://schemas.openxmlformats.org/package/2006/relationships';
   expect(officeRelationships(parseOfficeXml('<r:Relationships xmlns:r="'+ns+'" xmlns:x="urn:other"><r:Relationship Id="yes"/><x:Relationship Id="no"/></r:Relationships>')).map(x=>x.getAttribute('Id'))).toEqual(['yes']);
+  const legacy=parseOfficeXml('<Relationships xmlns:x="urn:other"><Relationship Id="legacy"/><x:Relationship Id="foreign"/><Nested><Relationship Id="nested"/></Nested></Relationships>');
+  expect(()=>officeRelationships(legacy)).toThrow('relacji Office');
+  expect(officeRelationships(legacy,true).map(x=>x.getAttribute('Id'))).toEqual(['legacy']);
+  expect(()=>officeRelationships(parseOfficeXml('<Relationships xmlns="urn:other"><Relationship/></Relationships>'),true)).toThrow('relacji Office');
   const z=await presentationZip();
   await edit(z,'ppt/_rels/presentation.xml.rels',s=>s.replace('<Relationships xmlns=','<r:Relationships xmlns:r=').replace('</Relationships>','</r:Relationships>').replace(/<Relationship /g,'<r:Relationship '));
   expect((await importPptx(await bytes(z))).slides[0].els.length).toBeGreaterThan(0);

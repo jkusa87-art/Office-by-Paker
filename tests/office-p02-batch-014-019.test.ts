@@ -11,7 +11,12 @@ it('P02-014 distribute table columns evenly without moving the table or losing c
  distributeTable(el,'columns');
  expect(el.colW).toEqual([1/3,1/3,1/3]);
  expect(JSON.stringify({...el,colW:undefined})).toBe(before);
- for(const c of tableDom(el,false).querySelectorAll('col'))expect(parseFloat(c.style.width)).toBeCloseTo(100/3,5);
+ // CSSOM in jsdom serializes percentages to four decimal places; the
+ // exact equal shares are independently asserted above on the model.
+ const widths=Array.from(tableDom(el,false).querySelectorAll('col'),c=>parseFloat(c.style.width));
+ expect(widths).toHaveLength(3);
+ for(const width of widths)expect(Math.abs(width-100/3)).toBeLessThanOrEqual(0.00005);
+ expect(Math.abs(widths.reduce((sum,width)=>sum+width,0)-100)).toBeLessThanOrEqual(0.00015);
 });
 it('P02-015 distribute table rows evenly without resizing the table',()=>{
  const el=makeTable(3,2);el.rowH=[0.1,0.2,0.7];el.cells![2][0]='Keep';

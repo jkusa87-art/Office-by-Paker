@@ -203,7 +203,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   // --- relacje
   const rels = new Map<string, { target: string; mode: string | null }>();
   if (relsXml) {
-    for (const r of officeRelationships(parse(relsXml))) {
+    for (const r of officeRelationships(parse(relsXml), true)) {
       rels.set(r.getAttribute('Id') ?? '', { target: r.getAttribute('Target') ?? '', mode: r.getAttribute('TargetMode') });
     }
   }

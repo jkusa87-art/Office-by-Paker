@@ -7,12 +7,16 @@ export function parseOfficeXml(xml: string): Document {
 }
 
 const REL_NS = 'http://schemas.openxmlformats.org/package/2006/relationships';
-/** Only relationship elements in the actual OPC namespace and root. */
-export function officeRelationships(doc: Document): Element[] {
+/** OPC namespace by default. DOCX may opt into the legacy unqualified relationship
+ * format previously accepted by its importer. Never accept a foreign namespace or
+ * mix namespaces between the root and its immediate relationship children. */
+export function officeRelationships(doc: Document, allowLegacyUnqualified = false): Element[] {
   const root = doc.documentElement;
-  if (root.namespaceURI !== REL_NS || root.localName !== 'Relationships')
+  const ns = root?.namespaceURI;
+  if (!root || root.localName !== 'Relationships' ||
+      (ns !== REL_NS && !(allowLegacyUnqualified && ns === null)))
     throw new Error('Niepoprawny dokument relacji Office.');
-  return Array.from(root.children).filter(el => el.namespaceURI === REL_NS && el.localName === 'Relationship');
+  return Array.from(root.children).filter(el => el.namespaceURI === ns && el.localName === 'Relationship');
 }
 
 /** Internal OPC relationship path; never resolve a URI outside this package. */
