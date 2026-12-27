@@ -38,10 +38,12 @@ it('P02-056 malformed array metadata or a non-array ref cannot erase unrelated v
  }
 });
 it('P02-057 sparse cache cleanup does not traverse a full spreadsheet range',async()=>{
- const wb=await withSheet(s=>s.replace('ref="A1:A2"','ref="A1:XFD1048576"'));
+ const invalid=await withSheet(s=>s.replace('ref="A1:A2"','ref="A1:XFD1048576"'));
+ expect(invalid.sheets[0].cells['2,1']?.v).toBe(123);
+ const wb=await withSheet(s=>s.replace('ref="A1:A2"','ref="A1:A100000"'));
  expect(wb.sheets[0].cells['0,0']?.f).toContain('SEQUENCE');
  expect(wb.sheets[0].cells['1,0']?.v).toBeUndefined();
- expect(wb.sheets[0].cells['2,1']?.v).toBeUndefined();
+ expect(wb.sheets[0].cells['2,1']?.v).toBe(123);
 },10000);
 it('P02-058 styled spill children retain numeric caches and styles in XLSX',async()=>{
  const wb=newWorkbook(),sh=wb.sheets[0];setCell(sh,0,0,{f:'SEQUENCE(2,1)'});setCell(sh,1,0,{s:{b:true}});

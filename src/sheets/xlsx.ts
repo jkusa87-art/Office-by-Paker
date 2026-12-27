@@ -307,14 +307,24 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       const pair=ref.split(':');
       if(pair.length!==2)return [];
       const [p,q]=pair.map(z=>parseAddr(z));
-      return p&&q&&p.r===r&&p.c===c&&q.r>=r&&q.c>=c?[{p,q}]:[];
+      return p&&q&&p.r===r&&p.c===c&&q.r>=r&&q.c>=c&&(q.r-r+1)*(q.c-c+1)<=2097152?[{p,q}]:[];
     });
-    // Work on occupied cells, not every coordinate of potentially enormous ranges.
-    for(const [k,ce] of Object.entries(sh.cells)){
-      if(ce.f!==undefined||ce.v===undefined)continue;
-      const [r,c]=k.split(',').map(Number);
-      if(!arrayAreas.some(({p,q})=>r>=p.r&&r<=q.r&&c>=p.c&&c<=q.c&&(r!==p.r||c!==p.c)))continue;
+    const clearCache=(k:string)=>{
+      const ce=sh.cells[k];
+      if(!ce||ce.f!==undefined||ce.v===undefined)return;
       if(ce.s||ce.note)delete ce.v;else delete sh.cells[k];
+    };
+    // Small ranges use direct lookups; large ranges scan only occupied keys.
+    // Reject metadata beyond the evaluator's supported array size.
+    const large=arrayAreas.filter(({p,q})=>(q.r-p.r+1)*(q.c-p.c+1)>1024);
+    for(const {p,q} of arrayAreas){
+      if((q.r-p.r+1)*(q.c-p.c+1)>1024)continue;
+      for(let r=p.r;r<=q.r;r++)for(let c=p.c;c<=q.c;c++)
+        if(r!==p.r||c!==p.c)clearCache(key(r,c));
+    }
+    if(large.length)for(const k of Object.keys(sh.cells)){
+      const [r,c]=k.split(',').map(Number);
+      if(large.some(({p,q})=>r>=p.r&&r<=q.r&&c>=p.c&&c<=q.c&&(r!==p.r||c!==p.c)))clearCache(k);
     }
   }
   if (!wb.sheets.length) wb.sheets.push(newSheet('Arkusz1'));

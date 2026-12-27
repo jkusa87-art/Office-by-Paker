@@ -211,7 +211,7 @@ export class Evaluator {
   private asts = new Map<string, Node | Err>();
   private spills = new Map<number, Map<string, Val>>();
   private building = new Set<number>();
-  private arrayAnchors = new Map<number, Map<string, {value:Val; dims:[number,number] | null}>>();
+  private arrayAnchors = new Map<number, Map<string, {blocked:boolean; dims:[number,number] | null}>>();
   private nameAsts = new Map<string, Node>();
   private activeNames = new Set<string>();
   private scope: Map<string, Val | Val[][]>[] = [];
@@ -222,7 +222,7 @@ export class Evaluator {
     let m = this.spills.get(si);
     if (m) return m;
     m = new Map(); this.spills.set(si, m); this.building.add(si);
-    const anchors = new Map<string,{value:Val; dims:[number,number] | null}>();
+    const anchors = new Map<string,{blocked:boolean; dims:[number,number] | null}>();
     this.arrayAnchors.set(si,anchors);
     const sh = this.wb.sheets[si];
     try {
@@ -236,7 +236,7 @@ export class Evaluator {
           const out = this.ev(ast, si);
           if (!Array.isArray(out) || !out.length || !out[0]?.length) continue;
           const h=out.length,w=out[0].length;
-          if(h===1&&w===1){anchors.set(k,{value:out[0][0],dims:null});continue;}
+          if(h===1&&w===1)continue;
           const r2=r0+h-1,c2=c0+w-1;
           let blocked=r0<0||c0<0||r2>=1048576||c2>=16384||
             sh.merges.some(x=>x.r1<=r2&&x.r2>=r0&&x.c1<=c2&&x.c2>=c0);
@@ -246,8 +246,8 @@ export class Evaluator {
             const dest=`${r0+i},${c0+j}`,other=sh.cells[dest];
             if(m.has(dest)||other?.v!==undefined||other?.f!==undefined){blocked=true;break;}
           }
-          if(blocked){anchors.set(k,{value:new Err('#ROZLANIE!'),dims:null});continue;}
-          anchors.set(k,{value:out[0][0],dims:[h,w]});
+          if(blocked){anchors.set(k,{blocked:true,dims:null});continue;}
+          anchors.set(k,{blocked:false,dims:[h,w]});
           out.forEach((row,i)=>row.forEach((v,j)=>{if(i||j)m!.set(`${r0+i},${c0+j}`,v);}));
         } catch { /* scalar evaluation reports the formula error */ }
       }
@@ -265,13 +265,13 @@ export class Evaluator {
     const k = `${si}:${r},${c}`;
     if (this.memo.has(k)) return this.memo.get(k)!;
     const cell = getCell(this.wb.sheets[si], r, c);
-    if(cell?.f!==undefined&&ARRAY_FN.test(cell.f)&&!this.building.has(si)){
-      this.spillOf(si);
+    if(cell?.f!==undefined&&ARRAY_FN.test(cell.f)){
+      if(!this.building.has(si))this.spillOf(si);
       const result=this.arrayAnchors.get(si)?.get(`${r},${c}`);
-      if(result)return result.value;
+      if(result?.blocked)return new Err('#ROZLANIE!');
     }
     let v: Val;
-    if (!cell || (cell.f === undefined && cell.v === undefined)) v = this.building.has(si) ? null : (this.spillOf(si).get(`${r},${c}`) ?? null);
+    if (!cell || (cell.f === undefined && cell.v === undefined)) v = (this.spillOf(si).get(`${r},${c}`) ?? null);
     else if (cell.f !== undefined) {
       if (this.stack.has(k)) return new Err('#CYKL!');
       this.stack.add(k);
