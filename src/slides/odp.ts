@@ -198,9 +198,13 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   if (!cx) throw new Error('To nie jest poprawny plik ODP (brak content.xml).');
   const sx = await zip.file('styles.xml')?.async('string');
   const content = parse(cx), stylesDoc = sx ? parse(sx) : null;
-  const body = kids(content.documentElement).find(el => el.namespaceURI === NS.office && el.localName === 'body');
-  const presentation = body && kids(body).find(el => el.namespaceURI === NS.office && el.localName === 'presentation');
-  if (!presentation) throw new Error('Uszkodzony plik ODP (brak prezentacji).');
+  const root = content.documentElement;
+  const bodies = kids(root).filter(el => el.namespaceURI === NS.office && el.localName === 'body');
+  const presentations = bodies.length === 1 ? kids(bodies[0]).filter(el => el.namespaceURI === NS.office && el.localName === 'presentation') : [];
+  if (root.namespaceURI !== NS.office || !['document-content','document'].includes(root.localName) || presentations.length !== 1)
+    throw new Error('Uszkodzony plik ODP (brak prezentacji).');
+  const presentation = presentations[0];
+  const pages = kids(presentation).filter(el => el.namespaceURI === NS.draw && el.localName === 'page');
   const docs = stylesDoc ? [stylesDoc, content] : [content];
 
   const fontNames = new Map<string,string>();
@@ -289,7 +293,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
 
   // rozmiar slajdu
   const deck: Deck = { w: 960, h: 540, slides: [], media: {} };
-  const firstPage = content.getElementsByTagNameNS(NS.draw, 'page')[0];
+  const firstPage = pages[0];
   const masters = Array.from((stylesDoc ?? content).getElementsByTagNameNS(NS.style, 'master-page'));
   const masterName = firstPage ? A(firstPage, NS.draw, 'master-page-name') : null;
   const mp = masters.find((m) => A(m, NS.style, 'name') === masterName) ?? masters[0];
@@ -495,7 +499,6 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     for (const c of kids(mp)) if (!c.getAttributeNS(NS.presentation, 'class')) await handle(c, master.els);
     if (master.els.length || master.bg) deck.master = master;
   }
-  const pages = kids(presentation).filter(el => el.namespaceURI === NS.draw && el.localName === 'page');
   for (const page of pages) {
     const slide: Slide = { els: [] };
     const ps = merged(A(page, NS.draw, 'style-name'), 'drawing-page');

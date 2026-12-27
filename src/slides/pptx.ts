@@ -395,7 +395,9 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     return id;
   };
 
-  const sldIds = Array.from(pres.getElementsByTagNameNS(P, 'sldId'));
+  const slideLists = kids(pres.documentElement).filter(el => el.namespaceURI === P && el.localName === 'sldIdLst');
+  if (slideLists.length > 1) throw new Error('Uszkodzony plik PPTX (powielona lista slajdów).');
+  const sldIds = slideLists.length ? kids(slideLists[0]).filter(el => el.namespaceURI === P && el.localName === 'sldId') : [];
   const sectionOf = new Map<string, Section>();
   for (const sec of Array.from(pres.getElementsByTagNameNS(P14, 'section'))) {
     const section = { id: newId(), name: sec.getAttribute('name') ?? 'Sekcja' };
@@ -408,8 +410,10 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     const sxml = await read(rel.target);
     if (!sxml) throw new Error('Uszkodzony plik PPTX (brak pliku slajdu).');
     const sdoc = parse(sxml);
-    if (sdoc.documentElement.namespaceURI !== P || sdoc.documentElement.localName !== 'sld' ||
-        !sdoc.getElementsByTagNameNS(P, 'spTree').length)
+    const slideRoot = sdoc.documentElement;
+    const commonSlides = kids(slideRoot).filter(el => el.namespaceURI === P && el.localName === 'cSld');
+    const shapeTrees = commonSlides.length === 1 ? kids(commonSlides[0]).filter(el => el.namespaceURI === P && el.localName === 'spTree') : [];
+    if (slideRoot.namespaceURI !== P || slideRoot.localName !== 'sld' || shapeTrees.length !== 1)
       throw new Error('Uszkodzony plik PPTX (niepoprawny slajd).');
     const srels = await relsOf(rel.target);
     const layoutPath = [...srels.values()].find((r) => r.type.endsWith('/slideLayout'))?.target;
@@ -739,7 +743,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         });
       }
     };
-    const tree = sdoc.getElementsByTagNameNS(P, 'spTree')[0];
+    const tree = shapeTrees[0];
     const spOf = new Map<string, El>();
     const push0 = slide.els.push.bind(slide.els);
     slide.els.push = (...x: El[]) => { for (const e of x) if (curSpid && !spOf.has(curSpid)) spOf.set(curSpid, e); return push0(...x); };
