@@ -107,10 +107,16 @@ export function parseResponse(p: Provider, j: any): string {
   return typeof c === 'string' ? c : Array.isArray(c) ? c.map((x: any) => x?.text ?? '').join('') : '';
 }
 
+/** Asystent odpowiada w języku programu, a nie zawsze po polsku. */
+export function inProgramLanguage(system: string): string {
+  const i = (globalThis as { PakerI18n?: { lang?: string; names?: Record<string, string> } }).PakerI18n;
+  const name = i?.lang && i.lang !== 'pl' ? i.names?.[i.lang] : undefined;
+  return name ? system.replace('Odpowiadaj po polsku', `Odpowiadaj w języku: ${name}`) : system;
+}
 export async function ask(s: AiSettings, system: string, msgs: Msg[], signal?: AbortSignal): Promise<string> {
   if (!s.consent) throw new Error('Najpierw zaznacz zgodę na wysyłanie treści do wybranego dostawcy.');
   if (!s.key && s.provider !== 'openai') throw new Error('Podaj klucz API w ustawieniach asystenta.');
-  const r = buildRequest(s, system, msgs);
+  const r = buildRequest(s, inProgramLanguage(system), msgs);
   let res: Response;
   try { res = await fetch(r.url, { method: 'POST', redirect: 'error', headers: r.headers, body: JSON.stringify(r.body), signal }); }
   catch (e) {

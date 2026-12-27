@@ -270,6 +270,47 @@
     document.addEventListener('visibilitychange', back); window.addEventListener('focus', back);
     var t = document.createElement('div'); t.className = 'ps-s'; t.textContent = w[0]; box.appendChild(t); box.appendChild(row); ask('get');
   }
+  /* „Jak to działa”: <script src="paker-theme.js" data-pomoc="id programu"> daje przycisk w ustawieniach. Instrukcja (pakersoft.com/pomoc) otwiera się w oknie programu; CSP musi mieć frame-src https://pakersoft.com. */
+  var GUIDE_ID = (document.currentScript && document.currentScript.getAttribute('data-pomoc')) || '';
+  var HOW = {
+    en: ['How it works', 'You need internet to watch the guide.'], pl: ['Jak to działa', 'Do obejrzenia instrukcji potrzebny jest internet.'], de: ['So funktioniert es', 'Für die Anleitung wird Internet benötigt.'],
+    fr: ['Comment ça marche', 'Internet est nécessaire pour voir le guide.'], es: ['Cómo funciona', 'Se necesita internet para ver la guía.'], it: ['Come funziona', 'Per vedere la guida serve Internet.'],
+    pt: ['Como funciona', 'É necessária internet para ver o guia.'], nl: ['Zo werkt het', 'Voor de uitleg is internet nodig.'], cs: ['Jak to funguje', 'K zobrazení návodu je potřeba internet.'],
+    sk: ['Ako to funguje', 'Na zobrazenie návodu je potrebný internet.'], uk: ['Як це працює', 'Щоб переглянути інструкцію, потрібен інтернет.'], ru: ['Как это работает', 'Для просмотра инструкции нужен интернет.'],
+    tr: ['Nasıl çalışır', 'Kılavuzu izlemek için internet gerekir.'], zh: ['使用方法', '观看教程需要联网。']
+  };
+  function sty(e, o) { for (var k in o) e.style[k] = o[k]; return e; }
+  function openGuide() {
+    var c = resolved(), w = HOW[c] || HOW.en, off = navigator.onLine === false, back = document.activeElement;
+    var d = sty(document.createElement('div'), { position: 'fixed', top: '0', right: '0', bottom: '0', left: '0', zIndex: '2147483200', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,.55)', font: '15px/1.4 system-ui,sans-serif' });
+    d.id = 'paker-pomoc'; d.setAttribute('data-notr', '');
+    var small = innerWidth < 700 || innerHeight < 520;
+    var box = sty(document.createElement('div'), { display: 'flex', flexDirection: 'column', boxSizing: 'border-box', width: small ? '100%' : 'min(960px, calc(100% - 48px))', height: small ? '100%' : off ? 'auto' : 'min(760px, calc(100% - 48px))', borderRadius: small ? '0' : '14px', overflow: 'hidden', background: 'Canvas', color: 'CanvasText' });
+    box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-label', w[0]);
+    var h = sty(document.createElement('div'), { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 8px 8px 16px', flex: 'none' }), t = document.createElement('b'); t.textContent = w[0];
+    var x = sty(document.createElement('button'), { width: '40px', height: '40px', border: '0', borderRadius: '8px', background: 'transparent', color: 'inherit', fontSize: '26px', lineHeight: '1', cursor: 'pointer' });
+    x.type = 'button'; x.textContent = '×'; x.title = x.ariaLabel = setText(2); h.appendChild(t); h.appendChild(x); box.appendChild(h);
+    var f = document.createElement(off ? 'p' : 'iframe');
+    if (off) { f.textContent = w[1]; sty(f, { margin: '0', padding: '8px 16px 24px' }); }
+    else { f.title = w[0]; sty(f, { flex: '1', width: '100%', minHeight: '0', border: '0' }); f.src = 'https://pakersoft.com/pomoc/?app=' + GUIDE_ID + '&embed=1&lang=' + c + '&theme=' + (root.dataset.theme === 'dark' ? 'dark' : 'light'); }
+    box.appendChild(f); d.appendChild(box);
+    function close() { d.remove(); document.removeEventListener('keydown', key, true); if (back && back.focus) back.focus(); }
+    function key(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }
+    x.addEventListener('click', close); d.addEventListener('mousedown', function (e) { if (e.target === d) close(); }); document.addEventListener('keydown', key, true);
+    document.body.appendChild(d); x.focus();
+  }
+  function guideRow(box, c) {
+    if (!GUIDE_ID) return;
+    var b = sty(document.createElement('button'), { display: 'block', width: '100%', height: '40px', marginTop: '16px', border: '1px solid rgba(127,127,127,.4)', borderRadius: '9px', background: 'transparent', color: 'inherit', font: 'inherit', fontWeight: '600', cursor: 'pointer' });
+    b.type = 'button'; b.className = 'ps-how'; b.textContent = (HOW[c] || HOW.en)[0]; b.addEventListener('click', function () {
+      closeSettings(); if (!/; wv\)/.test(navigator.userAgent)) { openGuide(); return; }
+      /* Program na Androidzie: instrukcję otwiera przeglądarka, żeby strona z sieci nie miała dostępu do funkcji programu. */
+      var u = 'https://pakersoft.com/pomoc/?app=' + GUIDE_ID + '&lang=' + c + '&theme=' + (root.dataset.theme === 'dark' ? 'dark' : 'light'), br = window.PakerAndroid;
+      if (br && typeof br.openUrl === 'function') { br.openUrl(u); return; }
+      var a = document.createElement('a'); a.href = u; a.target = '_blank'; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove();
+    });
+    box.appendChild(b);
+  }
   function openSettings() {
     if (sdlg) { closeSettings(); return; }
     var c = resolved(), cur = get();
@@ -317,6 +358,7 @@
       var mo = document.createElement('a'); mo.className = 'ps-a ps-more'; mo.href = '#'; mo.setAttribute('role', 'button'); mo.textContent = (MORE[c] || MORE.en); mo.style.marginRight = '20px';
       mo.addEventListener('click', function (e) { e.preventDefault(); closeSettings(); window.PakerMoreSettings(); }); box.appendChild(mo);
     }
+    guideRow(box, c);
     var a = document.createElement('a'); a.className = 'ps-a'; a.href = 'https://pakersoft.com/'; a.target = '_blank'; a.rel = 'noopener'; a.textContent = setText(1); box.appendChild(a);
     if (own) {
       pages = [document.createElement('div'), document.createElement('div')]; pages[1].className = 'ps-own';
