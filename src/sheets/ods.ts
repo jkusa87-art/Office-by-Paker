@@ -165,14 +165,28 @@ function odsDateMillis(input: string): number {
   return Date.parse(date + (time || 'T00:00:00') + (zone || 'Z'));
 }
 
+// Both import and export use the same bounds; do not expand untrusted merged areas.
+function checkedOdsMergeArea(r1:number,c1:number,r2:number,c2:number):number {
+  if (![r1,c1,r2,c2].every(Number.isSafeInteger) || r1<0 || c1<0 ||
+      r2<r1 || c2<c1 || r2>=1048576 || c2>=16384)
+    throw new Error('Niepoprawny zakres scalonych komórek ODS.');
+  return (r2-r1+1)*(c2-c1+1);
+}
+function parseOdsXml(xml:string):Document {
+  const d=new DOMParser().parseFromString(xml,'application/xml');
+  if (d.documentElement.localName==='parsererror' ||
+      d.getElementsByTagNameNS('http://www.mozilla.org/newlayout/xml/parsererror.xml','parsererror').length)
+    throw new Error('Niepoprawny XML w pliku ODS.');
+  return d;
+}
 export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workbook> {
   const zip = await JSZip.loadAsync(data);
   const xml = await zip.file('content.xml')?.async('string');
   if (!xml) throw new Error('To nie jest poprawny plik ODS (brak content.xml).');
-  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const doc = parseOdsXml(xml);
 
   const stylesStr = await zip.file('styles.xml')?.async('string');
-  const stylesDoc = stylesStr ? new DOMParser().parseFromString(stylesStr, 'application/xml') : null;
+  const stylesDoc = stylesStr !== undefined ? parseOdsXml(stylesStr) : null;
   const docs = stylesDoc ? [stylesDoc, doc] : [doc]; // LibreOffice trzyma style danych w styles.xml
   const dataFmts = new Map<string, string>();
   for (const d of docs) {
@@ -319,6 +333,7 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
     wb.sheets.push(sh);
     const columnStyle: string[] = [];
     let remainingCells = 1000000;
+    let remainingMergeCells=2097152;
     const repeat = (el:Element, axis:'rows'|'columns') => {
       const n = Number(A(el,NS.table,'number-'+axis+'-repeated'));
       return Number.isSafeInteger(n) && n > 0 ? n : 1;
@@ -361,7 +376,23 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
         const cells: { c: number; cell: Cell; rs: number; cs: number }[] = [];
         let c = 0;
         for (const ce of kids(row)) {
-          if (ce.localName === 'covered-table-cell') { c += parseInt(A(ce, NS.table, 'number-columns-repeated') ?? '1', 10) || 1; continue; }
+          if (ce.localName === 'covered-table-cell') {
+            const rep=repeat(ce,'columns');
+            if (rep>16384-c) throw new Error('Zbyt wiele kolumn w arkuszu ODS.');
+            // Cached values are derived from the matrix anchor, not independent input.
+            // Retain explicit cell formatting and annotations without making a spill collision.
+            const style=cellStyles.get(A(ce,NS.table,'style-name') ?? '');
+            const ann=kids(ce).find(z=>z.localName==='annotation');
+            const note=ann ? textOf(ann) : '';
+            if ((style && Object.keys(style).length) || note) {
+              remainingCells-=rowRep*rep;
+              if (remainingCells<0) throw new Error('Zbyt duża liczba komórek w arkuszu ODS.');
+              for(let i=0;i<rep;i++) cells.push({c:c+i,cell:{s:style ? {...style}:undefined,note:note||undefined},rs:1,cs:1});
+            }
+            queueFrames(ce,r,c);
+            c+=rep;
+            continue;
+          }
           if (ce.localName !== 'table-cell') continue;
           queueFrames(ce, r, c);
           const rep = repeat(ce,'columns');
@@ -412,8 +443,15 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
           const ann = kids(ce).find((z) => z.localName === 'annotation');
           if (ann) { const nt = textOf(ann); if (nt) cell.note = nt; }
           const has = cell.v !== undefined || cell.f !== undefined || cell.s || cell.note;
-          const cs = parseInt(A(ce, NS.table, 'number-columns-spanned') ?? '1', 10) || 1;
-          const rs = parseInt(A(ce, NS.table, 'number-rows-spanned') ?? '1', 10) || 1;
+          const cs=Number(A(ce,NS.table,'number-columns-spanned') ?? '1');
+          const rs=Number(A(ce,NS.table,'number-rows-spanned') ?? '1');
+          if (!Number.isSafeInteger(cs)||!Number.isSafeInteger(rs)||cs<1||rs<1)
+            throw new Error('Niepoprawny zakres scalonych komórek ODS.');
+          if (cs>1 || rs>1) {
+            checkedOdsMergeArea(r,c+rep-1,r+(rs===1?rowRep-1:0)+rs-1,c+rep+cs-2);
+            remainingMergeCells-=rs*cs*rep*(rs===1?rowRep:1);
+            if(remainingMergeCells<0) throw new Error('Zbyt duży zakres scalonych komórek ODS.');
+          }
           if (has || cs > 1 || rs > 1) {
             remainingCells -= rowRep * rep;
             if (remainingCells < 0) throw new Error('Zbyt duża liczba komórek w arkuszu ODS.');
@@ -686,7 +724,10 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     }
     const covered = new Set<string>();
     const master = new Map<string, { rs: number; cs: number }>();
+    let remainingMergeCells=2097152;
     for (const m of sh.merges) {
+      remainingMergeCells-=checkedOdsMergeArea(m.r1,m.c1,m.r2,m.c2);
+      if(remainingMergeCells<0) throw new Error('Zbyt duży zakres scalonych komórek ODS.');
       master.set(key(m.r1, m.c1), { rs: m.r2 - m.r1 + 1, cs: m.c2 - m.c1 + 1 });
       for (let r = m.r1; r <= m.r2; r++) for (let c = m.c1; c <= m.c2; c++) if (r !== m.r1 || c !== m.c1) covered.add(key(r, c));
     }
@@ -695,7 +736,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     let x = `<table:table${print} table:name="${esc(sh.name)}"${sh.protect ? ' table:protected="true"' : ''}>`;
     const shapes: string[] = [];
     for (const d of sh.charts ?? []) {
-      const data = readChartData((r, c) => (sh.cells[key(r, c)] ? ev.value(si, r, c) : null), d); if (!data.series.length) continue;
+      const data = readChartData((r, c) => ev.value(si, r, c), d); if (!data.series.length) continue;
       const nm = `Object ${chartObjs.length + 1}`; const meta = data.meta!;
       const sref = (r: number, c: number) => `${sq}.${addr(r, c)}`;
       const cls = d.type === 'pie' ? 'chart:circle' : d.type === 'line' ? 'chart:line' : d.type === 'area' ? 'chart:area' : d.type === 'scatter' ? 'chart:scatter' : 'chart:bar';
@@ -741,15 +782,21 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         const k = key(r, c);
         if (covered.has(k)) { flushGap(); x += '<table:covered-table-cell/>'; continue; }
         const cell = sh.cells[k] ?? (master.has(k) ? {} : undefined);
-        if (!cell && spillV.has(k)) {
-          flushGap(); const sv = spillV.get(k);
-          if (typeof sv === 'number') x += `<table:covered-table-cell office:value-type="float" office:value="${sv}"><text:p>${sv}</text:p></table:covered-table-cell>`;
-          else if (typeof sv === 'string') x += `<table:covered-table-cell office:value-type="string" office:string-value="${stringAttr(sv)}">${paragraphs(sv)}</table:covered-table-cell>`;
-          else x += '<table:covered-table-cell/>';
-          continue;
-        }
         const fr = frames.get(k)?.join('') ?? '';
         const dvn = dvName.get(k); const dva = dvn ? ` table:content-validation-name="${dvn}"` : '';
+        if (spillV.has(k)) {
+          flushGap(); const sv = spillV.get(k);
+          const st=cellStyle(cell?.s);
+          const attrs=dva+(st ? ` table:style-name="${st}"` : '');
+          const ann=cell?.note ? `<office:annotation><dc:creator>Paker</dc:creator>${paragraphs(cell.note)}</office:annotation>` : '';
+          let valueAttrs='', body='';
+          if (typeof sv === 'number') { valueAttrs=` office:value-type="float" office:value="${sv}"`; body=`<text:p>${sv}</text:p>`; }
+          else if (typeof sv === 'string') { valueAttrs=` office:value-type="string" office:string-value="${stringAttr(sv)}"`; body=paragraphs(sv); }
+          else if (typeof sv === 'boolean') { valueAttrs=` office:value-type="boolean" office:boolean-value="${sv}"`; body=`<text:p>${sv?'TRUE':'FALSE'}</text:p>`; }
+          else if (isErr(sv)) { valueAttrs=' office:value-type="string" office:string-value="" calcext:value-type="error"'; body=`<text:p>${esc(sv.code==='#ADR!'?'#REF!':sv.code)}</text:p>`; }
+          x += `<table:covered-table-cell${attrs}${valueAttrs}>${ann}${body}${fr}</table:covered-table-cell>`;
+          continue;
+        }
         if (!cell && !fr && !dvn) { gap++; continue; }
         if (!cell) { flushGap(); x += `<table:table-cell${dva}>${fr}</table:table-cell>`; continue; }
         flushGap();
