@@ -399,6 +399,14 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
           if (ce.localName === 'covered-table-cell') {
             const rep=repeat(ce,'columns');
             if (rep>16384-c) throw new Error('Zbyt wiele kolumn w arkuszu ODS.');
+            const dvn=A(ce,NS.table,'content-validation-name');
+            if(dvn && rowRep*rep>1) {
+              const rule=dvFromOds(dvCond.get(dvn) ?? '');
+              if(rule)(sh.dv ??= []).push({...rule,r1:r,c1:c,r2:r+rowRep-1,c2:c+rep-1});
+            } else if(dvn) {
+              const list=dvCells.get(dvn) ?? dvCells.set(dvn,[]).get(dvn)!;
+              list.push([r,c]);
+            }
             // Cached values are derived from the matrix anchor, not independent input.
             // Retain explicit cell formatting and annotations without making a spill collision.
             const style=cellStyles.get(A(ce,NS.table,'style-name') ?? '');
