@@ -156,7 +156,7 @@ export function colorToHex(c: string | undefined | null): string | null {
     if (alpha !== undefined && (!numeric.test(alpha) || !Number.isFinite(parseFloat(alpha)))) return null;
     const channels = parts.slice(0,3);
     if (channels.some(s=>!numeric.test(s) || !Number.isFinite(parseFloat(s)))) return null;
-    return channels.map(s=>Math.round(Math.max(0,Math.min(255,parseFloat(s)*(s.endsWith('%')?255/100:1)))).toString(16).padStart(2,'0')).join('').toUpperCase();
+    return channels.map(s=>Math.round(Math.max(0,Math.min(255,(s.endsWith('%')?parseFloat(s)/100*255:parseFloat(s))))).toString(16).padStart(2,'0')).join('').toUpperCase();
   }
   return null;
 }
