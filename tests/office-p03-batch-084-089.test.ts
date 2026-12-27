@@ -35,9 +35,9 @@ it('P03-087: foreign annotation cannot shadow a real ODS cell note',async()=>{
   expect(sheet.cells['0,1'].note).toBe('Actual note');
 });
 it('P03-088: ODS row sizes, column sizes and cell formatting use real style properties',async()=>{
-  const styles='<style:style style:name="r" style:family="table-row"><x:table-row-properties style:row-height="999px"/><style:table-row-properties style:row-height="30px"/></style>'+
-    '<style:style style:name="c" style:family="table-column"><x:table-column-properties style:column-width="999px"/><style:table-column-properties style:column-width="100px"/></style>'+
-    '<style:style style:name="ce" style:family="table-cell"><style:text-properties fo:font-weight="bold"/><x:text-properties fo:font-weight="normal"/></style>';
+  const styles='<style:style style:name="r" style:family="table-row"><x:table-row-properties style:row-height="999px"/><style:table-row-properties style:row-height="30px"/></style:style>'+
+    '<style:style style:name="c" style:family="table-column"><x:table-column-properties style:column-width="999px"/><style:table-column-properties style:column-width="100px"/></style:style>'+
+    '<style:style style:name="ce" style:family="table-cell"><style:text-properties fo:font-weight="bold"/><x:text-properties fo:font-weight="normal"/></style:style>';
   const sheet=await load('<table:table-column table:style-name="c"/>'+row(cell('A','table:style-name="ce"'),'table:style-name="r"'),styles);
   expect(sheet.colW[0]).toBe(100);expect(sheet.rowH?.[0]).toBe(30);expect(sheet.cells['0,0'].s?.b).toBe(true);
 });

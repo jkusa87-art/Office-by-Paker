@@ -426,6 +426,10 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   // A single Word run can contain field boundaries, instructions and visible text.
   function* inlineParts(parent: Element) {
     for (const child of kids(parent)) {
+      const word = child.namespaceURI === W;
+      const math = child.namespaceURI === 'http://schemas.openxmlformats.org/officeDocument/2006/math' && ['oMath','oMathPara'].includes(child.localName);
+      const alternate = child.namespaceURI === 'http://schemas.openxmlformats.org/markup-compatibility/2006' && child.localName === 'AlternateContent';
+      if (!word && !math && !alternate) continue;
       if (child.localName !== 'r' || !(kid(child, 'fldChar') || kid(child, 'instrText'))) {
         yield child;
         continue;
@@ -676,6 +680,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
 
     let pendingSect: Element | null = null;
     for (const el of kids(container)) {
+      if (el.namespaceURI !== W && !(el.namespaceURI === 'http://schemas.openxmlformats.org/markup-compatibility/2006' && el.localName === 'AlternateContent')) continue;
       const name = el.localName;
       if (pendingSect) { closeAll(); out += marker(pendingSect); pendingSect = null; }
       if (name === 'p') {
@@ -789,8 +794,12 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       return result;
     };
     const count = (el: Element | null, fallback: number) => {
-      const n = Number(wattr(el,'val'));
-      return Number.isInteger(n) && n > 0 && n <= 16384 ? n : fallback;
+      if (!el) return fallback;
+      const raw = wattr(el,'val') ?? '';
+      const n = Number(raw);
+      if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n < (fallback === 0 ? 0 : 1) || n > 16384)
+        throw new Error('Niepoprawny zakres komórki tabeli DOCX.');
+      return n;
     };
     let open = new Map<number, Cell>();
     for (const tr of structural(tbl,'tr')) {
@@ -802,6 +811,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       let col = 0;
       const gap = (span: number) => {
         if (!span) return;
+        if (span > 16384 - col) throw new Error('Zbyt wiele kolumn w tabeli DOCX.');
         row.push({el:null,col,span,rowspan:1,header});
         col += span;
       };
@@ -810,6 +820,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         const tcPr = kid(tc,'tcPr');
         if (kid(tcPr,'cellDel')) continue;
         const span = count(kid(tcPr,'gridSpan'),1);
+        if (span > 16384 - col) throw new Error('Zbyt wiele kolumn w tabeli DOCX.');
         const width = kid(tcPr,'tcW');
         const twips = Number(wattr(width,'w'));
         if (span === 1 && !grid[col] && wattr(width,'type') === 'dxa' && twips > 0 && Number.isFinite(twips))

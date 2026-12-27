@@ -13,8 +13,15 @@ import { dateToSerial, parseFmt } from './format';
 const decodeString = (s:string) => s.replace(/_x([\da-f]{4})_/gi, (_,hex) => String.fromCharCode(parseInt(hex,16)));
 const encodeString = (s:string) => esc(s.replace(/_(?=x[\da-f]{4}_)|[\x00-\x08\x0b-\x0d\x0e-\x1f]/gi,
   ch => '_x' + ch.charCodeAt(0).toString(16).padStart(4,'0') + '_'));
-const richText = (node:Element) => Array.from(node.getElementsByTagNameNS(S_NS,'t'))
-  .filter(t=>t.parentElement?.localName !== 'rPh').map(t=>decodeString(t.textContent ?? '')).join('');
+const richText = (node:Element) => {
+  const direct = (el: Element, name: string) => kids(el, name).find(e => e.namespaceURI === S_NS);
+  const holder = node.localName === 'c' ? direct(node,'is') : node.localName === 'comment' ? direct(node,'text') : node;
+  if (!holder) return '';
+  return kids(holder).filter(e=>e.namespaceURI===S_NS).map(e=>{
+    const t=e.localName==='t' ? e : e.localName==='r' ? direct(e,'t') : undefined;
+    return t ? decodeString(t.textContent ?? '') : '';
+  }).join('');
+};
 import { readRules, writeRules } from './rules';
 
 const S_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
@@ -226,7 +233,8 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     if (sheetRoot.localName === 'worksheet' && dataSections.length !== 1)
       throw new Error('Uszkodzony plik XLSX (niepoprawne dane arkusza).');
     const columnStyles = new Map<number,string>();
-    for (const col of Array.from(doc.getElementsByTagNameNS(S_NS, 'col'))) {
+    const colGroups = kids(sheetRoot,'cols').filter(e=>e.namespaceURI===S_NS);
+    for (const col of colGroups.flatMap(g=>kids(g,'col').filter(e=>e.namespaceURI===S_NS))) {
       const w = parseFloat(col.getAttribute('width') ?? '');
       const min = Math.max(1,Number(col.getAttribute('min') ?? 1)), max = Math.min(Number(col.getAttribute('max') ?? 1), 16384);
       const style = col.getAttribute('style');
@@ -239,8 +247,10 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     const sheetCells: Element[] = [];
     const seenCells = new Set<string>();
     for (const row of (dataSections.length === 1 ? kids(dataSections[0], 'row').filter(e => e.namespaceURI === S_NS) : [])) {
-      const rr = row.hasAttribute('r') ? Number(row.getAttribute('r'))-1 : nextRow;
-      if (!Number.isInteger(rr) || rr < 0 || rr >= 1048576) continue;
+      const rawRow = row.getAttribute('r');
+      const rr = rawRow === null ? nextRow : Number(rawRow)-1;
+      if ((rawRow !== null && !/^\d+$/.test(rawRow)) || !Number.isSafeInteger(rr) || rr < 0 || rr >= 1048576)
+        throw new Error('Uszkodzony plik XLSX (niepoprawny numer wiersza).');
       nextRow = rr+1;
       let nextCol = 0;
       for (const cell of kids(row,'c').filter(e => e.namespaceURI === S_NS)) {
@@ -264,7 +274,9 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     if (protections.length > 1) throw new Error('Uszkodzony plik XLSX (powielona ochrona arkusza).');
     const sp = protections[0];
     if (sp && ['1', 'true'].includes(sp.getAttribute('sheet') ?? '')) sh.protect = true;
-    const pane = doc.getElementsByTagNameNS(S_NS, 'pane')[0];
+    const views = kids(sheetRoot,'sheetViews').find(e=>e.namespaceURI===S_NS);
+    const primaryView = views && kids(views,'sheetView').find(e=>e.namespaceURI===S_NS);
+    const pane = primaryView && kids(primaryView,'pane').find(e=>e.namespaceURI===S_NS);
     if (pane && pane.getAttribute('state')?.startsWith('frozen')) {
       const fr = parseInt(pane.getAttribute('ySplit') ?? '0', 10) || 0, fc = parseInt(pane.getAttribute('xSplit') ?? '0', 10) || 0;
       if (fr || fc) sh.freeze = { rows: fr, cols: fc };
