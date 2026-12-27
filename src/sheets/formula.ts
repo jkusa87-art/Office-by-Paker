@@ -609,7 +609,7 @@ export class Evaluator {
       case 'ABS': { const x = n(0); return isErr(x) ? x : Math.abs(x); }
       case 'INT': { const x = n(0); return isErr(x) ? x : Math.floor(x); }
       case 'SQRT': { const x = n(0); return isErr(x) ? x : x < 0 ? new Err('#LICZBA!') : Math.sqrt(x); }
-      case 'POWER': { const x = n(0), y = n(1); return isErr(x) ? x : isErr(y) ? y : Math.pow(x, y); }
+      case 'POWER': { if (args.length !== 2) return new Err('#ARG!'); const x = n(0), y = n(1); return isErr(x) ? x : isErr(y) ? y : finiteResult(Math.pow(x, y)); }
       case 'QUOTIENT': {
         const x = n(0), y = n(1);
         if (isErr(x)) return x;
@@ -955,7 +955,9 @@ export class Evaluator {
           if (isErr(replacement)) return replacement;
           if (start < 1 || count < 0) return new Err('#ARG!');
           const offset = Math.trunc(start) - 1;
-          return text.slice(0,offset) + this.str(replacement) + text.slice(offset + Math.trunc(count));
+          const prefix = text.slice(0,offset), suffix = text.slice(offset + Math.trunc(count)), inserted = this.str(replacement);
+          if (prefix.length + suffix.length + inserted.length > 32767) return new Err('#ARG!');
+          return prefix + inserted + suffix;
         }
         const source = arg(1), replacement = arg(2), which = n(3,1);
         if (isErr(source)) return source;
@@ -1043,7 +1045,16 @@ export class Evaluator {
         return !Number.isFinite(k) || k < 1 || k > 255 ? new Err('#ARG!') : String.fromCodePoint(k);
       }
       case 'CODE': { const v = arg(0); return isErr(v) ? v : this.str(v).codePointAt(0) ?? new Err('#ARG!'); }
-      case 'VALUE': { const v = arg(0); if (isErr(v) || typeof v === 'number') return v; const x = Number(this.str(v).replace(/\s/g, '').replace(',', '.').replace(/%$/, '')); return Number.isNaN(x) ? new Err('#ARG!') : /%\s*$/.test(this.str(v)) ? x / 100 : x; }
+      case 'VALUE': {
+        if (args.length !== 1) return new Err('#ARG!');
+        const v = arg(0); if (isErr(v) || typeof v === 'number') return v;
+        const raw = this.str(v).replace(/\s/g, '').replace(',', '.');
+        const percent = raw.endsWith('%'), numeric = percent ? raw.slice(0,-1) : raw;
+        if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(numeric)) return new Err('#ARG!');
+        const value = Number(numeric);
+        if (!Number.isFinite(value)) return new Err('#LICZBA!');
+        return percent ? value / 100 : value;
+      }
       case 'TEXT': { const v = arg(0); if (isErr(v)) return v; const fmt = arg(1); return isErr(fmt) ? fmt : formatValue(v, this.str(fmt)); }
       // ---- wyszukiwanie
       case 'INDEX': {
@@ -1183,7 +1194,14 @@ export class Evaluator {
         d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
         return NUM(Math.floor((d.getTime() - Date.UTC(d.getUTCFullYear(),0,1))/604800000)+1);
       }
-      case 'DATE': { const y = n(0), m = n(1), d = n(2); return bad(y, m, d) ?? toSerial(y as number, m as number, d as number); }
+      case 'DATE': {
+        if (args.length !== 3) return new Err('#ARG!');
+        const y = n(0), m = n(1), d = n(2); if (bad(y,m,d)) return bad(y,m,d)!;
+        const year = Math.trunc(y as number);
+        if (year < 0 || year >= 10000) return new Err('#LICZBA!');
+        const serial = toSerial(year < 1900 ? year + 1900 : year, Math.trunc(m as number), Math.trunc(d as number));
+        return NUM(serial);
+      }
       case 'YEAR': case 'MONTH': case 'DAY': { const x = n(0); if (isErr(x)) return x; const d = serialDate(x); return name === 'YEAR' ? d.getUTCFullYear() : name === 'MONTH' ? d.getUTCMonth() + 1 : d.getUTCDate(); }
       case 'WEEKDAY': { const x = n(0), t = n(1, 1); if (bad(x, t)) return bad(x, t)!; const wd = serialDate(x as number).getUTCDay(); if (t === 3) return (wd + 6) % 7;
         if (t === 1) return wd + 1;
@@ -1192,7 +1210,7 @@ export class Evaluator {
         return new Err('#LICZBA!'); }
       case 'EDATE': case 'EOMONTH': {
         const x = n(0), k = n(1); if (bad(x, k)) return bad(x, k)!; const d = serialDate(x as number);
-        const base = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + (k as number), 1));
+        const base = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + Math.trunc(k as number), 1));
         if (name === 'EOMONTH') return toSerial(base.getUTCFullYear(), base.getUTCMonth() + 2, 0);
         const last = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + 1, 0)).getUTCDate();
         return toSerial(base.getUTCFullYear(), base.getUTCMonth() + 1, Math.min(d.getUTCDate(), last));
@@ -1216,7 +1234,14 @@ export class Evaluator {
         return new Err('#LICZBA!');
       }
       case 'HOUR': case 'MINUTE': case 'SECOND': { const x = n(0); if (isErr(x)) return x; const t = Math.round((x - Math.floor(x)) * 86400); return name === 'HOUR' ? Math.floor(t / 3600) : name === 'MINUTE' ? Math.floor(t / 60) % 60 : t % 60; }
-      case 'TIME': { const h = n(0), m = n(1), s = n(2); return bad(h, m, s) ?? (((h as number) * 3600 + (m as number) * 60 + (s as number)) / 86400) % 1; }
+      case 'TIME': {
+        if (args.length !== 3) return new Err('#ARG!');
+        const h = n(0), m = n(1), s = n(2); if (bad(h,m,s)) return bad(h,m,s)!;
+        const parts = [h,m,s].map(v=>Math.trunc(v as number));
+        const total = parts[0]*3600 + parts[1]*60 + parts[2];
+        if (parts.some(v=>Math.abs(v)>32767) || total < 0) return new Err('#LICZBA!');
+        return (total % 86400) / 86400;
+      }
       // ---- finanse
       case 'FVSCHEDULE': {
         if (args.length!==2) return new Err('#ARG!');
