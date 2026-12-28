@@ -27,6 +27,7 @@ export const isErr = (v: unknown): v is Err => v instanceof Err;
 const finiteResult = (v: number): number | Err => Number.isFinite(v) ? v : new Err('#LICZBA!');
 
 const PL: Record<string, string> = {
+  'TYP': 'TYPE', 'NR.BŁĘDU': 'ERROR.TYPE', 'KOMBINACJE': 'COMBIN', 'SILNIA.DWUKR': 'FACTDOUBLE',
   'SUMA': 'SUM', 'ŚREDNIA': 'AVERAGE', 'ILE.LICZB': 'COUNT', 'ILE.NIEPUSTYCH': 'COUNTA', 'JEŻELI': 'IF',
   'JEŻELI.BŁĄD': 'IFERROR', 'ZAOKR': 'ROUND', 'PIERWIASTEK': 'SQRT', 'DŁ': 'LEN', 'LITERY.WIELKIE': 'UPPER',
   'LITERY.MAŁE': 'LOWER', 'DZIŚ': 'TODAY', 'TERAZ': 'NOW', 'LUB': 'OR', 'ORAZ': 'AND', 'NIE': 'NOT',
@@ -811,6 +812,33 @@ export class Evaluator {
       }
       case 'EVEN': case 'ODD': { const x = n(0); if (isErr(x)) return x; const a = Math.ceil(Math.abs(x)); const r = name === 'EVEN' ? (a % 2 ? a + 1 : a) : (a % 2 ? a : a + 1); return Math.sign(x) * r || (name === 'EVEN' ? 0 : 1); }
       case 'FACT': { const x = n(0); if (isErr(x)) return x; if (x < 0 || x > 170) return new Err('#LICZBA!'); let r = 1; for (let i = 2; i <= Math.floor(x); i++) r *= i; return r; }
+      case 'COMBIN': {
+        if (args.length !== 2) return new Err('#ARG!');
+        const a = n(0), b = n(1);
+        if (isErr(a)) return a;
+        if (isErr(b)) return b;
+        const total = Math.trunc(a), chosen = Math.trunc(b);
+        if (a < 0 || b < 0 || !Number.isSafeInteger(total) || !Number.isSafeInteger(chosen) || chosen > total) return new Err('#LICZBA!');
+        const k = Math.min(chosen,total-chosen);
+        let result = 1;
+        for (let i=1;i<=k;i++) {
+          result *= (total-k+i)/i;
+          if (!Number.isFinite(result)) return new Err('#LICZBA!');
+        }
+        return Math.round(result);
+      }
+      case 'FACTDOUBLE': {
+        if (args.length !== 1) return new Err('#ARG!');
+        const x = n(0);
+        if (isErr(x)) return x;
+        if (x < 0 || x > 400) return new Err('#LICZBA!');
+        let result = 1;
+        for (let i=Math.trunc(x);i>1;i-=2) {
+          result *= i;
+          if (!Number.isFinite(result)) return new Err('#LICZBA!');
+        }
+        return result;
+      }
       case 'GCD': case 'LCM': {
         const values = args.flatMap((_, i) => rng(i).flat()); const error = values.find(isErr); if (error) return error;
         const xs = values.filter((v): v is number => typeof v === 'number').map(Math.floor);
@@ -987,6 +1015,27 @@ export class Evaluator {
         const index = this.sheetIdx(a.sheet,si);
         if (index < 0) return new Err('#ADR!');
         return getCell(this.wb.sheets[index],a.t === 'ref' ? a.r : a.r1,a.t === 'ref' ? a.c : a.c1)?.f !== undefined;
+      }
+      case 'TYPE': {
+        if (args.length !== 1) return new Err('#ARG!');
+        const value = this.ev(args[0], si);
+        if (Array.isArray(value)) return 64;
+        if (isErr(value) || (value as unknown) instanceof Lambda) return 16;
+        return typeof value === 'string' ? 2 : typeof value === 'boolean' ? 4 : 1;
+      }
+      case 'ERROR.TYPE': {
+        if (args.length !== 1) return new Err('#ARG!');
+        const value = arg(0);
+        if (!isErr(value)) return new Err('#N/D!');
+        switch (value.code) {
+          case '#DZIEL/0!': return 2;
+          case '#ARG!': case '#WARTOŚĆ!': return 3;
+          case '#ADR!': case '#REF!': return 4;
+          case '#NAZWA?': return 5;
+          case '#LICZBA!': return 6;
+          case '#N/D!': return 7;
+          default: return new Err('#N/D!');
+        }
       }
       case 'N': case 'T': {
         if (args.length !== 1) return new Err('#ARG!');
