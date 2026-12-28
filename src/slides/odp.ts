@@ -191,8 +191,9 @@ const toPt = (v: string | null): number | null => {
   if (!m) return null;
   const n = parseFloat(m[1]);
   if (!Number.isFinite(n)) return null;
-  if (m[2] === 'pc') return n * 12;
-  return m[2] === 'cm' ? (n * 72) / 2.54 : m[2] === 'mm' ? (n * 72) / 25.4 : m[2] === 'in' ? n * 72 : m[2] === 'px' ? n * 0.75 : n;
+  const factor = m[2] === 'pc' ? 12 : m[2] === 'cm' ? 72 / 2.54 : m[2] === 'mm' ? 72 / 25.4 : m[2] === 'in' ? 72 : m[2] === 'px' ? 0.75 : 1;
+  const points = n * factor;
+  return Number.isFinite(points) ? points : null;
 };
 
 interface St { family: string; parent?: string; run: Partial<Run>; align?: string; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; arrow?: boolean; startArrow?: boolean; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; rowh?: string; colw?: string }
@@ -396,7 +397,11 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       if (offset) {
         const shift = (v:string) => !v || v === '0' ? 0 : toPt(v);
         const tx = shift(offset[1]), ty = shift(offset[2]);
-        if (tx !== null && ty !== null) { dx += tx; dy += ty; reversed = !!halfTurn; }
+        if (tx === null || ty === null || !Number.isFinite(dx + tx) || !Number.isFinite(dy + ty))
+          throw new Error('Niepoprawne przesunięcie obiektu ODP.');
+        dx += tx; dy += ty; reversed = !!halfTurn;
+      } else if (/^translate\s*\(/.test(transform) && !/\)\s+\w+\s*\(/.test(transform)) {
+        throw new Error('Niepoprawne przesunięcie obiektu ODP.');
       }
       if (ln === 'g' || ln === 'a') {
         const start = els.length;
@@ -420,8 +425,13 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         return;
       }
       if (!['frame', 'custom-shape', 'rect', 'ellipse', 'circle'].includes(ln)) return;
-      const x = toPt(A(node, NS.svg, 'x')), y = toPt(A(node, NS.svg, 'y')), w = toPt(A(node, NS.svg, 'width')), h = toPt(A(node, NS.svg, 'height'));
+      const rawGeometry = ['x','y','width','height'].map(key => A(node,NS.svg,key));
+      const [x,y,w,h] = rawGeometry.map(v => v?.trim() === '0' ? 0 : toPt(v));
+      if (rawGeometry.some((v,i)=>v!==null && [x,y,w,h][i]===null))
+        throw new Error('Niepoprawna geometria obiektu ODP.');
       if (w === null || h === null) return;
+      if (!Number.isFinite(dx+(x??0)-(reversed?w:0)) || !Number.isFinite(dy+(y??0)-(reversed?h:0)))
+        throw new Error('Niepoprawna geometria obiektu ODP.');
       if(w<0||h<0)throw new Error('Niepoprawne wymiary obiektu ODP.');
       const pst = merged(A(node, NS.presentation, 'style-name'), 'presentation');
       const graphic = merged(A(node, NS.draw, 'style-name'), 'graphic');
@@ -458,6 +468,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const object = kids(node).find(c => c.namespaceURI === NS.draw && (c.localName === 'object' || c.localName === 'object-ole'));
         if (object && !tb && !tbl) throw new Error('Nieobsługiwany osadzony obiekt ODP bez obrazu podglądu.');
         if(emptyEmbeddedImage&&!tb&&!tbl)throw new Error('Uszkodzony obraz ODP: pusty plik osadzony.');
+        if(images.length&&!tb&&!tbl)throw new Error('Nie można odczytać obrazu ODP: brak obsługiwanego osadzonego pliku.');
         if (tb) {
           const paras = parasOf(tb, base, A(node, NS.presentation, 'class') === 'outline');
           if (!A(node, NS.presentation, 'class') || description || paras.some((p) => p.runs.some((r) => r.t.trim())) || gst.fillOn || gst.strokeOn) {
