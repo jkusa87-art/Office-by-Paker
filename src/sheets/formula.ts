@@ -26,6 +26,34 @@ export class Lambda { constructor(public params: string[], public body: Node) {}
 export const isErr = (v: unknown): v is Err => v instanceof Err;
 const finiteResult = (v: number): number | Err => Number.isFinite(v) ? v : new Err('#LICZBA!');
 
+type ComplexValue={re:number;im:number;suffix:'i'|'j'};
+function parseComplex(v:Val):ComplexValue|Err {
+  if(isErr(v))return v;
+  if(v===null)return {re:0,im:0,suffix:'i'};
+  if(typeof v==='number')return Number.isFinite(v)?{re:v,im:0,suffix:'i'}:new Err('#LICZBA!');
+  if(typeof v!=='string')return new Err('#ARG!');
+  const t=v.trim();
+  if(!t||t.length>1024)return new Err('#LICZBA!');
+  const decimal='(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?';
+  const real=new RegExp('^[+-]?'+decimal+'$');
+  const checked=(re:number,im:number,suffix:'i'|'j'):ComplexValue|Err=>
+    Number.isFinite(re)&&Number.isFinite(im)?{re:re||0,im:im||0,suffix}:new Err('#LICZBA!');
+  if(real.test(t))return checked(Number(t),0,'i');
+  const suffix=t.endsWith('j')?'j':t.endsWith('i')?'i':null;
+  if(!suffix)return new Err(/[IJ]$/.test(t)?'#ARG!':'#LICZBA!');
+  const body=t.slice(0,-1);
+  const both=new RegExp('^([+-]?'+decimal+')([+-])('+decimal+')?$').exec(body);
+  if(both)return checked(Number(both[1]),(both[2]==='-'?-1:1)*Number(both[3]??1),suffix);
+  const imag=new RegExp('^([+-]?)('+decimal+')?$').exec(body);
+  if(imag)return checked(0,(imag[1]==='-'?-1:1)*Number(imag[2]??1),suffix);
+  return new Err('#LICZBA!');
+}
+function complexText(re:number,im:number,suffix:'i'|'j'):string|Err {
+  if(!Number.isFinite(re)||!Number.isFinite(im))return new Err('#LICZBA!');
+  if(!im)return String(re||0);
+  return (re?String(re):'')+(im<0?'-':re?'+':'')+(Math.abs(im)===1?'':String(Math.abs(im)))+suffix;
+}
+
 const PL: Record<string, string> = {
   'TYP': 'TYPE', 'NR.BŁĘDU': 'ERROR.TYPE', 'KOMBINACJE': 'COMBIN', 'SILNIA.DWUKR': 'FACTDOUBLE',
   'SUMA': 'SUM', 'ŚREDNIA': 'AVERAGE', 'ILE.LICZB': 'COUNT', 'ILE.NIEPUSTYCH': 'COUNTA', 'JEŻELI': 'IF',
@@ -1295,6 +1323,23 @@ export class Evaluator {
         if (isErr(separator)) return separator;
         if (isErr(skip)) return skip;
         return this.joinText(args.slice(2),si,this.str(separator),this.truthy(skip));
+      }
+      case 'COMPLEX': {
+        if(args.length<2||args.length>3)return new Err('#ARG!');
+        const re=n(0),im=n(1);if(isErr(re))return re;if(isErr(im))return im;
+        const suffix=args[2]?arg(2):'i';
+        if(isErr(suffix))return suffix;
+        if(suffix!=='i'&&suffix!=='j')return new Err('#ARG!');
+        return complexText(re,im,suffix);
+      }
+      case 'IMREAL': case 'IMAGINARY': case 'IMABS': case 'IMARGUMENT': case 'IMCONJUGATE': {
+        if(args.length!==1)return new Err('#ARG!');
+        const z=parseComplex(arg(0));if(isErr(z))return z;
+        if(name==='IMREAL')return z.re;
+        if(name==='IMAGINARY')return z.im;
+        if(name==='IMABS')return NUM(Math.hypot(z.re,z.im));
+        if(name==='IMARGUMENT')return !z.re&&!z.im?new Err('#DZIEL/0!'):Math.atan2(z.im,z.re);
+        return complexText(z.re,-z.im,z.suffix);
       }
       case 'DEC2BIN': case 'DEC2OCT': case 'DEC2HEX': {
         if(args.length<1||args.length>2)return new Err('#ARG!');
