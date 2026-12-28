@@ -4,10 +4,11 @@ import 'core-js/modules/es.array.at.js';
 import 'core-js/modules/es.object.has-own.js';
 import './style.css';
 import { mountLauncher } from './launcher';
-import { initNativeOpen } from './native';
+import { initNativeOpen, tellVersion } from './native';
 import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { closeSdkSettings, exclusive, type LeaveGuard } from './navigation';
+tellVersion();
 
 let app = document.getElementById('app')!;
 let currentHash = location.hash || '#/';
