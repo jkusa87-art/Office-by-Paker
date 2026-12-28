@@ -25,6 +25,7 @@ Always the latest version. Free, no account needed.
 | System | File |
 |---|---|
 | **Windows 10 and 11** | [`Office-Windows.exe`](https://github.com/jkusa87-art/Office-by-Paker/releases/latest/download/Office-Windows.exe) |
+| **Windows 7, 8.1 and 32-bit computers** (test version) | [`Office-Windows7.exe`](https://github.com/jkusa87-art/Office-by-Paker/releases/latest/download/Office-Windows7.exe) – not checked on a real Windows 7 |
 | **Android** | [`Office-Android.apk`](https://github.com/jkusa87-art/Office-by-Paker/releases/latest/download/Office-Android.apk) |
 | **Linux** | [`Office-Linux.AppImage`](https://github.com/jkusa87-art/Office-by-Paker/releases/latest/download/Office-Linux.AppImage) |
 

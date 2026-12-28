@@ -1,4 +1,5 @@
 const { app, BrowserWindow, Menu, shell, ipcMain, dialog } = require('electron');
+require('./starsze.js'); // Electron 22 w wydaniu dla starszych Windows
 const path = require('path');
 const fs = require('fs');
 const { execFile, spawn } = require('child_process');
@@ -76,12 +77,13 @@ function createWindow() {
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (OK_URL.test(url)) shell.openExternal(url); } });
 }
 
+const OLD = parseInt(process.versions.electron, 10) === 22; // wydanie dla starszych Windows: Windows 7 ma PowerShell 2.0
 const powershell = (command, env) => new Promise((res) => {
   execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-Command', command], { env: { ...process.env, ...env }, windowsHide: true, encoding: 'utf8', timeout: 20000 },
     (err, out) => res({ ok: !err, out: String(out || '').trim() }));
 });
 async function defaultPrinter() {
-  if (process.platform === 'win32') return (await powershell("[Console]::OutputEncoding=[Text.Encoding]::UTF8; (Get-CimInstance Win32_Printer -Filter 'Default=TRUE').Name")).out;
+  if (process.platform === 'win32') return (await powershell("[Console]::OutputEncoding=[Text.Encoding]::UTF8; (" + (OLD ? 'Get-WmiObject' : 'Get-CimInstance') + " Win32_Printer -Filter 'Default=TRUE').Name")).out;
   return new Promise((res) => execFile('lpstat', ['-d'], (err, out) => res(err ? '' : String(out).split(':').slice(1).join(':').trim())));
 }
 
@@ -113,7 +115,7 @@ function registerPrintAndShare() {
     const file = path.join(dir, path.basename(String(name || 'plik')).replace(/[\\/:*?"<>|]+/g, '_'));
     fs.writeFileSync(file, Buffer.from(data));
     if (target === 'folder') { shell.showItemInFolder(file); return { copied: false }; }
-    const copied = process.platform === 'win32' && (await powershell('Set-Clipboard -LiteralPath $env:PAKER_FILE', { PAKER_FILE: file })).ok;
+    const copied = process.platform === 'win32' && (await powershell(OLD ? "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; $c=New-Object System.Collections.Specialized.StringCollection; [void]$c.Add($env:PAKER_FILE); [System.Windows.Forms.Clipboard]::SetFileDropList($c)" : 'Set-Clipboard -LiteralPath $env:PAKER_FILE', { PAKER_FILE: file })).ok;
     if (!copied) shell.showItemInFolder(file);
     if (target === 'whatsapp') await shell.openExternal(app.getApplicationNameForProtocol('whatsapp://') ? 'whatsapp://' : 'https://web.whatsapp.com/');
     else if (SHARE_URL[target]) await shell.openExternal(SHARE_URL[target]);
