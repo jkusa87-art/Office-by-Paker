@@ -404,11 +404,14 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     });
   };
   const pickRef = () => {
+    const current = pasteTarget();
     const targets = refTargets(editor.state.doc);
     if (!targets.length) { toast(root, 'Nie ma jeszcze do czego się odwołać – dodaj nagłówek, podpis albo zakładkę.'); return; }
     const kinds = { bookmark: 'zakładka', heading: 'nagłówek', caption: 'podpis' };
     sheet(root, 'Wstaw odsyłacz', `<div class="tpls">${targets.map((t, i) => `<button type="button" data-v="${i}"><b>${esc(t.title.slice(0, 90))}</b><span>${kinds[t.kind]}</span></button>`).join('')}</div>`, (i) => {
-      insertRef(editor, targets[Number(i)]!);
+      const target = targets[Number(i)];
+      if (!current() || !target) { toast(root, 'Dokument lub zaznaczenie zostało zmienione — odsyłacz anulowany.'); return; }
+      insertRef(editor, target);
     });
   };
   const pickTitlePage = () => sheet(root, 'Strona tytułowa', `<div class="tpls">${TITLE_PAGES.map((t) => `<button type="button" data-v="${t.id}"><b>${t.name}</b><span>${t.desc}</span></button>`).join('')}</div>`, (id) => {
@@ -737,19 +740,23 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     (e.target as HTMLInputElement).value = '';
   });
   $('link').addEventListener('click', async () => {
+    const current = pasteTarget();
     const prev = editor.getAttributes('link').href ?? 'https://';
     const r = await dialog(root, 'Łącze', [{ label: 'Adres URL (puste = usuń łącze)', value: prev }]);
-    if (!r) return;
+    if (!r || !current()) return;
     const url = r[0].trim();
     if (!url || url === 'https://') editor.chain().focus().extendMarkRange('link').unsetLink().run();
     else if (/^(https?:|mailto:|tel:|#)/i.test(url)) editor.chain().focus().extendMarkRange('link').setLink({ href: url }).run();
     else editor.chain().focus().extendMarkRange('link').setLink({ href: 'https://' + url }).run();
   });
   $('table').addEventListener('click', async () => {
+    const current = pasteTarget();
     const r = await dialog(root, 'Wstaw tabelę', [{ label: 'Wiersze', value: '3', type: 'number' }, { label: 'Kolumny', value: '3', type: 'number' }]);
-    if (!r) return;
-    const rows = Math.min(Math.max(parseInt(r[0], 10) || 3, 1), 50);
-    const cols = Math.min(Math.max(parseInt(r[1], 10) || 3, 1), 20);
+    if (!r || !current()) return;
+    const rows = Number(r[0]), cols = Number(r[1]);
+    if (!r.every(v => /^\d+$/.test(v.trim())) || !Number.isInteger(rows) || !Number.isInteger(cols) || rows < 1 || rows > 50 || cols < 1 || cols > 20) {
+      toast(root, 'Wpisz całkowitą liczbę wierszy (1–50) i kolumn (1–20).'); return;
+    }
     editor.chain().focus().insertTable({ rows, cols, withHeaderRow: true }).run();
   });
 
@@ -807,7 +814,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     const l = loadStyles(); if (!l.length) { toast(root, 'Brak własnych stylów'); return; }
     const r = await dialog(root, 'Usuń własny styl', [{ label: `Nazwa stylu (${l.map((x) => x.name).join(', ')})`, value: '' }]);
     const name = r?.[0]?.trim(); if (!name) return;
-    saveStyles(l.filter((x) => x.name !== name));
+    const original = l.find(x => x.name === name), latest = loadStyles();
+    if (!original || !latest.some(x => x.name === name && JSON.stringify(x) === JSON.stringify(original))) return;
+    saveStyles(latest.filter(x => x.name !== name || JSON.stringify(x) !== JSON.stringify(original)));
   }
   $<HTMLSelectElement>('style').addEventListener('change', (e) => {
     const v = (e.target as HTMLSelectElement).value;
