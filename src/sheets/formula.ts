@@ -1300,6 +1300,27 @@ export class Evaluator {
         const unsigned=parseInt(text,radix), modulus=radix**10;
         return text.length===10&&unsigned>=modulus/2?unsigned-modulus:unsigned;
       }
+      case 'BIN2HEX': case 'BIN2OCT': case 'HEX2BIN': case 'HEX2OCT': case 'OCT2BIN': case 'OCT2HEX': {
+        if(args.length<1||args.length>2)return new Err('#ARG!');
+        const raw=arg(0);if(isErr(raw))return raw;
+        const radix=(s:string)=>s==='BIN'?2:s==='OCT'?8:16;
+        const from=radix(name.slice(0,3)), to=radix(name.slice(4));
+        const text=this.str(raw);
+        const pattern=from===2?/^[01]{1,10}$/:from===8?/^[0-7]{1,10}$/:/^[0-9a-f]{1,10}$/i;
+        if(!pattern.test(text))return new Err('#LICZBA!');
+        const unsigned=parseInt(text,from), sourceModulus=from**10;
+        const value=text.length===10&&unsigned>=sourceModulus/2?unsigned-sourceModulus:unsigned;
+        const modulus=to**10, limit=modulus/2;
+        if(value < -limit || value >= limit)return new Err('#LICZBA!');
+        // A negative input is represented at full target width, irrespective of places.
+        if(value<0)return (modulus+value).toString(to).toUpperCase().padStart(10,'0');
+        const result=value.toString(to).toUpperCase();
+        if(!args[1])return result;
+        const places=n(1);if(isErr(places))return places;
+        const width=Math.trunc(places);
+        if(width<result.length||width>10)return new Err('#LICZBA!');
+        return result.padStart(width,'0');
+      }
       case 'BASE': case 'DECIMAL': {
         if (args.length < 2) return new Err('#ARG!');
         const r = n(1); if (isErr(r)) return r;
