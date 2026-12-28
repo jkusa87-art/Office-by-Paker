@@ -642,9 +642,17 @@ export class Evaluator {
         const x = n(0), y = n(1);
         if (isErr(x)) return x;
         if (isErr(y)) return y;
-        return y === 0 ? new Err('#DZIEL/0!') : Math.trunc(x / y) || 0;
+        return y === 0 ? new Err('#DZIEL/0!') : NUM(Math.trunc(x / y) || 0);
       }
-      case 'MOD': { const x = n(0), y = n(1); return isErr(x) ? x : isErr(y) ? y : y === 0 ? new Err('#DZIEL/0!') : x - y * Math.floor(x / y); }
+      case 'MOD': {
+        const x = n(0), y = n(1);
+        if (isErr(x)) return x;
+        if (isErr(y)) return y;
+        if (y === 0) return new Err('#DZIEL/0!');
+        // IEEE remainder avoids overflowing the intermediate quotient or product.
+        const rem = x % y;
+        return NUM(rem === 0 ? 0 : (rem < 0) !== (y < 0) ? rem + y : rem);
+      }
       case 'PI': return Math.PI;
       case 'TODAY': { const d = new Date(); return Math.floor((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000) + 25569); }
       case 'NOW': return Date.now() / 86400000 + 25569;
@@ -766,7 +774,7 @@ export class Evaluator {
           SINH: Math.sinh, COSH: Math.cosh, TANH: Math.tanh,
           ASINH: Math.asinh, ACOSH: Math.acosh, ATANH: Math.atanh,
           COT: v => 1 / Math.tan(v), SEC: v => 1 / Math.cos(v), CSC: v => 1 / Math.sin(v),
-          ACOT: v => Math.atan2(1, v), SQRTPI: v => Math.sqrt(Math.PI * v)
+          ACOT: v => Math.atan2(1, v), SQRTPI: v => Math.sqrt(v) * Math.sqrt(Math.PI)
         };
         return NUM(fn[name](x));
       }
@@ -832,7 +840,7 @@ export class Evaluator {
       case 'ISNONTEXT': return typeof arg(0) !== 'string';
       case 'SIN': case 'COS': case 'TAN': case 'ASIN': case 'ACOS': case 'ATAN': case 'DEGREES': case 'RADIANS': {
         const x = n(0); if (isErr(x)) return x;
-        const f: Record<string, (v: number) => number> = { SIN: Math.sin, COS: Math.cos, TAN: Math.tan, ASIN: Math.asin, ACOS: Math.acos, ATAN: Math.atan, DEGREES: (v) => v * 180 / Math.PI, RADIANS: (v) => v * Math.PI / 180 };
+        const f: Record<string, (v: number) => number> = { SIN: Math.sin, COS: Math.cos, TAN: Math.tan, ASIN: Math.asin, ACOS: Math.acos, ATAN: Math.atan, DEGREES: (v) => v * (180 / Math.PI), RADIANS: (v) => v * (Math.PI / 180) };
         return NUM(f[name](x));
       }
       case 'ATAN2': { const x = n(0), y = n(1); if (isErr(x)) return x; if (isErr(y)) return y; return x === 0 && y === 0 ? new Err('#DZIEL/0!') : Math.atan2(y, x); }
