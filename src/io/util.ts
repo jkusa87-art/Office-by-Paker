@@ -60,14 +60,14 @@ export function bytesToDataUri(bytes: Uint8Array, mime: string): string {
 }
 
 export function dataUriToBytes(uri: string): { bytes: Uint8Array; mime: string } | null {
-  const m = /^data:([^;,]+)(;base64)?,([\s\S]*)$/.exec(uri);
+  const m = /^data:([^;,]+)(;base64)?,([\s\S]*)$/i.exec(uri);
   if (!m) return null;
   try {
     if (m[2]) {
       const bin = atob(m[3]);
       const b = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
-      return { bytes: b, mime: m[1] };
+      return { bytes: b, mime: m[1].toLowerCase() };
     }
     // A percent-escaped octet is a byte, not necessarily valid UTF-8.
     const out: number[] = [];
@@ -77,7 +77,7 @@ export function dataUriToBytes(uri: string): { bytes: Uint8Array; mime: string }
       if (token[0].startsWith('%')) out.push(parseInt(token[0].slice(1),16));
       else for (const byte of encoder.encode(token[0])) out.push(byte);
     }
-    return { bytes: Uint8Array.from(out), mime: m[1] };
+    return { bytes: Uint8Array.from(out), mime: m[1].toLowerCase() };
   } catch { return null; }
 }
 

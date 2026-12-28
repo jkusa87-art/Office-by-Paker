@@ -1,7 +1,7 @@
 import { key, usedRange, type Sheet, type Merge } from './model';
 import type { Val } from './formula';
 import { formatValue } from './format';
-import { condFor, inRect, scaleColor, sparkSvg, type ColorScale } from './rules';
+import { condFor, inRect, scaleColor, sparkSvg, sparkValues, type ColorScale } from './rules';
 import { esc } from '../io/util';
 
 export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spill?: ReadonlyMap<string, Val>): string {
@@ -141,16 +141,7 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
         const spark = sparks.get(k);
         if (spark) {
           const {src, type, color} = spark;
-          const width = src.c2 - src.c1 + 1;
-          const vals: (number | null)[] = [];
-          for (let rr = src.r1; rr <= src.r2 && rr < u.rows; rr++) {
-            for (let cc = src.c1; cc <= src.c2 && cc < u.cols; cc++) {
-              const n = read(rr,cc);
-              vals[(rr - src.r1) * width + cc - src.c1] = typeof n === 'number' ? n : null;
-            }
-          }
-          const count = width * (src.r2 - src.r1 + 1);
-          if (count > vals.length && count <= 1048576) vals.length = count;
+          const vals = sparkValues(src,read);
           const svg = sparkSvg(vals,type,color);
           if (svg) st.push('background-image:url("data:image/svg+xml,' + encodeURIComponent(svg) + '")',
             'background-repeat:no-repeat','background-size:calc(100% - 6px) 70%','background-position:center');

@@ -1,6 +1,6 @@
 // Formatowanie warunkowe i sprawdzanie poprawności danych (model, ocena, zapis/odczyt XLSX).
 import type { Sheet } from './model';
-import { addr, parseAddr } from './model';
+import { addr, parseAddr, MAX_ROWS, MAX_COLS } from './model';
 import { esc, colorToHex } from '../io/util';
 
 export type CondOp = 'gt' | 'lt' | 'ge' | 'le' | 'eq' | 'ne' | 'between' | 'contains' | 'empty' | 'notempty';
@@ -10,6 +10,17 @@ export interface CondRule extends Rect { op: CondOp; v1?: string; v2?: string; c
 export interface ColorScale extends Rect { colors: string[] }
 /** Minigraf: komórka docelowa (r1,c1=r2,c2) pokazuje dane z zakresu src. */
 export interface Sparkline extends Rect { src: Rect; type: 'line' | 'column'; color: string }
+/** Use the same source limit as the sparkline dialog, including on imported data. */
+export function sparkValues(src: Rect, read: (r: number, c: number) => unknown): (number | null)[] {
+  const {r1,r2,c1,c2} = src;
+  if (![r1,r2,c1,c2].every(Number.isInteger) || r1<0 || c1<0 || r2<r1 || c2<c1 ||
+      r2>=MAX_ROWS || c2>=MAX_COLS || (r2-r1+1)*(c2-c1+1)>100000) return [];
+  const vals: (number | null)[] = [];
+  for (let r=r1; r<=r2; r++) for (let c=c1; c<=c2; c++) {
+    const v=read(r,c); vals.push(typeof v==='number' && Number.isFinite(v) ? v : null);
+  }
+  return vals;
+}
 export function sparkSvg(vals: (number | null)[], type: 'line' | 'column', color: string): string {
   const finite = (x:number|null): x is number => typeof x==='number' && Number.isFinite(x);
   const nums=vals.filter(finite); if(!nums.length)return '';

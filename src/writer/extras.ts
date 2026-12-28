@@ -10,7 +10,15 @@ import { changeIndent, setPara } from './paragraph';
 
 const TKEY = 'obp.tpls.v1';
 interface Tpl { name: string; html: string; at: number }
-const loadT = (): Tpl[] => { try { return JSON.parse(localStorage.getItem(TKEY) ?? '[]'); } catch { return []; } };
+const loadT = (): Tpl[] => {
+  try {
+    const data: unknown = JSON.parse(localStorage.getItem(TKEY) ?? '[]');
+    return Array.isArray(data) ? data.filter((x): x is Tpl =>
+      !!x && typeof x.name === 'string' && typeof x.html === 'string' &&
+      typeof x.at === 'number' && Number.isFinite(x.at)) : [];
+  } catch { return []; }
+};
+const sameTemplate = (a: Tpl, b: Tpl) => a.name === b.name && a.html === b.html && a.at === b.at;
 const saveT = (l: Tpl[]) => { try { localStorage.setItem(TKEY, JSON.stringify(l)); return true; } catch { return false; } };
 
 export async function saveAsTemplate(root: HTMLElement, editor: Editor, suggested = '') {
@@ -28,9 +36,14 @@ export function openTemplates(root: HTMLElement, editor: Editor) {
     const l = loadT();
     bg.innerHTML = `<form class="modal wide"><h3>Moje wzory</h3>${l.length ? `<div class="tpl-list">${l.map((t, i) => `<div class="tpl-row"><span>${esc(t.name)}<small>${new Date(t.at).toLocaleDateString('pl-PL')}</small></span><button type="button" class="btn primary" data-use="${i}">Użyj</button><button type="button" class="btn" data-del="${i}" title="Usuń wzór">🗑</button></div>`).join('')}</div>` : '<p>Nie masz jeszcze wzorów. Napisz dokument z polami [wpisz: …] i wybierz Plik → Zapisz jako wzór.</p>'}<div class="row"><span class="spacer"></span><button type="button" class="btn" data-x="close">Zamknij</button></div></form>`;
     bg.querySelector('[data-x=close]')!.addEventListener('click', () => { bg.remove(); editor.commands.focus(); });
-    bg.querySelectorAll<HTMLElement>('[data-del]').forEach((b) => b.addEventListener('click', () => { const x = loadT(); x.splice(Number(b.dataset.del), 1); if (saveT(x)) draw(); else toast(root, 'Nie udało się usunąć wzoru.'); }));
+    bg.querySelectorAll<HTMLElement>('[data-del]').forEach((b) => b.addEventListener('click', () => { const shown = l[Number(b.dataset.del)], x = loadT();
+      const idx = shown ? x.findIndex(t => sameTemplate(t, shown)) : -1;
+      if (idx < 0) { draw(); toast(root, 'Lista wzorów się zmieniła. Wybierz ponownie.'); return; }
+      x.splice(idx, 1); if (saveT(x)) draw(); else toast(root, 'Nie udało się usunąć wzoru.'); }));
     bg.querySelectorAll<HTMLElement>('[data-use]').forEach((b) => b.addEventListener('click', () => {
-      const t = loadT()[Number(b.dataset.use)]; if (!t) return;
+      const shown = l[Number(b.dataset.use)];
+      const t = shown && loadT().find(x => sameTemplate(x, shown));
+      if (!t) { draw(); toast(root, 'Lista wzorów się zmieniła. Wybierz ponownie.'); return; }
       const hits = appendTemplate(editor, t.html);
       if (!hits) { toast(root, 'Nie udało się wstawić wzoru.'); return; }
       bg.remove();

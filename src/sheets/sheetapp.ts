@@ -22,7 +22,7 @@ import { showCtxMenu, closeCtxMenu as closeCtx } from '../ctxpopup';
 import { openTableWizard, tableValue, type TableSpec } from './wizard';
 import { createVoice, toNum } from '../voicecmd';
 import { PIVOT_LABEL, PivotFn, buildPivot } from './pivot';
-import { Sparkline, sparkSvg, ColorScale, scaleColor, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt, replaceValidation } from './rules';
+import { Sparkline, sparkSvg, sparkValues, ColorScale, scaleColor, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt, replaceValidation } from './rules';
 import { dialog, download, toast } from '../ui';
 import { printJob, type PrintJob } from '../printing';
 import { mountShare } from '../share';
@@ -258,8 +258,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         if (s?.bd) for (const [ch, side] of [['t', 'top'], ['b', 'bottom'], ['l', 'left'], ['r', 'right']] as const) if (s.bd.includes(ch)) st.push(`border-${side}:${s.bw === 'thick' ? 3 : s.bw === 'medium' ? 2 : 1}px solid ${s.bc ?? '#111'}`);
         const sp = sheet().spark?.find((x) => x.r1 === r && x.c1 === c);
         if (sp) {
-          const vals: (number | null)[] = [];
-          for (let rr = sp.src.r1; rr <= sp.src.r2; rr++) for (let cc = sp.src.c1; cc <= sp.src.c2; cc++) { const x = ev.value(si, rr, cc); vals.push(typeof x === 'number' ? x : null); }
+          const vals = sparkValues(sp.src, (rr,cc) => ev.value(si,rr,cc));
           const svg = sparkSvg(vals, sp.type, sp.color);
           if (svg) st.push(`background-image:url("data:image/svg+xml,${encodeURIComponent(svg)}");background-repeat:no-repeat;background-size:calc(100% - 6px) 70%;background-position:center`);
         }
