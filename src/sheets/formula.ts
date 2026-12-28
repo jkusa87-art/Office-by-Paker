@@ -1065,8 +1065,11 @@ export class Evaluator {
         return selected === undefined ? new Err('#ADR!') : selected ?? 0;
       }
       case 'MATCH': {
-        if (args.length < 2 || args.length > 3) return new Err('#ARG!'); const key = arg(0); if (isErr(key)) return key; const t = rng(1).flat(); const type = args[2] ? n(2) : 1; if (isErr(type)) return type;
-        if (type === 0) { const i = t.findIndex((v) => criterion(key)(v)); return i < 0 ? new Err('#N/D!') : i + 1; }
+        if (args.length < 2 || args.length > 3) return new Err('#ARG!'); const key = arg(0); if (isErr(key)) return key; const grid = rng(1); const type = args[2] ? n(2) : 1; if (isErr(type)) return type;
+        if (![0,1,-1].includes(type)) return new Err('#ARG!');
+        if (grid.length > 1 && (grid[0]?.length ?? 0) > 1) return new Err('#N/D!');
+        const t = grid.flat();
+        if (type === 0) { const matches = exactLookup(key); const i = t.findIndex(matches); return i < 0 ? new Err('#N/D!') : i + 1; }
         let at = -1; for (let i = 0; i < t.length; i++) { const v = t[i]; if (typeof v !== typeof key) continue; if (type > 0 ? (v as number) <= (key as number) : (v as number) >= (key as number)) at = i; else if (type > 0) break; }
         return at < 0 ? new Err('#N/D!') : at + 1;
       }
@@ -1333,8 +1336,10 @@ export class Evaluator {
       case 'PMT': case 'FV': case 'PV': {
         const r = n(0), np = n(1), a = n(2), b = n(3, 0), ty = n(4, 0); if (bad(r, np, a, b, ty)) return bad(r, np, a, b, ty)!;
         const R = r as number, N = np as number, A = a as number, B = b as number, T = ty as number;
-        const f = Math.pow(1 + R, N), ann = R === 0 ? N : ((1 + R * T) * (f - 1)) / R;
-        if (name === 'PMT') return R === 0 ? -(A + B) / N : -(R * (B + A * f)) / ((1 + R * T) * (f - 1));   // A = wartość bieżąca, B = przyszła
+        const growth = R > -1 ? Math.expm1(N * Math.log1p(R)) : Math.pow(1 + R,N) - 1;
+        const f = R > -1 ? Math.exp(N * Math.log1p(R)) : Math.pow(1 + R,N);
+        const ann = R === 0 ? N : (1 + R*T) * (growth/R);
+        if (name === 'PMT') return ann === 0 ? new Err('#DZIEL/0!') : -(B + A*f) / ann;   // A = wartość bieżąca, B = przyszła
         if (name === 'FV') return R === 0 ? -(B + A * N) : -(B * f + A * ann);                                // A = rata, B = wartość bieżąca
         return R === 0 ? -(B + A * N) : -(B + A * ann) / f;                                                   // A = rata, B = wartość przyszła
       }
@@ -1362,6 +1367,37 @@ function compare(a: Val, b: Val, op: string): boolean {
     case '=': return x === y; case '<>': return x !== y;
     case '<': return x < y; case '>': return x > y; case '<=': return x <= y; default: return x >= y;
   }
+}
+
+// Exact lookup text is not a SUMIF criterion: comparison prefixes are literal.
+function exactLookup(key: Val): (v: Val) => boolean {
+  if (typeof key !== 'string') return v => !isErr(v) && compare(v,key,'=');
+  // Tokenize escaped wildcards separately; avoid an exponentially backtracking regex.
+  const source = Array.from(key.toLowerCase());
+  const pattern: { kind: 'literal' | 'star' | 'any'; value?: string }[] = [];
+  for (let i=0; i<source.length; i++) {
+    const ch = source[i];
+    if (ch === '~' && ['~','*','?'].includes(source[i+1])) {
+      pattern.push({kind:'literal',value:source[++i]});
+    } else if (ch === '*') {
+      if (pattern.at(-1)?.kind !== 'star') pattern.push({kind:'star'});
+    } else if (ch === '?') pattern.push({kind:'any'});
+    else pattern.push({kind:'literal',value:ch});
+  }
+  return v => {
+    if (typeof v !== 'string') return false;
+    const chars=Array.from(v.toLowerCase());
+    let i=0,j=0,star=-1,retry=0;
+    while (i<chars.length) {
+      const t=pattern[j];
+      if (t?.kind==='any' || (t?.kind==='literal' && t.value===chars[i])) {i++;j++;}
+      else if (t?.kind==='star') {star=j++;retry=i;}
+      else if (star>=0) {j=star+1;i=++retry;}
+      else return false;
+    }
+    while (pattern[j]?.kind==='star') j++;
+    return j===pattern.length;
+  };
 }
 
 function criterion(c: Val): (v: Val) => boolean {

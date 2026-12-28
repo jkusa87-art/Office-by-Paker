@@ -53,7 +53,7 @@ export function normalizePage(p: Partial<PageSetup> & { w: number; h: number }):
     header: str(p.header), footer: str(p.footer), num,
     diffEven: p.diffEven === true, headerEven: str(p.headerEven), footerEven: str(p.footerEven),
     diffFirst: p.diffFirst === true, headerFirst: str(p.headerFirst), footerFirst: str(p.footerFirst),
-    cols: Math.min(3, Math.max(1, Math.round(cols))), colGap: m(p.colGap, d.colGap), watermark: str(p.watermark).trim().slice(0, 60),
+    cols: Math.min(3, Math.max(1, Math.round(cols))), colGap: m(p.colGap, d.colGap), watermark: str(p.watermark).trim().slice(0, 60).replace(/[\uD800-\uDBFF]$/,''),
   };
   const margins = (length:number,a:number,b:number):[number,number] => {
     const available=Math.max(0,length-Math.min(2,length/2));
