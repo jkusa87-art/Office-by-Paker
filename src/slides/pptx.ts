@@ -128,7 +128,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
     if (hit) return hit;
     const d = deck.media[id] ? dataUriToBytes(deck.media[id]) : null;
     const ext = d ? extFromMime(d.mime) : null;
-    if (!d || !ext || ext === 'svg' || ext === 'webp') return null;
+    if (!d || !d.bytes.length || !ext || ext === 'svg' || ext === 'webp') return null;
     const f = { name: `image${mediaFiles.size + 1}.${ext}`, bytes: d.bytes, ext };
     mediaFiles.set(id, f);
     return f;
@@ -176,7 +176,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
       }
       if (el.type === 'image' || (el.type === 'chart' && el.img)) {
         const m = el.img ? mediaOf(el.img) : null;
-        if (!m) return;
+        if (!m) throw new Error('Nie można zapisać obrazu w PPTX: brak obsługiwanych danych obrazu.');
         let rid = relOfMedia.get(el.img!);
         if (!rid) { rid = `rId${n++}`; relOfMedia.set(el.img!, rid); rels.push(`<Relationship Id="${rid}" Type="${R}/image" Target="../media/${m.name}"/>`); }
         shapes += `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="Obraz ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>` +
@@ -184,14 +184,15 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
         return;
       }
       if (el.type === 'table' && el.cells?.length) {
-        const rows = el.cells.length, cols = el.cells[0].length;
+        const rows = el.cells.length, cols = el.cells.reduce((max,row)=>Math.max(max,row.length),0);
+        if (!cols || rows > 4096 || cols > 4096 || rows * cols > 1000000) throw new RangeError('Niepoprawny rozmiar tabeli prezentacji.');
         const cw = tableShares(el.colW, cols), rh = tableShares(el.rowH, rows);
         const fs = Math.round((el.fs ?? 18) * 100);
         const bd = (tag: string) => el.lineW === 0 ? `<a:${tag}><a:noFill/></a:${tag}>` : `<a:${tag} w="${emu(el.lineW ?? 1)}">${fillXml(el.line ?? '#999999')}</a:${tag}>`;
         const grid = cw.map((f) => `<a:gridCol w="${emu(el.w * f)}"/>`).join('');
         const trs = el.cells.map((row, ri) => {
           const head = !!el.hdr && ri === 0;
-          return `<a:tr h="${emu(el.h * rh[ri])}">` + row.map((t) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${t.split('\n').map((ln) => `<a:p><a:r><a:rPr lang="pl-PL" sz="${fs}"${head ? ' b="1"' : ''}>${fillXml(head ? '#ffffff' : '#222222')}</a:rPr><a:t>${esc(ln)}</a:t></a:r></a:p>`).join('')}</a:txBody><a:tcPr anchor="ctr">${bd('lnL')}${bd('lnR')}${bd('lnT')}${bd('lnB')}${fillXml(head ? el.fill ?? '#2b6cb0' : '#ffffff')}</a:tcPr></a:tc>`).join('') + '</a:tr>';
+          return `<a:tr h="${emu(el.h * rh[ri])}">` + Array.from({length:cols},(_,i)=>row[i] ?? '').map((t) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${t.split('\n').map((ln) => `<a:p><a:r><a:rPr lang="pl-PL" sz="${fs}"${head ? ' b="1"' : ''}>${fillXml(head ? '#ffffff' : '#222222')}</a:rPr><a:t>${esc(ln)}</a:t></a:r></a:p>`).join('')}</a:txBody><a:tcPr anchor="ctr">${bd('lnL')}${bd('lnR')}${bd('lnT')}${bd('lnB')}${fillXml(head ? el.fill ?? '#2b6cb0' : '#ffffff')}</a:tcPr></a:tc>`).join('') + '</a:tr>';
         }).join('');
         shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="Tabela ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>` +
           `<p:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></p:xfrm>` +

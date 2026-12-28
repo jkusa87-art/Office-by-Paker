@@ -1208,8 +1208,21 @@ export class Evaluator {
         // Scalar evaluation returns the first row/column of a reference.
         return name === 'ROW' ? (a.t === 'ref' ? a.r : a.r1) + 1 : (a.t === 'ref' ? a.c : a.c1) + 1;
       }
-      case 'ROWS': return rng(0).length;
-      case 'COLUMNS': return rng(0)[0]?.length ?? 0;
+      case 'ROWS': case 'COLUMNS': {
+        if (args.length !== 1) return new Err('#ARG!');
+        // Dimensions depend on the reference, not on the values inside its cells.
+        const a = this.conditionalRef(args[0]);
+        if (a.t === 'badref') return new Err('#ADR!');
+        if (a.t === 'ref' || a.t === 'range') {
+          if (this.sheetIdx(a.sheet,si)<0) return new Err('#ADR!');
+          if (a.t === 'ref') return 1;
+          return name === 'ROWS' ? a.r2-a.r1+1 : a.c2-a.c1+1;
+        }
+        const v = this.ev(args[0],si);
+        if (isErr(v)) return v;
+        if (!Array.isArray(v)) return 1;
+        return name === 'ROWS' ? v.length : v[0]?.length ?? 0;
+      }
       // ---- daty
       case 'WORKDAY': case 'NETWORKDAYS': {
         if (args.length < 2) return new Err('#ARG!');
