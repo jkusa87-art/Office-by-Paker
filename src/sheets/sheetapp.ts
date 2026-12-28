@@ -1,6 +1,7 @@
 import { T } from '../i18n';
 import { selectionStats, dataRowSet } from './selectionStats';
 import { planFill, planDragFill, planCellWrites, planSparseWrites, planSingleCellWrite } from './fill';
+import { validNamedRange, validRangeName } from './namedRanges';
 import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
 import { pxToCell } from './xlsx-chart';
 import {cellBorder, mountBorders} from './borders';
@@ -1569,9 +1570,9 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const name = r[1].trim();
     if (!name) return;
     if (r[0] === 'Usuń') { change(() => { wb.names = cur.filter((n) => n.name.toLowerCase() !== name.toLowerCase()); if (!wb.names.length) delete wb.names; }); return; }
-    if (!/^[\p{L}_][\p{L}\p{N}_.]*$/u.test(name) || /^[A-Za-z]{1,3}\d+$/.test(name)) { toast(root, 'Niepoprawna nazwa (nie może wyglądać jak adres komórki, np. A1).'); return; }
+    if (!validRangeName(name)) { toast(root, 'Niepoprawna nazwa (nie może być adresem komórki ani wartością logiczną).'); return; }
     const z = r[2].trim();
-    if (!/^((?:'[^']+'|[\p{L}_][\p{L}\p{N}_ .]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(z)) { toast(root, 'Niepoprawny zakres (np. Arkusz1!A1:B5).'); return; }
+    if (!validNamedRange(z,wb)) { toast(root, 'Niepoprawny zakres lub nieistniejący arkusz (np. Arkusz1!A1:B5).'); return; }
     change(() => { wb.names = [...cur.filter((n) => n.name.toLowerCase() !== name.toLowerCase()), { name, ref: z }]; });
     toast(root, `Zapisano nazwę „${name}”. Użyj jej w formułach, np. =SUMA(${name}).`);
   }

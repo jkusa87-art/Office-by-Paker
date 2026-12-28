@@ -1,4 +1,5 @@
 import { MAX_ROWS, MAX_COLS } from './model';
+import { isErr } from './formula';
 // Tabela przestawna: grupuje dane z zakresu (pierwszy wiersz = nagłówki) i zwraca gotową tabelę wartości.
 export type PivotFn = 'sum' | 'count' | 'avg' | 'min' | 'max';
 export const PIVOT_LABEL: Record<PivotFn, string> = { sum: 'Suma', count: 'Liczba', avg: 'Średnia', min: 'Minimum', max: 'Maksimum' };
@@ -63,7 +64,9 @@ export function buildPivot(rows: unknown[][], spec: PivotSpec): (string | number
     const col = spec.colField === null ? null : group(colAll,b);
     if (rowAll.size + 2 > MAX_ROWS || (col && (colAll.size + 2 > MAX_COLS || (rowAll.size + 2) * (colAll.size + 2) > 1000000)))
       throw new RangeError('Tabela przestawna przekracza granice edytora (liczba kategorii lub limit miliona pól).');
-    const raw = r[spec.valField]; const x = spec.fn === 'count' ? (raw === null || raw === undefined || raw === '' ? null : 1) : num(raw);
+    const raw = r[spec.valField];
+    if (spec.fn !== 'count' && isErr(raw)) throw new Error('Błąd wartości w danych tabeli przestawnej (wiersz '+(i+1)+'): '+raw.code);
+    const x = spec.fn === 'count' ? (raw === null || raw === undefined || raw === '' ? null : 1) : num(raw);
     if (x === null) continue;
     add(row,x,spec.fn);
     add(all,x,spec.fn);
