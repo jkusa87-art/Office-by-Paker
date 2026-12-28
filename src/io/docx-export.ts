@@ -30,6 +30,7 @@ interface Ctx {
 
 function alignOf(attrs?: Record<string, any>) {
   switch (attrs?.textAlign) {
+    case 'left': return AlignmentType.LEFT;
     case 'center': return AlignmentType.CENTER;
     case 'right': return AlignmentType.RIGHT;
     case 'justify': return AlignmentType.JUSTIFIED;

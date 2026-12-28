@@ -254,7 +254,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     while (name && styles.has(name) && !seen.has(name)) {
       seen.add(name);
       const s = styles.get(name)!;
-      if (s.align) return s.align === 'center' ? 'center' : s.align === 'end' || s.align === 'right' ? 'right' : s.align === 'justify' ? 'justify' : null;
+      if (s.align) return s.align === 'center' ? 'center' : s.align === 'end' || s.align === 'right' ? 'right' : s.align === 'justify' ? 'justify' : s.align === 'left' || s.align === 'start' ? 'left' : null;
       name = s.parent ?? null;
     }
     return null;

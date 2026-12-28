@@ -1015,6 +1015,15 @@ export class Evaluator {
       case 'RANDBETWEEN': { const a = n(0), b = n(1); if (isErr(a)) return a; if (isErr(b)) return b; const lo = Math.ceil(a), hi = Math.floor(b); if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || lo > hi || !Number.isSafeInteger(hi - lo + 1)) return new Err('#LICZBA!'); return lo + Math.floor(Math.random() * (hi - lo + 1)); }
       // ---- statystyka
       case 'LARGE': case 'SMALL': { const rank = n(1); if (isErr(rank)) return rank; const x = sorted(0); if (isErr(x)) return x; const k = Math.trunc(rank); if (k < 1 || k > x.length) return new Err('#LICZBA!'); return name === 'LARGE' ? x[x.length - k] : x[k - 1]; }
+      case 'RANK.AVG': {
+        if(args.length<2||args.length>3)return new Err('#ARG!');
+        const v=n(0);if(isErr(v))return v;
+        const x=sorted(1);if(isErr(x))return x;
+        const order=n(2,0);if(isErr(order))return order;
+        const ties=x.filter(y=>y===v).length;if(!ties)return new Err('#N/D!');
+        const ahead=x.filter(y=>order!==0?y<v:y>v).length;
+        return ahead+(ties+1)/2;
+      }
       case 'RANK': { const v = n(0); if (isErr(v)) return v; const x = sorted(1); if (isErr(x)) return x; const order = args[2] ? arg(2) : false; if (isErr(order)) return order; const asc = this.truthy(order); if (!x.includes(v)) return new Err('#N/D!'); return (asc ? x.filter((y) => y < v) : x.filter((y) => y > v)).length + 1; }
       case 'STDEV': case 'STDEVP': case 'VAR': case 'VARP': {
         const x = this.flat(args, si, true); const error = x.find(isErr); if (error) return error; const xs = x as number[];
@@ -1023,6 +1032,19 @@ export class Evaluator {
         return name.startsWith('STDEV') ? Math.sqrt(v) : v;
       }
       case 'MODE': { const values = args.flatMap((_, i) => rng(i).flat()); const error = values.find(isErr); if (error) return error; const x = values.filter((v): v is number => typeof v === 'number'); const c = new Map<number, number>(); for (const v of x) c.set(v, (c.get(v) ?? 0) + 1); let best: number | null = null, bc = 1; for (const [v, k] of c) if (k > bc) { best = v; bc = k; } return best ?? new Err('#N/D!'); }
+      case 'PERCENTILE.EXC': case 'QUARTILE.EXC': {
+        if(args.length!==2)return new Err('#ARG!');
+        const raw=n(1);if(isErr(raw))return raw;
+        const p=name==='QUARTILE.EXC'?Math.trunc(raw)/4:raw;
+        const x=sorted(0);if(isErr(x))return x;
+        if(!x.length||p<=0||p>=1)return new Err('#LICZBA!');
+        const rank=(x.length+1)*p;
+        if(rank<1||rank>x.length)return new Err('#LICZBA!');
+        const index=rank-1,lo=Math.floor(index),hi=Math.ceil(index);
+        if(lo===hi)return x[lo];
+        const fraction=index-lo;
+        return NUM(x[lo]*(1-fraction)+x[hi]*fraction);
+      }
       case 'PERCENTILE': { const p = n(1); if (isErr(p)) return p; const x = sorted(0); return isErr(x) ? x : percentile(x, p); }
       case 'QUARTILE': { const q = n(1); if (isErr(q)) return q; const x = sorted(0); return isErr(x) ? x : q < 0 || q > 4 ? new Err('#LICZBA!') : percentile(x, Math.floor(q) / 4); }
       case 'DEVSQ': case 'SKEW': case 'KURT': case 'TRIMMEAN': {
@@ -1553,6 +1575,23 @@ export class Evaluator {
           if (weekday(day) && !holidays.has(day)) left--;
         }
         return day;
+      }
+      case 'WEEKNUM': {
+        if(args.length<1||args.length>2)return new Err('#ARG!');
+        const value=n(0),mode=n(1,1);
+        if(isErr(value))return value;if(isErr(mode))return mode;
+        if(value<1||value>=2958466)return new Err('#LICZBA!');
+        const d=serialDate(Math.floor(value));
+        if(!Number.isFinite(d.getTime()))return new Err('#LICZBA!');
+        if(mode===21){
+          d.setUTCDate(d.getUTCDate()+4-(d.getUTCDay()||7));
+          return NUM(Math.floor((d.getTime()-Date.UTC(d.getUTCFullYear(),0,1))/604800000)+1);
+        }
+        const start=mode===1?0:mode===2?1:Number.isInteger(mode)&&mode>=11&&mode<=17?(mode-10)%7:-1;
+        if(start<0)return new Err('#LICZBA!');
+        const jan=new Date(Date.UTC(d.getUTCFullYear(),0,1));
+        const offset=(jan.getUTCDay()-start+7)%7;
+        return Math.floor(((d.getTime()-jan.getTime())/86400000+offset)/7)+1;
       }
       case 'ISOWEEKNUM': {
         const value = n(0); if (isErr(value)) return value;
