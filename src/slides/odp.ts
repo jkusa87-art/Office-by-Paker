@@ -27,6 +27,7 @@ const cm = (pt: number) => `${((pt * 2.54) / 72).toFixed(3)}cm`;
 
 // ======================= eksport =======================
 export async function exportOdp(deck: Deck): Promise<Uint8Array> {
+  if (![deck.w,deck.h].every(v => Number.isFinite(v) && Number.isSafeInteger(Math.round(v)) && Math.round(v)>0)) throw new RangeError('Niepoprawne wymiary slajdu ODP.');
   const targets = new Map<El,string>();
   function animId(el: El) {
     if (!targets.has(el)) targets.set(el, 'anim' + (targets.size + 1));

@@ -81,8 +81,8 @@ export function calcHtml(html: string): string {
   }
   for (const cell of template.content.querySelectorAll<HTMLElement>('td,th')) {
     const align = cell.style.textAlign || cell.getAttribute('align')?.toLowerCase();
-    if (!align || !['left','right','center','justify'].includes(align)) continue;
-    if (!cell.querySelector('p,div,table,ul,ol,h1,h2,h3,h4,h5,h6') && cell.firstChild) {
+    const inherited = align && ['left','right','center','justify'].includes(align) ? align : undefined;
+    if (inherited && !cell.querySelector('p,div,table,ul,ol,h1,h2,h3,h4,h5,h6') && cell.firstChild) {
       const p = document.createElement('p');
       while (cell.firstChild) p.appendChild(cell.firstChild);
       cell.appendChild(p);
@@ -94,10 +94,16 @@ export function calcHtml(html: string): string {
       if (child.tagName === 'DIV' && !child.querySelector('p,div,table,ul,ol,h1,h2,h3,h4,h5,h6,blockquote,pre,section,article,hr')) {
         const p = document.createElement('p');
         for (const attr of Array.from(child.attributes)) p.setAttribute(attr.name,attr.value);
-        if (!p.style.textAlign) p.style.textAlign = align;
+        const explicit = child.getAttribute('align')?.toLowerCase();
+        if (!p.style.textAlign && explicit && ['left','right','center','justify'].includes(explicit)) p.style.textAlign = explicit;
+        if (!p.style.textAlign && inherited) p.style.textAlign = inherited;
         while (child.firstChild) p.appendChild(child.firstChild);
         child.replaceWith(p);
-      } else if (/^(P|H[1-6])$/.test(child.tagName) && !child.style.textAlign) child.style.textAlign = align;
+      } else if (/^(P|H[1-6])$/.test(child.tagName) && !child.style.textAlign) {
+        const explicit = child.getAttribute('align')?.toLowerCase();
+        if (explicit && ['left','right','center','justify'].includes(explicit)) child.style.textAlign = explicit;
+        else if (inherited) child.style.textAlign = inherited;
+      }
     }
   }
   return template.innerHTML;

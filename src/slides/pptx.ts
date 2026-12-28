@@ -112,7 +112,7 @@ function parasXml(paras: Para[] | undefined, num: number): string {
       const attrs = `lang="pl-PL"${r.size ? ` sz="${Math.round(r.size * 100)}"` : ''}${r.b ? ' b="1"' : ''}${r.i ? ' i="1"' : ''}${r.u ? ' u="sng"' : ''} dirty="0"`;
       const inner = (r.color ? fillXml(r.color) : '') + (r.font ? `<a:latin typeface="${esc(r.font)}"/>` : '');
       const rPr = `<a:rPr ${attrs}>${inner}</a:rPr>`;
-      return r.t.split(NUM_FIELD).map((t) => (t ? `<a:r>${rPr}<a:t>${esc(t)}</a:t></a:r>` : '')).join(`<a:fld id="${SLDNUM}" type="slidenum">${rPr}<a:t>${num}</a:t></a:fld>`);
+      return r.t.split(NUM_FIELD).map(t => t.split(/\r\n?|\n/).map(line => line ? `<a:r>${rPr}<a:t>${esc(line)}</a:t></a:r>` : '').join(`<a:br>${rPr}</a:br>`)).join(`<a:fld id="${SLDNUM}" type="slidenum">${rPr}<a:t>${num}</a:t></a:fld>`);
     }).join('');
     const end = `<a:endParaRPr lang="pl-PL"${p.runs[0]?.size ? ` sz="${Math.round(p.runs[0].size! * 100)}"` : ''} dirty="0"/>`;
     return `<a:p>${ppr}${runs}${end}</a:p>`;
@@ -120,6 +120,7 @@ function parasXml(paras: Para[] | undefined, num: number): string {
 }
 
 export async function exportPptx(deck: Deck): Promise<Uint8Array> {
+  if (![deck.w,deck.h].every(v => Number.isFinite(v) && v > 0 && Number.isSafeInteger(emu(v)) && emu(v)>0)) throw new RangeError('Niepoprawne wymiary slajdu PPTX.');
   const zip = new JSZip();
   const slideCount = deck.slides.length;
   const mediaFiles = new Map<string, { name: string; bytes: Uint8Array; ext: string }>();
@@ -174,6 +175,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
         shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="Wykres ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="${rid}"/></a:graphicData></a:graphic></p:graphicFrame>`;
         return;
       }
+      if (el.type === 'chart' && !el.img) throw new Error('Nie można zapisać wykresu w PPTX: brak danych lub obrazu podglądu.');
       if (el.type === 'image' || (el.type === 'chart' && el.img)) {
         const m = el.img ? mediaOf(el.img) : null;
         if (!m) throw new Error('Nie można zapisać obrazu w PPTX: brak obsługiwanych danych obrazu.');
