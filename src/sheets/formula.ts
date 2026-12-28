@@ -653,7 +653,17 @@ export class Evaluator {
         const condition = arg(1);
         if (isErr(condition)) return condition;
         const test = criterion(condition);
-        const sumRng = name !== 'COUNTIF' && args[2] ? this.cells(args[2], si) : rng;
+        let sumRng = rng;
+        if (name !== 'COUNTIF' && args[2]) {
+          const a = args[0], b = args[2];
+          if ((a.t === 'ref' || a.t === 'range') && (b.t === 'ref' || b.t === 'range')) {
+            const rows = a.t === 'range' ? a.r2-a.r1+1 : 1, cols = a.t === 'range' ? a.c2-a.c1+1 : 1;
+            const r1 = b.t === 'range' ? b.r1 : b.r, c1 = b.t === 'range' ? b.c1 : b.c;
+            const r2 = r1+rows-1, c2 = c1+cols-1;
+            if (r2 >= 1048576 || c2 >= 16384 || this.sheetIdx(a.sheet,si)<0 || this.sheetIdx(b.sheet,si)<0) return new Err('#ADR!');
+            sumRng = this.cells({t:'range',sheet:b.sheet,r1,c1,r2,c2},si);
+          } else sumRng = this.cells(b,si);
+        }
         let s = 0, k = 0;
         for (let i = 0; i < rng.length; i++) {
           if (!test(rng[i])) continue;
@@ -677,7 +687,7 @@ export class Evaluator {
         if (offset >= (vertical ? grid[0]?.length ?? 0 : grid.length)) return new Err('#ADR!');
         const keys = vertical ? grid.map(row => row[0]) : grid[0] ?? [];
         const exact = !this.truthy(approximate);
-        const matches = typeof key === 'string' && /[*?]/.test(key) ? criterion(key) : (v: Val) => compare(v,key,'=');
+        const matches = typeof key === 'string' && /[*?]|~~/.test(key) ? exactLookup(key) : (v: Val) => compare(v,key,'=');
         let at = -1;
         for (const [i,v] of keys.entries()) {
           if (isErr(v)) continue;
@@ -1144,7 +1154,7 @@ export class Evaluator {
         if (!horizontal && range[0]?.length !== 1) return new Err('#ARG!');
         const look = range.flat();
         if (look.length !== (horizontal ? ret[0]?.length : ret.length)) return new Err('#ARG!');
-        const exact = mode === 2 ? criterion(key) : (v: Val) => compare(v, key, '=');
+        const exact = mode === 2 ? exactLookup(key) : (v: Val) => compare(v, key, '=');
         let best = -1;
         for (let j = 0; j < look.length; j++) {
           const i = search < 0 ? look.length - 1 - j : j;
@@ -1412,13 +1422,14 @@ function criterion(c: Val): (v: Val) => boolean {
   if (typeof c === 'string') {
     const m = /^(<>|<=|>=|=|<|>)(.*)$/.exec(c);
     if (m) {
+      if ((m[1] === '=' || m[1] === '<>') && /[*?]|~~/.test(m[2])) {
+        const match = exactLookup(m[2]);
+        return v => !isErr(v) && (m[1] === '=' ? match(v) : !match(v));
+      }
       const rhs = m[2] !== '' && !Number.isNaN(Number(m[2])) ? Number(m[2]) : m[2];
       return (v) => compare(v, rhs, m[1]);
     }
-    if (/[*?]/.test(c)) {
-      const re = new RegExp('^' + c.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'i');
-      return (v) => typeof v === 'string' && re.test(v);
-    }
+    if (/[*?]|~~/.test(c)) return exactLookup(c);
   }
   return (v) => compare(v, c, '=');
 }
