@@ -15,16 +15,21 @@ function imageEditor(){
  root.id='sheet';
  const ed=editor=new Editor({element:root,extensions:createExtensions(),content:{type:'doc',content:[{type:'paragraph',content:[{type:'image',attrs:{src:'data:image/png;base64,AA==',width:100,height:50}}]}]}});
  const rect={x:0,y:0,left:0,top:0,right:100,bottom:50,width:100,height:50,toJSON:()=>({})} as DOMRect;
- vi.spyOn(root.querySelector('img')!,'getBoundingClientRect').mockReturnValue(rect);
  mountImageResize(ed,()=>400);ed.commands.setNodeSelection(1);
+ const selected=ed.view.nodeDOM(1)!;
+ const img=selected instanceof HTMLImageElement?selected:(selected as HTMLElement).querySelector('img')!;
+ expect(img).toBeInstanceOf(HTMLImageElement);
+ vi.spyOn(img,'getBoundingClientRect').mockReturnValue(rect);
  const handle=document.querySelector<HTMLElement>('.imgh[data-d="se"]')!;
  const fire=(target:EventTarget,type:string,x=100,y=50)=>target.dispatchEvent(Object.assign(new MouseEvent(type,{bubbles:true,cancelable:true,button:0,clientX:x,clientY:y}),{pointerId:1}));
  const width=()=>ed.state.doc.firstChild!.firstChild!.attrs.width;
- return {root,ed,handle,fire,width};
+ return {root,ed,handle,fire,width,img};
 }
 it('P04-093 vertical corner drag resizes the image proportionally and supports undo',()=>{
- const {ed,handle,fire,width}=imageEditor();
- fire(handle,'pointerdown');fire(document,'pointermove',100,70);fire(document,'pointerup',100,70);
+ const {ed,handle,fire,width,img}=imageEditor();
+ fire(handle,'pointerdown');fire(document,'pointermove',100,70);
+ expect(img.style.width).toBe('140px');
+ fire(document,'pointerup',100,70);
  expect(width()).toBe(140);
  ed.commands.undo();expect(width()).toBe(100);
 });

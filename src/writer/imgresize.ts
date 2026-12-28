@@ -86,7 +86,7 @@ export function mountImageResize(editor: Editor, maxW: () => number) {
       if(e.pointerId!==pointer)return;
       const commit=active()&&moved&&Math.round(w)!==Math.round(w0);
       cleanup();
-      if(commit)editor.chain().focus().updateAttributes('image', { width: Math.round(w), height: null }).run();
+      if(commit)editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, width: Math.round(w), height: null }));
       if(!editor.isDestroyed)place();
     };
     cancelDrag=cancel;
