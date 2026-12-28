@@ -34,9 +34,13 @@ export function tableShares(values: number[] | undefined, count: number): number
 
 /** Równy rozkład w obrębie istniejącej tabeli; położenie, rozmiar i treść pozostają bez zmian. */
 export function distributeTable(el: El, axis: 'rows' | 'columns') {
-  if (el.type !== 'table' || !el.cells?.length || !el.cells[0]?.length) return;
-  if (axis === 'rows') el.rowH = tableShares(undefined, el.cells.length);
-  else el.colW = tableShares(undefined, el.cells[0].length);
+  if (el.type !== 'table' || !el.cells?.length) return;
+  const rows = el.cells.length, cols = el.cells.reduce((max,row)=>Math.max(max,row.length),0);
+  if (!cols || rows > 4096 || cols > 4096 || rows * cols > 1000000) return;
+  // Preserve all existing cells in old, uneven drafts and make every column visible.
+  for (const row of el.cells) while (row.length < cols) row.push('');
+  if (axis === 'rows') el.rowH = tableShares(undefined, rows);
+  else el.colW = tableShares(undefined, cols);
 }
 
 export const MAX_NEW_TABLE_ROWS = 20, MAX_NEW_TABLE_COLS = 10;

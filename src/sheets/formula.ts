@@ -800,7 +800,7 @@ export class Evaluator {
       case 'RAND': return Math.random();
       case 'RANDBETWEEN': { const a = n(0), b = n(1); if (isErr(a)) return a; if (isErr(b)) return b; const lo = Math.ceil(a), hi = Math.floor(b); if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || lo > hi || !Number.isSafeInteger(hi - lo + 1)) return new Err('#LICZBA!'); return lo + Math.floor(Math.random() * (hi - lo + 1)); }
       // ---- statystyka
-      case 'LARGE': case 'SMALL': { const k = n(1); if (isErr(k)) return k; const x = sorted(0); if (isErr(x)) return x; if (k < 1 || k > x.length) return new Err('#LICZBA!'); return name === 'LARGE' ? x[x.length - k] : x[k - 1]; }
+      case 'LARGE': case 'SMALL': { const rank = n(1); if (isErr(rank)) return rank; const x = sorted(0); if (isErr(x)) return x; const k = Math.trunc(rank); if (k < 1 || k > x.length) return new Err('#LICZBA!'); return name === 'LARGE' ? x[x.length - k] : x[k - 1]; }
       case 'RANK': { const v = n(0); if (isErr(v)) return v; const x = sorted(1); if (isErr(x)) return x; const order = args[2] ? arg(2) : false; if (isErr(order)) return order; const asc = this.truthy(order); if (!x.includes(v)) return new Err('#N/D!'); return (asc ? x.filter((y) => y < v) : x.filter((y) => y > v)).length + 1; }
       case 'STDEV': case 'STDEVP': case 'VAR': case 'VARP': {
         const x = this.flat(args, si, true); const error = x.find(isErr); if (error) return error; const xs = x as number[];
@@ -1153,7 +1153,15 @@ export class Evaluator {
         const index = Math.trunc(k);
         return index >= 1 && index <= 254 && args[index] ? this.ev(args[index], si) : new Err('#ARG!');
       }
-      case 'ROW': case 'COLUMN': { const a = args[0] as any; if (a?.t === 'ref') return name === 'ROW' ? a.r + 1 : a.c + 1; return new Err('#ARG!'); }
+      case 'ROW': case 'COLUMN': {
+        if (args.length !== 1) return new Err('#ARG!');
+        const a = args[0];
+        if (a.t === 'badref') return new Err('#ADR!');
+        if (a.t !== 'ref' && a.t !== 'range') return new Err('#ARG!');
+        if (this.sheetIdx(a.sheet, si) < 0) return new Err('#ADR!');
+        // Scalar evaluation returns the first row/column of a reference.
+        return name === 'ROW' ? (a.t === 'ref' ? a.r : a.r1) + 1 : (a.t === 'ref' ? a.c : a.c1) + 1;
+      }
       case 'ROWS': return rng(0).length;
       case 'COLUMNS': return rng(0)[0]?.length ?? 0;
       // ---- daty
