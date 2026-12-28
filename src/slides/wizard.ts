@@ -55,8 +55,9 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
     return { title: typeof j.title === 'string' && j.title.trim() || v.topic,
       subtitle: typeof j.subtitle === 'string' ? j.subtitle : '', slides, themeId: v.themeId };
   }
-  const finish = (d: DeckSpec) => { generation.cancel(); stopVoice(); bg.remove(); apply(d); };
-  btn('cancel').addEventListener('click', () => { generation.cancel(); stopVoice(); bg.remove(); });
+  const close = () => { window.removeEventListener('paker:leave', close); generation.cancel(); stopVoice(); bg.remove(); };
+  const finish = (d: DeckSpec) => { close(); apply(d); };
+  btn('cancel').addEventListener('click', close);
   btn('draft').addEventListener('click', () => finish(draft()));
   function goAi() {
     return generation.run(viaAi, finish, message => toast(root,message));
@@ -113,4 +114,5 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
       if (alive()) finish(draft());
     }
   });
+  window.addEventListener('paker:leave', close, { once: true });
 }

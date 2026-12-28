@@ -307,6 +307,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const title = $<HTMLInputElement>('title');
 
   let deck: Deck = newDeck();
+  let wizardStarter = JSON.stringify(deck);
   let baseline = '';
   const saves = documentSaves();
   let lastFmt: 'pptx' | 'odp' = 'pptx';
@@ -1385,7 +1386,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (!r || disposed || !root.isConnected) return;
     fileOpens.invalidate();
     editing = null; notesBefore = undefined; multi.clear(); draggedSlide = null;
-    deck = newDeck(); cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0; title.value = T('Prezentacja bez nazwy'); lastFmt = 'pptx'; saves.reset(); render(); baseline = state(); draftSave();
+    deck = newDeck(); wizardStarter = JSON.stringify(deck); cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0; title.value = T('Prezentacja bez nazwy'); lastFmt = 'pptx'; saves.reset(); render(); baseline = state(); draftSave();
   });
   title.addEventListener('input', () => { drafts.schedule(); });
 
@@ -1411,7 +1412,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   function buildFromSpec(d: DeckSpec) {
     act(() => {
       masterMode = false;
-      const only = deck.slides.length === 1 && deck.slides[0].els.every((e) => !e.paras || ['', 'Tytuł', 'Kliknij', 'Tytuł prezentacji', 'Podtytuł', tl('Tytuł prezentacji'), tl('Podtytuł')].includes((e.paras ?? []).map((p) => p.runs.map((r) => r.t).join('')).join('').trim()));
+      // Only a genuinely untouched starter may be replaced. Text placeholders
+      // alone do not prove that the slide has no objects, notes or formatting.
+      const only = JSON.stringify(deck) === wizardStarter;
       const ts = titleSlide();
       ts.els[0].paras = [{ runs: [{ t: d.title, size: 54, b: true }], align: 'center' }];
       ts.els[1].paras = [{ runs: [{ t: d.subtitle || ' ', size: 28, color: '#666666' }], align: 'center' }];
@@ -1422,14 +1425,29 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         if (x.notes) sl.notes = x.notes;
         return sl;
       })];
-      if (only) { deck.slides.splice(0, 1, ...list); cur = 0; } else { deck.slides.splice(cur + 1, 0, ...list); cur += 1; }
+      if (only) { deck.slides.splice(0, 1, ...list); cur = 0; }
+      else {
+        const section = deck.slides[cur].section;
+        if (section) for (const ns of list) ns.section = { ...section };
+        deck.slides.splice(cur + 1, 0, ...list); cur += 1;
+      }
       sel = null;
       const th = THEMES.find((t) => t.id === d.themeId); if (th) applyTheme(deck, th);
       for (const ns of list) fitSlideTemplate(ns, deck.w, deck.h);
     });
     toast(root, 'Prezentacja gotowa. Popraw teksty ręcznie lub poproś asystenta o zmiany.');
   }
-  const wizBtn = root.querySelector('#slwiz'); wizBtn?.addEventListener('click', () => openSlideWizard(root, THEMES.map((t) => ({ id: t.id, name: t.name })), buildFromSpec));
+  function startWizard() {
+    const owner = deck, target = deck.slides[cur];
+    openSlideWizard(root, THEMES.map((t) => ({ id: t.id, name: t.name })), spec => {
+      if (disposed || !root.isConnected || deck !== owner || deck.slides[cur] !== target) {
+        toast(root, 'Prezentacja lub aktywny slajd uległy zmianie. Uruchom kreator ponownie.');
+        return;
+      }
+      buildFromSpec(spec);
+    });
+  }
+  const wizBtn = root.querySelector('#slwiz'); wizBtn?.addEventListener('click', startWizard);
   const setTitle = (txt: string) => act(() => { const e = slide().els.find((x) => x.paras); if (e) e.paras = [{ ...(e.paras?.[0] ?? { runs: [] }), runs: [{ ...(e.paras?.[0]?.runs[0] ?? { t: '' }), t: txt }] }]; });
   const addBullet = (txt: string) => act(() => { const e = slide().els.filter((x) => x.paras)[1] ?? slide().els.find((x) => x.paras); if (!e) return; const ps = (e.paras ?? []).filter((p) => p.runs.map((r) => r.t).join('').trim()); e.paras = [...ps, { runs: [{ t: txt, size: 26 }], bullet: true }]; });
   const slVoice = createVoice({
@@ -1463,7 +1481,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (/^(pokaz|uruchom pokaz|rozpocznij pokaz|odtworz)$/.test(n)) { play(0); return true; }
       if (/^(cofnij|anuluj)$/.test(n)) { $('undo').click(); return true; }
       if (/^(ponow|przywroc)$/.test(n)) { $('redo').click(); return true; }
-      if (/^(kreator|kreator prezentacji|stworz prezentacje)$/.test(n)) { openSlideWizard(root, THEMES.map((t) => ({ id: t.id, name: t.name })), buildFromSpec); return true; }
+      if (/^(kreator|kreator prezentacji|stworz prezentacje)$/.test(n)) { startWizard(); return true; }
       if ((m = /^motyw (.+)$/.exec(n))) { const th = THEMES.find((t) => norm2(t.name).includes(m![1]) || m![1].includes(norm2(t.name))); if (th) { act(() => applyTheme(deck, th)); return true; } }
       if ((m = /^tytul (.+)$/.exec(n))) { setTitle(said.replace(/^\S+\s+/, '')); return true; }
       if ((m = /^(?:punkt|dodaj punkt|wypunktowanie) (.+)$/.exec(n))) { addBullet(said.replace(/^(?:dodaj\s+)?\S+\s+/i, '').replace(/^punkt\s+/i, '')); return true; }

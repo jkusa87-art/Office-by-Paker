@@ -87,7 +87,7 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
   };
   const prefill = () => { const p = PRESETS.find((x) => x.id === g<HTMLSelectElement>('t-pre').value)!; if (p.cols) g<HTMLTextAreaElement>('t-cols').value = presetCols(p.cols); };
   g('t-pre').addEventListener('change', prefill); prefill();
-  const close = () => { generation.cancel(); bg.remove(); };
+  const close = () => { window.removeEventListener('paker:leave', close); generation.cancel(); stopVoice(); bg.remove(); };
   bg.addEventListener('submit', (e) => e.preventDefault());
 
   const colsFromText = (t: string): ColSpec[] => t.split(/[,;\n]/).map((x) => x.trim()).filter(Boolean).map((name) => ({ name, kind: guessKind(polishName(name)) }));
@@ -140,9 +140,9 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
     return spec;
   }
   function go() {
-    return generation.run(build, spec => { stopVoice(); close(); apply(spec); }, message => toast(root,message));
+    return generation.run(build, spec => { close(); apply(spec); }, message => toast(root,message));
   }
-  btn('cancel').addEventListener('click', () => { stopVoice(); close(); });
+  btn('cancel').addEventListener('click', close);
   btn('next').addEventListener('click', () => { step = Math.min(N, step + 1); show(); });
   btn('back').addEventListener('click', () => { step = Math.max(1, step - 1); show(); });
   btn('go').addEventListener('click', () => void go());
@@ -202,5 +202,6 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
     await speak('Tworzę tabelę.');
     if (alive()) await go();
   });
+  window.addEventListener('paker:leave', close, { once: true });
   show();
 }
