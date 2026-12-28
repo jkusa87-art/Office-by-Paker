@@ -812,6 +812,49 @@ export class Evaluator {
       }
       case 'EVEN': case 'ODD': { const x = n(0); if (isErr(x)) return x; const a = Math.ceil(Math.abs(x)); const r = name === 'EVEN' ? (a % 2 ? a + 1 : a) : (a % 2 ? a : a + 1); return Math.sign(x) * r || (name === 'EVEN' ? 0 : 1); }
       case 'FACT': { const x = n(0); if (isErr(x)) return x; if (x < 0 || x > 170) return new Err('#LICZBA!'); let r = 1; for (let i = 2; i <= Math.floor(x); i++) r *= i; return r; }
+      case 'PERMUT': case 'PERMUTATIONA': {
+        if (args.length !== 2) return new Err('#ARG!');
+        const a = n(0), b = n(1);
+        if (isErr(a)) return a;
+        if (isErr(b)) return b;
+        const total = Math.trunc(a), chosen = Math.trunc(b);
+        if (a < 0 || b < 0 || !Number.isSafeInteger(total) || !Number.isSafeInteger(chosen)) return new Err('#LICZBA!');
+        if (name === 'PERMUTATIONA') {
+          if (total === 0 && chosen > 0) return new Err('#LICZBA!');
+          return NUM(total ** chosen);
+        }
+        if (total <= 0 || chosen > total) return new Err('#LICZBA!');
+        let result = 1;
+        for (let i=0;i<chosen;i++) {
+          result *= total-i;
+          if (!Number.isFinite(result)) return new Err('#LICZBA!');
+        }
+        return result;
+      }
+      case 'MULTINOMIAL': {
+        if (!args.length) return new Err('#ARG!');
+        const values: (number|Err)[] = [];
+        for (const a of args) {
+          const v=this.ev(a,si);
+          if(Array.isArray(v)){
+            for(const cell of v.flat())if(typeof cell==='number'||isErr(cell))values.push(cell);
+          }else values.push(this.num(v));
+        }
+        const error = values.find(isErr); if (error) return error;
+        if (!values.length) return new Err('#ARG!');
+        let sum = 0, result = 1;
+        for (const raw of values as number[]) {
+          const value = Math.trunc(raw);
+          if (raw < 0 || !Number.isSafeInteger(value) || !Number.isSafeInteger(sum+value)) return new Err('#LICZBA!');
+          const k=Math.min(sum,value), total=sum+value;
+          for(let i=1;i<=k;i++){
+            result *= (total-k+i)/i;
+            if(!Number.isFinite(result))return new Err('#LICZBA!');
+          }
+          sum=total;
+        }
+        return Math.round(result);
+      }
       case 'COMBIN': {
         if (args.length !== 2) return new Err('#ARG!');
         const a = n(0), b = n(1);

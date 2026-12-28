@@ -417,8 +417,13 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         return;
       }
       if (ln === 'line' || ln === 'connector') {
-        const x1 = toPt(A(node, NS.svg, 'x1')), y1 = toPt(A(node, NS.svg, 'y1')), x2 = toPt(A(node, NS.svg, 'x2')), y2 = toPt(A(node, NS.svg, 'y2'));
+        const raw = ['x1','y1','x2','y2'].map(key=>A(node,NS.svg,key));
+        const [x1,y1,x2,y2] = raw.map(v=>v?.trim()==='0'?0:toPt(v));
+        if (raw.some((v,i)=>v!==null && [x1,y1,x2,y2][i]===null))
+          throw new Error('Niepoprawna geometria linii ODP.');
         if (x1 === null || y1 === null || x2 === null || y2 === null) return;
+        if (![dx+Math.min(x1,x2),dy+Math.min(y1,y2),Math.abs(x2-x1),Math.abs(y2-y1)].every(Number.isFinite))
+          throw new Error('Niepoprawna geometria linii ODP.');
         const lst = merged(A(node, NS.draw, 'style-name'), 'graphic');
         const reverse = !!lst.startArrow && !lst.arrow;
         els.push({ id: newId(), type: lst.arrow || reverse ? 'arrow' : 'line', alt: description, x: dx + Math.min(x1, x2), y: dy + Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), line: lst.stroke ?? '#333333', lineW: lst.strokeW ?? 1, fh: (x2 < x1) !== reverse || undefined, fv: (y2 < y1) !== reverse || undefined });
