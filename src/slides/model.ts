@@ -66,7 +66,8 @@ export function tableForSlide(rows: number, cols: number, sw: number, sh: number
 /** Dodaje/usuwa wiersz lub kolumnę tabeli (na pozycji `at`, domyślnie na końcu). */
 export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol', at?: number) {
   const c = el.cells; if (!c) return;
-  const rows = c.length, cols = c[0]?.length ?? 0;
+  // Old drafts may have uneven row lengths: use the longest row, not just the first.
+  const rows = c.length, cols = c.reduce((max,row)=>Math.max(max,row.length),0);
   if (!rows || !cols) return;
   const rowOp = op === 'addRow' || op === 'delRow';
   const adding = op === 'addRow' || op === 'addCol';
@@ -78,6 +79,10 @@ export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol',
   if (adding) {
     const nextRows = rows + (rowOp ? 1 : 0), nextCols = cols + (rowOp ? 0 : 1);
     if (nextRows > 4096 || nextCols > 4096 || nextRows * nextCols > 1000000) return false;
+  }
+  if (c.some(row=>row.length!==cols)) {
+    if (rows>4096 || cols>4096 || rows*cols>1000000) return false;
+    for (const row of c) while(row.length<cols) row.push('');
   }
   if (rowOp) {
     const heights = tableShares(el.rowH, rows).map(v => el.h * v);

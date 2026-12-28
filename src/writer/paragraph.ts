@@ -1,5 +1,5 @@
 import { Extension, type Editor } from '@tiptap/core';
-import { FLOW, PARA_DATA, PARA_KEYS, ParaFmt, ParaKind, paraCss, paraDefaults } from '../io/para';
+import { FLOW, PARA_DATA, PARA_KEYS, ParaFmt, ParaKind, paraCss, paraDefaults, parseLine } from '../io/para';
 
 const INDENT_STEP = 1.25; // cm
 
@@ -10,7 +10,10 @@ export const ParaFormat = Extension.create({
     for (const [key, attr] of Object.entries(FLOW)) {
       attributes[key] = {
         default: null, keepOnSplit: false,
-        parseHTML: (el: HTMLElement) => el.hasAttribute(attr) ? el.getAttribute(attr) === '1' : null,
+        parseHTML: (el: HTMLElement) => {
+          const v = el.getAttribute(attr);
+          return v === '1' ? true : v === '0' ? false : null;
+        },
         renderHTML: (a: Record<string, unknown>) => a[key] == null ? {} : { [attr]: a[key] ? '1' : '0' },
       };
     }
@@ -20,7 +23,7 @@ export const ParaFormat = Extension.create({
         parseHTML: (el: HTMLElement) => {
           const v = el.getAttribute(PARA_DATA[k]);
           if (v == null || v.trim() === '') return null;
-          if (k === 'lineHeight') return v;
+          if (k === 'lineHeight') return parseLine(v) ? v.trim() : null;
           const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
           return decimal.test(v.trim()) && Number.isFinite(Number(v)) ? Number(v) : null;
         },
