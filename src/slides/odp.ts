@@ -506,10 +506,12 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
             return parent === tbl;
           });
           const rowsT = expand(owned('table-row'), 'rows', 4096);
+          if (!rowsT.length) throw new Error('Uszkodzona tabela ODP: brak wierszy.');
           const maxColumns = Math.min(4096, Math.floor(1000000 / Math.max(1, rowsT.length)));
           const cells: string[][] = rowsT.map((row) => expand(kids(row).filter(c => c.namespaceURI === NS.table && (c.localName === 'table-cell' || c.localName === 'covered-table-cell')), 'columns', maxColumns).map((cell) => cell.localName === 'covered-table-cell' ? '' : parasOf(cell, base, false).map((p) => p.runs.map((r) => r.t).join('')).join('\n')));
           const columns = expand(owned('table-column'), 'columns', maxColumns);
-          const nc = Math.max(1, columns.length, ...cells.map((r) => r.length));
+          const nc = Math.max(columns.length, ...cells.map((r) => r.length));
+          if (!nc) throw new Error('Uszkodzona tabela ODP: brak kolumn.');
           cells.forEach((r) => { while (r.length < nc) r.push(''); });
           const first = rowsT[0] ? kids(rowsT[0]).find((c) => c.namespaceURI === NS.table && c.localName === 'table-cell') : undefined;
           const headerFlag = A(tbl, NS.table, 'use-first-row-styles');

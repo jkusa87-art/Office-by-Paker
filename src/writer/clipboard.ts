@@ -88,7 +88,16 @@ export function calcHtml(html: string): string {
       cell.appendChild(p);
     }
     for (const child of Array.from(cell.children)) {
-      if (child instanceof HTMLElement && /^(P|H[1-6])$/.test(child.tagName) && !child.style.textAlign) child.style.textAlign = align;
+      if (!(child instanceof HTMLElement)) continue;
+      // A simple DIV in HTML clipboard cells is a paragraph, not a nested layout.
+      // Preserve the explicit alignment and other inline attributes when converting.
+      if (child.tagName === 'DIV' && !child.querySelector('p,div,table,ul,ol,h1,h2,h3,h4,h5,h6,blockquote,pre,section,article,hr')) {
+        const p = document.createElement('p');
+        for (const attr of Array.from(child.attributes)) p.setAttribute(attr.name,attr.value);
+        if (!p.style.textAlign) p.style.textAlign = align;
+        while (child.firstChild) p.appendChild(child.firstChild);
+        child.replaceWith(p);
+      } else if (/^(P|H[1-6])$/.test(child.tagName) && !child.style.textAlign) child.style.textAlign = align;
     }
   }
   return template.innerHTML;

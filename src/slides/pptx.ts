@@ -683,15 +683,18 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const rid = kid(kid(node, 'blipFill'), 'blip')?.getAttributeNS(R, 'embed');
           const t = rid ? rels.get(rid)?.target : null;
           const id = t ? await addMedia(t) : null;
-          if (id) els.push({ id: newId(), type: 'image', ...pos, img: id, alt });
+          if (!id) throw new Error('Nie można odczytać obrazu PPTX: brak obsługiwanego osadzonego pliku.');
+          els.push({ id: newId(), type: 'image', ...pos, img: id, alt });
           continue;
         }
         if (name === 'graphicFrame') { // tabela -> siatka prostokątów
           const tbl = node.getElementsByTagNameNS(A, 'tbl')[0];
           if (!tbl) {
-            const crid = node.getElementsByTagNameNS(C, 'chart')[0]?.getAttributeNS(R, 'id');
+            const chart = node.getElementsByTagNameNS(C, 'chart')[0];
+            const crid = chart?.getAttributeNS(R, 'id');
             const ct = crid ? rels.get(crid)?.target : null;
             const cx = ct ? await read(ct) : null;
+            if (chart && !cx) throw new Error('Uszkodzony wykres PPTX: brak osadzonego pliku wykresu.');
             const ch = cx ? parseChartXml(parse(cx)) : null;
             if (ch) { els.push({ id: newId(), type: 'chart', ...pos, ch, alt }); continue; }
           }
@@ -742,11 +745,11 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
             cells.push(row);
           });
           if (hiddenBorder && !lineC && borderWidth === undefined) borderWidth = 0;
-          if (!cells.length) continue;
+          if (!cells.length) throw new Error('Uszkodzona tabela PPTX: brak wierszy.');
           const flag = kid(tbl,'tblPr')?.getAttribute('firstRow');
           const hdr = flag == null ? styledHeader && contrastingBody : /^(1|true)$/.test(flag);
           const count = cells.reduce((n,row)=>Math.max(n,row.length),cols.length);
-          if (!count) continue;
+          if (!count) throw new Error('Uszkodzona tabela PPTX: brak kolumn.');
           for (const row of cells) while (row.length < count) row.push('');
           while (cols.length < count) cols.push(0);
           const complete = (values:number[], extent:number) => {
