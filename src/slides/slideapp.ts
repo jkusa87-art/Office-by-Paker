@@ -658,11 +658,20 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   tool('sl-up', () => { if (cur > 0) act(() => { deck.slides[cur].section = deck.slides[cur - 1].section; [deck.slides[cur - 1], deck.slides[cur]] = [deck.slides[cur], deck.slides[cur - 1]]; cur--; }); });
   tool('sl-down', () => { if (cur < deck.slides.length - 1) act(() => { deck.slides[cur].section = deck.slides[cur + 1].section; [deck.slides[cur + 1], deck.slides[cur]] = [deck.slides[cur], deck.slides[cur + 1]]; cur++; }); });
 
+  // New objects must be reachable on portrait/custom-sized slides. Existing
+  // objects and deliberate positioning edits are left untouched.
+  function fitNewObject(e:El):El {
+    const k=Math.min(1,e.w>0?deck.w/e.w:1,e.h>0?deck.h/e.h:1);
+    const w=e.w*k,h=e.h*k;
+    return {...e,w,h,
+      x:e.x<0||e.x+w>deck.w?(deck.w-w)/2:e.x,
+      y:e.y<0||e.y+h>deck.h?(deck.h-h)/2:e.y};
+  }
   function addEl(type: ElType, extra: Partial<El> = {}, media?: string): El {
     const base: El = type === 'text'
       ? { id: newId(), type, x: 300, y: 220, w: 360, h: 80, paras: [{ runs: [{ t: 'Nowy tekst', size: 28 }] }] }
       : { id: newId(), type, x: 340, y: 195, w: 280, h: 150, fill: ACCENT, anchor: 'middle', paras: [{ runs: [{ t: '', size: 24, color: '#ffffff' }], align: 'center' }] };
-    const e = { ...base, ...extra };
+    const e = fitNewObject({ ...base, ...extra });
     act(() => {
       if (media && e.img) deck.media[e.img] = media;
       slide().els.push(e);
@@ -686,7 +695,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     try { data = parseChartData(r[2]); }
     catch (error) { toast(root, 'Niepoprawne dane wykresu: ' + (error as Error).message); return; }
     const ch = { type: CH_TYPES.find((t) => t[0] === r[0])![1], title: r[1], ...data };
-    const target: El = el ?? { id: newId(), type: 'chart', x: Math.round((deck.w - 640) / 2), y: 120, w: 640, h: 360, ch };
+    const target: El = el ?? fitNewObject({ id: newId(), type: 'chart', x: Math.round((deck.w - 640) / 2), y: 120, w: 640, h: 360, ch });
     const png = await rasterizeChart({ ...target, ch });
     if (!current()) return;
     act(() => {
@@ -935,6 +944,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const onKey = (e: KeyboardEvent) => {
     if (!root.isConnected) { document.removeEventListener('keydown', onKey); return; }
     if (show || e.defaultPrevented || e.isComposing) return;
+    // Modal/wizard buttons are not text fields but must not trigger the
+    // background editor's delete/duplicate/navigation shortcuts.
+    if (e.target instanceof Element && e.target.closest('.modal-bg, .wiz, .ai-panel')) return;
     const tag = (e.target as HTMLElement).tagName;
     const inField = tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
     const mod = e.ctrlKey || e.metaKey;
