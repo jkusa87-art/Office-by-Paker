@@ -1274,6 +1274,32 @@ export class Evaluator {
         if (isErr(skip)) return skip;
         return this.joinText(args.slice(2),si,this.str(separator),this.truthy(skip));
       }
+      case 'DEC2BIN': case 'DEC2OCT': case 'DEC2HEX': {
+        if(args.length<1||args.length>2)return new Err('#ARG!');
+        const raw=n(0);if(isErr(raw))return raw;
+        const radix=name==='DEC2BIN'?2:name==='DEC2OCT'?8:16;
+        const modulus=radix**10, limit=modulus/2;
+        if(raw < -limit || raw >= limit)return new Err('#LICZBA!');
+        const value=Math.trunc(raw);
+        const places=args[1]?n(1):undefined;
+        if(isErr(places))return places;
+        const width=places===undefined?undefined:Math.trunc(places);
+        if(width!==undefined&&(width<1||width>10))return new Err('#LICZBA!');
+        if(value<0)return (modulus+value).toString(radix).toUpperCase().padStart(10,'0');
+        const text=value.toString(radix).toUpperCase();
+        if(width!==undefined&&width<text.length)return new Err('#LICZBA!');
+        return text.padStart(width??text.length,'0');
+      }
+      case 'BIN2DEC': case 'OCT2DEC': case 'HEX2DEC': {
+        if(args.length!==1)return new Err('#ARG!');
+        const value=arg(0);if(isErr(value))return value;
+        const radix=name==='BIN2DEC'?2:name==='OCT2DEC'?8:16;
+        const text=this.str(value);
+        const pattern=radix===2?/^[01]{1,10}$/:radix===8?/^[0-7]{1,10}$/:/^[0-9a-f]{1,10}$/i;
+        if(!pattern.test(text))return new Err('#LICZBA!');
+        const unsigned=parseInt(text,radix), modulus=radix**10;
+        return text.length===10&&unsigned>=modulus/2?unsigned-modulus:unsigned;
+      }
       case 'BASE': case 'DECIMAL': {
         if (args.length < 2) return new Err('#ARG!');
         const r = n(1); if (isErr(r)) return r;
