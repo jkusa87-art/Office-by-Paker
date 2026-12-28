@@ -94,7 +94,8 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         const gs = reg(gStyles, 'gr', 'img', (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="none"/></style:style>`);
         return `<draw:frame draw:style-name="${gs}" ${pos}><draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/><svg:title>${esc(el.alt ?? '')}</svg:title></draw:frame>`;
       }
-      if (el.type === 'table' && el.cells?.length) {
+      if (el.type === 'table') {
+        if (!el.cells?.length) throw new RangeError('Niepoprawny rozmiar tabeli prezentacji: brak wierszy.');
         const rows = el.cells.length, cols = el.cells.reduce((max,row)=>Math.max(max,row.length),0);
         if (!cols || rows > 4096 || cols > 4096 || rows * cols > 1000000) throw new RangeError('Niepoprawny rozmiar tabeli prezentacji.');
         const cw = tableShares(el.colW, cols), rh = tableShares(el.rowH, rows);
@@ -484,6 +485,9 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
             els.push({ id: newId(), type: 'text', ...pos, paras, alt: description, fill: gst.fillOn ? gst.fill : undefined, line: gst.strokeOn ? gst.stroke ?? '#000000' : undefined, lineW: gst.strokeW, anchor: anchor ?? (A(node, NS.presentation, 'class') === 'title' ? 'middle' : 'top') });
           }
         } else if (tbl) {
+          // A slide table only stores plain cell text, not nested table structures.
+          if (tbl.getElementsByTagNameNS(NS.table,'table').length)
+            throw new Error('Nieobsługiwana zagnieżdżona tabela ODP.');
           const expand = (nodes: Element[], axis: 'rows' | 'columns', limit: number) => {
             const out: Element[] = [];
             for (const node of nodes) {

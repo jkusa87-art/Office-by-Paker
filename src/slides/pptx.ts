@@ -183,7 +183,8 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
           `<p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrm}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
         return;
       }
-      if (el.type === 'table' && el.cells?.length) {
+      if (el.type === 'table') {
+        if (!el.cells?.length) throw new RangeError('Niepoprawny rozmiar tabeli prezentacji: brak wierszy.');
         const rows = el.cells.length, cols = el.cells.reduce((max,row)=>Math.max(max,row.length),0);
         if (!cols || rows > 4096 || cols > 4096 || rows * cols > 1000000) throw new RangeError('Niepoprawny rozmiar tabeli prezentacji.');
         const cw = tableShares(el.colW, cols), rh = tableShares(el.rowH, rows);
@@ -192,7 +193,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
         const grid = cw.map((f) => `<a:gridCol w="${emu(el.w * f)}"/>`).join('');
         const trs = el.cells.map((row, ri) => {
           const head = !!el.hdr && ri === 0;
-          return `<a:tr h="${emu(el.h * rh[ri])}">` + Array.from({length:cols},(_,i)=>row[i] ?? '').map((t) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${t.split('\n').map((ln) => `<a:p><a:r><a:rPr lang="pl-PL" sz="${fs}"${head ? ' b="1"' : ''}>${fillXml(head ? '#ffffff' : '#222222')}</a:rPr><a:t>${esc(ln)}</a:t></a:r></a:p>`).join('')}</a:txBody><a:tcPr anchor="ctr">${bd('lnL')}${bd('lnR')}${bd('lnT')}${bd('lnB')}${fillXml(head ? el.fill ?? '#2b6cb0' : '#ffffff')}</a:tcPr></a:tc>`).join('') + '</a:tr>';
+          return `<a:tr h="${emu(el.h * rh[ri])}">` + Array.from({length:cols},(_,i)=>row[i] ?? '').map((t) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${t.split(/\r\n?|\n/).map((ln) => `<a:p><a:r><a:rPr lang="pl-PL" sz="${fs}"${head ? ' b="1"' : ''}>${fillXml(head ? '#ffffff' : '#222222')}</a:rPr><a:t>${esc(ln)}</a:t></a:r></a:p>`).join('')}</a:txBody><a:tcPr anchor="ctr">${bd('lnL')}${bd('lnR')}${bd('lnT')}${bd('lnB')}${fillXml(head ? el.fill ?? '#2b6cb0' : '#ffffff')}</a:tcPr></a:tc>`).join('') + '</a:tr>';
         }).join('');
         shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="Tabela ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>` +
           `<p:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></p:xfrm>` +

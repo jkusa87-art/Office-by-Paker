@@ -138,10 +138,19 @@ export function imageSize(b: Uint8Array): { w: number; h: number } | null {
   return null;
 }
 
-/** Normalizuje kolor CSS (#abc, #aabbcc, rgb(...)) do 'RRGGBB' bez '#'; null gdy nieznany. */
+/** The sixteen basic HTML/CSS color keywords also occur in pasted Office tables. */
+const BASIC_CSS_COLORS: Record<string,string> = {
+  black:'000000',silver:'C0C0C0',gray:'808080',white:'FFFFFF',
+  maroon:'800000',red:'FF0000',purple:'800080',fuchsia:'FF00FF',
+  green:'008000',lime:'00FF00',olive:'808000',yellow:'FFFF00',
+  navy:'000080',blue:'0000FF',teal:'008080',aqua:'00FFFF',
+};
+/** Normalizuje podstawowe nazwy kolorów oraz #abc, #aabbcc, rgb(...) do 'RRGGBB'; null gdy nieznany. */
 export function colorToHex(c: string | undefined | null): string | null {
   if (!c) return null;
   c = c.trim();
+  const named = c.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(BASIC_CSS_COLORS,named)) return BASIC_CSS_COLORS[named];
   let m = /^#([0-9a-f]{6})$/i.exec(c);
   if (m) return m[1].toUpperCase();
   m = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(c);
