@@ -138,7 +138,8 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
       account(1);
       content.push({ type: 'pageBreak' });
     }
-    content.push(...(doc.content ?? []).flatMap((n) => fill(n, row, i === 0)));
+    // Avoid exceeding the JS call argument limit for a legal, large document.
+    for(const n of doc.content ?? [])for(const part of fill(n,row,i===0))content.push(part);
   });
   return { type: 'doc', content };
 }

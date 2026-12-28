@@ -414,20 +414,25 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       insertRef(editor, target);
     });
   };
-  const pickTitlePage = () => sheet(root, 'Strona tytułowa', `<div class="tpls">${TITLE_PAGES.map((t) => `<button type="button" data-v="${t.id}"><b>${t.name}</b><span>${t.desc}</span></button>`).join('')}</div>`, (id) => {
+  const pickTitlePage = () => {
+    const current=pasteTarget(), originalPage=page;
+    const active=()=>current()&&page===originalPage&&editor.isEditable;
+    return sheet(root, 'Strona tytułowa', `<div class="tpls">${TITLE_PAGES.map((t) => `<button type="button" data-v="${t.id}"><b>${t.name}</b><span>${t.desc}</span></button>`).join('')}</div>`, (id) => {
+    if(!active())return;
     let author = ''; try { author = localStorage.getItem('obp.author') ?? ''; } catch { /* brak */ }
     void dialog(root, 'Strona tytułowa', [
       { label: 'Tytuł', value: title.value === T('Dokument bez nazwy') ? '' : title.value }, { label: 'Podtytuł', value: '' }, { label: 'Autor', value: author },
       { label: 'Firma / uczelnia', value: '' }, { label: 'Miejsce i data', value: new Date().toLocaleDateString('pl-PL') },
     ]).then((r) => {
-      if (!r) return;
+      if (!r || !active()) return;
       const [t, subtitle, au, org, date] = r.map((x) => (x ?? '').trim());
-      insertTitlePage(editor, id, { title: t || 'Tytuł dokumentu', subtitle, author: au, org, date });
+      if(!insertTitlePage(editor, id, { title: t || 'Tytuł dokumentu', subtitle, author: au, org, date }))return;
       // pierwsza strona bez nagłówka, stopki i numeru
       if ((page.header || page.footer || page.num !== 'none') && !page.diffFirst) { page = { ...page, diffFirst: true, headerFirst: '', footerFirst: '' }; applyPage(); }
       dirty = true; persistDraft();
     });
   });
+  };
   on('titlepage', () => pickTitlePage());
 
   let merge: MergeData = { fields: [], rows: [] };
