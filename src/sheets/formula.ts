@@ -642,7 +642,7 @@ export class Evaluator {
         const x = n(0), y = n(1);
         if (isErr(x)) return x;
         if (isErr(y)) return y;
-        return y === 0 ? new Err('#DZIEL/0!') : NUM(Math.trunc(x / y) || 0);
+        return y === 0 ? new Err('#DZIEL/0!') : finiteResult(Math.trunc(x / y) || 0);
       }
       case 'MOD': {
         const x = n(0), y = n(1);
@@ -651,7 +651,7 @@ export class Evaluator {
         if (y === 0) return new Err('#DZIEL/0!');
         // IEEE remainder avoids overflowing the intermediate quotient or product.
         const rem = x % y;
-        return NUM(rem === 0 ? 0 : (rem < 0) !== (y < 0) ? rem + y : rem);
+        return finiteResult(rem === 0 ? 0 : (rem < 0) !== (y < 0) ? rem + y : rem);
       }
       case 'PI': return Math.PI;
       case 'TODAY': { const d = new Date(); return Math.floor((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000) + 25569); }
