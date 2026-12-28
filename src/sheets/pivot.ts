@@ -5,6 +5,17 @@ export const PIVOT_LABEL: Record<PivotFn, string> = { sum: 'Suma', count: 'Liczb
 export interface PivotSpec { rowField: number; colField: number | null; valField: number; fn: PivotFn }
 
 const label = (v: unknown) => (v === null || v === undefined || v === '' ? '(puste)' : String(v));
+// A literal value equal to the empty-category caption must remain a separate group.
+const groupKey = (v: unknown) => v === null || v === undefined || v === '' ? '' : ':' + String(v);
+const groupLabel = (k: string, keys: ReadonlyMap<string, Group>): string => {
+  if (!k) return '(puste)';
+  const text = k.slice(1);
+  // Preserve ordinary labels, including strings that happen to contain quotes.
+  if (!keys.has('') || text !== '(puste)') return text;
+  let display = '"' + text + '"';
+  while (keys.has(':' + display)) display = '"' + display + '"';
+  return display;
+};
 interface Group { n: number; value: number; sum?: number }
 function add(group: Group, x: number, fn: PivotFn) {
   if (fn === 'avg') {
@@ -47,7 +58,7 @@ export function buildPivot(rows: unknown[][], spec: PivotSpec): (string | number
   };
   for (let i=1; i<rows.length; i++) {
     const r = rows[i];
-    const a = label(r[spec.rowField]); const b = spec.colField === null ? '' : label(r[spec.colField]);
+    const a = groupKey(r[spec.rowField]); const b = spec.colField === null ? '' : groupKey(r[spec.colField]);
     const row = group(rowAll,a);
     const col = spec.colField === null ? null : group(colAll,b);
     if (rowAll.size + 2 > MAX_ROWS || (col && (colAll.size + 2 > MAX_COLS || (rowAll.size + 2) * (colAll.size + 2) > 1000000)))
@@ -65,16 +76,16 @@ export function buildPivot(rows: unknown[][], spec: PivotSpec): (string | number
   }
   const rk = Array.from(rowAll.keys()), ck = Array.from(colAll.keys());
   const cmp = new Intl.Collator('pl', { numeric:true }).compare;
-  rk.sort(cmp); ck.sort(cmp);
+  rk.sort((a,b)=>cmp(groupLabel(a,rowAll),groupLabel(b,rowAll))); ck.sort((a,b)=>cmp(groupLabel(a,colAll),groupLabel(b,colAll)));
   const title = `${PIVOT_LABEL[spec.fn]}: ${label(head[spec.valField])}`;
   const out: (string | number | null)[][] = [];
   if (spec.colField === null) {
     out.push([label(head[spec.rowField]), title]);
-    for (const a of rk) out.push([a, result(rowAll.get(a))]);
+    for (const a of rk) out.push([groupLabel(a,rowAll), result(rowAll.get(a))]);
     out.push(['Razem', result(all)]);
   } else {
-    out.push([`${title} (${label(head[spec.rowField])} \\ ${label(head[spec.colField])})`, ...ck, 'Razem']);
-    for (const a of rk) out.push([a, ...ck.map((b) => result(cell.get(a)?.get(b))), result(rowAll.get(a))]);
+    out.push([`${title} (${label(head[spec.rowField])} \\ ${label(head[spec.colField])})`, ...ck.map(b=>groupLabel(b,colAll)), 'Razem']);
+    for (const a of rk) out.push([groupLabel(a,rowAll), ...ck.map((b) => result(cell.get(a)?.get(b))), result(rowAll.get(a))]);
     out.push(['Razem', ...ck.map((b) => result(colAll.get(b))), result(all)]);
   }
   return out;

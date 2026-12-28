@@ -22,8 +22,8 @@ export function readChartData(get: (r: number, c: number) => unknown, d: Pick<Ch
   if (catCol) c1++;
   // pierwszy wiersz jako nagłówki, jeśli w kolumnach danych jest tekst
   let headerRow = false;
-  for (let c = c1; c <= c2; c++) { const v = get(r1, c); if (v !== null && v !== undefined && v !== '' && !isNum(v)) headerRow = true; }
-  const firstData = headerRow && rowsN > 1 ? r1 + 1 : r1;
+  if (rowsN > 1) for (let c = c1; c <= c2; c++) { const v = get(r1, c); if (v !== null && v !== undefined && v !== '' && !isNum(v)) headerRow = true; }
+  const firstData = headerRow ? r1 + 1 : r1;
   const cats: string[] = [];
   for (let r = firstData; r <= r2; r++) cats.push(catCol ? txt(get(r, d.c1)) : String(r - firstData + 1));
   const series: ChartData['series'] = [];
