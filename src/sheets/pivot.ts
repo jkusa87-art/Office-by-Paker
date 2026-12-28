@@ -13,6 +13,7 @@ const groupLabels = (keys: ReadonlyMap<string,Group>): Map<string,string> => {
   const base=(k:string)=>k?k.slice(2):'(puste)';
   const counts=new Map<string,number>(),used=new Set<string>();
   for(const k of keys.keys()){const t=base(k);counts.set(t,(counts.get(t)??0)+1);used.add(t);}
+  used.add('Razem'); // reserved for the grand total, not a source category
   const out=new Map<string,string>();
   for(const k of keys.keys()){
     const t=base(k);let display=t;
@@ -22,6 +23,11 @@ const groupLabels = (keys: ReadonlyMap<string,Group>): Map<string,string> => {
       else if(k.startsWith('b:'))display=t+' [logiczna]';
       else if(k.startsWith('e:'))display=t+' [błąd]';
       if(display!==t){while(used.has(display))display='"'+display+'"';used.add(display);}
+    }
+    if(display==='Razem'){
+      display='"Razem"';
+      while(used.has(display))display='"'+display+'"';
+      used.add(display);
     }
     out.set(k,display);
   }
@@ -45,6 +51,9 @@ function add(group: Group, x: number, fn: PivotFn) {
 /** rows: dane z nagłówkiem w rows[0]. Wynik: macierz komórek (z wierszem/kolumną sum). */
 export function buildPivot(rows: unknown[][], spec: PivotSpec): (string | number | null)[][] {
   const head = rows[0] ?? [];
+  const validField = (i:number) => Number.isInteger(i) && i>=0 && i<head.length;
+  if(!Object.prototype.hasOwnProperty.call(PIVOT_LABEL,spec.fn) || !validField(spec.rowField) || !validField(spec.valField) || (spec.colField!==null && !validField(spec.colField)))
+    throw new RangeError('Niepoprawne pole lub funkcja tabeli przestawnej.');
   const rowAll = new Map<string,Group>(), colAll = new Map<string,Group>();
   const cell = new Map<string, Map<string,Group>>();
   const all = { n:0, value:0 };

@@ -813,9 +813,14 @@ export class Evaluator {
       case 'FACT': { const x = n(0); if (isErr(x)) return x; if (x < 0 || x > 170) return new Err('#LICZBA!'); let r = 1; for (let i = 2; i <= Math.floor(x); i++) r *= i; return r; }
       case 'GCD': case 'LCM': {
         const values = args.flatMap((_, i) => rng(i).flat()); const error = values.find(isErr); if (error) return error;
-        const xs = values.filter((v): v is number => typeof v === 'number').map(Math.floor); if (!xs.length || xs.some((v) => v < 0)) return new Err('#LICZBA!');
+        const xs = values.filter((v): v is number => typeof v === 'number').map(Math.floor);
+        if (!xs.length || xs.some(v => v < 0 || !Number.isSafeInteger(v))) return new Err('#LICZBA!');
         const g = (a: number, b: number): number => (b ? g(b, a % b) : a);
-        return xs.reduce((a, b) => (name === 'GCD' ? g(a, b) : (a / (g(a, b) || 1)) * b));
+        if(name==='GCD')return xs.reduce(g);
+        if(xs.includes(0))return 0;
+        let result=1;
+        for(const v of xs){result=(result/g(result,v))*v;if(!Number.isSafeInteger(result))return new Err('#LICZBA!');}
+        return result;
       }
       case 'PRODUCT': { const x = this.flat(args, si, true); return x.find(isErr) ?? (x as number[]).reduce((a, b) => a * b, 1); }
       case 'GEOMEAN': case 'HARMEAN': case 'AVEDEV': {
@@ -1144,14 +1149,23 @@ export class Evaluator {
         return horizontal ? transpose(out) : out;
       }
       case 'FILTER': {
-        if (args.length < 2) return new Err('#ARG!');
+        if (args.length < 2 || args.length > 3) return new Err('#ARG!');
         const a = rng(0), inc = rng(1);
         const byRow = inc.length === a.length && inc[0]?.length === 1;
         if (!byRow && !(inc.length === 1 && inc[0]?.length === a[0]?.length)) return new Err('#ARG!');
         const error = inc.flat().find(isErr); if (error) return error;
+        // Reject non-coercible text rather than treating every nonempty string as true.
+        const flags:boolean[]=[];
+        for(const v of inc.flat()){
+          if(v===null || v===''){flags.push(false);continue;}
+          if(typeof v==='boolean'){flags.push(v);continue;}
+          if(typeof v==='string' && /^(true|false)$/i.test(v.trim())){flags.push(/^true$/i.test(v.trim()));continue;}
+          if(typeof v==='string' && !/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?$/i.test(v.trim()))return new Err('#ARG!');
+          const number=this.num(v);if(isErr(number))return number;flags.push(number!==0);
+        }
         let out: Val[][];
-        if (byRow) { const f = inc.flat(); out = a.filter((_, i) => f[i] !== 0 && f[i] !== false && f[i] !== null && f[i] !== ''); }
-        else { const f = inc[0]; const cols = f.map((x, j) => (x !== 0 && x !== false && x !== null && x !== '' ? j : -1)).filter((j) => j >= 0); out = a.map((row) => cols.map((j) => row[j])); }
+        if (byRow) { out = a.filter((_, i) => flags[i]); }
+        else { const cols = flags.map((include, j) => include ? j : -1).filter(j => j >= 0); out = a.map(row => cols.map(j => row[j])); }
         if (!out.length || !out[0].length) return args[2] ? this.scalar(this.ev(args[2], si)) : new Err('#N/D!');
         return out;
       }

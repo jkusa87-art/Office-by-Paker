@@ -436,8 +436,8 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           const href = A(img, NS.xlink, 'href');
           const id = href && !href.startsWith('http') ? await addMedia(href) : null;
           if (!id) continue;
-          const alt = node.getElementsByTagNameNS(NS.svg, 'title')[0]?.textContent?.trim()
-            || node.getElementsByTagNameNS(NS.svg, 'desc')[0]?.textContent || '';
+          // The frame's own description is the alternative text; a short title is only a fallback.
+          const alt = description ?? '';
           els.push({ id: newId(), type: 'image', ...pos, img: id, alt });
           return;
         }
