@@ -172,6 +172,54 @@ jobs:
             Office-Windows.exe
             Office-Setup-*.exe
           if-no-files-found: error
+  # Osobne wydanie 32-bitowe dla starszych Windows (7, 8.1 i nowsze). Wersja testowa: maszyny z Windows 7 tu nie ma.
+  windows7:
+    needs: [version, checks]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: '**/package-lock.json' }
+      - name: Build webapp
+        run: |
+          npm ci
+          npm run build
+      - name: Program 32-bitowy (Electron 22)
+        working-directory: desktop
+        run: |
+          npm install
+          node sync.js
+          npx electron-builder --win dir --ia32 -c win7.cjs --publish never
+      - name: Pliki 32-bitowe, zgodne z Windows 7
+        run: node tests/win7-pliki.cjs desktop/dist-win7/win-ia32-unpacked
+      - name: Start na 32-bitowym Electronie 22
+        shell: pwsh
+        env:
+          npm_config_arch: ia32
+        run: |
+          New-Item -ItemType Directory -Force e22 | Out-Null
+          Push-Location e22; npm init -y | Out-Null; npm install --no-audit --no-fund electron@22.3.27; Pop-Location
+          & (Resolve-Path e22/node_modules/electron/dist/electron.exe) tests/win7-start.cjs desktop/main.js | Out-String -Stream
+          if ($LASTEXITCODE -ne 0) { throw 'start' }
+          & (Resolve-Path e22/node_modules/electron/dist/electron.exe) tests/win7-starsze.cjs desktop/starsze.js | Out-String -Stream
+          if ($LASTEXITCODE -ne 0) { throw 'starsze' }
+      - name: Instalator (NSIS)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+          $v = node -p "require('./desktop/package.json').version"
+          Push-Location desktop\installer
+          & "C:\Program Files (x86)\NSIS\makensis.exe" /DVERSION=$v /DLEGACY /DSRCDIR=..\dist-win7\win-ia32-unpacked office.nsi
+          if ($LASTEXITCODE -ne 0) { throw 'makensis failed' }
+          Pop-Location
+          Copy-Item desktop\installer\Office-Windows7.exe .
+      - name: Instalacja na wydaniu 64-bitowym, uruchomienie i odinstalowanie
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./tests/win7-instalacja.ps1 -Setup Office-Windows7.exe -Regular Office-Windows.exe -Key PakerOffice -Exe 'Office by Paker.exe' -Folder 'Office by Paker' -Version (node -p "require('./desktop/package.json').version")
+      - uses: actions/upload-artifact@v4
+        with: { name: windows7, path: Office-Windows7.exe, if-no-files-found: error }
   smoke:
     needs: [version, android]
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'wydaj-v')
@@ -283,13 +331,13 @@ jobs:
           if ($old -ne $new) { throw 'Installation location changed' }
           Write-Host "PASS: Windows silent in-place update verified"
   publish:
-    needs: [version, checks, android, desktop-linux, desktop-windows, smoke, windows-update]
+    needs: [version, checks, android, desktop-linux, desktop-windows, smoke, windows-update, windows7]
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'wydaj-v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { pattern: '{apk,windows-installer,linux}', merge-multiple: true, path: release }
+        with: { pattern: '{apk,windows-installer,linux,windows7}', merge-multiple: true, path: release }
       - name: Verify complete distribution and prepare draft
         env:
           GH_TOKEN: ${{ github.token }}
@@ -299,12 +347,12 @@ jobs:
         working-directory: release
         run: |
           set -euo pipefail
-          for f in Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe"; do test -s "$f"; done
-          sha256sum Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" > SHA256SUMS.txt
+          for f in Office-Android.apk Office-Windows.exe Office-Windows7.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe"; do test -s "$f"; done
+          sha256sum Office-Android.apk Office-Windows.exe Office-Windows7.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" > SHA256SUMS.txt
           [[ "$(gh release view --json tagName --jq .tagName)" == "$PREVIOUS" ]]
-          gh release create "$TAG" --target "${{ github.sha }}" --draft --title "Office by Paker ${TAG#v}" --notes-file "../release-notes/$TAG.md" Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" SHA256SUMS.txt
+          gh release create "$TAG" --target "${{ github.sha }}" --draft --title "Office by Paker ${TAG#v}" --notes-file "../release-notes/$TAG.md" Office-Android.apk Office-Windows.exe Office-Windows7.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" SHA256SUMS.txt
           gh release download "$TAG" --dir ../verified
-          for f in Office-Android.apk Office-Windows.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" SHA256SUMS.txt; do cmp "$f" "../verified/$f"; done
+          for f in Office-Android.apk Office-Windows.exe Office-Windows7.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" SHA256SUMS.txt; do cmp "$f" "../verified/$f"; done
           (cd ../verified && sha256sum --check SHA256SUMS.txt)
           gh release edit "$TAG" --draft=false --latest
           gh release view "$TAG" --json isDraft,tagName,url
