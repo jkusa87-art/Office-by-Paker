@@ -974,6 +974,27 @@ export class Evaluator {
         if (a.t === 'ref') { const index = this.sheetIdx(a.sheet,si); if (index < 0) return false; const cell = getCell(this.wb.sheets[index],a.r,a.c); if (cell?.f !== undefined || cell?.v !== undefined) return false; if (this.spillOf(index).has(`${a.r},${a.c}`)) return false; }
         return arg(0) === null;
       }
+      case 'ISREF': {
+        if (args.length !== 1) return new Err('#ARG!');
+        const a = this.conditionalRef(args[0]);
+        return (a.t === 'ref' || a.t === 'range') && this.sheetIdx(a.sheet,si) >= 0;
+      }
+      case 'ISFORMULA': {
+        if (args.length !== 1) return new Err('#ARG!');
+        const a = this.conditionalRef(args[0]);
+        if (a.t === 'badref') return new Err('#ADR!');
+        if (a.t !== 'ref' && a.t !== 'range') return new Err('#ARG!');
+        const index = this.sheetIdx(a.sheet,si);
+        if (index < 0) return new Err('#ADR!');
+        return getCell(this.wb.sheets[index],a.t === 'ref' ? a.r : a.r1,a.t === 'ref' ? a.c : a.c1)?.f !== undefined;
+      }
+      case 'N': case 'T': {
+        if (args.length !== 1) return new Err('#ARG!');
+        const v = arg(0);
+        if (isErr(v)) return v;
+        if (name === 'T') return typeof v === 'string' ? v : '';
+        return typeof v === 'number' ? v : typeof v === 'boolean' ? Number(v) : 0;
+      }
       case 'ISERROR': return isErr(arg(0));
       case 'ISNA': return isNa(arg(0));
       case 'ISLOGICAL': return typeof arg(0) === 'boolean';

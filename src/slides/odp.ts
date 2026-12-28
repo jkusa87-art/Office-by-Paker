@@ -453,6 +453,10 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           els.push({ id: newId(), type: 'image', ...pos, img: id, alt });
           return;
         }
+        // A native embedded object without an image fallback cannot be represented
+        // by the current slide model. Stop rather than silently drop it on save.
+        const object = kids(node).find(c => c.namespaceURI === NS.draw && (c.localName === 'object' || c.localName === 'object-ole'));
+        if (object && !tb && !tbl) throw new Error('Nieobsługiwany osadzony obiekt ODP bez obrazu podglądu.');
         if(emptyEmbeddedImage&&!tb&&!tbl)throw new Error('Uszkodzony obraz ODP: pusty plik osadzony.');
         if (tb) {
           const paras = parasOf(tb, base, A(node, NS.presentation, 'class') === 'outline');
