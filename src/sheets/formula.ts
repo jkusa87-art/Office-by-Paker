@@ -838,6 +838,25 @@ export class Evaluator {
       case 'ATAN2': { const x = n(0), y = n(1); if (isErr(x)) return x; if (isErr(y)) return y; return x === 0 && y === 0 ? new Err('#DZIEL/0!') : Math.atan2(y, x); }
       case 'SIGN': { const x = n(0); return isErr(x) ? x : Math.sign(x); }
       case 'TRUNC': { const x = n(0), d = n(1, 0); if (bad(x, d)) return bad(x, d)!; return roundDecimal(x as number, d as number, name); }
+      case 'CEILING.MATH': case 'FLOOR.MATH': {
+        if (args.length < 1 || args.length > 3) return new Err('#ARG!');
+        const x = n(0), significance = n(1,1), mode = n(2,0);
+        if (isErr(x)) return x;
+        if (isErr(significance)) return significance;
+        if (isErr(mode)) return mode;
+        const step = Math.abs(significance);
+        if (!x || !step) return 0;
+        const up = (name === 'CEILING.MATH') !== (x < 0 && mode !== 0);
+        const ratio = x / step;
+        // A step too small to represent at this magnitude cannot change x.
+        if (!Number.isFinite(ratio) || Math.abs(ratio) >= 2**53) return x;
+        if (ratio === 0) return up ? (x > 0 ? step : 0) : (x < 0 ? -step : 0);
+        // Correct a near-integer binary division without swallowing tiny nonzero ratios.
+        const nearest = Math.round(ratio);
+        const q = nearest !== 0 && Math.abs(ratio-nearest) <= Math.min(0.125,2*Number.EPSILON*Math.abs(ratio)) ? nearest : ratio;
+        const result = (up ? Math.ceil(q) : Math.floor(q))*step;
+        return NUM(result || 0);
+      }
       case 'CEILING': case 'FLOOR': case 'MROUND': {
         const x = n(0), sg = n(1, 1); if (bad(x, sg)) return bad(x, sg)!; if (sg === 0) return 0;
         const q = (x as number) / (sg as number);
@@ -940,6 +959,25 @@ export class Evaluator {
         return NUM(name === 'GEOMEAN' ? Math.exp(mean(values.map(Math.log))) : 1/mean(values.map(v => 1/v)));
       }
       case 'SUMSQ': { const x = this.flat(args, si, true); return x.find(isErr) ?? (x as number[]).reduce((a, b) => a + b * b, 0); }
+      case 'SERIESSUM': {
+        if (args.length !== 4) return new Err('#ARG!');
+        const x = arg(0), initial = arg(1), step = arg(2);
+        if (isErr(x)) return x;
+        if (isErr(initial)) return initial;
+        if (isErr(step)) return step;
+        if (typeof x !== 'number' || typeof initial !== 'number' || typeof step !== 'number') return new Err('#ARG!');
+        const coefficients = rng(3).flat();
+        const error = coefficients.find(isErr); if (error) return error;
+        if (!coefficients.length || coefficients.some(c => typeof c !== 'number')) return new Err('#ARG!');
+        let sum = 0;
+        for (let i=0;i<coefficients.length;i++) {
+          const term = (coefficients[i] as number)*Math.pow(x,initial+i*step);
+          if (!Number.isFinite(term)) return new Err('#LICZBA!');
+          sum += term;
+          if (!Number.isFinite(sum)) return new Err('#LICZBA!');
+        }
+        return sum;
+      }
       case 'SUMPRODUCT': {
         const grids = args.map((_, i) => rng(i));
         if (!grids.length || grids.some(g => g.length !== grids[0].length || g[0]?.length !== grids[0][0]?.length)) return new Err('#ARG!');
@@ -1003,7 +1041,7 @@ export class Evaluator {
         return sum*density;
       }
       case 'CORREL': case 'PEARSON': case 'SLOPE': case 'INTERCEPT': case 'RSQ':
-      case 'COVAR': case 'STEYX': case 'FORECAST': case 'SUMX2MY2': case 'SUMX2PY2': case 'SUMXMY2': {
+      case 'COVAR': case 'COVARIANCE.S': case 'STEYX': case 'FORECAST': case 'SUMX2MY2': case 'SUMX2PY2': case 'SUMXMY2': {
         const offset = name === 'FORECAST' ? 1 : 0;
         if (args.length !== offset+2) return new Err('#ARG!');
         const a = rng(offset).flat(), b = rng(offset+1).flat();
@@ -1022,6 +1060,7 @@ export class Evaluator {
         const mx = mean(xs), my = mean(ys); let sxy = 0, sxx = 0, syy = 0;
         xs.forEach((x,i)=>{ sxy+=(x-mx)*(ys[i]-my);sxx+=(x-mx)**2;syy+=(ys[i]-my)**2; });
         if (name==='COVAR') return NUM(sxy/xs.length);
+        if (name==='COVARIANCE.S') return xs.length<2 ? new Err('#DZIEL/0!') : NUM(sxy/(xs.length-1));
         if (!sxx) return new Err('#DZIEL/0!');
         if (name==='CORREL'||name==='PEARSON'||name==='RSQ') {
           if (!syy) return new Err('#DZIEL/0!');
