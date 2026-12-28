@@ -770,6 +770,24 @@ export class Evaluator {
         };
         return NUM(fn[name](x));
       }
+      case 'BITAND': case 'BITOR': case 'BITXOR': case 'BITLSHIFT': case 'BITRSHIFT': {
+        if (args.length !== 2) return new Err('#ARG!');
+        const a = n(0), b = n(1);
+        if (isErr(a)) return a;
+        if (isErr(b)) return b;
+        const max = 2 ** 48 - 1;
+        if (!Number.isInteger(a) || a < 0 || a > max || !Number.isInteger(b)) return new Err('#LICZBA!');
+        const lhs = BigInt(a);
+        if (name === 'BITLSHIFT' || name === 'BITRSHIFT') {
+          if (Math.abs(b) > 53) return new Err('#LICZBA!');
+          const shift = BigInt(name === 'BITLSHIFT' ? b : -b);
+          const result = shift >= 0n ? lhs << shift : lhs >> -shift;
+          return result > BigInt(max) ? new Err('#LICZBA!') : Number(result);
+        }
+        if (b < 0 || b > max) return new Err('#LICZBA!');
+        const rhs = BigInt(b);
+        return Number(name === 'BITAND' ? lhs & rhs : name === 'BITOR' ? lhs | rhs : lhs ^ rhs);
+      }
       case 'ACOTH': case 'COTH': case 'CSCH': case 'SECH': {
         if (args.length !== 1) return new Err('#ARG!');
         const x = n(0); if (isErr(x)) return x;
