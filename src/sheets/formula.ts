@@ -487,6 +487,25 @@ export class Evaluator {
     }
     return out;
   }
+  /** Resolve workbook names that denote real rectangular references. LET
+   * variables and computed names must retain their normal evaluation semantics. */
+  private conditionalRef(node:Node):Node {
+    const seen=new Set<string>();
+    while(node.t==='name'){
+      const key=node.name.toLowerCase();
+      if(this.lookup(key)!==undefined)return node;
+      const def=this.wb.names?.find(x=>x.name.toLowerCase()===key);
+      if(!def||seen.has(key)||seen.size>=256)return node;
+      seen.add(key);
+      try{node=parseFormula(def.ref);}catch{return node;}
+    }
+    return node;
+  }
+  private invalidConditionalRef(node:Node,si:number):boolean {
+    const a=this.conditionalRef(node);
+    return a.t==='badref'||((a.t==='ref'||a.t==='range')&&
+      (this.sheetIdx(a.sheet,si)<0||(a.t==='range'&&(a.r2-a.r1+1)*(a.c2-a.c1+1)>2097152)));
+  }
   private cells(a: Node, si: number): Val[] {
     const v = this.ev(a, si);
     return Array.isArray(v) ? v.flat() : [v];
@@ -649,13 +668,15 @@ export class Evaluator {
       }
       case 'CONCAT': case 'CONCATENATE': return this.joinText(args, si);
       case 'SUMIF': case 'COUNTIF': case 'AVERAGEIF': {
+        if (args.length<2||args.length>(name==='COUNTIF'?2:3))return new Err('#ARG!');
+        if(this.invalidConditionalRef(args[0],si)||(args[2]&&this.invalidConditionalRef(args[2],si)))return new Err('#ADR!');
         const rng = this.cells(args[0], si);
         const condition = arg(1);
         if (isErr(condition)) return condition;
         const test = criterion(condition);
         let sumRng = rng;
         if (name !== 'COUNTIF' && args[2]) {
-          const a = args[0], b = args[2];
+          const a = this.conditionalRef(args[0]), b = this.conditionalRef(args[2]);
           if ((a.t === 'ref' || a.t === 'range') && (b.t === 'ref' || b.t === 'range')) {
             const rows = a.t === 'range' ? a.r2-a.r1+1 : 1, cols = a.t === 'range' ? a.c2-a.c1+1 : 1;
             const r1 = b.t === 'range' ? b.r1 : b.r, c1 = b.t === 'range' ? b.c1 : b.c;
@@ -715,6 +736,7 @@ export class Evaluator {
       if (args.length < start + 2 || (args.length - start) % 2) return new Err('#ARG!');
       const ranges: Val[][] = [], tests: ((v: Val) => boolean)[] = [];
       for (let i = start; i < args.length; i += 2) {
+        if(this.invalidConditionalRef(args[i],si))return new Err('#ADR!');
         const range = rng(i), condition = arg(i + 1);
         if (isErr(condition)) return condition;
         target ??= range;
@@ -909,6 +931,8 @@ export class Evaluator {
       }
       case 'COUNTIFS': { const ok = matchAll(0); return isErr(ok) ? ok : ok.length; }
       case 'SUMIFS': case 'AVERAGEIFS': case 'MAXIFS': case 'MINIFS': {
+        if(!args[0])return new Err('#ARG!');
+        if(this.invalidConditionalRef(args[0],si))return new Err('#ADR!');
         const target = rng(0), ok = matchAll(1, target);
         if (isErr(ok)) return ok;
         const sum = target.flat(), matches = ok.map(i => sum[i]);
@@ -958,7 +982,8 @@ export class Evaluator {
         if (isErr(from)) return from;
         const f = this.str(needle), t = this.str(value), start = Math.trunc(from) - 1;
         if (start < 0 || start > t.length) return new Err('#ARG!');
-        const index = name === 'FIND' ? t.indexOf(f,start) : t.toLowerCase().indexOf(f.toLowerCase(),start);
+        const index = name === 'FIND' ? t.indexOf(f,start) : searchWildcard(f,t,start);
+        if (isErr(index)) return index;
         return index < 0 ? new Err('#ARG!') : index + 1;
       }
       case 'SUBSTITUTE': case 'REPLACE': {
@@ -1387,10 +1412,8 @@ function compare(a: Val, b: Val, op: string): boolean {
   }
 }
 
-// Exact lookup text is not a SUMIF criterion: comparison prefixes are literal.
-function exactLookup(key: Val): (v: Val) => boolean {
-  if (typeof key !== 'string') return v => !isErr(v) && compare(v,key,'=');
-  // Tokenize escaped wildcards separately; avoid an exponentially backtracking regex.
+// Tokenize escaped wildcards separately; avoid an exponentially backtracking regex.
+function wildcardTokens(key: string) {
   const source = Array.from(key.toLowerCase());
   const pattern: { kind: 'literal' | 'star' | 'any'; value?: string }[] = [];
   for (let i=0; i<source.length; i++) {
@@ -1402,6 +1425,43 @@ function exactLookup(key: Val): (v: Val) => boolean {
     } else if (ch === '?') pattern.push({kind:'any'});
     else pattern.push({kind:'literal',value:ch});
   }
+  return pattern;
+}
+
+// SEARCH matches a wildcard pattern at any position, including literal escaped
+// wildcards. The suffix DP uses bounded work and two rows, not a backtracking regex.
+function searchWildcard(key:string,text:string,start:number):number|Err {
+  if (!/[*?]|~~/.test(key)) return text.toLowerCase().indexOf(key.toLowerCase(),start);
+  const pattern=wildcardTokens(key);
+  const chars=Array.from(text.slice(start).toLowerCase());
+  if ((chars.length+1)*pattern.length>16_000_000) return new Err('#ARG!');
+  let next=new Uint8Array(chars.length+1).fill(1);
+  let row=new Uint8Array(chars.length+1);
+  for(let i=pattern.length-1;i>=0;i--){
+    const t=pattern[i];
+    row[chars.length]=t.kind==='star'?next[chars.length]:0;
+    for(let j=chars.length-1;j>=0;j--){
+      row[j]=t.kind==='star'?(next[j]||row[j+1]):
+        (t.kind==='any'||t.value===chars[j])?next[j+1]:0;
+    }
+    [row,next]=[next,row];
+  }
+  const pos=next.indexOf(1);
+  if(pos<0)return -1;
+  // Convert the case-folded position back to an offset in the original string.
+  let offset=start,folded=0;
+  for(const ch of text.slice(start)){
+    if(folded>=pos)break;
+    folded+=Array.from(ch.toLowerCase()).length;
+    offset+=ch.length;
+  }
+  return offset;
+}
+
+// Exact lookup text is not a SUMIF criterion: comparison prefixes are literal.
+function exactLookup(key: Val): (v: Val) => boolean {
+  if (typeof key !== 'string') return v => !isErr(v) && compare(v,key,'=');
+  const pattern=wildcardTokens(key);
   return v => {
     if (typeof v !== 'string') return false;
     const chars=Array.from(v.toLowerCase());
