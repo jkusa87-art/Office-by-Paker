@@ -1405,6 +1405,27 @@ export class Evaluator {
         if(!den)return new Err('#LICZBA!');
         return complexText(2*t*Math.sin(2*a)/den,Math.sign(b)*(-Math.expm1(-4*Math.abs(b)))/den,suffix);
       }
+      case 'IMCOT': case 'IMSEC': case 'IMCSC': case 'IMSECH': case 'IMCSCH': {
+        if(args.length!==1)return new Err('#ARG!');
+        const z=parseComplex(arg(0));if(isErr(z))return z;
+        const {re:a,im:b,suffix}=z;
+        if(name==='IMCOT'){
+          if(!b){const t=Math.tan(a);return t?complexText(1/t,0,suffix):new Err('#LICZBA!');}
+          const t=Math.exp(-2*Math.abs(b)),s=-Math.expm1(-2*Math.abs(b));
+          const den=s*s+4*t*Math.sin(a)**2;
+          if(!den)return new Err('#LICZBA!');
+          return complexText(2*t*Math.sin(2*a)/den,-Math.sign(b)*(-Math.expm1(-4*Math.abs(b)))/den,suffix);
+        }
+        const hyp=name==='IMSECH'||name==='IMCSCH',sine=name==='IMCSC'||name==='IMCSCH';
+        const x=hyp?b:a,y=hyp?a:b,t=Math.exp(-Math.abs(y));
+        const sum=1+t*t,diff=-Math.sign(y)*Math.expm1(-2*Math.abs(y));
+        const re=sine?(hyp?Math.cos(x)*diff:Math.sin(x)*sum):Math.cos(x)*sum;
+        const im=sine?(hyp?Math.sin(x)*sum:Math.cos(x)*diff):(hyp?1:-1)*Math.sin(x)*diff;
+        const m=Math.max(Math.abs(re),Math.abs(im));
+        if(!m)return new Err('#LICZBA!');
+        const r=re/m,i=im/m,k=(2*t/m)/(r*r+i*i);
+        return complexText(k*r,-k*i,suffix);
+      }
       case 'DEC2BIN': case 'DEC2OCT': case 'DEC2HEX': {
         if(args.length<1||args.length>2)return new Err('#ARG!');
         const raw=n(0);if(isErr(raw))return raw;
@@ -1653,6 +1674,60 @@ export class Evaluator {
         return name === 'ROWS' ? v.length : v[0]?.length ?? 0;
       }
       // ---- daty
+      case 'WORKDAY.INTL': case 'NETWORKDAYS.INTL': {
+        if(args.length<2||args.length>4)return new Err('#ARG!');
+        const av=n(0),bv=n(1);if(isErr(av))return av;if(isErr(bv))return bv;
+        const a=Math.trunc(av),b=Math.trunc(bv),max=2958465;
+        if(a<0||a>max||(name==='NETWORKDAYS.INTL'&&(b<0||b>max)))return new Err('#LICZBA!');
+        const weekend=args[2]?arg(2):1;if(isErr(weekend))return weekend;
+        let mask:string;
+        if(typeof weekend==='string'){
+          if(!/^[01]{7}$/.test(weekend))return new Err('#ARG!');
+          mask=weekend;
+        }else if(typeof weekend==='number'&&Number.isInteger(weekend)){
+          const starts:Record<number,number>={1:5,2:6,3:0,4:1,5:2,6:3,7:4,11:6,12:0,13:1,14:2,15:3,16:4,17:5};
+          const start=starts[weekend];if(start===undefined)return new Err('#LICZBA!');
+          mask=Array.from({length:7},(_,i)=>i===start||(weekend<8&&i===(start+1)%7)?'1':'0').join('');
+        }else return new Err('#ARG!');
+        const perWeek=mask.split('0').length-1;
+        const work=(day:number)=>mask[((day+5)%7+7)%7]==='0';
+        const holidays=new Set<number>();
+        if(args[3])for(const v of this.cells(args[3],si)){
+          if(isErr(v))return v;
+          if(v===null||v==='')continue;
+          if(typeof v!=='number'||v<0||v>max)return new Err('#ARG!');
+          const d=Math.floor(v);if(work(d))holidays.add(d);
+        }
+        const count=(lo:number,hi:number)=>{
+          if(hi<lo)return 0;
+          const weeks=Math.floor((hi-lo+1)/7);
+          let total=weeks*perWeek;
+          for(let d=lo+weeks*7;d<=hi;d++)if(work(d))total++;
+          for(const d of holidays)if(d>=lo&&d<=hi)total--;
+          return total;
+        };
+        if(name==='NETWORKDAYS.INTL')return a<=b?count(a,b):-count(b,a)||0;
+        if(!perWeek)return new Err('#ARG!');
+        if(!b)return a;
+        const dir=Math.sign(b),need=Math.abs(b),limit=dir>0?max-a:a;
+        const reached=(distance:number)=>dir>0?count(a+1,a+distance):count(a-distance,a-1);
+        if(need>reached(limit))return new Err('#LICZBA!');
+        let lo=1,hi=limit;
+        while(lo<hi){const mid=Math.floor((lo+hi)/2);if(reached(mid)>=need)hi=mid;else lo=mid+1;}
+        return a+dir*lo;
+      }
+      case 'DAYS360': {
+        if(args.length<2||args.length>3)return new Err('#ARG!');
+        const a=n(0),b=n(1),method=args[2]?arg(2):false;
+        if(isErr(a))return a;if(isErr(b))return b;if(isErr(method))return method;
+        if(a<0||b<0||a>=2958466||b>=2958466)return new Err('#LICZBA!');
+        const d1=serialDate(Math.floor(a)),d2=serialDate(Math.floor(b));
+        const last=(d:Date)=>d.getUTCDate()===new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,0)).getUTCDate();
+        let x=d1.getUTCDate(),y=d2.getUTCDate(),months=(d2.getUTCFullYear()-d1.getUTCFullYear())*12+d2.getUTCMonth()-d1.getUTCMonth();
+        if(this.truthy(method)){x=Math.min(x,30);y=Math.min(y,30);}
+        else {if(last(d1))x=30;if(last(d2)){if(x<30){months++;y=1;}else y=30;}}
+        return 30*months+y-x;
+      }
       case 'WORKDAY': case 'NETWORKDAYS': {
         if (args.length < 2) return new Err('#ARG!');
         const a = n(0), b = n(1);
