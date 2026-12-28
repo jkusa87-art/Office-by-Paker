@@ -770,6 +770,21 @@ export class Evaluator {
         };
         return NUM(fn[name](x));
       }
+      case 'ACOTH': case 'COTH': case 'CSCH': case 'SECH': {
+        if (args.length !== 1) return new Err('#ARG!');
+        const x = n(0); if (isErr(x)) return x;
+        if (name === 'ACOTH') return Math.abs(x) <= 1 ? new Err('#LICZBA!') : NUM(Math.atanh(1/x));
+        const a = Math.abs(x);
+        if (a >= 2**27) return new Err('#LICZBA!');
+        if (name === 'COTH' || name === 'CSCH') {
+          if (x === 0) return new Err('#DZIEL/0!');
+          if (name === 'COTH') return NUM(1/Math.tanh(x));
+          // expm1 avoids cancellation near zero; negative exponent avoids overflow.
+          return NUM(Math.sign(x)*2*Math.exp(-a)/(-Math.expm1(-2*a)));
+        }
+        const t = Math.exp(-a);
+        return NUM(2*t/(1+t*t));
+      }
       case 'DELTA': case 'GESTEP': {
         const x = n(0), y = n(1);
         if (isErr(x)) return x;
