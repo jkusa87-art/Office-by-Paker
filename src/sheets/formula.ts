@@ -1060,8 +1060,9 @@ export class Evaluator {
       case 'INDEX': {
         const t = rng(0); const r = n(1, 0), c = n(2, 0); if (bad(r, c)) return bad(r, c)!;
         const rr = (r as number) || (t.length === 1 ? 1 : 0), cc = (c as number) || (t[0]?.length === 1 ? 1 : 0);
-        if (!rr || !cc) return t[Math.max(rr, 1) - 1]?.[Math.max(cc, 1) - 1] ?? new Err('#ADR!');
-        return t[rr - 1]?.[cc - 1] ?? new Err('#ADR!');
+        if (rr < 0 || cc < 0 || !Number.isInteger(rr) || !Number.isInteger(cc)) return new Err('#ADR!');
+        const selected = t[Math.max(rr, 1) - 1]?.[Math.max(cc, 1) - 1];
+        return selected === undefined ? new Err('#ADR!') : selected ?? 0;
       }
       case 'MATCH': {
         if (args.length < 2 || args.length > 3) return new Err('#ARG!'); const key = arg(0); if (isErr(key)) return key; const t = rng(1).flat(); const type = args[2] ? n(2) : 1; if (isErr(type)) return type;
@@ -1233,7 +1234,7 @@ export class Evaluator {
         if (u === 'D') return Math.floor(b as number) - Math.floor(a as number); if (u === 'M') return months; if (u === 'Y') return Math.floor(months / 12);
         return new Err('#LICZBA!');
       }
-      case 'HOUR': case 'MINUTE': case 'SECOND': { const x = n(0); if (isErr(x)) return x; const t = Math.round((x - Math.floor(x)) * 86400); return name === 'HOUR' ? Math.floor(t / 3600) : name === 'MINUTE' ? Math.floor(t / 60) % 60 : t % 60; }
+      case 'HOUR': case 'MINUTE': case 'SECOND': { const x = n(0); if (isErr(x)) return x; const t = Math.round((x - Math.floor(x)) * 86400) % 86400; return name === 'HOUR' ? Math.floor(t / 3600) : name === 'MINUTE' ? Math.floor(t / 60) % 60 : t % 60; }
       case 'TIME': {
         if (args.length !== 3) return new Err('#ARG!');
         const h = n(0), m = n(1), s = n(2); if (bad(h,m,s)) return bad(h,m,s)!;
