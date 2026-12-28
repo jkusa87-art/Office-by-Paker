@@ -515,7 +515,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
         const sAttr = cell.s ? ` s="${styleId(cell.s)}"` : '';
         if (cell.f !== undefined) {
           const v = ev.value(si, r, c);
-          const aref = arrRef.get(key(r, c)); const ft = xlLet(cell.f).replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\b(FILTER|SORT|UNIQUE|SEQUENCE|ISOWEEKNUM|UNICHAR|UNICODE|BASE|DECIMAL|SHEET|SHEETS|ISFORMULA|PERMUTATIONA|ACOTH|COTH|CSCH|SECH|BITAND|BITOR|BITXOR|BITLSHIFT|BITRSHIFT|CEILING\.MATH|FLOOR\.MATH|COVARIANCE\.S)\(/gi,
+          const aref = arrRef.get(key(r, c)); const ft = xlLet(cell.f).replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\b(FILTER|SORT|UNIQUE|SEQUENCE|ISOWEEKNUM|UNICHAR|UNICODE|BASE|DECIMAL|SHEET|SHEETS|ISFORMULA|PERMUTATIONA|ACOTH|COTH|CSCH|SECH|BITAND|BITOR|BITXOR|BITLSHIFT|BITRSHIFT|CEILING\.MATH|FLOOR\.MATH|COVARIANCE\.S|COMBINA|EXPON\.DIST|CEILING\.PRECISE|FLOOR\.PRECISE|ISO\.CEILING)\(/gi,
             (token, fn: string | undefined) => !fn ? token : (/^(FILTER|SORT)$/i.test(fn) ? '_xlfn._xlws.' : '_xlfn.') + fn.toUpperCase() + '('); const f = aref ? `<f t="array" ref="${aref}">${esc(ft)}</f>` : `<f>${esc(ft)}</f>`;
           if (isErr(v)) return `<c r="${ref}"${sAttr} t="e">${f}<v>${esc(v.code==='#ADR!'?'#REF!':v.code==='#ROZLANIE!'?'#SPILL!':v.code)}</v></c>`;
           if (typeof v === 'string') return `<c r="${ref}"${sAttr} t="str">${f}<v>${encodeString(v)}</v></c>`;

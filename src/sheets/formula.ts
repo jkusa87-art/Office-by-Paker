@@ -846,15 +846,16 @@ export class Evaluator {
       case 'ATAN2': { const x = n(0), y = n(1); if (isErr(x)) return x; if (isErr(y)) return y; return x === 0 && y === 0 ? new Err('#DZIEL/0!') : Math.atan2(y, x); }
       case 'SIGN': { const x = n(0); return isErr(x) ? x : Math.sign(x); }
       case 'TRUNC': { const x = n(0), d = n(1, 0); if (bad(x, d)) return bad(x, d)!; return roundDecimal(x as number, d as number, name); }
-      case 'CEILING.MATH': case 'FLOOR.MATH': {
-        if (args.length < 1 || args.length > 3) return new Err('#ARG!');
+      case 'CEILING.MATH': case 'FLOOR.MATH': case 'CEILING.PRECISE': case 'ISO.CEILING': case 'FLOOR.PRECISE': {
+        const mathVariant = name.endsWith('.MATH');
+        if (args.length < 1 || args.length > (mathVariant ? 3 : 2)) return new Err('#ARG!');
         const x = n(0), significance = n(1,1), mode = n(2,0);
         if (isErr(x)) return x;
         if (isErr(significance)) return significance;
         if (isErr(mode)) return mode;
         const step = Math.abs(significance);
         if (!x || !step) return 0;
-        const up = (name === 'CEILING.MATH') !== (x < 0 && mode !== 0);
+        const up = (!name.startsWith('FLOOR')) !== (mathVariant && x < 0 && mode !== 0);
         const ratio = x / step;
         // A step too small to represent at this magnitude cannot change x.
         if (!Number.isFinite(ratio) || Math.abs(ratio) >= 2**53) return x;
@@ -912,6 +913,24 @@ export class Evaluator {
             if(!Number.isFinite(result))return new Err('#LICZBA!');
           }
           sum=total;
+        }
+        return Math.round(result);
+      }
+      case 'COMBINA': {
+        if (args.length !== 2) return new Err('#ARG!');
+        const a = n(0), b = n(1);
+        if (isErr(a)) return a;
+        if (isErr(b)) return b;
+        const total = Math.trunc(a), chosen = Math.trunc(b);
+        if (a < 0 || b < 0 || !Number.isSafeInteger(total) || !Number.isSafeInteger(chosen) || chosen > total) return new Err('#LICZBA!');
+        if (!chosen) return 1;
+        const top = total + chosen - 1;
+        if (!Number.isSafeInteger(top)) return new Err('#LICZBA!');
+        const k = Math.min(chosen,total-1);
+        let result=1;
+        for (let i=1;i<=k;i++) {
+          result *= (top-k+i)/i;
+          if (!Number.isFinite(result)) return new Err('#LICZBA!');
         }
         return Math.round(result);
       }
@@ -1032,6 +1051,15 @@ export class Evaluator {
         if (isErr(average)) return average;
         if (isErr(sd)) return sd;
         return sd <= 0 ? new Err('#LICZBA!') : NUM((value-average)/sd);
+      }
+      case 'EXPON.DIST': case 'EXPONDIST': {
+        if (args.length !== 3) return new Err('#ARG!');
+        const x = n(0), rate = n(1), cumulative = arg(2);
+        if (isErr(x)) return x;
+        if (isErr(rate)) return rate;
+        if (isErr(cumulative)) return cumulative;
+        if (x < 0 || rate <= 0) return new Err('#LICZBA!');
+        return this.truthy(cumulative) ? -Math.expm1(-rate*x) || 0 : rate*Math.exp(-rate*x);
       }
       case 'FISHER': case 'FISHERINV': case 'PHI': case 'GAUSS': {
         const x=n(0); if (isErr(x)) return x;
