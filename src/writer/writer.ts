@@ -772,10 +772,12 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     } catch { return []; }
   };
   const saveStyles = (l: MyStyle[]) => { try { localStorage.setItem(STYLES_KEY, JSON.stringify(l)); } catch { /* brak miejsca */ } fillStyles(); };
+  let displayedStyles: MyStyle[] = [];
   function fillStyles() {
     const sel = $<HTMLSelectElement>('mystyle');
-    sel.classList.toggle('tb-extra', !loadStyles().length); // lista pojawia się po zapisaniu własnego stylu
-    sel.innerHTML = '<option value="">Moje style…</option>' + loadStyles().map((x, i) => `<option value="${i}">${esc(x.name)}</option>`).join('');
+    displayedStyles = loadStyles();
+    sel.classList.toggle('tb-extra', !displayedStyles.length); // lista pojawia się po zapisaniu własnego stylu
+    sel.innerHTML = '<option value="">Moje style…</option>' + displayedStyles.map((x, i) => `<option value="${i}">${esc(x.name)}</option>`).join('');
   }
   fillStyles();
   function setListStyle(ls: string | null) {
@@ -807,8 +809,11 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     c.setTextSelection(empty ? from : { from, to }).run();
   }
   $<HTMLSelectElement>('mystyle').addEventListener('change', (e) => {
-    const sel = e.target as HTMLSelectElement; const st = sel.value === '' ? undefined : loadStyles()[Number(sel.value)]; sel.value = '';
-    if (st) applyMyStyle(st);
+    const sel = e.target as HTMLSelectElement; const displayed = sel.value === '' ? undefined : displayedStyles[Number(sel.value)]; sel.value = '';
+    if (!displayed) return;
+    const st = loadStyles().find(x => x.name === displayed.name && JSON.stringify(x) === JSON.stringify(displayed));
+    if (!st) { fillStyles(); toast(root,'Lista stylów została zmieniona. Wybierz styl ponownie.'); return; }
+    applyMyStyle(st);
   });
   async function deleteMyStyle() {
     const l = loadStyles(); if (!l.length) { toast(root, 'Brak własnych stylów'); return; }

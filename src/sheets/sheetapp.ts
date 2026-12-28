@@ -1768,7 +1768,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         const old = owner.name;
         const r = await dialog(root, 'Nazwa arkusza', [{ label: 'Nazwa', value: old }]);
         if (leftWorkbook || !root.isConnected || wb !== book || !wb.sheets.includes(owner) || owner.name !== old || owner.protect) return;
-        const name = r?.[0].trim().replace(/[\\/?*[\]:]/g, '_').slice(0, 31);
+        const name = r?.[0].trim().replace(/[\\/?*[\]:]/g, '_').slice(0, 31).replace(/[\uD800-\uDBFF]$/,'');
         if (!name || name === old || wb.sheets.some(s => s !== owner && s.name.toLowerCase() === name.toLowerCase())) return;
         change(() => {
           owner.name = name;
@@ -1949,6 +1949,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   $('open').addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) void openFile(f); fileInput.value = ''; });
   $('new').addEventListener('click', () => {
+    commitEdit('none');
     if ((dirty || state() !== baseline) && !confirm('Są niezapisane zmiany. Utworzyć nowy skoroszyt?')) return;
     fileOpens.invalidate();
     wb = newWorkbook(); si = 0; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; undoStack = []; redoStack = []; ev = new Evaluator(wb); dirty = false; title.value = T('Skoroszyt bez nazwy');

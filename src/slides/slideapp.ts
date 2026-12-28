@@ -1382,8 +1382,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   $('open').addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) loadFile(f); fileInput.value = ''; });
   $('new').addEventListener('click', async () => {
+    finishEdit();
+    const owner=deck, before=state();
     const r = await dialog(root, 'Nowa prezentacja? Niezapisane zmiany przepadną.', []);
     if (!r || disposed || !root.isConnected) return;
+    finishEdit();
+    if (deck !== owner || state() !== before) { toast(root,'Prezentacja została zmieniona — utworzenie nowej anulowane.'); return; }
     fileOpens.invalidate();
     editing = null; notesBefore = undefined; multi.clear(); draggedSlide = null;
     deck = newDeck(); wizardStarter = JSON.stringify(deck); cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0; title.value = T('Prezentacja bez nazwy'); lastFmt = 'pptx'; saves.reset(); render(); baseline = state(); draftSave();
