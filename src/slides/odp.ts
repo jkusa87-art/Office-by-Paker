@@ -327,7 +327,9 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     const mime = mimeFromName(path), f = zip.file(path);
     if (!mime || !f) return null;
     const id = `m${Object.keys(deck.media).length + 1}`;
-    deck.media[id] = bytesToDataUri(await f.async('uint8array'), mime);
+    const bytes=await f.async('uint8array');
+    if(!bytes.length)return null;
+    deck.media[id] = bytesToDataUri(bytes, mime);
     mediaCache.set(path, id);
     return id;
   };
@@ -420,6 +422,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       if (!['frame', 'custom-shape', 'rect', 'ellipse', 'circle'].includes(ln)) return;
       const x = toPt(A(node, NS.svg, 'x')), y = toPt(A(node, NS.svg, 'y')), w = toPt(A(node, NS.svg, 'width')), h = toPt(A(node, NS.svg, 'height'));
       if (w === null || h === null) return;
+      if(w<0||h<0)throw new Error('Niepoprawne wymiary obiektu ODP.');
       const pst = merged(A(node, NS.presentation, 'style-name'), 'presentation');
       const graphic = merged(A(node, NS.draw, 'style-name'), 'graphic');
       const gst = { ...pst, ...graphic, run: { ...pst.run, ...graphic.run } };
@@ -432,15 +435,25 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const tbl = kids(node).find((c) => c.namespaceURI === NS.table && c.localName === 'table');
         // Impress embeds a fallback picture alongside its editable table.
         const hasTable = tbl && tbl.getElementsByTagNameNS(NS.table,'table-row').length > 0;
+        let emptyEmbeddedImage=false;
         for (const img of hasTable ? [] : images) {
           const href = A(img, NS.xlink, 'href');
           const id = href && !href.startsWith('http') ? await addMedia(href) : null;
-          if (!id) continue;
+          if (!id) {
+            if(href && !href.startsWith('http')){
+              let path=href.replace(/^\.\//,'');
+              if(!zip.file(path)){try{path=decodeURIComponent(path);}catch{/* invalid URL encoding */}}
+              const f=zip.file(path);
+              if(f&&mimeFromName(path)&&!(await f.async('uint8array')).length)emptyEmbeddedImage=true;
+            }
+            continue;
+          }
           // The frame's own description is the alternative text; a short title is only a fallback.
           const alt = description ?? '';
           els.push({ id: newId(), type: 'image', ...pos, img: id, alt });
           return;
         }
+        if(emptyEmbeddedImage&&!tb&&!tbl)throw new Error('Uszkodzony obraz ODP: pusty plik osadzony.');
         if (tb) {
           const paras = parasOf(tb, base, A(node, NS.presentation, 'class') === 'outline');
           if (!A(node, NS.presentation, 'class') || description || paras.some((p) => p.runs.some((r) => r.t.trim())) || gst.fillOn || gst.strokeOn) {

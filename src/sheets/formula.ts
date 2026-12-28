@@ -1222,6 +1222,22 @@ export class Evaluator {
         // Scalar evaluation returns the first row/column of a reference.
         return name === 'ROW' ? (a.t === 'ref' ? a.r : a.r1) + 1 : (a.t === 'ref' ? a.c : a.c1) + 1;
       }
+      case 'SHEET': case 'SHEETS': {
+        if(args.length>1)return new Err('#ARG!');
+        if(!args.length)return name==='SHEET'?si+1:this.wb.sheets.length;
+        const a=this.conditionalRef(args[0]);
+        if(a.t==='badref')return new Err('#ADR!');
+        if(a.t==='ref'||a.t==='range'){
+          const i=this.sheetIdx(a.sheet,si);
+          return i<0?new Err('#ADR!'):name==='SHEET'?i+1:1;
+        }
+        if(name==='SHEETS')return new Err('#ADR!');
+        const v=arg(0);
+        if(isErr(v))return v;
+        if(typeof v!=='string'||!v)return new Err('#N/D!');
+        const i=this.sheetIdx(v,si);
+        return i<0?new Err('#N/D!'):i+1;
+      }
       case 'ROWS': case 'COLUMNS': {
         if (args.length !== 1) return new Err('#ARG!');
         // Dimensions depend on the reference, not on the values inside its cells.
