@@ -82,7 +82,7 @@ export function calcHtml(html: string): string {
   for (const cell of template.content.querySelectorAll<HTMLElement>('td,th')) {
     const align = cell.style.textAlign || cell.getAttribute('align')?.toLowerCase();
     if (!align || !['left','right','center','justify'].includes(align)) continue;
-    if (!cell.querySelector('p,div,table,ul,ol') && cell.firstChild) {
+    if (!cell.querySelector('p,div,table,ul,ol,h1,h2,h3,h4,h5,h6') && cell.firstChild) {
       const p = document.createElement('p');
       while (cell.firstChild) p.appendChild(cell.firstChild);
       cell.appendChild(p);
