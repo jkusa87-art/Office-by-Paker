@@ -1341,6 +1341,41 @@ export class Evaluator {
         if(name==='IMARGUMENT')return !z.re&&!z.im?new Err('#DZIEL/0!'):Math.atan2(z.im,z.re);
         return complexText(z.re,-z.im,z.suffix);
       }
+      case 'IMSUM': case 'IMPRODUCT': case 'IMSUB': case 'IMDIV': {
+        const variadic=name==='IMSUM'||name==='IMPRODUCT';
+        if(variadic?(args.length<1||args.length>255):args.length!==2)return new Err('#ARG!');
+        let suffix:'i'|'j'|undefined;
+        let re=name==='IMPRODUCT'?1:0, im=0, first=true;
+        for(let i=0;i<args.length;i++) for(const raw of variadic?this.cells(args[i],si):[arg(i)]){
+          const z=parseComplex(raw);if(isErr(z))return z;
+          if(typeof raw==='string'&&/[ij]$/.test(raw.trim())){
+            if(suffix&&suffix!==z.suffix)return new Err('#ARG!');
+            suffix=z.suffix;
+          }
+          if(name==='IMSUM'){re+=z.re;im+=z.im;}
+          else if(name==='IMPRODUCT'){const r=re*z.re-im*z.im;im=re*z.im+im*z.re;re=r;}
+          else if(first){re=z.re;im=z.im;}
+          else if(name==='IMSUB'){re-=z.re;im-=z.im;}
+          else {
+            const scale=Math.max(Math.abs(z.re),Math.abs(z.im));
+            if(!scale)return new Err('#LICZBA!');
+            const a=z.re/scale,b=z.im/scale,d=a*a+b*b,x=re/scale,y=im/scale;
+            re=(x*a+y*b)/d;im=(y*a-x*b)/d;
+          }
+          first=false;
+          if(!Number.isFinite(re)||!Number.isFinite(im))return new Err('#LICZBA!');
+        }
+        return complexText(re,im,suffix??'i');
+      }
+      case 'IMLN': case 'IMLOG10': case 'IMLOG2': case 'IMEXP': {
+        if(args.length!==1)return new Err('#ARG!');
+        const z=parseComplex(arg(0));if(isErr(z))return z;
+        if(name==='IMEXP'){const m=Math.exp(z.re);return complexText(m*Math.cos(z.im),m*Math.sin(z.im),z.suffix);}
+        const m=Math.max(Math.abs(z.re),Math.abs(z.im));
+        if(!m)return new Err('#LICZBA!');
+        const divisor=name==='IMLOG10'?Math.LN10:name==='IMLOG2'?Math.LN2:1;
+        return complexText((Math.log(m)+Math.log(Math.hypot(z.re/m,z.im/m)))/divisor,Math.atan2(z.im,z.re)/divisor,z.suffix);
+      }
       case 'DEC2BIN': case 'DEC2OCT': case 'DEC2HEX': {
         if(args.length<1||args.length>2)return new Err('#ARG!');
         const raw=n(0);if(isErr(raw))return raw;
