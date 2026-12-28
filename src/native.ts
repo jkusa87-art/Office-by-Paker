@@ -24,6 +24,12 @@ export async function sniffExt(data: ArrayBuffer): Promise<string | null> {
 }
 
 type Cap = { isNativePlatform?: () => boolean };
+declare const __WERSJA__: string;
+/** Android: wersja dla wspólnego pytania „Aktualizuj / Pomiń” (paker-ads.js); na komputerze podaje ją Electron, a strona aktualizuje się sama. */
+export function tellVersion() {
+  const w = window as unknown as { Capacitor?: Cap; PakerVersion?: string };
+  if (w.Capacitor?.isNativePlatform?.()) w.PakerVersion = __WERSJA__;
+}
 export async function initNativeOpen(open: (file: File, target: Target) => void) {
   const accept = async (name: string, data: ArrayBuffer) => {
     let ext = name.includes('.') ? name.split('.').pop()!.toLowerCase() : '';
