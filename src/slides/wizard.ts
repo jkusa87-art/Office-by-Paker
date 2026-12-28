@@ -40,6 +40,9 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
     const out = await ask(s, 'Projektujesz prezentacje po polsku. Zwróć WYŁĄCZNIE JSON (bez komentarzy i bloku kodu): {"title":"","subtitle":"","slides":[{"title":"","bullets":["",""],"notes":""}]}. Każdy slajd ma krótki tytuł (do 7 słów) i 3–5 zwięzłych punktów (do 12 słów). "notes" to 2–3 zdania tego, co powiedzieć prelegentowi' + (v.notes ? '' : ' (pozostaw puste)') + '. Nie wymyślaj liczb ani faktów, których nie znasz; w takim miejscu napisz ogólnie.', [{ role: 'user', text: `Temat: ${v.topic}\nLiczba slajdów z treścią: ${v.n}\nStyl: ${v.tone}\nUwzględnić: ${v.det || '(dowolnie)'}` }], signal);
     const j = wizardJson(out) as { title?: string; subtitle?: string; slides?: SlideSpec[] };
     if (!Array.isArray(j?.slides) || !j.slides.length) throw new Error('Asystent nie zwrócił slajdów.');
+    // Enforce the same maximum as the form before constructing the deck;
+    // do not silently truncate content returned by the assistant.
+    if (j.slides.length > 20) throw new Error('Asystent zwrócił więcej niż 20 slajdów z treścią. Spróbuj ponownie.');
     const slides = j.slides.map((slide, i) => {
       const bullets = slide?.bullets ?? [];
       if (typeof slide?.title !== 'string' || !slide.title.trim() ||

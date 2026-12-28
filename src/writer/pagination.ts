@@ -19,7 +19,9 @@ export function paginate(blocks: PageBlock[], height: number) {
   const cuts: number[] = [];
   const gaps: {index:number; size:number}[] = [];
   let shift = 0, end = height;
-  if (!(height > 0)) return {cuts,gaps};
+  // An invalid measurement or subpixel printable area must not generate an
+  // unbounded sequence of page cuts. The document remains untouched.
+  if (!Number.isFinite(height) || height < 1 || blocks.some(b => !Number.isFinite(b.top) || !Number.isFinite(b.bottom))) return {cuts,gaps};
   function advance(at: number, index?: number) {
     const gap = index == null ? 0 : Math.max(0, end - at);
     if (gap && index != null) {

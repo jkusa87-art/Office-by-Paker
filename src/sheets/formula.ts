@@ -517,17 +517,25 @@ export class Evaluator {
       case 'LAMBDA': {
         if (!args.length) return new Err('#ARG!');
         const ps: string[] = [];
-        for (const a of args.slice(0, -1)) { if (a.t !== 'name') return new Err('#ARG!'); ps.push(a.name.toLowerCase()); }
+        for (const a of args.slice(0, -1)) {
+          if (a.t !== 'name') return new Err('#ARG!');
+          const param = a.name.toLowerCase();
+          if (ps.includes(param)) return new Err('#ARG!');
+          ps.push(param);
+        }
         return new Lambda(ps, args[args.length - 1]) as unknown as Val;
       }
       case '@CALL': {
         const lam = this.ev(args[0], si);
+        if (isErr(lam)) return lam;
         if (!(lam instanceof Lambda)) return new Err('#NAZWA?');
         return this.invoke(lam, args.slice(1).map((a) => this.ev(a, si)), si);
       }
       case 'MAP': case 'SCAN': case 'BYROW': case 'BYCOL': case 'REDUCE': case 'MAKEARRAY': {
         const lam = this.ev(args[args.length - 1], si);
+        if (isErr(lam)) return lam;
         if (!(lam instanceof Lambda)) return new Err('#ARG!');
+        if ((name === 'BYROW' || name === 'BYCOL') && (args.length !== 2 || lam.params.length !== 1)) return new Err('#ARG!');
         const M = (a: Node): Val[][] => { const v = this.ev(a, si); return Array.isArray(v) ? v : [[v]]; };
         const sc = (v: Val | Val[][]): Val => this.scalar(v);
         if (name === 'MAP') {
