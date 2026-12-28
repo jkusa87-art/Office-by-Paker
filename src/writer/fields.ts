@@ -188,11 +188,16 @@ export function refTargets(doc: PMNode): RefTarget[] {
 export function insertRef(editor: Editor, t: RefTarget) {
   let name = t.name ?? listBookmarks(editor.state.doc).find((b) => b.from === t.from && b.to === t.to)?.name;
   const at = editor.state.selection.to;
-  if (!name) {
-    name = '_Ref' + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36);
-    addBookmark(editor, name, t.from, t.to);
-  }
-  editor.chain().focus().insertContentAt(at, { type: 'xref', attrs: { target: name } }).run();
+  const create = !name;
+  if (!name) name = '_Ref' + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36);
+  const target=name;
+  const content={ type:'xref', attrs:{target} };
+  if(!editor.can().insertContentAt(at,content))return;
+  // The implicit bookmark and reference are one edit, even if far apart.
+  editor.chain().focus().command(({tr,state,dispatch})=>{
+    if(create&&dispatch)tr.addMark(t.from,t.to,state.schema.marks.bookmark.create({name:target}));
+    return true;
+  }).insertContentAt(at,content).run();
 }
 
 /** Podpis pod bieżącym blokiem (dla tabeli – nad nią, jak w Wordzie). */

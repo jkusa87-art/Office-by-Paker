@@ -157,8 +157,28 @@ export function changeCase(editor: Editor, mode: CaseMode): boolean {
     }
     const parts=groups.flatMap(group=>{
       const all=group.map(s=>s.text).join(''),conv=convertCase(all,mode);
+      let lengths=group.map(s=>s.text.length);
+      if(conv.length!==all.length){
+        // Capitalizing ß and other expanding characters changes UTF-16 lengths.
+        // Keep the capitalization context of the whole word across mark boundaries.
+        if(mode==='title'||mode==='sentence'){
+          const lower=all.toLocaleLowerCase('pl');
+          lengths=group.map(s=>s.text.toLocaleLowerCase('pl').length);
+          if(lengths.reduce((a,b)=>a+b,0)===lower.length){
+            const pattern=mode==='title'?/(^|[\s\-–—("„'/])(\p{L})/gu:/(^\s*|[.!?…]\s+)(\p{L})/gu;
+            const changes=Array.from(lower.matchAll(pattern),m=>({at:m.index!+m[1].length,extra:m[2].toLocaleUpperCase('pl').length-m[2].length}));
+            let start=0,i=0;
+            lengths=lengths.map(len=>{
+              const end=start+len;let growth=0;
+              while(i<changes.length&&changes[i].at<end){growth+=changes[i++].extra;}
+              start=end;return len+growth;
+            });
+          }
+        }else lengths=group.map(s=>convertCase(s.text,mode).length);
+      }
+      if(lengths.reduce((a,b)=>a+b,0)!==conv.length)return group.map(s=>convertCase(s.text,mode));
       let k=0;
-      return conv.length===all.length ? group.map(s=>{const p=conv.slice(k,k+s.text.length);k+=s.text.length;return p;}) : group.map(s=>convertCase(s.text,mode));
+      return lengths.map(len=>{const p=conv.slice(k,k+len);k+=len;return p;});
     });
     for (let i = segs.length - 1; i >= 0; i--) {
       const s = segs[i]!, p = parts[i]!;
@@ -177,11 +197,12 @@ function wordAt(state: EditorState, pos: number): { from: number; to: number } |
   let text='';
   $p.parent.forEach(n=>{text+=n.isText?n.text!:'\uFFFC'.repeat(n.nodeSize);});
   const off=$p.parentOffset;
-  let a = off, b = off;
-  while (a > 0 && /[\p{L}\p{N}_'-]/u.test(text[a - 1]!)) a--;
-  while (b < text.length && /[\p{L}\p{N}_'-]/u.test(text[b]!)) b++;
-  if (a === b) return null;
-  return { from: $p.start() + a, to: $p.start() + b };
+  for(const match of text.matchAll(/[\p{L}\p{M}\p{N}_'-]+/gu)){
+    const a=match.index!,b=a+match[0].length;
+    if(a>off)break;
+    if(off<=b)return {from:$p.start()+a,to:$p.start()+b};
+  }
+  return null;
 }
 
 // ---------- rozmiar czcionki krokami (Ctrl+Shift+> / Ctrl+Shift+<)
@@ -237,8 +258,10 @@ export function mountOutline(editor: Editor, host: HTMLElement, onClose: () => v
   box.className = 'outline'; box.hidden = true;
   host.appendChild(box);
   let timer = 0;
+  let renderedDoc: PMNode | null = null;
   const render = () => {
-    if (box.hidden) return;
+    if (box.hidden || editor.isDestroyed) return;
+    renderedDoc=editor.state.doc;
     const items: string[] = [];
     const cur = editor.state.selection.from;
     let curIdx = -1;
@@ -256,11 +279,15 @@ export function mountOutline(editor: Editor, host: HTMLElement, onClose: () => v
   };
   const later = () => { clearTimeout(timer); timer = window.setTimeout(render, 250); };
   editor.on('update', later); editor.on('selectionUpdate', later);
+  editor.on('destroy',()=>{clearTimeout(timer);box.remove();});
   box.addEventListener('mousedown', (e) => e.preventDefault());
   box.addEventListener('click', (e) => {
     const t = e.target as HTMLElement;
     if (t.closest('.ol-x')) { onClose(); return; }
     const b = t.closest<HTMLElement>('[data-pos]'); if (!b) return;
+    // A heading position from the previous render may now point into unrelated text.
+    if(editor.isDestroyed)return;
+    if(renderedDoc!==editor.state.doc){render();return;}
     const pos = Number(b.dataset.pos);
     editor.chain().focus().setTextSelection(pos).run();
     const el = editor.view.domAtPos(pos).node as HTMLElement;
