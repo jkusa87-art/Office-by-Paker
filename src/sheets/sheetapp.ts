@@ -1506,6 +1506,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     m.bg.querySelector('[data-x=del]')?.addEventListener('click', () => { apply(''); m.close(); });
   }
   function pivotDialog() {
+    const owner = sheet(), book = wb, before = importState();
     const { r1, r2, c1, c2 } = range();
     if (r2 - r1 < 1 || c2 - c1 < 1) { toast(root, 'Zaznacz dane z nagłówkami (min. 2 wiersze i 2 kolumny), np. całą tabelę.'); return; }
     if(!pasteSize(r2-r1+1,c2-c1+1,r1,c1))return;
@@ -1518,13 +1519,17 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       <div class="row"><span class="spacer"></span><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">Utwórz</button></div>`);
     m.bg.querySelector('form')!.addEventListener('submit', (e) => {
       e.preventDefault();
+      if (leftWorkbook || !root.isConnected || wb !== book || sheet() !== owner || importState() !== before) {
+        m.close(); toast(root, 'Zmieniono źródło — tabela przestawna anulowana.'); return;
+      }
+      if (owner.protect) { toast(root, 'Arkusz jest chroniony.'); return; }
       const colV = +m.g<HTMLSelectElement>('pv-col').value;
       const rows: unknown[][] = []; for (let r = r1; r <= r2; r++) { const row: unknown[] = []; for (let c = c1; c <= c2; c++) row.push(ev.value(si, r, c)); rows.push(row); }
       let res: ReturnType<typeof buildPivot>;
       try { res = buildPivot(rows, { rowField: +m.g<HTMLSelectElement>('pv-row').value, colField: colV < 0 ? null : colV, valField: +m.g<HTMLSelectElement>('pv-val').value, fn: m.g<HTMLSelectElement>('pv-fn').value as PivotFn }); }
       catch (error) { toast(root, (error as Error).message); return; }
       change(() => {
-        let n = 1; while (wb.sheets.some((s) => s.name === `Przestawna${n}`)) n++;
+        let n = 1; while (wb.sheets.some((s) => s.name.toLowerCase() === `przestawna${n}`)) n++;
         const ns = newSheet(`Przestawna${n}`);
         res.forEach((row, r) => row.forEach((v, c) => { if (v !== null) ns.cells[key(r, c)] = { v, s: r === 0 || c === 0 || r === res.length - 1 || c === row.length - 1 ? { b: true, ...(r === 0 ? { bg: '#e2e8f0' } : {}) } : undefined }; }));
         ns.colW[0] = 200; wb.sheets.push(ns); si = wb.sheets.length - 1; sel = { ar: 0, ac: 0, fr: 0, fc: 0 };
@@ -1558,7 +1563,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const showCols = () => { if (!Object.keys(sheet().hiddenCols ?? {}).length) return; change(() => { delete sheet().hiddenCols; }); toast(root, 'Pokazano wszystkie kolumny.'); };
   const hideRows = () => { const g = selRange(); change(() => { const sh = sheet(); sh.hidden ??= {}; for (let r = g.r1; r <= g.r2; r++) sh.hidden[r] = true; }); };
   async function namesDialog() {
-    const g = selRange(); const sn = sheet().name;
+    const owner = sheet(), book = wb, before = snapshot();
+    const g = selRange(); const sn = owner.name;
     const ref = `'${sn.replace(/'/g, "''")}'!$${colName(g.c1)}$${g.r1 + 1}` + (g.r1 !== g.r2 || g.c1 !== g.c2 ? `:$${colName(g.c2)}$${g.r2 + 1}` : '');
     const cur = wb.names ?? [];
     const r = await dialog(root, 'Nazwane zakresy', [
@@ -1567,12 +1573,17 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       { label: 'Zakres (domyślnie bieżące zaznaczenie)', value: ref },
     ]);
     if (!r) return;
+    if (leftWorkbook || !root.isConnected || wb !== book || sheet() !== owner || snapshot() !== before) {
+      toast(root, 'Zmieniono skoroszyt — edycja nazwy anulowana.'); return;
+    }
     const name = r[1].trim();
     if (!name) return;
-    if (r[0] === 'Usuń') { change(() => { wb.names = cur.filter((n) => n.name.toLowerCase() !== name.toLowerCase()); if (!wb.names.length) delete wb.names; }); return; }
+    const existing = cur.find(n => n.name.toLowerCase() === name.toLowerCase());
+    if (r[0] === 'Usuń') { if (!existing) return; change(() => { wb.names = cur.filter((n) => n.name.toLowerCase() !== name.toLowerCase()); if (!wb.names.length) delete wb.names; }); return; }
     if (!validRangeName(name)) { toast(root, 'Niepoprawna nazwa (nie może być adresem komórki ani wartością logiczną).'); return; }
     const z = r[2].trim();
     if (!validNamedRange(z,wb)) { toast(root, 'Niepoprawny zakres lub nieistniejący arkusz (np. Arkusz1!A1:B5).'); return; }
+    if (existing?.name === name && existing.ref === z) return;
     change(() => { wb.names = [...cur.filter((n) => n.name.toLowerCase() !== name.toLowerCase()), { name, ref: z }]; });
     toast(root, `Zapisano nazwę „${name}”. Użyj jej w formułach, np. =SUMA(${name}).`);
   }
