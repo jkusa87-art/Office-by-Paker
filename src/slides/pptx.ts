@@ -768,7 +768,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const fillEl = kid(spPr, 'noFill') ? undefined : colorOf(spPr) ?? refColor('fillRef');
         const geom = kid(spPr, 'prstGeom')?.getAttribute('prst');
         const isTxBox = /^(1|true)$/.test(kid(nv, 'cNvSpPr')?.getAttribute('txBox') ?? '');
-        const type: ElType = geom === 'triangle' ? 'triangle' : geom === 'diamond' ? 'diamond' : geom === 'rightArrow' ? 'rightArrow' : geom === 'ellipse' ? 'ellipse' : geom === 'roundRect' ? 'roundRect' : isTxBox || ph || !geom || geom === 'rect' && !fillEl ? 'text' : 'rect';
+        const type: ElType = geom === 'triangle' ? 'triangle' : geom === 'diamond' ? 'diamond' : geom === 'rightArrow' ? 'rightArrow' : geom === 'ellipse' ? 'ellipse' : geom === 'roundRect' ? 'roundRect' : isTxBox || ph || !geom ? 'text' : 'rect';
         const body = kid(node, 'txBody');
         const kind: 'title' | 'body' | 'other' = phType === 'title' || phType === 'ctrTitle' ? 'title' : phType === 'body' || (ph && !phType && phIdx !== null && phIdx !== '0') ? 'body' : 'other';
         const defSize = ph ? styleSize(kind) : styleSize('other') ?? 18;
