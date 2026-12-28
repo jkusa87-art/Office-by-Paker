@@ -247,8 +247,24 @@ export function mountFormatPainter(editor: Editor, btn: HTMLElement, onState: (o
   };
   btn.addEventListener('click', () => { if (saved) off(); else start(false); editor.view.focus(); });
   btn.addEventListener('dblclick', () => { start(true); editor.view.focus(); });
-  dom.addEventListener('mouseup', () => { if (saved) setTimeout(apply, 0); });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && saved) off(); });
+  let pending=0;
+  const mouseup=()=>{
+    if(!saved||editor.isDestroyed)return;
+    const source=saved,doc=editor.state.doc;
+    clearTimeout(pending);
+    pending=window.setTimeout(()=>{
+      if(!editor.isDestroyed&&saved===source&&editor.state.doc===doc)apply();
+    },0);
+  };
+  const keydown=(e:KeyboardEvent)=>{if(e.key==='Escape'&&saved)off();};
+  dom.addEventListener('mouseup',mouseup);
+  document.addEventListener('keydown',keydown);
+  editor.on('destroy',()=>{
+    clearTimeout(pending);
+    dom.removeEventListener('mouseup',mouseup);
+    document.removeEventListener('keydown',keydown);
+    if(saved)off();
+  });
   return { active: () => !!saved, toggle: () => (saved ? off() : start(false)) };
 }
 
@@ -304,8 +320,11 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
   r.innerHTML = '<div class="r-band"></div><div class="r-ticks"></div><span class="r-mk r-first" title="Wcięcie pierwszego wiersza"></span><span class="r-mk r-left" title="Wcięcie z lewej"></span><span class="r-mk r-right" title="Wcięcie z prawej"></span><span class="r-tip" hidden></span>';
   sheet.prepend(r);
   const $ = (c: string) => r.querySelector<HTMLElement>(c)!;
+  const validPage=(p:RulerPage)=>[p.width,p.ml,p.mr,p.mt,p.cm].every(Number.isFinite)&&
+    p.width>0&&p.ml>=0&&p.mr>=0&&p.mt>=0&&p.cm>0&&p.width>p.ml+p.mr&&p.width/p.cm<=2048;
   const layout = () => {
     const p = page();
+    if(!validPage(p)){$('.r-ticks').replaceChildren();r.hidden=true;return;}
     r.style.margin = `-${p.mt}px -${p.mr}px ${Math.max(0, p.mt - 22)}px -${p.ml}px`;
     const band = $('.r-band'); band.style.left = p.ml + 'px'; band.style.right = p.mr + 'px';
     let h = '';
@@ -320,13 +339,15 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
   };
   const sync = () => {
     if (r.offsetParent === null) return;
-    const p = page(), c = currentPara(editor);
+    const p = page();if(!validPage(p))return;
+    const c = currentPara(editor);
     $('.r-left').style.left = p.ml + c.indentLeft * p.cm + 'px';
     $('.r-first').style.left = p.ml + (c.indentLeft + c.indentFirst) * p.cm + 'px';
     $('.r-right').style.left = p.width - p.mr - c.indentRight * p.cm + 'px';
   };
   editor.on('selectionUpdate', sync); editor.on('update', sync);
-  let drag: { kind: 'left' | 'first' | 'right'; startLeft: number; startFirst: number } | null = null;
+  let drag: { kind: 'left' | 'first' | 'right'; pointer:number; doc:PMNode; selection:EditorState['selection']; geometry:string } | null = null;
+  const geometry=(p:RulerPage)=>JSON.stringify([p.width,p.ml,p.mr,p.mt,p.cm]);
   const tip = $('.r-tip');
   const cmAt = (clientX: number) => {
     const p = page(), b = r.getBoundingClientRect(), scale = b.width / p.width || 1;
@@ -335,16 +356,21 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
   const snap = (v: number) => Math.round(v * 4) / 4;
   r.addEventListener('pointerdown', (e) => {
     const t = (e.target as HTMLElement).closest<HTMLElement>('.r-mk');
-    if (!t) return;
+    if (!t||drag||e.button!==0||editor.isDestroyed||!editor.isEditable||!validPage(page())) return;
     e.preventDefault();
-    const c = currentPara(editor);
-    drag = { kind: t.classList.contains('r-first') ? 'first' : t.classList.contains('r-right') ? 'right' : 'left', startLeft: c.indentLeft, startFirst: c.indentFirst };
-    r.setPointerCapture(e.pointerId);
+    drag = { kind: t.classList.contains('r-first') ? 'first' : t.classList.contains('r-right') ? 'right' : 'left', pointer:e.pointerId,
+      doc:editor.state.doc,selection:editor.state.selection,geometry:geometry(page()) };
+    r.setPointerCapture?.(e.pointerId);
   });
   r.addEventListener('pointermove', (e) => {
-    if (!drag) return;
-    const p = page(), contentCm = (p.width - p.ml - p.mr) / p.cm;
+    if (!drag||e.pointerId!==drag.pointer) return;
+    const p = page();
+    if(editor.isDestroyed||!editor.isEditable||drag.doc!==editor.state.doc||!drag.selection.eq(editor.state.selection)||drag.geometry!==geometry(p)||!validPage(p)){
+      drag=null;tip.hidden=true;return;
+    }
+    const contentCm = Math.max(1,(p.width - p.ml - p.mr) / p.cm);
     const x = snap(cmAt(e.clientX));
+    if(!Number.isFinite(x))return;
     let label = '';
     if (drag.kind === 'left') {
       const v = Math.min(contentCm - 1, Math.max(0, x));
@@ -360,12 +386,14 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
       setPara(editor, () => ({ indentRight: v || null }));
       label = `Z prawej: ${v.toFixed(2).replace('.', ',')} cm`;
     }
+    if(drag){drag.doc=editor.state.doc;drag.selection=editor.state.selection;}
     tip.hidden = false; tip.textContent = label;
     tip.style.left = (r.getBoundingClientRect().width ? (e.clientX - r.getBoundingClientRect().left) / (r.getBoundingClientRect().width / p.width) : 0) + 'px';
     sync();
   });
-  const end = () => { if (drag) { drag = null; tip.hidden = true; editor.view.focus(); } };
-  r.addEventListener('pointerup', end); r.addEventListener('pointercancel', end);
+  const end = (e:PointerEvent) => { if (drag&&e.pointerId===drag.pointer) { drag = null; tip.hidden = true; if(!editor.isDestroyed)editor.view.focus(); } };
+  r.addEventListener('pointerup', end); r.addEventListener('pointercancel', end);r.addEventListener('lostpointercapture',end);
+  editor.on('destroy',()=>{drag=null;r.remove();});
   r.addEventListener('dblclick', (e) => { if (!(e.target as HTMLElement).closest('.r-mk')) (sheet.closest('.writer')?.querySelector('#para') as HTMLElement | null)?.click(); });
   return { layout, sync, set(on: boolean) { r.hidden = !on; if (on) layout(); }, get shown() { return !r.hidden; } };
 }

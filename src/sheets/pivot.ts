@@ -7,15 +7,25 @@ export interface PivotSpec { rowField: number; colField: number | null; valField
 
 const label = (v: unknown) => (v === null || v === undefined || v === '' ? '(puste)' : String(v));
 // A literal value equal to the empty-category caption must remain a separate group.
-const groupKey = (v: unknown) => v === null || v === undefined || v === '' ? '' : ':' + String(v);
-const groupLabel = (k: string, keys: ReadonlyMap<string, Group>): string => {
-  if (!k) return '(puste)';
-  const text = k.slice(1);
-  // Preserve ordinary labels, including strings that happen to contain quotes.
-  if (!keys.has('') || text !== '(puste)') return text;
-  let display = '"' + text + '"';
-  while (keys.has(':' + display)) display = '"' + display + '"';
-  return display;
+const groupKey = (v: unknown) => v === null || v === undefined || v === '' ? '' :
+  (typeof v==='number'?'n:':typeof v==='boolean'?'b:':isErr(v)?'e:':'s:') + String(v);
+const groupLabels = (keys: ReadonlyMap<string,Group>): Map<string,string> => {
+  const base=(k:string)=>k?k.slice(2):'(puste)';
+  const counts=new Map<string,number>(),used=new Set<string>();
+  for(const k of keys.keys()){const t=base(k);counts.set(t,(counts.get(t)??0)+1);used.add(t);}
+  const out=new Map<string,string>();
+  for(const k of keys.keys()){
+    const t=base(k);let display=t;
+    if((counts.get(t)??0)>1&&k){
+      if(k==='s:(puste)'&&keys.has(''))display='"'+t+'"';
+      else if(k.startsWith('n:'))display=t+' [liczba]';
+      else if(k.startsWith('b:'))display=t+' [logiczna]';
+      else if(k.startsWith('e:'))display=t+' [błąd]';
+      if(display!==t){while(used.has(display))display='"'+display+'"';used.add(display);}
+    }
+    out.set(k,display);
+  }
+  return out;
 };
 interface Group { n: number; value: number; sum?: number }
 function add(group: Group, x: number, fn: PivotFn) {
@@ -79,16 +89,17 @@ export function buildPivot(rows: unknown[][], spec: PivotSpec): (string | number
   }
   const rk = Array.from(rowAll.keys()), ck = Array.from(colAll.keys());
   const cmp = new Intl.Collator('pl', { numeric:true }).compare;
-  rk.sort((a,b)=>cmp(groupLabel(a,rowAll),groupLabel(b,rowAll))); ck.sort((a,b)=>cmp(groupLabel(a,colAll),groupLabel(b,colAll)));
+  const rl=groupLabels(rowAll),cl=groupLabels(colAll);
+  rk.sort((a,b)=>cmp(rl.get(a)!,rl.get(b)!)); ck.sort((a,b)=>cmp(cl.get(a)!,cl.get(b)!));
   const title = `${PIVOT_LABEL[spec.fn]}: ${label(head[spec.valField])}`;
   const out: (string | number | null)[][] = [];
   if (spec.colField === null) {
     out.push([label(head[spec.rowField]), title]);
-    for (const a of rk) out.push([groupLabel(a,rowAll), result(rowAll.get(a))]);
+    for (const a of rk) out.push([rl.get(a)!, result(rowAll.get(a))]);
     out.push(['Razem', result(all)]);
   } else {
-    out.push([`${title} (${label(head[spec.rowField])} \\ ${label(head[spec.colField])})`, ...ck.map(b=>groupLabel(b,colAll)), 'Razem']);
-    for (const a of rk) out.push([groupLabel(a,rowAll), ...ck.map((b) => result(cell.get(a)?.get(b))), result(rowAll.get(a))]);
+    out.push([`${title} (${label(head[spec.rowField])} \\ ${label(head[spec.colField])})`, ...ck.map(b=>cl.get(b)!), 'Razem']);
+    for (const a of rk) out.push([rl.get(a)!, ...ck.map((b) => result(cell.get(a)?.get(b))), result(rowAll.get(a))]);
     out.push(['Razem', ...ck.map((b) => result(colAll.get(b))), result(all)]);
   }
   return out;
