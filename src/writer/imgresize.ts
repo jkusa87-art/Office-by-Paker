@@ -29,17 +29,18 @@ export function mountImageResize(editor: Editor, maxW: () => number) {
   };
   const sync = () => { if (!dragging) place(); };
   const transaction = () => { if (dragging) cancelDrag?.(); else place(); };
+  const geometryChanged=()=>{if(dragging)cancelDrag?.();else place();};
   editor.on('selectionUpdate', sync); editor.on('transaction', transaction);
   const sheet = editor.view.dom.closest('#sheet');
-  sheet?.addEventListener('paperzoom', sync);
+  sheet?.addEventListener('paperzoom', geometryChanged);
   editor.on('destroy', () => {
     cancelDrag?.();
     window.removeEventListener('scroll', sync, true);
-    window.removeEventListener('resize', sync);
-    sheet?.removeEventListener('paperzoom', sync);
+    window.removeEventListener('resize', geometryChanged);
+    sheet?.removeEventListener('paperzoom', geometryChanged);
     box.remove();
   });
-  window.addEventListener('scroll', sync, true); window.addEventListener('resize', sync);
+  window.addEventListener('scroll', sync, true); window.addEventListener('resize', geometryChanged);
 
   box.addEventListener('pointerdown', (ev) => {
     const h = (ev.target as HTMLElement).closest<HTMLElement>('.imgh'); const el = imgEl();
@@ -47,10 +48,11 @@ export function mountImageResize(editor: Editor, maxW: () => number) {
     ev.preventDefault(); ev.stopPropagation();
     const selection=editor.state.selection as NodeSelection;
     const pos=selection.from, node=selection.node, pointer=ev.pointerId;
+    const scale = paperScale(el), r0 = el.getBoundingClientRect(), area=maxW();
+    if(!Number.isFinite(scale)||scale<=0||!Number.isFinite(area)||area<=0||!Number.isFinite(r0.width)||!Number.isFinite(r0.height)||r0.width<=0||r0.height<=0)return;
     dragging = true;
-    const scale = paperScale(el);
-    const r0 = el.getBoundingClientRect(), x0 = ev.clientX, w0 = r0.width / scale, sign = h.dataset.d!.endsWith('e') ? 1 : -1;
-    const limit = Math.max(40, maxW() * 2);
+    const x0=ev.clientX,y0=ev.clientY,w0=r0.width/scale,sign=h.dataset.d!.endsWith('e')?1:-1,signY=h.dataset.d!.startsWith('s')?1:-1;
+    const limit = Math.max(40, area * 2);
     const originalWidth=el.style.getPropertyValue('width'), originalHeight=el.style.getPropertyValue('height');
     const widthPriority=el.style.getPropertyPriority('width'), heightPriority=el.style.getPropertyPriority('height');
     let w = w0, moved=false;
@@ -69,19 +71,22 @@ export function mountImageResize(editor: Editor, maxW: () => number) {
     const mv = (m: PointerEvent) => {
       if(m.pointerId!==pointer)return;
       if(!active()){cancel();return;}
-      if(m.clientX===x0&&!moved)return;
-      w = Math.max(24, Math.min(limit, w0 + sign * (m.clientX - x0) / scale));
+      if(m.clientX===x0&&m.clientY===y0&&!moved)return;
+      const dx=sign*(m.clientX-x0)/scale,dy=signY*(m.clientY-y0)/scale*r0.width/r0.height;
+      const delta=Math.abs(dx)>=Math.abs(dy)?dx:dy;
+      if(!Number.isFinite(delta)){cancel();return;}
+      w = Math.max(24, Math.min(limit, w0 + delta));
       moved=true;
       el.style.width = w + 'px'; el.style.height = 'auto';
       const r = el.getBoundingClientRect();
       Object.assign(box.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
-      tip.textContent = Math.round((w / maxW()) * 100) + '%';
+      tip.textContent = Math.round((w / area) * 100) + '%';
     };
     const up = (e:PointerEvent) => {
       if(e.pointerId!==pointer)return;
       const commit=active()&&moved&&Math.round(w)!==Math.round(w0);
       cleanup();
-      if(commit)editor.chain().focus().updateAttributes('image', { width: Math.round(w), height: null }).run();
+      if(commit)editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, width: Math.round(w), height: null }));
       if(!editor.isDestroyed)place();
     };
     cancelDrag=cancel;

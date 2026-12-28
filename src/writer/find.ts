@@ -1,5 +1,5 @@
 import { Extension, type Editor } from '@tiptap/core';
-import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
+import { Plugin, PluginKey, TextSelection, type Transaction } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { FindAdapter, FindOpts, makeRegex } from '../findbar';
@@ -17,6 +17,25 @@ function replacement(hit: Hit, value: string) {
     if (k >= 10 && Number(token[0]) < m.length) return (m[Number(token[0])] ?? '') + token[1];
     return original;
   });
+}
+// A newline in a replacement (including a captured manual line break) must
+// remain a structural hard break in ordinary paragraphs, not collapsed HTML whitespace.
+function replaceHit(tr: Transaction, hit: Hit, text: string): number {
+  const {from,to} = hit;
+  const $from = tr.doc.resolve(from), $to = tr.doc.resolve(to);
+  const schema = tr.doc.type.schema, hardBreak = schema.nodes.hardBreak;
+  if (!/[\r\n]/.test(text) || !hardBreak || !$from.parent.type.contentMatch.matchType(hardBreak)) {
+    tr.insertText(text,from,to);
+    return text.length;
+  }
+  const marks = $from.marksAcross($to) ?? [];
+  const nodes: PMNode[] = [];
+  text.split(/\r\n?|\n/).forEach((part,i) => {
+    if (i) nodes.push(hardBreak.create());
+    if (part) nodes.push(schema.text(part,marks));
+  });
+  tr.replaceWith(from,to,nodes);
+  return nodes.reduce((n,node)=>n+node.nodeSize,0);
 }
 interface FState { q: string; o: FindOpts; hits: Hit[]; cur: number; deco: DecorationSet }
 const key = new PluginKey<FState>('find');
@@ -94,12 +113,15 @@ export function writerFindAdapter(editor: Editor): FindAdapter {
       const s = st(); if (!s.hits.length) return { index: 0, total: 0 };
       const h = s.hits[s.cur];
       const text = replacement(h, r);
+      let size = h.to-h.from;
       if (text !== editor.state.doc.textBetween(h.from,h.to,'','\n')) {
-        editor.view.dispatch(editor.state.tr.insertText(text, h.from, h.to));
+        const tr = editor.state.tr;
+        size = replaceHit(tr,h,text);
+        editor.view.dispatch(tr);
       }
       const n = st();
       if (n.hits.length) {
-        const next = n.hits.findIndex(hit => hit.from >= h.from + text.length);
+        const next = n.hits.findIndex(hit => hit.from >= h.from + size);
         goto(next < 0 ? 0 : next);
       }
       return info();
@@ -111,7 +133,7 @@ export function writerFindAdapter(editor: Editor): FindAdapter {
       for (const h of [...s.hits].reverse()) {
         const text = replacement(h,r);
         if (text === editor.state.doc.textBetween(h.from,h.to,'','\n')) continue;
-        tr.insertText(text,h.from,h.to);
+        replaceHit(tr,h,text);
         changed++;
       }
       if (changed) editor.view.dispatch(tr);

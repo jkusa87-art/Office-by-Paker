@@ -157,8 +157,28 @@ export function changeCase(editor: Editor, mode: CaseMode): boolean {
     }
     const parts=groups.flatMap(group=>{
       const all=group.map(s=>s.text).join(''),conv=convertCase(all,mode);
+      let lengths=group.map(s=>s.text.length);
+      if(conv.length!==all.length){
+        // Capitalizing ß and other expanding characters changes UTF-16 lengths.
+        // Keep the capitalization context of the whole word across mark boundaries.
+        if(mode==='title'||mode==='sentence'){
+          const lower=all.toLocaleLowerCase('pl');
+          lengths=group.map(s=>s.text.toLocaleLowerCase('pl').length);
+          if(lengths.reduce((a,b)=>a+b,0)===lower.length){
+            const pattern=mode==='title'?/(^|[\s\-–—("„'/])(\p{L})/gu:/(^\s*|[.!?…]\s+)(\p{L})/gu;
+            const changes=Array.from(lower.matchAll(pattern),m=>({at:m.index!+m[1].length,extra:m[2].toLocaleUpperCase('pl').length-m[2].length}));
+            let start=0,i=0;
+            lengths=lengths.map(len=>{
+              const end=start+len;let growth=0;
+              while(i<changes.length&&changes[i].at<end){growth+=changes[i++].extra;}
+              start=end;return len+growth;
+            });
+          }
+        }else lengths=group.map(s=>convertCase(s.text,mode).length);
+      }
+      if(lengths.reduce((a,b)=>a+b,0)!==conv.length)return group.map(s=>convertCase(s.text,mode));
       let k=0;
-      return conv.length===all.length ? group.map(s=>{const p=conv.slice(k,k+s.text.length);k+=s.text.length;return p;}) : group.map(s=>convertCase(s.text,mode));
+      return lengths.map(len=>{const p=conv.slice(k,k+len);k+=len;return p;});
     });
     for (let i = segs.length - 1; i >= 0; i--) {
       const s = segs[i]!, p = parts[i]!;
@@ -177,11 +197,12 @@ function wordAt(state: EditorState, pos: number): { from: number; to: number } |
   let text='';
   $p.parent.forEach(n=>{text+=n.isText?n.text!:'\uFFFC'.repeat(n.nodeSize);});
   const off=$p.parentOffset;
-  let a = off, b = off;
-  while (a > 0 && /[\p{L}\p{N}_'-]/u.test(text[a - 1]!)) a--;
-  while (b < text.length && /[\p{L}\p{N}_'-]/u.test(text[b]!)) b++;
-  if (a === b) return null;
-  return { from: $p.start() + a, to: $p.start() + b };
+  for(const match of text.matchAll(/[\p{L}\p{M}\p{N}_'-]+/gu)){
+    const a=match.index!,b=a+match[0].length;
+    if(a>off)break;
+    if(off<=b)return {from:$p.start()+a,to:$p.start()+b};
+  }
+  return null;
 }
 
 // ---------- rozmiar czcionki krokami (Ctrl+Shift+> / Ctrl+Shift+<)
@@ -226,8 +247,24 @@ export function mountFormatPainter(editor: Editor, btn: HTMLElement, onState: (o
   };
   btn.addEventListener('click', () => { if (saved) off(); else start(false); editor.view.focus(); });
   btn.addEventListener('dblclick', () => { start(true); editor.view.focus(); });
-  dom.addEventListener('mouseup', () => { if (saved) setTimeout(apply, 0); });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && saved) off(); });
+  let pending=0;
+  const mouseup=()=>{
+    if(!saved||editor.isDestroyed)return;
+    const source=saved,doc=editor.state.doc;
+    clearTimeout(pending);
+    pending=window.setTimeout(()=>{
+      if(!editor.isDestroyed&&saved===source&&editor.state.doc===doc)apply();
+    },0);
+  };
+  const keydown=(e:KeyboardEvent)=>{if(e.key==='Escape'&&saved)off();};
+  dom.addEventListener('mouseup',mouseup);
+  document.addEventListener('keydown',keydown);
+  editor.on('destroy',()=>{
+    clearTimeout(pending);
+    dom.removeEventListener('mouseup',mouseup);
+    document.removeEventListener('keydown',keydown);
+    if(saved)off();
+  });
   return { active: () => !!saved, toggle: () => (saved ? off() : start(false)) };
 }
 
@@ -237,8 +274,10 @@ export function mountOutline(editor: Editor, host: HTMLElement, onClose: () => v
   box.className = 'outline'; box.hidden = true;
   host.appendChild(box);
   let timer = 0;
+  let renderedDoc: PMNode | null = null;
   const render = () => {
-    if (box.hidden) return;
+    if (box.hidden || editor.isDestroyed) return;
+    renderedDoc=editor.state.doc;
     const items: string[] = [];
     const cur = editor.state.selection.from;
     let curIdx = -1;
@@ -256,11 +295,15 @@ export function mountOutline(editor: Editor, host: HTMLElement, onClose: () => v
   };
   const later = () => { clearTimeout(timer); timer = window.setTimeout(render, 250); };
   editor.on('update', later); editor.on('selectionUpdate', later);
+  editor.on('destroy',()=>{clearTimeout(timer);box.remove();});
   box.addEventListener('mousedown', (e) => e.preventDefault());
   box.addEventListener('click', (e) => {
     const t = e.target as HTMLElement;
     if (t.closest('.ol-x')) { onClose(); return; }
     const b = t.closest<HTMLElement>('[data-pos]'); if (!b) return;
+    // A heading position from the previous render may now point into unrelated text.
+    if(editor.isDestroyed)return;
+    if(renderedDoc!==editor.state.doc){render();return;}
     const pos = Number(b.dataset.pos);
     editor.chain().focus().setTextSelection(pos).run();
     const el = editor.view.domAtPos(pos).node as HTMLElement;
@@ -277,8 +320,11 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
   r.innerHTML = '<div class="r-band"></div><div class="r-ticks"></div><span class="r-mk r-first" title="Wcięcie pierwszego wiersza"></span><span class="r-mk r-left" title="Wcięcie z lewej"></span><span class="r-mk r-right" title="Wcięcie z prawej"></span><span class="r-tip" hidden></span>';
   sheet.prepend(r);
   const $ = (c: string) => r.querySelector<HTMLElement>(c)!;
+  const validPage=(p:RulerPage)=>[p.width,p.ml,p.mr,p.mt,p.cm].every(Number.isFinite)&&
+    p.width>0&&p.ml>=0&&p.mr>=0&&p.mt>=0&&p.cm>0&&p.width>p.ml+p.mr&&p.width/p.cm<=2048;
   const layout = () => {
     const p = page();
+    if(!validPage(p)){$('.r-ticks').replaceChildren();r.hidden=true;return;}
     r.style.margin = `-${p.mt}px -${p.mr}px ${Math.max(0, p.mt - 22)}px -${p.ml}px`;
     const band = $('.r-band'); band.style.left = p.ml + 'px'; band.style.right = p.mr + 'px';
     let h = '';
@@ -293,13 +339,15 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
   };
   const sync = () => {
     if (r.offsetParent === null) return;
-    const p = page(), c = currentPara(editor);
+    const p = page();if(!validPage(p))return;
+    const c = currentPara(editor);
     $('.r-left').style.left = p.ml + c.indentLeft * p.cm + 'px';
     $('.r-first').style.left = p.ml + (c.indentLeft + c.indentFirst) * p.cm + 'px';
     $('.r-right').style.left = p.width - p.mr - c.indentRight * p.cm + 'px';
   };
   editor.on('selectionUpdate', sync); editor.on('update', sync);
-  let drag: { kind: 'left' | 'first' | 'right'; startLeft: number; startFirst: number } | null = null;
+  let drag: { kind: 'left' | 'first' | 'right'; pointer:number; doc:PMNode; selection:EditorState['selection']; geometry:string } | null = null;
+  const geometry=(p:RulerPage)=>JSON.stringify([p.width,p.ml,p.mr,p.mt,p.cm]);
   const tip = $('.r-tip');
   const cmAt = (clientX: number) => {
     const p = page(), b = r.getBoundingClientRect(), scale = b.width / p.width || 1;
@@ -308,16 +356,21 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
   const snap = (v: number) => Math.round(v * 4) / 4;
   r.addEventListener('pointerdown', (e) => {
     const t = (e.target as HTMLElement).closest<HTMLElement>('.r-mk');
-    if (!t) return;
+    if (!t||drag||e.button!==0||editor.isDestroyed||!editor.isEditable||!validPage(page())) return;
     e.preventDefault();
-    const c = currentPara(editor);
-    drag = { kind: t.classList.contains('r-first') ? 'first' : t.classList.contains('r-right') ? 'right' : 'left', startLeft: c.indentLeft, startFirst: c.indentFirst };
-    r.setPointerCapture(e.pointerId);
+    drag = { kind: t.classList.contains('r-first') ? 'first' : t.classList.contains('r-right') ? 'right' : 'left', pointer:e.pointerId,
+      doc:editor.state.doc,selection:editor.state.selection,geometry:geometry(page()) };
+    r.setPointerCapture?.(e.pointerId);
   });
   r.addEventListener('pointermove', (e) => {
-    if (!drag) return;
-    const p = page(), contentCm = (p.width - p.ml - p.mr) / p.cm;
+    if (!drag||e.pointerId!==drag.pointer) return;
+    const p = page();
+    if(editor.isDestroyed||!editor.isEditable||drag.doc!==editor.state.doc||!drag.selection.eq(editor.state.selection)||drag.geometry!==geometry(p)||!validPage(p)){
+      drag=null;tip.hidden=true;return;
+    }
+    const contentCm = Math.max(1,(p.width - p.ml - p.mr) / p.cm);
     const x = snap(cmAt(e.clientX));
+    if(!Number.isFinite(x))return;
     let label = '';
     if (drag.kind === 'left') {
       const v = Math.min(contentCm - 1, Math.max(0, x));
@@ -333,12 +386,14 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
       setPara(editor, () => ({ indentRight: v || null }));
       label = `Z prawej: ${v.toFixed(2).replace('.', ',')} cm`;
     }
+    if(drag){drag.doc=editor.state.doc;drag.selection=editor.state.selection;}
     tip.hidden = false; tip.textContent = label;
     tip.style.left = (r.getBoundingClientRect().width ? (e.clientX - r.getBoundingClientRect().left) / (r.getBoundingClientRect().width / p.width) : 0) + 'px';
     sync();
   });
-  const end = () => { if (drag) { drag = null; tip.hidden = true; editor.view.focus(); } };
-  r.addEventListener('pointerup', end); r.addEventListener('pointercancel', end);
+  const end = (e:PointerEvent) => { if (drag&&e.pointerId===drag.pointer) { drag = null; tip.hidden = true; if(!editor.isDestroyed)editor.view.focus(); } };
+  r.addEventListener('pointerup', end); r.addEventListener('pointercancel', end);r.addEventListener('lostpointercapture',end);
+  editor.on('destroy',()=>{drag=null;r.remove();});
   r.addEventListener('dblclick', (e) => { if (!(e.target as HTMLElement).closest('.r-mk')) (sheet.closest('.writer')?.querySelector('#para') as HTMLElement | null)?.click(); });
   return { layout, sync, set(on: boolean) { r.hidden = !on; if (on) layout(); }, get shown() { return !r.hidden; } };
 }

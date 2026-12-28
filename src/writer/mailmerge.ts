@@ -45,7 +45,9 @@ export async function readData(file: File): Promise<MergeData> {
   const { exportCsv } = await import('../sheets/csv');
   const buf = await file.arrayBuffer();
   const wb = ext === 'ods' ? await (await import('../sheets/ods')).importOds(buf) : await (await import('../sheets/xlsx')).importXlsx(buf);
-  return tableToData(parseSeparated(exportCsv(wb, 0, ';').replace(/^\uFEFF/,''),';'));
+  const csv = exportCsv(wb, 0, ';').replace(/^\uFEFF/,'');
+  // exportCsv may prepend an explicit separator to protect a literal sep=... heading.
+  return tableToData(parseSeparated(csv.replace(/^sep=;\r\n/,''),';'));
 }
 
 const previewKey = new PluginKey<Record<string, string> | null>('mergePreview');
@@ -136,7 +138,8 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
       account(1);
       content.push({ type: 'pageBreak' });
     }
-    content.push(...(doc.content ?? []).flatMap((n) => fill(n, row, i === 0)));
+    // Avoid exceeding the JS call argument limit for a legal, large document.
+    for(const n of doc.content ?? [])for(const part of fill(n,row,i===0))content.push(part);
   });
   return { type: 'doc', content };
 }

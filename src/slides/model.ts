@@ -1,3 +1,5 @@
+import { T } from '../i18n';
+
 // Model prezentacji. Współrzędne w punktach (1 pt = 12700 EMU); slajd 16:9 to 960 x 540.
 export interface Run { t: string; b?: boolean; i?: boolean; u?: boolean; color?: string; size?: number; font?: string }
 export interface Para { runs: Run[]; align?: 'left' | 'center' | 'right' | 'justify'; bullet?: boolean }
@@ -32,9 +34,13 @@ export function tableShares(values: number[] | undefined, count: number): number
 
 /** Równy rozkład w obrębie istniejącej tabeli; położenie, rozmiar i treść pozostają bez zmian. */
 export function distributeTable(el: El, axis: 'rows' | 'columns') {
-  if (el.type !== 'table' || !el.cells?.length || !el.cells[0]?.length) return;
-  if (axis === 'rows') el.rowH = tableShares(undefined, el.cells.length);
-  else el.colW = tableShares(undefined, el.cells[0].length);
+  if (el.type !== 'table' || !el.cells?.length) return;
+  const rows = el.cells.length, cols = el.cells.reduce((max,row)=>Math.max(max,row.length),0);
+  if (!cols || rows > 4096 || cols > 4096 || rows * cols > 1000000) return;
+  // Preserve all existing cells in old, uneven drafts and make every column visible.
+  for (const row of el.cells) while (row.length < cols) row.push('');
+  if (axis === 'rows') el.rowH = tableShares(undefined, rows);
+  else el.colW = tableShares(undefined, cols);
 }
 
 export const MAX_NEW_TABLE_ROWS = 20, MAX_NEW_TABLE_COLS = 10;
@@ -49,7 +55,7 @@ export function parseTableSize(rowText: string, colText: string): {rows:number; 
 
 /** Nowa tabela rows×cols (pierwszy wiersz jako nagłówek). */
 export function makeTable(rows: number, cols: number, x = 180, y = 150, w = 600): El {
-  const cells = Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => (r === 0 ? `Kolumna ${c + 1}` : '')));
+  const cells = Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => (r === 0 ? T('Kolumna {0}', c + 1) : '')));
   return { id: newId(), type: 'table', x, y, w, h: rows * 40, cells, colW: Array(cols).fill(1 / cols), fs: 18, hdr: true, fill: '#2b6cb0', line: '#999999', lineW: 1 };
 }
 
@@ -64,7 +70,8 @@ export function tableForSlide(rows: number, cols: number, sw: number, sh: number
 /** Dodaje/usuwa wiersz lub kolumnę tabeli (na pozycji `at`, domyślnie na końcu). */
 export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol', at?: number) {
   const c = el.cells; if (!c) return;
-  const rows = c.length, cols = c[0]?.length ?? 0;
+  // Old drafts may have uneven row lengths: use the longest row, not just the first.
+  const rows = c.length, cols = c.reduce((max,row)=>Math.max(max,row.length),0);
   if (!rows || !cols) return;
   const rowOp = op === 'addRow' || op === 'delRow';
   const adding = op === 'addRow' || op === 'addCol';
@@ -73,6 +80,14 @@ export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol',
   // Negative or stale indices must not delete an unrelated row/column.
   if (!Number.isInteger(index) || index < 0 || index >= count + (adding ? 1 : 0)) return;
   if (!adding && count <= 1) return;
+  if (adding) {
+    const nextRows = rows + (rowOp ? 1 : 0), nextCols = cols + (rowOp ? 0 : 1);
+    if (nextRows > 4096 || nextCols > 4096 || nextRows * nextCols > 1000000) return false;
+  }
+  if (c.some(row=>row.length!==cols)) {
+    if (rows>4096 || cols>4096 || rows*cols>1000000) return false;
+    for (const row of c) while(row.length<cols) row.push('');
+  }
   if (rowOp) {
     const heights = tableShares(el.rowH, rows).map(v => el.h * v);
     if (op === 'addRow') {

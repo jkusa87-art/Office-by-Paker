@@ -25,6 +25,12 @@ function rangeError(wb:Workbook,si:number,rect:Merge):string|undefined {
 
 function validatedPlan(wb:Workbook,si:number,writes:Write[]):FillPlan {
   const sh=wb.sheets[si];
+  const targets=new Set<string>();
+  for(const {r,c} of writes){
+    const target=key(r,c);
+    if(targets.has(target))return fail(addr(r,c)+': powielona komórka docelowa.');
+    targets.add(target);
+  }
   const validated=writes.filter(w=>validationAt(sh,w.r,w.c));
   if(validated.length){
     const candidate={...sh,cells:{...sh.cells}};
@@ -74,10 +80,17 @@ export function planSparseWrites(wb:Workbook,si:number,writes:Write[]):FillPlan 
   return validatedPlan(wb,si,writes);
 }
 
-const shifted=(source:Cell|undefined,dr:number,dc:number):Cell|undefined=>source?{
-  ...source,s:source.s?{...source.s}:undefined,
-  f:source.f===undefined?undefined:shiftFormula(source.f,dr,dc)
-}:undefined;
+const shifted=(source:Cell|undefined,dr:number,dc:number):Cell|undefined=>{
+  if (!source) return undefined;
+  const copy={...source,s:source.s?{...source.s}:undefined};
+  if (source.f!==undefined) {
+    copy.f=shiftFormula(source.f,dr,dc);
+    // A cached result belongs to the source cell, not a newly copied formula.
+    // In particular, an unsupported function must not display a stale value.
+    if (dr || dc) delete copy.v;
+  }
+  return copy;
+};
 
 /** Validate the complete edit before writing anything or adding an undo entry. */
 export function planFill(wb:Workbook, si:number, rect:Merge, dir:'down'|'right'):FillPlan {

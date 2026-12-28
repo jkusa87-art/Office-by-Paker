@@ -12,6 +12,8 @@ export function readChartData(get: (r: number, c: number) => unknown, d: Pick<Ch
   const isNum = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
   const txt = (v: unknown) => (v === null || v === undefined ? '' : String(v));
   let { r1, c1 } = d; const { r2, c2 } = d;
+  // Reject malformed or excessively large imported chart ranges before visiting cells.
+  if (![r1,c1,r2,c2].every(Number.isSafeInteger) || r1<0 || c1<0 || r2<r1 || c2<c1 || r2>=1048576 || c2>=16384 || (r2-r1+1)*(c2-c1+1)>2097152) return {cats:[],series:[]};
   const rowsN = r2 - r1 + 1;
   // pierwsza kolumna jako kategorie, jeśli większość to tekst
   let textCells = 0, total = 0;
@@ -20,8 +22,8 @@ export function readChartData(get: (r: number, c: number) => unknown, d: Pick<Ch
   if (catCol) c1++;
   // pierwszy wiersz jako nagłówki, jeśli w kolumnach danych jest tekst
   let headerRow = false;
-  for (let c = c1; c <= c2; c++) { const v = get(r1, c); if (v !== null && v !== undefined && v !== '' && !isNum(v)) headerRow = true; }
-  const firstData = headerRow && rowsN > 1 ? r1 + 1 : r1;
+  if (rowsN > 1) for (let c = c1; c <= c2; c++) { const v = get(r1, c); if (v !== null && v !== undefined && v !== '' && !isNum(v)) headerRow = true; }
+  const firstData = headerRow ? r1 + 1 : r1;
   const cats: string[] = [];
   for (let r = firstData; r <= r2; r++) cats.push(catCol ? txt(get(r, d.c1)) : String(r - firstData + 1));
   const series: ChartData['series'] = [];
@@ -52,7 +54,10 @@ function chartAxis(series: ChartData['series']) {
 const fmt = (n: number) => (Math.abs(n) >= 1e12 || (n !== 0 && Math.abs(n) < 0.01) ? n.toExponential(2).replace('.', ',') : Math.abs(n) >= 1e6 ? (n / 1e6).toFixed(1) + ' mln' : Math.abs(n) >= 1e4 ? Math.round(n).toLocaleString('pl-PL') : String(Math.round(n * 100) / 100).replace('.', ','));
 
 export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData, w: number, h: number): string {
-  const { cats, series } = data;
+  const { cats } = data;
+  // Imported and recovered charts may have incomplete or excess cached series values.
+  // Keep the category alignment, retaining the existing zero-for-missing convention.
+  const series = data.series.map(s=>({...s, vals:cats.map((_,i)=>Number.isFinite(s.vals[i])?s.vals[i]:0)}));
   const head = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" font-family="Segoe UI, Arial, sans-serif"><rect width="${w}" height="${h}" fill="#fff"/>`;
   const title = def.title ? `<text x="${w / 2}" y="20" text-anchor="middle" font-size="14" font-weight="600" fill="#2d3748">${esc(def.title)}</text>` : '';
   if (!series.length || !cats.length) return head + title + `<text x="${w / 2}" y="${h / 2}" text-anchor="middle" font-size="12" fill="#718096">Brak danych liczbowych w zakresie</text></svg>`;

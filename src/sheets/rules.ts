@@ -1,6 +1,6 @@
 // Formatowanie warunkowe i sprawdzanie poprawności danych (model, ocena, zapis/odczyt XLSX).
 import type { Sheet } from './model';
-import { addr, parseAddr } from './model';
+import { addr, parseAddr, MAX_ROWS, MAX_COLS } from './model';
 import { esc, colorToHex } from '../io/util';
 
 export type CondOp = 'gt' | 'lt' | 'ge' | 'le' | 'eq' | 'ne' | 'between' | 'contains' | 'empty' | 'notempty';
@@ -10,6 +10,17 @@ export interface CondRule extends Rect { op: CondOp; v1?: string; v2?: string; c
 export interface ColorScale extends Rect { colors: string[] }
 /** Minigraf: komórka docelowa (r1,c1=r2,c2) pokazuje dane z zakresu src. */
 export interface Sparkline extends Rect { src: Rect; type: 'line' | 'column'; color: string }
+/** Use the same source limit as the sparkline dialog, including on imported data. */
+export function sparkValues(src: Rect, read: (r: number, c: number) => unknown): (number | null)[] {
+  const {r1,r2,c1,c2} = src;
+  if (![r1,r2,c1,c2].every(Number.isInteger) || r1<0 || c1<0 || r2<r1 || c2<c1 ||
+      r2>=MAX_ROWS || c2>=MAX_COLS || (r2-r1+1)*(c2-c1+1)>100000) return [];
+  const vals: (number | null)[] = [];
+  for (let r=r1; r<=r2; r++) for (let c=c1; c<=c2; c++) {
+    const v=read(r,c); vals.push(typeof v==='number' && Number.isFinite(v) ? v : null);
+  }
+  return vals;
+}
 export function sparkSvg(vals: (number | null)[], type: 'line' | 'column', color: string): string {
   const finite = (x:number|null): x is number => typeof x==='number' && Number.isFinite(x);
   const nums=vals.filter(finite); if(!nums.length)return '';
@@ -133,6 +144,10 @@ export function shiftRect(g: Rect, axis: 'row' | 'col', index: number, delta: nu
 // ---------- XLSX
 const sq = (g: Rect) => (g.r1 === g.r2 && g.c1 === g.c2 ? addr(g.r1, g.c1) : `${addr(g.r1, g.c1)}:${addr(g.r2, g.c2)}`);
 const lit = (s: string | undefined) => (num(s) !== null ? String(num(s)) : `"${(s ?? '').replace(/"/g, '""')}"`);
+const orderedBounds = (g: CondRule): [string|undefined,string|undefined] => {
+  const a=num(g.v1), b=num(g.v2);
+  return a!==null && b!==null && a>b ? [g.v2,g.v1] : [g.v1,g.v2];
+};
 // SEARCH interprets wildcard characters; the editor's contains rule is literal.
 const containsLiteral = (s:string) => '"' + s.replace(/[~*?]/g,'~$&').replace(/"/g,'""') + '"';
 const ARGB = (h?: string): string | undefined => {
@@ -152,7 +167,10 @@ export function writeRules(sheets: Sheet[]): { dxfs: string; sheetXml: string[] 
       dxfs.push(`<dxf>${fg || g.b ? `<font>${g.b ? '<b/>' : ''}${fg ? `<color rgb="${fg}"/>` : ''}</font>` : ''}${bg ? `<fill><patternFill patternType="solid"><fgColor rgb="${bg}"/><bgColor rgb="${bg}"/></patternFill></fill>` : ''}</dxf>`);
       const tl = addr(g.r1, g.c1);
       let rule: string;
-      if (g.op === 'between') rule = `<cfRule type="cellIs" dxfId="${id}" priority="${prio++}" operator="between"><formula>${esc(lit(g.v1))}</formula><formula>${esc(lit(g.v2))}</formula></cfRule>`;
+      if (g.op === 'between') {
+        const [lo,hi]=orderedBounds(g);
+        rule = `<cfRule type="cellIs" dxfId="${id}" priority="${prio++}" operator="between"><formula>${esc(lit(lo))}</formula><formula>${esc(lit(hi))}</formula></cfRule>`;
+      }
       else if (g.op === 'contains') rule = `<cfRule type="containsText" dxfId="${id}" priority="${prio++}" operator="containsText" text="${esc(g.v1 ?? '')}"><formula>NOT(ISERROR(SEARCH(${esc(containsLiteral(g.v1 ?? ''))},${tl})))</formula></cfRule>`;
       else if (g.op === 'empty') rule = `<cfRule type="containsBlanks" dxfId="${id}" priority="${prio++}"><formula>LEN(TRIM(${tl}))=0</formula></cfRule>`;
       else if (g.op === 'notempty') rule = `<cfRule type="notContainsBlanks" dxfId="${id}" priority="${prio++}"><formula>LEN(TRIM(${tl}))&gt;0</formula></cfRule>`;
@@ -212,7 +230,8 @@ export function readRules(sheetDoc: Document, stylesDoc: Document | null, sh: Sh
       const st = style(parseInt(r.getAttribute('dxfId') ?? '-1', 10));
       if (type === 'colorScale') {
         const cols = kidsOf(r, 'color').map((c) => colorOf(c)).filter((c): c is string => !!c);
-        if (cols.length === 2 || cols.length === 3) (sh.scales ??= []).push({ ...g, colors: cols });
+        if (cols.length === 2 || cols.length === 3)
+          for (const range of ranges) (sh.scales ??= []).push({ ...range, colors: [...cols] });
         continue;
       }
       let rule: CondRule | null = null;
@@ -250,7 +269,7 @@ const ODS_BACK: Record<string, CondOp> = { '>': 'gt', '<': 'lt', '>=': 'ge', '<=
 export function condToOds(g: CondRule): string {
   const tl = addr(g.r1, g.c1);
   switch (g.op) {
-    case 'between': return `between(${odsLit(g.v1)},${odsLit(g.v2)})`;
+    case 'between': { const [lo,hi]=orderedBounds(g); return `between(${odsLit(lo)},${odsLit(hi)})`; }
     case 'contains': return `contains-text(${odsLit(g.v1 ?? '').startsWith('"') ? odsLit(g.v1) : `"${g.v1}"`})`;
     case 'empty': return `formula-is(LEN(TRIM([.${tl}]))=0)`;
     case 'notempty': return `formula-is(LEN(TRIM([.${tl}]))>0)`;
@@ -286,14 +305,14 @@ export function dvFromOds(cond: string): Omit<Validation, 'r1' | 'c1' | 'r2' | '
 export function cellsToRects(cells: [number, number][]): Rect[] {
   if (!cells.length) return [];
   let [r1,c1] = cells[0], r2 = r1, c2 = c1;
-  const unique = new Set<string>();
+  const unique = new Map<string,[number,number]>();
   for (const [r,c] of cells) {
     r1 = Math.min(r1,r); r2 = Math.max(r2,r);
     c1 = Math.min(c1,c); c2 = Math.max(c2,c);
-    unique.add(r + ',' + c);
+    unique.set(r + ',' + c,[r,c]);
   }
   if ((r2 - r1 + 1) * (c2 - c1 + 1) === unique.size) return [{ r1, c1, r2, c2 }];
-  return cells.map(([r, c]) => ({ r1: r, c1: c, r2: r, c2: c }));
+  return [...unique.values()].map(([r, c]) => ({ r1: r, c1: c, r2: r, c2: c }));
 }
 export const parseOdsRange = (s: string): Rect | null => {
   const m = /^(?:\$?(?:'(?:[^']|'')+'|[^.\s]+))?\.(\$?[A-Za-z]+\$?\d+)(?::(?:\$?(?:'(?:[^']|'')+'|[^.\s]+)?)?\.?(\$?[A-Za-z]+\$?\d+))?$/.exec(s);

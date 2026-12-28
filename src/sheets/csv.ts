@@ -45,5 +45,10 @@ export function exportCsv(wb: Workbook, si = 0, delim = ';'): string {
     }
     lines.push(f.join(delim));
   }
-  return '﻿' + (delim === '|' && lines.length ? 'sep=|\r\n' : '') + lines.join('\r\n');
+  // A real first cell named sep=... must not be mistaken for Excel's directive.
+  // An explicit delimiter directive protects that cell without changing its text.
+  const directiveLike = /^(?:"sep=[,;|\t]"|sep=[,;|\t])$/i.test(lines[0] ?? '');
+  const directive = lines.length && (delim === '|' || (directiveLike && (delim === ';' || delim === ',')))
+    ? `sep=${delim}\r\n` : '';
+  return '﻿' + directive + lines.join('\r\n');
 }

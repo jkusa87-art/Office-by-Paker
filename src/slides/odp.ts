@@ -80,27 +80,33 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     function one(el: El): string {
       const description = el.alt ? `<svg:desc>${esc(el.alt)}</svg:desc>` : '';
       const pos = `svg:x="${cm(el.x)}" svg:y="${cm(el.y)}" svg:width="${cm(el.w)}" svg:height="${cm(el.h)}" draw:z-index="${z++}"`;
-      if (el.type === 'image' || (el.type === 'chart' && el.img)) {
+      if (el.type === 'image' || el.type === 'chart') {
         const d = el.img && deck.media[el.img] ? dataUriToBytes(deck.media[el.img]) : null;
         const ext = d ? extFromMime(d.mime) : null;
-        if (!d || !ext) return '';
+        // ODP currently supports raster previews, not native editable charts.
+        // Never silently replace a chart with an empty rectangle or omit it.
+        if (!d || !ext || !d.bytes.length) {
+          if (el.type === 'chart') throw new Error('Nie można zapisać wykresu w ODP bez obrazu podglądu. Zapisz prezentację jako PPTX.');
+          throw new Error('Nie można zapisać obrazu w ODP: brak obsługiwanych danych obrazu.');
+        }
         let name = picOf.get(el.img!);
         if (!name) { name = `Pictures/img${pics.length + 1}.${ext}`; picOf.set(el.img!, name); pics.push({ name, bytes: d.bytes, mime: d.mime }); }
         const gs = reg(gStyles, 'gr', 'img', (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="none"/></style:style>`);
         return `<draw:frame draw:style-name="${gs}" ${pos}><draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/><svg:title>${esc(el.alt ?? '')}</svg:title></draw:frame>`;
       }
       if (el.type === 'table' && el.cells?.length) {
-        const rows = el.cells.length, cols = el.cells[0].length;
+        const rows = el.cells.length, cols = el.cells.reduce((max,row)=>Math.max(max,row.length),0);
+        if (!cols || rows > 4096 || cols > 4096 || rows * cols > 1000000) throw new RangeError('Niepoprawny rozmiar tabeli prezentacji.');
         const cw = tableShares(el.colW, cols), rh = tableShares(el.rowH, rows);
         const fs = el.fs ?? 18;
-        const tk = (kind: string, bg: string, fg: string, bold: boolean) => reg(gStyles, 'tc', JSON.stringify([kind,bg,fg,bold,el.line,el.lineW,fs]), (n) => `<style:style style:name="${n}" style:family="table-cell"><style:table-cell-properties fo:background-color="${bg}" fo:border="${el.lineW === 0 ? 'none' : (el.lineW ?? 1) + 'pt solid ' + (el.line ?? '#999999')}" style:vertical-align="middle" fo:padding="0.15cm"/><style:text-properties fo:font-size="${fs}pt" fo:color="${fg}"${bold ? ' fo:font-weight="bold"' : ''}/></style:style>`);
+        const tk = (kind: string, bg: string, fg: string, bold: boolean) => reg(gStyles, 'tc', JSON.stringify([kind,bg,fg,bold,el.line,el.lineW,fs]), (n) => `<style:style style:name="${n}" style:family="table-cell"><style:table-cell-properties fo:background-color="${bg}" fo:border="${el.lineW === 0 ? 'none' : (el.lineW ?? 1) + 'pt solid ' + hexc(el.line ?? '#999999')}" style:vertical-align="middle" fo:padding="0.15cm"/><style:text-properties fo:font-size="${fs}pt" fo:color="${fg}"${bold ? ' fo:font-weight="bold"' : ''}/></style:style>`);
         const colSt = cw.map((f, i) => reg(gStyles, 'tcol', `${i}:${f}:${el.w}`, (n) => `<style:style style:name="${n}" style:family="table-column"><style:table-column-properties style:column-width="${cm(el.w * f)}"/></style:style>`));
         const body = el.cells.map((row, ri) => {
           const height = el.h * rh[ri];
           const rowSt = reg(gStyles, 'trow', String(height), (n) => `<style:style style:name="${n}" style:family="table-row"><style:table-row-properties style:row-height="${cm(height)}"/></style:style>`);
           const head = !!el.hdr && ri === 0;
-          const st = tk('c', head ? el.fill ?? '#2b6cb0' : '#ffffff', head ? '#ffffff' : '#222222', head);
-          return `<table:table-row table:style-name="${rowSt}">` + row.map((t) => `<table:table-cell table:style-name="${st}" office:value-type="string">${paragraphs(t)}</table:table-cell>`).join('') + '</table:table-row>';
+          const st = tk('c', head ? hexc(el.fill ?? '#2b6cb0')! : '#ffffff', head ? '#ffffff' : '#222222', head);
+          return `<table:table-row table:style-name="${rowSt}">` + Array.from({length:cols},(_,i)=>row[i] ?? '').map((t) => `<table:table-cell table:style-name="${st}" office:value-type="string">${paragraphs(t)}</table:table-cell>`).join('') + '</table:table-row>';
         }).join('');
         return `<draw:frame ${pos}><table:table table:name="Tabela${z}" table:use-first-row-styles="${!!el.hdr}">${colSt.map((c) => `<table:table-column table:style-name="${c}"/>`).join('')}${body}</table:table>${el.alt ? `<svg:desc>${esc(el.alt)}</svg:desc>` : ''}</draw:frame>`;
       }
@@ -321,7 +327,9 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     const mime = mimeFromName(path), f = zip.file(path);
     if (!mime || !f) return null;
     const id = `m${Object.keys(deck.media).length + 1}`;
-    deck.media[id] = bytesToDataUri(await f.async('uint8array'), mime);
+    const bytes=await f.async('uint8array');
+    if(!bytes.length)return null;
+    deck.media[id] = bytesToDataUri(bytes, mime);
     mediaCache.set(path, id);
     return id;
   };
@@ -414,6 +422,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       if (!['frame', 'custom-shape', 'rect', 'ellipse', 'circle'].includes(ln)) return;
       const x = toPt(A(node, NS.svg, 'x')), y = toPt(A(node, NS.svg, 'y')), w = toPt(A(node, NS.svg, 'width')), h = toPt(A(node, NS.svg, 'height'));
       if (w === null || h === null) return;
+      if(w<0||h<0)throw new Error('Niepoprawne wymiary obiektu ODP.');
       const pst = merged(A(node, NS.presentation, 'style-name'), 'presentation');
       const graphic = merged(A(node, NS.draw, 'style-name'), 'graphic');
       const gst = { ...pst, ...graphic, run: { ...pst.run, ...graphic.run } };
@@ -426,15 +435,25 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const tbl = kids(node).find((c) => c.namespaceURI === NS.table && c.localName === 'table');
         // Impress embeds a fallback picture alongside its editable table.
         const hasTable = tbl && tbl.getElementsByTagNameNS(NS.table,'table-row').length > 0;
+        let emptyEmbeddedImage=false;
         for (const img of hasTable ? [] : images) {
           const href = A(img, NS.xlink, 'href');
           const id = href && !href.startsWith('http') ? await addMedia(href) : null;
-          if (!id) continue;
-          const alt = node.getElementsByTagNameNS(NS.svg, 'title')[0]?.textContent?.trim()
-            || node.getElementsByTagNameNS(NS.svg, 'desc')[0]?.textContent || '';
+          if (!id) {
+            if(href && !href.startsWith('http')){
+              let path=href.replace(/^\.\//,'');
+              if(!zip.file(path)){try{path=decodeURIComponent(path);}catch{/* invalid URL encoding */}}
+              const f=zip.file(path);
+              if(f&&mimeFromName(path)&&!(await f.async('uint8array')).length)emptyEmbeddedImage=true;
+            }
+            continue;
+          }
+          // The frame's own description is the alternative text; a short title is only a fallback.
+          const alt = description ?? '';
           els.push({ id: newId(), type: 'image', ...pos, img: id, alt });
           return;
         }
+        if(emptyEmbeddedImage&&!tb&&!tbl)throw new Error('Uszkodzony obraz ODP: pusty plik osadzony.');
         if (tb) {
           const paras = parasOf(tb, base, A(node, NS.presentation, 'class') === 'outline');
           if (!A(node, NS.presentation, 'class') || description || paras.some((p) => p.runs.some((r) => r.t.trim())) || gst.fillOn || gst.strokeOn) {

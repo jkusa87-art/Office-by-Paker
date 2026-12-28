@@ -2,6 +2,7 @@ import { DOMParser as ModelParser, Fragment, Slice, type ResolvedPos } from '@ti
 import { TableMap } from '@tiptap/pm/tables';
 import { parseSeparated } from '../io/delimited';
 import { esc } from '../io/util';
+import { MISSING } from './fields';
 
 /** Only infer a spreadsheet for rectangular, multi-row tabular data. */
 export function calcTable(text: string): string | undefined {
@@ -45,7 +46,15 @@ export function tableClipboardText(slice: Slice): string {
         values.push(''); continue;
       }
       const cell = table.nodeAt(pos);
-      const text = cell?.textBetween(0,cell.content.size,'\n',node => node.type.name === 'hardBreak' ? '\n' : '') ?? '';
+      const text = cell?.textBetween(0,cell.content.size,'\n',node => {
+        switch (node.type.name) {
+          case 'hardBreak': return '\n';
+          case 'seqField': return String(node.attrs.n ?? '');
+          case 'xref': return String(node.attrs.text || MISSING);
+          case 'mergeField': return `«${node.attrs.name ?? ''}»`;
+          default: return node.type.spec.leafText?.(node) ?? '';
+        }
+      }) ?? '';
       values.push(/["\t\r\n]/.test(text) ? '"' + text.replace(/"/g,'""') + '"' : text);
     }
     rows.push(values.join('\t'));

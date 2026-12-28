@@ -1,10 +1,38 @@
 import { MAX_ROWS, MAX_COLS } from './model';
+import { isErr } from './formula';
 // Tabela przestawna: grupuje dane z zakresu (pierwszy wiersz = nagłówki) i zwraca gotową tabelę wartości.
 export type PivotFn = 'sum' | 'count' | 'avg' | 'min' | 'max';
 export const PIVOT_LABEL: Record<PivotFn, string> = { sum: 'Suma', count: 'Liczba', avg: 'Średnia', min: 'Minimum', max: 'Maksimum' };
 export interface PivotSpec { rowField: number; colField: number | null; valField: number; fn: PivotFn }
 
 const label = (v: unknown) => (v === null || v === undefined || v === '' ? '(puste)' : String(v));
+// A literal value equal to the empty-category caption must remain a separate group.
+const groupKey = (v: unknown) => v === null || v === undefined || v === '' ? '' :
+  (typeof v==='number'?'n:':typeof v==='boolean'?'b:':isErr(v)?'e:':'s:') + String(v);
+const groupLabels = (keys: ReadonlyMap<string,Group>): Map<string,string> => {
+  const base=(k:string)=>k?k.slice(2):'(puste)';
+  const counts=new Map<string,number>(),used=new Set<string>();
+  for(const k of keys.keys()){const t=base(k);counts.set(t,(counts.get(t)??0)+1);used.add(t);}
+  used.add('Razem'); // reserved for the grand total, not a source category
+  const out=new Map<string,string>();
+  for(const k of keys.keys()){
+    const t=base(k);let display=t;
+    if((counts.get(t)??0)>1&&k){
+      if(k==='s:(puste)'&&keys.has(''))display='"'+t+'"';
+      else if(k.startsWith('n:'))display=t+' [liczba]';
+      else if(k.startsWith('b:'))display=t+' [logiczna]';
+      else if(k.startsWith('e:'))display=t+' [błąd]';
+      if(display!==t){while(used.has(display))display='"'+display+'"';used.add(display);}
+    }
+    if(display==='Razem'){
+      display='"Razem"';
+      while(used.has(display))display='"'+display+'"';
+      used.add(display);
+    }
+    out.set(k,display);
+  }
+  return out;
+};
 interface Group { n: number; value: number; sum?: number }
 function add(group: Group, x: number, fn: PivotFn) {
   if (fn === 'avg') {
@@ -23,6 +51,9 @@ function add(group: Group, x: number, fn: PivotFn) {
 /** rows: dane z nagłówkiem w rows[0]. Wynik: macierz komórek (z wierszem/kolumną sum). */
 export function buildPivot(rows: unknown[][], spec: PivotSpec): (string | number | null)[][] {
   const head = rows[0] ?? [];
+  const validField = (i:number) => Number.isInteger(i) && i>=0 && i<head.length;
+  if(!Object.prototype.hasOwnProperty.call(PIVOT_LABEL,spec.fn) || !validField(spec.rowField) || !validField(spec.valField) || (spec.colField!==null && !validField(spec.colField)))
+    throw new RangeError('Niepoprawne pole lub funkcja tabeli przestawnej.');
   const rowAll = new Map<string,Group>(), colAll = new Map<string,Group>();
   const cell = new Map<string, Map<string,Group>>();
   const all = { n:0, value:0 };
@@ -36,15 +67,25 @@ export function buildPivot(rows: unknown[][], spec: PivotSpec): (string | number
     if (!g?.n) return null;
     return g.value;
   }
-  const num = (v: unknown) => (typeof v === 'number' ? (Number.isFinite(v) ? v : null) : typeof v === 'string' && v.trim() !== '' && isFinite(Number(v.replace(',', '.'))) ? Number(v.replace(',', '.')) : null);
+  const num = (v: unknown): number | null => {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+    if (typeof v !== 'string') return null;
+    const t = v.trim();
+    // Use the decimal syntax accepted by sheet editing, not JS-specific 0x/0b/0o literals.
+    if (!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?$/i.test(t)) return null;
+    const n = Number(t.replace(',', '.'));
+    return Number.isFinite(n) ? n : null;
+  };
   for (let i=1; i<rows.length; i++) {
     const r = rows[i];
-    const a = label(r[spec.rowField]); const b = spec.colField === null ? '' : label(r[spec.colField]);
+    const a = groupKey(r[spec.rowField]); const b = spec.colField === null ? '' : groupKey(r[spec.colField]);
     const row = group(rowAll,a);
     const col = spec.colField === null ? null : group(colAll,b);
     if (rowAll.size + 2 > MAX_ROWS || (col && (colAll.size + 2 > MAX_COLS || (rowAll.size + 2) * (colAll.size + 2) > 1000000)))
       throw new RangeError('Tabela przestawna przekracza granice edytora (liczba kategorii lub limit miliona pól).');
-    const raw = r[spec.valField]; const x = spec.fn === 'count' ? (raw === null || raw === undefined || raw === '' ? null : 1) : num(raw);
+    const raw = r[spec.valField];
+    if (spec.fn !== 'count' && isErr(raw)) throw new Error('Błąd wartości w danych tabeli przestawnej (wiersz '+(i+1)+'): '+raw.code);
+    const x = spec.fn === 'count' ? (raw === null || raw === undefined || raw === '' ? null : 1) : num(raw);
     if (x === null) continue;
     add(row,x,spec.fn);
     add(all,x,spec.fn);
@@ -57,16 +98,17 @@ export function buildPivot(rows: unknown[][], spec: PivotSpec): (string | number
   }
   const rk = Array.from(rowAll.keys()), ck = Array.from(colAll.keys());
   const cmp = new Intl.Collator('pl', { numeric:true }).compare;
-  rk.sort(cmp); ck.sort(cmp);
+  const rl=groupLabels(rowAll),cl=groupLabels(colAll);
+  rk.sort((a,b)=>cmp(rl.get(a)!,rl.get(b)!)); ck.sort((a,b)=>cmp(cl.get(a)!,cl.get(b)!));
   const title = `${PIVOT_LABEL[spec.fn]}: ${label(head[spec.valField])}`;
   const out: (string | number | null)[][] = [];
   if (spec.colField === null) {
     out.push([label(head[spec.rowField]), title]);
-    for (const a of rk) out.push([a, result(rowAll.get(a))]);
+    for (const a of rk) out.push([rl.get(a)!, result(rowAll.get(a))]);
     out.push(['Razem', result(all)]);
   } else {
-    out.push([`${title} (${label(head[spec.rowField])} \\ ${label(head[spec.colField])})`, ...ck, 'Razem']);
-    for (const a of rk) out.push([a, ...ck.map((b) => result(cell.get(a)?.get(b))), result(rowAll.get(a))]);
+    out.push([`${title} (${label(head[spec.rowField])} \\ ${label(head[spec.colField])})`, ...ck.map(b=>cl.get(b)!), 'Razem']);
+    for (const a of rk) out.push([rl.get(a)!, ...ck.map((b) => result(cell.get(a)?.get(b))), result(rowAll.get(a))]);
     out.push(['Razem', ...ck.map((b) => result(colAll.get(b))), result(all)]);
   }
   return out;

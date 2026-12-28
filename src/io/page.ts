@@ -41,16 +41,19 @@ export const paperName = (p: PageSetup): string => {
 export function normalizePage(p: Partial<PageSetup> & { w: number; h: number }): PageSetup {
   const d = defaultPage();
   const dimension = (v:number, fallback:number) => Number.isFinite(v) && v > 0 ? v : fallback;
-  let w=dimension(p.w,d.w),h=dimension(p.h,d.h); let landscape = !!p.landscape;
+  let w=dimension(p.w,d.w),h=dimension(p.h,d.h); let landscape = p.landscape === true;
   if (w > h) { [w, h] = [h, w]; landscape = true; }
-  const m = (v: number | undefined, def: number) => (v == null || !isFinite(v) || v < 0 || v > 15 ? def : v);
+  const m = (v: number | undefined, def: number) => (v == null || !Number.isFinite(v) || v < 0 || v > 15 ? def : v);
+  const str = (v: unknown) => typeof v === 'string' ? v : '';
+  const num = p.num === 'footer-center' || p.num === 'footer-right' || p.num === 'header-right' ? p.num : 'none';
+  const cols = typeof p.cols === 'number' && Number.isFinite(p.cols) ? p.cols : d.cols;
   const out: PageSetup = {
     ...d, ...p, w, h, landscape,
     mt: m(p.mt, d.mt), mb: m(p.mb, d.mb), ml: m(p.ml, d.ml), mr: m(p.mr, d.mr),
-    header: p.header ?? '', footer: p.footer ?? '', num: p.num ?? 'none',
-    diffEven: !!p.diffEven, headerEven: p.headerEven ?? '', footerEven: p.footerEven ?? '',
-    diffFirst: !!p.diffFirst, headerFirst: p.headerFirst ?? '', footerFirst: p.footerFirst ?? '',
-    cols: Math.min(3, Math.max(1, Math.round(p.cols || 1))), colGap: m(p.colGap, d.colGap), watermark: (p.watermark ?? '').trim().slice(0, 60),
+    header: str(p.header), footer: str(p.footer), num,
+    diffEven: p.diffEven === true, headerEven: str(p.headerEven), footerEven: str(p.footerEven),
+    diffFirst: p.diffFirst === true, headerFirst: str(p.headerFirst), footerFirst: str(p.footerFirst),
+    cols: Math.min(3, Math.max(1, Math.round(cols))), colGap: m(p.colGap, d.colGap), watermark: str(p.watermark).trim().slice(0, 60).replace(/[\uD800-\uDBFF]$/,''),
   };
   const margins = (length:number,a:number,b:number):[number,number] => {
     const available=Math.max(0,length-Math.min(2,length/2));

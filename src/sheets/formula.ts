@@ -487,6 +487,25 @@ export class Evaluator {
     }
     return out;
   }
+  /** Resolve workbook names that denote real rectangular references. LET
+   * variables and computed names must retain their normal evaluation semantics. */
+  private conditionalRef(node:Node):Node {
+    const seen=new Set<string>();
+    while(node.t==='name'){
+      const key=node.name.toLowerCase();
+      if(this.lookup(key)!==undefined)return node;
+      const def=this.wb.names?.find(x=>x.name.toLowerCase()===key);
+      if(!def||seen.has(key)||seen.size>=256)return node;
+      seen.add(key);
+      try{node=parseFormula(def.ref);}catch{return node;}
+    }
+    return node;
+  }
+  private invalidConditionalRef(node:Node,si:number):boolean {
+    const a=this.conditionalRef(node);
+    return a.t==='badref'||((a.t==='ref'||a.t==='range')&&
+      (this.sheetIdx(a.sheet,si)<0||(a.t==='range'&&(a.r2-a.r1+1)*(a.c2-a.c1+1)>2097152)));
+  }
   private cells(a: Node, si: number): Val[] {
     const v = this.ev(a, si);
     return Array.isArray(v) ? v.flat() : [v];
@@ -517,17 +536,25 @@ export class Evaluator {
       case 'LAMBDA': {
         if (!args.length) return new Err('#ARG!');
         const ps: string[] = [];
-        for (const a of args.slice(0, -1)) { if (a.t !== 'name') return new Err('#ARG!'); ps.push(a.name.toLowerCase()); }
+        for (const a of args.slice(0, -1)) {
+          if (a.t !== 'name') return new Err('#ARG!');
+          const param = a.name.toLowerCase();
+          if (ps.includes(param)) return new Err('#ARG!');
+          ps.push(param);
+        }
         return new Lambda(ps, args[args.length - 1]) as unknown as Val;
       }
       case '@CALL': {
         const lam = this.ev(args[0], si);
+        if (isErr(lam)) return lam;
         if (!(lam instanceof Lambda)) return new Err('#NAZWA?');
         return this.invoke(lam, args.slice(1).map((a) => this.ev(a, si)), si);
       }
       case 'MAP': case 'SCAN': case 'BYROW': case 'BYCOL': case 'REDUCE': case 'MAKEARRAY': {
         const lam = this.ev(args[args.length - 1], si);
+        if (isErr(lam)) return lam;
         if (!(lam instanceof Lambda)) return new Err('#ARG!');
+        if ((name === 'BYROW' || name === 'BYCOL') && (args.length !== 2 || lam.params.length !== 1)) return new Err('#ARG!');
         const M = (a: Node): Val[][] => { const v = this.ev(a, si); return Array.isArray(v) ? v : [[v]]; };
         const sc = (v: Val | Val[][]): Val => this.scalar(v);
         if (name === 'MAP') {
@@ -641,11 +668,23 @@ export class Evaluator {
       }
       case 'CONCAT': case 'CONCATENATE': return this.joinText(args, si);
       case 'SUMIF': case 'COUNTIF': case 'AVERAGEIF': {
+        if (args.length<2||args.length>(name==='COUNTIF'?2:3))return new Err('#ARG!');
+        if(this.invalidConditionalRef(args[0],si)||(args[2]&&this.invalidConditionalRef(args[2],si)))return new Err('#ADR!');
         const rng = this.cells(args[0], si);
         const condition = arg(1);
         if (isErr(condition)) return condition;
         const test = criterion(condition);
-        const sumRng = name !== 'COUNTIF' && args[2] ? this.cells(args[2], si) : rng;
+        let sumRng = rng;
+        if (name !== 'COUNTIF' && args[2]) {
+          const a = this.conditionalRef(args[0]), b = this.conditionalRef(args[2]);
+          if ((a.t === 'ref' || a.t === 'range') && (b.t === 'ref' || b.t === 'range')) {
+            const rows = a.t === 'range' ? a.r2-a.r1+1 : 1, cols = a.t === 'range' ? a.c2-a.c1+1 : 1;
+            const r1 = b.t === 'range' ? b.r1 : b.r, c1 = b.t === 'range' ? b.c1 : b.c;
+            const r2 = r1+rows-1, c2 = c1+cols-1;
+            if (r2 >= 1048576 || c2 >= 16384 || this.sheetIdx(a.sheet,si)<0 || this.sheetIdx(b.sheet,si)<0) return new Err('#ADR!');
+            sumRng = this.cells({t:'range',sheet:b.sheet,r1,c1,r2,c2},si);
+          } else sumRng = this.cells(b,si);
+        }
         let s = 0, k = 0;
         for (let i = 0; i < rng.length; i++) {
           if (!test(rng[i])) continue;
@@ -669,7 +708,7 @@ export class Evaluator {
         if (offset >= (vertical ? grid[0]?.length ?? 0 : grid.length)) return new Err('#ADR!');
         const keys = vertical ? grid.map(row => row[0]) : grid[0] ?? [];
         const exact = !this.truthy(approximate);
-        const matches = typeof key === 'string' && /[*?]/.test(key) ? criterion(key) : (v: Val) => compare(v,key,'=');
+        const matches = typeof key === 'string' && /[*?]|~~/.test(key) ? exactLookup(key) : (v: Val) => compare(v,key,'=');
         let at = -1;
         for (const [i,v] of keys.entries()) {
           if (isErr(v)) continue;
@@ -697,6 +736,7 @@ export class Evaluator {
       if (args.length < start + 2 || (args.length - start) % 2) return new Err('#ARG!');
       const ranges: Val[][] = [], tests: ((v: Val) => boolean)[] = [];
       for (let i = start; i < args.length; i += 2) {
+        if(this.invalidConditionalRef(args[i],si))return new Err('#ADR!');
         const range = rng(i), condition = arg(i + 1);
         if (isErr(condition)) return condition;
         target ??= range;
@@ -773,9 +813,14 @@ export class Evaluator {
       case 'FACT': { const x = n(0); if (isErr(x)) return x; if (x < 0 || x > 170) return new Err('#LICZBA!'); let r = 1; for (let i = 2; i <= Math.floor(x); i++) r *= i; return r; }
       case 'GCD': case 'LCM': {
         const values = args.flatMap((_, i) => rng(i).flat()); const error = values.find(isErr); if (error) return error;
-        const xs = values.filter((v): v is number => typeof v === 'number').map(Math.floor); if (!xs.length || xs.some((v) => v < 0)) return new Err('#LICZBA!');
+        const xs = values.filter((v): v is number => typeof v === 'number').map(Math.floor);
+        if (!xs.length || xs.some(v => v < 0 || !Number.isSafeInteger(v))) return new Err('#LICZBA!');
         const g = (a: number, b: number): number => (b ? g(b, a % b) : a);
-        return xs.reduce((a, b) => (name === 'GCD' ? g(a, b) : (a / (g(a, b) || 1)) * b));
+        if(name==='GCD')return xs.reduce(g);
+        if(xs.includes(0))return 0;
+        let result=1;
+        for(const v of xs){result=(result/g(result,v))*v;if(!Number.isSafeInteger(result))return new Err('#LICZBA!');}
+        return result;
       }
       case 'PRODUCT': { const x = this.flat(args, si, true); return x.find(isErr) ?? (x as number[]).reduce((a, b) => a * b, 1); }
       case 'GEOMEAN': case 'HARMEAN': case 'AVEDEV': {
@@ -800,7 +845,7 @@ export class Evaluator {
       case 'RAND': return Math.random();
       case 'RANDBETWEEN': { const a = n(0), b = n(1); if (isErr(a)) return a; if (isErr(b)) return b; const lo = Math.ceil(a), hi = Math.floor(b); if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || lo > hi || !Number.isSafeInteger(hi - lo + 1)) return new Err('#LICZBA!'); return lo + Math.floor(Math.random() * (hi - lo + 1)); }
       // ---- statystyka
-      case 'LARGE': case 'SMALL': { const k = n(1); if (isErr(k)) return k; const x = sorted(0); if (isErr(x)) return x; if (k < 1 || k > x.length) return new Err('#LICZBA!'); return name === 'LARGE' ? x[x.length - k] : x[k - 1]; }
+      case 'LARGE': case 'SMALL': { const rank = n(1); if (isErr(rank)) return rank; const x = sorted(0); if (isErr(x)) return x; const k = Math.trunc(rank); if (k < 1 || k > x.length) return new Err('#LICZBA!'); return name === 'LARGE' ? x[x.length - k] : x[k - 1]; }
       case 'RANK': { const v = n(0); if (isErr(v)) return v; const x = sorted(1); if (isErr(x)) return x; const order = args[2] ? arg(2) : false; if (isErr(order)) return order; const asc = this.truthy(order); if (!x.includes(v)) return new Err('#N/D!'); return (asc ? x.filter((y) => y < v) : x.filter((y) => y > v)).length + 1; }
       case 'STDEV': case 'STDEVP': case 'VAR': case 'VARP': {
         const x = this.flat(args, si, true); const error = x.find(isErr); if (error) return error; const xs = x as number[];
@@ -891,6 +936,8 @@ export class Evaluator {
       }
       case 'COUNTIFS': { const ok = matchAll(0); return isErr(ok) ? ok : ok.length; }
       case 'SUMIFS': case 'AVERAGEIFS': case 'MAXIFS': case 'MINIFS': {
+        if(!args[0])return new Err('#ARG!');
+        if(this.invalidConditionalRef(args[0],si))return new Err('#ADR!');
         const target = rng(0), ok = matchAll(1, target);
         if (isErr(ok)) return ok;
         const sum = target.flat(), matches = ok.map(i => sum[i]);
@@ -940,7 +987,8 @@ export class Evaluator {
         if (isErr(from)) return from;
         const f = this.str(needle), t = this.str(value), start = Math.trunc(from) - 1;
         if (start < 0 || start > t.length) return new Err('#ARG!');
-        const index = name === 'FIND' ? t.indexOf(f,start) : t.toLowerCase().indexOf(f.toLowerCase(),start);
+        const index = name === 'FIND' ? t.indexOf(f,start) : searchWildcard(f,t,start);
+        if (isErr(index)) return index;
         return index < 0 ? new Err('#ARG!') : index + 1;
       }
       case 'SUBSTITUTE': case 'REPLACE': {
@@ -1060,12 +1108,16 @@ export class Evaluator {
       case 'INDEX': {
         const t = rng(0); const r = n(1, 0), c = n(2, 0); if (bad(r, c)) return bad(r, c)!;
         const rr = (r as number) || (t.length === 1 ? 1 : 0), cc = (c as number) || (t[0]?.length === 1 ? 1 : 0);
-        if (!rr || !cc) return t[Math.max(rr, 1) - 1]?.[Math.max(cc, 1) - 1] ?? new Err('#ADR!');
-        return t[rr - 1]?.[cc - 1] ?? new Err('#ADR!');
+        if (rr < 0 || cc < 0 || !Number.isInteger(rr) || !Number.isInteger(cc)) return new Err('#ADR!');
+        const selected = t[Math.max(rr, 1) - 1]?.[Math.max(cc, 1) - 1];
+        return selected === undefined ? new Err('#ADR!') : selected ?? 0;
       }
       case 'MATCH': {
-        if (args.length < 2 || args.length > 3) return new Err('#ARG!'); const key = arg(0); if (isErr(key)) return key; const t = rng(1).flat(); const type = args[2] ? n(2) : 1; if (isErr(type)) return type;
-        if (type === 0) { const i = t.findIndex((v) => criterion(key)(v)); return i < 0 ? new Err('#N/D!') : i + 1; }
+        if (args.length < 2 || args.length > 3) return new Err('#ARG!'); const key = arg(0); if (isErr(key)) return key; const grid = rng(1); const type = args[2] ? n(2) : 1; if (isErr(type)) return type;
+        if (![0,1,-1].includes(type)) return new Err('#ARG!');
+        if (grid.length > 1 && (grid[0]?.length ?? 0) > 1) return new Err('#N/D!');
+        const t = grid.flat();
+        if (type === 0) { const matches = exactLookup(key); const i = t.findIndex(matches); return i < 0 ? new Err('#N/D!') : i + 1; }
         let at = -1; for (let i = 0; i < t.length; i++) { const v = t[i]; if (typeof v !== typeof key) continue; if (type > 0 ? (v as number) <= (key as number) : (v as number) >= (key as number)) at = i; else if (type > 0) break; }
         return at < 0 ? new Err('#N/D!') : at + 1;
       }
@@ -1097,14 +1149,23 @@ export class Evaluator {
         return horizontal ? transpose(out) : out;
       }
       case 'FILTER': {
-        if (args.length < 2) return new Err('#ARG!');
+        if (args.length < 2 || args.length > 3) return new Err('#ARG!');
         const a = rng(0), inc = rng(1);
         const byRow = inc.length === a.length && inc[0]?.length === 1;
         if (!byRow && !(inc.length === 1 && inc[0]?.length === a[0]?.length)) return new Err('#ARG!');
         const error = inc.flat().find(isErr); if (error) return error;
+        // Reject non-coercible text rather than treating every nonempty string as true.
+        const flags:boolean[]=[];
+        for(const v of inc.flat()){
+          if(v===null || v===''){flags.push(false);continue;}
+          if(typeof v==='boolean'){flags.push(v);continue;}
+          if(typeof v==='string' && /^(true|false)$/i.test(v.trim())){flags.push(/^true$/i.test(v.trim()));continue;}
+          if(typeof v==='string' && !/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?$/i.test(v.trim()))return new Err('#ARG!');
+          const number=this.num(v);if(isErr(number))return number;flags.push(number!==0);
+        }
         let out: Val[][];
-        if (byRow) { const f = inc.flat(); out = a.filter((_, i) => f[i] !== 0 && f[i] !== false && f[i] !== null && f[i] !== ''); }
-        else { const f = inc[0]; const cols = f.map((x, j) => (x !== 0 && x !== false && x !== null && x !== '' ? j : -1)).filter((j) => j >= 0); out = a.map((row) => cols.map((j) => row[j])); }
+        if (byRow) { out = a.filter((_, i) => flags[i]); }
+        else { const cols = flags.map((include, j) => include ? j : -1).filter(j => j >= 0); out = a.map(row => cols.map(j => row[j])); }
         if (!out.length || !out[0].length) return args[2] ? this.scalar(this.ev(args[2], si)) : new Err('#N/D!');
         return out;
       }
@@ -1132,7 +1193,7 @@ export class Evaluator {
         if (!horizontal && range[0]?.length !== 1) return new Err('#ARG!');
         const look = range.flat();
         if (look.length !== (horizontal ? ret[0]?.length : ret.length)) return new Err('#ARG!');
-        const exact = mode === 2 ? criterion(key) : (v: Val) => compare(v, key, '=');
+        const exact = mode === 2 ? exactLookup(key) : (v: Val) => compare(v, key, '=');
         let best = -1;
         for (let j = 0; j < look.length; j++) {
           const i = search < 0 ? look.length - 1 - j : j;
@@ -1152,9 +1213,46 @@ export class Evaluator {
         const index = Math.trunc(k);
         return index >= 1 && index <= 254 && args[index] ? this.ev(args[index], si) : new Err('#ARG!');
       }
-      case 'ROW': case 'COLUMN': { const a = args[0] as any; if (a?.t === 'ref') return name === 'ROW' ? a.r + 1 : a.c + 1; return new Err('#ARG!'); }
-      case 'ROWS': return rng(0).length;
-      case 'COLUMNS': return rng(0)[0]?.length ?? 0;
+      case 'ROW': case 'COLUMN': {
+        if (args.length !== 1) return new Err('#ARG!');
+        const a = args[0];
+        if (a.t === 'badref') return new Err('#ADR!');
+        if (a.t !== 'ref' && a.t !== 'range') return new Err('#ARG!');
+        if (this.sheetIdx(a.sheet, si) < 0) return new Err('#ADR!');
+        // Scalar evaluation returns the first row/column of a reference.
+        return name === 'ROW' ? (a.t === 'ref' ? a.r : a.r1) + 1 : (a.t === 'ref' ? a.c : a.c1) + 1;
+      }
+      case 'SHEET': case 'SHEETS': {
+        if(args.length>1)return new Err('#ARG!');
+        if(!args.length)return name==='SHEET'?si+1:this.wb.sheets.length;
+        const a=this.conditionalRef(args[0]);
+        if(a.t==='badref')return new Err('#ADR!');
+        if(a.t==='ref'||a.t==='range'){
+          const i=this.sheetIdx(a.sheet,si);
+          return i<0?new Err('#ADR!'):name==='SHEET'?i+1:1;
+        }
+        if(name==='SHEETS')return new Err('#ADR!');
+        const v=arg(0);
+        if(isErr(v))return v;
+        if(typeof v!=='string'||!v)return new Err('#N/D!');
+        const i=this.sheetIdx(v,si);
+        return i<0?new Err('#N/D!'):i+1;
+      }
+      case 'ROWS': case 'COLUMNS': {
+        if (args.length !== 1) return new Err('#ARG!');
+        // Dimensions depend on the reference, not on the values inside its cells.
+        const a = this.conditionalRef(args[0]);
+        if (a.t === 'badref') return new Err('#ADR!');
+        if (a.t === 'ref' || a.t === 'range') {
+          if (this.sheetIdx(a.sheet,si)<0) return new Err('#ADR!');
+          if (a.t === 'ref') return 1;
+          return name === 'ROWS' ? a.r2-a.r1+1 : a.c2-a.c1+1;
+        }
+        const v = this.ev(args[0],si);
+        if (isErr(v)) return v;
+        if (!Array.isArray(v)) return 1;
+        return name === 'ROWS' ? v.length : v[0]?.length ?? 0;
+      }
       // ---- daty
       case 'WORKDAY': case 'NETWORKDAYS': {
         if (args.length < 2) return new Err('#ARG!');
@@ -1233,7 +1331,7 @@ export class Evaluator {
         if (u === 'D') return Math.floor(b as number) - Math.floor(a as number); if (u === 'M') return months; if (u === 'Y') return Math.floor(months / 12);
         return new Err('#LICZBA!');
       }
-      case 'HOUR': case 'MINUTE': case 'SECOND': { const x = n(0); if (isErr(x)) return x; const t = Math.round((x - Math.floor(x)) * 86400); return name === 'HOUR' ? Math.floor(t / 3600) : name === 'MINUTE' ? Math.floor(t / 60) % 60 : t % 60; }
+      case 'HOUR': case 'MINUTE': case 'SECOND': { const x = n(0); if (isErr(x)) return x; const t = Math.round((x - Math.floor(x)) * 86400) % 86400; return name === 'HOUR' ? Math.floor(t / 3600) : name === 'MINUTE' ? Math.floor(t / 60) % 60 : t % 60; }
       case 'TIME': {
         if (args.length !== 3) return new Err('#ARG!');
         const h = n(0), m = n(1), s = n(2); if (bad(h,m,s)) return bad(h,m,s)!;
@@ -1324,8 +1422,10 @@ export class Evaluator {
       case 'PMT': case 'FV': case 'PV': {
         const r = n(0), np = n(1), a = n(2), b = n(3, 0), ty = n(4, 0); if (bad(r, np, a, b, ty)) return bad(r, np, a, b, ty)!;
         const R = r as number, N = np as number, A = a as number, B = b as number, T = ty as number;
-        const f = Math.pow(1 + R, N), ann = R === 0 ? N : ((1 + R * T) * (f - 1)) / R;
-        if (name === 'PMT') return R === 0 ? -(A + B) / N : -(R * (B + A * f)) / ((1 + R * T) * (f - 1));   // A = wartość bieżąca, B = przyszła
+        const growth = R > -1 ? Math.expm1(N * Math.log1p(R)) : Math.pow(1 + R,N) - 1;
+        const f = R > -1 ? Math.exp(N * Math.log1p(R)) : Math.pow(1 + R,N);
+        const ann = R === 0 ? N : (1 + R*T) * (growth/R);
+        if (name === 'PMT') return ann === 0 ? new Err('#DZIEL/0!') : -(B + A*f) / ann;   // A = wartość bieżąca, B = przyszła
         if (name === 'FV') return R === 0 ? -(B + A * N) : -(B * f + A * ann);                                // A = rata, B = wartość bieżąca
         return R === 0 ? -(B + A * N) : -(B + A * ann) / f;                                                   // A = rata, B = wartość przyszła
       }
@@ -1355,17 +1455,84 @@ function compare(a: Val, b: Val, op: string): boolean {
   }
 }
 
+// Tokenize escaped wildcards separately; avoid an exponentially backtracking regex.
+function wildcardTokens(key: string) {
+  const source = Array.from(key.toLowerCase());
+  const pattern: { kind: 'literal' | 'star' | 'any'; value?: string }[] = [];
+  for (let i=0; i<source.length; i++) {
+    const ch = source[i];
+    if (ch === '~' && ['~','*','?'].includes(source[i+1])) {
+      pattern.push({kind:'literal',value:source[++i]});
+    } else if (ch === '*') {
+      if (pattern.at(-1)?.kind !== 'star') pattern.push({kind:'star'});
+    } else if (ch === '?') pattern.push({kind:'any'});
+    else pattern.push({kind:'literal',value:ch});
+  }
+  return pattern;
+}
+
+// SEARCH matches a wildcard pattern at any position, including literal escaped
+// wildcards. The suffix DP uses bounded work and two rows, not a backtracking regex.
+function searchWildcard(key:string,text:string,start:number):number|Err {
+  if (!/[*?]|~~/.test(key)) return text.toLowerCase().indexOf(key.toLowerCase(),start);
+  const pattern=wildcardTokens(key);
+  const chars=Array.from(text.slice(start).toLowerCase());
+  if ((chars.length+1)*pattern.length>16_000_000) return new Err('#ARG!');
+  let next=new Uint8Array(chars.length+1).fill(1);
+  let row=new Uint8Array(chars.length+1);
+  for(let i=pattern.length-1;i>=0;i--){
+    const t=pattern[i];
+    row[chars.length]=t.kind==='star'?next[chars.length]:0;
+    for(let j=chars.length-1;j>=0;j--){
+      row[j]=t.kind==='star'?(next[j]||row[j+1]):
+        (t.kind==='any'||t.value===chars[j])?next[j+1]:0;
+    }
+    [row,next]=[next,row];
+  }
+  const pos=next.indexOf(1);
+  if(pos<0)return -1;
+  // Convert the case-folded position back to an offset in the original string.
+  let offset=start,folded=0;
+  for(const ch of text.slice(start)){
+    if(folded>=pos)break;
+    folded+=Array.from(ch.toLowerCase()).length;
+    offset+=ch.length;
+  }
+  return offset;
+}
+
+// Exact lookup text is not a SUMIF criterion: comparison prefixes are literal.
+function exactLookup(key: Val): (v: Val) => boolean {
+  if (typeof key !== 'string') return v => !isErr(v) && compare(v,key,'=');
+  const pattern=wildcardTokens(key);
+  return v => {
+    if (typeof v !== 'string') return false;
+    const chars=Array.from(v.toLowerCase());
+    let i=0,j=0,star=-1,retry=0;
+    while (i<chars.length) {
+      const t=pattern[j];
+      if (t?.kind==='any' || (t?.kind==='literal' && t.value===chars[i])) {i++;j++;}
+      else if (t?.kind==='star') {star=j++;retry=i;}
+      else if (star>=0) {j=star+1;i=++retry;}
+      else return false;
+    }
+    while (pattern[j]?.kind==='star') j++;
+    return j===pattern.length;
+  };
+}
+
 function criterion(c: Val): (v: Val) => boolean {
   if (typeof c === 'string') {
     const m = /^(<>|<=|>=|=|<|>)(.*)$/.exec(c);
     if (m) {
+      if ((m[1] === '=' || m[1] === '<>') && /[*?]|~~/.test(m[2])) {
+        const match = exactLookup(m[2]);
+        return v => !isErr(v) && (m[1] === '=' ? match(v) : !match(v));
+      }
       const rhs = m[2] !== '' && !Number.isNaN(Number(m[2])) ? Number(m[2]) : m[2];
       return (v) => compare(v, rhs, m[1]);
     }
-    if (/[*?]/.test(c)) {
-      const re = new RegExp('^' + c.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'i');
-      return (v) => typeof v === 'string' && re.test(v);
-    }
+    if (/[*?]|~~/.test(c)) return exactLookup(c);
   }
   return (v) => compare(v, c, '=');
 }
