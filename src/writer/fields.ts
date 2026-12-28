@@ -30,7 +30,7 @@ export const Bookmark = Mark.create({
   renderHTML({ mark }) { return ['span', { 'data-bm': mark.attrs.name, class: 'bm' }, 0]; },
 });
 
-const leaf = (n: PMNode) => (n.type.name === 'seqField' ? String(n.attrs.n) : n.type.name === 'xref' ? n.attrs.text : '');
+const leaf = (n: PMNode) => (n.type.name === 'seqField' ? String(n.attrs.n) : n.type.name === 'xref' ? n.attrs.text : n.type.name === 'hardBreak' ? ' ' : '');
 /** Tekst bloku razem z numerami podpisów i odsyłaczami. */
 export const fullText = (n: PMNode): string => n.textBetween(0, n.content.size, ' ', leaf);
 
@@ -147,7 +147,7 @@ export const Fields = Extension.create({
 
 /** Nazwa zakładki zgodna z Wordem: litery, cyfry i _, zaczyna się od litery, do 40 znaków. */
 export const bookmarkName = (s: string): string => {
-  const cleaned=s.trim().replace(/\s+/g, '_').replace(/[^\p{L}\p{N}_]/gu, '').replace(/^[\p{N}_]+/u, '');
+  const cleaned=s.normalize('NFC').trim().replace(/\s+/g, '_').replace(/[^\p{L}\p{N}_]/gu, '').replace(/^[\p{N}_]+/u, '');
   // Word's 40 UTF-16-unit limit must not split an astral Unicode letter.
   return cleaned.slice(0,40).replace(/[\uD800-\uDBFF]$/,'');
 };

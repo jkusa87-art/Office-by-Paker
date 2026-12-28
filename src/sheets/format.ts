@@ -51,7 +51,16 @@ function fmtDate(v: number, code: string): string {
   if (!Number.isFinite(d.getTime())) return '#LICZBA!';
   const Y = d.getUTCFullYear(), M = d.getUTCMonth() + 1, D = d.getUTCDate(), h = d.getUTCHours(), mi = d.getUTCMinutes(), s = d.getUTCSeconds();
   const hasDay = /(?:^|[^d])d{1,2}(?!d)/i.test(tokens);
-  return code.replace(/"([^"]*)"|\\(.)|\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh|h|ss?(?:[.,]0{1,3})?/gi, (tok: string, lit: string | undefined, escaped: string | undefined, off: number, whole: string) => {
+  // Excel m/mm means minutes after h/hh (including elapsed hours), or before s/ss.
+  // Literal punctuation or quoted words do not by themselves change month tokens.
+  const dateToken = /"([^"]*)"|\\(.)|\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh|h|ss?(?:[.,]0{1,3})?/gi;
+  const parts = [...code.matchAll(dateToken)].filter(m => !m[0].startsWith('"') && !m[0].startsWith('\\'));
+  const minuteOffsets = new Set<number>();
+  parts.forEach((m,i)=>{
+    if (!/^mm?$/i.test(m[0])) return;
+    if (/^(?:hh?|\[hh?\])$/i.test(parts[i-1]?.[0] ?? '') || /^(?:ss?|\[ss?\])(?:[.,]0{1,3})?$/i.test(parts[i+1]?.[0] ?? '')) minuteOffsets.add(m.index!);
+  });
+  return code.replace(dateToken, (tok: string, lit: string | undefined, escaped: string | undefined, off: number) => {
     if (lit !== undefined) return lit;
     if (escaped !== undefined) return escaped;
     const t = tok.toLowerCase();
@@ -79,9 +88,8 @@ function fmtDate(v: number, code: string): string {
       case 'hh': case 'h': return pad(clock12 ? h % 12 || 12 : h, t.length);
       case 'ss': return pad(s);
       case 's': return String(s);
-      default: { // m / mm: minuty tuż obok ':' w pobliżu godzin, w innym wypadku miesiąc
-        const isMin = /:"?$/.test(whole.slice(0, off)) || /^"?:/.test(whole.slice(off + tok.length));
-        const v = isMin ? mi : M;
+      default: { // m / mm: minuty w kontekście godzin/sekund, inaczej miesiąc
+        const v = minuteOffsets.has(off) ? mi : M;
         return t === 'mm' ? pad(v) : String(v);
       }
     }
