@@ -137,7 +137,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
   let notesCount = 0; const notesIdx: number[] = [];
   // wykresy z danymi: osadzony skoroszyt + część wykresu (edytowalne w PowerPoincie)
   const chartBin = new Map<El, Uint8Array>();
-  for (const sl of deck.slides) for (const e of sl.els) {
+  for (const sl of [...deck.slides,...(deck.master?[deck.master]:[])]) for (const e of sl.els) {
     if (e.type !== 'chart' || !e.ch?.series.length || !e.ch.cats.length) continue;
     const wb = newWorkbook(); const sh = wb.sheets[0]; sh.name = 'Sheet1';
     e.ch.series.forEach((sr, i) => { setCell(sh, 0, i + 1, { v: sr.name }); sr.vals.forEach((v, r) => setCell(sh, r + 1, i + 1, { v })); });

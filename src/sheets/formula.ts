@@ -1376,6 +1376,35 @@ export class Evaluator {
         const divisor=name==='IMLOG10'?Math.LN10:name==='IMLOG2'?Math.LN2:1;
         return complexText((Math.log(m)+Math.log(Math.hypot(z.re/m,z.im/m)))/divisor,Math.atan2(z.im,z.re)/divisor,z.suffix);
       }
+      case 'IMSQRT': case 'IMPOWER': case 'IMSIN': case 'IMCOS': case 'IMSINH': case 'IMCOSH': case 'IMTAN': {
+        if(args.length!==(name==='IMPOWER'?2:1))return new Err('#ARG!');
+        const z=parseComplex(arg(0));if(isErr(z))return z;
+        const {re:a,im:b,suffix}=z;
+        if(name==='IMSQRT'){
+          if(!b)return a<0?complexText(0,Math.sqrt(-a),suffix):complexText(Math.sqrt(a),0,suffix);
+          const m=Math.max(Math.abs(a),Math.abs(b)), h=Math.hypot(a/m,b/m);
+          const t=Math.sqrt(m)*Math.sqrt((h+Math.abs(a)/m)/2);
+          return a>=0?complexText(t,b/(2*t),suffix):complexText(Math.abs(b)/(2*t),Math.sign(b)*t,suffix);
+        }
+        if(name==='IMPOWER'){
+          const p=n(1);if(isErr(p))return p;
+          if(!a&&!b)return p>0?'0':new Err('#LICZBA!');
+          if(p===0)return '1';if(p===1)return complexText(a,b,suffix);
+          if(!b&&a>0)return complexText(Math.pow(a,p),0,suffix);
+          const m=Math.max(Math.abs(a),Math.abs(b));
+          const radius=Math.exp(p*(Math.log(m)+Math.log(Math.hypot(a/m,b/m)))), angle=p*Math.atan2(b,a);
+          return complexText(radius*Math.cos(angle),radius*Math.sin(angle),suffix);
+        }
+        if(name==='IMSIN')return complexText(Math.sin(a)*Math.cosh(b),Math.cos(a)*Math.sinh(b),suffix);
+        if(name==='IMCOS')return complexText(Math.cos(a)*Math.cosh(b),-Math.sin(a)*Math.sinh(b),suffix);
+        if(name==='IMSINH')return complexText(Math.sinh(a)*Math.cos(b),Math.cosh(a)*Math.sin(b),suffix);
+        if(name==='IMCOSH')return complexText(Math.cosh(a)*Math.cos(b),Math.sinh(a)*Math.sin(b),suffix);
+        if(!b)return complexText(Math.tan(a),0,suffix);
+        // Divide numerator and denominator by exp(2|b|) to avoid cosh overflow.
+        const t=Math.exp(-2*Math.abs(b)),den=1+t*t+2*t*Math.cos(2*a);
+        if(!den)return new Err('#LICZBA!');
+        return complexText(2*t*Math.sin(2*a)/den,Math.sign(b)*(-Math.expm1(-4*Math.abs(b)))/den,suffix);
+      }
       case 'DEC2BIN': case 'DEC2OCT': case 'DEC2HEX': {
         if(args.length<1||args.length>2)return new Err('#ARG!');
         const raw=n(0);if(isErr(raw))return raw;
