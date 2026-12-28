@@ -402,6 +402,10 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         dx += tx; dy += ty; reversed = !!halfTurn;
       } else if (/^translate\s*\(/.test(transform) && !/\)\s+\w+\s*\(/.test(transform)) {
         throw new Error('Niepoprawne przesunięcie obiektu ODP.');
+      } else if (transform && ['g','a','line','connector','frame','custom-shape','rect','ellipse','circle'].includes(ln)) {
+        // The current model cannot faithfully retain arbitrary affine transforms.
+        // Do not open an apparently untransformed shape that would overwrite its geometry on save.
+        throw new Error('Nieobsługiwana transformacja obiektu ODP.');
       }
       if (ln === 'g' || ln === 'a') {
         const start = els.length;

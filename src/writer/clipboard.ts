@@ -67,10 +67,15 @@ export function calcHtml(html: string): string {
   if (!/<table\b/i.test(html) || /data-pm-slice=/.test(html)) return html;
   const template = document.createElement('template');
   template.innerHTML = html;
-  for (const font of template.content.querySelectorAll<HTMLElement>('td font[color],th font[color]')) {
+  const legacySizes = [0,10,13,16,18,24,32,48];
+  for (const font of template.content.querySelectorAll<HTMLElement>('td font,th font')) {
     const span = document.createElement('span');
     span.style.color = font.getAttribute('color') ?? '';
-    if (!span.style.color) continue;
+    // Assign through CSSOM rather than concatenate untrusted clipboard CSS.
+    span.style.fontFamily = font.getAttribute('face') ?? '';
+    const size = font.getAttribute('size')?.trim() ?? '';
+    if (/^[1-7]$/.test(size)) span.style.fontSize = legacySizes[Number(size)] + 'px';
+    if (!span.style.color && !span.style.fontFamily && !span.style.fontSize) continue;
     while (font.firstChild) span.appendChild(font.firstChild);
     font.appendChild(span);
   }
@@ -83,7 +88,7 @@ export function calcHtml(html: string): string {
       cell.appendChild(p);
     }
     for (const child of Array.from(cell.children)) {
-      if (child instanceof HTMLElement && child.tagName === 'P' && !child.style.textAlign) child.style.textAlign = align;
+      if (child instanceof HTMLElement && /^(P|H[1-6])$/.test(child.tagName) && !child.style.textAlign) child.style.textAlign = align;
     }
   }
   return template.innerHTML;
