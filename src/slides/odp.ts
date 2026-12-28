@@ -80,10 +80,15 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     function one(el: El): string {
       const description = el.alt ? `<svg:desc>${esc(el.alt)}</svg:desc>` : '';
       const pos = `svg:x="${cm(el.x)}" svg:y="${cm(el.y)}" svg:width="${cm(el.w)}" svg:height="${cm(el.h)}" draw:z-index="${z++}"`;
-      if (el.type === 'image' || (el.type === 'chart' && el.img)) {
+      if (el.type === 'image' || el.type === 'chart') {
         const d = el.img && deck.media[el.img] ? dataUriToBytes(deck.media[el.img]) : null;
         const ext = d ? extFromMime(d.mime) : null;
-        if (!d || !ext) return '';
+        // ODP currently supports raster previews, not native editable charts.
+        // Never silently replace a chart with an empty rectangle or omit it.
+        if (!d || !ext || !d.bytes.length) {
+          if (el.type === 'chart') throw new Error('Nie można zapisać wykresu w ODP bez obrazu podglądu. Zapisz prezentację jako PPTX.');
+          return '';
+        }
         let name = picOf.get(el.img!);
         if (!name) { name = `Pictures/img${pics.length + 1}.${ext}`; picOf.set(el.img!, name); pics.push({ name, bytes: d.bytes, mime: d.mime }); }
         const gs = reg(gStyles, 'gr', 'img', (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="none"/></style:style>`);
