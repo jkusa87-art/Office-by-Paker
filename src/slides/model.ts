@@ -1,4 +1,5 @@
 import { T } from '../i18n';
+import { colorToHex } from '../io/util';
 
 // Model prezentacji. Współrzędne w punktach (1 pt = 12700 EMU); slajd 16:9 to 960 x 540.
 export interface Run { t: string; b?: boolean; i?: boolean; u?: boolean; color?: string; size?: number; font?: string }
@@ -17,6 +18,15 @@ export interface El {
   anim?: 'appear' | 'fade' | 'wipe';
   /** wykres: dane i typ (obraz PNG w `img` służy do eksportu) */
   ch?: { type: 'column' | 'line' | 'pie' | 'bar' | 'area' | 'scatter'; title: string; cats: string[]; series: { name: string; vals: number[] }[] };
+}
+
+/** Choose the higher contrast of black and white for the actual header fill. */
+export function tableHeaderText(fill?:string):string {
+  const hex=colorToHex(fill ?? '#2b6cb0') ?? '2B6CB0';
+  const rgb=[0,2,4].map(i=>parseInt(hex.slice(i,i+2),16)/255)
+    .map(c=>c<=0.04045?c/12.92:((c+0.055)/1.055)**2.4);
+  const luminance=0.2126*rgb[0]+0.7152*rgb[1]+0.0722*rgb[2];
+  return (luminance+0.05)/0.05>=1.05/(luminance+0.05)?'#000000':'#ffffff';
 }
 
 /** Dodatnie udziały szerokości/wysokości o sumie 1; uszkodzone proporcje zastępuje równymi. */

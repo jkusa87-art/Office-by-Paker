@@ -46,9 +46,13 @@ export const ParaFormat = Extension.create({
 export function setPara(editor: Editor, fn: (attrs: Record<string, any>) => ParaFmt): boolean {
   if (!editor.isEditable || editor.isDestroyed) return false;
   return editor.commands.command(({ tr, state, dispatch }) => {
-    const { from, to } = state.selection;
-    state.doc.nodesBetween(from, to, (node, pos) => {
+    // A table's CellSelection has a separate range for every selected cell.
+    // Using only selection.from/to silently formats just the primary cell.
+    const visited = new Set<number>();
+    for (const {$from, $to} of state.selection.ranges) state.doc.nodesBetween($from.pos, $to.pos, (node, pos) => {
       if (node.type.name !== 'paragraph' && node.type.name !== 'heading') return true;
+      if (visited.has(pos)) return false;
+      visited.add(pos);
       if (dispatch) {
         const patch = fn(node.attrs);
         if (Object.entries(patch).some(([key,value]) => !Object.is(node.attrs[key],value)))
