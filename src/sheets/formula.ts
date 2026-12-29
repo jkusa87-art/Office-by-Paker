@@ -1542,7 +1542,7 @@ export class Evaluator {
         if(!delim)return name==='TEXTBEFORE'?(instance>0?'':text):(instance>0?text:'');
         if(Math.abs(instance)>text.length)return new Err('#ARG!');
         if(text.length>32767||delim.length>32767)return new Err('#ARG!');
-        const escaped=delim.replace(/[.*+?^$\{\}()|[\]\\]/g,'\\      case 'TEXT': {');
+        const escaped=delim.replace(/[.*+?^$\{\}()|[\]\\]/g,'\\$&');
         // A lookahead enumerates overlapping candidates without losing original Unicode offsets.
         const positions=Array.from(text.matchAll(new RegExp('(?=('+escaped+'))',mode?'giu':'gu')),
           m=>({at:m.index!,len:m[1].length}));
@@ -1574,7 +1574,7 @@ export class Evaluator {
         if(mode!==0&&mode!==1)return new Err('#ARG!');
         const skip=this.truthy(ignore),text=this.str(value);
         if(text.length>32767||(col?.length??0)>32767||(row?.length??0)>32767)return new Err('#ARG!');
-        const split=(v:string,sep:string|undefined)=>sep?v.split(new RegExp(sep.replace(/[.*+?^$\{\}()|[\]\\]/g,'\\      case 'TEXT': {'),mode?'giu':'gu')):[v];
+        const split=(v:string,sep:string|undefined)=>sep?v.split(new RegExp(sep.replace(/[.*+?^$\{\}()|[\]\\]/g,'\\$&'),mode?'giu':'gu')):[v];
         const rows=split(text,row).filter(v=>!skip||v!=='').map(v=>split(v,col).filter(c=>!skip||c!=='')).filter(v=>v.length);
         const width=rows.reduce((m,r)=>Math.max(m,r.length),0);
         if(!width||!rows.length)return new Err('#N/D!');
