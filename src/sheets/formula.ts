@@ -84,6 +84,7 @@ function complexText(re:number,im:number,suffix:'i'|'j'):string|Err {
 }
 
 const PL: Record<string, string> = {
+  'ROZKŁ.LOG':'LOGNORM.DIST', 'ROZKŁAD.LOG':'LOGNORMDIST', 'UFNOŚĆ.NORM':'CONFIDENCE.NORM', 'UFNOŚĆ':'CONFIDENCE',
   'WYBIERZ.KOLUMNY': 'CHOOSECOLS', 'WYBIERZ.WIERSZE': 'CHOOSEROWS', 'X.DOPASUJ': 'XMATCH', 'TEKST.PRZED': 'TEXTBEFORE', 'TEKST.PO': 'TEXTAFTER', 'PODZIEL.TEKST': 'TEXTSPLIT', 'SORTUJ.WEDŁUG': 'SORTBY',
   'TYP': 'TYPE', 'NR.BŁĘDU': 'ERROR.TYPE', 'KOMBINACJE': 'COMBIN', 'SILNIA.DWUKR': 'FACTDOUBLE',
   'SUMA': 'SUM', 'ŚREDNIA': 'AVERAGE', 'ILE.LICZB': 'COUNT', 'ILE.NIEPUSTYCH': 'COUNTA', 'JEŻELI': 'IF',
@@ -1176,6 +1177,60 @@ export class Evaluator {
         if(isErr(sd))return sd;
         if(p<=0||p>=1||sd<=0)return new Err('#LICZBA!');
         return NUM(mean+sd*normalQuantile(p));
+      }
+      case 'LOGNORM.DIST': case 'LOGNORMDIST': {
+        const legacy=name==='LOGNORMDIST';
+        if(args.length!==(legacy?3:4))return new Err('#ARG!');
+        const x=n(0),mean=n(1),sd=n(2);
+        if(isErr(x))return x;
+        if(isErr(mean))return mean;
+        if(isErr(sd))return sd;
+        if(x<=0||sd<=0)return new Err('#LICZBA!');
+        const cumulative=legacy?true:arg(3);
+        if(isErr(cumulative))return cumulative;
+        if(typeof cumulative!=='boolean'&&typeof cumulative!=='number'&&
+           !(typeof cumulative==='string'&&/^(true|false|prawda|fałsz)$/i.test(cumulative)))return new Err('#ARG!');
+        const lx=Math.log(x), z=(lx-mean)/sd;
+        if(this.truthy(cumulative)){
+          const tail=normalTail(Math.abs(z));
+          return NUM(z<0?tail:1-tail);
+        }
+        return NUM(Math.exp(-z*z/2-Math.log(2*Math.PI)/2-Math.log(sd)-lx));
+      }
+      case 'LOGNORM.INV': case 'LOGINV': {
+        if(args.length!==3)return new Err('#ARG!');
+        const p=n(0),mean=n(1),sd=n(2);
+        if(isErr(p))return p;
+        if(isErr(mean))return mean;
+        if(isErr(sd))return sd;
+        if(p<=0||p>=1||sd<=0)return new Err('#LICZBA!');
+        return NUM(Math.exp(mean+sd*normalQuantile(p)));
+      }
+      case 'WEIBULL.DIST': case 'WEIBULL': {
+        if(args.length!==4)return new Err('#ARG!');
+        const x=n(0),a=n(1),b=n(2);
+        if(isErr(x))return x;
+        if(isErr(a))return a;
+        if(isErr(b))return b;
+        if(x<0||a<=0||b<=0)return new Err('#LICZBA!');
+        const cumulative=arg(3);
+        if(isErr(cumulative))return cumulative;
+        if(typeof cumulative!=='boolean'&&typeof cumulative!=='number'&&
+           !(typeof cumulative==='string'&&/^(true|false|prawda|fałsz)$/i.test(cumulative)))return new Err('#ARG!');
+        if(x===0)return this.truthy(cumulative)?0:a===1?NUM(1/b):a>1?0:new Err('#LICZBA!');
+        const ratio=Math.log(x)-Math.log(b), power=Math.exp(a*ratio);
+        if(this.truthy(cumulative))return -Math.expm1(-power)||0;
+        if(power===Infinity)return 0;
+        return NUM(Math.exp(Math.log(a)-Math.log(b)+(a-1)*ratio-power));
+      }
+      case 'CONFIDENCE.NORM': case 'CONFIDENCE': {
+        if(args.length!==3)return new Err('#ARG!');
+        const alpha=n(0),sd=n(1),size=n(2);
+        if(isErr(alpha))return alpha;
+        if(isErr(sd))return sd;
+        if(isErr(size))return size;
+        if(alpha<=0||alpha>=1||sd<=0||size<1||alpha/2===0)return new Err('#LICZBA!');
+        return NUM(sd/Math.sqrt(Math.trunc(size))*(-normalQuantile(alpha/2)));
       }
       case 'FISHER': case 'FISHERINV': case 'PHI': case 'GAUSS': {
         const x=n(0); if (isErr(x)) return x;

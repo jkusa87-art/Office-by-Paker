@@ -250,10 +250,10 @@ export function alignSlideElements(els: El[], mode:'l'|'c'|'r'|'t'|'m'|'b', sw:n
     const b=bounds(unit);let dx=0,dy=0;
     if(mode==='l')dx=outer.x1-b.x1;
     else if(mode==='r')dx=outer.x2-b.x2;
-    else if(mode==='c')dx=Math.round((outer.x1+outer.x2-b.x2+b.x1)/2)-b.x1;
+    else if(mode==='c')dx=(outer.x1+outer.x2-b.x2-b.x1)/2;
     else if(mode==='t')dy=outer.y1-b.y1;
     else if(mode==='b')dy=outer.y2-b.y2;
-    else dy=Math.round((outer.y1+outer.y2-b.y2+b.y1)/2)-b.y1;
+    else dy=(outer.y1+outer.y2-b.y2-b.y1)/2;
     for(const e of unit){e.x+=dx;e.y+=dy;}
   }
 }
