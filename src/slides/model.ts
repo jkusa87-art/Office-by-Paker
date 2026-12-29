@@ -246,6 +246,27 @@ export function slideLayoutUnits(els:El[]):El[][] {
   return units;
 }
 
+/** Step selected objects by one stacking layer, treating each group as one layer.
+ * Legacy drafts with separated group members use their frontmost member's layer
+ * when moved, matching the layer assigned when a group is created. */
+export function moveSlideLayer(slide: Slide, selectedIds: readonly string[], dir: -1 | 1): boolean {
+  const selected = new Set(selectedIds);
+  if (!selected.size) return false;
+  const order = new Map(slide.els.map((el, i) => [el, i]));
+  const units = slideLayoutUnits(slide.els)
+    .sort((a,b) => order.get(a[a.length - 1])! - order.get(b[b.length - 1])!)
+    .map(els => ({els, picked: els.some(el => selected.has(el.id))}));
+  let moved = false;
+  for (let i = dir > 0 ? units.length - 2 : 1; i >= 0 && i < units.length; i -= dir) {
+    if (units[i].picked && !units[i + dir].picked) {
+      [units[i], units[i + dir]] = [units[i + dir], units[i]];
+      moved = true;
+    }
+  }
+  if (moved) slide.els = units.flatMap(unit => unit.els);
+  return moved;
+}
+
 /** Distribute group bounding boxes, not the individual shapes inside them. */
 export function distributeSlideElements(units:El[][], axis:'h'|'v') {
   if(units.length<3)return;
@@ -360,4 +381,5 @@ export function applyTheme(deck: Deck, t: Theme) {
     });
   }
 }
+
 

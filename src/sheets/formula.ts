@@ -299,7 +299,7 @@ function tokenize(src: string): Tok[] {
     let m = /^(\d+([.]\d*)?|[.]\d+)([eE][+-]?\d+)?/.exec(rest);
     if (m) { out.push({ t: 'num', v: m[0] }); i += m[0].length; continue; }
     // referencja (opcjonalnie z arkuszem) lub zakres
-    m = /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?(?![\p{L}\p{N}_(])/u.exec(rest);
+    m = /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?(?![\p{L}\p{N}_.(])/u.exec(rest);
     if (m) { out.push({ t: 'ref', v: m[0] }); i += m[0].length; continue; }
     m = /^[\p{L}_][\p{L}\p{N}_.]*/u.exec(rest);
     if (m) { out.push({ t: 'id', v: m[0] }); i += m[0].length; continue; }
@@ -3681,7 +3681,7 @@ function criterion(c: Val): (v: Val) => boolean {
 // ---------------- narzędzia: przepisywanie referencji ----------------
 /** Zamienia referencje w formule funkcją f(sheet, r, c) -> tekst; reszta formuły bez zmian. */
 export function mapRefs(src: string, f: (sheet: string | undefined, c1: string, r1: string, c2: string | undefined, r2: string | undefined, raw: string) => string): string {
-  const re = /("([^"]|"")*")|((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?::(\$?)([A-Za-z]{1,3})(\$?)(\d+))?(?![\p{L}\p{N}_(])/gu;
+  const re = /("([^"]|"")*")|((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?::(\$?)([A-Za-z]{1,3})(\$?)(\d+))?(?![\p{L}\p{N}_.(])/gu;
   return src.replace(re, (m, str, _a, sheetPart, d1, c1, d2, r1, d3, c2, d4, r2, offset) => {
     if (str || (offset && /[\p{L}\p{N}_.]/u.test(src[offset-1]))) return m;
     const sheet = sheetPart ? sheetPart.slice(0, -1).replace(/^'|'$/g, '').replace(/''/g, "'") : undefined;

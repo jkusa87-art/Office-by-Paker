@@ -10,7 +10,7 @@ import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
-import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements } from './model';
+import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer } from './model';
 import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -1450,12 +1450,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       drawHandles(); syncTools();
     }
     const e = hit ? selEl() : null;
-    const move = (d: -1 | 1) => act(() => {
-      const a = slide().els, ids = new Set(selIds());
-      for (let i = d > 0 ? a.length - 2 : 1; i >= 0 && i < a.length; i -= d) {
-        if (ids.has(a[i].id) && !ids.has(a[i+d].id)) [a[i],a[i+d]] = [a[i+d],a[i]];
-      }
-    });
+    const move = (d: -1 | 1) => act(() => { moveSlideLayer(slide(), selIds(), d); });
     if (!e) {
       return scopedSlideMenu(ev.clientX, ev.clientY, [
         ['Wklej', paste], '-',
@@ -1707,4 +1702,5 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },
   });
 }
+
 

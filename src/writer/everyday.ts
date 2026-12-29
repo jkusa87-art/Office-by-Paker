@@ -8,6 +8,7 @@ import { Fragment, type Mark, type Node as PMNode } from '@tiptap/pm/model';
 import { changeIndent, currentPara, setPara } from './paragraph';
 import { PARA_KEYS } from '../io/para';
 import { esc } from '../io/util';
+import { fullText } from './fields';
 
 // ---------- tabulator i skróty
 const marksKey = new PluginKey<{ on: boolean; deco: DecorationSet }>('formattingMarks');
@@ -320,7 +321,9 @@ export function mountOutline(editor: Editor, host: HTMLElement, onClose: () => v
     editor.state.doc.descendants((n, pos) => {
       const isHead = n.type.name === 'heading' || (n.type.name === 'paragraph' && (n.attrs.pstyle === 'title' || n.attrs.pstyle === 'subtitle'));
       if (!isHead) return n.type.name !== 'paragraph';
-      const t = n.textContent.trim(); if (!t) return false;
+      // Inline caption numbers, references and manual line breaks are visible
+      // heading content, although raw ProseMirror textContent omits these atoms.
+      const t = fullText(n).trim(); if (!t) return false;
       const lvl = n.type.name === 'heading' ? Number(n.attrs.level) : n.attrs.pstyle === 'title' ? 0 : 1;
       if (pos <= cur) curIdx = items.length;
       items.push(`<button type="button" data-pos="${pos + 1}" style="padding-left:${6 + lvl * 12}px" class="${n.type.name === 'heading' ? 'h' : 't'}${lvl}">${esc(t)}</button>`);
@@ -437,3 +440,4 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
 
 // ---------- emoji (Wstaw → Emoji)
 export const EMOJI = '😀 😃 😄 😁 😆 😅 😂 🙂 😉 😊 😇 🥰 😍 😘 😋 😎 🤩 🤔 🤗 🤫 😐 😴 😢 😭 😡 😱 🥳 👍 👎 👏 🙌 🙏 💪 👋 ✌️ 🤝 👀 ❤️ 🧡 💛 💚 💙 💜 🖤 💔 ✅ ❌ ⚠️ ❗ ❓ 💡 🔥 ⭐ 🌟 ✨ 🎉 🎁 🎂 🎈 📌 📎 📅 📞 📧 ✉️ 🏠 🚗 ✈️ ⏰ ☀️ 🌧️ ❄️ 🌍 🍀 🌹 ☕ 🍕 🍎 💰 📈 📉 🔒 🔑 📝 📖 💻 📱 🖨️ 🎵'.split(' ');
+
