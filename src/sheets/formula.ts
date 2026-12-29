@@ -1388,6 +1388,43 @@ export class Evaluator {
         }
         return Math.min(1,Math.exp(cdf?max+Math.log(scaled):logTerm));
       }
+      case 'BINOM.DIST.RANGE': {
+        if(args.length<3||args.length>4||args.slice(0,3).some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const trials=n(0),p=n(1),low=n(2);
+        if(isErr(trials))return trials;if(isErr(p))return p;if(isErr(low))return low;
+        const high=args[3]&&args[3].t!=='omitted'?n(3):low;
+        if(isErr(high))return high;
+        const N=Math.trunc(trials),a=Math.trunc(low),b=Math.trunc(high);
+        if(N<0||N>100000||p<0||p>1||a<0||b<a||b>N)return new Err('#LICZBA!');
+        if(p===0)return a===0?1:0;
+        if(p===1)return b===N?1:0;
+        if(a===0&&b===N)return 1;
+        // Sum the requested interval directly, avoiding cancellation when
+        // both cumulative probabilities are close to one.
+        let term=N*Math.log1p(-p),max=-Infinity,scaled=0;
+        const odds=Math.log(p)-Math.log1p(-p);
+        for(let i=0;i<=b;i++){
+          if(i>=a){if(term>max){scaled=scaled*Math.exp(max-term)+1;max=term;}else scaled+=Math.exp(term-max);}
+          if(i<b)term+=Math.log(N-i)-Math.log(i+1)+odds;
+        }
+        return Math.min(1,Math.exp(max+Math.log(scaled)));
+      }
+      case 'PROB': {
+        if(args.length<2||args.length>4||args.slice(0,2).some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const values=rng(0).flat(),probabilities=rng(1).flat();
+        if(values.length!==probabilities.length)return new Err('#N/D!');
+        const error=values.find(isErr)??probabilities.find(isErr);if(error)return error;
+        if(!values.length||values.some(v=>typeof v!=='number')||probabilities.some(v=>typeof v!=='number'))return new Err('#ARG!');
+        const p=probabilities as number[],xs=values as number[];
+        if(p.some(v=>v<=0||v>1))return new Err('#LICZBA!');
+        // Compensated sum for long probability lists.
+        const sum=(items:number[])=>{let total=0,c=0;for(const value of items){const y=value-c,t=total+y;c=(t-total)-y;total=t;}return total;};
+        if(Math.abs(sum(p)-1)>1e-12)return new Err('#LICZBA!');
+        if(!args[2]||args[2].t==='omitted')return args[3]&&args[3].t!=='omitted'?new Err('#ARG!'):1;
+        const lo=n(2);if(isErr(lo))return lo;
+        const hi=args[3]&&args[3].t!=='omitted'?n(3):lo;if(isErr(hi))return hi;
+        return sum(p.filter((_,i)=>xs[i]>=lo&&xs[i]<=hi));
+      }
       case 'BINOM.INV': case 'CRITBINOM': {
         if(args.length!==3||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
         const trials=n(0),p=n(1),alpha=n(2);
