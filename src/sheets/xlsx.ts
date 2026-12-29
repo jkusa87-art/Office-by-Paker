@@ -59,13 +59,13 @@ function tinted(hex: string, tint: number) {
   return channels.map(c => Math.round(255 * (target + (c - light) * scale)).toString(16).padStart(2, '0')).join('');
 }
 
-function colorReader(styles: Document, theme: Document | null) {
+function colorReader(styles: Document | null, theme: Document | null) {
   const scheme = theme?.getElementsByTagNameNS('*', 'clrScheme')[0];
   const colors = ['lt1','dk1','lt2','dk2','accent1','accent2','accent3','accent4','accent5','accent6','hlink','folHlink'].map(name => {
     const node = kid(scheme, name)?.firstElementChild;
     return node?.getAttribute(node.localName === 'sysClr' ? 'lastClr' : 'val');
   });
-  const indexed = kid(kid(styles.documentElement, 'colors'), 'indexedColors');
+  const indexed = kid(kid(styles?.documentElement, 'colors'), 'indexedColors');
   const custom = indexed ? kids(indexed, 'rgbColor').map(c => c.getAttribute('rgb')) : [];
   return (e: Element | null): string | undefined => {
     if (!e) return undefined;
@@ -125,11 +125,11 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   // style
   const xfs: Style[] = [];
   const stXml = await read('xl/styles.xml');
-  if (stXml) {
-    const sd = parse(stXml);
-    const themePath = [...rels.values()].find(path => /(?:^|\/)theme\/[^/]+\.xml$/i.test(path)) ?? 'theme/theme1.xml';
-    const theme = await read(themePath.startsWith('/') ? themePath.slice(1) : 'xl/' + themePath.replace(/^\.\//, ''));
-    const rgb = colorReader(sd, theme ? parse(theme) : null);
+  const sd = stXml ? parse(stXml) : null;
+  const themePath = [...rels.values()].find(path => /(?:^|\/)theme\/[^/]+\.xml$/i.test(path)) ?? 'theme/theme1.xml';
+  const theme = await read(themePath.startsWith('/') ? themePath.slice(1) : 'xl/' + themePath.replace(/^\.\//, ''));
+  const rgb = colorReader(sd, theme ? parse(theme) : null);
+  if (sd) {
     const numFmts = new Map<number, string>();
     const numberFormats = kids(sd.documentElement,'numFmts').find(e=>e.namespaceURI===S_NS);
     for (const n of numberFormats ? kids(numberFormats,'numFmt').filter(e=>e.namespaceURI===S_NS) : []) numFmts.set(parseInt(n.getAttribute('numFmtId') ?? '0', 10), n.getAttribute('formatCode') ?? '');
@@ -231,8 +231,8 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     if (sheetRoot.namespaceURI !== S_NS || !['worksheet','chartsheet'].includes(sheetRoot.localName))
       throw new Error('Uszkodzony plik XLSX (niepoprawny arkusz).');
     const sheetPr = kids(sheetRoot,'sheetPr').find(e=>e.namespaceURI===S_NS);
-    const rgb = sheetPr && kids(sheetPr,'tabColor').find(e=>e.namespaceURI===S_NS)?.getAttribute('rgb');
-    if(rgb && /^(?:[0-9a-f]{2})?[0-9a-f]{6}$/i.test(rgb)) sh.tabColor='#'+rgb.slice(-6).toUpperCase();
+    const color = rgb(sheetPr && kids(sheetPr,'tabColor').find(e=>e.namespaceURI===S_NS) || null);
+    if(validTabColor(color)) sh.tabColor=color.toUpperCase();
     const dataSections = kids(sheetRoot, 'sheetData').filter(e => e.namespaceURI === S_NS);
     if (sheetRoot.localName === 'worksheet' && dataSections.length !== 1)
       throw new Error('Uszkodzony plik XLSX (niepoprawne dane arkusza).');
