@@ -377,7 +377,14 @@ export function parseFormula(src: string): Node {
         if (peek()?.t === 'lp') {
           next();
           const args: Node[] = [];
-          if (peek()?.t === 'rp') next();
+          // AREAS supports a parenthesized union as its single argument.
+          if ((PL[up]??up)==='AREAS' && peek()?.t==='lp') {
+            next(); const refs:Node[]=[expr(1)];
+            while(peek()?.t==='sep'){next();refs.push(expr(1));}
+            if(next()?.t!=='rp'||next()?.t!=='rp')throw new Err('#BŁĄD!');
+            args.push({t:'fn',name:'@AREAS_UNION',args:refs});
+          }
+          else if (peek()?.t === 'rp') next();
           else {
             for (;;) {
               // Selected dynamic-array functions accept omitted optional arguments.
@@ -743,6 +750,67 @@ export class Evaluator {
       try{node=parseFormula(def.ref);}catch{return node;}
     }
     return node;
+  }
+  /** Resolve reference-producing functions without reading the referenced cell.
+   * Keep the same internal-only, bounded address rules as normal evaluation. */
+  private referenceNode(node:Node,si:number,depth=0):Node|Err {
+    if(depth>=64)return new Err('#CYKL!');
+    const a=this.conditionalRef(node);
+    return a.t==='fn'&&(a.name==='INDIRECT'||a.name==='OFFSET')
+      ?this.dynamicReference(a.name,a.args,si,depth):a;
+  }
+  private metadataRef(node:Node,si:number):Node {
+    const a=this.referenceNode(node,si);
+    return isErr(a)?{t:'badref'}:a;
+  }
+  private dynamicReference(name:string,args:Node[],si:number,depth:number):Node|Err {
+    const arg=(i:number)=>this.scalar(this.ev(args[i],si));
+    const n=(i:number,d=0)=>args[i]?this.num(this.ev(args[i],si)):d;
+    if(name==='INDIRECT'){
+        if(args.length<1||args.length>2)return new Err('#ARG!');
+        const value=arg(0),mode=args[1]?arg(1):true;
+        if(isErr(value))return value;if(isErr(mode))return mode;
+        if(typeof value!=='string'||value.length>8192)return new Err('#ADR!');
+        const refText=value.trim();
+        // Internal A1 references and defined range names only; never resolve external workbooks.
+        let ref:Node;
+        if(this.truthy(mode)){
+          try{ref=this.conditionalRef(parseFormula(refText));}catch{return new Err('#ADR!');}
+        }else{
+          // R1C1 absolute and relative addresses; relative axes are measured from the formula cell.
+          const prefix=/^(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?/u.exec(refText)!;
+          const sheet=prefix[1]?.replace(/^'|'$/g,'').replace(/''/g,"'");
+          const fields=refText.slice(prefix[0].length).split(':');
+          if(fields.length>2||!this.origin)return new Err('#ADR!');
+          const point=(part:string)=>{
+            const m=/^R(\[[-+]?\d+\]|\d+)?C(\[[-+]?\d+\]|\d+)?$/i.exec(part);
+            if(!m)return null;
+            const axis=(v:string|undefined,base:number)=>!v?base:v[0]==='['?base+Number(v.slice(1,-1)):Number(v)-1;
+            const r=axis(m[1],this.origin!.r),c=axis(m[2],this.origin!.c);
+            return Number.isSafeInteger(r)&&Number.isSafeInteger(c)&&r>=0&&r<1048576&&c>=0&&c<16384?{r,c}:null;
+          };
+          const a=point(fields[0]),b=fields.length===2?point(fields[1]):a;
+          if(!a||!b)return new Err('#ADR!');
+          ref=fields.length===1?{t:'ref',sheet,r:a.r,c:a.c}:{t:'range',sheet,r1:Math.min(a.r,b.r),c1:Math.min(a.c,b.c),r2:Math.max(a.r,b.r),c2:Math.max(a.c,b.c)};
+        }
+        if((ref.t!=='ref'&&ref.t!=='range')||ref.sheet?.includes('[')||ref.sheet?.includes(']'))return new Err('#ADR!');
+        return ref;
+      }
+    {
+        if(args.length<3||args.length>5)return new Err('#ARG!');
+        const a=this.referenceNode(args[0],si,depth+1);
+        if(isErr(a))return a;
+        if(a.t!=='ref'&&a.t!=='range')return new Err('#ADR!');
+        const dr=n(1),dc=n(2);
+        if(isErr(dr))return dr;if(isErr(dc))return dc;
+        const r1=(a.t==='ref'?a.r:a.r1)+Math.trunc(dr),c1=(a.t==='ref'?a.c:a.c1)+Math.trunc(dc);
+        const defaultH=a.t==='ref'?1:a.r2-a.r1+1,defaultW=a.t==='ref'?1:a.c2-a.c1+1;
+        const height=args[3]?.t==='omitted'?defaultH:n(3,defaultH),width=args[4]?.t==='omitted'?defaultW:n(4,defaultW);
+        if(isErr(height))return height;if(isErr(width))return width;
+        const h=Math.trunc(height),w=Math.trunc(width),r2=r1+h-1,c2=c1+w-1;
+        if(![r1,c1,r2,c2,h,w].every(Number.isSafeInteger)||h<1||w<1||r1<0||c1<0||r2>=1048576||c2>=16384||h*w>2097152)return new Err('#ADR!');
+        return h===1&&w===1?{t:'ref',sheet:a.sheet,r:r1,c:c1}:{t:'range',sheet:a.sheet,r1,c1,r2,c2};
+      }
   }
   private invalidConditionalRef(node:Node,si:number):boolean {
     const a=this.conditionalRef(node);
@@ -2063,13 +2131,13 @@ export class Evaluator {
       case 'ISTEXT': return typeof arg(0) === 'string';
       case 'ISBLANK': {
         if (args.length !== 1) return new Err('#ARG!');
-        const a = this.conditionalRef(args[0]);
+        const a = this.metadataRef(args[0],si);
         if (a.t === 'ref') { const index = this.sheetIdx(a.sheet,si); if (index < 0) return false; const cell = getCell(this.wb.sheets[index],a.r,a.c); if (cell?.f !== undefined || cell?.v !== undefined) return false; if (this.spillOf(index).has(`${a.r},${a.c}`)) return false; }
         return arg(0) === null;
       }
       case 'FORMULATEXT': {
         if(args.length!==1)return new Err('#ARG!');
-        const a=this.conditionalRef(args[0]);
+        const a=this.metadataRef(args[0],si);
         if(a.t!=='ref'&&a.t!=='range')return new Err('#N/D!');
         const index=this.sheetIdx(a.sheet,si);
         if(index<0)return new Err('#N/D!');
@@ -2078,12 +2146,12 @@ export class Evaluator {
       }
       case 'ISREF': {
         if (args.length !== 1) return new Err('#ARG!');
-        const a = this.conditionalRef(args[0]);
+        const a = this.metadataRef(args[0],si);
         return (a.t === 'ref' || a.t === 'range') && this.sheetIdx(a.sheet,si) >= 0;
       }
       case 'ISFORMULA': {
         if (args.length !== 1) return new Err('#ARG!');
-        const a = this.conditionalRef(args[0]);
+        const a = this.metadataRef(args[0],si);
         if (a.t === 'badref') return new Err('#ADR!');
         if (a.t !== 'ref' && a.t !== 'range') return new Err('#ARG!');
         const index = this.sheetIdx(a.sheet,si);
@@ -2542,49 +2610,9 @@ export class Evaluator {
       }
       case 'TEXT': { const v = arg(0); if (isErr(v)) return v; const fmt = arg(1); return isErr(fmt) ? fmt : formatValue(v, this.str(fmt)); }
       // ---- wyszukiwanie
-      case 'INDIRECT': {
-        if(args.length<1||args.length>2)return new Err('#ARG!');
-        const value=arg(0),mode=args[1]?arg(1):true;
-        if(isErr(value))return value;if(isErr(mode))return mode;
-        if(typeof value!=='string'||value.length>8192)return new Err('#ADR!');
-        const refText=value.trim();
-        // Internal A1 references and defined range names only; never resolve external workbooks.
-        let ref:Node;
-        if(this.truthy(mode)){
-          try{ref=this.conditionalRef(parseFormula(refText));}catch{return new Err('#ADR!');}
-        }else{
-          // R1C1 absolute and relative addresses; relative axes are measured from the formula cell.
-          const prefix=/^(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?/u.exec(refText)!;
-          const sheet=prefix[1]?.replace(/^'|'$/g,'').replace(/''/g,"'");
-          const fields=refText.slice(prefix[0].length).split(':');
-          if(fields.length>2||!this.origin)return new Err('#ADR!');
-          const point=(part:string)=>{
-            const m=/^R(\[[-+]?\d+\]|\d+)?C(\[[-+]?\d+\]|\d+)?$/i.exec(part);
-            if(!m)return null;
-            const axis=(v:string|undefined,base:number)=>!v?base:v[0]==='['?base+Number(v.slice(1,-1)):Number(v)-1;
-            const r=axis(m[1],this.origin!.r),c=axis(m[2],this.origin!.c);
-            return Number.isSafeInteger(r)&&Number.isSafeInteger(c)&&r>=0&&r<1048576&&c>=0&&c<16384?{r,c}:null;
-          };
-          const a=point(fields[0]),b=fields.length===2?point(fields[1]):a;
-          if(!a||!b)return new Err('#ADR!');
-          ref=fields.length===1?{t:'ref',sheet,r:a.r,c:a.c}:{t:'range',sheet,r1:Math.min(a.r,b.r),c1:Math.min(a.c,b.c),r2:Math.max(a.r,b.r),c2:Math.max(a.c,b.c)};
-        }
-        if((ref.t!=='ref'&&ref.t!=='range')||ref.sheet?.includes('[')||ref.sheet?.includes(']'))return new Err('#ADR!');
-        return this.ev(ref,si);
-      }
-      case 'OFFSET': {
-        if(args.length<3||args.length>5)return new Err('#ARG!');
-        const a=this.conditionalRef(args[0]);
-        if(a.t!=='ref'&&a.t!=='range')return new Err('#ADR!');
-        const dr=n(1),dc=n(2);
-        if(isErr(dr))return dr;if(isErr(dc))return dc;
-        const r1=(a.t==='ref'?a.r:a.r1)+Math.trunc(dr),c1=(a.t==='ref'?a.c:a.c1)+Math.trunc(dc);
-        const defaultH=a.t==='ref'?1:a.r2-a.r1+1,defaultW=a.t==='ref'?1:a.c2-a.c1+1;
-        const height=args[3]?.t==='omitted'?defaultH:n(3,defaultH),width=args[4]?.t==='omitted'?defaultW:n(4,defaultW);
-        if(isErr(height))return height;if(isErr(width))return width;
-        const h=Math.trunc(height),w=Math.trunc(width),r2=r1+h-1,c2=c1+w-1;
-        if(![r1,c1,r2,c2,h,w].every(Number.isSafeInteger)||h<1||w<1||r1<0||c1<0||r2>=1048576||c2>=16384||h*w>2097152)return new Err('#ADR!');
-        return h===1&&w===1?this.ev({t:'ref',sheet:a.sheet,r:r1,c:c1},si):this.ev({t:'range',sheet:a.sheet,r1,c1,r2,c2},si);
+      case 'INDIRECT': case 'OFFSET': {
+        const a=this.dynamicReference(name,args,si,0);
+        return isErr(a)?a:this.ev(a,si);
       }
       case 'INDEX': {
         if(args.length<2 || args.length>3)return new Err('#ARG!');
@@ -2950,17 +2978,31 @@ export class Evaluator {
       case 'ROW': case 'COLUMN': {
         if(!args.length)return this.origin ? (name==='ROW'?this.origin.r:this.origin.c)+1 : new Err('#ARG!');
         if (args.length !== 1) return new Err('#ARG!');
-        const a = this.conditionalRef(args[0]);
+        const a = this.metadataRef(args[0],si);
         if (a.t === 'badref') return new Err('#ADR!');
         if (a.t !== 'ref' && a.t !== 'range') return new Err('#ARG!');
         if (this.sheetIdx(a.sheet, si) < 0) return new Err('#ADR!');
         // Scalar evaluation returns the first row/column of a reference.
         return name === 'ROW' ? (a.t === 'ref' ? a.r : a.r1) + 1 : (a.t === 'ref' ? a.c : a.c1) + 1;
       }
+      case 'AREAS': {
+        if(args.length!==1)return new Err('#ARG!');
+        const a=args[0], parts=a.t==='fn'&&a.name==='@AREAS_UNION'?a.args:[a];
+        if(!parts.length)return new Err('#ARG!');
+        let count=0;
+        for(const part of parts){
+          const ref=this.referenceNode(part,si);
+          if(isErr(ref))return ref;
+          if(ref.t!=='ref'&&ref.t!=='range')return new Err('#ADR!');
+          if(this.sheetIdx(ref.sheet,si)<0)return new Err('#ADR!');
+          count++;
+        }
+        return count;
+      }
       case 'SHEET': case 'SHEETS': {
         if(args.length>1)return new Err('#ARG!');
         if(!args.length)return name==='SHEET'?si+1:this.wb.sheets.length;
-        const a=this.conditionalRef(args[0]);
+        const a=this.metadataRef(args[0],si);
         if(a.t==='badref')return new Err('#ADR!');
         if(a.t==='ref'||a.t==='range'){
           const i=this.sheetIdx(a.sheet,si);
@@ -2976,7 +3018,7 @@ export class Evaluator {
       case 'ROWS': case 'COLUMNS': {
         if (args.length !== 1) return new Err('#ARG!');
         // Dimensions depend on the reference, not on the values inside its cells.
-        const a = this.conditionalRef(args[0]);
+        const a = this.metadataRef(args[0],si);
         if (a.t === 'badref') return new Err('#ADR!');
         if (a.t === 'ref' || a.t === 'range') {
           if (this.sheetIdx(a.sheet,si)<0) return new Err('#ADR!');
@@ -3030,6 +3072,36 @@ export class Evaluator {
         let lo=1,hi=limit;
         while(lo<hi){const mid=Math.floor((lo+hi)/2);if(reached(mid)>=need)hi=mid;else lo=mid+1;}
         return a+dir*lo;
+      }
+      case 'YEARFRAC': {
+        if(args.length<2||args.length>3)return new Err('#ARG!');
+        const a=n(0),b=n(1),basis=n(2,0);
+        if(isErr(a))return a;if(isErr(b))return b;if(isErr(basis))return basis;
+        const lo=Math.trunc(Math.min(a,b)),hi=Math.trunc(Math.max(a,b)),mode=Math.trunc(basis);
+        if(lo<0||hi>=2958466||mode<0||mode>4)return new Err('#LICZBA!');
+        if(lo===hi)return 0;
+        if(mode===2||mode===3)return (hi-lo)/(mode===2?360:365);
+        const first=serialDate(lo),last=serialDate(hi);
+        const y1=first.getUTCFullYear(),y2=last.getUTCFullYear(),m1=first.getUTCMonth(),m2=last.getUTCMonth();
+        if(mode===0||mode===4){
+          let d1=first.getUTCDate(),d2=last.getUTCDate();
+          // 30/360 US: adjust the start day and the end if the start is 30.
+          if(mode===0){
+            if(m1===1&&d1===new Date(Date.UTC(y1,2,0)).getUTCDate())d1=30;
+            d1=Math.min(d1,30);if(d1===30)d2=Math.min(d2,30);
+          }else{d1=Math.min(d1,30);d2=Math.min(d2,30);}
+          return ((y2-y1)*360+(m2-m1)*30+d2-d1)/360;
+        }
+        // Actual/actual: a short interval uses the applicable leap day;
+        // for longer intervals use the average length of the touched years.
+        const jan=(y:number)=>Date.UTC(y,0,1)/86400000;
+        const leap=(y:number)=>jan(y+1)-jan(y)===366;
+        const short=y1===y2||(y2===y1+1&&(m2<m1||(m2===m1&&last.getUTCDate()<=first.getUTCDate())));
+        if(short){
+          const containsLeap=(y:number)=>leap(y)&&lo<=Date.UTC(y,1,29)/86400000+25569&&hi>=Date.UTC(y,1,29)/86400000+25569;
+          return (hi-lo)/(y1===y2?(leap(y1)?366:365):(containsLeap(y1)||containsLeap(y2)?366:365));
+        }
+        return (hi-lo)/((jan(y2+1)-jan(y1))/(y2-y1+1));
       }
       case 'DAYS360': {
         if(args.length<2||args.length>3)return new Err('#ARG!');
