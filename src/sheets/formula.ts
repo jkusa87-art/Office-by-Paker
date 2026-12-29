@@ -1150,10 +1150,22 @@ export class Evaluator {
         const result = (up ? Math.ceil(q) : Math.floor(q))*step;
         return NUM(result || 0);
       }
-      case 'CEILING': case 'FLOOR': case 'MROUND': {
+      case 'MROUND': {
+        if(args.length!==2)return new Err('#ARG!');
+        const x=n(0),multiple=n(1);
+        if(isErr(x))return x;
+        if(isErr(multiple))return multiple;
+        if(!x||!multiple)return 0;
+        if(Math.sign(x)!==Math.sign(multiple))return new Err('#LICZBA!');
+        const quotient=x/multiple;
+        // A multiple below representable spacing cannot change the value.
+        if(!Number.isFinite(quotient))return x;
+        return NUM(Math.round(quotient)*multiple);
+      }
+      case 'CEILING': case 'FLOOR': {
         const x = n(0), sg = n(1, 1); if (bad(x, sg)) return bad(x, sg)!; if (sg === 0) return 0;
         const q = (x as number) / (sg as number);
-        return (name === 'CEILING' ? Math.ceil(q - 1e-12) : name === 'FLOOR' ? Math.floor(q + 1e-12) : Math.round(q)) * (sg as number);
+        return (name === 'CEILING' ? Math.ceil(q - 1e-12) : Math.floor(q + 1e-12)) * (sg as number);
       }
       case 'EVEN': case 'ODD': { const x = n(0); if (isErr(x)) return x; const a = Math.ceil(Math.abs(x)); const r = name === 'EVEN' ? (a % 2 ? a + 1 : a) : (a % 2 ? a : a + 1); return Math.sign(x) * r || (name === 'EVEN' ? 0 : 1); }
       case 'FACT': { const x = n(0); if (isErr(x)) return x; if (x < 0 || x > 170) return new Err('#LICZBA!'); let r = 1; for (let i = 2; i <= Math.floor(x); i++) r *= i; return r; }
@@ -1328,8 +1340,18 @@ export class Evaluator {
       case 'STDEV': case 'STDEVP': case 'VAR': case 'VARP': {
         const x = this.flat(args, si, true); const error = x.find(isErr); if (error) return error; const xs = x as number[];
         const pop = name.endsWith('P'); if (xs.length < (pop ? 1 : 2)) return new Err('#DZIEL/0!');
-        const m = mean(xs); const v = xs.reduce((a, b) => a + (b - m) ** 2, 0) / (xs.length - (pop ? 0 : 1));
-        return name.startsWith('STDEV') ? Math.sqrt(v) : v;
+        // Center before scaling to retain close differences between large
+        // values; normalize first only when subtraction itself overflows.
+        const first=xs[0];
+        let scale=0,overflow=false;
+        for(const v of xs){const d=v-first;if(!Number.isFinite(d)){overflow=true;break;}scale=Math.max(scale,Math.abs(d));}
+        if(overflow)scale=xs.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+        if(!scale)return 0;
+        const delta=(v:number)=>overflow?v/scale-first/scale:(v-first)/scale;
+        const m=xs.reduce((sum,v)=>sum+delta(v),0)/xs.length;
+        const variance=xs.reduce((sum,v)=>sum+(delta(v)-m)**2,0)/(xs.length-(pop?0:1));
+        const deviation=scale*Math.sqrt(variance);
+        return NUM(name.startsWith('STDEV')?deviation:deviation*deviation);
       }
       case 'MODE': { const values = args.flatMap((_, i) => rng(i).flat()); const error = values.find(isErr); if (error) return error; const x = values.filter((v): v is number => typeof v === 'number'); const c = new Map<number, number>(); for (const v of x) c.set(v, (c.get(v) ?? 0) + 1); let best: number | null = null, bc = 1; for (const [v, k] of c) if (k > bc) { best = v; bc = k; } return best ?? new Err('#N/D!'); }
       case 'MODE.MULT': {

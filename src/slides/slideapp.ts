@@ -606,7 +606,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       size.value=fs;
     }
     const on = (id: string, v: boolean) => $(id).classList.toggle('active', v);
-    on('bold', !!r?.b); on('italic', !!r?.i); on('underline', !!r?.u);
+    const runs=selEls().flatMap(item=>(item.paras??[]).flatMap(p=>p.runs));
+    for(const [id,key] of [['bold','b'],['italic','i'],['underline','u']] as const){
+      const any=runs.some(run=>!!run[key]),all=runs.length>0&&runs.every(run=>!!run[key]);
+      on(id,all);
+      $(id).setAttribute('aria-pressed',all?'true':any?'mixed':'false');
+    }
     on('al-left', !e?.paras?.[0]?.align || e.paras[0].align === 'left'); on('al-center', e?.paras?.[0]?.align === 'center'); on('al-right', e?.paras?.[0]?.align === 'right');
     on('bullet', !!e?.paras?.[0]?.bullet);
     if (r && e?.type!=='table') { $<HTMLSelectElement>('size').value = String(r.size ?? 18); $<HTMLSelectElement>('font').value = r.font ?? DEF_FONT; if (r.color) $<HTMLInputElement>('color').value = r.color; }
