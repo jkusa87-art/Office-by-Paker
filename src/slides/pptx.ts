@@ -67,7 +67,15 @@ function parseChartXml(doc: Document): NonNullable<El['ch']> | null {
   const n = Math.max(cats.length, ...series.map((x) => x.vals.length));
   for (let i = 0; i < n; i++) if (cats[i] === undefined) cats[i] = String(i + 1);
   series.forEach((x) => { while (x.vals.length < n) x.vals.push(0); });
-  const title = Array.from(doc.getElementsByTagNameNS(C, 'chart')[0]?.children ?? []).find((e) => e.localName === 'title')?.textContent?.trim() ?? '';
+  const titleEl = Array.from(doc.getElementsByTagNameNS(C, 'chart')[0]?.children ?? []).find((e) => e.localName === 'title');
+  const tx = titleEl && first(titleEl,'tx');
+  const rich = tx && first(tx,'rich');
+  const ref = tx && first(tx,'strRef');
+  // A linked title contains a formula as well as a cached display value.
+  // Read only display text; preserve multiple paragraphs in rich titles.
+  const title = rich
+    ? Array.from(rich.getElementsByTagNameNS(A,'p')).map(para=>Array.from(para.getElementsByTagNameNS(A,'t')).map(t=>t.textContent ?? '').join('')).join('\n').trim()
+    : ref ? (pts(first(ref,'strCache'))[0] ?? '').trim() : '';
   return { type, title, cats, series };
 }
 

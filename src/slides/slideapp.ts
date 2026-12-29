@@ -1291,12 +1291,18 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (show || disposed || !root.isConnected || !deck.slides.length) return;
     finishEdit(); setMaster(false);
     let i = Number.isInteger(from) ? Math.max(0,Math.min(deck.slides.length-1,from)) : cur;
-    show = document.createElement('div'); show.className = 'show' + (presenter ? ' presenter' : '');
+    const returnFocus=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    const overlay = document.createElement('div'); overlay.className = 'show' + (presenter ? ' presenter' : '');
+    show = overlay;
+    overlay.setAttribute('role','dialog');
+    overlay.setAttribute('aria-modal','true');
+    overlay.setAttribute('aria-label',presenter?'Widok prowadzącego':'Pokaz slajdów');
+    overlay.tabIndex=-1;
     const box = document.createElement('div'); box.className = 'stage showstage';
     let nextBox: HTMLElement | null = null, notesBox: HTMLElement | null = null, countEl: HTMLElement | null = null, timerEl: HTMLElement | null = null, mainEl: HTMLElement | null = null, nextWrap: HTMLElement | null = null;
     let timer = 0;
     if (presenter) {
-      show.innerHTML = '<div class="pv-main"></div><aside class="pv-side"><div class="pv-label">Następny slajd</div><div class="pv-next"><div class="stage pv-nstage"></div></div><div class="pv-info"><span class="pv-count"></span><span class="pv-timer">00:00</span></div><div class="pv-label">Notatki</div><div class="pv-notes"></div><div class="pv-help">← → zmiana slajdu · Esc koniec</div></aside>';
+      show.innerHTML = '<div class="pv-main"></div><aside class="pv-side"><div class="pv-label">Następny slajd</div><div class="pv-next"><div class="stage pv-nstage"></div></div><div class="pv-info"><span class="pv-count"></span><span class="pv-timer">00:00</span></div><div class="row"><button type="button" class="btn" data-show="prev">Wstecz</button><button type="button" class="btn" data-show="next">Dalej</button><button type="button" class="btn" data-show="close">Zakończ pokaz</button></div><div class="pv-label">Notatki</div><div class="pv-notes"></div><div class="pv-help">← → zmiana slajdu · Esc koniec</div></aside>';
       mainEl = show.querySelector('.pv-main'); mainEl!.append(box);
       nextBox = show.querySelector('.pv-nstage'); nextWrap = show.querySelector('.pv-next'); notesBox = show.querySelector('.pv-notes'); countEl = show.querySelector('.pv-count'); timerEl = show.querySelector('.pv-timer');
       const t0 = Date.now();
@@ -1334,7 +1340,24 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       first = false;
       applyAnim(false);
     };
-    const close = () => { window.removeEventListener('paker:leave', close); clearInterval(timer); document.removeEventListener('keydown', key, true); window.removeEventListener('resize', resizeH); show?.remove(); show = null; if (document.fullscreenElement) document.exitFullscreen().catch(() => 0); cur = i; render(); };
+    let enteredFullscreen=false;
+    const fullscreenChanged = () => {
+      if (document.fullscreenElement===overlay) enteredFullscreen=true;
+      else if (enteredFullscreen) close();
+    };
+    const close = () => {
+      if (show!==overlay) return;
+      window.removeEventListener('paker:leave', close); clearInterval(timer);
+      document.removeEventListener('keydown', key, true); window.removeEventListener('resize', resizeH);
+      document.removeEventListener('fullscreenchange', fullscreenChanged);
+      show = null;
+      if (document.fullscreenElement===overlay) document.exitFullscreen?.().catch(() => 0);
+      overlay.remove();
+      if (disposed || !root.isConnected) return;
+      if (cur!==i) {sel=null;multi.clear();}
+      cur = i; render();
+      if (returnFocus?.isConnected) returnFocus.focus();
+    };
     const next = () => {
       if (step < animEls().length) { step++; paintSlide(box, deck, deck.slides[i]); applyAnim(true); return; }
       if (i < deck.slides.length - 1) { i++; draw(); } else close();
@@ -1351,9 +1374,20 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       box.style.visibility = color ? 'hidden' : '';
     };
     const key = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.key==='Tab') {
+        e.preventDefault(); e.stopPropagation();
+        const buttons=Array.from(overlay.querySelectorAll<HTMLButtonElement>('button[data-show]'));
+        if (!buttons.length) return;
+        const index=buttons.indexOf(document.activeElement as HTMLButtonElement);
+        const nextIndex=index<0?(e.shiftKey?buttons.length-1:0):(index+(e.shiftKey?-1:1)+buttons.length)%buttons.length;
+        buttons[nextIndex].focus();
+        return;
+      }
+      if (['Enter',' '].includes(e.key) && e.target instanceof Element && e.target.closest('button[data-show]')) return;
+      if (!/^[bw0-9]$/i.test(e.key) && !['Escape','Home','End','ArrowRight','ArrowDown','PageDown',' ','Enter','ArrowLeft','ArrowUp','PageUp','Backspace'].includes(e.key)) return;
       e.preventDefault(); e.stopPropagation();
       if (e.key === 'Escape') { close(); return; }
-      if (e.ctrlKey || e.altKey || e.metaKey) return;
       if (/^[bw]$/i.test(e.key)) {
         const color = e.key.toLowerCase() === 'b' ? 'black' : 'white';
         screen(blank === color ? '' : color); digits = ''; return;
@@ -1374,8 +1408,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace'].includes(e.key)) prev();
       else if (e.key === 'End') { i = deck.slides.length - 1; draw(); }
     };
+    overlay.querySelector('[data-show=prev]')?.addEventListener('click',()=>{if(blank)screen('');else prev();});
+    overlay.querySelector('[data-show=next]')?.addEventListener('click',()=>{if(blank)screen('');else next();});
+    overlay.querySelector('[data-show=close]')?.addEventListener('click',close);
     window.addEventListener('paker:leave', close, { once: true });
     document.addEventListener('keydown', key, true);
+    document.addEventListener('fullscreenchange', fullscreenChanged);
     const resizeH = () => draw(false, true);
     window.addEventListener('resize', resizeH);
     const surface = mainEl ?? show;
@@ -1396,8 +1434,13 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       const rect = surface.getBoundingClientRect();
       if (e.clientX < rect.left + rect.width / 4) prev(); else next();
     });
-    show.requestFullscreen?.().catch(() => 0);
+    if (!document.fullscreenElement) overlay.requestFullscreen?.().then(()=>{
+      if (document.fullscreenElement!==overlay) return;
+      if (show===overlay) enteredFullscreen=true;
+      else document.exitFullscreen?.().catch(()=>0);
+    }).catch(()=>0);
     draw();
+    overlay.focus();
   }
   $('presenter').addEventListener('click', () => play(cur, true));
   tool('play', () => play());
@@ -1741,7 +1784,3 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },
   });
 }
-
-
-
-

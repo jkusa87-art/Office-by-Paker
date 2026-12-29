@@ -163,9 +163,15 @@ function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | InternalHyper
         if (link?.attrs?.href) {
           const href = String(link.attrs.href);
           const children = [new TextRun(tabbed({ ...opts, color: opts.color ?? '0563C1', underline: opts.underline ?? { type: UnderlineType.SINGLE } }) as any)];
+          // Hyperlinks are emitted as their own run container. Wrap that
+          // container in the tracked revision instead of dropping the mark.
+          const revision = n.marks?.find(m=>m.type==='deletion') ?? n.marks?.find(m=>m.type==='insertion');
+          const tag = revision?.type==='deletion' ? 'del' : 'ins';
+          if(revision)out.push(holder({kind:'chgStart',tag,id:++CHG_N,author:String(revision.attrs?.author || 'Autor'),date:String(revision.attrs?.date || new Date().toISOString())}));
           out.push(href.startsWith('#') && href.length > 1
             ? new InternalHyperlink({ anchor: href.slice(1), children })
             : new ExternalHyperlink({ link: href, children }));
+          if(revision)out.push(holder({kind:'chgEnd',tag}));
         } else {
           const ins = n.marks?.find((m) => m.type === 'insertion'), del = n.marks?.find((m) => m.type === 'deletion');
           const chg = (m: any) => ({ id: ++CHG_N, author: String(m.attrs?.author || 'Autor'), date: String(m.attrs?.date || new Date().toISOString()) });

@@ -1006,7 +1006,8 @@ export class Evaluator {
       case 'NOW': return Date.now() / 86400000 + 25569;
       case 'LEN': case 'UPPER': case 'LOWER': case 'TRIM':
       case 'LEFT': case 'RIGHT': case 'MID': {
-        if (!args.length || (name === 'MID' && args.length < 3)) return new Err('#ARG!');
+        const allowed = name==='MID' ? [3] : name==='LEFT'||name==='RIGHT' ? [1,2] : [1];
+        if (!allowed.includes(args.length)) return new Err('#ARG!');
         const value = arg(0);
         if (isErr(value)) return value;
         const text = this.str(value);
@@ -2223,7 +2224,7 @@ export class Evaluator {
       case 'ISEVEN': case 'ISODD': { const x = n(0); return isErr(x) ? x : (Math.floor(Math.abs(x)) % 2 === 0) === (name === 'ISEVEN'); }
       // ---- tekst
       case 'FIND': case 'SEARCH': {
-        if (args.length < 2) return new Err('#ARG!');
+        if (args.length < 2 || args.length > 3) return new Err('#ARG!');
         const needle = arg(0), value = arg(1), from = n(2, 1);
         if (isErr(needle)) return needle;
         if (isErr(value)) return value;
@@ -2235,7 +2236,7 @@ export class Evaluator {
         return index < 0 ? new Err('#ARG!') : index + 1;
       }
       case 'SUBSTITUTE': case 'REPLACE': {
-        if (args.length < (name === 'REPLACE' ? 4 : 3)) return new Err('#ARG!');
+        if (args.length < (name === 'REPLACE' ? 4 : 3) || args.length > 4) return new Err('#ARG!');
         const value = arg(0);
         if (isErr(value)) return value;
         const text = this.str(value);
@@ -2270,10 +2271,12 @@ export class Evaluator {
         return output.length + text.length - offset > 32767 ? new Err('#ARG!') : output + text.slice(offset);
       }
       case 'CLEAN': {
+        if(args.length!==1)return new Err('#ARG!');
         const value = arg(0);
         return isErr(value) ? value : this.str(value).replace(/[\x00-\x1f]/g, '');
       }
       case 'REPT': {
+        if(args.length!==2)return new Err('#ARG!');
         const k = n(1), value = arg(0);
         if (isErr(k)) return k;
         if (isErr(value)) return value;
@@ -2282,7 +2285,7 @@ export class Evaluator {
         return text ? text.repeat(Math.trunc(k)) : '';
       }
       case 'PROPER': case 'EXACT': {
-        if (!args.length || (name === 'EXACT' && !args[1])) return new Err('#ARG!');
+        if (args.length !== (name==='EXACT'?2:1)) return new Err('#ARG!');
         const value = arg(0);
         if (isErr(value)) return value;
         if (name === 'PROPER') return this.str(value).toLowerCase().replace(/(^|[^\p{L}])(\p{L})/gu, (_, a, b) => a + b.toUpperCase());
@@ -2534,7 +2537,7 @@ export class Evaluator {
         return Math.trunc(value).toString(radix).toUpperCase().padStart(Math.trunc(width),'0');
       }
       case 'UNICODE': case 'UNICHAR': {
-        if (!args.length) return new Err('#ARG!');
+        if (args.length!==1) return new Err('#ARG!');
         if (name === 'UNICODE') {
           const text = arg(0); if (isErr(text)) return text;
           return this.str(text).codePointAt(0) ?? new Err('#ARG!');
@@ -2544,12 +2547,12 @@ export class Evaluator {
         return k < 1 || k > 0x10ffff || (k >= 0xd800 && k <= 0xdfff) ? new Err('#ARG!') : String.fromCodePoint(k);
       }
       case 'CHAR': {
-        if (!args.length) return new Err('#ARG!');
+        if (args.length!==1) return new Err('#ARG!');
         const value = n(0); if (isErr(value)) return value;
         const k = Math.trunc(value);
         return !Number.isFinite(k) || k < 1 || k > 255 ? new Err('#ARG!') : String.fromCodePoint(k);
       }
-      case 'CODE': { const v = arg(0); return isErr(v) ? v : this.str(v).codePointAt(0) ?? new Err('#ARG!'); }
+      case 'CODE': { if(args.length!==1)return new Err('#ARG!'); const v = arg(0); return isErr(v) ? v : this.str(v).codePointAt(0) ?? new Err('#ARG!'); }
       case 'NUMBERVALUE': {
         if(args.length<1||args.length>3)return new Err('#ARG!');
         const value=arg(0);if(isErr(value))return value;

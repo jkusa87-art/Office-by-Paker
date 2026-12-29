@@ -207,6 +207,9 @@ export function insertRef(editor: Editor, t: RefTarget) {
   if(t.name&&!bookmarks.some(b=>b.name===t.name))return;
   if(!t.name&&(!Number.isInteger(t.from)||!Number.isInteger(t.to)||t.from<0||
      t.from>=t.to||t.to>editor.state.doc.content.size))return;
+  // A stale unnamed heading/caption may still have valid numeric offsets
+  // after editing; confirm the exact current target before adding a bookmark.
+  if(!t.name && !refTargets(editor.state.doc).some(x=>x.kind===t.kind && x.from===t.from && x.to===t.to && x.title===t.title))return;
   let name = t.name ?? bookmarks.find((b) => b.from === t.from && b.to === t.to)?.name;
   const at = editor.state.selection.to;
   const create = !name;

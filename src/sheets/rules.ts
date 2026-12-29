@@ -44,7 +44,7 @@ export function sparkSvg(vals: (number | null)[], type: 'line' | 'column', color
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${body}</svg>`;
 }
 
-export interface Validation extends Rect { kind: 'list' | 'whole' | 'decimal'; items?: string[]; min?: number; max?: number }
+export interface Validation extends Rect { kind: 'list' | 'whole' | 'decimal'; items?: string[]; min?: number; max?: number; minExclusive?: boolean; maxExclusive?: boolean }
 
 export const OP_LABEL: Record<CondOp, string> = {
   gt: 'większe niż', lt: 'mniejsze niż', ge: 'większe lub równe', le: 'mniejsze lub równe', eq: 'równe', ne: 'różne od',
@@ -127,6 +127,8 @@ export function validateInput(g: Validation, text: string, allowFormula = true):
   const n = num(t);
   if (n === null) return 'Wpisz liczbę.';
   if (g.kind === 'whole' && !Number.isInteger(n)) return 'Wpisz liczbę całkowitą.';
+  if (g.min != null && g.minExclusive && n <= g.min) return `Wartość musi być większa niż ${g.min}.`;
+  if (g.max != null && g.maxExclusive && n >= g.max) return `Wartość musi być mniejsza niż ${g.max}.`;
   if (g.min != null && n < g.min) return `Wartość nie może być mniejsza niż ${g.min}.`;
   if (g.max != null && n > g.max) return `Wartość nie może być większa niż ${g.max}.`;
   return null;
@@ -190,8 +192,19 @@ export function writeRules(sheets: Sheet[]): { dxfs: string; sheetXml: string[] 
         const base = `allowBlank="1" showErrorMessage="1" sqref="${sq(g)}"`;
         if (g.kind === 'list') return `<dataValidation type="list" ${base}><formula1>${esc('"' + (g.items ?? []).join(',').replace(/"/g, '""') + '"')}</formula1></dataValidation>`;
         const both = g.min != null && g.max != null;
-        const op = both ? 'between' : g.min != null ? 'greaterThanOrEqual' : 'lessThanOrEqual';
-        return `<dataValidation type="${g.kind}" operator="${op}" ${base}><formula1>${g.min ?? g.max ?? 0}</formula1>${both ? `<formula2>${g.max}</formula2>` : ''}</dataValidation>`;
+        if ((g.min == null && g.max == null) || (both && (g.minExclusive || g.maxExclusive))) {
+          // A boundless numeric rule is not an implicit <= 0 rule. A custom
+          // formula can also represent mixed strict/inclusive bounds.
+          const cell = addr(g.r1,g.c1);
+          const parts = [`ISNUMBER(${cell})`];
+          if (g.kind==='whole') parts.push(`${cell}=TRUNC(${cell})`);
+          if (g.min != null) parts.push(`${cell}${g.minExclusive?'>':'>='}${g.min}`);
+          if (g.max != null) parts.push(`${cell}${g.maxExclusive?'<':'<='}${g.max}`);
+          const formula=parts.length===1 ? parts[0] : 'AND('+parts.join(',')+')';
+          return `<dataValidation type="custom" ${base}><formula1>${esc(formula)}</formula1></dataValidation>`;
+        }
+        const op = both ? 'between' : g.min != null ? (g.minExclusive?'greaterThan':'greaterThanOrEqual') : (g.maxExclusive?'lessThan':'lessThanOrEqual');
+        return `<dataValidation type="${g.kind}" operator="${op}" ${base}><formula1>${g.min ?? g.max}</formula1>${both ? `<formula2>${g.max}</formula2>` : ''}</dataValidation>`;
       }).join('') + '</dataValidations>';
     }
     return x;
@@ -255,7 +268,31 @@ export function readRules(sheetDoc: Document, stylesDoc: Document | null, sh: Sh
     if (type === 'list' && /^".*"$/.test(f1.trim())) (sh.dv ??= []).push({ ...g, kind: 'list', items: unlit(f1).split(',').map((x) => x.trim()).filter(Boolean) });
     else if (type === 'whole' || type === 'decimal') {
       const op = d.getAttribute('operator') ?? 'between'; const a = num(f1) ?? undefined, b = num(f2) ?? undefined;
-      (sh.dv ??= []).push({ ...g, kind: type, min: op === 'between' || op === 'greaterThanOrEqual' ? a : op === 'greaterThan' && a != null ? a : undefined, max: op === 'between' ? b : op === 'lessThanOrEqual' ? a : undefined });
+      const min = ['between','greaterThanOrEqual','greaterThan','equal'].includes(op) ? a : undefined;
+      const max = op === 'between' ? b : ['lessThanOrEqual','lessThan','equal'].includes(op) ? a : undefined;
+      (sh.dv ??= []).push({ ...g, kind: type, min, max, ...(op==='greaterThan'&&a!==undefined?{minExclusive:true}:{}), ...(op==='lessThan'&&a!==undefined?{maxExclusive:true}:{}) });
+    } else if (type==='custom') {
+      // Read only the recognizable numeric expressions emitted by our exporter,
+      // not arbitrary custom validation formulas.
+      const cell=addr(ranges[0].r1,ranges[0].c1);
+      const raw=f1.trim().replace(/^=/,'').toUpperCase();
+      const whole=cell+'=TRUNC('+cell+')';
+      const start='ISNUMBER('+cell+')';
+      const parts=raw.startsWith('AND(')&&raw.endsWith(')') ? raw.slice(4,-1).split(',') : [raw];
+      if(parts.shift()!==start)continue;
+      const kind=parts[0]===whole ? (parts.shift(),'whole' as const) : 'decimal' as const;
+      const rule:Validation={...g,kind};
+      let valid=true;
+      for(const part of parts){
+        if(!part.startsWith(cell)){valid=false;break;}
+        const bound=/^(>=|<=|>|<)(.+)$/.exec(part.slice(cell.length));
+        const value=bound?num(bound[2]):null;
+        if(!bound||value===null){valid=false;break;}
+        if(bound[1][0]==='>'&&rule.min===undefined){rule.min=value;if(bound[1]==='>')rule.minExclusive=true;}
+        else if(bound[1][0]==='<'&&rule.max===undefined){rule.max=value;if(bound[1]==='<')rule.maxExclusive=true;}
+        else {valid=false;break;}
+      }
+      if(valid)(sh.dv??=[]).push(rule);
     }
     }
   }
@@ -287,7 +324,10 @@ export function condFromOds(v: string): Pick<CondRule, 'op' | 'v1' | 'v2'> | nul
 export function dvToOds(g: Validation): string {
   if (g.kind === 'list') return `of:cell-content-is-in-list(${(g.items ?? []).map((x) => `"${x.replace(/"/g, '""')}"`).join(';')})`;
   const t = g.kind === 'whole' ? 'cell-content-is-whole-number()' : 'cell-content-is-decimal-number()';
-  const c = g.min != null && g.max != null ? `cell-content-is-between(${g.min},${g.max})` : g.min != null ? `cell-content-is-greater-than-or-equal-to(${g.min})` : g.max != null ? `cell-content-is-less-than-or-equal-to(${g.max})` : '';
+  const c = g.min != null && g.max != null && !g.minExclusive && !g.maxExclusive ? `cell-content-is-between(${g.min},${g.max})` : [
+    g.min != null ? `cell-content-is-greater-than${g.minExclusive?'':'-or-equal-to'}(${g.min})` : '',
+    g.max != null ? `cell-content-is-less-than${g.maxExclusive?'':'-or-equal-to'}(${g.max})` : ''
+  ].filter(Boolean).join(' and ');
   return `of:${t}${c ? ' and ' + c : ''}`;
 }
 export function dvFromOds(cond: string): Omit<Validation, 'r1' | 'c1' | 'r2' | 'c2'> | null {
@@ -299,6 +339,8 @@ export function dvFromOds(cond: string): Omit<Validation, 'r1' | 'c1' | 'r2' | '
   m = /cell-content-is-between\(([^,;)]+)[,;]([^)]+)\)/.exec(cond); if (m) { out.min = num(m[1]) ?? undefined; out.max = num(m[2]) ?? undefined; }
   m = /greater-than-or-equal-to\(([^)]+)\)/.exec(cond); if (m) out.min = num(m[1]) ?? undefined;
   m = /less-than-or-equal-to\(([^)]+)\)/.exec(cond); if (m) out.max = num(m[1]) ?? undefined;
+  m = /greater-than\(([^)]+)\)/.exec(cond); if (m) { const n=num(m[1]); if(n!==null){out.min=n;out.minExclusive=true;} }
+  m = /less-than\(([^)]+)\)/.exec(cond); if (m) { const n=num(m[1]); if(n!==null){out.max=n;out.maxExclusive=true;} }
   return out;
 }
 /** Zbiór komórek → prostokąty (cały obszar, jeśli jest pełny, inaczej pojedyncze komórki). */
