@@ -96,7 +96,9 @@ export function changeIndent(editor: Editor, dir: 1 | -1): boolean {
     return dir > 0 ? editor.commands.sinkListItem(listType) : editor.commands.liftListItem(listType);
   }
   return setPara(editor, (a) => {
-    const v = Math.min(12, Math.max(0, Math.round(((a.indentLeft ?? 0) + dir * INDENT_STEP) * 100) / 100));
+    const current = a.indentLeft ?? 0;
+    if (!Number.isFinite(current) || (dir > 0 && current >= 12) || (dir < 0 && current <= 0)) return {};
+    const v = Math.min(12, Math.max(0, Math.round((current + dir * INDENT_STEP) * 100) / 100));
     return { indentLeft: v || null };
   });
 }

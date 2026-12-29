@@ -17,12 +17,20 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
     <p class="wiz-q">Ile slajdów z treścią? <small>(1–20, bez slajdu tytułowego)</small></p><div class="wiz-f"><input id="p-n" type="number" min="1" max="20" value="6"></div>
     <p class="wiz-q">Dla kogo i w jakim stylu?</p><div class="wiz-f"><select id="p-tone"><option value="biznesowy, rzeczowy">Biznesowy</option><option value="edukacyjny, przystępny">Edukacyjny</option><option value="luźny, przyjazny">Luźny</option><option value="formalny, urzędowy">Formalny</option></select></div>
     <p class="wiz-q">Co koniecznie uwzględnić? <small>(opcjonalnie: punkty, dane, uwagi)</small></p><div class="wiz-f"><textarea id="p-det" rows="3"></textarea></div>
-    <p class="wiz-q">Motyw kolorystyczny</p><div class="wiz-f"><select id="p-theme"><option value="">Bez zmiany</option>${themes.map((t) => `<option value="${t.id}">${t.name}</option>`).join('')}</select></div>
+    <p class="wiz-q">Motyw kolorystyczny</p><div class="wiz-f"><select id="p-theme"><option value="">Bez zmiany</option></select></div>
     <p class="wiz-q">Notatki prelegenta</p><div class="wiz-f"><select id="p-notes"><option value="y">Dodaj do każdego slajdu</option><option value="n">Bez notatek</option></select></div>
     <p class="wiz-note">„Z AI” wymaga klucza w ustawieniach asystenta. „Szkic” tworzy slajdy z Twoich punktów (jeden slajd na linię w polu „Co uwzględnić”) lub puste.</p>
     <div class="row"><button type="button" class="btn" data-x="cancel">Anuluj</button><span class="spacer"></span><button type="button" class="btn" data-x="draft">Szkic bez AI</button><button type="button" class="btn primary" data-x="ai">✨ Generuj z AI</button></div></form>`;
   root.appendChild(bg);
   const g = <T extends HTMLElement>(id: string) => bg.querySelector<T>('#' + id)!;
+  // Theme identifiers and labels are values, not markup.
+  const themeSelect = g<HTMLSelectElement>('p-theme');
+  for (const theme of themes) {
+    const option = document.createElement('option');
+    option.value = theme.id;
+    option.textContent = theme.name;
+    themeSelect.appendChild(option);
+  }
   const btn = (x: string) => bg.querySelector<HTMLButtonElement>(`[data-x=${x}]`)!;
   const generation = wizardRequest(bg, btn('ai'), 'Generuję…');
   bg.addEventListener('submit', (e) => e.preventDefault());

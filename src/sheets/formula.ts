@@ -381,7 +381,7 @@ export function parseFormula(src: string): Node {
           else {
             for (;;) {
               // Selected dynamic-array functions accept omitted optional arguments.
-              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2};
+              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2};
               const firstOptional=omitAt[PL[up]??up];
               if (firstOptional!==undefined && args.length>=firstOptional && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
               else args.push(expr(1));
@@ -1002,7 +1002,7 @@ export class Evaluator {
     };
     const isNa = (v: Val) => isErr(v) && v.code === '#N/D!';
     const sorted = (i: number): number[] | Err => { const values = rng(i).flat(); const error = values.find(isErr); return error ?? values.filter((v): v is number => typeof v === 'number').sort((a,b) => a-b); };
-    const percentile = (xs: number[], p: number) => { if (!xs.length || p < 0 || p > 1) return new Err('#LICZBA!'); const k = (xs.length - 1) * p, f = Math.floor(k), c = Math.ceil(k); return xs[f] + (xs[c] - xs[f]) * (k - f); };
+    const percentile = (xs: number[], p: number) => { if (!xs.length || p < 0 || p > 1) return new Err('#LICZBA!'); const k = (xs.length - 1) * p, f = Math.floor(k), c = Math.ceil(k); if (f === c) return xs[f]; const t = k - f, a = xs[f], b = xs[c]; return a < 0 && b > 0 ? a * (1 - t) + b * t : a + (b - a) * t; };
     const mean = (x: number[]) => x.reduce((a, b) => a + b, 0) / x.length;
     switch (name) {
       // ---- matematyczne
@@ -2856,7 +2856,7 @@ export class Evaluator {
       }
       case 'XLOOKUP': {
         if (args.length < 3 || args.length > 6) return new Err('#ARG!');
-        const key = arg(0), mode = n(4), search = n(5, 1);
+        const key = arg(0), mode = args[4]?.t === 'omitted' ? 0 : n(4), search = args[5]?.t === 'omitted' ? 1 : n(5, 1);
         if (isErr(key)) return key;
         if (isErr(mode)) return mode;
         if (isErr(search)) return search;
@@ -2876,7 +2876,7 @@ export class Evaluator {
           if (compare(v, key, mode < 0 ? '<' : '>') &&
               (best < 0 || compare(v, look[best], mode < 0 ? '>' : '<'))) best = i;
         }
-        if (best < 0) return args[3] ? arg(3) : new Err('#N/D!');
+        if (best < 0) return args[3] && args[3].t !== 'omitted' ? arg(3) : new Err('#N/D!');
         const result = horizontal ? ret.map(row => [row[best] ?? 0]) : [ret[best].map(v => v ?? 0)];
         return result.length === 1 && result[0].length === 1 ? result[0][0] : result;
       }
@@ -3382,7 +3382,15 @@ export class Evaluator {
         if (name === 'FV') return R === 0 ? -(B + A * N) : -(B * f + A * ann);                                // A = rata, B = wartość bieżąca
         return R === 0 ? -(B + A * N) : -(B + A * ann) / f;                                                   // A = rata, B = wartość przyszła
       }
-      case 'NPV': { const r = n(0); if (isErr(r)) return r; const values = args.slice(1).flatMap((_, i) => rng(i + 1).flat()); const error = values.find(isErr); if (error) return error; const vs = values.filter((v): v is number => typeof v === 'number'); return vs.reduce((s, v, i) => s + v / Math.pow(1 + r, i + 1), 0); }
+      case 'NPV': {
+        if(args.length < 2 || args.length > 255) return new Err('#ARG!');
+        const r = n(0); if (isErr(r)) return r;
+        if(r === -1) return new Err('#DZIEL/0!');
+        const values = args.slice(1).flatMap((_, i) => rng(i + 1).flat());
+        const error = values.find(isErr); if (error) return error;
+        const vs = values.filter((v): v is number => typeof v === 'number');
+        return vs.reduce((s, v, i) => s + v / Math.pow(1 + r, i + 1), 0);
+      }
       default: return new Err('#NAZWA?');
     }
   }
