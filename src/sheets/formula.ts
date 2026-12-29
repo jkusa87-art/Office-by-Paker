@@ -381,7 +381,7 @@ export function parseFormula(src: string): Node {
           else {
             for (;;) {
               // Selected dynamic-array functions accept omitted optional arguments.
-              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2};
+              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2};
               const firstOptional=omitAt[PL[up]??up];
               if (firstOptional!==undefined && args.length>=firstOptional && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
               else args.push(expr(1));
@@ -433,7 +433,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
+export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|INDEX|INDEKS|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -2536,11 +2536,22 @@ export class Evaluator {
       case 'TEXT': { const v = arg(0); if (isErr(v)) return v; const fmt = arg(1); return isErr(fmt) ? fmt : formatValue(v, this.str(fmt)); }
       // ---- wyszukiwanie
       case 'INDEX': {
-        const t = rng(0); const r = n(1, 0), c = n(2, 0); if (bad(r, c)) return bad(r, c)!;
-        const rr = (r as number) || (t.length === 1 ? 1 : 0), cc = (c as number) || (t[0]?.length === 1 ? 1 : 0);
-        if (rr < 0 || cc < 0 || !Number.isInteger(rr) || !Number.isInteger(cc)) return new Err('#ADR!');
-        const selected = t[Math.max(rr, 1) - 1]?.[Math.max(cc, 1) - 1];
-        return selected === undefined ? new Err('#ADR!') : selected ?? 0;
+        if(args.length<2 || args.length>3)return new Err('#ARG!');
+        const raw=this.ev(args[0],si);
+        if(isErr(raw))return raw;
+        const t=Array.isArray(raw)?raw:[[raw]];
+        const rows=t.length,cols=t[0]?.length??0;
+        let r=n(1,0),c=n(2,0);
+        if(isErr(r))return r;if(isErr(c))return c;
+        // A single row can be indexed with just its column number.
+        if(args.length===2 && rows===1 && cols>1){c=r;r=1;}
+        if(!rows||!cols||r<0||c<0||!Number.isInteger(r)||!Number.isInteger(c)||r>rows||c>cols)return new Err('#ADR!');
+        // Zero returns a complete row or column (both zero: entire array).
+        if(!r||!c){
+          const selected=r?[t[r-1]]:t;
+          return selected.map(row=>(c?[row[c-1]]:row).map(v=>v??0));
+        }
+        return t[r-1][c-1]??0;
       }
       case 'XMATCH': {
         if(args.length<2||args.length>4)return new Err('#ARG!');
@@ -2582,7 +2593,7 @@ export class Evaluator {
         if (grid.length > 1 && (grid[0]?.length ?? 0) > 1) return new Err('#N/D!');
         const t = grid.flat();
         if (type === 0) { const matches = exactLookup(key); const i = t.findIndex(matches); return i < 0 ? new Err('#N/D!') : i + 1; }
-        let at = -1; for (let i = 0; i < t.length; i++) { const v = t[i]; if (typeof v !== typeof key) continue; if (type > 0 ? (v as number) <= (key as number) : (v as number) >= (key as number)) at = i; else if (type > 0) break; }
+        let at = -1; for (let i = 0; i < t.length; i++) { const v = t[i]; if (typeof v !== typeof key) continue; if (compare(v,key,type > 0 ? '<=' : '>=')) at = i; else if (type > 0) break; }
         return at < 0 ? new Err('#N/D!') : at + 1;
       }
       case 'SEQUENCE': {
