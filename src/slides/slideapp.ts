@@ -604,16 +604,17 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
 
   /** Zmienia styl wszystkich przebiegów zaznaczonego obiektu (poza trybem edycji). */
   function styleAll(fn: (r: Run) => void, pfn?: (p: Para) => void) {
-    const e = selEl(); if (!e) return;
-    act(() => { for (const p of e.paras ?? []) { pfn?.(p); p.runs.forEach(fn); } });
+    const selected = selEls(); if (!selected.length) return;
+    act(() => { for (const e of selected) for (const p of e.paras ?? []) { pfn?.(p); p.runs.forEach(fn); } });
   }
   const tool = (id: string, fn: () => void) => $(id).addEventListener('click', fn);
   root.querySelectorAll<HTMLElement>('.toolbar button').forEach((b) => b.addEventListener('mousedown', (e) => e.preventDefault()));
 
   function fmtToggle(cmd: string, key: 'b' | 'i' | 'u') {
     if (editing) { document.execCommand(cmd); return; }
-    const e = selEl(); if (!e) return;
-    const on = !!e.paras?.[0]?.runs[0]?.[key];
+    const runs = selEls().flatMap(e => (e.paras ?? []).flatMap(p=>p.runs));
+    if (!runs.length) return;
+    const on = runs.every(r=>!!r[key]);
     styleAll((r) => { r[key] = !on || undefined; });
   }
   tool('bold', () => fmtToggle('bold', 'b')); tool('italic', () => fmtToggle('italic', 'i')); tool('underline', () => fmtToggle('underline', 'u'));
@@ -625,9 +626,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const v = Number((ev.target as HTMLSelectElement).value);
     if (!Number.isFinite(v) || v<=0) return;
     const table=selEl();
-    if (table?.type==='table') { act(()=>{table.fs=v;});return; }
+    if (editing && table?.type==='table') { act(()=>{table.fs=v;});return; }
     if (editing) { const d = stage.querySelector<HTMLElement>('.editing')!; d.querySelectorAll<HTMLElement>('span').forEach((s) => { s.style.fontSize = v + 'px'; }); return; }
-    styleAll((r) => { r.size = v; });
+    const selected=selEls();
+    if(selected.length)act(()=>{for(const e of selected){if(e.type==='table')e.fs=v;else for(const p of e.paras??[])for(const r of p.runs)r.size=v;}});
   });
   $<HTMLSelectElement>('font').addEventListener('change', (ev) => {
     const v = (ev.target as HTMLSelectElement).value;
@@ -648,11 +650,13 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (p) p.classList.toggle('bul');
       return;
     }
-    const on = !!selEl()?.paras?.[0]?.bullet;
+    const paras=selEls().flatMap(e=>e.paras??[]);
+    if(!paras.length)return;
+    const on = paras.every(p=>!!p.bullet);
     styleAll(() => undefined, (p) => { p.bullet = on ? undefined : true; });
   });
-  $<HTMLInputElement>('fill').addEventListener('input', (ev) => { const e = selEl(); if (e) act(() => { e.fill = (ev.target as HTMLInputElement).value; }); });
-  $<HTMLInputElement>('line').addEventListener('input', (ev) => { const e = selEl(); if (e) act(() => { e.line = (ev.target as HTMLInputElement).value; e.lineW = e.lineW ?? 2; }); });
+  $<HTMLInputElement>('fill').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected)e.fill=value;}); });
+  $<HTMLInputElement>('line').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected){e.line=value;e.lineW=e.lineW??2;}}); });
   $<HTMLInputElement>('bg').addEventListener('input', (ev) => act(() => {
     const v = (ev.target as HTMLInputElement).value, old = slide().bg;
     // slajdy z tłem identycznym jak dotychczasowe tło wzorca idą za wzorcem
@@ -975,6 +979,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (e.target instanceof Element && e.target.closest('.modal-bg, .wiz, .ai-panel')) return;
     const tag = (e.target as HTMLElement).tagName;
     const inField = tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
+    // AltGr is represented as Ctrl+Alt on Windows; it is not an editor shortcut.
+    if(e.altKey||e.getModifierState('AltGraph'))return;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && !e.altKey && e.key.toLowerCase() === 's') {
       e.preventDefault();
@@ -1011,7 +1017,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   };
   document.addEventListener('keydown', onKey);
   const objectEvent = (e: ClipboardEvent) => root.isConnected && !editing && !show && !e.defaultPrevented &&
-    !(e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"], .modal-bg, .ai-panel'));
+    !(e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"], .modal-bg, .wiz, .ai-panel'));
   const onPaste = async (e: ClipboardEvent) => {
     const data = e.clipboardData;
     if (!objectEvent(e) || !data) return;
