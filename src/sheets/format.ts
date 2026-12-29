@@ -3,7 +3,7 @@ import { Err, Val, isErr } from './formula';
 
 export interface Fmt {
   kind: 'general' | 'num' | 'date';
-  dec: number; minInt?: number; minDec?: number; thousands: boolean; pct: boolean; prefix: string; suffix: string; date: string;
+  dec: number; minInt?: number; minDec?: number; thousands: boolean; pct: boolean; prefix: string; suffix: string; displayPrefix?: string; displaySuffix?: string; date: string;
 }
 
 export function parseFmt(code: string | undefined): Fmt {
@@ -21,9 +21,13 @@ export function parseFmt(code: string | undefined): Fmt {
   const first = placeholders[0].index!;
   const lastNum = placeholders[placeholders.length - 1].index!;
   const strip = (s: string) => s.replace(/"([^"]*)"|\\(.)|\[[^\]]*\]|%/g, (_match, quoted: string | undefined, escaped: string | undefined) => quoted ?? escaped ?? '');
+  // A percent token has a position, unlike a quoted or escaped literal percent.
+  // Keep the unscaled prefix/suffix fields for format metadata consumers.
+  const display = (s: string) => s.replace(/"([^"]*)"|\\(.)|\[[^\]]*\]/g, (_match, quoted: string | undefined, escaped: string | undefined) => quoted ?? escaped ?? '');
   return {
     kind: 'num', dec: (m[3] ?? '').length, minInt: (m[2].match(/0/g) ?? []).length, minDec: (m[3] ?? '').lastIndexOf('0') + 1, thousands: m[2].includes(','), pct: plain.includes('%'),
-    prefix: strip(code.slice(0, first)), suffix: strip(code.slice(lastNum + 1)), date: '',
+    prefix: strip(code.slice(0, first)), suffix: strip(code.slice(lastNum + 1)),
+    ...(plain.includes('%') ? {displayPrefix: display(code.slice(0, first)), displaySuffix: display(code.slice(lastNum + 1))} : {}), date: '',
   };
 }
 
@@ -125,10 +129,12 @@ export function formatValue(v: Val, code?: string): string {
   if (f.kind === 'date') return fmtDate(v, f.date);
   // A malformed imported format must not throw RangeError in the grid renderer.
   if (f.dec > 100 || (f.minInt ?? 0) > 100) return general(v);
+  const prefix = f.displayPrefix ?? f.prefix;
+  const suffix = f.displaySuffix ?? ((f.pct ? '%' : '') + f.suffix);
   let x = f.pct ? v * 100 : v;
   if (!Number.isFinite(x) && f.pct) {
     const [mantissa, exponent] = Math.abs(v).toExponential(5).split('e');
-    return (v < 0 ? '-' : '') + f.prefix + mantissa.replace('.', ',') + 'E+' + (Number(exponent) + 2) + '%' + f.suffix;
+    return (v < 0 ? '-' : '') + prefix + mantissa.replace('.', ',') + 'E+' + (Number(exponent) + 2) + suffix;
   }
   const neg = x < 0;
   x = Math.abs(x);
@@ -142,5 +148,5 @@ export function formatValue(v: Val, code?: string): string {
     s = integer + (decimal ? '.' + decimal : '');
   }
   s = s.replace('.', ',');
-  return (neg && Number(x.toFixed(f.dec)) !== 0 ? '-' : '') + f.prefix + s + (f.pct ? '%' : '') + f.suffix;
+  return (neg && Number(x.toFixed(f.dec)) !== 0 ? '-' : '') + prefix + s + suffix;
 }

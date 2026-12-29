@@ -114,7 +114,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         return `<draw:frame ${pos}><table:table table:name="Tabela${z}" table:use-first-row-styles="${!!el.hdr}">${colSt.map((c) => `<table:table-column table:style-name="${c}"/>`).join('')}${body}</table:table>${el.alt ? `<svg:desc>${esc(el.alt)}</svg:desc>` : ''}</draw:frame>`;
       }
       if (isLine(el.type)) {
-        const ls = reg(gStyles, 'gr', 'ln' + el.type + el.line + el.lineW, (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="solid" svg:stroke-color="${hexc(el.line ?? '#333333')}" svg:stroke-width="${cm(el.lineW ?? 3)}"${el.type === 'arrow' ? ' draw:marker-end="Arrow" draw:marker-end-width="0.35cm" draw:marker-end-center="false"' : ''}/></style:style>`);
+        const ls = reg(gStyles, 'gr', 'ln' + el.type + el.line + el.lineW, (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${el.lineW === 0 ? 'none' : 'solid'}" svg:stroke-color="${hexc(el.line ?? '#333333')}" svg:stroke-width="${cm(el.lineW ?? 3)}"${el.type === 'arrow' ? ' draw:marker-end="Arrow" draw:marker-end-width="0.35cm" draw:marker-end-center="false"' : ''}/></style:style>`);
         const xa = el.fh ? el.x + el.w : el.x, xb = el.fh ? el.x : el.x + el.w, ya = el.fv ? el.y + el.h : el.y, yb = el.fv ? el.y : el.y + el.h;
         return `<draw:line draw:style-name="${ls}" svg:x1="${cm(xa)}" svg:y1="${cm(ya)}" svg:x2="${cm(xb)}" svg:y2="${cm(yb)}" draw:z-index="${z - 1}">${description}</draw:line>`;
       }
@@ -266,6 +266,21 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const an = A(p, NS.draw, 'textarea-vertical-align'); if (an) s.anchor = an;
       } else if (p.localName === 'table-cell-properties') {
         const bgc = A(p, NS.fo, 'background-color'); if (bgc && /^#[0-9a-f]{6}$/i.test(bgc)) { s.fill = bgc.toLowerCase(); s.fillOn = true; }
+        // Table borders are stored as FO properties, not graphic strokes.
+        // Preserve the model's uniform border style, including an explicit none.
+        const border = A(p, NS.fo, 'border');
+        if (border !== null) {
+          const value = border.trim();
+          if (value === 'none' || value === 'hidden') {
+            s.strokeOn = false; s.strokeW = 0;
+          } else {
+            const parts = value.split(/\s+/);
+            const width = parts.map(toPt).find(n => n !== null && n >= 0);
+            const color = parts.find(part => /^#[0-9a-f]{6}$/i.test(part));
+            if (width !== undefined && width !== null) { s.strokeW = width; s.strokeOn = width > 0; }
+            if (color) s.stroke = color.toLowerCase();
+          }
+        }
       } else if (p.localName === 'table-row-properties') {
         s.rowh = A(p, NS.style, 'row-height') ?? A(p, NS.style, 'min-row-height') ?? undefined;
       } else if (p.localName === 'table-column-properties') {
@@ -433,7 +448,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           throw new Error('Niepoprawna geometria linii ODP.');
         const lst = merged(A(node, NS.draw, 'style-name'), 'graphic');
         const reverse = !!lst.startArrow && !lst.arrow;
-        els.push({ id: newId(), type: lst.arrow || reverse ? 'arrow' : 'line', alt: description, x: dx + Math.min(x1, x2), y: dy + Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), line: lst.stroke ?? '#333333', lineW: lst.strokeW ?? 1, fh: (x2 < x1) !== reverse || undefined, fv: (y2 < y1) !== reverse || undefined });
+        els.push({ id: newId(), type: lst.arrow || reverse ? 'arrow' : 'line', alt: description, x: dx + Math.min(x1, x2), y: dy + Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), line: lst.stroke ?? '#333333', lineW: lst.strokeOn === false ? 0 : lst.strokeW ?? 1, fh: (x2 < x1) !== reverse || undefined, fv: (y2 < y1) !== reverse || undefined });
         return;
       }
       if (!['frame', 'custom-shape', 'rect', 'ellipse', 'circle'].includes(ln)) return;
@@ -543,7 +558,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           const rowH = totalHeight > 0 ? shares(heights,totalHeight,h) : undefined;
           const colW = widths.length === nc && sum > 0 ? shares(widths,sum,w) : Array(nc).fill(1 / nc);
           const alt = kids(node).find(c=>c.namespaceURI===NS.svg && c.localName==='desc')?.textContent?.trim() || kids(node).find(c=>c.namespaceURI===NS.svg && c.localName==='title')?.textContent?.trim() || undefined;
-          if (cells.length) els.push({ id: newId(), type: 'table', ...pos, cells, colW, rowH, alt, fs: firstRun?.size ?? fst?.run?.size ?? 18, hdr, fill: fst?.fillOn ? fst.fill : '#2b6cb0', line: fst?.stroke ?? '#999999', lineW: fst?.strokeW ?? 1 });
+          if (cells.length) els.push({ id: newId(), type: 'table', ...pos, cells, colW, rowH, alt, fs: firstRun?.size ?? fst?.run?.size ?? 18, hdr, fill: fst?.fillOn ? fst.fill : '#2b6cb0', line: fst?.stroke ?? '#999999', lineW: fst?.strokeOn === false ? 0 : fst?.strokeW ?? 1 });
         }
         return;
       }
@@ -614,3 +629,4 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   if (!deck.slides.length) deck.slides.push({ els: [] });
   return deck;
 }
+

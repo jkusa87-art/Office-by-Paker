@@ -94,14 +94,18 @@ export function eqHtml(x: Eq): string {
 
 /** Zapis liniowy w postaci „czystego tekstu” (do ODT, wyszukiwania itp.). */
 export function eqPlain(src: string): string {
+  // Operands originating from parenthesized expressions become seq nodes
+  // when parsed. Restore their grouping in the plain-text representation so
+  // copying/export to ODT does not change mathematical precedence.
+  const operand = (x: Eq): string => x.k === 'seq' && (x.c.length !== 1 || x.c[0].k !== 't') ? `(${p(x)})` : p(x);
   const p = (x: Eq): string => {
     switch (x.k) {
       case 'seq': return x.c.map(p).join('');
       case 't': return x.s;
       case 'grp': return '(' + x.c.map(p).join('') + ')';
-      case 'f': return `${p(x.n)}/${p(x.d)}`;
-      case 'sup': return `${p(x.b)}^${p(x.e)}`;
-      case 'sub': return `${p(x.b)}_${p(x.e)}`;
+      case 'f': return `${operand(x.n)}/${operand(x.d)}`;
+      case 'sup': return `${p(x.b)}^${operand(x.e)}`;
+      case 'sub': return `${p(x.b)}_${operand(x.e)}`;
       case 'rad': return '√(' + x.c.map(p).join('') + ')';
     }
   };
@@ -124,7 +128,17 @@ export function ommlToLinear(el: Element): string {
       case 'rad': return `sqrt(${lin(kid(n, 'e'))})`;
       case 'd': return '(' + Array.from(n.children).filter((c) => c.localName === 'e').map(lin).join(',') + ')';
       case 'e': case 'num': case 'den': case 'sup': case 'sub': case 'oMath': return lin(n);
-      case 'nary': return (kid(kid(n, 'naryPr') ?? n, 'chr')?.getAttribute('m:val') ?? '∑') + lin(kid(n, 'e'));
+      case 'nary': {
+        const pr = kid(n, 'naryPr');
+        const attr = (name: string) => {
+          const el = pr && kid(pr, name);
+          return el?.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/math', 'val') ?? el?.getAttribute('m:val');
+        };
+        const hidden = (name: string) => !!pr && !!kid(pr, name) && /^(1|true|on)$/i.test(attr(name) ?? 'true');
+        const sub = hidden('subHide') ? '' : lin(kid(n, 'sub'));
+        const sup = hidden('supHide') ? '' : lin(kid(n, 'sup'));
+        return (attr('chr') || '∑') + (sub ? '_' + g(sub) : '') + (sup ? '^' + g(sup) : '') + (sub || sup ? ' ' : '') + lin(kid(n, 'e'));
+      }
       default: return Array.from(n.children).filter((c) => !/Pr$/.test(c.localName)).map(one).join('');
     }
   };

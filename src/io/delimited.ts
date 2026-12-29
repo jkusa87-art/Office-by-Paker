@@ -1,4 +1,4 @@
-export function parseCsv(text: string, maxCells=Infinity): string[][] {
+export function parseCsv(text: string, maxCells=Infinity, maxRows=Infinity, maxCols=Infinity): string[][] {
   text = text.replace(/^﻿/, '');
   // Count separators only outside quoted fields, including multiline headings.
   const directive = /^(?:"sep=([,;|\t])"|sep=([,;|\t]))(?:\r\n?|\n)/i.exec(text);
@@ -33,14 +33,17 @@ export function parseCsv(text: string, maxCells=Infinity): string[][] {
     if (counts.get('\t')) delim = '\t';
     else if (counts.get(';') && (counts.get(';')! >= counts.get(',')! || decimalCommas === counts.get(',')!)) delim = ';';
   }
-  return parseSeparated(text, delim,maxCells);
+  return parseSeparated(text, delim,maxCells,maxRows,maxCols);
 }
 
-export function parseSeparated(text: string, delim: string, maxCells=Infinity): string[][] {
+export function parseSeparated(text: string, delim: string, maxCells=Infinity, maxRows=Infinity, maxCols=Infinity): string[][] {
   const rows: string[][] = [];
   let row: string[] = [], field = '', q = false, closedQuote = false;
   let count=0;
-  const pushField=()=>{if(++count>maxCells)throw new Error('Dane CSV/TSV przekraczają limit liczby pól.');row.push(field);};
+  const pushField=()=>{
+    if(row.length>=maxCols || rows.length>=maxRows)throw new Error('CSV/TSV przekracza zakres edytora.');
+    if(++count>maxCells)throw new Error('Dane CSV/TSV przekraczają limit liczby pól.');row.push(field);
+  };
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (q) {
