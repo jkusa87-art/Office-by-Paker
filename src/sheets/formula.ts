@@ -118,7 +118,7 @@ const PL: Record<string, string> = {
   'WYSZUKAJ.POZIOMO': 'HLOOKUP', 'INDEKS': 'INDEX', 'PODAJ.POZYCJĘ': 'MATCH', 'WYBIERZ': 'CHOOSE', 'WARUNKI': 'IFS', 'PRZEŁĄCZ': 'SWITCH', 'JEŻELI.ND': 'IFNA',
   'TEKST': 'TEXT', 'WARTOŚĆ': 'VALUE', 'ZNAJDŹ': 'FIND', 'SZUKAJ.TEKSTU': 'SEARCH', 'PODSTAW': 'SUBSTITUTE', 'ZASTĄP': 'REPLACE', 'POWT': 'REPT',
   'Z.WIELKIEJ.LITERY': 'PROPER', 'PORÓWNAJ': 'EXACT', 'POŁĄCZ.TEKSTY': 'TEXTJOIN', 'ZNAK': 'CHAR', 'KOD': 'CODE', 'ZŁĄCZ.TEKST': 'CONCAT',
-  'CZY.LICZBA': 'ISNUMBER', 'CZY.TEKST': 'ISTEXT', 'CZY.PUSTA': 'ISBLANK', 'CZY.BŁĄD': 'ISERROR', 'CZY.BRAK': 'ISNA', 'CZY.LOGICZNA': 'ISLOGICAL', 'CZY.PARZYSTE': 'ISEVEN', 'CZY.NIEPARZYSTE': 'ISODD',
+  'CZY.LICZBA': 'ISNUMBER', 'CZY.TEKST': 'ISTEXT', 'CZY.PUSTA': 'ISBLANK', 'FORMUŁA.TEKST': 'FORMULATEXT', 'CZĘSTOŚĆ': 'FREQUENCY', 'CZY.BŁĄD': 'ISERROR', 'CZY.BRAK': 'ISNA', 'CZY.LOGICZNA': 'ISLOGICAL', 'CZY.PARZYSTE': 'ISEVEN', 'CZY.NIEPARZYSTE': 'ISODD',
   'NAJWIĘKSZY': 'LARGE', 'NAJMNIEJSZY': 'SMALL', 'POZYCJA': 'RANK', 'ODCH.STANDARD': 'STDEV', 'ODCH.STANDARDOWE': 'STDEV', 'WARIANCJA': 'VAR', 'ILOCZYN': 'PRODUCT', 'SUMA.KWADRATÓW': 'SUMSQ',
   'WYST.NAJCZĘŚCIEJ': 'MODE', 'PERCENTYL': 'PERCENTILE', 'KWARTYL': 'QUARTILE', 'WSP.KORELACJI': 'CORREL', 'NACHYLENIE': 'SLOPE', 'ODCIĘTA': 'INTERCEPT',
   'LOS': 'RAND', 'LOS.ZAKR': 'RANDBETWEEN', 'DATA': 'DATE', 'ROK': 'YEAR', 'MIESIĄC': 'MONTH', 'DZIEŃ': 'DAY', 'DZIEŃ.TYG': 'WEEKDAY', 'NR.SER.DATY': 'EDATE', 'EOMONTH': 'EOMONTH', 'DNI': 'DAYS',
@@ -286,7 +286,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
+export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|FREQUENCY|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -1097,6 +1097,22 @@ export class Evaluator {
       case 'RAND': return Math.random();
       case 'RANDBETWEEN': { const a = n(0), b = n(1); if (isErr(a)) return a; if (isErr(b)) return b; const lo = Math.ceil(a), hi = Math.floor(b); if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || lo > hi || !Number.isSafeInteger(hi - lo + 1)) return new Err('#LICZBA!'); return lo + Math.floor(Math.random() * (hi - lo + 1)); }
       // ---- statystyka
+      case 'FREQUENCY': {
+        if(args.length!==2)return new Err('#ARG!');
+        const data=this.cells(args[0],si), rawBins=this.cells(args[1],si);
+        const error=[data.find(isErr),rawBins.find(isErr)].find(isErr);if(error)return error;
+        const bins=rawBins.filter((v):v is number=>typeof v==='number');
+        if(bins.length>=1048576)return new Err('#LICZBA!');
+        const sorted=bins.map((value,index)=>({value,index})).sort((a,b)=>a.value-b.value||a.index-b.index);
+        const counts=Array(bins.length+1).fill(0) as number[];
+        for(const v of data){
+          if(typeof v!=='number')continue;
+          let lo=0,hi=sorted.length;
+          while(lo<hi){const mid=(lo+hi)>>>1;if(sorted[mid].value<v)lo=mid+1;else hi=mid;}
+          counts[lo===sorted.length?bins.length:sorted[lo].index]++;
+        }
+        return counts.map(v=>[v]);
+      }
       case 'LARGE': case 'SMALL': { const rank = n(1); if (isErr(rank)) return rank; const x = sorted(0); if (isErr(x)) return x; const k = Math.trunc(rank); if (k < 1 || k > x.length) return new Err('#LICZBA!'); return name === 'LARGE' ? x[x.length - k] : x[k - 1]; }
       case 'RANK.AVG': {
         if(args.length<2||args.length>3)return new Err('#ARG!');
@@ -1427,9 +1443,18 @@ export class Evaluator {
       case 'ISTEXT': return typeof arg(0) === 'string';
       case 'ISBLANK': {
         if (args.length !== 1) return new Err('#ARG!');
-        const a = args[0];
+        const a = this.conditionalRef(args[0]);
         if (a.t === 'ref') { const index = this.sheetIdx(a.sheet,si); if (index < 0) return false; const cell = getCell(this.wb.sheets[index],a.r,a.c); if (cell?.f !== undefined || cell?.v !== undefined) return false; if (this.spillOf(index).has(`${a.r},${a.c}`)) return false; }
         return arg(0) === null;
+      }
+      case 'FORMULATEXT': {
+        if(args.length!==1)return new Err('#ARG!');
+        const a=this.conditionalRef(args[0]);
+        if(a.t!=='ref'&&a.t!=='range')return new Err('#N/D!');
+        const index=this.sheetIdx(a.sheet,si);
+        if(index<0)return new Err('#N/D!');
+        const formula=getCell(this.wb.sheets[index],a.t==='ref'?a.r:a.r1,a.t==='ref'?a.c:a.c1)?.f;
+        return formula===undefined||formula.length>8192?new Err('#N/D!'):'='+formula;
       }
       case 'ISREF': {
         if (args.length !== 1) return new Err('#ARG!');
@@ -1741,6 +1766,32 @@ export class Evaluator {
         return !Number.isFinite(k) || k < 1 || k > 255 ? new Err('#ARG!') : String.fromCodePoint(k);
       }
       case 'CODE': { const v = arg(0); return isErr(v) ? v : this.str(v).codePointAt(0) ?? new Err('#ARG!'); }
+      case 'NUMBERVALUE': {
+        if(args.length<1||args.length>3)return new Err('#ARG!');
+        const value=arg(0);if(isErr(value))return value;
+        const locale=new Intl.NumberFormat().formatToParts(1234.5);
+        const defaultDecimal=locale.find(p=>p.type==='decimal')?.value??'.';
+        const defaultGroup=locale.find(p=>p.type==='group')?.value??',';
+        const sep=(i:number,d:string):string|Err=>{
+          if(!args[i]||args[i].t==='omitted')return d;
+          const v=arg(i);if(isErr(v))return v;
+          return Array.from(this.str(v))[0]??new Err('#ARG!');
+        };
+        const decimal=sep(1,defaultDecimal),group=sep(2,defaultGroup);
+        if(isErr(decimal))return decimal;if(isErr(group))return group;
+        if(decimal===group||/[\d+%\-]/.test(decimal)||/[\d+%\-]/.test(group))return new Err('#ARG!');
+        let raw=this.str(value).replace(/\s/g,'');
+        if(!raw)return 0;
+        let percents=0;while(raw.endsWith('%')){percents++;raw=raw.slice(0,-1);}
+        const parts=raw.split(decimal);
+        if(parts.length>2||(parts.length===2&&parts[1].includes(group)))return new Err('#ARG!');
+        const left=parts[0].split(group).join('');
+        const numeric=left+(parts.length===2?'.'+parts[1]:'');
+        if(!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(numeric))return new Err('#ARG!');
+        const number=Number(numeric);
+        if(!Number.isFinite(number))return new Err('#LICZBA!');
+        return number*100**(-percents);
+      }
       case 'VALUE': {
         if (args.length !== 1) return new Err('#ARG!');
         const v = arg(0); if (isErr(v) || typeof v === 'number') return v;
@@ -2158,7 +2209,7 @@ export class Evaluator {
       }
       case 'ROW': case 'COLUMN': {
         if (args.length !== 1) return new Err('#ARG!');
-        const a = args[0];
+        const a = this.conditionalRef(args[0]);
         if (a.t === 'badref') return new Err('#ADR!');
         if (a.t !== 'ref' && a.t !== 'range') return new Err('#ARG!');
         if (this.sheetIdx(a.sheet, si) < 0) return new Err('#ADR!');
