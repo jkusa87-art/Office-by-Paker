@@ -22,6 +22,82 @@ function roundDecimal(x: number, digits: number, mode: string): number | Err {
   return Number.isFinite(result) ? result : new Err('#LICZBA!');
 }
 
+// Bounded regularized gamma evaluation: series for the lower tail,
+// modified Lentz continued fraction for the upper tail. Never return an
+// unconverged approximation. The shape cap is a deliberate resource limit.
+function distributionLogGamma(a:number):number {
+  const p=[676.5203681218851,-1259.1392167224028,771.3234287776531,
+    -176.6150291621406,12.507343278686905,-0.13857109526572012,
+    9.984369578019572e-6,1.5056327351493116e-7];
+  if(a<0.5)return distributionLogGamma(a+1)-Math.log(a);
+  if(a===1||a===2)return 0;
+  const z=a-1,t=z+7.5;
+  let sum=0.99999999999980993;
+  for(let i=0;i<p.length;i++)sum+=p[i]/(z+i+1);
+  return 0.5*Math.log(2*Math.PI)+(z+0.5)*Math.log(t)-t+Math.log(sum);
+}
+function gammaShapeOK(a:number):boolean {return a>=1e-8&&a<=100000;}
+function gammaProbability(a:number,x:number,upper:boolean):number|Err {
+  if(!gammaShapeOK(a)||x<0||Number.isNaN(x))return new Err('#LICZBA!');
+  if(x===0)return upper?1:0;
+  if(x===Infinity)return upper?0:1;
+  if(a===1)return upper?Math.exp(-x):-Math.expm1(-x);
+  const clamp=(v:number)=>Math.min(1,Math.max(0,v));
+  if(x<a+1){
+    let term=1,sum=1;
+    for(let i=1;i<=10000;i++){
+      term*=x/(a+i);sum+=term;
+      if(term<=sum*2e-15){
+        const logP=a*Math.log(x)-x-distributionLogGamma(a+1)+Math.log(sum);
+        return clamp(upper?-Math.expm1(Math.min(0,logP)):Math.exp(logP));
+      }
+    }
+  }else{
+    const tiny=1e-300,guard=(v:number)=>Math.abs(v)<tiny?(v<0?-tiny:tiny):v;
+    let b=x+1-a,c=1/tiny,d=1/guard(b),fraction=d;
+    for(let i=1;i<=10000;i++){
+      const an=-i*(i-a);b+=2;
+      d=1/guard(an*d+b);c=guard(b+an/c);
+      const delta=d*c;fraction*=delta;
+      if(Math.abs(delta-1)<=2e-15&&fraction>0){
+        const logQ=a*Math.log(x)-x-distributionLogGamma(a)+Math.log(fraction);
+        return clamp(upper?Math.exp(logQ):-Math.expm1(Math.min(0,logQ)));
+      }
+    }
+  }
+  return new Err('#N/D!');
+}
+function gammaDensity(a:number,x:number,scale:number):number|Err {
+  if(!gammaShapeOK(a)||x<0||scale<=0)return new Err('#LICZBA!');
+  if(x===0)return a===1?finiteResult(1/scale):a>1?0:new Err('#LICZBA!');
+  const logRatio=Math.log(x)-Math.log(scale), ratio=x/scale;
+  if(ratio===Infinity)return 0;
+  return finiteResult(Math.exp((a-1)*logRatio-ratio-distributionLogGamma(a)-Math.log(scale)));
+}
+function gammaQuantile(a:number,p:number):number|Err {
+  if(!gammaShapeOK(a)||p<0||p>=1)return new Err('#LICZBA!');
+  if(p===0)return 0;
+  if(a===1)return -Math.log1p(-p);
+  const upper=p>0.5,target=upper?1-p:p;
+  let hi=Math.max(1,a);
+  for(let i=0;i<64;i++){
+    const v=gammaProbability(a,hi,upper);if(isErr(v))return v;
+    if(upper?v<=target:v>=target)break;
+    hi*=2;if(i===63)return new Err('#N/D!');
+  }
+  // Log-space bisection also resolves quantiles close to zero.
+  let loLog=Math.log(Number.MIN_VALUE),hiLog=Math.log(hi);
+  const min=gammaProbability(a,Number.MIN_VALUE,upper);if(isErr(min))return min;
+  if(upper?min<target:min>target)return new Err('#LICZBA!');
+  for(let i=0;i<100;i++){
+    const m=(loLog+hiLog)/2,v=gammaProbability(a,Math.exp(m),upper);
+    if(isErr(v))return v;
+    if(Math.abs(v-target)<=target*1e-9)return Math.exp(m);
+    if(upper?v>target:v<target)loLog=m;else hiLog=m;
+  }
+  return new Err('#N/D!');
+}
+
 // Lower normal tail for nonnegative z. A central series avoids cancellation
 // near zero; the continued fraction evaluates the small tail directly.
 function normalTail(z:number):number {
@@ -1483,6 +1559,50 @@ export class Evaluator {
           if(cdf){if(term>max){scaled=scaled*Math.exp(max-term)+1;max=term;}else scaled+=Math.exp(term-max);}
         }
         return Math.min(1,Math.exp(cdf?max+Math.log(scaled):term));
+      }
+      case 'GAMMA.DIST': case 'GAMMADIST':
+      case 'CHISQ.DIST': case 'CHISQ.DIST.RT': case 'CHIDIST': {
+        const gamma=name==='GAMMA.DIST'||name==='GAMMADIST';
+        const upper=name==='CHISQ.DIST.RT'||name==='CHIDIST';
+        if(args.length!==(gamma?4:upper?2:3)||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const x=n(0),parameter=n(1),scale=gamma?n(2):2;
+        if(isErr(x))return x;if(isErr(parameter))return parameter;if(isErr(scale))return scale;
+        const a=gamma?parameter:Math.trunc(parameter)/2;
+        if(x<0||!gammaShapeOK(a)||scale<=0||(!gamma&&a<0.5))return new Err('#LICZBA!');
+        if(upper)return gammaProbability(a,x/scale,true);
+        const cumulative=arg(gamma?3:2);if(isErr(cumulative))return cumulative;
+        if(typeof cumulative!=='boolean'&&typeof cumulative!=='number'&&
+           !(typeof cumulative==='string'&&/^(true|false|prawda|fałsz)$/i.test(cumulative)))return new Err('#ARG!');
+        if(!this.truthy(cumulative))return gammaDensity(a,x,scale);
+        return gammaProbability(a,x/scale,false);
+      }
+      case 'CHISQ.TEST': case 'CHITEST': {
+        if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const actual=rng(0),expected=rng(1),rows=actual.length,cols=actual[0]?.length??0;
+        if(!rows||!cols||rows*cols<2||expected.length!==rows||
+           actual.some((row,i)=>row.length!==cols||expected[i]?.length!==cols))return new Err('#N/D!');
+        const df=rows===1?cols-1:cols===1?rows-1:(rows-1)*(cols-1);
+        if(!gammaShapeOK(df/2))return new Err('#LICZBA!');
+        let statistic=0;
+        for(let i=0;i<rows;i++)for(let j=0;j<cols;j++){
+          const a=actual[i][j],e=expected[i][j];
+          if(isErr(a))return a;if(isErr(e))return e;
+          if(typeof a!=='number'||typeof e!=='number')return new Err('#ARG!');
+          if(e===0)return new Err('#DZIEL/0!');
+          if(a<0||e<0)return new Err('#LICZBA!');
+          const z=(a-e)/Math.sqrt(e);
+          statistic+=z*z;
+        }
+        if(!Number.isFinite(statistic))return new Err('#LICZBA!');
+        return gammaProbability(df/2,statistic/2,true);
+      }
+      case 'GAMMA.INV': case 'GAMMAINV': {
+        if(args.length!==3||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const p=n(0),a=n(1),b=n(2);
+        if(isErr(p))return p;if(isErr(a))return a;if(isErr(b))return b;
+        if(b<=0)return new Err('#LICZBA!');
+        const q=gammaQuantile(a,p);
+        return isErr(q)?q:finiteResult(q*b);
       }
       case 'EXPON.DIST': case 'EXPONDIST': {
         if (args.length !== 3) return new Err('#ARG!');
