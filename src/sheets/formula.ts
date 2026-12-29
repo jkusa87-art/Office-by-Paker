@@ -2545,6 +2545,80 @@ export class Evaluator {
         return (total % 86400) / 86400;
       }
       // ---- finanse
+      case 'IRR': case 'XIRR': {
+        const irregular=name==='XIRR',minimum=irregular?2:1;
+        if(args.length<minimum||args.length>minimum+1)return new Err('#ARG!');
+        const raw=this.cells(args[0],si),error=raw.find(isErr);if(error)return error;
+        const guess=args[minimum]?n(minimum):0.1;if(isErr(guess))return guess;
+        if(!Number.isFinite(guess)||guess<=-1)return new Err('#LICZBA!');
+        let cash:number[],times:number[];
+        if(irregular){
+          const dates=this.cells(args[1],si),err=dates.find(isErr);if(err)return err;
+          if(raw.length!==dates.length||!raw.length)return new Err('#LICZBA!');
+          if(raw.some(v=>typeof v!=='number'||!Number.isFinite(v))||
+             dates.some(v=>typeof v!=='number'||!Number.isFinite(v)||v<0||v>=2958466))return new Err('#ARG!');
+          cash=raw as number[];
+          const start=Math.trunc(dates[0] as number);
+          times=(dates as number[]).map(d=>(Math.trunc(d)-start)/365);
+          if(times.some(t=>t<0))return new Err('#LICZBA!');
+        }else{
+          cash=raw.filter((v):v is number=>typeof v==='number');
+          times=cash.map((_,i)=>i);
+        }
+        // Bound repeated work, and refuse a rate that has no positive/negative
+        // cash flows or no elapsed period. Work in log(1+rate) to stay above -1.
+        if(cash.length>100000||cash.some(v=>!Number.isFinite(v))||
+           !cash.some(v=>v>0)||!cash.some(v=>v<0))return new Err('#LICZBA!');
+        const terms=cash.flatMap((v,i)=>v===0?[]:[{sign:Math.sign(v),log:Math.log(Math.abs(v)),t:times[i]}]);
+        const t0=terms[0].t;if(terms.every(v=>v.t===t0))return new Err('#LICZBA!');
+        const evaluate=(x:number)=>{
+          let peak=-Infinity;
+          for(const term of terms)peak=Math.max(peak,term.log-term.t*x);
+          let value=0,derivative=0,total=0;
+          for(const term of terms){
+            const w=Math.exp(term.log-term.t*x-peak);
+            value+=term.sign*w;derivative-=term.t*term.sign*w;total+=w;
+          }
+          return {value,derivative,total};
+        };
+        const converged=(e:ReturnType<typeof evaluate>)=>Math.abs(e.value)<=1e-12*e.total;
+        const lo=-36,hi=700,initial=Math.max(lo,Math.min(hi,Math.log1p(guess)));
+        let x=initial;
+        for(let i=0;i<50;i++){
+          const e=evaluate(x);
+          if(converged(e))return NUM(Math.expm1(x));
+          if(!e.derivative)break;
+          const step=e.value/e.derivative;
+          const next=x-Math.max(-2,Math.min(2,step));
+          if(!Number.isFinite(next)||next<lo||next>hi||next===x)break;
+          x=next;
+        }
+        // If Newton does not converge, bracket the nearest detected sign
+        // change around the supplied guess. Never return an unchecked estimate.
+        const center=evaluate(initial).value;
+        let left=initial,right=initial,fl=center,fr=center;
+        for(let i=0;i<30;i++){
+          const distance=0.125*2**i;
+          const a=Math.max(lo,initial-distance),b=Math.min(hi,initial+distance);
+          const fa=evaluate(a).value,fb=evaluate(b).value;
+          let l=left,r=right,found=false;
+          if(fa===0||Math.sign(fa)!==Math.sign(fl)){l=a;r=left;found=true;}
+          else if(fb===0||Math.sign(fb)!==Math.sign(fr)){l=right;r=b;found=true;}
+          if(found){
+            let sign=Math.sign(evaluate(l).value);
+            for(let j=0;j<90;j++){
+              const mid=(l+r)/2,e=evaluate(mid);
+              if(converged(e))return NUM(Math.expm1(mid));
+              if(mid===l||mid===r)break;
+              if(Math.sign(e.value)===sign)l=mid;else r=mid;
+            }
+            break;
+          }
+          left=a;right=b;fl=fa;fr=fb;
+          if(a===lo&&b===hi)break;
+        }
+        return new Err('#LICZBA!');
+      }
       case 'XNPV': {
         if(args.length!==3)return new Err('#ARG!');
         const rate=arg(0),values=this.cells(args[1],si),dates=this.cells(args[2],si);

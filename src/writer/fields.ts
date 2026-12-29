@@ -152,12 +152,19 @@ export const bookmarkName = (s: string): string => {
   return cleaned.slice(0,40).replace(/[\uD800-\uDBFF]$/,'');
 };
 
-export function addBookmark(editor: Editor, name: string, from: number, to: number) {
+export function addBookmark(editor: Editor, name: string, from: number, to: number): boolean {
+  if(editor.isDestroyed||!editor.isEditable||!name||!Number.isInteger(from)||!Number.isInteger(to)||
+     from<0||from>=to||to>editor.state.doc.content.size)return false;
   const type = editor.schema.marks.bookmark!;
   const tr = editor.state.tr;
   const old = listBookmarks(tr.doc).find((b) => b.name === name);
   if (old) tr.removeMark(old.from, old.to, type.create({ name }));
-  editor.view.dispatch(tr.addMark(from, to, type.create({ name })));
+  tr.addMark(from, to, type.create({ name }));
+  // A range can be valid structurally but allow no bookmark mark (e.g. code).
+  // Do not dispatch the removal of the old bookmark in that situation.
+  if(!listBookmarks(tr.doc).some(b=>b.name===name))return false;
+  if(tr.docChanged)editor.view.dispatch(tr);
+  return true;
 }
 export function removeBookmark(editor: Editor, name: string) {
   const b = listBookmarks(editor.state.doc).find((x) => x.name === name);
