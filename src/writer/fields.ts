@@ -204,7 +204,12 @@ export function insertRef(editor: Editor, t: RefTarget) {
 export function insertCaption(editor: Editor, label: string) {
   const { $from, $to } = editor.state.selection;
   const above = label === 'Tabela' && editor.isActive('table');
-  const pos = above ? $from.before(1) : $to.depth ? $to.after(1) : $to.pos;
+  // A table inside a quote or a list still needs its own caption, not
+  // a paragraph before the whole enclosing quote/list.
+  let tableDepth=0;
+  if(above)for(let depth=$from.depth;depth>0;depth--)
+    if($from.node(depth).type.name==='table'){tableDepth=depth;break;}
+  const pos = above && tableDepth ? $from.before(tableDepth) : $to.depth ? $to.after(1) : $to.pos;
   const marks = [{ type: 'italic' }];
   editor.chain().focus().insertContentAt(pos, { type: 'paragraph', attrs: { textAlign: 'center' }, content: [
     { type: 'text', text: `${label} `, marks }, { type: 'seqField', attrs: { label }, marks }, { type: 'text', text: ': ', marks },

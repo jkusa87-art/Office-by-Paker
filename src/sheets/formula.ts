@@ -1,6 +1,6 @@
 // Silnik formuł: tokenizer -> parser -> ewaluator. Przechowujemy formuły w angielskich nazwach
 // (jak w XLSX/ODS); polskie nazwy funkcji są tłumaczone przy wpisywaniu.
-import { Workbook, colIndex, colName, getCell } from './model';
+import { Workbook, colIndex, colName, getCell, calendarInput } from './model';
 import { formatValue } from './format';
 
 export class Err { constructor(public code: string) {} toString() { return this.code; } }
@@ -103,6 +103,7 @@ function complexText(re:number,im:number,suffix:'i'|'j'):string|Err {
 }
 
 const PL: Record<string, string> = {
+  'DATA.WARTOŚĆ':'DATEVALUE', 'CZAS.WARTOŚĆ':'TIMEVALUE',
   'ADRES': 'ADDRESS', 'RZYMSKIE': 'ROMAN', 'ARABSKIE': 'ARABIC', 'ZAOKR.DO.TEKSTU': 'FIXED',
   'ROZKŁ.LOG':'LOGNORM.DIST', 'ROZKŁAD.LOG':'LOGNORMDIST', 'UFNOŚĆ.NORM':'CONFIDENCE.NORM', 'UFNOŚĆ':'CONFIDENCE',
   'WYBIERZ.KOLUMNY': 'CHOOSECOLS', 'WYBIERZ.WIERSZE': 'CHOOSEROWS', 'X.DOPASUJ': 'XMATCH', 'TEKST.PRZED': 'TEXTBEFORE', 'TEKST.PO': 'TEXTAFTER', 'PODZIEL.TEKST': 'TEXTSPLIT', 'SORTUJ.WEDŁUG': 'SORTBY',
@@ -2422,6 +2423,32 @@ export class Evaluator {
         const d = serialDate(Math.floor(value));
         d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
         return NUM(Math.floor((d.getTime() - Date.UTC(d.getUTCFullYear(),0,1))/604800000)+1);
+      }
+      case 'DATEVALUE': {
+        if(args.length!==1)return new Err('#ARG!');
+        const raw=arg(0);if(isErr(raw))return raw;
+        if(typeof raw!=='string')return new Err('#ARG!');
+        const parsed=calendarInput(raw.trim());
+        // Share the explicit ISO and Polish date parser with cell input.
+        // Do not guess ambiguous locale-specific month/day ordering.
+        if(typeof parsed?.v!=='number'||!parsed.s?.fmt?.startsWith('dd.mm.yyyy'))return new Err('#ARG!');
+        return Math.floor(parsed.v);
+      }
+      case 'TIMEVALUE': {
+        if(args.length!==1)return new Err('#ARG!');
+        const raw=arg(0);if(isErr(raw))return raw;
+        if(typeof raw!=='string')return new Err('#ARG!');
+        let value=raw.trim();
+        const meridian=/^(\d{1,2})(:\d{2}(?::\d{2}(?:[.,]\d{1,3})?)?)?\s*(AM|PM)$/i.exec(value);
+        if(meridian){
+          const h=Number(meridian[1]);
+          if(h<1||h>12)return new Err('#ARG!');
+          value=String(h%12+(meridian[3].toUpperCase()==='PM'?12:0))+(meridian[2]??':00');
+        }
+        const parsed=calendarInput(value),fmt=parsed?.s?.fmt??'';
+        if(typeof parsed?.v!=='number'||!fmt.includes('hh')||fmt.includes('[hh]'))return new Err('#ARG!');
+        const v=parsed.v;
+        return Math.round((v-Math.floor(v))*86400000)/86400000;
       }
       case 'DATE': {
         if (args.length !== 3) return new Err('#ARG!');

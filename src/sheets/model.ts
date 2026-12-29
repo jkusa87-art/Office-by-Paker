@@ -73,7 +73,7 @@ export function usedRange(sh: Sheet): { rows: number; cols: number } {
 }
 
 /** Daty kalendarzowe i czas w arkuszu są liczbami dni od 30.12.1899. */
-function calendarInput(t: string, style?: Style): Cell | undefined {
+export function calendarInput(t: string, style?: Style): Cell | undefined {
   const match = /^(?:(?:(\d{1,2})\.(\d{1,2})\.(\d{4})|(\d{4})-(\d{2})-(\d{2}))(?:[ T](?=\d))?)?(-?\d{1,6}:\d{2}(?::\d{2}(?:[.,]\d{1,3})?)?)?$/.exec(t);
   if (!match || !t) return;
   let v = 0, fmt = '';
