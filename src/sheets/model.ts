@@ -14,6 +14,7 @@ export interface Merge { r1: number; c1: number; r2: number; c2: number }
 export interface Sheet {
   visibility?: 'hidden' | 'veryHidden';
   tabColor?: string; // explicit #RRGGBB worksheet tab color
+  showGridLines?: boolean; // default true, view setting for this sheet
   printAreas?: Merge[]; // undefined: automatic, []: excluded from print
   foreign?: import('./xlsx-foreign').ForeignObj[]; // zachowywane obiekty XLSX, których nie wyświetlamy
   origName?: string;               // nazwa w wczytanym pliku (do poprawiania odwołań)

@@ -194,6 +194,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     return s;
   };
   function render() {
+    gridEl.classList.toggle('no-grid-lines',sheet().showGridLines===false);
     const rangeKey = [si,sel.ar,sel.ac,sel.fr,sel.fc].join(',');
     if (lastRange && lastRange !== rangeKey && (dirty || draftOwners.has(wb))) persistSoon();
     lastRange = rangeKey;
@@ -2045,6 +2046,12 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     toast(root,owner.protect?'Arkusz chroniony przed edycją.':'Ochrona zdjęta.');
     renderTabs();
   }
+  function toggleGridLines(owner:Sheet) {
+    if(!sheetAlive(owner,wb))return;
+    if(editing)commitEdit('none');
+    // View-only setting; protected cell content is never modified.
+    change(()=>{if(owner.showGridLines===false)delete owner.showGridLines;else owner.showGridLines=false;},true);
+  }
   function tabMenu(owner:Sheet,x:number,y:number) {
     const book=wb,run=(fn:()=>unknown)=>()=>{if(sheetAlive(owner,book))return fn();};
     const visible=visibleSheets(),i=visible.indexOf(owner);
@@ -2058,6 +2065,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       '-',
       ...(i>0? [['Przenieś w lewo',run(()=>moveTab(owner,-1))] as [string,()=>unknown]]:[]),
       ...(i>=0&&i<visible.length-1? [['Przenieś w prawo',run(()=>moveTab(owner,1))] as [string,()=>unknown]]:[]),
+      [owner.showGridLines===false?'Pokaż linie siatki':'Ukryj linie siatki',run(()=>toggleGridLines(owner))],
       ...(visible.length>1? [['Ukryj arkusz',run(()=>hideTab(owner))] as [string,()=>unknown]]:[]),
       ...(wb.sheets.some(s=>s.visibility==='hidden')? [['Pokaż arkusz…',run(revealTab)] as [string,()=>unknown]]:[]),
       [owner.protect?'Odblokuj arkusz':'Chroń arkusz',run(()=>protectTab(owner))],
@@ -2205,6 +2213,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     ]],
     ['Widok', [
       allToolsItem(root),
+      item('Linie siatki',()=>toggleGridLines(sheet()),'',{checked:()=>sheet().showGridLines!==false}),
       item('Zamroź / odmroź okienka', press('freeze')), item('Ukryj zaznaczone kolumny', () => hideCols()), item('Ukryj zaznaczone wiersze', () => hideRows()), item('Pokaż wszystkie kolumny', () => showCols()), item('Pokaż wszystkie wiersze', () => clearFilter()), '-',
       item('Pełny ekran', () => { void (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()); }, 'F11'),
     ]],

@@ -280,6 +280,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     if (sp && ['1', 'true'].includes(sp.getAttribute('sheet') ?? '')) sh.protect = true;
     const views = kids(sheetRoot,'sheetViews').find(e=>e.namespaceURI===S_NS);
     const primaryView = views && kids(views,'sheetView').find(e=>e.namespaceURI===S_NS);
+    if(primaryView && ['0','false'].includes(primaryView.getAttribute('showGridLines')??'')) sh.showGridLines=false;
     const pane = primaryView && kids(primaryView,'pane').find(e=>e.namespaceURI===S_NS);
     if (pane && pane.getAttribute('state')?.startsWith('frozen')) {
       const fr = parseInt(pane.getAttribute('ySplit') ?? '0', 10) || 0, fc = parseInt(pane.getAttribute('xSplit') ?? '0', 10) || 0;
@@ -542,7 +543,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
     const merges = sh.merges.map((m: Merge) => `<mergeCell ref="${addr(m.r1, m.c1)}:${addr(m.r2, m.c2)}"/>`).join('');
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="${S_NS}" xmlns:r="${R_NS}">` +
       (validTabColor(sh.tabColor) ? '<sheetPr><tabColor rgb="FF' + sh.tabColor.slice(1).toUpperCase() + '"/></sheetPr>' : '') +
-      `<sheetViews><sheetView workbookViewId="0"${si === selectedSheet ? ' tabSelected="1"' : ''}>${sh.freeze && (sh.freeze.rows || sh.freeze.cols) ? `<pane${sh.freeze.cols ? ` xSplit="${sh.freeze.cols}"` : ''}${sh.freeze.rows ? ` ySplit="${sh.freeze.rows}"` : ''} topLeftCell="${addr(sh.freeze.rows, sh.freeze.cols)}" activePane="${sh.freeze.rows && sh.freeze.cols ? 'bottomRight' : sh.freeze.rows ? 'bottomLeft' : 'topRight'}" state="frozen"/>` : ''}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>` +
+      `<sheetViews><sheetView workbookViewId="0"${sh.showGridLines===false?' showGridLines="0"':''}${si === selectedSheet ? ' tabSelected="1"' : ''}>${sh.freeze && (sh.freeze.rows || sh.freeze.cols) ? `<pane${sh.freeze.cols ? ` xSplit="${sh.freeze.cols}"` : ''}${sh.freeze.rows ? ` ySplit="${sh.freeze.rows}"` : ''} topLeftCell="${addr(sh.freeze.rows, sh.freeze.cols)}" activePane="${sh.freeze.rows && sh.freeze.cols ? 'bottomRight' : sh.freeze.rows ? 'bottomLeft' : 'topRight'}" state="frozen"/>` : ''}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>` +
       (cols ? `<cols>${cols}</cols>` : '') + `<sheetData>${rows.join('')}</sheetData>` + (sh.protect ? '<sheetProtection sheet="1" objects="1" scenarios="1"/>' : '') +
       (merges ? `<mergeCells count="${sh.merges.length}">${merges}</mergeCells>` : '') + rules.sheetXml[si] + (hasDrawing[si] ? '<drawing r:id="rId1"/>' : '') + sparkXml(sh) + `</worksheet>`;
   });

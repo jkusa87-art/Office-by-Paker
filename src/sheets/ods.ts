@@ -623,7 +623,9 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       const sd = new DOMParser().parseFromString(setXml, 'application/xml'); const CF = 'urn:oasis:names:tc:opendocument:xmlns:config:1.0';
       for (const e of Array.from(sd.getElementsByTagNameNS(CF, 'config-item-map-entry'))) {
         const nm = e.getAttributeNS(CF, 'name'); const sh = wb.sheets.find((s) => s.name === nm); if (!sh) continue;
-        const get = (n: string) => { const it = Array.from(e.children).find((k) => k.localName === 'config-item' && k.getAttributeNS(CF, 'name') === n); const raw=it?.textContent?.trim() ?? ''; return /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : 0; };
+        const setting = (n:string) => Array.from(e.children).find(k=>k.namespaceURI===CF&&k.localName==='config-item'&&k.getAttributeNS(CF,'name')===n)?.textContent?.trim()??'';
+        const get = (n:string) => {const raw=setting(n);return /^\d+$/.test(raw)&&Number.isSafeInteger(Number(raw))?Number(raw):0;};
+        if(e.parentElement?.namespaceURI===CF&&e.parentElement.localName==='config-item-map-named'&&e.parentElement.getAttributeNS(CF,'name')==='Tables'&&/^(false|0)$/.test(setting('ShowGrid'))) sh.showGridLines=false;
         if (get('HorizontalSplitMode') === 2 || get('VerticalSplitMode') === 2) {
           const cols0 = get('HorizontalSplitMode') === 2 ? get('HorizontalSplitPosition') : 0, rows0 = get('VerticalSplitMode') === 2 ? get('VerticalSplitPosition') : 0;
           const cols=cols0<MAX_COLS ? cols0 : 0, rows=rows0<MAX_ROWS ? rows0 : 0;
@@ -962,7 +964,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
   const item = (n: string, t: string, v: string | number) => `<config:config-item config:name="${n}" config:type="${t}">${v}</config:config-item>`;
   const tabs = wb.sheets.map((s) => {
     const fz = s.freeze && (s.freeze.rows || s.freeze.cols) ? s.freeze : null;
-    return `<config:config-item-map-entry config:name="${esc(s.name)}">${fz ? item('HorizontalSplitMode', 'short', fz.cols ? 2 : 0) + item('VerticalSplitMode', 'short', fz.rows ? 2 : 0) + item('HorizontalSplitPosition', 'int', fz.cols) + item('VerticalSplitPosition', 'int', fz.rows) + item('ActiveSplitRange', 'short', fz.rows && fz.cols ? 3 : fz.rows ? 2 : 1) + item('PositionLeft', 'int', 0) + item('PositionRight', 'int', fz.cols) + item('PositionTop', 'int', 0) + item('PositionBottom', 'int', fz.rows) : ''}</config:config-item-map-entry>`;
+    return `<config:config-item-map-entry config:name="${esc(s.name)}">${item('ShowGrid','boolean',s.showGridLines===false?'false':'true')}${fz ? item('HorizontalSplitMode', 'short', fz.cols ? 2 : 0) + item('VerticalSplitMode', 'short', fz.rows ? 2 : 0) + item('HorizontalSplitPosition', 'int', fz.cols) + item('VerticalSplitPosition', 'int', fz.rows) + item('ActiveSplitRange', 'short', fz.rows && fz.cols ? 3 : fz.rows ? 2 : 1) + item('PositionLeft', 'int', 0) + item('PositionRight', 'int', fz.cols) + item('PositionTop', 'int', 0) + item('PositionBottom', 'int', fz.rows) : ''}</config:config-item-map-entry>`;
   }).join('');
   zip.file('settings.xml', `<?xml version="1.0" encoding="UTF-8"?><office:document-settings ${NS_DECL} office:version="1.3"><office:settings><config:config-item-set config:name="ooo:view-settings"><config:config-item-map-indexed config:name="Views"><config:config-item-map-entry>${item('ViewId', 'string', 'view1')}<config:config-item-map-named config:name="Tables">${tabs}</config:config-item-map-named></config:config-item-map-entry></config:config-item-map-indexed></config:config-item-set></office:settings></office:document-settings>`);
   for (const p of pictures) zip.file(p.name, p.bytes);

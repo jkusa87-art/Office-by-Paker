@@ -735,7 +735,10 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
               // Impress may omit firstRow but explicitly format every header cell.
               if (ri === 0) {
                 firstFill ??= fill;
-                if (!fill || fill !== firstFill || !r0?.b || r0.color?.toLowerCase() !== '#ffffff') styledHeader = false;
+                const ink=r0?.color?.toLowerCase();
+                // Impress can use black text on a light header fill and omit
+                // the firstRow flag. Preserve those headers as well as legacy white ones.
+                if (!fill || fill !== firstFill || !r0?.b || (ink !== '#ffffff' && ink !== tableHeaderText(fill))) styledHeader = false;
               } else if (fill && fill !== firstFill) contrastingBody = true;
               for (const side of ['lnL','lnT','lnR','lnB']) {
                 const ln = kid(tcPr,side);

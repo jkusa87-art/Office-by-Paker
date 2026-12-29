@@ -173,6 +173,8 @@ td.c.hasnote { position:relative; } td.c.hasnote::after { content:''; position:a
 /* Zamrożone wiersze i kolumny */
 .grid td.frz { position:sticky; z-index:1; background:#fff; } .grid td.frz-x { z-index:2; }
 .grid td.frz-b { border-bottom:2px solid #718096; } .grid td.frz-r { border-right:2px solid #718096; }
+.grid.no-grid-lines td.c:not(.frz-r) { border-right-color:transparent; }
+.grid.no-grid-lines td.c:not(.frz-b) { border-bottom-color:transparent; }
 .grid th.fzc { z-index:4; } .grid th.fzr { z-index:3; }
 
 /* Notatki, przejścia, widok prowadzącego */

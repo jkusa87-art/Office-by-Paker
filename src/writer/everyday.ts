@@ -44,7 +44,13 @@ export function moveBlock(editor: Editor, dir: -1 | 1): boolean {
     // Moving only the first block of a selection across different parents
     // can shift unrelated content or leave the selection outside the document.
     if ($to.depth < d || $to.node(d - 1) !== parent) return false;
-    const i0 = $from.index(d - 1), i1 = $to.index(d - 1);
+    const i0 = $from.index(d - 1);
+    let i1 = $to.index(d - 1), effectiveTo=sel.to;
+    // A selection ending just before the first character of the next
+    // paragraph does not include that paragraph's contents.
+    if(!sel.empty&&i1>i0&&parent.child(i1-1).isTextblock&&$to.node(d).isTextblock&&$to.pos===$to.start(d)){
+      i1--;effectiveTo=$to.before(d)-1;
+    }
     const adjacent = dir < 0 ? i0 - 1 : i1 + 1;
     if (adjacent < 0 || adjacent >= parent.childCount) return false;
     const neighbor = parent.child(adjacent);
@@ -56,7 +62,9 @@ export function moveBlock(editor: Editor, dir: -1 | 1): boolean {
       const start = $from.before(d) - (dir < 0 ? neighbor.nodeSize : 0);
       tr.replaceWith(start,start+replacement.size,replacement);
       const delta = dir * neighbor.nodeSize;
-      tr.setSelection(TextSelection.create(tr.doc,sel.anchor+delta,sel.head+delta)).scrollIntoView();
+      const anchor=sel.anchor===sel.to?effectiveTo:sel.anchor;
+      const head=sel.head===sel.to?effectiveTo:sel.head;
+      tr.setSelection(TextSelection.create(tr.doc,anchor+delta,head+delta)).scrollIntoView();
     }
     return true;
   });
