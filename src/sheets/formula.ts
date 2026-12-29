@@ -943,11 +943,14 @@ export class Evaluator {
       case 'COUNT': {
         let count = 0;
         for (const a of args) {
-          const value = this.ev(a, si);
+          const resolved=this.referenceNode(a,si);
+          if(isErr(resolved))continue;
+          const ref=resolved.t==='ref'||resolved.t==='range';
+          const value = this.ev(ref?resolved:a, si);
           if (Array.isArray(value)) {
             for (const row of value) for (const v of row) if (typeof v === 'number') count++;
           } else if (typeof value === 'number') count++;
-          else if (a.t !== 'ref' && a.t !== 'range' && a.t !== 'name' && value !== null && value !== '' && !isErr(value) && !isErr(this.num(value))) count++;
+          else if (!ref && a.t !== 'name' && value !== null && value !== '' && !isErr(value) && !isErr(this.num(value))) count++;
         }
         return count;
       }
