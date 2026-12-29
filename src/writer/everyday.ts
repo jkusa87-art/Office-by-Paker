@@ -31,6 +31,7 @@ function markDecos(doc: PMNode): DecorationSet {
 
 /** Przenosi akapit (lub punkt listy) z zaznaczeniem o jedno miejsce w górę lub w dół. */
 export function moveBlock(editor: Editor, dir: -1 | 1): boolean {
+  if (!editor.isEditable || editor.isDestroyed) return false;
   return editor.commands.command(({ state, tr, dispatch }) => {
     const sel = state.selection;
     if (!(sel instanceof TextSelection)) return false;
@@ -137,6 +138,7 @@ export function convertCase(s: string, mode: CaseMode): string {
 
 /** Zmienia wielkość liter w zaznaczeniu (bez zaznaczenia – w bieżącym słowie), zachowując formatowanie. */
 export function changeCase(editor: Editor, mode: CaseMode): boolean {
+  if (!editor.isEditable || editor.isDestroyed) return false;
   let { from, to, empty } = editor.state.selection;
   if (empty) { const w = wordAt(editor.state, from); if (!w) return false; ({ from, to } = w); }
   return editor.commands.command(({ state, tr }) => {
@@ -216,6 +218,7 @@ function wordAt(state: EditorState, pos: number): { from: number; to: number } |
 // ---------- rozmiar czcionki krokami (Ctrl+Shift+> / Ctrl+Shift+<)
 const STEPS = [6, 7, 8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 32, 36, 40, 48, 54, 60, 66, 72, 80, 96];
 export function stepFontSize(editor: Editor, dir: 1 | -1, current: number) {
+  if (!editor.isEditable || editor.isDestroyed || !Number.isFinite(current)) return;
   const next = dir > 0 ? STEPS.find((s) => s > current + 0.01) ?? Math.min(400, current + 10) : [...STEPS].reverse().find((s) => s < current - 0.01) ?? Math.max(1, current - 1);
   editor.chain().focus().setFontSize(`${next}pt`).run();
 }
@@ -227,6 +230,7 @@ export function mountFormatPainter(editor: Editor, btn: HTMLElement, onState: (o
   const dom = editor.view.dom as HTMLElement;
   const off = () => { saved = null; sticky = false; btn.classList.remove('active'); dom.classList.remove('painting'); onState(false); };
   const start = (keep: boolean) => {
+    if (!editor.isEditable || editor.isDestroyed) { off(); return; }
     const { $from } = editor.state.selection;
     const marks = (editor.state.storedMarks ?? ($from.parentOffset > 0 || $from.parent.content.size === 0 ? $from.marks() : $from.nodeAfter?.marks ?? $from.marks())).filter((m) => FORMAT_MARKS.includes(m.type.name));
     const para: Record<string, unknown> = { textAlign: $from.parent.attrs.textAlign ?? null };
@@ -236,6 +240,7 @@ export function mountFormatPainter(editor: Editor, btn: HTMLElement, onState: (o
   };
   const apply = () => {
     if (!saved) return;
+    if (!editor.isEditable || editor.isDestroyed) { off(); return; }
     let { from, to, empty } = editor.state.selection;
     if (empty) { const w = wordAt(editor.state, from); if (w) ({ from, to } = w); }
     const s = saved;
