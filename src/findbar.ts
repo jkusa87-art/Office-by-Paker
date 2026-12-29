@@ -1,4 +1,7 @@
 // Wspólny pasek „Znajdź i zamień" (Dokumenty, Tabele). Edytor podaje tylko adapter wyszukiwania.
+export class FindReplacementLimitError extends RangeError {
+  constructor(){super('Zbyt duża zamiana. Ogranicz zakres lub skróć tekst zamiany.');}
+}
 export interface FindOpts { matchCase: boolean; whole: boolean; regex?: boolean }
 export interface FindAdapter {
   /** Ustawia wyszukiwanie i zwraca liczbę trafień. */
@@ -85,7 +88,16 @@ export function mountFindBar(root: HTMLElement, ad: FindAdapter) {
     }
   },true);
   q.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); if (q.getAttribute('aria-invalid') !== 'true') show(ad.step(e.shiftKey ? -1 : 1)); } if (e.key === 'Escape') close(); });
-  r.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); if (q.value && q.getAttribute('aria-invalid') !== 'true') show(ad.replaceCurrent(r.value)); } if (e.key === 'Escape') close(); });
+  const replaceSafe=(all:boolean)=>{
+    try{
+      if(all){const n=ad.replaceAll(r.value);cnt.textContent=n?`zamieniono: ${n}`:'brak';}
+      else show(ad.replaceCurrent(r.value));
+    }catch(error){
+      if(!(error instanceof FindReplacementLimitError))throw error;
+      cnt.textContent=error.message;
+    }
+  };
+  r.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); if (q.value && q.getAttribute('aria-invalid') !== 'true') replaceSafe(false); } if (e.key === 'Escape') close(); });
   el.addEventListener('click', (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('[data-a]'); if (!b) return;
     const a = b.dataset.a;
@@ -95,8 +107,8 @@ export function mountFindBar(root: HTMLElement, ad: FindAdapter) {
     else if (a === 'case') { o.matchCase = !o.matchCase; b.classList.toggle('on', o.matchCase); b.setAttribute('aria-pressed',String(!!o.matchCase)); run(); }
     else if (a === 'whole') { o.whole = !o.whole; b.classList.toggle('on', o.whole); b.setAttribute('aria-pressed',String(!!o.whole)); run(); }
     else if (a === 'regex') { o.regex = !o.regex; b.classList.toggle('on', !!o.regex); b.setAttribute('aria-pressed',String(!!o.regex)); run(); }
-    else if (a === 'rep') show(ad.replaceCurrent(r.value));
-    else if (a === 'repall') { const n = ad.replaceAll(r.value); cnt.textContent = n ? `zamieniono: ${n}` : 'brak'; }
+    else if (a === 'rep') replaceSafe(false);
+    else if (a === 'repall') replaceSafe(true);
   });
   let previous: HTMLElement | null = null;
   function close() {

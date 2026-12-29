@@ -74,11 +74,12 @@ function gammaDensity(a:number,x:number,scale:number):number|Err {
   if(ratio===Infinity)return 0;
   return finiteResult(Math.exp((a-1)*logRatio-ratio-distributionLogGamma(a)-Math.log(scale)));
 }
-function gammaQuantile(a:number,p:number):number|Err {
-  if(!gammaShapeOK(a)||p<0||p>=1)return new Err('#LICZBA!');
-  if(p===0)return 0;
-  if(a===1)return -Math.log1p(-p);
-  const upper=p>0.5,target=upper?1-p:p;
+function gammaQuantile(a:number,p:number,rightTail=false):number|Err {
+  if(!gammaShapeOK(a)||p<0||p>1||(rightTail?p===0:p===1))return new Err('#LICZBA!');
+  if(rightTail?p===1:p===0)return 0;
+  if(a===1)return rightTail?-Math.log(p):-Math.log1p(-p);
+  // Keep the smaller probability directly, especially in the right tail.
+  const upper=rightTail?p<=0.5:p>0.5,target=rightTail?(upper?p:1-p):(upper?1-p:p);
   let hi=Math.max(1,a);
   for(let i=0;i<64;i++){
     const v=gammaProbability(a,hi,upper);if(isErr(v))return v;
@@ -1595,6 +1596,14 @@ export class Evaluator {
         }
         if(!Number.isFinite(statistic))return new Err('#LICZBA!');
         return gammaProbability(df/2,statistic/2,true);
+      }
+      case 'CHISQ.INV': case 'CHISQ.INV.RT': case 'CHIINV': {
+        if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const p=n(0),df=n(1);
+        if(isErr(p))return p;if(isErr(df))return df;
+        if(df<1)return new Err('#LICZBA!');
+        const q=gammaQuantile(Math.trunc(df)/2,p,name!=='CHISQ.INV');
+        return isErr(q)?q:finiteResult(2*q);
       }
       case 'GAMMA.INV': case 'GAMMAINV': {
         if(args.length!==3||args.some(a=>a.t==='omitted'))return new Err('#ARG!');

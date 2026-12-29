@@ -463,6 +463,14 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (n && !disposed && root.isConnected && !masterMode && deck===owner &&
         owner.slides.includes(source) && source.section===section) act(()=>renameSection(owner,id,n));
   }
+  // Context menu callbacks can outlive a slide/selection change (keyboard,
+  // voice, queued UI action). They must not edit a different target.
+  function scopedSlideMenu(x:number,y:number,items:CtxEntry[],guardSelection=false){
+    const owner=deck,target=slide(),mode=masterMode,selection=guardSelection?selEls():null;
+    const valid=()=>!disposed&&root.isConnected&&deck===owner&&masterMode===mode&&slide()===target&&
+      (!selection||(()=>{const current=selEls();return current.length===selection.length&&selection.every(el=>current.includes(el));})());
+    showCtxMenu(x,y,items.map((entry):CtxEntry=>entry==='-'?entry:[entry[0],()=>{if(valid())return entry[1]();}]));
+  }
   let draggedSlide: {owner:Deck;source:Slide}|null=null;
   function renderThumbs() {
     thumbs.innerHTML = '';
@@ -486,7 +494,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       w.addEventListener('click', () => { finishEdit(); cur = i; sel = null; render(); });
       w.addEventListener('contextmenu', (e) => {
         e.preventDefault(); if (cur !== i) { finishEdit(); cur = i; sel = null; render(); }
-        showCtxMenu(e.clientX, e.clientY, [
+        scopedSlideMenu(e.clientX, e.clientY, [
           ['Duplikuj slajd', () => $('sl-dup').click()], ['Usuń slajd', () => $('sl-del').click()], '-',
           ['Przesuń w górę', () => $('sl-up').click()], ['Przesuń w dół', () => $('sl-down').click()], '-',
           ['Nowy slajd: tytuł i punkty', newSlide('content')],
@@ -1366,7 +1374,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       }
     });
     if (!e) {
-      return showCtxMenu(ev.clientX, ev.clientY, [
+      return scopedSlideMenu(ev.clientX, ev.clientY, [
         ['Wklej', paste], '-',
         ['Pole tekstowe', () => $('add-text').click()], ['Obraz…', () => $('add-img').click()], ['Tabela…', () => $('add-table').click()], ['Wykres…', () => $('add-chart').click()], '-',
         ['Prostokąt', () => $('add-rect').click()], ['Elipsa', () => $('add-ellipse').click()], ['Strzałka', () => $('add-arrow').click()], '-',
@@ -1392,7 +1400,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (e.type === 'image' || e.type === 'chart' || e.type === 'table') items.push(['Tekst alternatywny…', async () => { const owner=slide(), old=e.alt; if (!owner.els.includes(e)) return; const r = await dialog(root, 'Tekst alternatywny', [{ label: 'Opis dla czytników ekranu', value: old ?? '' }]); if (r && !disposed && root.isConnected && slide()===owner && owner.els.includes(e) && e.alt===old) act(() => { e.alt = r[0].trim() || undefined; }); }]);
     if (e.type === 'table') items.push(['Dodaj wiersz', () => $('tb-rowp').click()], ['Usuń wiersz', () => $('tb-rowm').click()], ['Dodaj kolumnę', () => $('tb-colp').click()], ['Usuń kolumnę', () => $('tb-colm').click()], ['Rozłóż równomiernie kolumny', () => $('tb-even-cols').click()], ['Rozłóż równomiernie wiersze', () => $('tb-even-rows').click()], [e.hdr ? 'Wyłącz nagłówek tabeli' : 'Włącz nagłówek tabeli', () => $('tb-header').click()], '-');
     items.push(['Usuń', delEl]);
-    showCtxMenu(ev.clientX, ev.clientY, items);
+    scopedSlideMenu(ev.clientX, ev.clientY, items,true);
   });
   mountMenuBar(root.querySelector('.toolbar')!, [
     ['Plik', [

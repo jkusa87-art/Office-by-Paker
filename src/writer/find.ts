@@ -2,13 +2,14 @@ import { Extension, type Editor } from '@tiptap/core';
 import { Plugin, PluginKey, TextSelection, type Transaction } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import type { Node as PMNode } from '@tiptap/pm/model';
-import { FindAdapter, FindOpts, makeRegex } from '../findbar';
+import { FindAdapter, FindOpts, makeRegex, FindReplacementLimitError } from '../findbar';
 
 interface Hit { from: number; to: number; match?: RegExpExecArray }
-function replacement(hit: Hit, value: string) {
+const MAX_REPLACEMENT_TEXT=8000000,MAX_REPLACEMENTS=100000;
+function replacement(hit: Hit, value: string, limit=MAX_REPLACEMENT_TEXT) {
   const m = hit.match;
-  if (!m) return value;
-  return value.replace(/\$(\$|&|`|'|\d{1,2}|<[^>]+>)/g, (original, token: string) => {
+  if (!m) {if(value.length>limit)throw new FindReplacementLimitError();return value;}
+  const expand=(original:string,token:string):string=> {
     if (token === '$') return '$';
     if (token === '&') return m[0];
     if (token === '`') return m.input.slice(0,m.index).replace(/\u0001/g,'');
@@ -18,7 +19,16 @@ function replacement(hit: Hit, value: string) {
     if (k > 0 && k < m.length) return m[k] ?? '';
     if (k >= 10 && Number(token[0]) < m.length) return (m[Number(token[0])] ?? '') + token[1];
     return original;
+  };
+  let used=0,last=0;
+  const output=value.replace(/\$(\$|&|`|'|\d{1,2}|<[^>]+>)/g,(original,token:string,offset:number)=>{
+    const part=expand(original,token);
+    used+=offset-last+part.length;last=offset+original.length;
+    if(used>limit)throw new FindReplacementLimitError();
+    return part;
   });
+  if(used+value.length-last>limit)throw new FindReplacementLimitError();
+  return output;
 }
 // A newline in a replacement (including a captured manual line break) must
 // remain a structural hard break in ordinary paragraphs, not collapsed HTML whitespace.
@@ -132,16 +142,22 @@ export function writerFindAdapter(editor: Editor): FindAdapter {
     replaceAll(r) {
       if (!editor.isEditable || editor.isDestroyed) return 0;
       const s = st(); if (!s.hits.length) return 0;
-      const tr = editor.state.tr;
-      let changed = 0;
-      for (const h of [...s.hits].reverse()) {
-        const text = replacement(h,r);
-        if (text === editor.state.doc.textBetween(h.from,h.to,'','\n')) continue;
-        replaceHit(tr,h,text);
-        changed++;
+      // Preflight expanded substitutions before creating any transaction.
+      // Regex context tokens can amplify a short replacement quadratically.
+      const plan:{hit:Hit;text:string}[]=[];
+      let total=0;
+      for(const h of s.hits){
+        const text=replacement(h,r,MAX_REPLACEMENT_TEXT-total);
+        if(text===editor.state.doc.textBetween(h.from,h.to,'','\n'))continue;
+        total+=text.length;
+        if(total>MAX_REPLACEMENT_TEXT||plan.length>=MAX_REPLACEMENTS)throw new FindReplacementLimitError();
+        plan.push({hit:h,text});
       }
-      if (changed) editor.view.dispatch(tr);
-      return changed;
+      if(!plan.length)return 0;
+      const tr=editor.state.tr;
+      for(let i=plan.length-1;i>=0;i--)replaceHit(tr,plan[i].hit,plan[i].text);
+      editor.view.dispatch(tr);
+      return plan.length;
     },
     clear() { editor.view.dispatch(editor.state.tr.setMeta(key, { q: '', cur: 0 })); },
   };
