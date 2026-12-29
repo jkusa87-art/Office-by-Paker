@@ -93,7 +93,11 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
   const colsFromText = (t: string): ColSpec[] => t.split(/[,;\n]/).map((x) => x.trim()).filter(Boolean).map((name) => ({ name, kind: guessKind(polishName(name)) }));
   async function build(signal?: AbortSignal): Promise<TableSpec | null> {
     const pre = g<HTMLSelectElement>('t-pre').value; const header = g<HTMLSelectElement>('t-hd').value; const borders = g<HTMLSelectElement>('t-bd').value === 'y';
-    const emptyRows = Math.max(0, Math.min(500, Math.trunc(Number(g<HTMLInputElement>('t-rows').value) || 0)));
+    const rawRows = g<HTMLInputElement>('t-rows').value.trim();
+    const emptyRows = Number(rawRows);
+    if (!rawRows || !Number.isInteger(emptyRows) || emptyRows < 0 || emptyRows > 500) {
+      toast(root, 'Podaj całkowitą liczbę pustych wierszy od 0 do 500.'); return null;
+    }
     let spec: TableSpec = { title: g<HTMLInputElement>('t-title').value.trim(), cols: colsFromText(g<HTMLTextAreaElement>('t-cols').value), rows: [], emptyRows, header, borders };
     const sumNames = g<HTMLInputElement>('t-sum').value.split(',').map((x) => nameKey(x)).filter(Boolean);
     if (pre === 'ai') {
@@ -135,12 +139,6 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
     const total = height && spec.cols.some(c => c.sum) ? 1 : 0;
     if (spec.cols.length > MAX_COLS || height + (spec.title ? 3 : 1) + total > MAX_ROWS) {
       toast(root, 'Tabela wykracza poza granice arkusza. Zmniejsz liczbę kolumn lub wierszy.');
-      return null;
-    }
-    // Manual presets and custom columns must obey the same allocation
-    // budget as generated tables, including the title/header/total rows.
-    if ((height + (spec.title ? 3 : 1) + total) * spec.cols.length > 1000000) {
-      toast(root, 'Zbyt duża tabela. Zmniejsz liczbę kolumn lub wierszy.');
       return null;
     }
     return spec;

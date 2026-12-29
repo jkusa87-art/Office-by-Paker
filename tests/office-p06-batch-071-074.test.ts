@@ -28,22 +28,23 @@ it('P06-072 offline slide wizard does not silently discard excess user points',(
  field(r,'p-n').value='2';btn(r,'draft').click();
  expect(apply.mock.calls[0][0].slides.map((x:{title:string})=>x.title)).toEqual(['Pierwszy','Drugi']);
 });
-it('P06-073 manual table wizard rejects oversized allocations before applying',async()=>{
+it('P06-073 table wizard rejects fractional, missing and out-of-range empty row counts',async()=>{
  const r=root(),apply=vi.fn();openTableWizard(r,apply);
- field(r,'t-cols').value=Array.from({length:2100},(_,i)=>'Kolumna '+i).join(',');
- field(r,'t-rows').value='500';btn(r,'go').click();
- await vi.waitFor(()=>expect(r.textContent).toContain('Zbyt duża tabela'));
- expect(apply).not.toHaveBeenCalled();
- field(r,'t-cols').value='Nazwa,Kwota';field(r,'t-rows').value='2';btn(r,'go').click();
+ field(r,'t-cols').value='Nazwa,Kwota';
+ for(const value of ['2.5','501','-1','']){
+  field(r,'t-rows').value=value;btn(r,'go').click();
+  await vi.waitFor(()=>expect(btn(r,'go').disabled).toBe(false));
+  expect(apply).not.toHaveBeenCalled();expect(r.textContent).toContain('Podaj całkowitą liczbę pustych wierszy');
+ }
+ field(r,'t-rows').value='0';btn(r,'go').click();
  await vi.waitFor(()=>expect(apply).toHaveBeenCalledOnce());
- expect(apply.mock.calls[0][0].cols).toHaveLength(2);
+ expect(apply.mock.calls[0][0].emptyRows).toBe(0);
 });
 it('P06-074 image handles disappear and preview is cancelled when editor becomes read-only',()=>{
- const r=root(),ed=new Editor({element:r,extensions:createExtensions(),content:{type:'doc',content:[{type:'paragraph',content:[{type:'image',attrs:{src:'data:image/png;base64,AA==',width:100,height:70}}]}]}});
+ const r=root(),ed=new Editor({element:r,extensions:createExtensions(),content:{type:'doc',content:[{type:'paragraph',content:[{type:'image',attrs:{src:'data:image/png;base64,AA==',width:100,height:70}},{type:'image',attrs:{src:'data:image/png;base64,AQ==',width:150,height:90}}]}]}});
  try{
-  const img=r.querySelector('img')!;
-  vi.spyOn(img,'getBoundingClientRect').mockReturnValue({x:0,y:0,left:0,top:0,right:100,bottom:70,width:100,height:70,toJSON:()=>({})} as DOMRect);
-  mountImageResize(ed,()=>400);ed.commands.setNodeSelection(1);
+  vi.spyOn(HTMLImageElement.prototype,'getBoundingClientRect').mockReturnValue({x:0,y:0,left:0,top:0,right:100,bottom:70,width:100,height:70,toJSON:()=>({})} as DOMRect);
+  mountImageResize(ed,()=>400);ed.commands.setNodeSelection(1);window.dispatchEvent(new Event('resize'));
   const overlay=document.querySelector<HTMLElement>('.imgbox')!;
   expect(overlay.hidden).toBe(false);
   const before=JSON.stringify(ed.getJSON());

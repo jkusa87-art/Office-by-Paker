@@ -43,6 +43,7 @@ export function mountImageResize(editor: Editor, maxW: () => number) {
     box.remove();
   });
   window.addEventListener('scroll', sync, true); window.addEventListener('resize', geometryChanged);
+  place();
 
   box.addEventListener('pointerdown', (ev) => {
     const h = (ev.target as HTMLElement).closest<HTMLElement>('.imgh'); const el = imgEl();
