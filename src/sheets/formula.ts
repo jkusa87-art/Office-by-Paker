@@ -55,6 +55,7 @@ function complexText(re:number,im:number,suffix:'i'|'j'):string|Err {
 }
 
 const PL: Record<string, string> = {
+  'WYBIERZ.KOLUMNY': 'CHOOSECOLS', 'WYBIERZ.WIERSZE': 'CHOOSEROWS',
   'TYP': 'TYPE', 'NR.BŁĘDU': 'ERROR.TYPE', 'KOMBINACJE': 'COMBIN', 'SILNIA.DWUKR': 'FACTDOUBLE',
   'SUMA': 'SUM', 'ŚREDNIA': 'AVERAGE', 'ILE.LICZB': 'COUNT', 'ILE.NIEPUSTYCH': 'COUNTA', 'JEŻELI': 'IF',
   'JEŻELI.BŁĄD': 'IFERROR', 'ZAOKR': 'ROUND', 'PIERWIASTEK': 'SQRT', 'DŁ': 'LEN', 'LITERY.WIELKIE': 'UPPER',
@@ -232,7 +233,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ)\s*\(/i;
+export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -1551,6 +1552,45 @@ export class Evaluator {
         return Array.from({ length: rows }, (_, i) => Array.from({ length: cols }, (_, j) => finiteResult(st + (i * cols + j) * sp)));
       }
       case 'TRANSPOSE': return args.length ? transpose(rng(0)) : new Err('#ARG!');
+      case 'CHOOSECOLS': case 'CHOOSEROWS': {
+        if(args.length<2)return new Err('#ARG!');
+        const raw=this.ev(args[0],si);
+        if(isErr(raw))return raw;
+        const source=Array.isArray(raw)?raw:[[raw]];
+        if(!source.length||!source[0]?.length)return new Err('#ARG!');
+        const rows=name==='CHOOSEROWS',limit=rows?source.length:source[0].length;
+        const picks:number[]=[];
+        for(const a of args.slice(1))for(const v of this.cells(a,si)){
+          const n=this.num(v);
+          if(isErr(n))return n;
+          const i=Math.trunc(n);
+          if(!i||Math.abs(i)>limit)return new Err('#ARG!');
+          picks.push(i<0?limit+i:i-1);
+          const height=rows?picks.length:source.length,width=rows?source[0].length:picks.length;
+          if(height>1048576||width>16384||height*width>2097152)return new Err('#LICZBA!');
+        }
+        if(!picks.length)return new Err('#ARG!');
+        return rows?picks.map(i=>source[i].slice()):source.map(row=>picks.map(i=>row[i]));
+      }
+      case 'HSTACK': case 'VSTACK': {
+        if(!args.length)return new Err('#ARG!');
+        const horizontal=name==='HSTACK';
+        const inputs:Val[][][]=[];
+        let height=0,width=0;
+        for(const a of args){
+          const value=this.ev(a,si),matrix=Array.isArray(value)?value:[[value]];
+          if(!matrix.length||!matrix[0]?.length)return new Err('#ARG!');
+          const h=matrix.length,w=matrix[0].length;
+          height=horizontal?Math.max(height,h):height+h;
+          width=horizontal?width+w:Math.max(width,w);
+          if(height>1048576||width>16384||height*width>2097152)return new Err('#LICZBA!');
+          inputs.push(matrix);
+        }
+        const pad=()=>new Err('#N/D!');
+        if(horizontal)return Array.from({length:height},(_,i)=>
+          inputs.flatMap(m=>i<m.length?m[i]:Array.from({length:m[0].length},pad)));
+        return inputs.flatMap(m=>m.map(row=>[...row,...Array.from({length:width-row.length},pad)]));
+      }
       case 'UNIQUE': {
         if (!args.length) return new Err('#ARG!');
         const horizontal = n(1), single = n(2);
