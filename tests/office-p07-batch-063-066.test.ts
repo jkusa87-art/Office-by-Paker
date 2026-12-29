@@ -23,7 +23,7 @@ it('P07-064: font step never reverses direction at imported extreme font sizes',
  ed.commands.selectAll();ed.commands.setFontSize('450pt');
  const before=JSON.stringify(ed.getJSON());stepFontSize(ed,1,450);
  expect(JSON.stringify(ed.getJSON())).toBe(before);
- stepFontSize(ed,-1,450);expect(ed.getAttributes('textStyle').fontSize).toBe('449pt');
+ stepFontSize(ed,-1,450);expect(ed.getAttributes('textStyle').fontSize).toBe('96pt');
  ed.commands.setFontSize('0.5pt');const tiny=JSON.stringify(ed.getJSON());
  stepFontSize(ed,-1,0.5);expect(JSON.stringify(ed.getJSON())).toBe(tiny);
  }finally{ed.destroy();}

@@ -3282,6 +3282,65 @@ export class Evaluator {
           (start>last ? 0 : (payment-interest(start))*growth(last-start+1)/rate);
         return NUM(name==='CUMPRINC' ? paid : payment*(last-first+1)-paid);
       }
+      case 'RATE': {
+        if(args.length<3||args.length>6)return new Err('#ARG!');
+        const values=[n(0),n(1),n(2),n(3),n(4),n(5,0.1)];
+        const error=values.find(isErr);if(error)return error;
+        const [periods,payment,present,future,type,guess]=values as number[];
+        if(periods<=0||periods>1e8||(type!==0&&type!==1)||guess<=-1)return new Err('#LICZBA!');
+        const scale=Math.max(Math.abs(payment),Math.abs(present),Math.abs(future));
+        if(!scale)return new Err('#LICZBA!');
+        const p=payment/scale,v=present/scale,f=future/scale;
+        if(![p,v,f].some(x=>x<0)||![p,v,f].some(x=>x>0))return new Err('#LICZBA!');
+        if(periods===1&&((type===1&&v+p===0&&f===0)||(type===0&&v===0&&p+f===0)))return new Err('#LICZBA!');
+        // Work in log(1+rate) and scale by the larger discount factor.
+        // This keeps long annuities finite on either side of zero.
+        const evaluate=(x:number)=>{
+          const z=periods*x;
+          const ann=x===0?periods:x>0?
+            -Math.expm1(-z)/(type===1?-Math.expm1(-x):Math.expm1(x)):
+            Math.expm1(z)/Math.expm1(x)*Math.exp(type*x);
+          const a=v*(x>0?1:Math.exp(z)),b=p*ann,c=f*(x>0?Math.exp(-z):1);
+          const total=Math.abs(a)+Math.abs(b)+Math.abs(c);
+          return total>0?(a+b+c)/total:NaN;
+        };
+        const lo=-36,hi=700,initial=Math.max(lo,Math.min(hi,Math.log1p(guess)));
+        const ok=(y:number)=>Number.isFinite(y)&&Math.abs(y)<=1e-12;
+        let x=initial;
+        for(let i=0;i<40;i++){
+          const y=evaluate(x);if(ok(y))return NUM(Math.expm1(x));
+          const l=Math.max(lo,x-1e-5),h=Math.min(hi,x+1e-5);
+          const d=(evaluate(h)-evaluate(l))/(h-l);
+          if(!Number.isFinite(d)||!d)break;
+          const next=Math.max(lo,Math.min(hi,x-Math.max(-2,Math.min(2,y/d))));
+          if(next===x)break;x=next;
+        }
+        // Search around the initial guess, then bisect a finite sign change.
+        const points=new Set<number>([lo,hi,0,initial]);
+        for(let k=0;k<=60;k++){const d=0.00001*1.35**k;
+          points.add(Math.max(lo,initial-d));points.add(Math.min(hi,initial+d));}
+        const ordered=[...points].sort((a,b)=>a-b);
+        const candidates:{l:number;h:number;yl:number;distance:number}[]=[];
+        for(let i=0;i<ordered.length;i++){
+          const a=ordered[i],ya=evaluate(a);if(ok(ya))candidates.push({l:a,h:a,yl:ya,distance:Math.abs(a-initial)});
+          if(i===0)continue;
+          const b=ordered[i-1],yb=evaluate(b);
+          if(Number.isFinite(ya)&&Number.isFinite(yb)&&Math.sign(ya)!==Math.sign(yb))
+            candidates.push({l:b,h:a,yl:yb,distance:Math.abs((a+b)/2-initial)});
+        }
+        candidates.sort((a,b)=>a.distance-b.distance);
+        for(const candidate of candidates){
+          let {l,h,yl}=candidate;
+          if(l===h)return NUM(Math.expm1(l));
+          for(let i=0;i<100;i++){
+            const mid=l+(h-l)/2,y=evaluate(mid);
+            if(ok(y))return NUM(Math.expm1(mid));
+            if(!Number.isFinite(y)||mid===l||mid===h)break;
+            if(Math.sign(y)===Math.sign(yl)){l=mid;yl=y;}else h=mid;
+          }
+        }
+        return new Err('#LICZBA!');
+      }
       case 'PMT': case 'FV': case 'PV': {
         const r = n(0), np = n(1), a = n(2), b = n(3, 0), ty = n(4, 0); if (bad(r, np, a, b, ty)) return bad(r, np, a, b, ty)!;
         const R = r as number, N = np as number, A = a as number, B = b as number, T = ty as number;
