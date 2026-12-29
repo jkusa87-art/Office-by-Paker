@@ -67,6 +67,16 @@ function gammaProbability(a:number,x:number,upper:boolean):number|Err {
   }
   return new Err('#N/D!');
 }
+function scaledGammaProbability(a:number,x:number,scale:number,upper:boolean):number|Err {
+  const ratio=x/scale;
+  if(x>0&&ratio<1e-300){
+    // x/scale can underflow even though the lower gamma tail is representable
+    // for shapes below one. In this range the remaining series terms are negligible.
+    const logP=Math.min(0,a*(Math.log(x)-Math.log(scale))-distributionLogGamma(a+1));
+    return upper?-Math.expm1(logP):Math.exp(logP);
+  }
+  return gammaProbability(a,ratio,upper);
+}
 function gammaDensity(a:number,x:number,scale:number):number|Err {
   if(!gammaShapeOK(a)||x<0||scale<=0)return new Err('#LICZBA!');
   if(x===0)return a===1?finiteResult(1/scale):a>1?0:new Err('#LICZBA!');
@@ -1626,12 +1636,12 @@ export class Evaluator {
         if(isErr(x))return x;if(isErr(parameter))return parameter;if(isErr(scale))return scale;
         const a=gamma?parameter:Math.trunc(parameter)/2;
         if(x<0||!gammaShapeOK(a)||scale<=0||(!gamma&&a<0.5))return new Err('#LICZBA!');
-        if(upper)return gammaProbability(a,x/scale,true);
+        if(upper)return scaledGammaProbability(a,x,scale,true);
         const cumulative=arg(gamma?3:2);if(isErr(cumulative))return cumulative;
         if(typeof cumulative!=='boolean'&&typeof cumulative!=='number'&&
            !(typeof cumulative==='string'&&/^(true|false|prawda|fałsz)$/i.test(cumulative)))return new Err('#ARG!');
         if(!this.truthy(cumulative))return gammaDensity(a,x,scale);
-        return gammaProbability(a,x/scale,false);
+        return scaledGammaProbability(a,x,scale,false);
       }
       case 'CHISQ.TEST': case 'CHITEST': {
         if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!');

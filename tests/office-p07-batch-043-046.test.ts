@@ -18,6 +18,7 @@ it('P07-043 gamma distribution evaluates density and cumulative probability with
  await verify([['GAMMA.DIST(4,2,2,TRUE)',1-3*Math.exp(-2)],['GAMMADIST(4,2,2,FALSE)',Math.exp(-2)],
  ['GAMMA.DIST(1,1,2,TRUE)',-Math.expm1(-0.5)],['GAMMA.DIST(0,1,2,FALSE)',0.5],
  ['GAMMA.DIST(0,2,2,FALSE)',0],['GAMMA.DIST(-1,2,2,TRUE)','#LICZBA!'],
+ ['GAMMA.DIST(1E-200,0.5,1E200,TRUE)',2e-200/Math.sqrt(Math.PI)],
  ['GAMMA.DIST(2,0,1,TRUE)','#LICZBA!'],['GAMMA.DIST(2,1,0,TRUE)','#LICZBA!']]);
 });
 it('P07-044 chi-square density and cumulative/right-tail probabilities preserve small tails',async()=>{

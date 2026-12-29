@@ -448,7 +448,13 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       `<button type="button" data-a="up" title="Przesuń sekcję w górę" aria-label="Przesuń sekcję w górę"${first ? ' disabled' : ''}>▲</button><button type="button" data-a="down" title="Przesuń sekcję w dół" aria-label="Przesuń sekcję w dół"${last ? ' disabled' : ''}>▼</button><button type="button" data-a="del" title="Usuń sekcję (slajdy zostają)" aria-label="Usuń sekcję (slajdy zostają)">✕</button>`;
     h.addEventListener('click', (e) => {
       const a = (e.target as HTMLElement).closest('button')?.dataset.a;
-      if (a === 'fold') { if (!collapsed.delete(id)) collapsed.add(id); renderThumbs(); }
+      if (a === 'fold') {
+        const hadFocus=document.activeElement===h.querySelector('[data-a="fold"]');
+        if (!collapsed.delete(id)) collapsed.add(id);
+        renderThumbs();
+        if(hadFocus)Array.from(thumbs.querySelectorAll<HTMLElement>('.sec-head'))
+          .find(node=>node.dataset.sec===id)?.querySelector<HTMLButtonElement>('[data-a="fold"]')?.focus();
+      }
       else if (a === 'up' || a === 'down') act(() => { cur = moveSection(deck, id, a === 'up' ? -1 : 1); sel = null; });
       else if (a === 'del') act(() => removeSection(deck, id));
     });

@@ -54,9 +54,11 @@ it('P07-062 section disclosure exposes its expanded state and labels to assistiv
  const fold=()=>root.querySelector<HTMLButtonElement>('.sec-head [data-a="fold"]')!;
  expect(fold().getAttribute('aria-expanded')).toBe('true');
  for(const el of root.querySelectorAll('.sec-head button'))expect(el.getAttribute('aria-label')).toBeTruthy();
- fold().click();expect(fold().getAttribute('aria-expanded')).toBe('false');
+ fold().focus();fold().click();expect(fold().getAttribute('aria-expanded')).toBe('false');
+ expect(document.activeElement).toBe(fold());
  expect(root.querySelector('.thumb[data-i="0"]')).toBeNull();
  fold().click();expect(fold().getAttribute('aria-expanded')).toBe('true');
+ expect(document.activeElement).toBe(fold());
  expect(root.querySelector('.thumb[data-i="0"]')).toBeTruthy();
  }finally{window.dispatchEvent(new Event('paker:leave'));root.remove();localStorage.clear();vi.unstubAllGlobals();}
 });
