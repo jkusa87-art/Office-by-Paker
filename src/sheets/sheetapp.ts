@@ -831,15 +831,20 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   function buildFromSpec(sp: TableSpec) {
     const current = sheet();
     const empty = !Object.keys(current.cells).length && !current.merges.length &&
-      !current.images?.length && !current.charts?.length && !current.spark?.length;
+      !current.images?.length && !current.charts?.length && !current.spark?.length &&
+      !current.dv?.length && !current.cf?.length && !current.scales?.length && !current.foreign?.length &&
+      current.printAreas===undefined && !current.visibility && !current.freeze?.rows && !current.freeze?.cols &&
+      !Object.keys(current.colW).length && !Object.keys(current.rowH??{}).length &&
+      !Object.keys(current.hidden??{}).length && !Object.keys(current.hiddenCols??{}).length;
     change(() => {
       if (!empty) {
-        const base = sp.title.replace(/[\\/?*[\]:]/g, ' ').trim().slice(0,31).replace(/^'+|'+$/g,'') || 'Tabela';
+        const cutName=(name:string,limit:number)=>name.slice(0,limit).replace(/[\uD800-\uDBFF]$/,'').replace(/^'+|'+$/g,'');
+        const base = cutName(sp.title.replace(/[\\/?*[\]:]/g, ' ').trim(),31) || 'Tabela';
         const names = new Set(wb.sheets.map(s => s.name.toLowerCase()));
         let nm = base, k = 2;
         while (names.has(nm.toLowerCase())) {
           const suffix = ' ' + k++;
-          nm = base.slice(0,31 - suffix.length) + suffix;
+          nm = cutName(base,31 - suffix.length) + suffix;
         }
         wb.sheets.push(newSheet(nm)); si = wb.sheets.length - 1;
       }
@@ -1015,7 +1020,18 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if (td) { const r = Number(td.dataset.r), c = Number(td.dataset.c); if (r !== sel.fr || c !== sel.fc) { sel.fr = r; sel.fc = c; render(); } }
   });
   let painter: Style | null | undefined; let painterSticky = false;
-  $('tblwiz').addEventListener('click', () => openTableWizard(root, buildFromSpec));
+  $('tblwiz').addEventListener('click', () => {
+    commitEdit();
+    const owner=sheet(),book=wb,before=state();
+    if(owner.protect){toast(root,'Arkusz jest chroniony.');return;}
+    openTableWizard(root,spec=>{
+      if(leftWorkbook||!root.isConnected||wb!==book||sheet()!==owner||owner.protect||state()!==before||editing){
+        if(!leftWorkbook&&root.isConnected)toast(root,'Skoroszyt został zmieniony. Nie wstawiono tabeli.');
+        return;
+      }
+      buildFromSpec(spec);
+    });
+  });
   const painterBtn = $('painter');
   const painterOff = () => { painter = undefined; painterSticky = false; painterBtn.classList.remove('on'); };
   painterBtn.addEventListener('click', () => { if (painter !== undefined) { painterOff(); return; } painter = { ...(getCell(sheet(), sel.ar, sel.ac)?.s ?? {}) }; painterBtn.classList.add('on'); toast(root, 'Zaznacz komórki, które mają dostać to formatowanie.'); wrap.focus(); });
