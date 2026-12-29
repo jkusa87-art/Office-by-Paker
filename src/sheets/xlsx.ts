@@ -36,8 +36,8 @@ const S_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 
 const BUILTIN_FMT: Record<number, string> = {
-  1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00', 9: '0%', 10: '0.00%',
-  14: 'dd.mm.yyyy', 15: 'dd.mm.yyyy', 16: 'dd.mm.yyyy', 17: 'dd.mm.yyyy', 20: 'hh:mm', 21: 'hh:mm:ss', 22: 'dd.mm.yyyy hh:mm',
+  1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00', 9: '0%', 10: '0.00%', 11: '0.00E+00',
+  14: 'dd.mm.yyyy', 15: 'dd.mm.yyyy', 16: 'dd.mm.yyyy', 17: 'dd.mm.yyyy', 18: 'h:mm AM/PM', 19: 'h:mm:ss AM/PM', 20: 'hh:mm', 21: 'hh:mm:ss', 22: 'dd.mm.yyyy hh:mm',
   45: 'mm:ss', 46: '[h]:mm:ss',
 };
 
@@ -204,7 +204,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   // wykresy nowego typu (cx) odwołują się do ukrytych nazw _xlchart.* ze skoroszytu
   const chartNames = names.map((d) => ({ name: d.getAttribute('name') ?? '', ref: d.textContent ?? '' })).filter((d) => d.name.startsWith('_xlchart.'));
   if (chartNames.length) wb.chartNames = chartNames;
-  const userNames = names.filter((d) => !['1','true'].includes(d.getAttribute('hidden') ?? '') && !d.hasAttribute('localSheetId')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: (d.textContent ?? '').trim() })).filter((d) => d.name && !d.name.startsWith('_') && (d.ref==='#REF!' || /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_ .]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(d.ref)));
+  const userNames = names.filter((d) => !['1','true'].includes(d.getAttribute('hidden') ?? '') && !d.hasAttribute('localSheetId')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: (d.textContent ?? '').trim() })).filter((d) => d.name && !/^_xlnm\./i.test(d.name) && !/^_xlchart\./i.test(d.name) && (d.ref==='#REF!' || /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_ .]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(d.ref)));
   const areas = new Map<number,string>();
   for (const d of names) {
     if (d.getAttribute('name')?.toLowerCase() !== '_xlnm.print_area' || !d.hasAttribute('localSheetId')) continue;

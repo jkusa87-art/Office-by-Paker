@@ -91,7 +91,7 @@ export function documentSaves() {
     return async (name:string, data:BlobPart, mime:string) => {
       if (session !== current) return false;
       if ((window as Window & {paker?:unknown}).paker && typeof globalThis.crypto?.randomUUID === 'function') id ??= crypto.randomUUID();
-      const ok = await deliverFile(name, data, mime, id, reuse);
+      const ok = await deliverFile(name, data, mime, id, reuse, () => session === current);
       return ok && session === current;
     };
   }};
@@ -101,12 +101,16 @@ export async function download(name: string, data: BlobPart, mime: string): Prom
   return deliverFile(name, data, mime);
 }
 
-async function deliverFile(name:string, data:BlobPart, mime:string, session?:string, reuse = false): Promise<boolean> {
+async function deliverFile(name:string, data:BlobPart, mime:string, session?:string, reuse = false, active: () => boolean = () => true): Promise<boolean> {
+  if (!active()) return false;
   const blob = new Blob([data], { type: mime });
   const bridge = (window as Window & {paker?: {saveDocument?(name:string, bytes:Uint8Array, session?:string, reuse?:boolean):Promise<boolean>}}).paker;
-  if (bridge?.saveDocument && /\.(docx|odt|xlsx|ods|pptx|odp|txt|html|csv|tsv)$/i.test(name))
-    return bridge.saveDocument(name, new Uint8Array(await blob.arrayBuffer()), session, reuse);
-  if (isNative()) return nativeSave(name, blob);
+  if (bridge?.saveDocument && /\.(docx|odt|xlsx|ods|pptx|odp|txt|html|csv|tsv)$/i.test(name)) {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    if (!active()) return false;
+    return bridge.saveDocument(name, bytes, session, reuse);
+  }
+  if (isNative()) return nativeSave(name, blob, active);
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = name;
@@ -115,15 +119,18 @@ async function deliverFile(name:string, data:BlobPart, mime:string, session?:str
   return true;
 }
 
-async function nativeSave(name: string, blob: Blob): Promise<boolean> {
+async function nativeSave(name: string, blob: Blob, active: () => boolean): Promise<boolean> {
   const { Filesystem, Directory } = await import('@capacitor/filesystem');
   const b64 = (await readAsDataUrl(blob)).split(',')[1] ?? '';
+  if (!active()) return false;
   const share = () => void shareNative(name, blob);
   try {
     await Filesystem.writeFile({ path: `Office by Paker/${name}`, data: b64, directory: Directory.Documents, recursive: true });
+    if (!active()) return false;
     savedBar(`Zapisano w telefonie: Documents/Office by Paker/${name}`, share);
     return true;
   } catch {
+    if (!active()) return false;
     savedBar('Nie udało się zapisać w folderze Documents. Zapisz przez „Udostępnij”.', share);
     share();
     return false;

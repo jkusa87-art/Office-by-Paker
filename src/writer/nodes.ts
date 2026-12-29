@@ -110,7 +110,19 @@ export const PageBreak = Node.create({
 
 /** Dzieli akapit w miejscu kursora i wstawia między części podział strony. */
 export function insertPageBreak(editor: Editor): boolean {
+  if (!editor.isEditable || editor.isDestroyed) return false;
   if (editor.isActive('table')) return true; // w komórce tabeli podział strony nie ma sensu
+  if (editor.state.selection.$from.depth > 1) {
+    // Lists and blockquotes use a break after their outer block. Do not
+    // split the current list/quote paragraph before inserting that break.
+    return editor.chain().focus().deleteSelection().command(({tr,state})=>{
+      const { $from } = tr.selection;
+      const pos = $from.depth ? $from.after(1) : $from.pos;
+      tr.insert(pos,[state.schema.nodes.pageBreak!.create(),state.schema.nodes.paragraph!.create()]);
+      tr.setSelection(TextSelection.create(tr.doc,pos+2));
+      return true;
+    }).scrollIntoView().run();
+  }
   return editor.chain().focus().deleteSelection().splitBlock().command(({ tr, state }) => {
     const { pageBreak, paragraph } = state.schema.nodes;
     const { $from } = tr.selection;
@@ -145,6 +157,8 @@ export const Columns = Node.create({
 
 /** Ustawia kolumny dla zaznaczonych bloków (1 = zdejmuje sekcję kolumnową). */
 export function setColumns(editor: Editor, count: number, gap = 1.25) {
+  if (!editor.isEditable || editor.isDestroyed || !Number.isInteger(count) || count<1 || count>3 ||
+      (count>1 && (!Number.isFinite(gap) || gap<0 || gap>15))) return;
   const { state } = editor; const { $from, $to } = state.selection;
   for (let d = $from.depth; d > 0; d--) {
     const n = $from.node(d);
@@ -155,7 +169,13 @@ export function setColumns(editor: Editor, count: number, gap = 1.25) {
     editor.view.dispatch(tr); return;
   }
   if (count <= 1) return;
-  const from = $from.before(1), to = $to.after(1);
+  // Ctrl+A and top-level NodeSelection have depth 0. Their positions
+  // already delimit the selected blocks, so calling before(1)/after(1)
+  // would throw instead of formatting the selection.
+  const from = $from.depth ? $from.before(1) : $from.pos;
+  const endBeforeNext = $to.depth===1 && $to.parent.isTextblock && $to.parentOffset===0 && $to.before(1)>from;
+  const to = $to.depth ? endBeforeNext ? $to.before(1) : $to.after(1) : $to.pos;
+  if (to<=from) return;
   const slice = state.doc.slice(from, to);
   if (slice.content.firstChild?.type.name === 'pageBreak') return;
   editor.view.dispatch(state.tr.replaceWith(from, to, state.schema.nodes.columns!.create({ count, gap }, slice.content)));
@@ -180,7 +200,24 @@ export const CellFormat = Extension.create({
         },
         bd: {
           default: null,
-          parseHTML: (el: HTMLElement) => el.getAttribute('data-bd') || null,
+          parseHTML: (el: HTMLElement) => {
+            const explicit = el.getAttribute('data-bd');
+            if (explicit) return explicit;
+            // Pasted HTML commonly expresses a borderless cell as CSS.
+            // Import only uniform absence; a partially bordered cell
+            // cannot be represented faithfully by the current model.
+            const css = el.style;
+            const absent = (style:string,width:string) =>
+              /^(?:none|hidden)(?:\s+(?:none|hidden)){0,3}$/i.test(style.trim()) ||
+              /^0(?:px|pt|cm|mm|in|pc|em|rem)?(?:\s+0(?:px|pt|cm|mm|in|pc|em|rem)?){0,3}$/i.test(width.trim());
+            const noBorder = [
+              [css.borderTopStyle,css.borderTopWidth],
+              [css.borderRightStyle,css.borderRightWidth],
+              [css.borderBottomStyle,css.borderBottomWidth],
+              [css.borderLeftStyle,css.borderLeftWidth],
+            ].every(([style,width])=>absent(style||css.borderStyle||(css.border==='none'?'none':''),width||css.borderWidth));
+            return noBorder ? 'none' : null;
+          },
           renderHTML: (a: Record<string, any>) => (a.bd === 'none' ? { 'data-bd': 'none', style: 'border-color:transparent' } : {}),
         },
       },
@@ -230,3 +267,4 @@ export const ListStyle = Extension.create({
     };
   },
 });
+

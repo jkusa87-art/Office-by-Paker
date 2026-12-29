@@ -21,7 +21,13 @@ it('imports actual absolute ODT font sizes in mm, cm, in and pc units',async()=>
     '<text:p>'+sizes.map(([name])=>`<text:span text:style-name="${name}">${name}</text:span>`).join('')+'</text:p>');
   const actual=Array.from(doc.querySelectorAll<HTMLSpanElement>('span[style]')).map(span=>span.style.fontSize);
   expect(actual).toHaveLength(sizes.length);
-  for(const [i,pt] of [5*72/25.4,72/2.54,36,12,13].entries()) expect(parseFloat(actual[i])).toBeCloseTo(pt,5);
+  // Compare the actual CSSOM serialization with an independently calculated value.
+  // Browsers round length strings (e.g. 14.173228...pt to 14.1732pt).
+  const normalized=document.createElement('span');
+  for(const [i,pt] of [5*72/25.4,72/2.54,36,12,13].entries()) {
+    normalized.style.fontSize=`${pt}pt`;
+    expect(actual[i]).toBe(normalized.style.fontSize);
+  }
   expect(actual[5]).toBe('16px');
 });
 it('preserves ODT hyperlink character styles and nested span overrides',async()=>{

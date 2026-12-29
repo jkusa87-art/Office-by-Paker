@@ -41,6 +41,15 @@ const FONTS = ['Arial', 'Calibri', 'Georgia', 'Times New Roman', 'Verdana', 'Cou
 const SIZES = [12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 60, 72];
 const DEF_FONT = 'Arial';
 
+// CSS serializes a custom family as a quoted value. Keep imported families,
+// including names with commas and escaped quotes, instead of restricting
+// edited runs to the six suggested toolbar fonts.
+const cssFamily = (name:string) => JSON.stringify(name.replace(/[\u0000-\u001f\u007f]/g,' '));
+function firstFontFamily(value:string): string {
+  const match = /^\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^,]+))/.exec(value);
+  return (match?.[1] ?? match?.[2] ?? match?.[3] ?? '').replace(/\\(["'\\])/g,'$1').trim();
+}
+
 const clone = <T>(o: T): T => JSON.parse(JSON.stringify(o));
 const toHex = (c: string) => {
   const m = c.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
@@ -60,6 +69,13 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
     const d = document.createElement('div');
     d.className = 'sel-el ' + el.type + (under.includes(el) ? ' mst' : '');
     d.dataset.id = el.id;
+    if (el.alt?.trim() && el.type!=='image' && el.type!=='chart' && el.type!=='table') {
+      // Text boxes and labelled shapes retain their readable text; purely
+      // graphic shapes expose their description as an image's accessible name.
+      const hasText=(el.paras??[]).some(p=>p.runs.some(run=>run.t.trim()));
+      d.setAttribute('role',hasText || el.id===skip ? 'group' : 'img');
+      d.setAttribute('aria-label',el.alt.trim());
+    }
     Object.assign(d.style, { left: el.x + 'px', top: el.y + 'px', width: el.w + 'px', height: el.h + 'px' });
     if (isLine(el.type) || el.type === 'triangle' || el.type === 'diamond' || el.type === 'rightArrow') {
       const W = el.w, H = el.h, ns = 'http://www.w3.org/2000/svg';
@@ -245,7 +261,7 @@ export function parasToHtml(paras: Para[]): string {
     const inner = p.runs.map((r) => {
       const st = [
         r.b ? 'font-weight:700' : '', r.i ? 'font-style:italic' : '', r.u ? 'text-decoration:underline' : '',
-        r.color ? `color:${r.color}` : '', `font-size:${r.size ?? 18}px`, r.font ? `font-family:'${r.font}'` : '',
+        r.color ? `color:${r.color}` : '', `font-size:${r.size ?? 18}px`, r.font ? `font-family:${cssFamily(r.font)}` : '',
       ].filter(Boolean).join(';');
       return `<span style="${esc(st)}">${esc(r.t) || '&#8203;'}</span>`;
     }).join('');
@@ -278,8 +294,8 @@ export function htmlToParas(root: HTMLElement): Para[] {
         if (cs.color) r.color = toHex(cs.color);
         const fs = parseFloat(cs.fontSize);
         if (fs) r.size = Math.round(fs * 10) / 10;
-        const ff = (cs.fontFamily || '').split(',')[0].replace(/["']/g, '').trim();
-        if (ff && ff !== DEF_FONT && FONTS.includes(ff)) r.font = ff;
+        const ff = firstFontFamily(cs.fontFamily || '');
+        if (ff && ff.toLowerCase() !== DEF_FONT.toLowerCase()) r.font = ff;
         const last = runs[runs.length - 1];
         if (last && JSON.stringify({ ...last, t: '' }) === JSON.stringify({ ...r, t: '' })) last.t += t; else runs.push(r);
     };
@@ -638,13 +654,13 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const r = e?.paras?.[0]?.runs[0];
     const size = $<HTMLSelectElement>('size');
     size.querySelector('[data-imported-size]')?.remove();
-    if (e?.type==='table') {
-      const fs=String(e.fs ?? 18);
-      if (!Array.from(size.options).some(option=>option.value===fs)) {
+    const currentSize = e?.type==='table' ? String(e.fs ?? 18) : r ? String(r.size ?? 18) : '';
+    if (currentSize) {
+      if (!Array.from(size.options).some(option=>option.value===currentSize)) {
         const option=document.createElement('option');
-        option.value=fs;option.textContent=fs;option.dataset.importedSize='1';size.append(option);
+        option.value=currentSize;option.textContent=currentSize;option.dataset.importedSize='1';size.append(option);
       }
-      size.value=fs;
+      size.value=currentSize;
     }
     const on = (id: string, v: boolean) => $(id).classList.toggle('active', v);
     const runs=selEls().flatMap(item=>(item.paras??[]).flatMap(p=>p.runs));
@@ -655,7 +671,17 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     }
     on('al-left', !e?.paras?.[0]?.align || e.paras[0].align === 'left'); on('al-center', e?.paras?.[0]?.align === 'center'); on('al-right', e?.paras?.[0]?.align === 'right');
     on('bullet', !!e?.paras?.[0]?.bullet);
-    if (r && e?.type!=='table') { $<HTMLSelectElement>('size').value = String(r.size ?? 18); $<HTMLSelectElement>('font').value = r.font ?? DEF_FONT; if (r.color) $<HTMLInputElement>('color').value = r.color; }
+    const font = $<HTMLSelectElement>('font');
+    font.querySelector('[data-imported-font]')?.remove();
+    if (r && e?.type!=='table') {
+      const family = r.font ?? DEF_FONT;
+      if (!Array.from(font.options).some(option=>option.value===family)) {
+        const option=document.createElement('option');
+        option.value=family;option.textContent=family;option.dataset.importedFont='1';font.append(option);
+      }
+      font.value=family;
+      if (r.color) $<HTMLInputElement>('color').value = r.color;
+    }
     $<HTMLInputElement>('bg').value = slideBg(deck, slide());
     if (e?.fill) $<HTMLInputElement>('fill').value = e.fill;
   }
@@ -721,7 +747,17 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (!Number.isFinite(v) || v<=0) return;
     const table=selEl();
     if (editing && table?.type==='table') { act(()=>{table.fs=v;});return; }
-    if (editing) { const d = stage.querySelector<HTMLElement>('.editing')!; d.querySelectorAll<HTMLElement>('span').forEach((s) => { s.style.fontSize = v + 'px'; }); return; }
+    if (editing) {
+      const d = stage.querySelector<HTMLElement>('.txt.editing');
+      if (d) {
+        // Contenteditable can contain plain text or formatting elements (not
+        // just spans), particularly after paste or typing in a new paragraph.
+        d.style.fontSize = v + 'px';
+        d.querySelectorAll<HTMLElement>('*').forEach(el => { el.style.fontSize = v + 'px'; });
+        drafts.schedule();
+      }
+      return;
+    }
     const selected=selEls();
     if(selected.length)act(()=>{for(const e of selected){if(e.type==='table')e.fs=v;else for(const p of e.paras??[])for(const r of p.runs)r.size=v;}});
   });
@@ -1478,7 +1514,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       ['Animacja: brak', () => act(() => { for (const x of selEls()) delete x.anim; })], ['Animacja: pojawienie się', () => act(() => { for (const x of selEls()) x.anim = 'appear'; })],
       ['Animacja: zanik', () => act(() => { for (const x of selEls()) x.anim = 'fade'; })], ['Animacja: wycieranie', () => act(() => { for (const x of selEls()) x.anim = 'wipe'; })], '-',
     );
-    if (e.type === 'image' || e.type === 'chart' || e.type === 'table') items.push(['Tekst alternatywny…', async () => { const owner=slide(), old=e.alt; if (!owner.els.includes(e)) return; const r = await dialog(root, 'Tekst alternatywny', [{ label: 'Opis dla czytników ekranu', value: old ?? '' }]); if (r && !disposed && root.isConnected && slide()===owner && owner.els.includes(e) && e.alt===old) act(() => { e.alt = r[0].trim() || undefined; }); }]);
+    items.push(['Tekst alternatywny…', async () => { const owner=slide(), old=e.alt; if (!owner.els.includes(e)) return; const r = await dialog(root, 'Tekst alternatywny', [{ label: 'Opis dla czytników ekranu', value: old ?? '' }]); if (r && !disposed && root.isConnected && slide()===owner && owner.els.includes(e) && e.alt===old) act(() => { e.alt = r[0].trim() || undefined; }); }]);
     if (e.type === 'table') items.push(['Dodaj wiersz', () => $('tb-rowp').click()], ['Usuń wiersz', () => $('tb-rowm').click()], ['Dodaj kolumnę', () => $('tb-colp').click()], ['Usuń kolumnę', () => $('tb-colm').click()], ['Rozłóż równomiernie kolumny', () => $('tb-even-cols').click()], ['Rozłóż równomiernie wiersze', () => $('tb-even-rows').click()], [e.hdr ? 'Wyłącz nagłówek tabeli' : 'Włącz nagłówek tabeli', () => $('tb-header').click()], '-');
     items.push(['Usuń', delEl]);
     scopedSlideMenu(ev.clientX, ev.clientY, items,true);
@@ -1705,6 +1741,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },
   });
 }
+
 
 
 
