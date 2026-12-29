@@ -34,22 +34,25 @@ export function parseEq(src: string): Eq {
   };
   const unwrap = (e: Eq): Eq => (e.k === 'grp' ? { k: 'seq', c: e.c } : e);
   const frac = (): Eq => {
-    let l = script();
-    while (peek() === '/') { i++; skipWs(); const r = script(); l = { k: 'f', n: unwrap(l), d: unwrap(r) }; }
+    let l = script(); skipWs();
+    while (peek() === '/') { i++; skipWs(); const r = script(); l = { k: 'f', n: unwrap(l), d: unwrap(r) }; skipWs(); }
     return l;
   };
   const script = (): Eq => {
-    let b = atom();
+    let b = atom(); skipWs();
     while (peek() === '^' || peek() === '_') {
       const op = src[i++]; skipWs();
       const a = unwrap(atom());
       b = op === '^' ? { k: 'sup', b, e: a } : { k: 'sub', b, e: a };
+      skipWs();
     }
     return b;
   };
   const atom = (): Eq => {
     if (i >= src.length) return { k: 't', s: '' };
-    const ch = src[i];
+    // JavaScript positions are UTF-16 offsets; a mathematical symbol can
+    // occupy two code units. Keep the whole code point as a single atom.
+    const ch = String.fromCodePoint(src.codePointAt(i)!);
     if (ch === '(') {
       i++; const c = seq(true);
       if (peek() !== ')') return { k: 'seq', c: [{ k: 't', s: '(' }, ...c] };
@@ -70,7 +73,7 @@ export function parseEq(src: string): Eq {
       i -= w.length - 1; return { k: 't', s: w[0] };
     }
     if (/[0-9.,]/.test(ch)) { let w = ''; while (i < src.length && /[0-9.,]/.test(src[i])) w += src[i++]; return { k: 't', s: w }; }
-    i++; return { k: 't', s: ch };
+    i+=ch.length; return { k: 't', s: ch };
   };
   return { k: 'seq', c: seq() };
 }
@@ -109,7 +112,7 @@ export function eqPlain(src: string): string {
 export function ommlToLinear(el: Element): string {
   const kid = (n: Element, name: string) => Array.from(n.children).find((c) => c.localName === name);
   const lin = (n: Element | undefined): string => (n ? Array.from(n.children).map(one).join('') : '');
-  const g = (s: string) => (/^(.|\d[\d.,]*)$/.test(s) || s === '' ? s : `(${s})`);
+  const g = (s: string) => (/^(.|\d[\d.,]*)$/u.test(s) || s === '' ? s : `(${s})`);
   const one = (n: Element): string => {
     switch (n.localName) {
       case 't': return n.textContent ?? '';
