@@ -115,7 +115,18 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   };
   const listLsMap = new Map<string, string>();
 
-  const collect = (root: Document) => {
+  const fontFaces = (doc: Document): Map<string,string> => {
+    const faces = new Map<string,string>();
+    for (const face of Array.from(doc.getElementsByTagNameNS(NS_STYLE,'font-face'))) {
+      const name = face.getAttributeNS(NS_STYLE,'name');
+      const family = face.getAttributeNS(NS_SVG,'font-family');
+      if (name && family?.trim()) faces.set(name,family);
+    }
+    return faces;
+  };
+  const shared = stylesStr ? parse(stylesStr) : undefined;
+  const sharedFaces = shared ? fontFaces(shared) : new Map<string,string>();
+  const collect = (root: Document, faces: Map<string,string>) => {
     for (const st of Array.from(root.getElementsByTagNameNS(NS_STYLE, 'style'))) {
       const name = st.getAttributeNS(NS_STYLE, 'name');
       if (!name) continue;
@@ -150,7 +161,9 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         else if (bg && /^#[0-9a-f]{6}$/i.test(bg)) run.bg = bg.toLowerCase();
         const fs = a('font-size');
         if (fs && /^[\d.]+(pt|px)$/.test(fs)) run.size = fs;
-        const ff = a('font-family') ?? a('font-name', NS_STYLE);
+        // ODF style:font-name is an identifier, not necessarily an installed font.
+        const fontName = a('font-name', NS_STYLE);
+        const ff = a('font-family') ?? (fontName ? faces.get(fontName) ?? fontName : null);
         if (ff) run.font = ff.replace(/['"]/g, '').split(',')[0].trim();
       }
       const pp = kids(st).find((c) => is(c, NS_STYLE, 'paragraph-properties'));
@@ -189,9 +202,9 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       }
     }
   };
-  const shared = stylesStr ? parse(stylesStr) : undefined;
-  if (shared) collect(shared);
-  collect(content);
+  if (shared) collect(shared,sharedFaces);
+  // Automatic styles may refer to shared faces or a separate local declaration.
+  collect(content,new Map([...sharedFaces,...fontFaces(content)]));
 
   function hasBreak(name: string | null, side: 'breakBefore' | 'breakAfter') {
     const seen = new Set<string>();
@@ -696,3 +709,4 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   }
   return { html: out, page };
 }
+

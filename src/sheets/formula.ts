@@ -216,6 +216,15 @@ function normalQuantile(p:number):number {
 export class Lambda { constructor(public params: string[], public body: Node) {} }
 export const isErr = (v: unknown): v is Err => v instanceof Err;
 const finiteResult = (v: number): number | Err => Number.isFinite(v) ? v : new Err('#LICZBA!');
+// Apply percentage scaling to the decimal exponent before converting to
+// double. Otherwise a finite result may overflow/underflow in an intermediate
+// conversion (e.g. 1e310% or 1e308 followed by many percent marks).
+function decimalPercent(text:string, percents:number):number {
+  if(!percents)return Number(text);
+  const [mantissa,exponent='0']=text.split(/[eE]/);
+  const power=Number(exponent)-2*percents;
+  return Number.isFinite(power)&&Math.abs(power)<1e21?Number(mantissa+'e'+power):Number(text);
+}
 
 type ComplexValue={re:number;im:number;suffix:'i'|'j'};
 function parseComplex(v:Val):ComplexValue|Err {
@@ -2563,9 +2572,7 @@ export class Evaluator {
         const left=parts[0].split(group).join('');
         const numeric=left+(parts.length===2?'.'+parts[1]:'');
         if(!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(numeric))return new Err('#ARG!');
-        const number=Number(numeric);
-        if(!Number.isFinite(number))return new Err('#LICZBA!');
-        return number*100**(-percents);
+        return finiteResult(decimalPercent(numeric,percents));
       }
       case 'VALUE': {
         if (args.length !== 1) return new Err('#ARG!');
@@ -2573,9 +2580,7 @@ export class Evaluator {
         const raw = this.str(v).replace(/\s/g, '').replace(',', '.');
         const percent = raw.endsWith('%'), numeric = percent ? raw.slice(0,-1) : raw;
         if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(numeric)) return new Err('#ARG!');
-        const value = Number(numeric);
-        if (!Number.isFinite(value)) return new Err('#LICZBA!');
-        return percent ? value / 100 : value;
+        return finiteResult(decimalPercent(numeric,percent?1:0));
       }
       case 'VALUETOTEXT': {
         if(args.length<1||args.length>2)return new Err('#ARG!');

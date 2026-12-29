@@ -265,11 +265,11 @@ export function htmlToParas(root: HTMLElement): Para[] {
   }
   for (const b of blocks) {
     const runs: Run[] = [];
-    const walk = (n: Node) => {
-      if (n.nodeType === 3) {
-        const t = (n.textContent ?? '').replace(/​/g, '');
+    // Browsers use <br> both for a manual line break and as the sole
+    // placeholder in an empty contenteditable paragraph. Keep real breaks.
+    const emptyBreak = !(b.textContent ?? '').replace(/\u200b/g, '') && b.querySelectorAll('br').length === 1;
+    const append = (t: string, el: Element) => {
         if (!t) return;
-        const el = n.parentElement!;
         const cs = getComputedStyle(el);
         const r: Run = { t };
         if (parseInt(cs.fontWeight, 10) >= 600 || cs.fontWeight === 'bold') r.b = true;
@@ -282,8 +282,11 @@ export function htmlToParas(root: HTMLElement): Para[] {
         if (ff && ff !== DEF_FONT && FONTS.includes(ff)) r.font = ff;
         const last = runs[runs.length - 1];
         if (last && JSON.stringify({ ...last, t: '' }) === JSON.stringify({ ...r, t: '' })) last.t += t; else runs.push(r);
-      } else if (n.nodeName === 'BR') {
-        /* pusta linia – ignorujemy, akapit i tak jest osobno */
+    };
+    const walk = (n: Node) => {
+      if (n.nodeType === 3) append((n.textContent ?? '').replace(/\u200b/g, ''), n.parentElement!);
+      else if (n.nodeName === 'BR') {
+        if (!emptyBreak) append('\n', n.parentElement!);
       } else n.childNodes.forEach(walk);
     };
     b.childNodes.forEach(walk);
@@ -1702,5 +1705,6 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },
   });
 }
+
 
 
