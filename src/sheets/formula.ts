@@ -235,7 +235,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
+export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -1553,6 +1553,31 @@ export class Evaluator {
         if (!Number.isSafeInteger(rows) || !Number.isSafeInteger(cols) ||
           rows > 1048576 || cols > 16384 || rows * cols > 2097152) return new Err('#LICZBA!');
         return Array.from({ length: rows }, (_, i) => Array.from({ length: cols }, (_, j) => finiteResult(st + (i * cols + j) * sp)));
+      }
+      case 'MUNIT': {
+        if(args.length!==1)return new Err('#ARG!');
+        const dim=n(0);if(isErr(dim))return dim;
+        const size=Math.trunc(dim);
+        if(size<1)return new Err('#ARG!');
+        if(!Number.isSafeInteger(size)||size*size>2097152)return new Err('#LICZBA!');
+        return Array.from({length:size},(_,r)=>Array.from({length:size},(_,c)=>Number(r===c)));
+      }
+      case 'MMULT': {
+        if(args.length!==2)return new Err('#ARG!');
+        const a=rng(0),b=rng(1);
+        const h=a.length,k=a[0]?.length??0,w=b[0]?.length??0;
+        if(!h||!k||!w||k!==b.length||a.some(row=>row.length!==k)||b.some(row=>row.length!==w))return new Err('#ARG!');
+        if(h*w>2097152||h*k*w>10000000)return new Err('#LICZBA!');
+        for(const matrix of [a,b])for(const row of matrix)for(const v of row){
+          if(isErr(v))return v;
+          if(typeof v!=='number'||!Number.isFinite(v))return new Err('#ARG!');
+        }
+        const aa=a as number[][],bb=b as number[][];
+        return Array.from({length:h},(_,r)=>Array.from({length:w},(_,c)=>{
+          let sum=0;
+          for(let i=0;i<k;i++){sum+=aa[r][i]*bb[i][c];if(!Number.isFinite(sum))return new Err('#LICZBA!');}
+          return sum;
+        }));
       }
       case 'TRANSPOSE': return args.length ? transpose(rng(0)) : new Err('#ARG!');
       case 'TOCOL': case 'TOROW': {

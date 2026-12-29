@@ -475,9 +475,13 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     } catch (err) { if (request !== mergeRequest || editor.isDestroyed) return; toast(root, `Nie udało się wczytać danych: ${(err as Error).message}`); }
   });
   $('mm-field').addEventListener('click', () => {
-    const put = (name: string) => editor.chain().focus().insertContent({ type: 'mergeField', attrs: { name } }).run();
+    const current=pasteTarget(), source=merge;
+    const put = (name: string) => {
+      if(!name||!current()||!editor.isEditable||merge!==source)return false;
+      return editor.chain().focus().insertContent({ type: 'mergeField', attrs: { name } }).run();
+    };
     if (!merge.fields.length) { void dialog(root, 'Pole korespondencji', [{ label: 'Nazwa pola (nagłówek kolumny)', value: '' }]).then((r) => { const n = r?.[0]?.trim(); if (n) put(n); }); return; }
-    sheet(root, 'Wstaw pole', `<div class="tpls">${merge.fields.map((f, i) => `<button type="button" data-v="${i}"><b>«${esc(f)}»</b><span>${esc((merge.rows[0]?.[f] ?? '').slice(0, 60))}</span></button>`).join('')}</div>`, (i) => { put(merge.fields[Number(i)]!); showPreview(); });
+    sheet(root, 'Wstaw pole', `<div class="tpls">${merge.fields.map((f, i) => `<button type="button" data-v="${i}"><b>«${esc(f)}»</b><span>${esc((merge.rows[0]?.[f] ?? '').slice(0, 60))}</span></button>`).join('')}</div>`, (i) => { if(put(source.fields[Number(i)]!))showPreview(); });
   });
   $('mm-prev').addEventListener('change', showPreview);
   $('mm-first').addEventListener('click', () => { mergeRow--; showPreview(); });
@@ -518,8 +522,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     toast(root, 'Wstawiono bibliografię. Pozycje możesz uzupełniać i sortować ręcznie.');
   });
   on('en', () => {
+    const current=pasteTarget();
     void dialog(root, 'Przypis końcowy', [{ label: 'Treść przypisu', value: '' }]).then((r) => {
-      const t = r?.[0]?.trim(); if (!t) return;
+      const t = r?.[0]?.trim(); if (!t || !current() || !editor.isEditable) return;
       editor.chain().focus().insertContent({ type: 'footnote', attrs: { text: t, kind: 'end' } }).run();
     });
   });
@@ -548,8 +553,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     if (node?.type.name === 'equation') editEq(pos, String(node.attrs.src));
   });
   on('fn', () => {
+    const current=pasteTarget();
     void dialog(root, 'Przypis dolny', [{ label: 'Treść przypisu', value: '' }]).then((r) => {
-      const t = r?.[0]?.trim(); if (!t) return;
+      const t = r?.[0]?.trim(); if (!t || !current() || !editor.isEditable) return;
       editor.chain().focus().insertContent({ type: 'footnote', attrs: { text: t } }).run();
     });
   });
@@ -599,8 +605,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     editor.chain().focus().setTextSelection({ from: o.from, to: o.to }).scrollIntoView().run();
   });
   function editComment(o: { id: string; from: number; to: number; text: string; author: string; date: string }) {
+    const doc=editor.state.doc;
     void dialog(root, 'Komentarz (puste = usuń)', [{ label: 'Treść', value: o.text }]).then((r) => {
-      if (r == null) return; const t = r[0].trim();
+      if (r == null || editor.isDestroyed || !root.isConnected || !editor.isEditable || editor.state.doc!==doc) return; const t = r[0].trim();
       if (!t) { removeComment(o.id); return; }
       const tr = editor.state.tr; const mt = editor.schema.marks.comment;
       for (const x of cmtMarks().filter((m) => m.id === o.id)) { tr.removeMark(x.from, x.to, mt); tr.addMark(x.from, x.to, mt.create({ id: o.id, text: t, author: o.author, date: o.date })); }

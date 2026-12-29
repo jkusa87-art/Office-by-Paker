@@ -230,8 +230,11 @@ export function distributeSlideElements(units:El[][], axis:'h'|'v') {
   const first=boxes[0].lo,last=boxes[boxes.length-1].hi;
   const gap=(last-first-boxes.reduce((sum,b)=>sum+b.hi-b.lo,0))/(boxes.length-1);
   let pos=first;
-  for(const b of boxes){
-    const dx=Math.round(pos)-b.lo;
+  for(let i=0;i<boxes.length;i++){
+    const b=boxes[i];
+    // Preserve the outer anchors and sub-point spacing; rounding each position
+    // shifts objects that were already distributed in an imported presentation.
+    const dx=i===0||i===boxes.length-1?0:pos-b.lo;
     for(const e of b.els)e[k]+=dx;
     pos+=b.hi-b.lo+gap;
   }
