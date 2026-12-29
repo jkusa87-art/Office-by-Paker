@@ -235,6 +235,10 @@ export function slideLayoutUnits(els:El[]):El[][] {
 export function distributeSlideElements(units:El[][], axis:'h'|'v') {
   if(units.length<3)return;
   const k=axis==='h'?'x':'y',sz=axis==='h'?'w':'h';
+  // Reject malformed individual geometry even when another group member
+  // would otherwise conceal it in the group's bounding box.
+  if(units.some(unit=>!unit.length||unit.some(e=>!Number.isFinite(e[k])||
+    !Number.isFinite(e[sz])||e[sz]<0||!Number.isFinite(e[k]+e[sz]))))return;
   const boxes=units.map(els=>{
     let lo=Infinity,hi=-Infinity;
     for(const e of els){lo=Math.min(lo,e[k]);hi=Math.max(hi,e[k]+e[sz]);}
@@ -255,7 +259,9 @@ export function distributeSlideElements(units:El[][], axis:'h'|'v') {
   // Some overlapping distributions cannot preserve both bounds and equal spacing.
   // Refuse an impossible arrangement instead of moving a shape outside the selection.
   if(moves.some(({b,target})=>!Number.isFinite(target)||target<first-tolerance||target+b.hi-b.lo>last+tolerance))return;
-  for(const {b,target} of moves)for(const e of b.els)e[k]+=target-b.lo;
+  const changes=moves.flatMap(({b,target})=>b.els.map(e=>({e,value:e[k]+(target-b.lo)})));
+  if(changes.some(({e,value})=>!Number.isFinite(value)||!Number.isFinite(value+e[sz])))return;
+  for(const {e,value} of changes)e[k]=value;
 }
 
 /** Treat a selected group as one object when aligning, preserving its internal offsets. */

@@ -1381,6 +1381,47 @@ export class Evaluator {
         }
         return Math.min(1,Math.exp(cdf?max+Math.log(scaled):logTerm));
       }
+      case 'HYPGEOM.DIST': case 'HYPGEOMDIST': {
+        const legacy=name==='HYPGEOMDIST';
+        if(args.length!==(legacy?4:5)||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const sx=n(0),draws=n(1),successes=n(2),population=n(3),cumulative=legacy?false:arg(4);
+        if(isErr(sx))return sx;if(isErr(draws))return draws;if(isErr(successes))return successes;if(isErr(population))return population;if(isErr(cumulative))return cumulative;
+        if(typeof cumulative!=='boolean'&&typeof cumulative!=='number'&&
+           !(typeof cumulative==='string'&&/^(true|false|prawda|fałsz)$/i.test(cumulative)))return new Err('#ARG!');
+        const k=Math.trunc(sx),d=Math.trunc(draws),s=Math.trunc(successes),N=Math.trunc(population);
+        const lo=Math.max(0,d+s-N),hi=Math.min(d,s),cdf=this.truthy(cumulative);
+        if(N<1||N>100000||d<0||s<0||d>N||s>N||k<lo||k>hi)return new Err('#LICZBA!');
+        if(cdf&&k===hi)return 1;
+        const logChoose=(a:number,b:number)=>{
+          let result=0;b=Math.min(b,a-b);
+          for(let i=1;i<=b;i++)result+=Math.log(a-b+i)-Math.log(i);
+          return result;
+        };
+        let term=logChoose(s,lo)+logChoose(N-s,d-lo)-logChoose(N,d),max=term,scaled=1;
+        for(let i=lo;i<k;i++){
+          term+=Math.log(s-i)+Math.log(d-i)-Math.log(i+1)-Math.log(N-s-d+i+1);
+          if(cdf){if(term>max){scaled=scaled*Math.exp(max-term)+1;max=term;}else scaled+=Math.exp(term-max);}
+        }
+        return Math.min(1,Math.exp(cdf?max+Math.log(scaled):term));
+      }
+      case 'NEGBINOM.DIST': case 'NEGBINOMDIST': {
+        const legacy=name==='NEGBINOMDIST';
+        if(args.length!==(legacy?3:4)||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const failures=n(0),successes=n(1),p=n(2),cumulative=legacy?false:arg(3);
+        if(isErr(failures))return failures;if(isErr(successes))return successes;if(isErr(p))return p;if(isErr(cumulative))return cumulative;
+        if(typeof cumulative!=='boolean'&&typeof cumulative!=='number'&&
+           !(typeof cumulative==='string'&&/^(true|false|prawda|fałsz)$/i.test(cumulative)))return new Err('#ARG!');
+        const k=Math.trunc(failures),r=Math.trunc(successes),cdf=this.truthy(cumulative);
+        if(k<0||k>100000||r<1||r>100000||p<0||p>1)return new Err('#LICZBA!');
+        if(p===0)return 0;
+        if(p===1)return cdf||k===0?1:0;
+        let term=r*Math.log(p),max=term,scaled=1;
+        for(let i=1;i<=k;i++){
+          term+=Math.log(r+i-1)-Math.log(i)+Math.log1p(-p);
+          if(cdf){if(term>max){scaled=scaled*Math.exp(max-term)+1;max=term;}else scaled+=Math.exp(term-max);}
+        }
+        return Math.min(1,Math.exp(cdf?max+Math.log(scaled):term));
+      }
       case 'EXPON.DIST': case 'EXPONDIST': {
         if (args.length !== 3) return new Err('#ARG!');
         const x = n(0), rate = n(1), cumulative = arg(2);

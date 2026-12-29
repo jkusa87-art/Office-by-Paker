@@ -143,12 +143,16 @@ export function changeCase(editor: Editor, mode: CaseMode): boolean {
   if (empty) { const w = wordAt(editor.state, from); if (!w) return false; ({ from, to } = w); }
   return editor.commands.command(({ state, tr }) => {
     const segs: { pos: number; text: string; marks: readonly Mark[] }[] = [];
-    state.doc.nodesBetween(from, to, (n, pos) => {
-      if (!n.isText) return true;
-      const a = Math.max(from, pos), b = Math.min(to, pos + n.nodeSize);
-      if (b > a) segs.push({ pos: a, text: n.text!.slice(a - pos, b - pos), marks: n.marks });
+    // CellSelection has separate ranges for each selected cell. Its primary
+    // from/to alone silently misses other cells; keep document order for edits.
+    const ranges=empty?[{from,to}]:state.selection.ranges.map(r=>({from:r.$from.pos,to:r.$to.pos}));
+    for(const range of ranges)state.doc.nodesBetween(range.from,range.to,(n,pos)=>{
+      if(!n.isText)return true;
+      const a=Math.max(range.from,pos),b=Math.min(range.to,pos+n.nodeSize);
+      if(b>a)segs.push({pos:a,text:n.text!.slice(a-pos,b-pos),marks:n.marks});
       return false;
     });
+    segs.sort((a,b)=>a.pos-b.pos);
     // Keep word/sentence context across formatting marks, not across paragraph
     // boundaries or inline atoms. Adjacent text segments have contiguous positions.
     const groups: (typeof segs)[] = [];
