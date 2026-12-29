@@ -249,15 +249,23 @@ export function mountFormatPainter(editor: Editor, btn: HTMLElement, onState: (o
     if (empty) { const w = wordAt(editor.state, from); if (w) ({ from, to } = w); }
     const s = saved;
     editor.commands.command(({ state, tr }) => {
-      if (to > from) {
-        for (const name of FORMAT_MARKS) { const t = state.schema.marks[name]; if (t) tr.removeMark(from, to, t); }
-        for (const m of s.marks) tr.addMark(from, to, m);
+      const ranges=empty?[{from,to}]:state.selection.ranges.map(r=>({from:r.$from.pos,to:r.$to.pos}));
+      const visited=new Set<number>();
+      for(const range of ranges){
+        if(range.to>range.from){
+          for(const name of FORMAT_MARKS){const t=state.schema.marks[name];if(t)tr.removeMark(range.from,range.to,t);}
+          for(const m of s.marks)tr.addMark(range.from,range.to,m);
+        }
+        state.doc.nodesBetween(range.from,Math.max(range.from,range.to),(n,pos)=>{
+          if(n.type.name!=='paragraph'&&n.type.name!=='heading')return true;
+          if(!visited.has(pos)){
+            visited.add(pos);
+            if(Object.entries(s.para).some(([k,v])=>!Object.is(n.attrs[k]??null,v)))
+              tr.setNodeMarkup(pos,undefined,{...n.attrs,...s.para});
+          }
+          return false;
+        });
       }
-      state.doc.nodesBetween(from, Math.max(from, to), (n, pos) => {
-        if (n.type.name !== 'paragraph' && n.type.name !== 'heading') return true;
-        tr.setNodeMarkup(pos, undefined, { ...n.attrs, ...s.para });
-        return false;
-      });
       return true;
     });
     if (!sticky) off();

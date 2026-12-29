@@ -930,21 +930,28 @@ export class Evaluator {
         const opening=(cost-first)*(1-rate)**(period-2);
         return NUM(opening*rate*(period>life?(12-month)/12:1));
       }
-      case 'GAMMALN': {
+      case 'GAMMALN': case 'GAMMALN.PRECISE': case 'GAMMA': {
         if(args.length!==1||args[0].t==='omitted')return new Err('#ARG!');
         const x=n(0);if(isErr(x))return x;
-        if(x<=0)return new Err('#LICZBA!');
-        if(x===1||x===2)return 0;
-        // Lanczos approximation in log space, with recurrence for x < 0.5.
-        // This does not first compute Gamma(x), which would overflow.
+        if(x<=0&&(name!=='GAMMA'||Number.isInteger(x)))return new Err('#LICZBA!');
+        // Shared Lanczos log approximation; recurrence near zero.
         const p=[676.5203681218851,-1259.1392167224028,771.3234287776531,
           -176.6150291621406,12.507343278686905,-0.13857109526572012,
           9.984369578019572e-6,1.5056327351493116e-7];
-        const z=(x<0.5?x+1:x)-1;
-        let a=0.99999999999980993;
-        for(let i=0;i<p.length;i++)a+=p[i]/(z+i+1);
-        const t=z+7.5;
-        return NUM(0.5*Math.log(2*Math.PI)+(z+0.5)*Math.log(t)-t+Math.log(a)-(x<0.5?Math.log(x):0));
+        const logGamma=(v:number)=>{
+          if(v===1||v===2)return 0;
+          const z=(v<0.5?v+1:v)-1;
+          let a=0.99999999999980993;
+          for(let i=0;i<p.length;i++)a+=p[i]/(z+i+1);
+          const t=z+7.5;
+          return 0.5*Math.log(2*Math.PI)+(z+0.5)*Math.log(t)-t+Math.log(a)-(v<0.5?Math.log(v):0);
+        };
+        if(name!=='GAMMA')return NUM(logGamma(x));
+        if(x>0)return NUM(Math.exp(logGamma(x)));
+        // Reflection with a reduced argument: avoid evaluating sin(pi*x)
+        // at a large, nearly integral negative argument.
+        const whole=Math.trunc(x),sine=(whole%2===0?1:-1)*Math.sin(Math.PI*(x-whole));
+        return NUM(Math.sign(sine)*Math.exp(Math.log(Math.PI)-Math.log(Math.abs(sine))-logGamma(1-x)));
       }
       case 'SLN': case 'SYD': {
         const cost = n(0), residual = n(1), life = n(2);
@@ -1380,6 +1387,25 @@ export class Evaluator {
           if(cdf){if(logTerm>max){scaled=scaled*Math.exp(max-logTerm)+1;max=logTerm;}else scaled+=Math.exp(logTerm-max);}
         }
         return Math.min(1,Math.exp(cdf?max+Math.log(scaled):logTerm));
+      }
+      case 'BINOM.INV': case 'CRITBINOM': {
+        if(args.length!==3||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const trials=n(0),p=n(1),alpha=n(2);
+        if(isErr(trials))return trials;if(isErr(p))return p;if(isErr(alpha))return alpha;
+        const N=Math.trunc(trials);
+        if(N<0||N>100000||p<0||p>1||alpha<0||alpha>1)return new Err('#LICZBA!');
+        if(!N||p===0||alpha===0)return 0;
+        if(p===1||alpha===1)return N;
+        let term=N*Math.log1p(-p),max=term,scaled=1;
+        const odds=Math.log(p)-Math.log1p(-p),target=Math.log(alpha);
+        // Accumulate in log space so tiny lower tails remain comparable.
+        for(let i=0;i<N;i++){
+          const cdf=max+Math.log(scaled);
+          if(cdf>=target||Math.abs(cdf-target)<=8*Number.EPSILON*Math.max(1,Math.abs(cdf),Math.abs(target)))return i;
+          term+=Math.log(N-i)-Math.log(i+1)+odds;
+          if(term>max){scaled=scaled*Math.exp(max-term)+1;max=term;}else scaled+=Math.exp(term-max);
+        }
+        return N;
       }
       case 'HYPGEOM.DIST': case 'HYPGEOMDIST': {
         const legacy=name==='HYPGEOMDIST';
