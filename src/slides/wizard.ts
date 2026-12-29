@@ -10,8 +10,9 @@ export interface SlideSpec { title: string; bullets: string[]; notes?: string }
 export interface DeckSpec { title: string; subtitle: string; slides: SlideSpec[]; themeId: string }
 
 export function openSlideWizard(root: HTMLElement, themes: { id: string; name: string }[], apply: (d: DeckSpec) => void) {
+  const previousFocus=document.activeElement instanceof HTMLElement?document.activeElement:null;
   const bg = document.createElement('div'); bg.className = 'modal-bg';
-  bg.innerHTML = `<form class="modal wide wiz"><h3>🎞 Kreator prezentacji</h3>
+  bg.innerHTML = `<form class="modal wide wiz" role="dialog" aria-modal="true" aria-label="Kreator prezentacji"><h3>🎞 Kreator prezentacji</h3>
     <div class="wiz-voice"><button type="button" class="btn" data-x="voice">🎙 Kreator głosowy</button><span class="wiz-vstat"></span></div>
     <p class="wiz-q">Temat prezentacji</p><div class="wiz-f"><input id="p-topic" placeholder="np. Oferta serwisu komputerowego"></div>
     <p class="wiz-q">Ile slajdów z treścią? <small>(1–20, bez slajdu tytułowego)</small></p><div class="wiz-f"><input id="p-n" type="number" min="1" max="20" value="6"></div>
@@ -74,7 +75,15 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
     return { title: typeof j.title === 'string' && j.title.trim() || v.topic,
       subtitle: typeof j.subtitle === 'string' ? j.subtitle : '', slides, themeId: v.themeId };
   }
-  const close = () => { window.removeEventListener('paker:leave', close); generation.cancel(); stopVoice(); bg.remove(); };
+  const close = () => {
+    window.removeEventListener('paker:leave', close); generation.cancel(); stopVoice();
+    const restore=bg.contains(document.activeElement);
+    bg.remove();
+    if(restore&&previousFocus?.isConnected)previousFocus.focus();
+  };
+  bg.addEventListener('keydown',e=>{
+    if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();}
+  });
   const finish = (d: DeckSpec) => { close(); apply(d); };
   btn('cancel').addEventListener('click', close);
   const finishDraft=()=>{const d=draft();if(d)finish(d);};
@@ -135,4 +144,5 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
     }
   });
   window.addEventListener('paker:leave', close, { once: true });
+  g<HTMLInputElement>('p-topic').focus();
 }

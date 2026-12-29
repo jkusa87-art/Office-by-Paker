@@ -127,6 +127,32 @@ export function senderLine(line: string): string {
   return value ? (label ? label + ': ' : '') + value : line;
 }
 
+// Advisory, local-only checks: a valid checksum is not proof of identity or account existence.
+function peselWarning(digits:string):string {
+  if(!/^\d{11}$/.test(digits))return 'PESEL powinien mieć 11 cyfr.';
+  const sum=[1,3,7,9,1,3,7,9,1,3].reduce((n,w,i)=>n+w*Number(digits[i]),0);
+  if((10-sum%10)%10!==Number(digits[10]))return 'Sprawdź cyfrę kontrolną PESEL.';
+  const encoded=Number(digits.slice(2,4)),month=encoded%20;
+  const centuries:Record<number,number>={0:1900,1:2000,2:2100,3:2200,4:1800};
+  const century=centuries[Math.floor(encoded/20)],year=century+Number(digits.slice(0,2)),day=Number(digits.slice(4,6));
+  const date=new Date(Date.UTC(year,month-1,day));
+  if(!century||month<1||month>12||day<1||date.getUTCFullYear()!==year||date.getUTCMonth()!==month-1||date.getUTCDate()!==day)
+    return 'Sprawdź datę zakodowaną w PESEL.';
+  return '';
+}
+function nipWarning(digits:string):string {
+  if(!/^\d{10}$/.test(digits))return 'NIP powinien mieć 10 cyfr.';
+  const sum=[6,5,7,2,3,4,5,6,7].reduce((n,w,i)=>n+w*Number(digits[i]),0);
+  return digits.startsWith('000')||sum%11!==Number(digits[9])?'Sprawdź cyfrę kontrolną NIP.':'';
+}
+function polishAccountWarning(raw:string):string {
+  const clean=raw.replace(/\s/g,'').replace(/^PL/i,'');
+  if(!/^\d{26}$/.test(clean))return 'Sprawdź numer rachunku. Dla polskiego konta oczekuję 26 cyfr.';
+  const rearranged=clean.slice(2)+'2521'+clean.slice(0,2);
+  let remainder=0;
+  for(const digit of rearranged)remainder=(remainder*10+Number(digit))%97;
+  return remainder!==1?'Sprawdź liczbę kontrolną polskiego rachunku.':'';
+}
 export function identifierWarning(label: string, value: string): string {
   const name = norm(label);
   if (!value.trim()) return '';
@@ -135,12 +161,14 @@ export function identifierWarning(label: string, value: string): string {
   if (name === 'seria i numer' && !/^[a-z]{3}\s?\d{6}$/i.test(raw)) return 'Sprawdź serię i numer dowodu.';
   if (name === 'kod pocztowy' && !/^\d\d-?\d{3}$/.test(raw)) return 'Sprawdź kod pocztowy. Oczekuję pięciu cyfr.';
   if (name === 'dzien' && !/^(?:0?[1-9]|[12]\d|3[01])$/.test(raw)) return 'Sprawdź dzień miesiąca.';
-  if (/^numer (konta|rachunku)$/.test(name) && /^(?:pl|pe el|\d)/i.test(raw) &&
-      !/^(?:PL)?\d{26}$/i.test(raw.replace(/\s/g,''))) return 'Sprawdź numer rachunku. Dla polskiego konta oczekuję 26 cyfr.';
+  if (/^numer (konta|rachunku)$/.test(name) && /^(?:pl|pe el|\d)/i.test(raw)) return polishAccountWarning(raw);
   const digits = value.trim().replace(/(\d)[-– ](?=\d)/g, '$1');
-  if (name === 'pesel' && !/^\d{11}$/.test(digits)) return 'PESEL powinien mieć 11 cyfr.';
-  if (name === 'nip' && !/^\d{10}$/.test(digits)) return 'NIP powinien mieć 10 cyfr.';
-  if (name === 'nip lub pesel' && !/^\d{10,11}$/.test(digits)) return 'Podaj 10 cyfr NIP albo 11 cyfr PESEL.';
+  if (name === 'pesel') return peselWarning(digits);
+  if (name === 'nip') return nipWarning(digits);
+  if (name === 'nip lub pesel') {
+    if(!/^\d{10,11}$/.test(digits))return 'Podaj 10 cyfr NIP albo 11 cyfr PESEL.';
+    return digits.length===10?nipWarning(digits):peselWarning(digits);
+  }
   return '';
 }
 
