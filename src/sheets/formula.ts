@@ -2545,6 +2545,26 @@ export class Evaluator {
         return (total % 86400) / 86400;
       }
       // ---- finanse
+      case 'XNPV': {
+        if(args.length!==3)return new Err('#ARG!');
+        const rate=arg(0),values=this.cells(args[1],si),dates=this.cells(args[2],si);
+        if(isErr(rate))return rate;
+        const error=values.find(isErr)??dates.find(isErr);if(error)return error;
+        if(typeof rate!=='number'||!Number.isFinite(rate))return new Err('#ARG!');
+        if(values.length!==dates.length||!values.length)return new Err('#LICZBA!');
+        if(values.some(v=>typeof v!=='number'||!Number.isFinite(v))||
+           dates.some(v=>typeof v!=='number'||!Number.isFinite(v)||v<0||v>=2958466))return new Err('#ARG!');
+        const cash=values as number[],days=(dates as number[]).map(Math.trunc);
+        if(rate<=-1||!cash.some(v=>v>0)||!cash.some(v=>v<0)||days.some(d=>d<days[0]))return new Err('#LICZBA!');
+        const log=Math.log1p(rate);
+        let total=0;
+        for(let i=0;i<cash.length;i++){
+          const term=cash[i]===0?0:cash[i]*Math.exp(-log*(days[i]-days[0])/365);
+          if(!Number.isFinite(term))return new Err('#LICZBA!');
+          total+=term;if(!Number.isFinite(total))return new Err('#LICZBA!');
+        }
+        return total;
+      }
       case 'DOLLARDE': case 'DOLLARFR': {
         if(args.length!==2)return new Err('#ARG!');
         const amount=n(0),fraction=n(1);

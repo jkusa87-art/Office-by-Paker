@@ -50,7 +50,7 @@ export function mountFindBar(root: HTMLElement, ad: FindAdapter) {
     <div class="fb-row"><input class="fb-q" placeholder="Znajdź" spellcheck="false" aria-label="Znajdź">
       <span class="fb-count" aria-live="polite"></span>
       <button class="tb" data-a="prev" title="Poprzednie (Shift+Enter)">↑</button><button class="tb" data-a="next" title="Następne (Enter)">↓</button>
-      <button class="tb fb-tg" data-a="case" title="Rozróżniaj wielkość liter">Aa</button><button class="tb fb-tg" data-a="whole" title="Tylko całe wyrazy">„ab”</button><button class="tb fb-tg" data-a="regex" title="Wyrażenia regularne (w zamianie: $1, $2…)">.*</button>
+      <button class="tb fb-tg" data-a="case" aria-pressed="false" title="Rozróżniaj wielkość liter">Aa</button><button class="tb fb-tg" data-a="whole" aria-pressed="false" title="Tylko całe wyrazy">„ab”</button><button class="tb fb-tg" data-a="regex" aria-pressed="false" title="Wyrażenia regularne (w zamianie: $1, $2…)">.*</button>
       <button class="tb" data-a="close" title="Zamknij (Esc)">✕</button></div>
     <div class="fb-row fb-rep"><input class="fb-r" placeholder="Zamień na" spellcheck="false" aria-label="Zamień na">
       <button class="btn small" data-a="rep">Zamień</button><button class="btn small" data-a="repall">Zamień wszystko</button></div>`;
@@ -92,9 +92,9 @@ export function mountFindBar(root: HTMLElement, ad: FindAdapter) {
     if ((a === 'next' || a === 'prev') && q.getAttribute('aria-invalid') === 'true') return;
     if (a === 'next') show(ad.step(1)); else if (a === 'prev') show(ad.step(-1));
     else if (a === 'close') close();
-    else if (a === 'case') { o.matchCase = !o.matchCase; b.classList.toggle('on', o.matchCase); run(); }
-    else if (a === 'whole') { o.whole = !o.whole; b.classList.toggle('on', o.whole); run(); }
-    else if (a === 'regex') { o.regex = !o.regex; b.classList.toggle('on', !!o.regex); run(); }
+    else if (a === 'case') { o.matchCase = !o.matchCase; b.classList.toggle('on', o.matchCase); b.setAttribute('aria-pressed',String(!!o.matchCase)); run(); }
+    else if (a === 'whole') { o.whole = !o.whole; b.classList.toggle('on', o.whole); b.setAttribute('aria-pressed',String(!!o.whole)); run(); }
+    else if (a === 'regex') { o.regex = !o.regex; b.classList.toggle('on', !!o.regex); b.setAttribute('aria-pressed',String(!!o.regex)); run(); }
     else if (a === 'rep') show(ad.replaceCurrent(r.value));
     else if (a === 'repall') { const n = ad.replaceAll(r.value); cnt.textContent = n ? `zamieniono: ${n}` : 'brak'; }
   });

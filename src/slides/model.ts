@@ -237,17 +237,22 @@ export function distributeSlideElements(units:El[][], axis:'h'|'v') {
     for(const e of els){lo=Math.min(lo,e[k]);hi=Math.max(hi,e[k]+e[sz]);}
     return {els,lo,hi};
   }).sort((a,b)=>a.lo-b.lo);
-  const first=boxes[0].lo,last=boxes[boxes.length-1].hi;
+  if(boxes.some(b=>!Number.isFinite(b.lo)||!Number.isFinite(b.hi)||b.hi<b.lo))return;
+  const first=boxes[0].lo,last=boxes.reduce((hi,b)=>Math.max(hi,b.hi),-Infinity);
   const gap=(last-first-boxes.reduce((sum,b)=>sum+b.hi-b.lo,0))/(boxes.length-1);
+  // A wide overlapping object can extend beyond the last object by left edge.
+  // Keep the entire selection's actual outer bounds, not that object's right edge.
   let pos=first;
-  for(let i=0;i<boxes.length;i++){
-    const b=boxes[i];
-    // Preserve the outer anchors and sub-point spacing; rounding each position
-    // shifts objects that were already distributed in an imported presentation.
-    const dx=i===0||i===boxes.length-1?0:pos-b.lo;
-    for(const e of b.els)e[k]+=dx;
+  const moves=boxes.map((b,i)=>{
+    const target=i===boxes.length-1?last-(b.hi-b.lo):pos;
     pos+=b.hi-b.lo+gap;
-  }
+    return {b,target};
+  });
+  const tolerance=1e-8*Math.max(1,last-first);
+  // Some overlapping distributions cannot preserve both bounds and equal spacing.
+  // Refuse an impossible arrangement instead of moving a shape outside the selection.
+  if(moves.some(({b,target})=>!Number.isFinite(target)||target<first-tolerance||target+b.hi-b.lo>last+tolerance))return;
+  for(const {b,target} of moves)for(const e of b.els)e[k]+=target-b.lo;
 }
 
 /** Treat a selected group as one object when aligning, preserving its internal offsets. */
