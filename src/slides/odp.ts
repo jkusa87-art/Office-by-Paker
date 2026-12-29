@@ -224,9 +224,12 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     if (name && family) fontNames.set(name, family);
   }
   const styles = new Map<string, St>();
-  for (const d of docs) for (const st of Array.from(d.getElementsByTagNameNS(NS.style, 'style'))) {
+  const defaults = new Map<string, St>();
+  for (const d of docs) for (const st of [...Array.from(d.getElementsByTagNameNS(NS.style, 'style')),
+    ...Array.from(d.getElementsByTagNameNS(NS.style,'default-style'))]) {
     const name = A(st, NS.style, 'name');
-    if (!name) continue;
+    const isDefault=st.localName==='default-style';
+    if (!name&&!isDefault) continue;
     const s: St = { family: A(st, NS.style, 'family') ?? '', parent: A(st, NS.style, 'parent-style-name') ?? undefined, run: {} };
     for (const p of kids(st)) {
       if (p.namespaceURI !== NS.style) continue;
@@ -298,8 +301,12 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       }
     }
     // style z content.xml nadpisują te ze styles.xml o tej samej nazwie tylko, gdy brak
-    const key = s.family + ':' + name;
-    if (!styles.has(key) || d === content) styles.set(key, s);
+    if (isDefault) {
+      if (s.family && (!defaults.has(s.family)||d===content)) defaults.set(s.family,s);
+    } else {
+      const key = s.family + ':' + name;
+      if (!styles.has(key) || d === content) styles.set(key, s);
+    }
   }
   const chain = (name: string | null, family: string): St[] => {
     const out: St[] = [], seen = new Set<string>();
@@ -384,8 +391,9 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       const sn = A(p, NS.text, 'style-name');
       const ms = merged(sn, 'paragraph');
       const runs: Run[] = [];
-      flatText(p, { ...base, ...ms.run }, runs);
-      const al = ms.align;
+      const defaultParagraph=defaults.get('paragraph');
+      flatText(p, { ...defaultParagraph?.run, ...base, ...ms.run }, runs);
+      const al = ms.align ?? defaultParagraph?.align;
       out.push({ runs, align: al === 'center' ? 'center' : al === 'end' || al === 'right' ? 'right' : al === 'justify' ? 'justify' : undefined, bullet: bullet || undefined });
     };
     const walk = (el: Element, bullet: boolean) => {

@@ -18,6 +18,8 @@ import { fileImportGate } from '../io/importGate';
 import { MAX_ROWS, MAX_COLS, Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange, validTabColor } from './model';
 import { Evaluator, adjustFormula, invalidateSheet, renameReferences, isErr, normalizeFormula, shiftFormula } from './formula';
 import { formatValue, parseFmt } from './format';
+import { adjacentVisibleSheetIndex, nearestVisibleSheetIndex } from './sheetTabs';
+import { NUMBER_FORMATS as FORMATS, isEditableNumberFormat } from './numberFormats';
 import { esc } from '../io/util';
 import { showCtxMenu, closeCtxMenu as closeCtx } from '../ctxpopup';
 import { openTableWizard, tableValue, type TableSpec } from './wizard';
@@ -36,13 +38,7 @@ import { parseSeparated } from './csv';
 type Fmt = 'xlsx' | 'ods' | 'csv' | 'tsv' | 'pdf';
 const DRAFT_KEY = 'obp.sheets.draft.v1';
 const ROW_H = 24, HEAD_H = 24, ROWHEAD_W = 48, DEF_COL_W = 96;
-const FORMATS: [string, string][] = [
-  ['', 'Ogólny'], ['0', 'Liczba 0'], ['0.00', 'Liczba 0,00'], ['#,##0.00', 'Tysiące 1 234,50'], ['0%', 'Procent 0%'],
-  ['0.00%', 'Procent 0,00%'], ['#,##0.00 "zł"', 'Waluta zł'], ['dd.mm.yyyy', 'Data'],
-  ['dd.mm.yyyy hh:mm:ss', 'Data i czas'], ['hh:mm', 'Czas (godz:min)'], ['hh:mm:ss', 'Czas (godz:min:sek)'],
-  ['[hh]:mm:ss', 'Czas trwania (godz:min:sek)'], ['[m]:ss', 'Czas trwania (min:sek)'],
-  ['[s].000', 'Czas trwania (sekundy, milisekundy)'], ['@', 'Tekst'],
-];
+
 
 interface Sel { ar: number; ac: number; fr: number; fc: number } // kotwica (aktywna komórka) + koniec zaznaczenia
 
@@ -1114,8 +1110,15 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       case 'ArrowUp': return move(-1, 0);
       case 'ArrowLeft': return move(0, -1);
       case 'ArrowRight': return move(0, 1);
-      case 'PageDown': e.preventDefault(); return select(sel.ar + 20, sel.ac);
-      case 'PageUp': e.preventDefault(); return select(sel.ar - 20, sel.ac);
+      case 'PageDown': case 'PageUp': {
+        e.preventDefault();
+        if (mod) {
+          const index=adjacentVisibleSheetIndex(wb.sheets,si,e.key==='PageDown'?1:-1);
+          if(index>=0)activateSheet(wb.sheets[index]);
+          return;
+        }
+        return select(sel.ar+(e.key==='PageDown'?20:-20),sel.ac);
+      }
       case 'Home': e.preventDefault(); return select(mod ? 0 : sel.ar, 0);
       case 'Enter': e.preventDefault(); return select(sel.ar + (e.shiftKey ? -1 : 1), sel.ac);
       case 'Tab': e.preventDefault(); return select(sel.ar, sel.ac + (e.shiftKey ? -1 : 1));
@@ -1350,6 +1353,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       <div class="grid2"><label>Czcionka<select id="fc-font"><option value="">(bez zmian)</option>${FONT_LIST.map((f) => `<option ${f === cur.font ? 'selected' : ''}>${f}</option>`).join('')}</select></label>
       <label>Rozmiar (pt)<input id="fc-size" type="number" min="6" max="72" step="any" value="${cur.size ?? ''}" placeholder="bez zmian"></label></div>
       <div class="border-heading">Obramowanie <span id="fc-caption" aria-live="polite"></span></div><div id="fc-bd"></div>
+      <label>Własny format liczby<input id="fc-numfmt" type="text" maxlength="160" placeholder="bez zmian, np. 0.000 &quot;kg&quot;" autocomplete="off"></label>
       <label>Pozycja w pionie<select id="fc-va"><option value="">(bez zmian)</option><option value="top">Do góry</option><option value="middle">Środek</option><option value="bottom">Do dołu</option></select></label>
       <div class="grid2"><label>Grubość linii<select id="fc-bw"><option value="">(bez zmian)</option><option value="thin">Cienka</option><option value="medium">Średnia</option><option value="thick">Gruba</option></select></label>
       <label>Kolor linii<select id="fc-bc"><option value="">(bez zmian)</option><option value="#000000">Czarny</option><option value="#808080">Szary</option><option value="#c00000">Czerwony</option><option value="#2f855a">Zielony</option><option value="#2b6cb0">Niebieski</option></select></label></div>
@@ -1368,11 +1372,19 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       const font = g<HTMLSelectElement>('fc-font').value, size = parseFloat(g<HTMLInputElement>('fc-size').value), bd = borderMode();
       const va = g<HTMLSelectElement>('fc-va').value as Style['va'] | '', wr = g<HTMLSelectElement>('fc-wrap').value, bgc = g<HTMLSelectElement>('fc-bgc').value;
       const bw = g<HTMLSelectElement>('fc-bw').value, bc = g<HTMLSelectElement>('fc-bc').value;
+      const numberFormat=g<HTMLInputElement>('fc-numfmt').value.trim();
+      if(numberFormat&&!isEditableNumberFormat(numberFormat)){
+        toast(root,'Nieobsługiwany lub nieprawidłowy kod formatu liczby.');return;
+      }
       const { r1, r2, c1, c2 } = range();
       change(() => forEachSel((r, c) => {
         const cell = getCell(sheet(), r, c) ?? {};
         const s: Style = { ...cell.s };
         if (font) s.font = font; if (size > 0) s.size = size;
+        if(numberFormat){
+          if(/^general$/i.test(numberFormat))delete s.fmt;
+          else s.fmt=numberFormat;
+        }
         if (va) s.va = va; if (wr) s.wrap = wr === 'on' ? true : undefined; if (bgc === 'none') delete s.bg;
         if (bd) {
           const edges = cellBorder(bd,{r1,r2,c1,c2},r,c,s.bd);
@@ -1897,9 +1909,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   // ---------- zakładki arkuszy
   const visibleSheets = () => wb.sheets.filter(s => !s.visibility);
   function visibleIndex(preferred:number):number {
-    if (wb.sheets[preferred] && !wb.sheets[preferred].visibility) return preferred;
-    const next=wb.sheets.findIndex(s=>!s.visibility);
-    return next < 0 ? 0 : next;
+    return nearestVisibleSheetIndex(wb.sheets,preferred);
   }
   function updateActiveTab() {
     $('tabs').querySelectorAll<HTMLButtonElement>('.tab[data-i]').forEach(b=>{

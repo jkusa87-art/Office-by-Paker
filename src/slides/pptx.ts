@@ -122,7 +122,11 @@ function parasXml(paras: Para[] | undefined, num: number): string {
       const rPr = `<a:rPr ${attrs}>${inner}</a:rPr>`;
       return r.t.split(NUM_FIELD).map(t => t.split(/\r\n?|\n/).map(line => line ? `<a:r>${rPr}<a:t>${esc(line)}</a:t></a:r>` : '').join(`<a:br>${rPr}</a:br>`)).join(`<a:fld id="${SLDNUM}" type="slidenum">${rPr}<a:t>${num}</a:t></a:fld>`);
     }).join('');
-    const end = `<a:endParaRPr lang="pl-PL"${p.runs[0]?.size ? ` sz="${Math.round(p.runs[0].size! * 100)}"` : ''} dirty="0"/>`;
+    const blank=p.runs.every(run=>!run.t);
+    const endRun=p.runs[0];
+    const endAttrs=`lang="pl-PL"${endRun?.size ? ` sz="${Math.round(endRun.size * 100)}"` : ''}${blank&&endRun?.b?' b="1"':''}${blank&&endRun?.i?' i="1"':''}${blank&&endRun?.u?' u="sng"':''} dirty="0"`;
+    const endInner=blank&&endRun?((endRun.color?fillXml(endRun.color):'')+(endRun.font?`<a:latin typeface="${esc(endRun.font)}"/>`:'')):'';
+    const end=endInner?`<a:endParaRPr ${endAttrs}>${endInner}</a:endParaRPr>`:`<a:endParaRPr ${endAttrs}/>`;
     return `<a:p>${ppr}${runs}${end}</a:p>`;
   }).join('');
 }
@@ -569,9 +573,13 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     const firstMaster = !deckMasterPath && !!masterDoc;
     if (firstMaster) deckMasterPath = masterPath;
     const ownMaster = !!deckMasterPath && masterPath === deckMasterPath;
+    const differentMaster=!!deckMasterPath&&!!masterPath&&!!masterDoc&&!ownMaster;
     const masterBg = bgOf(masterDoc);
     slide.bg = bgOf(sdoc) ?? bgOf(layoutDoc) ?? (ownMaster ? undefined : masterBg);
-    if (white(slide.bg) && (!masterBg || white(masterBg))) slide.bg = undefined;
+    // The local model has one shared master. A different master's white
+    // background must stay explicit rather than inherit the first master's.
+    if(differentMaster)slide.bg??='#ffffff';
+    else if (white(slide.bg) && (!masterBg || white(masterBg))) slide.bg = undefined;
 
     /** Domyślne wyrównanie symbolu zastępczego: układ -> wzorzec (lstStyle) -> style tekstu wzorca. */
     const phAlgn = (type: string | null, idx: string | null, kind: 'title' | 'body' | 'other'): string | null => {
@@ -631,6 +639,10 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           else if (c.localName === 'r' || c.localName === 'fld') addRun(drawingKid(c, 'rPr'), drawingKid(c, 't')?.textContent ?? '');
           else if (c.localName === 'br') addRun(drawingKid(c, 'rPr'), '\n');
         }
+        // PowerPoint stores the insertion formatting of an empty paragraph
+        // in endParaRPr rather than in a text run.
+        const endProps=drawingKid(p,'endParaRPr');
+        if(!runs.length&&endProps&&(['sz','b','i','u'].some(k=>endProps.hasAttribute(k))||kid(endProps,'solidFill')||kid(endProps,'latin')))addRun(endProps,'');
         out.push({ runs, align: al === 'ctr' ? 'center' : al === 'r' ? 'right' : al === 'just' || al === 'justLow' || al === 'dist' ? 'justify' : undefined, bullet: bullet || undefined });
       }
       return out;
@@ -844,6 +856,16 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       const mtree = masterDoc!.getElementsByTagNameNS(P, 'spTree')[0];
       if (mtree) await walk(mtree, { ox: 0, oy: 0, sx: 1, sy: 1 }, master.els, await relsOf(masterPath!), true);
       if (master.els.length || master.bg) deck.master = master;
+    } else if(differentMaster) {
+      // Preserve the decorations of other masters as editable slide objects
+      // beneath the local content; never show the first master's objects here.
+      if(!slide.hideMaster) {
+        const under:El[]=[];
+        const mtree=masterDoc!.getElementsByTagNameNS(P,'spTree')[0];
+        if(mtree)await walk(mtree,{ox:0,oy:0,sx:1,sy:1},under,await relsOf(masterPath!),true);
+        slide.els=[...under,...slide.els];
+      }
+      slide.hideMaster=true;
     }
     deck.slides.push(slide);
   }
