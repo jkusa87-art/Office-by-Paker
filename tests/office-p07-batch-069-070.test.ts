@@ -42,7 +42,7 @@ it('P07-070: section rename is keyboard accessible and cancellation preserves fo
  expect(deck.slides[0].section.name).toBe('Original');
  key(label,' ');const next=root.querySelector<HTMLFormElement>('.modal')!;
  next.querySelector<HTMLInputElement>('input')!.value='New name';
- next.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await Promise.resolve();
- expect(deck.slides[0].section.name).toBe('New name');
+ next.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
+ await vi.waitFor(()=>expect(deck.slides[0].section.name).toBe('New name'));
  }finally{cleanup(root);}
 });
