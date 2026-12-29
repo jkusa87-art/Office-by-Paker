@@ -258,10 +258,12 @@ export function distributeSlideElements(units:El[][], axis:'h'|'v') {
 /** Treat a selected group as one object when aligning, preserving its internal offsets. */
 export function alignSlideElements(els: El[], mode:'l'|'c'|'r'|'t'|'m'|'b', sw:number, sh:number) {
   if(!els.length)return;
+  if(els.some(e=>![e.x,e.y,e.w,e.h,e.x+e.w,e.y+e.h].every(Number.isFinite)))return;
   const units=slideLayoutUnits(els);
+  if(units.length===1&&(!Number.isFinite(sw)||!Number.isFinite(sh)||sw<=0||sh<=0))return;
   const bounds=(items:El[])=>items.reduce((b,e)=>({x1:Math.min(b.x1,e.x),y1:Math.min(b.y1,e.y),x2:Math.max(b.x2,e.x+e.w),y2:Math.max(b.y2,e.y+e.h)}),{x1:Infinity,y1:Infinity,x2:-Infinity,y2:-Infinity});
   const outer=units.length>1?bounds(els):{x1:0,y1:0,x2:sw,y2:sh};
-  for(const unit of units){
+  const moves=units.map(unit=>{
     const b=bounds(unit);let dx=0,dy=0;
     if(mode==='l')dx=outer.x1-b.x1;
     else if(mode==='r')dx=outer.x2-b.x2;
@@ -269,8 +271,13 @@ export function alignSlideElements(els: El[], mode:'l'|'c'|'r'|'t'|'m'|'b', sw:n
     else if(mode==='t')dy=outer.y1-b.y1;
     else if(mode==='b')dy=outer.y2-b.y2;
     else dy=(outer.y1+outer.y2-b.y2-b.y1)/2;
-    for(const e of unit){e.x+=dx;e.y+=dy;}
-  }
+    return {unit,dx,dy};
+  });
+  // Reject the whole operation before changing any object if alignment would
+  // overflow (including an imported invalid object or canvas).
+  if(moves.some(({unit,dx,dy})=>!Number.isFinite(dx)||!Number.isFinite(dy)||
+    unit.some(e=>![e.x+dx,e.y+dy,e.x+dx+e.w,e.y+dy+e.h].every(Number.isFinite))))return;
+  for(const {unit,dx,dy} of moves)for(const e of unit){e.x+=dx;e.y+=dy;}
 }
 
 export const plain = (el: El): string => (el.paras ?? []).map((p) => p.runs.map((r) => r.t).join('')).join('\n');

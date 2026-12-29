@@ -167,6 +167,7 @@ export function addBookmark(editor: Editor, name: string, from: number, to: numb
   return true;
 }
 export function removeBookmark(editor: Editor, name: string) {
+  if(editor.isDestroyed||!editor.isEditable)return;
   const b = listBookmarks(editor.state.doc).find((x) => x.name === name);
   if (b) editor.view.dispatch(editor.state.tr.removeMark(b.from, b.to, editor.schema.marks.bookmark!.create({ name })));
 }
@@ -193,11 +194,24 @@ export function refTargets(doc: PMNode): RefTarget[] {
 
 /** Wstawia odsyłacz; dla nagłówka i podpisu zakłada w razie potrzeby ukrytą zakładkę. */
 export function insertRef(editor: Editor, t: RefTarget) {
-  let name = t.name ?? listBookmarks(editor.state.doc).find((b) => b.from === t.from && b.to === t.to)?.name;
+  if(editor.isDestroyed||!editor.isEditable)return;
+  const bookmarks=listBookmarks(editor.state.doc);
+  // A dialog can outlive its target. Never insert a dangling reference to a
+  // deleted bookmark, or mark an invalid/mark-disallowing range.
+  if(t.name&&!bookmarks.some(b=>b.name===t.name))return;
+  if(!t.name&&(!Number.isInteger(t.from)||!Number.isInteger(t.to)||t.from<0||
+     t.from>=t.to||t.to>editor.state.doc.content.size))return;
+  let name = t.name ?? bookmarks.find((b) => b.from === t.from && b.to === t.to)?.name;
   const at = editor.state.selection.to;
   const create = !name;
   if (!name) name = '_Ref' + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36);
   const target=name;
+  if(create){
+    const type=editor.schema.marks.bookmark;
+    if(!type)return;
+    const trial=editor.state.tr.addMark(t.from,t.to,type.create({name:target}));
+    if(!listBookmarks(trial.doc).some(b=>b.name===target))return;
+  }
   const content={ type:'xref', attrs:{target} };
   if(!editor.can().insertContentAt(at,content))return;
   // The implicit bookmark and reference are one edit, even if far apart.
@@ -209,6 +223,7 @@ export function insertRef(editor: Editor, t: RefTarget) {
 
 /** Podpis pod bieżącym blokiem (dla tabeli – nad nią, jak w Wordzie). */
 export function insertCaption(editor: Editor, label: string) {
+  if(editor.isDestroyed||!editor.isEditable)return;
   const { $from, $to } = editor.state.selection;
   const above = label === 'Tabela' && editor.isActive('table');
   // A table inside a quote or a list still needs its own caption, not

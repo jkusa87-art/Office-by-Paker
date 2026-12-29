@@ -911,6 +911,24 @@ export class Evaluator {
         if (rate <= 0 || k < 1) return new Err('#LICZBA!');
         return NUM(name === 'EFFECT' ? Math.expm1(k * Math.log1p(rate / k)) : k * Math.expm1(Math.log1p(rate) / k));
       }
+      case 'DB': {
+        if(args.length<4||args.length>5||args.slice(0,4).some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const cost=n(0), residual=n(1), life=n(2), period=n(3),
+          month=args[4]?.t==='omitted'?12:n(4,12);
+        if(isErr(cost))return cost;if(isErr(residual))return residual;
+        if(isErr(life))return life;if(isErr(period))return period;if(isErr(month))return month;
+        if(cost<0||residual<0||residual>cost||!Number.isSafeInteger(life)||life<1||
+           !Number.isSafeInteger(period)||period<1||!Number.isInteger(month)||month<1||month>12||
+           period>life+(month<12?1:0))return new Err('#LICZBA!');
+        if(cost===0)return 0;
+        // Fixed declining balance: the rate is rounded to three decimal places.
+        // The geometric balance avoids iterating through potentially huge periods.
+        const rate=Math.round((1-(residual/cost)**(1/life))*1000)/1000;
+        const first=cost*rate*(month/12);
+        if(period===1)return NUM(first);
+        const opening=(cost-first)*(1-rate)**(period-2);
+        return NUM(opening*rate*(period>life?(12-month)/12:1));
+      }
       case 'SLN': case 'SYD': {
         const cost = n(0), residual = n(1), life = n(2);
         if (isErr(cost)) return cost;
