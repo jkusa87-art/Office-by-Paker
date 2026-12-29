@@ -22,6 +22,35 @@ function roundDecimal(x: number, digits: number, mode: string): number | Err {
   return Number.isFinite(result) ? result : new Err('#LICZBA!');
 }
 
+// Lower normal tail for nonnegative z. A central series avoids cancellation
+// near zero; the continued fraction evaluates the small tail directly.
+function normalTail(z:number):number {
+  if(z===Infinity)return 0;
+  if(z<1){
+    let term=z,sum=z;
+    for(let k=3;k<101;k+=2){
+      term*=z*z/k;
+      const next=sum+term;
+      if(next===sum)break;
+      sum=next;
+    }
+    return 0.5-Math.exp(-z*z/2)*sum/Math.sqrt(2*Math.PI);
+  }
+  let fraction=0;
+  for(let k=256;k>=1;k--)fraction=k/(z+fraction);
+  return Math.exp(-z*z/2-Math.log(2*Math.PI)/2-Math.log(z+fraction));
+}
+function normalQuantile(p:number):number {
+  if(p===0.5)return 0;
+  const target=p<0.5?p:1-p;
+  let lo=0,hi=40;
+  for(let i=0;i<80;i++){
+    const mid=(lo+hi)/2;
+    if(normalTail(mid)>target)lo=mid;else hi=mid;
+  }
+  return (p<0.5?-1:1)*(lo+hi)/2;
+}
+
 export class Lambda { constructor(public params: string[], public body: Node) {} }
 export const isErr = (v: unknown): v is Err => v instanceof Err;
 const finiteResult = (v: number): number | Err => Number.isFinite(v) ? v : new Err('#LICZBA!');
@@ -1116,6 +1145,37 @@ export class Evaluator {
         if (isErr(cumulative)) return cumulative;
         if (x < 0 || rate <= 0) return new Err('#LICZBA!');
         return this.truthy(cumulative) ? -Math.expm1(-rate*x) || 0 : rate*Math.exp(-rate*x);
+      }
+      case 'NORM.DIST': case 'NORMDIST': case 'NORM.S.DIST': case 'NORMSDIST': {
+        const standard=name==='NORM.S.DIST'||name==='NORMSDIST';
+        const legacyStandard=name==='NORMSDIST';
+        if(args.length!==(legacyStandard?1:standard?2:4))return new Err('#ARG!');
+        const value=n(0),mean=standard?0:n(1),sd=standard?1:n(2);
+        if(isErr(value))return value;
+        if(isErr(mean))return mean;
+        if(isErr(sd))return sd;
+        if(sd<=0)return new Err('#LICZBA!');
+        const cumulative=legacyStandard?true:arg(standard?1:3);
+        if(isErr(cumulative))return cumulative;
+        if(typeof cumulative!=='boolean'&&typeof cumulative!=='number'&&
+           !(typeof cumulative==='string'&&/^(true|false|prawda|fałsz)$/i.test(cumulative)))return new Err('#ARG!');
+        const diff=value-mean;
+        const z=Number.isFinite(diff)?diff/sd:value/sd-mean/sd;
+        if(this.truthy(cumulative)){
+          const tail=normalTail(Math.abs(z));
+          return NUM(z<0?tail:1-tail);
+        }
+        return NUM(Math.exp(-z*z/2-Math.log(2*Math.PI)/2-Math.log(sd)));
+      }
+      case 'NORM.INV': case 'NORMINV': case 'NORM.S.INV': case 'NORMSINV': {
+        const standard=name==='NORM.S.INV'||name==='NORMSINV';
+        if(args.length!==(standard?1:3))return new Err('#ARG!');
+        const p=n(0),mean=standard?0:n(1),sd=standard?1:n(2);
+        if(isErr(p))return p;
+        if(isErr(mean))return mean;
+        if(isErr(sd))return sd;
+        if(p<=0||p>=1||sd<=0)return new Err('#LICZBA!');
+        return NUM(mean+sd*normalQuantile(p));
       }
       case 'FISHER': case 'FISHERINV': case 'PHI': case 'GAUSS': {
         const x=n(0); if (isErr(x)) return x;
