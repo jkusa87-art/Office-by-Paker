@@ -53,5 +53,5 @@ it('P07-037 distribution rejects malformed geometry hidden inside a group withou
  const shape=(id:string,x:number,w:number):El=>({id,type:'rect',x,y:50,w,h:20});
  const a=shape('a',0,10),b=shape('b',30,20),bad=shape('bad',40,-1),c=shape('c',100,10);
  distributeSlideElements([[a],[b,bad],[c]],'h');expect([a.x,b.x,bad.x,c.x]).toEqual([0,30,40,100]);
- bad.w=5;distributeSlideElements([[a],[b,bad],[c]],'h');expect([a.x,b.x,bad.x,c.x]).toEqual([0,40,50,100]);
+ bad.w=5;distributeSlideElements([[a],[b,bad],[c]],'h');expect([a.x,b.x,bad.x,c.x]).toEqual([0,45,55,100]);
 });
