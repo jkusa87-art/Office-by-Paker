@@ -6,6 +6,13 @@ export type Menu = [string, (MenuItem | '-')[]];
 
 export const item = (label: string, run: () => void, key?: string, extra: Partial<MenuItem> = {}): MenuItem => ({ label, run, key, ...extra });
 
+// The visual checkmark is decorative; assistive technology needs the actual state.
+function menuState(it:MenuItem):{attrs:string;mark:string}{
+  if(!it.checked)return {attrs:'role="menuitem"',mark:''};
+  const checked=it.checked();
+  return {attrs:'role="menuitemcheckbox" aria-checked="'+String(checked)+'"',mark:checked?'✓':''};
+}
+
 /** Wstawia pasek menu przed podanym elementem (zwykle paskiem narzędzi). */
 export function mountMenuBar(before: Element, menus: Menu[]) {
   const bar = document.createElement('nav');
@@ -44,7 +51,11 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
     const btn = bar.children[i] as HTMLElement; btn.classList.add('on'); btn.setAttribute('aria-expanded', 'true');
     const items = menus[i]![1];
     pop = document.createElement('div'); pop.className = 'menupop'; pop.setAttribute('role', 'menu');
-    pop.innerHTML = items.map((it, k) => it === '-' ? '<hr>' : `<button type="button" role="menuitem" data-i="${k}"${it.disabled?.() ? ' disabled' : ''}><i>${it.checked?.() ? '✓' : ''}</i><span>${esc(it.label)}</span><kbd>${esc(it.key ?? '')}</kbd></button>`).join('');
+    pop.innerHTML = items.map((it, k) => {
+      if(it==='-')return '<hr>';
+      const state=menuState(it);
+      return `<button type="button" ${state.attrs} data-i="${k}"${it.disabled?.() ? ' disabled' : ''}><i aria-hidden="true">${state.mark}</i><span>${esc(it.label)}</span><kbd>${esc(it.key ?? '')}</kbd></button>`;
+    }).join('');
     pop.addEventListener('mousedown', (e) => e.preventDefault()); // nie gubimy zaznaczenia w edytorze
     pop.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -98,7 +109,10 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
     for (const [menu, items] of menus) for (const it of items) if (it !== '-' && !it.disabled?.() && words.every((w) => norm(`${it.label} ${menu} ${it.key ?? ""}`).includes(w))) hits.push({ it, menu });
     hi = 0;
     pop = document.createElement('div'); pop.className = 'menupop menu-hits'; pop.setAttribute('role', 'menu');
-    pop.innerHTML = hits.length ? hits.map((h, k) => `<button type="button" role="menuitem" data-k="${k}" class="${k === 0 ? 'hl' : ''}"><i>${h.it.checked?.() ? '✓' : ''}</i><span>${esc(h.it.label)} <small>· ${esc(h.menu)}</small></span><kbd>${esc(h.it.key ?? '')}</kbd></button>`).join('') : '<p class="nohit">Nic nie znaleziono</p>';
+    pop.innerHTML = hits.length ? hits.map((h, k) => {
+      const state=menuState(h.it);
+      return `<button type="button" ${state.attrs} data-k="${k}" class="${k === 0 ? 'hl' : ''}"><i aria-hidden="true">${state.mark}</i><span>${esc(h.it.label)} <small>· ${esc(h.menu)}</small></span><kbd>${esc(h.it.key ?? '')}</kbd></button>`;
+    }).join('') : '<p class="nohit">Nic nie znaleziono</p>';
     pop.addEventListener('mousedown', (e) => e.preventDefault());
     pop.addEventListener('click', (e) => { const b = (e.target as HTMLElement).closest<HTMLElement>('[data-k]'); if (b) runHit(Number(b.dataset.k)); });
     document.body.appendChild(pop);

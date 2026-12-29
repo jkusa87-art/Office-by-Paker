@@ -3,7 +3,7 @@ import { readAreas, writeAreas } from './printAreas';
 import { writeSheetCharts, readSheetCharts } from './xlsx-chart';
 import { renameRefs } from './xlsx-foreign';
 import JSZip from 'jszip';
-import { Cell, Merge, Sheet, Style, Workbook, addr, colIndex, colName, key, newSheet, parseAddr, validTabColor } from './model';
+import { Cell, Merge, Sheet, Style, Workbook, addr, colIndex, colName, key, newSheet, parseAddr, validTabColor, MAX_ROWS, MAX_COLS } from './model';
 import type { Sparkline } from './rules';
 import { ARRAY_FN, Err, Evaluator, isErr, shiftFormula, xlLet } from './formula';
 import { esc } from '../io/util';
@@ -24,6 +24,14 @@ const richText = (node:Element) => {
 };
 import { readRules, writeRules } from './rules';
 
+// Frozen pane splits represent integer row/column counts even though the
+// OOXML attribute type is double. Ignore malformed or out-of-grid axes.
+function frozenCount(raw: string | number | null | undefined, limit:number):number {
+  const value=String(raw??'').trim();
+  if(!/^[+]?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?$/.test(value))return 0;
+  const n=Number(value);
+  return Number.isSafeInteger(n)&&n>=0&&n<limit?n:0;
+}
 const S_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 
@@ -283,7 +291,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     if(primaryView && ['0','false'].includes(primaryView.getAttribute('showGridLines')??'')) sh.showGridLines=false;
     const pane = primaryView && kids(primaryView,'pane').find(e=>e.namespaceURI===S_NS);
     if (pane && pane.getAttribute('state')?.startsWith('frozen')) {
-      const fr = parseInt(pane.getAttribute('ySplit') ?? '0', 10) || 0, fc = parseInt(pane.getAttribute('xSplit') ?? '0', 10) || 0;
+      const fr=frozenCount(pane.getAttribute('ySplit'),MAX_ROWS), fc=frozenCount(pane.getAttribute('xSplit'),MAX_COLS);
       if (fr || fc) sh.freeze = { rows: fr, cols: fc };
     }
     try { readRules(doc, stXml ? parse(stXml) : null, sh); } catch { /* reguły opcjonalne */ }
@@ -541,9 +549,10 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
     const colIdx = [...new Set([...Object.keys(sh.colW), ...Object.keys(sh.hiddenCols ?? {})].map(Number))].sort((a, b) => a - b);
     const cols = colIdx.map((c) => `<col min="${c + 1}" max="${c + 1}" width="${(((sh.colW[c] ?? 96) - 5) / 7).toFixed(2)}" customWidth="1"${sh.hiddenCols?.[c] ? ' hidden="1"' : ''}/>`).join('');
     const merges = sh.merges.map((m: Merge) => `<mergeCell ref="${addr(m.r1, m.c1)}:${addr(m.r2, m.c2)}"/>`).join('');
+    const freeze={rows:frozenCount(sh.freeze?.rows,MAX_ROWS),cols:frozenCount(sh.freeze?.cols,MAX_COLS)};
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="${S_NS}" xmlns:r="${R_NS}">` +
       (validTabColor(sh.tabColor) ? '<sheetPr><tabColor rgb="FF' + sh.tabColor.slice(1).toUpperCase() + '"/></sheetPr>' : '') +
-      `<sheetViews><sheetView workbookViewId="0"${sh.showGridLines===false?' showGridLines="0"':''}${si === selectedSheet ? ' tabSelected="1"' : ''}>${sh.freeze && (sh.freeze.rows || sh.freeze.cols) ? `<pane${sh.freeze.cols ? ` xSplit="${sh.freeze.cols}"` : ''}${sh.freeze.rows ? ` ySplit="${sh.freeze.rows}"` : ''} topLeftCell="${addr(sh.freeze.rows, sh.freeze.cols)}" activePane="${sh.freeze.rows && sh.freeze.cols ? 'bottomRight' : sh.freeze.rows ? 'bottomLeft' : 'topRight'}" state="frozen"/>` : ''}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>` +
+      `<sheetViews><sheetView workbookViewId="0"${sh.showGridLines===false?' showGridLines="0"':''}${si === selectedSheet ? ' tabSelected="1"' : ''}>${freeze.rows || freeze.cols ? `<pane${freeze.cols ? ` xSplit="${freeze.cols}"` : ''}${freeze.rows ? ` ySplit="${freeze.rows}"` : ''} topLeftCell="${addr(freeze.rows, freeze.cols)}" activePane="${freeze.rows && freeze.cols ? 'bottomRight' : freeze.rows ? 'bottomLeft' : 'topRight'}" state="frozen"/>` : ''}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>` +
       (cols ? `<cols>${cols}</cols>` : '') + `<sheetData>${rows.join('')}</sheetData>` + (sh.protect ? '<sheetProtection sheet="1" objects="1" scenarios="1"/>' : '') +
       (merges ? `<mergeCells count="${sh.merges.length}">${merges}</mergeCells>` : '') + rules.sheetXml[si] + (hasDrawing[si] ? '<drawing r:id="rId1"/>' : '') + sparkXml(sh) + `</worksheet>`;
   });
