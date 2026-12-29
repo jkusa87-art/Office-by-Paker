@@ -239,7 +239,7 @@ const PL: Record<string, string> = {
   'ROZKŁAD.LIN.GAMMA':'GAMMALN',
   'DATA.WARTOŚĆ':'DATEVALUE', 'CZAS.WARTOŚĆ':'TIMEVALUE',
   'ADRES': 'ADDRESS', 'RZYMSKIE': 'ROMAN', 'ARABSKIE': 'ARABIC', 'ZAOKR.DO.TEKSTU': 'FIXED',
-  'ROZKŁ.LOG':'LOGNORM.DIST', 'ROZKŁAD.LOG':'LOGNORMDIST', 'UFNOŚĆ.NORM':'CONFIDENCE.NORM', 'UFNOŚĆ':'CONFIDENCE',
+  'ROZKŁ.LOG':'LOGNORM.DIST', 'ROZKŁAD.LOG':'LOGNORMDIST', 'UFNOŚĆ.NORM':'CONFIDENCE.NORM', 'UFNOŚĆ.T':'CONFIDENCE.T', 'UFNOŚĆ':'CONFIDENCE',
   'WYBIERZ.KOLUMNY': 'CHOOSECOLS', 'WYBIERZ.WIERSZE': 'CHOOSEROWS', 'X.DOPASUJ': 'XMATCH', 'TEKST.PRZED': 'TEXTBEFORE', 'TEKST.PO': 'TEXTAFTER', 'PODZIEL.TEKST': 'TEXTSPLIT', 'SORTUJ.WEDŁUG': 'SORTBY',
   'TYP': 'TYPE', 'NR.BŁĘDU': 'ERROR.TYPE', 'KOMBINACJE': 'COMBIN', 'SILNIA.DWUKR': 'FACTDOUBLE',
   'SUMA': 'SUM', 'ŚREDNIA': 'AVERAGE', 'ILE.LICZB': 'COUNT', 'ILE.NIEPUSTYCH': 'COUNTA', 'JEŻELI': 'IF',
@@ -1903,6 +1903,16 @@ export class Evaluator {
         if(this.truthy(cumulative))return -Math.expm1(-power)||0;
         if(power===Infinity)return 0;
         return NUM(Math.exp(Math.log(a)-Math.log(b)+(a-1)*ratio-power));
+      }
+      case 'CONFIDENCE.T': {
+        if(args.length!==3||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const alpha=n(0),sd=n(1),size=n(2);
+        if(isErr(alpha))return alpha;if(isErr(sd))return sd;if(isErr(size))return size;
+        const count=Math.trunc(size),df=count-1;
+        if(alpha<=0||alpha>=1||sd<=0||count<1||df>200000)return new Err('#LICZBA!');
+        if(count===1)return new Err('#DZIEL/0!');
+        const z=betaQuantile(df/2,0.5,alpha);if(isErr(z))return z;
+        return NUM(Math.exp(Math.log(sd)-0.5*Math.log(count)+0.5*(Math.log(df)-z)));
       }
       case 'CONFIDENCE.NORM': case 'CONFIDENCE': {
         if(args.length!==3)return new Err('#ARG!');

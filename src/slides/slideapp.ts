@@ -444,8 +444,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   function sectionHead(id: string, name: string, count: number, first: boolean, last: boolean) {
     const h = document.createElement('div');
     h.className = 'sec-head'; h.dataset.sec = id;
-    h.innerHTML = `<button type="button" data-a="fold" title="Zwiń / rozwiń">${collapsed.has(id) ? '▸' : '▾'}</button><span title="Dwuklik zmienia nazwę">${esc(name)} (${count})</span>` +
-      `<button type="button" data-a="up" title="Przesuń sekcję w górę"${first ? ' disabled' : ''}>▲</button><button type="button" data-a="down" title="Przesuń sekcję w dół"${last ? ' disabled' : ''}>▼</button><button type="button" data-a="del" title="Usuń sekcję (slajdy zostają)">✕</button>`;
+    h.innerHTML = `<button type="button" data-a="fold" title="Zwiń / rozwiń" aria-label="Zwiń / rozwiń sekcję" aria-expanded="${!collapsed.has(id)}">${collapsed.has(id) ? '▸' : '▾'}</button><span title="Dwuklik zmienia nazwę">${esc(name)} (${count})</span>` +
+      `<button type="button" data-a="up" title="Przesuń sekcję w górę" aria-label="Przesuń sekcję w górę"${first ? ' disabled' : ''}>▲</button><button type="button" data-a="down" title="Przesuń sekcję w dół" aria-label="Przesuń sekcję w dół"${last ? ' disabled' : ''}>▼</button><button type="button" data-a="del" title="Usuń sekcję (slajdy zostają)" aria-label="Usuń sekcję (slajdy zostają)">✕</button>`;
     h.addEventListener('click', (e) => {
       const a = (e.target as HTMLElement).closest('button')?.dataset.a;
       if (a === 'fold') { if (!collapsed.delete(id)) collapsed.add(id); renderThumbs(); }
@@ -1124,6 +1124,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const syncMeta = () => {
     notesEl.value = slide()?.notes ?? ''; transEl.value = slide()?.transition ?? '';
     for (const id of ['layout', 'sl-dup', 'sl-del', 'sl-up', 'sl-down', 'trans', 'trans-all']) ($(id) as HTMLButtonElement).disabled = masterMode;
+    notesEl.disabled = masterMode;
     notesEl.closest<HTMLElement>('.notes-pane')!.hidden = masterMode;
     $('masterbar').hidden = !masterMode; $('master').classList.toggle('active', masterMode);
   };
@@ -1153,14 +1154,15 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   }
   notesEl.addEventListener('focus', finishEdit);
   notesEl.addEventListener('input', () => {
+    if(masterMode||disposed||!root.isConnected)return;
     if (!notesBefore) notesBefore = snap();
     slide().notes = notesEl.value || undefined;
     drafts.schedule();
   });
   notesEl.addEventListener('blur', commitNotes);
-  transEl.addEventListener('change', () => { const v = (transEl.value || undefined) as Slide['transition']; act(() => { slide().transition = v; }); });
+  transEl.addEventListener('change', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; act(() => { slide().transition = v; }); });
   $('anim').addEventListener('change', () => { const v = ($('anim') as HTMLSelectElement).value as El['anim'] || undefined; act(() => { for (const e of selEls()) { if (v) e.anim = v; else delete e.anim; } }); });
-  $('trans-all').addEventListener('click', () => { const v = (transEl.value || undefined) as Slide['transition']; act(() => { deck.slides.forEach((s) => { s.transition = v; }); }); toast(root, v ? 'Przejście zastosowane do wszystkich slajdów' : 'Usunięto przejścia ze wszystkich slajdów'); });
+  $('trans-all').addEventListener('click', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; act(() => { deck.slides.forEach((s) => { s.transition = v; }); }); toast(root, v ? 'Przejście zastosowane do wszystkich slajdów' : 'Usunięto przejścia ze wszystkich slajdów'); });
   syncMetaFn = syncMeta; syncMeta();
 
   // ---------- pokaz slajdów ----------
