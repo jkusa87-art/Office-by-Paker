@@ -701,8 +701,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     catch (error) { toast(root, 'Niepoprawne dane wykresu: ' + (error as Error).message); return; }
     const ch = { type: CH_TYPES.find((t) => t[0] === r[0])![1], title: r[1], ...data };
     const target: El = el ?? fitNewObject({ id: newId(), type: 'chart', x: Math.round((deck.w - 640) / 2), y: 120, w: 640, h: 360, ch });
+    const renderDeck=deck,renderWidth=deck.w,renderHeight=deck.h,targetWidth=target.w,targetHeight=target.h;
     const png = await rasterizeChart({ ...target, ch });
-    if (!current()) return;
+    // The exported preview must describe the same geometry used to render it.
+    if (!current() || deck!==renderDeck || deck.w!==renderWidth || deck.h!==renderHeight ||
+        target.w!==targetWidth || target.h!==targetHeight) return;
     act(() => {
       target.ch = ch;
       if (png) { target.img = 'm' + newId(); deck.media[target.img] = png; }

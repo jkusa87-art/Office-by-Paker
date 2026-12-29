@@ -673,6 +673,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const syncLh = () => { const v = String(editor.state.selection.$from.parent.attrs.lineHeight ?? ''); $<HTMLSelectElement>('lh').value = SPACINGS.includes(v) ? v : ''; };
   editor.on('selectionUpdate', syncLh); editor.on('update', syncLh);
   const paraDialog = async () => {
+    const current = pasteTarget();
     const c = currentPara(editor);
     const pl = (v: number) => String(v).replace('.', ',');
     const r = await dialog(root, 'Akapit', [
@@ -681,7 +682,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       { label: 'Wcięcie z lewej (cm)', value: pl(c.indentLeft) }, { label: 'Wcięcie z prawej (cm)', value: pl(c.indentRight) },
       { label: 'Pierwszy wiersz (cm, ujemne = wysunięcie)', value: pl(c.indentFirst) },
     ]);
-    if (!r) return;
+    if (!r || !current() || !editor.isEditable) return;
     const before = [c.spaceBefore, c.spaceAfter, c.lineHeight, c.indentLeft, c.indentRight, c.indentFirst];
     const limits: [number, number][] = [[0, 300], [0, 300], [0, 0], [0, 15], [0, 15], [-10, 15]];
     const change: ParaFmt = {};
@@ -805,14 +806,19 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     editor.chain().focus().updateAttributes('orderedList', { ls }).run();
   }
   async function saveMyStyle() {
-    const r = await dialog(root, 'Zapisz styl z zaznaczenia', [{ label: 'Nazwa stylu', value: '' }]);
-    const name = r?.[0]?.trim(); if (!name) return;
+    const current = pasteTarget();
     const pa = editor.isActive('heading') ? editor.getAttributes('heading') : editor.getAttributes('paragraph');
     const attrs: Record<string, any> = {};
     for (const k of ['spaceBefore', 'spaceAfter', 'lineHeight', 'indentLeft', 'indentRight', 'indentFirst']) if (pa[k] != null) attrs[k] = pa[k];
     const ts = editor.getAttributes('textStyle');
-    const st: MyStyle = { name, attrs, align: pa.textAlign && pa.textAlign !== 'left' ? pa.textAlign : undefined, b: editor.isActive('bold') || undefined, i: editor.isActive('italic') || undefined, u: editor.isActive('underline') || undefined, color: ts.color || undefined, font: ts.fontFamily || undefined, size: ts.fontSize || undefined };
-    const l = loadStyles().filter((x) => x.name !== name); l.push(st); saveStyles(l);
+    const snapshot: Omit<MyStyle,'name'> = { attrs, align: pa.textAlign && pa.textAlign !== 'left' ? pa.textAlign : undefined, b: editor.isActive('bold') || undefined, i: editor.isActive('italic') || undefined, u: editor.isActive('underline') || undefined, color: ts.color || undefined, font: ts.fontFamily || undefined, size: ts.fontSize || undefined };
+    const previous = loadStyles();
+    const r = await dialog(root, 'Zapisz styl z zaznaczenia', [{ label: 'Nazwa stylu', value: '' }]);
+    const name = r?.[0]?.trim(); if (!name || !current()) return;
+    const latest = loadStyles(), original = previous.find(x=>x.name===name);
+    if(JSON.stringify(latest.find(x=>x.name===name))!==JSON.stringify(original)){toast(root,'Styl został zmieniony. Spróbuj ponownie.');return;}
+    const st: MyStyle = { name, ...snapshot };
+    const l = latest.filter((x) => x.name !== name); l.push(st); saveStyles(l);
     toast(root, `Zapisano styl „${name}”`);
   }
   function applyMyStyle(st: MyStyle) {

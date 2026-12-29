@@ -55,7 +55,7 @@ function complexText(re:number,im:number,suffix:'i'|'j'):string|Err {
 }
 
 const PL: Record<string, string> = {
-  'WYBIERZ.KOLUMNY': 'CHOOSECOLS', 'WYBIERZ.WIERSZE': 'CHOOSEROWS',
+  'WYBIERZ.KOLUMNY': 'CHOOSECOLS', 'WYBIERZ.WIERSZE': 'CHOOSEROWS', 'X.DOPASUJ': 'XMATCH',
   'TYP': 'TYPE', 'NR.BŁĘDU': 'ERROR.TYPE', 'KOMBINACJE': 'COMBIN', 'SILNIA.DWUKR': 'FACTDOUBLE',
   'SUMA': 'SUM', 'ŚREDNIA': 'AVERAGE', 'ILE.LICZB': 'COUNT', 'ILE.NIEPUSTYCH': 'COUNTA', 'JEŻELI': 'IF',
   'JEŻELI.BŁĄD': 'IFERROR', 'ZAOKR': 'ROUND', 'PIERWIASTEK': 'SQRT', 'DŁ': 'LEN', 'LITERY.WIELKIE': 'UPPER',
@@ -1535,6 +1535,40 @@ export class Evaluator {
         if (rr < 0 || cc < 0 || !Number.isInteger(rr) || !Number.isInteger(cc)) return new Err('#ADR!');
         const selected = t[Math.max(rr, 1) - 1]?.[Math.max(cc, 1) - 1];
         return selected === undefined ? new Err('#ADR!') : selected ?? 0;
+      }
+      case 'XMATCH': {
+        if(args.length<2||args.length>4)return new Err('#ARG!');
+        const key=arg(0),mode=n(2,0),search=n(3,1);
+        if(isErr(key))return key;if(isErr(mode))return mode;if(isErr(search))return search;
+        if(![0,-1,1,2].includes(mode)||![1,-1,2,-2].includes(search))return new Err('#ARG!');
+        if(this.invalidConditionalRef(args[1],si))return new Err('#ADR!');
+        const grid=rng(1);
+        if(grid.length>1&&(grid[0]?.length??0)>1)return new Err('#N/D!');
+        const values=grid.flat();
+        const matches=mode===2?exactLookup(key):(v:Val)=>!isErr(v)&&compare(v,key,'=');
+        // Binary wildcard matching is not ordered: use a bounded linear scan.
+        // For binary modes validate ordering rather than return a wrong position.
+        if(Math.abs(search)===2&&mode!==2){
+          const error=values.find(isErr);if(error)return error;
+          const order=(a:Val,b:Val)=>compare(a,b,'=')?0:compare(a,b,'<')?-1:1;
+          const direction=Math.sign(search);
+          for(let i=1;i<values.length;i++)if(order(values[i-1],values[i])*direction>0)return new Err('#N/D!');
+          let lo=0,hi=values.length;
+          while(lo<hi){const mid=lo+Math.floor((hi-lo)/2);if(order(values[mid],key)*direction<0)lo=mid+1;else hi=mid;}
+          if(lo<values.length&&matches(values[lo]))return lo+1;
+          if(mode===0)return new Err('#N/D!');
+          const index=mode===direction?lo:lo-1;
+          return index>=0&&index<values.length&&typeof values[index]===typeof key?index+1:new Err('#N/D!');
+        }
+        let best=-1;
+        for(let j=0;j<values.length;j++){
+          const i=search<0?values.length-1-j:j,v=values[i];
+          if(isErr(v))return v;
+          if(matches(v))return i+1;
+          if(Math.abs(mode)!==1||typeof v!==typeof key)continue;
+          if(compare(v,key,mode<0?'<':'>')&&(best<0||compare(v,values[best],mode<0?'>':'<')))best=i;
+        }
+        return best<0?new Err('#N/D!'):best+1;
       }
       case 'MATCH': {
         if (args.length < 2 || args.length > 3) return new Err('#ARG!'); const key = arg(0); if (isErr(key)) return key; const grid = rng(1); const type = args[2] ? n(2) : 1; if (isErr(type)) return type;
