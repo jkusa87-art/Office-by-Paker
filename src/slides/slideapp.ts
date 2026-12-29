@@ -1458,7 +1458,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         deck.slides.splice(cur + 1, 0, ...list); cur += 1;
       }
       sel = null;
-      const th = THEMES.find((t) => t.id === d.themeId); if (th) applyTheme(deck, th);
+      const th = THEMES.find((t) => t.id === d.themeId); if (th) applyTheme({ ...deck, slides: list, master: undefined }, th);
       for (const ns of list) fitSlideTemplate(ns, deck.w, deck.h);
     });
     toast(root, 'Prezentacja gotowa. Popraw teksty ręcznie lub poproś asystenta o zmiany.');

@@ -2193,6 +2193,19 @@ export class Evaluator {
         return (total % 86400) / 86400;
       }
       // ---- finanse
+      case 'DOLLARDE': case 'DOLLARFR': {
+        if(args.length!==2)return new Err('#ARG!');
+        const amount=n(0),fraction=n(1);
+        if(isErr(amount))return amount;
+        if(isErr(fraction))return fraction;
+        if(fraction<0)return new Err('#LICZBA!');
+        const denom=Math.trunc(fraction);
+        if(!denom)return new Err('#DZIEL/0!');
+        if(!Number.isSafeInteger(denom))return new Err('#LICZBA!');
+        const whole=Math.trunc(amount),part=amount-whole;
+        const scale=10**Math.ceil(Math.log10(denom));
+        return NUM(whole+part*(name==='DOLLARDE'?scale/denom:denom/scale));
+      }
       case 'FVSCHEDULE': {
         if (args.length!==2) return new Err('#ARG!');
         const principal=n(0); if (isErr(principal)) return principal;

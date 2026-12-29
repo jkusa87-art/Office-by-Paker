@@ -112,6 +112,7 @@ export function writerFindAdapter(editor: Editor): FindAdapter {
       return info();
     },
     replaceCurrent(r) {
+      if (!editor.isEditable || editor.isDestroyed) return editor.isDestroyed ? {index:0,total:0} : info();
       const s = st(); if (!s.hits.length) return { index: 0, total: 0 };
       const h = s.hits[s.cur];
       const text = replacement(h, r);
@@ -129,6 +130,7 @@ export function writerFindAdapter(editor: Editor): FindAdapter {
       return info();
     },
     replaceAll(r) {
+      if (!editor.isEditable || editor.isDestroyed) return 0;
       const s = st(); if (!s.hits.length) return 0;
       const tr = editor.state.tr;
       let changed = 0;

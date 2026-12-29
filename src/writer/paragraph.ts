@@ -44,6 +44,7 @@ export const ParaFormat = Extension.create({
 
 /** Ustawia cechy wszystkich akapitów i nagłówków w zaznaczeniu. `fn` zwraca zmiany dla danego bloku. */
 export function setPara(editor: Editor, fn: (attrs: Record<string, any>) => ParaFmt): boolean {
+  if (!editor.isEditable || editor.isDestroyed) return false;
   return editor.commands.command(({ tr, state, dispatch }) => {
     const { from, to } = state.selection;
     state.doc.nodesBetween(from, to, (node, pos) => {
@@ -81,6 +82,7 @@ export function currentPara(editor: Editor): Required<{ [K in keyof ParaFmt]: No
 
 /** Zwiększa lub zmniejsza wcięcie; w listach przenosi punkt o poziom. */
 export function changeIndent(editor: Editor, dir: 1 | -1): boolean {
+  if (!editor.isEditable || editor.isDestroyed) return false;
   const listType = editor.isActive('taskItem') ? 'taskItem' : editor.isActive('listItem') ? 'listItem' : null;
   if (listType) {
     return dir > 0 ? editor.commands.sinkListItem(listType) : editor.commands.liftListItem(listType);
