@@ -66,17 +66,21 @@ export function setPara(editor: Editor, fn: (attrs: Record<string, any>) => Para
 
 /** Cechy pierwszego akapitu w zaznaczeniu, z uzupełnionymi wartościami domyślnymi. */
 export function currentPara(editor: Editor): Required<{ [K in keyof ParaFmt]: NonNullable<ParaFmt[K]> }> {
-  const { $from } = editor.state.selection;
+  const selection=editor.state.selection;
+  const ranges=[...selection.ranges].sort((a,b)=>a.$from.pos-b.$from.pos);
+  const $from=ranges[0]?.$from??selection.$from;
   let node = $from.parent;
   // AllSelection and table selections can start at a structural node rather than a paragraph.
   if(node.type.name!=='paragraph'&&node.type.name!=='heading'){
     let found=false;
-    const {from,to}=editor.state.selection;
-    editor.state.doc.nodesBetween(from,to,(n)=>{
-      if(found)return false;
-      if(n.type.name==='paragraph'||n.type.name==='heading'){node=n;found=true;return false;}
-      return true;
-    });
+    for(const range of ranges){
+      editor.state.doc.nodesBetween(range.$from.pos,range.$to.pos,(n)=>{
+        if(found)return false;
+        if(n.type.name==='paragraph'||n.type.name==='heading'){node=n;found=true;return false;}
+        return true;
+      });
+      if(found)break;
+    }
   }
   const kind: ParaKind = node.type.name === 'heading' ? (`h${node.attrs.level}` as ParaKind) : ((node.attrs.pstyle as ParaKind) ?? 'p');
   const d = paraDefaults(kind);

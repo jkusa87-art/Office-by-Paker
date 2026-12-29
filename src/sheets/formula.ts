@@ -140,6 +140,21 @@ function betaQuantile(a:number,b:number,p:number):number|Err {
   return new Err('#N/D!');
 }
 
+// Sample statistics on a shared scale; avoids overflow in squared deviations.
+function scaledSample(values:number[],scale:number):{mean:number;variance:number}{
+  let mean=0,m2=0,n=0;
+  // Work relative to the first value where possible, to retain small differences.
+  const first=values[0];
+  for(const raw of values){
+    const diff=raw-first, v=Number.isFinite(diff)?diff/scale:raw/scale-first/scale;
+    const d=v-mean;mean+=d/++n;m2+=d*(v-mean);
+  }
+  return {mean:mean+first/scale,variance:Math.max(0,m2/(n-1))};
+}
+function sampleScale(values:number[]):number {
+  return values.reduce((m,v)=>Math.max(m,Math.abs(v)),0)||1;
+}
+
 // Lower normal tail for nonnegative z. A central series avoids cancellation
 // near zero; the continued fraction evaluates the small tail directly.
 function normalTail(z:number):number {
@@ -1738,6 +1753,71 @@ export class Evaluator {
         if(this.truthy(c))return betaProbability(a,b,lx,ly);
         if(x===0)return a<1?new Err('#LICZBA!'):a===1?1:0;
         return NUM(Math.exp(a*lx+b*ly-betaLog(a,b)-Math.log(x)));
+      }
+      case 'F.TEST': case 'FTEST': case 'T.TEST': case 'TTEST': {
+        const isF=name==='F.TEST'||name==='FTEST';
+        if(args.length!==(isF?2:4)||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const rawA=rng(0).flat(),rawB=rng(1).flat(),error=rawA.find(isErr)??rawB.find(isErr);
+        if(error)return error;
+        let tails=2,type=2;
+        if(!isF){
+          const t=n(2),k=n(3);if(isErr(t))return t;if(isErr(k))return k;
+          tails=Math.trunc(t);type=Math.trunc(k);
+          if(![1,2].includes(tails)||![1,2,3].includes(type))return new Err('#LICZBA!');
+        }
+        let A=rawA.filter((v):v is number=>typeof v==='number'),
+            B=rawB.filter((v):v is number=>typeof v==='number');
+        if(!isF&&type===1){
+          // Do not shift pairings by independently filtering missing observations.
+          if(rawA.length!==rawB.length)return new Err('#N/D!');
+          A=[];B=[];
+          for(let i=0;i<rawA.length;i++){
+            const a=rawA[i],b=rawB[i];
+            if(typeof a==='number'&&typeof b==='number'){A.push(a);B.push(b);}
+            else if(typeof a==='number'||typeof b==='number')return new Err('#N/D!');
+          }
+        }
+        const na=A.length,nb=B.length;
+        if(na<2||nb<2)return new Err('#DZIEL/0!');
+        const sa=sampleScale(A),sb=sampleScale(B);
+        if(isF){
+          const va=scaledSample(A,sa).variance,vb=scaledSample(B,sb).variance;
+          if(!va||!vb)return new Err('#DZIEL/0!');
+          const a=(na-1)/2,b=(nb-1)/2;
+          const z=Math.log(a)-Math.log(b)+Math.log(va)-Math.log(vb)+2*(Math.log(sa)-Math.log(sb));
+          const lx=-softplus(-z),ly=-softplus(z);
+          const left=betaProbability(a,b,lx,ly),right=betaProbability(a,b,lx,ly,true);
+          if(isErr(left))return left;if(isErr(right))return right;
+          return Math.min(1,2*Math.min(left,right));
+        }
+        let df:number,stat:number;
+        const scale=Math.max(sa,sb);
+        if(type===1){
+          const differences=A.map((a,i)=>{const d=a-B[i];return Number.isFinite(d)?d/scale:a/scale-B[i]/scale;});
+          const ds=sampleScale(differences),s=scaledSample(differences,ds);
+          if(!s.variance)return new Err('#DZIEL/0!');
+          df=na-1;stat=Math.abs(s.mean)/Math.sqrt(s.variance/na);
+        }else{
+          const a=scaledSample(A,scale),b=scaledSample(B,scale);
+          const va=a.variance/na,vb=b.variance/nb;
+          let se:number;
+          if(type===2){
+            df=na+nb-2;
+            se=Math.sqrt(((na-1)*a.variance+(nb-1)*b.variance)/df*(1/na+1/nb));
+          }else{
+            const m=Math.max(va,vb);
+            if(!m)return new Err('#DZIEL/0!');
+            const u=va/m,v=vb/m;
+            df=(u+v)**2/(u*u/(na-1)+v*v/(nb-1));
+            se=Math.sqrt(va+vb);
+          }
+          if(!se)return new Err('#DZIEL/0!');
+          stat=Math.abs(a.mean-b.mean)/se;
+        }
+        if(!Number.isFinite(df)||!gammaShapeOK(df/2))return new Err('#LICZBA!');
+        const z=Math.log(df)-2*Math.log(stat);
+        const p=betaProbability(df/2,0.5,-softplus(-z),-softplus(z));
+        return isErr(p)?p:p*tails/2;
       }
       case 'EXPON.DIST': case 'EXPONDIST': {
         if (args.length !== 3) return new Err('#ARG!');
