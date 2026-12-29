@@ -35,3 +35,15 @@ it('does not replace a selection spanning two table cells or use HTML-only data'
   expect(paste(cells[0],'','<img src="x">').defaultPrevented).toBe(true);
   expect(cells[0].textContent).toBe('ABCD');expect(cells[0].childElementCount).toBe(0);
 });
+it('uses native plain-text insertion when supported to keep native undo',()=>{
+  const {cells,select,paste}=setup();
+  select(cells[0].firstChild!,1,cells[0].firstChild!,3);
+  const old=Object.getOwnPropertyDescriptor(document,'execCommand');
+  const native=vi.fn(()=>true);
+  Object.defineProperty(document,'execCommand',{value:native,configurable:true});
+  try {
+    expect(paste(cells[0],'literal','<b>rich</b>').defaultPrevented).toBe(true);
+    expect(native).toHaveBeenCalledWith('insertText',false,'literal');
+    expect(cells[0].textContent).toBe('ABCD');
+  } finally {if(old)Object.defineProperty(document,'execCommand',old);else Reflect.deleteProperty(document,'execCommand');}
+});

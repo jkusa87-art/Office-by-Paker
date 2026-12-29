@@ -158,6 +158,9 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
           if(!plain||!selection||selection.rangeCount!==1)return;
           const range=selection.getRangeAt(0);
           if(!td.contains(range.startContainer)||!td.contains(range.endContainer))return;
+          // Native insertion participates in the browser's editing undo history.
+          // The Range fallback also supports environments without execCommand.
+          try { if(td.ownerDocument.execCommand?.('insertText',false,plain))return; } catch { /* use plain-text fallback */ }
           range.deleteContents();
           const text=td.ownerDocument.createTextNode(plain);
           range.insertNode(text);range.setStartAfter(text);range.collapse(true);
