@@ -18,7 +18,7 @@ async function verify(cases:[string,number|string,number?][]){
  }
 }
 it('P06-067 ERF integrates from zero or between bounds, including small tails',async()=>{
- await verify([['ERF(1)',0.8427007929497149],['ERF(-1)',-0.8427007929497149],['ERF(1,0)',-0.8427007929497149],['ERF(5,6)',1.537438274936007e-12,1e-23],['ERF.PRECISE(1E-12)',1.1283791670955126e-12,1e-24],['ERF(1/0)','#DZIEL/0!']]);
+ await verify([['ERF(1)',0.8427007929497149],['ERF(-1)',-0.8427007929497149],['ERF(1,0)',-0.8427007929497149],['ERF(5,6)',1.5374382746913227e-12,1e-23],['ERF.PRECISE(1E-12)',1.1283791670955126e-12,1e-24],['ERF(1/0)','#DZIEL/0!']]);
 });
 it('P06-068 ERFC preserves complementary probability in the far tail',async()=>{
  await verify([['ERFC(1)',0.1572992070502851],['ERFC(-1)',1.8427007929497149],['ERFC(0)',1],['ERFC.PRECISE(6)',2.1519736712498916e-17,1e-27],['ERFC(1,2)','#ARG!']]);
