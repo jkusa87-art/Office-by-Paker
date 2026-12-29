@@ -531,10 +531,24 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
             if (!text.trim()) return text;
             let marker = kid(props,'buChar')?.getAttribute('char') ?? '';
             if (auto) {
-              const start = Number(auto.getAttribute('startAt')) || 1;
+              const rawStart = Number(auto.getAttribute('startAt'));
+              const start = Number.isSafeInteger(rawStart) && rawStart >= 1 && rawStart <= 32767 ? rawStart : 1;
               const n = counters[level] = counters[level] ? counters[level] + 1 : start;
               const type = auto.getAttribute('type') ?? '';
-              marker = type.endsWith('ParenBoth') ? '(' + n + ')' : n + (type.endsWith('ParenR') ? ')' : type.endsWith('Plain') ? '' : '.');
+              let label = String(n);
+              // A speaker's Roman and alphabetic list labels are part of the
+              // plain-text notes. Do not silently convert them to decimals.
+              if (/^alpha(?:Lc|Uc)/.test(type)) {
+                let v = n; label = '';
+                while (v > 0) { v--; label = String.fromCharCode(65 + v % 26) + label; v = Math.floor(v / 26); }
+                if (type.startsWith('alphaLc')) label = label.toLowerCase();
+              } else if (/^roman(?:Lc|Uc)/.test(type) && n <= 3999) {
+                let v = n; label = '';
+                for (const [value, letter] of [[1000,'M'],[900,'CM'],[500,'D'],[400,'CD'],[100,'C'],[90,'XC'],[50,'L'],[40,'XL'],[10,'X'],[9,'IX'],[5,'V'],[4,'IV'],[1,'I']] as const)
+                  while (v >= value) { label += letter; v -= value; }
+                if (type.startsWith('romanLc')) label = label.toLowerCase();
+              }
+              marker = type.endsWith('ParenBoth') ? '(' + label + ')' : label + (type.endsWith('ParenR') ? ')' : type.endsWith('Plain') ? '' : '.');
             }
             return marker ? '  '.repeat(level) + marker + ' ' + text : text;
           });
@@ -655,8 +669,13 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           }
           continue;
         }
-        if (name === 'cxnSp') {
-          const cnv = kid(kid(node, 'nvCxnSpPr'), 'cNvPr');
+        // Some producers use an ordinary shape with DrawingML line
+        // geometry instead of a connector; both have the same endpoints.
+        const plainLine = name === 'sp' && kid(kid(node,'spPr'),'prstGeom')?.getAttribute('prst') === 'line';
+        if (name === 'cxnSp' || plainLine) {
+          const nvLine = kid(node, plainLine ? 'nvSpPr' : 'nvCxnSpPr');
+          if (master && kid(kid(nvLine,'nvPr'),'ph')) continue;
+          const cnv = kid(nvLine, 'cNvPr');
           curSpid = cnv?.getAttribute('id') ?? '';
           const alt = attrOf(cnv,'descr')?.trim() || attrOf(cnv,'title') || '';
           const spc = kid(node, 'spPr'); const xc = xfOf(kid(spc, 'xfrm')); if (!xc) continue;
@@ -823,4 +842,5 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
   if (!deck.slides.length) deck.slides.push({ els: [] });
   return deck;
 }
+
 

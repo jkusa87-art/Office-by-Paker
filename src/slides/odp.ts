@@ -453,9 +453,22 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       }
       if (!['frame', 'custom-shape', 'rect', 'ellipse', 'circle'].includes(ln)) return;
       const rawGeometry = ['x','y','width','height'].map(key => A(node,NS.svg,key));
-      const [x,y,w,h] = rawGeometry.map(v => v?.trim() === '0' ? 0 : toPt(v));
+      let [x,y,w,h] = rawGeometry.map(v => v?.trim() === '0' ? 0 : toPt(v));
       if (rawGeometry.some((v,i)=>v!==null && [x,y,w,h][i]===null))
         throw new Error('Niepoprawna geometria obiektu ODP.');
+      // SVG-style circle and ellipse producers can specify centre and radii
+      // rather than the bounding-box attributes used by Impress.
+      if ((ln === 'circle' || ln === 'ellipse') && w === null && h === null) {
+        const radiusKeys = ln === 'circle' ? ['r','r'] : ['rx','ry'];
+        const raw = ['cx','cy',...radiusKeys].map(key => A(node,NS.svg,key));
+        if (raw[2] !== null || raw[3] !== null) {
+          const [cx,cy,rx,ry] = raw.map(v => v?.trim() === '0' ? 0 : toPt(v));
+          if (raw.some((v,i)=>v!==null && [cx,cy,rx,ry][i]===null) || rx === null || ry === null ||
+              rx < 0 || ry < 0 || ![2*rx,2*ry,(cx??0)-rx,(cy??0)-ry].every(Number.isFinite))
+            throw new Error('Niepoprawna geometria obiektu ODP.');
+          x=(cx??0)-rx; y=(cy??0)-ry; w=2*rx; h=2*ry;
+        }
+      }
       if (w === null || h === null) return;
       if (!Number.isFinite(dx+(x??0)-(reversed?w:0)) || !Number.isFinite(dy+(y??0)-(reversed?h:0)))
         throw new Error('Niepoprawna geometria obiektu ODP.');
@@ -629,4 +642,5 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   if (!deck.slides.length) deck.slides.push({ els: [] });
   return deck;
 }
+
 

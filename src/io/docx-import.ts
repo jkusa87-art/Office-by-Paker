@@ -519,13 +519,25 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   async function runToHtml(r: Element, base: RunProps, headLevel: number, _link: string | null): Promise<string> {
     const direct = parseRPr(wordKid(r, 'rPr'));
     const rstyle = wattr(wordKid(wordKid(r, 'rPr'), 'rStyle'), 'val') ?? undefined;
-    let props: RunProps = { ...base };
-    for (const s of chain(rstyle).reverse()) props = { ...props, ...s.rpr };
-    props = { ...props, ...direct };
-    if (headLevel) { delete props.b; delete props.size; delete props.font; }
-    if (props.size && props.size === defaults.size) delete props.size;
-    if (props.font && props.font === defaults.font) delete props.font;
-    if (_link) { delete props.color; delete props.u; }
+    let override: RunProps = {};
+    for (const s of chain(rstyle).reverse()) override = { ...override, ...s.rpr };
+    override = { ...override, ...direct };
+    const props: RunProps = { ...base, ...override };
+    if (headLevel) {
+      // Normalize inherited heading typography, not formatting applied to a
+      // particular run. A heading can explicitly use the body's default size.
+      if (override.b === undefined) delete props.b;
+      if (override.size === undefined) delete props.size;
+      if (override.font === undefined) delete props.font;
+    }
+    if (props.size && props.size === defaults.size && !(headLevel && override.size !== undefined)) delete props.size;
+    if (props.font && props.font === defaults.font && !(headLevel && override.font !== undefined)) delete props.font;
+    if (_link) {
+      // Paker's link styling supplies the ordinary hyperlink color, but a
+      // manually recolored hyperlink should retain that explicit run color.
+      if (direct.color === undefined) delete props.color;
+      delete props.u;
+    }
     let out = '';
     let buf = '';
     const flush = () => { if (buf) { out += runHtml(buf, props); buf = ''; } };
@@ -927,3 +939,4 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   } catch { /* strona domyślna */ }
   return { html, page };
 }
+

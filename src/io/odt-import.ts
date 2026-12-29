@@ -160,7 +160,13 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         if (bg === 'transparent') run.bg = undefined;
         else if (bg && /^#[0-9a-f]{6}$/i.test(bg)) run.bg = bg.toLowerCase();
         const fs = a('font-size');
-        if (fs && /^[\d.]+(pt|px)$/.test(fs)) run.size = fs;
+        const sizeCm = cm(fs);
+        if (fs && sizeCm != null && sizeCm > 0) {
+          // ODF permits all absolute length units, not only pt and px.
+          const pt = (sizeCm / 2.54) * 72;
+          if (/^\d+(?:\.\d+)?(?:pt|px)$|^\.\d+(?:pt|px)$/.test(fs)) run.size = fs;
+          else if (Number.isFinite(pt) && pt > 0) run.size = `${Number(pt.toPrecision(12))}pt`;
+        }
         // ODF style:font-name is an identifier, not necessarily an installed font.
         const fontName = a('font-name', NS_STYLE);
         const ff = a('font-family') ?? (fontName ? faces.get(fontName) ?? fontName : null);
@@ -370,7 +376,10 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           }
           case 'a': {
             const href = el.getAttributeNS(NS_XLINK, 'href');
-            const inner = await inline(el, base);
+            // Hyperlink character styles belong to the anchor itself as well
+            // as any nested text:span. Retain them before processing children.
+            const props = { ...base, ...resolveRun(el.getAttributeNS(NS_TEXT,'style-name'),textStyles) };
+            const inner = await inline(el, props);
             out += href ? `<a href="${esc(href)}">${inner}</a>` : inner;
             break;
           }
@@ -709,4 +718,5 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   }
   return { html: out, page };
 }
+
 

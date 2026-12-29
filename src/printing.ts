@@ -34,12 +34,16 @@ function setup(job: PrintJob, forPdf: boolean): () => void {
   current?.();
   const html = (forPdf ? job.pdfHtml : undefined) ?? job.html, css = (forPdf && job.pdfCss) || job.css;
   if (html === '') throw new Error('Brak widocznej treści do wydrukowania.');
-  if (!html) return () => {};
-  const root = document.createElement('div'); root.id = 'print-root'; root.innerHTML = html;
-  const st = document.createElement('style'); st.id = 'print-style';
-  st.textContent = `@page { ${css} } @media print { body > *:not(#print-root):not(#print-style) { display:none !important; } #print-root { display:block !important; } html,body { height:auto !important; overflow:visible !important; background:#fff !important; } }`;
-  document.head.appendChild(st); document.body.appendChild(root);
-  const clean = () => { root.remove(); st.remove(); window.removeEventListener('paker:leave', clean); if (current === clean) current = null; };
+  // Writer prints its existing page instead of building a separate sheet.
+  // It still owns a print job, and must release that ownership on navigation.
+  let root: HTMLElement | undefined, st: HTMLStyleElement | undefined;
+  if (html) {
+    root = document.createElement('div'); root.id = 'print-root'; root.innerHTML = html;
+    st = document.createElement('style'); st.id = 'print-style';
+    st.textContent = `@page { ${css} } @media print { body > *:not(#print-root):not(#print-style) { display:none !important; } #print-root { display:block !important; } html,body { height:auto !important; overflow:visible !important; background:#fff !important; } }`;
+    document.head.appendChild(st); document.body.appendChild(root);
+  }
+  const clean = () => { root?.remove(); st?.remove(); window.removeEventListener('paker:leave', clean); if (current === clean) current = null; };
   window.addEventListener('paker:leave', clean);
   return (current = clean);
 }
@@ -57,8 +61,15 @@ export async function readyForPrint() {
 
 export async function pdfOf(job: PrintJob): Promise<Uint8Array> {
   const d = desktop(); if (!d) throw new Error('PDF jako plik można utworzyć tylko w aplikacji na komputer.');
+  if (current) throw new Error('Inny wydruk jest już przygotowywany.');
   const done = setup(job, true);
-  try { await readyForPrint(); return await d.pdf({ printBackground: true }); } finally { done(); }
+  try {
+    await readyForPrint();
+    if (current !== done) throw new Error('Przerwano przygotowanie pliku PDF.');
+    const data = await d.pdf({ printBackground: true });
+    if (current !== done) throw new Error('Przerwano przygotowanie pliku PDF.');
+    return data;
+  } finally { done(); }
 }
 
 export async function printJob(job: PrintJob) {

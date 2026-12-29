@@ -2680,16 +2680,8 @@ export class Evaluator {
         // Binary wildcard matching is not ordered: use a bounded linear scan.
         // For binary modes validate ordering rather than return a wrong position.
         if(Math.abs(search)===2&&mode!==2){
-          const error=values.find(isErr);if(error)return error;
-          const order=(a:Val,b:Val)=>compare(a,b,'=')?0:compare(a,b,'<')?-1:1;
-          const direction=Math.sign(search);
-          for(let i=1;i<values.length;i++)if(order(values[i-1],values[i])*direction>0)return new Err('#N/D!');
-          let lo=0,hi=values.length;
-          while(lo<hi){const mid=lo+Math.floor((hi-lo)/2);if(order(values[mid],key)*direction<0)lo=mid+1;else hi=mid;}
-          if(lo<values.length&&matches(values[lo]))return lo+1;
-          if(mode===0)return new Err('#N/D!');
-          const index=mode===direction?lo:lo-1;
-          return index>=0&&index<values.length&&typeof values[index]===typeof key?index+1:new Err('#N/D!');
+          const index=binaryLookupIndex(values,key,mode,search);
+          return isErr(index)?index:index<0?new Err('#N/D!'):index+1;
         }
         let best=-1;
         for(let j=0;j<values.length;j++){
@@ -2992,14 +2984,20 @@ export class Evaluator {
         if (look.length !== (horizontal ? ret[0]?.length : ret.length)) return new Err('#ARG!');
         const exact = mode === 2 ? exactLookup(key) : (v: Val) => compare(v, key, '=');
         let best = -1;
-        for (let j = 0; j < look.length; j++) {
-          const i = search < 0 ? look.length - 1 - j : j;
-          const v = look[i];
-          if (isErr(v)) return v;
-          if (exact(v)) { best = i; break; }
-          if (Math.abs(mode) !== 1 || typeof v !== typeof key) continue;
-          if (compare(v, key, mode < 0 ? '<' : '>') &&
-              (best < 0 || compare(v, look[best], mode < 0 ? '>' : '<'))) best = i;
+        if(Math.abs(search)===2&&mode!==2){
+          const index=binaryLookupIndex(look,key,mode,search);
+          if(isErr(index))return index;
+          best=index;
+        } else {
+          for (let j = 0; j < look.length; j++) {
+            const i = search < 0 ? look.length - 1 - j : j;
+            const v = look[i];
+            if (isErr(v)) return v;
+            if (exact(v)) { best = i; break; }
+            if (Math.abs(mode) !== 1 || typeof v !== typeof key) continue;
+            if (compare(v, key, mode < 0 ? '<' : '>') &&
+                (best < 0 || compare(v, look[best], mode < 0 ? '>' : '<'))) best = i;
+          }
         }
         if (best < 0) return args[3] && args[3].t !== 'omitted' ? arg(3) : new Err('#N/D!');
         const result = horizontal ? ret.map(row => [row[best] ?? 0]) : [ret[best].map(v => v ?? 0)];
@@ -3200,7 +3198,9 @@ export class Evaluator {
         return Math.floor(((d.getTime()-jan.getTime())/86400000+offset)/7)+1;
       }
       case 'ISOWEEKNUM': {
+        if(args.length!==1)return new Err('#ARG!');
         const value = n(0); if (isErr(value)) return value;
+        if(value<1||value>=2958466)return new Err('#LICZBA!');
         const d = serialDate(Math.floor(value));
         d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
         return NUM(Math.floor((d.getTime() - Date.UTC(d.getUTCFullYear(),0,1))/604800000)+1);
@@ -3284,7 +3284,14 @@ export class Evaluator {
         if (u === 'D') return Math.floor(b as number) - Math.floor(a as number); if (u === 'M') return months; if (u === 'Y') return Math.floor(months / 12);
         return new Err('#LICZBA!');
       }
-      case 'HOUR': case 'MINUTE': case 'SECOND': { const x = n(0); if (isErr(x)) return x; const t = Math.round((x - Math.floor(x)) * 86400) % 86400; return name === 'HOUR' ? Math.floor(t / 3600) : name === 'MINUTE' ? Math.floor(t / 60) % 60 : t % 60; }
+      case 'HOUR': case 'MINUTE': case 'SECOND': {
+        const x = n(0); if (isErr(x)) return x;
+        // The editor and TIMEVALUE preserve milliseconds. Round only to
+        // that precision, then extract the components of the current second
+        // instead of rounding 59.999 into the next minute/day.
+        const t=Math.floor(Math.round((x-Math.floor(x))*86400000)/1000)%86400;
+        return name==='HOUR'?Math.floor(t/3600):name==='MINUTE'?Math.floor(t/60)%60:t%60;
+      }
       case 'TIME': {
         if (args.length !== 3) return new Err('#ARG!');
         const h = n(0), m = n(1), s = n(2); if (bad(h,m,s)) return bad(h,m,s)!;
@@ -3584,6 +3591,21 @@ function compare(a: Val, b: Val, op: string): boolean {
     case '=': return x === y; case '<>': return x !== y;
     case '<': return x < y; case '>': return x > y; case '<=': return x <= y; default: return x >= y;
   }
+}
+
+// Both XMATCH and XLOOKUP must validate the declared binary ordering.
+// Return -1 for a genuine missing key; an invalid order is a separate error.
+function binaryLookupIndex(values:Val[],key:Val,mode:number,search:number):number|Err {
+  const error=values.find(isErr);if(error)return error;
+  const order=(a:Val,b:Val)=>compare(a,b,'=')?0:compare(a,b,'<')?-1:1;
+  const direction=Math.sign(search);
+  for(let i=1;i<values.length;i++)if(order(values[i-1],values[i])*direction>0)return new Err('#N/D!');
+  let lo=0,hi=values.length;
+  while(lo<hi){const mid=lo+Math.floor((hi-lo)/2);if(order(values[mid],key)*direction<0)lo=mid+1;else hi=mid;}
+  if(lo<values.length&&order(values[lo],key)===0)return lo;
+  if(mode===0)return -1;
+  const index=mode===direction?lo:lo-1;
+  return index>=0&&index<values.length&&typeof values[index]===typeof key?index:-1;
 }
 
 // Tokenize escaped wildcards separately; avoid an exponentially backtracking regex.
