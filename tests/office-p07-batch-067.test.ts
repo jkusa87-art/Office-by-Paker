@@ -10,7 +10,8 @@ it('P07-067 RATE solves annuity rates, checks residuals and preserves formulas i
  ['RATE(12,PMT(0.01,12,1000),1000)',0.01],
  ['RATE(12,PMT(-0.02,12,1000,0,1),1000,0,1,-0.01)',-0.02],
  ['RATE(12,100,1000)','#LICZBA!'],['RATE(0,-100,1000)','#LICZBA!'],
- ['RATE(12,-100,1000,0,2)','#LICZBA!'],['RATE(1,-100,100,0,1)','#LICZBA!']];
+ ['RATE(12,-100,1000,0,2)','#LICZBA!'],['RATE(1,-100,100,0,1)','#LICZBA!'],
+ ['RATE(2,-100,100,0,1,1e20)','#LICZBA!'],['RATE(1,100,-100,-100,0,-0.9999999999999)','#LICZBA!']];
  cases.forEach(([f],i)=>setCell(sh,i,0,{f}));
  const check=(copy:typeof wb)=>{const e=new Evaluator(copy);cases.forEach(([f,want],i)=>{
   expect(copy.sheets[0].cells[i+',0']?.f).toBe(f);

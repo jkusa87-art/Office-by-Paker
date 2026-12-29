@@ -714,7 +714,12 @@ export class Evaluator {
           else if (!onlyNumbers && typeof x === 'boolean') out.push(x ? 1 : 0);
         }
       } else if (isErr(v)) out.push(v);
-      else if (v !== null && v !== '') { const n = this.num(v); if (!isErr(n) || !onlyNumbers) out.push(n); }
+      else if (a.t==='ref'||(a.t==='name'&&this.conditionalRef(a).t==='ref')) {
+        // A single-cell reference has the same aggregation semantics as a
+        // one-cell range, including numeric-looking text and logical cells.
+        if(typeof v==='number')out.push(v);
+        else if(!onlyNumbers&&typeof v==='boolean')out.push(v?1:0);
+      } else if (v !== null && v !== '') { const n = this.num(v); if (!isErr(n) || !onlyNumbers) out.push(n); }
     }
     return out;
   }
@@ -3297,10 +3302,14 @@ export class Evaluator {
         // This keeps long annuities finite on either side of zero.
         const evaluate=(x:number)=>{
           const z=periods*x;
-          const ann=x===0?periods:x>0?
-            -Math.expm1(-z)/(type===1?-Math.expm1(-x):Math.expm1(x)):
-            Math.expm1(z)/Math.expm1(x)*Math.exp(type*x);
-          const a=v*(x>0?1:Math.exp(z)),b=p*ann,c=f*(x>0?Math.exp(-z):1);
+          // Combine payments occurring at an endpoint before discounting.
+          // Otherwise exact endpoint cancellation can look like a root at infinity.
+          const span=(periods-1)*x;
+          const ann=x===0?periods-1:x>0?
+            -Math.expm1(-span)/Math.expm1(x):
+            Math.expm1(span)/Math.expm1(x)*Math.exp(x);
+          const a=(v+(type===1?p:0))*(x>0?1:Math.exp(z));
+          const b=p*ann,c=(f+(type===0?p:0))*(x>0?Math.exp(-z):1);
           const total=Math.abs(a)+Math.abs(b)+Math.abs(c);
           return total>0?(a+b+c)/total:NaN;
         };
