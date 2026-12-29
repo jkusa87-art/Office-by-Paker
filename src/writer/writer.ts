@@ -376,10 +376,14 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     editor.chain().focus().insertContent({ type: 'toc' }).run();
     toast(root, 'Wstawiono spis treści. Aktualizuje się automatycznie po zmianie nagłówków.');
   });
-  const pickCaption = () => sheet(root, 'Wstaw podpis', `<div class="tpls">${CAPTION_LABELS.map((l) => `<button type="button" data-v="${l}"><b>${l}</b><span>numerowany automatycznie</span></button>`).join('')}</div>`, (label) => {
+  const pickCaption = () => {
+    const active=pasteTarget();
+    return sheet(root, 'Wstaw podpis', `<div class="tpls">${CAPTION_LABELS.map((l) => `<button type="button" data-v="${l}"><b>${l}</b><span>numerowany automatycznie</span></button>`).join('')}</div>`, (label) => {
+    if(!active()||!editor.isEditable||!CAPTION_LABELS.includes(label))return;
     insertCaption(editor, label);
     toast(root, 'Wstawiono podpis. Dopisz opis – numeracja i spis ilustracji aktualizują się same.');
-  });
+    });
+  };
   on('cap', () => pickCaption());
   const askBookmark = async () => {
     const { from, to, empty, $from } = editor.state.selection;

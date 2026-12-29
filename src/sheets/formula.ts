@@ -184,8 +184,8 @@ export function parseFormula(src: string): Node {
           if (peek()?.t === 'rp') next();
           else {
             for (;;) {
-              // TAKE/DROP accept an omitted axis argument, unlike ordinary expressions.
-              if ((up==='TAKE'||up==='DROP'||up==='EXPAND') && args.length>0 && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
+              // Selected dynamic-array functions accept omitted optional arguments.
+              if ((up==='TAKE'||up==='DROP'||up==='EXPAND'||up==='TOCOL'||up==='TOROW') && args.length>0 && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
               else args.push(expr(1));
               const n = next();
               if (n?.t === 'rp') break;
@@ -235,7 +235,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
+export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -1555,6 +1555,26 @@ export class Evaluator {
         return Array.from({ length: rows }, (_, i) => Array.from({ length: cols }, (_, j) => finiteResult(st + (i * cols + j) * sp)));
       }
       case 'TRANSPOSE': return args.length ? transpose(rng(0)) : new Err('#ARG!');
+      case 'TOCOL': case 'TOROW': {
+        if(args.length<1||args.length>3)return new Err('#ARG!');
+        const raw=this.ev(args[0],si),matrix=Array.isArray(raw)?raw:[[raw]];
+        if(!matrix.length||!matrix[0]?.length)return new Err('#ARG!');
+        const optional=(i:number)=>args[i]&&args[i].t!=='omitted'?this.num(this.ev(args[i],si)):0;
+        const ignore=optional(1),scan=optional(2);
+        if(isErr(ignore))return ignore;if(isErr(scan))return scan;
+        if(![0,1,2,3].includes(ignore))return new Err('#ARG!');
+        const flat:Val[]=[];
+        const h=matrix.length,w=matrix[0].length,limit=name==='TOCOL'?1048576:16384;
+        for(let i=0;i<h*w;i++){
+          const r=scan?i%h:Math.floor(i/w),c=scan?Math.floor(i/h):i%w;
+          const v=matrix[r][c];
+          if((ignore&1)&&v===null||(ignore&2)&&isErr(v))continue;
+          if(flat.length>=limit)return new Err('#LICZBA!');
+          flat.push(v??0);
+        }
+        if(!flat.length)return new Err('#ARG!');
+        return name==='TOCOL'?flat.map(v=>[v]):[flat];
+      }
       case 'WRAPROWS': case 'WRAPCOLS': {
         if(args.length<2||args.length>3)return new Err('#ARG!');
         const raw=this.ev(args[0],si);

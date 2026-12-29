@@ -663,7 +663,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   function fitNewObject(e:El):El {
     const k=Math.min(1,e.w>0?deck.w/e.w:1,e.h>0?deck.h/e.h:1);
     const w=e.w*k,h=e.h*k;
-    return {...e,w,h,
+    const scaled=k<1?{
+      paras:e.paras?.map(p=>({...p,runs:p.runs.map(r=>({...r,size:(r.size??18)*k}))})),
+      ...(e.lineW!==undefined?{lineW:e.lineW*k}:{}),
+      ...(e.fs!==undefined?{fs:e.fs*k}:{})
+    }:{};
+    return {...e,...scaled,w,h,
       x:e.x<0||e.x+w>deck.w?(deck.w-w)/2:e.x,
       y:e.y<0||e.y+h>deck.h?(deck.h-h)/2:e.y};
   }
