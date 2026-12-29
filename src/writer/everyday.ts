@@ -2,7 +2,7 @@
 // tabulator, przenoszenie akapitów, skróty wyrównania, znaki niedrukowane, kopiowanie formatowania,
 // wielkość liter, zmiana rozmiaru czcionki krokami, konspekt dokumentu i linijka z wcięciami.
 import { Extension, type Editor } from '@tiptap/core';
-import { Plugin, PluginKey, TextSelection, type EditorState } from '@tiptap/pm/state';
+import { AllSelection, Plugin, PluginKey, TextSelection, type EditorState } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { Fragment, type Mark, type Node as PMNode } from '@tiptap/pm/model';
 import { changeIndent, currentPara, setPara } from './paragraph';
@@ -184,7 +184,15 @@ export function changeCase(editor: Editor, mode: CaseMode): boolean {
       const s = segs[i]!, p = parts[i]!;
       if (p !== s.text) tr.replaceWith(s.pos, s.pos + s.text.length, state.schema.text(p, s.marks));
     }
-    if (!empty) tr.setSelection(TextSelection.create(tr.doc, from, tr.mapping.map(to)));
+    if (!empty) {
+      // Select-all spans the document boundary, not a valid TextSelection.
+      if (state.selection instanceof AllSelection) tr.setSelection(new AllSelection(tr.doc));
+      else if (state.selection instanceof TextSelection) {
+        const end = tr.mapping.map(to);
+        const reverse = state.selection.anchor > state.selection.head;
+        tr.setSelection(TextSelection.create(tr.doc, reverse ? end : from, reverse ? from : end));
+      }
+    }
     return true;
   });
 }
