@@ -30,6 +30,9 @@ it('P07-048 regex replacement refuses excessive context amplification atomically
  expect(ad.search('a',opts)).toBe(5000);
  expect(()=>ad.replaceAll('$'+String.fromCharCode(96))).toThrow(FindReplacementLimitError);
  expect(ed.getJSON()).toEqual(before);
+ expect(()=>ad.replaceCurrent('\n'.repeat(100001))).toThrow(FindReplacementLimitError);
+ expect(()=>ad.replaceAll('\r\n'.repeat(21))).toThrow(FindReplacementLimitError);
+ expect(ed.getJSON()).toEqual(before);
  // Real findbar routes the same bounded adapter error to its live status.
  const bar=mountFindBar(host,ad);bar.open(true);
  host.querySelector<HTMLButtonElement>('[data-a=regex]')!.click();

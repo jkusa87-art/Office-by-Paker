@@ -1697,6 +1697,33 @@ export class Evaluator {
         if(tails===2)return tail;
         return x<0?1-tail/2:tail/2;
       }
+      case 'T.INV': case 'T.INV.2T': case 'TINV': {
+        if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const p=n(0),df=n(1);if(isErr(p))return p;if(isErr(df))return df;
+        const d=Math.trunc(df),two=name!=='T.INV';
+        if(d<1||d>200000||p<=0||p>1||(!two&&p===1))return new Err('#LICZBA!');
+        if((two&&p===1)||(!two&&p===0.5))return 0;
+        // I_{d/(d+t²)}(d/2,1/2) is the two-sided probability.
+        const tail=two?p:2*Math.min(p,1-p);
+        const z=betaQuantile(d/2,0.5,tail);if(isErr(z))return z;
+        const t=Math.exp((Math.log(d)-z)/2);
+        if(t===0)return new Err('#LICZBA!');
+        return NUM(!two&&p<0.5?-t:t);
+      }
+      case 'F.INV': case 'F.INV.RT': case 'FINV': {
+        if(args.length!==3||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const p=n(0),df1=n(1),df2=n(2);
+        if(isErr(p))return p;if(isErr(df1))return df1;if(isErr(df2))return df2;
+        const a=Math.trunc(df1)/2,b=Math.trunc(df2)/2,right=name!=='F.INV';
+        if(a<0.5||b<0.5||!gammaShapeOK(a)||!gammaShapeOK(b)||p<0||p>1||
+          (right?p===0:p===1))return new Err('#LICZBA!');
+        if(right?p===1:p===0)return 0;
+        // Invert the complementary beta variable directly for tiny right tails.
+        const z=right?betaQuantile(b,a,p):betaQuantile(a,b,p);
+        if(isErr(z))return z;
+        const value=Math.exp(Math.log(b)-Math.log(a)+(right?-z:z));
+        return value===0?new Err('#LICZBA!'):NUM(value);
+      }
       case 'F.DIST': case 'F.DIST.RT': case 'FDIST': {
         const upper=name!=='F.DIST';
         if(args.length!==(upper?3:4)||args.some(a=>a.t==='omitted'))return new Err('#ARG!');

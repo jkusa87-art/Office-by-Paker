@@ -5,7 +5,18 @@ import type { Node as PMNode } from '@tiptap/pm/model';
 import { FindAdapter, FindOpts, makeRegex, FindReplacementLimitError } from '../findbar';
 
 interface Hit { from: number; to: number; match?: RegExpExecArray }
-const MAX_REPLACEMENT_TEXT=8000000,MAX_REPLACEMENTS=100000;
+const MAX_REPLACEMENT_TEXT=8000000,MAX_REPLACEMENTS=100000,MAX_REPLACEMENT_BREAKS=100000;
+// Limit the number of structural nodes as well as text bytes before dispatch.
+function countBreaks(text:string,limit=MAX_REPLACEMENT_BREAKS):number {
+  let count=0;
+  for(let i=0;i<text.length;i++){
+    const c=text.charCodeAt(i);
+    if(c!==10&&c!==13)continue;
+    if(c===13&&text.charCodeAt(i+1)===10)i++;
+    if(++count>limit)throw new FindReplacementLimitError();
+  }
+  return count;
+}
 function replacement(hit: Hit, value: string, limit=MAX_REPLACEMENT_TEXT) {
   const m = hit.match;
   if (!m) {if(value.length>limit)throw new FindReplacementLimitError();return value;}
@@ -126,6 +137,7 @@ export function writerFindAdapter(editor: Editor): FindAdapter {
       const s = st(); if (!s.hits.length) return { index: 0, total: 0 };
       const h = s.hits[s.cur];
       const text = replacement(h, r);
+      countBreaks(text);
       let size = h.to-h.from;
       if (text !== editor.state.doc.textBetween(h.from,h.to,'','\n')) {
         const tr = editor.state.tr;
@@ -145,11 +157,12 @@ export function writerFindAdapter(editor: Editor): FindAdapter {
       // Preflight expanded substitutions before creating any transaction.
       // Regex context tokens can amplify a short replacement quadratically.
       const plan:{hit:Hit;text:string}[]=[];
-      let total=0;
+      let total=0,breaks=0;
       for(const h of s.hits){
         const text=replacement(h,r,MAX_REPLACEMENT_TEXT-total);
         if(text===editor.state.doc.textBetween(h.from,h.to,'','\n'))continue;
         total+=text.length;
+        breaks+=countBreaks(text,MAX_REPLACEMENT_BREAKS-breaks);
         if(total>MAX_REPLACEMENT_TEXT||plan.length>=MAX_REPLACEMENTS)throw new FindReplacementLimitError();
         plan.push({hit:h,text});
       }

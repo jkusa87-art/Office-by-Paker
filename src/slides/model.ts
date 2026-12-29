@@ -267,7 +267,7 @@ export function distributeSlideElements(units:El[][], axis:'h'|'v') {
 /** Treat a selected group as one object when aligning, preserving its internal offsets. */
 export function alignSlideElements(els: El[], mode:'l'|'c'|'r'|'t'|'m'|'b', sw:number, sh:number) {
   if(!els.length)return;
-  if(els.some(e=>![e.x,e.y,e.w,e.h,e.x+e.w,e.y+e.h].every(Number.isFinite)))return;
+  if(els.some(e=>e.w<0||e.h<0||![e.x,e.y,e.w,e.h,e.x+e.w,e.y+e.h].every(Number.isFinite)))return;
   const units=slideLayoutUnits(els);
   if(units.length===1&&(!Number.isFinite(sw)||!Number.isFinite(sh)||sw<=0||sh<=0))return;
   const bounds=(items:El[])=>items.reduce((b,e)=>({x1:Math.min(b.x1,e.x),y1:Math.min(b.y1,e.y),x2:Math.max(b.x2,e.x+e.w),y2:Math.max(b.y2,e.y+e.h)}),{x1:Infinity,y1:Infinity,x2:-Infinity,y2:-Infinity});
