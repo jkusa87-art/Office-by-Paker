@@ -25,7 +25,7 @@ it('P07-034 hypergeometric probability samples without replacement, including fe
  await verify([['HYPGEOM.DIST(1,4,8,20,FALSE)',1760/4845],['HYPGEOM.DIST(1,4,8,20,TRUE)',2255/4845],
  ['HYPGEOMDIST(1,4,8,20)',1760/4845],['HYPGEOM.DIST(2,4,4,6,FALSE)',6/15],
  ['HYPGEOM.DIST(4,4,4,4,TRUE)',1],['HYPGEOM.DIST(1,4,4,6,TRUE)','#LICZBA!'],
- ['HYPGEOM.DIST(0,0,0,1,FALSE)',1],['HYPGEOM.DIST(0,1,1,0,FALSE)','#LICZBA!']]);
+ ['HYPGEOM.DIST(0,0,0,1,FALSE)','#LICZBA!'],['HYPGEOM.DIST(0,1,0,2,FALSE)','#LICZBA!'],['HYPGEOM.DIST(0,1,1,2,FALSE)',0.5],['HYPGEOM.DIST(0,1,1,0,FALSE)','#LICZBA!']]);
 });
 it('P07-035 negative binomial probability supports mass and cumulative modes and round-trip',async()=>{
  await verify([['NEGBINOM.DIST(2,3,0.5,FALSE)',0.1875],['NEGBINOM.DIST(2,3,0.5,TRUE)',0.5],

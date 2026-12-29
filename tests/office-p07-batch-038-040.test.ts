@@ -19,8 +19,8 @@ async function verify(cases:[string,number|string][]){
 it('P07-038 inverse binomial returns the smallest qualifying integer and supports both file formats',async()=>{
  await verify([['BINOM.INV(3,0.5,0.5)',1],['BINOM.INV(3,0.5,0.5000000001)',2],
  ['CRITBINOM(10,0.5,0.5)',5],['BINOM.INV(1000,0.5,0.5)',500],
- ['BINOM.INV(3,1,0.5)',3],['BINOM.INV(3,0,1)',0],['BINOM.INV(3,0.5,1)',3],
- ['BINOM.INV(3,0.5,0)',0],['BINOM.INV(3,0.5,1.1)','#LICZBA!'],['BINOM.INV(100001,0.5,0.5)','#LICZBA!']]);
+ ['BINOM.INV(3,1,0.5)','#LICZBA!'],['BINOM.INV(3,0,0.5)','#LICZBA!'],['BINOM.INV(3,0.5,1)','#LICZBA!'],
+ ['BINOM.INV(3,0.5,0)','#LICZBA!'],['BINOM.INV(6,0.5,0.75)',4],['BINOM.INV(3,0.5,1.1)','#LICZBA!'],['BINOM.INV(100001,0.5,0.5)','#LICZBA!']]);
 });
 it('P07-039 Gamma evaluates positive and negative noninteger arguments with log-space reflection and format round-trip',async()=>{
  await verify([['GAMMA(5)',24],['GAMMA(0.5)',Math.sqrt(Math.PI)],['GAMMA(-0.5)',-2*Math.sqrt(Math.PI)],

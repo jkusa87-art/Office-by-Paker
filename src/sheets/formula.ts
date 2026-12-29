@@ -1393,9 +1393,8 @@ export class Evaluator {
         const trials=n(0),p=n(1),alpha=n(2);
         if(isErr(trials))return trials;if(isErr(p))return p;if(isErr(alpha))return alpha;
         const N=Math.trunc(trials);
-        if(N<0||N>100000||p<0||p>1||alpha<0||alpha>1)return new Err('#LICZBA!');
-        if(!N||p===0||alpha===0)return 0;
-        if(p===1||alpha===1)return N;
+        if(N<0||N>100000||p<=0||p>=1||alpha<=0||alpha>=1)return new Err('#LICZBA!');
+        if(!N)return 0;
         let term=N*Math.log1p(-p),max=term,scaled=1;
         const odds=Math.log(p)-Math.log1p(-p),target=Math.log(alpha);
         // Accumulate in log space so tiny lower tails remain comparable.
@@ -1416,7 +1415,7 @@ export class Evaluator {
            !(typeof cumulative==='string'&&/^(true|false|prawda|fałsz)$/i.test(cumulative)))return new Err('#ARG!');
         const k=Math.trunc(sx),d=Math.trunc(draws),s=Math.trunc(successes),N=Math.trunc(population);
         const lo=Math.max(0,d+s-N),hi=Math.min(d,s),cdf=this.truthy(cumulative);
-        if(N<1||N>100000||d<0||s<0||d>N||s>N||k<lo||k>hi)return new Err('#LICZBA!');
+        if(N<1||N>100000||d<=0||s<=0||d>N||s>N||k<lo||k>hi)return new Err('#LICZBA!');
         if(cdf&&k===hi)return 1;
         const logChoose=(a:number,b:number)=>{
           let result=0;b=Math.min(b,a-b);
