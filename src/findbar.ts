@@ -45,6 +45,43 @@ export function expandRepl(q: string, o: FindOpts, matched: string, rep: string)
   return matched.replace(one, rep);
 }
 
+
+/** Bounded replacement of one string, preserving JS capture and context
+ * substitution semantics. Limit before materializing an oversized result. */
+export function boundedReplace(raw:string,re:RegExp,rep:string,regex:boolean,limit:number):string {
+  const parts:string[]=[];let used=0,last=0;
+  const append=(s:string)=>{used+=s.length;if(used>limit)throw new FindReplacementLimitError();parts.push(s);};
+  re.lastIndex=0;
+  for(let m=re.exec(raw);m;m=re.exec(raw)){
+    append(raw.slice(last,m.index));
+    if(!regex)append(rep);
+    else {
+      let at=0;
+      const tokens=/\$(\$|&|`|'|\d{1,2}|<[^>]+>)/g;
+      for(let t=tokens.exec(rep);t;t=tokens.exec(rep)){
+        append(rep.slice(at,t.index));const k=t[1];
+        if(k==='$')append('$');
+        else if(k==='&')append(m[0]);
+        else if(k==="`")append(raw.slice(0,m.index));
+        else if(k==="'")append(raw.slice(m.index+m[0].length));
+        else if(k.startsWith('<'))append(m.groups?m.groups[k.slice(1,-1)]??'':t[0]);
+        else {
+          const n=Number(k),first=Number(k[0]);
+          if(n>0&&n<m.length)append(m[n]??'');
+          else if(k.length===2&&first>0&&first<m.length){append(m[first]??'');append(k[1]);}
+          else append(t[0]);
+        }
+        at=t.index+t[0].length;
+      }
+      append(rep.slice(at));
+    }
+    last=m.index+m[0].length;
+    if(!re.global)break;
+    if(!m[0].length)re.lastIndex=m.index+((raw.codePointAt(m.index)??0)>0xffff?2:1);
+  }
+  append(raw.slice(last));return parts.join('');
+}
+
 export function mountFindBar(root: HTMLElement, ad: FindAdapter) {
   const el = document.createElement('div');
   el.className = 'findbar';

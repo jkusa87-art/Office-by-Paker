@@ -29,7 +29,7 @@ import { printJob, type PrintJob } from '../printing';
 import { mountShare } from '../share';
 import { mountAiPanel } from '../ai/panel';
 import { ChartDef, ChartType, chartSvg, readChartData } from './chart';
-import { mountFindBar, makeRegex, type FindOpts } from '../findbar';
+import { mountFindBar, makeRegex, boundedReplace, type FindOpts } from '../findbar';
 import { extractFormula, extractTable, askVision, loadAiSettings } from '../ai/core';
 
 import { parseSeparated } from './csv';
@@ -2341,9 +2341,11 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     return false;
   }
   function replacementWrites(hits:[number,number][],re:RegExp,rep:string) {
+    let remaining=8000000;
     return hits.flatMap(([r,c])=>{
       const prev=getCell(sheet(),r,c),raw=rawOf(r,c);
-      const text=fo.regex?raw.replace(re,rep):raw.replace(re,()=>rep);
+      const text=boundedReplace(raw,re,rep,!!fo.regex,remaining);
+      remaining-=text.length;
       if(text===raw)return [];
       const next=text&&typeof prev?.v==='string'&&prev.f===undefined?{v:text,s:prev.s}:parseUser(text,prev);
       const cell=prev?.note?{...next,note:prev.note}:next;

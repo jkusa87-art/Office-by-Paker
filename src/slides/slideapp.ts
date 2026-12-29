@@ -150,6 +150,31 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
         td.setAttribute('contenteditable','true'); td.tabIndex = 0;
         // A cell stores text, not rich HTML. Keep pasted markup out of the
         // table so that nested rows, links and images cannot change its structure.
+        const insertPlain=(plain:string,range:Range,selection:Selection)=>{
+          if(!plain||!td.contains(range.startContainer)||!td.contains(range.endContainer))return;
+          try { if(td.ownerDocument.execCommand?.('insertText',false,plain))return; } catch { /* use plain-text fallback */ }
+          range.deleteContents();
+          const text=td.ownerDocument.createTextNode(plain);
+          range.insertNode(text);range.setStartAfter(text);range.collapse(true);
+          selection.removeAllRanges();selection.addRange(range);
+          td.dispatchEvent(new Event('input',{bubbles:true}));
+        };
+        // A drop is also an external editing input. Never insert arbitrary HTML
+        // or delete the source selection when copying text into a table cell.
+        td.addEventListener('dragover',e=>{
+          e.preventDefault();e.stopPropagation();
+          if(e.dataTransfer)e.dataTransfer.dropEffect=e.dataTransfer.types.includes('text/plain')?'copy':'none';
+        });
+        td.addEventListener('drop',e=>{
+          e.preventDefault();e.stopPropagation();
+          const plain=e.dataTransfer?.getData('text/plain').replace(/\r\n?/g,'\n');
+          if(!plain)return;
+          const doc=td.ownerDocument,selection=doc.getSelection();
+          const point=doc.caretRangeFromPoint?.(e.clientX,e.clientY);
+          if(!selection||!point||!td.contains(point.startContainer)||!td.contains(point.endContainer))return;
+          point.collapse(true);td.focus();selection.removeAllRanges();selection.addRange(point);
+          insertPlain(plain,point,selection);
+        });
         td.addEventListener('paste', e=>{
           if(!e.clipboardData)return;
           e.preventDefault();
@@ -157,15 +182,7 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
           const selection=td.ownerDocument.getSelection();
           if(!plain||!selection||selection.rangeCount!==1)return;
           const range=selection.getRangeAt(0);
-          if(!td.contains(range.startContainer)||!td.contains(range.endContainer))return;
-          // Native insertion participates in the browser's editing undo history.
-          // The Range fallback also supports environments without execCommand.
-          try { if(td.ownerDocument.execCommand?.('insertText',false,plain))return; } catch { /* use plain-text fallback */ }
-          range.deleteContents();
-          const text=td.ownerDocument.createTextNode(plain);
-          range.insertNode(text);range.setStartAfter(text);range.collapse(true);
-          selection.removeAllRanges();selection.addRange(range);
-          td.dispatchEvent(new Event('input',{bubbles:true}));
+          insertPlain(plain,range,selection);
         });
       }
       tr.appendChild(td);

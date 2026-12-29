@@ -6,7 +6,8 @@ export function selectionStats(sh:Sheet,ev:Evaluator,si:number,box:Merge) {
   let n=0,sum=0,mean=0,count=0;
   const visit=(r:number,c:number)=>{
     const v=ev.value(si,r,c);
-    if(v!==null&&v!=='')count++;
+    // COUNT(A) semantics: a formula returning an empty string is still a value.
+    if(v!==null)count++;
     if(typeof v==='number'&&Number.isFinite(v)){
       n++;sum+=v;
       mean=mean*((n-1)/n)+v/n;
