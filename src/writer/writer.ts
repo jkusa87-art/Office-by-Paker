@@ -227,9 +227,10 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   ruler.set(pref(RULER_KEY, true));
   applyPage(); // teraz istnieje już treść (kolumny)
 
-  function pasteTarget() {
-    const { doc, selection } = editor.state;
+  function pasteTarget(requireEditable=true) {
+    const { doc, selection } = editor.state, editable=editor.isEditable;
     return () => !editor.isDestroyed && root.isConnected &&
+      (!requireEditable || (editable && editor.isEditable)) &&
       editor.state.doc === doc && editor.state.selection.eq(selection);
   }
   async function insertImage(f: Blob) {
@@ -370,7 +371,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   on('italic', () => editor.chain().toggleItalic().run());
   on('underline', () => editor.chain().toggleUnderline().run());
   const addCommentShortcut = (e: KeyboardEvent) => {
-    if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'm') { e.preventDefault(); addComment(); }
+    if(e.defaultPrevented||e.isComposing||e.repeat||e.getModifierState('AltGraph')||editor.isDestroyed||!editor.isEditable||!root.isConnected)return;
+    if(e.target instanceof Element && e.target.closest('input,textarea,select,.modal-bg,.wiz,.ai-panel'))return;
+    if (e.ctrlKey && e.altKey && !e.metaKey && e.key.toLowerCase() === 'm') { e.preventDefault(); addComment(); }
   };
   document.addEventListener('keydown', addCommentShortcut);
   window.addEventListener('paker:leave', () => document.removeEventListener('keydown', addCommentShortcut), {once:true});
@@ -392,12 +395,20 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const askBookmark = async () => {
     const { from, to, empty, $from } = editor.state.selection;
     const range = empty ? [$from.start(), $from.end()] : [from, to];
-    if (range[0] === range[1] || !$from.parent.isTextblock) { toast(root, 'Zaznacz tekst, który ma być zakładką.'); return; }
+    let markable=false;
+    if(range[0]<range[1])editor.state.doc.nodesBetween(range[0],range[1],(n,_pos,parent)=>{
+      if(n.isInline&&parent?.type.allowsMarkType(editor.schema.marks.bookmark))markable=true;
+      return !markable;
+    });
+    if (!markable || (empty && !$from.parent.isTextblock)) { toast(root, 'Zaznacz tekst, który ma być zakładką.'); return; }
     const current = pasteTarget();
     const r = await dialog(root, 'Nowa zakładka', [{ label: 'Nazwa (litery, cyfry, _)', value: '' }]);
     if (!current()) return;
     const name = bookmarkName(r?.[0] ?? '');
     if (!name) { if (r) toast(root, 'Nazwa zakładki musi zaczynać się od litery.'); return; }
+    if(listBookmarks(editor.state.doc).some(b=>b.name===name)){
+      toast(root, 'Zakładka o tej nazwie już istnieje. Wybierz inną nazwę lub najpierw usuń poprzednią.');return;
+    }
     addBookmark(editor, name, range[0], range[1]);
     toast(root, `Dodano zakładkę „${name}”.`);
   };
@@ -814,7 +825,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     editor.chain().focus().updateAttributes('orderedList', { ls }).run();
   }
   async function saveMyStyle() {
-    const current = pasteTarget();
+    const current = pasteTarget(false);
     const pa = editor.isActive('heading') ? editor.getAttributes('heading') : editor.getAttributes('paragraph');
     const attrs: Record<string, any> = {};
     for (const k of ['spaceBefore', 'spaceAfter', 'lineHeight', 'indentLeft', 'indentRight', 'indentFirst']) if (pa[k] != null) attrs[k] = pa[k];

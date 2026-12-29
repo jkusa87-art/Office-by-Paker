@@ -335,9 +335,11 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
   const $ = (c: string) => r.querySelector<HTMLElement>(c)!;
   const validPage=(p:RulerPage)=>[p.width,p.ml,p.mr,p.mt,p.cm].every(Number.isFinite)&&
     p.width>0&&p.ml>=0&&p.mr>=0&&p.mt>=0&&p.cm>0&&p.width>p.ml+p.mr&&p.width/p.cm<=2048;
+  let requested=true;
   const layout = () => {
     const p = page();
     if(!validPage(p)){$('.r-ticks').replaceChildren();r.hidden=true;return;}
+    r.hidden=!requested;
     r.style.margin = `-${p.mt}px -${p.mr}px ${Math.max(0, p.mt - 22)}px -${p.ml}px`;
     const band = $('.r-band'); band.style.left = p.ml + 'px'; band.style.right = p.mr + 'px';
     let h = '';
@@ -381,24 +383,23 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
     if(editor.isDestroyed||!editor.isEditable||drag.doc!==editor.state.doc||!drag.selection.eq(editor.state.selection)||drag.geometry!==geometry(p)||!validPage(p)){
       drag=null;tip.hidden=true;return;
     }
-    const contentCm = Math.max(1,(p.width - p.ml - p.mr) / p.cm);
+    const contentCm = (p.width - p.ml - p.mr) / p.cm;
+    const usable=Math.max(0,contentCm-1);
     const x = snap(cmAt(e.clientX));
     if(!Number.isFinite(x))return;
-    let label = '';
-    if (drag.kind === 'left') {
-      const v = Math.min(contentCm - 1, Math.max(0, x));
-      setPara(editor, () => ({ indentLeft: v || null }));
-      label = `Z lewej: ${v.toFixed(2).replace('.', ',')} cm`;
-    } else if (drag.kind === 'first') {
-      const il = currentPara(editor).indentLeft;
-      const v = Math.max(-il, Math.min(contentCm - 1, x) - il);
-      setPara(editor, () => ({ indentFirst: v || null }));
-      label = `Pierwszy wiersz: ${v.toFixed(2).replace('.', ',')} cm`;
-    } else {
-      const v = Math.max(0, Math.min(contentCm - 1, snap(contentCm - x)));
-      setPara(editor, () => ({ indentRight: v || null }));
-      label = `Z prawej: ${v.toFixed(2).replace('.', ',')} cm`;
-    }
+    const positive=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)?Math.max(0,v):0;
+    const clamp=(v:number,upper:number)=>Math.max(0,Math.min(v,Math.max(0,upper)));
+    const kind=drag.kind;
+    setPara(editor,a=>{
+      const left=positive(a.indentLeft),right=positive(a.indentRight),first=positive(a.indentFirst);
+      if(kind==='left')return {indentLeft:clamp(x,usable-right-first)||null};
+      if(kind==='right')return {indentRight:clamp(snap(contentCm-x),usable-left-first)||null};
+      return {indentFirst:Math.max(-left,Math.min(x-left,Math.max(0,usable-right-left)))||null};
+    });
+    const current=currentPara(editor);
+    const value=kind==='left'?current.indentLeft:kind==='right'?current.indentRight:current.indentFirst;
+    const name=kind==='left'?'Z lewej':kind==='right'?'Z prawej':'Pierwszy wiersz';
+    const label= name+': '+value.toFixed(2).replace('.', ',')+' cm';
     if(drag){drag.doc=editor.state.doc;drag.selection=editor.state.selection;}
     tip.hidden = false; tip.textContent = label;
     tip.style.left = (r.getBoundingClientRect().width ? (e.clientX - r.getBoundingClientRect().left) / (r.getBoundingClientRect().width / p.width) : 0) + 'px';
@@ -408,7 +409,7 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
   r.addEventListener('pointerup', end); r.addEventListener('pointercancel', end);r.addEventListener('lostpointercapture',end);
   editor.on('destroy',()=>{drag=null;r.remove();});
   r.addEventListener('dblclick', (e) => { if (!(e.target as HTMLElement).closest('.r-mk')) (sheet.closest('.writer')?.querySelector('#para') as HTMLElement | null)?.click(); });
-  return { layout, sync, set(on: boolean) { r.hidden = !on; if (on) layout(); }, get shown() { return !r.hidden; } };
+  return { layout, sync, set(on: boolean) { requested=on;r.hidden=!on;if(on)layout(); }, get shown() { return !r.hidden; } };
 }
 
 // ---------- emoji (Wstaw → Emoji)
