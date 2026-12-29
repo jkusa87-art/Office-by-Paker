@@ -8,3 +8,10 @@ it('retains explicit grouping of compound operands in plain-text equations',()=>
   expect(eqPlain('a/(b/c)')).toBe('a/(b/c)');
   expect(eqPlain('x^2/𝑦')).toBe('x^2/𝑦');
 });
+
+it('canonicalizes redundant OMML fraction script grouping but preserves nested scripts',()=>{
+  expect(eqPlain('(𝑥^2)/𝑦')).toBe('𝑥^2/𝑦');
+  expect(eqPlain('𝑥/(𝑦_i)')).toBe('𝑥/𝑦_i');
+  expect(eqPlain('x^(a^b)')).toBe('x^(a^b)');
+  expect(eqPlain('x_(a_b)')).toBe('x_(a_b)');
+});

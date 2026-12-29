@@ -97,15 +97,23 @@ export function eqPlain(src: string): string {
   // Operands originating from parenthesized expressions become seq nodes
   // when parsed. Restore their grouping in the plain-text representation so
   // copying/export to ODT does not change mathematical precedence.
-  const operand = (x: Eq): string => x.k === 'seq' && (x.c.length !== 1 || x.c[0].k !== 't') ? `(${p(x)})` : p(x);
+  const operand = (x: Eq, script = false): string => {
+    if (x.k !== 'seq') return p(x);
+    const child = x.c.length === 1 ? x.c[0] : undefined;
+    // A single power/subscript in a fraction already binds more tightly
+    // than '/', so OMML's extra grouping is redundant. In a script itself,
+    // grouping a nested script is essential to preserve its structure.
+    const simple = child && (child.k === 't' || (!script && (child.k === 'sup' || child.k === 'sub')));
+    return simple ? p(x) : `(${p(x)})`;
+  };
   const p = (x: Eq): string => {
     switch (x.k) {
       case 'seq': return x.c.map(p).join('');
       case 't': return x.s;
       case 'grp': return '(' + x.c.map(p).join('') + ')';
       case 'f': return `${operand(x.n)}/${operand(x.d)}`;
-      case 'sup': return `${p(x.b)}^${operand(x.e)}`;
-      case 'sub': return `${p(x.b)}_${operand(x.e)}`;
+      case 'sup': return `${p(x.b)}^${operand(x.e, true)}`;
+      case 'sub': return `${p(x.b)}_${operand(x.e, true)}`;
       case 'rad': return '√(' + x.c.map(p).join('') + ')';
     }
   };
