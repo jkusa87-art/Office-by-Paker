@@ -10,7 +10,7 @@ import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
-import { tl, makeTable, tableEdit, tableShares, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements } from './model';
+import { tl, makeTable, tableEdit, tableShares, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements } from './model';
 import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -841,12 +841,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     act(() => alignSlideElements(l,mode,deck.w,deck.h));
   };
   const distribute = (axis: 'h' | 'v') => {
-    const l = selEls(); if (l.length < 3) { toast(root, 'Zaznacz co najmniej 3 obiekty (Shift+klik)'); return; }
-    const k = axis === 'h' ? 'x' : 'y', sz = axis === 'h' ? 'w' : 'h';
-    const sorted = [...l].sort((a, b) => a[k] - b[k]);
-    const total = sorted[sorted.length - 1][k] + sorted[sorted.length - 1][sz] - sorted[0][k];
-    const gap = (total - sorted.reduce((a, e) => a + e[sz], 0)) / (sorted.length - 1);
-    act(() => { let pos = sorted[0][k]; for (const e of sorted) { e[k] = Math.round(pos); pos += e[sz] + gap; } });
+    const units=slideLayoutUnits(selEls());
+    if(units.length<3){toast(root,'Zaznacz co najmniej 3 obiekty (Shift+klik)');return;}
+    act(()=>distributeSlideElements(units,axis));
   };
   const groupEls = () => { const l = selEls(); if (l.length < 2) { toast(root, 'Zaznacz co najmniej 2 obiekty (Shift+klik)'); return; } const g = 'g' + newId(); act(() => { l.forEach((e) => { e.grp = g; }); }); multi = new Set(l.map((e) => e.id)); drawHandles(); };
   const ungroupEls = () => { const l = selEls(); if (!l.some((e) => e.grp)) return; act(() => { l.forEach((e) => { delete e.grp; }); }); };

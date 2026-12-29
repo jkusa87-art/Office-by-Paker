@@ -206,9 +206,8 @@ export function moveSection(deck: Deck, id: string, dir: 1 | -1): number {
   return deck.slides.findIndex((s) => s.section?.id === id);
 }
 
-/** Treat a selected group as one object when aligning, preserving its internal offsets. */
-export function alignSlideElements(els: El[], mode:'l'|'c'|'r'|'t'|'m'|'b', sw:number, sh:number) {
-  if(!els.length)return;
+/** Selected groups are indivisible layout units. */
+export function slideLayoutUnits(els:El[]):El[][] {
   const groups=new Map<string,El[]>(), units:El[][]=[];
   for(const el of els){
     if(!el.grp){units.push([el]);continue;}
@@ -216,6 +215,32 @@ export function alignSlideElements(els: El[], mode:'l'|'c'|'r'|'t'|'m'|'b', sw:n
     if(!group){group=[];groups.set(el.grp,group);units.push(group);}
     group.push(el);
   }
+  return units;
+}
+
+/** Distribute group bounding boxes, not the individual shapes inside them. */
+export function distributeSlideElements(units:El[][], axis:'h'|'v') {
+  if(units.length<3)return;
+  const k=axis==='h'?'x':'y',sz=axis==='h'?'w':'h';
+  const boxes=units.map(els=>{
+    let lo=Infinity,hi=-Infinity;
+    for(const e of els){lo=Math.min(lo,e[k]);hi=Math.max(hi,e[k]+e[sz]);}
+    return {els,lo,hi};
+  }).sort((a,b)=>a.lo-b.lo);
+  const first=boxes[0].lo,last=boxes[boxes.length-1].hi;
+  const gap=(last-first-boxes.reduce((sum,b)=>sum+b.hi-b.lo,0))/(boxes.length-1);
+  let pos=first;
+  for(const b of boxes){
+    const dx=Math.round(pos)-b.lo;
+    for(const e of b.els)e[k]+=dx;
+    pos+=b.hi-b.lo+gap;
+  }
+}
+
+/** Treat a selected group as one object when aligning, preserving its internal offsets. */
+export function alignSlideElements(els: El[], mode:'l'|'c'|'r'|'t'|'m'|'b', sw:number, sh:number) {
+  if(!els.length)return;
+  const units=slideLayoutUnits(els);
   const bounds=(items:El[])=>items.reduce((b,e)=>({x1:Math.min(b.x1,e.x),y1:Math.min(b.y1,e.y),x2:Math.max(b.x2,e.x+e.w),y2:Math.max(b.y2,e.y+e.h)}),{x1:Infinity,y1:Infinity,x2:-Infinity,y2:-Infinity});
   const outer=units.length>1?bounds(els):{x1:0,y1:0,x2:sw,y2:sh};
   for(const unit of units){

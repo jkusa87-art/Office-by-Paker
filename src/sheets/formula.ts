@@ -185,7 +185,7 @@ export function parseFormula(src: string): Node {
           else {
             for (;;) {
               // TAKE/DROP accept an omitted axis argument, unlike ordinary expressions.
-              if ((up==='TAKE'||up==='DROP') && args.length>0 && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
+              if ((up==='TAKE'||up==='DROP'||up==='EXPAND') && args.length>0 && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
               else args.push(expr(1));
               const n = next();
               if (n?.t === 'rp') break;
@@ -235,7 +235,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
+export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -1555,6 +1555,43 @@ export class Evaluator {
         return Array.from({ length: rows }, (_, i) => Array.from({ length: cols }, (_, j) => finiteResult(st + (i * cols + j) * sp)));
       }
       case 'TRANSPOSE': return args.length ? transpose(rng(0)) : new Err('#ARG!');
+      case 'WRAPROWS': case 'WRAPCOLS': {
+        if(args.length<2||args.length>3)return new Err('#ARG!');
+        const raw=this.ev(args[0],si);
+        if(isErr(raw))return raw;
+        const source=Array.isArray(raw)?raw:[[raw]];
+        if(!source.length||!source[0]?.length||(source.length>1&&source[0].length>1))return new Err('#ARG!');
+        const count=this.num(this.ev(args[1],si));if(isErr(count))return count;
+        const vector=source.flat(),k=Math.min(Math.trunc(count),vector.length);
+        if(k<1)return new Err('#LICZBA!');
+        const byRows=name==='WRAPROWS', groups=Math.ceil(vector.length/k);
+        const height=byRows?groups:k,width=byRows?k:groups;
+        if(height>1048576||width>16384||height*width>2097152)return new Err('#LICZBA!');
+        const pad=args[2]?this.scalar(this.ev(args[2],si)):new Err('#N/D!');
+        return Array.from({length:height},(_,r)=>Array.from({length:width},(_,c)=>{
+          const index=byRows?r*k+c:c*k+r;
+          return index<vector.length?vector[index]:pad;
+        }));
+      }
+      case 'EXPAND': {
+        if(args.length<2||args.length>4)return new Err('#ARG!');
+        const raw=this.ev(args[0],si);
+        if(isErr(raw))return raw;
+        const source=Array.isArray(raw)?raw:[[raw]];
+        if(!source.length||!source[0]?.length)return new Err('#ARG!');
+        const size=(n:Node|undefined,original:number):number|Err=>{
+          if(!n||n.t==='omitted')return original;
+          const raw=this.scalar(this.ev(n,si));if(raw===null||raw==='')return original;
+          const v=this.num(raw);if(isErr(v))return v;
+          const k=Math.trunc(v);return k<original?new Err('#ARG!'):k;
+        };
+        const height=size(args[1],source.length),width=size(args[2],source[0].length);
+        if(isErr(height))return height;if(isErr(width))return width;
+        if(height>1048576||width>16384||height*width>2097152)return new Err('#LICZBA!');
+        const pad=args[3]&&args[3].t!=='omitted'?this.scalar(this.ev(args[3],si)):new Err('#N/D!');
+        return Array.from({length:height},(_,r)=>Array.from({length:width},(_,c)=>
+          r<source.length&&c<source[0].length?source[r][c]:pad));
+      }
       case 'TAKE': case 'DROP': {
         if(args.length<2||args.length>3)return new Err('#ARG!');
         const raw=this.ev(args[0],si);
