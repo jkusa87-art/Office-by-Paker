@@ -26,13 +26,14 @@ it('P07-084: image resize does not shrink an oversized imported image when enlar
  const ed=new Editor({element:root,extensions:createExtensions(),content:{type:'doc',content:[{type:'paragraph',content:[{type:'image',attrs:{src:'data:image/png;base64,AA==',width:100,height:70}}]}]}});
  try{
  const rect={x:0,y:0,left:0,top:0,right:100,bottom:70,width:100,height:70,toJSON:()=>({})} as DOMRect;
- vi.spyOn(root.querySelector('img')!,'getBoundingClientRect').mockReturnValue(rect);
+ vi.spyOn(HTMLImageElement.prototype,'getBoundingClientRect').mockReturnValue(rect);
  mountImageResize(ed,()=>40);ed.commands.setNodeSelection(1);
+ expect(document.querySelector<HTMLElement>('.imgbox')!.hidden).toBe(false);
  const handle=document.querySelector<HTMLElement>('.imgh[data-d="se"]')!;
  const fire=(target:EventTarget,type:string,x=100)=>target.dispatchEvent(Object.assign(new MouseEvent(type,{bubbles:true,cancelable:true,button:0,clientX:x}),{pointerId:1}));
  const width=()=>ed.state.doc.firstChild!.firstChild!.attrs.width;
  fire(handle,'pointerdown');fire(document,'pointermove',140);fire(document,'pointerup',140);expect(width()).toBe(100);
- fire(handle,'pointerdown');fire(document,'pointermove',90);fire(document,'pointerup',90);expect(width()).toBe(90);ed.commands.undo();expect(width()).toBe(100);
+ ed.commands.setNodeSelection(1);fire(handle,'pointerdown');fire(document,'pointermove',90);expect(root.querySelector('img')!.style.width).toBe('90px');fire(document,'pointerup',90);expect(width()).toBe(90);ed.commands.undo();expect(width()).toBe(100);
  }finally{ed.destroy();root.remove();vi.restoreAllMocks();}
 });
 it('P07-085: approximate MATCH compares text without case sensitivity in both sorted directions',async()=>{

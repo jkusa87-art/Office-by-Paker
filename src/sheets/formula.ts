@@ -248,7 +248,7 @@ function complexText(re:number,im:number,suffix:'i'|'j'):string|Err {
 const PL: Record<string, string> = {
   'ROZKŁAD.LIN.GAMMA':'GAMMALN',
   'DATA.WARTOŚĆ':'DATEVALUE', 'CZAS.WARTOŚĆ':'TIMEVALUE',
-  'ADRES': 'ADDRESS', 'RZYMSKIE': 'ROMAN', 'ARABSKIE': 'ARABIC', 'ZAOKR.DO.TEKSTU': 'FIXED',
+  'ADRES': 'ADDRESS', 'ADR.POŚR': 'INDIRECT', 'PRZESUNIĘCIE': 'OFFSET', 'RZYMSKIE': 'ROMAN', 'ARABSKIE': 'ARABIC', 'ZAOKR.DO.TEKSTU': 'FIXED',
   'ROZKŁ.LOG':'LOGNORM.DIST', 'ROZKŁAD.LOG':'LOGNORMDIST', 'UFNOŚĆ.NORM':'CONFIDENCE.NORM', 'UFNOŚĆ.T':'CONFIDENCE.T', 'UFNOŚĆ':'CONFIDENCE',
   'WYBIERZ.KOLUMNY': 'CHOOSECOLS', 'WYBIERZ.WIERSZE': 'CHOOSEROWS', 'X.DOPASUJ': 'XMATCH', 'TEKST.PRZED': 'TEXTBEFORE', 'TEKST.PO': 'TEXTAFTER', 'PODZIEL.TEKST': 'TEXTSPLIT', 'SORTUJ.WEDŁUG': 'SORTBY',
   'TYP': 'TYPE', 'NR.BŁĘDU': 'ERROR.TYPE', 'KOMBINACJE': 'COMBIN', 'SILNIA.DWUKR': 'FACTDOUBLE',
@@ -381,7 +381,7 @@ export function parseFormula(src: string): Node {
           else {
             for (;;) {
               // Selected dynamic-array functions accept omitted optional arguments.
-              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2};
+              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2};
               const firstOptional=omitAt[PL[up]??up];
               if (firstOptional!==undefined && args.length>=firstOptional && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
               else args.push(expr(1));
@@ -433,10 +433,11 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|INDEX|INDEKS|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
+export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|INDEX|INDEKS|INDIRECT|ADR\.POŚR|OFFSET|PRZESUNIĘCIE|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
+  private origin?: {r:number;c:number};
   private stack = new Set<string>();
   private asts = new Map<string, Node | Err>();
   private spills = new Map<number, Map<string, Val>>();
@@ -483,7 +484,7 @@ export class Evaluator {
           trace.dependencies.set(k,new Set());
           const cell=sh.cells[k],[r0,c0]=k.split(',').map(Number);
           try{
-            const out=this.ev(parseFormula(cell.f!),si);
+            const out=this.atOrigin(r0,c0,()=>this.ev(parseFormula(cell.f!),si));
             if(!Array.isArray(out)||!out.length||!out[0]?.length)continue;
             const h=out.length,w=out[0].length;
             if(h===1&&w===1){anchors.set(k,{blocked:false,dims:null,first:out[0][0]});continue;}
@@ -536,6 +537,12 @@ export class Evaluator {
     return m;
   }
 
+  private atOrigin<T>(r:number,c:number,fn:()=>T):T {
+    const saved=this.origin;
+    this.origin={r,c};
+    try{return fn();}finally{this.origin=saved;}
+  }
+
   private sheetIdx(name: string | undefined, cur: number): number {
     if (!name) return cur;
     const i = this.wb.sheets.findIndex((s) => s.name.toLowerCase() === name.toLowerCase());
@@ -578,7 +585,7 @@ export class Evaluator {
       try {
         let ast = this.asts.get(cell.f);
         if (!ast) { try { ast = parseFormula(cell.f); } catch (e) { ast = e instanceof Err ? e : new Err('#BŁĄD!'); } this.asts.set(cell.f, ast); }
-        v = isErr(ast) ? ast : this.scalar(this.ev(ast, si));
+        v = isErr(ast) ? ast : this.scalar(this.atOrigin(r,c,()=>this.ev(ast as Node,si)));
         if ((v as unknown) instanceof Lambda) v = new Err('#ARG!');
       } catch (e) { v = e instanceof Err ? e : new Err('#BŁĄD!'); }
       this.scope = savedScope;
@@ -2535,6 +2542,50 @@ export class Evaluator {
       }
       case 'TEXT': { const v = arg(0); if (isErr(v)) return v; const fmt = arg(1); return isErr(fmt) ? fmt : formatValue(v, this.str(fmt)); }
       // ---- wyszukiwanie
+      case 'INDIRECT': {
+        if(args.length<1||args.length>2)return new Err('#ARG!');
+        const value=arg(0),mode=args[1]?arg(1):true;
+        if(isErr(value))return value;if(isErr(mode))return mode;
+        if(typeof value!=='string'||value.length>8192)return new Err('#ADR!');
+        const refText=value.trim();
+        // Internal A1 references and defined range names only; never resolve external workbooks.
+        let ref:Node;
+        if(this.truthy(mode)){
+          try{ref=this.conditionalRef(parseFormula(refText));}catch{return new Err('#ADR!');}
+        }else{
+          // R1C1 absolute and relative addresses; relative axes are measured from the formula cell.
+          const prefix=/^(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?/u.exec(refText)!;
+          const sheet=prefix[1]?.replace(/^'|'$/g,'').replace(/''/g,"'");
+          const fields=refText.slice(prefix[0].length).split(':');
+          if(fields.length>2||!this.origin)return new Err('#ADR!');
+          const point=(part:string)=>{
+            const m=/^R(\[[-+]?\d+\]|\d+)?C(\[[-+]?\d+\]|\d+)?$/i.exec(part);
+            if(!m)return null;
+            const axis=(v:string|undefined,base:number)=>!v?base:v[0]==='['?base+Number(v.slice(1,-1)):Number(v)-1;
+            const r=axis(m[1],this.origin!.r),c=axis(m[2],this.origin!.c);
+            return Number.isSafeInteger(r)&&Number.isSafeInteger(c)&&r>=0&&r<1048576&&c>=0&&c<16384?{r,c}:null;
+          };
+          const a=point(fields[0]),b=fields.length===2?point(fields[1]):a;
+          if(!a||!b)return new Err('#ADR!');
+          ref=fields.length===1?{t:'ref',sheet,r:a.r,c:a.c}:{t:'range',sheet,r1:Math.min(a.r,b.r),c1:Math.min(a.c,b.c),r2:Math.max(a.r,b.r),c2:Math.max(a.c,b.c)};
+        }
+        if((ref.t!=='ref'&&ref.t!=='range')||ref.sheet?.includes('[')||ref.sheet?.includes(']'))return new Err('#ADR!');
+        return this.ev(ref,si);
+      }
+      case 'OFFSET': {
+        if(args.length<3||args.length>5)return new Err('#ARG!');
+        const a=this.conditionalRef(args[0]);
+        if(a.t!=='ref'&&a.t!=='range')return new Err('#ADR!');
+        const dr=n(1),dc=n(2);
+        if(isErr(dr))return dr;if(isErr(dc))return dc;
+        const r1=(a.t==='ref'?a.r:a.r1)+Math.trunc(dr),c1=(a.t==='ref'?a.c:a.c1)+Math.trunc(dc);
+        const defaultH=a.t==='ref'?1:a.r2-a.r1+1,defaultW=a.t==='ref'?1:a.c2-a.c1+1;
+        const height=args[3]?.t==='omitted'?defaultH:n(3,defaultH),width=args[4]?.t==='omitted'?defaultW:n(4,defaultW);
+        if(isErr(height))return height;if(isErr(width))return width;
+        const h=Math.trunc(height),w=Math.trunc(width),r2=r1+h-1,c2=c1+w-1;
+        if(![r1,c1,r2,c2,h,w].every(Number.isSafeInteger)||h<1||w<1||r1<0||c1<0||r2>=1048576||c2>=16384||h*w>2097152)return new Err('#ADR!');
+        return h===1&&w===1?this.ev({t:'ref',sheet:a.sheet,r:r1,c:c1},si):this.ev({t:'range',sheet:a.sheet,r1,c1,r2,c2},si);
+      }
       case 'INDEX': {
         if(args.length<2 || args.length>3)return new Err('#ARG!');
         const raw=this.ev(args[0],si);
@@ -2897,6 +2948,7 @@ export class Evaluator {
         return index >= 1 && index <= 254 && args[index] ? this.ev(args[index], si) : new Err('#ARG!');
       }
       case 'ROW': case 'COLUMN': {
+        if(!args.length)return this.origin ? (name==='ROW'?this.origin.r:this.origin.c)+1 : new Err('#ARG!');
         if (args.length !== 1) return new Err('#ARG!');
         const a = this.conditionalRef(args[0]);
         if (a.t === 'badref') return new Err('#ADR!');
