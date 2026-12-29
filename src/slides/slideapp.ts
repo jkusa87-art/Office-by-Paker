@@ -808,9 +808,17 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   function duplicate(els: El[], media: Deck['media']) {
     const copies = clone(els);
     const groups = new Map<string,string>(), images = new Map<string,string>();
+    // Offset the whole selection together. If it fits, keep all copied
+    // elements within the destination slide, even after repeated pastes.
+    const delta=(axis:'x'|'y',size:'w'|'h',extent:number)=>{
+      let lo=Infinity,hi=-Infinity;
+      for(const c of copies){lo=Math.min(lo,c[axis]);hi=Math.max(hi,c[axis]+c[size]);}
+      return hi-lo<=extent?Math.max(-lo,Math.min(20,extent-hi)):20;
+    };
+    const dx=delta('x','w',deck.w),dy=delta('y','h',deck.h);
     act(() => {
       for (const c of copies) {
-        c.id = newId(); c.x += 20; c.y += 20;
+        c.id = newId(); c.x += dx; c.y += dy;
         if (c.grp) {
           if (!groups.has(c.grp)) groups.set(c.grp,'g' + newId());
           c.grp = groups.get(c.grp);

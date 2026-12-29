@@ -235,7 +235,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
+export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -1553,6 +1553,40 @@ export class Evaluator {
         if (!Number.isSafeInteger(rows) || !Number.isSafeInteger(cols) ||
           rows > 1048576 || cols > 16384 || rows * cols > 2097152) return new Err('#LICZBA!');
         return Array.from({ length: rows }, (_, i) => Array.from({ length: cols }, (_, j) => finiteResult(st + (i * cols + j) * sp)));
+      }
+      case 'MDETERM': case 'MINVERSE': {
+        if(args.length!==1)return new Err('#ARG!');
+        const raw=rng(0),size=raw.length;
+        if(!size||raw.some(row=>row.length!==size))return new Err('#ARG!');
+        // Partial-pivot elimination is cubic. Bound work before allocation.
+        if(size>200)return new Err('#LICZBA!');
+        for(const row of raw)for(const v of row){
+          if(isErr(v))return v;
+          if(typeof v!=='number'||!Number.isFinite(v))return new Err('#ARG!');
+        }
+        const inverse=name==='MINVERSE',width=inverse?size*2:size;
+        const a=(raw as number[][]).map((row,r)=>inverse?[...row,...Array.from({length:size},(_,c)=>Number(r===c))]:[...row]);
+        let determinant=1;
+        for(let i=0;i<size;i++){
+          let pivot=i;
+          for(let r=i+1;r<size;r++)if(Math.abs(a[r][i])>Math.abs(a[pivot][i]))pivot=r;
+          if(a[pivot][i]===0)return inverse?new Err('#LICZBA!'):0;
+          if(pivot!==i){[a[i],a[pivot]]=[a[pivot],a[i]];determinant=-determinant;}
+          const d=a[i][i];
+          if(!inverse){determinant*=d;if(!Number.isFinite(determinant))return new Err('#LICZBA!');}
+          else for(let c=0;c<width;c++){a[i][c]/=d;if(!Number.isFinite(a[i][c]))return new Err('#LICZBA!');}
+          for(let r=inverse?0:i+1;r<size;r++){
+            if(r===i)continue;
+            const factor=inverse?a[r][i]:a[r][i]/d;
+            if(factor===0)continue;
+            for(let c=inverse?0:i+1;c<width;c++){
+              a[r][c]-=factor*a[i][c];
+              if(!Number.isFinite(a[r][c]))return new Err('#LICZBA!');
+            }
+            a[r][i]=0;
+          }
+        }
+        return inverse?a.map(row=>row.slice(size)):determinant;
       }
       case 'MUNIT': {
         if(args.length!==1)return new Err('#ARG!');

@@ -398,11 +398,15 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     toast(root, `Dodano zakładkę „${name}”.`);
   };
   const showBookmarks = () => {
-    const list = listBookmarks(editor.state.doc).filter((b) => !b.name.startsWith('_'));
+    const doc=editor.state.doc;
+    const list = listBookmarks(doc).filter((b) => !b.name.startsWith('_'));
     sheet(root, 'Zakładki', `<div class="tpls"><button type="button" data-v="+"><b>＋ Dodaj zakładkę…</b><span>z zaznaczenia lub bieżącego akapitu</span></button>${list.map((b) => `<button type="button" data-v="go:${esc(b.name)}"><b>${esc(b.name)}</b><span>${esc(b.text.slice(0, 80))}</span></button><button type="button" data-v="del:${esc(b.name)}"><span>✕ usuń „${esc(b.name)}”</span></button>`).join('')}</div>`, (v) => {
       if (v === '+') { void askBookmark(); return; }
       const name = v.slice(v.indexOf(':') + 1);
-      if (v.startsWith('del:')) { removeBookmark(editor, name); return; }
+      if (v.startsWith('del:')) {
+        if(!editor.isDestroyed&&root.isConnected&&editor.isEditable&&editor.state.doc===doc&&list.some(b=>b.name===name))removeBookmark(editor,name);
+        return;
+      }
       const b = listBookmarks(editor.state.doc).find((x) => x.name === name);
       if (b) editor.chain().focus().setTextSelection({ from: b.from, to: b.to }).scrollIntoView().run();
     });
