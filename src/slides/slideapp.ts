@@ -462,7 +462,16 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       else if (a === 'up' || a === 'down') act(() => { cur = moveSection(deck, id, a === 'up' ? -1 : 1); sel = null; });
       else if (a === 'del') act(() => removeSection(deck, id));
     });
-    h.querySelector('span')!.addEventListener('dblclick', () => {if(live())void renameSectionDialog(id);});
+    const label=h.querySelector('span')!;
+    label.tabIndex=0;
+    label.setAttribute('role','button');
+    label.setAttribute('aria-label',T('Zmień nazwę sekcji…')+': '+name);
+    label.addEventListener('dblclick', () => {if(live())void renameSectionDialog(id);});
+    label.addEventListener('keydown',e=>{
+      if(!live()||(e.key!=='Enter'&&e.key!==' '))return;
+      e.preventDefault();e.stopPropagation();
+      if(!e.repeat)void renameSectionDialog(id);
+    });
     return h;
   }
   const askSectionName = async (value: string) => (await dialog(root, 'Sekcja', [{ label: 'Nazwa sekcji', value }]))?.[0]?.trim();
@@ -499,10 +508,29 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       const w = document.createElement('div');
       w.className = 'thumb' + (i === cur ? ' cur' : '');
       w.draggable = true; w.dataset.i = String(i);
+      w.tabIndex=0;
+      w.setAttribute('role','button');
+      w.setAttribute('aria-label',T('Slajd')+' '+(i+1));
+      if(i===cur)w.setAttribute('aria-current','true');
       const n = document.createElement('span'); n.className = 'num'; n.textContent = String(i + 1);
       w.append(n, thumbBox(s));
-      w.addEventListener('click', () => { finishEdit(); cur = i; sel = null; render(); });
+      const owner=deck;
+      const live=()=>!disposed&&root.isConnected&&root.contains(w)&&!masterMode&&deck===owner&&owner.slides[i]===s;
+      const activate=(focus:boolean)=>{
+        if(!live())return;
+        finishEdit();
+        if(disposed||masterMode||deck!==owner||owner.slides[i]!==s)return;
+        cur=i;sel=null;render();
+        if(focus)thumbs.querySelector<HTMLElement>('.thumb[data-i="'+i+'"]')?.focus();
+      };
+      w.addEventListener('click', () => activate(document.activeElement===w));
+      w.addEventListener('keydown',e=>{
+        if(!live()||(e.key!=='Enter'&&e.key!==' '))return;
+        e.preventDefault();e.stopPropagation();
+        if(!e.repeat)activate(true);
+      });
       w.addEventListener('contextmenu', (e) => {
+        if(!live())return;
         e.preventDefault(); if (cur !== i) { finishEdit(); cur = i; sel = null; render(); }
         scopedSlideMenu(e.clientX, e.clientY, [
           ['Duplikuj slajd', () => $('sl-dup').click()], ['Usuń slajd', () => $('sl-del').click()], '-',
