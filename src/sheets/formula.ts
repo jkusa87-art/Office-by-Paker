@@ -250,7 +250,7 @@ const PL: Record<string, string> = {
   'DATA.WARTOŚĆ':'DATEVALUE', 'CZAS.WARTOŚĆ':'TIMEVALUE',
   'ADRES': 'ADDRESS', 'ADR.POŚR': 'INDIRECT', 'PRZESUNIĘCIE': 'OFFSET', 'RZYMSKIE': 'ROMAN', 'ARABSKIE': 'ARABIC', 'ZAOKR.DO.TEKSTU': 'FIXED',
   'ROZKŁ.LOG':'LOGNORM.DIST', 'ROZKŁAD.LOG':'LOGNORMDIST', 'UFNOŚĆ.NORM':'CONFIDENCE.NORM', 'UFNOŚĆ.T':'CONFIDENCE.T', 'UFNOŚĆ':'CONFIDENCE',
-  'WYBIERZ.KOLUMNY': 'CHOOSECOLS', 'WYBIERZ.WIERSZE': 'CHOOSEROWS', 'X.DOPASUJ': 'XMATCH', 'TEKST.PRZED': 'TEXTBEFORE', 'TEKST.PO': 'TEXTAFTER', 'PODZIEL.TEKST': 'TEXTSPLIT', 'SORTUJ.WEDŁUG': 'SORTBY',
+  'WYBIERZ.KOLUMNY': 'CHOOSECOLS', 'WYBIERZ.WIERSZE': 'CHOOSEROWS', 'X.DOPASUJ': 'XMATCH', 'WARTOŚĆ.NA.TEKST': 'VALUETOTEXT', 'TEKST.PRZED': 'TEXTBEFORE', 'TEKST.PO': 'TEXTAFTER', 'PODZIEL.TEKST': 'TEXTSPLIT', 'SORTUJ.WEDŁUG': 'SORTBY',
   'TYP': 'TYPE', 'NR.BŁĘDU': 'ERROR.TYPE', 'KOMBINACJE': 'COMBIN', 'SILNIA.DWUKR': 'FACTDOUBLE',
   'SUMA': 'SUM', 'ŚREDNIA': 'AVERAGE', 'ILE.LICZB': 'COUNT', 'ILE.NIEPUSTYCH': 'COUNTA', 'JEŻELI': 'IF',
   'JEŻELI.BŁĄD': 'IFERROR', 'ZAOKR': 'ROUND', 'PIERWIASTEK': 'SQRT', 'DŁ': 'LEN', 'LITERY.WIELKIE': 'UPPER',
@@ -720,7 +720,11 @@ export class Evaluator {
   private flat(args: Node[], si: number, onlyNumbers: boolean): (number | Err)[] {
     const out: (number | Err)[] = [];
     for (const a of args) {
-      const v = this.ev(a, si);
+      const resolved=this.referenceNode(a,si);
+      if(isErr(resolved)){out.push(resolved);continue;}
+      const ref=resolved.t==='ref'||resolved.t==='range';
+      // Resolve dynamic reference arguments only once, including volatile address expressions.
+      const v = this.ev(ref?resolved:a, si);
       if (Array.isArray(v)) {
         for (const row of v) for (const x of row) {
           if (isErr(x)) out.push(x);
@@ -728,7 +732,7 @@ export class Evaluator {
           else if (!onlyNumbers && typeof x === 'boolean') out.push(x ? 1 : 0);
         }
       } else if (isErr(v)) out.push(v);
-      else if (a.t==='ref'||(a.t==='name'&&this.conditionalRef(a).t==='ref')) {
+      else if (ref) {
         // A single-cell reference has the same aggregation semantics as a
         // one-cell range, including numeric-looking text and logical cells.
         if(typeof v==='number')out.push(v);
@@ -816,6 +820,22 @@ export class Evaluator {
     const a=this.conditionalRef(node);
     return a.t==='badref'||((a.t==='ref'||a.t==='range')&&
       (this.sheetIdx(a.sheet,si)<0||(a.t==='range'&&(a.r2-a.r1+1)*(a.c2-a.c1+1)>2097152)));
+  }
+  private logicalArguments(args:Node[],si:number):boolean[]|Err {
+    const result:boolean[]=[];
+    for(const a of args){
+      const resolved=this.referenceNode(a,si);
+      if(isErr(resolved))return resolved;
+      const ref=resolved.t==='ref'||resolved.t==='range';
+      const value=this.ev(ref?resolved:a,si);
+      const values=Array.isArray(value)?value.flat():[value];
+      for(const v of values){
+        if(isErr(v))return v;
+        if(v===null||v===''||((ref||Array.isArray(value))&&typeof v==='string'))continue;
+        result.push(this.truthy(v));
+      }
+    }
+    return result.length?result:new Err('#ARG!');
   }
   private cells(a: Node, si: number): Val[] {
     const v = this.ev(a, si);
@@ -941,10 +961,8 @@ export class Evaluator {
       }
       case 'IFERROR': { const v = arg(0); return isErr(v) ? arg(1) : v; }
       case 'AND': case 'OR': {
-        const vs = args.flatMap((a) => this.cells(a, si)).filter((v) => v !== null && v !== '');
-        const e = vs.find(isErr); if (e) return e as Err;
-        const bs = vs.map((v) => this.truthy(v));
-        return name === 'AND' ? bs.every(Boolean) : bs.some(Boolean);
+        const bs=this.logicalArguments(args,si);
+        return isErr(bs)?bs:name==='AND'?bs.every(Boolean):bs.some(Boolean);
       }
       case 'NOT': { const v = arg(0); return isErr(v) ? v : !this.truthy(v); }
       case 'ROUND': case 'ROUNDUP': case 'ROUNDDOWN': {
@@ -996,14 +1014,15 @@ export class Evaluator {
       case 'CONCAT': case 'CONCATENATE': return this.joinText(args, si);
       case 'SUMIF': case 'COUNTIF': case 'AVERAGEIF': {
         if (args.length<2||args.length>(name==='COUNTIF'?2:3))return new Err('#ARG!');
-        if(this.invalidConditionalRef(args[0],si)||(args[2]&&this.invalidConditionalRef(args[2],si)))return new Err('#ADR!');
-        const rng = this.cells(args[0], si);
+        const a=this.referenceNode(args[0],si),b=args[2]?this.referenceNode(args[2],si):undefined;
+        if(isErr(a))return a;if(isErr(b))return b;
+        if(this.invalidConditionalRef(a,si)||(b&&this.invalidConditionalRef(b,si)))return new Err('#ADR!');
+        const rng = this.cells(a.t==='ref'||a.t==='range'?a:args[0], si);
         const condition = arg(1);
         if (isErr(condition)) return condition;
         const test = criterion(condition);
         let sumRng = rng;
-        if (name !== 'COUNTIF' && args[2]) {
-          const a = this.conditionalRef(args[0]), b = this.conditionalRef(args[2]);
+        if (name !== 'COUNTIF' && b) {
           if ((a.t === 'ref' || a.t === 'range') && (b.t === 'ref' || b.t === 'range')) {
             const rows = a.t === 'range' ? a.r2-a.r1+1 : 1, cols = a.t === 'range' ? a.c2-a.c1+1 : 1;
             const r1 = b.t === 'range' ? b.r1 : b.r, c1 = b.t === 'range' ? b.c1 : b.c;
@@ -2122,7 +2141,7 @@ export class Evaluator {
         }
         return i < args.length ? arg(i) : new Err('#N/D!');
       }
-      case 'XOR': { const vs = args.flatMap((a) => this.cells(a, si)).filter((v) => v !== null && v !== ''); const error = vs.find(isErr); if (error) return error; return vs.filter(v => this.truthy(v)).length % 2 === 1; }
+      case 'XOR': { const bs=this.logicalArguments(args,si);return isErr(bs)?bs:bs.filter(Boolean).length%2===1; }
       case 'IFNA': { const v = arg(0); return isNa(v) ? arg(1) : v; }
       case 'TRUE': return true;
       case 'FALSE': return false;
@@ -2554,6 +2573,14 @@ export class Evaluator {
         const value = Number(numeric);
         if (!Number.isFinite(value)) return new Err('#LICZBA!');
         return percent ? value / 100 : value;
+      }
+      case 'VALUETOTEXT': {
+        if(args.length<1||args.length>2)return new Err('#ARG!');
+        const mode=n(1,0);if(isErr(mode))return mode;
+        if(mode!==0&&mode!==1)return new Err('#ARG!');
+        const value=arg(0);
+        const result=mode===0?formatValue(value):typeof value==='string'?'"'+value.replace(/"/g,'""')+'"':this.str(value);
+        return result.length>32767?new Err('#ARG!'):result;
       }
       case 'TEXTBEFORE': case 'TEXTAFTER': {
         if(args.length<2||args.length>6)return new Err('#ARG!');
