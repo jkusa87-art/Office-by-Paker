@@ -3,6 +3,7 @@ import { isPhone } from '../mobile';
 // Menu kontekstowe (prawy przycisk myszy) w Dokumentach: tekst, łącza, tabele i obrazy.
 import type { Editor } from '@tiptap/core';
 import { NodeSelection, TextSelection } from '@tiptap/pm/state';
+import { Fragment, type Node as PMNode } from '@tiptap/pm/model';
 import { dataUriToBytes } from '../io/util';
 import { dialog, download, readAsDataUrl, toast } from '../ui';
 
@@ -21,29 +22,39 @@ const loadImg = (src: string) => new Promise<HTMLImageElement>((res, rej) => { c
 const mimeOf = (src: string) => /^data:(image\/[a-z+.-]+)/i.exec(src)?.[1]?.toLowerCase() ?? 'image/png';
 const toUri = (c: HTMLCanvasElement, src: string) => (mimeOf(src) === 'image/jpeg' ? c.toDataURL('image/jpeg', 0.92) : c.toDataURL('image/png'));
 
-function selectedImage(editor: Editor): { pos: number; attrs: Record<string, any> } | null {
+type ImageTarget = { pos: number; attrs: Record<string, any>; node: PMNode; doc: PMNode };
+export function captureImageTarget(editor: Editor): ImageTarget | null {
+  if (editor.isDestroyed) return null;
   const s = editor.state.selection;
-  return s instanceof NodeSelection && s.node.type.name === 'image' ? { pos: s.from, attrs: s.node.attrs } : null;
+  return s instanceof NodeSelection && s.node.type.name === 'image' ? { pos: s.from, attrs: s.node.attrs, node: s.node, doc: editor.state.doc } : null;
+}
+const selectedImage = captureImageTarget;
+function currentImage(editor: Editor, target: ImageTarget): boolean {
+  if (editor.isDestroyed || !editor.isEditable || editor.state.doc !== target.doc) return false;
+  const s = editor.state.selection;
+  return s instanceof NodeSelection && s.from === target.pos && s.node === target.node;
+}
+/** Commit only to the same unmodified image for which the command was opened. */
+export function applyImageAttrs(editor: Editor, target: ImageTarget, attrs: Record<string, any>): boolean {
+  if (!currentImage(editor, target)) return false;
+  const tr = editor.state.tr.setNodeMarkup(target.pos, undefined, { ...target.attrs, ...attrs });
+  tr.setSelection(NodeSelection.create(tr.doc, target.pos));
+  editor.view.dispatch(tr);
+  return true;
 }
 
 /** Przekształca bitmapę obrazu (obrót, odbicie, kadrowanie, skala szarości). `fn` rysuje na nowym płótnie. */
-async function transformImage(editor: Editor, root: HTMLElement, fn: (img: HTMLImageElement) => { canvas: HTMLCanvasElement; wFrac: number }) {
-  const cur = selectedImage(editor); if (!cur) return;
+async function transformImage(editor: Editor, root: HTMLElement, cur: ImageTarget, fn: (img: HTMLImageElement) => { canvas: HTMLCanvasElement; wFrac: number }) {
+  if (!currentImage(editor, cur)) return;
   const src = String(cur.attrs.src ?? '');
   if (!src.startsWith('data:')) { toast(root, 'Tego obrazu nie da się przekształcić (brak danych w dokumencie).'); return; }
   try {
     const img = await loadImg(src);
+    if (!currentImage(editor, cur)) return;
     const { canvas, wFrac } = fn(img);
     const w = Number(cur.attrs.width) || 0;
-    editor.chain().focus().command(({ tr }) => {
-      tr.setNodeMarkup(cur.pos, undefined, { ...cur.attrs, src: toUri(canvas, src), width: w ? Math.max(20, Math.round(w * wFrac)) : null, height: null });
-      return true;
-    }).run();
-    reselect(editor, cur.pos);
-  } catch { toast(root, 'Nie udało się przekształcić obrazu.'); }
-}
-function reselect(editor: Editor, pos: number) {
-  try { editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, pos))); } catch { /* obraz zniknął */ }
+    applyImageAttrs(editor, cur, { src: toUri(canvas, src), width: w ? Math.max(20, Math.round(w * wFrac)) : null, height: null });
+  } catch { if (currentImage(editor, cur)) toast(root, 'Nie udało się przekształcić obrazu.'); }
 }
 const rotate = (right: boolean) => (img: HTMLImageElement) => {
   const c = document.createElement('canvas'); c.width = img.naturalHeight; c.height = img.naturalWidth;
@@ -68,6 +79,7 @@ const crop = (t: number, r: number, b: number, l: number) => (img: HTMLImageElem
 
 /** Przesuwa obraz o jeden akapit w górę lub w dół (obraz sam w akapicie zamienia się miejscami z sąsiednim blokiem). */
 export function moveImage(editor: Editor, dir: -1 | 1): boolean {
+  if (editor.isDestroyed || !editor.isEditable) return false;
   const s = editor.state.selection;
   if (!(s instanceof NodeSelection) || s.node.type.name !== 'image') return false;
   const { doc } = editor.state;
@@ -78,19 +90,23 @@ export function moveImage(editor: Editor, dir: -1 | 1): boolean {
   if (nIdx < 0 || nIdx >= container.childCount) return false;
   const base = $p.start(cd);
   const offs: number[] = []; let o = base; container.forEach((ch) => { offs.push(o); o += ch.nodeSize; });
-  const block = $p.parent, bStart = offs[idx], bEnd = bStart + block.nodeSize;
+  const block = $p.parent, bStart = offs[idx];
   const nb = container.child(nIdx), nStart = offs[nIdx];
   const tr = editor.state.tr;
   const alone = block.childCount === 1;
   let target: number;
   if (alone) {
     // obraz sam w akapicie: przenosimy cały akapit przed/za sąsiada
-    tr.delete(bStart, bEnd);
-    target = dir < 0 ? nStart : tr.mapping.map(nStart + nb.nodeSize);
-    tr.insert(target, block);
+    const first = Math.min(idx, nIdx);
+    const replacement = Fragment.fromArray(dir < 0 ? [block, nb] : [nb, block]);
+    if (!container.canReplace(first, first + 2, replacement)) return false;
+    const start = offs[first];
+    tr.replaceWith(start, start + block.nodeSize + nb.nodeSize, replacement);
+    target = dir < 0 ? start : start + nb.nodeSize;
     tr.setSelection(NodeSelection.create(tr.doc, target + 1));
   } else {
-    if (!nb.isTextblock) return false;
+    const insertIndex = dir < 0 ? nb.childCount : 0;
+    if (!nb.isTextblock || !nb.canReplaceWith(insertIndex, insertIndex, s.node.type, s.node.marks)) return false;
     tr.delete(s.from, s.to);
     target = dir < 0 ? nStart + nb.nodeSize - 1 : tr.mapping.map(nStart + 1);
     tr.insert(target, s.node);
@@ -103,10 +119,9 @@ export function moveImage(editor: Editor, dir: -1 | 1): boolean {
 // ---------- menu ----------
 export function mountContextMenu(editor: Editor, h: CtxHelpers) {
   const ed = () => editor.chain().focus();
-  const imgAttr = (a: Record<string, any>) => () => editor.chain().focus().updateAttributes('image', a).run();
-
   const imageEntries = (): Entry[] => {
     const cur = selectedImage(editor)!; const a = cur.attrs;
+    const imgAttr = (attrs: Record<string, any>) => () => applyImageAttrs(editor, cur, attrs);
     const setW = (frac: number) => imgAttr({ width: Math.round(h.pageW * frac), height: null });
     return [
       ['Rozmiar: 25% szerokości strony', setW(0.25)], ['Rozmiar: 50% szerokości strony', setW(0.5)], ['Rozmiar: pełna szerokość', setW(1)],
@@ -124,17 +139,17 @@ export function mountContextMenu(editor: Editor, h: CtxHelpers) {
       ['Przesuń wyżej (przed poprzedni akapit)', () => { if (!moveImage(editor, -1)) toast(h.root, 'Nie można przesunąć wyżej.'); }],
       ['Przesuń niżej (za następny akapit)', () => { if (!moveImage(editor, 1)) toast(h.root, 'Nie można przesunąć niżej.'); }],
       '-',
-      ['Obróć w prawo o 90°', () => transformImage(editor, h.root, rotate(true))], ['Obróć w lewo o 90°', () => transformImage(editor, h.root, rotate(false))],
-      ['Odbij w poziomie', () => transformImage(editor, h.root, flip(true))], ['Odbij w pionie', () => transformImage(editor, h.root, flip(false))],
+      ['Obróć w prawo o 90°', () => transformImage(editor, h.root, cur, rotate(true))], ['Obróć w lewo o 90°', () => transformImage(editor, h.root, cur, rotate(false))],
+      ['Odbij w poziomie', () => transformImage(editor, h.root, cur, flip(true))], ['Odbij w pionie', () => transformImage(editor, h.root, cur, flip(false))],
       ['Przytnij…', async () => {
         const r = await dialog(h.root, 'Przytnij obraz (wartości w % wymiaru)', [
           { label: 'Z góry', value: '0', type: 'number' }, { label: 'Z prawej', value: '0', type: 'number' }, { label: 'Z dołu', value: '0', type: 'number' }, { label: 'Z lewej', value: '0', type: 'number' }]);
         if (!r) return;
         const [t, rr, b, l] = r.map((x) => Math.max(0, Math.min(95, Number(x) || 0)));
         if (t + b >= 100 || l + rr >= 100 || t + rr + b + l === 0) return;
-        void transformImage(editor, h.root, crop(t, rr, b, l));
+        void transformImage(editor, h.root, cur, crop(t, rr, b, l));
       }],
-      ['Czarno-biały', () => transformImage(editor, h.root, gray)],
+      ['Czarno-biały', () => transformImage(editor, h.root, cur, gray)],
       '-',
       ['Tekst alternatywny…', async () => {
         const r = await dialog(h.root, 'Opis obrazu', [{ label: 'Tekst alternatywny (dla czytników ekranu)', value: String(a.alt ?? '') }, { label: 'Podpowiedź po najechaniu', value: String(a.title ?? '') }]);
@@ -143,7 +158,11 @@ export function mountContextMenu(editor: Editor, h: CtxHelpers) {
       ['Dodaj podpis…', () => h.press('caption')],
       ['Zamień obraz…', () => {
         const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
-        inp.onchange = async () => { const f = inp.files?.[0]; if (f) imgAttr({ src: await readAsDataUrl(f) })(); };
+        inp.onchange = async () => {
+          const f = inp.files?.[0]; if (!f || !currentImage(editor, cur)) return;
+          try { imgAttr({ src: await readAsDataUrl(f) })(); }
+          catch { if (currentImage(editor, cur)) toast(h.root, 'Nie udało się wczytać obrazu.'); }
+        };
         inp.click();
       }],
       ['Kopiuj obraz', async () => {
