@@ -99,6 +99,47 @@ function gammaQuantile(a:number,p:number,rightTail=false):number|Err {
   return new Err('#N/D!');
 }
 
+// Regularized beta tails in log coordinates. Direct evaluation of the
+// smaller tail avoids subtracting a probability indistinguishable from one.
+function softplus(z:number):number {return Math.max(0,z)+Math.log1p(Math.exp(-Math.abs(z)));}
+function betaLog(a:number,b:number):number {return distributionLogGamma(a)+distributionLogGamma(b)-distributionLogGamma(a+b);}
+function betaProbability(a:number,b:number,lx:number,ly:number,upper=false):number|Err {
+  if(!gammaShapeOK(a)||!gammaShapeOK(b)||Number.isNaN(lx)||Number.isNaN(ly)||lx>0||ly>0)return new Err('#LICZBA!');
+  if(lx===-Infinity)return upper?1:0;
+  if(ly===-Infinity)return upper?0:1;
+  const swap=lx>=Math.log((a+1)/(a+b+2));
+  if(swap){[a,b]=[b,a];[lx,ly]=[ly,lx];}
+  const x=Math.exp(lx),qab=a+b,qap=a+1,qam=a-1;
+  const tiny=1e-300,guard=(v:number)=>Math.abs(v)<tiny?(v<0?-tiny:tiny):v;
+  let c=1,d=1/guard(1-qab*x/qap),fraction=d;
+  for(let m=1;m<=10000;m++){
+    const m2=2*m;
+    let aa=m*(b-m)*x/((qam+m2)*(a+m2));
+    d=1/guard(1+aa*d);c=guard(1+aa/c);fraction*=d*c;
+    aa=-(a+m)*(qab+m)*x/((a+m2)*(qap+m2));
+    d=1/guard(1+aa*d);c=guard(1+aa/c);
+    const delta=d*c;fraction*=delta;
+    if(Math.abs(delta-1)<=2e-15&&fraction>0&&Number.isFinite(fraction)){
+      const logP=Math.min(0,a*lx+b*ly-betaLog(a,b)+Math.log(fraction)-Math.log(a));
+      return upper!==swap?-Math.expm1(logP):Math.exp(logP);
+    }
+  }
+  return new Err('#N/D!');
+}
+function betaQuantile(a:number,b:number,p:number):number|Err {
+  if(!gammaShapeOK(a)||!gammaShapeOK(b)||p<=0||p>1)return new Err('#LICZBA!');
+  if(p===1)return Infinity;
+  const upper=p>0.5,target=upper?1-p:p;
+  let lo=-1500,hi=1500;
+  for(let i=0;i<100;i++){
+    const z=(lo+hi)/2,v=betaProbability(a,b,-softplus(-z),-softplus(z),upper);
+    if(isErr(v))return v;
+    if(Math.abs(v-target)<=target*1e-9)return z;
+    if(upper?v>target:v<target)lo=z;else hi=z;
+  }
+  return new Err('#N/D!');
+}
+
 // Lower normal tail for nonnegative z. A central series avoids cancellation
 // near zero; the continued fraction evaluates the small tail directly.
 function normalTail(z:number):number {
@@ -1612,6 +1653,64 @@ export class Evaluator {
         if(b<=0)return new Err('#LICZBA!');
         const q=gammaQuantile(a,p);
         return isErr(q)?q:finiteResult(q*b);
+      }
+      case 'BETA.DIST': case 'BETADIST': case 'BETA.INV': case 'BETAINV': {
+        const inverse=name==='BETA.INV'||name==='BETAINV',legacy=name==='BETADIST';
+        const required=inverse||legacy?3:4;
+        if(args.length<required||args.length>required+2||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const x=n(0),a=n(1),b=n(2),L=args[required]?n(required):0,U=args[required+1]?n(required+1):1;
+        if(isErr(x))return x;if(isErr(a))return a;if(isErr(b))return b;if(isErr(L))return L;if(isErr(U))return U;
+        const width=U-L;
+        if(!gammaShapeOK(a)||!gammaShapeOK(b)||width<=0||!Number.isFinite(width))return new Err('#LICZBA!');
+        if(inverse){
+          const z=betaQuantile(a,b,x);if(isErr(z))return z;
+          if(z===Infinity)return U;
+          const q=Math.exp(-softplus(-z)),tail=Math.exp(-softplus(z));
+          return finiteResult(z<0?L+width*q:U-width*tail);
+        }
+        if(x<L||x>U)return new Err('#LICZBA!');
+        const cumulative=legacy?true:arg(3);if(isErr(cumulative))return cumulative;
+        if(typeof cumulative!=='boolean'&&typeof cumulative!=='number'&&
+           !(typeof cumulative==='string'&&/^(true|false|prawda|fałsz)$/i.test(cumulative)))return new Err('#ARG!');
+        const lx=Math.log(x-L)-Math.log(width),ly=Math.log(U-x)-Math.log(width);
+        if(this.truthy(cumulative))return betaProbability(a,b,Math.min(0,lx),Math.min(0,ly));
+        if(x===L)return a<1?new Err('#LICZBA!'):a===1?finiteResult(b/width):0;
+        if(x===U)return b<1?new Err('#LICZBA!'):b===1?finiteResult(a/width):0;
+        return NUM(Math.exp((a-1)*lx+(b-1)*ly-betaLog(a,b)-Math.log(width)));
+      }
+      case 'T.DIST': case 'T.DIST.RT': case 'T.DIST.2T': case 'TDIST': {
+        const legacy=name==='TDIST',central=name==='T.DIST';
+        if(args.length!==(legacy||central?3:2)||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const x=n(0),df=n(1);if(isErr(x))return x;if(isErr(df))return df;
+        const d=Math.trunc(df);if(d<1||d>200000)return new Err('#LICZBA!');
+        let tails=name==='T.DIST.2T'?2:1;
+        if(legacy){const t=n(2);if(isErr(t))return t;tails=Math.trunc(t);if(tails!==1&&tails!==2)return new Err('#LICZBA!');}
+        if((legacy||tails===2)&&x<0)return new Err('#LICZBA!');
+        const odds=Math.log(d)-2*Math.log(Math.abs(x)),lx=-softplus(-odds),ly=-softplus(odds);
+        if(central){
+          const c=arg(2);if(isErr(c))return c;
+          if(typeof c!=='boolean'&&typeof c!=='number'&&!(typeof c==='string'&&/^(true|false|prawda|fałsz)$/i.test(c)))return new Err('#ARG!');
+          if(!this.truthy(c))return NUM(Math.exp(distributionLogGamma((d+1)/2)-distributionLogGamma(d/2)-0.5*(Math.log(d)+Math.log(Math.PI))+(d+1)/2*lx));
+        }
+        const tail=betaProbability(d/2,0.5,lx,ly);if(isErr(tail))return tail;
+        if(central)return x<0?tail/2:1-tail/2;
+        if(tails===2)return tail;
+        return x<0?1-tail/2:tail/2;
+      }
+      case 'F.DIST': case 'F.DIST.RT': case 'FDIST': {
+        const upper=name!=='F.DIST';
+        if(args.length!==(upper?3:4)||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const x=n(0),df1=n(1),df2=n(2);
+        if(isErr(x))return x;if(isErr(df1))return df1;if(isErr(df2))return df2;
+        const a=Math.trunc(df1)/2,b=Math.trunc(df2)/2;
+        if(x<0||a<0.5||b<0.5||!gammaShapeOK(a)||!gammaShapeOK(b))return new Err('#LICZBA!');
+        const odds=Math.log(a)+Math.log(x)-Math.log(b),lx=-softplus(-odds),ly=-softplus(odds);
+        if(upper)return betaProbability(a,b,lx,ly,true);
+        const c=arg(3);if(isErr(c))return c;
+        if(typeof c!=='boolean'&&typeof c!=='number'&&!(typeof c==='string'&&/^(true|false|prawda|fałsz)$/i.test(c)))return new Err('#ARG!');
+        if(this.truthy(c))return betaProbability(a,b,lx,ly);
+        if(x===0)return a<1?new Err('#LICZBA!'):a===1?1:0;
+        return NUM(Math.exp(a*lx+b*ly-betaLog(a,b)-Math.log(x)));
       }
       case 'EXPON.DIST': case 'EXPONDIST': {
         if (args.length !== 3) return new Err('#ARG!');
