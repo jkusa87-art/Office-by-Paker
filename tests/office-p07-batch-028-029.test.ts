@@ -36,7 +36,7 @@ it('P07-029 image movement rejects incompatible destination and read-only state 
     expect(moveImage(ed,-1)).toBe(false); expect(ed.getJSON()).toEqual(before);
     ed.setEditable(false); expect(moveImage(ed,1)).toBe(false); expect(ed.getJSON()).toEqual(before);
     ed.setEditable(true); expect(moveImage(ed,1)).toBe(true);
-    expect(ed.getJSON().content![1].content!.map(n=>n.text).join('')).toBe('leftright');
+    expect(ed.getJSON().content![1].content!.map(n=>'text' in n?n.text:'').join('')).toBe('leftright');
     expect(ed.getJSON().content![2].content![0].type).toBe('image');
     expect(ed.commands.undo()).toBe(true); expect(ed.getJSON()).toEqual(before);
   } finally { ed.destroy(); }
