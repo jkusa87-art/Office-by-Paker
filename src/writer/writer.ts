@@ -227,17 +227,22 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   ruler.set(pref(RULER_KEY, true));
   applyPage(); // teraz istnieje już treść (kolumny)
 
-  function pasteTarget() {
-    const { doc, selection } = editor.state;
+  function pasteTarget(requireEditable=true) {
+    const { doc, selection } = editor.state, editable=editor.isEditable;
     return () => !editor.isDestroyed && root.isConnected &&
+      (!requireEditable || (editable && editor.isEditable)) &&
       editor.state.doc === doc && editor.state.selection.eq(selection);
   }
   async function insertImage(f: Blob) {
     const active = pasteTarget();
-    const src = await readAsDataUrl(f);
-    if (!active()) return;
-    keepSelectionAsDeleted(editor);
-    editor.chain().focus().setImage({ src }).run();
+    try {
+      const src = await readAsDataUrl(f);
+      if (!active() || !editor.isEditable) return;
+      keepSelectionAsDeleted(editor);
+      editor.chain().focus().setImage({ src }).run();
+    } catch {
+      if(active())toast(root,'Nie udało się odczytać obrazu. Wybierz inny plik.');
+    }
   }
 
   // ---------- wczytywanie / zapis
@@ -366,7 +371,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   on('italic', () => editor.chain().toggleItalic().run());
   on('underline', () => editor.chain().toggleUnderline().run());
   const addCommentShortcut = (e: KeyboardEvent) => {
-    if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'm') { e.preventDefault(); addComment(); }
+    if(e.defaultPrevented||e.isComposing||e.repeat||e.getModifierState('AltGraph')||editor.isDestroyed||!editor.isEditable||!root.isConnected)return;
+    if(e.target instanceof Element && e.target.closest('input,textarea,select,.modal-bg,.wiz,.ai-panel'))return;
+    if (e.ctrlKey && e.altKey && !e.metaKey && e.key.toLowerCase() === 'm') { e.preventDefault(); addComment(); }
   };
   document.addEventListener('keydown', addCommentShortcut);
   window.addEventListener('paker:leave', () => document.removeEventListener('keydown', addCommentShortcut), {once:true});
@@ -376,29 +383,45 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     editor.chain().focus().insertContent({ type: 'toc' }).run();
     toast(root, 'Wstawiono spis treści. Aktualizuje się automatycznie po zmianie nagłówków.');
   });
-  const pickCaption = () => sheet(root, 'Wstaw podpis', `<div class="tpls">${CAPTION_LABELS.map((l) => `<button type="button" data-v="${l}"><b>${l}</b><span>numerowany automatycznie</span></button>`).join('')}</div>`, (label) => {
+  const pickCaption = () => {
+    const active=pasteTarget();
+    return sheet(root, 'Wstaw podpis', `<div class="tpls">${CAPTION_LABELS.map((l) => `<button type="button" data-v="${l}"><b>${l}</b><span>numerowany automatycznie</span></button>`).join('')}</div>`, (label) => {
+    if(!active()||!editor.isEditable||!CAPTION_LABELS.includes(label))return;
     insertCaption(editor, label);
     toast(root, 'Wstawiono podpis. Dopisz opis – numeracja i spis ilustracji aktualizują się same.');
-  });
+    });
+  };
   on('cap', () => pickCaption());
   const askBookmark = async () => {
     const { from, to, empty, $from } = editor.state.selection;
     const range = empty ? [$from.start(), $from.end()] : [from, to];
-    if (range[0] === range[1] || !$from.parent.isTextblock) { toast(root, 'Zaznacz tekst, który ma być zakładką.'); return; }
+    let markable=false;
+    if(range[0]<range[1])editor.state.doc.nodesBetween(range[0],range[1],(n,_pos,parent)=>{
+      if(n.isInline&&parent?.type.allowsMarkType(editor.schema.marks.bookmark))markable=true;
+      return !markable;
+    });
+    if (!markable || (empty && !$from.parent.isTextblock)) { toast(root, 'Zaznacz tekst, który ma być zakładką.'); return; }
     const current = pasteTarget();
     const r = await dialog(root, 'Nowa zakładka', [{ label: 'Nazwa (litery, cyfry, _)', value: '' }]);
     if (!current()) return;
     const name = bookmarkName(r?.[0] ?? '');
     if (!name) { if (r) toast(root, 'Nazwa zakładki musi zaczynać się od litery.'); return; }
+    if(listBookmarks(editor.state.doc).some(b=>b.name===name)){
+      toast(root, 'Zakładka o tej nazwie już istnieje. Wybierz inną nazwę lub najpierw usuń poprzednią.');return;
+    }
     addBookmark(editor, name, range[0], range[1]);
     toast(root, `Dodano zakładkę „${name}”.`);
   };
   const showBookmarks = () => {
-    const list = listBookmarks(editor.state.doc).filter((b) => !b.name.startsWith('_'));
+    const doc=editor.state.doc;
+    const list = listBookmarks(doc).filter((b) => !b.name.startsWith('_'));
     sheet(root, 'Zakładki', `<div class="tpls"><button type="button" data-v="+"><b>＋ Dodaj zakładkę…</b><span>z zaznaczenia lub bieżącego akapitu</span></button>${list.map((b) => `<button type="button" data-v="go:${esc(b.name)}"><b>${esc(b.name)}</b><span>${esc(b.text.slice(0, 80))}</span></button><button type="button" data-v="del:${esc(b.name)}"><span>✕ usuń „${esc(b.name)}”</span></button>`).join('')}</div>`, (v) => {
       if (v === '+') { void askBookmark(); return; }
       const name = v.slice(v.indexOf(':') + 1);
-      if (v.startsWith('del:')) { removeBookmark(editor, name); return; }
+      if (v.startsWith('del:')) {
+        if(!editor.isDestroyed&&root.isConnected&&editor.isEditable&&editor.state.doc===doc&&list.some(b=>b.name===name))removeBookmark(editor,name);
+        return;
+      }
       const b = listBookmarks(editor.state.doc).find((x) => x.name === name);
       if (b) editor.chain().focus().setTextSelection({ from: b.from, to: b.to }).scrollIntoView().run();
     });
@@ -471,9 +494,13 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     } catch (err) { if (request !== mergeRequest || editor.isDestroyed) return; toast(root, `Nie udało się wczytać danych: ${(err as Error).message}`); }
   });
   $('mm-field').addEventListener('click', () => {
-    const put = (name: string) => editor.chain().focus().insertContent({ type: 'mergeField', attrs: { name } }).run();
+    const current=pasteTarget(), source=merge;
+    const put = (name: string) => {
+      if(!name||!current()||!editor.isEditable||merge!==source)return false;
+      return editor.chain().focus().insertContent({ type: 'mergeField', attrs: { name } }).run();
+    };
     if (!merge.fields.length) { void dialog(root, 'Pole korespondencji', [{ label: 'Nazwa pola (nagłówek kolumny)', value: '' }]).then((r) => { const n = r?.[0]?.trim(); if (n) put(n); }); return; }
-    sheet(root, 'Wstaw pole', `<div class="tpls">${merge.fields.map((f, i) => `<button type="button" data-v="${i}"><b>«${esc(f)}»</b><span>${esc((merge.rows[0]?.[f] ?? '').slice(0, 60))}</span></button>`).join('')}</div>`, (i) => { put(merge.fields[Number(i)]!); showPreview(); });
+    sheet(root, 'Wstaw pole', `<div class="tpls">${merge.fields.map((f, i) => `<button type="button" data-v="${i}"><b>«${esc(f)}»</b><span>${esc((merge.rows[0]?.[f] ?? '').slice(0, 60))}</span></button>`).join('')}</div>`, (i) => { if(put(source.fields[Number(i)]!))showPreview(); });
   });
   $('mm-prev').addEventListener('change', showPreview);
   $('mm-first').addEventListener('click', () => { mergeRow--; showPreview(); });
@@ -495,10 +522,14 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   $('mm-docx').addEventListener('click', () => void saveMerged('docx'));
   $('mm-odt').addEventListener('click', () => void saveMerged('odt'));
 
-  on('secCols', () => sheet(root, 'Kolumny zaznaczonych akapitów', `<div class="tpls">${[['1', 'Jedna', 'zdejmij kolumny z tego fragmentu'], ['2', 'Dwie', 'fragment w dwóch kolumnach'], ['3', 'Trzy', 'fragment w trzech kolumnach']].map(([v, n, d]) => `<button type="button" data-v="${v}"><b>${n}</b><span>${d}</span></button>`).join('')}</div>`, (v) => {
-    setColumns(editor, Number(v), page.colGap);
+  on('secCols', () => {
+    const current=pasteTarget(), originalGap=page.colGap;
+    return sheet(root, 'Kolumny zaznaczonych akapitów', `<div class="tpls">${[['1', 'Jedna', 'zdejmij kolumny z tego fragmentu'], ['2', 'Dwie', 'fragment w dwóch kolumnach'], ['3', 'Trzy', 'fragment w trzech kolumnach']].map(([v, n, d]) => `<button type="button" data-v="${v}"><b>${n}</b><span>${d}</span></button>`).join('')}</div>`, (v) => {
+    if(!current()||!editor.isEditable||page.colGap!==originalGap||!['1','2','3'].includes(v))return;
+    setColumns(editor, Number(v), originalGap);
     toast(root, Number(v) > 1 ? 'Zaznaczone akapity są teraz w kolumnach.' : 'Usunięto kolumny z fragmentu.');
-  }));
+    });
+  });
   on('xref', () => pickRef());
   on('bm', () => showBookmarks());
   on('lof', () => {
@@ -514,8 +545,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     toast(root, 'Wstawiono bibliografię. Pozycje możesz uzupełniać i sortować ręcznie.');
   });
   on('en', () => {
+    const current=pasteTarget();
     void dialog(root, 'Przypis końcowy', [{ label: 'Treść przypisu', value: '' }]).then((r) => {
-      const t = r?.[0]?.trim(); if (!t) return;
+      const t = r?.[0]?.trim(); if (!t || !current() || !editor.isEditable) return;
       editor.chain().focus().insertContent({ type: 'footnote', attrs: { text: t, kind: 'end' } }).run();
     });
   });
@@ -544,8 +576,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     if (node?.type.name === 'equation') editEq(pos, String(node.attrs.src));
   });
   on('fn', () => {
+    const current=pasteTarget();
     void dialog(root, 'Przypis dolny', [{ label: 'Treść przypisu', value: '' }]).then((r) => {
-      const t = r?.[0]?.trim(); if (!t) return;
+      const t = r?.[0]?.trim(); if (!t || !current() || !editor.isEditable) return;
       editor.chain().focus().insertContent({ type: 'footnote', attrs: { text: t } }).run();
     });
   });
@@ -595,8 +628,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     editor.chain().focus().setTextSelection({ from: o.from, to: o.to }).scrollIntoView().run();
   });
   function editComment(o: { id: string; from: number; to: number; text: string; author: string; date: string }) {
+    const doc=editor.state.doc;
     void dialog(root, 'Komentarz (puste = usuń)', [{ label: 'Treść', value: o.text }]).then((r) => {
-      if (r == null) return; const t = r[0].trim();
+      if (r == null || editor.isDestroyed || !root.isConnected || !editor.isEditable || editor.state.doc!==doc) return; const t = r[0].trim();
       if (!t) { removeComment(o.id); return; }
       const tr = editor.state.tr; const mt = editor.schema.marks.comment;
       for (const x of cmtMarks().filter((m) => m.id === o.id)) { tr.removeMark(x.from, x.to, mt); tr.addMark(x.from, x.to, mt.create({ id: o.id, text: t, author: o.author, date: o.date })); }
@@ -658,6 +692,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const syncLh = () => { const v = String(editor.state.selection.$from.parent.attrs.lineHeight ?? ''); $<HTMLSelectElement>('lh').value = SPACINGS.includes(v) ? v : ''; };
   editor.on('selectionUpdate', syncLh); editor.on('update', syncLh);
   const paraDialog = async () => {
+    const current = pasteTarget();
     const c = currentPara(editor);
     const pl = (v: number) => String(v).replace('.', ',');
     const r = await dialog(root, 'Akapit', [
@@ -666,7 +701,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       { label: 'Wcięcie z lewej (cm)', value: pl(c.indentLeft) }, { label: 'Wcięcie z prawej (cm)', value: pl(c.indentRight) },
       { label: 'Pierwszy wiersz (cm, ujemne = wysunięcie)', value: pl(c.indentFirst) },
     ]);
-    if (!r) return;
+    if (!r || !current() || !editor.isEditable) return;
     const before = [c.spaceBefore, c.spaceAfter, c.lineHeight, c.indentLeft, c.indentRight, c.indentFirst];
     const limits: [number, number][] = [[0, 300], [0, 300], [0, 0], [0, 15], [0, 15], [-10, 15]];
     const change: ParaFmt = {};
@@ -790,14 +825,19 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     editor.chain().focus().updateAttributes('orderedList', { ls }).run();
   }
   async function saveMyStyle() {
-    const r = await dialog(root, 'Zapisz styl z zaznaczenia', [{ label: 'Nazwa stylu', value: '' }]);
-    const name = r?.[0]?.trim(); if (!name) return;
+    const current = pasteTarget(false);
     const pa = editor.isActive('heading') ? editor.getAttributes('heading') : editor.getAttributes('paragraph');
     const attrs: Record<string, any> = {};
     for (const k of ['spaceBefore', 'spaceAfter', 'lineHeight', 'indentLeft', 'indentRight', 'indentFirst']) if (pa[k] != null) attrs[k] = pa[k];
     const ts = editor.getAttributes('textStyle');
-    const st: MyStyle = { name, attrs, align: pa.textAlign && pa.textAlign !== 'left' ? pa.textAlign : undefined, b: editor.isActive('bold') || undefined, i: editor.isActive('italic') || undefined, u: editor.isActive('underline') || undefined, color: ts.color || undefined, font: ts.fontFamily || undefined, size: ts.fontSize || undefined };
-    const l = loadStyles().filter((x) => x.name !== name); l.push(st); saveStyles(l);
+    const snapshot: Omit<MyStyle,'name'> = { attrs, align: pa.textAlign && pa.textAlign !== 'left' ? pa.textAlign : undefined, b: editor.isActive('bold') || undefined, i: editor.isActive('italic') || undefined, u: editor.isActive('underline') || undefined, color: ts.color || undefined, font: ts.fontFamily || undefined, size: ts.fontSize || undefined };
+    const previous = loadStyles();
+    const r = await dialog(root, 'Zapisz styl z zaznaczenia', [{ label: 'Nazwa stylu', value: '' }]);
+    const name = r?.[0]?.trim(); if (!name || !current()) return;
+    const latest = loadStyles(), original = previous.find(x=>x.name===name);
+    if(JSON.stringify(latest.find(x=>x.name===name))!==JSON.stringify(original)){toast(root,'Styl został zmieniony. Spróbuj ponownie.');return;}
+    const st: MyStyle = { name, ...snapshot };
+    const l = latest.filter((x) => x.name !== name); l.push(st); saveStyles(l);
     toast(root, `Zapisano styl „${name}”`);
   }
   function applyMyStyle(st: MyStyle) {
@@ -884,6 +924,12 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const mark = (name: string, attrs?: Record<string, unknown>) => ({ checked: () => editor.isActive(name, attrs) });
   const chain = (f: (c: ReturnType<typeof editor.chain>) => { run: () => boolean }) => () => { f(editor.chain().focus()).run(); };
   const CHARS = '§ ° ± × ÷ ≈ ≠ ≤ ≥ → ← ↑ ↓ • … – — „ ” « » € £ ¥ © ® ™ ½ ¼ ¾ ² ³ µ Ω π Σ √ ∞ ✓ ✗ ★ ☎ ✉ № ‰'.split(' ');
+  const pickCharacter = (emoji:boolean) => {
+    const active=pasteTarget(), options=emoji?EMOJI:CHARS;
+    return sheet(root,emoji?'Emoji':'Znak specjalny',`<div class="chargrid${emoji?' emoji':''}">${options.map(c=>`<button type="button" data-v="${esc(c)}">${esc(c)}</button>`).join('')}</div>`,c=>{
+      if(active()&&editor.isEditable&&options.includes(c))editor.chain().focus().insertContent({type:'text',text:c}).run();
+    });
+  };
   const autoSt = () => (editor.storage as unknown as { autoCorrect: { enabled: boolean } }).autoCorrect;
   const pickTemplate = () => sheet(root, 'Nowy z szablonu', `<div class="tpls">${TEMPLATES.map((x) => `<button type="button" data-v="${x.id}"><b>${esc(x.name)}</b><span>${esc(x.desc)}</span></button>`).join('')}</div>`, (id) => {
     const tpl = TEMPLATES.find((x) => x.id === id);
@@ -928,8 +974,8 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       item('Strona tytułowa…', press('titlepage')), item('Spis treści', press('toc')), item('Spis ilustracji', press('lof')), item('Bibliografia', press('bib')), '-',
       item('Tabulator', insText('\t'), 'Tab'), item('Podział wiersza (w tym samym akapicie)', chain((c) => c.setHardBreak()), 'Shift+Enter'), item('Spacja nierozdzielająca', insText('\u00a0'), 'Ctrl+Shift+Spacja'),
       item('Lista zadań (pola wyboru)', press('task'), 'Ctrl+Shift+9'),
-      item('Emoji…', () => sheet(root, 'Emoji', `<div class="chargrid emoji">${EMOJI.map((c) => `<button type="button" data-v="${c}">${c}</button>`).join('')}</div>`, (c) => editor.chain().focus().insertContent({ type: 'text', text: c }).run())),
-      item('Znak specjalny…', () => sheet(root, 'Znak specjalny', `<div class="chargrid">${CHARS.map((c) => `<button type="button" data-v="${c}">${c}</button>`).join('')}</div>`, (c) => editor.chain().focus().insertContent({ type: 'text', text: c }).run())),
+      item('Emoji…', () => pickCharacter(true)),
+      item('Znak specjalny…', () => pickCharacter(false)),
       item('Dzisiejsza data', () => { editor.chain().focus().insertContent({ type: 'text', text: new Date().toLocaleDateString('pl-PL') }).run(); }),
       item('Nagłówek i stopka…', press('pagesetup')),
     ]],
@@ -1241,7 +1287,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       { id: 't-delrow', label: '−w', title: 'Usuń wiersz', when: mInTable }, { id: 't-delcol', label: '−k', title: 'Usuń kolumnę', when: mInTable },
     ],
     extra: [{ id: 'voice', label: '🎤', title: 'Pisanie głosowe' }],
-    insert: [['Wstaw', null], ['🖼 Obraz', mpress('image')], ['▦ Tabela', mpress('table')], ['🔗 Link', mpress('link')], ['— Linia pozioma', mpress('hr')], ['💬 Komentarz', mpress('cmt')], ['📑 Spis treści', mpress('toc')], ['🔖 Zakładka', mpress('bm')], ['¹ Przypis', mpress('fn')], ['π Równanie', mpress('eq')], ['😀 Emoji', () => sheet(root, 'Emoji', `<div class="chargrid emoji">${EMOJI.map((c) => `<button type="button" data-v="${c}">${c}</button>`).join('')}</div>`, (c) => editor.chain().focus().insertContent({ type: 'text', text: c }).run())]],
+    insert: [['Wstaw', null], ['🖼 Obraz', mpress('image')], ['▦ Tabela', mpress('table')], ['🔗 Link', mpress('link')], ['— Linia pozioma', mpress('hr')], ['💬 Komentarz', mpress('cmt')], ['📑 Spis treści', mpress('toc')], ['🔖 Zakładka', mpress('bm')], ['¹ Przypis', mpress('fn')], ['π Równanie', mpress('eq')], ['😀 Emoji', () => pickCharacter(true)]],
     more: [
       ['Plik', null], ['📄 Nowy dokument', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['📐 Ustawienia strony', mpress('pagesetup')],
       ['Edycja', null], ['Zaznacz wszystko', () => editor.chain().focus().selectAll().run()], ['🔍 Znajdź i zamień', mpress('find')],

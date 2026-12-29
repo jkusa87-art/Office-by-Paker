@@ -14,7 +14,7 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
   bg.innerHTML = `<form class="modal wide wiz"><h3>🎞 Kreator prezentacji</h3>
     <div class="wiz-voice"><button type="button" class="btn" data-x="voice">🎙 Kreator głosowy</button><span class="wiz-vstat"></span></div>
     <p class="wiz-q">Temat prezentacji</p><div class="wiz-f"><input id="p-topic" placeholder="np. Oferta serwisu komputerowego"></div>
-    <p class="wiz-q">Ile slajdów z treścią? <small>(3–15, bez slajdu tytułowego)</small></p><div class="wiz-f"><input id="p-n" type="number" min="1" max="20" value="6"></div>
+    <p class="wiz-q">Ile slajdów z treścią? <small>(1–20, bez slajdu tytułowego)</small></p><div class="wiz-f"><input id="p-n" type="number" min="1" max="20" value="6"></div>
     <p class="wiz-q">Dla kogo i w jakim stylu?</p><div class="wiz-f"><select id="p-tone"><option value="biznesowy, rzeczowy">Biznesowy</option><option value="edukacyjny, przystępny">Edukacyjny</option><option value="luźny, przyjazny">Luźny</option><option value="formalny, urzędowy">Formalny</option></select></div>
     <p class="wiz-q">Co koniecznie uwzględnić? <small>(opcjonalnie: punkty, dane, uwagi)</small></p><div class="wiz-f"><textarea id="p-det" rows="3"></textarea></div>
     <p class="wiz-q">Motyw kolorystyczny</p><div class="wiz-f"><select id="p-theme"><option value="">Bez zmiany</option>${themes.map((t) => `<option value="${t.id}">${t.name}</option>`).join('')}</select></div>
@@ -26,15 +26,26 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
   const btn = (x: string) => bg.querySelector<HTMLButtonElement>(`[data-x=${x}]`)!;
   const generation = wizardRequest(bg, btn('ai'), 'Generuję…');
   bg.addEventListener('submit', (e) => e.preventDefault());
-  const vals = () => ({ topic: g<HTMLInputElement>('p-topic').value.trim(), n: Math.max(1, Math.min(20, Number(g<HTMLInputElement>('p-n').value) || 6)), tone: g<HTMLSelectElement>('p-tone').value, det: g<HTMLTextAreaElement>('p-det').value.trim(), themeId: g<HTMLSelectElement>('p-theme').value, notes: g<HTMLSelectElement>('p-notes').value === 'y' });
+  const vals = () => ({ topic: g<HTMLInputElement>('p-topic').value.trim(), n: Number(g<HTMLInputElement>('p-n').value), tone: g<HTMLSelectElement>('p-tone').value, det: g<HTMLTextAreaElement>('p-det').value.trim(), themeId: g<HTMLSelectElement>('p-theme').value, notes: g<HTMLSelectElement>('p-notes').value === 'y' });
 
-  function draft(): DeckSpec {
-    const v = vals(); const pts = v.det.split('\n').map((x) => x.trim()).filter(Boolean);
+  const validCount = (n:number) => {
+    if(Number.isInteger(n)&&n>=1&&n<=20)return true;
+    toast(root,'Podaj całkowitą liczbę slajdów od 1 do 20.');
+    return false;
+  };
+  function draft(): DeckSpec | null {
+    const v = vals(); if(!validCount(v.n))return null;
+    const pts = v.det.split('\n').map((x) => x.trim()).filter(Boolean);
+    if(pts.length>v.n){
+      toast(root,'Podano więcej punktów niż slajdów. Zwiększ liczbę slajdów lub połącz punkty.');
+      return null;
+    }
     const slides: SlideSpec[] = Array.from({ length: v.n }, (_, i) => ({ title: pts[i] ?? T('Slajd {0}', i + 1), bullets: [''] }));
     return { title: v.topic || T('Tytuł prezentacji'), subtitle: '', slides, themeId: v.themeId };
   }
   async function viaAi(signal?: AbortSignal): Promise<DeckSpec | null> {
     const s = loadAiSettings(); const v = vals();
+    if(!validCount(v.n))return null;
     if (!v.topic) { toast(root, 'Podaj temat prezentacji.'); return null; }
     if (!s.consent || (!s.key && s.provider !== 'openai')) { toast(root, 'Najpierw skonfiguruj Asystenta AI (✨ Asystent → ⚙) albo użyj „Szkic bez AI”.'); return null; }
     const out = await ask(s, 'Projektujesz prezentacje po polsku. Zwróć WYŁĄCZNIE JSON (bez komentarzy i bloku kodu): {"title":"","subtitle":"","slides":[{"title":"","bullets":["",""],"notes":""}]}. Każdy slajd ma krótki tytuł (do 7 słów) i 3–5 zwięzłych punktów (do 12 słów). "notes" to 2–3 zdania tego, co powiedzieć prelegentowi' + (v.notes ? '' : ' (pozostaw puste)') + '. Nie wymyślaj liczb ani faktów, których nie znasz; w takim miejscu napisz ogólnie.', [{ role: 'user', text: `Temat: ${v.topic}\nLiczba slajdów z treścią: ${v.n}\nStyl: ${v.tone}\nUwzględnić: ${v.det || '(dowolnie)'}` }], signal);
@@ -58,7 +69,8 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
   const close = () => { window.removeEventListener('paker:leave', close); generation.cancel(); stopVoice(); bg.remove(); };
   const finish = (d: DeckSpec) => { close(); apply(d); };
   btn('cancel').addEventListener('click', close);
-  btn('draft').addEventListener('click', () => finish(draft()));
+  const finishDraft=()=>{const d=draft();if(d)finish(d);};
+  btn('draft').addEventListener('click', finishDraft);
   function goAi() {
     return generation.run(viaAi, finish, message => toast(root,message));
   }
@@ -111,7 +123,7 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
       if (alive()) await goAi();
     } else {
       await speak('Tworzę szkic prezentacji.');
-      if (alive()) finish(draft());
+      if (alive()) finishDraft();
     }
   });
   window.addEventListener('paker:leave', close, { once: true });

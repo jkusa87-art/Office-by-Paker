@@ -2,7 +2,7 @@
 // tabulator, przenoszenie akapitów, skróty wyrównania, znaki niedrukowane, kopiowanie formatowania,
 // wielkość liter, zmiana rozmiaru czcionki krokami, konspekt dokumentu i linijka z wcięciami.
 import { Extension, type Editor } from '@tiptap/core';
-import { Plugin, PluginKey, TextSelection, type EditorState } from '@tiptap/pm/state';
+import { AllSelection, Plugin, PluginKey, TextSelection, type EditorState } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { Fragment, type Mark, type Node as PMNode } from '@tiptap/pm/model';
 import { changeIndent, currentPara, setPara } from './paragraph';
@@ -31,6 +31,7 @@ function markDecos(doc: PMNode): DecorationSet {
 
 /** Przenosi akapit (lub punkt listy) z zaznaczeniem o jedno miejsce w górę lub w dół. */
 export function moveBlock(editor: Editor, dir: -1 | 1): boolean {
+  if (!editor.isEditable || editor.isDestroyed) return false;
   return editor.commands.command(({ state, tr, dispatch }) => {
     const sel = state.selection;
     if (!(sel instanceof TextSelection)) return false;
@@ -131,12 +132,13 @@ export function convertCase(s: string, mode: CaseMode): string {
     case 'lower': return s.toLocaleLowerCase('pl');
     case 'toggle': return [...s].map((c) => (c === c.toLocaleUpperCase('pl') ? c.toLocaleLowerCase('pl') : c.toLocaleUpperCase('pl'))).join('');
     case 'title': return s.toLocaleLowerCase('pl').replace(/(^|[\s\-–—("„'/])(\p{L})/gu, (_m, a: string, b: string) => a + b.toLocaleUpperCase('pl'));
-    case 'sentence': return s.toLocaleLowerCase('pl').replace(/(^\s*|[.!?…]\s+)(\p{L})/gu, (_m, a: string, b: string) => a + b.toLocaleUpperCase('pl'));
+    case 'sentence': return s.toLocaleLowerCase('pl').replace(/(^\s*["„“«‘'(\[{]*|[.!?…]\s+["„“«‘'(\[{]*)(\p{L})/gu, (_m, a: string, b: string) => a + b.toLocaleUpperCase('pl'));
   }
 }
 
 /** Zmienia wielkość liter w zaznaczeniu (bez zaznaczenia – w bieżącym słowie), zachowując formatowanie. */
 export function changeCase(editor: Editor, mode: CaseMode): boolean {
+  if (!editor.isEditable || editor.isDestroyed) return false;
   let { from, to, empty } = editor.state.selection;
   if (empty) { const w = wordAt(editor.state, from); if (!w) return false; ({ from, to } = w); }
   return editor.commands.command(({ state, tr }) => {
@@ -165,7 +167,7 @@ export function changeCase(editor: Editor, mode: CaseMode): boolean {
           const lower=all.toLocaleLowerCase('pl');
           lengths=group.map(s=>s.text.toLocaleLowerCase('pl').length);
           if(lengths.reduce((a,b)=>a+b,0)===lower.length){
-            const pattern=mode==='title'?/(^|[\s\-–—("„'/])(\p{L})/gu:/(^\s*|[.!?…]\s+)(\p{L})/gu;
+            const pattern=mode==='title'?/(^|[\s\-–—("„'/])(\p{L})/gu:/(^\s*["„“«‘'(\[{]*|[.!?…]\s+["„“«‘'(\[{]*)(\p{L})/gu;
             const changes=Array.from(lower.matchAll(pattern),m=>({at:m.index!+m[1].length,extra:m[2].toLocaleUpperCase('pl').length-m[2].length}));
             let start=0,i=0;
             lengths=lengths.map(len=>{
@@ -184,7 +186,15 @@ export function changeCase(editor: Editor, mode: CaseMode): boolean {
       const s = segs[i]!, p = parts[i]!;
       if (p !== s.text) tr.replaceWith(s.pos, s.pos + s.text.length, state.schema.text(p, s.marks));
     }
-    if (!empty) tr.setSelection(TextSelection.create(tr.doc, from, tr.mapping.map(to)));
+    if (!empty) {
+      // Select-all spans the document boundary, not a valid TextSelection.
+      if (state.selection instanceof AllSelection) tr.setSelection(new AllSelection(tr.doc));
+      else if (state.selection instanceof TextSelection) {
+        const end = tr.mapping.map(to);
+        const reverse = state.selection.anchor > state.selection.head;
+        tr.setSelection(TextSelection.create(tr.doc, reverse ? end : from, reverse ? from : end));
+      }
+    }
     return true;
   });
 }
@@ -208,6 +218,7 @@ function wordAt(state: EditorState, pos: number): { from: number; to: number } |
 // ---------- rozmiar czcionki krokami (Ctrl+Shift+> / Ctrl+Shift+<)
 const STEPS = [6, 7, 8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 32, 36, 40, 48, 54, 60, 66, 72, 80, 96];
 export function stepFontSize(editor: Editor, dir: 1 | -1, current: number) {
+  if (!editor.isEditable || editor.isDestroyed || !Number.isFinite(current)) return;
   const next = dir > 0 ? STEPS.find((s) => s > current + 0.01) ?? Math.min(400, current + 10) : [...STEPS].reverse().find((s) => s < current - 0.01) ?? Math.max(1, current - 1);
   editor.chain().focus().setFontSize(`${next}pt`).run();
 }
@@ -219,6 +230,7 @@ export function mountFormatPainter(editor: Editor, btn: HTMLElement, onState: (o
   const dom = editor.view.dom as HTMLElement;
   const off = () => { saved = null; sticky = false; btn.classList.remove('active'); dom.classList.remove('painting'); onState(false); };
   const start = (keep: boolean) => {
+    if (!editor.isEditable || editor.isDestroyed) { off(); return; }
     const { $from } = editor.state.selection;
     const marks = (editor.state.storedMarks ?? ($from.parentOffset > 0 || $from.parent.content.size === 0 ? $from.marks() : $from.nodeAfter?.marks ?? $from.marks())).filter((m) => FORMAT_MARKS.includes(m.type.name));
     const para: Record<string, unknown> = { textAlign: $from.parent.attrs.textAlign ?? null };
@@ -228,6 +240,7 @@ export function mountFormatPainter(editor: Editor, btn: HTMLElement, onState: (o
   };
   const apply = () => {
     if (!saved) return;
+    if (!editor.isEditable || editor.isDestroyed) { off(); return; }
     let { from, to, empty } = editor.state.selection;
     if (empty) { const w = wordAt(editor.state, from); if (w) ({ from, to } = w); }
     const s = saved;
@@ -322,9 +335,11 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
   const $ = (c: string) => r.querySelector<HTMLElement>(c)!;
   const validPage=(p:RulerPage)=>[p.width,p.ml,p.mr,p.mt,p.cm].every(Number.isFinite)&&
     p.width>0&&p.ml>=0&&p.mr>=0&&p.mt>=0&&p.cm>0&&p.width>p.ml+p.mr&&p.width/p.cm<=2048;
+  let requested=true;
   const layout = () => {
     const p = page();
     if(!validPage(p)){$('.r-ticks').replaceChildren();r.hidden=true;return;}
+    r.hidden=!requested;
     r.style.margin = `-${p.mt}px -${p.mr}px ${Math.max(0, p.mt - 22)}px -${p.ml}px`;
     const band = $('.r-band'); band.style.left = p.ml + 'px'; band.style.right = p.mr + 'px';
     let h = '';
@@ -368,24 +383,23 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
     if(editor.isDestroyed||!editor.isEditable||drag.doc!==editor.state.doc||!drag.selection.eq(editor.state.selection)||drag.geometry!==geometry(p)||!validPage(p)){
       drag=null;tip.hidden=true;return;
     }
-    const contentCm = Math.max(1,(p.width - p.ml - p.mr) / p.cm);
+    const contentCm = (p.width - p.ml - p.mr) / p.cm;
+    const usable=Math.max(0,contentCm-1);
     const x = snap(cmAt(e.clientX));
     if(!Number.isFinite(x))return;
-    let label = '';
-    if (drag.kind === 'left') {
-      const v = Math.min(contentCm - 1, Math.max(0, x));
-      setPara(editor, () => ({ indentLeft: v || null }));
-      label = `Z lewej: ${v.toFixed(2).replace('.', ',')} cm`;
-    } else if (drag.kind === 'first') {
-      const il = currentPara(editor).indentLeft;
-      const v = Math.max(-il, Math.min(contentCm - 1, x) - il);
-      setPara(editor, () => ({ indentFirst: v || null }));
-      label = `Pierwszy wiersz: ${v.toFixed(2).replace('.', ',')} cm`;
-    } else {
-      const v = Math.max(0, Math.min(contentCm - 1, snap(contentCm - x)));
-      setPara(editor, () => ({ indentRight: v || null }));
-      label = `Z prawej: ${v.toFixed(2).replace('.', ',')} cm`;
-    }
+    const positive=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)?Math.max(0,v):0;
+    const clamp=(v:number,upper:number)=>Math.max(0,Math.min(v,Math.max(0,upper)));
+    const kind=drag.kind;
+    setPara(editor,a=>{
+      const left=positive(a.indentLeft),right=positive(a.indentRight),first=positive(a.indentFirst);
+      if(kind==='left')return {indentLeft:clamp(x,usable-right-first)||null};
+      if(kind==='right')return {indentRight:clamp(snap(contentCm-x),usable-left-first)||null};
+      return {indentFirst:Math.max(-left,Math.min(x-left,Math.max(0,usable-right-left)))||null};
+    });
+    const current=currentPara(editor);
+    const value=kind==='left'?current.indentLeft:kind==='right'?current.indentRight:current.indentFirst;
+    const name=kind==='left'?'Z lewej':kind==='right'?'Z prawej':'Pierwszy wiersz';
+    const label= name+': '+value.toFixed(2).replace('.', ',')+' cm';
     if(drag){drag.doc=editor.state.doc;drag.selection=editor.state.selection;}
     tip.hidden = false; tip.textContent = label;
     tip.style.left = (r.getBoundingClientRect().width ? (e.clientX - r.getBoundingClientRect().left) / (r.getBoundingClientRect().width / p.width) : 0) + 'px';
@@ -395,7 +409,7 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
   r.addEventListener('pointerup', end); r.addEventListener('pointercancel', end);r.addEventListener('lostpointercapture',end);
   editor.on('destroy',()=>{drag=null;r.remove();});
   r.addEventListener('dblclick', (e) => { if (!(e.target as HTMLElement).closest('.r-mk')) (sheet.closest('.writer')?.querySelector('#para') as HTMLElement | null)?.click(); });
-  return { layout, sync, set(on: boolean) { r.hidden = !on; if (on) layout(); }, get shown() { return !r.hidden; } };
+  return { layout, sync, set(on: boolean) { requested=on;r.hidden=!on;if(on)layout(); }, get shown() { return !r.hidden; } };
 }
 
 // ---------- emoji (Wstaw → Emoji)

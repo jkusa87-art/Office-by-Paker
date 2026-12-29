@@ -13,7 +13,7 @@ export function mountImageResize(editor: Editor, maxW: () => number) {
   let cancelDrag: (()=>void) | undefined;
 
   const imgEl = (): HTMLImageElement | null => {
-    if (editor.isDestroyed) return null; // po wyjściu z dokumentu
+    if (editor.isDestroyed || !editor.isEditable) return null; // po wyjściu z dokumentu
     const s = editor.state.selection;
     if (!(s instanceof NodeSelection) || s.node.type.name !== 'image') return null;
     const dom = editor.view.nodeDOM(s.from);
@@ -31,6 +31,8 @@ export function mountImageResize(editor: Editor, maxW: () => number) {
   const transaction = () => { if (dragging) cancelDrag?.(); else place(); };
   const geometryChanged=()=>{if(dragging)cancelDrag?.();else place();};
   editor.on('selectionUpdate', sync); editor.on('transaction', transaction);
+  // setEditable emits an update even without a document transaction.
+  editor.on('update', () => { if (!editor.isEditable && dragging) cancelDrag?.(); else sync(); });
   const sheet = editor.view.dom.closest('#sheet');
   sheet?.addEventListener('paperzoom', geometryChanged);
   editor.on('destroy', () => {
@@ -41,6 +43,7 @@ export function mountImageResize(editor: Editor, maxW: () => number) {
     box.remove();
   });
   window.addEventListener('scroll', sync, true); window.addEventListener('resize', geometryChanged);
+  place();
 
   box.addEventListener('pointerdown', (ev) => {
     const h = (ev.target as HTMLElement).closest<HTMLElement>('.imgh'); const el = imgEl();

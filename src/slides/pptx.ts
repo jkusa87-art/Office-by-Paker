@@ -182,7 +182,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
         let rid = relOfMedia.get(el.img!);
         if (!rid) { rid = `rId${n++}`; relOfMedia.set(el.img!, rid); rels.push(`<Relationship Id="${rid}" Type="${R}/image" Target="../media/${m.name}"/>`); }
         shapes += `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="Obraz ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>` +
-          `<p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrm}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
+          `<p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrm}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${el.line&&(el.lineW??1)>0?`<a:ln w="${emu(el.lineW??1)}">${fillXml(el.line)}</a:ln>`:'<a:ln><a:noFill/></a:ln>'}</p:spPr></p:pic>`;
         return;
       }
       if (el.type === 'table') {
@@ -686,7 +686,10 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const t = rid ? rels.get(rid)?.target : null;
           const id = t ? await addMedia(t) : null;
           if (!id) throw new Error('Nie można odczytać obrazu PPTX: brak obsługiwanego osadzonego pliku.');
-          els.push({ id: newId(), type: 'image', ...pos, img: id, alt });
+          const ln=kid(spPr,'ln'),line=kid(ln,'noFill')?undefined:colorOf(ln);
+          const width=ln?.hasAttribute('w')?Number(ln.getAttribute('w'))/EMU:1;
+          els.push({ id: newId(), type: 'image', ...pos, img: id, alt,
+            line, lineW:line&&Number.isFinite(width)&&width>=0?width:undefined });
           continue;
         }
         if (name === 'graphicFrame') { // tabela -> siatka prostokątów

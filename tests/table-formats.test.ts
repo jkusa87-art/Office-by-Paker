@@ -70,8 +70,22 @@ it('does not sum similarly named columns when an exact name exists',async()=>{
 it('avoids a phantom totals row in a header-only table',async()=>{
   expect((await create('0','','Opis, Kwota')).sheets[0].cells['1,0']).toBeUndefined();
 });
-it('uses whole row indices even for fractional input',async()=>{
-  const {cells}=(await create('2.5','','Opis, Kwota')).sheets[0];
+it('rejects fractional row counts, then creates the corrected whole number of rows with valid totals',async()=>{
+  const apply=vi.fn();
+  openTableWizard(document.body,apply);
+  const field=(id:string)=>document.querySelector<HTMLInputElement>('#t-'+id)!;
+  field('pre').value='own';
+  field('cols').value='Opis, Kwota';
+  field('rows').value='2.5';
+  document.querySelector<HTMLButtonElement>('[data-x=go]')!.click();
+  await new Promise(resolve=>setTimeout(resolve,0));
+  expect(apply).not.toHaveBeenCalled();
+  expect(document.querySelector('#t-pre')).toBeTruthy();
+  field('rows').value='2';
+  document.querySelector<HTMLButtonElement>('[data-x=go]')!.click();
+  await vi.waitFor(()=>expect(apply).toHaveBeenCalledTimes(1));
+  document.body.replaceChildren();
+  const {cells}=(await create('2','','Opis, Kwota')).sheets[0];
   expect(cells['3,1']?.f).toBe('SUM(B2:B3)');
 });
 it('recognizes percentage markers despite punctuation normalization',()=>{

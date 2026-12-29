@@ -10,7 +10,7 @@ import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
-import { tl, makeTable, tableEdit, tableShares, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate } from './model';
+import { tl, makeTable, tableEdit, tableShares, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements } from './model';
 import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -90,6 +90,7 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       if (el.line) d.style.border = `${el.lineW ?? 1}px solid ${el.line}`;
     }
     if (el.type === 'image') {
+      if(el.line && (el.lineW??1)>0)d.style.border=`${el.lineW??1}px solid ${el.line}`;
       const img = document.createElement('img');
       img.src = (el.img && deck.media[el.img]) || '';
       img.alt = el.alt ?? '';
@@ -97,6 +98,11 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       d.appendChild(img);
     } else if (el.type === 'chart' && el.ch) {
       d.innerHTML = chartSvg({ type: el.ch.type, title: el.ch.title }, { cats: el.ch.cats, series: el.ch.series }, el.w, el.h).replace('<svg ', '<svg preserveAspectRatio="none" style="width:100%;height:100%;display:block" ');
+      const graphic = d.querySelector('svg');
+      if (graphic) {
+        graphic.setAttribute('role','img');
+        graphic.setAttribute('aria-label',el.alt?.trim() || el.ch.title?.trim() || T('Wykres'));
+      }
     } else if (el.type === 'table') {
       d.appendChild(tableDom(el, !under.includes(el) && el.id === skip));
     } else if ((under.includes(el) || el.id !== skip) && !isLine(el.type)) {
@@ -117,14 +123,17 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
   t.className = 'sl-table' + (editable ? ' editing' : '');
   if (el.alt?.trim()) t.setAttribute('aria-label',el.alt);
   const cells = el.cells ?? [];
-  const cw = tableShares(el.colW, cells[0]?.length ?? 0);
+  const cols = cells.reduce((max,row)=>Math.max(max,row.length),0);
+  const cw = tableShares(el.colW, cols);
   const rh = tableShares(el.rowH, cells.length);
   const cg = document.createElement('colgroup');
-  (cells[0] ?? []).forEach((_, i) => { const c = document.createElement('col'); c.style.width = ((cw[i] ?? 1 / (cells[0].length || 1)) * 100) + '%'; cg.appendChild(c); });
+  for (let i=0;i<cols;i++) { const c = document.createElement('col'); c.style.width = ((cw[i] ?? 1 / cols) * 100) + '%'; cg.appendChild(c); }
   t.appendChild(cg);
   cells.forEach((row, ri) => {
     const tr = document.createElement('tr'); tr.style.height = (el.h * rh[ri]) + 'px';
-    row.forEach((txt, ci) => {
+    const visible = cols<=4096 && cells.length*cols<=1000000 ? cols : row.length;
+    for (let ci=0;ci<visible;ci++) {
+      const txt=row[ci] ?? '';
       const td = document.createElement('td');
       td.dataset.r = String(ri); td.dataset.c = String(ci);
       td.textContent = txt;
@@ -133,10 +142,13 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
       const head = el.hdr && ri === 0;
       td.style.background = head ? el.fill ?? '#2b6cb0' : '#ffffff';
       td.style.color = head ? '#ffffff' : '#222222';
-      if (head) td.style.fontWeight = 'bold';
+      if (head) {
+        td.style.fontWeight = 'bold';
+        td.setAttribute('role','columnheader');
+      }
       if (editable) { td.setAttribute('contenteditable','true'); td.tabIndex = 0; }
       tr.appendChild(td);
-    });
+    }
     t.appendChild(tr);
   });
   return t;
@@ -347,7 +359,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (!node) return;
     if (el.type === 'table') {
       const rows = Array.from(node.querySelectorAll<HTMLTableRowElement>('table.editing tr'));
-      if (rows.length) return { cells: rows.map(row => Array.from(row.cells, td => (td.innerText ?? td.textContent ?? '').replace(/\n+$/, ''))) };
+      if (rows.length) return { cells: rows.map((row,ri) => {
+        const values = Array.from(row.cells, td => td.childElementCount===0 ? (td.textContent ?? '') : (td.innerText ?? td.textContent ?? '').replace(/\n+$/, ''));
+        const originalLength = el.cells?.[ri]?.length ?? 0;
+        while(values.length>originalLength && values[values.length-1]==='') values.pop();
+        return values;
+      }) };
     } else {
       const text = node.querySelector<HTMLElement>('.txt.editing');
       if (text) return { paras: htmlToParas(text) };
@@ -587,16 +604,17 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
 
   /** Zmienia styl wszystkich przebiegów zaznaczonego obiektu (poza trybem edycji). */
   function styleAll(fn: (r: Run) => void, pfn?: (p: Para) => void) {
-    const e = selEl(); if (!e) return;
-    act(() => { for (const p of e.paras ?? []) { pfn?.(p); p.runs.forEach(fn); } });
+    const selected = selEls(); if (!selected.length) return;
+    act(() => { for (const e of selected) for (const p of e.paras ?? []) { pfn?.(p); p.runs.forEach(fn); } });
   }
   const tool = (id: string, fn: () => void) => $(id).addEventListener('click', fn);
   root.querySelectorAll<HTMLElement>('.toolbar button').forEach((b) => b.addEventListener('mousedown', (e) => e.preventDefault()));
 
   function fmtToggle(cmd: string, key: 'b' | 'i' | 'u') {
     if (editing) { document.execCommand(cmd); return; }
-    const e = selEl(); if (!e) return;
-    const on = !!e.paras?.[0]?.runs[0]?.[key];
+    const runs = selEls().flatMap(e => (e.paras ?? []).flatMap(p=>p.runs));
+    if (!runs.length) return;
+    const on = runs.every(r=>!!r[key]);
     styleAll((r) => { r[key] = !on || undefined; });
   }
   tool('bold', () => fmtToggle('bold', 'b')); tool('italic', () => fmtToggle('italic', 'i')); tool('underline', () => fmtToggle('underline', 'u'));
@@ -608,9 +626,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const v = Number((ev.target as HTMLSelectElement).value);
     if (!Number.isFinite(v) || v<=0) return;
     const table=selEl();
-    if (table?.type==='table') { act(()=>{table.fs=v;});return; }
+    if (editing && table?.type==='table') { act(()=>{table.fs=v;});return; }
     if (editing) { const d = stage.querySelector<HTMLElement>('.editing')!; d.querySelectorAll<HTMLElement>('span').forEach((s) => { s.style.fontSize = v + 'px'; }); return; }
-    styleAll((r) => { r.size = v; });
+    const selected=selEls();
+    if(selected.length)act(()=>{for(const e of selected){if(e.type==='table')e.fs=v;else for(const p of e.paras??[])for(const r of p.runs)r.size=v;}});
   });
   $<HTMLSelectElement>('font').addEventListener('change', (ev) => {
     const v = (ev.target as HTMLSelectElement).value;
@@ -631,11 +650,13 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (p) p.classList.toggle('bul');
       return;
     }
-    const on = !!selEl()?.paras?.[0]?.bullet;
+    const paras=selEls().flatMap(e=>e.paras??[]);
+    if(!paras.length)return;
+    const on = paras.every(p=>!!p.bullet);
     styleAll(() => undefined, (p) => { p.bullet = on ? undefined : true; });
   });
-  $<HTMLInputElement>('fill').addEventListener('input', (ev) => { const e = selEl(); if (e) act(() => { e.fill = (ev.target as HTMLInputElement).value; }); });
-  $<HTMLInputElement>('line').addEventListener('input', (ev) => { const e = selEl(); if (e) act(() => { e.line = (ev.target as HTMLInputElement).value; e.lineW = e.lineW ?? 2; }); });
+  $<HTMLInputElement>('fill').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected)e.fill=value;}); });
+  $<HTMLInputElement>('line').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected){e.line=value;e.lineW=e.lineW??2;}}); });
   $<HTMLInputElement>('bg').addEventListener('input', (ev) => act(() => {
     const v = (ev.target as HTMLInputElement).value, old = slide().bg;
     // slajdy z tłem identycznym jak dotychczasowe tło wzorca idą za wzorcem
@@ -663,7 +684,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   function fitNewObject(e:El):El {
     const k=Math.min(1,e.w>0?deck.w/e.w:1,e.h>0?deck.h/e.h:1);
     const w=e.w*k,h=e.h*k;
-    return {...e,w,h,
+    const scaled=k<1?{
+      paras:e.paras?.map(p=>({...p,runs:p.runs.map(r=>({...r,size:(r.size??18)*k}))})),
+      ...(e.lineW!==undefined?{lineW:e.lineW*k}:{}),
+      ...(e.fs!==undefined?{fs:e.fs*k}:{})
+    }:{};
+    return {...e,...scaled,w,h,
       x:e.x<0||e.x+w>deck.w?(deck.w-w)/2:e.x,
       y:e.y<0||e.y+h>deck.h?(deck.h-h)/2:e.y};
   }
@@ -696,8 +722,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     catch (error) { toast(root, 'Niepoprawne dane wykresu: ' + (error as Error).message); return; }
     const ch = { type: CH_TYPES.find((t) => t[0] === r[0])![1], title: r[1], ...data };
     const target: El = el ?? fitNewObject({ id: newId(), type: 'chart', x: Math.round((deck.w - 640) / 2), y: 120, w: 640, h: 360, ch });
+    const renderDeck=deck,renderWidth=deck.w,renderHeight=deck.h,targetWidth=target.w,targetHeight=target.h;
     const png = await rasterizeChart({ ...target, ch });
-    if (!current()) return;
+    // The exported preview must describe the same geometry used to render it.
+    if (!current() || deck!==renderDeck || deck.w!==renderWidth || deck.h!==renderHeight ||
+        target.w!==targetWidth || target.h!==targetHeight) return;
     act(() => {
       target.ch = ch;
       if (png) { target.img = 'm' + newId(); deck.media[target.img] = png; }
@@ -803,9 +832,17 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   function duplicate(els: El[], media: Deck['media']) {
     const copies = clone(els);
     const groups = new Map<string,string>(), images = new Map<string,string>();
+    // Offset the whole selection together. If it fits, keep all copied
+    // elements within the destination slide, even after repeated pastes.
+    const delta=(axis:'x'|'y',size:'w'|'h',extent:number)=>{
+      let lo=Infinity,hi=-Infinity;
+      for(const c of copies){lo=Math.min(lo,c[axis]);hi=Math.max(hi,c[axis]+c[size]);}
+      return hi-lo<=extent?Math.max(-lo,Math.min(20,extent-hi)):20;
+    };
+    const dx=delta('x','w',deck.w),dy=delta('y','h',deck.h);
     act(() => {
       for (const c of copies) {
-        c.id = newId(); c.x += 20; c.y += 20;
+        c.id = newId(); c.x += dx; c.y += dy;
         if (c.grp) {
           if (!groups.has(c.grp)) groups.set(c.grp,'g' + newId());
           c.grp = groups.get(c.grp);
@@ -838,19 +875,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   // wyrównanie / rozmieszczenie / grupowanie
   const alignEls = (mode: 'l' | 'c' | 'r' | 't' | 'm' | 'b') => {
     const l = selEls(); if (!l.length) return;
-    const box = l.length > 1 ? { x1: Math.min(...l.map((e) => e.x)), y1: Math.min(...l.map((e) => e.y)), x2: Math.max(...l.map((e) => e.x + e.w)), y2: Math.max(...l.map((e) => e.y + e.h)) } : { x1: 0, y1: 0, x2: deck.w, y2: deck.h };
-    act(() => { for (const e of l) {
-      if (mode === 'l') e.x = box.x1; else if (mode === 'r') e.x = box.x2 - e.w; else if (mode === 'c') e.x = Math.round((box.x1 + box.x2 - e.w) / 2);
-      else if (mode === 't') e.y = box.y1; else if (mode === 'b') e.y = box.y2 - e.h; else e.y = Math.round((box.y1 + box.y2 - e.h) / 2);
-    } });
+    act(() => alignSlideElements(l,mode,deck.w,deck.h));
   };
   const distribute = (axis: 'h' | 'v') => {
-    const l = selEls(); if (l.length < 3) { toast(root, 'Zaznacz co najmniej 3 obiekty (Shift+klik)'); return; }
-    const k = axis === 'h' ? 'x' : 'y', sz = axis === 'h' ? 'w' : 'h';
-    const sorted = [...l].sort((a, b) => a[k] - b[k]);
-    const total = sorted[sorted.length - 1][k] + sorted[sorted.length - 1][sz] - sorted[0][k];
-    const gap = (total - sorted.reduce((a, e) => a + e[sz], 0)) / (sorted.length - 1);
-    act(() => { let pos = sorted[0][k]; for (const e of sorted) { e[k] = Math.round(pos); pos += e[sz] + gap; } });
+    const units=slideLayoutUnits(selEls());
+    if(units.length<3){toast(root,'Zaznacz co najmniej 3 obiekty (Shift+klik)');return;}
+    act(()=>distributeSlideElements(units,axis));
   };
   const groupEls = () => { const l = selEls(); if (l.length < 2) { toast(root, 'Zaznacz co najmniej 2 obiekty (Shift+klik)'); return; } const g = 'g' + newId(); act(() => { l.forEach((e) => { e.grp = g; }); }); multi = new Set(l.map((e) => e.id)); drawHandles(); };
   const ungroupEls = () => { const l = selEls(); if (!l.some((e) => e.grp)) return; act(() => { l.forEach((e) => { delete e.grp; }); }); };
@@ -949,6 +979,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (e.target instanceof Element && e.target.closest('.modal-bg, .wiz, .ai-panel')) return;
     const tag = (e.target as HTMLElement).tagName;
     const inField = tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
+    // AltGr is represented as Ctrl+Alt on Windows; it is not an editor shortcut.
+    if(e.altKey||e.getModifierState('AltGraph'))return;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && !e.altKey && e.key.toLowerCase() === 's') {
       e.preventDefault();
@@ -985,7 +1017,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   };
   document.addEventListener('keydown', onKey);
   const objectEvent = (e: ClipboardEvent) => root.isConnected && !editing && !show && !e.defaultPrevented &&
-    !(e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"], .modal-bg, .ai-panel'));
+    !(e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"], .modal-bg, .wiz, .ai-panel'));
   const onPaste = async (e: ClipboardEvent) => {
     const data = e.clipboardData;
     if (!objectEvent(e) || !data) return;
@@ -1448,7 +1480,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         deck.slides.splice(cur + 1, 0, ...list); cur += 1;
       }
       sel = null;
-      const th = THEMES.find((t) => t.id === d.themeId); if (th) applyTheme(deck, th);
+      const th = THEMES.find((t) => t.id === d.themeId); if (th) applyTheme({ ...deck, slides: list, master: undefined }, th);
       for (const ns of list) fitSlideTemplate(ns, deck.w, deck.h);
     });
     toast(root, 'Prezentacja gotowa. Popraw teksty ręcznie lub poproś asystenta o zmiany.');
