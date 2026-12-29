@@ -55,7 +55,7 @@ function complexText(re:number,im:number,suffix:'i'|'j'):string|Err {
 }
 
 const PL: Record<string, string> = {
-  'WYBIERZ.KOLUMNY': 'CHOOSECOLS', 'WYBIERZ.WIERSZE': 'CHOOSEROWS', 'X.DOPASUJ': 'XMATCH',
+  'WYBIERZ.KOLUMNY': 'CHOOSECOLS', 'WYBIERZ.WIERSZE': 'CHOOSEROWS', 'X.DOPASUJ': 'XMATCH', 'TEKST.PRZED': 'TEXTBEFORE', 'TEKST.PO': 'TEXTAFTER', 'PODZIEL.TEKST': 'TEXTSPLIT', 'SORTUJ.WEDŁUG': 'SORTBY',
   'TYP': 'TYPE', 'NR.BŁĘDU': 'ERROR.TYPE', 'KOMBINACJE': 'COMBIN', 'SILNIA.DWUKR': 'FACTDOUBLE',
   'SUMA': 'SUM', 'ŚREDNIA': 'AVERAGE', 'ILE.LICZB': 'COUNT', 'ILE.NIEPUSTYCH': 'COUNTA', 'JEŻELI': 'IF',
   'JEŻELI.BŁĄD': 'IFERROR', 'ZAOKR': 'ROUND', 'PIERWIASTEK': 'SQRT', 'DŁ': 'LEN', 'LITERY.WIELKIE': 'UPPER',
@@ -185,7 +185,9 @@ export function parseFormula(src: string): Node {
           else {
             for (;;) {
               // Selected dynamic-array functions accept omitted optional arguments.
-              if ((up==='TAKE'||up==='DROP'||up==='EXPAND'||up==='TOCOL'||up==='TOROW') && args.length>0 && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
+              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2};
+              const firstOptional=omitAt[PL[up]??up];
+              if (firstOptional!==undefined && args.length>=firstOptional && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
               else args.push(expr(1));
               const n = next();
               if (n?.t === 'rp') break;
@@ -235,7 +237,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
+export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -1527,6 +1529,59 @@ export class Evaluator {
         if (!Number.isFinite(value)) return new Err('#LICZBA!');
         return percent ? value / 100 : value;
       }
+      case 'TEXTBEFORE': case 'TEXTAFTER': {
+        if(args.length<2||args.length>6)return new Err('#ARG!');
+        const value=arg(0),delimiter=arg(1);
+        if(isErr(value))return value;if(isErr(delimiter))return delimiter;
+        const optional=(i:number,d:number)=>args[i]?.t==='omitted'?d:n(i,d);
+        const count=optional(2,1),mode=optional(3,0),end=optional(4,0);
+        if(isErr(count))return count;if(isErr(mode))return mode;if(isErr(end))return end;
+        const instance=Math.trunc(count),text=this.str(value),delim=this.str(delimiter);
+        if(!instance||![0,1].includes(mode)||![0,1].includes(end))return new Err('#ARG!');
+        if(!text)return '';
+        if(!delim)return name==='TEXTBEFORE'?(instance>0?'':text):(instance>0?text:'');
+        if(Math.abs(instance)>text.length)return new Err('#ARG!');
+        if(text.length>32767||delim.length>32767)return new Err('#ARG!');
+        const escaped=delim.replace(/[.*+?^$\{\}()|[\]\\]/g,'\\      case 'TEXT': {');
+        // A lookahead enumerates overlapping candidates without losing original Unicode offsets.
+        const positions=Array.from(text.matchAll(new RegExp('(?=('+escaped+'))',mode?'giu':'gu')),
+          m=>({at:m.index!,len:m[1].length}));
+        let remaining=Math.abs(instance),cursor=instance>0?0:text.length;
+        const ordered=instance>0?positions:positions.reverse();
+        for(const hit of ordered){
+          if(instance>0?hit.at<cursor:hit.at+hit.len>cursor)continue;
+          if(--remaining===0)return name==='TEXTBEFORE'?text.slice(0,hit.at):text.slice(hit.at+hit.len);
+          cursor=instance>0?hit.at+hit.len:hit.at;
+        }
+        if(end&&remaining===1)return name==='TEXTBEFORE'?(instance>0?text:''):(instance>0?'':text);
+        return args[5]&&args[5].t!=='omitted'?arg(5):new Err('#N/D!');
+      }
+      case 'TEXTSPLIT': {
+        if(args.length<2||args.length>6)return new Err('#ARG!');
+        const value=arg(0);if(isErr(value))return value;
+        const delimit=(i:number):string|Err|undefined=>{
+          if(!args[i]||args[i].t==='omitted')return undefined;
+          const v=this.ev(args[i],si);if(isErr(v))return v;
+          if(Array.isArray(v))return new Err('#ARG!');
+          return this.str(v);
+        };
+        const col=delimit(1),row=delimit(2);
+        if(isErr(col))return col;if(isErr(row))return row;
+        if(!col&&!row)return new Err('#ARG!');
+        const ignore=args[3]&&args[3].t!=='omitted'?arg(3):false;
+        const mode=args[4]?.t==='omitted'?0:n(4,0);
+        if(isErr(ignore))return ignore;if(isErr(mode))return mode;
+        if(mode!==0&&mode!==1)return new Err('#ARG!');
+        const skip=this.truthy(ignore),text=this.str(value);
+        if(text.length>32767||(col?.length??0)>32767||(row?.length??0)>32767)return new Err('#ARG!');
+        const split=(v:string,sep:string|undefined)=>sep?v.split(new RegExp(sep.replace(/[.*+?^$\{\}()|[\]\\]/g,'\\      case 'TEXT': {'),mode?'giu':'gu')):[v];
+        const rows=split(text,row).filter(v=>!skip||v!=='').map(v=>split(v,col).filter(c=>!skip||c!=='')).filter(v=>v.length);
+        const width=rows.reduce((m,r)=>Math.max(m,r.length),0);
+        if(!width||!rows.length)return new Err('#N/D!');
+        if(width>16384||rows.length>1048576||width*rows.length>2097152)return new Err('#LICZBA!');
+        const pad=args[5]&&args[5].t!=='omitted'?arg(5):new Err('#N/D!');
+        return rows.map(r=>Array.from({length:width},(_,i)=>i<r.length?r[i]:pad));
+      }
       case 'TEXT': { const v = arg(0); if (isErr(v)) return v; const fmt = arg(1); return isErr(fmt) ? fmt : formatValue(v, this.str(fmt)); }
       // ---- wyszukiwanie
       case 'INDEX': {
@@ -1538,7 +1593,7 @@ export class Evaluator {
       }
       case 'XMATCH': {
         if(args.length<2||args.length>4)return new Err('#ARG!');
-        const key=arg(0),mode=n(2,0),search=n(3,1);
+        const key=arg(0),mode=args[2]?.t==='omitted'?0:n(2,0),search=args[3]?.t==='omitted'?1:n(3,1);
         if(isErr(key))return key;if(isErr(mode))return mode;if(isErr(search))return search;
         if(![0,-1,1,2].includes(mode)||![1,-1,2,-2].includes(search))return new Err('#ARG!');
         if(this.invalidConditionalRef(args[1],si))return new Err('#ADR!');
@@ -1802,6 +1857,38 @@ export class Evaluator {
         else { const cols = flags.map((include, j) => include ? j : -1).filter(j => j >= 0); out = a.map(row => cols.map(j => row[j])); }
         if (!out.length || !out[0].length) return args[2] ? this.scalar(this.ev(args[2], si)) : new Err('#N/D!');
         return out;
+      }
+      case 'SORTBY': {
+        if(args.length<2)return new Err('#ARG!');
+        if(this.invalidConditionalRef(args[0],si))return new Err('#ADR!');
+        const data=rng(0),height=data.length,width=data[0]?.length??0;
+        if(!height||!width||height*width>2097152)return new Err('#ARG!');
+        if(height===1&&width===1){const err=data[0][0];if(isErr(err))return err;}
+        const keys:{values:Val[];order:number}[]=[];
+        let horizontal:boolean|undefined;
+        for(let i=1;i<args.length;i+=2){
+          if(args[i].t==='omitted')return new Err('#ARG!');
+          if(this.invalidConditionalRef(args[i],si))return new Err('#ADR!');
+          const grid=rng(i),cols=grid[0]?.length??0;
+          const vertical=grid.length===height&&cols===1;
+          const horiz=grid.length===1&&cols===width;
+          if(!vertical&&!horiz)return new Err('#ARG!');
+          const axis=horizontal??(!vertical&&horiz);
+          if(axis?!horiz:!vertical)return new Err('#ARG!');
+          horizontal=axis;
+          const values=grid.flat(),err=values.find(isErr);if(err)return err;
+          const order=args[i+1]?.t==='omitted'?1:n(i+1,1);
+          if(isErr(order))return order;if(order!==1&&order!==-1)return new Err('#ARG!');
+          keys.push({values,order});
+        }
+        const indices=Array.from({length:horizontal?width:height},(_,i)=>i);
+        if(indices.length*keys.length>2097152)return new Err('#LICZBA!');
+        const cmp=(a:Val,b:Val)=>{
+          if(a===null||b===null)return a===b?0:a===null?1:-1;
+          return compare(a,b,'=')?0:compare(a,b,'<')?-1:1;
+        };
+        indices.sort((a,b)=>{for(const k of keys){const c=cmp(k.values[a],k.values[b]);if(c)return c*k.order;}return a-b;});
+        return horizontal?data.map(row=>indices.map(i=>row[i])):indices.map(i=>data[i]);
       }
       case 'SORT': {
         if (!args.length) return new Err('#ARG!');
