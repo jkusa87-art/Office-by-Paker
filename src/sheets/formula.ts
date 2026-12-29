@@ -40,6 +40,25 @@ function normalTail(z:number):number {
   for(let k=256;k>=1;k--)fraction=k/(z+fraction);
   return Math.exp(-z*z/2-Math.log(2*Math.PI)/2-Math.log(z+fraction));
 }
+// Odd error function; avoid cancellation for small x and preserve the
+// complementary tail for large positive x.
+function erfValue(x:number):number {
+  if(Math.abs(x)<0.5){
+    let term=x,sum=x;
+    for(let k=1;k<80;k++){
+      term*=-x*x/k;
+      const next=sum+term/(2*k+1);
+      if(next===sum)break;
+      sum=next;
+    }
+    return 2*sum/Math.sqrt(Math.PI);
+  }
+  return Math.sign(x)*(1-2*normalTail(Math.abs(x)*Math.SQRT2));
+}
+function erfcValue(x:number):number {
+  const tail=2*normalTail(Math.abs(x)*Math.SQRT2);
+  return x<0?2-tail:tail;
+}
 function normalQuantile(p:number):number {
   if(p===0.5)return 0;
   const target=p<0.5?p:1-p;
@@ -1137,6 +1156,63 @@ export class Evaluator {
         if (isErr(average)) return average;
         if (isErr(sd)) return sd;
         return sd <= 0 ? new Err('#LICZBA!') : NUM((value-average)/sd);
+      }
+      case 'ERF': case 'ERF.PRECISE': {
+        if(args.length<1||args.length>(name==='ERF'?2:1))return new Err('#ARG!');
+        const a=n(0);if(isErr(a))return a;
+        if(args.length===1)return erfValue(a);
+        const b=n(1);if(isErr(b))return b;
+        // For same-sign tails use the complementary function to avoid
+        // subtracting two rounded values close to one.
+        if(a>=0.5&&b>=0.5)return erfcValue(a)-erfcValue(b);
+        if(a<=-0.5&&b<=-0.5)return erfcValue(-b)-erfcValue(-a);
+        return erfValue(b)-erfValue(a);
+      }
+      case 'ERFC': case 'ERFC.PRECISE': {
+        if(args.length!==1)return new Err('#ARG!');
+        const a=n(0);return isErr(a)?a:erfcValue(a);
+      }
+      case 'SKEW.P': {
+        if(!args.length||args.length>254)return new Err('#ARG!');
+        const values:number[]=[];
+        for(const node of args){
+          const value=this.ev(node,si);
+          const ref=this.conditionalRef(node);
+          if(Array.isArray(value)||ref.t==='ref'||ref.t==='range'){
+            for(const v of (Array.isArray(value)?value.flat():[value])){
+              if(isErr(v))return v;
+              if(typeof v==='number')values.push(v);
+            }
+          }else if(value!==null&&value!==''){
+            const v=this.num(value);if(isErr(v))return v;values.push(v);
+          }
+        }
+        if(values.length<3)return new Err('#DZIEL/0!');
+        const scale=values.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+        if(!scale)return new Err('#DZIEL/0!');
+        const scaled=values.map(v=>v/scale), avg=mean(scaled);
+        const variance=mean(scaled.map(v=>(v-avg)**2));
+        if(!variance)return new Err('#DZIEL/0!');
+        const sd=Math.sqrt(variance);
+        return NUM(mean(scaled.map(v=>((v-avg)/sd)**3)));
+      }
+      case 'Z.TEST': case 'ZTEST': {
+        if(args.length<2||args.length>3)return new Err('#ARG!');
+        const raw=this.cells(args[0],si),error=raw.find(isErr);if(error)return error;
+        const values=raw.filter((v):v is number=>typeof v==='number');
+        if(!values.length)return new Err('#N/D!');
+        const target=n(1);if(isErr(target))return target;
+        const sigma=args[2]?n(2):null;
+        if(isErr(sigma))return sigma;
+        if(sigma!==null&&sigma<0)return new Err('#LICZBA!');
+        if(sigma===0||(sigma===null&&values.length<2))return new Err('#DZIEL/0!');
+        const scale=values.reduce((m,v)=>Math.max(m,Math.abs(v)),Math.max(Math.abs(target),sigma??0))||1;
+        const scaled=values.map(v=>v/scale), avg=mean(scaled);
+        const sd=sigma===null?Math.sqrt(scaled.reduce((sum,v)=>sum+(v-avg)**2,0)/(values.length-1)):sigma/scale;
+        if(!sd)return new Err('#DZIEL/0!');
+        const z=(avg-target/scale)/sd*Math.sqrt(values.length);
+        const tail=normalTail(Math.abs(z));
+        return NUM(z<0?1-tail:tail);
       }
       case 'EXPON.DIST': case 'EXPONDIST': {
         if (args.length !== 3) return new Err('#ARG!');
