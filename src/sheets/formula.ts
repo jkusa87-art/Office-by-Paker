@@ -288,7 +288,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|FREQUENCY|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
+export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -1133,6 +1133,51 @@ export class Evaluator {
         return name.startsWith('STDEV') ? Math.sqrt(v) : v;
       }
       case 'MODE': { const values = args.flatMap((_, i) => rng(i).flat()); const error = values.find(isErr); if (error) return error; const x = values.filter((v): v is number => typeof v === 'number'); const c = new Map<number, number>(); for (const v of x) c.set(v, (c.get(v) ?? 0) + 1); let best: number | null = null, bc = 1; for (const [v, k] of c) if (k > bc) { best = v; bc = k; } return best ?? new Err('#N/D!'); }
+      case 'MODE.MULT': {
+        if(!args.length||args.length>254)return new Err('#ARG!');
+        const counts=new Map<number,number>();let max=1;
+        const add=(v:number)=>{const count=(counts.get(v)??0)+1;counts.set(v,count);max=Math.max(max,count);};
+        for(const node of args){
+          const ref=this.conditionalRef(node),value=this.ev(node,si);
+          if(isErr(value))return value;
+          if(Array.isArray(value)||ref.t==='ref'||ref.t==='range'){
+            const values=Array.isArray(value)?value.flat():[value];
+            for(const v of values){if(isErr(v))return v;if(typeof v==='number')add(v);}
+          }else if(value!==null&&value!==''){
+            const number=this.num(value);if(isErr(number))return number;add(number);
+          }
+        }
+        if(max===1)return new Err('#N/D!');
+        const modes=[...counts].filter(([,count])=>count===max).map(([v])=>[v]);
+        return modes.length>1048576?new Err('#LICZBA!'):modes;
+      }
+      case 'PERCENTRANK': case 'PERCENTRANK.INC': case 'PERCENTRANK.EXC': {
+        if(args.length<2||args.length>3)return new Err('#ARG!');
+        const value=n(1),digits=args[2]?.t==='omitted'?3:n(2,3);
+        if(isErr(value))return value;if(isErr(digits))return digits;
+        const precision=Math.trunc(digits),xs=sorted(0);
+        if(isErr(xs))return xs;
+        if(!xs.length||precision<1)return new Err('#LICZBA!');
+        if(value<xs[0]||value>xs[xs.length-1])return new Err('#N/D!');
+        const exclusive=name==='PERCENTRANK.EXC';
+        // Locate the first equal or greater element. For an in-between value
+        // interpolate between the neighboring numeric observations.
+        let lo=0,hi=xs.length;
+        while(lo<hi){const mid=(lo+hi)>>>1;if(xs[mid]<value)lo=mid+1;else hi=mid;}
+        let index=lo;
+        if(xs[lo]!==value){
+          const left=xs[lo-1],right=xs[lo];
+          const span=right-left;
+          const fraction=Number.isFinite(span)?(value-left)/span:
+            (value/2-left/2)/(right/2-left/2);
+          index=lo-1+fraction;
+        }
+        const rank=exclusive?(index+1)/(xs.length+1):xs.length===1?0:index/(xs.length-1);
+        // Excel truncates, rather than rounds, the displayed significance.
+        if(precision>=16)return NUM(rank);
+        const scale=10**precision;
+        return NUM(Math.floor(rank*scale)/scale);
+      }
       case 'PERCENTILE.EXC': case 'QUARTILE.EXC': {
         if(args.length!==2)return new Err('#ARG!');
         const raw=n(1);if(isErr(raw))return raw;
