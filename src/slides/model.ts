@@ -245,9 +245,13 @@ export function applyTheme(deck: Deck, t: Theme) {
     s.bg = t.bg;
     s.els.forEach((e) => {
       if (e.type === 'image') return;
-      const big = (e.paras ?? []).some((p) => p.runs.some((r) => (r.size ?? 18) >= 36));
-      if (e.type === 'text') for (const p of e.paras ?? []) for (const r of p.runs) r.color = big ? t.title : t.text;
-      else { if (e.fill && e.fill.toLowerCase() !== '#e2e8f0') e.fill = t.accent; }
+      if (e.type === 'text') {
+        // A text box can contain both a heading and ordinary body paragraphs.
+        for (const p of e.paras ?? []) {
+          const big = p.runs.some(r => (r.size ?? DEF_SIZE) >= 36);
+          for (const r of p.runs) r.color = big ? t.title : t.text;
+        }
+      } else { if (e.fill && e.fill.toLowerCase() !== '#e2e8f0') e.fill = t.accent; }
     });
   }
 }

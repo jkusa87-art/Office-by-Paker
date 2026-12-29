@@ -131,7 +131,7 @@ export function convertCase(s: string, mode: CaseMode): string {
     case 'lower': return s.toLocaleLowerCase('pl');
     case 'toggle': return [...s].map((c) => (c === c.toLocaleUpperCase('pl') ? c.toLocaleLowerCase('pl') : c.toLocaleUpperCase('pl'))).join('');
     case 'title': return s.toLocaleLowerCase('pl').replace(/(^|[\s\-–—("„'/])(\p{L})/gu, (_m, a: string, b: string) => a + b.toLocaleUpperCase('pl'));
-    case 'sentence': return s.toLocaleLowerCase('pl').replace(/(^\s*|[.!?…]\s+)(\p{L})/gu, (_m, a: string, b: string) => a + b.toLocaleUpperCase('pl'));
+    case 'sentence': return s.toLocaleLowerCase('pl').replace(/(^\s*["„“«‘'(\[{]*|[.!?…]\s+["„“«‘'(\[{]*)(\p{L})/gu, (_m, a: string, b: string) => a + b.toLocaleUpperCase('pl'));
   }
 }
 
@@ -165,7 +165,7 @@ export function changeCase(editor: Editor, mode: CaseMode): boolean {
           const lower=all.toLocaleLowerCase('pl');
           lengths=group.map(s=>s.text.toLocaleLowerCase('pl').length);
           if(lengths.reduce((a,b)=>a+b,0)===lower.length){
-            const pattern=mode==='title'?/(^|[\s\-–—("„'/])(\p{L})/gu:/(^\s*|[.!?…]\s+)(\p{L})/gu;
+            const pattern=mode==='title'?/(^|[\s\-–—("„'/])(\p{L})/gu:/(^\s*["„“«‘'(\[{]*|[.!?…]\s+["„“«‘'(\[{]*)(\p{L})/gu;
             const changes=Array.from(lower.matchAll(pattern),m=>({at:m.index!+m[1].length,extra:m[2].toLocaleUpperCase('pl').length-m[2].length}));
             let start=0,i=0;
             lengths=lengths.map(len=>{
