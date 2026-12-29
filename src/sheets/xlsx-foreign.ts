@@ -60,13 +60,24 @@ export async function captureAnchor(zip: JSZip, anchor: Element, drawRels: Forei
 
 /** Po zmianie nazwy arkusza poprawia odwołania w formułach zachowanych wykresów. */
 export function renameRefs(xml: string, renames: Map<string, string>): string {
-  return xml.replace(/(<(?:\w+:)?f\b[^>]*>)([^<]*)(<\/)/g, (_m, open: string, f: string, close: string) => {
-    const out = f.replace(/('(?:[^']|'')+'|[^'!,()]+)!/g, (ref: string, name: string) => {
-      const plain = name.replace(/&apos;/g, "'").replace(/&amp;/g, '&').replace(/^'|'$/g, '').replace(/''/g, "'");
-      const next = renames.get(plain);
-      return next === undefined ? ref : `'${esc(next.replace(/'/g, "''"))}'!`;
+  const names = new Map([...renames].map(([old,next])=>[old.toLowerCase(),next]));
+  const unescapeXmlText = (text:string) => text.replace(/&(?:#x([0-9a-f]+)|#(\d+)|(amp|lt|gt|quot|apos));/gi,
+    (raw,hex:string|undefined,dec:string|undefined,named:string|undefined)=>{
+      if(named)return ({amp:'&',lt:'<',gt:'>',quot:'"',apos:"'"} as Record<string,string>)[named.toLowerCase()] ?? raw;
+      const code=hex!==undefined?parseInt(hex,16):Number(dec);
+      return Number.isInteger(code)&&code>0&&code<=0x10ffff&&!(code>=0xd800&&code<=0xdfff) ? String.fromCodePoint(code) : raw;
     });
-    return open + out + close;
+  return xml.replace(/(<(?:[\w.-]+:)?f(?=[\s>])[^>]*>)([^<]*)(<\/)/g, (_m, open: string, encoded: string, close: string) => {
+    const formula = unescapeXmlText(encoded);
+    const out = formula.replace(/"(?:[^"]|"")*"|('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!/gu,
+      (ref: string, name: string | undefined, offset: number) => {
+        if(!name||(offset&&/[\p{L}\p{N}_.\]]/u.test(formula[offset-1])))return ref;
+        const plain = name.replace(/^'|'$/g, '').replace(/''/g, "'");
+        const next = names.get(plain.toLowerCase());
+        return next === undefined ? ref : "'" + next.replace(/'/g,"''") + "'!";
+      });
+    // Preserve the original XML representation when nothing was changed.
+    return open + (out===formula?encoded:esc(out)) + close;
   });
 }
 

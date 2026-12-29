@@ -39,7 +39,17 @@ export function exportCsv(wb: Workbook, si = 0, delim = ';'): string {
     for (let c = 0; c <= maxC; c++) {
       const cell = sh.cells[key(r, c)];
       const k = key(r, c);
-      let s = spill.has(k) ? formatValue(spill.get(k) ?? null, cell?.s?.fmt) : cell ? formatValue(ev.value(si, r, c), cell.s?.fmt) : '';
+      const v = spill.has(k) ? spill.get(k) ?? null : cell ? ev.value(si,r,c) : null;
+      const fmt = cell?.s?.fmt;
+      let s: string;
+      if(typeof v==='number'&&Number.isFinite(v)&&(!fmt||/^general$/i.test(fmt))){
+        // General display intentionally rounds for the grid. A delimited
+        // interchange file must retain the actual numeric value instead.
+        const raw=String(v);
+        // Long digit-only fields are deliberately imported as identifiers;
+        // use an exponent for genuine numeric values past that threshold.
+        s=(/^[+-]?\d{16,}$/.test(raw)?v.toExponential():raw).replace('.',',');
+      }else s=formatValue(v,fmt);
       if (s.includes(delim) || ((r === 0 || maxC === 0) && /[,;\t]/.test(s)) || /["\n\r]/.test(s) || s.trim() !== s || (!s && maxC === 0)) s = '"' + s.replace(/"/g, '""') + '"';
       f.push(s);
     }

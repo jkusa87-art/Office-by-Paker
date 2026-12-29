@@ -3,7 +3,7 @@ import { colName, parseAddr, type Merge } from './model';
 // Quoted sheet names can include spaces, commas and doubled apostrophes.
 // Calc also writes semicolons between non-contiguous XLSX areas.
 export function readAreas(text:string, sheetName?:string): Merge[] {
-  const ref = /(?:\$?('(?:[^']|'')*'|[^'!.,;:\s\[\]]+)?[.!])?(\$?[A-Za-z]{1,3}\$?\d+)/y;
+  const ref = /(?:\$?('(?:[^']|'')*'|[^'!,;:\s\[\]]+)?[.!])?(\$?[A-Za-z]{1,3}\$?\d+)/y;
   const source = text.trim().replace(/^=/,'').trimStart();
   const result: Merge[] = [];
   let pos=0;
