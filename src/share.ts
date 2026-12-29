@@ -40,7 +40,7 @@ function openShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport)
 
   const file = async (): Promise<{ name: string; blob: Blob }> => {
     const fmt = sel.value;
-    if (fmt === 'pdf') { const j = job(); return { name: `${j.name}.pdf`, blob: new Blob([(await pdfOf(j)) as BlobPart], { type: 'application/pdf' }) }; }
+    if (fmt === 'pdf') { const j = job(); return { name: /\.pdf$/i.test(j.name) ? j.name : `${j.name}.pdf`, blob: new Blob([(await pdfOf(j)) as BlobPart], { type: 'application/pdf' }) }; }
     return captureDownload(async deliver => { await prepare(fmt, deliver); });
   };
   let busy = false;

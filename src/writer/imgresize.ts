@@ -2,6 +2,7 @@ import { paperScale } from './pagination';
 // Uchwyty zmiany rozmiaru zaznaczonego obrazu (przeciąganie rogów, proporcje zostają).
 import type { Editor } from '@tiptap/core';
 import { NodeSelection } from '@tiptap/pm/state';
+import { closeHistory } from '@tiptap/pm/history';
 
 export function mountImageResize(editor: Editor, maxW: () => number) {
   const box = document.createElement('div');
@@ -91,7 +92,12 @@ export function mountImageResize(editor: Editor, maxW: () => number) {
       if(e.pointerId!==pointer)return;
       const commit=active()&&moved&&Math.round(w)!==Math.round(w0);
       cleanup();
-      if(commit)editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, width: Math.round(w), height: null }));
+      if(commit){
+        const tr=editor.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, width: Math.round(w), height: null });
+        // setNodeMarkup replaces the leaf and its mapped selection may become a text cursor.
+        tr.setSelection(NodeSelection.create(tr.doc,pos));
+        editor.view.dispatch(closeHistory(tr));
+      }
       if(!editor.isDestroyed)place();
     };
     cancelDrag=cancel;

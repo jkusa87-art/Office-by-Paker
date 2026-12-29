@@ -19,6 +19,9 @@ export function paginate(blocks: PageBlock[], height: number) {
   const cuts: number[] = [];
   const gaps: {index:number; size:number}[] = [];
   let shift = 0, end = height;
+  // Guard the visual pagination pass against corrupt or enormous measurements.
+  // Returning no calculated cuts leaves the document contents intact.
+  const maxCuts = 10000;
   // An invalid measurement or subpixel printable area must not generate an
   // unbounded sequence of page cuts. The document remains untouched.
   if (!Number.isFinite(height) || height < 1 || blocks.some(b => !Number.isFinite(b.top) || !Number.isFinite(b.bottom))) return {cuts,gaps};
@@ -33,6 +36,7 @@ export function paginate(blocks: PageBlock[], height: number) {
   }
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
+    if(cuts.length>=maxCuts||b.bottom<b.top||!Number.isFinite(b.bottom+shift)||!Number.isFinite(end))return {cuts:[],gaps:[]};
     if (b.manual) {
       const next = blocks[i+1]?.top ?? b.bottom;
       advance(next + shift, i);
@@ -57,6 +61,7 @@ export function paginate(blocks: PageBlock[], height: number) {
     const starts = b.starts?.(height) ?? [];
     let first = 0;
     while (b.bottom + shift > end + 0.5) {
+      if(cuts.length>=maxCuts||!Number.isFinite(end)||!Number.isFinite(b.bottom+shift))return {cuts:[],gaps:[]};
       let split = first;
       while (split < starts.length && starts[split] + shift <= end + 0.5) split++;
       // The line preceding the first overflowing start may itself cross the edge.
@@ -75,7 +80,7 @@ export function paginate(blocks: PageBlock[], height: number) {
       }
     }
   }
-  return {cuts,gaps};
+  return Number.isFinite(end)&&Number.isFinite(shift)?{cuts,gaps}:{cuts:[],gaps:[]};
 }
 
 export function measureBlocks(doc: HTMLElement, sheet: HTMLElement): PageBlock[] {

@@ -219,6 +219,21 @@ export function moveSection(deck: Deck, id: string, dir: 1 | -1): number {
   return deck.slides.findIndex((s) => s.section?.id === id);
 }
 
+/** Keep a newly grouped selection contiguous in the slide's stacking order.
+ * PPTX and ODP groups occupy one layer, so place the group at the layer
+ * of its frontmost selected member without reordering its own members. */
+export function groupSlideElements(slide: Slide, selected: El[]): string | undefined {
+  const members = new Set(selected);
+  const old = slide.els;
+  const grouped = old.filter(el => members.has(el));
+  if (grouped.length < 2) return undefined;
+  const front = old.lastIndexOf(grouped[grouped.length - 1]);
+  const group = 'g' + newId();
+  for (const el of grouped) el.grp = group;
+  slide.els = [...old.slice(0, front).filter(el => !members.has(el)), ...grouped, ...old.slice(front+1)];
+  return group;
+}
+
 /** Selected groups are indivisible layout units. */
 export function slideLayoutUnits(els:El[]):El[][] {
   const groups=new Map<string,El[]>(), units:El[][]=[];
@@ -229,6 +244,27 @@ export function slideLayoutUnits(els:El[]):El[][] {
     group.push(el);
   }
   return units;
+}
+
+/** Step selected objects by one stacking layer, treating each group as one layer.
+ * Legacy drafts with separated group members use their frontmost member's layer
+ * when moved, matching the layer assigned when a group is created. */
+export function moveSlideLayer(slide: Slide, selectedIds: readonly string[], dir: -1 | 1): boolean {
+  const selected = new Set(selectedIds);
+  if (!selected.size) return false;
+  const order = new Map(slide.els.map((el, i) => [el, i]));
+  const units = slideLayoutUnits(slide.els)
+    .sort((a,b) => order.get(a[a.length - 1])! - order.get(b[b.length - 1])!)
+    .map(els => ({els, picked: els.some(el => selected.has(el.id))}));
+  let moved = false;
+  for (let i = dir > 0 ? units.length - 2 : 1; i >= 0 && i < units.length; i -= dir) {
+    if (units[i].picked && !units[i + dir].picked) {
+      [units[i], units[i + dir]] = [units[i + dir], units[i]];
+      moved = true;
+    }
+  }
+  if (moved) slide.els = units.flatMap(unit => unit.els);
+  return moved;
 }
 
 /** Distribute group bounding boxes, not the individual shapes inside them. */
@@ -345,3 +381,5 @@ export function applyTheme(deck: Deck, t: Theme) {
     });
   }
 }
+
+

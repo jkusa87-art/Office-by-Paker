@@ -1,5 +1,6 @@
 import { it, expect, vi } from 'vitest';
-import type { Editor } from '@tiptap/core';
+import { Editor } from '@tiptap/core';
+import { createExtensions } from '../src/writer/extensions';
 import { openTemplates } from '../src/writer/extras';
 import { dataUriToBytes } from '../src/io/util';
 import { sparkValues } from '../src/sheets/rules';
@@ -10,7 +11,7 @@ const key='obp.tpls.v1';
 const a={name:'A',html:'<p>A</p>',at:1}, b={name:'B',html:'<p>B</p>',at:2};
 
 it('P04-039 template list tolerates invalid stored JSON shape and malformed entries',()=>{
-  const root=document.createElement('div'), editor={} as Editor;
+  const root=document.createElement('div'), editor=new Editor({extensions:createExtensions(),content:'<p>Dokument</p>'});
   try {
     localStorage.setItem(key,'null');
     openTemplates(root,editor);
@@ -20,10 +21,10 @@ it('P04-039 template list tolerates invalid stored JSON shape and malformed entr
     openTemplates(root,editor);
     expect(root.querySelectorAll('[data-use]')).toHaveLength(1);
     expect(root.querySelector('.tpl-row')?.textContent).toContain('A');
-  } finally { localStorage.removeItem(key); }
+  } finally { editor.destroy(); localStorage.removeItem(key); }
 });
 it('P04-040 deleting or using a displayed template cannot act on a different reordered entry',()=>{
-  const root=document.createElement('div'), editor={} as Editor;
+  const root=document.createElement('div'), editor=new Editor({extensions:createExtensions(),content:'<p>Dokument</p>'});
   try {
     localStorage.setItem(key,JSON.stringify([a,b]));
     openTemplates(root,editor);
@@ -34,7 +35,7 @@ it('P04-040 deleting or using a displayed template cannot act on a different reo
     root.querySelector<HTMLButtonElement>('[data-use="0"]')!.click();
     expect(root.querySelector('.toast')?.textContent).toContain('Lista wzorów się zmieniła');
     expect(root.querySelector('.tpl-row')?.textContent).toContain('A');
-  } finally { localStorage.removeItem(key); }
+  } finally { editor.destroy(); localStorage.removeItem(key); }
 });
 it('P04-041 accepts case-insensitive data scheme, MIME and base64 marker without changing bytes',()=>{
   const image=dataUriToBytes('DATA:IMAGE/PNG;BASE64,AAH/');

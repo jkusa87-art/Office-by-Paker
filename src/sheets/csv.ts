@@ -8,7 +8,7 @@ export { parseCsv, parseSeparated };
 
 export function importCsv(text: string, name = 'Arkusz1', tsv = false): Sheet {
   const sh = newSheet(name);
-  const rows = tsv ? parseSeparated(text.replace(/^\uFEFF/, ''), '\t') : parseCsv(text);
+  const rows = tsv ? parseSeparated(text.replace(/^\uFEFF/, ''), '\t', Infinity, MAX_ROWS, MAX_COLS) : parseCsv(text, Infinity, MAX_ROWS, MAX_COLS);
   if (rows.length > MAX_ROWS || rows.some(row => row.length > MAX_COLS))
     throw new Error(`CSV/TSV przekracza zakres edytora (${MAX_ROWS} wierszy, ${MAX_COLS} kolumn).`);
   rows.forEach((row, r) => row.forEach((val, c) => {

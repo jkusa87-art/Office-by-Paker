@@ -2,7 +2,7 @@ import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
 import { readAreas, writeAreas } from './printAreas';
 // Import i eksport ODS (OpenDocument Spreadsheet, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { Cell, Sheet, Style, Workbook, addr, key, newSheet, parseAddr, MAX_ROWS, MAX_COLS } from './model';
+import { Cell, Sheet, Style, Workbook, addr, key, newSheet, parseAddr, MAX_ROWS, MAX_COLS, validTabColor } from './model';
 import { ChartDef, ChartType, readChartData } from './chart';
 import { CondRule, cellsToRects, condFromOds, condToOds, dvFromOds, dvToOds, parseOdsRange } from './rules';
 import { Err, Evaluator, isErr, mapRefs, xlLet } from './formula';
@@ -128,7 +128,15 @@ function dataStyleToFmt(el: Element): string {
     elapsedUnit = false;
     return result;
   };
-  const lit = (t: string) => (t ? `"${t.replace(/"/g, '')}"` : '');
+  const lit = (t: string) => t.split('"').map(part => part ? '"' + part + '"' : '').join('\\\"');
+  const percentStyle = el.localName === 'percentage-style';
+  let percentSeen = false;
+  const textFmt = (t: string) => {
+    const pos = percentStyle && !percentSeen ? t.indexOf('%') : -1;
+    if (pos < 0) return lit(t);
+    percentSeen = true;
+    return lit(t.slice(0, pos)) + '%' + lit(t.slice(pos + 1));
+  };
   for (const c of kids(el)) {
     if (c.namespaceURI !== NS.number) continue;
     const long = A(c, NS.number, 'style') === 'long';
@@ -153,7 +161,7 @@ function dataStyleToFmt(el: Element): string {
         parts.push('0'+(dec?'.'+'0'.repeat(dec):'')+'E'+sign+'0'.repeat(exp));
         break;
       }
-      case 'text': parts.push(lit(c.textContent ?? '')); break;
+      case 'text': parts.push(textFmt(c.textContent ?? '')); break;
       case 'currency-symbol': parts.push(lit(c.textContent ?? '')); break;
       case 'day': parts.push(long ? 'dd' : 'd'); break;
       case 'day-of-week': parts.push(long ? 'dddd' : 'ddd'); break;
@@ -174,9 +182,7 @@ function dataStyleToFmt(el: Element): string {
       default: break;
     }
   }
-  let code = parts.join('');
-  if (el.localName === 'percentage-style' && !code.includes('%')) code += '%';
-  return code.replace(/%"%"/g, '%').replace(/"%"/g, '%');
+  return parts.join('') + (percentStyle && !percentSeen ? '%' : '');
 }
 
 function odsDateMillis(input: string): number {
@@ -231,6 +237,7 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
   const colWidth = new Map<string, number>();
   const rowHeight = new Map<string, number>();
   const tableHidden = new Map<string, boolean>();
+  const tableColors = new Map<string,string>();
   // Styles can refer to parents defined later or in styles.xml. Resolve independently
   // for each family, cutting cycles without recursively traversing the call stack.
   const definitions = new Map<string, Element>();
@@ -261,6 +268,9 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       const p=kids(st).find(k=>k.namespaceURI===NS.style && k.localName==='table-properties');
       const display=p ? A(p,NS.table,'display') : null;
       tableHidden.set(name, display==='false'||display==='0' ? true : display==='true'||display==='1' ? false : tableHidden.get(parent) ?? false);
+      const color = p ? A(p,NS.table,'tab-color') ?? A(p,'urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0','tab-color') : null;
+      const resolved = color ?? tableColors.get(parent);
+      if(validTabColor(resolved)) tableColors.set(name,resolved.toUpperCase());
     } else if (fam === 'table-row') {
       const p = kids(st).find((k) => k.namespaceURI === NS.style && k.localName === 'table-row-properties');
       const h = cmToPx(p ? A(p, NS.style, 'row-height') ?? A(p, NS.style, 'min-row-height') : null);
@@ -347,7 +357,10 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
   // Only top-level spreadsheet tables are worksheets, not nested tables in cells or drawings.
   for (const t of kids(spreadsheet).filter(e=>e.namespaceURI===NS.table && e.localName==='table')) {
     const sh: Sheet = newSheet(A(t, NS.table, 'name') ?? `Arkusz${wb.sheets.length + 1}`);
-    if (tableHidden.get(A(t,NS.table,'style-name') ?? '')) sh.visibility='hidden';
+    const tableStyle=A(t,NS.table,'style-name') ?? '';
+    if (tableHidden.get(tableStyle)) sh.visibility='hidden';
+    const color=tableColors.get(tableStyle);
+    if(color) sh.tabColor=color;
     const areas = A(t,NS.table,'print-ranges');
     if (/^(false|0)$/.test(A(t,NS.table,'print') ?? '')) sh.printAreas = [];
     else if (areas?.trim()) sh.printAreas = readAreas(areas,sh.name);
@@ -616,7 +629,9 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       const sd = new DOMParser().parseFromString(setXml, 'application/xml'); const CF = 'urn:oasis:names:tc:opendocument:xmlns:config:1.0';
       for (const e of Array.from(sd.getElementsByTagNameNS(CF, 'config-item-map-entry'))) {
         const nm = e.getAttributeNS(CF, 'name'); const sh = wb.sheets.find((s) => s.name === nm); if (!sh) continue;
-        const get = (n: string) => { const it = Array.from(e.children).find((k) => k.localName === 'config-item' && k.getAttributeNS(CF, 'name') === n); const raw=it?.textContent?.trim() ?? ''; return /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : 0; };
+        const setting = (n:string) => Array.from(e.children).find(k=>k.namespaceURI===CF&&k.localName==='config-item'&&k.getAttributeNS(CF,'name')===n)?.textContent?.trim()??'';
+        const get = (n:string) => {const raw=setting(n);return /^\d+$/.test(raw)&&Number.isSafeInteger(Number(raw))?Number(raw):0;};
+        if(e.parentElement?.namespaceURI===CF&&e.parentElement.localName==='config-item-map-named'&&e.parentElement.getAttributeNS(CF,'name')==='Tables'&&/^(false|0)$/.test(setting('ShowGrid'))) sh.showGridLines=false;
         if (get('HorizontalSplitMode') === 2 || get('VerticalSplitMode') === 2) {
           const cols0 = get('HorizontalSplitMode') === 2 ? get('HorizontalSplitPosition') : 0, rows0 = get('VerticalSplitMode') === 2 ? get('VerticalSplitPosition') : 0;
           const cols=cols0<MAX_COLS ? cols0 : 0, rows=rows0<MAX_ROWS ? rows0 : 0;
@@ -625,11 +640,14 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       }
     }
   } catch { /* brak ustawień widoku */ }
-  for (const nr of Array.from(doc.getElementsByTagNameNS(NS.table, 'named-expression'))) {
+  // Only workbook-wide names fit this model. Never promote sheet-scoped
+  // names, since their same spelling may refer to different local cells.
+  const globalNames = kids(spreadsheet).filter(e=>e.namespaceURI===NS.table && e.localName==='named-expressions').flatMap(kids);
+  for (const nr of globalNames.filter(e=>e.namespaceURI===NS.table && e.localName==='named-expression')) {
     const name=A(nr,NS.table,'name');
     if (name && /^(?:of:)?=?#REF!$/i.test(A(nr,NS.table,'expression') ?? '')) (wb.names ??= []).push({name,ref:'#REF!'});
   }
-  for (const nr of Array.from(doc.getElementsByTagNameNS(NS.table, 'named-range'))) {
+  for (const nr of globalNames.filter(e=>e.namespaceURI===NS.table && e.localName==='named-range')) {
     const nm = A(nr, NS.table, 'name'); const ra = A(nr, NS.table, 'cell-range-address');
     if (!nm || !ra) continue;
     // Colons and apostrophes inside a quoted sheet name are not range separators.
@@ -662,9 +680,9 @@ function durationXml(v: number) {
 
 function dateFmtToOdf(code: string): string {
   const out: string[] = [];
-  const re = /"[^"]*"|\\.|\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh?|ss?(?:[.,]0{1,3})?|[\s\S]/gi;
+  const re = /"[^"]*"|\\.|\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|a\/p|hh?|ss?(?:[.,]0{1,3})?|[\s\S]/gi;
   const tokens=code.match(re)??[];
-  const significant=tokens.map((tok,index)=>({tok,index})).filter(({tok})=>/^(?:\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh?|ss?(?:[.,]0{1,3})?)$/i.test(tok));
+  const significant=tokens.map((tok,index)=>({tok,index})).filter(({tok})=>/^(?:\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|a\/p|hh?|ss?(?:[.,]0{1,3})?)$/i.test(tok));
   const minutes=new Set<number>();
   significant.forEach(({tok,index},i)=>{
     if(/^mm?$/i.test(tok)&&(/^(?:hh?|\[hh?\])$/i.test(significant[i-1]?.tok??'')||/^(?:ss?|\[ss?\])(?:[.,]0{1,3})?$/i.test(significant[i+1]?.tok??'')))minutes.add(index);
@@ -678,7 +696,9 @@ function dateFmtToOdf(code: string): string {
     else if (t === 'mmmm' || t === 'mmm') out.push('<number:month number:textual="true" number:style="' + (t === 'mmmm' ? 'long' : 'short') + '"/>');
     else if (t === 'dd') out.push('<number:day number:style="long"/>');
     else if (t === 'd') out.push('<number:day/>');
-    else if (t === 'am/pm') out.push('<number:am-pm/>');
+    // ODF has a native AM/PM element, but no one-letter A/P variant.
+    // Normalize the abbreviation rather than losing 12-hour clock behavior.
+    else if (t === 'am/pm' || t === 'a/p') out.push('<number:am-pm/>');
     else if (/^\[?hh?\]?$/.test(t)) out.push(t.includes('hh') ? '<number:hours number:style="long"/>' : '<number:hours/>');
     else if (/^\[mm?\]$/.test(t)) out.push(t === '[mm]' ? '<number:minutes number:style="long"/>' : '<number:minutes/>');
     else if (/^(?:ss?|\[ss?\])(?:[.,]0{1,3})?$/.test(t)) {
@@ -715,10 +735,12 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       else dataStyleXml.push(`<number:date-style style:name="${id}" number:language="pl" number:country="PL">${dateFmtToOdf(f.date)}</number:date-style>`);
     } else {
       const num = `<number:number number:decimal-places="${f.dec}" number:min-decimal-places="${f.minDec ?? f.dec}" number:min-integer-digits="${f.minInt ?? 1}"${f.thousands ? ' number:grouping="true"' : ''}/>`;
-      const pre = f.prefix ? `<number:text>${esc(f.prefix)}</number:text>` : '';
-      const suf = f.suffix ? `<number:text>${esc(f.suffix)}</number:text>` : '';
+      const before = f.displayPrefix ?? f.prefix;
+      const after = f.displaySuffix ?? ((f.pct ? '%' : '') + f.suffix);
+      const pre = before ? `<number:text>${esc(before)}</number:text>` : '';
+      const suf = after ? `<number:text>${esc(after)}</number:text>` : '';
       dataStyleXml.push(f.pct
-        ? `<number:percentage-style style:name="${id}">${pre}${num}<number:text>%</number:text>${suf}</number:percentage-style>`
+        ? `<number:percentage-style style:name="${id}">${pre}${num}${suf}</number:percentage-style>`
         : `<number:number-style style:name="${id}">${pre}${num}${suf}</number:number-style>`);
     }
     return id;
@@ -759,7 +781,8 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
   };
 
   const dvDefs: string[] = []; const condStyleXml: string[] = [];
-  const tableStyleXml = '<style:style style:name="pakerHiddenSheet" style:family="table"><style:table-properties table:display="false"/></style:style>';
+  const tableStyleXml = '<style:style style:name="pakerHiddenSheet" style:family="table"><style:table-properties table:display="false"/></style:style>' +
+    wb.sheets.map((sh,si)=>validTabColor(sh.tabColor) ? '<style:style style:name="pakerTab'+si+'" style:family="table"><style:table-properties table:tab-color="'+sh.tabColor.toUpperCase()+'"'+(sh.visibility?' table:display="false"':'')+'/></style:style>' : '').join('');
   const chartObjs: { name: string; xml: string }[] = [];
   const tables = wb.sheets.map((sh, si) => {
     let maxR = -1, maxC = -1;
@@ -813,7 +836,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     }
     const print = sh.printAreas === undefined ? '' : sh.printAreas.length
       ? ' table:print-ranges="' + esc(writeAreas(sh.name,sh.printAreas,true)) + '"' : ' table:print="false"';
-    let x = `<table:table${print} table:name="${esc(sh.name)}"${sh.visibility ? ' table:style-name="pakerHiddenSheet"' : ''}${sh.protect ? ' table:protected="true"' : ''}>`;
+    let x = `<table:table${print} table:name="${esc(sh.name)}"${validTabColor(sh.tabColor) ? ' table:style-name="pakerTab'+si+'"' : sh.visibility ? ' table:style-name="pakerHiddenSheet"' : ''}${sh.protect ? ' table:protected="true"' : ''}>`;
     const shapes: string[] = [];
     for (const d of sh.charts ?? []) {
       const data = readChartData((r, c) => ev.value(si, r, c), d); if (!data.series.length) continue;
@@ -954,7 +977,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
   const item = (n: string, t: string, v: string | number) => `<config:config-item config:name="${n}" config:type="${t}">${v}</config:config-item>`;
   const tabs = wb.sheets.map((s) => {
     const fz = s.freeze && (s.freeze.rows || s.freeze.cols) ? s.freeze : null;
-    return `<config:config-item-map-entry config:name="${esc(s.name)}">${fz ? item('HorizontalSplitMode', 'short', fz.cols ? 2 : 0) + item('VerticalSplitMode', 'short', fz.rows ? 2 : 0) + item('HorizontalSplitPosition', 'int', fz.cols) + item('VerticalSplitPosition', 'int', fz.rows) + item('ActiveSplitRange', 'short', fz.rows && fz.cols ? 3 : fz.rows ? 2 : 1) + item('PositionLeft', 'int', 0) + item('PositionRight', 'int', fz.cols) + item('PositionTop', 'int', 0) + item('PositionBottom', 'int', fz.rows) : ''}</config:config-item-map-entry>`;
+    return `<config:config-item-map-entry config:name="${esc(s.name)}">${item('ShowGrid','boolean',s.showGridLines===false?'false':'true')}${fz ? item('HorizontalSplitMode', 'short', fz.cols ? 2 : 0) + item('VerticalSplitMode', 'short', fz.rows ? 2 : 0) + item('HorizontalSplitPosition', 'int', fz.cols) + item('VerticalSplitPosition', 'int', fz.rows) + item('ActiveSplitRange', 'short', fz.rows && fz.cols ? 3 : fz.rows ? 2 : 1) + item('PositionLeft', 'int', 0) + item('PositionRight', 'int', fz.cols) + item('PositionTop', 'int', 0) + item('PositionBottom', 'int', fz.rows) : ''}</config:config-item-map-entry>`;
   }).join('');
   zip.file('settings.xml', `<?xml version="1.0" encoding="UTF-8"?><office:document-settings ${NS_DECL} office:version="1.3"><office:settings><config:config-item-set config:name="ooo:view-settings"><config:config-item-map-indexed config:name="Views"><config:config-item-map-entry>${item('ViewId', 'string', 'view1')}<config:config-item-map-named config:name="Tables">${tabs}</config:config-item-map-named></config:config-item-map-entry></config:config-item-map-indexed></config:config-item-set></office:settings></office:document-settings>`);
   for (const p of pictures) zip.file(p.name, p.bytes);

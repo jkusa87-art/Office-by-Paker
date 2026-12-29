@@ -3,6 +3,35 @@ import { FLOW, PARA_DATA, PARA_KEYS, ParaFmt, ParaKind, paraCss, paraDefaults, p
 
 const INDENT_STEP = 1.25; // cm
 
+// External HTML clipboard content uses CSS lengths rather than Paker's
+// data attributes. Convert absolute CSS units; ignore relative lengths that
+// require layout context. The editor's own data attributes remain authoritative.
+const ptPerUnit: Record<string,number> = {pt:1,px:0.75,cm:72/2.54,mm:72/25.4,in:72,pc:12,q:72/101.6};
+const round = (n:number, precision=100) => Math.round(n*precision)/precision;
+function cssPoints(value:string):number|null {
+  const match=/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(pt|px|cm|mm|in|pc|q)?$/i.exec(value.trim());
+  if(!match)return null;
+  const n=Number(match[1]), unit=match[2]?.toLowerCase();
+  if(!unit)return n===0 ? 0 : null;
+  const points=n*ptPerUnit[unit];
+  return Number.isFinite(points) ? points : null;
+}
+function cssParagraphValue(el:HTMLElement,k:typeof PARA_KEYS[number]):string|number|null {
+  if(k==='lineHeight'){
+    const value=el.style.lineHeight.trim();
+    const relative=/^(\d+(?:\.\d*)?|\.\d+)(%)?$/.exec(value);
+    // paraCss translates Paker's line count to CSS using the factor 1.2.
+    const line=relative ? String(round(Number(relative[1])/(relative[2]?120:1.2),1000))
+      : (()=>{const points=cssPoints(value);return points!==null ? round(points)+'pt' : ''})();
+    return parseLine(line) ? line : null;
+  }
+  const prop={spaceBefore:'margin-top',spaceAfter:'margin-bottom',indentLeft:'margin-left',indentRight:'margin-right',indentFirst:'text-indent'}[k];
+  const points=cssPoints(el.style.getPropertyValue(prop));
+  if(points===null || (k.startsWith('space')&&points<0))return null;
+  return round(k.startsWith('space') ? points : points*2.54/72);
+}
+
+
 export const ParaFormat = Extension.create({
   name: 'paraFormat',
   addGlobalAttributes() {
@@ -22,7 +51,8 @@ export const ParaFormat = Extension.create({
         default: null, keepOnSplit: true,
         parseHTML: (el: HTMLElement) => {
           const v = el.getAttribute(PARA_DATA[k]);
-          if (v == null || v.trim() === '') return null;
+          if (v == null) return cssParagraphValue(el,k);
+          if (v.trim() === '') return null;
           if (k === 'lineHeight') return parseLine(v) ? v.trim() : null;
           const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
           return decimal.test(v.trim()) && Number.isFinite(Number(v)) ? Number(v) : null;

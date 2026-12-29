@@ -8,6 +8,7 @@ import { Fragment, type Mark, type Node as PMNode } from '@tiptap/pm/model';
 import { changeIndent, currentPara, setPara } from './paragraph';
 import { PARA_KEYS } from '../io/para';
 import { esc } from '../io/util';
+import { fullText } from './fields';
 
 // ---------- tabulator i skróty
 const marksKey = new PluginKey<{ on: boolean; deco: DecorationSet }>('formattingMarks');
@@ -44,7 +45,13 @@ export function moveBlock(editor: Editor, dir: -1 | 1): boolean {
     // Moving only the first block of a selection across different parents
     // can shift unrelated content or leave the selection outside the document.
     if ($to.depth < d || $to.node(d - 1) !== parent) return false;
-    const i0 = $from.index(d - 1), i1 = $to.index(d - 1);
+    const i0 = $from.index(d - 1);
+    let i1 = $to.index(d - 1), effectiveTo=sel.to;
+    // A selection ending just before the first character of the next
+    // paragraph does not include that paragraph's contents.
+    if(!sel.empty&&i1>i0&&parent.child(i1-1).isTextblock&&$to.node(d).isTextblock&&$to.pos===$to.start(d)){
+      i1--;effectiveTo=$to.before(d)-1;
+    }
     const adjacent = dir < 0 ? i0 - 1 : i1 + 1;
     if (adjacent < 0 || adjacent >= parent.childCount) return false;
     const neighbor = parent.child(adjacent);
@@ -56,7 +63,9 @@ export function moveBlock(editor: Editor, dir: -1 | 1): boolean {
       const start = $from.before(d) - (dir < 0 ? neighbor.nodeSize : 0);
       tr.replaceWith(start,start+replacement.size,replacement);
       const delta = dir * neighbor.nodeSize;
-      tr.setSelection(TextSelection.create(tr.doc,sel.anchor+delta,sel.head+delta)).scrollIntoView();
+      const anchor=sel.anchor===sel.to?effectiveTo:sel.anchor;
+      const head=sel.head===sel.to?effectiveTo:sel.head;
+      tr.setSelection(TextSelection.create(tr.doc,anchor+delta,head+delta)).scrollIntoView();
     }
     return true;
   });
@@ -312,7 +321,9 @@ export function mountOutline(editor: Editor, host: HTMLElement, onClose: () => v
     editor.state.doc.descendants((n, pos) => {
       const isHead = n.type.name === 'heading' || (n.type.name === 'paragraph' && (n.attrs.pstyle === 'title' || n.attrs.pstyle === 'subtitle'));
       if (!isHead) return n.type.name !== 'paragraph';
-      const t = n.textContent.trim(); if (!t) return false;
+      // Inline caption numbers, references and manual line breaks are visible
+      // heading content, although raw ProseMirror textContent omits these atoms.
+      const t = fullText(n).trim(); if (!t) return false;
       const lvl = n.type.name === 'heading' ? Number(n.attrs.level) : n.attrs.pstyle === 'title' ? 0 : 1;
       if (pos <= cur) curIdx = items.length;
       items.push(`<button type="button" data-pos="${pos + 1}" style="padding-left:${6 + lvl * 12}px" class="${n.type.name === 'heading' ? 'h' : 't'}${lvl}">${esc(t)}</button>`);
@@ -429,3 +440,4 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
 
 // ---------- emoji (Wstaw → Emoji)
 export const EMOJI = '😀 😃 😄 😁 😆 😅 😂 🙂 😉 😊 😇 🥰 😍 😘 😋 😎 🤩 🤔 🤗 🤫 😐 😴 😢 😭 😡 😱 🥳 👍 👎 👏 🙌 🙏 💪 👋 ✌️ 🤝 👀 ❤️ 🧡 💛 💚 💙 💜 🖤 💔 ✅ ❌ ⚠️ ❗ ❓ 💡 🔥 ⭐ 🌟 ✨ 🎉 🎁 🎂 🎈 📌 📎 📅 📞 📧 ✉️ 🏠 🚗 ✈️ ⏰ ☀️ 🌧️ ❄️ 🌍 🍀 🌹 ☕ 🍕 🍎 💰 📈 📉 🔒 🔑 📝 📖 💻 📱 🖨️ 🎵'.split(' ');
+

@@ -5,7 +5,10 @@ const MAP: Record<string, Target> = {
   xlsx: 'tabele', xlsm: 'tabele', xltx: 'tabele', xltm: 'tabele', ods: 'tabele', csv: 'tabele', tsv: 'tabele',
   pptx: 'prezentacje', pptm: 'prezentacje', potx: 'prezentacje', ppsx: 'prezentacje', ppsm: 'prezentacje', odp: 'prezentacje',
 };
-export const targetForExt = (ext: string): Target | null => MAP[ext.toLowerCase()] ?? null;
+export const targetForExt = (ext: string): Target | null => {
+  const key=ext.toLowerCase();
+  return Object.prototype.hasOwnProperty.call(MAP,key) ? MAP[key] : null;
+};
 
 /** Rozpoznaje typ po zawartości, gdy system nie podał nazwy pliku (np. content:// na Androidzie). */
 export async function sniffExt(data: ArrayBuffer): Promise<string | null> {
@@ -16,9 +19,10 @@ export async function sniffExt(data: ArrayBuffer): Promise<string | null> {
     if (z.file('xl/workbook.xml')) return 'xlsx';
     if (z.file('ppt/presentation.xml')) return 'pptx';
     const m = await z.file('mimetype')?.async('string');
-    if (m?.includes('text')) return 'odt';
-    if (m?.includes('spreadsheet')) return 'ods';
-    if (m?.includes('presentation')) return 'odp';
+    const kind = /^application\/vnd\.oasis\.opendocument\.(text|spreadsheet|presentation)(?:-template)?$/.exec(m?.trim() ?? '')?.[1];
+    if (kind === 'text') return 'odt';
+    if (kind === 'spreadsheet') return 'ods';
+    if (kind === 'presentation') return 'odp';
   } catch { /* nie jest archiwum */ }
   return null;
 }
@@ -30,14 +34,33 @@ export function tellVersion() {
   const w = window as unknown as { Capacitor?: Cap; PakerVersion?: string };
   if (w.Capacitor?.isNativePlatform?.()) w.PakerVersion = __WERSJA__;
 }
+/** Use the sniffed extension when the source provided no usable suffix.
+ * Editors dispatch by the resulting File.name, not just by Target. */
+export async function resolveNativeFile(name:string,data:ArrayBuffer):Promise<{file:File;target:Target}|null> {
+  const dot=name.lastIndexOf('.');
+  const givenExt=dot>0?name.slice(dot+1).toLowerCase():'';
+  const originalTarget=targetForExt(givenExt);
+  const ext=originalTarget?givenExt:(await sniffExt(data))??'';
+  const target=targetForExt(ext);
+  if(!target)return null;
+  const stem=(dot>0?name.slice(0,dot):name).trim() || 'dokument';
+  const fname=originalTarget?name:`${stem}.${ext}`;
+  return {file:new File([data],fname),target};
+}
+
+export async function nativeDataBuffer(data:string|Blob):Promise<ArrayBuffer> {
+  // Native Filesystem can return a Blob on some platforms. Decoding it as
+  // UTF-8 would destroy binary document bytes (ZIP archives in particular).
+  if(typeof data!=='string') return data.arrayBuffer();
+  const bin=atob(data),buf=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++)buf[i]=bin.charCodeAt(i);
+  return buf.buffer;
+}
+
 export async function initNativeOpen(open: (file: File, target: Target) => void) {
   const accept = async (name: string, data: ArrayBuffer) => {
-    let ext = name.includes('.') ? name.split('.').pop()!.toLowerCase() : '';
-    if (!targetForExt(ext)) ext = (await sniffExt(data)) ?? '';
-    const t = targetForExt(ext);
-    if (!t) return;
-    const fname = name.includes('.') && targetForExt(ext) ? name : `dokument.${ext}`;
-    open(new File([data], fname), t);
+    const resolved=await resolveNativeFile(name,data);
+    if(resolved)open(resolved.file,resolved.target);
   };
   const w = window as unknown as { paker?: { initialFile(): Promise<{ name: string; data: Uint8Array } | null>; onOpen(cb: (f: { name: string; data: Uint8Array }) => void): void }; Capacitor?: Cap };
   if (w.paker) {
@@ -51,11 +74,11 @@ export async function initNativeOpen(open: (file: File, target: Target) => void)
     const handle = async (url: string) => {
       try {
         const r = await Filesystem.readFile({ path: url });
-        const bin = atob(typeof r.data === 'string' ? r.data : await r.data.text().then((t) => btoa(t)));
-        const buf = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
-        const name = decodeURIComponent(url.split('?')[0].split('/').pop() ?? '');
-        await accept(name, buf.buffer);
+        const buf=await nativeDataBuffer(r.data);
+        const segment=url.split('?')[0].split('/').pop() ?? '';
+        let name=segment;
+        try { name=decodeURIComponent(segment); } catch { /* malformed URI: sniff content instead */ }
+        await accept(name,buf);
       } catch (e) { console.error('Nie udało się otworzyć pliku z systemu', e); }
     };
     const launch = await App.getLaunchUrl();

@@ -47,3 +47,34 @@ test('ODT local links, linked frames, inline and standalone text boxes', async (
   expect(html).toMatch(/<a href="https:\/\/example.org">\s*A<br>B<\/a>/);
   expect(html).toMatch(/<h2[^>]*>Title<\/h2><p[^>]*>Body<\/p>/);
 });
+
+test('ordinary DOCX hyperlink uses an inherited style, while an explicit matching blue remains a direct color',async()=>{
+  const makeRun=(text:string, color?:string)=>({type:'text',text,marks:[
+    {type:'link',attrs:{href:'#Intro'}},
+    ...(color ? [{type:'textStyle',attrs:{color}}] : []),
+  ]});
+  const bytes=await exportDocx({type:'doc',content:[{type:'paragraph',content:[
+    makeRun('Default link'),{type:'text',text:' / '},makeRun('Explicit link','#0563c1'),
+  ]}]});
+  const zip=await JSZip.loadAsync(bytes);
+  const ns='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const parse=(xml:string)=>new DOMParser().parseFromString(xml,'application/xml');
+  const styles=parse(await zip.file('word/styles.xml')!.async('string'));
+  const inherited=Array.from(styles.getElementsByTagNameNS(ns,'style')).find(el=>el.getAttributeNS(ns,'styleId')==='PakerHyperlink')!;
+  expect(inherited.getAttributeNS(ns,'type')).toBe('character');
+  expect(inherited.getElementsByTagNameNS(ns,'color')[0].getAttributeNS(ns,'val')).toBe('0563C1');
+  expect(inherited.getElementsByTagNameNS(ns,'u')[0].getAttributeNS(ns,'val')).toBe('single');
+  const doc=parse(await zip.file('word/document.xml')!.async('string'));
+  const links=Array.from(doc.getElementsByTagNameNS(ns,'hyperlink'));
+  expect(links).toHaveLength(2);
+  expect(links[0].getElementsByTagNameNS(ns,'rStyle')[0].getAttributeNS(ns,'val')).toBe('PakerHyperlink');
+  expect(links[0].getElementsByTagNameNS(ns,'color')).toHaveLength(0);
+  expect(links[1].getElementsByTagNameNS(ns,'color')[0].getAttributeNS(ns,'val')).toBe('0563C1');
+  const html=(await importDocx(bytes)).html;
+  expect(html).toContain('<a href="#Intro">Default link</a>');
+  expect(html).toContain('<a href="#Intro"><span style="color:#0563c1">Explicit link</span></a>');
+  // Independently confirm that foreign direct formatting in the very same
+  // conventional blue is preserved, rather than stripped as a default.
+  const foreign=await docx('<w:p><w:hyperlink w:anchor="Intro"><w:r><w:rPr><w:color w:val="0563C1"/></w:rPr><w:t>Foreign</w:t></w:r></w:hyperlink></w:p>');
+  expect(foreign).toContain('<a href="#Intro"><span style="color:#0563c1">Foreign</span></a>');
+});

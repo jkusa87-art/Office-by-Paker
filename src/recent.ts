@@ -11,23 +11,40 @@ const done = (tx: IDBTransaction) => new Promise<void>((res, rej) => { tx.oncomp
 const all = (db: IDBDatabase) => new Promise<(RecentItem & { data: Blob })[]>((res, rej) => { const r = db.transaction(STORE).objectStore(STORE).getAll(); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 
 export async function addRecent(file: File, target: string): Promise<void> {
+  let db: IDBDatabase | undefined;
   try {
     if (!('indexedDB' in globalThis) || file.size > MAX_BYTES) return;
     const buf = await file.arrayBuffer();
-    const db = await open();
-    const items = await all(db);
+    db = await open();
     const id = `${target}:${file.name}`;
     const tx = db.transaction(STORE, 'readwrite'); const st = tx.objectStore(STORE);
-    st.put({ id, name: file.name, target, ts: Date.now(), size: file.size, data: new Blob([buf]) });
-    items.filter((i) => i.id !== id).sort((a, b) => b.ts - a.ts).slice(MAX_ITEMS - 1).forEach((i) => st.delete(i.id));
-    await done(tx); db.close();
+    const complete = done(tx);
+    // Keep reading, inserting and trimming in a single serialized transaction:
+    // two simultaneous opens must not both trim an obsolete snapshot.
+    const request = st.getAll();
+    request.onsuccess = () => {
+      const items = request.result as (RecentItem & {data: Blob})[];
+      st.put({ id, name: file.name, target, ts: Date.now(), size: file.size, data: new Blob([buf]) });
+      items.filter((i) => i.id !== id).sort((a, b) => b.ts - a.ts).slice(MAX_ITEMS - 1).forEach((i) => st.delete(i.id));
+    };
+    await complete;
   } catch { /* tryb prywatny / brak miejsca – to tylko wygoda */ }
+  finally { db?.close(); }
 }
 export async function listRecent(): Promise<RecentItem[]> {
   try { const db = await open(); const l = await all(db); db.close(); return l.map(({ data: _d, ...m }) => m).sort((a, b) => b.ts - a.ts); } catch { return []; }
 }
 export async function getRecent(id: string): Promise<File | null> {
-  try { const db = await open(); const l = await all(db); db.close(); const i = l.find((x) => x.id === id); return i ? new File([i.data], i.name) : null; } catch { return null; }
+  let db: IDBDatabase | undefined;
+  try {
+    db = await open();
+    const i = await new Promise<(RecentItem & {data: Blob}) | undefined>((resolve,reject) => {
+      const request = db!.transaction(STORE).objectStore(STORE).get(id);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    return i ? new File([i.data], i.name) : null;
+  } catch { return null; } finally { db?.close(); }
 }
 export async function removeRecent(id?: string): Promise<void> {
   try { const db = await open(); const tx = db.transaction(STORE, 'readwrite'); id ? tx.objectStore(STORE).delete(id) : tx.objectStore(STORE).clear(); await done(tx); db.close(); } catch { /* */ }

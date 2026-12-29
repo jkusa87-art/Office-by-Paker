@@ -216,6 +216,15 @@ function normalQuantile(p:number):number {
 export class Lambda { constructor(public params: string[], public body: Node) {} }
 export const isErr = (v: unknown): v is Err => v instanceof Err;
 const finiteResult = (v: number): number | Err => Number.isFinite(v) ? v : new Err('#LICZBA!');
+// Apply percentage scaling to the decimal exponent before converting to
+// double. Otherwise a finite result may overflow/underflow in an intermediate
+// conversion (e.g. 1e310% or 1e308 followed by many percent marks).
+function decimalPercent(text:string, percents:number):number {
+  if(!percents)return Number(text);
+  const [mantissa,exponent='0']=text.split(/[eE]/);
+  const power=Number(exponent)-2*percents;
+  return Number.isFinite(power)&&Math.abs(power)<1e21?Number(mantissa+'e'+power):Number(text);
+}
 
 type ComplexValue={re:number;im:number;suffix:'i'|'j'};
 function parseComplex(v:Val):ComplexValue|Err {
@@ -299,7 +308,7 @@ function tokenize(src: string): Tok[] {
     let m = /^(\d+([.]\d*)?|[.]\d+)([eE][+-]?\d+)?/.exec(rest);
     if (m) { out.push({ t: 'num', v: m[0] }); i += m[0].length; continue; }
     // referencja (opcjonalnie z arkuszem) lub zakres
-    m = /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?(?![\p{L}\p{N}_(])/u.exec(rest);
+    m = /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?(?![\p{L}\p{N}_.(])/u.exec(rest);
     if (m) { out.push({ t: 'ref', v: m[0] }); i += m[0].length; continue; }
     m = /^[\p{L}_][\p{L}\p{N}_.]*/u.exec(rest);
     if (m) { out.push({ t: 'id', v: m[0] }); i += m[0].length; continue; }
@@ -997,7 +1006,8 @@ export class Evaluator {
       case 'NOW': return Date.now() / 86400000 + 25569;
       case 'LEN': case 'UPPER': case 'LOWER': case 'TRIM':
       case 'LEFT': case 'RIGHT': case 'MID': {
-        if (!args.length || (name === 'MID' && args.length < 3)) return new Err('#ARG!');
+        const allowed = name==='MID' ? [3] : name==='LEFT'||name==='RIGHT' ? [1,2] : [1];
+        if (!allowed.includes(args.length)) return new Err('#ARG!');
         const value = arg(0);
         if (isErr(value)) return value;
         const text = this.str(value);
@@ -2214,7 +2224,7 @@ export class Evaluator {
       case 'ISEVEN': case 'ISODD': { const x = n(0); return isErr(x) ? x : (Math.floor(Math.abs(x)) % 2 === 0) === (name === 'ISEVEN'); }
       // ---- tekst
       case 'FIND': case 'SEARCH': {
-        if (args.length < 2) return new Err('#ARG!');
+        if (args.length < 2 || args.length > 3) return new Err('#ARG!');
         const needle = arg(0), value = arg(1), from = n(2, 1);
         if (isErr(needle)) return needle;
         if (isErr(value)) return value;
@@ -2226,7 +2236,7 @@ export class Evaluator {
         return index < 0 ? new Err('#ARG!') : index + 1;
       }
       case 'SUBSTITUTE': case 'REPLACE': {
-        if (args.length < (name === 'REPLACE' ? 4 : 3)) return new Err('#ARG!');
+        if (args.length < (name === 'REPLACE' ? 4 : 3) || args.length > 4) return new Err('#ARG!');
         const value = arg(0);
         if (isErr(value)) return value;
         const text = this.str(value);
@@ -2261,10 +2271,12 @@ export class Evaluator {
         return output.length + text.length - offset > 32767 ? new Err('#ARG!') : output + text.slice(offset);
       }
       case 'CLEAN': {
+        if(args.length!==1)return new Err('#ARG!');
         const value = arg(0);
         return isErr(value) ? value : this.str(value).replace(/[\x00-\x1f]/g, '');
       }
       case 'REPT': {
+        if(args.length!==2)return new Err('#ARG!');
         const k = n(1), value = arg(0);
         if (isErr(k)) return k;
         if (isErr(value)) return value;
@@ -2273,7 +2285,7 @@ export class Evaluator {
         return text ? text.repeat(Math.trunc(k)) : '';
       }
       case 'PROPER': case 'EXACT': {
-        if (!args.length || (name === 'EXACT' && !args[1])) return new Err('#ARG!');
+        if (args.length !== (name==='EXACT'?2:1)) return new Err('#ARG!');
         const value = arg(0);
         if (isErr(value)) return value;
         if (name === 'PROPER') return this.str(value).toLowerCase().replace(/(^|[^\p{L}])(\p{L})/gu, (_, a, b) => a + b.toUpperCase());
@@ -2525,7 +2537,7 @@ export class Evaluator {
         return Math.trunc(value).toString(radix).toUpperCase().padStart(Math.trunc(width),'0');
       }
       case 'UNICODE': case 'UNICHAR': {
-        if (!args.length) return new Err('#ARG!');
+        if (args.length!==1) return new Err('#ARG!');
         if (name === 'UNICODE') {
           const text = arg(0); if (isErr(text)) return text;
           return this.str(text).codePointAt(0) ?? new Err('#ARG!');
@@ -2535,12 +2547,12 @@ export class Evaluator {
         return k < 1 || k > 0x10ffff || (k >= 0xd800 && k <= 0xdfff) ? new Err('#ARG!') : String.fromCodePoint(k);
       }
       case 'CHAR': {
-        if (!args.length) return new Err('#ARG!');
+        if (args.length!==1) return new Err('#ARG!');
         const value = n(0); if (isErr(value)) return value;
         const k = Math.trunc(value);
         return !Number.isFinite(k) || k < 1 || k > 255 ? new Err('#ARG!') : String.fromCodePoint(k);
       }
-      case 'CODE': { const v = arg(0); return isErr(v) ? v : this.str(v).codePointAt(0) ?? new Err('#ARG!'); }
+      case 'CODE': { if(args.length!==1)return new Err('#ARG!'); const v = arg(0); return isErr(v) ? v : this.str(v).codePointAt(0) ?? new Err('#ARG!'); }
       case 'NUMBERVALUE': {
         if(args.length<1||args.length>3)return new Err('#ARG!');
         const value=arg(0);if(isErr(value))return value;
@@ -2563,9 +2575,7 @@ export class Evaluator {
         const left=parts[0].split(group).join('');
         const numeric=left+(parts.length===2?'.'+parts[1]:'');
         if(!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(numeric))return new Err('#ARG!');
-        const number=Number(numeric);
-        if(!Number.isFinite(number))return new Err('#LICZBA!');
-        return number*100**(-percents);
+        return finiteResult(decimalPercent(numeric,percents));
       }
       case 'VALUE': {
         if (args.length !== 1) return new Err('#ARG!');
@@ -2573,9 +2583,7 @@ export class Evaluator {
         const raw = this.str(v).replace(/\s/g, '').replace(',', '.');
         const percent = raw.endsWith('%'), numeric = percent ? raw.slice(0,-1) : raw;
         if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(numeric)) return new Err('#ARG!');
-        const value = Number(numeric);
-        if (!Number.isFinite(value)) return new Err('#LICZBA!');
-        return percent ? value / 100 : value;
+        return finiteResult(decimalPercent(numeric,percent?1:0));
       }
       case 'VALUETOTEXT': {
         if(args.length<1||args.length>2)return new Err('#ARG!');
@@ -2675,16 +2683,8 @@ export class Evaluator {
         // Binary wildcard matching is not ordered: use a bounded linear scan.
         // For binary modes validate ordering rather than return a wrong position.
         if(Math.abs(search)===2&&mode!==2){
-          const error=values.find(isErr);if(error)return error;
-          const order=(a:Val,b:Val)=>compare(a,b,'=')?0:compare(a,b,'<')?-1:1;
-          const direction=Math.sign(search);
-          for(let i=1;i<values.length;i++)if(order(values[i-1],values[i])*direction>0)return new Err('#N/D!');
-          let lo=0,hi=values.length;
-          while(lo<hi){const mid=lo+Math.floor((hi-lo)/2);if(order(values[mid],key)*direction<0)lo=mid+1;else hi=mid;}
-          if(lo<values.length&&matches(values[lo]))return lo+1;
-          if(mode===0)return new Err('#N/D!');
-          const index=mode===direction?lo:lo-1;
-          return index>=0&&index<values.length&&typeof values[index]===typeof key?index+1:new Err('#N/D!');
+          const index=binaryLookupIndex(values,key,mode,search);
+          return isErr(index)?index:index<0?new Err('#N/D!'):index+1;
         }
         let best=-1;
         for(let j=0;j<values.length;j++){
@@ -2987,14 +2987,20 @@ export class Evaluator {
         if (look.length !== (horizontal ? ret[0]?.length : ret.length)) return new Err('#ARG!');
         const exact = mode === 2 ? exactLookup(key) : (v: Val) => compare(v, key, '=');
         let best = -1;
-        for (let j = 0; j < look.length; j++) {
-          const i = search < 0 ? look.length - 1 - j : j;
-          const v = look[i];
-          if (isErr(v)) return v;
-          if (exact(v)) { best = i; break; }
-          if (Math.abs(mode) !== 1 || typeof v !== typeof key) continue;
-          if (compare(v, key, mode < 0 ? '<' : '>') &&
-              (best < 0 || compare(v, look[best], mode < 0 ? '>' : '<'))) best = i;
+        if(Math.abs(search)===2&&mode!==2){
+          const index=binaryLookupIndex(look,key,mode,search);
+          if(isErr(index))return index;
+          best=index;
+        } else {
+          for (let j = 0; j < look.length; j++) {
+            const i = search < 0 ? look.length - 1 - j : j;
+            const v = look[i];
+            if (isErr(v)) return v;
+            if (exact(v)) { best = i; break; }
+            if (Math.abs(mode) !== 1 || typeof v !== typeof key) continue;
+            if (compare(v, key, mode < 0 ? '<' : '>') &&
+                (best < 0 || compare(v, look[best], mode < 0 ? '>' : '<'))) best = i;
+          }
         }
         if (best < 0) return args[3] && args[3].t !== 'omitted' ? arg(3) : new Err('#N/D!');
         const result = horizontal ? ret.map(row => [row[best] ?? 0]) : [ret[best].map(v => v ?? 0)];
@@ -3195,7 +3201,9 @@ export class Evaluator {
         return Math.floor(((d.getTime()-jan.getTime())/86400000+offset)/7)+1;
       }
       case 'ISOWEEKNUM': {
+        if(args.length!==1)return new Err('#ARG!');
         const value = n(0); if (isErr(value)) return value;
+        if(value<1||value>=2958466)return new Err('#LICZBA!');
         const d = serialDate(Math.floor(value));
         d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
         return NUM(Math.floor((d.getTime() - Date.UTC(d.getUTCFullYear(),0,1))/604800000)+1);
@@ -3279,7 +3287,15 @@ export class Evaluator {
         if (u === 'D') return Math.floor(b as number) - Math.floor(a as number); if (u === 'M') return months; if (u === 'Y') return Math.floor(months / 12);
         return new Err('#LICZBA!');
       }
-      case 'HOUR': case 'MINUTE': case 'SECOND': { const x = n(0); if (isErr(x)) return x; const t = Math.round((x - Math.floor(x)) * 86400) % 86400; return name === 'HOUR' ? Math.floor(t / 3600) : name === 'MINUTE' ? Math.floor(t / 60) % 60 : t % 60; }
+      case 'HOUR': case 'MINUTE': case 'SECOND': {
+        const x = n(0); if (isErr(x)) return x;
+        // The editor and TIMEVALUE preserve milliseconds. Recover that
+        // precision before rounding to the nearest whole second: IEEE day
+        // fractions can otherwise put an exact .500 just below the tie.
+        // Wrap the rounded result at midnight, preserving the existing contract.
+        const t=Math.round(Math.round((x-Math.floor(x))*86400000)/1000)%86400;
+        return name==='HOUR'?Math.floor(t/3600):name==='MINUTE'?Math.floor(t/60)%60:t%60;
+      }
       case 'TIME': {
         if (args.length !== 3) return new Err('#ARG!');
         const h = n(0), m = n(1), s = n(2); if (bad(h,m,s)) return bad(h,m,s)!;
@@ -3581,6 +3597,21 @@ function compare(a: Val, b: Val, op: string): boolean {
   }
 }
 
+// Both XMATCH and XLOOKUP must validate the declared binary ordering.
+// Return -1 for a genuine missing key; an invalid order is a separate error.
+function binaryLookupIndex(values:Val[],key:Val,mode:number,search:number):number|Err {
+  const error=values.find(isErr);if(error)return error;
+  const order=(a:Val,b:Val)=>compare(a,b,'=')?0:compare(a,b,'<')?-1:1;
+  const direction=Math.sign(search);
+  for(let i=1;i<values.length;i++)if(order(values[i-1],values[i])*direction>0)return new Err('#N/D!');
+  let lo=0,hi=values.length;
+  while(lo<hi){const mid=lo+Math.floor((hi-lo)/2);if(order(values[mid],key)*direction<0)lo=mid+1;else hi=mid;}
+  if(lo<values.length&&order(values[lo],key)===0)return lo;
+  if(mode===0)return -1;
+  const index=mode===direction?lo:lo-1;
+  return index>=0&&index<values.length&&typeof values[index]===typeof key?index:-1;
+}
+
 // Tokenize escaped wildcards separately; avoid an exponentially backtracking regex.
 function wildcardTokens(key: string) {
   const source = Array.from(key.toLowerCase());
@@ -3600,7 +3631,22 @@ function wildcardTokens(key: string) {
 // SEARCH matches a wildcard pattern at any position, including literal escaped
 // wildcards. The suffix DP uses bounded work and two rows, not a backtracking regex.
 function searchWildcard(key:string,text:string,start:number):number|Err {
-  if (!/[*?]|~~/.test(key)) return text.toLowerCase().indexOf(key.toLowerCase(),start);
+  if (!/[*?]|~~/.test(key)) {
+    // A lowercased character can expand (e.g. İ becomes i + combining dot).
+    // Map the folded match to its original UTF-16 position, like FIND and the
+    // wildcard path, and honor the starting position in the original text.
+    const source=text.slice(start);
+    let pos=source.toLowerCase().indexOf(key.toLowerCase());
+    if(pos<0)return -1;
+    let offset=start;
+    for(const ch of source){
+      const size=ch.toLowerCase().length;
+      if(pos<size)return offset;
+      pos-=size;
+      offset+=ch.length;
+    }
+    return offset;
+  }
   const pattern=wildcardTokens(key);
   const chars=Array.from(text.slice(start).toLowerCase());
   if ((chars.length+1)*pattern.length>16_000_000) return new Err('#ARG!');
@@ -3666,7 +3712,7 @@ function criterion(c: Val): (v: Val) => boolean {
 // ---------------- narzędzia: przepisywanie referencji ----------------
 /** Zamienia referencje w formule funkcją f(sheet, r, c) -> tekst; reszta formuły bez zmian. */
 export function mapRefs(src: string, f: (sheet: string | undefined, c1: string, r1: string, c2: string | undefined, r2: string | undefined, raw: string) => string): string {
-  const re = /("([^"]|"")*")|((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?::(\$?)([A-Za-z]{1,3})(\$?)(\d+))?(?![\p{L}\p{N}_(])/gu;
+  const re = /("([^"]|"")*")|((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?::(\$?)([A-Za-z]{1,3})(\$?)(\d+))?(?![\p{L}\p{N}_.(])/gu;
   return src.replace(re, (m, str, _a, sheetPart, d1, c1, d2, r1, d3, c2, d4, r2, offset) => {
     if (str || (offset && /[\p{L}\p{N}_.]/u.test(src[offset-1]))) return m;
     const sheet = sheetPart ? sheetPart.slice(0, -1).replace(/^'|'$/g, '').replace(/''/g, "'") : undefined;

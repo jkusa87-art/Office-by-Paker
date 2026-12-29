@@ -67,7 +67,15 @@ function parseChartXml(doc: Document): NonNullable<El['ch']> | null {
   const n = Math.max(cats.length, ...series.map((x) => x.vals.length));
   for (let i = 0; i < n; i++) if (cats[i] === undefined) cats[i] = String(i + 1);
   series.forEach((x) => { while (x.vals.length < n) x.vals.push(0); });
-  const title = Array.from(doc.getElementsByTagNameNS(C, 'chart')[0]?.children ?? []).find((e) => e.localName === 'title')?.textContent?.trim() ?? '';
+  const titleEl = Array.from(doc.getElementsByTagNameNS(C, 'chart')[0]?.children ?? []).find((e) => e.localName === 'title');
+  const tx = titleEl && first(titleEl,'tx');
+  const rich = tx && first(tx,'rich');
+  const ref = tx && first(tx,'strRef');
+  // A linked title contains a formula as well as a cached display value.
+  // Read only display text; preserve multiple paragraphs in rich titles.
+  const title = rich
+    ? Array.from(rich.getElementsByTagNameNS(A,'p')).map(para=>Array.from(para.getElementsByTagNameNS(A,'t')).map(t=>t.textContent ?? '').join('')).join('\n').trim()
+    : ref ? (pts(first(ref,'strCache'))[0] ?? '').trim() : '';
   return { type, title, cats, series };
 }
 
@@ -207,11 +215,11 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
         const fl = `${el.fh ? ' flipH="1"' : ''}${el.fv ? ' flipV="1"' : ''}`;
         const xf2 = `<a:xfrm${fl}><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></a:xfrm>`;
         shapes += `<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="${id}" name="${el.type === 'arrow' ? 'Strzałka' : 'Linia'} ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>` +
-          `<p:spPr>${xf2}<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="${emu(el.lineW ?? 3)}">${fillXml(el.line ?? '#333333')}${el.type === 'arrow' ? '<a:tailEnd type="triangle"/>' : ''}</a:ln></p:spPr></p:cxnSp>`;
+          `<p:spPr>${xf2}<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="${emu(el.lineW ?? 3)}">${el.lineW === 0 ? '<a:noFill/>' : fillXml(el.line ?? '#333333')}${el.type === 'arrow' ? '<a:tailEnd type="triangle"/>' : ''}</a:ln></p:spPr></p:cxnSp>`;
         return;
       }
       const prst = el.type === 'triangle' ? 'triangle' : el.type === 'diamond' ? 'diamond' : el.type === 'rightArrow' ? 'rightArrow' : el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'roundRect' : 'rect';
-      const ln = el.line ? `<a:ln w="${emu(el.lineW ?? 1)}">${fillXml(el.line)}</a:ln>` : '<a:ln><a:noFill/></a:ln>';
+      const ln = el.line && (el.lineW ?? 1) > 0 ? `<a:ln w="${emu(el.lineW ?? 1)}">${fillXml(el.line)}</a:ln>` : '<a:ln><a:noFill/></a:ln>';
       const anchor = el.anchor === 'middle' ? 'ctr' : el.anchor === 'bottom' ? 'b' : 't';
       shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${el.type === 'text' ? 'Pole tekstowe' : 'Kształt'} ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvSpPr${el.type === 'text' ? ' txBox="1"' : ''}/><p:nvPr/></p:nvSpPr>` +
         `<p:spPr>${xfrm}<a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>${fillXml(el.fill)}${ln}</p:spPr>` +
@@ -531,10 +539,24 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
             if (!text.trim()) return text;
             let marker = kid(props,'buChar')?.getAttribute('char') ?? '';
             if (auto) {
-              const start = Number(auto.getAttribute('startAt')) || 1;
+              const rawStart = Number(auto.getAttribute('startAt'));
+              const start = Number.isSafeInteger(rawStart) && rawStart >= 1 && rawStart <= 32767 ? rawStart : 1;
               const n = counters[level] = counters[level] ? counters[level] + 1 : start;
               const type = auto.getAttribute('type') ?? '';
-              marker = type.endsWith('ParenBoth') ? '(' + n + ')' : n + (type.endsWith('ParenR') ? ')' : type.endsWith('Plain') ? '' : '.');
+              let label = String(n);
+              // A speaker's Roman and alphabetic list labels are part of the
+              // plain-text notes. Do not silently convert them to decimals.
+              if (/^alpha(?:Lc|Uc)/.test(type)) {
+                let v = n; label = '';
+                while (v > 0) { v--; label = String.fromCharCode(65 + v % 26) + label; v = Math.floor(v / 26); }
+                if (type.startsWith('alphaLc')) label = label.toLowerCase();
+              } else if (/^roman(?:Lc|Uc)/.test(type) && n <= 3999) {
+                let v = n; label = '';
+                for (const [value, letter] of [[1000,'M'],[900,'CM'],[500,'D'],[400,'CD'],[100,'C'],[90,'XC'],[50,'L'],[40,'XL'],[10,'X'],[9,'IX'],[5,'V'],[4,'IV'],[1,'I']] as const)
+                  while (v >= value) { label += letter; v -= value; }
+                if (type.startsWith('romanLc')) label = label.toLowerCase();
+              }
+              marker = type.endsWith('ParenBoth') ? '(' + label + ')' : label + (type.endsWith('ParenR') ? ')' : type.endsWith('Plain') ? '' : '.');
             }
             return marker ? '  '.repeat(level) + marker + ' ' + text : text;
           });
@@ -655,8 +677,13 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           }
           continue;
         }
-        if (name === 'cxnSp') {
-          const cnv = kid(kid(node, 'nvCxnSpPr'), 'cNvPr');
+        // Some producers use an ordinary shape with DrawingML line
+        // geometry instead of a connector; both have the same endpoints.
+        const plainLine = name === 'sp' && kid(kid(node,'spPr'),'prstGeom')?.getAttribute('prst') === 'line';
+        if (name === 'cxnSp' || plainLine) {
+          const nvLine = kid(node, plainLine ? 'nvSpPr' : 'nvCxnSpPr');
+          if (master && kid(kid(nvLine,'nvPr'),'ph')) continue;
+          const cnv = kid(nvLine, 'cNvPr');
           curSpid = cnv?.getAttribute('id') ?? '';
           const alt = attrOf(cnv,'descr')?.trim() || attrOf(cnv,'title') || '';
           const spc = kid(node, 'spPr'); const xc = xfOf(kid(spc, 'xfrm')); if (!xc) continue;
@@ -666,7 +693,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           };
           const reverse = marker('headEnd') && !marker('tailEnd');
           const arrow = reverse || marker('tailEnd');
-          els.push({ id: newId(), type: arrow ? 'arrow' : 'line', alt, x: tf.ox + xc.x * tf.sx, y: tf.oy + xc.y * tf.sy, w: xc.w * tf.sx, h: xc.h * tf.sy, line: colorOf(lnc) ?? '#333333', lineW: lnc?.getAttribute('w') ? parseInt(lnc.getAttribute('w')!, 10) / EMU : 1, fh: (xc.fh !== reverse) || undefined, fv: (xc.fv !== reverse) || undefined });
+          els.push({ id: newId(), type: arrow ? 'arrow' : 'line', alt, x: tf.ox + xc.x * tf.sx, y: tf.oy + xc.y * tf.sy, w: xc.w * tf.sx, h: xc.h * tf.sy, line: colorOf(lnc) ?? '#333333', lineW: kid(lnc, 'noFill') ? 0 : lnc?.getAttribute('w') ? parseInt(lnc.getAttribute('w')!, 10) / EMU : 1, fh: (xc.fh !== reverse) || undefined, fv: (xc.fv !== reverse) || undefined });
           continue;
         }
         if (name !== 'sp' && name !== 'pic' && name !== 'graphicFrame') continue;
@@ -735,7 +762,10 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
               // Impress may omit firstRow but explicitly format every header cell.
               if (ri === 0) {
                 firstFill ??= fill;
-                if (!fill || fill !== firstFill || !r0?.b || r0.color?.toLowerCase() !== '#ffffff') styledHeader = false;
+                const ink=r0?.color?.toLowerCase();
+                // Impress can use black text on a light header fill and omit
+                // the firstRow flag. Preserve those headers as well as legacy white ones.
+                if (!fill || fill !== firstFill || !r0?.b || (ink !== '#ffffff' && ink !== tableHeaderText(fill))) styledHeader = false;
               } else if (fill && fill !== firstFill) contrastingBody = true;
               for (const side of ['lnL','lnT','lnR','lnB']) {
                 const ln = kid(tcPr,side);

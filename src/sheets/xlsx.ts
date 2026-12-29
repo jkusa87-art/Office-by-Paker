@@ -3,7 +3,7 @@ import { readAreas, writeAreas } from './printAreas';
 import { writeSheetCharts, readSheetCharts } from './xlsx-chart';
 import { renameRefs } from './xlsx-foreign';
 import JSZip from 'jszip';
-import { Cell, Merge, Sheet, Style, Workbook, addr, colIndex, colName, key, newSheet, parseAddr } from './model';
+import { Cell, Merge, Sheet, Style, Workbook, addr, colIndex, colName, key, newSheet, parseAddr, validTabColor, MAX_ROWS, MAX_COLS } from './model';
 import type { Sparkline } from './rules';
 import { ARRAY_FN, Err, Evaluator, isErr, shiftFormula, xlLet } from './formula';
 import { esc } from '../io/util';
@@ -24,12 +24,40 @@ const richText = (node:Element) => {
 };
 import { readRules, writeRules } from './rules';
 
+// Frozen pane splits represent integer row/column counts even though the
+// OOXML attribute type is double. Ignore malformed or out-of-grid axes.
+function frozenCount(raw: string | number | null | undefined, limit:number):number {
+  const value=String(raw??'').trim();
+  if(!/^[+]?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?$/.test(value))return 0;
+  const n=Number(value);
+  return Number.isSafeInteger(n)&&n>=0&&n<limit?n:0;
+}
+// Optional imported dimensions must be finite renderer-safe pixel sizes.
+function dimensionPx(raw:string|null, scale:number, padding=0):number|undefined {
+  const text=raw?.trim()??'';
+  if(!/^[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text))return;
+  const n=Number(text);
+  const px=Math.round(n*scale+padding);
+  return n>0&&Number.isFinite(px)&&px>0&&px<=1000000 ? px : undefined;
+}
+
+// Do not let Date.parse roll invalid dates (e.g. February 30) into another day.
+function isoCellDate(text:string):Date|undefined {
+  const m=/^((?:\d{4}|[+-]\d{6})-\d\d-\d\d)(T\d\d:\d\d(?::\d\d(?:\.\d+)?)?)?(Z|[+-]\d\d:\d\d)?$/i.exec(text);
+  if(!m)return;
+  const [,day,time,zone]=m;
+  const calendar=new Date(day+'T00:00:00Z');
+  if(!Number.isFinite(calendar.getTime())||!calendar.toISOString().startsWith(day+'T'))return;
+  // A local time without an explicit zone is a spreadsheet wall-clock time.
+  const date=new Date(day+(time??'T00:00:00')+(zone??'Z'));
+  return Number.isFinite(date.getTime()) ? date : undefined;
+}
 const S_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 
 const BUILTIN_FMT: Record<number, string> = {
-  1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00', 9: '0%', 10: '0.00%',
-  14: 'dd.mm.yyyy', 15: 'dd.mm.yyyy', 16: 'dd.mm.yyyy', 17: 'dd.mm.yyyy', 20: 'hh:mm', 21: 'hh:mm:ss', 22: 'dd.mm.yyyy hh:mm',
+  1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00', 9: '0%', 10: '0.00%', 11: '0.00E+00',
+  14: 'dd.mm.yyyy', 15: 'dd.mm.yyyy', 16: 'dd.mm.yyyy', 17: 'dd.mm.yyyy', 18: 'h:mm AM/PM', 19: 'h:mm:ss AM/PM', 20: 'hh:mm', 21: 'hh:mm:ss', 22: 'dd.mm.yyyy hh:mm',
   45: 'mm:ss', 46: '[h]:mm:ss',
 };
 
@@ -59,13 +87,13 @@ function tinted(hex: string, tint: number) {
   return channels.map(c => Math.round(255 * (target + (c - light) * scale)).toString(16).padStart(2, '0')).join('');
 }
 
-function colorReader(styles: Document, theme: Document | null) {
+function colorReader(styles: Document | null, theme: Document | null) {
   const scheme = theme?.getElementsByTagNameNS('*', 'clrScheme')[0];
   const colors = ['lt1','dk1','lt2','dk2','accent1','accent2','accent3','accent4','accent5','accent6','hlink','folHlink'].map(name => {
     const node = kid(scheme, name)?.firstElementChild;
     return node?.getAttribute(node.localName === 'sysClr' ? 'lastClr' : 'val');
   });
-  const indexed = kid(kid(styles.documentElement, 'colors'), 'indexedColors');
+  const indexed = kid(kid(styles?.documentElement, 'colors'), 'indexedColors');
   const custom = indexed ? kids(indexed, 'rgbColor').map(c => c.getAttribute('rgb')) : [];
   return (e: Element | null): string | undefined => {
     if (!e) return undefined;
@@ -125,11 +153,11 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   // style
   const xfs: Style[] = [];
   const stXml = await read('xl/styles.xml');
-  if (stXml) {
-    const sd = parse(stXml);
-    const themePath = [...rels.values()].find(path => /(?:^|\/)theme\/[^/]+\.xml$/i.test(path)) ?? 'theme/theme1.xml';
-    const theme = await read(themePath.startsWith('/') ? themePath.slice(1) : 'xl/' + themePath.replace(/^\.\//, ''));
-    const rgb = colorReader(sd, theme ? parse(theme) : null);
+  const sd = stXml ? parse(stXml) : null;
+  const themePath = [...rels.values()].find(path => /(?:^|\/)theme\/[^/]+\.xml$/i.test(path)) ?? 'theme/theme1.xml';
+  const theme = await read(themePath.startsWith('/') ? themePath.slice(1) : 'xl/' + themePath.replace(/^\.\//, ''));
+  const rgb = colorReader(sd, theme ? parse(theme) : null);
+  if (sd) {
     const numFmts = new Map<number, string>();
     const numberFormats = kids(sd.documentElement,'numFmts').find(e=>e.namespaceURI===S_NS);
     for (const n of numberFormats ? kids(numberFormats,'numFmt').filter(e=>e.namespaceURI===S_NS) : []) numFmts.set(parseInt(n.getAttribute('numFmtId') ?? '0', 10), n.getAttribute('formatCode') ?? '');
@@ -196,7 +224,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
   // wykresy nowego typu (cx) odwołują się do ukrytych nazw _xlchart.* ze skoroszytu
   const chartNames = names.map((d) => ({ name: d.getAttribute('name') ?? '', ref: d.textContent ?? '' })).filter((d) => d.name.startsWith('_xlchart.'));
   if (chartNames.length) wb.chartNames = chartNames;
-  const userNames = names.filter((d) => !['1','true'].includes(d.getAttribute('hidden') ?? '') && !d.hasAttribute('localSheetId')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: (d.textContent ?? '').trim() })).filter((d) => d.name && !d.name.startsWith('_') && (d.ref==='#REF!' || /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_ .]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(d.ref)));
+  const userNames = names.filter((d) => !['1','true'].includes(d.getAttribute('hidden') ?? '') && !d.hasAttribute('localSheetId')).map((d) => ({ name: d.getAttribute('name') ?? '', ref: (d.textContent ?? '').trim() })).filter((d) => d.name && !/^_xlnm\./i.test(d.name) && !/^_xlchart\./i.test(d.name) && (d.ref==='#REF!' || /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_ .]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(d.ref)));
   const areas = new Map<number,string>();
   for (const d of names) {
     if (d.getAttribute('name')?.toLowerCase() !== '_xlnm.print_area' || !d.hasAttribute('localSheetId')) continue;
@@ -230,19 +258,24 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     // accept a wrong root or an ambiguous/missing data section in a worksheet.
     if (sheetRoot.namespaceURI !== S_NS || !['worksheet','chartsheet'].includes(sheetRoot.localName))
       throw new Error('Uszkodzony plik XLSX (niepoprawny arkusz).');
+    const sheetPr = kids(sheetRoot,'sheetPr').find(e=>e.namespaceURI===S_NS);
+    const color = rgb(sheetPr && kids(sheetPr,'tabColor').find(e=>e.namespaceURI===S_NS) || null);
+    if(validTabColor(color)) sh.tabColor=color.toUpperCase();
     const dataSections = kids(sheetRoot, 'sheetData').filter(e => e.namespaceURI === S_NS);
     if (sheetRoot.localName === 'worksheet' && dataSections.length !== 1)
       throw new Error('Uszkodzony plik XLSX (niepoprawne dane arkusza).');
     const columnStyles = new Map<number,string>();
     const colGroups = kids(sheetRoot,'cols').filter(e=>e.namespaceURI===S_NS);
     for (const col of colGroups.flatMap(g=>kids(g,'col').filter(e=>e.namespaceURI===S_NS))) {
-      const w = parseFloat(col.getAttribute('width') ?? '');
-      const min = Math.max(1,Number(col.getAttribute('min') ?? 1)), max = Math.min(Number(col.getAttribute('max') ?? 1), 16384);
+      const w = dimensionPx(col.getAttribute('width'),7,5);
+      const min=Number(col.getAttribute('min')), rawMax=Number(col.getAttribute('max'));
+      if(!Number.isSafeInteger(min)||!Number.isSafeInteger(rawMax)||min<1||rawMax<min||min>16384)continue;
+      const max=Math.min(rawMax,16384);
       const style = col.getAttribute('style');
       if (style) for (let c=min;c<=max;c++) columnStyles.set(c-1,style);
       if (col.getAttribute('hidden') === '1' || col.getAttribute('hidden') === 'true') for (let c = min; c <= max; c++) (sh.hiddenCols ??= {})[c - 1] = true;
-      if (!w) continue;
-      for (let c = min; c <= max; c++) sh.colW[c - 1] = Math.round(w * 7 + 5);
+      if (w === undefined) continue;
+      for (let c = min; c <= max; c++) sh.colW[c - 1] = w;
     }
     let nextRow = 0;
     const sheetCells: Element[] = [];
@@ -262,12 +295,13 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
         if (seenCells.has(cellKey)) throw new Error('Uszkodzony plik XLSX (powielona komórka).');
         seenCells.add(cellKey);
         nextCol = loc.c+1;
-        const style = row.getAttribute('s') ?? columnStyles.get(loc.c);
+        const rowStyle = ['0','false'].includes(row.getAttribute('customFormat')??'') ? null : row.getAttribute('s');
+        const style = rowStyle ?? columnStyles.get(loc.c);
         if (!cell.hasAttribute('s') && style) cell.setAttribute('s',style);
         sheetCells.push(cell);
       }
-      const ht = parseFloat(row.getAttribute('ht') ?? '');
-      if (ht > 0 && !['0', 'false'].includes(row.getAttribute('customHeight') ?? '')) (sh.rowH ??= {})[rr] = Math.round((ht * 96) / 72);
+      const ht = dimensionPx(row.getAttribute('ht'),96/72);
+      if (ht !== undefined && !['0', 'false'].includes(row.getAttribute('customHeight') ?? '')) (sh.rowH ??= {})[rr] = ht;
       if (row.getAttribute('hidden') === '1' || row.getAttribute('hidden') === 'true') (sh.hidden ??= {})[rr] = true;
     }
     try { readSparks(doc, sh); } catch { /* opcjonalne */ }
@@ -277,9 +311,10 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     if (sp && ['1', 'true'].includes(sp.getAttribute('sheet') ?? '')) sh.protect = true;
     const views = kids(sheetRoot,'sheetViews').find(e=>e.namespaceURI===S_NS);
     const primaryView = views && kids(views,'sheetView').find(e=>e.namespaceURI===S_NS);
+    if(primaryView && ['0','false'].includes(primaryView.getAttribute('showGridLines')??'')) sh.showGridLines=false;
     const pane = primaryView && kids(primaryView,'pane').find(e=>e.namespaceURI===S_NS);
     if (pane && pane.getAttribute('state')?.startsWith('frozen')) {
-      const fr = parseInt(pane.getAttribute('ySplit') ?? '0', 10) || 0, fc = parseInt(pane.getAttribute('xSplit') ?? '0', 10) || 0;
+      const fr=frozenCount(pane.getAttribute('ySplit'),MAX_ROWS), fc=frozenCount(pane.getAttribute('xSplit'),MAX_COLS);
       if (fr || fc) sh.freeze = { rows: fr, cols: fc };
     }
     try { readRules(doc, stXml ? parse(stXml) : null, sh); } catch { /* reguły opcjonalne */ }
@@ -344,11 +379,11 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       else if (t === 'str') val = decodeString(vEl?.textContent ?? '');
       else if (t === 'e') val = undefined;
       else if (t === 'd' && vEl?.textContent) {
-        const iso = vEl.textContent;
-        const date = new Date(iso.includes('T') && !/(?:Z|[+-]\d\d:\d\d)$/i.test(iso) ? iso+'Z' : iso);
-        if (Number.isFinite(date.getTime())) {
+        const iso = vEl.textContent.trim();
+        const date = isoCellDate(iso);
+        if (date) {
           val = dateToSerial(date);
-          cell.s = {...st,fmt:st?.fmt ?? (iso.includes('T') ? 'dd.mm.yyyy hh:mm:ss' : 'dd.mm.yyyy')};
+          cell.s = {...st,fmt:st?.fmt ?? (/T/i.test(iso) ? 'dd.mm.yyyy hh:mm:ss' : 'dd.mm.yyyy')};
         } else val = iso;
       } else if (vEl?.textContent?.trim()) {
         const number = Number(vEl.textContent);
@@ -537,8 +572,10 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
     const colIdx = [...new Set([...Object.keys(sh.colW), ...Object.keys(sh.hiddenCols ?? {})].map(Number))].sort((a, b) => a - b);
     const cols = colIdx.map((c) => `<col min="${c + 1}" max="${c + 1}" width="${(((sh.colW[c] ?? 96) - 5) / 7).toFixed(2)}" customWidth="1"${sh.hiddenCols?.[c] ? ' hidden="1"' : ''}/>`).join('');
     const merges = sh.merges.map((m: Merge) => `<mergeCell ref="${addr(m.r1, m.c1)}:${addr(m.r2, m.c2)}"/>`).join('');
+    const freeze={rows:frozenCount(sh.freeze?.rows,MAX_ROWS),cols:frozenCount(sh.freeze?.cols,MAX_COLS)};
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="${S_NS}" xmlns:r="${R_NS}">` +
-      `<sheetViews><sheetView workbookViewId="0"${si === selectedSheet ? ' tabSelected="1"' : ''}>${sh.freeze && (sh.freeze.rows || sh.freeze.cols) ? `<pane${sh.freeze.cols ? ` xSplit="${sh.freeze.cols}"` : ''}${sh.freeze.rows ? ` ySplit="${sh.freeze.rows}"` : ''} topLeftCell="${addr(sh.freeze.rows, sh.freeze.cols)}" activePane="${sh.freeze.rows && sh.freeze.cols ? 'bottomRight' : sh.freeze.rows ? 'bottomLeft' : 'topRight'}" state="frozen"/>` : ''}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>` +
+      (validTabColor(sh.tabColor) ? '<sheetPr><tabColor rgb="FF' + sh.tabColor.slice(1).toUpperCase() + '"/></sheetPr>' : '') +
+      `<sheetViews><sheetView workbookViewId="0"${sh.showGridLines===false?' showGridLines="0"':''}${si === selectedSheet ? ' tabSelected="1"' : ''}>${freeze.rows || freeze.cols ? `<pane${freeze.cols ? ` xSplit="${freeze.cols}"` : ''}${freeze.rows ? ` ySplit="${freeze.rows}"` : ''} topLeftCell="${addr(freeze.rows, freeze.cols)}" activePane="${freeze.rows && freeze.cols ? 'bottomRight' : freeze.rows ? 'bottomLeft' : 'topRight'}" state="frozen"/>` : ''}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>` +
       (cols ? `<cols>${cols}</cols>` : '') + `<sheetData>${rows.join('')}</sheetData>` + (sh.protect ? '<sheetProtection sheet="1" objects="1" scenarios="1"/>' : '') +
       (merges ? `<mergeCells count="${sh.merges.length}">${merges}</mergeCells>` : '') + rules.sheetXml[si] + (hasDrawing[si] ? '<drawing r:id="rId1"/>' : '') + sparkXml(sh) + `</worksheet>`;
   });

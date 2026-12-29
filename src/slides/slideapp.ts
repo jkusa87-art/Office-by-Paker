@@ -10,7 +10,7 @@ import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
-import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements } from './model';
+import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer } from './model';
 import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -41,6 +41,15 @@ const FONTS = ['Arial', 'Calibri', 'Georgia', 'Times New Roman', 'Verdana', 'Cou
 const SIZES = [12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 60, 72];
 const DEF_FONT = 'Arial';
 
+// CSS serializes a custom family as a quoted value. Keep imported families,
+// including names with commas and escaped quotes, instead of restricting
+// edited runs to the six suggested toolbar fonts.
+const cssFamily = (name:string) => JSON.stringify(name.replace(/[\u0000-\u001f\u007f]/g,' '));
+function firstFontFamily(value:string): string {
+  const match = /^\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^,]+))/.exec(value);
+  return (match?.[1] ?? match?.[2] ?? match?.[3] ?? '').replace(/\\(["'\\])/g,'$1').trim();
+}
+
 const clone = <T>(o: T): T => JSON.parse(JSON.stringify(o));
 const toHex = (c: string) => {
   const m = c.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
@@ -60,6 +69,13 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
     const d = document.createElement('div');
     d.className = 'sel-el ' + el.type + (under.includes(el) ? ' mst' : '');
     d.dataset.id = el.id;
+    if (el.alt?.trim() && el.type!=='image' && el.type!=='chart' && el.type!=='table') {
+      // Text boxes and labelled shapes retain their readable text; purely
+      // graphic shapes expose their description as an image's accessible name.
+      const hasText=(el.paras??[]).some(p=>p.runs.some(run=>run.t.trim()));
+      d.setAttribute('role',hasText || el.id===skip ? 'group' : 'img');
+      d.setAttribute('aria-label',el.alt.trim());
+    }
     Object.assign(d.style, { left: el.x + 'px', top: el.y + 'px', width: el.w + 'px', height: el.h + 'px' });
     if (isLine(el.type) || el.type === 'triangle' || el.type === 'diamond' || el.type === 'rightArrow') {
       const W = el.w, H = el.h, ns = 'http://www.w3.org/2000/svg';
@@ -146,7 +162,45 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
         td.style.fontWeight = 'bold';
         td.setAttribute('role','columnheader');
       }
-      if (editable) { td.setAttribute('contenteditable','true'); td.tabIndex = 0; }
+      if (editable) {
+        td.setAttribute('contenteditable','true'); td.tabIndex = 0;
+        // A cell stores text, not rich HTML. Keep pasted markup out of the
+        // table so that nested rows, links and images cannot change its structure.
+        const insertPlain=(plain:string,range:Range,selection:Selection)=>{
+          if(!plain||!td.contains(range.startContainer)||!td.contains(range.endContainer))return;
+          try { if(td.ownerDocument.execCommand?.('insertText',false,plain))return; } catch { /* use plain-text fallback */ }
+          range.deleteContents();
+          const text=td.ownerDocument.createTextNode(plain);
+          range.insertNode(text);range.setStartAfter(text);range.collapse(true);
+          selection.removeAllRanges();selection.addRange(range);
+          td.dispatchEvent(new Event('input',{bubbles:true}));
+        };
+        // A drop is also an external editing input. Never insert arbitrary HTML
+        // or delete the source selection when copying text into a table cell.
+        td.addEventListener('dragover',e=>{
+          e.preventDefault();e.stopPropagation();
+          if(e.dataTransfer)e.dataTransfer.dropEffect=e.dataTransfer.types.includes('text/plain')?'copy':'none';
+        });
+        td.addEventListener('drop',e=>{
+          e.preventDefault();e.stopPropagation();
+          const plain=e.dataTransfer?.getData('text/plain').replace(/\r\n?/g,'\n');
+          if(!plain)return;
+          const doc=td.ownerDocument,selection=doc.getSelection();
+          const point=doc.caretRangeFromPoint?.(e.clientX,e.clientY);
+          if(!selection||!point||!td.contains(point.startContainer)||!td.contains(point.endContainer))return;
+          point.collapse(true);td.focus();selection.removeAllRanges();selection.addRange(point);
+          insertPlain(plain,point,selection);
+        });
+        td.addEventListener('paste', e=>{
+          if(!e.clipboardData)return;
+          e.preventDefault();
+          const plain=e.clipboardData.getData('text/plain').replace(/\r\n?/g,'\n');
+          const selection=td.ownerDocument.getSelection();
+          if(!plain||!selection||selection.rangeCount!==1)return;
+          const range=selection.getRangeAt(0);
+          insertPlain(plain,range,selection);
+        });
+      }
       tr.appendChild(td);
     }
     t.appendChild(tr);
@@ -207,7 +261,7 @@ export function parasToHtml(paras: Para[]): string {
     const inner = p.runs.map((r) => {
       const st = [
         r.b ? 'font-weight:700' : '', r.i ? 'font-style:italic' : '', r.u ? 'text-decoration:underline' : '',
-        r.color ? `color:${r.color}` : '', `font-size:${r.size ?? 18}px`, r.font ? `font-family:'${r.font}'` : '',
+        r.color ? `color:${r.color}` : '', `font-size:${r.size ?? 18}px`, r.font ? `font-family:${cssFamily(r.font)}` : '',
       ].filter(Boolean).join(';');
       return `<span style="${esc(st)}">${esc(r.t) || '&#8203;'}</span>`;
     }).join('');
@@ -227,11 +281,11 @@ export function htmlToParas(root: HTMLElement): Para[] {
   }
   for (const b of blocks) {
     const runs: Run[] = [];
-    const walk = (n: Node) => {
-      if (n.nodeType === 3) {
-        const t = (n.textContent ?? '').replace(/​/g, '');
+    // Browsers use <br> both for a manual line break and as the sole
+    // placeholder in an empty contenteditable paragraph. Keep real breaks.
+    const emptyBreak = !(b.textContent ?? '').replace(/\u200b/g, '') && b.querySelectorAll('br').length === 1;
+    const append = (t: string, el: Element) => {
         if (!t) return;
-        const el = n.parentElement!;
         const cs = getComputedStyle(el);
         const r: Run = { t };
         if (parseInt(cs.fontWeight, 10) >= 600 || cs.fontWeight === 'bold') r.b = true;
@@ -240,12 +294,15 @@ export function htmlToParas(root: HTMLElement): Para[] {
         if (cs.color) r.color = toHex(cs.color);
         const fs = parseFloat(cs.fontSize);
         if (fs) r.size = Math.round(fs * 10) / 10;
-        const ff = (cs.fontFamily || '').split(',')[0].replace(/["']/g, '').trim();
-        if (ff && ff !== DEF_FONT && FONTS.includes(ff)) r.font = ff;
+        const ff = firstFontFamily(cs.fontFamily || '');
+        if (ff && ff.toLowerCase() !== DEF_FONT.toLowerCase()) r.font = ff;
         const last = runs[runs.length - 1];
         if (last && JSON.stringify({ ...last, t: '' }) === JSON.stringify({ ...r, t: '' })) last.t += t; else runs.push(r);
-      } else if (n.nodeName === 'BR') {
-        /* pusta linia – ignorujemy, akapit i tak jest osobno */
+    };
+    const walk = (n: Node) => {
+      if (n.nodeType === 3) append((n.textContent ?? '').replace(/\u200b/g, ''), n.parentElement!);
+      else if (n.nodeName === 'BR') {
+        if (!emptyBreak) append('\n', n.parentElement!);
       } else n.childNodes.forEach(walk);
     };
     b.childNodes.forEach(walk);
@@ -597,13 +654,13 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const r = e?.paras?.[0]?.runs[0];
     const size = $<HTMLSelectElement>('size');
     size.querySelector('[data-imported-size]')?.remove();
-    if (e?.type==='table') {
-      const fs=String(e.fs ?? 18);
-      if (!Array.from(size.options).some(option=>option.value===fs)) {
+    const currentSize = e?.type==='table' ? String(e.fs ?? 18) : r ? String(r.size ?? 18) : '';
+    if (currentSize) {
+      if (!Array.from(size.options).some(option=>option.value===currentSize)) {
         const option=document.createElement('option');
-        option.value=fs;option.textContent=fs;option.dataset.importedSize='1';size.append(option);
+        option.value=currentSize;option.textContent=currentSize;option.dataset.importedSize='1';size.append(option);
       }
-      size.value=fs;
+      size.value=currentSize;
     }
     const on = (id: string, v: boolean) => $(id).classList.toggle('active', v);
     const runs=selEls().flatMap(item=>(item.paras??[]).flatMap(p=>p.runs));
@@ -614,9 +671,20 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     }
     on('al-left', !e?.paras?.[0]?.align || e.paras[0].align === 'left'); on('al-center', e?.paras?.[0]?.align === 'center'); on('al-right', e?.paras?.[0]?.align === 'right');
     on('bullet', !!e?.paras?.[0]?.bullet);
-    if (r && e?.type!=='table') { $<HTMLSelectElement>('size').value = String(r.size ?? 18); $<HTMLSelectElement>('font').value = r.font ?? DEF_FONT; if (r.color) $<HTMLInputElement>('color').value = r.color; }
+    const font = $<HTMLSelectElement>('font');
+    font.querySelector('[data-imported-font]')?.remove();
+    if (r && e?.type!=='table') {
+      const family = r.font ?? DEF_FONT;
+      if (!Array.from(font.options).some(option=>option.value===family)) {
+        const option=document.createElement('option');
+        option.value=family;option.textContent=family;option.dataset.importedFont='1';font.append(option);
+      }
+      font.value=family;
+      if (r.color) $<HTMLInputElement>('color').value = r.color;
+    }
     $<HTMLInputElement>('bg').value = slideBg(deck, slide());
     if (e?.fill) $<HTMLInputElement>('fill').value = e.fill;
+    if (e?.line) $<HTMLInputElement>('line').value = e.line;
   }
 
   // ---------- edycja tekstu ----------
@@ -680,7 +748,17 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (!Number.isFinite(v) || v<=0) return;
     const table=selEl();
     if (editing && table?.type==='table') { act(()=>{table.fs=v;});return; }
-    if (editing) { const d = stage.querySelector<HTMLElement>('.editing')!; d.querySelectorAll<HTMLElement>('span').forEach((s) => { s.style.fontSize = v + 'px'; }); return; }
+    if (editing) {
+      const d = stage.querySelector<HTMLElement>('.txt.editing');
+      if (d) {
+        // Contenteditable can contain plain text or formatting elements (not
+        // just spans), particularly after paste or typing in a new paragraph.
+        d.style.fontSize = v + 'px';
+        d.querySelectorAll<HTMLElement>('*').forEach(el => { el.style.fontSize = v + 'px'; });
+        drafts.schedule();
+      }
+      return;
+    }
     const selected=selEls();
     if(selected.length)act(()=>{for(const e of selected){if(e.type==='table')e.fs=v;else for(const p of e.paras??[])for(const r of p.runs)r.size=v;}});
   });
@@ -709,7 +787,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     styleAll(() => undefined, (p) => { p.bullet = on ? undefined : true; });
   });
   $<HTMLInputElement>('fill').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected)e.fill=value;}); });
-  $<HTMLInputElement>('line').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected){e.line=value;e.lineW=e.lineW??2;}}); });
+  $<HTMLInputElement>('line').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected){e.line=value;if (!(e.lineW!==undefined&&e.lineW>0))e.lineW=isLine(e.type)?3:2;}}); });
   $<HTMLInputElement>('bg').addEventListener('input', (ev) => act(() => {
     const v = (ev.target as HTMLInputElement).value, old = slide().bg;
     // slajdy z tłem identycznym jak dotychczasowe tło wzorca idą za wzorcem
@@ -935,7 +1013,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(units.length<3){toast(root,'Zaznacz co najmniej 3 obiekty (Shift+klik)');return;}
     act(()=>distributeSlideElements(units,axis));
   };
-  const groupEls = () => { const l = selEls(); if (l.length < 2) { toast(root, 'Zaznacz co najmniej 2 obiekty (Shift+klik)'); return; } const g = 'g' + newId(); act(() => { l.forEach((e) => { e.grp = g; }); }); multi = new Set(l.map((e) => e.id)); drawHandles(); };
+  const groupEls = () => { const l = selEls(); if (l.length < 2) { toast(root, 'Zaznacz co najmniej 2 obiekty (Shift+klik)'); return; } act(() => { groupSlideElements(slide(), l); }); multi = new Set(l.map((e) => e.id)); drawHandles(); };
   const ungroupEls = () => { const l = selEls(); if (!l.some((e) => e.grp)) return; act(() => { l.forEach((e) => { delete e.grp; }); }); };
   for (const [id, m] of [['al-l', 'l'], ['al-c', 'c'], ['al-r', 'r'], ['al-t', 't'], ['al-m', 'm'], ['al-b', 'b']] as const) tool(id, () => alignEls(m));
   tool('dist-h', () => distribute('h')); tool('dist-v', () => distribute('v')); tool('grp', groupEls); tool('ungrp', ungroupEls);
@@ -987,9 +1065,17 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         if (mode.includes('w')) { w = o.w - dx; x = o.x + dx; }
         if (mode.includes('n')) { h = o.h - dy; y = o.y + dy; }
         if (m.shiftKey && e.type === 'image') { const r = o.w / o.h; if (mode.length === 2 || mode === 'e' || mode === 'w') { h = w / r; } }
-        if (w < 20) { if (mode.includes('w')) x -= 20 - w; w = 20; }
-        if (h < 20) { if (mode.includes('n')) y -= 20 - h; h = 20; }
-        Object.assign(e, { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) });
+        // Connectors can be exactly horizontal or vertical, unlike area
+        // shapes. Do not silently tilt them when resizing the nonzero axis.
+        const minimum=isLine(e.type)?0:20;
+        if (w < minimum) { if (mode.includes('w')) x -= minimum - w; w = minimum; }
+        if (h < minimum) { if (mode.includes('n')) y -= minimum - h; h = minimum; }
+        w=Math.round(w);h=Math.round(h);
+        if (isLine(e.type) && !w && !h) {
+          if (mode.includes('e')||mode.includes('w')) {w=1;if(mode.includes('w'))x--;}
+          else {h=1;if(mode.includes('n'))y--;}
+        }
+        Object.assign(e, { x: Math.round(x), y: Math.round(y), w, h });
       }
       const d = Array.from(stage.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node => node.dataset.id === e.id);
       if (d) Object.assign(d.style, { left: e.x + 'px', top: e.y + 'px', width: e.w + 'px', height: e.h + 'px' });
@@ -997,7 +1083,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     };
     const up = () => {
       window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up);
-      if (moved) { commit(before); renderThumbs(); }
+      if (moved) { commit(before); if(mode!=='move')renderStage(); renderThumbs(); }
       else if (wasSel && !hnd && isPhone() && !editing) startEdit(e.id); // drugie dotknięcie = pisanie
     };
     window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
@@ -1214,12 +1300,18 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (show || disposed || !root.isConnected || !deck.slides.length) return;
     finishEdit(); setMaster(false);
     let i = Number.isInteger(from) ? Math.max(0,Math.min(deck.slides.length-1,from)) : cur;
-    show = document.createElement('div'); show.className = 'show' + (presenter ? ' presenter' : '');
+    const returnFocus=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    const overlay = document.createElement('div'); overlay.className = 'show' + (presenter ? ' presenter' : '');
+    show = overlay;
+    overlay.setAttribute('role','dialog');
+    overlay.setAttribute('aria-modal','true');
+    overlay.setAttribute('aria-label',presenter?'Widok prowadzącego':'Pokaz slajdów');
+    overlay.tabIndex=-1;
     const box = document.createElement('div'); box.className = 'stage showstage';
     let nextBox: HTMLElement | null = null, notesBox: HTMLElement | null = null, countEl: HTMLElement | null = null, timerEl: HTMLElement | null = null, mainEl: HTMLElement | null = null, nextWrap: HTMLElement | null = null;
     let timer = 0;
     if (presenter) {
-      show.innerHTML = '<div class="pv-main"></div><aside class="pv-side"><div class="pv-label">Następny slajd</div><div class="pv-next"><div class="stage pv-nstage"></div></div><div class="pv-info"><span class="pv-count"></span><span class="pv-timer">00:00</span></div><div class="pv-label">Notatki</div><div class="pv-notes"></div><div class="pv-help">← → zmiana slajdu · Esc koniec</div></aside>';
+      show.innerHTML = '<div class="pv-main"></div><aside class="pv-side"><div class="pv-label">Następny slajd</div><div class="pv-next"><div class="stage pv-nstage"></div></div><div class="pv-info"><span class="pv-count"></span><span class="pv-timer">00:00</span></div><div class="row"><button type="button" class="btn" data-show="prev">Wstecz</button><button type="button" class="btn" data-show="next">Dalej</button><button type="button" class="btn" data-show="close">Zakończ pokaz</button></div><div class="pv-label">Notatki</div><div class="pv-notes"></div><div class="pv-help">← → zmiana slajdu · Esc koniec</div></aside>';
       mainEl = show.querySelector('.pv-main'); mainEl!.append(box);
       nextBox = show.querySelector('.pv-nstage'); nextWrap = show.querySelector('.pv-next'); notesBox = show.querySelector('.pv-notes'); countEl = show.querySelector('.pv-count'); timerEl = show.querySelector('.pv-timer');
       const t0 = Date.now();
@@ -1257,7 +1349,24 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       first = false;
       applyAnim(false);
     };
-    const close = () => { window.removeEventListener('paker:leave', close); clearInterval(timer); document.removeEventListener('keydown', key, true); window.removeEventListener('resize', resizeH); show?.remove(); show = null; if (document.fullscreenElement) document.exitFullscreen().catch(() => 0); cur = i; render(); };
+    let enteredFullscreen=false;
+    const fullscreenChanged = () => {
+      if (document.fullscreenElement===overlay) enteredFullscreen=true;
+      else if (enteredFullscreen) close();
+    };
+    const close = () => {
+      if (show!==overlay) return;
+      window.removeEventListener('paker:leave', close); clearInterval(timer);
+      document.removeEventListener('keydown', key, true); window.removeEventListener('resize', resizeH);
+      document.removeEventListener('fullscreenchange', fullscreenChanged);
+      show = null;
+      if (document.fullscreenElement===overlay) document.exitFullscreen?.().catch(() => 0);
+      overlay.remove();
+      if (disposed || !root.isConnected) return;
+      if (cur!==i) {sel=null;multi.clear();}
+      cur = i; render();
+      if (returnFocus?.isConnected) returnFocus.focus();
+    };
     const next = () => {
       if (step < animEls().length) { step++; paintSlide(box, deck, deck.slides[i]); applyAnim(true); return; }
       if (i < deck.slides.length - 1) { i++; draw(); } else close();
@@ -1274,9 +1383,20 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       box.style.visibility = color ? 'hidden' : '';
     };
     const key = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.key==='Tab') {
+        e.preventDefault(); e.stopPropagation();
+        const buttons=Array.from(overlay.querySelectorAll<HTMLButtonElement>('button[data-show]'));
+        if (!buttons.length) return;
+        const index=buttons.indexOf(document.activeElement as HTMLButtonElement);
+        const nextIndex=index<0?(e.shiftKey?buttons.length-1:0):(index+(e.shiftKey?-1:1)+buttons.length)%buttons.length;
+        buttons[nextIndex].focus();
+        return;
+      }
+      if (['Enter',' '].includes(e.key) && e.target instanceof Element && e.target.closest('button[data-show]')) return;
+      if (!/^[bw0-9]$/i.test(e.key) && !['Escape','Home','End','ArrowRight','ArrowDown','PageDown',' ','Enter','ArrowLeft','ArrowUp','PageUp','Backspace'].includes(e.key)) return;
       e.preventDefault(); e.stopPropagation();
       if (e.key === 'Escape') { close(); return; }
-      if (e.ctrlKey || e.altKey || e.metaKey) return;
       if (/^[bw]$/i.test(e.key)) {
         const color = e.key.toLowerCase() === 'b' ? 'black' : 'white';
         screen(blank === color ? '' : color); digits = ''; return;
@@ -1297,8 +1417,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace'].includes(e.key)) prev();
       else if (e.key === 'End') { i = deck.slides.length - 1; draw(); }
     };
+    overlay.querySelector('[data-show=prev]')?.addEventListener('click',()=>{if(blank)screen('');else prev();});
+    overlay.querySelector('[data-show=next]')?.addEventListener('click',()=>{if(blank)screen('');else next();});
+    overlay.querySelector('[data-show=close]')?.addEventListener('click',close);
     window.addEventListener('paker:leave', close, { once: true });
     document.addEventListener('keydown', key, true);
+    document.addEventListener('fullscreenchange', fullscreenChanged);
     const resizeH = () => draw(false, true);
     window.addEventListener('resize', resizeH);
     const surface = mainEl ?? show;
@@ -1319,8 +1443,13 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       const rect = surface.getBoundingClientRect();
       if (e.clientX < rect.left + rect.width / 4) prev(); else next();
     });
-    show.requestFullscreen?.().catch(() => 0);
+    if (!document.fullscreenElement) overlay.requestFullscreen?.().then(()=>{
+      if (document.fullscreenElement!==overlay) return;
+      if (show===overlay) enteredFullscreen=true;
+      else document.exitFullscreen?.().catch(()=>0);
+    }).catch(()=>0);
     draw();
+    overlay.focus();
   }
   $('presenter').addEventListener('click', () => play(cur, true));
   tool('play', () => play());
@@ -1412,12 +1541,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       drawHandles(); syncTools();
     }
     const e = hit ? selEl() : null;
-    const move = (d: -1 | 1) => act(() => {
-      const a = slide().els, ids = new Set(selIds());
-      for (let i = d > 0 ? a.length - 2 : 1; i >= 0 && i < a.length; i -= d) {
-        if (ids.has(a[i].id) && !ids.has(a[i+d].id)) [a[i],a[i+d]] = [a[i+d],a[i]];
-      }
-    });
+    const move = (d: -1 | 1) => act(() => { moveSlideLayer(slide(), selIds(), d); });
     if (!e) {
       return scopedSlideMenu(ev.clientX, ev.clientY, [
         ['Wklej', paste], '-',
@@ -1442,7 +1566,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       ['Animacja: brak', () => act(() => { for (const x of selEls()) delete x.anim; })], ['Animacja: pojawienie się', () => act(() => { for (const x of selEls()) x.anim = 'appear'; })],
       ['Animacja: zanik', () => act(() => { for (const x of selEls()) x.anim = 'fade'; })], ['Animacja: wycieranie', () => act(() => { for (const x of selEls()) x.anim = 'wipe'; })], '-',
     );
-    if (e.type === 'image' || e.type === 'chart' || e.type === 'table') items.push(['Tekst alternatywny…', async () => { const owner=slide(), old=e.alt; if (!owner.els.includes(e)) return; const r = await dialog(root, 'Tekst alternatywny', [{ label: 'Opis dla czytników ekranu', value: old ?? '' }]); if (r && !disposed && root.isConnected && slide()===owner && owner.els.includes(e) && e.alt===old) act(() => { e.alt = r[0].trim() || undefined; }); }]);
+    items.push(['Tekst alternatywny…', async () => { const owner=slide(), old=e.alt; if (!owner.els.includes(e)) return; const r = await dialog(root, 'Tekst alternatywny', [{ label: 'Opis dla czytników ekranu', value: old ?? '' }]); if (r && !disposed && root.isConnected && slide()===owner && owner.els.includes(e) && e.alt===old) act(() => { e.alt = r[0].trim() || undefined; }); }]);
     if (e.type === 'table') items.push(['Dodaj wiersz', () => $('tb-rowp').click()], ['Usuń wiersz', () => $('tb-rowm').click()], ['Dodaj kolumnę', () => $('tb-colp').click()], ['Usuń kolumnę', () => $('tb-colm').click()], ['Rozłóż równomiernie kolumny', () => $('tb-even-cols').click()], ['Rozłóż równomiernie wiersze', () => $('tb-even-rows').click()], [e.hdr ? 'Wyłącz nagłówek tabeli' : 'Włącz nagłówek tabeli', () => $('tb-header').click()], '-');
     items.push(['Usuń', delEl]);
     scopedSlideMenu(ev.clientX, ev.clientY, items,true);

@@ -3,7 +3,7 @@ import { Err, Val, isErr } from './formula';
 
 export interface Fmt {
   kind: 'general' | 'num' | 'date';
-  dec: number; minInt?: number; minDec?: number; thousands: boolean; pct: boolean; prefix: string; suffix: string; date: string;
+  dec: number; minInt?: number; minDec?: number; thousands: boolean; pct: boolean; pctCount?: number; prefix: string; suffix: string; displayPrefix?: string; displaySuffix?: string; date: string;
 }
 
 export function parseFmt(code: string | undefined): Fmt {
@@ -21,9 +21,14 @@ export function parseFmt(code: string | undefined): Fmt {
   const first = placeholders[0].index!;
   const lastNum = placeholders[placeholders.length - 1].index!;
   const strip = (s: string) => s.replace(/"([^"]*)"|\\(.)|\[[^\]]*\]|%/g, (_match, quoted: string | undefined, escaped: string | undefined) => quoted ?? escaped ?? '');
+  // A percent token has a position, unlike a quoted or escaped literal percent.
+  // Keep the unscaled prefix/suffix fields for format metadata consumers.
+  const display = (s: string) => s.replace(/"([^"]*)"|\\(.)|\[[^\]]*\]/g, (_match, quoted: string | undefined, escaped: string | undefined) => quoted ?? escaped ?? '');
+  const pctCount = (plain.match(/%/g) ?? []).length;
   return {
-    kind: 'num', dec: (m[3] ?? '').length, minInt: (m[2].match(/0/g) ?? []).length, minDec: (m[3] ?? '').lastIndexOf('0') + 1, thousands: m[2].includes(','), pct: plain.includes('%'),
-    prefix: strip(code.slice(0, first)), suffix: strip(code.slice(lastNum + 1)), date: '',
+    kind: 'num', dec: (m[3] ?? '').length, minInt: (m[2].match(/0/g) ?? []).length, minDec: (m[3] ?? '').lastIndexOf('0') + 1, thousands: m[2].includes(','), pct: pctCount > 0, ...(pctCount > 1 ? {pctCount} : {}),
+    prefix: strip(code.slice(0, first)), suffix: strip(code.slice(lastNum + 1)),
+    ...(pctCount > 0 ? {displayPrefix: display(code.slice(0, first)), displaySuffix: display(code.slice(lastNum + 1))} : {}), date: '',
   };
 }
 
@@ -46,14 +51,14 @@ function fmtDate(v: number, code: string): string {
     const units = 86400 * 10 ** fraction[1].length;
     v = Math.round(v * units) / units;
   }
-  const clock12 = /am\/pm/i.test(tokens);
+  const clock12 = /am\/pm|a\/p/i.test(tokens);
   const d = serialToDate(v);
   if (!Number.isFinite(d.getTime())) return '#LICZBA!';
   const Y = d.getUTCFullYear(), M = d.getUTCMonth() + 1, D = d.getUTCDate(), h = d.getUTCHours(), mi = d.getUTCMinutes(), s = d.getUTCSeconds();
   const hasDay = /(?:^|[^d])d{1,2}(?!d)/i.test(tokens);
   // Excel m/mm means minutes after h/hh (including elapsed hours), or before s/ss.
   // Literal punctuation or quoted words do not by themselves change month tokens.
-  const dateToken = /"([^"]*)"|\\(.)|\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh|h|ss?(?:[.,]0{1,3})?/gi;
+  const dateToken = /"([^"]*)"|\\(.)|\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|a\/p|hh|h|ss?(?:[.,]0{1,3})?/gi;
   const parts = [...code.matchAll(dateToken)].filter(m => !m[0].startsWith('"') && !m[0].startsWith('\\'));
   const minuteOffsets = new Set<number>();
   parts.forEach((m,i)=>{
@@ -85,6 +90,7 @@ function fmtDate(v: number, code: string): string {
       case 'dd': return pad(D);
       case 'd': return String(D);
       case 'am/pm': return h < 12 ? 'AM' : 'PM';
+      case 'a/p': return h < 12 ? tok[0] : tok[tok.length - 1];
       case 'hh': case 'h': return pad(clock12 ? h % 12 || 12 : h, t.length);
       case 'ss': return pad(s);
       case 's': return String(s);
@@ -125,10 +131,18 @@ export function formatValue(v: Val, code?: string): string {
   if (f.kind === 'date') return fmtDate(v, f.date);
   // A malformed imported format must not throw RangeError in the grid renderer.
   if (f.dec > 100 || (f.minInt ?? 0) > 100) return general(v);
+  const prefix = f.displayPrefix ?? f.prefix;
+  const suffix = f.displaySuffix ?? ((f.pct ? '%' : '') + f.suffix);
+  const pctShift = 2 * (f.pctCount ?? 1);
   let x = f.pct ? v * 100 : v;
+  if (f.pctCount && f.pctCount > 1) {
+    // Scale each unquoted percent token without overflowing an intermediate factor.
+    const [mantissa, exponent] = v.toExponential().split('e');
+    x = Number(mantissa + 'e' + (Number(exponent) + pctShift));
+  }
   if (!Number.isFinite(x) && f.pct) {
     const [mantissa, exponent] = Math.abs(v).toExponential(5).split('e');
-    return (v < 0 ? '-' : '') + f.prefix + mantissa.replace('.', ',') + 'E+' + (Number(exponent) + 2) + '%' + f.suffix;
+    return (v < 0 ? '-' : '') + prefix + mantissa.replace('.', ',') + 'E+' + (Number(exponent) + pctShift) + suffix;
   }
   const neg = x < 0;
   x = Math.abs(x);
@@ -142,5 +156,5 @@ export function formatValue(v: Val, code?: string): string {
     s = integer + (decimal ? '.' + decimal : '');
   }
   s = s.replace('.', ',');
-  return (neg && Number(x.toFixed(f.dec)) !== 0 ? '-' : '') + f.prefix + s + (f.pct ? '%' : '') + f.suffix;
+  return (neg && Number(x.toFixed(f.dec)) !== 0 ? '-' : '') + prefix + s + suffix;
 }

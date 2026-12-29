@@ -15,7 +15,7 @@ import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet 
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
-import { MAX_ROWS, MAX_COLS, Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange } from './model';
+import { MAX_ROWS, MAX_COLS, Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange, validTabColor } from './model';
 import { Evaluator, adjustFormula, invalidateSheet, renameReferences, isErr, normalizeFormula, shiftFormula } from './formula';
 import { formatValue, parseFmt } from './format';
 import { esc } from '../io/util';
@@ -29,7 +29,7 @@ import { printJob, type PrintJob } from '../printing';
 import { mountShare } from '../share';
 import { mountAiPanel } from '../ai/panel';
 import { ChartDef, ChartType, chartSvg, readChartData } from './chart';
-import { mountFindBar, makeRegex, type FindOpts } from '../findbar';
+import { mountFindBar, makeRegex, boundedReplace, type FindOpts } from '../findbar';
 import { extractFormula, extractTable, askVision, loadAiSettings } from '../ai/core';
 
 import { parseSeparated } from './csv';
@@ -194,6 +194,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     return s;
   };
   function render() {
+    gridEl.classList.toggle('no-grid-lines',sheet().showGridLines===false);
     const rangeKey = [si,sel.ar,sel.ac,sel.fr,sel.fc].join(',');
     if (lastRange && lastRange !== rangeKey && (dirty || draftOwners.has(wb))) persistSoon();
     lastRange = rangeKey;
@@ -1946,6 +1947,24 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     renderTabs();
     if(raw!==name)toast(root,'Nazwę skrócono do 31 znaków bez dzielenia znaku Unicode.');
   }
+  async function colorTab(owner:Sheet) {
+    const book=wb;
+    if(!sheetAlive(owner,book)||owner.protect)return;
+    if(editing)commitEdit('none');
+    const old=owner.tabColor;
+    const r=await dialog(root,'Kolor zakładki…',[{label:'Kolor (#RRGGBB)',type:'color',value:validTabColor(old)?old:'#287C65'}]);
+    if(!r||!sheetAlive(owner,book)||owner.protect||owner.tabColor!==old)return;
+    const color=r[0].trim();
+    if(!validTabColor(color)){toast(root,'Nieprawidłowy kolor zakładki.');return;}
+    if(color.toUpperCase()===old?.toUpperCase())return;
+    if(editing)commitEdit('none');
+    change(()=>{owner.tabColor=color.toUpperCase();},true);renderTabs();
+  }
+  function clearTabColor(owner:Sheet) {
+    if(!sheetAlive(owner,wb)||owner.protect||!owner.tabColor)return;
+    if(editing)commitEdit('none');
+    change(()=>{delete owner.tabColor;},true);renderTabs();
+  }
   function insertTab(after?:Sheet) {
     if(after&&!wb.sheets.includes(after))return;
     if(editing)commitEdit('none');
@@ -2027,17 +2046,26 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     toast(root,owner.protect?'Arkusz chroniony przed edycją.':'Ochrona zdjęta.');
     renderTabs();
   }
+  function toggleGridLines(owner:Sheet) {
+    if(!sheetAlive(owner,wb))return;
+    if(editing)commitEdit('none');
+    // View-only setting; protected cell content is never modified.
+    change(()=>{if(owner.showGridLines===false)delete owner.showGridLines;else owner.showGridLines=false;},true);
+  }
   function tabMenu(owner:Sheet,x:number,y:number) {
     const book=wb,run=(fn:()=>unknown)=>()=>{if(sheetAlive(owner,book))return fn();};
     const visible=visibleSheets(),i=visible.indexOf(owner);
     const items:([string,()=>unknown]|'-')[]=[
       ['Nowy arkusz',run(()=>insertTab(owner))],
       ...(!owner.protect? [['Zmień nazwę',run(()=>renameTab(owner))] as [string,()=>unknown]]:[]),
+      ...(!owner.protect? [['Kolor zakładki…',run(()=>colorTab(owner))] as [string,()=>unknown]]:[]),
+      ...(!owner.protect&&owner.tabColor? [['Usuń kolor zakładki',run(()=>clearTabColor(owner))] as [string,()=>unknown]]:[]),
       ...(canDeleteTab(owner)? [['Usuń arkusz',run(()=>deleteTab(owner))] as [string,()=>unknown]]:[]),
       ...(!owner.foreign?.length? [['Powiel arkusz',run(()=>duplicateTab(owner))] as [string,()=>unknown]]:[]),
       '-',
       ...(i>0? [['Przenieś w lewo',run(()=>moveTab(owner,-1))] as [string,()=>unknown]]:[]),
       ...(i>=0&&i<visible.length-1? [['Przenieś w prawo',run(()=>moveTab(owner,1))] as [string,()=>unknown]]:[]),
+      [owner.showGridLines===false?'Pokaż linie siatki':'Ukryj linie siatki',run(()=>toggleGridLines(owner))],
       ...(visible.length>1? [['Ukryj arkusz',run(()=>hideTab(owner))] as [string,()=>unknown]]:[]),
       ...(wb.sheets.some(s=>s.visibility==='hidden')? [['Pokaż arkusz…',run(revealTab)] as [string,()=>unknown]]:[]),
       [owner.protect?'Odblokuj arkusz':'Chroń arkusz',run(()=>protectTab(owner))],
@@ -2048,7 +2076,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const t=$('tabs');
     // Keep at least one usable tab for malformed all-hidden imports, without changing file metadata.
     const visible=visibleSheets();
-    t.innerHTML=wb.sheets.map((s,i)=>s.visibility&&visible.length?'':'<button '+(i===si?'aria-current="true" ':'')+'aria-haspopup="menu" class="tab'+(i===si?' on':'')+'" data-i="'+i+'" title="Dwukrotne kliknięcie: zmień nazwę">'+esc(s.name)+'</button>').join('')+
+    t.innerHTML=wb.sheets.map((s,i)=>s.visibility&&visible.length?'':'<button '+(i===si?'aria-current="true" ':'')+'aria-haspopup="menu" class="tab'+(i===si?' on':'')+'" data-i="'+i+'"'+(validTabColor(s.tabColor)?' style="box-shadow:inset 0 -3px 0 '+s.tabColor+'"':'')+' title="Dwukrotne kliknięcie: zmień nazwę">'+esc(s.name)+'</button>').join('')+
       '<button class="tab add" id="addsheet" title="Nowy arkusz">＋</button>'+
       (visible.length>1?'<button class="tab add" id="delsheet" title="Usuń bieżący arkusz">🗑</button>':'')+
       '<button class="tab add" id="sheetmenu" aria-haspopup="menu" title="Opcje arkusza" aria-label="Opcje arkusza">⋯</button>';
@@ -2185,6 +2213,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     ]],
     ['Widok', [
       allToolsItem(root),
+      item('Linie siatki',()=>toggleGridLines(sheet()),'',{checked:()=>sheet().showGridLines!==false}),
       item('Zamroź / odmroź okienka', press('freeze')), item('Ukryj zaznaczone kolumny', () => hideCols()), item('Ukryj zaznaczone wiersze', () => hideRows()), item('Pokaż wszystkie kolumny', () => showCols()), item('Pokaż wszystkie wiersze', () => clearFilter()), '-',
       item('Pełny ekran', () => { void (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()); }, 'F11'),
     ]],
@@ -2321,9 +2350,11 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     return false;
   }
   function replacementWrites(hits:[number,number][],re:RegExp,rep:string) {
+    let remaining=8000000;
     return hits.flatMap(([r,c])=>{
       const prev=getCell(sheet(),r,c),raw=rawOf(r,c);
-      const text=fo.regex?raw.replace(re,rep):raw.replace(re,()=>rep);
+      const text=boundedReplace(raw,re,rep,!!fo.regex,remaining);
+      remaining-=text.length;
       if(text===raw)return [];
       const next=text&&typeof prev?.v==='string'&&prev.f===undefined?{v:text,s:prev.s}:parseUser(text,prev);
       const cell=prev?.note?{...next,note:prev.note}:next;

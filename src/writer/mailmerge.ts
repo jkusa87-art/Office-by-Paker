@@ -16,11 +16,13 @@ export function tableToData(table: string[][]): MergeData {
   const cols = head.map((h, i) => ({ name: h.trim(), i })).filter((c) => c.name);
   const used = new Set<string>();
   const reserved = new Set(cols.map(c => c.name));
+  const nextSuffix = new Map<string, number>();
   for (const c of cols) {
     const base = c.name;
-    let suffix = 2;
-    while (used.has(c.name)) {
-      do { c.name = base + ' (' + suffix++ + ')'; } while (reserved.has(c.name));
+    if (used.has(base)) {
+      let suffix = nextSuffix.get(base) ?? 2;
+      do { c.name = base + ' (' + suffix++ + ')'; } while (reserved.has(c.name) || used.has(c.name));
+      nextSuffix.set(base, suffix);
     }
     used.add(c.name);
   }

@@ -21,8 +21,10 @@ export function documentGuard(root: HTMLElement, options: {
 }): LeaveGuard {
   const desktop = (window as Window & {paker?: {onSaveBeforeClose?(cb: ((discard?: boolean) => Promise<boolean>) | null): void}}).paker;
   if (desktop?.onSaveBeforeClose && options.saveFile) {
-    let active = true;
+    let active = true, closing = false;
     desktop.onSaveBeforeClose(async discard => {
+      if (!active || closing) return false;
+      closing = true;
       try {
         if (discard) {
           if (!active || !options.discardFile) return false;
@@ -34,6 +36,7 @@ export function documentGuard(root: HTMLElement, options: {
         const saved = await options.saveFile!();
         return active && saved === true && !options.dirty();
       } catch { return false; }
+      finally { closing = false; }
     });
     window.addEventListener('paker:leave', () => {
       active = false;

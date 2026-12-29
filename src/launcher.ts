@@ -1,9 +1,9 @@
 import { getRecent, listRecent, removeRecent } from './recent';
 // Ekran startowy pakietu: wybór edytora albo otwarcie pliku (edytor dobierany po rozszerzeniu).
 const APPS = [
-  { id: 'dokumenty', name: 'Dokumenty', tag: 'pisz i formatuj', color: '#2b6cb0', icon: 'writer', ready: true, exts: ['docx', 'docm', 'dotx', 'odt', 'txt', 'html', 'htm', 'md'], desc: 'Edytor tekstu: DOCX, ODT, TXT, HTML' },
-  { id: 'tabele', name: 'Tabele', tag: 'policzy wszystko', color: '#2f855a', icon: 'calc', ready: true, exts: ['xlsx', 'xlsm', 'xltx', 'ods', 'csv', 'tsv'], desc: 'Arkusze: XLSX, ODS, CSV, TSV' },
-  { id: 'prezentacje', name: 'Prezentacje', tag: 'pokaże wszystko', color: '#dd6b20', icon: 'impress', ready: true, exts: ['pptx', 'pptm', 'potx', 'ppsx', 'odp'], desc: 'Slajdy: PPTX, ODP' },
+  { id: 'dokumenty', name: 'Dokumenty', tag: 'pisz i formatuj', color: '#2b6cb0', icon: 'writer', ready: true, exts: ['docx', 'docm', 'dotx', 'dotm', 'odt', 'txt', 'html', 'htm', 'md'], desc: 'Edytor tekstu: DOCX, ODT, TXT, HTML' },
+  { id: 'tabele', name: 'Tabele', tag: 'policzy wszystko', color: '#2f855a', icon: 'calc', ready: true, exts: ['xlsx', 'xlsm', 'xltx', 'xltm', 'ods', 'csv', 'tsv'], desc: 'Arkusze: XLSX, ODS, CSV, TSV' },
+  { id: 'prezentacje', name: 'Prezentacje', tag: 'pokaże wszystko', color: '#dd6b20', icon: 'impress', ready: true, exts: ['pptx', 'pptm', 'potx', 'ppsx', 'ppsm', 'odp'], desc: 'Slajdy: PPTX, ODP' },
 ];
 
 const REL = 'https://github.com/jkusa87-art/Office-by-Paker/releases/latest';
@@ -48,13 +48,16 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
     <section class="recent" id="recent" hidden><div class="rhead"><h2>Ostatnie pliki</h2><button class="btn small" id="rclear">Wyczyść listę</button></div><div class="rlist"></div></section>
     <p class="msg" id="msg"></p>
     ${isWeb() ? getSection() : ''}
-    <input type="file" id="fileinput" hidden accept=".docx,.docm,.dotx,.odt,.txt,.html,.htm,.md,.xlsx,.xlsm,.xltx,.ods,.csv,.tsv,.pptx,.pptm,.potx,.ppsx,.odp">
+    <input type="file" id="fileinput" hidden accept=".docx,.docm,.dotx,.dotm,.odt,.txt,.html,.htm,.md,.xlsx,.xlsm,.xltx,.xltm,.ods,.csv,.tsv,.pptx,.pptm,.potx,.ppsx,.ppsm,.odp">
   </div>`;
 
   (window as unknown as { PakerI18n?: { initSelect: (e: Element | null) => void } }).PakerI18n?.initSelect(root.querySelector('#lang'));
   const msg = root.querySelector<HTMLElement>('#msg')!;
   const input = root.querySelector<HTMLInputElement>('#fileinput')!;
+  let active=true;
+  window.addEventListener('paker:leave',()=>{active=false;},{once:true});
   const handle = (file: File) => {
+    if(!active)return;
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
     const app = APPS.find((a) => a.exts.includes(ext));
     if (!app) { msg.textContent = `Nieobsługiwany format: .${ext}`; return; }
@@ -83,13 +86,14 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
   const fmtDate = (t: number) => new Date(t).toLocaleString('pl-PL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   const esc = (x: string) => x.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
   void listRecent().then((items) => {
-    if (!items.length) return;
+    if (!active || !items.length) return;
     sec.hidden = false;
     list.innerHTML = items.map((i) => `<button class="ritem" data-id="${esc(i.id)}" title="${esc(i.name)}"><img src="icons/office_${ICON[i.target] ?? 'writer'}_64x64.png" alt="" width="32" height="32"><span><strong>${esc(i.name)}</strong><small>${fmtDate(i.ts)} · ${Math.max(1, Math.round(i.size / 1024))} KB</small></span></button>`).join('');
   });
   list.addEventListener('click', async (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('.ritem'); if (!b) return;
     const f = await getRecent(b.dataset.id!);
+    if (!active) return;
     if (f) handle(f); else msg.textContent = 'Nie udało się odczytać pliku z listy.';
   });
   sec.querySelector('#rclear')!.addEventListener('click', async () => { await removeRecent(); sec.hidden = true; });

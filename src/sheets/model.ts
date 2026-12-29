@@ -13,6 +13,8 @@ export interface Cell { v?: number | string | boolean; f?: string; s?: Style; no
 export interface Merge { r1: number; c1: number; r2: number; c2: number }
 export interface Sheet {
   visibility?: 'hidden' | 'veryHidden';
+  tabColor?: string; // explicit #RRGGBB worksheet tab color
+  showGridLines?: boolean; // default true, view setting for this sheet
   printAreas?: Merge[]; // undefined: automatic, []: excluded from print
   foreign?: import('./xlsx-foreign').ForeignObj[]; // zachowywane obiekty XLSX, których nie wyświetlamy
   origName?: string;               // nazwa w wczytanym pliku (do poprawiania odwołań)
@@ -35,6 +37,7 @@ export interface Sheet {
 export interface Workbook { sheets: Sheet[]; chartNames?: { name: string; ref: string }[]; names?: { name: string; ref: string }[] }
 
 export const key = (r: number, c: number) => `${r},${c}`;
+export const validTabColor = (value: unknown): value is string => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
 export const newSheet = (name: string): Sheet => ({ name, cells: {}, colW: {}, merges: [] });
 export const newWorkbook = (): Workbook => ({ sheets: [newSheet('Arkusz1')] });
 
@@ -74,29 +77,34 @@ export function usedRange(sh: Sheet): { rows: number; cols: number } {
 
 /** Daty kalendarzowe i czas w arkuszu są liczbami dni od 30.12.1899. */
 export function calendarInput(t: string, style?: Style): Cell | undefined {
-  const match = /^(?:(?:(\d{1,2})\.(\d{1,2})\.(\d{4})|(\d{4})-(\d{2})-(\d{2}))(?:[ T](?=\d))?)?(-?\d{1,6}:\d{2}(?::\d{2}(?:[.,]\d{1,3})?)?)?$/.exec(t);
-  if (!match || !t) return;
+  const match = /^(?:(?:(\d{1,2})\.(\d{1,2})\.(\d{4})|(\d{4})-(\d{2})-(\d{2}))(?:[ T](?=\d))?)?(-?\d{1,6}:\d{2}(?::\d{2}(?:[.,]\d{1,3})?)?)?(?:\s*(AM|PM))?$/i.exec(t);
+  if (!match || !t || (match[8] && !match[7])) return;
   let v = 0, fmt = '';
   if (match[1] || match[4]) {
     const year = Number(match[3] || match[4]), month = Number(match[2] || match[5]), day = Number(match[1] || match[6]);
     const d = new Date(Date.UTC(year, month - 1, day));
     if (year < 1000 || d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day) return;
-    if (match[7] && !/[ T]/.test(t)) return;
+    if (match[7] && !/[ T](?=\d)/.test(t)) return;
     v = d.getTime() / 86400000 + 25569;
     fmt = 'dd.mm.yyyy';
   }
   if (match[7]) {
     const negative = match[7].startsWith('-');
     const parts = match[7].replace(/^-/, '').split(':').map(part => Number(part.replace(',', '.')));
-    const [hours, minutes, seconds = 0] = parts;
+    let [hours, minutes, seconds = 0] = parts;
+    const meridiem = match[8]?.toUpperCase();
+    if (meridiem) {
+      if (negative || hours < 1 || hours > 12) return;
+      hours = hours % 12 + (meridiem === 'PM' ? 12 : 0);
+    }
     const elapsed = negative || hours >= 24;
     if (minutes >= 60 || seconds >= 60 || (fmt && elapsed)) return;
     v += (negative ? -1 : 1) * (hours * 3600 + minutes * 60 + seconds) / 86400;
     const fraction = /[.,](\d{1,3})$/.exec(match[7]);
     const oldDuration = /\[(?:hh?|mm?|ss?)\]/i.test((style?.fmt ?? '').replace(/"[^"]*"/g, ''));
     // Keep an explicitly selected elapsed-time unit when editing its value.
-    if (!fmt && oldDuration) return { v, s: { ...style, fmt: style!.fmt } };
-    fmt += (fmt ? ' ' : '') + (elapsed ? '[hh]' : 'hh') + (parts.length === 3 ? ':mm:ss' : ':mm') + (fraction ? '.' + '0'.repeat(fraction[1].length) : '');
+    if (!fmt && oldDuration && !meridiem) return { v, s: { ...style, fmt: style!.fmt } };
+    fmt += (fmt ? ' ' : '') + (elapsed ? '[hh]' : meridiem ? 'h' : 'hh') + (parts.length === 3 ? ':mm:ss' : ':mm') + (fraction ? '.' + '0'.repeat(fraction[1].length) : '') + (meridiem ? ' AM/PM' : '');
   }
   return { v, s: { ...style, fmt } };
 }

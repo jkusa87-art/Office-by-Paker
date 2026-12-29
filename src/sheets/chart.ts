@@ -119,10 +119,13 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
       body += `<rect x="${x.toFixed(1)}" y="${Math.min(y0, y1).toFixed(1)}" width="${Math.max(1, bw - 1).toFixed(1)}" height="${Math.abs(y0 - y1).toFixed(1)}" fill="${PALETTE[k % PALETTE.length]}"><title>${esc(s.name)}: ${esc(cats[i])} = ${v}</title></rect>`;
     }));
   } else if (def.type === 'scatter') {
-    const xs = cats.map((c) => Number(c.replace(',', '.')));
-    const numX = xs.every((v) => Number.isFinite(v)) && cats.length > 0;
+    const xs = cats.map(c => c.trim()==='' ? NaN : Number(c.replace(',', '.')));
+    const numX = xs.some(Number.isFinite);
     const xv = numX ? xs : cats.map((_, i) => i + 1);
-    const xmin = xv.reduce((a,b) => Math.min(a,b), Infinity), xmax = xv.reduce((a,b) => Math.max(a,b), -Infinity);
+    // Mixed numerical/invalid X values must not silently replace the whole X
+    // axis with ordinal positions, or plot an empty cell at X=0.
+    const finiteX=xv.filter(Number.isFinite);
+    const xmin = finiteX.reduce((a,b) => Math.min(a,b), Infinity), xmax = finiteX.reduce((a,b) => Math.max(a,b), -Infinity);
     // Scale before subtracting: opposite large finite values may have an infinite difference.
     const magnitude = Math.max(Math.abs(xmin), Math.abs(xmax)) || 1;
     const lo = xmin / magnitude, hi = xmax / magnitude, span = hi - lo;
@@ -134,7 +137,7 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
       const x = at(fraction);
       body += `<line x1="${x}" x2="${x}" y1="${top}" y2="${top + ph}" stroke="#f0f4f8"/><text x="${x}" y="${top + ph + 14}" text-anchor="middle" font-size="10" fill="#4a5568">${fmt(v)}</text>`;
     }
-    series.forEach((s, k) => s.vals.forEach((v, i) => { body += `<circle cx="${px(xv[i]).toFixed(1)}" cy="${y(v).toFixed(1)}" r="4" fill="${PALETTE[k % PALETTE.length]}" fill-opacity=".85"><title>${esc(s.name)}: ${xv[i]} ; ${v}</title></circle>`; }));
+    series.forEach((s, k) => s.vals.forEach((v, i) => { if(!Number.isFinite(xv[i]))return; body += `<circle cx="${px(xv[i]).toFixed(1)}" cy="${y(v).toFixed(1)}" r="4" fill="${PALETTE[k % PALETTE.length]}" fill-opacity=".85"><title>${esc(s.name)}: ${xv[i]} ; ${v}</title></circle>`; }));
   } else {
     series.forEach((s, k) => {
       if (def.type === 'area') {

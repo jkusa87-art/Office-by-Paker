@@ -34,22 +34,25 @@ export function parseEq(src: string): Eq {
   };
   const unwrap = (e: Eq): Eq => (e.k === 'grp' ? { k: 'seq', c: e.c } : e);
   const frac = (): Eq => {
-    let l = script();
-    while (peek() === '/') { i++; skipWs(); const r = script(); l = { k: 'f', n: unwrap(l), d: unwrap(r) }; }
+    let l = script(); skipWs();
+    while (peek() === '/') { i++; skipWs(); const r = script(); l = { k: 'f', n: unwrap(l), d: unwrap(r) }; skipWs(); }
     return l;
   };
   const script = (): Eq => {
-    let b = atom();
+    let b = atom(); skipWs();
     while (peek() === '^' || peek() === '_') {
       const op = src[i++]; skipWs();
       const a = unwrap(atom());
       b = op === '^' ? { k: 'sup', b, e: a } : { k: 'sub', b, e: a };
+      skipWs();
     }
     return b;
   };
   const atom = (): Eq => {
     if (i >= src.length) return { k: 't', s: '' };
-    const ch = src[i];
+    // JavaScript positions are UTF-16 offsets; a mathematical symbol can
+    // occupy two code units. Keep the whole code point as a single atom.
+    const ch = String.fromCodePoint(src.codePointAt(i)!);
     if (ch === '(') {
       i++; const c = seq(true);
       if (peek() !== ')') return { k: 'seq', c: [{ k: 't', s: '(' }, ...c] };
@@ -70,7 +73,7 @@ export function parseEq(src: string): Eq {
       i -= w.length - 1; return { k: 't', s: w[0] };
     }
     if (/[0-9.,]/.test(ch)) { let w = ''; while (i < src.length && /[0-9.,]/.test(src[i])) w += src[i++]; return { k: 't', s: w }; }
-    i++; return { k: 't', s: ch };
+    i+=ch.length; return { k: 't', s: ch };
   };
   return { k: 'seq', c: seq() };
 }
@@ -91,14 +94,34 @@ export function eqHtml(x: Eq): string {
 
 /** Zapis liniowy w postaci „czystego tekstu” (do ODT, wyszukiwania itp.). */
 export function eqPlain(src: string): string {
+  // Operands originating from parenthesized expressions become seq nodes
+  // when parsed. Restore their grouping in the plain-text representation so
+  // copying/export to ODT does not change mathematical precedence.
+  const operand = (x: Eq, script = false): string => {
+    if (x.k !== 'seq') return p(x);
+    const child = x.c.length === 1 ? x.c[0] : undefined;
+    // A single power/subscript in a fraction already binds more tightly
+    // than '/', so OMML's extra grouping is redundant. In a script itself,
+    // grouping a nested script is essential to preserve its structure.
+    const simple = child && (child.k === 't' || (!script && (child.k === 'sup' || child.k === 'sub')));
+    // Keep the established plain-text spelling of juxtaposed variables or
+    // numbers in fraction operands (a/(bc) -> a/bc); compound expressions
+    // containing operators, however, need their parentheses. Scripts still
+    // require grouping for multi-atom exponents and subscripts.
+    const juxtaposed = !script && x.c.length>0 && x.c.every(c=>c.k==='t' && /^[\p{L}\p{M}\p{N}.,]+$/u.test(c.s));
+    // An unfinished opening parenthesis (or sqrt() call) is already a
+    // literal part of the parsed sequence. Never invent its closing one.
+    const first=x.c[0], unfinished=first?.k==='t' && (first.s==='(' || first.s==='sqrt(');
+    return simple || juxtaposed || unfinished ? p(x) : `(${p(x)})`;
+  };
   const p = (x: Eq): string => {
     switch (x.k) {
       case 'seq': return x.c.map(p).join('');
       case 't': return x.s;
       case 'grp': return '(' + x.c.map(p).join('') + ')';
-      case 'f': return `${p(x.n)}/${p(x.d)}`;
-      case 'sup': return `${p(x.b)}^${p(x.e)}`;
-      case 'sub': return `${p(x.b)}_${p(x.e)}`;
+      case 'f': return `${operand(x.n)}/${operand(x.d)}`;
+      case 'sup': return `${p(x.b)}^${operand(x.e, true)}`;
+      case 'sub': return `${p(x.b)}_${operand(x.e, true)}`;
       case 'rad': return '√(' + x.c.map(p).join('') + ')';
     }
   };
@@ -109,7 +132,7 @@ export function eqPlain(src: string): string {
 export function ommlToLinear(el: Element): string {
   const kid = (n: Element, name: string) => Array.from(n.children).find((c) => c.localName === name);
   const lin = (n: Element | undefined): string => (n ? Array.from(n.children).map(one).join('') : '');
-  const g = (s: string) => (/^(.|\d[\d.,]*)$/.test(s) || s === '' ? s : `(${s})`);
+  const g = (s: string) => (/^(.|\d[\d.,]*)$/u.test(s) || s === '' ? s : `(${s})`);
   const one = (n: Element): string => {
     switch (n.localName) {
       case 't': return n.textContent ?? '';
@@ -121,7 +144,17 @@ export function ommlToLinear(el: Element): string {
       case 'rad': return `sqrt(${lin(kid(n, 'e'))})`;
       case 'd': return '(' + Array.from(n.children).filter((c) => c.localName === 'e').map(lin).join(',') + ')';
       case 'e': case 'num': case 'den': case 'sup': case 'sub': case 'oMath': return lin(n);
-      case 'nary': return (kid(kid(n, 'naryPr') ?? n, 'chr')?.getAttribute('m:val') ?? '∑') + lin(kid(n, 'e'));
+      case 'nary': {
+        const pr = kid(n, 'naryPr');
+        const attr = (name: string) => {
+          const el = pr && kid(pr, name);
+          return el?.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/math', 'val') ?? el?.getAttribute('m:val');
+        };
+        const hidden = (name: string) => !!pr && !!kid(pr, name) && /^(1|true|on)$/i.test(attr(name) ?? 'true');
+        const sub = hidden('subHide') ? '' : lin(kid(n, 'sub'));
+        const sup = hidden('supHide') ? '' : lin(kid(n, 'sup'));
+        return (attr('chr') || '∑') + (sub ? '_' + g(sub) : '') + (sup ? '^' + g(sup) : '') + (sub || sup ? ' ' : '') + lin(kid(n, 'e'));
+      }
       default: return Array.from(n.children).filter((c) => !/Pr$/.test(c.localName)).map(one).join('');
     }
   };
