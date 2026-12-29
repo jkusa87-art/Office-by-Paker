@@ -1172,6 +1172,37 @@ export class Evaluator {
         if(args.length!==1)return new Err('#ARG!');
         const a=n(0);return isErr(a)?a:erfcValue(a);
       }
+      // A-aggregates include logical values and text held in cells; empty
+      // cells do not contribute. Direct text arguments must be numeric.
+      case 'AVERAGEA': case 'MINA': case 'MAXA':
+      case 'STDEVA': case 'STDEVPA': case 'VARA': case 'VARPA': {
+        if(!args.length||args.length>255)return new Err('#ARG!');
+        const values:number[]=[];
+        for(const node of args){
+          const value=this.ev(node,si), ref=this.conditionalRef(node);
+          const referenced=Array.isArray(value)||ref.t==='ref'||ref.t==='range';
+          for(const v of (Array.isArray(value)?value.flat():[value])){
+            if(isErr(v))return v;
+            if(v===null)continue;
+            if(typeof v==='number'){values.push(v);continue;}
+            if(typeof v==='boolean'){values.push(v?1:0);continue;}
+            if(typeof v!=='string')return new Err('#ARG!');
+            if(referenced){values.push(0);continue;}
+            if(!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?$/.test(v.trim())&&v!=='')return new Err('#ARG!');
+            const number=this.num(v);if(isErr(number))return number;values.push(number);
+          }
+        }
+        if(name==='MINA'||name==='MAXA')return values.length?values.reduce((a,b)=>name==='MINA'?Math.min(a,b):Math.max(a,b)):0;
+        const sample=name==='VARA'||name==='STDEVA';
+        if(values.length<(sample?2:1))return new Err('#DZIEL/0!');
+        const scale=values.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+        if(!scale)return 0;
+        const scaled=values.map(v=>v/scale), avg=mean(scaled);
+        if(name==='AVERAGEA')return NUM(avg*scale);
+        const variance=scaled.reduce((sum,v)=>sum+(v-avg)**2,0)/(values.length-(sample?1:0));
+        const sd=Math.sqrt(variance)*scale;
+        return NUM(name.startsWith('STDEV')?sd:sd*sd);
+      }
       case 'SKEW.P': {
         if(!args.length||args.length>254)return new Err('#ARG!');
         const values:number[]=[];
