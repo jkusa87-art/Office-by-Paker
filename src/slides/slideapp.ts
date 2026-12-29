@@ -98,6 +98,11 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       d.appendChild(img);
     } else if (el.type === 'chart' && el.ch) {
       d.innerHTML = chartSvg({ type: el.ch.type, title: el.ch.title }, { cats: el.ch.cats, series: el.ch.series }, el.w, el.h).replace('<svg ', '<svg preserveAspectRatio="none" style="width:100%;height:100%;display:block" ');
+      const graphic = d.querySelector('svg');
+      if (graphic) {
+        graphic.setAttribute('role','img');
+        graphic.setAttribute('aria-label',el.alt?.trim() || el.ch.title?.trim() || T('Wykres'));
+      }
     } else if (el.type === 'table') {
       d.appendChild(tableDom(el, !under.includes(el) && el.id === skip));
     } else if ((under.includes(el) || el.id !== skip) && !isLine(el.type)) {
@@ -118,14 +123,17 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
   t.className = 'sl-table' + (editable ? ' editing' : '');
   if (el.alt?.trim()) t.setAttribute('aria-label',el.alt);
   const cells = el.cells ?? [];
-  const cw = tableShares(el.colW, cells[0]?.length ?? 0);
+  const cols = cells.reduce((max,row)=>Math.max(max,row.length),0);
+  const cw = tableShares(el.colW, cols);
   const rh = tableShares(el.rowH, cells.length);
   const cg = document.createElement('colgroup');
-  (cells[0] ?? []).forEach((_, i) => { const c = document.createElement('col'); c.style.width = ((cw[i] ?? 1 / (cells[0].length || 1)) * 100) + '%'; cg.appendChild(c); });
+  for (let i=0;i<cols;i++) { const c = document.createElement('col'); c.style.width = ((cw[i] ?? 1 / cols) * 100) + '%'; cg.appendChild(c); }
   t.appendChild(cg);
   cells.forEach((row, ri) => {
     const tr = document.createElement('tr'); tr.style.height = (el.h * rh[ri]) + 'px';
-    row.forEach((txt, ci) => {
+    const visible = cols<=4096 && cells.length*cols<=1000000 ? cols : row.length;
+    for (let ci=0;ci<visible;ci++) {
+      const txt=row[ci] ?? '';
       const td = document.createElement('td');
       td.dataset.r = String(ri); td.dataset.c = String(ci);
       td.textContent = txt;
@@ -134,10 +142,13 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
       const head = el.hdr && ri === 0;
       td.style.background = head ? el.fill ?? '#2b6cb0' : '#ffffff';
       td.style.color = head ? '#ffffff' : '#222222';
-      if (head) td.style.fontWeight = 'bold';
+      if (head) {
+        td.style.fontWeight = 'bold';
+        td.setAttribute('role','columnheader');
+      }
       if (editable) { td.setAttribute('contenteditable','true'); td.tabIndex = 0; }
       tr.appendChild(td);
-    });
+    }
     t.appendChild(tr);
   });
   return t;
@@ -348,7 +359,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (!node) return;
     if (el.type === 'table') {
       const rows = Array.from(node.querySelectorAll<HTMLTableRowElement>('table.editing tr'));
-      if (rows.length) return { cells: rows.map(row => Array.from(row.cells, td => (td.innerText ?? td.textContent ?? '').replace(/\n+$/, ''))) };
+      if (rows.length) return { cells: rows.map((row,ri) => {
+        const values = Array.from(row.cells, td => td.childElementCount===0 ? (td.textContent ?? '') : (td.innerText ?? td.textContent ?? '').replace(/\n+$/, ''));
+        const originalLength = el.cells?.[ri]?.length ?? 0;
+        while(values.length>originalLength && values[values.length-1]==='') values.pop();
+        return values;
+      }) };
     } else {
       const text = node.querySelector<HTMLElement>('.txt.editing');
       if (text) return { paras: htmlToParas(text) };
