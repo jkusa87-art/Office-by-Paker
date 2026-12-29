@@ -33,8 +33,8 @@ jobs:
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&status=success" --jq '.workflow_runs[] | .head_sha + " " + .conclusion' | grep -Fx "$GITHUB_SHA success" >/dev/null
           test -s release-notes/v0.65.49.md
-          [[ "$(grep -c '^- HOTFIX-[0-9][0-9][0-9]: ' release-notes/v0.65.49.md)" == 5 ]]
-          for n in $(seq -w 001 005); do
+          [[ "$(grep -c '^- HOTFIX-[0-9][0-9][0-9]: ' release-notes/v0.65.49.md)" == 8 ]]
+          for n in $(seq -w 001 008); do
             [[ "$(grep -c "^- HOTFIX-$n: " release-notes/v0.65.49.md)" == 1 ]]
           done
           previous=$(gh release view --json tagName --jq .tagName)

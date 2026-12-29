@@ -570,6 +570,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     }
   }, true);
   gridEl.addEventListener('contextmenu', (e) => {
+    if ((e.target as HTMLElement).closest('[data-rh],[data-ch],[data-all]')) return;
     const im = imgAt(e); if (!im) return;
     e.preventDefault(); e.stopImmediatePropagation();
     selImg = im; placeImgSel(); wrap.focus();
@@ -1629,8 +1630,137 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if(!plan.ok){toast(root,plan.error);return;}
     if(plan.writes.length)change(()=>plan.writes.forEach(w=>setCell(sheet(),w.r,w.c,w.cell)));
   };
+  // Context actions on row/column headers use actual axis indices, not just
+  // the currently virtualised DOM cells. All writes retain existing guards.
+  type HeaderAxis='row'|'col';
+  function headerMenu(axis:HeaderAxis,index:number,x:number,y:number) {
+    const row=axis==='row',limit=row?MAX_ROWS:MAX_COLS;
+    if(!Number.isInteger(index)||index<0||index>=limit)return;
+    if(editing)commitEdit('none');
+    const owner=sheet(),book=wb;
+    const g=range(),d=dims(),u=usedRange(owner);
+    const full=row ? g.c1===0&&g.c2>=Math.max(25,u.cols-1) : g.r1===0&&g.r2>=Math.max(99,u.rows-1);
+    const from=row?g.r1:g.c1,to=row?g.r2:g.c2;
+    const first=full&&index>=from&&index<=to?from:index;
+    const last=full&&index>=from&&index<=to?to:index;
+    // Keep visual selection bounded by the viewport/data, while structural
+    // and sparse-clear operations apply across the complete logical axis.
+    sel=row?{ar:first,ac:0,fr:last,fc:d.cols-1}:{ar:0,ac:first,fr:d.rows-1,fc:last};
+    selImg=null;placeImgSel();wrap.focus();render();
+    const before={...sel};
+    const current=()=>!leftWorkbook&&root.isConnected&&wb===book&&sheet()===owner
+      &&sel.ar===before.ar&&sel.ac===before.ac&&sel.fr===before.fr&&sel.fc===before.fc;
+    const run=(fn:()=>unknown)=>()=>{if(current())return fn();};
+    const count=last-first+1;
+    const inAxis=(r:number,c:number)=>{const n=row?r:c;return n>=first&&n<=last;};
+    const clearAxis=()=>{
+      const writes:{r:number;c:number;cell:Cell|undefined}[]=[];
+      for(const [k,cell] of Object.entries(owner.cells)){
+        const [r,c]=k.split(',').map(Number);
+        if(inAxis(r,c)&&(cell.f!==undefined||cell.v!==undefined))writes.push({r,c,cell:{s:cell.s,note:cell.note}});
+      }
+      const plan=planSparseWrites(wb,si,writes);
+      if(!plan.ok){toast(root,plan.error);return;}
+      if(plan.writes.length)change(()=>plan.writes.forEach(w=>setCell(owner,w.r,w.c,w.cell)));
+    };
+    const sizeMap=()=>row?owner.rowH:owner.colW;
+    const min=row?10:30,max=row?546:1790,defaultSize=row?ROW_H:DEF_COL_W;
+    const setSize=async()=>{
+      if(owner.protect)return;
+      const title=row?'Wysokość wiersza…':'Szerokość kolumny…';
+      const original=sizeMap()?.[first]??defaultSize;
+      const result=await dialog(root,title,[{label:'Rozmiar (px)',value:String(original),type:'number'}]);
+      if(!result||!current()||owner.protect)return;
+      const n=Number(result[0]);
+      if(!result[0].trim()||!Number.isInteger(n)||n<min||n>max){toast(root,T('Nieprawidłowy rozmiar.'));return;}
+      if(Array.from({length:count},(_,i)=>sizeMap()?.[first+i]??defaultSize).every(v=>v===n))return;
+      change(()=>{
+        const map=row?(owner.rowH??={}):owner.colW;
+        for(let i=first;i<=last;i++)map[i]=n;
+      });
+    };
+    const optimalSize=()=>{
+      if(owner.protect)return;
+      const sizes=new Map<number,number>();
+      const occupied=new Set([...Object.keys(owner.cells),...ev.spillOf(si).keys()]);
+      // One scan over occupied cells, not a scan of the entire virtual grid.
+      const canvas=document.createElement('canvas').getContext('2d');
+      for(const k of occupied){
+        const [r,c]=k.split(',').map(Number),i=row?r:c;
+        if(!inAxis(r,c))continue;
+        const st=getCell(owner,r,c)?.s,px=Math.max(8,Math.min(96,(st?.size??11)*4/3));
+        if(canvas)canvas.font=(st?.i?'italic ':'')+(st?.b?'bold ':'')+Math.round(px)+'px '+(st?.font??'Calibri')+', Arial, sans-serif';
+        const text=formatValue(ev.value(si,r,c),st?.fmt);
+        const measure=(line:string)=>canvas?.measureText(line).width??Array.from(line).length*px*0.55;
+        const lines=text.split(/\r?\n/);
+        let n:number;
+        if(row){
+          const width=Math.max(1,(owner.colW[c]??DEF_COL_W)-14);
+          const lineCount=lines.reduce((sum,line)=>sum+(st?.wrap?Math.max(1,Math.ceil(measure(line)/width)):1),0);
+          n=Math.max(ROW_H,Math.ceil(lineCount*px*1.25+6));
+        }else n=lines.reduce((best,line)=>Math.max(best,Math.ceil(measure(line)+14)),40);
+        if(Number.isFinite(n))sizes.set(i,Math.max(sizes.get(i)??0,Math.min(row?max:600,n)));
+      }
+      const updates:[number,number][]=[];
+      for(let i=first;i<=last;i++){
+        const n=sizes.get(i)??defaultSize;
+        if((sizeMap()?.[i]??defaultSize)!==n)updates.push([i,n]);
+      }
+      if(updates.length)change(()=>{
+        const map=row?(owner.rowH??={}):owner.colW;for(const [i,n] of updates)map[i]=n;
+      });
+    };
+    const hiddenKey=row?'hidden':'hiddenCols';
+    const reveal=()=>{
+      const hidden=owner[hiddenKey];if(!hidden)return;
+      let a=first,b=last;
+      while(a>0&&hidden[a-1])a--;
+      while(b<limit-1&&hidden[b+1])b++;
+      const keys=Object.keys(hidden).map(Number).filter(n=>n>=a&&n<=b);
+      if(keys.length)change(()=>{keys.forEach(n=>delete hidden[n]);if(!Object.keys(hidden).length)delete owner[hiddenKey];});
+    };
+    const hide=()=>{
+      const hidden=owner[hiddenKey]??{};
+      const missing=count-Object.keys(hidden).map(Number).filter(n=>n>=first&&n<=last).length;
+      if(!missing)return;
+      if(Object.keys(hidden).length+missing>=limit){toast(root,'Nie można ukryć całego arkusza.');return;}
+      change(()=>{const h=owner[hiddenKey]??={};for(let i=first;i<=last;i++)h[i]=true;});
+    };
+    const items:([string,()=>unknown]|'-')[]=[
+      ['Kopiuj',run(()=>{wrap.focus();document.execCommand('copy');})],
+      ...(!owner.protect?[
+        ['Wytnij',run(()=>{wrap.focus();document.execCommand('cut');})] as [string,()=>unknown],
+        ['Wklej',run(()=>readClip())] as [string,()=>unknown],
+        ['Wklej tylko wartości',run(()=>readClip(true))] as [string,()=>unknown],
+        '-' as const,
+        [row?'Wstaw wiersz powyżej':'Wstaw kolumnę z lewej',run(()=>insertAxis(axis,first,count))] as [string,()=>unknown],
+        [row?'Wstaw wiersz poniżej':'Wstaw kolumnę z prawej',run(()=>insertAxis(axis,last+1,count))] as [string,()=>unknown],
+        [row?'Usuń wiersz':'Usuń kolumnę',run(()=>change(()=>shiftAxis(axis,first,-count)))] as [string,()=>unknown],
+        ['Wyczyść zawartość',run(clearAxis)] as [string,()=>unknown],
+        '-' as const,
+        [row?'Wysokość wiersza…':'Szerokość kolumny…',run(setSize)] as [string,()=>unknown],
+        [row?'Optymalna wysokość wiersza':'Optymalna szerokość kolumny',run(optimalSize)] as [string,()=>unknown],
+        [row?'Ukryj wiersze':'Ukryj kolumny',run(hide)] as [string,()=>unknown],
+        ...(Object.keys(owner[hiddenKey]??{}).length?[
+          [row?'Pokaż wiersze':'Pokaż kolumny',run(reveal)] as [string,()=>unknown],
+          [row?'Pokaż wszystkie wiersze':'Pokaż wszystkie kolumny',run(row?clearFilter:showCols)] as [string,()=>unknown],
+        ]:[]),
+        '-' as const,
+        ['Formatuj komórki…',run(formatDialog)] as [string,()=>unknown],
+        ['Kreator tabeli…',run(()=>$('tblwiz').click())] as [string,()=>unknown],
+      ]:[]),
+    ];
+    showCtxMenu(x,y,items);
+  }
   gridEl.addEventListener('contextmenu', (e) => {
-    const td = (e.target as HTMLElement).closest<HTMLElement>('td.c'); if (!td) return;
+    const target=e.target as HTMLElement;
+    const rh=target.closest<HTMLElement>('[data-rh]'),ch=target.closest<HTMLElement>('[data-ch]');
+    if(rh||ch){
+      e.preventDefault();e.stopPropagation();closeCtx();
+      headerMenu(rh?'row':'col',Number(rh?rh.dataset.rh:ch!.dataset.ch),e.clientX,e.clientY);
+      return;
+    }
+    const td = target.closest<HTMLElement>('td.c'); if (!td) return;
     e.preventDefault(); closeCtx();
     const r = +td.dataset.r!, c = +td.dataset.c!;
     const { r1, r2, c1, c2 } = range();
@@ -1800,9 +1930,9 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const old=owner.name;
     const r=await dialog(root,'Nazwa arkusza',[{label:'Nazwa',value:old}]);
     if(!r||!sheetAlive(owner,book)||owner.name!==old||owner.protect)return;
-    const name=r[0].trim();
+    const raw=r[0].trim(),name=raw.slice(0,31).replace(/[\uD800-\uDBFF]$/,'');
     if(name===old)return;
-    if(!name||name.length>31||/[\\/?*[\]:\u0000-\u001f]/.test(name)||/^'|'$/.test(name)||/^history$/i.test(name)
+    if(!name||/[\\/?*[\]:\u0000-\u001f]/.test(raw)||/^'|'$/.test(raw)||/^'|'$/.test(name)||/^history$/i.test(name)
       ||wb.sheets.some(s=>s!==owner&&s.name.toLowerCase()===name.toLowerCase())){
       toast(root,T('Nieprawidłowa lub zajęta nazwa arkusza.'));return;
     }
@@ -1814,6 +1944,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       for(const d of wb.chartNames??[])d.ref=renameReferences(d.ref,old,name);
     },true);
     renderTabs();
+    if(raw!==name)toast(root,'Nazwę skrócono do 31 znaków bez dzielenia znaku Unicode.');
   }
   function insertTab(after?:Sheet) {
     if(after&&!wb.sheets.includes(after))return;

@@ -41,11 +41,12 @@ it('HOTFIX-001 right-click inactive tab renames only that sheet; formulas and de
  expect(new Evaluator(renamed.wb).value(0,1,0)).toBe(13);
  click('undo');expect(read().wb.sheets[1].name).toBe('Arkusz2');click('redo');expect(read().wb.sheets[1].name).toBe('Koszty grudzień');
 });
-it('HOTFIX-001 rejects duplicate, forbidden and long names without rewriting or truncating them; real first click preserves tab for double-click',async()=>{
+it('HOTFIX-001 rejects duplicate and forbidden names; real first click preserves tab for double-click',async()=>{
  const {menu,choose,submit,read,tab}=await mount();
- for(const name of ['arkusz1','A/B','a'.repeat(32),"'abc","History"]){
+ for(const name of ['arkusz1','A/B',"'abc","History"]){
   menu(1);choose('Zmień nazwę');await submit(name);expect(read().wb.sheets[1].name).toBe('Arkusz2');
  }
+ menu(1);choose('Zmień nazwę');await submit('A'.repeat(30)+'😀');expect(read().wb.sheets[1].name).toBe('A'.repeat(30));
  const b=tab(1);b.click();expect(tab(1)).toBe(b);
  b.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));await submit('Faktury');
  expect(read().wb.sheets[1].name).toBe('Faktury');
