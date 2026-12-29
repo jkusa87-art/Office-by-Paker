@@ -146,7 +146,25 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
         td.style.fontWeight = 'bold';
         td.setAttribute('role','columnheader');
       }
-      if (editable) { td.setAttribute('contenteditable','true'); td.tabIndex = 0; }
+      if (editable) {
+        td.setAttribute('contenteditable','true'); td.tabIndex = 0;
+        // A cell stores text, not rich HTML. Keep pasted markup out of the
+        // table so that nested rows, links and images cannot change its structure.
+        td.addEventListener('paste', e=>{
+          if(!e.clipboardData)return;
+          e.preventDefault();
+          const plain=e.clipboardData.getData('text/plain').replace(/\r\n?/g,'\n');
+          const selection=td.ownerDocument.getSelection();
+          if(!plain||!selection||selection.rangeCount!==1)return;
+          const range=selection.getRangeAt(0);
+          if(!td.contains(range.startContainer)||!td.contains(range.endContainer))return;
+          range.deleteContents();
+          const text=td.ownerDocument.createTextNode(plain);
+          range.insertNode(text);range.setStartAfter(text);range.collapse(true);
+          selection.removeAllRanges();selection.addRange(range);
+          td.dispatchEvent(new Event('input',{bubbles:true}));
+        });
+      }
       tr.appendChild(td);
     }
     t.appendChild(tr);

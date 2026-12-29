@@ -13,6 +13,7 @@ export interface Cell { v?: number | string | boolean; f?: string; s?: Style; no
 export interface Merge { r1: number; c1: number; r2: number; c2: number }
 export interface Sheet {
   visibility?: 'hidden' | 'veryHidden';
+  tabColor?: string; // explicit #RRGGBB worksheet tab color
   printAreas?: Merge[]; // undefined: automatic, []: excluded from print
   foreign?: import('./xlsx-foreign').ForeignObj[]; // zachowywane obiekty XLSX, których nie wyświetlamy
   origName?: string;               // nazwa w wczytanym pliku (do poprawiania odwołań)
@@ -35,6 +36,7 @@ export interface Sheet {
 export interface Workbook { sheets: Sheet[]; chartNames?: { name: string; ref: string }[]; names?: { name: string; ref: string }[] }
 
 export const key = (r: number, c: number) => `${r},${c}`;
+export const validTabColor = (value: unknown): value is string => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
 export const newSheet = (name: string): Sheet => ({ name, cells: {}, colW: {}, merges: [] });
 export const newWorkbook = (): Workbook => ({ sheets: [newSheet('Arkusz1')] });
 

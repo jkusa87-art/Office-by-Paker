@@ -2,7 +2,7 @@ import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
 import { readAreas, writeAreas } from './printAreas';
 // Import i eksport ODS (OpenDocument Spreadsheet, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { Cell, Sheet, Style, Workbook, addr, key, newSheet, parseAddr, MAX_ROWS, MAX_COLS } from './model';
+import { Cell, Sheet, Style, Workbook, addr, key, newSheet, parseAddr, MAX_ROWS, MAX_COLS, validTabColor } from './model';
 import { ChartDef, ChartType, readChartData } from './chart';
 import { CondRule, cellsToRects, condFromOds, condToOds, dvFromOds, dvToOds, parseOdsRange } from './rules';
 import { Err, Evaluator, isErr, mapRefs, xlLet } from './formula';
@@ -231,6 +231,7 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
   const colWidth = new Map<string, number>();
   const rowHeight = new Map<string, number>();
   const tableHidden = new Map<string, boolean>();
+  const tableColors = new Map<string,string>();
   // Styles can refer to parents defined later or in styles.xml. Resolve independently
   // for each family, cutting cycles without recursively traversing the call stack.
   const definitions = new Map<string, Element>();
@@ -261,6 +262,9 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       const p=kids(st).find(k=>k.namespaceURI===NS.style && k.localName==='table-properties');
       const display=p ? A(p,NS.table,'display') : null;
       tableHidden.set(name, display==='false'||display==='0' ? true : display==='true'||display==='1' ? false : tableHidden.get(parent) ?? false);
+      const color = p ? A(p,NS.table,'tab-color') ?? A(p,'urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0','tab-color') : null;
+      const resolved = color ?? tableColors.get(parent);
+      if(validTabColor(resolved)) tableColors.set(name,resolved.toUpperCase());
     } else if (fam === 'table-row') {
       const p = kids(st).find((k) => k.namespaceURI === NS.style && k.localName === 'table-row-properties');
       const h = cmToPx(p ? A(p, NS.style, 'row-height') ?? A(p, NS.style, 'min-row-height') : null);
@@ -347,7 +351,10 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
   // Only top-level spreadsheet tables are worksheets, not nested tables in cells or drawings.
   for (const t of kids(spreadsheet).filter(e=>e.namespaceURI===NS.table && e.localName==='table')) {
     const sh: Sheet = newSheet(A(t, NS.table, 'name') ?? `Arkusz${wb.sheets.length + 1}`);
-    if (tableHidden.get(A(t,NS.table,'style-name') ?? '')) sh.visibility='hidden';
+    const tableStyle=A(t,NS.table,'style-name') ?? '';
+    if (tableHidden.get(tableStyle)) sh.visibility='hidden';
+    const color=tableColors.get(tableStyle);
+    if(color) sh.tabColor=color;
     const areas = A(t,NS.table,'print-ranges');
     if (/^(false|0)$/.test(A(t,NS.table,'print') ?? '')) sh.printAreas = [];
     else if (areas?.trim()) sh.printAreas = readAreas(areas,sh.name);
@@ -759,7 +766,8 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
   };
 
   const dvDefs: string[] = []; const condStyleXml: string[] = [];
-  const tableStyleXml = '<style:style style:name="pakerHiddenSheet" style:family="table"><style:table-properties table:display="false"/></style:style>';
+  const tableStyleXml = '<style:style style:name="pakerHiddenSheet" style:family="table"><style:table-properties table:display="false"/></style:style>' +
+    wb.sheets.map((sh,si)=>validTabColor(sh.tabColor) ? '<style:style style:name="pakerTab'+si+'" style:family="table"><style:table-properties table:tab-color="'+sh.tabColor.toUpperCase()+'"'+(sh.visibility?' table:display="false"':'')+'/></style:style>' : '').join('');
   const chartObjs: { name: string; xml: string }[] = [];
   const tables = wb.sheets.map((sh, si) => {
     let maxR = -1, maxC = -1;
@@ -813,7 +821,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     }
     const print = sh.printAreas === undefined ? '' : sh.printAreas.length
       ? ' table:print-ranges="' + esc(writeAreas(sh.name,sh.printAreas,true)) + '"' : ' table:print="false"';
-    let x = `<table:table${print} table:name="${esc(sh.name)}"${sh.visibility ? ' table:style-name="pakerHiddenSheet"' : ''}${sh.protect ? ' table:protected="true"' : ''}>`;
+    let x = `<table:table${print} table:name="${esc(sh.name)}"${validTabColor(sh.tabColor) ? ' table:style-name="pakerTab'+si+'"' : sh.visibility ? ' table:style-name="pakerHiddenSheet"' : ''}${sh.protect ? ' table:protected="true"' : ''}>`;
     const shapes: string[] = [];
     for (const d of sh.charts ?? []) {
       const data = readChartData((r, c) => ev.value(si, r, c), d); if (!data.series.length) continue;

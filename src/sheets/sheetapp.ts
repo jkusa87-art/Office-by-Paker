@@ -15,7 +15,7 @@ import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet 
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
-import { MAX_ROWS, MAX_COLS, Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange } from './model';
+import { MAX_ROWS, MAX_COLS, Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange, validTabColor } from './model';
 import { Evaluator, adjustFormula, invalidateSheet, renameReferences, isErr, normalizeFormula, shiftFormula } from './formula';
 import { formatValue, parseFmt } from './format';
 import { esc } from '../io/util';
@@ -1946,6 +1946,24 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     renderTabs();
     if(raw!==name)toast(root,'Nazwę skrócono do 31 znaków bez dzielenia znaku Unicode.');
   }
+  async function colorTab(owner:Sheet) {
+    const book=wb;
+    if(!sheetAlive(owner,book)||owner.protect)return;
+    if(editing)commitEdit('none');
+    const old=owner.tabColor;
+    const r=await dialog(root,'Kolor zakładki…',[{label:'Kolor (#RRGGBB)',type:'color',value:validTabColor(old)?old:'#287C65'}]);
+    if(!r||!sheetAlive(owner,book)||owner.protect||owner.tabColor!==old)return;
+    const color=r[0].trim();
+    if(!validTabColor(color)){toast(root,'Nieprawidłowy kolor zakładki.');return;}
+    if(color.toUpperCase()===old?.toUpperCase())return;
+    if(editing)commitEdit('none');
+    change(()=>{owner.tabColor=color.toUpperCase();},true);renderTabs();
+  }
+  function clearTabColor(owner:Sheet) {
+    if(!sheetAlive(owner,wb)||owner.protect||!owner.tabColor)return;
+    if(editing)commitEdit('none');
+    change(()=>{delete owner.tabColor;},true);renderTabs();
+  }
   function insertTab(after?:Sheet) {
     if(after&&!wb.sheets.includes(after))return;
     if(editing)commitEdit('none');
@@ -2033,6 +2051,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const items:([string,()=>unknown]|'-')[]=[
       ['Nowy arkusz',run(()=>insertTab(owner))],
       ...(!owner.protect? [['Zmień nazwę',run(()=>renameTab(owner))] as [string,()=>unknown]]:[]),
+      ...(!owner.protect? [['Kolor zakładki…',run(()=>colorTab(owner))] as [string,()=>unknown]]:[]),
+      ...(!owner.protect&&owner.tabColor? [['Usuń kolor zakładki',run(()=>clearTabColor(owner))] as [string,()=>unknown]]:[]),
       ...(canDeleteTab(owner)? [['Usuń arkusz',run(()=>deleteTab(owner))] as [string,()=>unknown]]:[]),
       ...(!owner.foreign?.length? [['Powiel arkusz',run(()=>duplicateTab(owner))] as [string,()=>unknown]]:[]),
       '-',
@@ -2048,7 +2068,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const t=$('tabs');
     // Keep at least one usable tab for malformed all-hidden imports, without changing file metadata.
     const visible=visibleSheets();
-    t.innerHTML=wb.sheets.map((s,i)=>s.visibility&&visible.length?'':'<button '+(i===si?'aria-current="true" ':'')+'aria-haspopup="menu" class="tab'+(i===si?' on':'')+'" data-i="'+i+'" title="Dwukrotne kliknięcie: zmień nazwę">'+esc(s.name)+'</button>').join('')+
+    t.innerHTML=wb.sheets.map((s,i)=>s.visibility&&visible.length?'':'<button '+(i===si?'aria-current="true" ':'')+'aria-haspopup="menu" class="tab'+(i===si?' on':'')+'" data-i="'+i+'"'+(validTabColor(s.tabColor)?' style="box-shadow:inset 0 -3px 0 '+s.tabColor+'"':'')+' title="Dwukrotne kliknięcie: zmień nazwę">'+esc(s.name)+'</button>').join('')+
       '<button class="tab add" id="addsheet" title="Nowy arkusz">＋</button>'+
       (visible.length>1?'<button class="tab add" id="delsheet" title="Usuń bieżący arkusz">🗑</button>':'')+
       '<button class="tab add" id="sheetmenu" aria-haspopup="menu" title="Opcje arkusza" aria-label="Opcje arkusza">⋯</button>';

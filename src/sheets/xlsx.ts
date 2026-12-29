@@ -3,7 +3,7 @@ import { readAreas, writeAreas } from './printAreas';
 import { writeSheetCharts, readSheetCharts } from './xlsx-chart';
 import { renameRefs } from './xlsx-foreign';
 import JSZip from 'jszip';
-import { Cell, Merge, Sheet, Style, Workbook, addr, colIndex, colName, key, newSheet, parseAddr } from './model';
+import { Cell, Merge, Sheet, Style, Workbook, addr, colIndex, colName, key, newSheet, parseAddr, validTabColor } from './model';
 import type { Sparkline } from './rules';
 import { ARRAY_FN, Err, Evaluator, isErr, shiftFormula, xlLet } from './formula';
 import { esc } from '../io/util';
@@ -230,6 +230,9 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     // accept a wrong root or an ambiguous/missing data section in a worksheet.
     if (sheetRoot.namespaceURI !== S_NS || !['worksheet','chartsheet'].includes(sheetRoot.localName))
       throw new Error('Uszkodzony plik XLSX (niepoprawny arkusz).');
+    const sheetPr = kids(sheetRoot,'sheetPr').find(e=>e.namespaceURI===S_NS);
+    const rgb = sheetPr && kids(sheetPr,'tabColor').find(e=>e.namespaceURI===S_NS)?.getAttribute('rgb');
+    if(rgb && /^(?:[0-9a-f]{2})?[0-9a-f]{6}$/i.test(rgb)) sh.tabColor='#'+rgb.slice(-6).toUpperCase();
     const dataSections = kids(sheetRoot, 'sheetData').filter(e => e.namespaceURI === S_NS);
     if (sheetRoot.localName === 'worksheet' && dataSections.length !== 1)
       throw new Error('Uszkodzony plik XLSX (niepoprawne dane arkusza).');
@@ -538,6 +541,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
     const cols = colIdx.map((c) => `<col min="${c + 1}" max="${c + 1}" width="${(((sh.colW[c] ?? 96) - 5) / 7).toFixed(2)}" customWidth="1"${sh.hiddenCols?.[c] ? ' hidden="1"' : ''}/>`).join('');
     const merges = sh.merges.map((m: Merge) => `<mergeCell ref="${addr(m.r1, m.c1)}:${addr(m.r2, m.c2)}"/>`).join('');
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="${S_NS}" xmlns:r="${R_NS}">` +
+      (validTabColor(sh.tabColor) ? '<sheetPr><tabColor rgb="FF' + sh.tabColor.slice(1).toUpperCase() + '"/></sheetPr>' : '') +
       `<sheetViews><sheetView workbookViewId="0"${si === selectedSheet ? ' tabSelected="1"' : ''}>${sh.freeze && (sh.freeze.rows || sh.freeze.cols) ? `<pane${sh.freeze.cols ? ` xSplit="${sh.freeze.cols}"` : ''}${sh.freeze.rows ? ` ySplit="${sh.freeze.rows}"` : ''} topLeftCell="${addr(sh.freeze.rows, sh.freeze.cols)}" activePane="${sh.freeze.rows && sh.freeze.cols ? 'bottomRight' : sh.freeze.rows ? 'bottomLeft' : 'topRight'}" state="frozen"/>` : ''}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>` +
       (cols ? `<cols>${cols}</cols>` : '') + `<sheetData>${rows.join('')}</sheetData>` + (sh.protect ? '<sheetProtection sheet="1" objects="1" scenarios="1"/>' : '') +
       (merges ? `<mergeCells count="${sh.merges.length}">${merges}</mergeCells>` : '') + rules.sheetXml[si] + (hasDrawing[si] ? '<drawing r:id="rId1"/>' : '') + sparkXml(sh) + `</worksheet>`;
