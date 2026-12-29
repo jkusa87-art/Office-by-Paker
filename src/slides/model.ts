@@ -80,6 +80,8 @@ export function tableForSlide(rows: number, cols: number, sw: number, sh: number
 /** Dodaje/usuwa wiersz lub kolumnę tabeli (na pozycji `at`, domyślnie na końcu). */
 export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol', at?: number) {
   const c = el.cells; if (!c) return;
+  // Reject malformed geometry before changing any cell or normalizing ragged rows.
+  if(!Number.isFinite(el.w)||!Number.isFinite(el.h)||el.w<=0||el.h<=0)return false;
   // Old drafts may have uneven row lengths: use the longest row, not just the first.
   const rows = c.length, cols = c.reduce((max,row)=>Math.max(max,row.length),0);
   if (!rows || !cols) return;
@@ -90,6 +92,7 @@ export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol',
   // Negative or stale indices must not delete an unrelated row/column.
   if (!Number.isInteger(index) || index < 0 || index >= count + (adding ? 1 : 0)) return;
   if (!adding && count <= 1) return;
+  if(op==='addRow'&&!Number.isFinite(el.h+el.h/rows))return false;
   if (adding) {
     const nextRows = rows + (rowOp ? 1 : 0), nextCols = cols + (rowOp ? 0 : 1);
     if (nextRows > 4096 || nextCols > 4096 || nextRows * nextCols > 1000000) return false;

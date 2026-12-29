@@ -1344,6 +1344,43 @@ export class Evaluator {
         const tail=normalTail(Math.abs(z));
         return NUM(z<0?1-tail:tail);
       }
+      case 'BINOM.DIST': case 'BINOMDIST': {
+        if(args.length!==4||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const sx=n(0),trials=n(1),p=n(2),cumulative=arg(3);
+        if(isErr(sx))return sx;if(isErr(trials))return trials;if(isErr(p))return p;if(isErr(cumulative))return cumulative;
+        if(typeof cumulative!=='boolean'&&typeof cumulative!=='number'&&
+           !(typeof cumulative==='string'&&/^(true|false|prawda|fałsz)$/i.test(cumulative)))return new Err('#ARG!');
+        const k=Math.trunc(sx),N=Math.trunc(trials),cdf=this.truthy(cumulative);
+        if(k<0||N<0||k>N||p<0||p>1||N>100000)return new Err('#LICZBA!');
+        if(p===0)return cdf||k===0?1:0;
+        if(p===1)return k===N?1:0;
+        if(cdf&&k===N)return 1;
+        // Log-domain recurrence keeps a nonzero central mass even when P(0) underflows.
+        let logTerm=N*Math.log1p(-p),max=logTerm,scaled=1;
+        const odds=Math.log(p)-Math.log1p(-p);
+        for(let i=1;i<=k;i++){
+          logTerm+=Math.log(N-i+1)-Math.log(i)+odds;
+          if(cdf){if(logTerm>max){scaled=scaled*Math.exp(max-logTerm)+1;max=logTerm;}else scaled+=Math.exp(logTerm-max);}
+        }
+        return Math.min(1,Math.exp(cdf?max+Math.log(scaled):logTerm));
+      }
+      case 'POISSON.DIST': case 'POISSON': {
+        if(args.length!==3||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const sx=n(0),lambda=n(1),cumulative=arg(2);
+        if(isErr(sx))return sx;if(isErr(lambda))return lambda;if(isErr(cumulative))return cumulative;
+        if(typeof cumulative!=='boolean'&&typeof cumulative!=='number'&&
+           !(typeof cumulative==='string'&&/^(true|false|prawda|fałsz)$/i.test(cumulative)))return new Err('#ARG!');
+        const k=Math.trunc(sx),cdf=this.truthy(cumulative);
+        if(k<0||lambda<0||k>100000)return new Err('#LICZBA!');
+        if(lambda===0)return cdf||k===0?1:0;
+        let logTerm=-lambda,max=logTerm,scaled=1;
+        const logLambda=Math.log(lambda);
+        for(let i=1;i<=k;i++){
+          logTerm+=logLambda-Math.log(i);
+          if(cdf){if(logTerm>max){scaled=scaled*Math.exp(max-logTerm)+1;max=logTerm;}else scaled+=Math.exp(logTerm-max);}
+        }
+        return Math.min(1,Math.exp(cdf?max+Math.log(scaled):logTerm));
+      }
       case 'EXPON.DIST': case 'EXPONDIST': {
         if (args.length !== 3) return new Err('#ARG!');
         const x = n(0), rate = n(1), cumulative = arg(2);
@@ -2552,7 +2589,21 @@ export class Evaluator {
         const last = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + 1, 0)).getUTCDate();
         return toSerial(base.getUTCFullYear(), base.getUTCMonth() + 1, Math.min(d.getUTCDate(), last));
       }
-      case 'DAYS': { const a = n(0), b = n(1); return bad(a, b) ?? Math.floor(a as number) - Math.floor(b as number); }
+      case 'DAYS': {
+        if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const date=(v:Val):number|Err=>{
+          if(isErr(v))return v;
+          if(typeof v==='string'){
+            const parsed=calendarInput(v.trim());
+            if(typeof parsed?.v!=='number'||!parsed.s?.fmt?.startsWith('dd.mm.yyyy'))return new Err('#ARG!');
+            v=Math.floor(parsed.v);
+          }
+          if(typeof v!=='number')return new Err('#ARG!');
+          return v>=0&&v<2958466?v:new Err('#LICZBA!');
+        };
+        const a=date(arg(0)),b=date(arg(1));
+        return isErr(a)?a:isErr(b)?b:a-b;
+      }
       case 'DATEDIF': {
         if (args.length !== 3) return new Err('#ARG!');
         const a = n(0), b = n(1); if (bad(a, b)) return bad(a, b)!;
