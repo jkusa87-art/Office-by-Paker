@@ -383,6 +383,7 @@ export const FormFields = Extension.create({
 
 /** Append at the document boundary, independently of any existing selection or unfinished form. */
 export function appendTemplate(editor: Editor, html: string): Hit[] | null {
+  if (editor.isDestroyed || !editor.isEditable) return null;
   const start = editor.isEmpty ? 0 : editor.state.doc.content.size;
   const inserted = start ? editor.commands.insertContentAt(start, html) : editor.commands.setContent(html);
   if (!inserted) return null;
@@ -617,6 +618,10 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
   function submit() {
     stop();
     if (editor.isDestroyed || !bg.isConnected) return;
+    if (!editor.isEditable) {
+      toast(root, 'Dokument jest tylko do odczytu. Nie wstawiono pól.');
+      return;
+    }
     if (!editor.state.doc.eq(doc)) {
       toast(root, 'Dokument się zmienił. Otwórz ponownie okno wypełniania pól.');
       return;
@@ -631,3 +636,4 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
   inputs[0].focus();
   if (voice) void dictateFields();
 }
+

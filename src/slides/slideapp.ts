@@ -10,7 +10,7 @@ import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
-import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements } from './model';
+import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements } from './model';
 import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -973,7 +973,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(units.length<3){toast(root,'Zaznacz co najmniej 3 obiekty (Shift+klik)');return;}
     act(()=>distributeSlideElements(units,axis));
   };
-  const groupEls = () => { const l = selEls(); if (l.length < 2) { toast(root, 'Zaznacz co najmniej 2 obiekty (Shift+klik)'); return; } const g = 'g' + newId(); act(() => { l.forEach((e) => { e.grp = g; }); }); multi = new Set(l.map((e) => e.id)); drawHandles(); };
+  const groupEls = () => { const l = selEls(); if (l.length < 2) { toast(root, 'Zaznacz co najmniej 2 obiekty (Shift+klik)'); return; } act(() => { groupSlideElements(slide(), l); }); multi = new Set(l.map((e) => e.id)); drawHandles(); };
   const ungroupEls = () => { const l = selEls(); if (!l.some((e) => e.grp)) return; act(() => { l.forEach((e) => { delete e.grp; }); }); };
   for (const [id, m] of [['al-l', 'l'], ['al-c', 'c'], ['al-r', 'r'], ['al-t', 't'], ['al-m', 'm'], ['al-b', 'b']] as const) tool(id, () => alignEls(m));
   tool('dist-h', () => distribute('h')); tool('dist-v', () => distribute('v')); tool('grp', groupEls); tool('ungrp', ungroupEls);
@@ -1707,3 +1707,4 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },
   });
 }
+

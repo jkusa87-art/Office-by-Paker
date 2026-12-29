@@ -3600,7 +3600,22 @@ function wildcardTokens(key: string) {
 // SEARCH matches a wildcard pattern at any position, including literal escaped
 // wildcards. The suffix DP uses bounded work and two rows, not a backtracking regex.
 function searchWildcard(key:string,text:string,start:number):number|Err {
-  if (!/[*?]|~~/.test(key)) return text.toLowerCase().indexOf(key.toLowerCase(),start);
+  if (!/[*?]|~~/.test(key)) {
+    // A lowercased character can expand (e.g. İ becomes i + combining dot).
+    // Map the folded match to its original UTF-16 position, like FIND and the
+    // wildcard path, and honor the starting position in the original text.
+    const source=text.slice(start);
+    let pos=source.toLowerCase().indexOf(key.toLowerCase());
+    if(pos<0)return -1;
+    let offset=start;
+    for(const ch of source){
+      const size=ch.toLowerCase().length;
+      if(pos<size)return offset;
+      pos-=size;
+      offset+=ch.length;
+    }
+    return offset;
+  }
   const pattern=wildcardTokens(key);
   const chars=Array.from(text.slice(start).toLowerCase());
   if ((chars.length+1)*pattern.length>16_000_000) return new Err('#ARG!');

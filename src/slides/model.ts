@@ -219,6 +219,21 @@ export function moveSection(deck: Deck, id: string, dir: 1 | -1): number {
   return deck.slides.findIndex((s) => s.section?.id === id);
 }
 
+/** Keep a newly grouped selection contiguous in the slide's stacking order.
+ * PPTX and ODP groups occupy one layer, so place the group at the layer
+ * of its frontmost selected member without reordering its own members. */
+export function groupSlideElements(slide: Slide, selected: El[]): string | undefined {
+  const members = new Set(selected);
+  const old = slide.els;
+  const grouped = old.filter(el => members.has(el));
+  if (grouped.length < 2) return undefined;
+  const front = old.lastIndexOf(grouped[grouped.length - 1]);
+  const group = 'g' + newId();
+  for (const el of grouped) el.grp = group;
+  slide.els = [...old.slice(0, front).filter(el => !members.has(el)), ...grouped, ...old.slice(front+1)];
+  return group;
+}
+
 /** Selected groups are indivisible layout units. */
 export function slideLayoutUnits(els:El[]):El[][] {
   const groups=new Map<string,El[]>(), units:El[][]=[];
@@ -345,3 +360,4 @@ export function applyTheme(deck: Deck, t: Theme) {
     });
   }
 }
+
