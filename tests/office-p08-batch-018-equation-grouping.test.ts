@@ -15,3 +15,10 @@ it('canonicalizes redundant OMML fraction script grouping but preserves nested s
   expect(eqPlain('x^(a^b)')).toBe('x^(a^b)');
   expect(eqPlain('x_(a_b)')).toBe('x_(a_b)');
 });
+
+it('keeps literal unfinished operands and the legacy juxtaposed fraction spelling',()=>{
+  expect(eqPlain('a/(bc')).toBe('a/(bc');
+  expect(eqPlain('a/(b+c')).toBe('a/(b+c');
+  expect(eqPlain('a/(bc)')).toBe('a/bc');
+  expect(eqPlain('x^(ab)')).toBe('x^(ab)');
+});

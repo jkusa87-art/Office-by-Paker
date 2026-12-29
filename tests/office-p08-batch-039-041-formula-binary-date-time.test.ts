@@ -44,13 +44,23 @@ it('ISOWEEKNUM validates its single date just like WEEKNUM mode 21',()=>{
   ]);
 });
 
-it('time components do not carry fractional milliseconds into the next minute or day',()=>{
+it('time components round to the nearest second at millisecond precision and wrap at midnight',()=>{
   check([
-    ['HOUR(TIMEVALUE("23:59:59.999"))',23],
-    ['MINUTE(TIMEVALUE("23:59:59.999"))',59],
-    ['SECOND(TIMEVALUE("23:59:59.999"))',59],
-    ['MINUTE(TIMEVALUE("12:34:59.999"))',34],
+    ['SECOND(59.5/86400)',0],
+    ['MINUTE(TIMEVALUE("00:00:59.499"))',0],
+    ['SECOND(TIMEVALUE("00:00:59.499"))',59],
+    ['MINUTE(TIMEVALUE("00:00:59.500"))',1],
+    ['SECOND(TIMEVALUE("00:00:59.500"))',0],
+    ['HOUR(TIMEVALUE("23:59:59.499"))',23],
+    ['HOUR(TIMEVALUE("23:59:59.500"))',0],
+    ['HOUR(TIMEVALUE("23:59:59.999"))',0],
+    ['MINUTE(TIMEVALUE("23:59:59.999"))',0],
+    ['SECOND(TIMEVALUE("23:59:59.999"))',0],
+    ['MINUTE(TIMEVALUE("12:34:59.500"))',35],
+    ['SECOND(DATE(2024,1,1)+TIMEVALUE("00:00:59.500"))',0],
     ['SECOND(DATE(2024,1,1)+TIMEVALUE("12:34:59.001"))',59],
+    ['HOUR(DATE(2024,1,1)+TIMEVALUE("23:59:59.500"))',0],
+    ['ROUND(TIMEVALUE("23:59:59.999")*86400000,0)',86399999],
     ['HOUR(TIME(12,0,0))',12],
     ['SECOND(TIME(12,34,59))',59],
   ]);

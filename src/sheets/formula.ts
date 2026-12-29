@@ -3289,10 +3289,11 @@ export class Evaluator {
       }
       case 'HOUR': case 'MINUTE': case 'SECOND': {
         const x = n(0); if (isErr(x)) return x;
-        // The editor and TIMEVALUE preserve milliseconds. Round only to
-        // that precision, then extract the components of the current second
-        // instead of rounding 59.999 into the next minute/day.
-        const t=Math.floor(Math.round((x-Math.floor(x))*86400000)/1000)%86400;
+        // The editor and TIMEVALUE preserve milliseconds. Recover that
+        // precision before rounding to the nearest whole second: IEEE day
+        // fractions can otherwise put an exact .500 just below the tie.
+        // Wrap the rounded result at midnight, preserving the existing contract.
+        const t=Math.round(Math.round((x-Math.floor(x))*86400000)/1000)%86400;
         return name==='HOUR'?Math.floor(t/3600):name==='MINUTE'?Math.floor(t/60)%60:t%60;
       }
       case 'TIME': {

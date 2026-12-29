@@ -162,7 +162,9 @@ function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | InternalHyper
         const opts = runOpts({ ...n, text: part }, idx > 0 ? { break: 1 } : {});
         if (link?.attrs?.href) {
           const href = String(link.attrs.href);
-          const children = [new TextRun(tabbed({ ...opts, color: opts.color ?? '0563C1', underline: opts.underline ?? { type: UnderlineType.SINGLE } }) as any)];
+          // The normal appearance belongs to a character style; only
+          // an actual text-style mark produces a direct run color.
+          const children = [new TextRun(tabbed({ ...opts, style: 'PakerHyperlink' }) as any)];
           // Hyperlinks are emitted as their own run container. Wrap that
           // container in the tracked revision instead of dropping the mark.
           const revision = n.marks?.find(m=>m.type==='deletion') ?? n.marks?.find(m=>m.type==='insertion');
@@ -463,6 +465,10 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
         document: { run: { font: 'Calibri', size: 22 }, paragraph: { spacing: { after: 120, line: 276, lineRule: 'auto' } } },
         title: { run: { size: 52, bold: true }, paragraph: { spacing: { after: 160 } } },
       },
+      characterStyles: [
+        { id: 'PakerHyperlink', name: 'Paker Hyperlink', basedOn: 'DefaultParagraphFont',
+          run: { color: '0563C1', underline: { type: UnderlineType.SINGLE } } },
+      ],
       paragraphStyles: [
         { id: 'Subtitle', name: 'Subtitle', basedOn: 'Normal', next: 'Normal', quickFormat: true, run: { size: 28, color: '555555' }, paragraph: { spacing: { after: 200 } } },
         { id: 'Quote', name: 'Quote', basedOn: 'Normal', next: 'Normal', quickFormat: true,

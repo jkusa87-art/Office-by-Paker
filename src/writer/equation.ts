@@ -104,7 +104,15 @@ export function eqPlain(src: string): string {
     // than '/', so OMML's extra grouping is redundant. In a script itself,
     // grouping a nested script is essential to preserve its structure.
     const simple = child && (child.k === 't' || (!script && (child.k === 'sup' || child.k === 'sub')));
-    return simple ? p(x) : `(${p(x)})`;
+    // Keep the established plain-text spelling of juxtaposed variables or
+    // numbers in fraction operands (a/(bc) -> a/bc); compound expressions
+    // containing operators, however, need their parentheses. Scripts still
+    // require grouping for multi-atom exponents and subscripts.
+    const juxtaposed = !script && x.c.length>0 && x.c.every(c=>c.k==='t' && /^[\p{L}\p{M}\p{N}.,]+$/u.test(c.s));
+    // An unfinished opening parenthesis (or sqrt() call) is already a
+    // literal part of the parsed sequence. Never invent its closing one.
+    const first=x.c[0], unfinished=first?.k==='t' && (first.s==='(' || first.s==='sqrt(');
+    return simple || juxtaposed || unfinished ? p(x) : `(${p(x)})`;
   };
   const p = (x: Eq): string => {
     switch (x.k) {

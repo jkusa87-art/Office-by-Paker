@@ -19,6 +19,9 @@ function setup(table=false) {
   const button=(name:string)=>root.querySelector<HTMLButtonElement>('[data-x='+name+']')!;
   const field=root.querySelector<HTMLInputElement>(table?'#t-pre':'#p-topic')!;
   field.value=table?'ai':'Transport';
+  // Slide-generation fixtures below contain one content slide. Match the
+  // selected count so the tests isolate cancellation, parsing and validation.
+  if (!table) root.querySelector<HTMLInputElement>('#p-n')!.value='1';
   const go=button(table?'go':'ai');
   go.click();
   return {ask,go,button,apply,field,pending};
