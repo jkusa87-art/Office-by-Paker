@@ -325,7 +325,14 @@ export function applyTheme(deck: Deck, t: Theme) {
           const big = p.runs.some(r => (r.size ?? DEF_SIZE) >= 36);
           for (const r of p.runs) r.color = big ? t.title : t.text;
         }
-      } else { if (e.fill && e.fill.toLowerCase() !== '#e2e8f0') e.fill = t.accent; }
+      } else {
+        if (e.fill && e.fill.toLowerCase() !== '#e2e8f0') e.fill = t.accent;
+        // Shape labels must remain readable after their fill changes with the theme.
+        const fill=e.fill&&colorToHex(e.fill);
+        const labelColor=fill?tableHeaderText(e.fill):t.text;
+        if(e.type!=='chart'&&e.type!=='table')
+          for(const p of e.paras??[])for(const r of p.runs)r.color=labelColor;
+      }
     });
   }
 }

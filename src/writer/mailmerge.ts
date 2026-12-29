@@ -6,6 +6,9 @@ import { parseCsv, parseSeparated } from '../sheets/csv';
 
 export interface MergeData { fields: string[]; rows: Record<string, string>[] }
 
+const MAX_MERGE_INPUT_BYTES=32*1024*1024,MAX_MERGE_INPUT_CELLS=1000000;
+const inputTooLarge=()=>new Error('Źródło korespondencji seryjnej jest za duże. Podziel je na mniejsze pliki.');
+
 /** Pierwszy wiersz to nazwy pól; puste wiersze pomijamy. */
 export function tableToData(table: string[][]): MergeData {
   const first = table.findIndex(row => row.some(v => v.trim()));
@@ -21,15 +24,27 @@ export function tableToData(table: string[][]): MergeData {
     }
     used.add(c.name);
   }
-  const rows = table.slice(first + 1).filter(r => cols.some(c => r[c.i]?.trim()))
-    .map((r) => Object.fromEntries(cols.map((c) => [c.name, r[c.i] ?? ''])));
+  // A sparse table can expand into a huge number of named values.
+  const rows:Record<string,string>[]=[];
+  for(let i=first+1;i<table.length;i++){
+    const r=table[i];
+    if(!cols.some(c=>r[c.i]?.trim()))continue;
+    if((rows.length+1)*cols.length>MAX_MERGE_INPUT_CELLS)throw inputTooLarge();
+    rows.push(Object.fromEntries(cols.map(c=>[c.name,r[c.i]??''])));
+  }
   return { fields: cols.map((c) => c.name), rows };
 }
 
 export async function readData(file: File): Promise<MergeData> {
   const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+  if(file.size>MAX_MERGE_INPUT_BYTES)throw inputTooLarge();
+  async function boundedBuffer(){
+    const buf=await file.arrayBuffer();
+    if(buf.byteLength>MAX_MERGE_INPUT_BYTES)throw inputTooLarge();
+    return buf;
+  }
   if (ext === 'csv' || ext === 'tsv' || ext === 'txt') {
-    const bytes = new Uint8Array(await file.arrayBuffer());
+    const bytes = new Uint8Array(await boundedBuffer());
     const encoding = bytes[0] === 255 && bytes[1] === 254 ? 'utf-16le'
       : bytes[0] === 254 && bytes[1] === 255 ? 'utf-16be' : 'utf-8';
     const explicitUnicode = encoding !== 'utf-8' || (bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191);
@@ -39,15 +54,15 @@ export async function readData(file: File): Promise<MergeData> {
       if (explicitUnicode) throw new Error('Niepoprawne kodowanie Unicode pliku danych.');
       text = new TextDecoder('windows-1250').decode(bytes);
     }
-    return tableToData(ext === 'tsv' ? parseSeparated(text,'\t') : parseCsv(text));
+    return tableToData(ext === 'tsv' ? parseSeparated(text,'\t',MAX_MERGE_INPUT_CELLS) : parseCsv(text,MAX_MERGE_INPUT_CELLS));
   }
   if (!['xlsx', 'xlsm', 'ods'].includes(ext)) throw new Error('Nieobsługiwany format danych korespondencji seryjnej.');
   const { exportCsv } = await import('../sheets/csv');
-  const buf = await file.arrayBuffer();
+  const buf = await boundedBuffer();
   const wb = ext === 'ods' ? await (await import('../sheets/ods')).importOds(buf) : await (await import('../sheets/xlsx')).importXlsx(buf);
   const csv = exportCsv(wb, 0, ';').replace(/^\uFEFF/,'');
   // exportCsv may prepend an explicit separator to protect a literal sep=... heading.
-  return tableToData(parseSeparated(csv.replace(/^sep=;\r\n/,''),';'));
+  return tableToData(parseSeparated(csv.replace(/^sep=;\r\n/,''),';',MAX_MERGE_INPUT_CELLS));
 }
 
 const previewKey = new PluginKey<Record<string, string> | null>('mergePreview');
@@ -102,9 +117,36 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
     if (nodes > MAX_NODES || characters > MAX_TEXT)
       throw new Error('Dokument seryjny jest za duży. Podziel rekordy na mniejsze partie.');
   }
+  // Keep internal reference targets separate for each merged record.
+  // Reserve existing bookmark and unresolved reference names, so a newly
+  // generated name cannot accidentally turn a broken reference into a valid one.
+  const sourceNames=new Set<string>(),reserved=new Set<string>();
+  const stack=[doc];
+  while(stack.length){
+    const n=stack.pop()!;
+    for(const m of n.marks??[])if(m.type==='bookmark'&&typeof m.attrs?.name==='string'){
+      sourceNames.add(m.attrs.name);reserved.add(m.attrs.name);
+    }
+    if(n.type==='xref'&&typeof n.attrs?.target==='string')reserved.add(n.attrs.target);
+    for(const child of n.content??[])stack.push(child);
+  }
+  let serial=0;
+  let names=new Map<string,string>();
+  const recordName=(name:string,first:boolean)=>{
+    if(first||!sourceNames.has(name))return name;
+    let found=names.get(name);
+    if(!found){
+      do {found='_PakerMerge'+(++serial).toString(36);}while(reserved.has(found));
+      reserved.add(found);names.set(name,found);
+    }
+    return found;
+  };
   const fill = (n: J, row: Record<string, string>, first: boolean): J[] => {
-    // w kopiach zakładki i komentarze by się dublowały
-    const marks = n.marks?.filter((m) => first ? true : m.type !== 'bookmark' && m.type !== 'comment');
+    // Comments are still kept only in the first copy. Bookmark names are
+    // rewritten together with their references, not discarded.
+    const marks = n.marks?.filter(m=>first||m.type!=='comment').map(m=>
+      m.type==='bookmark'&&typeof m.attrs?.name==='string'
+        ? {...m,attrs:{...m.attrs,name:recordName(m.attrs.name,first)}}:m);
     if (n.type === 'mergeField') {
       const name = n.attrs?.name;
       if (!Object.prototype.hasOwnProperty.call(row,name)) throw new Error('Brak kolumny: ' + name);
@@ -128,12 +170,15 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
     }
     account(1, n.text?.length ?? 0);
     const out: J = { ...n };
+    if(n.type==='xref'&&typeof n.attrs?.target==='string')
+      out.attrs={...n.attrs,target:recordName(n.attrs.target,first)};
     if (marks) out.marks = marks;
     if (n.content) out.content = n.content.flatMap((c) => fill(c, row, first));
     return [out];
   };
   const content: J[] = [];
   rows.forEach((row, i) => {
+    names=new Map();
     if (i && content[content.length-1]?.type !== 'pageBreak' && doc.content?.[0]?.type !== 'pageBreak') {
       account(1);
       content.push({ type: 'pageBreak' });

@@ -1,7 +1,7 @@
 // Pola dokumentu: automatyczny numer podpisu (SEQ), zakładki i odsyłacze (REF).
 // Numery i teksty odsyłaczy są trzymane w atrybutach i odświeżane po każdej zmianie.
 import { Extension, Mark, Node, type Editor } from '@tiptap/core';
-import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state';
+import { Plugin, PluginKey, TextSelection, EditorState, type Transaction } from '@tiptap/pm/state';
 import type { Node as PMNode } from '@tiptap/pm/model';
 
 export const CAPTION_LABELS = ['Rysunek', 'Tabela', 'Ilustracja'];
@@ -124,6 +124,12 @@ function refresh(state: EditorState): Transaction | null {
   });
   // 'track-skip': automatyczne przeliczenie nie jest śledzoną zmianą
   return tr.docChanged ? tr.setMeta('track-skip', true).setMeta('addToHistory', false) : null;
+}
+
+/** Recalculate cached fields on an isolated generated document, before export. */
+export function refreshDocumentFields(doc:PMNode):PMNode {
+  const state=EditorState.create({doc});
+  return refresh(state)?.doc??doc;
 }
 
 export const Fields = Extension.create({

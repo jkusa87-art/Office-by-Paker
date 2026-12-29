@@ -103,6 +103,7 @@ function complexText(re:number,im:number,suffix:'i'|'j'):string|Err {
 }
 
 const PL: Record<string, string> = {
+  'ROZKŁAD.LIN.GAMMA':'GAMMALN',
   'DATA.WARTOŚĆ':'DATEVALUE', 'CZAS.WARTOŚĆ':'TIMEVALUE',
   'ADRES': 'ADDRESS', 'RZYMSKIE': 'ROMAN', 'ARABSKIE': 'ARABIC', 'ZAOKR.DO.TEKSTU': 'FIXED',
   'ROZKŁ.LOG':'LOGNORM.DIST', 'ROZKŁAD.LOG':'LOGNORMDIST', 'UFNOŚĆ.NORM':'CONFIDENCE.NORM', 'UFNOŚĆ':'CONFIDENCE',
@@ -928,6 +929,22 @@ export class Evaluator {
         if(period===1)return NUM(first);
         const opening=(cost-first)*(1-rate)**(period-2);
         return NUM(opening*rate*(period>life?(12-month)/12:1));
+      }
+      case 'GAMMALN': {
+        if(args.length!==1||args[0].t==='omitted')return new Err('#ARG!');
+        const x=n(0);if(isErr(x))return x;
+        if(x<=0)return new Err('#LICZBA!');
+        if(x===1||x===2)return 0;
+        // Lanczos approximation in log space, with recurrence for x < 0.5.
+        // This does not first compute Gamma(x), which would overflow.
+        const p=[676.5203681218851,-1259.1392167224028,771.3234287776531,
+          -176.6150291621406,12.507343278686905,-0.13857109526572012,
+          9.984369578019572e-6,1.5056327351493116e-7];
+        const z=(x<0.5?x+1:x)-1;
+        let a=0.99999999999980993;
+        for(let i=0;i<p.length;i++)a+=p[i]/(z+i+1);
+        const t=z+7.5;
+        return NUM(0.5*Math.log(2*Math.PI)+(z+0.5)*Math.log(t)-t+Math.log(a)-(x<0.5?Math.log(x):0));
       }
       case 'SLN': case 'SYD': {
         const cost = n(0), residual = n(1), life = n(2);
