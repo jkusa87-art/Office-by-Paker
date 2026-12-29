@@ -128,7 +128,15 @@ function dataStyleToFmt(el: Element): string {
     elapsedUnit = false;
     return result;
   };
-  const lit = (t: string) => (t ? `"${t.replace(/"/g, '')}"` : '');
+  const lit = (t: string) => t.split('"').map(part => part ? '"' + part + '"' : '').join('\\\"');
+  const percentStyle = el.localName === 'percentage-style';
+  let percentSeen = false;
+  const textFmt = (t: string) => {
+    const pos = percentStyle && !percentSeen ? t.indexOf('%') : -1;
+    if (pos < 0) return lit(t);
+    percentSeen = true;
+    return lit(t.slice(0, pos)) + '%' + lit(t.slice(pos + 1));
+  };
   for (const c of kids(el)) {
     if (c.namespaceURI !== NS.number) continue;
     const long = A(c, NS.number, 'style') === 'long';
@@ -153,7 +161,7 @@ function dataStyleToFmt(el: Element): string {
         parts.push('0'+(dec?'.'+'0'.repeat(dec):'')+'E'+sign+'0'.repeat(exp));
         break;
       }
-      case 'text': parts.push(lit(c.textContent ?? '')); break;
+      case 'text': parts.push(textFmt(c.textContent ?? '')); break;
       case 'currency-symbol': parts.push(lit(c.textContent ?? '')); break;
       case 'day': parts.push(long ? 'dd' : 'd'); break;
       case 'day-of-week': parts.push(long ? 'dddd' : 'ddd'); break;
@@ -174,9 +182,7 @@ function dataStyleToFmt(el: Element): string {
       default: break;
     }
   }
-  let code = parts.join('');
-  if (el.localName === 'percentage-style' && !code.includes('%')) code += '%';
-  return code.replace(/%"%"/g, '%').replace(/"%"/g, '%');
+  return parts.join('') + (percentStyle && !percentSeen ? '%' : '');
 }
 
 function odsDateMillis(input: string): number {
@@ -634,11 +640,14 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       }
     }
   } catch { /* brak ustawień widoku */ }
-  for (const nr of Array.from(doc.getElementsByTagNameNS(NS.table, 'named-expression'))) {
+  // Only workbook-wide names fit this model. Never promote sheet-scoped
+  // names, since their same spelling may refer to different local cells.
+  const globalNames = kids(spreadsheet).filter(e=>e.namespaceURI===NS.table && e.localName==='named-expressions').flatMap(kids);
+  for (const nr of globalNames.filter(e=>e.namespaceURI===NS.table && e.localName==='named-expression')) {
     const name=A(nr,NS.table,'name');
     if (name && /^(?:of:)?=?#REF!$/i.test(A(nr,NS.table,'expression') ?? '')) (wb.names ??= []).push({name,ref:'#REF!'});
   }
-  for (const nr of Array.from(doc.getElementsByTagNameNS(NS.table, 'named-range'))) {
+  for (const nr of globalNames.filter(e=>e.namespaceURI===NS.table && e.localName==='named-range')) {
     const nm = A(nr, NS.table, 'name'); const ra = A(nr, NS.table, 'cell-range-address');
     if (!nm || !ra) continue;
     // Colons and apostrophes inside a quoted sheet name are not range separators.
@@ -724,10 +733,12 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       else dataStyleXml.push(`<number:date-style style:name="${id}" number:language="pl" number:country="PL">${dateFmtToOdf(f.date)}</number:date-style>`);
     } else {
       const num = `<number:number number:decimal-places="${f.dec}" number:min-decimal-places="${f.minDec ?? f.dec}" number:min-integer-digits="${f.minInt ?? 1}"${f.thousands ? ' number:grouping="true"' : ''}/>`;
-      const pre = f.prefix ? `<number:text>${esc(f.prefix)}</number:text>` : '';
-      const suf = f.suffix ? `<number:text>${esc(f.suffix)}</number:text>` : '';
+      const before = f.displayPrefix ?? f.prefix;
+      const after = f.displaySuffix ?? ((f.pct ? '%' : '') + f.suffix);
+      const pre = before ? `<number:text>${esc(before)}</number:text>` : '';
+      const suf = after ? `<number:text>${esc(after)}</number:text>` : '';
       dataStyleXml.push(f.pct
-        ? `<number:percentage-style style:name="${id}">${pre}${num}<number:text>%</number:text>${suf}</number:percentage-style>`
+        ? `<number:percentage-style style:name="${id}">${pre}${num}${suf}</number:percentage-style>`
         : `<number:number-style style:name="${id}">${pre}${num}${suf}</number:number-style>`);
     }
     return id;

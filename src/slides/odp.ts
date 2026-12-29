@@ -118,8 +118,9 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         const xa = el.fh ? el.x + el.w : el.x, xb = el.fh ? el.x : el.x + el.w, ya = el.fv ? el.y + el.h : el.y, yb = el.fv ? el.y : el.y + el.h;
         return `<draw:line draw:style-name="${ls}" svg:x1="${cm(xa)}" svg:y1="${cm(ya)}" svg:x2="${cm(xb)}" svg:y2="${cm(yb)}" draw:z-index="${z - 1}">${description}</draw:line>`;
       }
-      const gk = JSON.stringify([el.fill, el.line, el.lineW, el.anchor, el.type]);
-      const gs = reg(gStyles, 'gr', gk, (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${el.line ? 'solid' : 'none'}"${el.line ? ` svg:stroke-color="${hexc(el.line)}" svg:stroke-width="${cm(el.lineW ?? 1)}"` : ''} draw:fill="${el.fill ? 'solid' : 'none'}"${el.fill ? ` draw:fill-color="${hexc(el.fill)}"` : ''} draw:textarea-vertical-align="${el.anchor ?? 'top'}" draw:textarea-horizontal-align="justify" draw:auto-grow-height="false" draw:auto-grow-width="false" fo:padding-top="0.127cm" fo:padding-bottom="0.127cm" fo:padding-left="0.254cm" fo:padding-right="0.254cm" fo:wrap-option="wrap"/></style:style>`);
+      const outline=el.line&&(el.lineW??1)>0;
+      const gk = JSON.stringify([el.fill, outline?el.line:null, outline?el.lineW??1:null, el.anchor, el.type]);
+      const gs = reg(gStyles, 'gr', gk, (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${outline ? 'solid' : 'none'}"${outline ? ` svg:stroke-color="${hexc(el.line)}" svg:stroke-width="${cm(el.lineW ?? 1)}"` : ''} draw:fill="${el.fill ? 'solid' : 'none'}"${el.fill ? ` draw:fill-color="${hexc(el.fill)}"` : ''} draw:textarea-vertical-align="${el.anchor ?? 'top'}" draw:textarea-horizontal-align="justify" draw:auto-grow-height="false" draw:auto-grow-width="false" fo:padding-top="0.127cm" fo:padding-bottom="0.127cm" fo:padding-left="0.254cm" fo:padding-right="0.254cm" fo:wrap-option="wrap"/></style:style>`);
       const body = parasXml(el.paras);
       if (el.type === 'text') return `<draw:frame draw:style-name="${gs}" ${pos}><draw:text-box>${body}</draw:text-box>${description}</draw:frame>`;
       const geo = el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'round-rectangle' : el.type === 'triangle' ? 'isosceles-triangle' : el.type === 'diamond' ? 'diamond' : el.type === 'rightArrow' ? 'right-arrow' : 'rectangle';
@@ -642,5 +643,3 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   if (!deck.slides.length) deck.slides.push({ els: [] });
   return deck;
 }
-
-

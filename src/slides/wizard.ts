@@ -14,12 +14,12 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
   const bg = document.createElement('div'); bg.className = 'modal-bg';
   bg.innerHTML = `<form class="modal wide wiz" role="dialog" aria-modal="true" aria-label="Kreator prezentacji"><h3>🎞 Kreator prezentacji</h3>
     <div class="wiz-voice"><button type="button" class="btn" data-x="voice">🎙 Kreator głosowy</button><span class="wiz-vstat"></span></div>
-    <p class="wiz-q">Temat prezentacji</p><div class="wiz-f"><input id="p-topic" placeholder="np. Oferta serwisu komputerowego"></div>
-    <p class="wiz-q">Ile slajdów z treścią? <small>(1–20, bez slajdu tytułowego)</small></p><div class="wiz-f"><input id="p-n" type="number" min="1" max="20" value="6"></div>
-    <p class="wiz-q">Dla kogo i w jakim stylu?</p><div class="wiz-f"><select id="p-tone"><option value="biznesowy, rzeczowy">Biznesowy</option><option value="edukacyjny, przystępny">Edukacyjny</option><option value="luźny, przyjazny">Luźny</option><option value="formalny, urzędowy">Formalny</option></select></div>
-    <p class="wiz-q">Co koniecznie uwzględnić? <small>(opcjonalnie: punkty, dane, uwagi)</small></p><div class="wiz-f"><textarea id="p-det" rows="3"></textarea></div>
-    <p class="wiz-q">Motyw kolorystyczny</p><div class="wiz-f"><select id="p-theme"><option value="">Bez zmiany</option></select></div>
-    <p class="wiz-q">Notatki prelegenta</p><div class="wiz-f"><select id="p-notes"><option value="y">Dodaj do każdego slajdu</option><option value="n">Bez notatek</option></select></div>
+    <p class="wiz-q"><label for="p-topic">Temat prezentacji</label></p><div class="wiz-f"><input id="p-topic" placeholder="np. Oferta serwisu komputerowego"></div>
+    <p class="wiz-q"><label for="p-n">Ile slajdów z treścią? <small>(1–20, bez slajdu tytułowego)</small></label></p><div class="wiz-f"><input id="p-n" type="number" min="1" max="20" value="6"></div>
+    <p class="wiz-q"><label for="p-tone">Dla kogo i w jakim stylu?</label></p><div class="wiz-f"><select id="p-tone"><option value="biznesowy, rzeczowy">Biznesowy</option><option value="edukacyjny, przystępny">Edukacyjny</option><option value="luźny, przyjazny">Luźny</option><option value="formalny, urzędowy">Formalny</option></select></div>
+    <p class="wiz-q"><label for="p-det">Co koniecznie uwzględnić? <small>(opcjonalnie: punkty, dane, uwagi)</small></label></p><div class="wiz-f"><textarea id="p-det" rows="3"></textarea></div>
+    <p class="wiz-q"><label for="p-theme">Motyw kolorystyczny</label></p><div class="wiz-f"><select id="p-theme"><option value="">Bez zmiany</option></select></div>
+    <p class="wiz-q"><label for="p-notes">Notatki prelegenta</label></p><div class="wiz-f"><select id="p-notes"><option value="y">Dodaj do każdego slajdu</option><option value="n">Bez notatek</option></select></div>
     <p class="wiz-note">„Z AI” wymaga klucza w ustawieniach asystenta. „Szkic” tworzy slajdy z Twoich punktów (jeden slajd na linię w polu „Co uwzględnić”) lub puste.</p>
     <div class="row"><button type="button" class="btn" data-x="cancel">Anuluj</button><span class="spacer"></span><button type="button" class="btn" data-x="draft">Szkic bez AI</button><button type="button" class="btn primary" data-x="ai">✨ Generuj z AI</button></div></form>`;
   root.appendChild(bg);
@@ -63,6 +63,7 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
     // Enforce the same maximum as the form before constructing the deck;
     // do not silently truncate content returned by the assistant.
     if (j.slides.length > 20) throw new Error('Asystent zwrócił więcej niż 20 slajdów z treścią. Spróbuj ponownie.');
+    if (j.slides.length !== v.n) throw new Error('Asystent zwrócił ' + j.slides.length + ' slajdów z treścią zamiast ' + v.n + '. Spróbuj ponownie.');
     const slides = j.slides.map((slide, i) => {
       const bullets = slide?.bullets ?? [];
       if (typeof slide?.title !== 'string' || !slide.title.trim() ||
@@ -125,6 +126,7 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
   }
   for (const id of ['p-topic', 'p-n', 'p-tone', 'p-det', 'p-theme', 'p-notes']) {
     const w = g(id).parentElement!; const mb = document.createElement('button'); mb.type = 'button'; mb.className = 'wiz-mic'; mb.textContent = '🎤'; mb.title = 'Powiedz zamiast pisać';
+    mb.setAttribute('aria-label', 'Dyktuj: ' + bg.querySelector(`label[for="${id}"]`)!.textContent);
     if (!speechInSupported()) { mb.disabled = true; mb.title = 'Rozpoznawanie mowy niedostępne w tej przeglądarce'; }
     mb.addEventListener('click', () => void micFor(id, mb)); w.appendChild(mb);
   }

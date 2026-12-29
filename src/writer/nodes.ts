@@ -112,18 +112,27 @@ export const PageBreak = Node.create({
 export function insertPageBreak(editor: Editor): boolean {
   if (!editor.isEditable || editor.isDestroyed) return false;
   if (editor.isActive('table')) return true; // w komórce tabeli podział strony nie ma sensu
+  const chain = editor.chain().focus();
+  // Tiptap's deleteSelection() returns false for a collapsed selection;
+  // running it unnecessarily makes the whole chain report failure.
+  if (!editor.state.selection.empty) chain.deleteSelection();
   if (editor.state.selection.$from.depth > 1) {
     // Lists and blockquotes use a break after their outer block. Do not
     // split the current list/quote paragraph before inserting that break.
-    return editor.chain().focus().deleteSelection().command(({tr,state})=>{
+    return chain.command(({tr,state})=>{
       const { $from } = tr.selection;
       const pos = $from.depth ? $from.after(1) : $from.pos;
-      tr.insert(pos,[state.schema.nodes.pageBreak!.create(),state.schema.nodes.paragraph!.create()]);
-      tr.setSelection(TextSelection.create(tr.doc,pos+2));
+      const next = tr.doc.nodeAt(pos);
+      const breakNode = state.schema.nodes.pageBreak!.create();
+      // StarterKit adds a trailing paragraph after a list/quote. Reuse an
+      // existing empty paragraph, instead of introducing a duplicate.
+      tr.insert(pos, next?.type.name === 'paragraph' && next.content.size === 0
+        ? breakNode : [breakNode,state.schema.nodes.paragraph!.create()]);
+      tr.setSelection(TextSelection.create(tr.doc,pos+breakNode.nodeSize+1));
       return true;
     }).scrollIntoView().run();
   }
-  return editor.chain().focus().deleteSelection().splitBlock().command(({ tr, state }) => {
+  return chain.splitBlock().command(({ tr, state }) => {
     const { pageBreak, paragraph } = state.schema.nodes;
     const { $from } = tr.selection;
     if ($from.depth === 1) { tr.insert($from.before(1), pageBreak!.create()); return true; }

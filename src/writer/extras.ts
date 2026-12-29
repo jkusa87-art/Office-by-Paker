@@ -22,25 +22,32 @@ const sameTemplate = (a: Tpl, b: Tpl) => a.name === b.name && a.html === b.html 
 const saveT = (l: Tpl[]) => { try { localStorage.setItem(TKEY, JSON.stringify(l)); return true; } catch { return false; } };
 
 export async function saveAsTemplate(root: HTMLElement, editor: Editor, suggested = '') {
+  if (editor.isDestroyed) return;
   if (editor.isEmpty) { toast(root, 'Dokument jest pusty.'); return; }
+  const source = editor.state.doc;
   const r = await dialog(root, 'Zapisz jako wzór', [{ label: 'Nazwa wzoru (np. Karta gwarancyjna). Miejsca do uzupełnienia zapisz jako [wpisz: …]', value: suggested }]);
-  const name = r?.[0]?.trim(); if (!name) return;
+  const name = r?.[0]?.trim(); if (!name || editor.isDestroyed) return;
+  if (!editor.state.doc.eq(source)) { toast(root, 'Dokument się zmienił. Ponownie wybierz Zapisz jako wzór.'); return; }
   const l = loadT().filter((x) => x.name !== name); l.unshift({ name, html: editor.getHTML(), at: Date.now() });
   if (!saveT(l)) { toast(root, 'Nie zapisano wzoru. Sprawdź dostępne miejsce i uprawnienia do zapisu.'); return; }
   toast(root, `Zapisano wzór „${name}”.`);
 }
 
 export function openTemplates(root: HTMLElement, editor: Editor) {
+  if (editor.isDestroyed) return;
+  const source = editor.state.doc;
   const bg = document.createElement('div'); bg.className = 'modal-bg';
   const draw = () => {
     const l = loadT();
     bg.innerHTML = `<form class="modal wide"><h3>Moje wzory</h3>${l.length ? `<div class="tpl-list">${l.map((t, i) => `<div class="tpl-row"><span>${esc(t.name)}<small>${new Date(t.at).toLocaleDateString('pl-PL')}</small></span><button type="button" class="btn primary" data-use="${i}">Użyj</button><button type="button" class="btn" data-del="${i}" title="Usuń wzór">🗑</button></div>`).join('')}</div>` : '<p>Nie masz jeszcze wzorów. Napisz dokument z polami [wpisz: …] i wybierz Plik → Zapisz jako wzór.</p>'}<div class="row"><span class="spacer"></span><button type="button" class="btn" data-x="close">Zamknij</button></div></form>`;
-    bg.querySelector('[data-x=close]')!.addEventListener('click', () => { bg.remove(); editor.commands.focus(); });
+    bg.querySelector('[data-x=close]')!.addEventListener('click', () => { bg.remove(); if (!editor.isDestroyed) editor.commands.focus(); });
     bg.querySelectorAll<HTMLElement>('[data-del]').forEach((b) => b.addEventListener('click', () => { const shown = l[Number(b.dataset.del)], x = loadT();
       const idx = shown ? x.findIndex(t => sameTemplate(t, shown)) : -1;
       if (idx < 0) { draw(); toast(root, 'Lista wzorów się zmieniła. Wybierz ponownie.'); return; }
       x.splice(idx, 1); if (saveT(x)) draw(); else toast(root, 'Nie udało się usunąć wzoru.'); }));
     bg.querySelectorAll<HTMLElement>('[data-use]').forEach((b) => b.addEventListener('click', () => {
+      if (editor.isDestroyed) { bg.remove(); return; }
+      if (!editor.state.doc.eq(source)) { bg.remove(); toast(root, 'Dokument się zmienił. Otwórz ponownie okno wzorów.'); return; }
       const shown = l[Number(b.dataset.use)];
       const t = shown && loadT().find(x => sameTemplate(x, shown));
       if (!t) { draw(); toast(root, 'Lista wzorów się zmieniła. Wybierz ponownie.'); return; }
@@ -181,10 +188,13 @@ export function toggleDictation(root: HTMLElement, editor: Editor, onState?: (on
 
 // ---------- podpis odręczny
 export function signatureDialog(root: HTMLElement, editor: Editor) {
+  if (editor.isDestroyed || !editor.isEditable) return;
+  const source = editor.state.doc, selection = editor.state.selection;
   const bg = document.createElement('div'); bg.className = 'modal-bg';
   bg.innerHTML = `<form class="modal wide"><h3>Podpis odręczny</h3><p>Narysuj podpis myszą, rysikiem lub palcem.</p><canvas width="520" height="180" style="border:1px dashed #a0aec0;border-radius:6px;background:#fff;touch-action:none;max-width:100%"></canvas><div class="row"><button type="button" class="btn" data-x="clear">Wyczyść</button><span class="spacer"></span><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">Wstaw podpis</button></div></form>`;
   root.appendChild(bg);
-  const cv = bg.querySelector('canvas')!, ctx = cv.getContext('2d')!;
+  const cv = bg.querySelector('canvas')!, ctx = cv.getContext('2d');
+  if (!ctx) { bg.remove(); toast(root, 'Nie udało się uruchomić rysowania podpisu.'); return; }
   ctx.lineWidth = 2.4; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#111';
   let down = false, any = false;
   const pt = (e: PointerEvent) => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]; };
@@ -192,10 +202,14 @@ export function signatureDialog(root: HTMLElement, editor: Editor) {
   cv.addEventListener('pointermove', (e) => { if (!down) return; const [x, y] = pt(e); ctx.lineTo(x, y); ctx.stroke(); });
   cv.addEventListener('pointerup', () => { down = false; });
   bg.querySelector('[data-x=clear]')!.addEventListener('click', () => { ctx.clearRect(0, 0, cv.width, cv.height); any = false; });
-  const close = () => { bg.remove(); editor.commands.focus(); };
+  const close = () => { bg.remove(); if (!editor.isDestroyed) editor.commands.focus(); };
   bg.querySelector('[data-x=cancel]')!.addEventListener('click', close);
   bg.querySelector('form')!.addEventListener('submit', (e) => {
     e.preventDefault(); if (!any) { close(); return; }
+    if (editor.isDestroyed) { close(); return; }
+    if (!editor.isEditable || !editor.state.doc.eq(source) || !editor.state.selection.eq(selection)) {
+      toast(root, 'Dokument lub zaznaczenie się zmieniło. Nie wstawiono podpisu.'); return;
+    }
     // przytnij puste marginesy
     const d = ctx.getImageData(0, 0, cv.width, cv.height).data; let x0 = cv.width, y0 = cv.height, x1 = 0, y1 = 0;
     for (let y = 0; y < cv.height; y++) for (let x = 0; x < cv.width; x++) if (d[(y * cv.width + x) * 4 + 3] > 10) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
