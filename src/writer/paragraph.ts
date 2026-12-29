@@ -46,9 +46,13 @@ export const ParaFormat = Extension.create({
 export function setPara(editor: Editor, fn: (attrs: Record<string, any>) => ParaFmt): boolean {
   if (!editor.isEditable || editor.isDestroyed) return false;
   return editor.commands.command(({ tr, state, dispatch }) => {
-    const { from, to } = state.selection;
-    state.doc.nodesBetween(from, to, (node, pos) => {
+    // A table's CellSelection has a separate range for every selected cell.
+    // Using only selection.from/to silently formats just the primary cell.
+    const visited = new Set<number>();
+    for (const {$from, $to} of state.selection.ranges) state.doc.nodesBetween($from.pos, $to.pos, (node, pos) => {
       if (node.type.name !== 'paragraph' && node.type.name !== 'heading') return true;
+      if (visited.has(pos)) return false;
+      visited.add(pos);
       if (dispatch) {
         const patch = fn(node.attrs);
         if (Object.entries(patch).some(([key,value]) => !Object.is(node.attrs[key],value)))
@@ -62,17 +66,21 @@ export function setPara(editor: Editor, fn: (attrs: Record<string, any>) => Para
 
 /** Cechy pierwszego akapitu w zaznaczeniu, z uzupełnionymi wartościami domyślnymi. */
 export function currentPara(editor: Editor): Required<{ [K in keyof ParaFmt]: NonNullable<ParaFmt[K]> }> {
-  const { $from } = editor.state.selection;
+  const selection=editor.state.selection;
+  const ranges=[...selection.ranges].sort((a,b)=>a.$from.pos-b.$from.pos);
+  const $from=ranges[0]?.$from??selection.$from;
   let node = $from.parent;
   // AllSelection and table selections can start at a structural node rather than a paragraph.
   if(node.type.name!=='paragraph'&&node.type.name!=='heading'){
     let found=false;
-    const {from,to}=editor.state.selection;
-    editor.state.doc.nodesBetween(from,to,(n)=>{
-      if(found)return false;
-      if(n.type.name==='paragraph'||n.type.name==='heading'){node=n;found=true;return false;}
-      return true;
-    });
+    for(const range of ranges){
+      editor.state.doc.nodesBetween(range.$from.pos,range.$to.pos,(n)=>{
+        if(found)return false;
+        if(n.type.name==='paragraph'||n.type.name==='heading'){node=n;found=true;return false;}
+        return true;
+      });
+      if(found)break;
+    }
   }
   const kind: ParaKind = node.type.name === 'heading' ? (`h${node.attrs.level}` as ParaKind) : ((node.attrs.pstyle as ParaKind) ?? 'p');
   const d = paraDefaults(kind);
@@ -88,7 +96,9 @@ export function changeIndent(editor: Editor, dir: 1 | -1): boolean {
     return dir > 0 ? editor.commands.sinkListItem(listType) : editor.commands.liftListItem(listType);
   }
   return setPara(editor, (a) => {
-    const v = Math.min(12, Math.max(0, Math.round(((a.indentLeft ?? 0) + dir * INDENT_STEP) * 100) / 100));
+    const current = a.indentLeft ?? 0;
+    if (!Number.isFinite(current) || (dir > 0 && current >= 12) || (dir < 0 && current <= 0)) return {};
+    const v = Math.min(12, Math.max(0, Math.round((current + dir * INDENT_STEP) * 100) / 100));
     return { indentLeft: v || null };
   });
 }

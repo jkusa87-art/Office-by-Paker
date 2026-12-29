@@ -2,6 +2,9 @@ import type { Sheet } from './model';
 
 function axis(size:number, limit:number, custom:Record<number,number> = {}, hidden:Record<number,boolean> = {}) {
   const valid = (i:number) => Number.isInteger(i) && i >= 0 && i < limit;
+  // Sparse object keys must be canonical decimal indices. Otherwise aliases
+  // like "0256" can count the same custom/hidden cell twice in the fast path.
+  const validKey=(k:string)=>valid(Number(k))&&String(Number(k))===k;
   const dimension = (i:number) => {
     const n = custom[i];
     return Number.isFinite(n) && n > 0 && n <= 1000000 ? n : size;
@@ -16,8 +19,8 @@ function axis(size:number, limit:number, custom:Record<number,number> = {}, hidd
       return sum;
     }
     let pos = end * size;
-    for (const k of Object.keys(custom)) if (valid(+k) && +k < end && !hidden[+k]) pos += dimension(+k) - size;
-    for (const k of Object.keys(hidden)) if (valid(+k) && +k < end && hidden[+k]) pos -= size;
+    for (const k of Object.keys(custom)) if (validKey(k) && +k < end && !hidden[+k]) pos += dimension(+k) - size;
+    for (const k of Object.keys(hidden)) if (validKey(k) && +k < end && hidden[+k]) pos -= size;
     return pos;
   }
   function locate(px:number) {
@@ -29,7 +32,7 @@ function axis(size:number, limit:number, custom:Record<number,number> = {}, hidd
       return last < 0 ? {index:0,delta:0} : {index:last,delta:width(last)};
     }
     let i=0, pos=0;
-    const changes = new Set([...Object.keys(custom), ...Object.keys(hidden)]);
+    const changes = new Set([...Object.keys(custom), ...Object.keys(hidden)].filter(validKey));
     for (const k of Array.from(changes, Number).sort((a,b)=>a-b)) {
       if (k >= limit || k < i || !Number.isInteger(k)) continue;
       const start = pos + (k-i)*size;

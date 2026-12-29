@@ -1,7 +1,7 @@
 // Pola dokumentu: automatyczny numer podpisu (SEQ), zakładki i odsyłacze (REF).
 // Numery i teksty odsyłaczy są trzymane w atrybutach i odświeżane po każdej zmianie.
 import { Extension, Mark, Node, type Editor } from '@tiptap/core';
-import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state';
+import { Plugin, PluginKey, TextSelection, EditorState, type Transaction } from '@tiptap/pm/state';
 import type { Node as PMNode } from '@tiptap/pm/model';
 
 export const CAPTION_LABELS = ['Rysunek', 'Tabela', 'Ilustracja'];
@@ -126,6 +126,12 @@ function refresh(state: EditorState): Transaction | null {
   return tr.docChanged ? tr.setMeta('track-skip', true).setMeta('addToHistory', false) : null;
 }
 
+/** Recalculate cached fields on an isolated generated document, before export. */
+export function refreshDocumentFields(doc:PMNode):PMNode {
+  const state=EditorState.create({doc});
+  return refresh(state)?.doc??doc;
+}
+
 export const Fields = Extension.create({
   name: 'fields',
   onCreate() { if (this.editor.isDestroyed) return; const tr = refresh(this.editor.state); if (tr) this.editor.view.dispatch(tr); },
@@ -152,14 +158,22 @@ export const bookmarkName = (s: string): string => {
   return cleaned.slice(0,40).replace(/[\uD800-\uDBFF]$/,'');
 };
 
-export function addBookmark(editor: Editor, name: string, from: number, to: number) {
+export function addBookmark(editor: Editor, name: string, from: number, to: number): boolean {
+  if(editor.isDestroyed||!editor.isEditable||!name||!Number.isInteger(from)||!Number.isInteger(to)||
+     from<0||from>=to||to>editor.state.doc.content.size)return false;
   const type = editor.schema.marks.bookmark!;
   const tr = editor.state.tr;
   const old = listBookmarks(tr.doc).find((b) => b.name === name);
   if (old) tr.removeMark(old.from, old.to, type.create({ name }));
-  editor.view.dispatch(tr.addMark(from, to, type.create({ name })));
+  tr.addMark(from, to, type.create({ name }));
+  // A range can be valid structurally but allow no bookmark mark (e.g. code).
+  // Do not dispatch the removal of the old bookmark in that situation.
+  if(!listBookmarks(tr.doc).some(b=>b.name===name))return false;
+  if(tr.docChanged)editor.view.dispatch(tr);
+  return true;
 }
 export function removeBookmark(editor: Editor, name: string) {
+  if(editor.isDestroyed||!editor.isEditable)return;
   const b = listBookmarks(editor.state.doc).find((x) => x.name === name);
   if (b) editor.view.dispatch(editor.state.tr.removeMark(b.from, b.to, editor.schema.marks.bookmark!.create({ name })));
 }
@@ -186,11 +200,24 @@ export function refTargets(doc: PMNode): RefTarget[] {
 
 /** Wstawia odsyłacz; dla nagłówka i podpisu zakłada w razie potrzeby ukrytą zakładkę. */
 export function insertRef(editor: Editor, t: RefTarget) {
-  let name = t.name ?? listBookmarks(editor.state.doc).find((b) => b.from === t.from && b.to === t.to)?.name;
+  if(editor.isDestroyed||!editor.isEditable)return;
+  const bookmarks=listBookmarks(editor.state.doc);
+  // A dialog can outlive its target. Never insert a dangling reference to a
+  // deleted bookmark, or mark an invalid/mark-disallowing range.
+  if(t.name&&!bookmarks.some(b=>b.name===t.name))return;
+  if(!t.name&&(!Number.isInteger(t.from)||!Number.isInteger(t.to)||t.from<0||
+     t.from>=t.to||t.to>editor.state.doc.content.size))return;
+  let name = t.name ?? bookmarks.find((b) => b.from === t.from && b.to === t.to)?.name;
   const at = editor.state.selection.to;
   const create = !name;
   if (!name) name = '_Ref' + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36);
   const target=name;
+  if(create){
+    const type=editor.schema.marks.bookmark;
+    if(!type)return;
+    const trial=editor.state.tr.addMark(t.from,t.to,type.create({name:target}));
+    if(!listBookmarks(trial.doc).some(b=>b.name===target))return;
+  }
   const content={ type:'xref', attrs:{target} };
   if(!editor.can().insertContentAt(at,content))return;
   // The implicit bookmark and reference are one edit, even if far apart.
@@ -202,9 +229,15 @@ export function insertRef(editor: Editor, t: RefTarget) {
 
 /** Podpis pod bieżącym blokiem (dla tabeli – nad nią, jak w Wordzie). */
 export function insertCaption(editor: Editor, label: string) {
+  if(editor.isDestroyed||!editor.isEditable)return;
   const { $from, $to } = editor.state.selection;
   const above = label === 'Tabela' && editor.isActive('table');
-  const pos = above ? $from.before(1) : $to.depth ? $to.after(1) : $to.pos;
+  // A table inside a quote or a list still needs its own caption, not
+  // a paragraph before the whole enclosing quote/list.
+  let tableDepth=0;
+  if(above)for(let depth=$from.depth;depth>0;depth--)
+    if($from.node(depth).type.name==='table'){tableDepth=depth;break;}
+  const pos = above && tableDepth ? $from.before(tableDepth) : $to.depth ? $to.after(1) : $to.pos;
   const marks = [{ type: 'italic' }];
   editor.chain().focus().insertContentAt(pos, { type: 'paragraph', attrs: { textAlign: 'center' }, content: [
     { type: 'text', text: `${label} `, marks }, { type: 'seqField', attrs: { label }, marks }, { type: 'text', text: ': ', marks },

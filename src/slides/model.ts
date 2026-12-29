@@ -1,4 +1,5 @@
 import { T } from '../i18n';
+import { colorToHex } from '../io/util';
 
 // Model prezentacji. Współrzędne w punktach (1 pt = 12700 EMU); slajd 16:9 to 960 x 540.
 export interface Run { t: string; b?: boolean; i?: boolean; u?: boolean; color?: string; size?: number; font?: string }
@@ -17,6 +18,15 @@ export interface El {
   anim?: 'appear' | 'fade' | 'wipe';
   /** wykres: dane i typ (obraz PNG w `img` służy do eksportu) */
   ch?: { type: 'column' | 'line' | 'pie' | 'bar' | 'area' | 'scatter'; title: string; cats: string[]; series: { name: string; vals: number[] }[] };
+}
+
+/** Choose the higher contrast of black and white for the actual header fill. */
+export function tableHeaderText(fill?:string):string {
+  const hex=colorToHex(fill ?? '#2b6cb0') ?? '2B6CB0';
+  const rgb=[0,2,4].map(i=>parseInt(hex.slice(i,i+2),16)/255)
+    .map(c=>c<=0.04045?c/12.92:((c+0.055)/1.055)**2.4);
+  const luminance=0.2126*rgb[0]+0.7152*rgb[1]+0.0722*rgb[2];
+  return (luminance+0.05)/0.05>=1.05/(luminance+0.05)?'#000000':'#ffffff';
 }
 
 /** Dodatnie udziały szerokości/wysokości o sumie 1; uszkodzone proporcje zastępuje równymi. */
@@ -70,6 +80,8 @@ export function tableForSlide(rows: number, cols: number, sw: number, sh: number
 /** Dodaje/usuwa wiersz lub kolumnę tabeli (na pozycji `at`, domyślnie na końcu). */
 export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol', at?: number) {
   const c = el.cells; if (!c) return;
+  // Reject malformed geometry before changing any cell or normalizing ragged rows.
+  if(!Number.isFinite(el.w)||!Number.isFinite(el.h)||el.w<=0||el.h<=0)return false;
   // Old drafts may have uneven row lengths: use the longest row, not just the first.
   const rows = c.length, cols = c.reduce((max,row)=>Math.max(max,row.length),0);
   if (!rows || !cols) return;
@@ -80,6 +92,7 @@ export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol',
   // Negative or stale indices must not delete an unrelated row/column.
   if (!Number.isInteger(index) || index < 0 || index >= count + (adding ? 1 : 0)) return;
   if (!adding && count <= 1) return;
+  if(op==='addRow'&&!Number.isFinite(el.h+el.h/rows))return false;
   if (adding) {
     const nextRows = rows + (rowOp ? 1 : 0), nextCols = cols + (rowOp ? 0 : 1);
     if (nextRows > 4096 || nextCols > 4096 || nextRows * nextCols > 1000000) return false;
@@ -222,31 +235,44 @@ export function slideLayoutUnits(els:El[]):El[][] {
 export function distributeSlideElements(units:El[][], axis:'h'|'v') {
   if(units.length<3)return;
   const k=axis==='h'?'x':'y',sz=axis==='h'?'w':'h';
+  // Reject malformed individual geometry even when another group member
+  // would otherwise conceal it in the group's bounding box.
+  if(units.some(unit=>!unit.length||unit.some(e=>!Number.isFinite(e[k])||
+    !Number.isFinite(e[sz])||e[sz]<0||!Number.isFinite(e[k]+e[sz]))))return;
   const boxes=units.map(els=>{
     let lo=Infinity,hi=-Infinity;
     for(const e of els){lo=Math.min(lo,e[k]);hi=Math.max(hi,e[k]+e[sz]);}
     return {els,lo,hi};
   }).sort((a,b)=>a.lo-b.lo);
-  const first=boxes[0].lo,last=boxes[boxes.length-1].hi;
+  if(boxes.some(b=>!Number.isFinite(b.lo)||!Number.isFinite(b.hi)||b.hi<b.lo))return;
+  const first=boxes[0].lo,last=boxes.reduce((hi,b)=>Math.max(hi,b.hi),-Infinity);
   const gap=(last-first-boxes.reduce((sum,b)=>sum+b.hi-b.lo,0))/(boxes.length-1);
+  // A wide overlapping object can extend beyond the last object by left edge.
+  // Keep the entire selection's actual outer bounds, not that object's right edge.
   let pos=first;
-  for(let i=0;i<boxes.length;i++){
-    const b=boxes[i];
-    // Preserve the outer anchors and sub-point spacing; rounding each position
-    // shifts objects that were already distributed in an imported presentation.
-    const dx=i===0||i===boxes.length-1?0:pos-b.lo;
-    for(const e of b.els)e[k]+=dx;
+  const moves=boxes.map((b,i)=>{
+    const target=i===boxes.length-1?last-(b.hi-b.lo):pos;
     pos+=b.hi-b.lo+gap;
-  }
+    return {b,target};
+  });
+  const tolerance=1e-8*Math.max(1,last-first);
+  // Some overlapping distributions cannot preserve both bounds and equal spacing.
+  // Refuse an impossible arrangement instead of moving a shape outside the selection.
+  if(moves.some(({b,target})=>!Number.isFinite(target)||target<first-tolerance||target+b.hi-b.lo>last+tolerance))return;
+  const changes=moves.flatMap(({b,target})=>b.els.map(e=>({e,value:e[k]+(target-b.lo)})));
+  if(changes.some(({e,value})=>!Number.isFinite(value)||!Number.isFinite(value+e[sz])))return;
+  for(const {e,value} of changes)e[k]=value;
 }
 
 /** Treat a selected group as one object when aligning, preserving its internal offsets. */
 export function alignSlideElements(els: El[], mode:'l'|'c'|'r'|'t'|'m'|'b', sw:number, sh:number) {
   if(!els.length)return;
+  if(els.some(e=>e.w<0||e.h<0||![e.x,e.y,e.w,e.h,e.x+e.w,e.y+e.h].every(Number.isFinite)))return;
   const units=slideLayoutUnits(els);
+  if(units.length===1&&(!Number.isFinite(sw)||!Number.isFinite(sh)||sw<=0||sh<=0))return;
   const bounds=(items:El[])=>items.reduce((b,e)=>({x1:Math.min(b.x1,e.x),y1:Math.min(b.y1,e.y),x2:Math.max(b.x2,e.x+e.w),y2:Math.max(b.y2,e.y+e.h)}),{x1:Infinity,y1:Infinity,x2:-Infinity,y2:-Infinity});
   const outer=units.length>1?bounds(els):{x1:0,y1:0,x2:sw,y2:sh};
-  for(const unit of units){
+  const moves=units.map(unit=>{
     const b=bounds(unit);let dx=0,dy=0;
     if(mode==='l')dx=outer.x1-b.x1;
     else if(mode==='r')dx=outer.x2-b.x2;
@@ -254,8 +280,13 @@ export function alignSlideElements(els: El[], mode:'l'|'c'|'r'|'t'|'m'|'b', sw:n
     else if(mode==='t')dy=outer.y1-b.y1;
     else if(mode==='b')dy=outer.y2-b.y2;
     else dy=(outer.y1+outer.y2-b.y2-b.y1)/2;
-    for(const e of unit){e.x+=dx;e.y+=dy;}
-  }
+    return {unit,dx,dy};
+  });
+  // Reject the whole operation before changing any object if alignment would
+  // overflow (including an imported invalid object or canvas).
+  if(moves.some(({unit,dx,dy})=>!Number.isFinite(dx)||!Number.isFinite(dy)||
+    unit.some(e=>![e.x+dx,e.y+dy,e.x+dx+e.w,e.y+dy+e.h].every(Number.isFinite))))return;
+  for(const {unit,dx,dy} of moves)for(const e of unit){e.x+=dx;e.y+=dy;}
 }
 
 export const plain = (el: El): string => (el.paras ?? []).map((p) => p.runs.map((r) => r.t).join('')).join('\n');
@@ -303,7 +334,14 @@ export function applyTheme(deck: Deck, t: Theme) {
           const big = p.runs.some(r => (r.size ?? DEF_SIZE) >= 36);
           for (const r of p.runs) r.color = big ? t.title : t.text;
         }
-      } else { if (e.fill && e.fill.toLowerCase() !== '#e2e8f0') e.fill = t.accent; }
+      } else {
+        if (e.fill && e.fill.toLowerCase() !== '#e2e8f0') e.fill = t.accent;
+        // Shape labels must remain readable after their fill changes with the theme.
+        const fill=e.fill&&colorToHex(e.fill);
+        const labelColor=fill?tableHeaderText(e.fill):t.text;
+        if(e.type!=='chart'&&e.type!=='table')
+          for(const p of e.paras??[])for(const r of p.runs)r.color=labelColor;
+      }
     });
   }
 }

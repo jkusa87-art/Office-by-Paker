@@ -30,6 +30,7 @@ export function titleBlocks(id: string, d: TitleData): J[] {
 }
 
 export function insertTitlePage(editor: Editor, id: string, d: TitleData) {
+  if (!editor.isEditable || editor.isDestroyed) return false;
   const blocks = titleBlocks(id, d);
   return blocks.length ? editor.chain().focus().insertContentAt(0, blocks).run() : false;
 }

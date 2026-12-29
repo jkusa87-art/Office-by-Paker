@@ -1,6 +1,6 @@
 // Silnik formuł: tokenizer -> parser -> ewaluator. Przechowujemy formuły w angielskich nazwach
 // (jak w XLSX/ODS); polskie nazwy funkcji są tłumaczone przy wpisywaniu.
-import { Workbook, colIndex, colName, getCell } from './model';
+import { Workbook, colIndex, colName, getCell, calendarInput } from './model';
 import { formatValue } from './format';
 
 export class Err { constructor(public code: string) {} toString() { return this.code; } }
@@ -20,6 +20,149 @@ function roundDecimal(x: number, digits: number, mode: string): number | Err {
   if (!integer) return 0;
   const result = Math.sign(x) * Number(integer + 'e' + (-places));
   return Number.isFinite(result) ? result : new Err('#LICZBA!');
+}
+
+// Bounded regularized gamma evaluation: series for the lower tail,
+// modified Lentz continued fraction for the upper tail. Never return an
+// unconverged approximation. The shape cap is a deliberate resource limit.
+function distributionLogGamma(a:number):number {
+  const p=[676.5203681218851,-1259.1392167224028,771.3234287776531,
+    -176.6150291621406,12.507343278686905,-0.13857109526572012,
+    9.984369578019572e-6,1.5056327351493116e-7];
+  if(a<0.5)return distributionLogGamma(a+1)-Math.log(a);
+  if(a===1||a===2)return 0;
+  const z=a-1,t=z+7.5;
+  let sum=0.99999999999980993;
+  for(let i=0;i<p.length;i++)sum+=p[i]/(z+i+1);
+  return 0.5*Math.log(2*Math.PI)+(z+0.5)*Math.log(t)-t+Math.log(sum);
+}
+function gammaShapeOK(a:number):boolean {return a>=1e-8&&a<=100000;}
+function gammaProbability(a:number,x:number,upper:boolean):number|Err {
+  if(!gammaShapeOK(a)||x<0||Number.isNaN(x))return new Err('#LICZBA!');
+  if(x===0)return upper?1:0;
+  if(x===Infinity)return upper?0:1;
+  if(a===1)return upper?Math.exp(-x):-Math.expm1(-x);
+  const clamp=(v:number)=>Math.min(1,Math.max(0,v));
+  if(x<a+1){
+    let term=1,sum=1;
+    for(let i=1;i<=10000;i++){
+      term*=x/(a+i);sum+=term;
+      if(term<=sum*2e-15){
+        const logP=a*Math.log(x)-x-distributionLogGamma(a+1)+Math.log(sum);
+        return clamp(upper?-Math.expm1(Math.min(0,logP)):Math.exp(logP));
+      }
+    }
+  }else{
+    const tiny=1e-300,guard=(v:number)=>Math.abs(v)<tiny?(v<0?-tiny:tiny):v;
+    let b=x+1-a,c=1/tiny,d=1/guard(b),fraction=d;
+    for(let i=1;i<=10000;i++){
+      const an=-i*(i-a);b+=2;
+      d=1/guard(an*d+b);c=guard(b+an/c);
+      const delta=d*c;fraction*=delta;
+      if(Math.abs(delta-1)<=2e-15&&fraction>0){
+        const logQ=a*Math.log(x)-x-distributionLogGamma(a)+Math.log(fraction);
+        return clamp(upper?Math.exp(logQ):-Math.expm1(Math.min(0,logQ)));
+      }
+    }
+  }
+  return new Err('#N/D!');
+}
+function scaledGammaProbability(a:number,x:number,scale:number,upper:boolean):number|Err {
+  const ratio=x/scale;
+  if(x>0&&ratio<1e-300){
+    // x/scale can underflow even though the lower gamma tail is representable
+    // for shapes below one. In this range the remaining series terms are negligible.
+    const logP=Math.min(0,a*(Math.log(x)-Math.log(scale))-distributionLogGamma(a+1));
+    return upper?-Math.expm1(logP):Math.exp(logP);
+  }
+  return gammaProbability(a,ratio,upper);
+}
+function gammaDensity(a:number,x:number,scale:number):number|Err {
+  if(!gammaShapeOK(a)||x<0||scale<=0)return new Err('#LICZBA!');
+  if(x===0)return a===1?finiteResult(1/scale):a>1?0:new Err('#LICZBA!');
+  const logRatio=Math.log(x)-Math.log(scale), ratio=x/scale;
+  if(ratio===Infinity)return 0;
+  return finiteResult(Math.exp((a-1)*logRatio-ratio-distributionLogGamma(a)-Math.log(scale)));
+}
+function gammaQuantile(a:number,p:number,rightTail=false):number|Err {
+  if(!gammaShapeOK(a)||p<0||p>1||(rightTail?p===0:p===1))return new Err('#LICZBA!');
+  if(rightTail?p===1:p===0)return 0;
+  if(a===1)return rightTail?-Math.log(p):-Math.log1p(-p);
+  // Keep the smaller probability directly, especially in the right tail.
+  const upper=rightTail?p<=0.5:p>0.5,target=rightTail?(upper?p:1-p):(upper?1-p:p);
+  let hi=Math.max(1,a);
+  for(let i=0;i<64;i++){
+    const v=gammaProbability(a,hi,upper);if(isErr(v))return v;
+    if(upper?v<=target:v>=target)break;
+    hi*=2;if(i===63)return new Err('#N/D!');
+  }
+  // Log-space bisection also resolves quantiles close to zero.
+  let loLog=Math.log(Number.MIN_VALUE),hiLog=Math.log(hi);
+  const min=gammaProbability(a,Number.MIN_VALUE,upper);if(isErr(min))return min;
+  if(upper?min<target:min>target)return new Err('#LICZBA!');
+  for(let i=0;i<100;i++){
+    const m=(loLog+hiLog)/2,v=gammaProbability(a,Math.exp(m),upper);
+    if(isErr(v))return v;
+    if(Math.abs(v-target)<=target*1e-9)return Math.exp(m);
+    if(upper?v>target:v<target)loLog=m;else hiLog=m;
+  }
+  return new Err('#N/D!');
+}
+
+// Regularized beta tails in log coordinates. Direct evaluation of the
+// smaller tail avoids subtracting a probability indistinguishable from one.
+function softplus(z:number):number {return Math.max(0,z)+Math.log1p(Math.exp(-Math.abs(z)));}
+function betaLog(a:number,b:number):number {return distributionLogGamma(a)+distributionLogGamma(b)-distributionLogGamma(a+b);}
+function betaProbability(a:number,b:number,lx:number,ly:number,upper=false):number|Err {
+  if(!gammaShapeOK(a)||!gammaShapeOK(b)||Number.isNaN(lx)||Number.isNaN(ly)||lx>0||ly>0)return new Err('#LICZBA!');
+  if(lx===-Infinity)return upper?1:0;
+  if(ly===-Infinity)return upper?0:1;
+  const swap=lx>=Math.log((a+1)/(a+b+2));
+  if(swap){[a,b]=[b,a];[lx,ly]=[ly,lx];}
+  const x=Math.exp(lx),qab=a+b,qap=a+1,qam=a-1;
+  const tiny=1e-300,guard=(v:number)=>Math.abs(v)<tiny?(v<0?-tiny:tiny):v;
+  let c=1,d=1/guard(1-qab*x/qap),fraction=d;
+  for(let m=1;m<=10000;m++){
+    const m2=2*m;
+    let aa=m*(b-m)*x/((qam+m2)*(a+m2));
+    d=1/guard(1+aa*d);c=guard(1+aa/c);fraction*=d*c;
+    aa=-(a+m)*(qab+m)*x/((a+m2)*(qap+m2));
+    d=1/guard(1+aa*d);c=guard(1+aa/c);
+    const delta=d*c;fraction*=delta;
+    if(Math.abs(delta-1)<=2e-15&&fraction>0&&Number.isFinite(fraction)){
+      const logP=Math.min(0,a*lx+b*ly-betaLog(a,b)+Math.log(fraction)-Math.log(a));
+      return upper!==swap?-Math.expm1(logP):Math.exp(logP);
+    }
+  }
+  return new Err('#N/D!');
+}
+function betaQuantile(a:number,b:number,p:number):number|Err {
+  if(!gammaShapeOK(a)||!gammaShapeOK(b)||p<=0||p>1)return new Err('#LICZBA!');
+  if(p===1)return Infinity;
+  const upper=p>0.5,target=upper?1-p:p;
+  let lo=-1500,hi=1500;
+  for(let i=0;i<100;i++){
+    const z=(lo+hi)/2,v=betaProbability(a,b,-softplus(-z),-softplus(z),upper);
+    if(isErr(v))return v;
+    if(Math.abs(v-target)<=target*1e-9)return z;
+    if(upper?v>target:v<target)lo=z;else hi=z;
+  }
+  return new Err('#N/D!');
+}
+
+// Sample statistics on a shared scale; avoids overflow in squared deviations.
+function scaledSample(values:number[],scale:number):{mean:number;variance:number}{
+  let mean=0,m2=0,n=0;
+  // Work relative to the first value where possible, to retain small differences.
+  const first=values[0];
+  for(const raw of values){
+    const diff=raw-first, v=Number.isFinite(diff)?diff/scale:raw/scale-first/scale;
+    const d=v-mean;mean+=d/++n;m2+=d*(v-mean);
+  }
+  return {mean:mean+first/scale,variance:Math.max(0,m2/(n-1))};
+}
+function sampleScale(values:number[]):number {
+  return values.reduce((m,v)=>Math.max(m,Math.abs(v)),0)||1;
 }
 
 // Lower normal tail for nonnegative z. A central series avoids cancellation
@@ -103,8 +246,11 @@ function complexText(re:number,im:number,suffix:'i'|'j'):string|Err {
 }
 
 const PL: Record<string, string> = {
-  'ROZKŁ.LOG':'LOGNORM.DIST', 'ROZKŁAD.LOG':'LOGNORMDIST', 'UFNOŚĆ.NORM':'CONFIDENCE.NORM', 'UFNOŚĆ':'CONFIDENCE',
-  'WYBIERZ.KOLUMNY': 'CHOOSECOLS', 'WYBIERZ.WIERSZE': 'CHOOSEROWS', 'X.DOPASUJ': 'XMATCH', 'TEKST.PRZED': 'TEXTBEFORE', 'TEKST.PO': 'TEXTAFTER', 'PODZIEL.TEKST': 'TEXTSPLIT', 'SORTUJ.WEDŁUG': 'SORTBY',
+  'ROZKŁAD.LIN.GAMMA':'GAMMALN',
+  'DATA.WARTOŚĆ':'DATEVALUE', 'CZAS.WARTOŚĆ':'TIMEVALUE',
+  'ADRES': 'ADDRESS', 'ADR.POŚR': 'INDIRECT', 'PRZESUNIĘCIE': 'OFFSET', 'RZYMSKIE': 'ROMAN', 'ARABSKIE': 'ARABIC', 'ZAOKR.DO.TEKSTU': 'FIXED',
+  'ROZKŁ.LOG':'LOGNORM.DIST', 'ROZKŁAD.LOG':'LOGNORMDIST', 'UFNOŚĆ.NORM':'CONFIDENCE.NORM', 'UFNOŚĆ.T':'CONFIDENCE.T', 'UFNOŚĆ':'CONFIDENCE',
+  'WYBIERZ.KOLUMNY': 'CHOOSECOLS', 'WYBIERZ.WIERSZE': 'CHOOSEROWS', 'X.DOPASUJ': 'XMATCH', 'WARTOŚĆ.NA.TEKST': 'VALUETOTEXT', 'TEKST.PRZED': 'TEXTBEFORE', 'TEKST.PO': 'TEXTAFTER', 'PODZIEL.TEKST': 'TEXTSPLIT', 'SORTUJ.WEDŁUG': 'SORTBY',
   'TYP': 'TYPE', 'NR.BŁĘDU': 'ERROR.TYPE', 'KOMBINACJE': 'COMBIN', 'SILNIA.DWUKR': 'FACTDOUBLE',
   'SUMA': 'SUM', 'ŚREDNIA': 'AVERAGE', 'ILE.LICZB': 'COUNT', 'ILE.NIEPUSTYCH': 'COUNTA', 'JEŻELI': 'IF',
   'JEŻELI.BŁĄD': 'IFERROR', 'ZAOKR': 'ROUND', 'PIERWIASTEK': 'SQRT', 'DŁ': 'LEN', 'LITERY.WIELKIE': 'UPPER',
@@ -126,6 +272,7 @@ const PL: Record<string, string> = {
   'ZNAK.LICZBY': 'SIGN', 'LICZBA.CAŁK': 'TRUNC', 'SILNIA': 'FACT', 'NWD': 'GCD', 'NWW': 'LCM', 'ZAOKR.DO.WIELOKR': 'MROUND', 'PARZYSTE': 'EVEN', 'NIEPARZYSTE': 'ODD', 'STOPNIE': 'DEGREES', 'RADIANY': 'RADIANS',
   'ARCSIN': 'ASIN', 'ARCCOS': 'ACOS', 'ARCTG': 'ATAN', 'TG': 'TAN', 'PRAWDA': 'TRUE', 'FAŁSZ': 'FALSE', 'XLOOKUP': 'XLOOKUP', 'WYSZUKAJ.X': 'XLOOKUP', 'MAKS.WARUNKÓW': 'MAXIFS', 'MIN.WARUNKÓW': 'MINIFS',
   'MIN': 'MIN', 'MAX': 'MAX', 'ZAOKR.W.GÓRĘ.DO.WIELOKR': 'CEILING', 'ZAOKR.W.DÓŁ.DO.WIELOKR': 'FLOOR', 'STDEV.S': 'STDEV', 'STDEV.P': 'STDEVP', 'VAR.S': 'VAR', 'VAR.P': 'VARP',
+  'RANK.EQ': 'RANK', 'MODE.SNGL': 'MODE', 'PERCENTILE.INC': 'PERCENTILE', 'QUARTILE.INC': 'QUARTILE', 'COVARIANCE.P': 'COVAR', 'FORECAST.LINEAR': 'FORECAST',
   'CAŁKOWITA': 'INT', 'POTĘGA': 'POWER', 'ILE.PUSTYCH': 'COUNTBLANK', 'ZMIENNA': 'LET', 'MAPUJ': 'MAP', 'REDUKUJ': 'REDUCE', 'SKANUJ': 'SCAN', 'PRZEZWIERSZ': 'BYROW', 'PRZEZKOL': 'BYCOL', 'TWÓRZTABLICĘ': 'MAKEARRAY',
 };
 
@@ -230,11 +377,18 @@ export function parseFormula(src: string): Node {
         if (peek()?.t === 'lp') {
           next();
           const args: Node[] = [];
-          if (peek()?.t === 'rp') next();
+          // AREAS supports a parenthesized union as its single argument.
+          if ((PL[up]??up)==='AREAS' && peek()?.t==='lp') {
+            next(); const refs:Node[]=[expr(1)];
+            while(peek()?.t==='sep'){next();refs.push(expr(1));}
+            if(next()?.t!=='rp'||next()?.t!=='rp')throw new Err('#BŁĄD!');
+            args.push({t:'fn',name:'@AREAS_UNION',args:refs});
+          }
+          else if (peek()?.t === 'rp') next();
           else {
             for (;;) {
               // Selected dynamic-array functions accept omitted optional arguments.
-              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2};
+              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2};
               const firstOptional=omitAt[PL[up]??up];
               if (firstOptional!==undefined && args.length>=firstOptional && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
               else args.push(expr(1));
@@ -286,10 +440,11 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|FREQUENCY|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
+export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|INDEX|INDEKS|INDIRECT|ADR\.POŚR|OFFSET|PRZESUNIĘCIE|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
+  private origin?: {r:number;c:number};
   private stack = new Set<string>();
   private asts = new Map<string, Node | Err>();
   private spills = new Map<number, Map<string, Val>>();
@@ -336,7 +491,7 @@ export class Evaluator {
           trace.dependencies.set(k,new Set());
           const cell=sh.cells[k],[r0,c0]=k.split(',').map(Number);
           try{
-            const out=this.ev(parseFormula(cell.f!),si);
+            const out=this.atOrigin(r0,c0,()=>this.ev(parseFormula(cell.f!),si));
             if(!Array.isArray(out)||!out.length||!out[0]?.length)continue;
             const h=out.length,w=out[0].length;
             if(h===1&&w===1){anchors.set(k,{blocked:false,dims:null,first:out[0][0]});continue;}
@@ -389,6 +544,12 @@ export class Evaluator {
     return m;
   }
 
+  private atOrigin<T>(r:number,c:number,fn:()=>T):T {
+    const saved=this.origin;
+    this.origin={r,c};
+    try{return fn();}finally{this.origin=saved;}
+  }
+
   private sheetIdx(name: string | undefined, cur: number): number {
     if (!name) return cur;
     const i = this.wb.sheets.findIndex((s) => s.name.toLowerCase() === name.toLowerCase());
@@ -431,7 +592,7 @@ export class Evaluator {
       try {
         let ast = this.asts.get(cell.f);
         if (!ast) { try { ast = parseFormula(cell.f); } catch (e) { ast = e instanceof Err ? e : new Err('#BŁĄD!'); } this.asts.set(cell.f, ast); }
-        v = isErr(ast) ? ast : this.scalar(this.ev(ast, si));
+        v = isErr(ast) ? ast : this.scalar(this.atOrigin(r,c,()=>this.ev(ast as Node,si)));
         if ((v as unknown) instanceof Lambda) v = new Err('#ARG!');
       } catch (e) { v = e instanceof Err ? e : new Err('#BŁĄD!'); }
       this.scope = savedScope;
@@ -559,7 +720,11 @@ export class Evaluator {
   private flat(args: Node[], si: number, onlyNumbers: boolean): (number | Err)[] {
     const out: (number | Err)[] = [];
     for (const a of args) {
-      const v = this.ev(a, si);
+      const resolved=this.referenceNode(a,si);
+      if(isErr(resolved)){out.push(resolved);continue;}
+      const ref=resolved.t==='ref'||resolved.t==='range';
+      // Resolve dynamic reference arguments only once, including volatile address expressions.
+      const v = this.ev(ref?resolved:a, si);
       if (Array.isArray(v)) {
         for (const row of v) for (const x of row) {
           if (isErr(x)) out.push(x);
@@ -567,7 +732,12 @@ export class Evaluator {
           else if (!onlyNumbers && typeof x === 'boolean') out.push(x ? 1 : 0);
         }
       } else if (isErr(v)) out.push(v);
-      else if (v !== null && v !== '') { const n = this.num(v); if (!isErr(n) || !onlyNumbers) out.push(n); }
+      else if (ref) {
+        // A single-cell reference has the same aggregation semantics as a
+        // one-cell range, including numeric-looking text and logical cells.
+        if(typeof v==='number')out.push(v);
+        else if(!onlyNumbers&&typeof v==='boolean')out.push(v?1:0);
+      } else if (v !== null && v !== '') { const n = this.num(v); if (!isErr(n) || !onlyNumbers) out.push(n); }
     }
     return out;
   }
@@ -585,10 +755,87 @@ export class Evaluator {
     }
     return node;
   }
+  /** Resolve reference-producing functions without reading the referenced cell.
+   * Keep the same internal-only, bounded address rules as normal evaluation. */
+  private referenceNode(node:Node,si:number,depth=0):Node|Err {
+    if(depth>=64)return new Err('#CYKL!');
+    const a=this.conditionalRef(node);
+    return a.t==='fn'&&(a.name==='INDIRECT'||a.name==='OFFSET')
+      ?this.dynamicReference(a.name,a.args,si,depth):a;
+  }
+  private metadataRef(node:Node,si:number):Node {
+    const a=this.referenceNode(node,si);
+    return isErr(a)?{t:'badref'}:a;
+  }
+  private dynamicReference(name:string,args:Node[],si:number,depth:number):Node|Err {
+    const arg=(i:number)=>this.scalar(this.ev(args[i],si));
+    const n=(i:number,d=0)=>args[i]?this.num(this.ev(args[i],si)):d;
+    if(name==='INDIRECT'){
+        if(args.length<1||args.length>2)return new Err('#ARG!');
+        const value=arg(0),mode=args[1]?arg(1):true;
+        if(isErr(value))return value;if(isErr(mode))return mode;
+        if(typeof value!=='string'||value.length>8192)return new Err('#ADR!');
+        const refText=value.trim();
+        // Internal A1 references and defined range names only; never resolve external workbooks.
+        let ref:Node;
+        if(this.truthy(mode)){
+          try{ref=this.conditionalRef(parseFormula(refText));}catch{return new Err('#ADR!');}
+        }else{
+          // R1C1 absolute and relative addresses; relative axes are measured from the formula cell.
+          const prefix=/^(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?/u.exec(refText)!;
+          const sheet=prefix[1]?.replace(/^'|'$/g,'').replace(/''/g,"'");
+          const fields=refText.slice(prefix[0].length).split(':');
+          if(fields.length>2||!this.origin)return new Err('#ADR!');
+          const point=(part:string)=>{
+            const m=/^R(\[[-+]?\d+\]|\d+)?C(\[[-+]?\d+\]|\d+)?$/i.exec(part);
+            if(!m)return null;
+            const axis=(v:string|undefined,base:number)=>!v?base:v[0]==='['?base+Number(v.slice(1,-1)):Number(v)-1;
+            const r=axis(m[1],this.origin!.r),c=axis(m[2],this.origin!.c);
+            return Number.isSafeInteger(r)&&Number.isSafeInteger(c)&&r>=0&&r<1048576&&c>=0&&c<16384?{r,c}:null;
+          };
+          const a=point(fields[0]),b=fields.length===2?point(fields[1]):a;
+          if(!a||!b)return new Err('#ADR!');
+          ref=fields.length===1?{t:'ref',sheet,r:a.r,c:a.c}:{t:'range',sheet,r1:Math.min(a.r,b.r),c1:Math.min(a.c,b.c),r2:Math.max(a.r,b.r),c2:Math.max(a.c,b.c)};
+        }
+        if((ref.t!=='ref'&&ref.t!=='range')||ref.sheet?.includes('[')||ref.sheet?.includes(']'))return new Err('#ADR!');
+        return ref;
+      }
+    {
+        if(args.length<3||args.length>5)return new Err('#ARG!');
+        const a=this.referenceNode(args[0],si,depth+1);
+        if(isErr(a))return a;
+        if(a.t!=='ref'&&a.t!=='range')return new Err('#ADR!');
+        const dr=n(1),dc=n(2);
+        if(isErr(dr))return dr;if(isErr(dc))return dc;
+        const r1=(a.t==='ref'?a.r:a.r1)+Math.trunc(dr),c1=(a.t==='ref'?a.c:a.c1)+Math.trunc(dc);
+        const defaultH=a.t==='ref'?1:a.r2-a.r1+1,defaultW=a.t==='ref'?1:a.c2-a.c1+1;
+        const height=args[3]?.t==='omitted'?defaultH:n(3,defaultH),width=args[4]?.t==='omitted'?defaultW:n(4,defaultW);
+        if(isErr(height))return height;if(isErr(width))return width;
+        const h=Math.trunc(height),w=Math.trunc(width),r2=r1+h-1,c2=c1+w-1;
+        if(![r1,c1,r2,c2,h,w].every(Number.isSafeInteger)||h<1||w<1||r1<0||c1<0||r2>=1048576||c2>=16384||h*w>2097152)return new Err('#ADR!');
+        return h===1&&w===1?{t:'ref',sheet:a.sheet,r:r1,c:c1}:{t:'range',sheet:a.sheet,r1,c1,r2,c2};
+      }
+  }
   private invalidConditionalRef(node:Node,si:number):boolean {
     const a=this.conditionalRef(node);
     return a.t==='badref'||((a.t==='ref'||a.t==='range')&&
       (this.sheetIdx(a.sheet,si)<0||(a.t==='range'&&(a.r2-a.r1+1)*(a.c2-a.c1+1)>2097152)));
+  }
+  private logicalArguments(args:Node[],si:number):boolean[]|Err {
+    const result:boolean[]=[];
+    for(const a of args){
+      const resolved=this.referenceNode(a,si);
+      if(isErr(resolved))return resolved;
+      const ref=resolved.t==='ref'||resolved.t==='range';
+      const value=this.ev(ref?resolved:a,si);
+      const values=Array.isArray(value)?value.flat():[value];
+      for(const v of values){
+        if(isErr(v))return v;
+        if(v===null||v===''||((ref||Array.isArray(value))&&typeof v==='string'))continue;
+        result.push(this.truthy(v));
+      }
+    }
+    return result.length?result:new Err('#ARG!');
   }
   private cells(a: Node, si: number): Val[] {
     const v = this.ev(a, si);
@@ -676,23 +923,34 @@ export class Evaluator {
         } finally { this.scope.pop(); }
       }
       case 'SUM': { const x = nums(); return firstErr(x) ?? (x as number[]).reduce((a, b) => a + b, 0); }
-      case 'AVERAGE': { const x = nums(); return firstErr(x) ?? (x.length ? (x as number[]).reduce((a, b) => a + b, 0) / x.length : new Err('#DZIEL/0!')); }
+      case 'AVERAGE': {
+        const x = nums(), error=firstErr(x); if(error)return error;
+        if(!x.length)return new Err('#DZIEL/0!');
+        const values=x as number[], sum=values.reduce((a,b)=>a+b,0);
+        if(Number.isFinite(sum))return sum/values.length;
+        // A finite mean may exist even when the intermediate sum overflows.
+        const scale=values.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+        return (values.reduce((a,v)=>a+v/scale,0)/values.length)*scale;
+      }
       case 'MIN': { const x = nums(); return firstErr(x) ?? (x.length ? (x as number[]).reduce((a,b) => Math.min(a,b)) : 0); }
       case 'MAX': { const x = nums(); return firstErr(x) ?? (x.length ? (x as number[]).reduce((a,b) => Math.max(a,b)) : 0); }
       case 'MEDIAN': {
         const x = nums(); const e = firstErr(x); if (e) return e;
         if (!x.length) return new Err('#LICZBA!');
         const s = [...(x as number[])].sort((a, b) => a - b), m = s.length >> 1;
-        return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+        return s.length % 2 ? s[m] : Number.isFinite(s[m-1]+s[m]) ? (s[m-1]+s[m])/2 : s[m-1]/2+s[m]/2;
       }
       case 'COUNT': {
         let count = 0;
         for (const a of args) {
-          const value = this.ev(a, si);
+          const resolved=this.referenceNode(a,si);
+          if(isErr(resolved))continue;
+          const ref=resolved.t==='ref'||resolved.t==='range';
+          const value = this.ev(ref?resolved:a, si);
           if (Array.isArray(value)) {
             for (const row of value) for (const v of row) if (typeof v === 'number') count++;
           } else if (typeof value === 'number') count++;
-          else if (a.t !== 'ref' && a.t !== 'range' && a.t !== 'name' && value !== null && value !== '' && !isErr(value) && !isErr(this.num(value))) count++;
+          else if (!ref && a.t !== 'name' && value !== null && value !== '' && !isErr(value) && !isErr(this.num(value))) count++;
         }
         return count;
       }
@@ -706,10 +964,8 @@ export class Evaluator {
       }
       case 'IFERROR': { const v = arg(0); return isErr(v) ? arg(1) : v; }
       case 'AND': case 'OR': {
-        const vs = args.flatMap((a) => this.cells(a, si)).filter((v) => v !== null && v !== '');
-        const e = vs.find(isErr); if (e) return e as Err;
-        const bs = vs.map((v) => this.truthy(v));
-        return name === 'AND' ? bs.every(Boolean) : bs.some(Boolean);
+        const bs=this.logicalArguments(args,si);
+        return isErr(bs)?bs:name==='AND'?bs.every(Boolean):bs.some(Boolean);
       }
       case 'NOT': { const v = arg(0); return isErr(v) ? v : !this.truthy(v); }
       case 'ROUND': case 'ROUNDUP': case 'ROUNDDOWN': {
@@ -761,14 +1017,15 @@ export class Evaluator {
       case 'CONCAT': case 'CONCATENATE': return this.joinText(args, si);
       case 'SUMIF': case 'COUNTIF': case 'AVERAGEIF': {
         if (args.length<2||args.length>(name==='COUNTIF'?2:3))return new Err('#ARG!');
-        if(this.invalidConditionalRef(args[0],si)||(args[2]&&this.invalidConditionalRef(args[2],si)))return new Err('#ADR!');
-        const rng = this.cells(args[0], si);
+        const a=this.referenceNode(args[0],si),b=args[2]?this.referenceNode(args[2],si):undefined;
+        if(isErr(a))return a;if(isErr(b))return b;
+        if(this.invalidConditionalRef(a,si)||(b&&this.invalidConditionalRef(b,si)))return new Err('#ADR!');
+        const rng = this.cells(a.t==='ref'||a.t==='range'?a:args[0], si);
         const condition = arg(1);
         if (isErr(condition)) return condition;
         const test = criterion(condition);
         let sumRng = rng;
-        if (name !== 'COUNTIF' && args[2]) {
-          const a = this.conditionalRef(args[0]), b = this.conditionalRef(args[2]);
+        if (name !== 'COUNTIF' && b) {
           if ((a.t === 'ref' || a.t === 'range') && (b.t === 'ref' || b.t === 'range')) {
             const rows = a.t === 'range' ? a.r2-a.r1+1 : 1, cols = a.t === 'range' ? a.c2-a.c1+1 : 1;
             const r1 = b.t === 'range' ? b.r1 : b.r, c1 = b.t === 'range' ? b.c1 : b.c;
@@ -842,7 +1099,7 @@ export class Evaluator {
     };
     const isNa = (v: Val) => isErr(v) && v.code === '#N/D!';
     const sorted = (i: number): number[] | Err => { const values = rng(i).flat(); const error = values.find(isErr); return error ?? values.filter((v): v is number => typeof v === 'number').sort((a,b) => a-b); };
-    const percentile = (xs: number[], p: number) => { if (!xs.length || p < 0 || p > 1) return new Err('#LICZBA!'); const k = (xs.length - 1) * p, f = Math.floor(k), c = Math.ceil(k); return xs[f] + (xs[c] - xs[f]) * (k - f); };
+    const percentile = (xs: number[], p: number) => { if (!xs.length || p < 0 || p > 1) return new Err('#LICZBA!'); const k = (xs.length - 1) * p, f = Math.floor(k), c = Math.ceil(k); if (f === c) return xs[f]; const t = k - f, a = xs[f], b = xs[c]; return a < 0 && b > 0 ? a * (1 - t) + b * t : a + (b - a) * t; };
     const mean = (x: number[]) => x.reduce((a, b) => a + b, 0) / x.length;
     switch (name) {
       // ---- matematyczne
@@ -908,6 +1165,47 @@ export class Evaluator {
         if (rate <= 0 || k < 1) return new Err('#LICZBA!');
         return NUM(name === 'EFFECT' ? Math.expm1(k * Math.log1p(rate / k)) : k * Math.expm1(Math.log1p(rate) / k));
       }
+      case 'DB': {
+        if(args.length<4||args.length>5||args.slice(0,4).some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const cost=n(0), residual=n(1), life=n(2), period=n(3),
+          month=args[4]?.t==='omitted'?12:n(4,12);
+        if(isErr(cost))return cost;if(isErr(residual))return residual;
+        if(isErr(life))return life;if(isErr(period))return period;if(isErr(month))return month;
+        if(cost<0||residual<0||residual>cost||!Number.isSafeInteger(life)||life<1||
+           !Number.isSafeInteger(period)||period<1||!Number.isInteger(month)||month<1||month>12||
+           period>life+(month<12?1:0))return new Err('#LICZBA!');
+        if(cost===0)return 0;
+        // Fixed declining balance: the rate is rounded to three decimal places.
+        // The geometric balance avoids iterating through potentially huge periods.
+        const rate=Math.round((1-(residual/cost)**(1/life))*1000)/1000;
+        const first=cost*rate*(month/12);
+        if(period===1)return NUM(first);
+        const opening=(cost-first)*(1-rate)**(period-2);
+        return NUM(opening*rate*(period>life?(12-month)/12:1));
+      }
+      case 'GAMMALN': case 'GAMMALN.PRECISE': case 'GAMMA': {
+        if(args.length!==1||args[0].t==='omitted')return new Err('#ARG!');
+        const x=n(0);if(isErr(x))return x;
+        if(x<=0&&(name!=='GAMMA'||Number.isInteger(x)))return new Err('#LICZBA!');
+        // Shared Lanczos log approximation; recurrence near zero.
+        const p=[676.5203681218851,-1259.1392167224028,771.3234287776531,
+          -176.6150291621406,12.507343278686905,-0.13857109526572012,
+          9.984369578019572e-6,1.5056327351493116e-7];
+        const logGamma=(v:number)=>{
+          if(v===1||v===2)return 0;
+          const z=(v<0.5?v+1:v)-1;
+          let a=0.99999999999980993;
+          for(let i=0;i<p.length;i++)a+=p[i]/(z+i+1);
+          const t=z+7.5;
+          return 0.5*Math.log(2*Math.PI)+(z+0.5)*Math.log(t)-t+Math.log(a)-(v<0.5?Math.log(v):0);
+        };
+        if(name!=='GAMMA')return NUM(logGamma(x));
+        if(x>0)return NUM(Math.exp(logGamma(x)));
+        // Reflection with a reduced argument: avoid evaluating sin(pi*x)
+        // at a large, nearly integral negative argument.
+        const whole=Math.trunc(x),sine=(whole%2===0?1:-1)*Math.sin(Math.PI*(x-whole));
+        return NUM(Math.sign(sine)*Math.exp(Math.log(Math.PI)-Math.log(Math.abs(sine))-logGamma(1-x)));
+      }
       case 'SLN': case 'SYD': {
         const cost = n(0), residual = n(1), life = n(2);
         if (isErr(cost)) return cost;
@@ -949,10 +1247,22 @@ export class Evaluator {
         const result = (up ? Math.ceil(q) : Math.floor(q))*step;
         return NUM(result || 0);
       }
-      case 'CEILING': case 'FLOOR': case 'MROUND': {
+      case 'MROUND': {
+        if(args.length!==2)return new Err('#ARG!');
+        const x=n(0),multiple=n(1);
+        if(isErr(x))return x;
+        if(isErr(multiple))return multiple;
+        if(!x||!multiple)return 0;
+        if(Math.sign(x)!==Math.sign(multiple))return new Err('#LICZBA!');
+        const quotient=x/multiple;
+        // A multiple below representable spacing cannot change the value.
+        if(!Number.isFinite(quotient))return x;
+        return NUM(Math.round(quotient)*multiple);
+      }
+      case 'CEILING': case 'FLOOR': {
         const x = n(0), sg = n(1, 1); if (bad(x, sg)) return bad(x, sg)!; if (sg === 0) return 0;
         const q = (x as number) / (sg as number);
-        return (name === 'CEILING' ? Math.ceil(q - 1e-12) : name === 'FLOOR' ? Math.floor(q + 1e-12) : Math.round(q)) * (sg as number);
+        return (name === 'CEILING' ? Math.ceil(q - 1e-12) : Math.floor(q + 1e-12)) * (sg as number);
       }
       case 'EVEN': case 'ODD': { const x = n(0); if (isErr(x)) return x; const a = Math.ceil(Math.abs(x)); const r = name === 'EVEN' ? (a % 2 ? a + 1 : a) : (a % 2 ? a : a + 1); return Math.sign(x) * r || (name === 'EVEN' ? 0 : 1); }
       case 'FACT': { const x = n(0); if (isErr(x)) return x; if (x < 0 || x > 170) return new Err('#LICZBA!'); let r = 1; for (let i = 2; i <= Math.floor(x); i++) r *= i; return r; }
@@ -1127,10 +1437,65 @@ export class Evaluator {
       case 'STDEV': case 'STDEVP': case 'VAR': case 'VARP': {
         const x = this.flat(args, si, true); const error = x.find(isErr); if (error) return error; const xs = x as number[];
         const pop = name.endsWith('P'); if (xs.length < (pop ? 1 : 2)) return new Err('#DZIEL/0!');
-        const m = mean(xs); const v = xs.reduce((a, b) => a + (b - m) ** 2, 0) / (xs.length - (pop ? 0 : 1));
-        return name.startsWith('STDEV') ? Math.sqrt(v) : v;
+        // Center before scaling to retain close differences between large
+        // values; normalize first only when subtraction itself overflows.
+        const first=xs[0];
+        let scale=0,overflow=false;
+        for(const v of xs){const d=v-first;if(!Number.isFinite(d)){overflow=true;break;}scale=Math.max(scale,Math.abs(d));}
+        if(overflow)scale=xs.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+        if(!scale)return 0;
+        const delta=(v:number)=>overflow?v/scale-first/scale:(v-first)/scale;
+        const m=xs.reduce((sum,v)=>sum+delta(v),0)/xs.length;
+        const variance=xs.reduce((sum,v)=>sum+(delta(v)-m)**2,0)/(xs.length-(pop?0:1));
+        const deviation=scale*Math.sqrt(variance);
+        return NUM(name.startsWith('STDEV')?deviation:deviation*deviation);
       }
       case 'MODE': { const values = args.flatMap((_, i) => rng(i).flat()); const error = values.find(isErr); if (error) return error; const x = values.filter((v): v is number => typeof v === 'number'); const c = new Map<number, number>(); for (const v of x) c.set(v, (c.get(v) ?? 0) + 1); let best: number | null = null, bc = 1; for (const [v, k] of c) if (k > bc) { best = v; bc = k; } return best ?? new Err('#N/D!'); }
+      case 'MODE.MULT': {
+        if(!args.length||args.length>254)return new Err('#ARG!');
+        const counts=new Map<number,number>();let max=1;
+        const add=(v:number)=>{const count=(counts.get(v)??0)+1;counts.set(v,count);max=Math.max(max,count);};
+        for(const node of args){
+          const ref=this.conditionalRef(node),value=this.ev(node,si);
+          if(isErr(value))return value;
+          if(Array.isArray(value)||ref.t==='ref'||ref.t==='range'){
+            const values=Array.isArray(value)?value.flat():[value];
+            for(const v of values){if(isErr(v))return v;if(typeof v==='number')add(v);}
+          }else if(value!==null&&value!==''){
+            const number=this.num(value);if(isErr(number))return number;add(number);
+          }
+        }
+        if(max===1)return new Err('#N/D!');
+        const modes=[...counts].filter(([,count])=>count===max).map(([v])=>[v]);
+        return modes.length>1048576?new Err('#LICZBA!'):modes;
+      }
+      case 'PERCENTRANK': case 'PERCENTRANK.INC': case 'PERCENTRANK.EXC': {
+        if(args.length<2||args.length>3)return new Err('#ARG!');
+        const value=n(1),digits=args[2]?.t==='omitted'?3:n(2,3);
+        if(isErr(value))return value;if(isErr(digits))return digits;
+        const precision=Math.trunc(digits),xs=sorted(0);
+        if(isErr(xs))return xs;
+        if(!xs.length||precision<1)return new Err('#LICZBA!');
+        if(value<xs[0]||value>xs[xs.length-1])return new Err('#N/D!');
+        const exclusive=name==='PERCENTRANK.EXC';
+        // Locate the first equal or greater element. For an in-between value
+        // interpolate between the neighboring numeric observations.
+        let lo=0,hi=xs.length;
+        while(lo<hi){const mid=(lo+hi)>>>1;if(xs[mid]<value)lo=mid+1;else hi=mid;}
+        let index=lo;
+        if(xs[lo]!==value){
+          const left=xs[lo-1],right=xs[lo];
+          const span=right-left;
+          const fraction=Number.isFinite(span)?(value-left)/span:
+            (value/2-left/2)/(right/2-left/2);
+          index=lo-1+fraction;
+        }
+        const rank=exclusive?(index+1)/(xs.length+1):xs.length===1?0:index/(xs.length-1);
+        // Excel truncates, rather than rounds, the displayed significance.
+        if(precision>=16)return NUM(rank);
+        const scale=10**precision;
+        return NUM(Math.floor(rank*scale)/scale);
+      }
       case 'PERCENTILE.EXC': case 'QUARTILE.EXC': {
         if(args.length!==2)return new Err('#ARG!');
         const raw=n(1);if(isErr(raw))return raw;
@@ -1261,6 +1626,341 @@ export class Evaluator {
         const tail=normalTail(Math.abs(z));
         return NUM(z<0?1-tail:tail);
       }
+      case 'BINOM.DIST': case 'BINOMDIST': {
+        if(args.length!==4||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const sx=n(0),trials=n(1),p=n(2),cumulative=arg(3);
+        if(isErr(sx))return sx;if(isErr(trials))return trials;if(isErr(p))return p;if(isErr(cumulative))return cumulative;
+        if(typeof cumulative!=='boolean'&&typeof cumulative!=='number'&&
+           !(typeof cumulative==='string'&&/^(true|false|prawda|fałsz)$/i.test(cumulative)))return new Err('#ARG!');
+        const k=Math.trunc(sx),N=Math.trunc(trials),cdf=this.truthy(cumulative);
+        if(k<0||N<0||k>N||p<0||p>1||N>100000)return new Err('#LICZBA!');
+        if(p===0)return cdf||k===0?1:0;
+        if(p===1)return k===N?1:0;
+        if(cdf&&k===N)return 1;
+        // Log-domain recurrence keeps a nonzero central mass even when P(0) underflows.
+        let logTerm=N*Math.log1p(-p),max=logTerm,scaled=1;
+        const odds=Math.log(p)-Math.log1p(-p);
+        for(let i=1;i<=k;i++){
+          logTerm+=Math.log(N-i+1)-Math.log(i)+odds;
+          if(cdf){if(logTerm>max){scaled=scaled*Math.exp(max-logTerm)+1;max=logTerm;}else scaled+=Math.exp(logTerm-max);}
+        }
+        return Math.min(1,Math.exp(cdf?max+Math.log(scaled):logTerm));
+      }
+      case 'POISSON.DIST': case 'POISSON': {
+        if(args.length!==3||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const sx=n(0),lambda=n(1),cumulative=arg(2);
+        if(isErr(sx))return sx;if(isErr(lambda))return lambda;if(isErr(cumulative))return cumulative;
+        if(typeof cumulative!=='boolean'&&typeof cumulative!=='number'&&
+           !(typeof cumulative==='string'&&/^(true|false|prawda|fałsz)$/i.test(cumulative)))return new Err('#ARG!');
+        const k=Math.trunc(sx),cdf=this.truthy(cumulative);
+        if(k<0||lambda<0||k>100000)return new Err('#LICZBA!');
+        if(lambda===0)return cdf||k===0?1:0;
+        let logTerm=-lambda,max=logTerm,scaled=1;
+        const logLambda=Math.log(lambda);
+        for(let i=1;i<=k;i++){
+          logTerm+=logLambda-Math.log(i);
+          if(cdf){if(logTerm>max){scaled=scaled*Math.exp(max-logTerm)+1;max=logTerm;}else scaled+=Math.exp(logTerm-max);}
+        }
+        return Math.min(1,Math.exp(cdf?max+Math.log(scaled):logTerm));
+      }
+      case 'BINOM.DIST.RANGE': {
+        if(args.length<3||args.length>4||args.slice(0,3).some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const trials=n(0),p=n(1),low=n(2);
+        if(isErr(trials))return trials;if(isErr(p))return p;if(isErr(low))return low;
+        const high=args[3]&&args[3].t!=='omitted'?n(3):low;
+        if(isErr(high))return high;
+        const N=Math.trunc(trials),a=Math.trunc(low),b=Math.trunc(high);
+        if(N<0||N>100000||p<0||p>1||a<0||b<a||b>N)return new Err('#LICZBA!');
+        if(p===0)return a===0?1:0;
+        if(p===1)return b===N?1:0;
+        if(a===0&&b===N)return 1;
+        // Sum the requested interval directly, avoiding cancellation when
+        // both cumulative probabilities are close to one.
+        let term=N*Math.log1p(-p),max=-Infinity,scaled=0;
+        const odds=Math.log(p)-Math.log1p(-p);
+        for(let i=0;i<=b;i++){
+          if(i>=a){if(term>max){scaled=scaled*Math.exp(max-term)+1;max=term;}else scaled+=Math.exp(term-max);}
+          if(i<b)term+=Math.log(N-i)-Math.log(i+1)+odds;
+        }
+        return Math.min(1,Math.exp(max+Math.log(scaled)));
+      }
+      case 'PROB': {
+        if(args.length<2||args.length>4||args.slice(0,2).some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const values=rng(0).flat(),probabilities=rng(1).flat();
+        if(values.length!==probabilities.length)return new Err('#N/D!');
+        const error=values.find(isErr)??probabilities.find(isErr);if(error)return error;
+        if(!values.length||values.some(v=>typeof v!=='number')||probabilities.some(v=>typeof v!=='number'))return new Err('#ARG!');
+        const p=probabilities as number[],xs=values as number[];
+        if(p.some(v=>v<=0||v>1))return new Err('#LICZBA!');
+        // Compensated sum for long probability lists.
+        const sum=(items:number[])=>{let total=0,c=0;for(const value of items){const y=value-c,t=total+y;c=(t-total)-y;total=t;}return total;};
+        if(Math.abs(sum(p)-1)>1e-12)return new Err('#LICZBA!');
+        if(!args[2]||args[2].t==='omitted')return args[3]&&args[3].t!=='omitted'?new Err('#ARG!'):1;
+        const lo=n(2);if(isErr(lo))return lo;
+        const hi=args[3]&&args[3].t!=='omitted'?n(3):lo;if(isErr(hi))return hi;
+        return sum(p.filter((_,i)=>xs[i]>=lo&&xs[i]<=hi));
+      }
+      case 'BINOM.INV': case 'CRITBINOM': {
+        if(args.length!==3||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const trials=n(0),p=n(1),alpha=n(2);
+        if(isErr(trials))return trials;if(isErr(p))return p;if(isErr(alpha))return alpha;
+        const N=Math.trunc(trials);
+        if(N<0||N>100000||p<=0||p>=1||alpha<=0||alpha>=1)return new Err('#LICZBA!');
+        if(!N)return 0;
+        let term=N*Math.log1p(-p),max=term,scaled=1;
+        const odds=Math.log(p)-Math.log1p(-p),target=Math.log(alpha);
+        // Accumulate in log space so tiny lower tails remain comparable.
+        for(let i=0;i<N;i++){
+          const cdf=max+Math.log(scaled);
+          if(cdf>=target||Math.abs(cdf-target)<=8*Number.EPSILON*Math.max(1,Math.abs(cdf),Math.abs(target)))return i;
+          term+=Math.log(N-i)-Math.log(i+1)+odds;
+          if(term>max){scaled=scaled*Math.exp(max-term)+1;max=term;}else scaled+=Math.exp(term-max);
+        }
+        return N;
+      }
+      case 'HYPGEOM.DIST': case 'HYPGEOMDIST': {
+        const legacy=name==='HYPGEOMDIST';
+        if(args.length!==(legacy?4:5)||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const sx=n(0),draws=n(1),successes=n(2),population=n(3),cumulative=legacy?false:arg(4);
+        if(isErr(sx))return sx;if(isErr(draws))return draws;if(isErr(successes))return successes;if(isErr(population))return population;if(isErr(cumulative))return cumulative;
+        if(typeof cumulative!=='boolean'&&typeof cumulative!=='number'&&
+           !(typeof cumulative==='string'&&/^(true|false|prawda|fałsz)$/i.test(cumulative)))return new Err('#ARG!');
+        const k=Math.trunc(sx),d=Math.trunc(draws),s=Math.trunc(successes),N=Math.trunc(population);
+        const lo=Math.max(0,d+s-N),hi=Math.min(d,s),cdf=this.truthy(cumulative);
+        if(N<1||N>100000||d<=0||s<=0||d>N||s>N||k<lo||k>hi)return new Err('#LICZBA!');
+        if(cdf&&k===hi)return 1;
+        const logChoose=(a:number,b:number)=>{
+          let result=0;b=Math.min(b,a-b);
+          for(let i=1;i<=b;i++)result+=Math.log(a-b+i)-Math.log(i);
+          return result;
+        };
+        let term=logChoose(s,lo)+logChoose(N-s,d-lo)-logChoose(N,d),max=term,scaled=1;
+        for(let i=lo;i<k;i++){
+          term+=Math.log(s-i)+Math.log(d-i)-Math.log(i+1)-Math.log(N-s-d+i+1);
+          if(cdf){if(term>max){scaled=scaled*Math.exp(max-term)+1;max=term;}else scaled+=Math.exp(term-max);}
+        }
+        return Math.min(1,Math.exp(cdf?max+Math.log(scaled):term));
+      }
+      case 'NEGBINOM.DIST': case 'NEGBINOMDIST': {
+        const legacy=name==='NEGBINOMDIST';
+        if(args.length!==(legacy?3:4)||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const failures=n(0),successes=n(1),p=n(2),cumulative=legacy?false:arg(3);
+        if(isErr(failures))return failures;if(isErr(successes))return successes;if(isErr(p))return p;if(isErr(cumulative))return cumulative;
+        if(typeof cumulative!=='boolean'&&typeof cumulative!=='number'&&
+           !(typeof cumulative==='string'&&/^(true|false|prawda|fałsz)$/i.test(cumulative)))return new Err('#ARG!');
+        const k=Math.trunc(failures),r=Math.trunc(successes),cdf=this.truthy(cumulative);
+        if(k<0||k>100000||r<1||r>100000||p<0||p>1)return new Err('#LICZBA!');
+        if(p===0)return 0;
+        if(p===1)return cdf||k===0?1:0;
+        let term=r*Math.log(p),max=term,scaled=1;
+        for(let i=1;i<=k;i++){
+          term+=Math.log(r+i-1)-Math.log(i)+Math.log1p(-p);
+          if(cdf){if(term>max){scaled=scaled*Math.exp(max-term)+1;max=term;}else scaled+=Math.exp(term-max);}
+        }
+        return Math.min(1,Math.exp(cdf?max+Math.log(scaled):term));
+      }
+      case 'GAMMA.DIST': case 'GAMMADIST':
+      case 'CHISQ.DIST': case 'CHISQ.DIST.RT': case 'CHIDIST': {
+        const gamma=name==='GAMMA.DIST'||name==='GAMMADIST';
+        const upper=name==='CHISQ.DIST.RT'||name==='CHIDIST';
+        if(args.length!==(gamma?4:upper?2:3)||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const x=n(0),parameter=n(1),scale=gamma?n(2):2;
+        if(isErr(x))return x;if(isErr(parameter))return parameter;if(isErr(scale))return scale;
+        const a=gamma?parameter:Math.trunc(parameter)/2;
+        if(x<0||!gammaShapeOK(a)||scale<=0||(!gamma&&a<0.5))return new Err('#LICZBA!');
+        if(upper)return scaledGammaProbability(a,x,scale,true);
+        const cumulative=arg(gamma?3:2);if(isErr(cumulative))return cumulative;
+        if(typeof cumulative!=='boolean'&&typeof cumulative!=='number'&&
+           !(typeof cumulative==='string'&&/^(true|false|prawda|fałsz)$/i.test(cumulative)))return new Err('#ARG!');
+        if(!this.truthy(cumulative))return gammaDensity(a,x,scale);
+        return scaledGammaProbability(a,x,scale,false);
+      }
+      case 'CHISQ.TEST': case 'CHITEST': {
+        if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const actual=rng(0),expected=rng(1),rows=actual.length,cols=actual[0]?.length??0;
+        if(!rows||!cols||rows*cols<2||expected.length!==rows||
+           actual.some((row,i)=>row.length!==cols||expected[i]?.length!==cols))return new Err('#N/D!');
+        const df=rows===1?cols-1:cols===1?rows-1:(rows-1)*(cols-1);
+        if(!gammaShapeOK(df/2))return new Err('#LICZBA!');
+        let statistic=0;
+        for(let i=0;i<rows;i++)for(let j=0;j<cols;j++){
+          const a=actual[i][j],e=expected[i][j];
+          if(isErr(a))return a;if(isErr(e))return e;
+          if(typeof a!=='number'||typeof e!=='number')return new Err('#ARG!');
+          if(e===0)return new Err('#DZIEL/0!');
+          if(a<0||e<0)return new Err('#LICZBA!');
+          const z=(a-e)/Math.sqrt(e);
+          statistic+=z*z;
+        }
+        if(!Number.isFinite(statistic))return new Err('#LICZBA!');
+        return gammaProbability(df/2,statistic/2,true);
+      }
+      case 'CHISQ.INV': case 'CHISQ.INV.RT': case 'CHIINV': {
+        if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const p=n(0),df=n(1);
+        if(isErr(p))return p;if(isErr(df))return df;
+        if(df<1)return new Err('#LICZBA!');
+        const q=gammaQuantile(Math.trunc(df)/2,p,name!=='CHISQ.INV');
+        return isErr(q)?q:finiteResult(2*q);
+      }
+      case 'GAMMA.INV': case 'GAMMAINV': {
+        if(args.length!==3||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const p=n(0),a=n(1),b=n(2);
+        if(isErr(p))return p;if(isErr(a))return a;if(isErr(b))return b;
+        if(b<=0)return new Err('#LICZBA!');
+        const q=gammaQuantile(a,p);
+        return isErr(q)?q:finiteResult(q*b);
+      }
+      case 'BETA.DIST': case 'BETADIST': case 'BETA.INV': case 'BETAINV': {
+        const inverse=name==='BETA.INV'||name==='BETAINV',legacy=name==='BETADIST';
+        const required=inverse||legacy?3:4;
+        if(args.length<required||args.length>required+2||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const x=n(0),a=n(1),b=n(2),L=args[required]?n(required):0,U=args[required+1]?n(required+1):1;
+        if(isErr(x))return x;if(isErr(a))return a;if(isErr(b))return b;if(isErr(L))return L;if(isErr(U))return U;
+        const width=U-L;
+        if(!gammaShapeOK(a)||!gammaShapeOK(b)||width<=0||!Number.isFinite(width))return new Err('#LICZBA!');
+        if(inverse){
+          const z=betaQuantile(a,b,x);if(isErr(z))return z;
+          if(z===Infinity)return U;
+          const q=Math.exp(-softplus(-z)),tail=Math.exp(-softplus(z));
+          return finiteResult(z<0?L+width*q:U-width*tail);
+        }
+        if(x<L||x>U)return new Err('#LICZBA!');
+        const cumulative=legacy?true:arg(3);if(isErr(cumulative))return cumulative;
+        if(typeof cumulative!=='boolean'&&typeof cumulative!=='number'&&
+           !(typeof cumulative==='string'&&/^(true|false|prawda|fałsz)$/i.test(cumulative)))return new Err('#ARG!');
+        const lx=Math.log(x-L)-Math.log(width),ly=Math.log(U-x)-Math.log(width);
+        if(this.truthy(cumulative))return betaProbability(a,b,Math.min(0,lx),Math.min(0,ly));
+        if(x===L)return a<1?new Err('#LICZBA!'):a===1?finiteResult(b/width):0;
+        if(x===U)return b<1?new Err('#LICZBA!'):b===1?finiteResult(a/width):0;
+        return NUM(Math.exp((a-1)*lx+(b-1)*ly-betaLog(a,b)-Math.log(width)));
+      }
+      case 'T.DIST': case 'T.DIST.RT': case 'T.DIST.2T': case 'TDIST': {
+        const legacy=name==='TDIST',central=name==='T.DIST';
+        if(args.length!==(legacy||central?3:2)||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const x=n(0),df=n(1);if(isErr(x))return x;if(isErr(df))return df;
+        const d=Math.trunc(df);if(d<1||d>200000)return new Err('#LICZBA!');
+        let tails=name==='T.DIST.2T'?2:1;
+        if(legacy){const t=n(2);if(isErr(t))return t;tails=Math.trunc(t);if(tails!==1&&tails!==2)return new Err('#LICZBA!');}
+        if((legacy||tails===2)&&x<0)return new Err('#LICZBA!');
+        const odds=Math.log(d)-2*Math.log(Math.abs(x)),lx=-softplus(-odds),ly=-softplus(odds);
+        if(central){
+          const c=arg(2);if(isErr(c))return c;
+          if(typeof c!=='boolean'&&typeof c!=='number'&&!(typeof c==='string'&&/^(true|false|prawda|fałsz)$/i.test(c)))return new Err('#ARG!');
+          if(!this.truthy(c))return NUM(Math.exp(distributionLogGamma((d+1)/2)-distributionLogGamma(d/2)-0.5*(Math.log(d)+Math.log(Math.PI))+(d+1)/2*lx));
+        }
+        const tail=betaProbability(d/2,0.5,lx,ly);if(isErr(tail))return tail;
+        if(central)return x<0?tail/2:1-tail/2;
+        if(tails===2)return tail;
+        return x<0?1-tail/2:tail/2;
+      }
+      case 'T.INV': case 'T.INV.2T': case 'TINV': {
+        if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const p=n(0),df=n(1);if(isErr(p))return p;if(isErr(df))return df;
+        const d=Math.trunc(df),two=name!=='T.INV';
+        if(d<1||d>200000||p<=0||p>1||(!two&&p===1))return new Err('#LICZBA!');
+        if((two&&p===1)||(!two&&p===0.5))return 0;
+        // I_{d/(d+t²)}(d/2,1/2) is the two-sided probability.
+        const tail=two?p:2*Math.min(p,1-p);
+        const z=betaQuantile(d/2,0.5,tail);if(isErr(z))return z;
+        const t=Math.exp((Math.log(d)-z)/2);
+        if(t===0)return new Err('#LICZBA!');
+        return NUM(!two&&p<0.5?-t:t);
+      }
+      case 'F.INV': case 'F.INV.RT': case 'FINV': {
+        if(args.length!==3||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const p=n(0),df1=n(1),df2=n(2);
+        if(isErr(p))return p;if(isErr(df1))return df1;if(isErr(df2))return df2;
+        const a=Math.trunc(df1)/2,b=Math.trunc(df2)/2,right=name!=='F.INV';
+        if(a<0.5||b<0.5||!gammaShapeOK(a)||!gammaShapeOK(b)||p<0||p>1||
+          (right?p===0:p===1))return new Err('#LICZBA!');
+        if(right?p===1:p===0)return 0;
+        // Invert the complementary beta variable directly for tiny right tails.
+        const z=right?betaQuantile(b,a,p):betaQuantile(a,b,p);
+        if(isErr(z))return z;
+        const value=Math.exp(Math.log(b)-Math.log(a)+(right?-z:z));
+        return value===0?new Err('#LICZBA!'):NUM(value);
+      }
+      case 'F.DIST': case 'F.DIST.RT': case 'FDIST': {
+        const upper=name!=='F.DIST';
+        if(args.length!==(upper?3:4)||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const x=n(0),df1=n(1),df2=n(2);
+        if(isErr(x))return x;if(isErr(df1))return df1;if(isErr(df2))return df2;
+        const a=Math.trunc(df1)/2,b=Math.trunc(df2)/2;
+        if(x<0||a<0.5||b<0.5||!gammaShapeOK(a)||!gammaShapeOK(b))return new Err('#LICZBA!');
+        const odds=Math.log(a)+Math.log(x)-Math.log(b),lx=-softplus(-odds),ly=-softplus(odds);
+        if(upper)return betaProbability(a,b,lx,ly,true);
+        const c=arg(3);if(isErr(c))return c;
+        if(typeof c!=='boolean'&&typeof c!=='number'&&!(typeof c==='string'&&/^(true|false|prawda|fałsz)$/i.test(c)))return new Err('#ARG!');
+        if(this.truthy(c))return betaProbability(a,b,lx,ly);
+        if(x===0)return a<1?new Err('#LICZBA!'):a===1?1:0;
+        return NUM(Math.exp(a*lx+b*ly-betaLog(a,b)-Math.log(x)));
+      }
+      case 'F.TEST': case 'FTEST': case 'T.TEST': case 'TTEST': {
+        const isF=name==='F.TEST'||name==='FTEST';
+        if(args.length!==(isF?2:4)||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const rawA=rng(0).flat(),rawB=rng(1).flat(),error=rawA.find(isErr)??rawB.find(isErr);
+        if(error)return error;
+        let tails=2,type=2;
+        if(!isF){
+          const t=n(2),k=n(3);if(isErr(t))return t;if(isErr(k))return k;
+          tails=Math.trunc(t);type=Math.trunc(k);
+          if(![1,2].includes(tails)||![1,2,3].includes(type))return new Err('#LICZBA!');
+        }
+        let A=rawA.filter((v):v is number=>typeof v==='number'),
+            B=rawB.filter((v):v is number=>typeof v==='number');
+        if(!isF&&type===1){
+          // Do not shift pairings by independently filtering missing observations.
+          if(rawA.length!==rawB.length)return new Err('#N/D!');
+          A=[];B=[];
+          for(let i=0;i<rawA.length;i++){
+            const a=rawA[i],b=rawB[i];
+            if(typeof a==='number'&&typeof b==='number'){A.push(a);B.push(b);}
+            else if(typeof a==='number'||typeof b==='number')return new Err('#N/D!');
+          }
+        }
+        const na=A.length,nb=B.length;
+        if(na<2||nb<2)return new Err('#DZIEL/0!');
+        const sa=sampleScale(A),sb=sampleScale(B);
+        if(isF){
+          const va=scaledSample(A,sa).variance,vb=scaledSample(B,sb).variance;
+          if(!va||!vb)return new Err('#DZIEL/0!');
+          const a=(na-1)/2,b=(nb-1)/2;
+          const z=Math.log(a)-Math.log(b)+Math.log(va)-Math.log(vb)+2*(Math.log(sa)-Math.log(sb));
+          const lx=-softplus(-z),ly=-softplus(z);
+          const left=betaProbability(a,b,lx,ly),right=betaProbability(a,b,lx,ly,true);
+          if(isErr(left))return left;if(isErr(right))return right;
+          return Math.min(1,2*Math.min(left,right));
+        }
+        let df:number,stat:number;
+        const scale=Math.max(sa,sb);
+        if(type===1){
+          const differences=A.map((a,i)=>{const d=a-B[i];return Number.isFinite(d)?d/scale:a/scale-B[i]/scale;});
+          const ds=sampleScale(differences),s=scaledSample(differences,ds);
+          if(!s.variance)return new Err('#DZIEL/0!');
+          df=na-1;stat=Math.abs(s.mean)/Math.sqrt(s.variance/na);
+        }else{
+          const a=scaledSample(A,scale),b=scaledSample(B,scale);
+          const va=a.variance/na,vb=b.variance/nb;
+          let se:number;
+          if(type===2){
+            df=na+nb-2;
+            se=Math.sqrt(((na-1)*a.variance+(nb-1)*b.variance)/df*(1/na+1/nb));
+          }else{
+            const m=Math.max(va,vb);
+            if(!m)return new Err('#DZIEL/0!');
+            const u=va/m,v=vb/m;
+            df=(u+v)**2/(u*u/(na-1)+v*v/(nb-1));
+            se=Math.sqrt(va+vb);
+          }
+          if(!se)return new Err('#DZIEL/0!');
+          stat=Math.abs(a.mean-b.mean)/se;
+        }
+        if(!Number.isFinite(df)||!gammaShapeOK(df/2))return new Err('#LICZBA!');
+        const z=Math.log(df)-2*Math.log(stat);
+        const p=betaProbability(df/2,0.5,-softplus(-z),-softplus(z));
+        return isErr(p)?p:p*tails/2;
+      }
       case 'EXPON.DIST': case 'EXPONDIST': {
         if (args.length !== 3) return new Err('#ARG!');
         const x = n(0), rate = n(1), cumulative = arg(2);
@@ -1345,6 +2045,16 @@ export class Evaluator {
         if(this.truthy(cumulative))return -Math.expm1(-power)||0;
         if(power===Infinity)return 0;
         return NUM(Math.exp(Math.log(a)-Math.log(b)+(a-1)*ratio-power));
+      }
+      case 'CONFIDENCE.T': {
+        if(args.length!==3||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const alpha=n(0),sd=n(1),size=n(2);
+        if(isErr(alpha))return alpha;if(isErr(sd))return sd;if(isErr(size))return size;
+        const count=Math.trunc(size),df=count-1;
+        if(alpha<=0||alpha>=1||sd<=0||count<1||df>200000)return new Err('#LICZBA!');
+        if(count===1)return new Err('#DZIEL/0!');
+        const z=betaQuantile(df/2,0.5,alpha);if(isErr(z))return z;
+        return NUM(Math.exp(Math.log(sd)-0.5*Math.log(count)+0.5*(Math.log(df)-z)));
       }
       case 'CONFIDENCE.NORM': case 'CONFIDENCE': {
         if(args.length!==3)return new Err('#ARG!');
@@ -1434,7 +2144,7 @@ export class Evaluator {
         }
         return i < args.length ? arg(i) : new Err('#N/D!');
       }
-      case 'XOR': { const vs = args.flatMap((a) => this.cells(a, si)).filter((v) => v !== null && v !== ''); const error = vs.find(isErr); if (error) return error; return vs.filter(v => this.truthy(v)).length % 2 === 1; }
+      case 'XOR': { const bs=this.logicalArguments(args,si);return isErr(bs)?bs:bs.filter(Boolean).length%2===1; }
       case 'IFNA': { const v = arg(0); return isNa(v) ? arg(1) : v; }
       case 'TRUE': return true;
       case 'FALSE': return false;
@@ -1443,13 +2153,13 @@ export class Evaluator {
       case 'ISTEXT': return typeof arg(0) === 'string';
       case 'ISBLANK': {
         if (args.length !== 1) return new Err('#ARG!');
-        const a = this.conditionalRef(args[0]);
+        const a = this.metadataRef(args[0],si);
         if (a.t === 'ref') { const index = this.sheetIdx(a.sheet,si); if (index < 0) return false; const cell = getCell(this.wb.sheets[index],a.r,a.c); if (cell?.f !== undefined || cell?.v !== undefined) return false; if (this.spillOf(index).has(`${a.r},${a.c}`)) return false; }
         return arg(0) === null;
       }
       case 'FORMULATEXT': {
         if(args.length!==1)return new Err('#ARG!');
-        const a=this.conditionalRef(args[0]);
+        const a=this.metadataRef(args[0],si);
         if(a.t!=='ref'&&a.t!=='range')return new Err('#N/D!');
         const index=this.sheetIdx(a.sheet,si);
         if(index<0)return new Err('#N/D!');
@@ -1458,12 +2168,12 @@ export class Evaluator {
       }
       case 'ISREF': {
         if (args.length !== 1) return new Err('#ARG!');
-        const a = this.conditionalRef(args[0]);
+        const a = this.metadataRef(args[0],si);
         return (a.t === 'ref' || a.t === 'range') && this.sheetIdx(a.sheet,si) >= 0;
       }
       case 'ISFORMULA': {
         if (args.length !== 1) return new Err('#ARG!');
-        const a = this.conditionalRef(args[0]);
+        const a = this.metadataRef(args[0],si);
         if (a.t === 'badref') return new Err('#ADR!');
         if (a.t !== 'ref' && a.t !== 'range') return new Err('#ARG!');
         const index = this.sheetIdx(a.sheet,si);
@@ -1726,6 +2436,71 @@ export class Evaluator {
         if(width<result.length||width>10)return new Err('#LICZBA!');
         return result.padStart(width,'0');
       }
+      case 'ADDRESS': {
+        if(args.length<2||args.length>5)return new Err('#ARG!');
+        const row=n(0),col=n(1),kind=n(2,1),a1=args[3]?arg(3):true, sheet=args[4]?arg(4):'';
+        if(isErr(row))return row;if(isErr(col))return col;if(isErr(kind))return kind;
+        if(isErr(a1))return a1;if(isErr(sheet))return sheet;
+        const r=Math.trunc(row),c=Math.trunc(col),k=Math.trunc(kind);
+        if(k<1||k>4)return new Err('#ARG!');
+        const absR=k===1||k===2,absC=k===1||k===3;
+        const normal=this.truthy(a1);
+        if(r<(normal||absR?1:0)||r>1048576||c<(normal||absC?1:0)||c>16384)return new Err('#ARG!');
+        const address=normal?(absC?'$':'')+colName(c-1)+(absR?'$':'')+r:
+          'R'+(absR?r:'['+r+']')+'C'+(absC?c:'['+c+']');
+        return sheetPrefix(this.str(sheet))+address;
+      }
+      case 'ROMAN': {
+        if(args.length<1||args.length>2)return new Err('#ARG!');
+        const value=n(0),style=args[1]?arg(1):0;
+        if(isErr(value))return value;if(isErr(style))return style;
+        const form=typeof style==='boolean'?(style?0:4):this.num(style);
+        if(isErr(form))return form;
+        let remaining=Math.trunc(value);
+        if(value<0||value>3999||!Number.isInteger(form)||form<0||form>4)return new Err('#ARG!');
+        const symbols=['I','V','X','L','C','D','M'], values=[1,5,10,50,100,500,1000];
+        const tokens:{v:number;s:string}[]=[];
+        for(let j=0;j<values.length;j++){
+          tokens.push({v:values[j],s:symbols[j]});
+          const low=j-(j%2?1:2);
+          for(let i=low;i>=Math.max(0,low-form);i--)
+            tokens.push({v:values[j]-values[i],s:symbols[i]+symbols[j]});
+        }
+        tokens.sort((a,b)=>b.v-a.v);
+        let out='';
+        for(const token of tokens)while(remaining>=token.v){out+=token.s;remaining-=token.v;}
+        return out;
+      }
+      case 'ARABIC': {
+        if(args.length!==1)return new Err('#ARG!');
+        const input=arg(0);if(isErr(input))return input;
+        if(typeof input!=='string'&&input!==null)return new Err('#ARG!');
+        const raw=this.str(input);
+        if(raw.length>255)return new Err('#ARG!');
+        const trimmed=raw.trim().toUpperCase();
+        if(!trimmed)return 0;
+        if(!/^-?[IVXLCDM]+$/.test(trimmed))return new Err('#ARG!');
+        const negative=trimmed.startsWith('-'),s=negative?trimmed.slice(1):trimmed;
+        const values:Record<string,number>={I:1,V:5,X:10,L:50,C:100,D:500,M:1000};
+        let total=0;
+        for(let i=0;i<s.length;i++)total+=values[s[i]]<(values[s[i+1]]??0)?-values[s[i]]:values[s[i]];
+        return negative?-total:total;
+      }
+      case 'FIXED': {
+        if(args.length<1||args.length>3)return new Err('#ARG!');
+        const value=n(0),places=n(1,2),noGroup=args[2]?arg(2):false;
+        if(isErr(value))return value;if(isErr(places))return places;if(isErr(noGroup))return noGroup;
+        const dec=Math.trunc(places);
+        if(dec>100)return new Err('#ARG!');
+        const rounded=roundDecimal(value,dec,'ROUND');
+        if(isErr(rounded))return rounded;
+        const precision=Math.max(0,dec);
+        // Keep the editor's Polish decimal/grouping convention, including
+        // four-digit values, without relying on locale minimum grouping digits.
+        return new Intl.NumberFormat('en-US',{useGrouping:!this.truthy(noGroup),
+          minimumFractionDigits:precision,maximumFractionDigits:precision}).format(rounded)
+          .replace(/,/g,'\u00a0').replace('.',',');
+      }
       case 'BASE': case 'DECIMAL': {
         if (args.length < 2) return new Err('#ARG!');
         const r = n(1); if (isErr(r)) return r;
@@ -1802,6 +2577,14 @@ export class Evaluator {
         if (!Number.isFinite(value)) return new Err('#LICZBA!');
         return percent ? value / 100 : value;
       }
+      case 'VALUETOTEXT': {
+        if(args.length<1||args.length>2)return new Err('#ARG!');
+        const mode=n(1,0);if(isErr(mode))return mode;
+        if(mode!==0&&mode!==1)return new Err('#ARG!');
+        const value=arg(0);
+        const result=mode===0?formatValue(value):typeof value==='string'?'"'+value.replace(/"/g,'""')+'"':this.str(value);
+        return result.length>32767?new Err('#ARG!'):result;
+      }
       case 'TEXTBEFORE': case 'TEXTAFTER': {
         if(args.length<2||args.length>6)return new Err('#ARG!');
         const value=arg(0),delimiter=arg(1);
@@ -1857,12 +2640,27 @@ export class Evaluator {
       }
       case 'TEXT': { const v = arg(0); if (isErr(v)) return v; const fmt = arg(1); return isErr(fmt) ? fmt : formatValue(v, this.str(fmt)); }
       // ---- wyszukiwanie
+      case 'INDIRECT': case 'OFFSET': {
+        const a=this.dynamicReference(name,args,si,0);
+        return isErr(a)?a:this.ev(a,si);
+      }
       case 'INDEX': {
-        const t = rng(0); const r = n(1, 0), c = n(2, 0); if (bad(r, c)) return bad(r, c)!;
-        const rr = (r as number) || (t.length === 1 ? 1 : 0), cc = (c as number) || (t[0]?.length === 1 ? 1 : 0);
-        if (rr < 0 || cc < 0 || !Number.isInteger(rr) || !Number.isInteger(cc)) return new Err('#ADR!');
-        const selected = t[Math.max(rr, 1) - 1]?.[Math.max(cc, 1) - 1];
-        return selected === undefined ? new Err('#ADR!') : selected ?? 0;
+        if(args.length<2 || args.length>3)return new Err('#ARG!');
+        const raw=this.ev(args[0],si);
+        if(isErr(raw))return raw;
+        const t=Array.isArray(raw)?raw:[[raw]];
+        const rows=t.length,cols=t[0]?.length??0;
+        let r=n(1,0),c=n(2,0);
+        if(isErr(r))return r;if(isErr(c))return c;
+        // A single row can be indexed with just its column number.
+        if(args.length===2 && rows===1 && cols>1){c=r;r=1;}
+        if(!rows||!cols||r<0||c<0||!Number.isInteger(r)||!Number.isInteger(c)||r>rows||c>cols)return new Err('#ADR!');
+        // Zero returns a complete row or column (both zero: entire array).
+        if(!r||!c){
+          const selected=r?[t[r-1]]:t;
+          return selected.map(row=>(c?[row[c-1]]:row).map(v=>v??0));
+        }
+        return t[r-1][c-1]??0;
       }
       case 'XMATCH': {
         if(args.length<2||args.length>4)return new Err('#ARG!');
@@ -1904,7 +2702,7 @@ export class Evaluator {
         if (grid.length > 1 && (grid[0]?.length ?? 0) > 1) return new Err('#N/D!');
         const t = grid.flat();
         if (type === 0) { const matches = exactLookup(key); const i = t.findIndex(matches); return i < 0 ? new Err('#N/D!') : i + 1; }
-        let at = -1; for (let i = 0; i < t.length; i++) { const v = t[i]; if (typeof v !== typeof key) continue; if (type > 0 ? (v as number) <= (key as number) : (v as number) >= (key as number)) at = i; else if (type > 0) break; }
+        let at = -1; for (let i = 0; i < t.length; i++) { const v = t[i]; if (typeof v !== typeof key) continue; if (compare(v,key,type > 0 ? '<=' : '>=')) at = i; else if (type > 0) break; }
         return at < 0 ? new Err('#N/D!') : at + 1;
       }
       case 'SEQUENCE': {
@@ -2178,7 +2976,7 @@ export class Evaluator {
       }
       case 'XLOOKUP': {
         if (args.length < 3 || args.length > 6) return new Err('#ARG!');
-        const key = arg(0), mode = n(4), search = n(5, 1);
+        const key = arg(0), mode = args[4]?.t === 'omitted' ? 0 : n(4), search = args[5]?.t === 'omitted' ? 1 : n(5, 1);
         if (isErr(key)) return key;
         if (isErr(mode)) return mode;
         if (isErr(search)) return search;
@@ -2198,7 +2996,7 @@ export class Evaluator {
           if (compare(v, key, mode < 0 ? '<' : '>') &&
               (best < 0 || compare(v, look[best], mode < 0 ? '>' : '<'))) best = i;
         }
-        if (best < 0) return args[3] ? arg(3) : new Err('#N/D!');
+        if (best < 0) return args[3] && args[3].t !== 'omitted' ? arg(3) : new Err('#N/D!');
         const result = horizontal ? ret.map(row => [row[best] ?? 0]) : [ret[best].map(v => v ?? 0)];
         return result.length === 1 && result[0].length === 1 ? result[0][0] : result;
       }
@@ -2208,18 +3006,33 @@ export class Evaluator {
         return index >= 1 && index <= 254 && args[index] ? this.ev(args[index], si) : new Err('#ARG!');
       }
       case 'ROW': case 'COLUMN': {
+        if(!args.length)return this.origin ? (name==='ROW'?this.origin.r:this.origin.c)+1 : new Err('#ARG!');
         if (args.length !== 1) return new Err('#ARG!');
-        const a = this.conditionalRef(args[0]);
+        const a = this.metadataRef(args[0],si);
         if (a.t === 'badref') return new Err('#ADR!');
         if (a.t !== 'ref' && a.t !== 'range') return new Err('#ARG!');
         if (this.sheetIdx(a.sheet, si) < 0) return new Err('#ADR!');
         // Scalar evaluation returns the first row/column of a reference.
         return name === 'ROW' ? (a.t === 'ref' ? a.r : a.r1) + 1 : (a.t === 'ref' ? a.c : a.c1) + 1;
       }
+      case 'AREAS': {
+        if(args.length!==1)return new Err('#ARG!');
+        const a=args[0], parts=a.t==='fn'&&a.name==='@AREAS_UNION'?a.args:[a];
+        if(!parts.length)return new Err('#ARG!');
+        let count=0;
+        for(const part of parts){
+          const ref=this.referenceNode(part,si);
+          if(isErr(ref))return ref;
+          if(ref.t!=='ref'&&ref.t!=='range')return new Err('#ADR!');
+          if(this.sheetIdx(ref.sheet,si)<0)return new Err('#ADR!');
+          count++;
+        }
+        return count;
+      }
       case 'SHEET': case 'SHEETS': {
         if(args.length>1)return new Err('#ARG!');
         if(!args.length)return name==='SHEET'?si+1:this.wb.sheets.length;
-        const a=this.conditionalRef(args[0]);
+        const a=this.metadataRef(args[0],si);
         if(a.t==='badref')return new Err('#ADR!');
         if(a.t==='ref'||a.t==='range'){
           const i=this.sheetIdx(a.sheet,si);
@@ -2235,7 +3048,7 @@ export class Evaluator {
       case 'ROWS': case 'COLUMNS': {
         if (args.length !== 1) return new Err('#ARG!');
         // Dimensions depend on the reference, not on the values inside its cells.
-        const a = this.conditionalRef(args[0]);
+        const a = this.metadataRef(args[0],si);
         if (a.t === 'badref') return new Err('#ADR!');
         if (a.t === 'ref' || a.t === 'range') {
           if (this.sheetIdx(a.sheet,si)<0) return new Err('#ADR!');
@@ -2289,6 +3102,36 @@ export class Evaluator {
         let lo=1,hi=limit;
         while(lo<hi){const mid=Math.floor((lo+hi)/2);if(reached(mid)>=need)hi=mid;else lo=mid+1;}
         return a+dir*lo;
+      }
+      case 'YEARFRAC': {
+        if(args.length<2||args.length>3)return new Err('#ARG!');
+        const a=n(0),b=n(1),basis=n(2,0);
+        if(isErr(a))return a;if(isErr(b))return b;if(isErr(basis))return basis;
+        const lo=Math.trunc(Math.min(a,b)),hi=Math.trunc(Math.max(a,b)),mode=Math.trunc(basis);
+        if(lo<0||hi>=2958466||mode<0||mode>4)return new Err('#LICZBA!');
+        if(lo===hi)return 0;
+        if(mode===2||mode===3)return (hi-lo)/(mode===2?360:365);
+        const first=serialDate(lo),last=serialDate(hi);
+        const y1=first.getUTCFullYear(),y2=last.getUTCFullYear(),m1=first.getUTCMonth(),m2=last.getUTCMonth();
+        if(mode===0||mode===4){
+          let d1=first.getUTCDate(),d2=last.getUTCDate();
+          // 30/360 US: adjust the start day and the end if the start is 30.
+          if(mode===0){
+            if(m1===1&&d1===new Date(Date.UTC(y1,2,0)).getUTCDate())d1=30;
+            d1=Math.min(d1,30);if(d1===30)d2=Math.min(d2,30);
+          }else{d1=Math.min(d1,30);d2=Math.min(d2,30);}
+          return ((y2-y1)*360+(m2-m1)*30+d2-d1)/360;
+        }
+        // Actual/actual: a short interval uses the applicable leap day;
+        // for longer intervals use the average length of the touched years.
+        const jan=(y:number)=>Date.UTC(y,0,1)/86400000;
+        const leap=(y:number)=>jan(y+1)-jan(y)===366;
+        const short=y1===y2||(y2===y1+1&&(m2<m1||(m2===m1&&last.getUTCDate()<=first.getUTCDate())));
+        if(short){
+          const containsLeap=(y:number)=>leap(y)&&lo<=Date.UTC(y,1,29)/86400000+25569&&hi>=Date.UTC(y,1,29)/86400000+25569;
+          return (hi-lo)/(y1===y2?(leap(y1)?366:365):(containsLeap(y1)||containsLeap(y2)?366:365));
+        }
+        return (hi-lo)/((jan(y2+1)-jan(y1))/(y2-y1+1));
       }
       case 'DAYS360': {
         if(args.length<2||args.length>3)return new Err('#ARG!');
@@ -2357,6 +3200,32 @@ export class Evaluator {
         d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
         return NUM(Math.floor((d.getTime() - Date.UTC(d.getUTCFullYear(),0,1))/604800000)+1);
       }
+      case 'DATEVALUE': {
+        if(args.length!==1)return new Err('#ARG!');
+        const raw=arg(0);if(isErr(raw))return raw;
+        if(typeof raw!=='string')return new Err('#ARG!');
+        const parsed=calendarInput(raw.trim());
+        // Share the explicit ISO and Polish date parser with cell input.
+        // Do not guess ambiguous locale-specific month/day ordering.
+        if(typeof parsed?.v!=='number'||!parsed.s?.fmt?.startsWith('dd.mm.yyyy'))return new Err('#ARG!');
+        return Math.floor(parsed.v);
+      }
+      case 'TIMEVALUE': {
+        if(args.length!==1)return new Err('#ARG!');
+        const raw=arg(0);if(isErr(raw))return raw;
+        if(typeof raw!=='string')return new Err('#ARG!');
+        let value=raw.trim();
+        const meridian=/^(\d{1,2})(:\d{2}(?::\d{2}(?:[.,]\d{1,3})?)?)?\s*(AM|PM)$/i.exec(value);
+        if(meridian){
+          const h=Number(meridian[1]);
+          if(h<1||h>12)return new Err('#ARG!');
+          value=String(h%12+(meridian[3].toUpperCase()==='PM'?12:0))+(meridian[2]??':00');
+        }
+        const parsed=calendarInput(value),fmt=parsed?.s?.fmt??'';
+        if(typeof parsed?.v!=='number'||!fmt.includes('hh')||fmt.includes('[hh]'))return new Err('#ARG!');
+        const v=parsed.v;
+        return Math.round((v-Math.floor(v))*86400000)/86400000;
+      }
       case 'DATE': {
         if (args.length !== 3) return new Err('#ARG!');
         const y = n(0), m = n(1), d = n(2); if (bad(y,m,d)) return bad(y,m,d)!;
@@ -2378,7 +3247,21 @@ export class Evaluator {
         const last = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + 1, 0)).getUTCDate();
         return toSerial(base.getUTCFullYear(), base.getUTCMonth() + 1, Math.min(d.getUTCDate(), last));
       }
-      case 'DAYS': { const a = n(0), b = n(1); return bad(a, b) ?? Math.floor(a as number) - Math.floor(b as number); }
+      case 'DAYS': {
+        if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const date=(v:Val):number|Err=>{
+          if(isErr(v))return v;
+          if(typeof v==='string'){
+            const parsed=calendarInput(v.trim());
+            if(typeof parsed?.v!=='number'||!parsed.s?.fmt?.startsWith('dd.mm.yyyy'))return new Err('#ARG!');
+            v=Math.floor(parsed.v);
+          }
+          if(typeof v!=='number')return new Err('#ARG!');
+          return v>=0&&v<2958466?v:new Err('#LICZBA!');
+        };
+        const a=date(arg(0)),b=date(arg(1));
+        return isErr(a)?a:isErr(b)?b:a-b;
+      }
       case 'DATEDIF': {
         if (args.length !== 3) return new Err('#ARG!');
         const a = n(0), b = n(1); if (bad(a, b)) return bad(a, b)!;
@@ -2406,6 +3289,100 @@ export class Evaluator {
         return (total % 86400) / 86400;
       }
       // ---- finanse
+      case 'IRR': case 'XIRR': {
+        const irregular=name==='XIRR',minimum=irregular?2:1;
+        if(args.length<minimum||args.length>minimum+1)return new Err('#ARG!');
+        const raw=this.cells(args[0],si),error=raw.find(isErr);if(error)return error;
+        const guess=args[minimum]?n(minimum):0.1;if(isErr(guess))return guess;
+        if(!Number.isFinite(guess)||guess<=-1)return new Err('#LICZBA!');
+        let cash:number[],times:number[];
+        if(irregular){
+          const dates=this.cells(args[1],si),err=dates.find(isErr);if(err)return err;
+          if(raw.length!==dates.length||!raw.length)return new Err('#LICZBA!');
+          if(raw.some(v=>typeof v!=='number'||!Number.isFinite(v))||
+             dates.some(v=>typeof v!=='number'||!Number.isFinite(v)||v<0||v>=2958466))return new Err('#ARG!');
+          cash=raw as number[];
+          const start=Math.trunc(dates[0] as number);
+          times=(dates as number[]).map(d=>(Math.trunc(d)-start)/365);
+          if(times.some(t=>t<0))return new Err('#LICZBA!');
+        }else{
+          cash=raw.filter((v):v is number=>typeof v==='number');
+          times=cash.map((_,i)=>i);
+        }
+        // Bound repeated work, and refuse a rate that has no positive/negative
+        // cash flows or no elapsed period. Work in log(1+rate) to stay above -1.
+        if(cash.length>100000||cash.some(v=>!Number.isFinite(v))||
+           !cash.some(v=>v>0)||!cash.some(v=>v<0))return new Err('#LICZBA!');
+        const terms=cash.flatMap((v,i)=>v===0?[]:[{sign:Math.sign(v),log:Math.log(Math.abs(v)),t:times[i]}]);
+        const t0=terms[0].t;if(terms.every(v=>v.t===t0))return new Err('#LICZBA!');
+        const evaluate=(x:number)=>{
+          let peak=-Infinity;
+          for(const term of terms)peak=Math.max(peak,term.log-term.t*x);
+          let value=0,derivative=0,total=0;
+          for(const term of terms){
+            const w=Math.exp(term.log-term.t*x-peak);
+            value+=term.sign*w;derivative-=term.t*term.sign*w;total+=w;
+          }
+          return {value,derivative,total};
+        };
+        const converged=(e:ReturnType<typeof evaluate>)=>Math.abs(e.value)<=1e-12*e.total;
+        const lo=-36,hi=700,initial=Math.max(lo,Math.min(hi,Math.log1p(guess)));
+        let x=initial;
+        for(let i=0;i<50;i++){
+          const e=evaluate(x);
+          if(converged(e))return NUM(Math.expm1(x));
+          if(!e.derivative)break;
+          const step=e.value/e.derivative;
+          const next=x-Math.max(-2,Math.min(2,step));
+          if(!Number.isFinite(next)||next<lo||next>hi||next===x)break;
+          x=next;
+        }
+        // If Newton does not converge, bracket the nearest detected sign
+        // change around the supplied guess. Never return an unchecked estimate.
+        const center=evaluate(initial).value;
+        let left=initial,right=initial,fl=center,fr=center;
+        for(let i=0;i<30;i++){
+          const distance=0.125*2**i;
+          const a=Math.max(lo,initial-distance),b=Math.min(hi,initial+distance);
+          const fa=evaluate(a).value,fb=evaluate(b).value;
+          let l=left,r=right,found=false;
+          if(fa===0||Math.sign(fa)!==Math.sign(fl)){l=a;r=left;found=true;}
+          else if(fb===0||Math.sign(fb)!==Math.sign(fr)){l=right;r=b;found=true;}
+          if(found){
+            let sign=Math.sign(evaluate(l).value);
+            for(let j=0;j<90;j++){
+              const mid=(l+r)/2,e=evaluate(mid);
+              if(converged(e))return NUM(Math.expm1(mid));
+              if(mid===l||mid===r)break;
+              if(Math.sign(e.value)===sign)l=mid;else r=mid;
+            }
+            break;
+          }
+          left=a;right=b;fl=fa;fr=fb;
+          if(a===lo&&b===hi)break;
+        }
+        return new Err('#LICZBA!');
+      }
+      case 'XNPV': {
+        if(args.length!==3)return new Err('#ARG!');
+        const rate=arg(0),values=this.cells(args[1],si),dates=this.cells(args[2],si);
+        if(isErr(rate))return rate;
+        const error=values.find(isErr)??dates.find(isErr);if(error)return error;
+        if(typeof rate!=='number'||!Number.isFinite(rate))return new Err('#ARG!');
+        if(values.length!==dates.length||!values.length)return new Err('#LICZBA!');
+        if(values.some(v=>typeof v!=='number'||!Number.isFinite(v))||
+           dates.some(v=>typeof v!=='number'||!Number.isFinite(v)||v<0||v>=2958466))return new Err('#ARG!');
+        const cash=values as number[],days=(dates as number[]).map(Math.trunc);
+        if(rate<=-1||!cash.some(v=>v>0)||!cash.some(v=>v<0)||days.some(d=>d<days[0]))return new Err('#LICZBA!');
+        const log=Math.log1p(rate);
+        let total=0;
+        for(let i=0;i<cash.length;i++){
+          const term=cash[i]===0?0:cash[i]*Math.exp(-log*(days[i]-days[0])/365);
+          if(!Number.isFinite(term))return new Err('#LICZBA!');
+          total+=term;if(!Number.isFinite(total))return new Err('#LICZBA!');
+        }
+        return total;
+      }
       case 'DOLLARDE': case 'DOLLARFR': {
         if(args.length!==2)return new Err('#ARG!');
         const amount=n(0),fraction=n(1);
@@ -2497,6 +3474,69 @@ export class Evaluator {
           (start>last ? 0 : (payment-interest(start))*growth(last-start+1)/rate);
         return NUM(name==='CUMPRINC' ? paid : payment*(last-first+1)-paid);
       }
+      case 'RATE': {
+        if(args.length<3||args.length>6)return new Err('#ARG!');
+        const values=[n(0),n(1),n(2),n(3),n(4),n(5,0.1)];
+        const error=values.find(isErr);if(error)return error;
+        const [periods,payment,present,future,type,guess]=values as number[];
+        if(periods<=0||periods>1e8||(type!==0&&type!==1)||guess<=-1)return new Err('#LICZBA!');
+        const scale=Math.max(Math.abs(payment),Math.abs(present),Math.abs(future));
+        if(!scale)return new Err('#LICZBA!');
+        const p=payment/scale,v=present/scale,f=future/scale;
+        if(![p,v,f].some(x=>x<0)||![p,v,f].some(x=>x>0))return new Err('#LICZBA!');
+        if(periods===1&&((type===1&&v+p===0&&f===0)||(type===0&&v===0&&p+f===0)))return new Err('#LICZBA!');
+        // Work in log(1+rate) and scale by the larger discount factor.
+        // This keeps long annuities finite on either side of zero.
+        const evaluate=(x:number)=>{
+          const z=periods*x;
+          // Combine payments occurring at an endpoint before discounting.
+          // Otherwise exact endpoint cancellation can look like a root at infinity.
+          const span=(periods-1)*x;
+          const ann=x===0?periods-1:x>0?
+            -Math.expm1(-span)/Math.expm1(x):
+            Math.expm1(span)/Math.expm1(x)*Math.exp(x);
+          const a=(v+(type===1?p:0))*(x>0?1:Math.exp(z));
+          const b=p*ann,c=(f+(type===0?p:0))*(x>0?Math.exp(-z):1);
+          const total=Math.abs(a)+Math.abs(b)+Math.abs(c);
+          return total>0?(a+b+c)/total:NaN;
+        };
+        const lo=-36,hi=700,initial=Math.max(lo,Math.min(hi,Math.log1p(guess)));
+        const ok=(y:number)=>Number.isFinite(y)&&Math.abs(y)<=1e-12;
+        let x=initial;
+        for(let i=0;i<40;i++){
+          const y=evaluate(x);if(ok(y))return NUM(Math.expm1(x));
+          const l=Math.max(lo,x-1e-5),h=Math.min(hi,x+1e-5);
+          const d=(evaluate(h)-evaluate(l))/(h-l);
+          if(!Number.isFinite(d)||!d)break;
+          const next=Math.max(lo,Math.min(hi,x-Math.max(-2,Math.min(2,y/d))));
+          if(next===x)break;x=next;
+        }
+        // Search around the initial guess, then bisect a finite sign change.
+        const points=new Set<number>([lo,hi,0,initial]);
+        for(let k=0;k<=60;k++){const d=0.00001*1.35**k;
+          points.add(Math.max(lo,initial-d));points.add(Math.min(hi,initial+d));}
+        const ordered=[...points].sort((a,b)=>a-b);
+        const candidates:{l:number;h:number;yl:number;distance:number}[]=[];
+        for(let i=0;i<ordered.length;i++){
+          const a=ordered[i],ya=evaluate(a);if(ok(ya))candidates.push({l:a,h:a,yl:ya,distance:Math.abs(a-initial)});
+          if(i===0)continue;
+          const b=ordered[i-1],yb=evaluate(b);
+          if(Number.isFinite(ya)&&Number.isFinite(yb)&&Math.sign(ya)!==Math.sign(yb))
+            candidates.push({l:b,h:a,yl:yb,distance:Math.abs((a+b)/2-initial)});
+        }
+        candidates.sort((a,b)=>a.distance-b.distance);
+        for(const candidate of candidates){
+          let {l,h,yl}=candidate;
+          if(l===h)return NUM(Math.expm1(l));
+          for(let i=0;i<100;i++){
+            const mid=l+(h-l)/2,y=evaluate(mid);
+            if(ok(y))return NUM(Math.expm1(mid));
+            if(!Number.isFinite(y)||mid===l||mid===h)break;
+            if(Math.sign(y)===Math.sign(yl)){l=mid;yl=y;}else h=mid;
+          }
+        }
+        return new Err('#LICZBA!');
+      }
       case 'PMT': case 'FV': case 'PV': {
         const r = n(0), np = n(1), a = n(2), b = n(3, 0), ty = n(4, 0); if (bad(r, np, a, b, ty)) return bad(r, np, a, b, ty)!;
         const R = r as number, N = np as number, A = a as number, B = b as number, T = ty as number;
@@ -2507,7 +3547,15 @@ export class Evaluator {
         if (name === 'FV') return R === 0 ? -(B + A * N) : -(B * f + A * ann);                                // A = rata, B = wartość bieżąca
         return R === 0 ? -(B + A * N) : -(B + A * ann) / f;                                                   // A = rata, B = wartość przyszła
       }
-      case 'NPV': { const r = n(0); if (isErr(r)) return r; const values = args.slice(1).flatMap((_, i) => rng(i + 1).flat()); const error = values.find(isErr); if (error) return error; const vs = values.filter((v): v is number => typeof v === 'number'); return vs.reduce((s, v, i) => s + v / Math.pow(1 + r, i + 1), 0); }
+      case 'NPV': {
+        if(args.length < 2 || args.length > 255) return new Err('#ARG!');
+        const r = n(0); if (isErr(r)) return r;
+        if(r === -1) return new Err('#DZIEL/0!');
+        const values = args.slice(1).flatMap((_, i) => rng(i + 1).flat());
+        const error = values.find(isErr); if (error) return error;
+        const vs = values.filter((v): v is number => typeof v === 'number');
+        return vs.reduce((s, v, i) => s + v / Math.pow(1 + r, i + 1), 0);
+      }
       default: return new Err('#NAZWA?');
     }
   }

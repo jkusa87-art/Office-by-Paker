@@ -1,7 +1,7 @@
 import { parseOfficeXml, officeRelationships, internalPartPath } from '../io/office-xml';
 // Import i eksport PPTX (PresentationML) – własna implementacja na JSZip.
 import JSZip from 'jszip';
-import { tableShares, isLine, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
+import { tableShares, tableHeaderText, isLine, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
 import { slideChartXml } from '../sheets/xlsx-chart';
 import { exportXlsx } from '../sheets/xlsx';
@@ -195,7 +195,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
         const grid = cw.map((f) => `<a:gridCol w="${emu(el.w * f)}"/>`).join('');
         const trs = el.cells.map((row, ri) => {
           const head = !!el.hdr && ri === 0;
-          return `<a:tr h="${emu(el.h * rh[ri])}">` + Array.from({length:cols},(_,i)=>row[i] ?? '').map((t) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${t.split(/\r\n?|\n/).map((ln) => `<a:p><a:r><a:rPr lang="pl-PL" sz="${fs}"${head ? ' b="1"' : ''}>${fillXml(head ? '#ffffff' : '#222222')}</a:rPr><a:t>${esc(ln)}</a:t></a:r></a:p>`).join('')}</a:txBody><a:tcPr anchor="ctr">${bd('lnL')}${bd('lnR')}${bd('lnT')}${bd('lnB')}${fillXml(head ? el.fill ?? '#2b6cb0' : '#ffffff')}</a:tcPr></a:tc>`).join('') + '</a:tr>';
+          return `<a:tr h="${emu(el.h * rh[ri])}">` + Array.from({length:cols},(_,i)=>row[i] ?? '').map((t) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${t.split(/\r\n?|\n/).map((ln) => `<a:p><a:r><a:rPr lang="pl-PL" sz="${fs}"${head ? ' b="1"' : ''}>${fillXml(head ? tableHeaderText(el.fill) : '#222222')}</a:rPr><a:t>${esc(ln)}</a:t></a:r></a:p>`).join('')}</a:txBody><a:tcPr anchor="ctr">${bd('lnL')}${bd('lnR')}${bd('lnT')}${bd('lnB')}${fillXml(head ? el.fill ?? '#2b6cb0' : '#ffffff')}</a:tcPr></a:tc>`).join('') + '</a:tr>';
         }).join('');
         shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="Tabela ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>` +
           `<p:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></p:xfrm>` +
@@ -598,7 +598,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const b = prop('b'); if (b === '1' || b === 'true' || (b == null && bold)) r.b = true;
           const i = prop('i'); if (i === '1' || i === 'true') r.i = true;
           const u = prop('u'); if (u && u !== 'none') r.u = true;
-          const c = colorOf(rPr) ?? colorOf(para) ?? colorOf(dflt) ?? colorOf(generalRun) ?? dfc; if (c && c !== '#000000') r.color = c;
+          const c = colorOf(rPr) ?? colorOf(para) ?? colorOf(dflt) ?? colorOf(generalRun) ?? dfc; if (c) r.color = c;
           const f = (kid(rPr,'latin') ?? kid(para,'latin') ?? kid(dflt,'latin') ?? kid(generalRun,'latin'))?.getAttribute('typeface');
           if (f) r.font = f.startsWith('+') ? fonts.get(f) : f;
           runs.push(r);

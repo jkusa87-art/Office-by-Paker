@@ -143,12 +143,16 @@ export function changeCase(editor: Editor, mode: CaseMode): boolean {
   if (empty) { const w = wordAt(editor.state, from); if (!w) return false; ({ from, to } = w); }
   return editor.commands.command(({ state, tr }) => {
     const segs: { pos: number; text: string; marks: readonly Mark[] }[] = [];
-    state.doc.nodesBetween(from, to, (n, pos) => {
-      if (!n.isText) return true;
-      const a = Math.max(from, pos), b = Math.min(to, pos + n.nodeSize);
-      if (b > a) segs.push({ pos: a, text: n.text!.slice(a - pos, b - pos), marks: n.marks });
+    // CellSelection has separate ranges for each selected cell. Its primary
+    // from/to alone silently misses other cells; keep document order for edits.
+    const ranges=empty?[{from,to}]:state.selection.ranges.map(r=>({from:r.$from.pos,to:r.$to.pos}));
+    for(const range of ranges)state.doc.nodesBetween(range.from,range.to,(n,pos)=>{
+      if(!n.isText)return true;
+      const a=Math.max(range.from,pos),b=Math.min(range.to,pos+n.nodeSize);
+      if(b>a)segs.push({pos:a,text:n.text!.slice(a-pos,b-pos),marks:n.marks});
       return false;
     });
+    segs.sort((a,b)=>a.pos-b.pos);
     // Keep word/sentence context across formatting marks, not across paragraph
     // boundaries or inline atoms. Adjacent text segments have contiguous positions.
     const groups: (typeof segs)[] = [];
@@ -218,8 +222,11 @@ function wordAt(state: EditorState, pos: number): { from: number; to: number } |
 // ---------- rozmiar czcionki krokami (Ctrl+Shift+> / Ctrl+Shift+<)
 const STEPS = [6, 7, 8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 32, 36, 40, 48, 54, 60, 66, 72, 80, 96];
 export function stepFontSize(editor: Editor, dir: 1 | -1, current: number) {
-  if (!editor.isEditable || editor.isDestroyed || !Number.isFinite(current)) return;
+  if (!editor.isEditable || editor.isDestroyed || !Number.isFinite(current) || current<=0) return;
   const next = dir > 0 ? STEPS.find((s) => s > current + 0.01) ?? Math.min(400, current + 10) : [...STEPS].reverse().find((s) => s < current - 0.01) ?? Math.max(1, current - 1);
+  // Imported font sizes can exceed the interactive limits. A directional
+  // command must never make the opposite edit at or beyond those limits.
+  if(dir>0 ? next<=current : next>=current)return;
   editor.chain().focus().setFontSize(`${next}pt`).run();
 }
 
@@ -245,15 +252,23 @@ export function mountFormatPainter(editor: Editor, btn: HTMLElement, onState: (o
     if (empty) { const w = wordAt(editor.state, from); if (w) ({ from, to } = w); }
     const s = saved;
     editor.commands.command(({ state, tr }) => {
-      if (to > from) {
-        for (const name of FORMAT_MARKS) { const t = state.schema.marks[name]; if (t) tr.removeMark(from, to, t); }
-        for (const m of s.marks) tr.addMark(from, to, m);
+      const ranges=empty?[{from,to}]:state.selection.ranges.map(r=>({from:r.$from.pos,to:r.$to.pos}));
+      const visited=new Set<number>();
+      for(const range of ranges){
+        if(range.to>range.from){
+          for(const name of FORMAT_MARKS){const t=state.schema.marks[name];if(t)tr.removeMark(range.from,range.to,t);}
+          for(const m of s.marks)tr.addMark(range.from,range.to,m);
+        }
+        state.doc.nodesBetween(range.from,Math.max(range.from,range.to),(n,pos)=>{
+          if(n.type.name!=='paragraph'&&n.type.name!=='heading')return true;
+          if(!visited.has(pos)){
+            visited.add(pos);
+            if(Object.entries(s.para).some(([k,v])=>!Object.is(n.attrs[k]??null,v)))
+              tr.setNodeMarkup(pos,undefined,{...n.attrs,...s.para});
+          }
+          return false;
+        });
       }
-      state.doc.nodesBetween(from, Math.max(from, to), (n, pos) => {
-        if (n.type.name !== 'paragraph' && n.type.name !== 'heading') return true;
-        tr.setNodeMarkup(pos, undefined, { ...n.attrs, ...s.para });
-        return false;
-      });
       return true;
     });
     if (!sticky) off();

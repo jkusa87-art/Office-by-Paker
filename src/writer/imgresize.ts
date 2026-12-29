@@ -78,7 +78,9 @@ export function mountImageResize(editor: Editor, maxW: () => number) {
       const dx=sign*(m.clientX-x0)/scale,dy=signY*(m.clientY-y0)/scale*r0.width/r0.height;
       const delta=Math.abs(dx)>=Math.abs(dy)?dx:dy;
       if(!Number.isFinite(delta)){cancel();return;}
-      w = Math.max(24, Math.min(limit, w0 + delta));
+      // Imported images can already lie outside the current interactive bounds.
+      // Permit a move toward the range, never a reversal or a snap on return to origin.
+      w = Math.max(Math.min(24,w0), Math.min(Math.max(limit,w0), w0 + delta));
       moved=true;
       el.style.width = w + 'px'; el.style.height = 'auto';
       const r = el.getBoundingClientRect();

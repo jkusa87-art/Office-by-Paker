@@ -6,9 +6,11 @@ import { MISSING } from './fields';
 
 /** Only infer a spreadsheet for rectangular, multi-row tabular data. */
 export function calcTable(text: string): string | undefined {
-  if (!text.includes('\t') || !/[\r\n]/.test(text)) return;
+  // Limit table inference before allocating a matrix or expanded HTML.
+  // Large inputs remain available to the ordinary literal-text paste path.
+  if (text.length > 4*1024*1024 || !text.includes('\t') || !/[\r\n]/.test(text)) return;
   let rows: string[][];
-  try { rows = parseSeparated(text,'\t'); }
+  try { rows = parseSeparated(text,'\t',50000); }
   catch { return undefined; } // Malformed tabular text remains available for literal paste.
   const width = rows[0]?.length;
   if (rows.length < 2 || width < 2 || rows.length * width > 50000 || rows.some(r => r.length !== width)) return;

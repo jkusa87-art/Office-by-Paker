@@ -63,7 +63,7 @@ export function odfToExcel(f: string): string {
   );
 }
 // Funkcje nowsze niż ODF: LibreOffice rozpoznaje je w ODS tylko z prefiksem COM.MICROSOFT. (parametry LET/LAMBDA z _xlpm.)
-const ODF_MS_FN = /(CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|TEXTBEFORE|TEXTAFTER|TEXTSPLIT|TEXTJOIN|CONCAT|XLOOKUP|XMATCH|FILTER|SORT|SORTBY|UNIQUE|SEQUENCE|RANDARRAY|CEILING\.MATH|FLOOR\.MATH|COVARIANCE\.S|COMBINA|EXPON\.DIST|NORM\.DIST|NORM\.S\.DIST|NORM\.INV|NORM\.S\.INV|LOGNORM\.DIST|LOGNORM\.INV|WEIBULL\.DIST|CONFIDENCE\.NORM|SKEW\.P|Z\.TEST|ERF\.PRECISE|ERFC\.PRECISE|CEILING\.PRECISE|FLOOR\.PRECISE|ISO\.CEILING|RANK\.AVG|PERCENTILE\.EXC|QUARTILE\.EXC|IMSINH|IMCOSH|IMTAN|IMCOT|IMSEC|IMCSC|IMSECH|IMCSCH|WORKDAY\.INTL|NETWORKDAYS\.INTL)\(/gi;
+const ODF_MS_FN = /(CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|VALUETOTEXT|TEXTBEFORE|TEXTAFTER|TEXTSPLIT|TEXTJOIN|CONCAT|XLOOKUP|XMATCH|FILTER|SORT|SORTBY|UNIQUE|SEQUENCE|RANDARRAY|CEILING\.MATH|FLOOR\.MATH|COVARIANCE\.S|COMBINA|BINOM\.DIST|BINOM\.DIST\.RANGE|BINOM\.INV|GAMMA|GAMMALN\.PRECISE|GAMMA\.DIST|GAMMA\.INV|CHISQ\.DIST|CHISQ\.DIST\.RT|CHISQ\.TEST|CHISQ\.INV|CHISQ\.INV\.RT|BETA\.DIST|BETA\.INV|T\.DIST|T\.DIST\.RT|T\.DIST\.2T|T\.INV|T\.INV\.2T|F\.DIST|F\.DIST\.RT|F\.INV|F\.INV\.RT|F\.TEST|T\.TEST|POISSON\.DIST|HYPGEOM\.DIST|NEGBINOM\.DIST|EXPON\.DIST|NORM\.DIST|NORM\.S\.DIST|NORM\.INV|NORM\.S\.INV|LOGNORM\.DIST|LOGNORM\.INV|WEIBULL\.DIST|CONFIDENCE\.NORM|CONFIDENCE\.T|SKEW\.P|Z\.TEST|ERF\.PRECISE|ERFC\.PRECISE|CEILING\.PRECISE|FLOOR\.PRECISE|ISO\.CEILING|RANK\.AVG|MODE\.MULT|RANK\.EQ|MODE\.SNGL|PERCENTILE\.INC|QUARTILE\.INC|COVARIANCE\.P|FORECAST\.LINEAR|PERCENTRANK\.INC|PERCENTRANK\.EXC|PERCENTILE\.EXC|QUARTILE\.EXC|IMSINH|IMCOSH|IMTAN|IMCOT|IMSEC|IMCSC|IMSECH|IMCSCH|WORKDAY\.INTL|NETWORKDAYS\.INTL)\(/gi;
 export function excelToOdf(f: string): string {
   f = mapOutsideStrings(xlLet(f), (p) => p.replace(/_xlfn\.(?=(?:RRI|PDURATION|PHI|GAUSS)\()/gi,'').replace(/_xlfn\.(?:_xlws\.)?/g, 'COM.MICROSOFT.').replace(ODF_MS_FN, (match, n: string, at: number, text: string) =>
     at && /[.\w]/.test(text[at-1]) ? match : `COM.MICROSOFT.${n.toUpperCase()}(`));
@@ -138,7 +138,7 @@ function dataStyleToFmt(el: Element): string {
         const minDec=intAttr(c,'min-decimal-places',A(c,NS.number,'decimal-replacement')===''?0:dec,0,dec);
         const minInt=intAttr(c,'min-integer-digits',1,0,100);
         const grp=['true','1'].includes(A(c,NS.number,'grouping') ?? '');
-        const integer=grp ? (minInt<=3 ? '#,'+'#'.repeat(3-Math.max(1,minInt))+'0'.repeat(Math.max(1,minInt)) : '#,'+'0'.repeat(minInt)) : ('0'.repeat(minInt)||'#');
+        const integer=grp ? (minInt===0 ? '#,###' : minInt<=3 ? '#,'+'#'.repeat(3-minInt)+'0'.repeat(minInt) : '#,'+'0'.repeat(minInt)) : ('0'.repeat(minInt)||'#');
         parts.push(integer+(dec?'.'+'0'.repeat(minDec)+'#'.repeat(dec-minDec):''));
         break;
       }
@@ -651,7 +651,7 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
 
 // ======================= eksport =======================
 function timeOnly(code: string) {
-  const tokens = code.replace(/"[^"]*"/g, '');
+  const tokens = code.replace(/"[^"]*"|\\./g, '');
   return (/[hs]/i.test(tokens) || /\[mm?\]/i.test(tokens)) && !/[dy]/i.test(tokens);
 }
 
@@ -662,10 +662,16 @@ function durationXml(v: number) {
 
 function dateFmtToOdf(code: string): string {
   const out: string[] = [];
-  const re = /"[^"]*"|\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh?|ss?(?:[.,]0{1,3})?|[^aymdhs"\[]+/gi;
-  let prev = '';
-  for (const tok of code.match(re) ?? []) {
+  const re = /"[^"]*"|\\.|\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh?|ss?(?:[.,]0{1,3})?|[\s\S]/gi;
+  const tokens=code.match(re)??[];
+  const significant=tokens.map((tok,index)=>({tok,index})).filter(({tok})=>/^(?:\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh?|ss?(?:[.,]0{1,3})?)$/i.test(tok));
+  const minutes=new Set<number>();
+  significant.forEach(({tok,index},i)=>{
+    if(/^mm?$/i.test(tok)&&(/^(?:hh?|\[hh?\])$/i.test(significant[i-1]?.tok??'')||/^(?:ss?|\[ss?\])(?:[.,]0{1,3})?$/i.test(significant[i+1]?.tok??'')))minutes.add(index);
+  });
+  for (const [index,tok] of tokens.entries()) {
     const t = tok.toLowerCase();
+    if(tok.startsWith('\\')){out.push('<number:text>'+esc(tok.slice(1))+'</number:text>');continue;}
     if (t === 'yyyy') out.push('<number:year number:style="long"/>');
     else if (t === 'yy') out.push('<number:year/>');
     else if (t === 'dddd' || t === 'ddd') out.push('<number:day-of-week number:style="' + (t === 'dddd' ? 'long' : 'short') + '"/>');
@@ -680,9 +686,8 @@ function dateFmtToOdf(code: string): string {
       out.push('<number:seconds' + (/^(\[)?ss/.test(t) ? ' number:style="long"' : '') + (digits ? ' number:decimal-places="' + digits + '"' : '') + '/>');
     }
     else if (t === 'mm' || t === 'm') {
-      out.push(timeOnly(code) || prev.includes(':') || out.some((x) => x.startsWith('<number:hours')) && !prev ? (t === 'mm' ? '<number:minutes number:style="long"/>' : '<number:minutes/>') : `<number:month${t === 'mm' ? ' number:style="long"' : ''}/>`);
+      out.push(minutes.has(index) ? (t === 'mm' ? '<number:minutes number:style="long"/>' : '<number:minutes/>') : `<number:month${t === 'mm' ? ' number:style="long"' : ''}/>`);
     } else out.push(`<number:text>${esc(tok.replace(/^"|"$/g, ''))}</number:text>`);
-    prev = tok;
   }
   return out.join('');
 }

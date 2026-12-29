@@ -1,7 +1,7 @@
 import { parseOfficeXml } from '../io/office-xml';
 // Import i eksport ODP (OpenDocument Presentation, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { tableShares, isLine, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
+import { tableShares, tableHeaderText, isLine, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
 
 const NS = {
@@ -108,7 +108,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
           const height = el.h * rh[ri];
           const rowSt = reg(gStyles, 'trow', String(height), (n) => `<style:style style:name="${n}" style:family="table-row"><style:table-row-properties style:row-height="${cm(height)}"/></style:style>`);
           const head = !!el.hdr && ri === 0;
-          const st = tk('c', head ? hexc(el.fill ?? '#2b6cb0')! : '#ffffff', head ? '#ffffff' : '#222222', head);
+          const st = tk('c', head ? hexc(el.fill ?? '#2b6cb0')! : '#ffffff', head ? tableHeaderText(el.fill) : '#222222', head);
           return `<table:table-row table:style-name="${rowSt}">` + Array.from({length:cols},(_,i)=>row[i] ?? '').map((t) => `<table:table-cell table:style-name="${st}" office:value-type="string">${paragraphs(t)}</table:table-cell>`).join('') + '</table:table-row>';
         }).join('');
         return `<draw:frame ${pos}><table:table table:name="Tabela${z}" table:use-first-row-styles="${!!el.hdr}">${colSt.map((c) => `<table:table-column table:style-name="${c}"/>`).join('')}${body}</table:table>${el.alt ? `<svg:desc>${esc(el.alt)}</svg:desc>` : ''}</draw:frame>`;

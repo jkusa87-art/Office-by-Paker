@@ -98,8 +98,11 @@ it('sprawdza liczbę cyfr identyfikatora bez uzupełniania brakujących cyfr', (
   expect(spokenField('NIP', '123-45')).toBe('123-45');
   expect(identifierWarning('NIP', '123-45')).toContain('10 cyfr');
   expect(identifierWarning('PESEL', '0012345678')).toContain('11 cyfr');
-  expect(identifierWarning('NIP lub PESEL', '0012345678')).toBe('');
-  expect(identifierWarning('PESEL', '00123456789')).toBe('');
+  // Complete length is not a valid checksum; warnings remain advisory.
+  expect(identifierWarning('NIP lub PESEL', '0012345678')).toContain('kontrolną');
+  expect(identifierWarning('PESEL', '00123456789')).not.toBe('');
+  expect(identifierWarning('NIP lub PESEL', '1234567802')).toBe('');
+  expect(identifierWarning('PESEL', '02070803628')).toBe('');
   expect(identifierWarning('NIP lub PESEL', 'brak')).toContain('PESEL');
   expect(identifierWarning('PESEL', '')).toBe('');
   expect(identifierWarning('telefon', '123')).toBe('');
@@ -154,8 +157,9 @@ it('zachowuje pełne numery i ostrzega o niepełnych polach',()=>{
   expect(spokenField('seria i numer','a b c zero zero jeden 234')).toBe('ABC001234');
   expect(spokenField('seria i numer','abc zero 12')).toBe('abc zero 12');
   expect(spokenField('numer konta','pe el zero zero 1111 2222 3333 4444 5555 6666')).toBe('PL00111122223333444455556666');
+  expect(identifierWarning('numer rachunku','PL00111122223333444455556666')).toContain('kontrolną');
   for(const [label,valid,invalid] of [
-    ['numer rachunku','PL00111122223333444455556666','PL123'],
+    ['numer rachunku','PL67160000030002000111111001','PL123'],
     ['seria i numer','ABC001234','AB12'],
     ['kod pocztowy','00-123','00-12'],
     ['dzień','31','32'],

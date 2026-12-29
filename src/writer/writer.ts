@@ -27,7 +27,7 @@ import { mountImageResize } from './imgresize';
 import { insertPageBreak, setColumns } from './nodes';
 import { mergeDocument, previewMeta, readData, type MergeData } from './mailmerge';
 import { TITLE_PAGES, insertTitlePage } from './titlepage';
-import { CAPTION_LABELS, addBookmark, bookmarkName, fullText, insertCaption, insertRef, listBookmarks, refTargets, removeBookmark } from './fields';
+import { CAPTION_LABELS, addBookmark, bookmarkName, fullText, insertCaption, insertRef, listBookmarks, refTargets, removeBookmark, refreshDocumentFields } from './fields';
 import { changeIndent, currentPara, setPara } from './paragraph';
 import { PARA_KEYS, ParaFmt, parseLine } from '../io/para';
 import { TEMPLATES } from './templates';
@@ -513,7 +513,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       let hasFields = false;
       editor.state.doc.descendants(n => { if (n.type.name === 'mergeField') hasFields = true; });
       if (!hasFields) { toast(root,'Wstaw pole korespondencji przed scaleniem.'); return; }
-      const doc: any = mergeDocument(editor.getJSON() as any, rows);
+      const doc = refreshDocumentFields(editor.schema.nodeFromJSON(mergeDocument(editor.getJSON() as any, rows))).toJSON();
       if (fmt === 'docx') { const { exportDocx } = await import('../io/docx-export'); download(`${name}.docx`, (await exportDocx(doc, name, page)) as BlobPart, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'); }
       else { const { exportOdt } = await import('../io/odt-export'); download(`${name}.odt`, (await exportOdt(doc, name, page)) as BlobPart, 'application/vnd.oasis.opendocument.text'); }
       toast(root, `Scalono rekordów: ${rows.length}.`);

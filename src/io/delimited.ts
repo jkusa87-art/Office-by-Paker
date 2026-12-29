@@ -1,4 +1,4 @@
-export function parseCsv(text: string): string[][] {
+export function parseCsv(text: string, maxCells=Infinity): string[][] {
   text = text.replace(/^﻿/, '');
   // Count separators only outside quoted fields, including multiline headings.
   const directive = /^(?:"sep=([,;|\t])"|sep=([,;|\t]))(?:\r\n?|\n)/i.exec(text);
@@ -33,23 +33,25 @@ export function parseCsv(text: string): string[][] {
     if (counts.get('\t')) delim = '\t';
     else if (counts.get(';') && (counts.get(';')! >= counts.get(',')! || decimalCommas === counts.get(',')!)) delim = ';';
   }
-  return parseSeparated(text, delim);
+  return parseSeparated(text, delim,maxCells);
 }
 
-export function parseSeparated(text: string, delim: string): string[][] {
+export function parseSeparated(text: string, delim: string, maxCells=Infinity): string[][] {
   const rows: string[][] = [];
   let row: string[] = [], field = '', q = false, closedQuote = false;
+  let count=0;
+  const pushField=()=>{if(++count>maxCells)throw new Error('Dane CSV/TSV przekraczają limit liczby pól.');row.push(field);};
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (q) {
       if (ch === '"') { if (text[i + 1] === '"') { field += '"'; i++; } else { q = false; closedQuote = true; } } else field += ch;
-    } else if (ch === delim) { row.push(field); field = ''; closedQuote = false; }
-    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(field); rows.push(row); row = []; field = ''; closedQuote = false; }
+    } else if (ch === delim) { pushField(); field = ''; closedQuote = false; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; pushField(); rows.push(row); row = []; field = ''; closedQuote = false; }
     else if (closedQuote) throw new Error('Niepoprawny znak po zamknięciu pola CSV/TSV.');
     else if (ch === '"' && field === '') q = true;
     else field += ch;
   }
   if (q) throw new Error('Niezamknięte pole w cudzysłowie w pliku CSV/TSV.');
-  if (field !== '' || row.length || text.endsWith('"')) { row.push(field); rows.push(row); }
+  if (field !== '' || row.length || text.endsWith('"')) { pushField(); rows.push(row); }
   return rows;
 }

@@ -10,7 +10,7 @@ import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
-import { tl, makeTable, tableEdit, tableShares, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements } from './model';
+import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements } from './model';
 import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -141,7 +141,7 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
       td.style.border = `${el.lineW ?? 1}px solid ${el.line ?? '#999999'}`;
       const head = el.hdr && ri === 0;
       td.style.background = head ? el.fill ?? '#2b6cb0' : '#ffffff';
-      td.style.color = head ? '#ffffff' : '#222222';
+      td.style.color = head ? tableHeaderText(el.fill) : '#222222';
       if (head) {
         td.style.fontWeight = 'bold';
         td.setAttribute('role','columnheader');
@@ -444,15 +444,34 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   function sectionHead(id: string, name: string, count: number, first: boolean, last: boolean) {
     const h = document.createElement('div');
     h.className = 'sec-head'; h.dataset.sec = id;
-    h.innerHTML = `<button type="button" data-a="fold" title="Zwiń / rozwiń">${collapsed.has(id) ? '▸' : '▾'}</button><span title="Dwuklik zmienia nazwę">${esc(name)} (${count})</span>` +
-      `<button type="button" data-a="up" title="Przesuń sekcję w górę"${first ? ' disabled' : ''}>▲</button><button type="button" data-a="down" title="Przesuń sekcję w dół"${last ? ' disabled' : ''}>▼</button><button type="button" data-a="del" title="Usuń sekcję (slajdy zostają)">✕</button>`;
+    const owner=deck;
+    const live=()=>!disposed&&root.isConnected&&root.contains(h)&&!masterMode&&deck===owner&&owner.slides.some(s=>s.section?.id===id);
+    h.innerHTML = `<button type="button" data-a="fold" title="Zwiń / rozwiń" aria-label="Zwiń / rozwiń sekcję" aria-expanded="${!collapsed.has(id)}">${collapsed.has(id) ? '▸' : '▾'}</button><span title="Dwuklik zmienia nazwę">${esc(name)} (${count})</span>` +
+      `<button type="button" data-a="up" title="Przesuń sekcję w górę" aria-label="Przesuń sekcję w górę"${first ? ' disabled' : ''}>▲</button><button type="button" data-a="down" title="Przesuń sekcję w dół" aria-label="Przesuń sekcję w dół"${last ? ' disabled' : ''}>▼</button><button type="button" data-a="del" title="Usuń sekcję (slajdy zostają)" aria-label="Usuń sekcję (slajdy zostają)">✕</button>`;
     h.addEventListener('click', (e) => {
-      const a = (e.target as HTMLElement).closest('button')?.dataset.a;
-      if (a === 'fold') { if (!collapsed.delete(id)) collapsed.add(id); renderThumbs(); }
+      const button = (e.target as HTMLElement).closest<HTMLButtonElement>('button');
+      if(!live()||!button||button.disabled)return;
+      const a = button.dataset.a;
+      if (a === 'fold') {
+        const hadFocus=document.activeElement===h.querySelector('[data-a="fold"]');
+        if (!collapsed.delete(id)) collapsed.add(id);
+        renderThumbs();
+        if(hadFocus)Array.from(thumbs.querySelectorAll<HTMLElement>('.sec-head'))
+          .find(node=>node.dataset.sec===id)?.querySelector<HTMLButtonElement>('[data-a="fold"]')?.focus();
+      }
       else if (a === 'up' || a === 'down') act(() => { cur = moveSection(deck, id, a === 'up' ? -1 : 1); sel = null; });
       else if (a === 'del') act(() => removeSection(deck, id));
     });
-    h.querySelector('span')!.addEventListener('dblclick', () => void renameSectionDialog(id));
+    const label=h.querySelector('span')!;
+    label.tabIndex=0;
+    label.setAttribute('role','button');
+    label.setAttribute('aria-label',T('Zmień nazwę sekcji…')+': '+name);
+    label.addEventListener('dblclick', () => {if(live())void renameSectionDialog(id);});
+    label.addEventListener('keydown',e=>{
+      if(!live()||(e.key!=='Enter'&&e.key!==' '))return;
+      e.preventDefault();e.stopPropagation();
+      if(!e.repeat)void renameSectionDialog(id);
+    });
     return h;
   }
   const askSectionName = async (value: string) => (await dialog(root, 'Sekcja', [{ label: 'Nazwa sekcji', value }]))?.[0]?.trim();
@@ -462,6 +481,14 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const n=await askSectionName(section.name);
     if (n && !disposed && root.isConnected && !masterMode && deck===owner &&
         owner.slides.includes(source) && source.section===section) act(()=>renameSection(owner,id,n));
+  }
+  // Context menu callbacks can outlive a slide/selection change (keyboard,
+  // voice, queued UI action). They must not edit a different target.
+  function scopedSlideMenu(x:number,y:number,items:CtxEntry[],guardSelection=false){
+    const owner=deck,target=slide(),mode=masterMode,selection=guardSelection?selEls():null;
+    const valid=()=>!disposed&&root.isConnected&&deck===owner&&masterMode===mode&&slide()===target&&
+      (!selection||(()=>{const current=selEls();return current.length===selection.length&&selection.every(el=>current.includes(el));})());
+    showCtxMenu(x,y,items.map((entry):CtxEntry=>entry==='-'?entry:[entry[0],()=>{if(valid())return entry[1]();}]));
   }
   let draggedSlide: {owner:Deck;source:Slide}|null=null;
   function renderThumbs() {
@@ -481,12 +508,31 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       const w = document.createElement('div');
       w.className = 'thumb' + (i === cur ? ' cur' : '');
       w.draggable = true; w.dataset.i = String(i);
+      w.tabIndex=0;
+      w.setAttribute('role','button');
+      w.setAttribute('aria-label',T('Slajd')+' '+(i+1));
+      if(i===cur)w.setAttribute('aria-current','true');
       const n = document.createElement('span'); n.className = 'num'; n.textContent = String(i + 1);
       w.append(n, thumbBox(s));
-      w.addEventListener('click', () => { finishEdit(); cur = i; sel = null; render(); });
+      const owner=deck;
+      const live=()=>!disposed&&root.isConnected&&root.contains(w)&&!masterMode&&deck===owner&&owner.slides[i]===s;
+      const activate=(focus:boolean)=>{
+        if(!live())return;
+        finishEdit();
+        if(disposed||masterMode||deck!==owner||owner.slides[i]!==s)return;
+        cur=i;sel=null;render();
+        if(focus)thumbs.querySelector<HTMLElement>('.thumb[data-i="'+i+'"]')?.focus();
+      };
+      w.addEventListener('click', () => activate(document.activeElement===w));
+      w.addEventListener('keydown',e=>{
+        if(!live()||(e.key!=='Enter'&&e.key!==' '))return;
+        e.preventDefault();e.stopPropagation();
+        if(!e.repeat)activate(true);
+      });
       w.addEventListener('contextmenu', (e) => {
+        if(!live())return;
         e.preventDefault(); if (cur !== i) { finishEdit(); cur = i; sel = null; render(); }
-        showCtxMenu(e.clientX, e.clientY, [
+        scopedSlideMenu(e.clientX, e.clientY, [
           ['Duplikuj slajd', () => $('sl-dup').click()], ['Usuń slajd', () => $('sl-del').click()], '-',
           ['Przesuń w górę', () => $('sl-up').click()], ['Przesuń w dół', () => $('sl-down').click()], '-',
           ['Nowy slajd: tytuł i punkty', newSlide('content')],
@@ -560,7 +606,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       size.value=fs;
     }
     const on = (id: string, v: boolean) => $(id).classList.toggle('active', v);
-    on('bold', !!r?.b); on('italic', !!r?.i); on('underline', !!r?.u);
+    const runs=selEls().flatMap(item=>(item.paras??[]).flatMap(p=>p.runs));
+    for(const [id,key] of [['bold','b'],['italic','i'],['underline','u']] as const){
+      const any=runs.some(run=>!!run[key]),all=runs.length>0&&runs.every(run=>!!run[key]);
+      on(id,all);
+      $(id).setAttribute('aria-pressed',all?'true':any?'mixed':'false');
+    }
     on('al-left', !e?.paras?.[0]?.align || e.paras[0].align === 'left'); on('al-center', e?.paras?.[0]?.align === 'center'); on('al-right', e?.paras?.[0]?.align === 'right');
     on('bullet', !!e?.paras?.[0]?.bullet);
     if (r && e?.type!=='table') { $<HTMLSelectElement>('size').value = String(r.size ?? 18); $<HTMLSelectElement>('font').value = r.font ?? DEF_FONT; if (r.color) $<HTMLInputElement>('color').value = r.color; }
@@ -582,7 +633,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     }
     renderStage(); renderThumbs();
   }
-  function startEdit(id: string) {
+  function startEdit(id: string, cell?:{r:number;c:number}) {
     const el = slide().els.find((e) => e.id === id);
     if (!el || el.type === 'image') return;
     if (el.type !== 'chart') { editing = id; sel = id; }
@@ -592,7 +643,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       renderStage(); syncTools();
       setTimeout(() => {
         if (disposed || !stage.isConnected || editing !== id || slide() !== owner) return;
-        Array.from(stage.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node => node.dataset.id === id)?.querySelector<HTMLElement>('td[contenteditable]')?.focus();
+        const shape=Array.from(stage.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node => node.dataset.id === id);
+        const target=cell?shape?.querySelector<HTMLElement>(`td[data-r="${cell.r}"][data-c="${cell.c}"][contenteditable]`):undefined;
+        (target??shape?.querySelector<HTMLElement>('td[contenteditable]'))?.focus();
       }, 0);
       return;
     }
@@ -987,7 +1040,30 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (!e.repeat) void save(lastFmt, download, !e.shiftKey);
       return;
     }
-    if (editing) { if (e.key === 'Escape') { finishEdit(); drawHandles(); } return; }
+    if (editing) {
+      if(e.key==='Tab'&&!mod&&e.target instanceof Element){
+        const td=e.target.closest<HTMLElement>('td[contenteditable="true"]');
+        const table=td?.closest('table.editing'),shape=td?.closest<HTMLElement>('.sel-el');
+        const el=slide().els.find(x=>x.id===editing&&x.type==='table');
+        if(td&&table&&shape?.dataset.id===editing&&stage.contains(table)&&el){
+          const cells=Array.from(table.querySelectorAll<HTMLElement>('td[contenteditable="true"]'));
+          const at=cells.indexOf(td),next=at+(e.shiftKey?-1:1);
+          if(at>=0&&next>=0&&next<cells.length){e.preventDefault();cells[next].focus();return;}
+          if(at===cells.length-1&&!e.shiftKey){
+            const rows=el.cells?.length??0,cols=el.cells?.reduce((max,row)=>Math.max(max,row.length),0)??0;
+            if(rows&&cols&&rows<4096&&(rows+1)*cols<=1000000){
+              e.preventDefault();if(e.repeat)return;
+              const id=el.id;let added=false;
+              act(()=>{const n=el.cells?.length??0;tableEdit(el,'addRow');added=(el.cells?.length??0)>n;});
+              if(added)startEdit(id,{r:rows,c:0});
+              return;
+            }
+          }
+        }
+      }
+      if(e.key==='Escape'){finishEdit();drawHandles();}
+      return;
+    }
     if (inField) return;
     if (masterMode && ((mod && e.key.toLowerCase() === 'm') || ['PageUp','PageDown'].includes(e.key) ||
         (!sel && ['ArrowUp','ArrowDown'].includes(e.key)))) { e.preventDefault(); return; }
@@ -1091,6 +1167,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const syncMeta = () => {
     notesEl.value = slide()?.notes ?? ''; transEl.value = slide()?.transition ?? '';
     for (const id of ['layout', 'sl-dup', 'sl-del', 'sl-up', 'sl-down', 'trans', 'trans-all']) ($(id) as HTMLButtonElement).disabled = masterMode;
+    notesEl.disabled = masterMode;
     notesEl.closest<HTMLElement>('.notes-pane')!.hidden = masterMode;
     $('masterbar').hidden = !masterMode; $('master').classList.toggle('active', masterMode);
   };
@@ -1120,14 +1197,15 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   }
   notesEl.addEventListener('focus', finishEdit);
   notesEl.addEventListener('input', () => {
+    if(masterMode||disposed||!root.isConnected)return;
     if (!notesBefore) notesBefore = snap();
     slide().notes = notesEl.value || undefined;
     drafts.schedule();
   });
   notesEl.addEventListener('blur', commitNotes);
-  transEl.addEventListener('change', () => { const v = (transEl.value || undefined) as Slide['transition']; act(() => { slide().transition = v; }); });
+  transEl.addEventListener('change', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; act(() => { slide().transition = v; }); });
   $('anim').addEventListener('change', () => { const v = ($('anim') as HTMLSelectElement).value as El['anim'] || undefined; act(() => { for (const e of selEls()) { if (v) e.anim = v; else delete e.anim; } }); });
-  $('trans-all').addEventListener('click', () => { const v = (transEl.value || undefined) as Slide['transition']; act(() => { deck.slides.forEach((s) => { s.transition = v; }); }); toast(root, v ? 'Przejście zastosowane do wszystkich slajdów' : 'Usunięto przejścia ze wszystkich slajdów'); });
+  $('trans-all').addEventListener('click', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; act(() => { deck.slides.forEach((s) => { s.transition = v; }); }); toast(root, v ? 'Przejście zastosowane do wszystkich slajdów' : 'Usunięto przejścia ze wszystkich slajdów'); });
   syncMetaFn = syncMeta; syncMeta();
 
   // ---------- pokaz slajdów ----------
@@ -1341,7 +1419,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       }
     });
     if (!e) {
-      return showCtxMenu(ev.clientX, ev.clientY, [
+      return scopedSlideMenu(ev.clientX, ev.clientY, [
         ['Wklej', paste], '-',
         ['Pole tekstowe', () => $('add-text').click()], ['Obraz…', () => $('add-img').click()], ['Tabela…', () => $('add-table').click()], ['Wykres…', () => $('add-chart').click()], '-',
         ['Prostokąt', () => $('add-rect').click()], ['Elipsa', () => $('add-ellipse').click()], ['Strzałka', () => $('add-arrow').click()], '-',
@@ -1367,7 +1445,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (e.type === 'image' || e.type === 'chart' || e.type === 'table') items.push(['Tekst alternatywny…', async () => { const owner=slide(), old=e.alt; if (!owner.els.includes(e)) return; const r = await dialog(root, 'Tekst alternatywny', [{ label: 'Opis dla czytników ekranu', value: old ?? '' }]); if (r && !disposed && root.isConnected && slide()===owner && owner.els.includes(e) && e.alt===old) act(() => { e.alt = r[0].trim() || undefined; }); }]);
     if (e.type === 'table') items.push(['Dodaj wiersz', () => $('tb-rowp').click()], ['Usuń wiersz', () => $('tb-rowm').click()], ['Dodaj kolumnę', () => $('tb-colp').click()], ['Usuń kolumnę', () => $('tb-colm').click()], ['Rozłóż równomiernie kolumny', () => $('tb-even-cols').click()], ['Rozłóż równomiernie wiersze', () => $('tb-even-rows').click()], [e.hdr ? 'Wyłącz nagłówek tabeli' : 'Włącz nagłówek tabeli', () => $('tb-header').click()], '-');
     items.push(['Usuń', delEl]);
-    showCtxMenu(ev.clientX, ev.clientY, items);
+    scopedSlideMenu(ev.clientX, ev.clientY, items,true);
   });
   mountMenuBar(root.querySelector('.toolbar')!, [
     ['Plik', [
