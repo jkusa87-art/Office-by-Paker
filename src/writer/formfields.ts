@@ -172,6 +172,16 @@ export function identifierWarning(label: string, value: string): string {
   return '';
 }
 
+// A complete transcription can be normalized even if the checksum is wrong.
+ // Checksum/date warnings are advisory, not a reason to discard recognized digits.
+function completeIdentifier(name:string,digits:string):boolean {
+  if(name==='pesel')return /^\d{11}$/.test(digits);
+  if(name==='nip')return /^\d{10}$/.test(digits);
+  if(name==='nip lub pesel')return /^\d{10,11}$/.test(digits);
+  if(/^numer (konta|rachunku)$/.test(name))return /^\d{26}$/.test(digits);
+  return false;
+}
+
 /** Nie zgaduj cyfr ani nie zaokrąglaj kwot, gdy rozpoznano tylko część wypowiedzi. */
 export function spokenField(label: string, value: string): string {
   const name = norm(label);
@@ -286,11 +296,11 @@ export function spokenField(label: string, value: string): string {
       const kind = prefix[1].toLowerCase();
       if (name !== kind && name !== 'nip lub pesel') return value;
       const number = identifierDigits(grouped.slice(prefix[0].length));
-      return number && !identifierWarning(kind, number) ? number : value;
+      return number && completeIdentifier(kind, number) ? number : value;
     }
     const digits = identifierDigits(grouped);
-    if (/\brazy\b/i.test(text) && (!digits || identifierWarning(label, digits))) return value;
-    if (grouped !== text && (!digits || identifierWarning(label, digits) || name.startsWith('numer '))) return value;
+    if (/\brazy\b/i.test(text) && (!digits || !completeIdentifier(name, digits))) return value;
+    if (grouped !== text && (!digits || !completeIdentifier(name, digits) || name.startsWith('numer '))) return value;
     return digits ?? value;
   }
   if (/^(?:kwota|cena)(?: brutto netto| brutto| netto)?$/.test(name)) {
