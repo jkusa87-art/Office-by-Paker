@@ -680,9 +680,9 @@ function durationXml(v: number) {
 
 function dateFmtToOdf(code: string): string {
   const out: string[] = [];
-  const re = /"[^"]*"|\\.|\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh?|ss?(?:[.,]0{1,3})?|[\s\S]/gi;
+  const re = /"[^"]*"|\\.|\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|a\/p|hh?|ss?(?:[.,]0{1,3})?|[\s\S]/gi;
   const tokens=code.match(re)??[];
-  const significant=tokens.map((tok,index)=>({tok,index})).filter(({tok})=>/^(?:\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh?|ss?(?:[.,]0{1,3})?)$/i.test(tok));
+  const significant=tokens.map((tok,index)=>({tok,index})).filter(({tok})=>/^(?:\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|a\/p|hh?|ss?(?:[.,]0{1,3})?)$/i.test(tok));
   const minutes=new Set<number>();
   significant.forEach(({tok,index},i)=>{
     if(/^mm?$/i.test(tok)&&(/^(?:hh?|\[hh?\])$/i.test(significant[i-1]?.tok??'')||/^(?:ss?|\[ss?\])(?:[.,]0{1,3})?$/i.test(significant[i+1]?.tok??'')))minutes.add(index);
@@ -696,7 +696,9 @@ function dateFmtToOdf(code: string): string {
     else if (t === 'mmmm' || t === 'mmm') out.push('<number:month number:textual="true" number:style="' + (t === 'mmmm' ? 'long' : 'short') + '"/>');
     else if (t === 'dd') out.push('<number:day number:style="long"/>');
     else if (t === 'd') out.push('<number:day/>');
-    else if (t === 'am/pm') out.push('<number:am-pm/>');
+    // ODF has a native AM/PM element, but no one-letter A/P variant.
+    // Normalize the abbreviation rather than losing 12-hour clock behavior.
+    else if (t === 'am/pm' || t === 'a/p') out.push('<number:am-pm/>');
     else if (/^\[?hh?\]?$/.test(t)) out.push(t.includes('hh') ? '<number:hours number:style="long"/>' : '<number:hours/>');
     else if (/^\[mm?\]$/.test(t)) out.push(t === '[mm]' ? '<number:minutes number:style="long"/>' : '<number:minutes/>');
     else if (/^(?:ss?|\[ss?\])(?:[.,]0{1,3})?$/.test(t)) {

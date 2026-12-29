@@ -4,6 +4,7 @@ import { askUntilNext, speak, norm, parseSpokenDate, splitNext, stopListening, s
 import { Extension, type Editor } from '@tiptap/core';
 import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
+import { TableMap } from '@tiptap/pm/tables';
 import type { Node as PMNode } from '@tiptap/pm/model';
 
 const fieldOrdinals = 'pierwsze drugie trzecie czwarte piate szoste siodme osme dziewiate dziesiate jedenaste dwunaste trzynaste czternaste pietnaste szesnaste siedemnaste osiemnaste dziewietnaste dwudzieste'.split(' ');
@@ -421,9 +422,18 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
     let heading = '';
     for (let depth = pos.depth; depth > 0; depth--) {
       if (pos.node(depth).type.name !== 'tableRow') continue;
-      const column = pos.index(depth);
-      const header = pos.node(depth - 1).firstChild?.maybeChild(column);
-      if (header?.type.name === 'tableHeader') heading = header.textContent.trim();
+      // Child indices don't represent visual table columns when a cell
+      // spans multiple columns or rows. Resolve both cells on the table grid.
+      const table=pos.node(depth-1);
+      try {
+        const map=TableMap.get(table);
+        const cell=pos.before(depth+1)-pos.start(depth-1);
+        const column=map.findCell(cell).left;
+        const header=table.nodeAt(map.map[column]);
+        if (header?.type.name === 'tableHeader') heading = header.textContent.trim();
+      } catch {
+        // An incomplete/imported table must not block filling its fields.
+      }
       break;
     }
     const prompt = heading ? heading + ' — ' + label : label;

@@ -32,6 +32,26 @@ function frozenCount(raw: string | number | null | undefined, limit:number):numb
   const n=Number(value);
   return Number.isSafeInteger(n)&&n>=0&&n<limit?n:0;
 }
+// Optional imported dimensions must be finite renderer-safe pixel sizes.
+function dimensionPx(raw:string|null, scale:number, padding=0):number|undefined {
+  const text=raw?.trim()??'';
+  if(!/^[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text))return;
+  const n=Number(text);
+  const px=Math.round(n*scale+padding);
+  return n>0&&Number.isFinite(px)&&px>0&&px<=1000000 ? px : undefined;
+}
+
+// Do not let Date.parse roll invalid dates (e.g. February 30) into another day.
+function isoCellDate(text:string):Date|undefined {
+  const m=/^((?:\d{4}|[+-]\d{6})-\d\d-\d\d)(T\d\d:\d\d(?::\d\d(?:\.\d+)?)?)?(Z|[+-]\d\d:\d\d)?$/i.exec(text);
+  if(!m)return;
+  const [,day,time,zone]=m;
+  const calendar=new Date(day+'T00:00:00Z');
+  if(!Number.isFinite(calendar.getTime())||!calendar.toISOString().startsWith(day+'T'))return;
+  // A local time without an explicit zone is a spreadsheet wall-clock time.
+  const date=new Date(day+(time??'T00:00:00')+(zone??'Z'));
+  return Number.isFinite(date.getTime()) ? date : undefined;
+}
 const S_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 
@@ -247,13 +267,15 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     const columnStyles = new Map<number,string>();
     const colGroups = kids(sheetRoot,'cols').filter(e=>e.namespaceURI===S_NS);
     for (const col of colGroups.flatMap(g=>kids(g,'col').filter(e=>e.namespaceURI===S_NS))) {
-      const w = parseFloat(col.getAttribute('width') ?? '');
-      const min = Math.max(1,Number(col.getAttribute('min') ?? 1)), max = Math.min(Number(col.getAttribute('max') ?? 1), 16384);
+      const w = dimensionPx(col.getAttribute('width'),7,5);
+      const min=Number(col.getAttribute('min')), rawMax=Number(col.getAttribute('max'));
+      if(!Number.isSafeInteger(min)||!Number.isSafeInteger(rawMax)||min<1||rawMax<min||min>16384)continue;
+      const max=Math.min(rawMax,16384);
       const style = col.getAttribute('style');
       if (style) for (let c=min;c<=max;c++) columnStyles.set(c-1,style);
       if (col.getAttribute('hidden') === '1' || col.getAttribute('hidden') === 'true') for (let c = min; c <= max; c++) (sh.hiddenCols ??= {})[c - 1] = true;
-      if (!w) continue;
-      for (let c = min; c <= max; c++) sh.colW[c - 1] = Math.round(w * 7 + 5);
+      if (w === undefined) continue;
+      for (let c = min; c <= max; c++) sh.colW[c - 1] = w;
     }
     let nextRow = 0;
     const sheetCells: Element[] = [];
@@ -273,12 +295,13 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
         if (seenCells.has(cellKey)) throw new Error('Uszkodzony plik XLSX (powielona komórka).');
         seenCells.add(cellKey);
         nextCol = loc.c+1;
-        const style = row.getAttribute('s') ?? columnStyles.get(loc.c);
+        const rowStyle = ['0','false'].includes(row.getAttribute('customFormat')??'') ? null : row.getAttribute('s');
+        const style = rowStyle ?? columnStyles.get(loc.c);
         if (!cell.hasAttribute('s') && style) cell.setAttribute('s',style);
         sheetCells.push(cell);
       }
-      const ht = parseFloat(row.getAttribute('ht') ?? '');
-      if (ht > 0 && !['0', 'false'].includes(row.getAttribute('customHeight') ?? '')) (sh.rowH ??= {})[rr] = Math.round((ht * 96) / 72);
+      const ht = dimensionPx(row.getAttribute('ht'),96/72);
+      if (ht !== undefined && !['0', 'false'].includes(row.getAttribute('customHeight') ?? '')) (sh.rowH ??= {})[rr] = ht;
       if (row.getAttribute('hidden') === '1' || row.getAttribute('hidden') === 'true') (sh.hidden ??= {})[rr] = true;
     }
     try { readSparks(doc, sh); } catch { /* opcjonalne */ }
@@ -356,11 +379,11 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       else if (t === 'str') val = decodeString(vEl?.textContent ?? '');
       else if (t === 'e') val = undefined;
       else if (t === 'd' && vEl?.textContent) {
-        const iso = vEl.textContent;
-        const date = new Date(iso.includes('T') && !/(?:Z|[+-]\d\d:\d\d)$/i.test(iso) ? iso+'Z' : iso);
-        if (Number.isFinite(date.getTime())) {
+        const iso = vEl.textContent.trim();
+        const date = isoCellDate(iso);
+        if (date) {
           val = dateToSerial(date);
-          cell.s = {...st,fmt:st?.fmt ?? (iso.includes('T') ? 'dd.mm.yyyy hh:mm:ss' : 'dd.mm.yyyy')};
+          cell.s = {...st,fmt:st?.fmt ?? (/T/i.test(iso) ? 'dd.mm.yyyy hh:mm:ss' : 'dd.mm.yyyy')};
         } else val = iso;
       } else if (vEl?.textContent?.trim()) {
         const number = Number(vEl.textContent);

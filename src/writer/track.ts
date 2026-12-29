@@ -280,8 +280,19 @@ export const TrackChanges = Extension.create<object, TrackStorage>({
           const { from, to, empty, $from } = view.state.selection;
           let a = from, b = to;
           if (empty) {
-            if (ev.key === 'Backspace') { if ($from.parentOffset === 0) return false; a = from - 1; }
-            else { if ($from.parentOffset >= $from.parent.content.size) return false; b = from + 1; }
+            // ProseMirror positions count UTF-16 code units. A single
+            // Unicode character can therefore occupy two positions.
+            if (ev.key === 'Backspace') {
+              if ($from.parentOffset === 0) return false;
+              const text=$from.nodeBefore?.text ?? '';
+              const n=text.length;
+              const pair=n>=2 && text.charCodeAt(n-2)>=0xd800 && text.charCodeAt(n-2)<=0xdbff &&
+                text.charCodeAt(n-1)>=0xdc00 && text.charCodeAt(n-1)<=0xdfff;
+              a=from-(pair?2:1);
+            } else {
+              if ($from.parentOffset >= $from.parent.content.size) return false;
+              b=from+(($from.nodeAfter?.text?.codePointAt(0)??0)>0xffff?2:1);
+            }
           }
           const tr = view.state.tr; const removed = deleteTracked(tr, a, b, st);
           const pos = ev.key === 'Backspace' || !empty ? a : b - removed;
@@ -312,12 +323,18 @@ export function listChanges(doc: PMNode): Change[] {
 
 /** Akceptuje lub odrzuca zmiany (ids = null: wszystkie). */
 export function resolveChanges(editor: Editor, ids: string[] | null, accept: boolean) {
+  if (editor.isDestroyed || !editor.isEditable) return;
   const all = listChanges(editor.state.doc).filter((c) => !ids || ids.includes(c.kind + c.id));
   const tr = editor.state.tr; const { insertion, deletion } = editor.schema.marks;
   const items = all.flatMap((c) => c.ranges.map((r) => ({ r, c }))).sort((a, b) => b.r[0] - a.r[0]);
   for (const { r, c } of items) {
     const drop = (c.kind === 'ins') !== accept;
-    if (drop) tr.delete(r[0], r[1]); else tr.removeMark(r[0], r[1], c.kind === 'ins' ? insertion : deletion);
+    // Imported or overlapping revisions may share some or all of a range.
+    // Once a prior revision has deleted it, never apply stale coordinates to
+    // adjacent text or adjacent revisions that were not selected.
+    const from = tr.mapping.map(r[0],1), to = tr.mapping.map(r[1],-1);
+    if(to<=from)continue;
+    if (drop) tr.delete(from,to); else tr.removeMark(from,to,c.kind === 'ins' ? insertion : deletion);
   }
   tr.setMeta(SKIP, true);
   editor.view.dispatch(tr);

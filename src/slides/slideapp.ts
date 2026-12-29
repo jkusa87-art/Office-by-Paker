@@ -684,6 +684,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     }
     $<HTMLInputElement>('bg').value = slideBg(deck, slide());
     if (e?.fill) $<HTMLInputElement>('fill').value = e.fill;
+    if (e?.line) $<HTMLInputElement>('line').value = e.line;
   }
 
   // ---------- edycja tekstu ----------
@@ -786,7 +787,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     styleAll(() => undefined, (p) => { p.bullet = on ? undefined : true; });
   });
   $<HTMLInputElement>('fill').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected)e.fill=value;}); });
-  $<HTMLInputElement>('line').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected){e.line=value;e.lineW=e.lineW??2;}}); });
+  $<HTMLInputElement>('line').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected){e.line=value;if (!(e.lineW!==undefined&&e.lineW>0))e.lineW=isLine(e.type)?3:2;}}); });
   $<HTMLInputElement>('bg').addEventListener('input', (ev) => act(() => {
     const v = (ev.target as HTMLInputElement).value, old = slide().bg;
     // slajdy z tłem identycznym jak dotychczasowe tło wzorca idą za wzorcem
@@ -1064,9 +1065,17 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         if (mode.includes('w')) { w = o.w - dx; x = o.x + dx; }
         if (mode.includes('n')) { h = o.h - dy; y = o.y + dy; }
         if (m.shiftKey && e.type === 'image') { const r = o.w / o.h; if (mode.length === 2 || mode === 'e' || mode === 'w') { h = w / r; } }
-        if (w < 20) { if (mode.includes('w')) x -= 20 - w; w = 20; }
-        if (h < 20) { if (mode.includes('n')) y -= 20 - h; h = 20; }
-        Object.assign(e, { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) });
+        // Connectors can be exactly horizontal or vertical, unlike area
+        // shapes. Do not silently tilt them when resizing the nonzero axis.
+        const minimum=isLine(e.type)?0:20;
+        if (w < minimum) { if (mode.includes('w')) x -= minimum - w; w = minimum; }
+        if (h < minimum) { if (mode.includes('n')) y -= minimum - h; h = minimum; }
+        w=Math.round(w);h=Math.round(h);
+        if (isLine(e.type) && !w && !h) {
+          if (mode.includes('e')||mode.includes('w')) {w=1;if(mode.includes('w'))x--;}
+          else {h=1;if(mode.includes('n'))y--;}
+        }
+        Object.assign(e, { x: Math.round(x), y: Math.round(y), w, h });
       }
       const d = Array.from(stage.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node => node.dataset.id === e.id);
       if (d) Object.assign(d.style, { left: e.x + 'px', top: e.y + 'px', width: e.w + 'px', height: e.h + 'px' });
@@ -1074,7 +1083,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     };
     const up = () => {
       window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up);
-      if (moved) { commit(before); renderThumbs(); }
+      if (moved) { commit(before); if(mode!=='move')renderStage(); renderThumbs(); }
       else if (wasSel && !hnd && isPhone() && !editing) startEdit(e.id); // drugie dotknięcie = pisanie
     };
     window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
