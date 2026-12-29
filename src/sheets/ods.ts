@@ -138,7 +138,7 @@ function dataStyleToFmt(el: Element): string {
         const minDec=intAttr(c,'min-decimal-places',A(c,NS.number,'decimal-replacement')===''?0:dec,0,dec);
         const minInt=intAttr(c,'min-integer-digits',1,0,100);
         const grp=['true','1'].includes(A(c,NS.number,'grouping') ?? '');
-        const integer=grp ? (minInt<=3 ? '#,'+'#'.repeat(3-Math.max(1,minInt))+'0'.repeat(Math.max(1,minInt)) : '#,'+'0'.repeat(minInt)) : ('0'.repeat(minInt)||'#');
+        const integer=grp ? (minInt===0 ? '#,###' : minInt<=3 ? '#,'+'#'.repeat(3-minInt)+'0'.repeat(minInt) : '#,'+'0'.repeat(minInt)) : ('0'.repeat(minInt)||'#');
         parts.push(integer+(dec?'.'+'0'.repeat(minDec)+'#'.repeat(dec-minDec):''));
         break;
       }
@@ -651,7 +651,7 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
 
 // ======================= eksport =======================
 function timeOnly(code: string) {
-  const tokens = code.replace(/"[^"]*"/g, '');
+  const tokens = code.replace(/"[^"]*"|\\./g, '');
   return (/[hs]/i.test(tokens) || /\[mm?\]/i.test(tokens)) && !/[dy]/i.test(tokens);
 }
 
@@ -662,10 +662,16 @@ function durationXml(v: number) {
 
 function dateFmtToOdf(code: string): string {
   const out: string[] = [];
-  const re = /"[^"]*"|\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh?|ss?(?:[.,]0{1,3})?|[^aymdhs"\[]+/gi;
-  let prev = '';
-  for (const tok of code.match(re) ?? []) {
+  const re = /"[^"]*"|\\.|\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh?|ss?(?:[.,]0{1,3})?|[\s\S]/gi;
+  const tokens=code.match(re)??[];
+  const significant=tokens.map((tok,index)=>({tok,index})).filter(({tok})=>/^(?:\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|hh?|ss?(?:[.,]0{1,3})?)$/i.test(tok));
+  const minutes=new Set<number>();
+  significant.forEach(({tok,index},i)=>{
+    if(/^mm?$/i.test(tok)&&(/^(?:hh?|\[hh?\])$/i.test(significant[i-1]?.tok??'')||/^(?:ss?|\[ss?\])(?:[.,]0{1,3})?$/i.test(significant[i+1]?.tok??'')))minutes.add(index);
+  });
+  for (const [index,tok] of tokens.entries()) {
     const t = tok.toLowerCase();
+    if(tok.startsWith('\\')){out.push('<number:text>'+esc(tok.slice(1))+'</number:text>');continue;}
     if (t === 'yyyy') out.push('<number:year number:style="long"/>');
     else if (t === 'yy') out.push('<number:year/>');
     else if (t === 'dddd' || t === 'ddd') out.push('<number:day-of-week number:style="' + (t === 'dddd' ? 'long' : 'short') + '"/>');
@@ -680,9 +686,8 @@ function dateFmtToOdf(code: string): string {
       out.push('<number:seconds' + (/^(\[)?ss/.test(t) ? ' number:style="long"' : '') + (digits ? ' number:decimal-places="' + digits + '"' : '') + '/>');
     }
     else if (t === 'mm' || t === 'm') {
-      out.push(timeOnly(code) || prev.includes(':') || out.some((x) => x.startsWith('<number:hours')) && !prev ? (t === 'mm' ? '<number:minutes number:style="long"/>' : '<number:minutes/>') : `<number:month${t === 'mm' ? ' number:style="long"' : ''}/>`);
+      out.push(minutes.has(index) ? (t === 'mm' ? '<number:minutes number:style="long"/>' : '<number:minutes/>') : `<number:month${t === 'mm' ? ' number:style="long"' : ''}/>`);
     } else out.push(`<number:text>${esc(tok.replace(/^"|"$/g, ''))}</number:text>`);
-    prev = tok;
   }
   return out.join('');
 }

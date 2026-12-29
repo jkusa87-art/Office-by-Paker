@@ -52,7 +52,7 @@ it('P07-074: formatting toggle announces mixed runs and follows actual object fo
   root.querySelector<HTMLButtonElement>('#master')!.click();
   root.querySelector<HTMLButtonElement>('#master-close')!.click();
   const shape=Array.from(root.querySelectorAll<HTMLElement>('#stage .sel-el')).find(e=>e.dataset.id===first.id)!;
-  shape.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}));
+  shape.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));
   const bold=root.querySelector<HTMLButtonElement>('#bold')!;
   expect(bold.getAttribute('aria-pressed')).toBe('mixed');
   bold.click();

@@ -12,7 +12,7 @@ export function parseFmt(code: string | undefined): Fmt {
   // wytnij cytowane teksty
   const plain = code.replace(/"([^"]*)"|\\(.)/g, '\u0001').replace(/\[[^\]]*\]/g, token => /^\[(?:hh?|mm?|ss?)\]$/i.test(token) ? token : '');
   if (/\[(?:hh?|mm?|ss?)\]/i.test(plain) || /[dmyhs]/i.test(plain.replace(/\u0001/g, '')) && !/[0#]/.test(plain.replace(/ss?[.,]0{1,3}(?!0)/gi, 'ss'))) {
-    return { ...base, kind: 'date', date: code.replace(/\[[^\]]*\]/g, token => /^\[(?:hh?|mm?|ss?)\]$/i.test(token) ? token : '') };
+    return { ...base, kind: 'date', date: code.replace(/"[^"]*"|\\.|\[[^\]]*\]/g, token => token[0]!=='[' || /^\[(?:hh?|mm?|ss?)\]$/i.test(token) ? token : '') };
   }
   const m = /^([^0#]*)([0#][0#,]*)(?:\.([0#]+))?([^0#]*)$/.exec(plain);
   if (!m) return base;
@@ -135,6 +135,7 @@ export function formatValue(v: Val, code?: string): string {
   let s = x.toFixed(f.dec);
   if (!/[eE]/.test(s)) {
     let [integer, decimal = ''] = s.split('.');
+    if(integer==='0' && f.minInt===0)integer='';
     integer = integer.padStart(f.minInt ?? 0, '0');
     while (decimal.length > (f.minDec ?? f.dec) && decimal.endsWith('0')) decimal = decimal.slice(0, -1);
     if (f.thousands) integer = integer.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
