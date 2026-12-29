@@ -26,7 +26,36 @@ export class Lambda { constructor(public params: string[], public body: Node) {}
 export const isErr = (v: unknown): v is Err => v instanceof Err;
 const finiteResult = (v: number): number | Err => Number.isFinite(v) ? v : new Err('#LICZBA!');
 
+type ComplexValue={re:number;im:number;suffix:'i'|'j'};
+function parseComplex(v:Val):ComplexValue|Err {
+  if(isErr(v))return v;
+  if(v===null)return {re:0,im:0,suffix:'i'};
+  if(typeof v==='number')return Number.isFinite(v)?{re:v,im:0,suffix:'i'}:new Err('#LICZBA!');
+  if(typeof v!=='string')return new Err('#ARG!');
+  const t=v.trim();
+  if(!t||t.length>1024)return new Err('#LICZBA!');
+  const decimal='(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?';
+  const real=new RegExp('^[+-]?'+decimal+'$');
+  const checked=(re:number,im:number,suffix:'i'|'j'):ComplexValue|Err=>
+    Number.isFinite(re)&&Number.isFinite(im)?{re:re||0,im:im||0,suffix}:new Err('#LICZBA!');
+  if(real.test(t))return checked(Number(t),0,'i');
+  const suffix=t.endsWith('j')?'j':t.endsWith('i')?'i':null;
+  if(!suffix)return new Err(/[IJ]$/.test(t)?'#ARG!':'#LICZBA!');
+  const body=t.slice(0,-1);
+  const both=new RegExp('^([+-]?'+decimal+')([+-])('+decimal+')?$').exec(body);
+  if(both)return checked(Number(both[1]),(both[2]==='-'?-1:1)*Number(both[3]??1),suffix);
+  const imag=new RegExp('^([+-]?)('+decimal+')?$').exec(body);
+  if(imag)return checked(0,(imag[1]==='-'?-1:1)*Number(imag[2]??1),suffix);
+  return new Err('#LICZBA!');
+}
+function complexText(re:number,im:number,suffix:'i'|'j'):string|Err {
+  if(!Number.isFinite(re)||!Number.isFinite(im))return new Err('#LICZBA!');
+  if(!im)return String(re||0);
+  return (re?String(re):'')+(im<0?'-':re?'+':'')+(Math.abs(im)===1?'':String(Math.abs(im)))+suffix;
+}
+
 const PL: Record<string, string> = {
+  'TYP': 'TYPE', 'NR.BŁĘDU': 'ERROR.TYPE', 'KOMBINACJE': 'COMBIN', 'SILNIA.DWUKR': 'FACTDOUBLE',
   'SUMA': 'SUM', 'ŚREDNIA': 'AVERAGE', 'ILE.LICZB': 'COUNT', 'ILE.NIEPUSTYCH': 'COUNTA', 'JEŻELI': 'IF',
   'JEŻELI.BŁĄD': 'IFERROR', 'ZAOKR': 'ROUND', 'PIERWIASTEK': 'SQRT', 'DŁ': 'LEN', 'LITERY.WIELKIE': 'UPPER',
   'LITERY.MAŁE': 'LOWER', 'DZIŚ': 'TODAY', 'TERAZ': 'NOW', 'LUB': 'OR', 'ORAZ': 'AND', 'NIE': 'NOT',
@@ -641,9 +670,17 @@ export class Evaluator {
         const x = n(0), y = n(1);
         if (isErr(x)) return x;
         if (isErr(y)) return y;
-        return y === 0 ? new Err('#DZIEL/0!') : Math.trunc(x / y) || 0;
+        return y === 0 ? new Err('#DZIEL/0!') : finiteResult(Math.trunc(x / y) || 0);
       }
-      case 'MOD': { const x = n(0), y = n(1); return isErr(x) ? x : isErr(y) ? y : y === 0 ? new Err('#DZIEL/0!') : x - y * Math.floor(x / y); }
+      case 'MOD': {
+        const x = n(0), y = n(1);
+        if (isErr(x)) return x;
+        if (isErr(y)) return y;
+        if (y === 0) return new Err('#DZIEL/0!');
+        // IEEE remainder avoids overflowing the intermediate quotient or product.
+        const rem = x % y;
+        return finiteResult(rem === 0 ? 0 : (rem < 0) !== (y < 0) ? rem + y : rem);
+      }
       case 'PI': return Math.PI;
       case 'TODAY': { const d = new Date(); return Math.floor((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000) + 25569); }
       case 'NOW': return Date.now() / 86400000 + 25569;
@@ -765,9 +802,42 @@ export class Evaluator {
           SINH: Math.sinh, COSH: Math.cosh, TANH: Math.tanh,
           ASINH: Math.asinh, ACOSH: Math.acosh, ATANH: Math.atanh,
           COT: v => 1 / Math.tan(v), SEC: v => 1 / Math.cos(v), CSC: v => 1 / Math.sin(v),
-          ACOT: v => Math.atan2(1, v), SQRTPI: v => Math.sqrt(Math.PI * v)
+          ACOT: v => Math.atan2(1, v), SQRTPI: v => Math.sqrt(v) * Math.sqrt(Math.PI)
         };
         return NUM(fn[name](x));
+      }
+      case 'BITAND': case 'BITOR': case 'BITXOR': case 'BITLSHIFT': case 'BITRSHIFT': {
+        if (args.length !== 2) return new Err('#ARG!');
+        const a = n(0), b = n(1);
+        if (isErr(a)) return a;
+        if (isErr(b)) return b;
+        const max = 2 ** 48 - 1;
+        if (!Number.isInteger(a) || a < 0 || a > max || !Number.isInteger(b)) return new Err('#LICZBA!');
+        const lhs = BigInt(a);
+        if (name === 'BITLSHIFT' || name === 'BITRSHIFT') {
+          if (Math.abs(b) > 53) return new Err('#LICZBA!');
+          const shift = BigInt(name === 'BITLSHIFT' ? b : -b);
+          const result = shift >= 0n ? lhs << shift : lhs >> -shift;
+          return result > BigInt(max) ? new Err('#LICZBA!') : Number(result);
+        }
+        if (b < 0 || b > max) return new Err('#LICZBA!');
+        const rhs = BigInt(b);
+        return Number(name === 'BITAND' ? lhs & rhs : name === 'BITOR' ? lhs | rhs : lhs ^ rhs);
+      }
+      case 'ACOTH': case 'COTH': case 'CSCH': case 'SECH': {
+        if (args.length !== 1) return new Err('#ARG!');
+        const x = n(0); if (isErr(x)) return x;
+        if (name === 'ACOTH') return Math.abs(x) <= 1 ? new Err('#LICZBA!') : NUM(Math.atanh(1/x));
+        const a = Math.abs(x);
+        if (a >= 2**27) return new Err('#LICZBA!');
+        if (name === 'COTH' || name === 'CSCH') {
+          if (x === 0) return new Err('#DZIEL/0!');
+          if (name === 'COTH') return NUM(1/Math.tanh(x));
+          // expm1 avoids cancellation near zero; negative exponent avoids overflow.
+          return NUM(Math.sign(x)*2*Math.exp(-a)/(-Math.expm1(-2*a)));
+        }
+        const t = Math.exp(-a);
+        return NUM(2*t/(1+t*t));
       }
       case 'DELTA': case 'GESTEP': {
         const x = n(0), y = n(1);
@@ -798,12 +868,32 @@ export class Evaluator {
       case 'ISNONTEXT': return typeof arg(0) !== 'string';
       case 'SIN': case 'COS': case 'TAN': case 'ASIN': case 'ACOS': case 'ATAN': case 'DEGREES': case 'RADIANS': {
         const x = n(0); if (isErr(x)) return x;
-        const f: Record<string, (v: number) => number> = { SIN: Math.sin, COS: Math.cos, TAN: Math.tan, ASIN: Math.asin, ACOS: Math.acos, ATAN: Math.atan, DEGREES: (v) => v * 180 / Math.PI, RADIANS: (v) => v * Math.PI / 180 };
+        const f: Record<string, (v: number) => number> = { SIN: Math.sin, COS: Math.cos, TAN: Math.tan, ASIN: Math.asin, ACOS: Math.acos, ATAN: Math.atan, DEGREES: (v) => v * (180 / Math.PI), RADIANS: (v) => v * (Math.PI / 180) };
         return NUM(f[name](x));
       }
       case 'ATAN2': { const x = n(0), y = n(1); if (isErr(x)) return x; if (isErr(y)) return y; return x === 0 && y === 0 ? new Err('#DZIEL/0!') : Math.atan2(y, x); }
       case 'SIGN': { const x = n(0); return isErr(x) ? x : Math.sign(x); }
       case 'TRUNC': { const x = n(0), d = n(1, 0); if (bad(x, d)) return bad(x, d)!; return roundDecimal(x as number, d as number, name); }
+      case 'CEILING.MATH': case 'FLOOR.MATH': case 'CEILING.PRECISE': case 'ISO.CEILING': case 'FLOOR.PRECISE': {
+        const mathVariant = name.endsWith('.MATH');
+        if (args.length < 1 || args.length > (mathVariant ? 3 : 2)) return new Err('#ARG!');
+        const x = n(0), significance = n(1,1), mode = n(2,0);
+        if (isErr(x)) return x;
+        if (isErr(significance)) return significance;
+        if (isErr(mode)) return mode;
+        const step = Math.abs(significance);
+        if (!x || !step) return 0;
+        const up = (!name.startsWith('FLOOR')) !== (mathVariant && x < 0 && mode !== 0);
+        const ratio = x / step;
+        // A step too small to represent at this magnitude cannot change x.
+        if (!Number.isFinite(ratio) || Math.abs(ratio) >= 2**53) return x;
+        if (ratio === 0) return up ? (x > 0 ? step : 0) : (x < 0 ? -step : 0);
+        // Correct a near-integer binary division without swallowing tiny nonzero ratios.
+        const nearest = Math.round(ratio);
+        const q = nearest !== 0 && Math.abs(ratio-nearest) <= Math.min(0.125,2*Number.EPSILON*Math.abs(ratio)) ? nearest : ratio;
+        const result = (up ? Math.ceil(q) : Math.floor(q))*step;
+        return NUM(result || 0);
+      }
       case 'CEILING': case 'FLOOR': case 'MROUND': {
         const x = n(0), sg = n(1, 1); if (bad(x, sg)) return bad(x, sg)!; if (sg === 0) return 0;
         const q = (x as number) / (sg as number);
@@ -811,6 +901,94 @@ export class Evaluator {
       }
       case 'EVEN': case 'ODD': { const x = n(0); if (isErr(x)) return x; const a = Math.ceil(Math.abs(x)); const r = name === 'EVEN' ? (a % 2 ? a + 1 : a) : (a % 2 ? a : a + 1); return Math.sign(x) * r || (name === 'EVEN' ? 0 : 1); }
       case 'FACT': { const x = n(0); if (isErr(x)) return x; if (x < 0 || x > 170) return new Err('#LICZBA!'); let r = 1; for (let i = 2; i <= Math.floor(x); i++) r *= i; return r; }
+      case 'PERMUT': case 'PERMUTATIONA': {
+        if (args.length !== 2) return new Err('#ARG!');
+        const a = n(0), b = n(1);
+        if (isErr(a)) return a;
+        if (isErr(b)) return b;
+        const total = Math.trunc(a), chosen = Math.trunc(b);
+        if (a < 0 || b < 0 || !Number.isSafeInteger(total) || !Number.isSafeInteger(chosen)) return new Err('#LICZBA!');
+        if (name === 'PERMUTATIONA') {
+          if (total === 0 && chosen > 0) return new Err('#LICZBA!');
+          return NUM(total ** chosen);
+        }
+        if (total <= 0 || chosen > total) return new Err('#LICZBA!');
+        let result = 1;
+        for (let i=0;i<chosen;i++) {
+          result *= total-i;
+          if (!Number.isFinite(result)) return new Err('#LICZBA!');
+        }
+        return result;
+      }
+      case 'MULTINOMIAL': {
+        if (!args.length) return new Err('#ARG!');
+        const values: (number|Err)[] = [];
+        for (const a of args) {
+          const v=this.ev(a,si);
+          if(Array.isArray(v)){
+            for(const cell of v.flat())if(typeof cell==='number'||isErr(cell))values.push(cell);
+          }else values.push(this.num(v));
+        }
+        const error = values.find(isErr); if (error) return error;
+        if (!values.length) return new Err('#ARG!');
+        let sum = 0, result = 1;
+        for (const raw of values as number[]) {
+          const value = Math.trunc(raw);
+          if (raw < 0 || !Number.isSafeInteger(value) || !Number.isSafeInteger(sum+value)) return new Err('#LICZBA!');
+          const k=Math.min(sum,value), total=sum+value;
+          for(let i=1;i<=k;i++){
+            result *= (total-k+i)/i;
+            if(!Number.isFinite(result))return new Err('#LICZBA!');
+          }
+          sum=total;
+        }
+        return Math.round(result);
+      }
+      case 'COMBINA': {
+        if (args.length !== 2) return new Err('#ARG!');
+        const a = n(0), b = n(1);
+        if (isErr(a)) return a;
+        if (isErr(b)) return b;
+        const total = Math.trunc(a), chosen = Math.trunc(b);
+        if (a < 0 || b < 0 || !Number.isSafeInteger(total) || !Number.isSafeInteger(chosen) || chosen > total) return new Err('#LICZBA!');
+        if (!chosen) return 1;
+        const top = total + chosen - 1;
+        if (!Number.isSafeInteger(top)) return new Err('#LICZBA!');
+        const k = Math.min(chosen,total-1);
+        let result=1;
+        for (let i=1;i<=k;i++) {
+          result *= (top-k+i)/i;
+          if (!Number.isFinite(result)) return new Err('#LICZBA!');
+        }
+        return Math.round(result);
+      }
+      case 'COMBIN': {
+        if (args.length !== 2) return new Err('#ARG!');
+        const a = n(0), b = n(1);
+        if (isErr(a)) return a;
+        if (isErr(b)) return b;
+        const total = Math.trunc(a), chosen = Math.trunc(b);
+        if (a < 0 || b < 0 || !Number.isSafeInteger(total) || !Number.isSafeInteger(chosen) || chosen > total) return new Err('#LICZBA!');
+        const k = Math.min(chosen,total-chosen);
+        let result = 1;
+        for (let i=1;i<=k;i++) {
+          result *= (total-k+i)/i;
+          if (!Number.isFinite(result)) return new Err('#LICZBA!');
+        }
+        return Math.round(result);
+      }
+      case 'FACTDOUBLE': {
+        if (args.length !== 1) return new Err('#ARG!');
+        const x = n(0);
+        if (isErr(x)) return x;
+        if (x < 0 || x > 400) return new Err('#LICZBA!');
+        let result = 1;
+        for (let i=Math.trunc(x);i>1;i-=2) {
+          result *= i;
+          if (!Number.isFinite(result)) return new Err('#LICZBA!');
+        }
+        return result;
+      }
       case 'GCD': case 'LCM': {
         const values = args.flatMap((_, i) => rng(i).flat()); const error = values.find(isErr); if (error) return error;
         const xs = values.filter((v): v is number => typeof v === 'number').map(Math.floor);
@@ -836,6 +1014,25 @@ export class Evaluator {
         return NUM(name === 'GEOMEAN' ? Math.exp(mean(values.map(Math.log))) : 1/mean(values.map(v => 1/v)));
       }
       case 'SUMSQ': { const x = this.flat(args, si, true); return x.find(isErr) ?? (x as number[]).reduce((a, b) => a + b * b, 0); }
+      case 'SERIESSUM': {
+        if (args.length !== 4) return new Err('#ARG!');
+        const x = arg(0), initial = arg(1), step = arg(2);
+        if (isErr(x)) return x;
+        if (isErr(initial)) return initial;
+        if (isErr(step)) return step;
+        if (typeof x !== 'number' || typeof initial !== 'number' || typeof step !== 'number') return new Err('#ARG!');
+        const coefficients = rng(3).flat();
+        const error = coefficients.find(isErr); if (error) return error;
+        if (!coefficients.length || coefficients.some(c => typeof c !== 'number')) return new Err('#ARG!');
+        let sum = 0;
+        for (let i=0;i<coefficients.length;i++) {
+          const term = (coefficients[i] as number)*Math.pow(x,initial+i*step);
+          if (!Number.isFinite(term)) return new Err('#LICZBA!');
+          sum += term;
+          if (!Number.isFinite(sum)) return new Err('#LICZBA!');
+        }
+        return sum;
+      }
       case 'SUMPRODUCT': {
         const grids = args.map((_, i) => rng(i));
         if (!grids.length || grids.some(g => g.length !== grids[0].length || g[0]?.length !== grids[0][0]?.length)) return new Err('#ARG!');
@@ -846,6 +1043,15 @@ export class Evaluator {
       case 'RANDBETWEEN': { const a = n(0), b = n(1); if (isErr(a)) return a; if (isErr(b)) return b; const lo = Math.ceil(a), hi = Math.floor(b); if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || lo > hi || !Number.isSafeInteger(hi - lo + 1)) return new Err('#LICZBA!'); return lo + Math.floor(Math.random() * (hi - lo + 1)); }
       // ---- statystyka
       case 'LARGE': case 'SMALL': { const rank = n(1); if (isErr(rank)) return rank; const x = sorted(0); if (isErr(x)) return x; const k = Math.trunc(rank); if (k < 1 || k > x.length) return new Err('#LICZBA!'); return name === 'LARGE' ? x[x.length - k] : x[k - 1]; }
+      case 'RANK.AVG': {
+        if(args.length<2||args.length>3)return new Err('#ARG!');
+        const v=n(0);if(isErr(v))return v;
+        const x=sorted(1);if(isErr(x))return x;
+        const order=n(2,0);if(isErr(order))return order;
+        const ties=x.filter(y=>y===v).length;if(!ties)return new Err('#N/D!');
+        const ahead=x.filter(y=>order!==0?y<v:y>v).length;
+        return ahead+(ties+1)/2;
+      }
       case 'RANK': { const v = n(0); if (isErr(v)) return v; const x = sorted(1); if (isErr(x)) return x; const order = args[2] ? arg(2) : false; if (isErr(order)) return order; const asc = this.truthy(order); if (!x.includes(v)) return new Err('#N/D!'); return (asc ? x.filter((y) => y < v) : x.filter((y) => y > v)).length + 1; }
       case 'STDEV': case 'STDEVP': case 'VAR': case 'VARP': {
         const x = this.flat(args, si, true); const error = x.find(isErr); if (error) return error; const xs = x as number[];
@@ -854,6 +1060,19 @@ export class Evaluator {
         return name.startsWith('STDEV') ? Math.sqrt(v) : v;
       }
       case 'MODE': { const values = args.flatMap((_, i) => rng(i).flat()); const error = values.find(isErr); if (error) return error; const x = values.filter((v): v is number => typeof v === 'number'); const c = new Map<number, number>(); for (const v of x) c.set(v, (c.get(v) ?? 0) + 1); let best: number | null = null, bc = 1; for (const [v, k] of c) if (k > bc) { best = v; bc = k; } return best ?? new Err('#N/D!'); }
+      case 'PERCENTILE.EXC': case 'QUARTILE.EXC': {
+        if(args.length!==2)return new Err('#ARG!');
+        const raw=n(1);if(isErr(raw))return raw;
+        const p=name==='QUARTILE.EXC'?Math.trunc(raw)/4:raw;
+        const x=sorted(0);if(isErr(x))return x;
+        if(!x.length||p<=0||p>=1)return new Err('#LICZBA!');
+        const rank=(x.length+1)*p;
+        if(rank<1||rank>x.length)return new Err('#LICZBA!');
+        const index=rank-1,lo=Math.floor(index),hi=Math.ceil(index);
+        if(lo===hi)return x[lo];
+        const fraction=index-lo;
+        return NUM(x[lo]*(1-fraction)+x[hi]*fraction);
+      }
       case 'PERCENTILE': { const p = n(1); if (isErr(p)) return p; const x = sorted(0); return isErr(x) ? x : percentile(x, p); }
       case 'QUARTILE': { const q = n(1); if (isErr(q)) return q; const x = sorted(0); return isErr(x) ? x : q < 0 || q > 4 ? new Err('#LICZBA!') : percentile(x, Math.floor(q) / 4); }
       case 'DEVSQ': case 'SKEW': case 'KURT': case 'TRIMMEAN': {
@@ -883,6 +1102,15 @@ export class Evaluator {
         if (isErr(sd)) return sd;
         return sd <= 0 ? new Err('#LICZBA!') : NUM((value-average)/sd);
       }
+      case 'EXPON.DIST': case 'EXPONDIST': {
+        if (args.length !== 3) return new Err('#ARG!');
+        const x = n(0), rate = n(1), cumulative = arg(2);
+        if (isErr(x)) return x;
+        if (isErr(rate)) return rate;
+        if (isErr(cumulative)) return cumulative;
+        if (x < 0 || rate <= 0) return new Err('#LICZBA!');
+        return this.truthy(cumulative) ? -Math.expm1(-rate*x) || 0 : rate*Math.exp(-rate*x);
+      }
       case 'FISHER': case 'FISHERINV': case 'PHI': case 'GAUSS': {
         const x=n(0); if (isErr(x)) return x;
         if (name==='FISHER') return NUM(Math.atanh(x));
@@ -899,7 +1127,7 @@ export class Evaluator {
         return sum*density;
       }
       case 'CORREL': case 'PEARSON': case 'SLOPE': case 'INTERCEPT': case 'RSQ':
-      case 'COVAR': case 'STEYX': case 'FORECAST': case 'SUMX2MY2': case 'SUMX2PY2': case 'SUMXMY2': {
+      case 'COVAR': case 'COVARIANCE.S': case 'STEYX': case 'FORECAST': case 'SUMX2MY2': case 'SUMX2PY2': case 'SUMXMY2': {
         const offset = name === 'FORECAST' ? 1 : 0;
         if (args.length !== offset+2) return new Err('#ARG!');
         const a = rng(offset).flat(), b = rng(offset+1).flat();
@@ -918,6 +1146,7 @@ export class Evaluator {
         const mx = mean(xs), my = mean(ys); let sxy = 0, sxx = 0, syy = 0;
         xs.forEach((x,i)=>{ sxy+=(x-mx)*(ys[i]-my);sxx+=(x-mx)**2;syy+=(ys[i]-my)**2; });
         if (name==='COVAR') return NUM(sxy/xs.length);
+        if (name==='COVARIANCE.S') return xs.length<2 ? new Err('#DZIEL/0!') : NUM(sxy/(xs.length-1));
         if (!sxx) return new Err('#DZIEL/0!');
         if (name==='CORREL'||name==='PEARSON'||name==='RSQ') {
           if (!syy) return new Err('#DZIEL/0!');
@@ -973,6 +1202,48 @@ export class Evaluator {
         const a = args[0];
         if (a.t === 'ref') { const index = this.sheetIdx(a.sheet,si); if (index < 0) return false; const cell = getCell(this.wb.sheets[index],a.r,a.c); if (cell?.f !== undefined || cell?.v !== undefined) return false; if (this.spillOf(index).has(`${a.r},${a.c}`)) return false; }
         return arg(0) === null;
+      }
+      case 'ISREF': {
+        if (args.length !== 1) return new Err('#ARG!');
+        const a = this.conditionalRef(args[0]);
+        return (a.t === 'ref' || a.t === 'range') && this.sheetIdx(a.sheet,si) >= 0;
+      }
+      case 'ISFORMULA': {
+        if (args.length !== 1) return new Err('#ARG!');
+        const a = this.conditionalRef(args[0]);
+        if (a.t === 'badref') return new Err('#ADR!');
+        if (a.t !== 'ref' && a.t !== 'range') return new Err('#ARG!');
+        const index = this.sheetIdx(a.sheet,si);
+        if (index < 0) return new Err('#ADR!');
+        return getCell(this.wb.sheets[index],a.t === 'ref' ? a.r : a.r1,a.t === 'ref' ? a.c : a.c1)?.f !== undefined;
+      }
+      case 'TYPE': {
+        if (args.length !== 1) return new Err('#ARG!');
+        const value = this.ev(args[0], si);
+        if (Array.isArray(value)) return 64;
+        if (isErr(value) || (value as unknown) instanceof Lambda) return 16;
+        return typeof value === 'string' ? 2 : typeof value === 'boolean' ? 4 : 1;
+      }
+      case 'ERROR.TYPE': {
+        if (args.length !== 1) return new Err('#ARG!');
+        const value = arg(0);
+        if (!isErr(value)) return new Err('#N/D!');
+        switch (value.code) {
+          case '#DZIEL/0!': return 2;
+          case '#ARG!': case '#WARTOŚĆ!': return 3;
+          case '#ADR!': case '#REF!': return 4;
+          case '#NAZWA?': return 5;
+          case '#LICZBA!': return 6;
+          case '#N/D!': return 7;
+          default: return new Err('#N/D!');
+        }
+      }
+      case 'N': case 'T': {
+        if (args.length !== 1) return new Err('#ARG!');
+        const v = arg(0);
+        if (isErr(v)) return v;
+        if (name === 'T') return typeof v === 'string' ? v : '';
+        return typeof v === 'number' ? v : typeof v === 'boolean' ? Number(v) : 0;
       }
       case 'ISERROR': return isErr(arg(0));
       case 'ISNA': return isNa(arg(0));
@@ -1052,6 +1323,155 @@ export class Evaluator {
         if (isErr(separator)) return separator;
         if (isErr(skip)) return skip;
         return this.joinText(args.slice(2),si,this.str(separator),this.truthy(skip));
+      }
+      case 'COMPLEX': {
+        if(args.length<2||args.length>3)return new Err('#ARG!');
+        const re=n(0),im=n(1);if(isErr(re))return re;if(isErr(im))return im;
+        const suffix=args[2]?arg(2):'i';
+        if(isErr(suffix))return suffix;
+        if(suffix!=='i'&&suffix!=='j')return new Err('#ARG!');
+        return complexText(re,im,suffix);
+      }
+      case 'IMREAL': case 'IMAGINARY': case 'IMABS': case 'IMARGUMENT': case 'IMCONJUGATE': {
+        if(args.length!==1)return new Err('#ARG!');
+        const z=parseComplex(arg(0));if(isErr(z))return z;
+        if(name==='IMREAL')return z.re;
+        if(name==='IMAGINARY')return z.im;
+        if(name==='IMABS')return NUM(Math.hypot(z.re,z.im));
+        if(name==='IMARGUMENT')return !z.re&&!z.im?new Err('#DZIEL/0!'):Math.atan2(z.im,z.re);
+        return complexText(z.re,-z.im,z.suffix);
+      }
+      case 'IMSUM': case 'IMPRODUCT': case 'IMSUB': case 'IMDIV': {
+        const variadic=name==='IMSUM'||name==='IMPRODUCT';
+        if(variadic?(args.length<1||args.length>255):args.length!==2)return new Err('#ARG!');
+        let suffix:'i'|'j'|undefined;
+        let re=name==='IMPRODUCT'?1:0, im=0, first=true;
+        for(let i=0;i<args.length;i++) for(const raw of variadic?this.cells(args[i],si):[arg(i)]){
+          const z=parseComplex(raw);if(isErr(z))return z;
+          if(typeof raw==='string'&&/[ij]$/.test(raw.trim())){
+            if(suffix&&suffix!==z.suffix)return new Err('#ARG!');
+            suffix=z.suffix;
+          }
+          if(name==='IMSUM'){re+=z.re;im+=z.im;}
+          else if(name==='IMPRODUCT'){const r=re*z.re-im*z.im;im=re*z.im+im*z.re;re=r;}
+          else if(first){re=z.re;im=z.im;}
+          else if(name==='IMSUB'){re-=z.re;im-=z.im;}
+          else {
+            const scale=Math.max(Math.abs(z.re),Math.abs(z.im));
+            if(!scale)return new Err('#LICZBA!');
+            const a=z.re/scale,b=z.im/scale,d=a*a+b*b,x=re/scale,y=im/scale;
+            re=(x*a+y*b)/d;im=(y*a-x*b)/d;
+          }
+          first=false;
+          if(!Number.isFinite(re)||!Number.isFinite(im))return new Err('#LICZBA!');
+        }
+        return complexText(re,im,suffix??'i');
+      }
+      case 'IMLN': case 'IMLOG10': case 'IMLOG2': case 'IMEXP': {
+        if(args.length!==1)return new Err('#ARG!');
+        const z=parseComplex(arg(0));if(isErr(z))return z;
+        if(name==='IMEXP'){const m=Math.exp(z.re);return complexText(m*Math.cos(z.im),m*Math.sin(z.im),z.suffix);}
+        const m=Math.max(Math.abs(z.re),Math.abs(z.im));
+        if(!m)return new Err('#LICZBA!');
+        const divisor=name==='IMLOG10'?Math.LN10:name==='IMLOG2'?Math.LN2:1;
+        return complexText((Math.log(m)+Math.log(Math.hypot(z.re/m,z.im/m)))/divisor,Math.atan2(z.im,z.re)/divisor,z.suffix);
+      }
+      case 'IMSQRT': case 'IMPOWER': case 'IMSIN': case 'IMCOS': case 'IMSINH': case 'IMCOSH': case 'IMTAN': {
+        if(args.length!==(name==='IMPOWER'?2:1))return new Err('#ARG!');
+        const z=parseComplex(arg(0));if(isErr(z))return z;
+        const {re:a,im:b,suffix}=z;
+        if(name==='IMSQRT'){
+          if(!b)return a<0?complexText(0,Math.sqrt(-a),suffix):complexText(Math.sqrt(a),0,suffix);
+          const m=Math.max(Math.abs(a),Math.abs(b)), h=Math.hypot(a/m,b/m);
+          const t=Math.sqrt(m)*Math.sqrt((h+Math.abs(a)/m)/2);
+          return a>=0?complexText(t,b/(2*t),suffix):complexText(Math.abs(b)/(2*t),Math.sign(b)*t,suffix);
+        }
+        if(name==='IMPOWER'){
+          const p=n(1);if(isErr(p))return p;
+          if(!a&&!b)return p>0?'0':new Err('#LICZBA!');
+          if(p===0)return '1';if(p===1)return complexText(a,b,suffix);
+          if(!b&&a>0)return complexText(Math.pow(a,p),0,suffix);
+          const m=Math.max(Math.abs(a),Math.abs(b));
+          const radius=Math.exp(p*(Math.log(m)+Math.log(Math.hypot(a/m,b/m)))), angle=p*Math.atan2(b,a);
+          return complexText(radius*Math.cos(angle),radius*Math.sin(angle),suffix);
+        }
+        if(name==='IMSIN')return complexText(Math.sin(a)*Math.cosh(b),Math.cos(a)*Math.sinh(b),suffix);
+        if(name==='IMCOS')return complexText(Math.cos(a)*Math.cosh(b),-Math.sin(a)*Math.sinh(b),suffix);
+        if(name==='IMSINH')return complexText(Math.sinh(a)*Math.cos(b),Math.cosh(a)*Math.sin(b),suffix);
+        if(name==='IMCOSH')return complexText(Math.cosh(a)*Math.cos(b),Math.sinh(a)*Math.sin(b),suffix);
+        if(!b)return complexText(Math.tan(a),0,suffix);
+        // Divide numerator and denominator by exp(2|b|) to avoid cosh overflow.
+        const t=Math.exp(-2*Math.abs(b)),den=1+t*t+2*t*Math.cos(2*a);
+        if(!den)return new Err('#LICZBA!');
+        return complexText(2*t*Math.sin(2*a)/den,Math.sign(b)*(-Math.expm1(-4*Math.abs(b)))/den,suffix);
+      }
+      case 'IMCOT': case 'IMSEC': case 'IMCSC': case 'IMSECH': case 'IMCSCH': {
+        if(args.length!==1)return new Err('#ARG!');
+        const z=parseComplex(arg(0));if(isErr(z))return z;
+        const {re:a,im:b,suffix}=z;
+        if(name==='IMCOT'){
+          if(!b){const t=Math.tan(a);return t?complexText(1/t,0,suffix):new Err('#LICZBA!');}
+          const t=Math.exp(-2*Math.abs(b)),s=-Math.expm1(-2*Math.abs(b));
+          const den=s*s+4*t*Math.sin(a)**2;
+          if(!den)return new Err('#LICZBA!');
+          return complexText(2*t*Math.sin(2*a)/den,-Math.sign(b)*(-Math.expm1(-4*Math.abs(b)))/den,suffix);
+        }
+        const hyp=name==='IMSECH'||name==='IMCSCH',sine=name==='IMCSC'||name==='IMCSCH';
+        const x=hyp?b:a,y=hyp?a:b,t=Math.exp(-Math.abs(y));
+        const sum=1+t*t,diff=-Math.sign(y)*Math.expm1(-2*Math.abs(y));
+        const re=sine?(hyp?Math.cos(x)*diff:Math.sin(x)*sum):Math.cos(x)*sum;
+        const im=sine?(hyp?Math.sin(x)*sum:Math.cos(x)*diff):(hyp?1:-1)*Math.sin(x)*diff;
+        const m=Math.max(Math.abs(re),Math.abs(im));
+        if(!m)return new Err('#LICZBA!');
+        const r=re/m,i=im/m,k=(2*t/m)/(r*r+i*i);
+        return complexText(k*r,-k*i,suffix);
+      }
+      case 'DEC2BIN': case 'DEC2OCT': case 'DEC2HEX': {
+        if(args.length<1||args.length>2)return new Err('#ARG!');
+        const raw=n(0);if(isErr(raw))return raw;
+        const radix=name==='DEC2BIN'?2:name==='DEC2OCT'?8:16;
+        const modulus=radix**10, limit=modulus/2;
+        if(raw < -limit || raw >= limit)return new Err('#LICZBA!');
+        const value=Math.trunc(raw);
+        const places=args[1]?n(1):undefined;
+        if(isErr(places))return places;
+        const width=places===undefined?undefined:Math.trunc(places);
+        if(width!==undefined&&(width<1||width>10))return new Err('#LICZBA!');
+        if(value<0)return (modulus+value).toString(radix).toUpperCase().padStart(10,'0');
+        const text=value.toString(radix).toUpperCase();
+        if(width!==undefined&&width<text.length)return new Err('#LICZBA!');
+        return text.padStart(width??text.length,'0');
+      }
+      case 'BIN2DEC': case 'OCT2DEC': case 'HEX2DEC': {
+        if(args.length!==1)return new Err('#ARG!');
+        const value=arg(0);if(isErr(value))return value;
+        const radix=name==='BIN2DEC'?2:name==='OCT2DEC'?8:16;
+        const text=this.str(value);
+        const pattern=radix===2?/^[01]{1,10}$/:radix===8?/^[0-7]{1,10}$/:/^[0-9a-f]{1,10}$/i;
+        if(!pattern.test(text))return new Err('#LICZBA!');
+        const unsigned=parseInt(text,radix), modulus=radix**10;
+        return text.length===10&&unsigned>=modulus/2?unsigned-modulus:unsigned;
+      }
+      case 'BIN2HEX': case 'BIN2OCT': case 'HEX2BIN': case 'HEX2OCT': case 'OCT2BIN': case 'OCT2HEX': {
+        if(args.length<1||args.length>2)return new Err('#ARG!');
+        const raw=arg(0);if(isErr(raw))return raw;
+        const radix=(s:string)=>s==='BIN'?2:s==='OCT'?8:16;
+        const from=radix(name.slice(0,3)), to=radix(name.slice(4));
+        const text=this.str(raw);
+        const pattern=from===2?/^[01]{1,10}$/:from===8?/^[0-7]{1,10}$/:/^[0-9a-f]{1,10}$/i;
+        if(!pattern.test(text))return new Err('#LICZBA!');
+        const unsigned=parseInt(text,from), sourceModulus=from**10;
+        const value=text.length===10&&unsigned>=sourceModulus/2?unsigned-sourceModulus:unsigned;
+        const modulus=to**10, limit=modulus/2;
+        if(value < -limit || value >= limit)return new Err('#LICZBA!');
+        // A negative input is represented at full target width, irrespective of places.
+        if(value<0)return (modulus+value).toString(to).toUpperCase().padStart(10,'0');
+        const result=value.toString(to).toUpperCase();
+        if(!args[1])return result;
+        const places=n(1);if(isErr(places))return places;
+        const width=Math.trunc(places);
+        if(width<result.length||width>10)return new Err('#LICZBA!');
+        return result.padStart(width,'0');
       }
       case 'BASE': case 'DECIMAL': {
         if (args.length < 2) return new Err('#ARG!');
@@ -1254,6 +1674,60 @@ export class Evaluator {
         return name === 'ROWS' ? v.length : v[0]?.length ?? 0;
       }
       // ---- daty
+      case 'WORKDAY.INTL': case 'NETWORKDAYS.INTL': {
+        if(args.length<2||args.length>4)return new Err('#ARG!');
+        const av=n(0),bv=n(1);if(isErr(av))return av;if(isErr(bv))return bv;
+        const a=Math.trunc(av),b=Math.trunc(bv),max=2958465;
+        if(a<0||a>max||(name==='NETWORKDAYS.INTL'&&(b<0||b>max)))return new Err('#LICZBA!');
+        const weekend=args[2]?arg(2):1;if(isErr(weekend))return weekend;
+        let mask:string;
+        if(typeof weekend==='string'){
+          if(!/^[01]{7}$/.test(weekend))return new Err('#ARG!');
+          mask=weekend;
+        }else if(typeof weekend==='number'&&Number.isInteger(weekend)){
+          const starts:Record<number,number>={1:5,2:6,3:0,4:1,5:2,6:3,7:4,11:6,12:0,13:1,14:2,15:3,16:4,17:5};
+          const start=starts[weekend];if(start===undefined)return new Err('#LICZBA!');
+          mask=Array.from({length:7},(_,i)=>i===start||(weekend<8&&i===(start+1)%7)?'1':'0').join('');
+        }else return new Err('#ARG!');
+        const perWeek=mask.split('0').length-1;
+        const work=(day:number)=>mask[((day+5)%7+7)%7]==='0';
+        const holidays=new Set<number>();
+        if(args[3])for(const v of this.cells(args[3],si)){
+          if(isErr(v))return v;
+          if(v===null||v==='')continue;
+          if(typeof v!=='number'||v<0||v>max)return new Err('#ARG!');
+          const d=Math.floor(v);if(work(d))holidays.add(d);
+        }
+        const count=(lo:number,hi:number)=>{
+          if(hi<lo)return 0;
+          const weeks=Math.floor((hi-lo+1)/7);
+          let total=weeks*perWeek;
+          for(let d=lo+weeks*7;d<=hi;d++)if(work(d))total++;
+          for(const d of holidays)if(d>=lo&&d<=hi)total--;
+          return total;
+        };
+        if(name==='NETWORKDAYS.INTL')return a<=b?count(a,b):-count(b,a)||0;
+        if(!perWeek)return new Err('#ARG!');
+        if(!b)return a;
+        const dir=Math.sign(b),need=Math.abs(b),limit=dir>0?max-a:a;
+        const reached=(distance:number)=>dir>0?count(a+1,a+distance):count(a-distance,a-1);
+        if(need>reached(limit))return new Err('#LICZBA!');
+        let lo=1,hi=limit;
+        while(lo<hi){const mid=Math.floor((lo+hi)/2);if(reached(mid)>=need)hi=mid;else lo=mid+1;}
+        return a+dir*lo;
+      }
+      case 'DAYS360': {
+        if(args.length<2||args.length>3)return new Err('#ARG!');
+        const a=n(0),b=n(1),method=args[2]?arg(2):false;
+        if(isErr(a))return a;if(isErr(b))return b;if(isErr(method))return method;
+        if(a<0||b<0||a>=2958466||b>=2958466)return new Err('#LICZBA!');
+        const d1=serialDate(Math.floor(a)),d2=serialDate(Math.floor(b));
+        const last=(d:Date)=>d.getUTCDate()===new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,0)).getUTCDate();
+        let x=d1.getUTCDate(),y=d2.getUTCDate(),months=(d2.getUTCFullYear()-d1.getUTCFullYear())*12+d2.getUTCMonth()-d1.getUTCMonth();
+        if(this.truthy(method)){x=Math.min(x,30);y=Math.min(y,30);}
+        else {if(last(d1))x=30;if(last(d2)){if(x<30){months++;y=1;}else y=30;}}
+        return 30*months+y-x;
+      }
       case 'WORKDAY': case 'NETWORKDAYS': {
         if (args.length < 2) return new Err('#ARG!');
         const a = n(0), b = n(1);
@@ -1285,6 +1759,23 @@ export class Evaluator {
           if (weekday(day) && !holidays.has(day)) left--;
         }
         return day;
+      }
+      case 'WEEKNUM': {
+        if(args.length<1||args.length>2)return new Err('#ARG!');
+        const value=n(0),mode=n(1,1);
+        if(isErr(value))return value;if(isErr(mode))return mode;
+        if(value<1||value>=2958466)return new Err('#LICZBA!');
+        const d=serialDate(Math.floor(value));
+        if(!Number.isFinite(d.getTime()))return new Err('#LICZBA!');
+        if(mode===21){
+          d.setUTCDate(d.getUTCDate()+4-(d.getUTCDay()||7));
+          return NUM(Math.floor((d.getTime()-Date.UTC(d.getUTCFullYear(),0,1))/604800000)+1);
+        }
+        const start=mode===1?0:mode===2?1:Number.isInteger(mode)&&mode>=11&&mode<=17?(mode-10)%7:-1;
+        if(start<0)return new Err('#LICZBA!');
+        const jan=new Date(Date.UTC(d.getUTCFullYear(),0,1));
+        const offset=(jan.getUTCDay()-start+7)%7;
+        return Math.floor(((d.getTime()-jan.getTime())/86400000+offset)/7)+1;
       }
       case 'ISOWEEKNUM': {
         const value = n(0); if (isErr(value)) return value;

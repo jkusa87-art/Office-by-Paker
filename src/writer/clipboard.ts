@@ -67,23 +67,43 @@ export function calcHtml(html: string): string {
   if (!/<table\b/i.test(html) || /data-pm-slice=/.test(html)) return html;
   const template = document.createElement('template');
   template.innerHTML = html;
-  for (const font of template.content.querySelectorAll<HTMLElement>('td font[color],th font[color]')) {
+  const legacySizes = [0,10,13,16,18,24,32,48];
+  for (const font of template.content.querySelectorAll<HTMLElement>('td font,th font')) {
     const span = document.createElement('span');
     span.style.color = font.getAttribute('color') ?? '';
-    if (!span.style.color) continue;
+    // Assign through CSSOM rather than concatenate untrusted clipboard CSS.
+    span.style.fontFamily = font.getAttribute('face') ?? '';
+    const size = font.getAttribute('size')?.trim() ?? '';
+    if (/^[1-7]$/.test(size)) span.style.fontSize = legacySizes[Number(size)] + 'px';
+    if (!span.style.color && !span.style.fontFamily && !span.style.fontSize) continue;
     while (font.firstChild) span.appendChild(font.firstChild);
     font.appendChild(span);
   }
   for (const cell of template.content.querySelectorAll<HTMLElement>('td,th')) {
     const align = cell.style.textAlign || cell.getAttribute('align')?.toLowerCase();
-    if (!align || !['left','right','center','justify'].includes(align)) continue;
-    if (!cell.querySelector('p,div,table,ul,ol') && cell.firstChild) {
+    const inherited = align && ['left','right','center','justify'].includes(align) ? align : undefined;
+    if (inherited && !cell.querySelector('p,div,table,ul,ol,h1,h2,h3,h4,h5,h6') && cell.firstChild) {
       const p = document.createElement('p');
       while (cell.firstChild) p.appendChild(cell.firstChild);
       cell.appendChild(p);
     }
     for (const child of Array.from(cell.children)) {
-      if (child instanceof HTMLElement && child.tagName === 'P' && !child.style.textAlign) child.style.textAlign = align;
+      if (!(child instanceof HTMLElement)) continue;
+      // A simple DIV in HTML clipboard cells is a paragraph, not a nested layout.
+      // Preserve the explicit alignment and other inline attributes when converting.
+      if (child.tagName === 'DIV' && !child.querySelector('p,div,table,ul,ol,h1,h2,h3,h4,h5,h6,blockquote,pre,section,article,hr')) {
+        const p = document.createElement('p');
+        for (const attr of Array.from(child.attributes)) p.setAttribute(attr.name,attr.value);
+        const explicit = child.getAttribute('align')?.toLowerCase();
+        if (!p.style.textAlign && explicit && ['left','right','center','justify'].includes(explicit)) p.style.textAlign = explicit;
+        if (!p.style.textAlign && inherited) p.style.textAlign = inherited;
+        while (child.firstChild) p.appendChild(child.firstChild);
+        child.replaceWith(p);
+      } else if (/^(P|H[1-6])$/.test(child.tagName) && !child.style.textAlign) {
+        const explicit = child.getAttribute('align')?.toLowerCase();
+        if (explicit && ['left','right','center','justify'].includes(explicit)) child.style.textAlign = explicit;
+        else if (inherited) child.style.textAlign = inherited;
+      }
     }
   }
   return template.innerHTML;

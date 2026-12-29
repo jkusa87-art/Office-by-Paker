@@ -629,7 +629,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     if (continuation === null && own && !heading && !pstyle && !quoteStyle && own.name && !/^(normal|default paragraph font|list paragraph|body text|standardowy|akapit z listą)$/i.test(own.name)) fmt += ` data-sname="${own.name.replace(/[&"<>]/g, '')}"`;
     let base: RunProps = {};
     for (const s of [...ch].reverse()) base = { ...base, ...s.rpr };
-    const align = jc === 'center' ? 'center' : jc === 'right' || jc === 'end' ? 'right' : jc === 'both' || jc === 'distribute' ? 'justify' : null;
+    const align = jc === 'center' ? 'center' : jc === 'right' || jc === 'end' ? 'right' : jc === 'both' || jc === 'distribute' ? 'justify' : jc === 'left' || jc === 'start' ? 'left' : null;
     return {
       continuation, breakBefore:raw.breakBefore, heading: Math.min(heading, 6), pstyle, align, base, quote: quoteStyle, fmt,
       numId: numId && numId !== '0' ? numId : null, ilvl: parseInt(ilvl ?? '0', 10) || 0,

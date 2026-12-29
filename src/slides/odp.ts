@@ -27,6 +27,7 @@ const cm = (pt: number) => `${((pt * 2.54) / 72).toFixed(3)}cm`;
 
 // ======================= eksport =======================
 export async function exportOdp(deck: Deck): Promise<Uint8Array> {
+  if (![deck.w,deck.h].every(v => Number.isFinite(v) && Number.isSafeInteger(Math.round(v)) && Math.round(v)>0)) throw new RangeError('Niepoprawne wymiary slajdu ODP.');
   const targets = new Map<El,string>();
   function animId(el: El) {
     if (!targets.has(el)) targets.set(el, 'anim' + (targets.size + 1));
@@ -94,7 +95,8 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         const gs = reg(gStyles, 'gr', 'img', (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="none"/></style:style>`);
         return `<draw:frame draw:style-name="${gs}" ${pos}><draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/><svg:title>${esc(el.alt ?? '')}</svg:title></draw:frame>`;
       }
-      if (el.type === 'table' && el.cells?.length) {
+      if (el.type === 'table') {
+        if (!el.cells?.length) throw new RangeError('Niepoprawny rozmiar tabeli prezentacji: brak wierszy.');
         const rows = el.cells.length, cols = el.cells.reduce((max,row)=>Math.max(max,row.length),0);
         if (!cols || rows > 4096 || cols > 4096 || rows * cols > 1000000) throw new RangeError('Niepoprawny rozmiar tabeli prezentacji.');
         const cw = tableShares(el.colW, cols), rh = tableShares(el.rowH, rows);
@@ -191,8 +193,9 @@ const toPt = (v: string | null): number | null => {
   if (!m) return null;
   const n = parseFloat(m[1]);
   if (!Number.isFinite(n)) return null;
-  if (m[2] === 'pc') return n * 12;
-  return m[2] === 'cm' ? (n * 72) / 2.54 : m[2] === 'mm' ? (n * 72) / 25.4 : m[2] === 'in' ? n * 72 : m[2] === 'px' ? n * 0.75 : n;
+  const factor = m[2] === 'pc' ? 12 : m[2] === 'cm' ? 72 / 2.54 : m[2] === 'mm' ? 72 / 25.4 : m[2] === 'in' ? 72 : m[2] === 'px' ? 0.75 : 1;
+  const points = n * factor;
+  return Number.isFinite(points) ? points : null;
 };
 
 interface St { family: string; parent?: string; run: Partial<Run>; align?: string; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; arrow?: boolean; startArrow?: boolean; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; rowh?: string; colw?: string }
@@ -396,7 +399,15 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       if (offset) {
         const shift = (v:string) => !v || v === '0' ? 0 : toPt(v);
         const tx = shift(offset[1]), ty = shift(offset[2]);
-        if (tx !== null && ty !== null) { dx += tx; dy += ty; reversed = !!halfTurn; }
+        if (tx === null || ty === null || !Number.isFinite(dx + tx) || !Number.isFinite(dy + ty))
+          throw new Error('Niepoprawne przesunięcie obiektu ODP.');
+        dx += tx; dy += ty; reversed = !!halfTurn;
+      } else if (/^translate\s*\(/.test(transform) && !/\)\s+\w+\s*\(/.test(transform)) {
+        throw new Error('Niepoprawne przesunięcie obiektu ODP.');
+      } else if (transform && ['g','a','line','connector','frame','custom-shape','rect','ellipse','circle'].includes(ln)) {
+        // The current model cannot faithfully retain arbitrary affine transforms.
+        // Do not open an apparently untransformed shape that would overwrite its geometry on save.
+        throw new Error('Nieobsługiwana transformacja obiektu ODP.');
       }
       if (ln === 'g' || ln === 'a') {
         const start = els.length;
@@ -412,16 +423,26 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         return;
       }
       if (ln === 'line' || ln === 'connector') {
-        const x1 = toPt(A(node, NS.svg, 'x1')), y1 = toPt(A(node, NS.svg, 'y1')), x2 = toPt(A(node, NS.svg, 'x2')), y2 = toPt(A(node, NS.svg, 'y2'));
+        const raw = ['x1','y1','x2','y2'].map(key=>A(node,NS.svg,key));
+        const [x1,y1,x2,y2] = raw.map(v=>v?.trim()==='0'?0:toPt(v));
+        if (raw.some((v,i)=>v!==null && [x1,y1,x2,y2][i]===null))
+          throw new Error('Niepoprawna geometria linii ODP.');
         if (x1 === null || y1 === null || x2 === null || y2 === null) return;
+        if (![dx+Math.min(x1,x2),dy+Math.min(y1,y2),Math.abs(x2-x1),Math.abs(y2-y1)].every(Number.isFinite))
+          throw new Error('Niepoprawna geometria linii ODP.');
         const lst = merged(A(node, NS.draw, 'style-name'), 'graphic');
         const reverse = !!lst.startArrow && !lst.arrow;
         els.push({ id: newId(), type: lst.arrow || reverse ? 'arrow' : 'line', alt: description, x: dx + Math.min(x1, x2), y: dy + Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), line: lst.stroke ?? '#333333', lineW: lst.strokeW ?? 1, fh: (x2 < x1) !== reverse || undefined, fv: (y2 < y1) !== reverse || undefined });
         return;
       }
       if (!['frame', 'custom-shape', 'rect', 'ellipse', 'circle'].includes(ln)) return;
-      const x = toPt(A(node, NS.svg, 'x')), y = toPt(A(node, NS.svg, 'y')), w = toPt(A(node, NS.svg, 'width')), h = toPt(A(node, NS.svg, 'height'));
+      const rawGeometry = ['x','y','width','height'].map(key => A(node,NS.svg,key));
+      const [x,y,w,h] = rawGeometry.map(v => v?.trim() === '0' ? 0 : toPt(v));
+      if (rawGeometry.some((v,i)=>v!==null && [x,y,w,h][i]===null))
+        throw new Error('Niepoprawna geometria obiektu ODP.');
       if (w === null || h === null) return;
+      if (!Number.isFinite(dx+(x??0)-(reversed?w:0)) || !Number.isFinite(dy+(y??0)-(reversed?h:0)))
+        throw new Error('Niepoprawna geometria obiektu ODP.');
       if(w<0||h<0)throw new Error('Niepoprawne wymiary obiektu ODP.');
       const pst = merged(A(node, NS.presentation, 'style-name'), 'presentation');
       const graphic = merged(A(node, NS.draw, 'style-name'), 'graphic');
@@ -453,13 +474,21 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           els.push({ id: newId(), type: 'image', ...pos, img: id, alt });
           return;
         }
+        // A native embedded object without an image fallback cannot be represented
+        // by the current slide model. Stop rather than silently drop it on save.
+        const object = kids(node).find(c => c.namespaceURI === NS.draw && (c.localName === 'object' || c.localName === 'object-ole'));
+        if (object && !tb && !tbl) throw new Error('Nieobsługiwany osadzony obiekt ODP bez obrazu podglądu.');
         if(emptyEmbeddedImage&&!tb&&!tbl)throw new Error('Uszkodzony obraz ODP: pusty plik osadzony.');
+        if(images.length&&!tb&&!tbl)throw new Error('Nie można odczytać obrazu ODP: brak obsługiwanego osadzonego pliku.');
         if (tb) {
           const paras = parasOf(tb, base, A(node, NS.presentation, 'class') === 'outline');
           if (!A(node, NS.presentation, 'class') || description || paras.some((p) => p.runs.some((r) => r.t.trim())) || gst.fillOn || gst.strokeOn) {
             els.push({ id: newId(), type: 'text', ...pos, paras, alt: description, fill: gst.fillOn ? gst.fill : undefined, line: gst.strokeOn ? gst.stroke ?? '#000000' : undefined, lineW: gst.strokeW, anchor: anchor ?? (A(node, NS.presentation, 'class') === 'title' ? 'middle' : 'top') });
           }
         } else if (tbl) {
+          // A slide table only stores plain cell text, not nested table structures.
+          if (tbl.getElementsByTagNameNS(NS.table,'table').length)
+            throw new Error('Nieobsługiwana zagnieżdżona tabela ODP.');
           const expand = (nodes: Element[], axis: 'rows' | 'columns', limit: number) => {
             const out: Element[] = [];
             for (const node of nodes) {
@@ -478,10 +507,12 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
             return parent === tbl;
           });
           const rowsT = expand(owned('table-row'), 'rows', 4096);
+          if (!rowsT.length) throw new Error('Uszkodzona tabela ODP: brak wierszy.');
           const maxColumns = Math.min(4096, Math.floor(1000000 / Math.max(1, rowsT.length)));
           const cells: string[][] = rowsT.map((row) => expand(kids(row).filter(c => c.namespaceURI === NS.table && (c.localName === 'table-cell' || c.localName === 'covered-table-cell')), 'columns', maxColumns).map((cell) => cell.localName === 'covered-table-cell' ? '' : parasOf(cell, base, false).map((p) => p.runs.map((r) => r.t).join('')).join('\n')));
           const columns = expand(owned('table-column'), 'columns', maxColumns);
-          const nc = Math.max(1, columns.length, ...cells.map((r) => r.length));
+          const nc = Math.max(columns.length, ...cells.map((r) => r.length));
+          if (!nc) throw new Error('Uszkodzona tabela ODP: brak kolumn.');
           cells.forEach((r) => { while (r.length < nc) r.push(''); });
           const first = rowsT[0] ? kids(rowsT[0]).find((c) => c.namespaceURI === NS.table && c.localName === 'table-cell') : undefined;
           const headerFlag = A(tbl, NS.table, 'use-first-row-styles');

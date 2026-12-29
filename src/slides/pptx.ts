@@ -112,7 +112,7 @@ function parasXml(paras: Para[] | undefined, num: number): string {
       const attrs = `lang="pl-PL"${r.size ? ` sz="${Math.round(r.size * 100)}"` : ''}${r.b ? ' b="1"' : ''}${r.i ? ' i="1"' : ''}${r.u ? ' u="sng"' : ''} dirty="0"`;
       const inner = (r.color ? fillXml(r.color) : '') + (r.font ? `<a:latin typeface="${esc(r.font)}"/>` : '');
       const rPr = `<a:rPr ${attrs}>${inner}</a:rPr>`;
-      return r.t.split(NUM_FIELD).map((t) => (t ? `<a:r>${rPr}<a:t>${esc(t)}</a:t></a:r>` : '')).join(`<a:fld id="${SLDNUM}" type="slidenum">${rPr}<a:t>${num}</a:t></a:fld>`);
+      return r.t.split(NUM_FIELD).map(t => t.split(/\r\n?|\n/).map(line => line ? `<a:r>${rPr}<a:t>${esc(line)}</a:t></a:r>` : '').join(`<a:br>${rPr}</a:br>`)).join(`<a:fld id="${SLDNUM}" type="slidenum">${rPr}<a:t>${num}</a:t></a:fld>`);
     }).join('');
     const end = `<a:endParaRPr lang="pl-PL"${p.runs[0]?.size ? ` sz="${Math.round(p.runs[0].size! * 100)}"` : ''} dirty="0"/>`;
     return `<a:p>${ppr}${runs}${end}</a:p>`;
@@ -120,6 +120,7 @@ function parasXml(paras: Para[] | undefined, num: number): string {
 }
 
 export async function exportPptx(deck: Deck): Promise<Uint8Array> {
+  if (![deck.w,deck.h].every(v => Number.isFinite(v) && v > 0 && Number.isSafeInteger(emu(v)) && emu(v)>0)) throw new RangeError('Niepoprawne wymiary slajdu PPTX.');
   const zip = new JSZip();
   const slideCount = deck.slides.length;
   const mediaFiles = new Map<string, { name: string; bytes: Uint8Array; ext: string }>();
@@ -136,7 +137,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
   let notesCount = 0; const notesIdx: number[] = [];
   // wykresy z danymi: osadzony skoroszyt + część wykresu (edytowalne w PowerPoincie)
   const chartBin = new Map<El, Uint8Array>();
-  for (const sl of deck.slides) for (const e of sl.els) {
+  for (const sl of [...deck.slides,...(deck.master?[deck.master]:[])]) for (const e of sl.els) {
     if (e.type !== 'chart' || !e.ch?.series.length || !e.ch.cats.length) continue;
     const wb = newWorkbook(); const sh = wb.sheets[0]; sh.name = 'Sheet1';
     e.ch.series.forEach((sr, i) => { setCell(sh, 0, i + 1, { v: sr.name }); sr.vals.forEach((v, r) => setCell(sh, r + 1, i + 1, { v })); });
@@ -174,6 +175,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
         shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="Wykres ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="${rid}"/></a:graphicData></a:graphic></p:graphicFrame>`;
         return;
       }
+      if (el.type === 'chart' && !el.img) throw new Error('Nie można zapisać wykresu w PPTX: brak danych lub obrazu podglądu.');
       if (el.type === 'image' || (el.type === 'chart' && el.img)) {
         const m = el.img ? mediaOf(el.img) : null;
         if (!m) throw new Error('Nie można zapisać obrazu w PPTX: brak obsługiwanych danych obrazu.');
@@ -183,7 +185,8 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
           `<p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrm}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
         return;
       }
-      if (el.type === 'table' && el.cells?.length) {
+      if (el.type === 'table') {
+        if (!el.cells?.length) throw new RangeError('Niepoprawny rozmiar tabeli prezentacji: brak wierszy.');
         const rows = el.cells.length, cols = el.cells.reduce((max,row)=>Math.max(max,row.length),0);
         if (!cols || rows > 4096 || cols > 4096 || rows * cols > 1000000) throw new RangeError('Niepoprawny rozmiar tabeli prezentacji.');
         const cw = tableShares(el.colW, cols), rh = tableShares(el.rowH, rows);
@@ -192,7 +195,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
         const grid = cw.map((f) => `<a:gridCol w="${emu(el.w * f)}"/>`).join('');
         const trs = el.cells.map((row, ri) => {
           const head = !!el.hdr && ri === 0;
-          return `<a:tr h="${emu(el.h * rh[ri])}">` + Array.from({length:cols},(_,i)=>row[i] ?? '').map((t) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${t.split('\n').map((ln) => `<a:p><a:r><a:rPr lang="pl-PL" sz="${fs}"${head ? ' b="1"' : ''}>${fillXml(head ? '#ffffff' : '#222222')}</a:rPr><a:t>${esc(ln)}</a:t></a:r></a:p>`).join('')}</a:txBody><a:tcPr anchor="ctr">${bd('lnL')}${bd('lnR')}${bd('lnT')}${bd('lnB')}${fillXml(head ? el.fill ?? '#2b6cb0' : '#ffffff')}</a:tcPr></a:tc>`).join('') + '</a:tr>';
+          return `<a:tr h="${emu(el.h * rh[ri])}">` + Array.from({length:cols},(_,i)=>row[i] ?? '').map((t) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${t.split(/\r\n?|\n/).map((ln) => `<a:p><a:r><a:rPr lang="pl-PL" sz="${fs}"${head ? ' b="1"' : ''}>${fillXml(head ? '#ffffff' : '#222222')}</a:rPr><a:t>${esc(ln)}</a:t></a:r></a:p>`).join('')}</a:txBody><a:tcPr anchor="ctr">${bd('lnL')}${bd('lnR')}${bd('lnT')}${bd('lnB')}${fillXml(head ? el.fill ?? '#2b6cb0' : '#ffffff')}</a:tcPr></a:tc>`).join('') + '</a:tr>';
         }).join('');
         shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="Tabela ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>` +
           `<p:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></p:xfrm>` +
@@ -682,15 +685,18 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const rid = kid(kid(node, 'blipFill'), 'blip')?.getAttributeNS(R, 'embed');
           const t = rid ? rels.get(rid)?.target : null;
           const id = t ? await addMedia(t) : null;
-          if (id) els.push({ id: newId(), type: 'image', ...pos, img: id, alt });
+          if (!id) throw new Error('Nie można odczytać obrazu PPTX: brak obsługiwanego osadzonego pliku.');
+          els.push({ id: newId(), type: 'image', ...pos, img: id, alt });
           continue;
         }
         if (name === 'graphicFrame') { // tabela -> siatka prostokątów
           const tbl = node.getElementsByTagNameNS(A, 'tbl')[0];
           if (!tbl) {
-            const crid = node.getElementsByTagNameNS(C, 'chart')[0]?.getAttributeNS(R, 'id');
+            const chart = node.getElementsByTagNameNS(C, 'chart')[0];
+            const crid = chart?.getAttributeNS(R, 'id');
             const ct = crid ? rels.get(crid)?.target : null;
             const cx = ct ? await read(ct) : null;
+            if (chart && !cx) throw new Error('Uszkodzony wykres PPTX: brak osadzonego pliku wykresu.');
             const ch = cx ? parseChartXml(parse(cx)) : null;
             if (ch) { els.push({ id: newId(), type: 'chart', ...pos, ch, alt }); continue; }
           }
@@ -741,11 +747,11 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
             cells.push(row);
           });
           if (hiddenBorder && !lineC && borderWidth === undefined) borderWidth = 0;
-          if (!cells.length) continue;
+          if (!cells.length) throw new Error('Uszkodzona tabela PPTX: brak wierszy.');
           const flag = kid(tbl,'tblPr')?.getAttribute('firstRow');
           const hdr = flag == null ? styledHeader && contrastingBody : /^(1|true)$/.test(flag);
           const count = cells.reduce((n,row)=>Math.max(n,row.length),cols.length);
-          if (!count) continue;
+          if (!count) throw new Error('Uszkodzona tabela PPTX: brak kolumn.');
           for (const row of cells) while (row.length < count) row.push('');
           while (cols.length < count) cols.push(0);
           const complete = (values:number[], extent:number) => {

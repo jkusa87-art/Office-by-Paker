@@ -88,7 +88,7 @@ class Ctx {
   }
 
   paraStyle(parent: string, align?: string | null, extraPara = ''): string {
-    const a = align === 'center' ? 'center' : align === 'right' ? 'end' : align === 'justify' ? 'justify' : null;
+    const a = align === 'center' ? 'center' : align === 'right' ? 'end' : align === 'justify' ? 'justify' : align === 'left' ? 'left' : null;
     if (!a && !extraPara) return parent;
     const key = `${parent}|${a}|${extraPara}`;
     let name = this.paraStyles.get(key);

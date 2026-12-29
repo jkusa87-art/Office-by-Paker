@@ -64,9 +64,14 @@ it('keeps widths when trailing column declarations are omitted',async()=>{
   const slide=await edit(s=>s.replace(/(<table:table-column [^>]+\/>)<table:table-column [^>]+\/>/,'$1'));
   expect(slide.els[0].colW![0]).toBeCloseTo(.3);
 });
-it('does not append nested table rows to the parent slide table',async()=>{
-  const slide=await edit(s=>s.replace('</table:table-cell>','<table:table><table:table-row><table:table-cell><text:p>nested</text:p></table:table-cell></table:table-row></table:table></table:table-cell>'));
+it('preserves ordinary table rows and rejects unsupported nested tables rather than flattening or losing data',async()=>{
+  // The flat slide-table model cannot retain nested tables. Verify the supported
+  // parent layout and the fail-closed behavior for the original unnamed fixture.
+  const slide=await edit(s=>s);
   expect(slide.els[0].cells).toHaveLength(2);
+  expect(slide.els[0].cells![0]).toEqual(['Kolumna 1','Kolumna 2']);
+  await expect(edit(s=>s.replace('</table:table-cell>','<table:table><table:table-row><table:table-cell><text:p>nested</text:p></table:table-cell></table:table-row></table:table></table:table-cell>')))
+    .rejects.toThrow(/zagnieżdżona tabela ODP/);
 });
 it('distinguishes animation targets even when stripped IDs would collide',async()=>{
   const deck=sample(), [a,b]=deck.slides[0].els;
