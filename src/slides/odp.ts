@@ -92,7 +92,8 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         }
         let name = picOf.get(el.img!);
         if (!name) { name = `Pictures/img${pics.length + 1}.${ext}`; picOf.set(el.img!, name); pics.push({ name, bytes: d.bytes, mime: d.mime }); }
-        const gs = reg(gStyles, 'gr', 'img', (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="none"/></style:style>`);
+        const outline=el.line&&(el.lineW??1)>0;
+        const gs = reg(gStyles, 'gr', JSON.stringify(['img',outline?el.line:null,outline?el.lineW??1:null]), (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${outline?'solid':'none'}"${outline?` svg:stroke-color="${hexc(el.line)}" svg:stroke-width="${cm(el.lineW??1)}"`:''} draw:fill="none"/></style:style>`);
         return `<draw:frame draw:style-name="${gs}" ${pos}><draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/><svg:title>${esc(el.alt ?? '')}</svg:title></draw:frame>`;
       }
       if (el.type === 'table') {
@@ -471,7 +472,8 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           }
           // The frame's own description is the alternative text; a short title is only a fallback.
           const alt = description ?? '';
-          els.push({ id: newId(), type: 'image', ...pos, img: id, alt });
+          els.push({ id: newId(), type: 'image', ...pos, img: id, alt,
+            line:gst.strokeOn?gst.stroke??'#000000':undefined,lineW:gst.strokeOn?gst.strokeW??1:undefined });
           return;
         }
         // A native embedded object without an image fallback cannot be represented

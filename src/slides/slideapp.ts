@@ -90,6 +90,7 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       if (el.line) d.style.border = `${el.lineW ?? 1}px solid ${el.line}`;
     }
     if (el.type === 'image') {
+      if(el.line && (el.lineW??1)>0)d.style.border=`${el.lineW??1}px solid ${el.line}`;
       const img = document.createElement('img');
       img.src = (el.img && deck.media[el.img]) || '';
       img.alt = el.alt ?? '';
