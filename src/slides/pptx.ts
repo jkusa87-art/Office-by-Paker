@@ -598,7 +598,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const b = prop('b'); if (b === '1' || b === 'true' || (b == null && bold)) r.b = true;
           const i = prop('i'); if (i === '1' || i === 'true') r.i = true;
           const u = prop('u'); if (u && u !== 'none') r.u = true;
-          const c = colorOf(rPr) ?? colorOf(para) ?? colorOf(dflt) ?? colorOf(generalRun) ?? dfc; if (c && c !== '#000000') r.color = c;
+          const c = colorOf(rPr) ?? colorOf(para) ?? colorOf(dflt) ?? colorOf(generalRun) ?? dfc; if (c) r.color = c;
           const f = (kid(rPr,'latin') ?? kid(para,'latin') ?? kid(dflt,'latin') ?? kid(generalRun,'latin'))?.getAttribute('typeface');
           if (f) r.font = f.startsWith('+') ? fonts.get(f) : f;
           runs.push(r);
