@@ -137,6 +137,12 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
       toast(root, 'Tabela wykracza poza granice arkusza. Zmniejsz liczbę kolumn lub wierszy.');
       return null;
     }
+    // Manual presets and custom columns must obey the same allocation
+    // budget as generated tables, including the title/header/total rows.
+    if ((height + (spec.title ? 3 : 1) + total) * spec.cols.length > 1000000) {
+      toast(root, 'Zbyt duża tabela. Zmniejsz liczbę kolumn lub wierszy.');
+      return null;
+    }
     return spec;
   }
   function go() {
