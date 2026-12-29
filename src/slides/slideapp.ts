@@ -10,7 +10,7 @@ import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
-import { tl, makeTable, tableEdit, tableShares, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate } from './model';
+import { tl, makeTable, tableEdit, tableShares, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements } from './model';
 import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -838,11 +838,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   // wyrównanie / rozmieszczenie / grupowanie
   const alignEls = (mode: 'l' | 'c' | 'r' | 't' | 'm' | 'b') => {
     const l = selEls(); if (!l.length) return;
-    const box = l.length > 1 ? { x1: Math.min(...l.map((e) => e.x)), y1: Math.min(...l.map((e) => e.y)), x2: Math.max(...l.map((e) => e.x + e.w)), y2: Math.max(...l.map((e) => e.y + e.h)) } : { x1: 0, y1: 0, x2: deck.w, y2: deck.h };
-    act(() => { for (const e of l) {
-      if (mode === 'l') e.x = box.x1; else if (mode === 'r') e.x = box.x2 - e.w; else if (mode === 'c') e.x = Math.round((box.x1 + box.x2 - e.w) / 2);
-      else if (mode === 't') e.y = box.y1; else if (mode === 'b') e.y = box.y2 - e.h; else e.y = Math.round((box.y1 + box.y2 - e.h) / 2);
-    } });
+    act(() => alignSlideElements(l,mode,deck.w,deck.h));
   };
   const distribute = (axis: 'h' | 'v') => {
     const l = selEls(); if (l.length < 3) { toast(root, 'Zaznacz co najmniej 3 obiekty (Shift+klik)'); return; }

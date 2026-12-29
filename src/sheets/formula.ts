@@ -119,7 +119,7 @@ function tokenize(src: string): Tok[] {
 
 // ---------------- parser ----------------
 export type Node =
-  | { t: 'badref' }
+  | { t: 'badref' } | { t: 'omitted' }
   | { t: 'num'; v: number } | { t: 'str'; v: string } | { t: 'bool'; v: boolean }
   | { t: 'ref'; sheet?: string; r: number; c: number }
   | { t: 'range'; sheet?: string; r1: number; c1: number; r2: number; c2: number }
@@ -184,7 +184,9 @@ export function parseFormula(src: string): Node {
           if (peek()?.t === 'rp') next();
           else {
             for (;;) {
-              args.push(expr(1));
+              // TAKE/DROP accept an omitted axis argument, unlike ordinary expressions.
+              if ((up==='TAKE'||up==='DROP') && args.length>0 && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
+              else args.push(expr(1));
               const n = next();
               if (n?.t === 'rp') break;
               if (n?.t !== 'sep') throw new Err('#BŁĄD!');
@@ -233,7 +235,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
+export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -419,6 +421,7 @@ export class Evaluator {
   private ev(n: Node, si: number): Val | Val[][] {
     switch (n.t) {
       case 'badref': return new Err('#ADR!');
+      case 'omitted': return null;
       case 'num': return finiteResult(n.v);
       case 'str': case 'bool': return n.v;
       case 'val' as never: return (n as unknown as { v: Val }).v;
@@ -1552,6 +1555,27 @@ export class Evaluator {
         return Array.from({ length: rows }, (_, i) => Array.from({ length: cols }, (_, j) => finiteResult(st + (i * cols + j) * sp)));
       }
       case 'TRANSPOSE': return args.length ? transpose(rng(0)) : new Err('#ARG!');
+      case 'TAKE': case 'DROP': {
+        if(args.length<2||args.length>3)return new Err('#ARG!');
+        const raw=this.ev(args[0],si);
+        if(isErr(raw))return raw;
+        const source=Array.isArray(raw)?raw:[[raw]];
+        if(!source.length||!source[0]?.length)return new Err('#ARG!');
+        const slice=(size:number,axis:Node|undefined):[number,number]|Err=>{
+          if(!axis||axis.t==='omitted')return [0,size];
+          const n=this.num(this.ev(axis,si));if(isErr(n))return n;
+          const k=Math.trunc(n);
+          if(!k)return new Err('#ARG!'); // empty array is not representable in this evaluator
+          const amount=Math.min(Math.abs(k),size);
+          if(name==='TAKE')return k>0?[0,amount]:[size-amount,size];
+          return k>0?[amount,size]:[0,size-amount];
+        };
+        if(args.slice(1).every(a=>a.t==='omitted'))return new Err('#ARG!');
+        const rows=slice(source.length,args[1]),cols=slice(source[0].length,args[2]);
+        if(isErr(rows))return rows;if(isErr(cols))return cols;
+        if(rows[0]===rows[1]||cols[0]===cols[1])return new Err('#ARG!');
+        return source.slice(...rows).map(row=>row.slice(...cols));
+      }
       case 'CHOOSECOLS': case 'CHOOSEROWS': {
         if(args.length<2)return new Err('#ARG!');
         const raw=this.ev(args[0],si);

@@ -8,9 +8,11 @@ interface Hit { from: number; to: number; match?: RegExpExecArray }
 function replacement(hit: Hit, value: string) {
   const m = hit.match;
   if (!m) return value;
-  return value.replace(/\$(\$|&|\d{1,2}|<[^>]+>)/g, (original, token: string) => {
+  return value.replace(/\$(\$|&|`|'|\d{1,2}|<[^>]+>)/g, (original, token: string) => {
     if (token === '$') return '$';
     if (token === '&') return m[0];
+    if (token === '`') return m.input.slice(0,m.index);
+    if (token === "'") return m.input.slice(m.index+m[0].length);
     if (token.startsWith('<')) return m.groups ? m.groups[token.slice(1,-1)] ?? '' : original;
     const k = Number(token);
     if (k > 0 && k < m.length) return m[k] ?? '';

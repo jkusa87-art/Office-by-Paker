@@ -206,6 +206,30 @@ export function moveSection(deck: Deck, id: string, dir: 1 | -1): number {
   return deck.slides.findIndex((s) => s.section?.id === id);
 }
 
+/** Treat a selected group as one object when aligning, preserving its internal offsets. */
+export function alignSlideElements(els: El[], mode:'l'|'c'|'r'|'t'|'m'|'b', sw:number, sh:number) {
+  if(!els.length)return;
+  const groups=new Map<string,El[]>(), units:El[][]=[];
+  for(const el of els){
+    if(!el.grp){units.push([el]);continue;}
+    let group=groups.get(el.grp);
+    if(!group){group=[];groups.set(el.grp,group);units.push(group);}
+    group.push(el);
+  }
+  const bounds=(items:El[])=>items.reduce((b,e)=>({x1:Math.min(b.x1,e.x),y1:Math.min(b.y1,e.y),x2:Math.max(b.x2,e.x+e.w),y2:Math.max(b.y2,e.y+e.h)}),{x1:Infinity,y1:Infinity,x2:-Infinity,y2:-Infinity});
+  const outer=units.length>1?bounds(els):{x1:0,y1:0,x2:sw,y2:sh};
+  for(const unit of units){
+    const b=bounds(unit);let dx=0,dy=0;
+    if(mode==='l')dx=outer.x1-b.x1;
+    else if(mode==='r')dx=outer.x2-b.x2;
+    else if(mode==='c')dx=Math.round((outer.x1+outer.x2-b.x2+b.x1)/2)-b.x1;
+    else if(mode==='t')dy=outer.y1-b.y1;
+    else if(mode==='b')dy=outer.y2-b.y2;
+    else dy=Math.round((outer.y1+outer.y2-b.y2+b.y1)/2)-b.y1;
+    for(const e of unit){e.x+=dx;e.y+=dy;}
+  }
+}
+
 export const plain = (el: El): string => (el.paras ?? []).map((p) => p.runs.map((r) => r.t).join('')).join('\n');
 
 export function sectionSlide(): Slide {
