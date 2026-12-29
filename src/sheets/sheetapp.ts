@@ -156,7 +156,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   function afterChange() {
     ev = new Evaluator(wb); dirty = true; render(); persistSoon();
   }
-  function restore(json: string) { wb = JSON.parse(json); si = Math.min(si, wb.sheets.length - 1); ev = new Evaluator(wb); dirty = true; renderTabs(); render(); persistSoon(); }
+  function restore(json: string) { wb = JSON.parse(json); si = visibleIndex(Math.min(si, wb.sheets.length - 1)); ev = new Evaluator(wb); dirty = true; renderTabs(); render(); persistSoon(); }
   function undo() { if (!undoStack.length) return; redoStack.push(snapshot()); restore(undoStack.pop()!); }
   function redo() { if (!redoStack.length) return; undoStack.push(snapshot()); restore(redoStack.pop()!); }
 
@@ -570,6 +570,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     }
   }, true);
   gridEl.addEventListener('contextmenu', (e) => {
+    if ((e.target as HTMLElement).closest('[data-rh],[data-ch],[data-all]')) return;
     const im = imgAt(e); if (!im) return;
     e.preventDefault(); e.stopImmediatePropagation();
     selImg = im; placeImgSel(); wrap.focus();
@@ -1629,8 +1630,137 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if(!plan.ok){toast(root,plan.error);return;}
     if(plan.writes.length)change(()=>plan.writes.forEach(w=>setCell(sheet(),w.r,w.c,w.cell)));
   };
+  // Context actions on row/column headers use actual axis indices, not just
+  // the currently virtualised DOM cells. All writes retain existing guards.
+  type HeaderAxis='row'|'col';
+  function headerMenu(axis:HeaderAxis,index:number,x:number,y:number) {
+    const row=axis==='row',limit=row?MAX_ROWS:MAX_COLS;
+    if(!Number.isInteger(index)||index<0||index>=limit)return;
+    if(editing)commitEdit('none');
+    const owner=sheet(),book=wb;
+    const g=range(),d=dims(),u=usedRange(owner);
+    const full=row ? g.c1===0&&g.c2>=Math.max(25,u.cols-1) : g.r1===0&&g.r2>=Math.max(99,u.rows-1);
+    const from=row?g.r1:g.c1,to=row?g.r2:g.c2;
+    const first=full&&index>=from&&index<=to?from:index;
+    const last=full&&index>=from&&index<=to?to:index;
+    // Keep visual selection bounded by the viewport/data, while structural
+    // and sparse-clear operations apply across the complete logical axis.
+    sel=row?{ar:first,ac:0,fr:last,fc:d.cols-1}:{ar:0,ac:first,fr:d.rows-1,fc:last};
+    selImg=null;placeImgSel();wrap.focus();render();
+    const before={...sel};
+    const current=()=>!leftWorkbook&&root.isConnected&&wb===book&&sheet()===owner
+      &&sel.ar===before.ar&&sel.ac===before.ac&&sel.fr===before.fr&&sel.fc===before.fc;
+    const run=(fn:()=>unknown)=>()=>{if(current())return fn();};
+    const count=last-first+1;
+    const inAxis=(r:number,c:number)=>{const n=row?r:c;return n>=first&&n<=last;};
+    const clearAxis=()=>{
+      const writes:{r:number;c:number;cell:Cell|undefined}[]=[];
+      for(const [k,cell] of Object.entries(owner.cells)){
+        const [r,c]=k.split(',').map(Number);
+        if(inAxis(r,c)&&(cell.f!==undefined||cell.v!==undefined))writes.push({r,c,cell:{s:cell.s,note:cell.note}});
+      }
+      const plan=planSparseWrites(wb,si,writes);
+      if(!plan.ok){toast(root,plan.error);return;}
+      if(plan.writes.length)change(()=>plan.writes.forEach(w=>setCell(owner,w.r,w.c,w.cell)));
+    };
+    const sizeMap=()=>row?owner.rowH:owner.colW;
+    const min=row?10:30,max=row?546:1790,defaultSize=row?ROW_H:DEF_COL_W;
+    const setSize=async()=>{
+      if(owner.protect)return;
+      const title=row?'Wysokość wiersza…':'Szerokość kolumny…';
+      const original=sizeMap()?.[first]??defaultSize;
+      const result=await dialog(root,title,[{label:'Rozmiar (px)',value:String(original),type:'number'}]);
+      if(!result||!current()||owner.protect)return;
+      const n=Number(result[0]);
+      if(!result[0].trim()||!Number.isInteger(n)||n<min||n>max){toast(root,T('Nieprawidłowy rozmiar.'));return;}
+      if(Array.from({length:count},(_,i)=>sizeMap()?.[first+i]??defaultSize).every(v=>v===n))return;
+      change(()=>{
+        const map=row?(owner.rowH??={}):owner.colW;
+        for(let i=first;i<=last;i++)map[i]=n;
+      });
+    };
+    const optimalSize=()=>{
+      if(owner.protect)return;
+      const sizes=new Map<number,number>();
+      const occupied=new Set([...Object.keys(owner.cells),...ev.spillOf(si).keys()]);
+      // One scan over occupied cells, not a scan of the entire virtual grid.
+      const canvas=document.createElement('canvas').getContext('2d');
+      for(const k of occupied){
+        const [r,c]=k.split(',').map(Number),i=row?r:c;
+        if(!inAxis(r,c))continue;
+        const st=getCell(owner,r,c)?.s,px=Math.max(8,Math.min(96,(st?.size??11)*4/3));
+        if(canvas)canvas.font=(st?.i?'italic ':'')+(st?.b?'bold ':'')+Math.round(px)+'px '+(st?.font??'Calibri')+', Arial, sans-serif';
+        const text=formatValue(ev.value(si,r,c),st?.fmt);
+        const measure=(line:string)=>canvas?.measureText(line).width??Array.from(line).length*px*0.55;
+        const lines=text.split(/\r?\n/);
+        let n:number;
+        if(row){
+          const width=Math.max(1,(owner.colW[c]??DEF_COL_W)-14);
+          const lineCount=lines.reduce((sum,line)=>sum+(st?.wrap?Math.max(1,Math.ceil(measure(line)/width)):1),0);
+          n=Math.max(ROW_H,Math.ceil(lineCount*px*1.25+6));
+        }else n=lines.reduce((best,line)=>Math.max(best,Math.ceil(measure(line)+14)),40);
+        if(Number.isFinite(n))sizes.set(i,Math.max(sizes.get(i)??0,Math.min(row?max:600,n)));
+      }
+      const updates:[number,number][]=[];
+      for(let i=first;i<=last;i++){
+        const n=sizes.get(i)??defaultSize;
+        if((sizeMap()?.[i]??defaultSize)!==n)updates.push([i,n]);
+      }
+      if(updates.length)change(()=>{
+        const map=row?(owner.rowH??={}):owner.colW;for(const [i,n] of updates)map[i]=n;
+      });
+    };
+    const hiddenKey=row?'hidden':'hiddenCols';
+    const reveal=()=>{
+      const hidden=owner[hiddenKey];if(!hidden)return;
+      let a=first,b=last;
+      while(a>0&&hidden[a-1])a--;
+      while(b<limit-1&&hidden[b+1])b++;
+      const keys=Object.keys(hidden).map(Number).filter(n=>n>=a&&n<=b);
+      if(keys.length)change(()=>{keys.forEach(n=>delete hidden[n]);if(!Object.keys(hidden).length)delete owner[hiddenKey];});
+    };
+    const hide=()=>{
+      const hidden=owner[hiddenKey]??{};
+      const missing=count-Object.keys(hidden).map(Number).filter(n=>n>=first&&n<=last).length;
+      if(!missing)return;
+      if(Object.keys(hidden).length+missing>=limit){toast(root,'Nie można ukryć całego arkusza.');return;}
+      change(()=>{const h=owner[hiddenKey]??={};for(let i=first;i<=last;i++)h[i]=true;});
+    };
+    const items:([string,()=>unknown]|'-')[]=[
+      ['Kopiuj',run(()=>{wrap.focus();document.execCommand('copy');})],
+      ...(!owner.protect?[
+        ['Wytnij',run(()=>{wrap.focus();document.execCommand('cut');})] as [string,()=>unknown],
+        ['Wklej',run(()=>readClip())] as [string,()=>unknown],
+        ['Wklej tylko wartości',run(()=>readClip(true))] as [string,()=>unknown],
+        '-' as const,
+        [row?'Wstaw wiersz powyżej':'Wstaw kolumnę z lewej',run(()=>insertAxis(axis,first,count))] as [string,()=>unknown],
+        [row?'Wstaw wiersz poniżej':'Wstaw kolumnę z prawej',run(()=>insertAxis(axis,last+1,count))] as [string,()=>unknown],
+        [row?'Usuń wiersz':'Usuń kolumnę',run(()=>change(()=>shiftAxis(axis,first,-count)))] as [string,()=>unknown],
+        ['Wyczyść zawartość',run(clearAxis)] as [string,()=>unknown],
+        '-' as const,
+        [row?'Wysokość wiersza…':'Szerokość kolumny…',run(setSize)] as [string,()=>unknown],
+        [row?'Optymalna wysokość wiersza':'Optymalna szerokość kolumny',run(optimalSize)] as [string,()=>unknown],
+        [row?'Ukryj wiersze':'Ukryj kolumny',run(hide)] as [string,()=>unknown],
+        ...(Object.keys(owner[hiddenKey]??{}).length?[
+          [row?'Pokaż wiersze':'Pokaż kolumny',run(reveal)] as [string,()=>unknown],
+          [row?'Pokaż wszystkie wiersze':'Pokaż wszystkie kolumny',run(row?clearFilter:showCols)] as [string,()=>unknown],
+        ]:[]),
+        '-' as const,
+        ['Formatuj komórki…',run(formatDialog)] as [string,()=>unknown],
+        ['Kreator tabeli…',run(()=>$('tblwiz').click())] as [string,()=>unknown],
+      ]:[]),
+    ];
+    showCtxMenu(x,y,items);
+  }
   gridEl.addEventListener('contextmenu', (e) => {
-    const td = (e.target as HTMLElement).closest<HTMLElement>('td.c'); if (!td) return;
+    const target=e.target as HTMLElement;
+    const rh=target.closest<HTMLElement>('[data-rh]'),ch=target.closest<HTMLElement>('[data-ch]');
+    if(rh||ch){
+      e.preventDefault();e.stopPropagation();closeCtx();
+      headerMenu(rh?'row':'col',Number(rh?rh.dataset.rh:ch!.dataset.ch),e.clientX,e.clientY);
+      return;
+    }
+    const td = target.closest<HTMLElement>('td.c'); if (!td) return;
     e.preventDefault(); closeCtx();
     const r = +td.dataset.r!, c = +td.dataset.c!;
     const { r1, r2, c1, c2 } = range();
@@ -1764,54 +1894,179 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   click('delcol', () => { const { c1, c2 } = range(); change(() => shiftAxis('col', c1, -(c2 - c1 + 1))); });
 
   // ---------- zakładki arkuszy
+  const visibleSheets = () => wb.sheets.filter(s => !s.visibility);
+  function visibleIndex(preferred:number):number {
+    if (wb.sheets[preferred] && !wb.sheets[preferred].visibility) return preferred;
+    const next=wb.sheets.findIndex(s=>!s.visibility);
+    return next < 0 ? 0 : next;
+  }
+  function updateActiveTab() {
+    $('tabs').querySelectorAll<HTMLButtonElement>('.tab[data-i]').forEach(b=>{
+      const active=Number(b.dataset.i)===si;
+      b.classList.toggle('on',active); if(active)b.setAttribute('aria-current','true');else b.removeAttribute('aria-current');
+    });
+  }
+  function activateSheet(owner:Sheet) {
+    const next=wb.sheets.indexOf(owner);
+    if(next<0||owner.visibility||next===si)return;
+    if(editing)commitEdit('none');
+    views.set(sheet(),currentView()); si=next; restoreView();
+    // Keep the tab DOM alive across the first click of a double click.
+    updateActiveTab(); render(); persistSoon();
+  }
+  const sheetAlive=(owner:Sheet,book:Workbook)=>!leftWorkbook&&root.isConnected&&wb===book&&wb.sheets.includes(owner);
+  function uniqueSheetName(base:string) {
+    let n=1,name=base;
+    while(wb.sheets.some(s=>s.name.toLowerCase()===name.toLowerCase())){
+      const suffix=' ('+(++n)+')';
+      name=base.slice(0,31-suffix.length).replace(/[\uD800-\uDBFF]$/,'')+suffix;
+    }
+    return name;
+  }
+  async function renameTab(owner:Sheet) {
+    const book=wb;
+    if(!sheetAlive(owner,book)||owner.protect)return;
+    if(editing)commitEdit('none');
+    const old=owner.name;
+    const r=await dialog(root,'Nazwa arkusza',[{label:'Nazwa',value:old}]);
+    if(!r||!sheetAlive(owner,book)||owner.name!==old||owner.protect)return;
+    const raw=r[0].trim(),name=raw.slice(0,31).replace(/[\uD800-\uDBFF]$/,'');
+    if(name===old)return;
+    if(!name||/[\\/?*[\]:\u0000-\u001f]/.test(raw)||/^'|'$/.test(raw)||/^'|'$/.test(name)||/^history$/i.test(name)
+      ||wb.sheets.some(s=>s!==owner&&s.name.toLowerCase()===name.toLowerCase())){
+      toast(root,T('Nieprawidłowa lub zajęta nazwa arkusza.'));return;
+    }
+    if(editing)commitEdit('none');
+    change(()=>{
+      owner.name=name;
+      for(const s2 of wb.sheets)for(const cell of Object.values(s2.cells))if(cell.f)cell.f=renameReferences(cell.f,old,name);
+      for(const d of wb.names??[])d.ref=renameReferences(d.ref,old,name);
+      for(const d of wb.chartNames??[])d.ref=renameReferences(d.ref,old,name);
+    },true);
+    renderTabs();
+    if(raw!==name)toast(root,'Nazwę skrócono do 31 znaków bez dzielenia znaku Unicode.');
+  }
+  function insertTab(after?:Sheet) {
+    if(after&&!wb.sheets.includes(after))return;
+    if(editing)commitEdit('none');
+    let n=wb.sheets.length+1;
+    while(wb.sheets.some(s=>s.name.toLowerCase()===('Arkusz'+n).toLowerCase()))n++;
+    change(()=>{
+      views.set(sheet(),currentView());
+      const at=after?wb.sheets.indexOf(after)+1:wb.sheets.length;
+      wb.sheets.splice(at,0,newSheet('Arkusz'+n));si=at;restoreView();
+    },true);renderTabs();
+  }
+  function canDeleteTab(owner:Sheet) {
+    return wb.sheets.includes(owner)&&!owner.protect&&(owner.visibility?wb.sheets.length>1:visibleSheets().length>1);
+  }
+  function deleteTab(owner:Sheet) {
+    const book=wb;
+    if(!canDeleteTab(owner))return;
+    if(!confirm(T('Usunąć arkusz „{0}”?',owner.name)))return;
+    if(!sheetAlive(owner,book)||!canDeleteTab(owner))return;
+    if(editing)commitEdit('none');
+    change(()=>{
+      const active=sheet(),index=wb.sheets.indexOf(owner);
+      views.set(active,currentView());wb.sheets.splice(index,1);
+      for(const other of wb.sheets)for(const cell of Object.values(other.cells))if(cell.f)cell.f=invalidateSheet(cell.f,owner.name);
+      for(const d of wb.names??[])d.ref=invalidateSheet(d.ref,owner.name);
+      for(const d of wb.chartNames??[])d.ref=invalidateSheet(d.ref,owner.name);
+      si=active===owner?visibleIndex(Math.max(0,index-1)):wb.sheets.indexOf(active);
+      restoreView();
+    },true);renderTabs();
+  }
+  function duplicateTab(owner:Sheet) {
+    if(!wb.sheets.includes(owner)||owner.foreign?.length)return;
+    if(editing)commitEdit('none');
+    const copy:Sheet=JSON.parse(JSON.stringify(owner));
+    // origName is provenance for foreign XLSX relationships, not the new tab identity.
+    delete copy.origName;
+    copy.name=uniqueSheetName(owner.name);
+    change(()=>{
+      views.set(sheet(),currentView());
+      const at=wb.sheets.indexOf(owner)+1;wb.sheets.splice(at,0,copy);si=at;restoreView();
+    },true);renderTabs();
+  }
+  function moveTab(owner:Sheet,delta:number) {
+    const visible=visibleSheets(),from=visible.indexOf(owner),other=visible[from+delta];
+    if(from<0||!other)return;
+    if(editing)commitEdit('none');
+    change(()=>{
+      const active=sheet(),a=wb.sheets.indexOf(owner),b=wb.sheets.indexOf(other);
+      wb.sheets.splice(a,1);wb.sheets.splice(b,0,owner);
+      si=wb.sheets.indexOf(active);
+    },true);renderTabs();
+  }
+  function hideTab(owner:Sheet) {
+    if(!wb.sheets.includes(owner)||owner.visibility||visibleSheets().length<2)return;
+    if(editing)commitEdit('none');
+    change(()=>{
+      const active=sheet(); views.set(active,currentView());owner.visibility='hidden';
+      if(active===owner){si=visibleIndex(si);restoreView();}
+    },true);renderTabs();
+  }
+  async function revealTab() {
+    const book=wb,hidden=wb.sheets.filter(s=>s.visibility==='hidden');
+    if(!hidden.length)return;
+    if(editing)commitEdit('none');
+    const options=hidden.map(s=>s.name);
+    const r=await dialog(root,'Pokaż arkusz',[{label:'Nazwa',value:options[0],options}]);
+    const owner=hidden.find(s=>s.name===r?.[0]);
+    if(!owner||!sheetAlive(owner,book)||owner.visibility!=='hidden')return;
+    if(editing)commitEdit('none');
+    change(()=>{
+      views.set(sheet(),currentView());delete owner.visibility;
+      si=wb.sheets.indexOf(owner);restoreView();
+    },true);renderTabs();
+  }
+  function protectTab(owner:Sheet) {
+    if(!wb.sheets.includes(owner))return;
+    if(editing)commitEdit('none');
+    change(()=>{owner.protect=!owner.protect;},true);
+    toast(root,owner.protect?'Arkusz chroniony przed edycją.':'Ochrona zdjęta.');
+    renderTabs();
+  }
+  function tabMenu(owner:Sheet,x:number,y:number) {
+    const book=wb,run=(fn:()=>unknown)=>()=>{if(sheetAlive(owner,book))return fn();};
+    const visible=visibleSheets(),i=visible.indexOf(owner);
+    const items:([string,()=>unknown]|'-')[]=[
+      ['Nowy arkusz',run(()=>insertTab(owner))],
+      ...(!owner.protect? [['Zmień nazwę',run(()=>renameTab(owner))] as [string,()=>unknown]]:[]),
+      ...(canDeleteTab(owner)? [['Usuń arkusz',run(()=>deleteTab(owner))] as [string,()=>unknown]]:[]),
+      ...(!owner.foreign?.length? [['Powiel arkusz',run(()=>duplicateTab(owner))] as [string,()=>unknown]]:[]),
+      '-',
+      ...(i>0? [['Przenieś w lewo',run(()=>moveTab(owner,-1))] as [string,()=>unknown]]:[]),
+      ...(i>=0&&i<visible.length-1? [['Przenieś w prawo',run(()=>moveTab(owner,1))] as [string,()=>unknown]]:[]),
+      ...(visible.length>1? [['Ukryj arkusz',run(()=>hideTab(owner))] as [string,()=>unknown]]:[]),
+      ...(wb.sheets.some(s=>s.visibility==='hidden')? [['Pokaż arkusz…',run(revealTab)] as [string,()=>unknown]]:[]),
+      [owner.protect?'Odblokuj arkusz':'Chroń arkusz',run(()=>protectTab(owner))],
+    ];
+    showCtxMenu(x,y,items);
+  }
   function renderTabs() {
-    const t = $('tabs');
-    t.innerHTML = wb.sheets.map((s, i) => `<button class="tab${i === si ? ' on' : ''}" data-i="${i}" title="Dwukrotne kliknięcie: zmień nazwę">${esc(s.name)}</button>`).join('') +
-      `<button class="tab add" id="addsheet" title="Nowy arkusz">＋</button>` + (wb.sheets.length > 1 ? `<button class="tab add" id="delsheet" title="Usuń bieżący arkusz">🗑</button>` : '');
-    t.querySelectorAll<HTMLButtonElement>('.tab[data-i]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const next = Number(b.dataset.i);
-        if (next === si) return;
-        if (editing) commitEdit('none');
-        views.set(sheet(), currentView());
-        si = next;
-        restoreView();
-        renderTabs(); render();
-      });
-      b.addEventListener('dblclick', async () => {
-        const owner = wb.sheets[Number(b.dataset.i)], book = wb;
-        if (!owner || owner.protect) return;
-        const old = owner.name;
-        const r = await dialog(root, 'Nazwa arkusza', [{ label: 'Nazwa', value: old }]);
-        if (leftWorkbook || !root.isConnected || wb !== book || !wb.sheets.includes(owner) || owner.name !== old || owner.protect) return;
-        const name = r?.[0].trim().replace(/[\\/?*[\]:]/g, '_').slice(0, 31).replace(/[\uD800-\uDBFF]$/,'');
-        if (!name || name === old || wb.sheets.some(s => s !== owner && s.name.toLowerCase() === name.toLowerCase())) return;
-        change(() => {
-          owner.name = name;
-          for (const s2 of wb.sheets) for (const cell of Object.values(s2.cells)) if (cell.f) cell.f = renameReferences(cell.f,old,name);
-          for (const d of wb.names ?? []) d.ref = renameReferences(d.ref,old,name);
-        });
-        renderTabs();
-      });
-    });
-    root.querySelector('#addsheet')?.addEventListener('click', () => {
-      if (editing) commitEdit('none');
-      let n = wb.sheets.length + 1; while (wb.sheets.some((s) => s.name === `Arkusz${n}`)) n++;
-      change(() => { views.set(sheet(),currentView()); wb.sheets.push(newSheet(`Arkusz${n}`)); si = wb.sheets.length - 1; restoreView(); }); renderTabs();
-    });
-    root.querySelector('#delsheet')?.addEventListener('click', () => {
-      if (!confirm(`Usunąć arkusz „${sheet().name}”?`)) return;
-      if (editing) commitEdit('none');
-      change(() => {
-        const [deleted] = wb.sheets.splice(si,1);
-        for (const other of wb.sheets) for (const cell of Object.values(other.cells)) {
-          if (cell.f) cell.f = invalidateSheet(cell.f,deleted.name);
+    const t=$('tabs');
+    // Keep at least one usable tab for malformed all-hidden imports, without changing file metadata.
+    const visible=visibleSheets();
+    t.innerHTML=wb.sheets.map((s,i)=>s.visibility&&visible.length?'':'<button '+(i===si?'aria-current="true" ':'')+'aria-haspopup="menu" class="tab'+(i===si?' on':'')+'" data-i="'+i+'" title="Dwukrotne kliknięcie: zmień nazwę">'+esc(s.name)+'</button>').join('')+
+      '<button class="tab add" id="addsheet" title="Nowy arkusz">＋</button>'+
+      (visible.length>1?'<button class="tab add" id="delsheet" title="Usuń bieżący arkusz">🗑</button>':'')+
+      '<button class="tab add" id="sheetmenu" aria-haspopup="menu" title="Opcje arkusza" aria-label="Opcje arkusza">⋯</button>';
+    t.querySelectorAll<HTMLButtonElement>('.tab[data-i]').forEach(b=>{
+      const owner=wb.sheets[Number(b.dataset.i)];
+      b.addEventListener('click',()=>activateSheet(owner));
+      b.addEventListener('dblclick',()=>void renameTab(owner));
+      b.addEventListener('contextmenu',e=>{e.preventDefault();e.stopPropagation();b.focus();tabMenu(owner,e.clientX,e.clientY);});
+      b.addEventListener('keydown',e=>{
+        if(e.key==='ContextMenu'||(e.key==='F10'&&e.shiftKey)){
+          e.preventDefault();e.stopPropagation();const r=b.getBoundingClientRect();tabMenu(owner,r.left,r.bottom);
         }
-        for (const d of wb.names ?? []) d.ref = invalidateSheet(d.ref,deleted.name);
-        si = Math.max(0,si-1);
-        restoreView();
       });
-      renderTabs();
+    });
+    root.querySelector('#addsheet')?.addEventListener('click',()=>insertTab());
+    root.querySelector('#delsheet')?.addEventListener('click',()=>deleteTab(sheet()));
+    root.querySelector('#sheetmenu')?.addEventListener('click',e=>{
+      const r=(e.currentTarget as HTMLElement).getBoundingClientRect();tabMenu(sheet(),r.left,r.top);
     });
   }
 
@@ -1837,7 +2092,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       if (ext === 'xlsm' || ext === 'xltx' || ext === 'xltm') toast(root, ext === 'xlsm' || ext === 'xltm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym XLSX.' : 'Szablon otwarty jako skoroszyt.');
       wb = imported; lastFmt = format;
       title.value = file.name.replace(/\.[^.]+$/, '');
-      si = 0; sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; undoStack = []; redoStack = []; ev = new Evaluator(wb); saves.reset(); dirty = false; baseline = state();
+      si = visibleIndex(0); sel = { ar: 0, ac: 0, fr: 0, fc: 0 }; undoStack = []; redoStack = []; ev = new Evaluator(wb); saves.reset(); dirty = false; baseline = state();
       drafts.cancel();
       wrap.scrollTop = 0; renderTabs(); render();
       void addRecent(file, 'tabele');
@@ -1944,7 +2199,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       item('Formatowanie warunkowe…', () => condDialog()), item('Skala kolorów…', () => void scaleDialog()), item('Minigrafy…', () => void sparkDialog()),
     ]],
     ['Arkusz', [
-      item('Usuń wiersz', press('delrow')), item('Usuń kolumnę', press('delcol')), item('Usuń arkusz', press('delsheet'), '', { disabled: () => wb.sheets.length < 2 }),
+      item('Usuń wiersz', press('delrow')), item('Usuń kolumnę', press('delcol')), item('Opcje arkusza', press('sheetmenu')), item('Usuń arkusz', press('delsheet'), '', { disabled: () => !canDeleteTab(sheet()) }),
     ]],
     ['Dane', [
       item('Sortuj A → Z', press('sortasc')), item('Sortuj Z → A', press('sortdesc')), item('Filtruj wg wartości komórki', () => filterByCell()), item('Poprawność danych…', () => dvDialog()), item('Chroń / odblokuj arkusz', () => { change(() => { sheet().protect = !sheet().protect; }, true); toast(root, sheet().protect ? 'Arkusz chroniony przed edycją.' : 'Ochrona zdjęta.'); }), item('Nazwane zakresy…', () => void namesDialog()), '-', item('Usuń duplikaty (zaznaczenie)', removeDuplicates), item('Podświetl powtórzenia', highlightDuplicates), item('Oczyść tekst…', () => void cleanText()), item('Tabela ze zdjęcia (AI)…', photoToSheet),
@@ -2002,9 +2257,9 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         });
         if (typeof d.title === 'string') title.value = d.title;
         lastFmt = ['xlsx','ods','csv','tsv'].includes(d.fmt) ? d.fmt : 'xlsx';
-        if (Number.isInteger(d.si) && wb.sheets[d.si]) si = d.si;
+        if (Number.isInteger(d.si) && wb.sheets[d.si]) si = visibleIndex(d.si); else si=visibleIndex(0);
         if (d.sel && validCell(d.sel.ar,d.sel.ac) && validCell(d.sel.fr,d.sel.fc)) sel = d.sel;
-        if (d.pending && validCell(d.pending.r,d.pending.c) && typeof d.pending.text === 'string') resumeEdit = d.pending;
+        if ((d.si===undefined||si===d.si) && d.pending && validCell(d.pending.r,d.pending.c) && typeof d.pending.text === 'string') resumeEdit = d.pending;
         ev = new Evaluator(wb);
         toast(root, 'Przywrócono ostatnią wersję roboczą');
       }

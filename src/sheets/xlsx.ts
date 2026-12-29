@@ -490,6 +490,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
   const chartCounter = { chart: 0, drawing: 0, media: 0 }; const chartCt: string[] = []; const chartZip = new JSZip(); const hasDrawing: boolean[] = [];
   const rules = writeRules(wb.sheets);
   const keep = { n: 0 };
+  const selectedSheet = Math.max(0,wb.sheets.findIndex(s=>!s.visibility));
   const renames = new Map(wb.sheets.filter((s) => s.origName && s.origName !== s.name).map((s) => [s.origName!, s.name]));
   const sheetXmls = wb.sheets.map((sh, si) => {
     hasDrawing[si] = writeSheetCharts(chartZip, sh, si, (r, c) => (sh.cells[`${r},${c}`] ? ev.value(si, r, c) : null), chartCounter, chartCt, keep, renames);
@@ -537,7 +538,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
     const cols = colIdx.map((c) => `<col min="${c + 1}" max="${c + 1}" width="${(((sh.colW[c] ?? 96) - 5) / 7).toFixed(2)}" customWidth="1"${sh.hiddenCols?.[c] ? ' hidden="1"' : ''}/>`).join('');
     const merges = sh.merges.map((m: Merge) => `<mergeCell ref="${addr(m.r1, m.c1)}:${addr(m.r2, m.c2)}"/>`).join('');
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="${S_NS}" xmlns:r="${R_NS}">` +
-      `<sheetViews><sheetView workbookViewId="0"${si === 0 ? ' tabSelected="1"' : ''}>${sh.freeze && (sh.freeze.rows || sh.freeze.cols) ? `<pane${sh.freeze.cols ? ` xSplit="${sh.freeze.cols}"` : ''}${sh.freeze.rows ? ` ySplit="${sh.freeze.rows}"` : ''} topLeftCell="${addr(sh.freeze.rows, sh.freeze.cols)}" activePane="${sh.freeze.rows && sh.freeze.cols ? 'bottomRight' : sh.freeze.rows ? 'bottomLeft' : 'topRight'}" state="frozen"/>` : ''}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>` +
+      `<sheetViews><sheetView workbookViewId="0"${si === selectedSheet ? ' tabSelected="1"' : ''}>${sh.freeze && (sh.freeze.rows || sh.freeze.cols) ? `<pane${sh.freeze.cols ? ` xSplit="${sh.freeze.cols}"` : ''}${sh.freeze.rows ? ` ySplit="${sh.freeze.rows}"` : ''} topLeftCell="${addr(sh.freeze.rows, sh.freeze.cols)}" activePane="${sh.freeze.rows && sh.freeze.cols ? 'bottomRight' : sh.freeze.rows ? 'bottomLeft' : 'topRight'}" state="frozen"/>` : ''}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>` +
       (cols ? `<cols>${cols}</cols>` : '') + `<sheetData>${rows.join('')}</sheetData>` + (sh.protect ? '<sheetProtection sheet="1" objects="1" scenarios="1"/>' : '') +
       (merges ? `<mergeCells count="${sh.merges.length}">${merges}</mergeCells>` : '') + rules.sheetXml[si] + (hasDrawing[si] ? '<drawing r:id="rId1"/>' : '') + sparkXml(sh) + `</worksheet>`;
   });
@@ -553,7 +554,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
   const safeName = (n:string) => esc(cleanName(n));
   const printNames = wb.sheets.map((sh,i) => sh.printAreas?.length
     ? '<definedName name="_xlnm.Print_Area" localSheetId="' + i + '">' + esc(writeAreas(cleanName(sh.name),sh.printAreas,false)) + '</definedName>' : '').join('');
-  const wbXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="${S_NS}" xmlns:r="${R_NS}"><bookViews><workbookView/></bookViews><sheets>${wb.sheets.map((s, i) => `<sheet name="${safeName(s.name)}"${s.visibility === "hidden" || s.visibility === "veryHidden" ? ` state="${s.visibility}"` : ""} sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>${printNames || wb.chartNames?.length || wb.names?.length ? `<definedNames>${printNames}${(wb.names ?? []).map((d) => `<definedName name="${esc(d.name)}">${esc(d.ref)}</definedName>`).join('')}${(wb.chartNames ?? []).map((d) => `<definedName name="${esc(d.name)}" hidden="1">${renameRefs(`<f>${esc(d.ref)}</f>`, renames).slice(3, -4)}</definedName>`).join('')}</definedNames>` : ''}</workbook>`;
+  const wbXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="${S_NS}" xmlns:r="${R_NS}"><bookViews><workbookView${selectedSheet ? ` activeTab="${selectedSheet}"` : ''}/></bookViews><sheets>${wb.sheets.map((s, i) => `<sheet name="${safeName(s.name)}"${s.visibility === "hidden" || s.visibility === "veryHidden" ? ` state="${s.visibility}"` : ""} sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>${printNames || wb.chartNames?.length || wb.names?.length ? `<definedNames>${printNames}${(wb.names ?? []).map((d) => `<definedName name="${esc(d.name)}">${esc(d.ref)}</definedName>`).join('')}${(wb.chartNames ?? []).map((d) => `<definedName name="${esc(d.name)}" hidden="1">${renameRefs(`<f>${esc(d.ref)}</f>`, renames).slice(3, -4)}</definedName>`).join('')}</definedNames>` : ''}</workbook>`;
   const n = wb.sheets.length;
   const wbRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
     wb.sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${R_NS}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('') +
