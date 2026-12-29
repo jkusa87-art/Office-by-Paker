@@ -222,8 +222,11 @@ function wordAt(state: EditorState, pos: number): { from: number; to: number } |
 // ---------- rozmiar czcionki krokami (Ctrl+Shift+> / Ctrl+Shift+<)
 const STEPS = [6, 7, 8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 32, 36, 40, 48, 54, 60, 66, 72, 80, 96];
 export function stepFontSize(editor: Editor, dir: 1 | -1, current: number) {
-  if (!editor.isEditable || editor.isDestroyed || !Number.isFinite(current)) return;
+  if (!editor.isEditable || editor.isDestroyed || !Number.isFinite(current) || current<=0) return;
   const next = dir > 0 ? STEPS.find((s) => s > current + 0.01) ?? Math.min(400, current + 10) : [...STEPS].reverse().find((s) => s < current - 0.01) ?? Math.max(1, current - 1);
+  // Imported font sizes can exceed the interactive limits. A directional
+  // command must never make the opposite edit at or beyond those limits.
+  if(dir>0 ? next<=current : next>=current)return;
   editor.chain().focus().setFontSize(`${next}pt`).run();
 }
 

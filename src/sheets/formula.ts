@@ -823,14 +823,22 @@ export class Evaluator {
         } finally { this.scope.pop(); }
       }
       case 'SUM': { const x = nums(); return firstErr(x) ?? (x as number[]).reduce((a, b) => a + b, 0); }
-      case 'AVERAGE': { const x = nums(); return firstErr(x) ?? (x.length ? (x as number[]).reduce((a, b) => a + b, 0) / x.length : new Err('#DZIEL/0!')); }
+      case 'AVERAGE': {
+        const x = nums(), error=firstErr(x); if(error)return error;
+        if(!x.length)return new Err('#DZIEL/0!');
+        const values=x as number[], sum=values.reduce((a,b)=>a+b,0);
+        if(Number.isFinite(sum))return sum/values.length;
+        // A finite mean may exist even when the intermediate sum overflows.
+        const scale=values.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+        return (values.reduce((a,v)=>a+v/scale,0)/values.length)*scale;
+      }
       case 'MIN': { const x = nums(); return firstErr(x) ?? (x.length ? (x as number[]).reduce((a,b) => Math.min(a,b)) : 0); }
       case 'MAX': { const x = nums(); return firstErr(x) ?? (x.length ? (x as number[]).reduce((a,b) => Math.max(a,b)) : 0); }
       case 'MEDIAN': {
         const x = nums(); const e = firstErr(x); if (e) return e;
         if (!x.length) return new Err('#LICZBA!');
         const s = [...(x as number[])].sort((a, b) => a - b), m = s.length >> 1;
-        return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+        return s.length % 2 ? s[m] : Number.isFinite(s[m-1]+s[m]) ? (s[m-1]+s[m])/2 : s[m-1]/2+s[m]/2;
       }
       case 'COUNT': {
         let count = 0;

@@ -444,10 +444,14 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   function sectionHead(id: string, name: string, count: number, first: boolean, last: boolean) {
     const h = document.createElement('div');
     h.className = 'sec-head'; h.dataset.sec = id;
+    const owner=deck;
+    const live=()=>!disposed&&root.isConnected&&root.contains(h)&&!masterMode&&deck===owner&&owner.slides.some(s=>s.section?.id===id);
     h.innerHTML = `<button type="button" data-a="fold" title="Zwiń / rozwiń" aria-label="Zwiń / rozwiń sekcję" aria-expanded="${!collapsed.has(id)}">${collapsed.has(id) ? '▸' : '▾'}</button><span title="Dwuklik zmienia nazwę">${esc(name)} (${count})</span>` +
       `<button type="button" data-a="up" title="Przesuń sekcję w górę" aria-label="Przesuń sekcję w górę"${first ? ' disabled' : ''}>▲</button><button type="button" data-a="down" title="Przesuń sekcję w dół" aria-label="Przesuń sekcję w dół"${last ? ' disabled' : ''}>▼</button><button type="button" data-a="del" title="Usuń sekcję (slajdy zostają)" aria-label="Usuń sekcję (slajdy zostają)">✕</button>`;
     h.addEventListener('click', (e) => {
-      const a = (e.target as HTMLElement).closest('button')?.dataset.a;
+      const button = (e.target as HTMLElement).closest<HTMLButtonElement>('button');
+      if(!live()||!button||button.disabled)return;
+      const a = button.dataset.a;
       if (a === 'fold') {
         const hadFocus=document.activeElement===h.querySelector('[data-a="fold"]');
         if (!collapsed.delete(id)) collapsed.add(id);
@@ -458,7 +462,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       else if (a === 'up' || a === 'down') act(() => { cur = moveSection(deck, id, a === 'up' ? -1 : 1); sel = null; });
       else if (a === 'del') act(() => removeSection(deck, id));
     });
-    h.querySelector('span')!.addEventListener('dblclick', () => void renameSectionDialog(id));
+    h.querySelector('span')!.addEventListener('dblclick', () => {if(live())void renameSectionDialog(id);});
     return h;
   }
   const askSectionName = async (value: string) => (await dialog(root, 'Sekcja', [{ label: 'Nazwa sekcji', value }]))?.[0]?.trim();
