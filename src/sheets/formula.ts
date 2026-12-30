@@ -1117,9 +1117,9 @@ export class Evaluator {
         if (isErr(x)) return x; if (isErr(d)) return d;
         return roundDecimal(x, d, name);
       }
-      case 'ABS': { const x = n(0); return isErr(x) ? x : Math.abs(x); }
-      case 'INT': { const x = n(0); return isErr(x) ? x : Math.floor(x); }
-      case 'SQRT': { const x = n(0); return isErr(x) ? x : x < 0 ? new Err('#LICZBA!') : Math.sqrt(x); }
+      case 'ABS': { if (args.length !== 1) return new Err('#ARG!'); const x = n(0); return isErr(x) ? x : Math.abs(x); }
+      case 'INT': { if (args.length !== 1) return new Err('#ARG!'); const x = n(0); return isErr(x) ? x : Math.floor(x); }
+      case 'SQRT': { if (args.length !== 1) return new Err('#ARG!'); const x = n(0); return isErr(x) ? x : x < 0 ? new Err('#LICZBA!') : Math.sqrt(x); }
       case 'POWER': { if (args.length !== 2) return new Err('#ARG!'); const x = n(0), y = n(1); return isErr(x) ? x : isErr(y) ? y : finiteResult(Math.pow(x, y)); }
       case 'QUOTIENT': {
         const x = n(0), y = n(1);
@@ -1385,7 +1385,7 @@ export class Evaluator {
         return NUM(f[name](x));
       }
       case 'ATAN2': { const x = n(0), y = n(1); if (isErr(x)) return x; if (isErr(y)) return y; return x === 0 && y === 0 ? new Err('#DZIEL/0!') : Math.atan2(y, x); }
-      case 'SIGN': { const x = n(0); return isErr(x) ? x : Math.sign(x); }
+      case 'SIGN': { if (args.length !== 1) return new Err('#ARG!'); const x = n(0); return isErr(x) ? x : Math.sign(x); }
       case 'TRUNC': { const x = n(0), d = n(1, 0); if (bad(x, d)) return bad(x, d)!; return roundDecimal(x as number, d as number, name); }
       case 'CEILING.MATH': case 'FLOOR.MATH': case 'CEILING.PRECISE': case 'ISO.CEILING': case 'FLOOR.PRECISE': {
         const mathVariant = name.endsWith('.MATH');
@@ -1495,11 +1495,8 @@ export class Evaluator {
         if (isErr(a)) return a;
         if (isErr(b)) return b;
         const total = Math.trunc(a), chosen = Math.trunc(b);
-        if (a < 0 || b < 0 || !Number.isSafeInteger(total) || !Number.isSafeInteger(chosen)) return new Err('#LICZBA!');
+        if (a < 0 || b < 0 || !Number.isSafeInteger(total) || !Number.isSafeInteger(chosen) || chosen > total) return new Err('#LICZBA!');
         if (!chosen) return 1;
-        // Repetition is allowed: the number of choices may exceed the number
-        // of available types; only a nonempty selection from zero types is invalid.
-        if (!total) return new Err('#LICZBA!');
         const top = total + chosen - 1;
         if (!Number.isSafeInteger(top)) return new Err('#LICZBA!');
         const k = Math.min(chosen,total-1);

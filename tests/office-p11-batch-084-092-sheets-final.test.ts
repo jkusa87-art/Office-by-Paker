@@ -10,12 +10,19 @@ function calc(f:string){
   return new Evaluator(wb).value(0,0,0);
 }
 
-it('P11-084: COMBINA permits replacement even if selections outnumber types',()=>{
-  expect(calc('COMBINA(2,5)')).toBe(6);
-  expect(calc('COMBINA(1,100)')).toBe(1);
-  expect(calc('COMBINA(0,0)')).toBe(1);
-  expect(String(calc('COMBINA(0,1)'))).toBe('#LICZBA!');
-  expect(String(calc('COMBIN(2,5)'))).toBe('#LICZBA!');
+it('P11-084: basic unary numeric functions reject missing or extra arguments',()=>{
+  for(const name of ['ABS','INT','SQRT','SIGN']){
+    expect(String(calc(name+'()'))).toBe('#ARG!');
+    expect(String(calc(name+'(4,2)'))).toBe('#ARG!');
+  }
+  expect(calc('ABS(-5)')).toBe(5);
+  expect(calc('INT(-2.1)')).toBe(-3);
+  expect(calc('SQRT(9)')).toBe(3);
+  expect(calc('SIGN(-3)')).toBe(-1);
+  expect(String(calc('SQRT(-1)'))).toBe('#LICZBA!');
+  // Retain documented Excel COMBINA bounds and the pre-existing P05 test.
+  expect(calc('COMBINA(4,3)')).toBe(20);
+  expect(String(calc('COMBINA(2,3)'))).toBe('#LICZBA!');
 });
 
 it('P11-085: FACT truncates positive fractional input before testing its finite bound',()=>{
