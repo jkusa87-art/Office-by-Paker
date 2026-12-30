@@ -22,7 +22,7 @@ export function mergeSheets(parts: MergePart[], name = 'Scalone'): Sheet {
       if (!hasData(cell)) continue;
       const [r,c] = address.split(',').map(Number);
       if (!Number.isInteger(r) || !Number.isInteger(c) || r < 0 || c < 0 ||
-          r >= MAX_ROWS || c >= MAX_COLS || address !== `${r},${c}`)
+          r >= 1048576 || c >= 16384 || address !== `${r},${c}`)
         throw new Error('Niepoprawny adres komórki w arkuszu źródłowym.');
       cols = Math.max(cols,c+1);
     }
@@ -60,7 +60,7 @@ export function mergeSheets(parts: MergePart[], name = 'Scalone'): Sheet {
     for (const [address, cell] of Object.entries(sheet.cells)) {
       const [r, c] = address.split(',').map(Number);
       if (!Number.isInteger(r) || !Number.isInteger(c) || r <= 0 || c < 0 ||
-          r >= MAX_ROWS || c >= MAX_COLS || address !== `${r},${c}` || mapping[c] === undefined) continue;
+          r >= 1048576 || c >= 16384 || address !== `${r},${c}` || mapping[c] === undefined) continue;
       let row = rows.get(r);
       if (!row) rows.set(r, row = []);
       row.push([mapping[c], cell]);
