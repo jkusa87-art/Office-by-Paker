@@ -33,9 +33,14 @@ class Ctx {
   paraStyles = new Map<string, string>();
   paraStyleXml: string[] = [];
   namedStyles = new Map<string, string>();
+  private namedIds = new Map<string, string>();
   namedStyle(sname: string, props: string): string {
-    const id = sname.replace(/[^\p{L}\p{N}]/gu, (ch) => (ch === ' ' ? '_20_' : '')) || 'Styl';
-    if (!this.namedStyles.has(id)) this.namedStyles.set(id, `<style:style style:name="${id}" style:display-name="${sname.replace(/[&<>"]/g, '')}" style:family="paragraph" style:parent-style-name="Standard" style:class="text">${props ? `<style:paragraph-properties ${props}/>` : ''}</style:style>`);
+    let id = this.namedIds.get(sname);
+    if (!id) {
+      id = `PakerNamed${this.namedIds.size + 1}`;
+      this.namedIds.set(sname, id);
+      this.namedStyles.set(id, `<style:style style:name="${id}" style:display-name="${esc(sname)}" style:family="paragraph" style:parent-style-name="Standard" style:class="text">${props ? `<style:paragraph-properties ${props}/>` : ''}</style:style>`);
+    }
     return id;
   }
   pictures: { name: string; bytes: Uint8Array; mime: string }[] = [];

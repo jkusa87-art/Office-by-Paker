@@ -99,11 +99,33 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   const body = texts[0];
 
   const styles = new Map<string, StyleDef>();
+  let defaultRun: RunProps = {};
+  let defaultAlign: string | undefined;
   const textStyles = new Map<string, StyleDef>();
   const masterNames = new Map<string,string>();
   const sectionStyles = new Map<string, Element>();
+  const graphicStyles = new Map<string, { parent?: string; wrap?: string; pos?: string }>();
+  const resolveGraphic = (name: string | null) => {
+    const chain: { wrap?: string; pos?: string }[] = [], seen = new Set<string>();
+    while (name && !seen.has(name)) {
+      seen.add(name); const item = graphicStyles.get(name); if (!item) break;
+      chain.push(item); name = item.parent ?? null;
+    }
+    return Object.assign({}, ...chain.reverse()) as { wrap?: string; pos?: string };
+  };
   const columnStyles = new Map<string, number>();
-  const cellStyles = new Map<string, { bg?: string; bd?: boolean }>();
+  type CellStyle = { bg?: string | null; bd?: boolean; parent?: string };
+  const cellStyles = new Map<string, CellStyle>();
+  const resolveCell = (name: string): CellStyle => {
+    const chain: CellStyle[] = [], seen = new Set<string>();
+    while (name && !seen.has(name)) {
+      seen.add(name);
+      const item = cellStyles.get(name);
+      if (!item) break;
+      chain.push(item); name = item.parent ?? '';
+    }
+    return Object.assign({}, ...chain.reverse());
+  };
   const listLevels = new Map<string,Map<number,Element>>();
   const listEnds = new Map<string,{next:number; style:string}>();
   const numberedEnds = new Map<string,number>();
@@ -127,15 +149,27 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   const shared = stylesStr ? parse(stylesStr) : undefined;
   const sharedFaces = shared ? fontFaces(shared) : new Map<string,string>();
   const collect = (root: Document, faces: Map<string,string>) => {
-    for (const st of Array.from(root.getElementsByTagNameNS(NS_STYLE, 'style'))) {
-      const name = st.getAttributeNS(NS_STYLE, 'name');
-      if (!name) continue;
+    for (const st of [...Array.from(root.getElementsByTagNameNS(NS_STYLE, 'style')), ...Array.from(root.getElementsByTagNameNS(NS_STYLE, 'default-style'))]) {
+      const name = st.getAttributeNS(NS_STYLE, 'name') ?? '';
+      const paragraphDefault = st.localName === 'default-style' && st.getAttributeNS(NS_STYLE, 'family') === 'paragraph';
+      if (!name && !paragraphDefault) continue;
       if (st.getAttributeNS(NS_STYLE, 'family') === 'section') sectionStyles.set(name, st);
+      if (st.getAttributeNS(NS_STYLE, 'family') === 'graphic') {
+        const gp = kids(st).find(c => is(c, NS_STYLE, 'graphic-properties'));
+        const wrap = gp?.getAttributeNS(NS_STYLE, 'wrap'), pos = gp?.getAttributeNS(NS_STYLE, 'horizontal-pos');
+        graphicStyles.set(name, { parent: st.getAttributeNS(NS_STYLE, 'parent-style-name') ?? undefined, ...(wrap ? { wrap } : {}), ...(pos ? { pos } : {}) });
+      }
       const column = kids(st).find(c => is(c, NS_STYLE, 'table-column-properties'));
       if (column) columnStyles.set(name, toPx(column.getAttributeNS(NS_STYLE, 'column-width')) ?? 0);
       if (st.getAttributeNS(NS_STYLE, 'family') === 'table-cell') {
         const cp = kids(st).find((c) => is(c, NS_STYLE, 'table-cell-properties'));
-        if (cp) { const b = cp.getAttributeNS(NS_FO, 'background-color'); cellStyles.set(name, { bg: b && /^#[0-9a-f]{6}$/i.test(b) ? b.toLowerCase() : undefined, bd: cp.getAttributeNS(NS_FO, 'border') === 'none' }); }
+        const b = cp?.getAttributeNS(NS_FO, 'background-color');
+        const border = cp?.getAttributeNS(NS_FO, 'border');
+        const item: CellStyle = { parent: st.getAttributeNS(NS_STYLE, 'parent-style-name') ?? undefined };
+        if (b === 'transparent') item.bg = null;
+        else if (b && /^#[0-9a-f]{6}$/i.test(b)) item.bg = b.toLowerCase();
+        if (border) item.bd = border === 'none';
+        cellStyles.set(name, item);
       }
       const run: RunProps = {};
       const tp = kids(st).find((c) => is(c, NS_STYLE, 'text-properties'));
@@ -174,6 +208,12 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       }
       const pp = kids(st).find((c) => is(c, NS_STYLE, 'paragraph-properties'));
       const align = pp?.getAttributeNS(NS_FO, 'text-align') ?? undefined;
+      if (paragraphDefault) {
+        // The native Writer normal typography is represented without explicit marks.
+        if (run.font === 'Calibri') run.font = undefined;
+        if (run.size === '11pt') run.size = undefined;
+        defaultRun = { ...defaultRun, ...run }; if (align) defaultAlign = align; continue;
+      }
       const family = st.getAttributeNS(NS_STYLE, 'family') ?? '';
       if (family && family !== 'paragraph' && family !== 'text') continue;
       const master = st.getAttributeNS(NS_STYLE, 'master-page-name');
@@ -232,7 +272,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       list.push(s);
       name = s.parent ?? null;
     }
-    let p: RunProps = {};
+    let p: RunProps = source === styles ? { ...defaultRun } : {};
     for (const s of list.reverse()) p = { ...p, ...s.run };
     return p;
   };
@@ -264,19 +304,20 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     const seen = new Set<string>();
     while (sd?.auto && sd.parent && !seen.has(sd.name)) { seen.add(sd.name); sd = styles.get(sd.parent); }
     if (!sd || sd.auto) return '';
-    const dn = (sd.display ?? sd.name).replace(/_20_/g, ' ');
-    if (/^(standard|default|text body|body text|list paragraph|list contents|table contents|preformatted|heading|title|subtitle|quotations|header|footer|caption|index|contents|footnote|endnote|bibliography|table heading|horizontal line|first line indent|text body indent)/i.test(dn)) return '';
-    return ` data-sname="${dn.replace(/[&"<>]/g, '')}"`;
+    const dn = sd.display ?? sd.name.replace(/_20_/g, ' ');
+    if (!/^PakerNamed\d+$/.test(sd.name) && /^(standard|default|text body|body text|list paragraph|list contents|table contents|preformatted|heading|title|subtitle|quotations|header|footer|caption|index|contents|footnote|endnote|bibliography|table heading|horizontal line|first line indent|text body indent)/i.test(dn)) return '';
+    return ` data-sname="${esc(dn)}"`;
   };
+  const alignValue = (align: string | undefined): string | null => align === 'center' ? 'center' : align === 'end' || align === 'right' ? 'right' : align === 'justify' ? 'justify' : align === 'left' || align === 'start' ? 'left' : null;
   const resolveAlign = (name: string | null): string | null => {
     const seen = new Set<string>();
     while (name && styles.has(name) && !seen.has(name)) {
       seen.add(name);
       const s = styles.get(name)!;
-      if (s.align) return s.align === 'center' ? 'center' : s.align === 'end' || s.align === 'right' ? 'right' : s.align === 'justify' ? 'justify' : s.align === 'left' || s.align === 'start' ? 'left' : null;
+      if (s.align) return alignValue(s.align);
       name = s.parent ?? null;
     }
-    return null;
+    return alignValue(defaultAlign);
   };
 
   const isQuote = (name: string | null): boolean => {
@@ -300,12 +341,12 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     return null;
   };
 
-  async function frameHtml(el: Element): Promise<string> {
+  async function frameHtml(el: Element, deletedRegion=false): Promise<string> {
     const box = kids(el).find(c => is(c, NS_DRAW, 'text-box'));
     if (box) {
       const lines: string[] = [];
       for (const para of Array.from(box.getElementsByTagNameNS(NS_TEXT, '*'))) {
-        if (is(para, NS_TEXT, 'p') || is(para, NS_TEXT, 'h')) lines.push(await inline(para, resolveRun(para.getAttributeNS(NS_TEXT, 'style-name'))));
+        if (is(para, NS_TEXT, 'p') || is(para, NS_TEXT, 'h')) lines.push(await inline(para, resolveRun(para.getAttributeNS(NS_TEXT, 'style-name')),deletedRegion));
       }
       if (lines.some(Boolean)) return lines.join('<br>');
     }
@@ -320,22 +361,23 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     const h = toPx(el.getAttributeNS(NS_SVG, 'height'));
     const title = el.getElementsByTagNameNS(NS_SVG, 'title')[0]?.textContent ?? '';
     const alt = el.getElementsByTagNameNS(NS_SVG, 'desc')[0]?.textContent || title;
-    const sn = el.getAttributeNS(NS_DRAW, 'style-name');
-    const gp = sn ? Array.from(content.getElementsByTagNameNS(NS_STYLE, 'style')).find((x) => x.getAttributeNS(NS_STYLE, 'name') === sn)?.getElementsByTagNameNS(NS_STYLE, 'graphic-properties')[0] : null;
-    const wrapA = gp && el.getAttributeNS(NS_TEXT, 'anchor-type') !== 'as-char' && /^(parallel|dynamic|left|right)$/.test(gp.getAttributeNS(NS_STYLE, 'wrap') ?? '')
-      ? ((gp.getAttributeNS(NS_STYLE, 'horizontal-pos') ?? '') === 'right' || gp.getAttributeNS(NS_STYLE, 'wrap') === 'left' ? 'right' : 'left') : '';
+    const gp = resolveGraphic(el.getAttributeNS(NS_DRAW, 'style-name'));
+    const wrapA = el.getAttributeNS(NS_TEXT, 'anchor-type') !== 'as-char' && /^(parallel|dynamic|left|right)$/.test(gp.wrap ?? '')
+      ? (gp.pos === 'right' || gp.wrap === 'left' ? 'right' : 'left') : '';
     return `<img src="${src}" alt="${esc(alt)}"${title && title !== alt ? ` title="${esc(title)}"` : ""}${w ? ` width="${w}"` : ""}${h ? ` height="${h}"` : ""}${wrapA ? ` data-wrap="${wrapA}"` : ''}>`;
   }
 
   // zakładki mogą zaczynać się w jednym akapicie, a kończyć w innym
   const openBm = new Set<string>();
+  const openIns = new Map<string, string>();
   const inBookmarks = (html: string) => (html ? [...openBm].reduce((h, name) => `<span data-bm="${esc(name)}">${h}</span>`, html) : '');
 
   // ---------- inline
   async function inline(parent: Element, base: RunProps, deletedRegion=false): Promise<string> {
     let out = '';
     const openCm: string[] = [];
-    let openChg = 0;
+    const scoped = (html: string) => html && !deletedRegion ? [...openIns.values()].reduce((h,attrs)=>`<span data-ins ${attrs}>${h}</span>`,html) : html;
+    const marked = (html: string) => scoped(inBookmarks(html));
     const odoc = parent.ownerDocument;
     const chg = (id: string | null) => {
       const r = Array.from(odoc.getElementsByTagNameNS(NS_TEXT, 'changed-region')).find((x) => x.getAttributeNS(NS_TEXT, 'id') === id);
@@ -362,7 +404,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       }
       if (node.nodeType === 3) {
         const t = (node.nodeValue ?? '').replace(/[ \t\r\n]+/g, ' ');
-        if (t) out += inBookmarks(runHtml(t, base));
+        if (t) out += marked(runHtml(t, base));
         continue;
       }
       if (node.nodeType !== 1) continue;
@@ -387,16 +429,16 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             out += href ? `<a href="${esc(href)}">${inner}</a>` : inner;
             break;
           }
-          case 's': out += inBookmarks(runHtml(' '.repeat(spaceCount(el)), base)); break;
-          case 'database-display': { const f = el.getAttributeNS(NS_TEXT, 'column-name') ?? ''; if (f) out += inBookmarks(`<span data-merge="${esc(f)}">«${esc(f)}»</span>`); break; }
+          case 's': out += marked(runHtml(' '.repeat(spaceCount(el)), base)); break;
+          case 'database-display': { const f = el.getAttributeNS(NS_TEXT, 'column-name') ?? ''; if (f) out += marked(`<span data-merge="${esc(f)}">«${esc(f)}»</span>`); break; }
           case 'bookmark-start': { const n = el.getAttributeNS(NS_TEXT, 'name'); if (n) openBm.add(n); break; }
           case 'bookmark-end': openBm.delete(el.getAttributeNS(NS_TEXT, 'name') ?? ''); break;
-          case 'sequence': out += inBookmarks(`<span data-seq="${esc(el.getAttributeNS(NS_TEXT, 'name') ?? 'Rysunek')}">${parseInt(el.textContent ?? '', 10) || 1}</span>`); break;
-          case 'bookmark-ref': out += inBookmarks(`<span data-xref="${esc(el.getAttributeNS(NS_TEXT, 'ref-name') ?? '')}">${esc(el.textContent ?? '')}</span>`); break;
-          case 'tab': out += runHtml('\t', base); break;
-          case 'line-break': out += '<br>'; break;
-          case 'change-start': { const id = el.getAttributeNS(NS_TEXT, 'change-id'); const c = chg(id); if (c && c.kind === 'insertion') { out += `<span data-ins ${chgAttr(id!, c)}>`; openChg++; } break; }
-          case 'change-end': { const c = chg(el.getAttributeNS(NS_TEXT, 'change-id')); if (c && c.kind === 'insertion' && openChg > 0) { out += '</span>'; openChg--; } break; }
+          case 'sequence': out += marked(`<span data-seq="${esc(el.getAttributeNS(NS_TEXT, 'name') ?? 'Rysunek')}">${parseInt(el.textContent ?? '', 10) || 1}</span>`); break;
+          case 'bookmark-ref': out += marked(`<span data-xref="${esc(el.getAttributeNS(NS_TEXT, 'ref-name') ?? '')}">${esc(el.textContent ?? '')}</span>`); break;
+          case 'tab': out += marked(runHtml('\t', base)); break;
+          case 'line-break': out += marked('<br>'); break;
+          case 'change-start': { const id = el.getAttributeNS(NS_TEXT, 'change-id'); const c = chg(id); if (id && c && c.kind === 'insertion') openIns.set(id, chgAttr(id, c)); break; }
+          case 'change-end': { const id = el.getAttributeNS(NS_TEXT,'change-id'); if (id) openIns.delete(id); break; }
           case 'change': {
             const id=el.getAttributeNS(NS_TEXT,'change-id'); const c=chg(id);
             if(c && c.kind==='deletion'){
@@ -405,7 +447,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
               // text, rather than reducing the revision to plain text.
               for(const p of c.paragraphs)parts.push(await inline(p,base,true));
               const body=parts.join('<br>');
-              if(body)out+=`<span data-del ${chgAttr(id!,c)}>${body}</span>`;
+              if(body)out+=scoped(`<span data-del ${chgAttr(id!,c)}>${body}</span>`);
             }
             break;
           }
@@ -413,21 +455,21 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             const bodies = kids(el).filter(c => is(c, NS_TEXT, 'note-body'));
             if (bodies.length > 1) throw new Error('Niejednoznaczna treść przypisu ODT.');
             const txt = bodies[0] ? noteText(bodies[0]) : '';
-            if (el.getAttributeNS(NS_TEXT, 'note-class') === 'endnote') out += `<sup data-footnote="${esc(txt)}" data-kind="end"></sup>`; else out += `<sup data-footnote="${esc(txt)}"></sup>`;
+            if (el.getAttributeNS(NS_TEXT, 'note-class') === 'endnote') out += marked(`<sup data-footnote="${esc(txt)}" data-kind="end"></sup>`); else out += marked(`<sup data-footnote="${esc(txt)}"></sup>`);
             break;
           }
           case 'note-body': case 'tracked-changes': break;
           default: out += await inline(el, base,deletedRegion); break; // date itp.
         }
       } else if (is(el, NS_DRAW, 'frame')) {
-        out += await frameHtml(el);
+        out += marked(await frameHtml(el,deletedRegion));
       } else if (is(el, NS_DRAW, 'a')) {
         const href = el.getAttributeNS(NS_XLINK, 'href');
         const inner = await inline(el, base,deletedRegion);
         out += href && inner ? `<a href="${esc(href)}">${inner}</a>` : inner;
       }
     }
-    return out + '</span>'.repeat(openCm.length + openChg);
+    return out + '</span>'.repeat(openCm.length);
   }
 
   const alignAttr = (a: string | null) => (a ? ` style="text-align:${a}"` : '');
@@ -611,7 +653,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             const tag = header ? 'th' : 'td';
             for (let i = 0; i < rep; i++) {
               const csn = cell.getAttributeNS(NS_TABLE, 'style-name') || rowStyle || defaults[col] || '';
-              const cst = csn === 'CellD' || csn === 'CellH' ? undefined : cellStyles.get(csn);
+              const cst = csn === 'CellD' || csn === 'CellH' ? undefined : resolveCell(csn);
               const attrs = (cs > 1 ? ` colspan="${cs}"` : '') + (rs > 1 ? ` rowspan="${rs}"` : '') + (cst?.bg && !(header && cst.bg === '#eeeeee') ? ` data-bg="${cst.bg}"` : '') + (cst?.bd ? ' data-bd="none"' : '');
               const html = `<${tag}${attrs}${widthAttr(grid, col++, cs)}>${inner}</${tag}>`;
               bytesLeft -= html.length * reps;

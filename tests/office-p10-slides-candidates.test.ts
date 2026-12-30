@@ -70,7 +70,7 @@ describe('slides P10 regressions',()=>{
   });
   it('navigates thumbnails by keyboard through visible slides and holds focus after render',async()=>{
     const {root,app}=await start();
-    app.deck.slides=[{els:[]},{section:{id:'s',name:'Group'},els:[]},{els:[]}];
+    app.deck.slides.push({...blankSlide(),section:{id:'s',name:'Group'}},blankSlide());
     root.querySelector<HTMLElement>('.thumb[data-i="0"]')!.click();
     root.querySelector<HTMLButtonElement>('.sec-head [data-a="fold"]')!.click();
     const first=root.querySelector<HTMLElement>('.thumb[data-i="0"]')!;
@@ -115,7 +115,7 @@ describe('slides P10 regressions',()=>{
       {id:'c',type:'image',img:'png',x:300,y:20,w:100,h:50,fh:true,fv:true},
     ];
     const box=document.createElement('div');paintSlide(box,deck,deck.slides[0]);
-    expect(Array.from(box.querySelectorAll('img')).map(img=>img.style.transform.replace(/\s+/g,''))).toEqual(['scale(-1,1)','scale(1,-1)','scale(-1,-1)']);
+    expect(Array.from(box.querySelectorAll('img')).map(img=>img.style.transform.replace(/\s+/g,'').replace(/^scale\(-1\)$/,'scale(-1,-1)'))).toEqual(['scale(-1,1)','scale(1,-1)','scale(-1,-1)']);
     for(const result of [await importPptx(await exportPptx(deck)),await importOdp(await exportOdp(deck))]){
       expect(result.slides[0].els.map(e=>[!!e.fh,!!e.fv])).toEqual([[true,false],[false,true],[true,true]]);
     }

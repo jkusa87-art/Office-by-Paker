@@ -402,6 +402,11 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
 
   // zakładki i pola mogą zaczynać się w jednym akapicie, a kończyć w innym
   const openBm = new Map<string, string>();
+  const openComments = new Set<string>();
+  const inComments = (html: string) => html ? [...openComments].reduce((h,id)=>{
+    const cm=comments.get(id);
+    return cm?.text ? `<span data-comment-id="c${esc(id)}" data-comment="${esc(cm.text)}" data-author="${esc(cm.author)}" data-date="${esc(cm.date)}">${h}</span>` : h;
+  },html) : '';
   const openFields: { instr: string; result: string; separated: boolean }[] = [];
   const bookmark = (c: Element) => {
     const id = wattr(c, 'id') ?? '';
@@ -450,15 +455,15 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
 
   async function inlineChildren(parent: Element, base: RunProps, headLevel: number, link: string | null): Promise<string> {
     let out = '';
-    const open: string[] = [];
+    const content = (html: string) => inComments(inBookmarks(html));
     for (const c of inlineParts(parent)) {
       switch (c.localName) {
         case 'commentRangeStart': {
-          const id = wattr(c, 'id') ?? ''; const cm = comments.get(id);
-          if (cm && cm.text) { out += `<span data-comment-id="c${esc(id)}" data-comment="${esc(cm.text)}" data-author="${esc(cm.author)}" data-date="${esc(cm.date)}">`; open.push(id); }
+          const id = wattr(c, 'id') ?? '';
+          if (comments.get(id)?.text) openComments.add(id);
           break;
         }
-        case 'commentRangeEnd': { const id = wattr(c, 'id') ?? ''; const i = open.indexOf(id); if (i >= 0) { open.splice(i, 1); out += '</span>'; } break; }
+        case 'commentRangeEnd': { openComments.delete(wattr(c, 'id') ?? ''); break; }
         case 'r': {
           const fc = wattr(kid(c, 'fldChar'), 'fldCharType');
           const it = kid(c, 'instrText');
@@ -468,18 +473,18 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           if (fc === 'separate') { if (top) top.separated = true; break; }
           if (fc === 'end') {
             const f = openFields.pop();
-            if (f && ownField(f.instr) && !openFields.some(parent => ownField(parent.instr))) out += inBookmarks(fieldHtml(f.instr, f.result));
+            if (f && ownField(f.instr) && !openFields.some(parent => ownField(parent.instr))) out += content(fieldHtml(f.instr, f.result));
             break;
           }
           const own = openFields.find((f) => ownField(f.instr));
           if (own) { if (own.separated) own.result += kids(c, 't').map((t) => t.textContent ?? '').join(''); break; }
-          out += inBookmarks(await runToHtml(c, base, headLevel, link));
+          out += content(await runToHtml(c, base, headLevel, link));
           break;
         }
         case 'bookmarkStart': case 'bookmarkEnd': bookmark(c); break;
         case 'oMath': case 'oMathPara': {
           const maths = c.localName === 'oMath' ? [c] : Array.from(c.children).filter((m) => m.localName === 'oMath');
-          for (const m of maths) out += `<span data-eq="${esc(ommlToLinear(m))}" class="eq"></span>`;
+          for (const m of maths) out += content(`<span data-eq="${esc(ommlToLinear(m))}" class="eq"></span>`);
           break;
         }
         case 'hyperlink': {
@@ -491,15 +496,17 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           out += href ? `<a href="${esc(href)}">${inner}</a>` : inner;
           break;
         }
-        case 'ins': case 'del': {
-          const attr = `data-id="t${esc(wattr(c, 'id') ?? '')}" data-author="${esc(wattr(c, 'author') ?? '')}" data-date="${esc(wattr(c, 'date') ?? '')}"`;
+        case 'ins': case 'del': case 'moveFrom': case 'moveTo': {
+          const moved = c.localName === 'moveFrom' || c.localName === 'moveTo';
+          const kind = c.localName === 'del' || c.localName === 'moveFrom' ? 'del' : 'ins';
+          const attr = `data-id="${moved ? 'move' : 't'}${esc(wattr(c, 'id') ?? '')}" data-author="${esc(wattr(c, 'author') ?? '')}" data-date="${esc(wattr(c, 'date') ?? '')}"`;
           const inner = await inlineChildren(c, base, headLevel, link);
-          out += inner ? `<span data-${c.localName} ${attr}>${inner}</span>` : '';
+          out += inner ? `<span data-${kind} ${attr}>${inner}</span>` : '';
           break;
         }
         case 'fldSimple': {
           const instr = wattr(c, 'instr') ?? '';
-          if (ownField(instr)) { out += inBookmarks(fieldHtml(instr, Array.from(c.getElementsByTagNameNS(W, 't')).map((t) => t.textContent ?? '').join(''))); break; }
+          if (ownField(instr)) { out += content(fieldHtml(instr, Array.from(c.getElementsByTagNameNS(W, 't')).map((t) => t.textContent ?? '').join(''))); break; }
           out += await inlineChildren(c, base, headLevel, link); break;
         }
         case 'AlternateContent': {
@@ -507,13 +514,13 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           if (content) out += await inlineChildren(content, base, headLevel, link);
           break;
         }
-        case 'moveTo': case 'smartTag': case 'sdtContent': case 'customXml':
+        case 'smartTag': case 'sdtContent': case 'customXml':
           out += await inlineChildren(c, base, headLevel, link); break;
         case 'sdt': { const sc = kid(c, 'sdtContent'); if (sc) out += await inlineChildren(sc, base, headLevel, link); break; }
         default: break; // proofErr, pPr itd. pomijamy
       }
     }
-    return out + '</span>'.repeat(open.length);
+    return out;
   }
 
   async function runToHtml(r: Element, base: RunProps, headLevel: number, _link: string | null): Promise<string> {

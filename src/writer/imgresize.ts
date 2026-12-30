@@ -57,6 +57,11 @@ export function mountImageResize(editor: Editor, maxW: () => number) {
     dragging = true;
     const x0=ev.clientX,y0=ev.clientY,w0=r0.width/scale,sign=h.dataset.d!.endsWith('e')?1:-1,signY=h.dataset.d!.startsWith('s')?1:-1;
     const limit = Math.max(40, area * 2);
+    // Imported images may have been intentionally stretched. Only clear the
+    // explicit height if the displayed ratio agrees with the natural ratio.
+    const preserveHeight = Number(node.attrs.height) > 0 && el.naturalWidth > 0 && el.naturalHeight > 0 &&
+      Math.abs(r0.width / r0.height - el.naturalWidth / el.naturalHeight) > 0.001;
+    const resizeHeight = (width: number) => Math.max(1, Math.round(width * r0.height / r0.width));
     const originalWidth=el.style.getPropertyValue('width'), originalHeight=el.style.getPropertyValue('height');
     const widthPriority=el.style.getPropertyPriority('width'), heightPriority=el.style.getPropertyPriority('height');
     let w = w0, moved=false;
@@ -83,7 +88,7 @@ export function mountImageResize(editor: Editor, maxW: () => number) {
       // Permit a move toward the range, never a reversal or a snap on return to origin.
       w = Math.max(Math.min(24,w0), Math.min(Math.max(limit,w0), w0 + delta));
       moved=true;
-      el.style.width = w + 'px'; el.style.height = 'auto';
+      el.style.width = w + 'px'; el.style.height = preserveHeight ? resizeHeight(w) + 'px' : 'auto';
       const r = el.getBoundingClientRect();
       Object.assign(box.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
       tip.textContent = Math.round((w / area) * 100) + '%';
@@ -93,7 +98,7 @@ export function mountImageResize(editor: Editor, maxW: () => number) {
       const commit=active()&&moved&&Math.round(w)!==Math.round(w0);
       cleanup();
       if(commit){
-        const tr=editor.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, width: Math.round(w), height: null });
+        const tr=editor.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, width: Math.round(w), height: preserveHeight ? resizeHeight(Math.round(w)) : null });
         // setNodeMarkup replaces the leaf and its mapped selection may become a text cursor.
         tr.setSelection(NodeSelection.create(tr.doc,pos));
         editor.view.dispatch(closeHistory(tr));
