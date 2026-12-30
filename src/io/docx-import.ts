@@ -1,3 +1,4 @@
+import { tableAlign, tableWidthValue, tablePreferredPercent, tableTwips, tableLayoutHtml, type TableLayout } from './table-layout';
 import { CELL_SIDES, cellVAlign, paddingValue, paddingData, DOCX_CELL_PADDING, normalBorder, customBorders, bordersData, rowHeight, type CellPadding, type CellBorders } from './table-format';
 import { parseOfficeXml, officeRelationships, internalPartPath } from './office-xml';
 import { packageImage } from './package-image';
@@ -1156,7 +1157,19 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     // A fully borderless table is representable by the cell's borderless
     // flag, but mixed borders are not. Respect a cell's explicit border.
     const tableBorderless=!!tb && ['top','bottom','left','right','insideH','insideV'].every(k=>absent(side(tb,k)));
-    let h = '<table><tbody>';
+    const align=tableAlign(wattr(wordKid(tblPr,'jc'),'val'));
+    const indent=wordKid(tblPr,'tblInd'), spacing=wordKid(tblPr,'tblCellSpacing');
+    const preferredType=wattr(preferred,'type');
+    const mode=preferredType==='dxa'?'fixed':preferredType==='pct'?'percent':null;
+    const value=mode==='percent'?tablePreferredPercent(wattr(preferred,'w')):tableWidthValue(wattr(preferred,'w'),mode);
+    const layout:TableLayout={
+      tableAlign:align, tableWidthMode:mode, tableWidth:value,
+      tableIndent:(wattr(indent,'type')??'dxa')==='dxa'?tableTwips(wattr(indent,'w')):null,
+      tableSpacing:(wattr(spacing,'type')??'dxa')==='dxa'?tableTwips(wattr(spacing,'w')):null,
+      tableAutoFit:wattr(wordKid(tblPr,'tblLayout'),'type')==='autofit',
+      tableRTL:onOff(wordKid(tblPr,'bidiVisual'))===true,
+    };
+    let h = '<table'+tableLayoutHtml(layout)+'><tbody>';
     for (const [index,row] of rows.entries()) {
       const props=rowProps[index],height=wordKid(props,'trHeight'),ht=rowHeight(wattr(height,'val'));
       const hr=wattr(height,'hRule');

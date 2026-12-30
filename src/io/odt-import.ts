@@ -1,3 +1,4 @@
+import { tableAlign, tableWidthValue, tablePreferredPercent, tableTwips, tableLayoutHtml, type TableLayout } from './table-layout';
 import { CELL_SIDES, cellVAlign, cellDirection, ODT_CELL_PADDING, paddingValue, paddingData, normalBorder, customBorders, bordersData, rowHeight, type CellPadding, type CellBorders, type CellBorder } from './table-format';
 import { parseOfficeXml, internalPartPath } from './office-xml';
 import { MATHML, mathmlToLinear } from './mathml';
@@ -141,7 +142,15 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     return Object.assign({}, ...chain.reverse()) as { wrap?: string; pos?: string };
   };
   const columnStyles = new Map<string, { width?: number; relative?:number; parent?: string }>();
-  const tableStyles = new Map<string,{width?:number;parent?:string;master?:string}>();
+  const tableStyles = new Map<string,{width?:number;parent?:string;master?:string;layout:TableLayout}>();
+  const resolveTableLayout=(name:string):TableLayout=>{
+    const seen=new Set<string>(),chain:TableLayout[]=[];
+    while(name&&!seen.has(name)){
+      seen.add(name);const t=tableStyles.get(name);if(!t)break;
+      chain.push(t.layout);name=t.parent??'';
+    }
+    return Object.assign({},...chain.reverse());
+  };
   const tableWidth = (name:string):number=>{
     const seen=new Set<string>();
     while(name&&!seen.has(name)){
@@ -253,7 +262,24 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       if(st.getAttributeNS(NS_STYLE,'family')==='table'){
         const tp=kids(st).find(c=>is(c,NS_STYLE,'table-properties'));
         const width=toPx(tp?.getAttributeNS(NS_STYLE,'width')??null);
-        tableStyles.set(name,{parent:st.getAttributeNS(NS_STYLE,'parent-style-name')??undefined,master:st.getAttributeNS(NS_STYLE,'master-page-name')??undefined,...(width!=null&&width>0?{width}:{})});
+        const a=(ns:string,key:string)=>tp?.getAttributeNS(ns,key)??null;
+        const pct=tablePreferredPercent(a(NS_STYLE,'rel-width'));
+        const fixed=tableWidthValue(measure(a(NS_STYLE,'width')),'fixed');
+        const align=a(NS_TABLE,'align');
+        const margin=(side:string)=>tableTwips(measure(a(NS_FO,'margin-'+side)??a(NS_FO,'margin')));
+        const writing=a(NS_STYLE,'writing-mode');
+        const keep=a(NS_FO,'keep-with-next'),split=a(NS_STYLE,'may-break-between-rows');
+        const layout:TableLayout={
+          ...(align!=null?{tableAlign:tableAlign(align==='margins'?'left':align)}:{}),
+          ...(pct!=null?{tableWidthMode:'percent',tableWidth:pct}:fixed!=null?{tableWidthMode:'fixed',tableWidth:fixed}:{}),
+          ...(margin('left')!=null?{tableIndent:margin('left')}:{}),
+          ...(margin('top')!=null?{tableBefore:margin('top')}:{}),
+          ...(margin('bottom')!=null?{tableAfter:margin('bottom')}:{}),
+          ...(writing!=null?{tableRTL:writing==='rl-tb'}:{}),
+          ...(keep!=null?{tableKeepNext:keep==='always' || keep==='true'}:{}),
+          ...(split!=null?{tableKeepTogether:split==='false' || split==='0'}:{}),
+        };
+        tableStyles.set(name,{parent:st.getAttributeNS(NS_STYLE,'parent-style-name')??undefined,master:st.getAttributeNS(NS_STYLE,'master-page-name')??undefined,...(width!=null&&width>0?{width}:{}),layout});
       }
       if(st.getAttributeNS(NS_STYLE,'family')==='table-row'){
         const prop=kids(st).find(c=>is(c,NS_STYLE,'table-row-properties'));
@@ -992,7 +1018,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       return h;
     };
     rowsHtml = await rowsOf(tbl, false);
-    return `<table><tbody>${rowsHtml}</tbody></table>`;
+    return `<table${tableLayoutHtml(resolveTableLayout(tbl.getAttributeNS(NS_TABLE,'style-name')??''))}><tbody>${rowsHtml}</tbody></table>`;
   }
 
   const html = await blocks(body);

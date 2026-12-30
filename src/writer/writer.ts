@@ -25,7 +25,7 @@ import { mountFindBar } from '../findbar';
 import { isPhone, mountMobile } from '../mobile';
 import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { mountContextMenu } from './ctxmenu';
-import { editCellPadding, editCellBorders, editCellDirection, editTableRowHeight, editTableRowSplit } from './tableCommands';
+import { editCellPadding, editCellBorders, editCellDirection, editTableRowHeight, editTableRowSplit, editTableLayout } from './tableCommands';
 import { editParagraphDirection, editParagraphBackground, editParagraphWidows, editParagraphContextSpacing } from './paragraphCommands';
 import { mountImageResize } from './imgresize';
 import { insertPageBreak, setColumns } from './nodes';
@@ -1051,6 +1051,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       item('Marginesy komórek…', () => void editCellPadding(editor,root), '', inTable), item('Obramowanie krawędzi…', () => void editCellBorders(editor,root), '', inTable),
       item('Kierunek tekstu komórek…', () => void editCellDirection(editor,root), '', inTable), item('Wysokość wierszy…', () => void editTableRowHeight(editor,root), '', inTable),
       item('Podział wierszy między stronami…', () => void editTableRowSplit(editor,root), '', inTable),
+      item('Układ tabeli…', () => void editTableLayout(editor,root), '', inTable),
     ]],
     ['Narzędzia', [
       item('Korespondencja seryjna…', press('merge')), item('Kolumny zaznaczenia…', press('secCols')), item('Kolumny i znak wodny…', press('pagesetup')), '-',

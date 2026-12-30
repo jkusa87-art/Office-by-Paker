@@ -1,3 +1,4 @@
+import { tableLayout, tableAvailableWidth, layoutColumnWidths } from './table-layout';
 import { characterProps, safeUnderline, safeUnderlineInk } from './writer-run';
 import { CELL_SIDES, cellVAlign, cellDirection, DOCX_CELL_PADDING, normalPadding, normalBorders, rowHeight } from './table-format';
 import { fitImage, printableArea } from './page';
@@ -382,7 +383,9 @@ function listBlocks(node: PMNode, ctx: Ctx, level: number, ref: string | null): 
 
 function tableBlock(node: PMNode, ctx: Ctx): Table {
   const rowsN = node.content ?? [];
-  const columnWidths = tableWidths(rowsN[0]?.content ?? [], ctx.area.w, rowsN).map(w => Math.max(1,Math.round(w * 15)));
+  const layout=tableLayout(node.attrs);
+  const target=tableAvailableWidth(layout,ctx.area.w);
+  const columnWidths=layoutColumnWidths(layout,tableWidths(rowsN[0]?.content??[],target,rowsN),ctx.area.w).map(w=>Math.max(1,Math.round(w*15)));
   const cols=columnWidths.length;
   const occupied = Array(cols).fill(0);
   let col = 0;
@@ -432,8 +435,13 @@ function tableBlock(node: PMNode, ctx: Ctx): Table {
     });
   return new Table({
     rows,
-    width: { size: columnWidths.reduce((a,b) => a+b, 0), type: WidthType.DXA },
-    columnWidths, layout: TableLayoutType.FIXED,
+    width: layout.tableWidthMode==='percent'&&layout.tableWidth!=null?{size:layout.tableWidth/50,type:WidthType.PERCENTAGE}:
+      {size:columnWidths.reduce((a,b)=>a+b,0),type:WidthType.DXA},
+    columnWidths, layout: layout.tableAutoFit?TableLayoutType.AUTOFIT:TableLayoutType.FIXED,
+    ...(layout.tableAlign?{alignment:layout.tableAlign}:{}),
+    ...(layout.tableIndent!=null?{indent:{size:layout.tableIndent,type:WidthType.DXA}}:{}),
+    ...(layout.tableRTL?{visuallyRightToLeft:true}:{}),
+    ...(layout.tableSpacing!=null?{cellSpacing:{type:'dxa' as const,value:layout.tableSpacing}}:{}),
   });
 }
 

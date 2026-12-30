@@ -1,3 +1,4 @@
+import { tableLayout, tableAvailableWidth, layoutColumnWidths } from './table-layout';
 import { characterProps, safeUnderline, safeUnderlineInk } from './writer-run';
 import { CELL_SIDES, cellVAlign, cellDirection, ODT_CELL_PADDING, normalPadding, normalBorders, borderCss, rowHeight } from './table-format';
 import { fitImage, printableArea } from './page';
@@ -348,10 +349,11 @@ function table(n: PMNode, ctx: Ctx): string {
 
   const id = ++ctx.tableN;
   const tname = `Table${id}`;
-  const widths = tableWidths(rows[0]?.content ?? [], ctx.area.w, rows).map(w => w * PX_TO_CM);
+  const layout=tableLayout(n.attrs),target=tableAvailableWidth(layout,ctx.area.w);
+  const widths=layoutColumnWidths(layout,tableWidths(rows[0]?.content??[],target,rows),ctx.area.w).map(w=>w*PX_TO_CM);
   const cols=widths.length;
   ctx.tableStyleXml.push(
-    `<style:style style:name="${tname}" style:family="table"><style:table-properties style:width="${widths.reduce((a,b) => a+b, 0).toFixed(4)}cm" table:align="left"/></style:style>`,
+    `<style:style style:name="${tname}" style:family="table"><style:table-properties style:width="${widths.reduce((a,b)=>a+b,0).toFixed(4)}cm" table:align="${layout.tableAlign??'left'}"${layout.tableWidthMode==='percent'&&layout.tableWidth!=null?' style:rel-width="'+layout.tableWidth/50+'%"':''}${layout.tableIndent!=null?' fo:margin-left="'+layout.tableIndent/20+'pt"':''}${layout.tableRTL?' style:writing-mode="rl-tb"':''}${layout.tableKeepNext?' fo:keep-with-next="always"':''}${layout.tableKeepTogether?' style:may-break-between-rows="false"':''}${layout.tableBefore!=null?' fo:margin-top="'+layout.tableBefore/20+'pt"':''}${layout.tableAfter!=null?' fo:margin-bottom="'+layout.tableAfter/20+'pt"':''}/></style:style>`,
     ...widths.map((w,i) => `<style:style style:name="${tname}.C${i}" style:family="table-column"><style:table-column-properties style:column-width="${w.toFixed(4)}cm"/></style:style>`),
   );
   let h = `<table:table table:name="${tname}" table:style-name="${tname}">`;

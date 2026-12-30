@@ -1,3 +1,4 @@
+import { tableLayout, tableTwips, tableWidthValue, type TableAlignment, type TableWidthMode } from '../io/table-layout';
 import type {Editor} from '@tiptap/core';
 import type {Node as PMNode} from '@tiptap/pm/model';
 import {Selection, type Transaction} from '@tiptap/pm/state';
@@ -116,4 +117,51 @@ export async function editTableRowSplit(ed:Editor,root:HTMLElement):Promise<bool
  const result=await dialog(root,'Podział wierszy między stronami',[{label:'Podział',value:c.rows.every(r=>r.node.attrs.rowSplit===true)?'Zezwalaj':'Nie zezwalaj',options:['Zezwalaj','Nie zezwalaj']}]);
  if(!result||!['Zezwalaj','Nie zezwalaj'].includes(result[0]))return false;
  return apply(ed,root,c,c.rows,()=>({rowSplit:result[0]==='Zezwalaj'?true:null}));
+}
+
+/** Single-step undo; fail closed if the modal's original table/selection changed. */
+export async function editTableLayout(ed:Editor,root:HTMLElement):Promise<boolean>{
+ if(ed.isDestroyed||!ed.isEditable)return false;
+ const {doc,selection}=ed.state;
+ const tableAt=($p:typeof selection.$from):Target|null=>{
+  for(let d=$p.depth;d>0;d--)if($p.node(d).type.name==='table')return {node:$p.node(d),pos:$p.before(d)};
+  if($p.nodeAfter?.type.name==='table')return {node:$p.nodeAfter,pos:$p.pos};
+  return null;
+ };
+ const left=tableAt(selection.$from),right=tableAt(selection.$to);
+ if(!left||!right||left.pos!==right.pos)return false;
+ const a=tableLayout(left.node.attrs);
+ const aligns={Domyślne:null,Lewo:'left',Środek:'center',Prawo:'right'} as const;
+ const modes={Domyślna:null,'Stała (pt)':'fixed','Względna (%)':'percent'} as const;
+ const bool=(v:unknown)=>v===true?'Tak':'Nie';
+ const length=(v:number|null|undefined)=>v==null?'':String(v/20);
+ const result=await dialog(root,'Układ tabeli',[
+  {label:'Wyrównanie tabeli',options:Object.keys(aligns),value:Object.keys(aligns).find(k=>aligns[k as keyof typeof aligns]===a.tableAlign)??'Domyślne'},
+  {label:'Tryb szerokości',options:Object.keys(modes),value:Object.keys(modes).find(k=>modes[k as keyof typeof modes]===a.tableWidthMode)??'Domyślna'},
+  {label:'Wartość szerokości (pt lub %)',value:a.tableWidth==null?'':String(a.tableWidth/(a.tableWidthMode==='percent'?50:20))},
+  {label:'Wcięcie od lewej (pt; puste = domyślne)',value:length(a.tableIndent)},
+  {label:'Automatyczna szerokość kolumn (DOCX)',options:['Tak','Nie'],value:bool(a.tableAutoFit)},
+  {label:'Kolejność komórek od prawej do lewej',options:['Tak','Nie'],value:bool(a.tableRTL)},
+  {label:'Połowa odstępu między komórkami (pt, DOCX)',value:length(a.tableSpacing)},
+  {label:'Z tabelą zachowaj kolejny blok (ODT)',options:['Tak','Nie'],value:bool(a.tableKeepNext)},
+  {label:'Nie dziel tabeli pomiędzy wierszami (ODT)',options:['Tak','Nie'],value:bool(a.tableKeepTogether)},
+  {label:'Odstęp przed tabelą (pt, ODT)',value:length(a.tableBefore)},
+  {label:'Odstęp po tabeli (pt, ODT)',value:length(a.tableAfter)},
+ ]);
+ if(!result||ed.isDestroyed||!ed.isEditable||!root.isConnected||ed.state.doc!==doc||!selection.eq(ed.state.selection))return false;
+ if(!Object.prototype.hasOwnProperty.call(aligns,result[0])||!Object.prototype.hasOwnProperty.call(modes,result[1])||
+    [4,5,7,8].some(i=>!['Tak','Nie'].includes(result[i]))){toast(root,'Nieprawidłowy układ tabeli.');return false;}
+ const align=aligns[result[0] as keyof typeof aligns] as TableAlignment|null,mode=modes[result[1] as keyof typeof modes] as TableWidthMode|null;
+ const width=mode?tableWidthValue(Math.round((pt(result[2])??NaN)*(mode==='percent'?50:20)),mode):null;
+ if(mode&&width==null){toast(root,'Nieprawidłowa szerokość tabeli.');return false;}
+ const lengths=[3,6,9,10].map(i=>result[i].trim()?tableTwips(Math.round((pt(result[i])??NaN)*20)):null);
+ if([3,6,9,10].some((i,j)=>result[i].trim()&&lengths[j]===null)){toast(root,'Nieprawidłowe wcięcie lub odstęp tabeli.');return false;}
+ const next={...left.node.attrs,tableAlign:align,tableWidthMode:mode,tableWidth:width,tableIndent:lengths[0],
+  tableAutoFit:result[4]==='Tak'?true:null,tableRTL:result[5]==='Tak'?true:null,tableSpacing:lengths[1],
+  tableKeepNext:result[7]==='Tak'?true:null,tableKeepTogether:result[8]==='Tak'?true:null,tableBefore:lengths[2],tableAfter:lengths[3]};
+ if(JSON.stringify(next)===JSON.stringify(left.node.attrs))return true;
+ const tr=ed.state.tr.setNodeMarkup(left.pos,undefined,next);
+ tr.setSelection(Selection.fromJSON(tr.doc,selection.toJSON()));
+ ed.view.dispatch(closeHistory(tr));
+ return true;
 }
