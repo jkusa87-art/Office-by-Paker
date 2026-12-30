@@ -157,10 +157,12 @@ export function changeCase(editor: Editor, mode: CaseMode): boolean {
     const ranges=empty?[{from,to}]:state.selection.ranges.map(r=>({from:r.$from.pos,to:r.$to.pos}));
     for(const range of ranges)state.doc.nodesBetween(range.from,range.to,(n,pos)=>{
       if(!n.isText)return true;
+      if(n.marks.some(m=>m.type.name==='deletion'))return false;
       const a=Math.max(range.from,pos),b=Math.min(range.to,pos+n.nodeSize);
       if(b>a)segs.push({pos:a,text:n.text!.slice(a-pos,b-pos),marks:n.marks});
       return false;
     });
+    if(!segs.length)return false;
     segs.sort((a,b)=>a.pos-b.pos);
     // Keep word/sentence context across formatting marks, not across paragraph
     // boundaries or inline atoms. Adjacent text segments have contiguous positions.
@@ -218,7 +220,7 @@ function wordAt(state: EditorState, pos: number): { from: number; to: number } |
   // ProseMirror positions include inline atoms and hard breaks, while textContent
   // omits them. Preserve their widths and treat them as word boundaries.
   let text='';
-  $p.parent.forEach(n=>{text+=n.isText?n.text!:'\uFFFC'.repeat(n.nodeSize);});
+  $p.parent.forEach(n=>{text+=n.isText&&!n.marks.some(m=>m.type.name==='deletion')?n.text!:'\uFFFC'.repeat(n.nodeSize);});
   const off=$p.parentOffset;
   for(const match of text.matchAll(/[\p{L}\p{M}\p{N}_'-]+/gu)){
     const a=match.index!,b=a+match[0].length;
@@ -265,8 +267,18 @@ export function mountFormatPainter(editor: Editor, btn: HTMLElement, onState: (o
       const visited=new Set<number>();
       for(const range of ranges){
         if(range.to>range.from){
-          for(const name of FORMAT_MARKS){const t=state.schema.marks[name];if(t)tr.removeMark(range.from,range.to,t);}
-          for(const m of s.marks)tr.addMark(range.from,range.to,m);
+          const live:{from:number;to:number}[]=[];
+          state.doc.nodesBetween(range.from,range.to,(n,pos)=>{
+            if(!n.isInline)return true;
+            if(n.marks.some(m=>m.type.name==='deletion'))return false;
+            const a=Math.max(range.from,pos),b=Math.min(range.to,pos+n.nodeSize),prev=live[live.length-1];
+            if(b>a){if(prev?.to===a)prev.to=b;else live.push({from:a,to:b});}
+            return false;
+          });
+          for(const part of live){
+            for(const name of FORMAT_MARKS){const t=state.schema.marks[name];if(t)tr.removeMark(part.from,part.to,t);}
+            for(const m of s.marks)tr.addMark(part.from,part.to,m);
+          }
         }
         state.doc.nodesBetween(range.from,Math.max(range.from,range.to),(n,pos)=>{
           if(n.type.name!=='paragraph'&&n.type.name!=='heading')return true;
@@ -440,4 +452,5 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
 
 // ---------- emoji (Wstaw → Emoji)
 export const EMOJI = '😀 😃 😄 😁 😆 😅 😂 🙂 😉 😊 😇 🥰 😍 😘 😋 😎 🤩 🤔 🤗 🤫 😐 😴 😢 😭 😡 😱 🥳 👍 👎 👏 🙌 🙏 💪 👋 ✌️ 🤝 👀 ❤️ 🧡 💛 💚 💙 💜 🖤 💔 ✅ ❌ ⚠️ ❗ ❓ 💡 🔥 ⭐ 🌟 ✨ 🎉 🎁 🎂 🎈 📌 📎 📅 📞 📧 ✉️ 🏠 🚗 ✈️ ⏰ ☀️ 🌧️ ❄️ 🌍 🍀 🌹 ☕ 🍕 🍎 💰 📈 📉 🔒 🔑 📝 📖 💻 📱 🖨️ 🎵'.split(' ');
+
 

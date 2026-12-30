@@ -362,8 +362,9 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   function parseRPr(rpr: Element | null): RunProps {
     const p: RunProps = {}; let posSz = false;
     if (!rpr) return p;
-    const b = onOff(wordKid(rpr, 'b')); if (b !== undefined) p.b = b;
-    const i = onOff(wordKid(rpr, 'i')); if (i !== undefined) p.i = i;
+    const complex = onOff(wordKid(rpr, 'cs')) === true || onOff(wordKid(rpr, 'rtl')) === true;
+    const b = (complex ? onOff(wordKid(rpr,'bCs')) : undefined) ?? onOff(wordKid(rpr, 'b')); if (b !== undefined) p.b = b;
+    const i = (complex ? onOff(wordKid(rpr,'iCs')) : undefined) ?? onOff(wordKid(rpr, 'i')); if (i !== undefined) p.i = i;
     const st = onOff(wordKid(rpr, 'strike')) ?? onOff(wordKid(rpr, 'dstrike')); if (st !== undefined) p.s = st;
     const va = wattr(wordKid(rpr, 'vertAlign'), 'val');
     if (va === 'superscript' || va === 'subscript' || va === 'baseline') {
@@ -378,7 +379,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     const c = wattr(wordKid(rpr, 'color'), 'val');
     if (c === 'auto') p.color = undefined;
     else if (c && /^[0-9a-f]{6}$/i.test(c)) p.color = '#' + c.toLowerCase();
-    const sz = wattr(wordKid(rpr, 'sz'), 'val');
+    const sz = (complex ? wattr(wordKid(rpr, 'szCs'), 'val') : null) ?? wattr(wordKid(rpr, 'sz'), 'val');
     if (sz && /^\d+$/.test(sz) && !posSz) p.size = `${parseInt(sz, 10) / 2}pt`;
     const hl = wattr(wordKid(rpr, 'highlight'), 'val');
     if (hl && HIGHLIGHTS[hl]) p.bg = HIGHLIGHTS[hl];
@@ -389,7 +390,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       else if (hl === 'none') p.bg = undefined;
     }
     const f = wordKid(rpr, 'rFonts');
-    const font = wattr(f, 'ascii') ?? wattr(f, 'hAnsi');
+    const font = (complex ? wattr(f, 'cs') : null) ?? wattr(f, 'ascii') ?? wattr(f, 'hAnsi');
     if (font) p.font = font;
     return p;
   }
@@ -581,6 +582,14 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         case 'ptab': case 'tab': buf += '\t'; break;
         case 'noBreakHyphen': buf += '‑'; break;
         case 'softHyphen': buf += '\u00ad'; break;
+        case 'sym': {
+          const raw=wattr(c,'char')??'';
+          const cp=/^[0-9a-f]{4,6}$/i.test(raw)?parseInt(raw,16):0;
+          if(cp>=0x20&&cp<=0x10ffff&&!(cp>=0xd800&&cp<=0xdfff)&&cp!==0xfffe&&cp!==0xffff){
+            flush(); out+=runHtml(String.fromCodePoint(cp),{...props,font:wattr(c,'font')??props.font});
+          }
+          break;
+        }
         case 'endnoteReference': { flush(); out += `<sup data-footnote="${esc(endnotes.get(wattr(c, 'id') ?? '') ?? '')}" data-kind="end"></sup>`; break; }
         case 'footnoteReference': { flush(); out += `<sup data-footnote="${esc(footnotes.get(wattr(c, 'id') ?? '') ?? '')}"></sup>`; break; }
         case 'cr': case 'br': {
@@ -965,4 +974,5 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   } catch { /* strona domyślna */ }
   return { html, page };
 }
+
 

@@ -113,7 +113,16 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     }
     return Object.assign({}, ...chain.reverse()) as { wrap?: string; pos?: string };
   };
-  const columnStyles = new Map<string, number>();
+  const columnStyles = new Map<string, { width?: number; parent?: string }>();
+  const columnWidth = (name: string): number => {
+    const seen=new Set<string>();
+    while(name&&!seen.has(name)){
+      seen.add(name);const col=columnStyles.get(name);if(!col)break;
+      if(col.width!==undefined)return col.width;
+      name=col.parent??'';
+    }
+    return 0;
+  };
   type CellStyle = { bg?: string | null; bd?: boolean; parent?: string };
   const cellStyles = new Map<string, CellStyle>();
   const resolveCell = (name: string): CellStyle => {
@@ -159,8 +168,11 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         const wrap = gp?.getAttributeNS(NS_STYLE, 'wrap'), pos = gp?.getAttributeNS(NS_STYLE, 'horizontal-pos');
         graphicStyles.set(name, { parent: st.getAttributeNS(NS_STYLE, 'parent-style-name') ?? undefined, ...(wrap ? { wrap } : {}), ...(pos ? { pos } : {}) });
       }
-      const column = kids(st).find(c => is(c, NS_STYLE, 'table-column-properties'));
-      if (column) columnStyles.set(name, toPx(column.getAttributeNS(NS_STYLE, 'column-width')) ?? 0);
+      if(st.getAttributeNS(NS_STYLE,'family')==='table-column'){
+        const column=kids(st).find(c=>is(c,NS_STYLE,'table-column-properties'));
+        const width=toPx(column?.getAttributeNS(NS_STYLE,'column-width')??null);
+        columnStyles.set(name,{parent:st.getAttributeNS(NS_STYLE,'parent-style-name')??undefined,...(width!=null&&width>0?{width}:{})});
+      }
       if (st.getAttributeNS(NS_STYLE, 'family') === 'table-cell') {
         const cp = kids(st).find((c) => is(c, NS_STYLE, 'table-cell-properties'));
         const b = cp?.getAttributeNS(NS_FO, 'background-color');
@@ -612,7 +624,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         }
         if (column.localName !== 'table-column') continue;
         const copies = count(column, 'number-columns-repeated', 16384 - grid.length);
-        const width = columnStyles.get(column.getAttributeNS(NS_TABLE, 'style-name') ?? '') ?? 0;
+        const width = columnWidth(column.getAttributeNS(NS_TABLE,'style-name')??'');
         const style = column.getAttributeNS(NS_TABLE,'default-cell-style-name') ?? '';
         for (let i = 0; i < copies; i++) { grid.push(width); defaults.push(style); }
       }
@@ -775,5 +787,6 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   }
   return { html: out, page };
 }
+
 
 
