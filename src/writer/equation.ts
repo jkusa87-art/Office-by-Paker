@@ -3,7 +3,8 @@ export type Eq =
   | { k: 'seq'; c: Eq[] } | { k: 't'; s: string } | { k: 'grp'; c: Eq[] }
   | { k: 'f'; n: Eq; d: Eq } | { k: 'sup'; b: Eq; e: Eq } | { k: 'sub'; b: Eq; e: Eq } | { k: 'rad'; c: Eq[]; degree?: Eq[] }
   | { k:'pre'; sub:Eq[]; sup:Eq[]; base:Eq[] }
-  | { k:'acc'; mark:string; base:Eq[] } | { k:'bar'; bottom:boolean; base:Eq[] };
+  | { k:'acc'; mark:string; base:Eq[] } | { k:'bar'; bottom:boolean; base:Eq[] }
+  | { k:'fracstyle'; style:'nobar'|'skew'; n:Eq[]; d:Eq[] };
 
 const SYM: Record<string, string> = {
   alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', theta: 'θ', lambda: 'λ', mu: 'μ', pi: 'π', rho: 'ρ', sigma: 'σ', tau: 'τ', phi: 'φ', omega: 'ω',
@@ -104,6 +105,21 @@ export function parseEq(src: string): Eq {
     for (const [a, b] of OPS) if (src.startsWith(a, i)) { i += a.length; return { k: 't', s: b }; }
     if (/[A-Za-z]/.test(ch)) {
       let w = ''; while (i < src.length && /[A-Za-z]/.test(src[i])) w += src[i++];
+      if(w==='binom'||w==='slash'){
+        const end=i;skipWs();
+        if(peek()==='('){
+          const begin=i;i++;
+          const n=seq(true,true),separated=peek()===';';
+          if(separated)i++;
+          const d=separated?seq(true,true):[];
+          if(separated&&n.length&&d.length&&peek()===')'){
+            i++;return {k:'fracstyle',style:w==='binom'?'nobar':'skew',n,d};
+          }
+          if(peek()===')')i++;
+          return {k:'t',s:w+src.slice(begin,i)};
+        }
+        i=end;
+      }
       if(w==='acc'||w==='bar'||w==='underbar'){
         const end=i;skipWs();
         if(peek()==='('){
@@ -192,6 +208,9 @@ export function eqHtml(x: Eq): string {
     case 't': return /^[A-Za-zα-ωΑ-Ω]$/.test(x.s) ? `<i>${e(x.s)}</i>` : e(x.s);
     case 'grp': return '(' + x.c.map(eqHtml).join('') + ')';
     case 'f': return `<span class="eq-f"><span class="eq-n">${eqHtml(x.n)}</span><span class="eq-d">${eqHtml(x.d)}</span></span>`;
+    case 'fracstyle': return x.style==='nobar'
+      ? `<span class="eq-f eq-nobar"><span class="eq-n" style="border-bottom:none">${x.n.map(eqHtml).join('')}</span><span class="eq-d">${x.d.map(eqHtml).join('')}</span></span>`
+      : `<span class="eq-skew"><sup>${x.n.map(eqHtml).join('')}</sup>/<sub>${x.d.map(eqHtml).join('')}</sub></span>`;
     case 'sup': return eqHtml(x.b) + `<sup>${eqHtml(x.e)}</sup>`;
     case 'sub': return eqHtml(x.b) + `<sub>${eqHtml(x.e)}</sub>`;
     case 'pre': return `<span class="eq-prescripts" style="display:inline-grid;vertical-align:middle;line-height:1;font-size:.7em;text-align:right"><span>${x.sup.map(eqHtml).join('') || '&#160;'}</span><span>${x.sub.map(eqHtml).join('') || '&#160;'}</span></span>` + x.base.map(eqHtml).join('');
@@ -229,6 +248,7 @@ export function eqPlain(src: string): string {
       case 't': return x.s;
       case 'grp': return '(' + x.c.map(p).join('') + ')';
       case 'f': return `${operand(x.n)}/${operand(x.d)}`;
+      case 'fracstyle': return (x.style==='nobar'?'binom':'slash')+'('+x.n.map(p).join('')+';'+x.d.map(p).join('')+')';
       case 'sup': return `${p(x.b)}^${operand(x.e, true)}`;
       case 'sub': return `${p(x.b)}_${operand(x.e, true)}`;
       case 'pre': return 'pre('+[x.sub,x.sup,x.base].map(c=>c.map(p).join('')).join(';')+')';
@@ -249,7 +269,14 @@ export function ommlToLinear(el: Element): string {
     switch (n.localName) {
       case 't': return n.textContent ?? '';
       case 'r': return Array.from(n.children).map(one).join('');
-      case 'f': return `${g(lin(kid(n, 'num')))}/${g(lin(kid(n, 'den')))}`;
+      case 'f': {
+        const prop=kid(n,'fPr'),type=prop&&kid(prop,'type');
+        const value=type?.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/math','val')??type?.getAttribute('m:val');
+        const num=lin(kid(n,'num')),den=lin(kid(n,'den'));
+        const part=(s:string)=>s.includes(';')?'('+s+')':s;
+        if(value==='noBar'||value==='skw')return (value==='noBar'?'binom':'slash')+'('+part(num)+';'+part(den)+')';
+        return `${g(num)}/${g(den)}`;
+      }
       case 'sSup': return `${g(lin(kid(n, 'e')))}^${g(lin(kid(n, 'sup')))}`;
       case 'sSub': return `${g(lin(kid(n, 'e')))}_${g(lin(kid(n, 'sub')))}`;
       case 'sSubSup': return `${g(lin(kid(n, 'e')))}_${g(lin(kid(n, 'sub')))}^${g(lin(kid(n, 'sup')))}`;

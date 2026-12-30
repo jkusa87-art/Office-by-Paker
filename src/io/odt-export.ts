@@ -3,6 +3,7 @@ import { tableWidths } from './util';
 // Eksport JSON-a ProseMirror -> ODT (OpenDocument Text, ISO/IEC 26300). Własny zapis na JSZip.
 import { eqPlain } from '../writer/equation';
 import { mathmlDocument } from './mathml';
+import { rasterFallback } from './raster-image';
 import JSZip from 'jszip';
 import { parseLine } from './para';
 import { bookmarkEdges, commentEdges, expandToc, PMNode, PMMark, colorToHex, dataUriToBytes, esc, extFromMime, firstFontFamily, quoteFontFamily, imageSize, sizeToPt } from './util';
@@ -143,10 +144,17 @@ function frame(n: PMNode, ctx: Ctx): string {
   const { w, h } = fitImage(nat, n.attrs?.width, n.attrs?.height, ctx.area);
   const name = `Pictures/img${ctx.pictures.length + 1}.${ext}`;
   ctx.pictures.push({ name, bytes: d.bytes, mime: d.mime });
+  const fallback=d.mime==='image/svg+xml'?rasterFallback(n.attrs?.svgFallback):null;
+  let fallbackName='';
+  if(fallback){
+    fallbackName=`Pictures/img${ctx.pictures.length+1}.${fallback.type}`;
+    ctx.pictures.push({name:fallbackName,bytes:fallback.data,mime:fallback.type==='jpg'?'image/jpeg':'image/'+fallback.type});
+  }
   ctx.frameN++;
   return (
     `<draw:frame draw:style-name="${n.attrs?.wrap === 'left' ? 'frL' : n.attrs?.wrap === 'right' ? 'frR' : 'fr1'}" draw:name="Obraz${ctx.frameN}" text:anchor-type="${n.attrs?.wrap === 'left' || n.attrs?.wrap === 'right' ? 'paragraph' : 'as-char'}" svg:width="${cm(w)}" svg:height="${cm(h)}">` +
     `<draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/>` +
+    (fallbackName?`<draw:image xlink:href="${fallbackName}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/>`:'')+
     `${n.attrs?.title?`<svg:title>${esc(n.attrs.title)}</svg:title>`:''}${n.attrs?.alt!=null?`<svg:desc>${esc(n.attrs.alt)}</svg:desc>`:''}</draw:frame>`
   );
 }

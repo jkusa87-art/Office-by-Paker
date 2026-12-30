@@ -512,13 +512,17 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       }
       if (lines.some(Boolean)) return lines.join('<br>');
     }
-    let src: string | null = null;
+    let src: string|null=null,vector:string|null=null,raster:string|null=null;
     for (const img of kids(el).filter(c => is(c, NS_DRAW, 'image'))) {
-      const href = img.getAttributeNS(NS_XLINK, 'href');
-      if (href) src = await packageImage(zip, href);
-      if (!src) src=embeddedImage(img);
-      if (src) break;
+      const href=img.getAttributeNS(NS_XLINK,'href');
+      const uri=(href?await packageImage(zip,href):null)??embeddedImage(img);
+      if(!uri)continue;
+      src??=uri;
+      if(uri.startsWith('data:image/svg+xml;'))vector??=uri;
+      if(/^data:image\/(png|jpeg|gif|bmp);base64,/.test(uri))raster??=uri;
+      if(vector&&raster)break;
     }
+    src=vector??src;
     if (!src) return '';
     const w = toPx(el.getAttributeNS(NS_SVG, 'width'));
     const h = toPx(el.getAttributeNS(NS_SVG, 'height'));
@@ -527,7 +531,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     const gp = resolveGraphic(el.getAttributeNS(NS_DRAW, 'style-name'));
     const wrapA = el.getAttributeNS(NS_TEXT, 'anchor-type') !== 'as-char' && /^(parallel|dynamic|left|right)$/.test(gp.wrap ?? '')
       ? (gp.pos === 'right' || gp.wrap === 'left' ? 'right' : 'left') : '';
-    return `<img src="${src}" alt="${esc(alt)}"${title ? ` title="${esc(title)}"` : ""}${w ? ` width="${w}"` : ""}${h ? ` height="${h}"` : ""}${wrapA ? ` data-wrap="${wrapA}"` : ''}>`;
+    return `<img src="${src}" alt="${esc(alt)}"${title ? ` title="${esc(title)}"` : ""}${w ? ` width="${w}"` : ""}${h ? ` height="${h}"` : ""}${wrapA ? ` data-wrap="${wrapA}"` : ''}${vector&&raster?` data-svg-fallback="${raster}"`:''}>`;
   }
 
   // zakładki mogą zaczynać się w jednym akapicie, a kończyć w innym

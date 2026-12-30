@@ -732,7 +732,9 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           const svg=blip?.getElementsByTagNameNS('http://schemas.microsoft.com/office/drawing/2016/SVG/main','svgBlip')[0];
           const svgRid=svg?wattr(svg,'embed',R):null;
           const vector=svgRid?await imageFor(svgRid):null;
-          const src=vector?.startsWith('data:image/svg+xml;')?vector:rid?await imageFor(rid):null;
+          const raster=rid?await imageFor(rid):null;
+          const src=vector?.startsWith('data:image/svg+xml;')?vector:raster;
+          const fallback=src===vector&&raster&&/^data:image\/(png|jpeg|gif|bmp);base64,/.test(raster)?raster:null;
           if (src) {
             const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
             const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
@@ -764,7 +766,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
               const off = parseInt(ph?.getElementsByTagNameNS(WP, 'posOffset')[0]?.textContent ?? '0', 10);
               wrapA = al === 'right' || (al !== 'left' && off > 2000000) ? 'right' : 'left';
             }
-            out += `<img src="${src}" alt="${esc(alt)}"${title ? ` title="${esc(title)}"` : ""}${wh}${wrapA ? ` data-wrap="${wrapA}"` : ''}>`;
+            out += `<img src="${src}" alt="${esc(alt)}"${title ? ` title="${esc(title)}"` : ""}${wh}${wrapA ? ` data-wrap="${wrapA}"` : ''}${fallback?` data-svg-fallback="${fallback}"`:''}>`;
           }
           out+=textBoxText(c);
           break;
