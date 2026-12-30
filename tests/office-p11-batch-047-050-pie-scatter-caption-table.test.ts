@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import {it,expect} from 'vitest';
 import {Editor} from '@tiptap/core';
+import {closeHistory} from '@tiptap/pm/history';
 import {createExtensions} from '../src/writer/extensions';
 import {insertCaption} from '../src/writer/fields';
 import {exportDocx} from '../src/io/docx-export';
@@ -32,7 +33,11 @@ it('P11-049: figure captions remain in the containing table cell and survive doc
     let at=0;ed.state.doc.descendants((n,p)=>{if(n.isTextblock&&n.textContent==='Figure')at=p+2;});
     expect(at).toBeGreaterThan(0);
     const initial=ed.getJSON();
-    ed.commands.setTextSelection(at);insertCaption(ed,'Rysunek');
+    ed.commands.setTextSelection(at);
+    // The fixture imports content via a history-bearing setContent transaction.
+    // Model a separate user action rather than undoing the fixture creation.
+    ed.view.dispatch(closeHistory(ed.state.tr));
+    insertCaption(ed,'Rysunek');
     const check=(e:Editor)=>{
       const row=e.state.doc.firstChild!.firstChild!,cell=row.firstChild!;
       expect(cell.childCount).toBe(2);

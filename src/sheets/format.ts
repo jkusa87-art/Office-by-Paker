@@ -3,7 +3,7 @@ import { Err, Val, isErr, roundDecimal } from './formula';
 
 export interface Fmt {
   kind: 'general' | 'num' | 'date';
-  dec: number; minInt?: number; minDec?: number; thousands: boolean; pct: boolean; pctCount?: number; prefix: string; suffix: string; displayPrefix?: string; displaySuffix?: string; date: string;
+  dec: number; minInt?: number; minDec?: number; thousands: boolean; pct: boolean; pctCount?: number; scaleCommas?: number; prefix: string; suffix: string; displayPrefix?: string; displaySuffix?: string; date: string;
 }
 
 export function parseFmt(code: string | undefined): Fmt {
@@ -25,10 +25,15 @@ export function parseFmt(code: string | undefined): Fmt {
   // Keep the unscaled prefix/suffix fields for format metadata consumers.
   const display = (s: string) => s.replace(/"([^"]*)"|\\(.)|\[[^\]]*\]/g, (_match, quoted: string | undefined, escaped: string | undefined) => quoted ?? escaped ?? '');
   const pctCount = (plain.match(/%/g) ?? []).length;
+  // Commas after the integer/fraction placeholders scale by thousands.
+  // Quoted and escaped commas remain literal text.
+  const scaleCommas = (m[2].match(/,+$/)?.[0].length ?? 0) + (m[3] ? (m[4].match(/^,+/)?.[0].length ?? 0) : 0);
+  if(scaleCommas>102)return base;
+  const suffixRaw=code.slice(lastNum+1).replace(/^,+/,'');
   return {
-    kind: 'num', dec: (m[3] ?? '').length, minInt: (m[2].match(/0/g) ?? []).length, minDec: (m[3] ?? '').lastIndexOf('0') + 1, thousands: m[2].includes(','), pct: pctCount > 0, ...(pctCount > 1 ? {pctCount} : {}),
-    prefix: strip(code.slice(0, first)), suffix: strip(code.slice(lastNum + 1)),
-    ...(pctCount > 0 ? {displayPrefix: display(code.slice(0, first)), displaySuffix: display(code.slice(lastNum + 1))} : {}), date: '',
+    kind: 'num', dec: (m[3] ?? '').length, minInt: (m[2].match(/0/g) ?? []).length, minDec: (m[3] ?? '').lastIndexOf('0') + 1, thousands: m[2].replace(/,+$/,'').includes(','), pct: pctCount > 0, ...(pctCount > 1 ? {pctCount} : {}), ...(scaleCommas ? {scaleCommas} : {}),
+    prefix: strip(code.slice(0, first)), suffix: strip(suffixRaw),
+    ...(pctCount > 0 ? {displayPrefix: display(code.slice(0, first)), displaySuffix: display(suffixRaw)} : {}), date: '',
   };
 }
 
@@ -158,9 +163,9 @@ export function formatValue(v: Val, code?: string): string {
   if (f.dec > 100 || (f.minInt ?? 0) > 100) return general(v);
   const prefix = f.displayPrefix ?? f.prefix;
   const suffix = f.displaySuffix ?? ((f.pct ? '%' : '') + f.suffix);
-  const pctShift = 2 * (f.pctCount ?? 1);
+  const pctShift = (f.pct ? 2 * (f.pctCount ?? 1) : 0) - 3*(f.scaleCommas ?? 0);
   let x = f.pct ? v * 100 : v;
-  if (f.pctCount && f.pctCount > 1) {
+  if (f.scaleCommas || (f.pctCount && f.pctCount > 1)) {
     // Scale each unquoted percent token without overflowing an intermediate factor.
     const [mantissa, exponent] = v.toExponential().split('e');
     x = Number(mantissa + 'e' + (Number(exponent) + pctShift));

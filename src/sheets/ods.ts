@@ -170,7 +170,11 @@ function dataStyleToFmt(el: Element): string {
         const minInt=intAttr(c,'min-integer-digits',1,0,100);
         const grp=['true','1'].includes(A(c,NS.number,'grouping') ?? '');
         const integer=grp ? (minInt===0 ? '#,###' : minInt<=3 ? '#,'+'#'.repeat(3-minInt)+'0'.repeat(minInt) : '#,'+'0'.repeat(minInt)) : ('0'.repeat(minInt)||'#');
-        parts.push(integer+(dec?'.'+'0'.repeat(minDec)+'#'.repeat(dec-minDec):''));
+        const factor=Number(A(c,NS.number,'display-factor') ?? '1');
+        const scale=Number.isFinite(factor)&&factor>=1?Math.round(Math.log10(factor)/3):-1;
+        // Only factors representable by native Excel scaling commas.
+        if(scale<0||scale>102||factor!==Number('1e'+(scale*3)))return 'General';
+        parts.push(integer+(dec?'.'+'0'.repeat(minDec)+'#'.repeat(dec-minDec):'')+','.repeat(scale));
         break;
       }
       case 'scientific-number': {
@@ -797,7 +801,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       if (timeOnly(f.date)) dataStyleXml.push(`<number:time-style style:name="${id}" number:truncate-on-overflow="${!/\[(?:hh?|mm?|ss?)\]/i.test(f.date.replace(/"[^"]*"/g, ''))}">${dateFmtToOdf(f.date)}</number:time-style>`);
       else dataStyleXml.push(`<number:date-style style:name="${id}" number:language="pl" number:country="PL">${dateFmtToOdf(f.date)}</number:date-style>`);
     } else {
-      const num = `<number:number number:decimal-places="${f.dec}" number:min-decimal-places="${f.minDec ?? f.dec}" number:min-integer-digits="${f.minInt ?? 1}"${f.thousands ? ' number:grouping="true"' : ''}/>`;
+      const num = `<number:number number:decimal-places="${f.dec}" number:min-decimal-places="${f.minDec ?? f.dec}" number:min-integer-digits="${f.minInt ?? 1}"${f.thousands ? ' number:grouping="true"' : ''}${f.scaleCommas ? ` number:display-factor="1e${3*f.scaleCommas}"` : ''}/>`;
       const before = f.displayPrefix ?? f.prefix;
       const after = f.displaySuffix ?? ((f.pct ? '%' : '') + f.suffix);
       const pre = before ? `<number:text>${esc(before)}</number:text>` : '';
