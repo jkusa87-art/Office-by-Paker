@@ -19,7 +19,7 @@ const exactArity: Readonly<Record<string, number>> = {
 
 // Correct binary noise at the scale of the value, without adding a fixed
 // epsilon that can swallow small nonzero amounts or cross a half boundary.
-function roundDecimal(x: number, digits: number, mode: string): number | Err {
+export function roundDecimal(x: number, digits: number, mode: string): number | Err {
   if (!x) return 0;
   const places = Math.trunc(digits);
   const [mantissa, exponent] = Math.abs(x).toExponential().split('e');
@@ -269,7 +269,7 @@ function complexText(re:number,im:number,suffix:'i'|'j'):string|Err {
 const PL: Record<string, string> = {
   'ROZKŁAD.LIN.GAMMA':'GAMMALN',
   'DATA.WARTOŚĆ':'DATEVALUE', 'CZAS.WARTOŚĆ':'TIMEVALUE',
-  'ADRES': 'ADDRESS', 'ADR.POŚR': 'INDIRECT', 'PRZESUNIĘCIE': 'OFFSET', 'RZYMSKIE': 'ROMAN', 'ARABSKIE': 'ARABIC', 'ZAOKR.DO.TEKSTU': 'FIXED',
+  'KWOTA': 'DOLLAR', 'ADRES': 'ADDRESS', 'ADR.POŚR': 'INDIRECT', 'PRZESUNIĘCIE': 'OFFSET', 'RZYMSKIE': 'ROMAN', 'ARABSKIE': 'ARABIC', 'ZAOKR.DO.TEKSTU': 'FIXED',
   'ROZKŁ.LOG':'LOGNORM.DIST', 'ROZKŁAD.LOG':'LOGNORMDIST', 'UFNOŚĆ.NORM':'CONFIDENCE.NORM', 'UFNOŚĆ.T':'CONFIDENCE.T', 'UFNOŚĆ':'CONFIDENCE',
   'WYBIERZ.KOLUMNY': 'CHOOSECOLS', 'WYBIERZ.WIERSZE': 'CHOOSEROWS', 'X.DOPASUJ': 'XMATCH', 'WARTOŚĆ.NA.TEKST': 'VALUETOTEXT', 'TEKST.PRZED': 'TEXTBEFORE', 'TEKST.PO': 'TEXTAFTER', 'PODZIEL.TEKST': 'TEXTSPLIT', 'SORTUJ.WEDŁUG': 'SORTBY',
   'TYP': 'TYPE', 'NR.BŁĘDU': 'ERROR.TYPE', 'KOMBINACJE': 'COMBIN', 'SILNIA.DWUKR': 'FACTDOUBLE',
@@ -409,7 +409,7 @@ export function parseFormula(src: string): Node {
           else {
             for (;;) {
               // Functions with supported optional arguments may use explicit empty slots.
-              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2};
+              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,DOLLAR:1,PMT:3,PV:3,FV:3};
               const firstOptional=omitAt[PL[up]??up];
               if (firstOptional!==undefined && args.length>=firstOptional && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
               else args.push(expr(1));
@@ -461,7 +461,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|INDEX|INDEKS|INDIRECT|ADR\.POŚR|OFFSET|PRZESUNIĘCIE|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
+export const ARRAY_FN = /^\s*(IF|IFERROR|IFNA|JEŻELI|JEŻELI\.BŁĄD|JEŻELI\.ND|XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|INDEX|INDEKS|INDIRECT|ADR\.POŚR|OFFSET|PRZESUNIĘCIE|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -887,6 +887,18 @@ export class Evaluator {
     if (Object.prototype.hasOwnProperty.call(exactArity,name) && args.length!==exactArity[name]) return new Err('#ARG!');
     if (name==='IF' && (args.length<2 || args.length>3)) return new Err('#ARG!');
     if (name==='WEEKDAY' && (args.length<1 || args.length>2)) return new Err('#ARG!');
+    // Broadcast singleton dimensions, retaining #N/D! at uncovered positions.
+    const matrix = (v: Val|Val[][]):Val[][] => Array.isArray(v)?v:[[v]];
+    const at = (m:Val[][],r:number,c:number):Val => {
+      const row=m[m.length===1?0:r], col=m[0]?.length===1?0:c;
+      return row && col<row.length ? row[col] : new Err('#N/D!');
+    };
+    const broadcast = (ms:Val[][][],fn:(r:number,c:number)=>Val):Val|Val[][] => {
+      const height=Math.max(...ms.map(m=>m.length)),width=Math.max(...ms.map(m=>m[0]?.length??0));
+      if(!height||!width)return new Err('#ARG!');
+      if(height>1048576||width>16384||height*width>2097152)return new Err('#LICZBA!');
+      return Array.from({length:height},(_,r)=>Array.from({length:width},(_,c)=>fn(r,c)));
+    };
     switch (name) {
       case 'LAMBDA': {
         if (!args.length) return new Err('#ARG!');
@@ -981,12 +993,33 @@ export class Evaluator {
       case 'COUNTA': { let k = 0; for (const a of args) for (const v of this.cells(a, si)) if (v !== null) k++; return k; }
       case 'COUNTBLANK': { let k = 0; for (const a of args) for (const v of this.cells(a, si)) if (v === null || v === '') k++; return k; }
       case 'IF': {
-        const c = arg(0); if (isErr(c)) return c;
-        const t = this.truthy(c);
-        const pick = t ? args[1] : args[2];
-        return pick ? this.scalar(this.ev(pick, si)) : t;
+        const raw=this.ev(args[0],si);
+        if(!Array.isArray(raw)){
+          if(isErr(raw))return raw;
+          const b=this.truthy(raw),pick=b?args[1]:args[2];
+          return pick?this.ev(pick,si):b;
+        }
+        // Only evaluate branches actually selected somewhere, including scalar conditions.
+        let yes=false,no=false;
+        for(const row of raw)for(const v of row)if(!isErr(v)){
+          if(this.truthy(v))yes=true;else no=true;
+        }
+        const t=matrix(yes?this.ev(args[1],si):true);
+        const f=matrix(no&&args[2]?this.ev(args[2],si):false);
+        return broadcast([raw,t,f],(r,c)=>{
+          const v=at(raw,r,c);return isErr(v)?v:at(this.truthy(v)?t:f,r,c);
+        });
       }
-      case 'IFERROR': { const v = arg(0); return isErr(v) ? arg(1) : v; }
+      case 'IFERROR': case 'IFNA': {
+        const value=this.ev(args[0],si);
+        const matches=(v:Val)=>isErr(v)&&(name==='IFERROR'||v.code==='#N/D!');
+        if(!Array.isArray(value))return matches(value)?this.ev(args[1],si):value;
+        if(!value.some(row=>row.some(matches)))return value;
+        const fallback=matrix(this.ev(args[1],si));
+        return broadcast([value,fallback],(r,c)=>{
+          const v=at(value,r,c);return matches(v)?at(fallback,r,c):v;
+        });
+      }
       case 'AND': case 'OR': {
         const bs=this.logicalArguments(args,si);
         return isErr(bs)?bs:name==='AND'?bs.every(Boolean):bs.some(Boolean);
@@ -1104,6 +1137,16 @@ export class Evaluator {
     const bad = (...xs: (number | Err)[]) => xs.find(isErr) as Err | undefined;
     const NUM = (v: number) => (Number.isFinite(v) ? v : new Err('#LICZBA!'));
     const transpose = (matrix: Val[][]): Val[][] => (matrix[0] ?? []).map((_, j) => matrix.map(row => row[j]));
+    // A calendar argument may be a serial or an explicitly formatted ISO/PL date.
+    const calendarDay = (v:Val):number|Err => {
+      if(isErr(v))return v;
+      if(typeof v==='string'){
+        const parsed=calendarInput(v.trim());
+        if(typeof parsed?.v!=='number'||!parsed.s?.fmt?.startsWith('dd.mm.yyyy'))return new Err('#ARG!');
+        v=parsed.v;
+      }
+      return typeof v!=='number'?new Err('#ARG!'):v>=0&&v<2958466?Math.floor(v):new Err('#LICZBA!');
+    };
     const serialDate = (s: number) => new Date(Math.round((s - 25569) * 86400000));
     const toSerial = (y: number, m: number, d: number) => Math.round(Date.UTC(y, m - 1, d) / 86400000 + 25569);
     const matchAll = (start: number, target?: Val[][]): number[] | Err => {
@@ -2170,7 +2213,6 @@ export class Evaluator {
         return i < args.length ? arg(i) : new Err('#N/D!');
       }
       case 'XOR': { const bs=this.logicalArguments(args,si);return isErr(bs)?bs:bs.filter(Boolean).length%2===1; }
-      case 'IFNA': { const v = arg(0); return isNa(v) ? arg(1) : v; }
       case 'TRUE': return true;
       case 'FALSE': return false;
       case 'NA': return new Err('#N/D!');
@@ -2513,6 +2555,26 @@ export class Evaluator {
         for(let i=0;i<s.length;i++)total+=values[s[i]]<(values[s[i+1]]??0)?-values[s[i]]:values[s[i]];
         return negative?-total:total;
       }
+      case 'DOLLAR': {
+        if(args.length<1||args.length>2)return new Err('#ARG!');
+        const value=n(0),places=args[1]&&args[1].t!=='omitted'?n(1):2;
+        if(isErr(value))return value;if(isErr(places))return places;
+        const dec=Math.trunc(places);if(dec>100)return new Err('#ARG!');
+        const rounded=roundDecimal(value,dec,'ROUND');if(isErr(rounded))return rounded;
+        const precision=Math.max(0,dec);
+        // Currency follows the editor's Polish decimal/grouping convention.
+        return new Intl.NumberFormat('en-US',{minimumFractionDigits:precision,maximumFractionDigits:precision})
+          .format(rounded).replace(/,/g,'\u00a0').replace('.',',')+'\u00a0zł';
+      }
+      case 'ENCODEURL': {
+        if(args.length!==1)return new Err('#ARG!');
+        const value=arg(0);if(isErr(value))return value;
+        try{
+          const source=this.str(value);if(source.length>32767)return new Err('#ARG!');
+          const encoded=encodeURIComponent(source).replace(/[!'()*]/g,ch=>'%'+ch.charCodeAt(0).toString(16).toUpperCase());
+          return encoded.length>32767?new Err('#ARG!'):encoded;
+        }catch{return new Err('#ARG!');}
+      }
       case 'FIXED': {
         if(args.length<1||args.length>3)return new Err('#ARG!');
         const value=n(0),places=n(1,2),noGroup=args[2]?arg(2):false;
@@ -2529,7 +2591,7 @@ export class Evaluator {
           .replace(/,/g,'\u00a0').replace('.',',');
       }
       case 'BASE': case 'DECIMAL': {
-        if (args.length < 2) return new Err('#ARG!');
+        if(args.length<2||args.length>(name==='BASE'?3:2))return new Err('#ARG!');
         const r = n(1); if (isErr(r)) return r;
         const radix = Math.trunc(r);
         if (radix < 2 || radix > 36) return new Err('#LICZBA!');
@@ -2537,13 +2599,14 @@ export class Evaluator {
           const value = arg(0); if (isErr(value)) return value;
           const digits = this.str(value).trim();
           if (!digits || digits.length > 255 || !/^[a-z0-9]+$/i.test(digits)) return new Err('#LICZBA!');
-          let result = 0;
-          for (const c of digits) {
-            const digit = parseInt(c,36);
-            if (digit >= radix) return new Err('#LICZBA!');
-            result = result * radix + digit;
+          // Round only once on conversion to double, not at every digit.
+          let result=0n;const base=BigInt(radix);
+          for(const c of digits){
+            const digit=parseInt(c,36);
+            if(digit>=radix)return new Err('#LICZBA!');
+            result=result*base+BigInt(digit);
           }
-          return NUM(result);
+          return NUM(Number(result));
         }
         const value = n(0), width = n(2,0);
         if (isErr(value)) return value;
@@ -3097,10 +3160,11 @@ export class Evaluator {
       // ---- daty
       case 'WORKDAY.INTL': case 'NETWORKDAYS.INTL': {
         if(args.length<2||args.length>4)return new Err('#ARG!');
-        const av=n(0),bv=n(1);if(isErr(av))return av;if(isErr(bv))return bv;
-        const a=Math.trunc(av),b=Math.trunc(bv),max=2958465;
+        const av=calendarDay(arg(0)),bv=name==='NETWORKDAYS.INTL'?calendarDay(arg(1)):n(1);
+        if(isErr(av))return av;if(isErr(bv))return bv;
+        const a=av,b=Math.trunc(bv),max=2958465;
         if(a<0||a>max||(name==='NETWORKDAYS.INTL'&&(b<0||b>max)))return new Err('#LICZBA!');
-        const weekend=args[2]?arg(2):1;if(isErr(weekend))return weekend;
+        const weekend=args[2]&&args[2].t!=='omitted'?arg(2):1;if(isErr(weekend))return weekend;
         let mask:string;
         if(typeof weekend==='string'){
           if(!/^[01]{7}$/.test(weekend))return new Err('#ARG!');
@@ -3116,8 +3180,8 @@ export class Evaluator {
         if(args[3])for(const v of this.cells(args[3],si)){
           if(isErr(v))return v;
           if(v===null||v==='')continue;
-          if(typeof v!=='number'||v<0||v>max)return new Err('#ARG!');
-          const d=Math.floor(v);if(work(d))holidays.add(d);
+          const d=calendarDay(v);if(isErr(d))return d;
+          if(work(d))holidays.add(d);
         }
         const count=(lo:number,hi:number)=>{
           if(hi<lo)return 0;
@@ -3180,36 +3244,10 @@ export class Evaluator {
         return 30*months+y-x;
       }
       case 'WORKDAY': case 'NETWORKDAYS': {
-        if (args.length < 2) return new Err('#ARG!');
-        const a = n(0), b = n(1);
-        if (isErr(a)) return a;
-        if (isErr(b)) return b;
-        const start = Math.floor(a), end = Math.trunc(b);
-        if (!Number.isFinite(start) || !Number.isFinite(end) || Math.abs(start) > 1e8 || Math.abs(end) > 1e8) return new Err('#LICZBA!');
-        const holidays = new Set<number>();
-        const weekday = (day: number) => ((day + 5) % 7 + 7) % 7 < 5;
-        if (args[2]) for (const value of rng(2).flat()) {
-          if (isErr(value)) return value;
-          if (typeof value === 'number' && weekday(Math.floor(value))) holidays.add(Math.floor(value));
-        }
-        if (name === 'NETWORKDAYS') {
-          const lo = Math.min(start,end), hi = Math.max(start,end);
-          const weeks = Math.floor((hi-lo+1)/7);
-          let total = weeks*5;
-          for (let day = lo+weeks*7; day <= hi; day++) if (weekday(day)) total++;
-          for (const day of holidays) if (day >= lo && day <= hi) total--;
-          return start > end && total ? -total : total;
-        }
-        if (!end) return start;
-        const direction = Math.sign(end);
-        const weeks = Math.floor((Math.abs(end)-1)/5);
-        let day = start + direction*weeks*7, left = Math.abs(end)-weeks*5;
-        for (const h of holidays) if ((h-start)*direction > 0 && (day-h)*direction >= 0) left++;
-        while (left) {
-          day += direction;
-          if (weekday(day) && !holidays.has(day)) left--;
-        }
-        return day;
+        if(args.length<2||args.length>3)return new Err('#ARG!');
+        // Standard workdays are the Monday–Friday variant of the same
+        // bounded calendar engine; share holiday and range validation.
+        return this.call(name+'.INTL',[args[0],args[1],{t:'num',v:1},...args.slice(2)],si);
       }
       case 'WEEKNUM': {
         if(args.length<1||args.length>2)return new Err('#ARG!');
@@ -3300,20 +3338,31 @@ export class Evaluator {
         return isErr(a)?a:isErr(b)?b:a-b;
       }
       case 'DATEDIF': {
-        if (args.length !== 3) return new Err('#ARG!');
-        const a = n(0), b = n(1); if (bad(a, b)) return bad(a, b)!;
-        const unit = arg(2); if (isErr(unit)) return unit;
-        const u = this.str(unit).toUpperCase();
-        if ((a as number) > (b as number)) return new Err('#LICZBA!');
-        const d1 = serialDate(a as number), d2 = serialDate(b as number);
-        let months = (d2.getUTCFullYear() - d1.getUTCFullYear()) * 12 + d2.getUTCMonth() - d1.getUTCMonth(); if (d2.getUTCDate() < d1.getUTCDate()) months--;
-        if (u === 'YM') return months % 12;
-        if (u === 'YD') {
-          const base = (year: number) => toSerial(year,d1.getUTCMonth()+1,d1.getUTCDate());
-          const year = d2.getUTCFullYear();
-          return Math.floor(b as number) - base(base(year) > (b as number) ? year-1 : year);
+        if(args.length!==3)return new Err('#ARG!');
+        const a=calendarDay(arg(0)),b=calendarDay(arg(1));
+        if(isErr(a))return a;if(isErr(b))return b;
+        const unit=arg(2);if(isErr(unit))return unit;
+        if(a>b)return new Err('#LICZBA!');
+        const u=this.str(unit).toUpperCase(),d1=serialDate(a),d2=serialDate(b);
+        let months=(d2.getUTCFullYear()-d1.getUTCFullYear())*12+d2.getUTCMonth()-d1.getUTCMonth();
+        if(d2.getUTCDate()<d1.getUTCDate())months--;
+        if(u==='YM')return months%12;
+        if(u==='YD'||u==='MD'){
+          // Count residual days from the last anniversary. Clamp a leap-day
+          // or month-end anniversary when the target month lacks that day.
+          const anniversary=(year:number,month:number)=>{
+            const last=new Date(Date.UTC(year,month+1,0)).getUTCDate();
+            return toSerial(year,month+1,Math.min(last,d1.getUTCDate()));
+          };
+          if(u==='MD'){
+            const month=d1.getUTCMonth()+months;
+            return b-anniversary(d1.getUTCFullYear(),month);
+          }
+          let year=d2.getUTCFullYear();
+          if(anniversary(year,d1.getUTCMonth())>b)year--;
+          return b-anniversary(year,d1.getUTCMonth());
         }
-        if (u === 'D') return Math.floor(b as number) - Math.floor(a as number); if (u === 'M') return months; if (u === 'Y') return Math.floor(months / 12);
+        if(u==='D')return b-a;if(u==='M')return months;if(u==='Y')return Math.floor(months/12);
         return new Err('#LICZBA!');
       }
       case 'HOUR': case 'MINUTE': case 'SECOND': {
@@ -3583,23 +3632,34 @@ export class Evaluator {
         return new Err('#LICZBA!');
       }
       case 'PMT': case 'FV': case 'PV': {
-        const r = n(0), np = n(1), a = n(2), b = n(3, 0), ty = n(4, 0); if (bad(r, np, a, b, ty)) return bad(r, np, a, b, ty)!;
-        const R = r as number, N = np as number, A = a as number, B = b as number, T = ty as number;
-        const growth = R > -1 ? Math.expm1(N * Math.log1p(R)) : Math.pow(1 + R,N) - 1;
-        const f = R > -1 ? Math.exp(N * Math.log1p(R)) : Math.pow(1 + R,N);
-        const ann = R === 0 ? N : (1 + R*T) * (growth/R);
-        if (name === 'PMT') return ann === 0 ? new Err('#DZIEL/0!') : -(B + A*f) / ann;   // A = wartość bieżąca, B = przyszła
-        if (name === 'FV') return R === 0 ? -(B + A * N) : -(B * f + A * ann);                                // A = rata, B = wartość bieżąca
-        return R === 0 ? -(B + A * N) : -(B + A * ann) / f;                                                   // A = rata, B = wartość przyszła
+        if(args.length<3||args.length>5)return new Err('#ARG!');
+        const r=n(0),np=n(1),a=n(2),b=n(3,0),ty=n(4,0);
+        if(isErr(r))return r;if(isErr(np))return np;if(isErr(a))return a;if(isErr(b))return b;if(isErr(ty))return ty;
+        const R=r,N=np,A=a,B=b,T=ty;
+        if(R===0)return name==='PMT'?N===0?new Err('#DZIEL/0!'):NUM(-(B+A)/N):NUM(-(B+A*N));
+        // For large positive growth, use discounted terms instead of dividing
+        // Infinity by Infinity. Preserve the small-rate expm1 calculation.
+        const log=R>-1?N*Math.log1p(R):NaN;
+        if(log>0&&name!=='FV'){
+          const discount=Math.exp(-log),ann=(1+R*T)*(-Math.expm1(-log)/R);
+          if(name==='PMT')return ann===0?new Err('#DZIEL/0!'):NUM(-(A+B*discount)/ann);
+          return NUM(-(B*discount+A*ann));
+        }
+        const growth=R>-1?Math.expm1(log):Math.pow(1+R,N)-1;
+        const f=R>-1?Math.exp(log):Math.pow(1+R,N);
+        const ann=(1+R*T)*(growth/R);
+        if(name==='PMT')return ann===0?new Err('#DZIEL/0!'):NUM(-(B+A*f)/ann);
+        if(name==='FV')return NUM(-(B*f+A*ann));
+        return f===0?new Err('#DZIEL/0!'):NUM(-(B+A*ann)/f);
       }
       case 'NPV': {
         if(args.length < 2 || args.length > 255) return new Err('#ARG!');
         const r = n(0); if (isErr(r)) return r;
         if(r === -1) return new Err('#DZIEL/0!');
-        const values = args.slice(1).flatMap((_, i) => rng(i + 1).flat());
-        const error = values.find(isErr); if (error) return error;
-        const vs = values.filter((v): v is number => typeof v === 'number');
-        return vs.reduce((s, v, i) => s + v / Math.pow(1 + r, i + 1), 0);
+        const values=this.flat(args.slice(1),si,true);
+        const error=values.find(isErr);if(error)return error;
+        const vs=values as number[];
+        return NUM(vs.reduce((sum,v,i)=>sum+v/Math.pow(1+r,i+1),0));
       }
       default: return new Err('#NAZWA?');
     }

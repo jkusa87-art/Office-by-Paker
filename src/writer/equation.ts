@@ -1,7 +1,7 @@
-/** Równania w zapisie liniowym: a/b (ułamek), x^2, x_i, sqrt(x), alpha, pi, <=, >=, !=, +-, inf, sum, int. */
+/** Równania w zapisie liniowym: a/b (ułamek), x^2, x_i, sqrt(x), root(3;x), alpha, pi, <=, >=, !=, +-, inf, sum, int. */
 export type Eq =
   | { k: 'seq'; c: Eq[] } | { k: 't'; s: string } | { k: 'grp'; c: Eq[] }
-  | { k: 'f'; n: Eq; d: Eq } | { k: 'sup'; b: Eq; e: Eq } | { k: 'sub'; b: Eq; e: Eq } | { k: 'rad'; c: Eq[] };
+  | { k: 'f'; n: Eq; d: Eq } | { k: 'sup'; b: Eq; e: Eq } | { k: 'sub'; b: Eq; e: Eq } | { k: 'rad'; c: Eq[]; degree?: Eq[] };
 
 const SYM: Record<string, string> = {
   alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', theta: 'θ', lambda: 'λ', mu: 'μ', pi: 'π', rho: 'ρ', sigma: 'σ', tau: 'τ', phi: 'φ', omega: 'ω',
@@ -25,9 +25,9 @@ export function parseEq(src: string): Eq {
   const peek = () => src[i];
   const space = (c: string | undefined) => c !== undefined && /\s/u.test(c);
   const skipWs = () => { while (i < src.length && space(src[i])) i++; };
-  const seq = (nested = false): Eq[] => {
+  const seq = (nested = false, stopSemi = false): Eq[] => {
     const out: Eq[] = [];
-    while (i < src.length && (!nested || peek() !== ')')) {
+    while (i < src.length && (!nested || peek() !== ')') && (!stopSemi || peek() !== ';')) {
       if (space(peek())) { i++; continue; }
       out.push(frac());
     }
@@ -63,6 +63,25 @@ export function parseEq(src: string): Eq {
     for (const [a, b] of OPS) if (src.startsWith(a, i)) { i += a.length; return { k: 't', s: b }; }
     if (/[A-Za-z]/.test(ch)) {
       let w = ''; while (i < src.length && /[A-Za-z]/.test(src[i])) w += src[i++];
+      if (w === 'root') {
+        const end = i;
+        skipWs();
+        if (peek() === '(') {
+          i++;
+          const degree = seq(true, true);
+          const separated = peek() === ';';
+          if (separated) i++;
+          const c = separated ? seq(true) : [];
+          const closed = peek() === ')';
+          if (closed) i++;
+          if (separated && closed && degree.length && c.length) return { k: 'rad', c, degree };
+          // Preserve malformed expressions as editable text without reparsing.
+          return { k: 'seq', c: [{ k: 't', s: 'root(' }, ...degree,
+            ...(separated ? [{ k: 't', s: ';' } as Eq, ...c] : []),
+            ...(closed ? [{ k: 't', s: ')' } as Eq] : [])] };
+        }
+        i = end;
+      }
       if (w === 'sqrt') {
         // Do not turn a pasted space between the function and its
         // parentheses into four ordinary variable letters.
@@ -96,7 +115,7 @@ export function eqHtml(x: Eq): string {
     case 'f': return `<span class="eq-f"><span class="eq-n">${eqHtml(x.n)}</span><span class="eq-d">${eqHtml(x.d)}</span></span>`;
     case 'sup': return eqHtml(x.b) + `<sup>${eqHtml(x.e)}</sup>`;
     case 'sub': return eqHtml(x.b) + `<sub>${eqHtml(x.e)}</sub>`;
-    case 'rad': return `<span class="eq-r">√<span class="eq-rc">${x.c.map(eqHtml).join('')}</span></span>`;
+    case 'rad': return `<span class="eq-r">${x.degree ? `<sup class="eq-degree">${x.degree.map(eqHtml).join('')}</sup>` : ''}√<span class="eq-rc">${x.c.map(eqHtml).join('')}</span></span>`;
   }
 }
 
@@ -130,7 +149,7 @@ export function eqPlain(src: string): string {
       case 'f': return `${operand(x.n)}/${operand(x.d)}`;
       case 'sup': return `${p(x.b)}^${operand(x.e, true)}`;
       case 'sub': return `${p(x.b)}_${operand(x.e, true)}`;
-      case 'rad': return '√(' + x.c.map(p).join('') + ')';
+      case 'rad': return x.degree ? 'root(' + x.degree.map(p).join('') + ';' + x.c.map(p).join('') + ')' : '√(' + x.c.map(p).join('') + ')';
     }
   };
   return p(parseEq(src));
@@ -149,7 +168,15 @@ export function ommlToLinear(el: Element): string {
       case 'sSup': return `${g(lin(kid(n, 'e')))}^${g(lin(kid(n, 'sup')))}`;
       case 'sSub': return `${g(lin(kid(n, 'e')))}_${g(lin(kid(n, 'sub')))}`;
       case 'sSubSup': return `${g(lin(kid(n, 'e')))}_${g(lin(kid(n, 'sub')))}^${g(lin(kid(n, 'sup')))}`;
-      case 'rad': return `sqrt(${lin(kid(n, 'e'))})`;
+      case 'rad': {
+        const body = lin(kid(n, 'e'));
+        const hide = kid(kid(n, 'radPr') ?? n, 'degHide');
+        const value = hide?.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/math', 'val') ?? hide?.getAttribute('m:val');
+        const degree = lin(kid(n, 'deg'));
+        return degree && !(hide && /^(1|true|on)$/i.test(value ?? 'true'))
+          ? `root(${degree.includes(';') ? '('+degree+')' : degree};${body})`
+          : `sqrt(${body})`;
+      }
       case 'd': {
         const pr = kid(n, 'dPr');
         const attr = (name: string, fallback: string) => {
@@ -160,6 +187,19 @@ export function ommlToLinear(el: Element): string {
         return attr('begChr', '(') +
           Array.from(n.children).filter(c => c.localName === 'e').map(lin).join(attr('sepChr', '|')) +
           attr('endChr', ')');
+      }
+      case 'func': {
+        const name = lin(kid(n, 'fName')), argument = lin(kid(n, 'e'));
+        // Juxtaposition without a separator turns "sin" + "x" into the
+        // variable sequence s i n x and loses the recognized operator.
+        return name && argument ? name + ' ' + argument : name || argument;
+      }
+      case 'limLow': case 'limUpp': {
+        const base = lin(kid(n, 'e')), limit = lin(kid(n, 'lim'));
+        // Keep the bound attached to its base rather than making it an
+        // ordinary trailing variable. Known upright operators remain intact.
+        const b = /^(sin|cos|tan|tg|ctg|log|ln|lim|exp|max|min)$/.test(base) ? base : g(base);
+        return limit ? b + (n.localName === 'limLow' ? '_' : '^') + g(limit) : b;
       }
       case 'e': case 'num': case 'den': case 'sup': case 'sub': case 'oMath': return lin(n);
       case 'nary': {

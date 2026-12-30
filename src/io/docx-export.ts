@@ -125,7 +125,7 @@ function omml(x: Eq): any[] {
     case 'f': return [new MathFraction({ numerator: omml(x.n), denominator: omml(x.d) })];
     case 'sup': return [new MathSuperScript({ children: omml(x.b), superScript: omml(x.e) })];
     case 'sub': return [new MathSubScript({ children: omml(x.b), subScript: omml(x.e) })];
-    case 'rad': return [new MathRadical({ children: x.c.flatMap(omml) })];
+    case 'rad': return [new MathRadical({ children: x.c.flatMap(omml), ...(x.degree ? { degree: x.degree.flatMap(omml) } : {}) })];
   }
 }
 
@@ -236,12 +236,14 @@ function paragraph(node: PMNode, ctx: Ctx, extra: Record<string, any> = {}): Par
   Object.assign(base, paraProps(node.attrs, !base.numbering));
   const sn = typeof node.attrs?.sname === 'string' ? node.attrs.sname : '';
   if (sn && node.type === 'paragraph' && !base.style && !base.numbering) {
-    const id = 'S_' + sn.replace(/[^\p{L}\p{N}]/gu, '');
-    if (id.length > 2) {
-      base.style = id;
-      if (!ctx.styles) ctx.styles = new Map();
-      if (!ctx.styles.has(id)) ctx.styles.set(id, { id, name: sn, basedOn: 'Normal', next: id, quickFormat: true, ...(paraProps(node.attrs, true).spacing ? { paragraph: paraProps(node.attrs, true) } : paraProps(node.attrs, true).indent ? { paragraph: paraProps(node.attrs, true) } : {}) });
-    }
+    const stem = 'S_' + (sn.replace(/[^\p{L}\p{N}]/gu, '') || 'Style');
+    if (!ctx.styles) ctx.styles = new Map();
+    let id=stem, suffix=2;
+    // Word style IDs are package-wide. Names differing only in whitespace
+    // or punctuation must not accidentally share one style declaration.
+    while (ctx.styles.has(id) && ctx.styles.get(id)?.name !== sn) id=stem+'_'+suffix++;
+    base.style = id;
+    if (!ctx.styles.has(id)) ctx.styles.set(id, { id, name: sn, basedOn: 'Normal', next: id, quickFormat: true, ...(paraProps(node.attrs, true).spacing ? { paragraph: paraProps(node.attrs, true) } : paraProps(node.attrs, true).indent ? { paragraph: paraProps(node.attrs, true) } : {}) });
   }
   return new Paragraph(base as any);
 }

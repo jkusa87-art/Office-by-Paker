@@ -90,6 +90,35 @@ export function calcHtml(html: string): string {
     font.appendChild(span);
   }
   for (const cell of template.content.querySelectorAll<HTMLElement>('td,th')) {
+    // Excel/Calc can set text properties on TD/TH and paragraphs rather than
+    // spans. Materialize inherited CSS on the text runs recognized by the
+    // editor, respecting more specific formatting on nested elements.
+    const props = ['color','fontFamily','fontSize'] as const;
+    type TextStyle = Partial<Record<typeof props[number],string>>;
+    const values = (el:HTMLElement, inherited:TextStyle):TextStyle => {
+      const current={...inherited};
+      for(const p of props) {
+        const value=el.style[p];
+        if(value && value!=='inherit' && value!=='unset') current[p]=value;
+      }
+      return current;
+    };
+    const base=values(cell,{});
+    if(props.some(p=>base[p])) {
+      const apply=(n:globalThis.Node, inherited:TextStyle)=>{
+        if(n.nodeType===3 && n.nodeValue) {
+          const span=document.createElement('span');
+          for(const p of props) if(inherited[p]) span.style[p]=inherited[p]!;
+          if(!span.getAttribute('style')) return;
+          n.parentNode?.insertBefore(span,n); span.appendChild(n);
+          return;
+        }
+        if(!(n instanceof HTMLElement) || /^(TD|TH|TABLE|SCRIPT|STYLE|TEXTAREA)$/.test(n.tagName))return;
+        const current=values(n,inherited);
+        for(const child of Array.from(n.childNodes))apply(child,current);
+      };
+      for(const n of Array.from(cell.childNodes))apply(n,base);
+    }
     const align = cell.style.textAlign || cell.getAttribute('align')?.toLowerCase();
     const inherited = align && ['left','right','center','justify'].includes(align) ? align : undefined;
     if (inherited && !cell.querySelector('p,div,table,ul,ol,h1,h2,h3,h4,h5,h6') && cell.firstChild) {
