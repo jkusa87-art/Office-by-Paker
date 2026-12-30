@@ -2155,7 +2155,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   },'Podaj odstęp znaków od −40 do 40 punktów.');
 
   const bulletObject=(e:El)=>textObject(e)&&!!e.paras?.some(p=>p.bullet);
-  const bulletOptions={disabled:()=>!oneSelected(bulletObject)};
+  const bulletOptions={disabled:()=>!allSelected(bulletObject).length};
   const objectOptions={disabled:()=>selEls().length!==1};
   const fillObject=(e:El)=>textObject(e)&&!!e.fill;
   const lineObject=(e:El)=>isLine(e.type)&&(e.lineW??3)>0;
@@ -2223,13 +2223,15 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   },'Podaj przesunięcie od −100% do 100%.');
   const animObject=(e:El)=>!!e.anim;
   const timedAnim=(e:El)=>e.anim==='fade'||e.anim==='wipe';
-  const animDurationDialog=()=>objectSettings(timedAnim,'Czas trwania animacji',e=>[{label:'Czas od 0,05 do 60 sekund',value:String((e.animDuration??500)/1000)}],(_e,[raw])=>{
+  const animDurationDialog=()=>groupSettings(timedAnim,'Czas trwania animacji',els=>[{label:'Czas od 0,05 do 60 sekund (puste = bez zmian)',value:sameValue(els.map(e=>String((e.animDuration??500)/1000)))??''}],(_e,[raw])=>{
+    if(!raw.trim())return {};
     const seconds=decimal(raw),ms=seconds===undefined?undefined:Math.round(seconds*1000);
     if(!validAnimationDuration(ms))return;
     return {animDuration:ms===500?undefined:ms};
   },'Podaj czas od 0,05 do 60 sekund.');
   const animDirectionModes:Record<string,AnimationDirection>={'Od lewej':'left','Od prawej':'right','Od góry':'top','Od dołu':'bottom'};
-  const animDirectionDialog=()=>objectSettings(e=>e.anim==='wipe','Kierunek animacji wsuwania',e=>[{label:'Kierunek',value:Object.keys(animDirectionModes).find(k=>animDirectionModes[k]===(e.animDirection??'left'))??'Od lewej',options:Object.keys(animDirectionModes)}],(_e,[mode])=>{
+  const animDirectionDialog=()=>groupSettings(e=>e.anim==='wipe','Kierunek animacji wsuwania',els=>[{label:'Kierunek',value:sameValue(els.map(e=>Object.keys(animDirectionModes).find(k=>animDirectionModes[k]===(e.animDirection??'left'))??'Od lewej'))??'Bez zmian',options:['Bez zmian',...Object.keys(animDirectionModes)]}],(_e,[mode])=>{
+    if(mode==='Bez zmian')return {};
     const d=Object.prototype.hasOwnProperty.call(animDirectionModes,mode)?animDirectionModes[mode]:undefined;
     return validAnimationDirection(d)?{animDirection:d==='left'?undefined:d}:undefined;
   },'Wybierz prawidłowy kierunek animacji.');
@@ -2245,30 +2247,30 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(!raw.trim())return {name:undefined};
     const name=safeObjectName(raw);return name?{name}:undefined;
   },'Nazwa obiektu musi mieć do 1024 znaków i nie może zawierać znaków sterujących.');
-  const bulletDepth=()=>objectSettings(bulletObject,'Poziom punktorów obiektu',e=>[{label:'Poziom od 1 do 9 (puste = bez zmian)',value:sameValue((e.paras??[]).filter(p=>p.bullet).map(p=>String((p.bulletLevel??0)+1)))??''}],(e,[raw])=>{
+  const bulletDepth=()=>groupSettings(bulletObject,'Poziom punktorów obiektu',els=>[{label:'Poziom od 1 do 9 (puste = bez zmian)',value:sameValue(els.flatMap(e=>(e.paras??[]).filter(p=>p.bullet).map(p=>String((p.bulletLevel??0)+1))))??''}],(e,[raw])=>{
     if(!raw.trim())return {};
     const n=decimal(raw);if(n===undefined||!validBulletLevel(n-1))return;
     return {paras:e.paras?.map(p=>p.bullet?{...p,bulletLevel:n>1?n-1:undefined}:p)};
   },'Podaj całkowity poziom od 1 do 9.');
-  const bulletSymbol=()=>objectSettings(bulletObject,'Znak punktora obiektu',e=>[{label:'Pojedynczy znak, np. •, ✓, → (puste = bez zmian)',value:sameValue((e.paras??[]).filter(p=>p.bullet).map(p=>p.bulletChar??'•'))??''}],(e,[raw])=>{
+  const bulletSymbol=()=>groupSettings(bulletObject,'Znak punktora obiektu',els=>[{label:'Pojedynczy znak, np. •, ✓, → (puste = bez zmian)',value:sameValue(els.flatMap(e=>(e.paras??[]).filter(p=>p.bullet).map(p=>p.bulletChar??'•')))??''}],(e,[raw])=>{
     if(!raw.trim())return {};
     const char=safeBulletChar(raw.trim());if(!char)return;
     return {paras:e.paras?.map(p=>p.bullet?{...p,bulletChar:char==='•'?undefined:char,numberFormat:undefined,numberStart:undefined}:p)};
   },'Podaj jeden widoczny znak punktora.');
   const numberModes:Record<string,NumberFormat>={'1. 2. 3.':'arabicPeriod','1) 2) 3)':'arabicParenR','a. b. c.':'alphaLcPeriod','a) b) c)':'alphaLcParenR','A. B. C.':'alphaUcPeriod','A) B) C)':'alphaUcParenR','i. ii. iii.':'romanLcPeriod','i) ii) iii)':'romanLcParenR','I. II. III.':'romanUcPeriod','I) II) III)':'romanUcParenR'};
-  const numberedList=()=>objectSettings(textObject,'Numerowanie akapitów obiektu',e=>{
-    const ps=editableParas(e),mode=sameValue(ps.map(p=>Object.keys(numberModes).find(k=>numberModes[k]===p.numberFormat)??'Brak numerowania'));
-    return [{label:'Rodzaj numerowania',value:mode??'Bez zmian',options:['Bez zmian','Brak numerowania',...Object.keys(numberModes)]},{label:'Numer początkowy (1–32767)',value:String(ps[0]?.numberStart??1)}];
+  const numberedList=()=>groupSettings(textObject,'Numerowanie akapitów obiektu',els=>{
+    const ps=els.flatMap(editableParas),mode=sameValue(ps.map(p=>Object.keys(numberModes).find(k=>numberModes[k]===p.numberFormat)??'Brak numerowania'));
+    return [{label:'Rodzaj numerowania',value:mode??'Bez zmian',options:['Bez zmian','Brak numerowania',...Object.keys(numberModes)]},{label:'Numer początkowy (1–32767; puste = zachowaj)',value:sameValue(els.map(e=>String(editableParas(e)[0]?.numberStart??1)))??''}];
   },(e,[mode,raw])=>{
     if(mode==='Bez zmian')return {};
     const ps=editableParas(e);
     if(mode==='Brak numerowania')return {paras:ps.map(p=>p.numberFormat?{...p,bullet:undefined,numberFormat:undefined,numberStart:undefined}:p)};
-    const format=Object.prototype.hasOwnProperty.call(numberModes,mode)?numberModes[mode]:undefined,start=decimal(raw);
+    const format=Object.prototype.hasOwnProperty.call(numberModes,mode)?numberModes[mode]:undefined,start=raw.trim()?decimal(raw):ps[0]?.numberStart??1;
     if(!validNumberFormat(format)||!validNumberStart(start))return;
     return {paras:ps.map((p,i)=>({...p,bullet:true,bulletChar:undefined,numberFormat:format,numberStart:i===0?start:undefined}))};
   },'Wybierz rodzaj numerowania i podaj całkowity numer początkowy od 1 do 32767.');
-  const paragraphIndent=()=>objectSettings(textObject,'Wcięcia akapitów obiektu (pt)',e=>{
-    const ps=editableParas(e);
+  const paragraphIndent=()=>groupSettings(textObject,'Wcięcia akapitów obiektu (pt)',els=>{
+    const ps=els.flatMap(editableParas);
     return ([['indentLeft','Z lewej'],['indentRight','Z prawej'],['firstLineIndent','Pierwszy wiersz (ujemne = wcięcie wiszące)']] as const).map(([key,label])=>({label:label+'; puste = bez zmian; domyślny = reset',value:sameValue(ps.map(p=>p[key]===undefined?'domyślny':String(p[key])))??''}));
   },(e,raw)=>{
     const entries=['indentLeft','indentRight','firstLineIndent'] as const,patch:Partial<Para>={};
@@ -2279,8 +2281,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     }
     return {paras:editableParas(e).map(p=>({...p,...patch}))};
   },'Podaj nieujemne marginesy akapitu; pierwszy wiersz może być ujemny.');
-  const capitalStyle=()=>objectSettings(textObject,'Wielkość liter tekstu obiektu',e=>{
-    const values=editableParas(e).flatMap(p=>p.runs.map(r=>r.caps==='all'?'WIELKIE LITERY':r.caps==='small'?'Kapitaliki':'Zwykła'));
+  const capitalStyle=()=>groupSettings(textObject,'Wielkość liter tekstu obiektu',els=>{
+    const values=els.flatMap(e=>editableParas(e).flatMap(p=>p.runs.map(r=>r.caps==='all'?'WIELKIE LITERY':r.caps==='small'?'Kapitaliki':'Zwykła')));
     return [{label:'Wielkość liter',value:sameValue(values)??'Bez zmian',options:['Bez zmian','Zwykła','WIELKIE LITERY','Kapitaliki']}];
   },(e,[mode])=>{
     if(mode==='Bez zmian')return {};
@@ -2288,14 +2290,14 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const caps:Run['caps']=mode==='WIELKIE LITERY'?'all':mode==='Kapitaliki'?'small':undefined;
     return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,caps}))}))};
   },'Nieznany sposób zapisu wielkości liter.');
-  const textHighlight=()=>objectSettings(textObject,'Wyróżnienie tekstu obiektu',e=>[{label:'Kolor #RRGGBB; brak = usuń; puste = bez zmian',value:sameValue(editableParas(e).flatMap(p=>p.runs.map(r=>r.highlight??'brak')))??''}],(e,[raw])=>{
+  const textHighlight=()=>groupSettings(textObject,'Wyróżnienie tekstu obiektu',els=>[{label:'Kolor #RRGGBB; brak = usuń; puste = bez zmian',value:sameValue(els.flatMap(e=>editableParas(e).flatMap(p=>p.runs.map(r=>r.highlight??'brak'))))??''}],(e,[raw])=>{
     const v=raw.trim().toLowerCase();if(!v)return {};
     if(v!=='brak'&&!/^#[0-9a-f]{6}$/.test(v))return;
     const highlight=v==='brak'?undefined:v;
     return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,highlight}))}))};
   },'Podaj kolor w formacie #RRGGBB albo wpisz brak.');
-  const underlineVariant=()=>objectSettings(textObject,'Rodzaj podkreślenia tekstu obiektu',e=>{
-    const values=editableParas(e).flatMap(p=>p.runs.map(r=>!r.u?'Brak':r.underlineStyle==='double'?'Podwójne':r.underlineStyle==='wave'?'Faliste':'Pojedyncze'));
+  const underlineVariant=()=>groupSettings(textObject,'Rodzaj podkreślenia tekstu obiektu',els=>{
+    const values=els.flatMap(e=>editableParas(e).flatMap(p=>p.runs.map(r=>!r.u?'Brak':r.underlineStyle==='double'?'Podwójne':r.underlineStyle==='wave'?'Faliste':'Pojedyncze')));
     return [{label:'Podkreślenie',value:sameValue(values)??'Bez zmian',options:['Bez zmian','Brak','Pojedyncze','Podwójne','Faliste']}];
   },(e,[mode])=>{
     if(mode==='Bez zmian')return {};
@@ -2303,8 +2305,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const underlineStyle:Run['underlineStyle']=mode==='Podwójne'?'double':mode==='Faliste'?'wave':undefined;
     return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,u:mode==='Brak'?undefined:true,underlineStyle}))}))};
   },'Nieznany rodzaj podkreślenia.');
-  const strikeVariant=()=>objectSettings(textObject,'Rodzaj przekreślenia tekstu obiektu',e=>{
-    const values=editableParas(e).flatMap(p=>p.runs.map(r=>!r.strike?'Brak':r.strikeStyle==='double'?'Podwójne':'Pojedyncze'));
+  const strikeVariant=()=>groupSettings(textObject,'Rodzaj przekreślenia tekstu obiektu',els=>{
+    const values=els.flatMap(e=>editableParas(e).flatMap(p=>p.runs.map(r=>!r.strike?'Brak':r.strikeStyle==='double'?'Podwójne':'Pojedyncze')));
     return [{label:'Przekreślenie',value:sameValue(values)??'Bez zmian',options:['Bez zmian','Brak','Pojedyncze','Podwójne']}];
   },(e,[mode])=>{
     if(mode==='Bez zmian')return {};
@@ -2383,11 +2385,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(allSelected(e=>e.type!=='chart').length)items.push(['Dokładna grubość obrysu…',preciseOutline]);
     if(oneSelected(arrowObject))items.push(['Groty strzałki…',arrowHeads]);
     if(oneSelected(animObject))items.push(['Kolejność animacji…',animOrderDialog]);
-    if(oneSelected(timedAnim))items.push(['Czas trwania animacji…',animDurationDialog]);
-    if(oneSelected(e=>e.anim==='wipe'))items.push(['Kierunek animacji…',animDirectionDialog]);
+    if(allSelected(timedAnim).length)items.push(['Czas trwania animacji…',animDurationDialog]);
+    if(allSelected(e=>e.anim==='wipe').length)items.push(['Kierunek animacji…',animDirectionDialog]);
     if(selEls().length===1)items.push(['Odnośnik obiektu…',linkObject]);
-    if(oneSelected(bulletObject))items.push(['Poziom punktorów…',bulletDepth],['Znak punktora…',bulletSymbol]);
-    if(oneSelected(textObject))items.push(['Numerowanie akapitów…',numberedList],['Wcięcia akapitów…',paragraphIndent],['Wielkość liter…',capitalStyle],['Wyróżnienie tekstu…',textHighlight],['Rodzaj podkreślenia…',underlineVariant],['Rodzaj przekreślenia…',strikeVariant]);
+    if(allSelected(bulletObject).length)items.push(['Poziom punktorów…',bulletDepth],['Znak punktora…',bulletSymbol]);
+    if(allSelected(textObject).length)items.push(['Numerowanie akapitów…',numberedList],['Wcięcia akapitów…',paragraphIndent],['Wielkość liter…',capitalStyle],['Wyróżnienie tekstu…',textHighlight],['Rodzaj podkreślenia…',underlineVariant],['Rodzaj przekreślenia…',strikeVariant]);
     if(selEls().length===1)items.push(['Pozycja obiektu…',objectPosition],['Rozmiar obiektu…',objectSize]);
     if(e.type==='table'&&selEls().length===1)items.push(['Przenieś wiersz tabeli…',()=>reorderTable('row')],['Przenieś kolumnę tabeli…',()=>reorderTable('col')],['Wysokość wiersza tabeli…',()=>trackChange('row',false)],['Szerokość kolumny tabeli…',()=>trackChange('col',false)],['Powiel wiersz tabeli…',()=>trackChange('row',true)],['Powiel kolumnę tabeli…',()=>trackChange('col',true)]);
     if (e.type === 'table') items.push(['Dodaj wiersz', () => $('tb-rowp').click()], ['Usuń wiersz', () => $('tb-rowm').click()], ['Dodaj kolumnę', () => $('tb-colp').click()], ['Usuń kolumnę', () => $('tb-colm').click()], ['Rozłóż równomiernie kolumny', () => $('tb-even-cols').click()], ['Rozłóż równomiernie wiersze', () => $('tb-even-rows').click()], [e.hdr ? 'Wyłącz nagłówek tabeli' : 'Włącz nagłówek tabeli', () => $('tb-header').click()], '-');
@@ -2428,8 +2430,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Marginesy pola…',textMargins,'',{disabled:()=>!allSelected(textObject).length}),item('Zawijanie tekstu',toggleWrapping,'',{...textOptions,checked:()=>{const e=oneSelected(textObject);return !!e&&!e.noWrap;}}),
       item('Język tekstu obiektu…',textLanguage,'',{disabled:()=>!allSelected(textObject).length}),item('Odstępy akapitów…',paragraphSpacing,'',textOptions),item('Odstępy między znakami…',characterTracking,'',{disabled:()=>!allSelected(textObject).length}),'-',
       item('Kadruj obraz…',cropImage,'',{disabled:()=>!allSelected(imageObject).length}),item('Krycie obrazu…',opacityImage,'',{disabled:()=>!allSelected(imageObject).length}),item('Rodzaj obrysu…',outlinePattern,'',outlineOptions),item('Krycie obrysu…',outlineOpacity,'',outlineOptions),item('Krycie wypełnienia…',fillOpacity,'',{disabled:()=>!allSelected(fillObject).length}),item('Zakończenia linii…',lineCap,'',{disabled:()=>!allSelected(lineObject).length}),item('Połączenia narożników…',lineJoin,'',{disabled:()=>!allSelected(polygonOutline).length}),item('Nazwa obiektu…',objectName,'',objectOptions),item('Wyrównanie pionowe tekstu…',textAnchor,'',{disabled:()=>!allSelected(textObject).length}),item('Tekst pionowy',verticalText,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.verticalText}),item('Dokładny rozmiar czcionki…',exactFontSize,'',{disabled:()=>!allSelected(fontSizeObject).length}),item('Własna czcionka…',customFont,'',textOptions),item('Dokładna grubość obrysu…',preciseOutline,'',{disabled:()=>!allSelected(e=>e.type!=='chart').length}),item('Wypełnienie obiektu',toggleFill,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.fill}),item('Kolor podkreślenia…',underlineColor,'',{disabled:()=>!allSelected(textObject).length}),item('Groty strzałki…',arrowHeads,'',{disabled:()=>!oneSelected(arrowObject)}),item('Przesunięcie linii bazowej…',baselineShift,'',{disabled:()=>!allSelected(textObject).length}),item('Odnośnik obiektu…',linkObject,'',{disabled:()=>selEls().length!==1}),'-',
-      item('Poziom punktorów…',bulletDepth,'',bulletOptions),item('Znak punktora…',bulletSymbol,'',bulletOptions),item('Numerowanie akapitów…',numberedList,'',textOptions),item('Wcięcia akapitów…',paragraphIndent,'',textOptions),
-      item('Wielkość liter…',capitalStyle,'',textOptions),item('Wyróżnienie tekstu…',textHighlight,'',textOptions),item('Rodzaj podkreślenia…',underlineVariant,'',textOptions),item('Rodzaj przekreślenia…',strikeVariant,'',textOptions),'-',
+      item('Poziom punktorów…',bulletDepth,'',bulletOptions),item('Znak punktora…',bulletSymbol,'',bulletOptions),item('Numerowanie akapitów…',numberedList,'',{disabled:()=>!allSelected(textObject).length}),item('Wcięcia akapitów…',paragraphIndent,'',{disabled:()=>!allSelected(textObject).length}),
+      item('Wielkość liter…',capitalStyle,'',{disabled:()=>!allSelected(textObject).length}),item('Wyróżnienie tekstu…',textHighlight,'',{disabled:()=>!allSelected(textObject).length}),item('Rodzaj podkreślenia…',underlineVariant,'',{disabled:()=>!allSelected(textObject).length}),item('Rodzaj przekreślenia…',strikeVariant,'',{disabled:()=>!allSelected(textObject).length}),'-',
       item('Na wierzch', press('front'), '', picked), item('Na spód', press('back'), '', picked), item('Odwróć w pionie', press('flip'), '', {disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}),item('Odwróć w poziomie',press('flip-h'),'',{disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}), '-',
       item('Rozłóż równomiernie kolumny tabeli', press('tb-even-cols'), '', { disabled: () => selEl()?.type !== 'table' }),
       item('Rozłóż równomiernie wiersze tabeli', press('tb-even-rows'), '', { disabled: () => selEl()?.type !== 'table' }),
@@ -2442,7 +2444,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Wyrównaj do góry', press('al-t'), '', picked), item('Wyśrodkuj w pionie', press('al-m'), '', picked), item('Wyrównaj do dołu', press('al-b'), '', picked), '-',
       item('Rozmieść poziomo', press('dist-h'), '', picked), item('Rozmieść pionowo', press('dist-v'), '', picked), item('Grupuj', press('grp'), '', picked), item('Rozgrupuj', press('ungrp'), '', picked), '-',
       item('Animacja: brak', choose('anim', ''), '', picked), item('Animacja: pojawienie', choose('anim', 'appear'), '', picked), item('Animacja: zanikanie', choose('anim', 'fade'), '', picked), item('Animacja: wsuwanie z lewej', choose('anim', 'wipe'), '', picked), '-',
-      item('Kolejność animacji…',animOrderDialog,'',{disabled:()=>!oneSelected(animObject)}),item('Czas trwania animacji…',animDurationDialog,'',{disabled:()=>!oneSelected(timedAnim)}),item('Kierunek animacji…',animDirectionDialog,'',{disabled:()=>!oneSelected(e=>e.anim==='wipe')}),
+      item('Kolejność animacji…',animOrderDialog,'',{disabled:()=>!oneSelected(animObject)}),item('Czas trwania animacji…',animDurationDialog,'',{disabled:()=>!allSelected(timedAnim).length}),item('Kierunek animacji…',animDirectionDialog,'',{disabled:()=>!allSelected(e=>e.anim==='wipe').length}),
       item('Przejście: odsłanianie',choose('trans','wipe'),'',inMaster),item('Przejście: rozsunięcie od środka',choose('trans','split'),'',inMaster),
       item('Szybkość przejścia…',transitionSpeedDialog,'',{disabled:()=>masterMode||!slide().transition}),item('Kierunek przejścia…',transitionDirectionDialog,'',{disabled:()=>masterMode||!directional(slide())}),item('Kierunek powiększenia…',zoomDirectionDialog,'',{disabled:()=>masterMode||slide().transition!=='zoom'}),item('Automatyczne przejście…',advanceDialog,'',inMaster),
       item('Przejście tego slajdu do wszystkich', press('trans-all')),
