@@ -1,8 +1,8 @@
 import { MAX_ROWS, MAX_COLS } from './model';
 import { isErr } from './formula';
 // Tabela przestawna: grupuje dane z zakresu (pierwszy wiersz = nagłówki) i zwraca gotową tabelę wartości.
-export type PivotFn = 'sum' | 'count' | 'avg' | 'min' | 'max' | 'countNums' | 'var' | 'varp' | 'stdev' | 'stdevp';
-export const PIVOT_LABEL: Record<PivotFn, string> = { sum: 'Suma', count: 'Liczba', avg: 'Średnia', min: 'Minimum', max: 'Maksimum', countNums:'Liczba wartości liczbowych', var:'Wariancja próby', varp:'Wariancja populacji', stdev:'Odchylenie standardowe próby', stdevp:'Odchylenie standardowe populacji' };
+export type PivotFn = 'sum' | 'count' | 'avg' | 'min' | 'max' | 'countNums' | 'var' | 'varp' | 'stdev' | 'stdevp' | 'product';
+export const PIVOT_LABEL: Record<PivotFn, string> = { sum: 'Suma', count: 'Liczba', avg: 'Średnia', min: 'Minimum', max: 'Maksimum', countNums:'Liczba wartości liczbowych', var:'Wariancja próby', varp:'Wariancja populacji', stdev:'Odchylenie standardowe próby', stdevp:'Odchylenie standardowe populacji', product:'Iloczyn' };
 export interface PivotSpec { rowField: number; colField: number | null; valField: number; fn: PivotFn }
 
 const label = (v: unknown) => (v === null || v === undefined || v === '' ? '(puste)' : String(v));
@@ -33,10 +33,21 @@ const groupLabels = (keys: ReadonlyMap<string,Group>): Map<string,string> => {
   }
   return out;
 };
-interface Group { n: number; value: number; scale?: number; sum?: number; correction?:number; direct?:number; directCorrection?:number; overflow?:boolean; mean?:number; m2?:number }
+interface Group { n: number; value: number; scale?: number; sum?: number; correction?:number; direct?:number; directCorrection?:number; overflow?:boolean; mean?:number; m2?:number; productMantissa?:number; productExponent?:number; productZero?:boolean }
 const dispersion = (fn:PivotFn) => fn==='var'||fn==='varp'||fn==='stdev'||fn==='stdevp';
 function add(group: Group, x: number, fn: PivotFn) {
-  if(dispersion(fn)){
+  if(fn==='product'){
+    if(x===0)group.productZero=true;
+    else if(!group.productZero){
+      // Keep the exponent separate so intermediate overflow or underflow
+      // does not destroy a later finite result (or a real zero).
+      const e=Math.min(1023,Math.floor(Math.log2(Math.abs(x))));
+      let m=(group.productMantissa??1)*(x/2**e),ex=(group.productExponent??0)+e;
+      if(Math.abs(m)>=2){m/=2;ex++;}
+      else if(Math.abs(m)<1){m*=2;ex--;}
+      group.productMantissa=m;group.productExponent=ex;
+    }
+  }else if(dispersion(fn)){
     // Welford in a dynamically scaled domain. The standard deviation can
     // be finite even when squaring the original observations would overflow.
     let scale=group.scale??0,mean=group.mean??0,m2=group.m2??0;
@@ -83,6 +94,13 @@ export function buildPivot(rows: unknown[][], spec: PivotSpec): (string | number
   function result(g?: Group) {
     if (spec.fn === 'count' || spec.fn==='countNums') return g?.n ?? 0;
     if (!g?.n) return null;
+    if(spec.fn==='product'){
+      if(g.productZero)return 0;
+      const m=g.productMantissa??1,e=g.productExponent??0;
+      const value=e < -1022 ? m*2**(e+1022)*2**-1022 : m*2**e;
+      if(!Number.isFinite(value))throw new RangeError('Wynik tabeli przestawnej przekracza zakres liczbowy.');
+      return value||0;
+    }
     if(dispersion(spec.fn)){
       const sample=spec.fn==='var'||spec.fn==='stdev';
       if(sample&&g.n<2)return null; // undefined statistic, not zero
@@ -116,7 +134,7 @@ export function buildPivot(rows: unknown[][], spec: PivotSpec): (string | number
     const raw = r[spec.valField];
     if (spec.fn !== 'count' && spec.fn !== 'countNums' && isErr(raw)) throw new Error('Błąd wartości w danych tabeli przestawnej (wiersz '+(i+1)+'): '+raw.code);
     const x = spec.fn === 'count' ? (raw === null || raw === undefined || raw === '' ? null : 1)
-      : spec.fn==='countNums'||dispersion(spec.fn) ? (typeof raw==='number'&&Number.isFinite(raw)?raw:null) : num(raw);
+      : spec.fn==='countNums'||spec.fn==='product'||dispersion(spec.fn) ? (typeof raw==='number'&&Number.isFinite(raw)?raw:null) : num(raw);
     if (x === null) continue;
     add(row,x,spec.fn);
     add(all,x,spec.fn);

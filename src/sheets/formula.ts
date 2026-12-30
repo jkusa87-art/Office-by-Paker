@@ -3157,6 +3157,56 @@ export class Evaluator {
         if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(numeric)) return new Err('#ARG!');
         return finiteResult(decimalPercent(numeric,percent?1:0));
       }
+      case 'ASC': case 'JIS': case 'DBCS': {
+        if(args.length!==1)return new Err('#ARG!');
+        const value=arg(0);if(isErr(value))return value;
+        const source=this.str(value);
+        if(source.length>32767)return new Err('#ARG!');
+        let result:string;
+        if(name==='ASC'){
+          // Reverse the targeted Unicode width mappings only. Normalizing
+          // the entire string would also change unrelated ligatures/units.
+          const narrow=new Map<string,string>();
+          for(let c=0xff61;c<=0xff9f;c++){
+            const half=String.fromCharCode(c);
+            narrow.set(half.normalize('NFKC'),half);
+          }
+          for(let c=0xff66;c<=0xff9d;c++)for(const mark of ['\uff9e','\uff9f']){
+            const half=String.fromCharCode(c)+mark,wide=half.normalize('NFKC');
+            if([...wide].length===1)narrow.set(wide,half);
+          }
+          result=Array.from(source,ch=>{
+            const c=ch.codePointAt(0)!;
+            return c===0x3000?' ':c>=0xff01&&c<=0xff5e?String.fromCharCode(c-0xfee0):narrow.get(ch)??ch;
+          }).join('');
+        }else{
+          // Japanese/Calc width conversion, leaving other scripts untouched.
+          result=source.replace(/[\x20-\x7e]|[\uff61-\uff9f]+/g,part=>{
+            const c=part.charCodeAt(0);
+            if(c===0x20)return '\u3000';
+            if(c>=0x21&&c<=0x7e)return String.fromCharCode(c+0xfee0);
+            return part.normalize('NFKC');
+          });
+        }
+        return result.length>32767?new Err('#ARG!'):result;
+      }
+      case 'ARRAYTOTEXT': {
+        if(args.length<1||args.length>2)return new Err('#ARG!');
+        const mode=n(1,0);if(isErr(mode))return mode;
+        if(mode!==0&&mode!==1)return new Err('#ARG!');
+        const raw=this.ev(args[0],si),matrix=Array.isArray(raw)?raw:[[raw]];
+        if(!matrix.length||!matrix[0]?.length||matrix.some(row=>row.length!==matrix[0].length))return new Err('#ARG!');
+        let out=mode===1?'{':'';
+        for(let i=0;i<matrix.length;i++)for(let j=0;j<matrix[i].length;j++){
+          const v=matrix[i][j];
+          const item=isErr(v)?(mode===1?externalErrorCode(v.code):v.code):
+            mode===1?(v===null?'""':typeof v==='string'?'"'+v.replace(/"/g,'""')+'"':this.str(v)):formatValue(v);
+          const separator=i||j?mode===0?', ':j?',':';':'';
+          if(out.length+separator.length+item.length+(mode===1?1:0)>32767)return new Err('#ARG!');
+          out+=separator+item;
+        }
+        return mode===1?out+'}':out;
+      }
       case 'VALUETOTEXT': {
         if(args.length<1||args.length>2)return new Err('#ARG!');
         const mode=n(1,0);if(isErr(mode))return mode;
