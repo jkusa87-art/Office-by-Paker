@@ -394,7 +394,9 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     const n = Number(raw), pt = Math.round(n / EMU);
     if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || pt <= 0 || n > 2147483647)
       throw new Error('Niepoprawny rozmiar slajdu PPTX.');
-    return pt;
+    // Keep actual EMU precision. Imported custom slide sizes need not be
+    // whole points and rounding changes both physical size and aspect ratio.
+    return n / EMU;
   };
   const deck: Deck = { w: dimension('cx', 960), h: dimension('cy', 540), slides: [], media: {} };
 
@@ -427,21 +429,31 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
   // motyw: kolory
   const presRels = await relsOf('ppt/presentation.xml');
   const themePath = [...presRels.values()].find((r) => r.type.endsWith('/theme'))?.target ?? 'ppt/theme/theme1.xml';
-  const themeXml = await read(themePath);
-  const scheme = new Map<string, string>();
-  const fonts = new Map<string, string>();
-  if (themeXml) {
-    const theme = parse(themeXml);
-    for (const [family, alias] of [['majorFont','+mj-lt'], ['minorFont','+mn-lt']]) {
-      const font = kid(theme.getElementsByTagNameNS(A, family)[0], 'latin')?.getAttribute('typeface');
-      if (font) fonts.set(alias, font);
+  // Every slide master can have its own theme. Cache parsed themes by part
+  // rather than applying the presentation's first theme to all slides.
+  type ThemePalette = {scheme:Map<string,string>;fonts:Map<string,string>};
+  const themes = new Map<string,ThemePalette>();
+  const themeOf = async (path:string):Promise<ThemePalette> => {
+    const cached=themes.get(path);if(cached)return cached;
+    const themeXml = await read(path);
+    const scheme = new Map<string, string>();
+    const fonts = new Map<string, string>();
+    if (themeXml) {
+      const theme = parse(themeXml);
+      for (const [family, alias] of [['majorFont','+mj-lt'], ['minorFont','+mn-lt']]) {
+        const font = kid(theme.getElementsByTagNameNS(A, family)[0], 'latin')?.getAttribute('typeface');
+        if (font) fonts.set(alias, font);
+      }
+      const cs = theme.getElementsByTagNameNS(A, 'clrScheme')[0];
+      for (const c of cs ? kids(cs) : []) {
+        const v = kid(c, 'srgbClr')?.getAttribute('val') ?? kid(c, 'sysClr')?.getAttribute('lastClr');
+        if (v) scheme.set(c.localName, '#' + v.toLowerCase());
+      }
     }
-    const cs = theme.getElementsByTagNameNS(A, 'clrScheme')[0];
-    for (const c of cs ? kids(cs) : []) {
-      const v = kid(c, 'srgbClr')?.getAttribute('val') ?? kid(c, 'sysClr')?.getAttribute('lastClr');
-      if (v) scheme.set(c.localName, '#' + v.toLowerCase());
-    }
-  }
+    const result={scheme,fonts};themes.set(path,result);return result;
+  };
+  const defaultTheme = await themeOf(themePath);
+  let {scheme,fonts}=defaultTheme;
   const aliases: Record<string, string> = { tx1: 'dk1', bg1: 'lt1', tx2: 'dk2', bg2: 'lt2' };
   const resolveColor = (holder: Element | null | undefined, mapping?: Element): string | undefined => {
     if (!holder) return undefined;
@@ -522,20 +534,29 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     const lrels = layoutPath ? await relsOf(layoutPath) : new Map();
     const masterPath = [...lrels.values()].find((r: any) => r.type.endsWith('/slideMaster'))?.target as string | undefined;
     const masterDoc = masterPath && (await read(masterPath)) ? parse((await read(masterPath))!) : null;
+    const masterRels=masterPath?await relsOf(masterPath):new Map();
+    const masterTheme=[...masterRels.values()].find(r=>r.type===R+'/theme')?.target;
+    ({scheme,fonts}=masterTheme&&zip.file(masterTheme)?await themeOf(masterTheme):defaultTheme);
 
     const mapping = sdoc.getElementsByTagNameNS(A,'overrideClrMapping')[0]
       ?? layoutDoc?.getElementsByTagNameNS(A,'overrideClrMapping')[0]
       ?? masterDoc?.getElementsByTagNameNS(P,'clrMap')[0];
     const colorOf = (holder: Element | null | undefined) => resolveColor(kid(holder, 'solidFill'), mapping);
 
+    // OOXML defines idx=0 and type=obj as placeholder defaults. Explicit
+    // idx="0" and implicit idx must match the same layout placeholder.
+    const matchesPlaceholder = (ph:Element,type:string|null,idx:string|null):boolean => {
+      if(idx!==null)return (ph.getAttribute('idx')??'0')===idx;
+      if(type!==null)return (ph.getAttribute('type')??'obj')===type;
+      return (ph.getAttribute('idx')??'0')==='0';
+    };
     // pozycje placeholderów z layoutu / wzorca
     const phXf = (doc: Document | null, type: string | null, idx: string | null): Xf | null => {
       if (!doc) return null;
       for (const sp of Array.from(doc.getElementsByTagNameNS(P, 'sp'))) {
         const ph = sp.getElementsByTagNameNS(P, 'ph')[0];
         if (!ph) continue;
-        const t = ph.getAttribute('type'), i = ph.getAttribute('idx');
-        if ((idx && i === idx) || (!idx && type && t === type) || (type && t === type && !idx)) {
+        if (matchesPlaceholder(ph,type,idx)) {
           const x = xfOf(kid(kid(sp, 'spPr'), 'xfrm'));
           if (x) return x;
         }
@@ -658,8 +679,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         if (!doc) continue;
         for (const sp of Array.from(doc.getElementsByTagNameNS(P, 'sp'))) {
           const ph = sp.getElementsByTagNameNS(P, 'ph')[0]; if (!ph) continue;
-          const t = ph.getAttribute('type'), i = ph.getAttribute('idx');
-          if ((idx && i === idx) || (!idx && type && t === type)) {
+          if (matchesPlaceholder(ph,type,idx)) {
             const al = kid(kid(kid(kid(sp, 'txBody'), 'lstStyle'), 'lvl1pPr'), 'x')?.getAttribute('algn') ?? kid(kid(kid(sp, 'txBody'), 'lstStyle'), 'lvl1pPr')?.getAttribute('algn');
             if (al) return al;
           }
@@ -731,6 +751,22 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     /** `master` – czytamy wzorzec: bez symboli zastępczych. */
     let curSpid = '';
     const walk = async (tree: Element, tf: Tf, els: El[], rels: Map<string, { target: string; type: string; external?:boolean }>, master = false) => {
+      // Flatten uniform group transforms completely: geometry and the
+      // visual sizes inside each shape must scale together. Non-uniform
+      // groups cannot be reproduced exactly by a single font/line size.
+      const visualScale = Number.isFinite(tf.sx)&&tf.sx>0&&Math.abs(tf.sx-tf.sy)<=1e-8*Math.max(tf.sx,tf.sy)?tf.sx:1;
+      const scaleNew = (el:El):El => {
+        if(visualScale===1)return el;
+        const scaled=(value:number)=>{
+          const result=value*visualScale;
+          if(!Number.isFinite(result)||result<0||(value>0&&result===0))throw new Error('Niepoprawna skala grupy PPTX.');
+          return result;
+        };
+        if(el.lineW!==undefined)el.lineW=scaled(el.lineW);
+        if(el.fs!==undefined)el.fs=scaled(el.fs);
+        for(const p of el.paras??[])for(const r of p.runs)r.size=scaled(r.size??18);
+        return el;
+      };
       for (const node of kids(tree)) {
         if (node.namespaceURI !== P) continue;
         const name = node.localName;
@@ -784,7 +820,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           };
           const reverse = marker('headEnd') && !marker('tailEnd');
           const arrow = reverse || marker('tailEnd');
-          els.push({ id: newId(), type: arrow ? 'arrow' : 'line', doubleArrow:marker('headEnd')&&marker('tailEnd')||undefined, alt, x: tf.ox + xc.x * tf.sx, y: tf.oy + xc.y * tf.sy, w: xc.w * tf.sx, h: xc.h * tf.sy, line: colorOf(lnc) ?? '#333333', lineW: kid(lnc, 'noFill') ? 0 : lnc?.getAttribute('w') ? parseInt(lnc.getAttribute('w')!, 10) / EMU : 1, fh: (xc.fh !== reverse) || undefined, fv: (xc.fv !== reverse) || undefined });
+          els.push(scaleNew({ id: newId(), type: arrow ? 'arrow' : 'line', doubleArrow:marker('headEnd')&&marker('tailEnd')||undefined, alt, x: tf.ox + xc.x * tf.sx, y: tf.oy + xc.y * tf.sy, w: xc.w * tf.sx, h: xc.h * tf.sy, line: colorOf(lnc) ?? '#333333', lineW: kid(lnc, 'noFill') ? 0 : lnc?.getAttribute('w') ? parseInt(lnc.getAttribute('w')!, 10) / EMU : 1, fh: (xc.fh !== reverse) || undefined, fv: (xc.fv !== reverse) || undefined }));
           continue;
         }
         if (name !== 'sp' && name !== 'pic' && name !== 'graphicFrame') continue;
@@ -806,8 +842,8 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           if (!id) throw new Error('Nie można odczytać obrazu PPTX: brak obsługiwanego osadzonego pliku.');
           const ln=kid(spPr,'ln'),line=kid(ln,'noFill')?undefined:colorOf(ln);
           const width=ln?.hasAttribute('w')?Number(ln.getAttribute('w'))/EMU:1;
-          els.push({ id: newId(), type: 'image', ...pos, img: id, alt, fh:xf.fh||undefined, fv:xf.fv||undefined,
-            line, lineW:line&&Number.isFinite(width)&&width>=0?width:undefined });
+          els.push(scaleNew({ id: newId(), type: 'image', ...pos, img: id, alt, fh:xf.fh||undefined, fv:xf.fv||undefined,
+            line, lineW:line&&Number.isFinite(width)&&width>=0?width:undefined }));
           continue;
         }
         if (name === 'graphicFrame') { // tabela -> siatka prostokątów
@@ -888,7 +924,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           };
           const rowH = complete(heights,pos.h);
           if (!heights.every(h=>h>0)) hgt = pos.h;
-          els.push({ id: newId(), type: 'table', ...pos, h: hgt || pos.h, cells, alt, rowH, colW: complete(cols,pos.w), fs: fs0 || 18, hdr, fill: firstFill ?? '#2b6cb0', line: lineC ?? '#999999', lineW: borderWidth ?? 1 });
+          els.push(scaleNew({ id: newId(), type: 'table', ...pos, h: hgt || pos.h, cells, alt, rowH, colW: complete(cols,pos.w), fs: fs0 || 18, hdr, fill: firstFill ?? '#2b6cb0', line: lineC ?? '#999999', lineW: borderWidth ?? 1 }));
           continue;
         }
         // sp
@@ -911,10 +947,10 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const line = kid(lnEl, 'noFill') ? undefined : colorOf(lnEl) ?? refColor('lnRef');
         const hasText = paras.some((p) => p.runs.some((r) => r.t.trim()));
         if (type === 'text' && !hasText && !fillEl && !line && !alt && (ph || !isTxBox)) continue;
-        els.push({
+        els.push(scaleNew({
           id: newId(), type, ...pos, paras, alt, ...(isPolygon(type)?{fh:(xf.fh!==(geom==='leftArrow'))||undefined,fv:(xf.fv!==(geom==='upArrow'))||undefined}:{}), fill: fillEl, line, lineW: lnEl?.getAttribute('w') ? parseInt(lnEl.getAttribute('w')!, 10) / EMU : 1,
           anchor: anc === 'ctr' ? 'middle' : anc === 'b' ? 'bottom' : anc === 't' ? 'top' : kind === 'title' ? 'middle' : type === 'text' ? 'top' : 'middle',
-        });
+        }));
       }
     };
     const tree = shapeTrees[0];

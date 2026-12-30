@@ -12,7 +12,7 @@ import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
-import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, safeSlideHref, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
+import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
 import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -1143,6 +1143,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   }
   function duplicate(els: El[], media: Deck['media']) {
     const copies = clone(els);
+    // The animation timeline can differ from stacking order. Preserve the
+    // original relative click sequence, but append duplicated effects after
+    // the destination slide's existing effects instead of interleaving them.
+    const existingAnimations=animationElements(slide().els);
+    const copiedAnimations=animationElements(copies);
     const groups = new Map<string,string>(), images = new Map<string,string>();
     // Offset the whole selection together. If it fits, keep all copied
     // elements within the destination slide, even after repeated pastes.
@@ -1167,6 +1172,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         }
         slide().els.push(c);
       }
+      recordAnimationOrder(slide().els,[...existingAnimations,...copiedAnimations]);
       sel = copies[copies.length - 1].id;
       multi = new Set(copies.map(c => c.id));
     });
