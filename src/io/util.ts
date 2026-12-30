@@ -386,16 +386,26 @@ export function commentEdges(json: PMNode): { start: Map<PMNode,CommentRange[]>;
   return {start,end,ranges};
 }
 
-export function tableWidths(first: PMNode[], available: number): number[] {
+/** Resolve the logical grid across all rows. A merged or imported first
+ * row can have no width metadata while a subsequent row has exact widths. */
+export function tableWidths(first: PMNode[], available: number, rows?: PMNode[]): number[] {
   const area = Number.isFinite(available) && available > 0 ? available : 1;
   const widths: number[] = [];
-  for (const cell of first) {
-    const raw = Number(cell.attrs?.colspan ?? 1);
-    const span = Number.isSafeInteger(raw) && raw > 0 ? raw : 1;
-    if (span > 4096 - widths.length) throw new Error('Zbyt szeroka tabela: ponad 4096 kolumn.');
-    for (let i = 0; i < span; i++) {
-      const w = Number(cell.attrs?.colwidth?.[i]);
-      widths.push(Number.isFinite(w) && w > 0 ? w : 0);
+  const occupied: number[]=[];
+  const spanOf=(raw:unknown)=>{const n=Number(raw??1);return Number.isSafeInteger(n)&&n>0?n:1;};
+  for(const [index,row] of (rows??[{type:'tableRow',content:first}]).entries()){
+    let col=0;
+    for(const cell of row.content??[]){
+      while((occupied[col]??0)>index)col++;
+      const span=spanOf(cell.attrs?.colspan),rs=spanOf(cell.attrs?.rowspan);
+      if(span>4096-col)throw new Error('Zbyt szeroka tabela: ponad 4096 kolumn.');
+      for(let i=0;i<span;i++){
+        const w=Number(cell.attrs?.colwidth?.[i]);
+        if(widths[col+i]===undefined)widths[col+i]=0;
+        if(!widths[col+i]&&Number.isFinite(w)&&w>0)widths[col+i]=w;
+        occupied[col+i]=index+rs;
+      }
+      col+=span;
     }
   }
   if (!widths.length) return [area];

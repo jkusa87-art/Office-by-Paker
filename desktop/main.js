@@ -25,22 +25,26 @@ const TEXTS = {
   zh: ['（无建议）', '将“{0}”添加到词典', '剪切', '复制', '粘贴', '全选', '关闭前是否保存更改？', '保存', '不保存', '取消'],
 };
 let lang = 'pl';
-ipcMain.on('lang', (_e, value) => { if (Object.prototype.hasOwnProperty.call(TEXTS, value)) lang = value; });
+const fromOffice=e=>!!win && e.sender===win.webContents;
+ipcMain.on('lang', (e, value) => { if (fromOffice(e) && Object.prototype.hasOwnProperty.call(TEXTS, value)) lang = value; });
 const OK_URL = /^(https?:|mailto:)/i;
 const EXTS = /\.(docx|docm|dotx|dotm|odt|txt|html?|md|xlsx|xlsm|xltx|xltm|ods|csv|tsv|pptx|pptm|potx|ppsx|ppsm|odp)$/i;
 
 // Plik przekazany w wierszu poleceń (dwuklik, „Otwórz za pomocą”).
-function fileFromArgs(argv) {
-  return argv.slice(1).find((a) => {
+function filesFromArgs(argv) {
+  return argv.slice(1).filter((a) => {
     if (typeof a !== 'string' || a.startsWith('-') || !EXTS.test(a)) return false;
     try { return fs.statSync(a).isFile(); } catch { return false; }
-  }) || null;
+  });
 }
 const FILE_READ_ERROR = {
   pl:'Nie udało się otworzyć pliku:', en:'Could not open file:', de:'Datei konnte nicht geöffnet werden:', fr:'Impossible d’ouvrir le fichier :', es:'No se pudo abrir el archivo:', it:'Impossibile aprire il file:', pt:'Não foi possível abrir o ficheiro:', nl:'Kan bestand niet openen:', cs:'Soubor nelze otevřít:', sk:'Súbor sa nepodarilo otvoriť:', uk:'Не вдалося відкрити файл:', ru:'Не удалось открыть файл:', tr:'Dosya açılamadı:', zh:'无法打开文件：'
 };
 function readFile(p) {
-  try { return { name: path.basename(p), data: new Uint8Array(fs.readFileSync(p)) }; }
+  try {
+    if(!fs.statSync(p).isFile())throw Error('Not a regular file');
+    return { name: path.basename(p), data: new Uint8Array(fs.readFileSync(p)) };
+  }
   catch { dialog.showErrorBox('Office by Paker', FILE_READ_ERROR[lang] + ' ' + path.basename(p)); return null; }
 }
 function flushOpen() {
@@ -97,7 +101,12 @@ function createWindow() {
   });
   win.webContents.on('did-start-loading', () => { savingOnClose = false; openReady = false; });
   win.webContents.setWindowOpenHandler(({ url }) => { if (OK_URL.test(url)) shell.openExternal(url); return { action: 'deny' }; });
-  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (OK_URL.test(url)) shell.openExternal(url); } });
+  win.webContents.on('will-navigate', (e, url) => {
+    if(typeof url==='string' && url.startsWith('file:')){
+      try{if(path.resolve(require('url').fileURLToPath(url))===path.resolve(__dirname,'app','index.html'))return;}catch{}
+    }
+    e.preventDefault();if(typeof url==='string'&&OK_URL.test(url))shell.openExternal(url);
+  });
 }
 
 const OLD = parseInt(process.versions.electron, 10) === 22; // wydanie dla starszych Windows: Windows 7 ma PowerShell 2.0
@@ -113,14 +122,15 @@ async function defaultPrinter() {
 const SHARE_URL = { messenger: 'https://www.messenger.com/', gmail: 'https://mail.google.com/mail/?view=cm&fs=1', mail: 'mailto:' };
 
 function registerPrintAndShare() {
-  ipcMain.handle('printers', async () => {
+  ipcMain.handle('printers', async (e) => {
+    if(!fromOffice(e))throw Error('Nieprawidłowe wywołanie drukowania.');
     const list = (await win.webContents.getPrintersAsync()).map((p) => ({ name: p.name, displayName: p.displayName }));
     const def = await defaultPrinter();
     return { list, def: list.some((p) => p.name === def) ? def : (list[0]?.name ?? ''), props: process.platform === 'win32' };
   });
   // Okno „Preferencje drukowania” sterownika: ustawienia zapamiętuje system i obowiązują przy wydruku.
   ipcMain.handle('printer-props', async (e, name) => {
-    if (process.platform !== 'win32' || !(await win.webContents.getPrintersAsync()).some((p) => p.name === name)) return false;
+    if (!fromOffice(e) || process.platform !== 'win32' || !(await win.webContents.getPrintersAsync()).some((p) => p.name === name)) return false;
     return new Promise(resolve => {
       try {
         const child = spawn('rundll32.exe', ['printui.dll,PrintUIEntry', '/e', '/n', name], { detached: true, stdio: 'ignore' });
@@ -131,11 +141,15 @@ function registerPrintAndShare() {
   });
   // o === null: systemowe okno drukowania
   ipcMain.handle('print', (e, o) => new Promise((res) => {
+    if(!fromOffice(e)){res({ok:false,reason:'Nieprawidłowe wywołanie drukowania.'});return;}
     const options = o ? { ...o, silent: true } : { silent: false, printBackground: true };
     if (o && !o.pageRanges) delete options.pageRanges;
     try { win.webContents.print(options, (ok, reason) => res({ ok, reason: reason || '' })); } catch (err) { res({ ok: false, reason: err.message }); }
   }));
-  ipcMain.handle('pdf', (e, o) => win.webContents.printToPDF({ printBackground: !o || o.printBackground !== false, preferCSSPageSize: true }));
+  ipcMain.handle('pdf', (e, o) => {
+    if(!fromOffice(e))throw Error('Nieprawidłowe wywołanie PDF.');
+    return win.webContents.printToPDF({ printBackground: !o || o.printBackground !== false, preferCSSPageSize: true });
+  });
   // Windows nie pozwala dołączyć pliku z zewnątrz, więc kopiujemy go do schowka (Ctrl+V w rozmowie lub wiadomości).
   ipcMain.handle('share', async (e, { name, data, target }) => {
     if (e.sender !== win.webContents || !(data instanceof Uint8Array) ||
@@ -157,8 +171,7 @@ function registerPrintAndShare() {
 Menu.setApplicationMenu(null);
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  const initial = fileFromArgs(process.argv);
-  if (initial) pendingOpen.push(initial);
+  pendingOpen.push(...filesFromArgs(process.argv));
   ipcMain.handle('initial-file', (e) => {
     if (e.sender !== win?.webContents || openReady) return null;
     openReady = true;
@@ -182,9 +195,10 @@ else {
   });
   async function saveDocument(e, name, data, session, reuse) {
     if (e.sender !== win.webContents || !(data instanceof Uint8Array)) return false;
-    const safe = path.basename(String(name)).replace(/[\\/:*?"<>|]+/g, '_');
+    if(typeof name!=='string')return false;
+    const safe = safeLeaf(name,'dokument');
     if (!/\.(docx|odt|xlsx|ods|pptx|odp|txt|html|csv|tsv)$/i.test(safe)) return false;
-    const ext = path.extname(safe).slice(1);
+    const ext = path.extname(safe).slice(1).toLowerCase();
     const previous = session && target?.session === session && target.ext === ext ? target : null;
     const matches = async () => previous && await fingerprint(previous.path).catch(() => null) === previous.stamp;
     const direct = reuse && await matches();
@@ -209,7 +223,12 @@ else {
     return true;
   }
   ipcMain.handle('save-pdf', async (e, name, background) => {
-    if (e.sender !== win.webContents) return false;
+    if(!fromOffice(e)||writing)return false;
+    writing=true;
+    try{return await savePdf(e,name,background);}finally{writing=false;}
+  });
+  async function savePdf(e,name,background) {
+    if (!fromOffice(e)) return false;
     const safe = safeLeaf(name, 'dokument.pdf');
     const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('documents'), safe.toLowerCase().endsWith('.pdf') ? safe : safe + '.pdf'), filters: [{ name: 'PDF', extensions: ['pdf'] }] });
     if (r.canceled || !r.filePath) return false;
@@ -224,12 +243,12 @@ else {
       await fs.promises.rename(tmp, r.filePath);
     } catch (error) { await fs.promises.unlink(tmp).catch(() => {}); throw error; }
     return true;
-  });
+  }
   registerPrintAndShare();
   app.on('second-instance', (e, argv) => {
     if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
-    const f = fileFromArgs(argv);
-    if (f) { pendingOpen.push(f); flushOpen(); }
+    const files = filesFromArgs(argv);
+    if (files.length) { pendingOpen.push(...files); flushOpen(); }
   });
   app.whenReady().then(createWindow);
   app.on('window-all-closed', () => app.quit());

@@ -1,4 +1,5 @@
 import { fitImage, printableArea } from './page';
+import { prepareDocxImages, rasterFallback } from './raster-image';
 import { firstFontFamily, tableWidths } from './util';
 // Eksport JSON-a ProseMirror -> DOCX (biblioteka `docx`, licencja MIT).
 import { parseEq, type Eq } from '../writer/equation';
@@ -134,6 +135,7 @@ function omml(x: Eq): any[] {
     case 'grp': return [new MathRun('('), ...x.c.flatMap(omml), new MathRun(')')];
     case 't': return x.s ? [new MathRun(x.s)] : [];
     case 'f': return [new MathFraction({ numerator: omml(x.n), denominator: omml(x.d) })];
+    case 'fracstyle': return [new OmmlNode('m:f',[new OmmlNode('m:fPr',[ommlValue('m:type',x.style==='nobar'?'noBar':'skw')]),new OmmlNode('m:num',x.n.flatMap(omml)),new OmmlNode('m:den',x.d.flatMap(omml))])];
     case 'sup': return x.b.k==='sub'
       ? [new MathSubSuperScript({children:omml(x.b.b),subScript:omml(x.b.e),superScript:omml(x.e)})]
       : limitOperator(x.b)
@@ -250,9 +252,11 @@ function imageRun(n: PMNode, ctx: Ctx): ImageRun | null {
   if (!src) return null;
   const d = dataUriToBytes(src);
   if (!d) return null;
-  const type = d.mime === 'image/png' ? 'png' : d.mime === 'image/jpeg' ? 'jpg' : d.mime === 'image/gif' ? 'gif' : d.mime === 'image/bmp' ? 'bmp' : null;
+  const type = d.mime === 'image/svg+xml' ? 'svg' : d.mime === 'image/png' ? 'png' : d.mime === 'image/jpeg' ? 'jpg' : d.mime === 'image/gif' ? 'gif' : d.mime === 'image/bmp' ? 'bmp' : null;
   if (!type) return null;
-  const nat = imageSize(d.bytes) ?? { w: 300, h: 200 };
+  const fallback=type==='svg'?rasterFallback(n.attrs?.svgFallback):null;
+  if(type==='svg'&&!fallback)return null;
+  const nat = imageSize(d.bytes) ?? (fallback?imageSize(fallback.data):null) ?? { w: 300, h: 200 };
   const { w, h } = fitImage(nat, n.attrs?.width, n.attrs?.height, ctx.area);
   const wrap = n.attrs?.wrap === 'left' || n.attrs?.wrap === 'right' ? n.attrs.wrap : null;
   const floating = wrap ? {
@@ -262,7 +266,7 @@ function imageRun(n: PMNode, ctx: Ctx): ImageRun | null {
     margins: { top: 50800, bottom: 50800, left: 127000, right: 127000 },
     allowOverlap: false,
   } : undefined;
-  return new ImageRun({ type, data: d.bytes, transformation: { width: w, height: h }, ...(floating ? { floating } : {}), altText: { name: 'obraz', description: n.attrs?.alt ?? '', title: n.attrs?.title ?? '' } } as any);
+  return new ImageRun({ type, data: d.bytes, ...(fallback?{fallback}:{}), transformation: { width: w, height: h }, ...(floating ? { floating } : {}), altText: { name: 'obraz', description: n.attrs?.alt ?? '', title: n.attrs?.title ?? '' } } as any);
 }
 
 function paragraph(node: PMNode, ctx: Ctx, extra: Record<string, any> = {}): Paragraph {
@@ -351,8 +355,8 @@ function listBlocks(node: PMNode, ctx: Ctx, level: number, ref: string | null): 
 
 function tableBlock(node: PMNode, ctx: Ctx): Table {
   const rowsN = node.content ?? [];
-  const cols = Math.max(1, (rowsN[0]?.content ?? []).reduce((s, c) => s + (Number(c.attrs?.colspan) || 1), 0));
-  const columnWidths = tableWidths(rowsN[0]?.content ?? [], ctx.area.w).map(w => Math.round(w * 15));
+  const columnWidths = tableWidths(rowsN[0]?.content ?? [], ctx.area.w, rowsN).map(w => Math.max(1,Math.round(w * 15)));
+  const cols=columnWidths.length;
   const occupied = Array(cols).fill(0);
   let col = 0;
   const border = { style: BorderStyle.SINGLE, size: 4, color: '999999' };
@@ -371,7 +375,13 @@ function tableBlock(node: PMNode, ctx: Ctx): Table {
           const width = columnWidths.slice(col, col + colspan).reduce((a,b) => a+b, 0);
           occupied.fill(index + rowspan, col, col + colspan);
           col += colspan;
-          let children = spaceTables((tc.content ?? []).flatMap((b) => block(b, ctx)));
+          // Cell interiors are narrower than the page; constrain nested
+          // tables and inline images to their actual available width.
+          const outer=ctx.area;
+          ctx.area={...outer,w:Math.max(1,Math.min(outer.w,Math.floor((width-200)/15)))};
+          let children:Block[];
+          try{children=spaceTables((tc.content ?? []).flatMap((b) => block(b, ctx)));}
+          finally{ctx.area=outer;}
           if (!children.length) children = [new Paragraph({})];
           return new TableCell({
             children,
@@ -572,7 +582,8 @@ async function addWatermark(zip: JSZip, text: string) {
 }
 
 export async function exportDocx(json: PMNode, title?: string, page?: PageSetup): Promise<Uint8Array> {
-  const document = buildDocx(json, title, page);
+  const prepared=await prepareDocxImages(json);
+  const document = buildDocx(prepared, title, page);
   // Capture before the first await. Another export can build its own fields during packing.
   const marks = MARKS, exportId = markerId;
   const buf = await Packer.toArrayBuffer(document);

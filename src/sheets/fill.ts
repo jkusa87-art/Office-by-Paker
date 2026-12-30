@@ -1,6 +1,6 @@
 import { addr, getCell, key, MAX_COLS, MAX_ROWS, setCell, type Cell, type Merge, type Workbook } from './model';
 import { ARRAY_FN, Evaluator, isErr, shiftFormula } from './formula';
-import { validationAt, validateInput } from './rules';
+import { validationAt, validateCellValue } from './rules';
 import { parseFmt } from './format';
 
 type Write = { r: number; c: number; cell: Cell | undefined };
@@ -41,7 +41,7 @@ function validatedPlan(wb:Workbook,si:number,writes:Write[]):FillPlan {
       const rule=validationAt(sh,r,c)!;
       const value=cell?.f===undefined&&!cell?.error?cell?.v:evalCandidate.value(si,r,c);
       if(isErr(value)) return fail(addr(r,c)+': błąd formuły w komórce z walidacją.');
-      const error=validateInput(rule,value==null?'':String(value),false);
+      const error=validateCellValue(rule,value);
       if(error) return fail(addr(r,c)+': '+error);
     }
   }

@@ -1,5 +1,5 @@
 // Ostatnio otwarte pliki: kopie w IndexedDB przeglądarki (tylko na tym urządzeniu).
-export interface RecentItem { id: string; name: string; target: string; ts: number; size: number }
+export interface RecentItem { id: string; name: string; target: string; ts: number; size: number; mime?: string; lastModified?: number }
 const DB = 'obp-recent', STORE = 'files', MAX_ITEMS = 12, MAX_BYTES = 25 * 1024 * 1024;
 // A pending read of an old opened file must not reinsert it after Clear all.
 let clearEpoch = 0;
@@ -38,7 +38,7 @@ export async function addRecent(file: File, target: string): Promise<void> {
     request.onsuccess = () => {
       if(pending.cancelled || epoch !== clearEpoch)return;
       const items = request.result as (RecentItem & {data: Blob})[];
-      const candidate = { id, name: file.name, target, ts: openedAt, size: file.size, data: new Blob([buf]) };
+      const candidate = { id, name: file.name, target, ts: openedAt, size: file.size, mime: file.type, lastModified: file.lastModified, data: new Blob([buf],{type:file.type}) };
       // The newest items win even if an earlier read finishes very late.
       const ranked = [candidate, ...items.filter(i => i.id !== id)].sort((a,b)=>b.ts-a.ts);
       const keep = new Set(ranked.slice(0,MAX_ITEMS).map(i=>i.id));
@@ -62,7 +62,7 @@ export async function getRecent(id: string): Promise<File | null> {
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
-    return i ? new File([i.data], i.name) : null;
+    return i ? new File([i.data], i.name,{type:i.mime ?? i.data.type,lastModified:i.lastModified ?? i.ts}) : null;
   } catch { return null; } finally { db?.close(); }
 }
 export async function removeRecent(id?: string): Promise<boolean> {

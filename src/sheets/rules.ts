@@ -1,6 +1,6 @@
 // Formatowanie warunkowe i sprawdzanie poprawności danych (model, ocena, zapis/odczyt XLSX).
 import type { Sheet } from './model';
-import { addr, parseAddr, MAX_ROWS, MAX_COLS } from './model';
+import { addr, parseAddr, MAX_ROWS, MAX_COLS, calendarInput } from './model';
 import { esc, colorToHex } from '../io/util';
 
 export type CondOp = 'gt' | 'lt' | 'ge' | 'le' | 'eq' | 'ne' | 'between' | 'contains' | 'empty' | 'notempty';
@@ -57,7 +57,46 @@ export function sparkSvg(vals: (number | null)[], type: 'line' | 'column', color
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${body}</svg>`;
 }
 
-export interface Validation extends Rect { kind: 'list' | 'whole' | 'decimal'; items?: string[]; min?: number; max?: number; minExclusive?: boolean; maxExclusive?: boolean }
+export type ValidationKind = 'list' | 'whole' | 'decimal' | 'textLength' | 'date' | 'time';
+export interface Validation extends Rect { kind: ValidationKind; items?: string[]; min?: number; max?: number; minExclusive?: boolean; maxExclusive?: boolean; exclude?: 'equal' | 'between' }
+export const validationBoundKind = (kind: string): kind is Exclude<ValidationKind,'list'> =>
+  ['whole','decimal','textLength','date','time'].includes(kind);
+
+/** Parse a bound without JavaScript's hexadecimal/empty-to-zero coercions. */
+export function parseValidationBound(kind: ValidationKind, text: string): number | undefined | null {
+  const t = text.trim();
+  if (!t) return undefined;
+  let n = num(t);
+  if (n === null && (kind === 'date' || kind === 'time')) {
+    const cell = calendarInput(t), fmt = cell?.s?.fmt ?? '';
+    if (typeof cell?.v === 'number' && (kind==='date' ? /[dy]/i.test(fmt) : /^[h]/i.test(fmt))) n=cell.v;
+  }
+  if (n===null) return null;
+  if (kind==='textLength' && (!Number.isSafeInteger(n)||n<0)) return null;
+  if (kind==='date' && (n<0||n>=2958466)) return null;
+  if (kind==='time' && (n<0||n>=1)) return null;
+  return n;
+}
+/** Form edits preserve strict boundaries and do not invent absent operands. */
+export function validationBounds(kind: Exclude<ValidationKind,'list'>,first:string,second:string,
+  exclude:Validation['exclude'],minExclusive=false,maxExclusive=false): Omit<Validation,'r1'|'c1'|'r2'|'c2'> | null {
+  const min=parseValidationBound(kind,first),max=exclude==='equal'?undefined:parseValidationBound(kind,second);
+  if(min===null||max===null||(min!==undefined&&max!==undefined&&min>max))return null;
+  if(exclude){
+    if(min===undefined||(exclude==='between'&&max===undefined))return null;
+    return {kind,min,max,exclude};
+  }
+  if(min!==undefined&&max!==undefined&&min===max&&(minExclusive||maxExclusive))return null;
+  return {kind,min,max,...(min!==undefined&&minExclusive?{minExclusive:true}:{}),...(max!==undefined&&maxExclusive?{maxExclusive:true}:{})};
+}
+
+
+// A recovered workbook may contain unexpected CSS. Never insert an
+// untrusted conditional color directly into the dialog's HTML or cell style.
+export function conditionalColor(input:unknown):string|undefined {
+  const rgb=typeof input==='string'?colorToHex(input):null;
+  return rgb?'#'+rgb.toLowerCase():undefined;
+}
 
 export const OP_LABEL: Record<CondOp, string> = {
   gt: 'większe niż', lt: 'mniejsze niż', ge: 'większe lub równe', le: 'mniejsze lub równe', eq: 'równe', ne: 'różne od',
@@ -178,15 +217,25 @@ export function validateInput(g: Validation, text: string, allowFormula = true):
   // List items are exact cell strings, including their leading/trailing
   // spaces. Match case-insensitively without trimming either side.
   if (g.kind === 'list') return (g.items ?? []).some((x) => x.toLowerCase() === text.toLowerCase()) ? null : `Dozwolone wartości: ${(g.items ?? []).join(', ')}`;
-  if (t === '') return null;
-  const n = num(t);
-  if (n === null) return 'Wpisz liczbę.';
+  if (t === '' && g.kind !== 'textLength') return null;
+  const n = g.kind==='textLength' ? text.length : parseValidationBound(g.kind,t);
+  if (n === null || n === undefined) return g.kind==='date'?'Wpisz poprawną datę.':g.kind==='time'?'Wpisz poprawną godzinę.':'Wpisz liczbę.';
   if (g.kind === 'whole' && !Number.isInteger(n)) return 'Wpisz liczbę całkowitą.';
+  if(g.exclude==='equal')return g.min===undefined||n===g.min?'Wpisana wartość jest niedozwolona.':null;
+  if(g.exclude==='between')return g.min===undefined||g.max===undefined||(n>=g.min&&n<=g.max)?'Wpisana wartość należy do niedozwolonego zakresu.':null;
   if (g.min != null && g.minExclusive && n <= g.min) return `Wartość musi być większa niż ${g.min}.`;
   if (g.max != null && g.maxExclusive && n >= g.max) return `Wartość musi być mniejsza niż ${g.max}.`;
   if (g.min != null && n < g.min) return `Wartość nie może być mniejsza niż ${g.min}.`;
   if (g.max != null && n > g.max) return `Wartość nie może być większa niż ${g.max}.`;
   return null;
+}
+
+// Excel/Calc store dates and times as serial numbers, not text that merely
+// resembles a date. Apply this distinction after formulas have evaluated.
+export function validateCellValue(g:Validation,value:unknown):string|null {
+  if(value===null||value===undefined||value==='')return null;
+  if((g.kind==='date'||g.kind==='time')&&typeof value!=='number')return g.kind==='date'?'Wpisz poprawną datę.':'Wpisz poprawną godzinę.';
+  return validateInput(g,String(value),false);
 }
 
 /** Przesuwa prostokąt przy wstawianiu (delta>0) / usuwaniu (delta<0) wierszy lub kolumn; null = zniknął. */
@@ -247,14 +296,20 @@ export function writeRules(sheets: Sheet[]): { dxfs: string; sheetXml: string[] 
         const base = `allowBlank="1" showErrorMessage="1" sqref="${sq(g)}"`;
         if (g.kind === 'list') return `<dataValidation type="list" ${base}><formula1>${esc('"' + (g.items ?? []).join(',').replace(/"/g, '""') + '"')}</formula1></dataValidation>`;
         const both = g.min != null && g.max != null;
+        if(g.exclude && g.min!=null && (g.exclude==='equal'||g.max!=null)){
+          const op=g.exclude==='equal'?'notEqual':'notBetween';
+          return `<dataValidation type="${g.kind}" operator="${op}" ${base}><formula1>${g.min}</formula1>${g.exclude==='between'?`<formula2>${g.max}</formula2>`:''}</dataValidation>`;
+        }
         if ((g.min == null && g.max == null) || (both && (g.minExclusive || g.maxExclusive))) {
           // A boundless numeric rule is not an implicit <= 0 rule. A custom
           // formula can also represent mixed strict/inclusive bounds.
           const cell = addr(g.r1,g.c1);
-          const parts = [`ISNUMBER(${cell})`];
+          const operand=g.kind==='textLength'?`LEN(${cell})`:cell;
+          const parts = [g.kind==='textLength'?`${operand}>=0`:`ISNUMBER(${cell})`];
           if (g.kind==='whole') parts.push(`${cell}=TRUNC(${cell})`);
-          if (g.min != null) parts.push(`${cell}${g.minExclusive?'>':'>='}${g.min}`);
-          if (g.max != null) parts.push(`${cell}${g.maxExclusive?'<':'<='}${g.max}`);
+          if (g.kind==='date'||g.kind==='time') parts.push(`0<=${cell}`,`${g.kind==='date'?2958466:1}>${cell}`);
+          if (g.min != null) parts.push(`${operand}${g.minExclusive?'>':'>='}${g.min}`);
+          if (g.max != null) parts.push(`${operand}${g.maxExclusive?'<':'<='}${g.max}`);
           const formula=parts.length===1 ? parts[0] : 'AND('+parts.join(',')+')';
           return `<dataValidation type="custom" ${base}><formula1>${esc(formula)}</formula1></dataValidation>`;
         }
@@ -321,11 +376,19 @@ export function readRules(sheetDoc: Document, stylesDoc: Document | null, sh: Sh
     for (const g of ranges) {
     const type = d.getAttribute('type'); const f1 = kidsOf(d, 'formula1')[0]?.textContent ?? '', f2 = kidsOf(d, 'formula2')[0]?.textContent ?? '';
     if (type === 'list' && /^".*"$/.test(f1.trim())) (sh.dv ??= []).push({ ...g, kind: 'list', items: unlit(f1).split(',').filter(x=>x!=='') });
-    else if (type === 'whole' || type === 'decimal') {
-      const op = d.getAttribute('operator') ?? 'between'; const a = num(f1) ?? undefined, b = num(f2) ?? undefined;
-      const min = ['between','greaterThanOrEqual','greaterThan','equal'].includes(op) ? a : undefined;
-      const max = op === 'between' ? b : ['lessThanOrEqual','lessThan','equal'].includes(op) ? a : undefined;
-      (sh.dv ??= []).push({ ...g, kind: type, min, max, ...(op==='greaterThan'&&a!==undefined?{minExclusive:true}:{}), ...(op==='lessThan'&&a!==undefined?{maxExclusive:true}:{}) });
+    else if (type && validationBoundKind(type)) {
+      const op = d.getAttribute('operator') ?? 'between';
+      const ops=['between','notBetween','greaterThanOrEqual','greaterThan','equal','notEqual','lessThanOrEqual','lessThan'];
+      const a = num(f1), b = num(f2), both=op==='between'||op==='notBetween';
+      // A formula reference cannot be represented as a constant bound. Do not
+      // turn unsupported, missing or malformed operands into a broad rule.
+      if(!ops.includes(op)||a===null||(both&&(b===null||a>b)))continue;
+      if(parseValidationBound(type,String(a))===null||(both&&parseValidationBound(type,String(b))===null))continue;
+      const min = ['between','notBetween','greaterThanOrEqual','greaterThan','equal','notEqual'].includes(op) ? a : undefined;
+      const max = both ? b! : ['lessThanOrEqual','lessThan','equal'].includes(op) ? a : undefined;
+      (sh.dv ??= []).push({ ...g, kind: type, min, max,
+        ...(op==='notEqual'?{exclude:'equal' as const}:op==='notBetween'?{exclude:'between' as const}:{}),
+        ...(op==='greaterThan'?{minExclusive:true}:{}), ...(op==='lessThan'?{maxExclusive:true}:{}) });
     } else if (type==='custom') {
       // Read only the recognizable numeric expressions emitted by our exporter,
       // not arbitrary custom validation formulas.
@@ -334,19 +397,27 @@ export function readRules(sheetDoc: Document, stylesDoc: Document | null, sh: Sh
       const whole=cell+'=TRUNC('+cell+')';
       const start='ISNUMBER('+cell+')';
       const parts=raw.startsWith('AND(')&&raw.endsWith(')') ? raw.slice(4,-1).split(',') : [raw];
-      if(parts.shift()!==start)continue;
-      const kind=parts[0]===whole ? (parts.shift(),'whole' as const) : 'decimal' as const;
+      const lead=parts.shift();
+      let kind:Exclude<ValidationKind,'list'>,operand=cell;
+      if(lead==='LEN('+cell+')>=0'){kind='textLength';operand='LEN('+cell+')';}
+      else if(lead===start){
+        if(parts[0]===whole){parts.shift();kind='whole';}
+        else if(parts[0]==='0<='+cell && (parts[1]==='2958466>'+cell || parts[1]==='1>'+cell)){
+          kind=parts[1]==='1>'+cell?'time':'date';parts.splice(0,2);
+        }else kind='decimal';
+      }else continue;
       const rule:Validation={...g,kind};
       let valid=true;
       for(const part of parts){
-        if(!part.startsWith(cell)){valid=false;break;}
-        const bound=/^(>=|<=|>|<)(.+)$/.exec(part.slice(cell.length));
+        if(!part.startsWith(operand)){valid=false;break;}
+        const bound=/^(>=|<=|>|<)(.+)$/.exec(part.slice(operand.length));
         const value=bound?num(bound[2]):null;
-        if(!bound||value===null){valid=false;break;}
+        if(!bound||value===null||parseValidationBound(kind,String(value))===null){valid=false;break;}
         if(bound[1][0]==='>'&&rule.min===undefined){rule.min=value;if(bound[1]==='>')rule.minExclusive=true;}
         else if(bound[1][0]==='<'&&rule.max===undefined){rule.max=value;if(bound[1]==='<')rule.maxExclusive=true;}
         else {valid=false;break;}
       }
+      if(rule.min!==undefined&&rule.max!==undefined&&(rule.min>rule.max||(rule.min===rule.max&&(rule.minExclusive||rule.maxExclusive))))valid=false;
       if(valid)(sh.dv??=[]).push(rule);
     }
     }
@@ -378,7 +449,19 @@ export function condFromOds(v: string): Pick<CondRule, 'op' | 'v1' | 'v2'> | nul
 }
 export function dvToOds(g: Validation): string {
   if (g.kind === 'list') return `of:cell-content-is-in-list(${(g.items ?? []).map((x) => `"${x.replace(/"/g, '""')}"`).join(';')})`;
-  const t = g.kind === 'whole' ? 'cell-content-is-whole-number()' : 'cell-content-is-decimal-number()';
+  const t = g.kind==='whole'?'cell-content-is-whole-number()':g.kind==='decimal'?'cell-content-is-decimal-number()':
+    g.kind==='date'?'cell-content-is-date()':g.kind==='time'?'cell-content-is-time()':'';
+  const base=g.kind==='textLength'?'cell-content-text-length':'cell-content';
+  if(g.exclude){
+    const c=g.exclude==='equal'?`${base}()!=${g.min}`:`${base}-is-not-between(${g.min},${g.max})`;
+    return 'of:'+(t?t+' and ':'')+c;
+  }
+  if(g.kind==='textLength'||g.kind==='date'||g.kind==='time'){
+    const c=g.min!=null&&g.max!=null&&!g.minExclusive&&!g.maxExclusive?`${base}-is-between(${g.min},${g.max})`:
+      [g.min!=null?`${base}()${g.minExclusive?'>':'>='}${g.min}`:'',
+       g.max!=null?`${base}()${g.maxExclusive?'<':'<='}${g.max}`:''].filter(Boolean).join(' and ');
+    return 'of:'+[t,c||(!t?'cell-content-text-length()>=0':'')].filter(Boolean).join(' and ');
+  }
   const c = g.min != null && g.max != null && !g.minExclusive && !g.maxExclusive ? `cell-content-is-between(${g.min},${g.max})` : [
     g.min != null ? `cell-content-is-greater-than${g.minExclusive?'':'-or-equal-to'}(${g.min})` : '',
     g.max != null ? `cell-content-is-less-than${g.maxExclusive?'':'-or-equal-to'}(${g.max})` : ''
@@ -388,14 +471,40 @@ export function dvToOds(g: Validation): string {
 export function dvFromOds(cond: string): Omit<Validation, 'r1' | 'c1' | 'r2' | 'c2'> | null {
   let m = /cell-content-is-in-list\((.*)\)/.exec(cond);
   if (m) return { kind: 'list', items: Array.from(m[1].matchAll(/"((?:[^"]|"")*)"/g)).map((x) => x[1].replace(/""/g, '"')) };
-  const kind = /cell-content-is-whole-number\(\)/.test(cond) ? 'whole' : /cell-content-is-decimal-number\(\)/.test(cond) ? 'decimal' : null;
+  const kind:Exclude<ValidationKind,'list'>|null =
+    /cell-content-is-whole-number\(\)/.test(cond)?'whole':
+    /cell-content-is-decimal-number\(\)/.test(cond)?'decimal':
+    /cell-content-is-date\(\)/.test(cond)?'date':
+    /cell-content-is-time\(\)/.test(cond)?'time':
+    /cell-content-text-length(?:\(\)|-is-(?:not-)?between\()/.test(cond)?'textLength':null;
   if (!kind) return null;
   const out: Omit<Validation, 'r1' | 'c1' | 'r2' | 'c2'> = { kind };
-  m = /cell-content-is-between\(([^,;)]+)[,;]([^)]+)\)/.exec(cond); if (m) { out.min = num(m[1]) ?? undefined; out.max = num(m[2]) ?? undefined; }
-  m = /greater-than-or-equal-to\(([^)]+)\)/.exec(cond); if (m) out.min = num(m[1]) ?? undefined;
-  m = /less-than-or-equal-to\(([^)]+)\)/.exec(cond); if (m) out.max = num(m[1]) ?? undefined;
-  m = /greater-than\(([^)]+)\)/.exec(cond); if (m) { const n=num(m[1]); if(n!==null){out.min=n;out.minExclusive=true;} }
-  m = /less-than\(([^)]+)\)/.exec(cond); if (m) { const n=num(m[1]); if(n!==null){out.max=n;out.maxExclusive=true;} }
+  const clauses=cond.replace(/^[A-Za-z_][\w.-]*:/,'').split(/\s+and\s+/);
+  const base=kind==='textLength'?'cell-content-text-length':'cell-content';
+  const typed=kind==='whole'?'cell-content-is-whole-number()':kind==='decimal'?'cell-content-is-decimal-number()':
+    kind==='date'?'cell-content-is-date()':kind==='time'?'cell-content-is-time()':'';
+  for(const clause of clauses){
+    if(clause===typed)continue;
+    const range=new RegExp('^'+base+'-is-(not-)?between\\(([^,;)]+)[,;]([^)]+)\\)$').exec(clause);
+    if(range){
+      const min=num(range[2]),max=num(range[3]);
+      if(min===null||max===null||min>max||out.min!==undefined||out.max!==undefined)return null;
+      out.min=min;out.max=max;if(range[1])out.exclude='between';continue;
+    }
+    const legacy=/^cell-content-is-(greater-than(?:-or-equal-to)?|less-than(?:-or-equal-to)?)\(([^)]+)\)$/.exec(clause);
+    const native=new RegExp('^'+base+'\\(\\)(>=|<=|!=|>|<|=)(.+)$').exec(clause);
+    const op=legacy?({'greater-than':'>','greater-than-or-equal-to':'>=','less-than':'<','less-than-or-equal-to':'<='} as Record<string,string>)[legacy[1]]:native?.[1];
+    const v=num(legacy?.[2]??native?.[2]); 
+    if(!op||v===null||out.exclude)return null;
+    if(op==='!='||op==='='){
+      if(out.min!==undefined||out.max!==undefined)return null;
+      out.min=v;if(op==='!=')out.exclude='equal';else out.max=v;
+    }else if(op[0]==='>'&&out.min===undefined){out.min=v;if(op==='>')out.minExclusive=true;}
+    else if(op[0]==='<'&&out.max===undefined){out.max=v;if(op==='<')out.maxExclusive=true;}
+    else return null;
+  }
+  if([out.min,out.max].some(v=>v!==undefined&&parseValidationBound(kind,String(v))===null))return null;
+  if(out.min!==undefined&&out.max!==undefined&&(out.min>out.max||(out.min===out.max&&(out.minExclusive||out.maxExclusive))))return null;
   return out;
 }
 /** Compact disjoint cells into exact row runs, extending equal runs over

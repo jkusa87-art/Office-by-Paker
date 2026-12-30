@@ -252,6 +252,17 @@ export const ImageWrap = Extension.create({
     return [{
       types: ['image'],
       attributes: {
+        // Preserve the raster alternative of a native vector image across
+        // the editor's JSON/HTML roundtrip without exposing it as a new image.
+        svgFallback: {
+          default:null,
+          parseHTML:(el:HTMLElement)=>{
+            const uri=el.getAttribute('data-svg-fallback');
+            return uri&&uri.length<=44*1024*1024&&/^data:image\/(png|jpeg|gif|bmp);base64,[A-Za-z0-9+/=]+$/.test(uri)?uri:null;
+          },
+          renderHTML:(a:Record<string,any>)=>typeof a.svgFallback==='string'&&typeof a.src==='string'&&a.src.startsWith('data:image/svg+xml;')
+            ? {'data-svg-fallback':a.svgFallback}:{},
+        },
         wrap: {
           default: null,
           parseHTML: (el: HTMLElement) => {

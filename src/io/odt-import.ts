@@ -132,7 +132,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     return Object.assign({}, ...chain.reverse()) as { wrap?: string; pos?: string };
   };
   const columnStyles = new Map<string, { width?: number; relative?:number; parent?: string }>();
-  const tableStyles = new Map<string,{width?:number;parent?:string}>();
+  const tableStyles = new Map<string,{width?:number;parent?:string;master?:string}>();
   const tableWidth = (name:string):number=>{
     const seen=new Set<string>();
     while(name&&!seen.has(name)){
@@ -162,6 +162,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   type BorderSide=typeof borderSides[number];
   type CellStyle = { bg?: string | null; bd?: boolean; edges?:Partial<Record<BorderSide,boolean>>; parent?: string };
   const cellStyles = new Map<string, CellStyle>();
+  let defaultCell:CellStyle={};
   const resolveCell = (name: string): CellStyle => {
     const chain: CellStyle[] = [], seen = new Set<string>();
     while (name && !seen.has(name)) {
@@ -170,7 +171,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       if (!item) break;
       chain.push(item); name = item.parent ?? '';
     }
-    const inherited=chain.reverse();
+    const inherited=[defaultCell,...chain.reverse()];
     const result:CellStyle=Object.assign({},...inherited);
     const edges:Partial<Record<BorderSide,boolean>>=Object.assign({},...inherited.map(st=>st.edges));
     result.bd=borderSides.every(side=>edges[side]===true);
@@ -202,7 +203,8 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     for (const st of [...Array.from(root.getElementsByTagNameNS(NS_STYLE, 'style')), ...Array.from(root.getElementsByTagNameNS(NS_STYLE, 'default-style'))]) {
       const name = st.getAttributeNS(NS_STYLE, 'name') ?? '';
       const paragraphDefault = st.localName === 'default-style' && st.getAttributeNS(NS_STYLE, 'family') === 'paragraph';
-      if (!name && !paragraphDefault) continue;
+      const cellDefault=st.localName==='default-style'&&st.getAttributeNS(NS_STYLE,'family')==='table-cell';
+      if (!name && !paragraphDefault && !cellDefault) continue;
       if (st.getAttributeNS(NS_STYLE, 'family') === 'section') sectionStyles.set(name, st);
       if (st.getAttributeNS(NS_STYLE, 'family') === 'graphic') {
         const gp = kids(st).find(c => is(c, NS_STYLE, 'graphic-properties'));
@@ -220,7 +222,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       if(st.getAttributeNS(NS_STYLE,'family')==='table'){
         const tp=kids(st).find(c=>is(c,NS_STYLE,'table-properties'));
         const width=toPx(tp?.getAttributeNS(NS_STYLE,'width')??null);
-        tableStyles.set(name,{parent:st.getAttributeNS(NS_STYLE,'parent-style-name')??undefined,...(width!=null&&width>0?{width}:{})});
+        tableStyles.set(name,{parent:st.getAttributeNS(NS_STYLE,'parent-style-name')??undefined,master:st.getAttributeNS(NS_STYLE,'master-page-name')??undefined,...(width!=null&&width>0?{width}:{})});
       }
       if (st.getAttributeNS(NS_STYLE, 'family') === 'table-cell') {
         const cp = kids(st).find((c) => is(c, NS_STYLE, 'table-cell-properties'));
@@ -236,7 +238,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           if(value)edges[side]=value==='none';
         }
         item.edges=edges;
-        cellStyles.set(name, item);
+        if(cellDefault)defaultCell=item;else cellStyles.set(name, item);
       }
       const run: RunProps = {};
       let sizePercent: number | undefined;
@@ -512,13 +514,17 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       }
       if (lines.some(Boolean)) return lines.join('<br>');
     }
-    let src: string | null = null;
+    let src: string|null=null,vector:string|null=null,raster:string|null=null;
     for (const img of kids(el).filter(c => is(c, NS_DRAW, 'image'))) {
-      const href = img.getAttributeNS(NS_XLINK, 'href');
-      if (href) src = await packageImage(zip, href);
-      if (!src) src=embeddedImage(img);
-      if (src) break;
+      const href=img.getAttributeNS(NS_XLINK,'href');
+      const uri=(href?await packageImage(zip,href):null)??embeddedImage(img);
+      if(!uri)continue;
+      src??=uri;
+      if(uri.startsWith('data:image/svg+xml;'))vector??=uri;
+      if(/^data:image\/(png|jpeg|gif|bmp);base64,/.test(uri))raster??=uri;
+      if(vector&&raster)break;
     }
+    src=vector??src;
     if (!src) return '';
     const w = toPx(el.getAttributeNS(NS_SVG, 'width'));
     const h = toPx(el.getAttributeNS(NS_SVG, 'height'));
@@ -527,7 +533,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     const gp = resolveGraphic(el.getAttributeNS(NS_DRAW, 'style-name'));
     const wrapA = el.getAttributeNS(NS_TEXT, 'anchor-type') !== 'as-char' && /^(parallel|dynamic|left|right)$/.test(gp.wrap ?? '')
       ? (gp.pos === 'right' || gp.wrap === 'left' ? 'right' : 'left') : '';
-    return `<img src="${src}" alt="${esc(alt)}"${title ? ` title="${esc(title)}"` : ""}${w ? ` width="${w}"` : ""}${h ? ` height="${h}"` : ""}${wrapA ? ` data-wrap="${wrapA}"` : ''}>`;
+    return `<img src="${src}" alt="${esc(alt)}"${title ? ` title="${esc(title)}"` : ""}${w ? ` width="${w}"` : ""}${h ? ` height="${h}"` : ""}${wrapA ? ` data-wrap="${wrapA}"` : ''}${vector&&raster?` data-svg-fallback="${raster}"`:''}>`;
   }
 
   // zakładki mogą zaczynać się w jednym akapicie, a kończyć w innym
@@ -883,7 +889,8 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             const tag = header ? 'th' : 'td';
             for (let i = 0; i < rep; i++) {
               const csn = cell.getAttributeNS(NS_TABLE, 'style-name') || rowStyle || defaults[col] || '';
-              const cst = csn === 'CellD' || csn === 'CellH' ? undefined : resolveCell(csn);
+              // CellD/CellH are ordinary style names, not reserved identifiers.
+              const cst = resolveCell(csn);
               const attrs = (cs > 1 ? ` colspan="${cs}"` : '') + (rs > 1 ? ` rowspan="${rs}"` : '') + (cst?.bg && !(header && cst.bg === '#eeeeee') ? ` data-bg="${cst.bg}"` : '') + (cst?.bd ? ' data-bd="none"' : '');
               const html = `<${tag}${attrs}${widthAttr(grid, col++, cs)}>${inner}</${tag}>`;
               bytesLeft -= html.length * reps;
@@ -909,13 +916,22 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       const sd = shared;
       const masters = Array.from(sd.getElementsByTagNameNS(NS_STYLE, 'master-page'));
       const opening = kids(body).find(el => is(el, NS_TEXT, 'p') || is(el, NS_TEXT, 'h') || is(el, NS_TABLE, 'table'));
-      let name = opening?.getAttributeNS(NS_TEXT, 'style-name');
+      const startsWithTable=!!opening&&is(opening,NS_TABLE,'table');
+      let name = opening?.getAttributeNS(startsWithTable?NS_TABLE:NS_TEXT, 'style-name');
       const visited = new Set<string>();
-      while (name && !masterNames.has(name) && !visited.has(name)) {
+      let active:string|undefined;
+      while(name&&!visited.has(name)){
         visited.add(name);
-        name = styles.get(name)?.parent;
+        if(startsWithTable){
+          const style=tableStyles.get(name);
+          if(style?.master){active=style.master;break;}
+          name=style?.parent;
+        }else{
+          active=masterNames.get(name);
+          if(active)break;
+          name=styles.get(name)?.parent;
+        }
       }
-      const active = name && masterNames.get(name);
       const mp = masters.find(m => active && m.getAttributeNS(NS_STYLE, 'name') === active) ??
         masters.find(m => m.getAttributeNS(NS_STYLE, 'name') === 'Standard') ?? masters[0];
       const lname = mp?.getAttributeNS(NS_STYLE, 'page-layout-name');
@@ -937,7 +953,9 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           if (!props) return margin;
           // Writer's page margin ends at the header/footer, not at the body text.
           const height = cm(props.getAttributeNS(NS_SVG, 'height')) ?? cm(props.getAttributeNS(NS_FO, 'min-height'));
-          return margin + Math.max(0, height ?? 0);
+          const spacing=cm(props.getAttributeNS(NS_FO,kind==='header'?'margin-bottom':'margin-top'))??cm(props.getAttributeNS(NS_FO,'margin'))??0;
+          // The body starts after both the band and its separation from text.
+          return margin + Math.max(0, height ?? 0)+Math.max(0,spacing);
         };
         const hfText = (kind: string) => {
           const el = visiblePart(kind);

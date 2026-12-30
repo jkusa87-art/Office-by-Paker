@@ -2,7 +2,7 @@ import { T } from '../i18n';
 import { colorToHex } from '../io/util';
 
 // Model prezentacji. Współrzędne w punktach (1 pt = 12700 EMU); slajd 16:9 to 960 x 540.
-export interface Run { t: string; b?: boolean; i?: boolean; u?: boolean; underlineStyle?:'double'|'wave'; strike?: boolean; strikeStyle?:'double'; script?: 'super' | 'sub'; color?: string; size?: number; font?: string; href?: string; lang?:string; tracking?:number; caps?:'all'|'small'; highlight?:string }
+export interface Run { t: string; b?: boolean; i?: boolean; u?: boolean; underlineStyle?:'double'|'wave'; underlineColor?:string; strike?: boolean; strikeStyle?:'double'; script?: 'super' | 'sub'; baseline?:number; color?: string; size?: number; font?: string; href?: string; lang?:string; tracking?:number; caps?:'all'|'small'; highlight?:string }
 export interface Para { runs: Run[]; dir?: 'rtl' | 'ltr'; align?: 'left' | 'center' | 'right' | 'justify'; bullet?: boolean; bulletLevel?:number; bulletChar?:string; numberFormat?:NumberFormat; numberStart?:number; indentLeft?:number; indentRight?:number; firstLineIndent?:number; lineSpacing?:number; lineSpacingPt?:number; spaceBefore?:number; spaceAfter?:number }
 /** Only deliberate external web/mail links, never script/file or relative
  * targets. Retain the supplied URL text after validating its protocol. */
@@ -17,9 +17,9 @@ export function safeSlideHref(value:unknown):string|undefined {
   }catch{/* malformed URL */}
   return;
 }
-export type ElType = 'text' | 'rect' | 'ellipse' | 'roundRect' | 'image' | 'triangle' | 'rightTriangle' | 'hexagon' | 'parallelogram' | 'diamond' | 'rightArrow' | 'downArrow' | 'line' | 'arrow' | 'table' | 'chart';
+export type ElType = 'text' | 'rect' | 'ellipse' | 'roundRect' | 'image' | 'triangle' | 'rightTriangle' | 'hexagon' | 'pentagon' | 'trapezoid' | 'star5' | 'octagon' | 'chevron' | 'parallelogram' | 'diamond' | 'rightArrow' | 'downArrow' | 'line' | 'arrow' | 'table' | 'chart';
 export const isLine = (t: ElType) => t === 'line' || t === 'arrow';
-export const isPolygon = (t:ElType) => t==='triangle'||t==='rightTriangle'||t==='hexagon'||t==='parallelogram'||t==='diamond'||t==='rightArrow'||t==='downArrow';
+export const isPolygon = (t:ElType) => t==='triangle'||t==='rightTriangle'||t==='hexagon'||t==='pentagon'||t==='trapezoid'||t==='star5'||t==='octagon'||t==='chevron'||t==='parallelogram'||t==='diamond'||t==='rightArrow'||t==='downArrow';
 export const canFlip = (t:ElType) => t==='image'||isLine(t)||isPolygon(t);
 /** Reflect a selection as a unit, preserving readable text while mirroring
  * geometric shapes and pictures relative to the selection's bounding box. */
@@ -35,7 +35,7 @@ export function flipSlideElements(els:El[],axis:'fh'|'fv'):boolean {
   const positions=els.map(el=>hi-(el[coord]-lo)-el[size]);
   if(positions.some(position=>!Number.isFinite(position)))return false;
   for(const [i,el] of els.entries()){
-    if(els.length>1)el[coord]=positions[i];
+    if(els.length>1){el[coord]=positions[i];if(validRotation(el.rotation))el.rotation=normalizeRotation(-el.rotation);}
     if(canFlip(el.type))el[axis]=!el[axis]||undefined;
   }
   return true;
@@ -97,10 +97,34 @@ export const validImageCrop = (crop:ImageCrop):boolean => {
   const values=[crop.left,crop.top,crop.right,crop.bottom];
   return values.every(n=>Number.isFinite(n)&&n>=0&&n<1)&&crop.left+crop.right<1&&crop.top+crop.bottom<1;
 };
+export type LineCap='flat'|'round'|'square';
+export type LineJoin='miter'|'round'|'bevel';
+export const validLineCap=(value:unknown):value is LineCap=>value==='flat'||value==='round'||value==='square';
+export const validLineJoin=(value:unknown):value is LineJoin=>value==='miter'||value==='round'||value==='bevel';
+export function safeObjectName(value:unknown):string|undefined{
+  if(typeof value!=='string')return;
+  const name=value.trim();if(name&&name.length<=1024&&!/[\u0000-\u001f\u007f]/.test(name))return name;
+}
+export type ArrowStyle='triangle'|'stealth'|'diamond'|'oval'|'open';
+export const validArrowStyle=(value:unknown):value is ArrowStyle=>typeof value==='string'&&['triangle','stealth','diamond','oval','open'].includes(value);
+export const validRotation=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<360;
+export function normalizeRotation(n:number):number|undefined{
+  if(!Number.isFinite(n))return;
+  const deg=((n%360)+360)%360;
+  return deg>1e-8&&360-deg>1e-8?deg:undefined;
+}
+export const canRotate=(type:ElType)=>type==='text'||type==='rect'||type==='ellipse'||type==='roundRect'||type==='image'||isPolygon(type);
+export const validScriptBaseline=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&Math.abs(n)<=100;
+export const validFontSize=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&n>=1&&n<=4000;
+export function safeFontFamily(value:unknown):string|undefined{
+  if(typeof value!=='string')return;
+  const family=value.trim();
+  return family&&family.length<=256&&!/[\u0000-\u001f\u007f]/.test(family)?family:undefined;
+}
 export interface El {
   id: string; type: ElType; x: number; y: number; w: number; h: number;
-  paras?: Para[]; insets?: TextInsets; noWrap?:boolean; fill?: string; line?: string; lineW?: number; anchor?: 'top' | 'middle' | 'bottom';
-  href?:string; img?: string; crop?: ImageCrop; opacity?:number; dash?:'dash'|'dot'; alt?: string; fh?: boolean; fv?: boolean; doubleArrow?: boolean;
+  paras?: Para[]; insets?: TextInsets; noWrap?:boolean; verticalText?:boolean; rotation?:number; fill?: string; line?: string; lineW?: number; anchor?: 'top' | 'middle' | 'bottom';
+  href?:string; name?:string; fillOpacity?:number; lineOpacity?:number; lineCap?:LineCap; lineJoin?:LineJoin; img?: string; crop?: ImageCrop; opacity?:number; dash?:'dash'|'dot'; alt?: string; fh?: boolean; fv?: boolean; doubleArrow?: boolean; arrowStyle?:ArrowStyle; arrowStartStyle?:ArrowStyle;
   /** tabela: tekst komórek, względne szerokości kolumn (suma 1), rozmiar czcionki, wiersz nagłówka */
   cells?: string[][]; colW?: number[]; rowH?: number[]; fs?: number; hdr?: boolean;
   /** identyfikator grupy – obiekty o tym samym `grp` zaznaczają się i przesuwają razem */

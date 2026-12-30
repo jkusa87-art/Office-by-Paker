@@ -90,8 +90,22 @@ it('reserves ODT header and footer space inside the supplied margins', async () 
   const page = {...defaultPage(), header:'Raport', footer:'Stopka', mt:2.54, mb:3};
   const bytes = await exportOdt(doc,'Margins',page);
   const xml = await (await JSZip.loadAsync(bytes)).file('styles.xml')!.async('string');
-  expect(xml).toContain('fo:margin-top="1.54cm" fo:margin-bottom="2cm"');
-  expect(xml.match(/fo:min-height="1cm"/g)).toHaveLength(2);
+  const parsed = new DOMParser().parseFromString(xml, 'application/xml');
+  const style = 'urn:oasis:names:tc:opendocument:xmlns:style:1.0';
+  const fo = 'urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0';
+  const layout = parsed.getElementsByTagNameNS(style, 'page-layout-properties')[0];
+  const bands = parsed.getElementsByTagNameNS(style, 'header-footer-properties');
+  expect(bands).toHaveLength(2);
+  // The actual text-area reservation includes both the header/footer height
+  // and its separation from text, not just the height of the band.
+  for (const [i, edge, gap, expected] of [[0,'top','bottom',page.mt],[1,'bottom','top',page.mb]] as const) {
+    const margin = parseFloat(layout.getAttributeNS(fo,'margin-'+edge)!);
+    const height = parseFloat(bands[i].getAttributeNS(fo,'min-height')!);
+    const spacing = parseFloat(bands[i].getAttributeNS(fo,'margin-'+gap)!);
+    expect(height).toBe(1);
+    expect(spacing).toBe(0.3);
+    expect(margin+height+spacing).toBeCloseTo(expected,8);
+  }
   expect((await importOdt(bytes)).page).toMatchObject({mt:2.54,mb:3});
 });
 

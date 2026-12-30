@@ -82,3 +82,16 @@ export function duplicateCellKeys(box:Merge,read:(r:number,c:number)=>unknown):s
   for(const group of groups.values())if(group.length>1)for(const k of group)output.push(k);
   return output;
 }
+
+// Find/replace operates on stored editable content, not formatting-only cells
+// or alias keys that could be recovered from malformed drafts.
+export function searchCellCoordinates(sh:Sheet):[number,number][] {
+  const out:[number,number][]=[];
+  for(const [k,cell] of Object.entries(sh.cells)){
+    if(!cell||(cell.v===undefined&&cell.f===undefined))continue;
+    const [r,c]=k.split(',').map(Number);
+    if(!Number.isSafeInteger(r)||!Number.isSafeInteger(c)||k!==key(r,c)||r<0||c<0||r>=MAX_ROWS||c>=MAX_COLS)continue;
+    out.push([r,c]);
+  }
+  return out.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+}

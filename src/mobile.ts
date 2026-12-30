@@ -23,7 +23,7 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
   const app = root.querySelector<HTMLElement>('.writer')!;
   const top = app.querySelector<HTMLElement>('.topbar')!;
   const el = <T extends HTMLElement>(id: string) => root.querySelector<T>('#' + id);
-  const click = (id: string) => el(id)?.click();
+  const click = (id: string) => {const source=el<HTMLButtonElement>(id);if(source&&!source.disabled&&!source.hidden)source.click();};
   const updaters: (() => void)[] = [];
 
   const button = (label: string, title: string, run: () => void, cls = 'm-btn') => {
@@ -48,7 +48,7 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
     }
     if ('select' in it) {
       const initial=el<HTMLSelectElement>(it.select);
-      const s=initial ? initial.cloneNode(true) as HTMLSelectElement : document.createElement('select'); s.removeAttribute('id'); s.className = 'm-select'; s.title = it.title;
+      const s=initial ? initial.cloneNode(true) as HTMLSelectElement : document.createElement('select'); s.removeAttribute('id'); s.className = 'm-select'; s.title = it.title; s.setAttribute('aria-label',it.title);
       s.addEventListener('change', () => {
         const src=el<HTMLSelectElement>(it.select);
         if(!src){s.disabled=true;return;}
@@ -86,11 +86,16 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
     }
     const b = 'id' in it ? button(it.label, it.title, () => click(it.id)) : button(it.label, it.title, it.run);
     updaters.push(() => {
-      if (it.when) b.hidden = !it.when();
+      b.hidden = !!it.when && !it.when();
       if ('id' in it) {
         const source = el<HTMLButtonElement>(it.id);
-        b.disabled = !source || !!source.disabled;
-        b.classList.toggle('on', !!source?.classList.contains('active') || !!source?.classList.contains('rec'));
+        b.hidden ||= !!source?.hidden;
+        b.disabled = !source || !!source.disabled || !!source.hidden;
+        const on=!!source?.classList.contains('active') || !!source?.classList.contains('rec');
+        b.classList.toggle('on',on);
+        const pressed=source?.getAttribute('aria-pressed');
+        if(pressed==='true'||pressed==='false'||pressed==='mixed')b.setAttribute('aria-pressed',pressed);
+        else b.removeAttribute('aria-pressed');
       }
     });
     return b;
@@ -98,17 +103,44 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
 
   // lista wysuwana od dołu („+” i „⋮”)
   let sheet: HTMLElement | null = null;
-  const closeSheet = () => { sheet?.remove(); sheet = null; };
-  const openSheet = (items: MobileAction[]) => {
-    closeSheet();
-    sheet = document.createElement('div'); sheet.className = 'm-sheet-bg';
+  let sheetPrevious: Element | null = null;
+  const closeSheet = (restore=true) => {
+    if(!sheet)return;
+    const wasOpen=sheet.isConnected, previous=sheetPrevious;
+    sheet.remove();sheet=null;sheetPrevious=null;
+    if(restore&&wasOpen&&previous instanceof HTMLElement&&previous.isConnected){
+      const touchEditor=previous.matches('input,textarea,[contenteditable="true"]') &&
+        (navigator.maxTouchPoints>0 || /Android/i.test(navigator.userAgent));
+      if(!touchEditor)previous.focus({preventScroll:true});
+    }
+  };
+  const openSheet = (items: MobileAction[], title: string) => {
+    closeSheet(false);
+    sheetPrevious=document.activeElement;
+    const overlay=document.createElement('div');sheet=overlay;overlay.className = 'm-sheet-bg';
     const box = document.createElement('div'); box.className = 'm-sheet';
+    box.setAttribute('role','dialog');box.setAttribute('aria-modal','true');box.setAttribute('aria-label',title);
+    const cancel=button('Zamknij','Zamknij',()=>closeSheet(),'m-row');cancel.dataset.action='cancel';
+    box.appendChild(cancel);
     for (const [label, run] of items) {
       if (!run) { const h = document.createElement('div'); h.className = 'm-head'; h.textContent = label; box.appendChild(h); continue; }
       box.appendChild(button(label, label, () => { closeSheet(); run(); }, 'm-row'));
     }
-    sheet.appendChild(box); app.appendChild(sheet);
-    sheet.addEventListener('click', (e) => { if (e.target === sheet) closeSheet(); });
+    overlay.appendChild(box); app.appendChild(overlay);
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) closeSheet(); });
+    overlay.addEventListener('keydown',e=>{
+      if(e.isComposing || e.keyCode===229){e.stopPropagation();return;}
+      if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeSheet();return;}
+      if(e.key==='Tab'){
+        const controls=Array.from(box.querySelectorAll<HTMLButtonElement>('button:not(:disabled):not([hidden])'));
+        if(!controls.length)return;
+        const current=controls.indexOf(document.activeElement as HTMLButtonElement);
+        if(current<0 || (e.shiftKey?current===0:current===controls.length-1)){
+          e.preventDefault();e.stopPropagation();controls[e.shiftKey?controls.length-1:0].focus();
+        }
+      }
+    });
+    cancel.focus({preventScroll:true});
   };
 
   // „Zapisz” w ostatnim formacie pliku i „Zapisz jako” z wyborem formatu
@@ -117,15 +149,15 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
     ['📤 Udostępnij…', () => click('share')],
     ['Zapisz jako', null], ...saveActions(root),
     ['Nazwa pliku', null], ['✏️ Zmień nazwę', () => el<HTMLInputElement>('title')?.select()],
-  ]);
+  ], 'Zapisywanie');
 
   const actions = document.createElement('div'); actions.className = 'm-actions';
   for (const it of opts.extra ?? []) actions.appendChild(make(it));
   actions.append(
     make({id:'undo',label:'↶',title:'Cofnij'}), make({id:'redo',label:'↷',title:'Ponów'}),
-    button('＋', 'Wstaw', () => openSheet(opts.insert)),
+    button('＋', 'Wstaw', () => openSheet(opts.insert,'Wstaw')),
     button('💾', 'Zapisz', saveSheet),
-    button('⋮', 'Więcej', () => openSheet([['Zapisywanie', null], ['💾 Zapisz', opts.save], ['💾 Zapisz jako…', saveSheet], ['📤 Udostępnij…', () => click('share')], ...opts.more, ['Wszystkie narzędzia', () => setFull(true)]])),
+    button('⋮', 'Więcej', () => openSheet([['Zapisywanie', null], ['💾 Zapisz', opts.save], ['💾 Zapisz jako…', saveSheet], ['📤 Udostępnij…', () => click('share')], ...opts.more, ['Wszystkie narzędzia', () => setFull(true)]],'Więcej')),
   );
   top.appendChild(actions);
 
@@ -141,10 +173,10 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
   const update = () => updaters.forEach((u) => u());
   const observer = new MutationObserver(update);
   const toolbar = app.querySelector('.toolbar');
-  if (toolbar) observer.observe(toolbar, { subtree: true, childList:true, attributes: true, attributeFilter: ['class', 'hidden', 'style', 'disabled', 'selected', 'value'] });
+  if (toolbar) observer.observe(toolbar, { subtree: true, childList:true, attributes: true, attributeFilter: ['class', 'hidden', 'style', 'disabled', 'selected', 'value','aria-pressed'] });
   for (const id of ['voice','undo','redo', ...[...opts.bar,...(opts.extra??[])].flatMap(item=>'id' in item?[item.id]:'select' in item?[item.select]:'step' in item?[item.step]:'color' in item?[item.color]:[])]) {
     const source=el(id);
-    if(source && !toolbar?.contains(source)) observer.observe(source,{subtree:true,childList:true,attributes:true,attributeFilter:['class','hidden','disabled','selected','value']});
+    if(source && !toolbar?.contains(source)) observer.observe(source,{subtree:true,childList:true,attributes:true,attributeFilter:['class','hidden','disabled','selected','value','aria-pressed']});
   }
   let frame:number|undefined;
   const onSelection = () => {
@@ -160,7 +192,7 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
   root.addEventListener('change',onSourceChange,true);
   root.addEventListener('input',onSourceChange,true);
   const mq = typeof matchMedia === 'function' ? matchMedia(QUERY) : null;
-  const apply = () => { app.classList.toggle('mobile', !!mq?.matches); if (!mq?.matches) { closeSheet(); app.classList.remove('m-full'); } update(); resized(); };
+  const apply = () => { app.classList.toggle('mobile', !!mq?.matches); if (!mq?.matches) { closeSheet(false); app.classList.remove('m-full'); } update(); resized(); };
   const mqChange=()=>{if(app.isConnected)apply();};
   mq?.addEventListener('change', mqChange);
   window.addEventListener('paker:leave',()=>{
@@ -170,7 +202,7 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
     root.removeEventListener('input',onSourceChange,true);
     mq?.removeEventListener('change',mqChange);
     if(frame!==undefined)cancelAnimationFrame(frame);
-    closeSheet();
+    closeSheet(false);
   },{once:true});
   apply();
 }

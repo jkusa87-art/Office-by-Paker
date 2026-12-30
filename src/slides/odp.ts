@@ -1,7 +1,7 @@
 import { parseOfficeXml } from '../io/office-xml';
 // Import i eksport ODP (OpenDocument Presentation, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, TextInsets, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, NumberFormat, validParagraphSpace, validImageOpacity, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
+import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, TextInsets, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, NumberFormat, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, safeFontFamily, LineCap, LineJoin, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName, imageSize } from '../io/util';
 
 const NS = {
@@ -40,6 +40,13 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
   const picOf = new Map<string, string>();
   const hexc = (c?: string) => (c ? `#${colorToHex(c) ?? '000000'}`.toLowerCase() : undefined);
 
+  const opacityAttr=(value:number|undefined,attribute:string)=>{
+    if(value===undefined)return '';
+    if(!validImageOpacity(value))throw new Error('Niepoprawna przezroczystość koloru ODP.');
+    return value<1?` ${attribute}="${value*100}%"`:'';
+  };
+  const markerName=(style:ArrowStyle|undefined)=>validArrowStyle(style)&&style!=='triangle'?'OBP'+style:'Arrow';
+  const strokeAttrs=(el:El)=>opacityAttr(el.lineOpacity,'svg:stroke-opacity')+(validLineCap(el.lineCap)?` svg:stroke-linecap="${el.lineCap==='flat'?'butt':el.lineCap}"`:'')+(validLineJoin(el.lineJoin)?` draw:stroke-linejoin="${el.lineJoin}"`:'');
   /** Osobny zestaw stylów: slajdy trafiają do content.xml, wzorzec do styles.xml. */
   const renderer = (prefix: string) => {
   const paraStyles = new Map<string, string>(), textStyles = new Map<string, string>(), gStyles = new Map<string, string>(), pageStyles = new Map<string, string>();
@@ -72,10 +79,10 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       const region=lang?.split('-').find((v,i)=>i>0&&/^[A-Z]{2}$/.test(v));
       const language=lang?`fo:language="${lang.split('-')[0]}"${region?` fo:country="${region}"`:''} style:rfc-language-tag="${lang}"`:'';
       const props = [language,r.tracking!==undefined?`fo:letter-spacing="${r.tracking}pt"`:'', r.size ? `fo:font-size="${r.size}pt"` : '', r.b ? 'fo:font-weight="bold"' : '', r.i ? 'fo:font-style="italic"' : '',
-        r.u ? `style:text-underline-style="${r.underlineStyle==='wave'?'wave':'solid'}"${r.underlineStyle==='double'?' style:text-underline-type="double"':''} style:text-underline-width="auto" style:text-underline-color="font-color"` : '',
+        r.u ? `style:text-underline-style="${r.underlineStyle==='wave'?'wave':'solid'}"${r.underlineStyle==='double'?' style:text-underline-type="double"':''} style:text-underline-width="auto" style:text-underline-color="${r.underlineColor&&/^#[0-9a-f]{6}$/i.test(r.underlineColor)?r.underlineColor:'font-color'}"` : '',
         r.strike ? `style:text-line-through-style="solid" style:text-line-through-type="${r.strikeStyle==='double'?'double':'single'}"` : '',
         r.caps==='all'?'fo:text-transform="uppercase"':r.caps==='small'?'fo:font-variant="small-caps"':'',r.highlight?`fo:background-color="${hexc(r.highlight)}"`:'',
-        r.script ? `style:text-position="${r.script} 58%"` : '',
+        validScriptBaseline(r.baseline)?`style:text-position="${r.baseline}% 100%"`:r.script ? `style:text-position="${r.script} 58%"` : '',
         r.color ? `fo:color="${hexc(r.color)}"` : '', r.font ? `fo:font-family="${esc(r.font)}"` : ''].filter(Boolean).join(' ');
       const value=r.t.split(NUM_FIELD).map(spaces).join('<text:page-number>1</text:page-number>');
       const href=safeSlideHref(r.href);
@@ -108,7 +115,18 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     }).join('');
     function one(el: El): string {
       const description = el.alt ? `<svg:desc>${esc(el.alt)}</svg:desc>` : '';
-      const pos = `svg:x="${cm(el.x)}" svg:y="${cm(el.y)}" svg:width="${cm(el.w)}" svg:height="${cm(el.h)}" draw:z-index="${z++}"`;
+      const nameAttr=safeObjectName(el.name)?` draw:name="${esc(safeObjectName(el.name)!)}"`:'';
+      let position=`svg:x="${cm(el.x)}" svg:y="${cm(el.y)}"`;
+      if(canRotate(el.type)&&validRotation(el.rotation)&&el.rotation){
+        const angle=el.rotation*Math.PI/180,cos=Math.cos(angle),sin=Math.sin(angle),cx=el.w/2,cy=el.h/2;
+        const tx=el.x+cx-cx*cos+cy*sin,ty=el.y+cy-cx*sin-cy*cos;
+        // A 180° absolute rotation has the same affine matrix as the legacy
+        // mirror-half-turn representation. Use an equivalent angle differing
+        // by a full turn to retain explicit text/object rotation on re-import.
+        const rad=Math.abs(angle-Math.PI)<1e-8?-3*Math.PI:-angle;
+        position=`draw:transform="rotate(${rad}) translate(${cm(tx)} ${cm(ty)})"`;
+      }
+      const pos=`${position} svg:width="${cm(el.w)}" svg:height="${cm(el.h)}" draw:z-index="${z++}"${nameAttr}`;
       if (el.type === 'image' || el.type === 'chart') {
         // Native source-rectangle cropping is now retained in PPTX. Until
         // equivalent ODF clip geometry is supported, don't silently export
@@ -128,7 +146,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         const mirror=[el.fh?'horizontal':'',el.fv?'vertical':''].filter(Boolean).join(' ')||'none';
         if(el.opacity!==undefined&&!validImageOpacity(el.opacity))throw new Error('Niepoprawna przezroczystość obrazu ODP.');
         const opacity=el.opacity!==undefined&&el.opacity<1?` draw:image-opacity="${el.opacity*100}%"`:'';
-        const gs = reg(gStyles, 'gr', JSON.stringify(['img',outline?el.line:null,outline?el.lineW??1:null,mirror,opacity,el.dash]), (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${outline?(el.dash?'dash':'solid'):'none'}"${outline&&el.dash?` draw:stroke-dash="${el.dash==='dot'?'OBPDot':'OBPDash'}"`:''}${outline?` svg:stroke-color="${hexc(el.line)}" svg:stroke-width="${cm(el.lineW??1)}"`:''} draw:fill="none" style:mirror="${mirror}"${opacity}/></style:style>`);
+        const gs = reg(gStyles, 'gr', JSON.stringify(['img',outline?el.line:null,outline?el.lineW??1:null,mirror,opacity,el.dash,el.lineOpacity,el.lineCap,el.lineJoin]), (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${outline?(el.dash?'dash':'solid'):'none'}"${outline&&el.dash?` draw:stroke-dash="${el.dash==='dot'?'OBPDot':'OBPDash'}"`:''}${outline?` svg:stroke-color="${hexc(el.line)}" svg:stroke-width="${cm(el.lineW??1)}"`:''} draw:fill="none" style:mirror="${mirror}"${opacity}${outline?strokeAttrs(el):''}/></style:style>`);
         return `<draw:frame draw:style-name="${gs}" ${pos}><draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/><svg:title>${esc(el.alt ?? '')}</svg:title></draw:frame>`;
       }
       if (el.type === 'table') {
@@ -149,19 +167,19 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         return `<draw:frame ${pos}><table:table table:name="Tabela${z}" table:use-first-row-styles="${!!el.hdr}">${colSt.map((c) => `<table:table-column table:style-name="${c}"/>`).join('')}${body}</table:table>${el.alt ? `<svg:desc>${esc(el.alt)}</svg:desc>` : ''}</draw:frame>`;
       }
       if (isLine(el.type)) {
-        const ls = reg(gStyles, 'gr', 'ln' + el.type + el.line + el.lineW + !!el.doubleArrow +(el.dash??''), (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${el.lineW === 0 ? 'none' : el.dash?'dash':'solid'}"${el.dash?` draw:stroke-dash="${el.dash==='dot'?'OBPDot':'OBPDash'}"`:''} svg:stroke-color="${hexc(el.line ?? '#333333')}" svg:stroke-width="${cm(el.lineW ?? 3)}"${el.type === 'arrow' ? ' draw:marker-end="Arrow" draw:marker-end-width="0.35cm" draw:marker-end-center="false"' : ''}${el.type==='arrow'&&el.doubleArrow?' draw:marker-start="Arrow" draw:marker-start-width="0.35cm" draw:marker-start-center="false"':''}/></style:style>`);
+        const ls = reg(gStyles, 'gr', 'ln' + el.type + el.line + el.lineW + !!el.doubleArrow +(el.dash??'')+strokeAttrs(el)+markerName(el.arrowStyle)+markerName(el.arrowStartStyle??el.arrowStyle), (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${el.lineW === 0 ? 'none' : el.dash?'dash':'solid'}"${el.dash?` draw:stroke-dash="${el.dash==='dot'?'OBPDot':'OBPDash'}"`:''} svg:stroke-color="${hexc(el.line ?? '#333333')}" svg:stroke-width="${cm(el.lineW ?? 3)}"${strokeAttrs(el)}${el.type === 'arrow' ? ` draw:marker-end="${markerName(el.arrowStyle)}" draw:marker-end-width="0.35cm" draw:marker-end-center="false"` : ''}${el.type==='arrow'&&el.doubleArrow?` draw:marker-start="${markerName(el.arrowStartStyle??el.arrowStyle)}" draw:marker-start-width="0.35cm" draw:marker-start-center="false"`:''}/></style:style>`);
         const xa = el.fh ? el.x + el.w : el.x, xb = el.fh ? el.x : el.x + el.w, ya = el.fv ? el.y + el.h : el.y, yb = el.fv ? el.y : el.y + el.h;
-        return `<draw:line draw:style-name="${ls}" svg:x1="${cm(xa)}" svg:y1="${cm(ya)}" svg:x2="${cm(xb)}" svg:y2="${cm(yb)}" draw:z-index="${z - 1}">${description}</draw:line>`;
+        return `<draw:line draw:style-name="${ls}" svg:x1="${cm(xa)}" svg:y1="${cm(ya)}" svg:x2="${cm(xb)}" svg:y2="${cm(yb)}" draw:z-index="${z - 1}"${nameAttr}>${description}</draw:line>`;
       }
       const outline=el.line&&(el.lineW??1)>0;
       const inset=el.insets;
       if(inset&&!validTextInsets(inset))throw new Error('Niepoprawne marginesy pola tekstowego ODP.');
       const padding=inset?`fo:padding-top="${inset.top}pt" fo:padding-bottom="${inset.bottom}pt" fo:padding-left="${inset.left}pt" fo:padding-right="${inset.right}pt"`:'fo:padding-top="0.127cm" fo:padding-bottom="0.127cm" fo:padding-left="0.254cm" fo:padding-right="0.254cm"';
-      const gk = JSON.stringify([el.fill, outline?el.line:null, outline?el.lineW??1:null, el.anchor, el.type,inset,el.noWrap,el.dash]);
-      const gs = reg(gStyles, 'gr', gk, (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${outline?(el.dash?'dash':'solid'):'none'}"${outline&&el.dash?` draw:stroke-dash="${el.dash==='dot'?'OBPDot':'OBPDash'}"`:''}${outline ? ` svg:stroke-color="${hexc(el.line)}" svg:stroke-width="${cm(el.lineW ?? 1)}"` : ''} draw:fill="${el.fill ? 'solid' : 'none'}"${el.fill ? ` draw:fill-color="${hexc(el.fill)}"` : ''} draw:textarea-vertical-align="${el.anchor ?? 'top'}" draw:textarea-horizontal-align="justify" draw:auto-grow-height="false" draw:auto-grow-width="false" ${padding} fo:wrap-option="${el.noWrap?'no-wrap':'wrap'}"/></style:style>`);
+      const gk = JSON.stringify([el.fill, outline?el.line:null, outline?el.lineW??1:null, el.anchor, el.type,inset,el.noWrap,el.dash,el.fillOpacity,el.lineOpacity,el.lineCap,el.lineJoin,el.verticalText]);
+      const gs = reg(gStyles, 'gr', gk, (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${outline?(el.dash?'dash':'solid'):'none'}"${outline&&el.dash?` draw:stroke-dash="${el.dash==='dot'?'OBPDot':'OBPDash'}"`:''}${outline ? ` svg:stroke-color="${hexc(el.line)}" svg:stroke-width="${cm(el.lineW ?? 1)}"${strokeAttrs(el)}` : ''} draw:fill="${el.fill ? 'solid' : 'none'}"${el.fill ? ` draw:fill-color="${hexc(el.fill)}"${opacityAttr(el.fillOpacity,'draw:opacity')}` : ''} ${el.verticalText?' style:writing-mode="tb-rl"':''} draw:textarea-vertical-align="${el.anchor ?? 'top'}" draw:textarea-horizontal-align="justify" draw:auto-grow-height="false" draw:auto-grow-width="false" ${padding} fo:wrap-option="${el.noWrap?'no-wrap':'wrap'}"/></style:style>`);
       const body = parasXml(el.paras);
       if (el.type === 'text') return `<draw:frame draw:style-name="${gs}" ${pos}><draw:text-box>${body}</draw:text-box>${description}</draw:frame>`;
-      const geo = el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'round-rectangle' : el.type==='parallelogram'?'parallelogram':el.type==='rightTriangle'?'right-triangle':el.type==='hexagon'?'hexagon':el.type === 'triangle' ? 'isosceles-triangle' : el.type === 'diamond' ? 'diamond' : el.type === 'rightArrow' ? 'right-arrow' : el.type==='downArrow'?'down-arrow':'rectangle';
+      const geo = el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'round-rectangle' : el.type==='parallelogram'?'parallelogram':el.type==='rightTriangle'?'right-triangle':el.type==='hexagon'?'hexagon':el.type==='pentagon'?'pentagon':el.type==='trapezoid'?'trapezoid':el.type==='star5'?'star5':el.type==='octagon'?'octagon':el.type==='chevron'?'chevron':el.type === 'triangle' ? 'isosceles-triangle' : el.type === 'diamond' ? 'diamond' : el.type === 'rightArrow' ? 'right-arrow' : el.type==='downArrow'?'down-arrow':'rectangle';
       return `<draw:custom-shape draw:style-name="${gs}" ${pos}>${body}<draw:enhanced-geometry draw:type="${geo}" svg:viewBox="0 0 21600 21600"${isPolygon(el.type)&&el.fh?' draw:mirror-horizontal="true"':''}${isPolygon(el.type)&&el.fv?' draw:mirror-vertical="true"':''}/>${description}</draw:custom-shape>`;
     }
   };
@@ -210,7 +228,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     `<office:body><office:presentation>${pages.join('')}</office:presentation></office:body></office:document-content>`;
   const styles = `<?xml version="1.0" encoding="UTF-8"?><office:document-styles ${DECL} office:version="1.3"><office:styles>` +
     `<style:default-style style:family="graphic"><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="18pt"/></style:default-style>` +
-    `<draw:stroke-dash draw:name="OBPDash" draw:style="rect" draw:dots1="1" draw:dots1-length="0.35cm" draw:distance="0.18cm"/><draw:stroke-dash draw:name="OBPDot" draw:style="round" draw:dots1="1" draw:dots1-length="0cm" draw:distance="0.12cm"/><draw:marker draw:name="Arrow" svg:viewBox="0 0 20 30" svg:d="m10 0-10 30h20z"/><style:style style:name="standard" style:family="graphic"/></office:styles>` +
+    `<draw:stroke-dash draw:name="OBPDash" draw:style="rect" draw:dots1="1" draw:dots1-length="0.35cm" draw:distance="0.18cm"/><draw:stroke-dash draw:name="OBPDot" draw:style="round" draw:dots1="1" draw:dots1-length="0cm" draw:distance="0.12cm"/><draw:marker draw:name="Arrow" svg:viewBox="0 0 20 30" svg:d="m10 0-10 30h20z"/><draw:marker draw:name="OBPstealth" svg:viewBox="0 0 20 30" svg:d="M10 0 L0 30 L10 23 L20 30 Z"/><draw:marker draw:name="OBPdiamond" svg:viewBox="0 0 20 30" svg:d="M10 0 L20 15 L10 30 L0 15 Z"/><draw:marker draw:name="OBPoval" svg:viewBox="0 0 20 30" svg:d="M10 0 C23 0 23 30 10 30 C-3 30 -3 0 10 0 Z"/><draw:marker draw:name="OBPopen" svg:viewBox="0 0 20 30" svg:d="M10 0 L0 24 L3 27 L10 9 L17 27 L20 24 Z"/><style:style style:name="standard" style:family="graphic"/></office:styles>` +
     `<office:automatic-styles><style:page-layout style:name="PM1"><style:page-layout-properties fo:margin-top="0cm" fo:margin-bottom="0cm" fo:margin-left="0cm" fo:margin-right="0cm" fo:page-width="${pageDimension(deck.w)}" fo:page-height="${pageDimension(deck.h)}" style:print-orientation="${deck.h > deck.w ? 'portrait' : 'landscape'}"/></style:page-layout>${mst.auto()}</office:automatic-styles>` +
     `<office:master-styles><style:master-page style:name="Default" style:page-layout-name="PM1"${masterStyle}>${masterXml}</style:master-page></office:master-styles></office:document-styles>`;
   const manifest = `<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">` +
@@ -243,7 +261,7 @@ const toPt = (v: string | null): number | null => {
   return Number.isFinite(points) ? points : null;
 };
 
-interface St { family: string; parent?: string; run: Partial<Run>; align?: string; dir?: 'rtl'|'ltr'; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; mirror?: string; arrow?: boolean; startArrow?: boolean; anchor?: string; insets?:Partial<TextInsets>; noWrap?:boolean; opacity?:number; dash?:'dash'|'dot'|'solid'; lineSpacing?:number; lineSpacingPt?:number; indentLeft?:number; indentRight?:number; firstLineIndent?:number; spaceBefore?:number; spaceAfter?:number; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; hidden?:boolean; rowh?: string; colw?: string }
+interface St { family: string; parent?: string; run: Partial<Run>; align?: string; dir?: 'rtl'|'ltr'; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; mirror?: string; arrow?: boolean; startArrow?: boolean; arrowStyle?:ArrowStyle; arrowStartStyle?:ArrowStyle; verticalText?:boolean; anchor?: string; insets?:Partial<TextInsets>; noWrap?:boolean; opacity?:number; fillOpacity?:number; lineOpacity?:number; lineCap?:LineCap; lineJoin?:LineJoin; dash?:'dash'|'dot'|'solid'; lineSpacing?:number; lineSpacingPt?:number; indentLeft?:number; indentRight?:number; firstLineIndent?:number; spaceBefore?:number; spaceAfter?:number; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; hidden?:boolean; rowh?: string; colw?: string }
 
 export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
@@ -315,7 +333,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         }
         const trackingRaw=A(p,NS.fo,'letter-spacing');
         if(trackingRaw!==null){const tracking=trackingRaw==='normal'||trackingRaw==='0'?0:toPt(trackingRaw);if(validTracking(tracking))s.run.tracking=tracking;}
-        const fs = toPt(A(p, NS.fo, 'font-size')); if (fs) s.run.size = Math.round(fs * 10) / 10;
+        const fs = toPt(A(p, NS.fo, 'font-size')); if (fs) s.run.size = Math.round(fs * 100) / 100;
         const weight = A(p, NS.fo, 'font-weight');
         if (weight && /^(bold|normal|[1-9]00)$/.test(weight)) s.run.b = weight === 'bold' || Number(weight) >= 600;
         const slant = A(p, NS.fo, 'font-style');
@@ -323,6 +341,8 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const u = A(p, NS.style, 'text-underline-style'),ut=A(p,NS.style,'text-underline-type');
         if(u){s.run.u=u!=='none';s.run.underlineStyle=u==='wave'?'wave':ut==='double'?'double':undefined;}
         else if(ut)s.run.underlineStyle=ut==='double'?'double':undefined;
+        const underlineColor=A(p,NS.style,'text-underline-color');
+        if(underlineColor!==null)s.run.underlineColor=/^#[0-9a-f]{6}$/i.test(underlineColor)?underlineColor.toLowerCase():undefined;
         const strike=A(p,NS.style,'text-line-through-style'),st=A(p,NS.style,'text-line-through-type');
         if(strike){s.run.strike=strike!=='none';s.run.strikeStyle=st==='double'?'double':undefined;}
         else if(st)s.run.strikeStyle=st==='double'?'double':undefined;
@@ -335,10 +355,14 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         if(shift){
           const n=/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)%$/.test(shift)?parseFloat(shift):0;
           s.run.script=shift==='super'||n>0?'super':shift==='sub'||n<0?'sub':undefined;
+          s.run.baseline=validScriptBaseline(n)&&n!==0?n:undefined;
         }
         const c = A(p, NS.fo, 'color'); if (/^(true|1)$/.test(A(p,NS.style,'use-window-font-color')??''))s.run.color=undefined;else if (c && /^#[0-9a-f]{6}$/i.test(c)) s.run.color = c.toLowerCase();
         const alias = A(p, NS.style, 'font-name');
-        const ff = A(p, NS.fo, 'font-family') ?? (alias && (fontsBySource.get(d)?.get(alias) ?? fontNames.get(alias) ?? alias)); if (ff) s.run.font = ff.replace(/['"]/g, '').split(',')[0].trim();
+        const ff = A(p, NS.fo, 'font-family') ?? (alias && (fontsBySource.get(d)?.get(alias) ?? fontNames.get(alias) ?? alias)); if(ff){
+          const value=ff.trim(),quoted=/^(['"])(.*?)\1/.exec(value);
+          s.run.font=safeFontFamily(quoted?quoted[2]:value.split(',')[0]);
+        }
       } else if (p.localName === 'paragraph-properties') {
         const al = A(p, NS.fo, 'text-align'); if (al) s.align = al;
         const lineRaw=A(p,NS.fo,'line-height')??'';
@@ -370,11 +394,25 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const rawOpacity=A(p,NS.draw,'image-opacity')??'';
         const opacity=/^\d+(?:\.\d+)?%$/.test(rawOpacity)?Number(rawOpacity.slice(0,-1))/100:undefined;
         if(validImageOpacity(opacity))s.opacity=opacity;
+        for(const [key,ns,attr] of [['fillOpacity',NS.draw,'opacity'],['lineOpacity',NS.svg,'stroke-opacity']] as const){
+          const raw=A(p,ns,attr);if(raw===null)continue;
+          const val=/^\d+(?:\.\d+)?%$/.test(raw)?Number(raw.slice(0,-1))/100:/^(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(raw)?Number(raw):undefined;
+          if(validImageOpacity(val))s[key]=val;
+        }
+        const cap=A(p,NS.svg,'stroke-linecap'),join=A(p,NS.draw,'stroke-linejoin');
+        const lineCap=cap==='butt'?'flat':cap;
+        if(validLineCap(lineCap))s.lineCap=lineCap;
+        if(validLineJoin(join))s.lineJoin=join;
         const sc = A(p, NS.svg, 'stroke-color'); if (sc && /^#[0-9a-f]{6}$/i.test(sc)) s.stroke = sc.toLowerCase();
         const width = A(p,NS.svg,'stroke-width'); const sw = width?.trim()==='0' ? 0 : toPt(width); if (sw !== null && sw >= 0) s.strokeW = sw;
         const mirror=A(p,NS.style,'mirror');if(mirror!==null)s.mirror=mirror;
-        const ms = A(p, NS.draw, 'marker-start'); if (ms !== null) s.startArrow = !!ms && ms !== 'none';
-        const me = A(p, NS.draw, 'marker-end'); if (me !== null) s.arrow = !!me && me !== 'none';
+        const markerStyle=(name:string):ArrowStyle=>{
+          const low=name.toLowerCase();return low.includes('diamond')?'diamond':low.includes('oval')||low.includes('circle')?'oval':low.includes('stealth')||low.includes('concave')?'stealth':low.includes('open')?'open':'triangle';
+        };
+        const ms = A(p, NS.draw, 'marker-start'); if (ms !== null){s.startArrow=!!ms&&ms!=='none';s.arrowStartStyle=markerStyle(ms);}
+        const me = A(p, NS.draw, 'marker-end'); if (me !== null){s.arrow=!!me&&me!=='none';s.arrowStyle=markerStyle(me);}
+        const writingMode=A(p,NS.style,'writing-mode');
+        if(writingMode==='tb-rl'||writingMode==='lr-tb'||writingMode==='rl-tb')s.verticalText=writingMode==='tb-rl';
         const an = A(p, NS.draw, 'textarea-vertical-align'); if (an) s.anchor = an;
         const common=A(p,NS.fo,'padding');
         for(const side of ['left','top','right','bottom'] as const){
@@ -425,7 +463,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   };
   const merged = (name: string | null, family: string): St => {
     const r: St = { family: '', run: {} };
-    for (const s of chain(name, family)) { Object.assign(r.run, s.run); if(s.insets)r.insets={...r.insets,...s.insets}; if(s.lineSpacing!==undefined)r.lineSpacingPt=undefined;if(s.lineSpacingPt!==undefined)r.lineSpacing=undefined; for (const k of ['align', 'dir', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'mirror', 'arrow', 'startArrow', 'anchor', 'bg', 'trans', 'hide', 'hidden', 'rowh', 'colw','noWrap','opacity','dash','lineSpacing','lineSpacingPt','indentLeft','indentRight','firstLineIndent','spaceBefore','spaceAfter'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
+    for (const s of chain(name, family)) { Object.assign(r.run, s.run); if(s.insets)r.insets={...r.insets,...s.insets}; if(s.lineSpacing!==undefined)r.lineSpacingPt=undefined;if(s.lineSpacingPt!==undefined)r.lineSpacing=undefined; for (const k of ['align', 'dir', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'mirror', 'arrow', 'startArrow', 'arrowStyle','arrowStartStyle','verticalText','anchor', 'bg', 'trans', 'hide', 'hidden', 'rowh', 'colw','noWrap','opacity','fillOpacity','lineOpacity','lineCap','lineJoin','dash','lineSpacing','lineSpacingPt','indentLeft','indentRight','firstLineIndent','spaceBefore','spaceAfter'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
     return r;
   };
 
@@ -614,21 +652,29 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const handle = async (node: Element, els: El[], remember?: (node:Element, el:El)=>void, dx = 0, dy = 0) => {
       const ln = node.localName;
       if (node.namespaceURI !== NS.draw) return;
+      const name=safeObjectName(A(node,NS.draw,'name'));
+      const namedObject=name?{name}:{};
+      const paintProps=(st:St)=>{
+        const {fillOpacity,lineOpacity,lineCap,lineJoin}=st;
+        return {...(validImageOpacity(fillOpacity)&&fillOpacity<1?{fillOpacity}:{}),...(validImageOpacity(lineOpacity)&&lineOpacity<1?{lineOpacity}:{}),...(validLineCap(lineCap)?{lineCap}:{}),...(validLineJoin(lineJoin)?{lineJoin}:{})};
+      };
       const description = kids(node).find(c => c.namespaceURI === NS.svg && c.localName === 'desc')?.textContent?.trim()
         || kids(node).find(c => c.namespaceURI === NS.svg && c.localName === 'title')?.textContent?.trim() || undefined;
       const transform = A(node, NS.draw, 'transform')?.trim() ?? '';
       // Impress writes a double reflection as a half-turn around the local origin.
-      const rotation = /^rotate\s*\(\s*([+-]?[\d.]+)\s*\)\s*(?=translate)/.exec(transform);
+      const rotation = /^rotate\s*\(\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*\)\s*(?=translate)/.exec(transform);
       const halfTurn = rotation && Math.abs(Math.abs(Number(rotation[1])) - Math.PI) < 1e-6 &&
         !['g','a'].includes(ln);
-      const offset = /^translate\s*\(\s*([^,\s)]+)(?:[,\s]+([^,\s)]+))?\s*\)$/.exec(halfTurn ? transform.slice(rotation[0].length) : transform);
-      let reversed = false;
+      const simpleRotation=rotation&&['frame','custom-shape','rect','ellipse','circle'].includes(ln)&&Number.isFinite(Number(rotation[1]));
+      const offset = /^translate\s*\(\s*([^,\s)]+)(?:[,\s]+([^,\s)]+))?\s*\)$/.exec((halfTurn||simpleRotation)&&rotation ? transform.slice(rotation[0].length) : transform);
+      let reversed = false, rotationAngle:number|undefined;
       if (offset) {
         const shift = (v:string) => !v || v === '0' ? 0 : toPt(v);
         const tx = shift(offset[1]), ty = shift(offset[2]);
         if (tx === null || ty === null || !Number.isFinite(dx + tx) || !Number.isFinite(dy + ty))
           throw new Error('Niepoprawne przesunięcie obiektu ODP.');
         dx += tx; dy += ty; reversed = !!halfTurn;
+        if(simpleRotation&&!halfTurn&&rotation)rotationAngle=normalizeRotation(-Number(rotation[1])*180/Math.PI);
       } else if (/^translate\s*\(/.test(transform) && !/\)\s+\w+\s*\(/.test(transform)) {
         throw new Error('Niepoprawne przesunięcie obiektu ODP.');
       } else if (transform && ['g','a','line','connector','frame','custom-shape','rect','ellipse','circle'].includes(ln)) {
@@ -663,7 +709,8 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const def = defaultOf('graphic');
         const lst = { ...def, ...named, run: named.run };
         const reverse = !!lst.startArrow && !lst.arrow;
-        els.push({ id: newId(), type: lst.arrow || reverse ? 'arrow' : 'line', ...(lst.dash==='dash'||lst.dash==='dot'?{dash:lst.dash}:{}), doubleArrow:!!lst.arrow&&!!lst.startArrow||undefined, alt: description, x: dx + Math.min(x1, x2), y: dy + Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), line: lst.stroke ?? '#333333', lineW: lst.strokeOn === false ? 0 : lst.strokeW ?? 1, fh: (x2 < x1) !== reverse || undefined, fv: (y2 < y1) !== reverse || undefined });
+        const arrowStyle=reverse?lst.arrowStartStyle:lst.arrowStyle;
+        els.push({ id: newId(), type: lst.arrow || reverse ? 'arrow' : 'line', ...namedObject, ...paintProps(lst), ...(lst.dash==='dash'||lst.dash==='dot'?{dash:lst.dash}:{}), doubleArrow:!!lst.arrow&&!!lst.startArrow||undefined, ...(arrowStyle&&arrowStyle!=='triangle'?{arrowStyle}:{}), ...(lst.arrow&&lst.startArrow&&lst.arrowStartStyle&&lst.arrowStartStyle!==(arrowStyle??'triangle')?{arrowStartStyle:lst.arrowStartStyle}:{}), alt: description, x: dx + Math.min(x1, x2), y: dy + Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), line: lst.stroke ?? '#333333', lineW: lst.strokeOn === false ? 0 : lst.strokeW ?? 1, fh: (x2 < x1) !== reverse || undefined, fv: (y2 < y1) !== reverse || undefined });
         return;
       }
       if (!['frame', 'custom-shape', 'rect', 'ellipse', 'circle'].includes(ln)) return;
@@ -699,6 +746,12 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       const anchor = (gst.anchor ?? pst.anchor) as El['anchor'] | undefined;
       const insets=customTextInsets({...def?.insets,...pst.insets,...graphic.insets});
       const pos = { x: dx + (x ?? 0) - (reversed ? w : 0), y: dy + (y ?? 0) - (reversed ? h : 0), w, h };
+      if(rotationAngle!==undefined){
+        const a=rotationAngle*Math.PI/180,c=Math.cos(a),q=Math.sin(a),cx=(x??0)+w/2,cy=(y??0)+h/2;
+        pos.x=dx+c*cx-q*cy-w/2;pos.y=dy+q*cx+c*cy-h/2;
+        if(!Number.isFinite(pos.x)||!Number.isFinite(pos.y))throw new Error('Niepoprawna geometria obróconego obiektu ODP.');
+      }
+      const rotationProps=rotationAngle!==undefined?{rotation:rotationAngle}:{};
       if (ln === 'frame') {
         const images = kids(node).filter(c => c.namespaceURI === NS.draw && c.localName === 'image');
         const tb = kids(node).find((c) => c.namespaceURI === NS.draw && c.localName === 'text-box');
@@ -727,7 +780,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           const mirror=gst.mirror?.trim().split(/\s+/)??[];
           const horizontal=mirror.includes('horizontal')||
             mirror.includes(deck.slides.length%2===0?'horizontal-on-odd':'horizontal-on-even');
-          els.push({ id: newId(), type: 'image', ...pos, img: id, alt,...(gst.dash==='dash'||gst.dash==='dot'?{dash:gst.dash}:{}),...(validImageOpacity(gst.opacity)&&gst.opacity<1?{opacity:gst.opacity}:{}),
+          els.push({ id: newId(), type: 'image', ...pos, ...rotationProps, ...namedObject, ...paintProps(gst), img: id, alt,...(gst.dash==='dash'||gst.dash==='dot'?{dash:gst.dash}:{}),...(validImageOpacity(gst.opacity)&&gst.opacity<1?{opacity:gst.opacity}:{}),
             fh:horizontal!==reversed||undefined,fv:mirror.includes('vertical')!==reversed||undefined,
             line:gst.strokeOn?gst.stroke??'#000000':undefined,lineW:gst.strokeOn?gst.strokeW??1:undefined });
           return;
@@ -741,9 +794,10 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         if (tb) {
           const paras = textParas!;
           if (!A(node, NS.presentation, 'class') || description || paras.some((p) => p.runs.some((r) => r.t.trim())) || gst.fillOn || gst.strokeOn) {
-            els.push({ id: newId(), type: 'text', ...pos, paras, ...(insets?{insets}:{}), ...(gst.noWrap?{noWrap:true}:{}), ...(gst.dash==='dash'||gst.dash==='dot'?{dash:gst.dash}:{}), alt: description, fill: gst.fillOn ? gst.fill : undefined, line: gst.strokeOn ? gst.stroke ?? '#000000' : undefined, lineW: gst.strokeW, anchor: anchor ?? (A(node, NS.presentation, 'class') === 'title' ? 'middle' : 'top') });
+            els.push({ id: newId(), type: 'text', ...pos, ...rotationProps, ...(gst.verticalText?{verticalText:true}:{}), ...namedObject, ...paintProps(gst), paras, ...(insets?{insets}:{}), ...(gst.noWrap?{noWrap:true}:{}), ...(gst.dash==='dash'||gst.dash==='dot'?{dash:gst.dash}:{}), alt: description, fill: gst.fillOn ? gst.fill : undefined, line: gst.strokeOn ? gst.stroke ?? '#000000' : undefined, lineW: gst.strokeW, anchor: anchor ?? (A(node, NS.presentation, 'class') === 'title' ? 'middle' : 'top') });
           }
         } else if (tbl) {
+          if(rotationAngle!==undefined)throw new Error('Nieobsługiwany obrót tabeli ODP.');
           // A slide table only stores plain cell text, not nested table structures.
           if (tbl.getElementsByTagNameNS(NS.table,'table').length)
             throw new Error('Nieobsługiwana zagnieżdżona tabela ODP.');
@@ -805,16 +859,16 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           const rowH = totalHeight > 0 ? shares(heights,totalHeight,h) : undefined;
           const colW = widths.length === nc && sum > 0 ? shares(widths,sum,w) : Array(nc).fill(1 / nc);
           const alt = kids(node).find(c=>c.namespaceURI===NS.svg && c.localName==='desc')?.textContent?.trim() || kids(node).find(c=>c.namespaceURI===NS.svg && c.localName==='title')?.textContent?.trim() || undefined;
-          if (cells.length) els.push({ id: newId(), type: 'table', ...pos, cells, colW, rowH, alt, fs: firstRun?.size ?? fst?.run?.size ?? 18, hdr, fill: fst?.fillOn ? fst.fill : '#2b6cb0', line: fst?.stroke ?? '#999999', lineW: fst?.strokeOn === false ? 0 : fst?.strokeW ?? 1 });
+          if (cells.length) els.push({ id: newId(), type: 'table', ...pos, ...namedObject, cells, colW, rowH, alt, fs: firstRun?.size ?? fst?.run?.size ?? 18, hdr, fill: fst?.fillOn ? fst.fill : '#2b6cb0', line: fst?.stroke ?? '#999999', lineW: fst?.strokeOn === false ? 0 : fst?.strokeW ?? 1 });
         }
         return;
       }
       const enhanced = kids(node).find(c => c.namespaceURI === NS.draw && c.localName === 'enhanced-geometry');
       const geo = ln === 'ellipse' || ln === 'circle' ? 'ellipse' : ln === 'rect' && (toPt(A(node, NS.draw, 'corner-radius')) ?? 0) > 0 ? 'round-rectangle' : enhanced ? A(enhanced, NS.draw, 'type') : 'rectangle';
-      const type: ElType = geo==='parallelogram'?'parallelogram':geo==='right-triangle'?'rightTriangle':geo==='hexagon'?'hexagon':geo === 'isosceles-triangle' ? 'triangle' : geo === 'diamond' ? 'diamond' : (geo === 'right-arrow'||geo==='left-arrow') ? 'rightArrow' : (geo==='down-arrow'||geo==='up-arrow')?'downArrow': geo === 'ellipse' ? 'ellipse' : geo === 'round-rectangle' ? 'roundRect' : 'rect';
+      const type: ElType = geo==='parallelogram'?'parallelogram':geo==='right-triangle'?'rightTriangle':geo==='hexagon'?'hexagon':geo==='pentagon'||geo==='regular-pentagon'?'pentagon':geo==='trapezoid'?'trapezoid':geo==='star5'||geo==='star-5'?'star5':geo==='octagon'?'octagon':geo==='chevron'?'chevron':geo === 'isosceles-triangle' ? 'triangle' : geo === 'diamond' ? 'diamond' : (geo === 'right-arrow'||geo==='left-arrow') ? 'rightArrow' : (geo==='down-arrow'||geo==='up-arrow')?'downArrow': geo === 'ellipse' ? 'ellipse' : geo === 'round-rectangle' ? 'roundRect' : 'rect';
       const flipX=enhanced&&/^(true|1)$/.test(A(enhanced,NS.draw,'mirror-horizontal')??'');
       const flipY=enhanced&&/^(true|1)$/.test(A(enhanced,NS.draw,'mirror-vertical')??'');
-      els.push({ id: newId(), type, ...pos, ...(insets?{insets}:{}), ...(gst.noWrap?{noWrap:true}:{}), ...(gst.dash==='dash'||gst.dash==='dot'?{dash:gst.dash}:{}), ...(isPolygon(type)?{fh:((!!flipX!==(geo==='left-arrow'))!==reversed)||undefined,fv:((!!flipY!==(geo==='up-arrow'))!==reversed)||undefined}:{}), alt: description, paras: parasOf(node, base, false), fill: gst.fillOn ? gst.fill ?? '#729fcf' : undefined, line: gst.strokeOn ? gst.stroke ?? '#3465a4' : undefined, lineW: gst.strokeW, anchor: anchor ?? 'middle' });
+      els.push({ id: newId(), type, ...pos, ...rotationProps, ...(gst.verticalText?{verticalText:true}:{}), ...namedObject, ...paintProps(gst), ...(insets?{insets}:{}), ...(gst.noWrap?{noWrap:true}:{}), ...(gst.dash==='dash'||gst.dash==='dot'?{dash:gst.dash}:{}), ...(isPolygon(type)?{fh:((!!flipX!==(geo==='left-arrow'))!==reversed)||undefined,fv:((!!flipY!==(geo==='up-arrow'))!==reversed)||undefined}:{}), alt: description, paras: parasOf(node, base, false), fill: gst.fillOn ? gst.fill ?? '#729fcf' : undefined, line: gst.strokeOn ? gst.stroke ?? '#3465a4' : undefined, lineW: gst.strokeW, anchor: anchor ?? 'middle' });
     };
   const sections = new Map<string, Section>();
   // wzorzec: obiekty strony głównej pierwszego slajdu (bez symboli zastępczych)
