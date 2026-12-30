@@ -1,4 +1,5 @@
-import {expect,it} from 'vitest';
+import {afterEach,expect,it,vi} from 'vitest';
+import {mountSlides} from '../src/slides/slideapp';
 import {blankSlide,newDeck,type El} from '../src/slides/model';
 import {findSlideMatches,replaceSlideMatches} from '../src/slides/search';
 import {ensureChartPreviews} from '../src/slides/chartPreview';
@@ -30,7 +31,7 @@ it('P17-037 explicit metadata replacement preserves content and validates names 
  expect(hits).toHaveLength(4);
  const before=JSON.stringify(d);
  expect(replaceSlideMatches(d,hits,'Nowy')).toBeNull();
- expect(replaceSlideMatches(d,hits,'\n',true)).toBeNull();
+ expect(replaceSlideMatches(d,hits,'Nowy\nX',true)).toBeNull();
  expect(JSON.stringify(d)).toBe(before);
  expect(replaceSlideMatches(d,hits,'Nowy',true)).toBe(4);
  expect(d.slides[0].els[0]).toMatchObject({name:'Nowy obiekt',alt:'Nowy opis'});
@@ -47,4 +48,26 @@ it('P17-038 chart label replacement keeps numbers, missing masks and geometry; i
  await ensureChartPreviews(d,async el=>{expect(el.ch!.title).toBe('Nowy tytuł');return 'data:image/png;base64,NEW';});
  expect(d.media[c.img!]).toBe('data:image/png;base64,NEW');
  expect(d.media.old).toBe('data:image/png;base64,OLD');
+});
+
+afterEach(()=>{window.dispatchEvent(new Event('paker:leave'));document.body.replaceChildren();localStorage.removeItem('obp.slides.draft.v1');vi.unstubAllGlobals();});
+it('P17-035–038 UI exposes current/visible slide filters and explicit metadata/chart scopes without altering the default replace contract',async()=>{
+ const d=deck();localStorage.setItem('obp.slides.draft.v1',JSON.stringify({deck:d,cur:0}));
+ vi.stubGlobal('matchMedia',()=>({matches:false,addEventListener(){},removeEventListener(){}}));
+ const root=document.body.appendChild(document.createElement('main'));await mountSlides(root,null);
+ const key=(key:string)=>document.dispatchEvent(new KeyboardEvent('keydown',{key,ctrlKey:true,bubbles:true,cancelable:true}));
+ const submit=async(values:string[])=>{
+  const f=root.querySelector<HTMLFormElement>('form.modal')!;expect(f).toBeTruthy();
+  values.forEach((v,i)=>{(f.elements.namedItem('f'+i) as HTMLInputElement|HTMLSelectElement).value=v;});
+  f.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
+  await Promise.resolve();await Promise.resolve();await Promise.resolve();
+ };
+ key('h');
+ await submit(['Plan','Nazwy i opisy obiektów','Nie rozróżniaj','Dowolny fragment','Nowy','Zamień wszystkie wystąpienia','Tylko widoczne slajdy (bez wzorca)']);
+ await submit([]);
+ const live=((window as any).__slides).deck;
+ expect(live.slides[0].els[0].name).toBe('Nowy obiekt');
+ expect(live.slides[1].els[0].name).toBe('Plan obiekt');
+ expect(live.master.els[0].name).toBe('Plan obiekt');
+ key('z');expect(((window as any).__slides).deck.slides[0].els[0].name).toBe('Plan obiekt');
 });
