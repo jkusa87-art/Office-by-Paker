@@ -5,7 +5,7 @@ import { renameRefs } from './xlsx-foreign';
 import JSZip from 'jszip';
 import { Cell, Merge, Sheet, Style, Workbook, addr, colIndex, colName, key, newSheet, parseAddr, validTabColor, MAX_ROWS, MAX_COLS } from './model';
 import type { Sparkline } from './rules';
-import { ARRAY_FN, Err, Evaluator, isErr, shiftFormula, xlLet } from './formula';
+import { ARRAY_FN, Err, Evaluator, isErr, externalErrorCode, shiftFormula, xlLet } from './formula';
 import { esc } from '../io/util';
 import { parseOfficeXml, officeRelationships, internalPartPath } from '../io/office-xml';
 import { dateToSerial, parseFmt } from './format';
@@ -553,13 +553,13 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
           const v = ev.value(si, r, c);
           const aref = arrRef.get(key(r, c)); const ft = xlLet(cell.f).replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\b(CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|XMATCH|VALUETOTEXT|TEXTBEFORE|TEXTAFTER|TEXTSPLIT|SORTBY|FILTER|SORT|UNIQUE|SEQUENCE|RANDARRAY|ISOWEEKNUM|UNICHAR|UNICODE|ENCODEURL|ARABIC|BASE|DECIMAL|SHEET|SHEETS|ISFORMULA|FORMULATEXT|NUMBERVALUE|PERMUTATIONA|ACOTH|COTH|CSCH|SECH|BITAND|BITOR|BITXOR|BITLSHIFT|BITRSHIFT|CEILING\.MATH|FLOOR\.MATH|COVARIANCE\.S|COMBINA|BINOM\.DIST|BINOM\.DIST\.RANGE|BINOM\.INV|GAMMA|GAMMALN\.PRECISE|GAMMA\.DIST|GAMMA\.INV|CHISQ\.DIST|CHISQ\.DIST\.RT|CHISQ\.TEST|CHISQ\.INV|CHISQ\.INV\.RT|BETA\.DIST|BETA\.INV|T\.DIST|T\.DIST\.RT|T\.DIST\.2T|T\.INV|T\.INV\.2T|F\.DIST|F\.DIST\.RT|F\.INV|F\.INV\.RT|F\.TEST|T\.TEST|POISSON\.DIST|HYPGEOM\.DIST|NEGBINOM\.DIST|EXPON\.DIST|NORM\.DIST|NORM\.S\.DIST|NORM\.INV|NORM\.S\.INV|LOGNORM\.DIST|LOGNORM\.INV|WEIBULL\.DIST|CONFIDENCE\.NORM|CONFIDENCE\.T|SKEW\.P|Z\.TEST|ERF\.PRECISE|ERFC\.PRECISE|CEILING\.PRECISE|FLOOR\.PRECISE|ISO\.CEILING|RANK\.AVG|MODE\.MULT|RANK\.EQ|MODE\.SNGL|PERCENTILE\.INC|QUARTILE\.INC|COVARIANCE\.P|FORECAST\.LINEAR|PERCENTRANK\.INC|PERCENTRANK\.EXC|PERCENTILE\.EXC|QUARTILE\.EXC|IMSINH|IMCOSH|IMTAN|IMCOT|IMSEC|IMCSC|IMSECH|IMCSCH|WORKDAY\.INTL|NETWORKDAYS\.INTL)\(/gi,
             (token, fn: string | undefined) => !fn ? token : (/^(FILTER|SORT)$/i.test(fn) ? '_xlfn._xlws.' : '_xlfn.') + fn.toUpperCase() + '('); const f = aref ? `<f t="array" ref="${aref}">${esc(ft)}</f>` : `<f>${esc(ft)}</f>`;
-          if (isErr(v)) return `<c r="${ref}"${sAttr} t="e">${f}<v>${esc(v.code==='#ADR!'?'#REF!':v.code==='#ROZLANIE!'?'#SPILL!':v.code)}</v></c>`;
+          if (isErr(v)) return `<c r="${ref}"${sAttr} t="e">${f}<v>${esc(externalErrorCode(v.code))}</v></c>`;
           if (typeof v === 'string') return `<c r="${ref}"${sAttr} t="str">${f}<v>${encodeString(v)}</v></c>`;
           if (typeof v === 'boolean') return `<c r="${ref}"${sAttr} t="b">${f}<v>${v ? 1 : 0}</v></c>`;
           return `<c r="${ref}"${sAttr}>${f}${v === null ? '' : `<v>${v}</v>`}</c>`;
         }
         const spilled=spill.get(key(r,c));
-        if(isErr(spilled))return `<c r="${ref}"${sAttr} t="e"><v>${esc(spilled.code==='#ROZLANIE!'?'#SPILL!':spilled.code==='#ADR!'?'#REF!':spilled.code)}</v></c>`;
+        if(isErr(spilled))return `<c r="${ref}"${sAttr} t="e"><v>${esc(externalErrorCode(spilled.code))}</v></c>`;
         if(spill.has(key(r,c))&&spilled!==null&&spilled!==undefined)cell={...cell,v:spilled};
         if (cell.v === undefined) return `<c r="${ref}"${sAttr}/>`;
         if (typeof cell.v === 'number') return `<c r="${ref}"${sAttr}><v>${cell.v}</v></c>`;

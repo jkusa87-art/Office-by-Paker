@@ -5,6 +5,14 @@ import { formatValue } from './format';
 
 export class Err { constructor(public code: string) {} toString() { return this.code; } }
 export type Val = number | string | boolean | null | Err;
+const errorNames:Readonly<Record<string,string>>={
+  '#NULL!':'#ZERO!', '#DIV/0!':'#DZIEL/0!', '#VALUE!':'#ARG!', '#REF!':'#ADR!',
+  '#NAME?':'#NAZWA?', '#NUM!':'#LICZBA!', '#N/A':'#N/D!', '#SPILL!':'#ROZLANIE!'
+};
+export function externalErrorCode(code:string):string {
+  const standard=Object.keys(errorNames).find(k=>errorNames[k]===code);
+  return standard??(code==='#WARTOŚĆ!'||code==='#BŁĄD!'?'#VALUE!':code);
+}
 
 // These built-ins do not accept silently ignored extra arguments or
 // missing required arguments. Leave optional arguments of other functions
@@ -314,7 +322,7 @@ const PL: Record<string, string> = {
 };
 
 // ---------------- tokenizer ----------------
-type Tok = { t: 'badref' | 'num' | 'str' | 'ref' | 'id' | 'op' | 'sep' | 'lp' | 'rp' | 'lb' | 'rb'; v: string };
+type Tok = { t: 'badref' | 'error' | 'num' | 'str' | 'ref' | 'id' | 'op' | 'sep' | 'lp' | 'rp' | 'lb' | 'rb'; v: string };
 function tokenize(src: string): Tok[] {
   const out: Tok[] = [];
   let i = 0;
@@ -333,6 +341,8 @@ function tokenize(src: string): Tok[] {
     const rest = src.slice(i);
     const bad = /^#(?:REF|ADR)!/i.exec(rest);
     if (bad) { out.push({t:'badref',v:'#REF!'}); i += bad[0].length; continue; }
+    const error=/^#(?:NULL!|ZERO!|DIV\/0!|DZIEL\/0!|VALUE!|ARG!|WARTOŚĆ!|NAME\?|NAZWA\?|NUM!|LICZBA!|N\/D!|N\/A|SPILL!|ROZLANIE!)/iu.exec(rest);
+    if(error){out.push({t:'error',v:error[0].toUpperCase()});i+=error[0].length;continue;}
     let m = /^(\d+([.]\d*)?|[.]\d+)([eE][+-]?\d+)?/.exec(rest);
     if (m) { out.push({ t: 'num', v: m[0] }); i += m[0].length; continue; }
     // referencja (opcjonalnie z arkuszem) lub zakres
@@ -354,7 +364,7 @@ function tokenize(src: string): Tok[] {
 
 // ---------------- parser ----------------
 export type Node =
-  | { t: 'badref' } | { t: 'omitted' }
+  | { t: 'badref' } | { t: 'omitted' } | { t:'error'; code:string }
   | {t:'array';rows:Val[][]}
   | { t: 'num'; v: number } | { t: 'str'; v: string } | { t: 'bool'; v: boolean }
   | { t: 'ref'; sheet?: string; r: number; c: number }
@@ -410,6 +420,7 @@ export function parseFormula(src: string): Node {
       case 'num': return { t: 'num', v: parseFloat(tk.v) };
       case 'str': return { t: 'str', v: tk.v };
       case 'badref': return {t:'badref'};
+      case 'error':return {t:'error',code:errorNames[tk.v]??(tk.v==='#WARTOŚĆ!'?'#ARG!':tk.v)};
       case 'lb': {
         const rows:Val[][]=[[]];let count=0,width=0;
         for(;;){
@@ -423,6 +434,7 @@ export function parseFormula(src: string): Node {
           if(value.t==='num')atom=finiteResult(sign*Number(value.v));
           else if(value.t==='str')atom=value.v;
           else if(value.t==='badref')atom=new Err('#ADR!');
+          else if(value.t==='error')atom=new Err(errorNames[value.v]??(value.v==='#WARTOŚĆ!'?'#ARG!':value.v));
           else if(value.t==='id'&&/^(?:TRUE|FALSE|PRAWDA|FAŁSZ)$/iu.test(value.v))atom=/^(?:TRUE|PRAWDA)$/iu.test(value.v);
           else throw new Err('#BŁĄD!');
           const row=rows[rows.length-1];
@@ -710,6 +722,7 @@ export class Evaluator {
   private ev(n: Node, si: number): Val | Val[][] {
     switch (n.t) {
       case 'badref': return new Err('#ADR!');
+      case 'error':return new Err(n.code);
       case 'array': return n.rows.map(row=>row.slice());
       case 'omitted': return null;
       case 'num': return finiteResult(n.v);
@@ -1486,7 +1499,19 @@ export class Evaluator {
         for(const v of xs){result=(result/g(result,v))*v;if(!Number.isSafeInteger(result))return new Err('#LICZBA!');}
         return result;
       }
-      case 'PRODUCT': { const x = this.flat(args, si, true); return x.find(isErr) ?? (x as number[]).reduce((a, b) => a * b, 1); }
+      case 'PRODUCT': {
+        const values=this.flat(args,si,true),error=values.find(isErr);if(error)return error;
+        let mantissa=1,exponent=0,sign=1;
+        for(const v of values as number[]){
+          if(!v)return 0;
+          if(v<0)sign=-sign;
+          const abs=Math.abs(v),power=Math.min(1023,Math.floor(Math.log2(abs)));
+          mantissa*=abs/2**power;exponent+=power;
+          if(mantissa>=2){mantissa/=2;exponent++;}
+        }
+        const absolute=exponent< -1022?mantissa*2**(exponent+1074)*Number.MIN_VALUE:mantissa*2**exponent;
+        return NUM(sign*absolute);
+      }
       case 'GEOMEAN': case 'HARMEAN': case 'AVEDEV': {
         const raw = this.flat(args, si, true);
         const error = raw.find(isErr); if (error) return error;
@@ -2399,6 +2424,7 @@ export class Evaluator {
         const value = arg(0);
         if (!isErr(value)) return new Err('#N/D!');
         switch (value.code) {
+          case '#ZERO!': return 1;
           case '#DZIEL/0!': return 2;
           case '#ARG!': case '#WARTOŚĆ!': return 3;
           case '#ADR!': case '#REF!': return 4;
@@ -2798,6 +2824,12 @@ export class Evaluator {
       case 'VALUE': {
         if (args.length !== 1) return new Err('#ARG!');
         const v = arg(0); if (isErr(v) || typeof v === 'number') return v;
+        if(typeof v==='string'){
+          const parsed=calendarInput(v.trim());
+          if(typeof parsed?.v==='number')return NUM(parsed.v);
+          // A short 12-hour clock such as "3 PM" is also an explicit time.
+          if(/^\d{1,2}\s*(?:AM|PM)$/i.test(v.trim()))return this.call2('TIMEVALUE',args,si) as Val;
+        }
         const raw = this.str(v).replace(/\s/g, '').replace(',', '.');
         const percent = raw.endsWith('%'), numeric = percent ? raw.slice(0,-1) : raw;
         if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(numeric)) return new Err('#ARG!');
@@ -4032,6 +4064,7 @@ export function normalizeFormula(src: string): string {
     if (i % 2) return part;
     return part
       .replace(/[{};]/g,ch=>{if(ch==='{')arrayDepth++;else if(ch==='}')arrayDepth=Math.max(0,arrayDepth-1);return ch===';'&&!arrayDepth?',':ch;})
+      .replace(/#(?:ZERO!|DZIEL\/0!|ARG!|WARTOŚĆ!|ADR!|NAZWA\?|LICZBA!|N\/D!|ROZLANIE!)/giu,m=>externalErrorCode(m.toUpperCase()))
       .replace(/[\p{L}_][\p{L}\p{N}_.]*(?=\()/gu, (id) => PL[id.toUpperCase()] ?? id.toUpperCase())
       .replace(/[\p{L}_][\p{L}\p{N}_.]*/gu, (word, at: number, input: string) => {
         if (!/^(?:PRAWDA|FAŁSZ)$/iu.test(word) || /^\s*!/.test(input.slice(at+word.length))) return word;

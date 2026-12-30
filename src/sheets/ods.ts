@@ -5,7 +5,7 @@ import JSZip from 'jszip';
 import { Cell, Sheet, Style, Workbook, addr, key, newSheet, parseAddr, MAX_ROWS, MAX_COLS, validTabColor } from './model';
 import { ChartDef, ChartType, readChartData } from './chart';
 import { CondRule, cellsToRects, condFromOds, condToOds, dvFromOds, dvToOds, parseOdsRange } from './rules';
-import { Err, Evaluator, isErr, mapRefs, xlLet } from './formula';
+import { Err, Evaluator, isErr, externalErrorCode, mapRefs, xlLet } from './formula';
 import { parseFmt, dateToSerial, serialToDate, formatValue } from './format';
 import { dataUriToBytes, esc, extFromMime, imageSize } from '../io/util';
 import { packageImage } from '../io/package-image';
@@ -904,7 +904,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
           if (typeof sv === 'number') { valueAttrs=` office:value-type="float" office:value="${sv}"`; body=`<text:p>${sv}</text:p>`; }
           else if (typeof sv === 'string') { valueAttrs=` office:value-type="string" office:string-value="${stringAttr(sv)}"`; body=paragraphs(sv); }
           else if (typeof sv === 'boolean') { valueAttrs=` office:value-type="boolean" office:boolean-value="${sv}"`; body=`<text:p>${sv?'TRUE':'FALSE'}</text:p>`; }
-          else if (isErr(sv)) { valueAttrs=' office:value-type="string" office:string-value="" calcext:value-type="error"'; body=`<text:p>${esc(sv.code==='#ADR!'?'#REF!':sv.code)}</text:p>`; }
+          else if (isErr(sv)) { valueAttrs=' office:value-type="string" office:string-value="" calcext:value-type="error"'; body=`<text:p>${esc(externalErrorCode(sv.code))}</text:p>`; }
           x += `<table:covered-table-cell${attrs}${valueAttrs}>${ann}${body}${fr}</table:covered-table-cell>`;
           continue;
         }
@@ -920,7 +920,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         const v = cell.f !== undefined ? ev.value(si, r, c) : cell.v ?? null;
         const fmt = parseFmt(cell.s?.fmt);
         if (v === null) x += fr ? `<table:table-cell${attrs}${f}>${fr}</table:table-cell>` : `<table:table-cell${attrs}${f}/>`;
-        else if (isErr(v)) x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value="" calcext:value-type="error"><text:p>${esc(v.code==="#ADR!"?"#REF!":v.code)}</text:p>${fr}</table:table-cell>`;
+        else if (isErr(v)) x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value="" calcext:value-type="error"><text:p>${esc(externalErrorCode(v.code))}</text:p>${fr}</table:table-cell>`;
         else if (typeof v === 'number' && fmt.kind === 'date' && Number.isFinite(serialToDate(v).getTime())) {
           const time = timeOnly(fmt.date);
           const iso = time ? durationXml(v) : serialToDate(v).toISOString().replace(/T00:00:00\.000Z$|(?:\.000)?Z$/, '');

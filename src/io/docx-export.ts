@@ -196,8 +196,13 @@ function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | InternalHyper
       out.push(new TextRun({ break: 1 }));
     } else if (n.type === 'image') {
       const img = imageRun(n, ctx);
-      if (img) out.push(img);
-      else if (n.attrs?.alt) out.push(new TextRun({ text: `[${n.attrs.alt}]` }));
+      if (img) {
+        const href = n.marks?.find(m => m.type==='link')?.attrs?.href;
+        if(typeof href==='string' && href) out.push(href.startsWith('#')&&href.length>1
+          ? new InternalHyperlink({anchor:href.slice(1),children:[img]})
+          : new ExternalHyperlink({link:href,children:[img]}));
+        else out.push(img);
+      } else if (n.attrs?.alt) out.push(new TextRun({ text: `[${n.attrs.alt}]` }));
     }
     if (atomChg) out.push(holder({ kind: 'chgEnd', tag: chgTag }));
     for (const name of BM.end.get(n) ?? []) out.push(holder({ kind: 'bmEnd', name }));
@@ -538,3 +543,4 @@ export async function exportDocx(json: PMNode, title?: string, page?: PageSetup)
   if (page?.watermark) await addWatermark(zip, page.watermark);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
+

@@ -4,9 +4,9 @@ import { colorToHex } from '../io/util';
 // Model prezentacji. Współrzędne w punktach (1 pt = 12700 EMU); slajd 16:9 to 960 x 540.
 export interface Run { t: string; b?: boolean; i?: boolean; u?: boolean; strike?: boolean; script?: 'super' | 'sub'; color?: string; size?: number; font?: string }
 export interface Para { runs: Run[]; align?: 'left' | 'center' | 'right' | 'justify'; bullet?: boolean }
-export type ElType = 'text' | 'rect' | 'ellipse' | 'roundRect' | 'image' | 'triangle' | 'diamond' | 'rightArrow' | 'line' | 'arrow' | 'table' | 'chart';
+export type ElType = 'text' | 'rect' | 'ellipse' | 'roundRect' | 'image' | 'triangle' | 'diamond' | 'rightArrow' | 'downArrow' | 'line' | 'arrow' | 'table' | 'chart';
 export const isLine = (t: ElType) => t === 'line' || t === 'arrow';
-export const isPolygon = (t:ElType) => t==='triangle'||t==='diamond'||t==='rightArrow';
+export const isPolygon = (t:ElType) => t==='triangle'||t==='diamond'||t==='rightArrow'||t==='downArrow';
 export const canFlip = (t:ElType) => t==='image'||isLine(t)||isPolygon(t);
 /** Reflect a selection as a unit, preserving readable text while mirroring
  * geometric shapes and pictures relative to the selection's bounding box. */
@@ -446,6 +446,7 @@ export function applyTheme(deck: Deck, t: Theme) {
     });
   }
 }
+
 
 
 

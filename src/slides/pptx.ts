@@ -273,7 +273,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
           `<p:spPr>${xf2}<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="${emu(el.lineW ?? 3)}">${el.lineW === 0 ? '<a:noFill/>' : fillXml(el.line ?? '#333333')}${el.type === 'arrow' && el.doubleArrow ? '<a:headEnd type="triangle"/>' : ''}${el.type === 'arrow' ? '<a:tailEnd type="triangle"/>' : ''}</a:ln></p:spPr></p:cxnSp>`;
         return;
       }
-      const prst = el.type === 'triangle' ? 'triangle' : el.type === 'diamond' ? 'diamond' : el.type === 'rightArrow' ? 'rightArrow' : el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'roundRect' : 'rect';
+      const prst = el.type === 'triangle' ? 'triangle' : el.type === 'diamond' ? 'diamond' : el.type === 'rightArrow' ? 'rightArrow' : el.type==='downArrow'?'downArrow': el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'roundRect' : 'rect';
       const ln = el.line && (el.lineW ?? 1) > 0 ? `<a:ln w="${emu(el.lineW ?? 1)}">${fillXml(el.line)}</a:ln>` : '<a:ln><a:noFill/></a:ln>';
       const anchor = el.anchor === 'middle' ? 'ctr' : el.anchor === 'bottom' ? 'b' : 't';
       shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${el.type === 'text' ? 'Pole tekstowe' : 'Kształt'} ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvSpPr${el.type === 'text' ? ' txBox="1"' : ''}/><p:nvPr/></p:nvSpPr>` +
@@ -878,7 +878,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const fillEl = kid(spPr, 'noFill') ? undefined : colorOf(spPr) ?? refColor('fillRef');
         const geom = kid(spPr, 'prstGeom')?.getAttribute('prst');
         const isTxBox = /^(1|true)$/.test(kid(nv, 'cNvSpPr')?.getAttribute('txBox') ?? '');
-        const type: ElType = geom === 'triangle' ? 'triangle' : geom === 'diamond' ? 'diamond' : (geom === 'rightArrow'||geom==='leftArrow') ? 'rightArrow' : geom === 'ellipse' ? 'ellipse' : geom === 'roundRect' ? 'roundRect' : isTxBox || ph || !geom ? 'text' : 'rect';
+        const type: ElType = geom === 'triangle' ? 'triangle' : geom === 'diamond' ? 'diamond' : (geom === 'rightArrow'||geom==='leftArrow') ? 'rightArrow' : (geom==='downArrow'||geom==='upArrow')?'downArrow': geom === 'ellipse' ? 'ellipse' : geom === 'roundRect' ? 'roundRect' : isTxBox || ph || !geom ? 'text' : 'rect';
         const body = kid(node, 'txBody');
         const kind: 'title' | 'body' | 'other' = phType === 'title' || phType === 'ctrTitle' ? 'title' : phType === 'body' || (ph && !phType && phIdx !== null && phIdx !== '0') ? 'body' : 'other';
         const defSize = ph ? styleSize(kind) : styleSize('other') ?? 18;
@@ -890,7 +890,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const hasText = paras.some((p) => p.runs.some((r) => r.t.trim()));
         if (type === 'text' && !hasText && !fillEl && !line && !alt && (ph || !isTxBox)) continue;
         els.push({
-          id: newId(), type, ...pos, paras, alt, ...(isPolygon(type)?{fh:(xf.fh!==(geom==='leftArrow'))||undefined,fv:xf.fv||undefined}:{}), fill: fillEl, line, lineW: lnEl?.getAttribute('w') ? parseInt(lnEl.getAttribute('w')!, 10) / EMU : 1,
+          id: newId(), type, ...pos, paras, alt, ...(isPolygon(type)?{fh:(xf.fh!==(geom==='leftArrow'))||undefined,fv:(xf.fv!==(geom==='upArrow'))||undefined}:{}), fill: fillEl, line, lineW: lnEl?.getAttribute('w') ? parseInt(lnEl.getAttribute('w')!, 10) / EMU : 1,
           anchor: anc === 'ctr' ? 'middle' : anc === 'b' ? 'bottom' : anc === 't' ? 'top' : kind === 'title' ? 'middle' : type === 'text' ? 'top' : 'middle',
         });
       }
@@ -950,5 +950,6 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
   if (!deck.slides.length) deck.slides.push({ els: [] });
   return deck;
 }
+
 
 

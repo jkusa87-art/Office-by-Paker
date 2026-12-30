@@ -35,7 +35,7 @@ const NS_DRAW = 'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0';
 const NS_SVG = 'urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0';
 const NS_XLINK = 'http://www.w3.org/1999/xlink';
 
-interface StyleDef { para: ParaFmt & Flow; breakBefore?: boolean; breakAfter?: boolean; name: string; family: string; display?: string; auto?: boolean; parent?: string; align?: string; run: RunProps }
+interface StyleDef { para: ParaFmt & Flow; breakBefore?: boolean; breakAfter?: boolean; name: string; family: string; display?: string; auto?: boolean; parent?: string; align?: string; run: RunProps; sizePercent?: number }
 
 function kids(el: Element): Element[] {
   const out: Element[] = [];
@@ -50,6 +50,12 @@ function cm(v: string | null): number | null {
   const scale: Record<string, number> = { cm: 1, mm: .1, in: 2.54, pt: 2.54 / 72, pc: 2.54 / 6, px: 2.54 / 96 };
   const n = Number(match[1]) * scale[match[2]];
   return Number.isFinite(n) ? n : null;
+}
+
+function relativeFontSize(size: string | undefined, percent: number): string | undefined {
+  const base = cm(size ?? '11pt');
+  const pt = (base ?? (11 * 2.54 / 72)) / 2.54 * 72 * percent / 100;
+  return Number.isFinite(pt) && pt > 0 ? `${Number(pt.toPrecision(12))}pt` : undefined;
 }
 
 function toPx(v: string | null): number | null {
@@ -184,6 +190,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         cellStyles.set(name, item);
       }
       const run: RunProps = {};
+      let sizePercent: number | undefined;
       const tp = kids(st).find((c) => is(c, NS_STYLE, 'text-properties'));
       if (tp) {
         const a = (n: string, ns = NS_FO) => tp.getAttributeNS(ns, n);
@@ -206,6 +213,8 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         if (bg === 'transparent') run.bg = undefined;
         else if (bg && /^#[0-9a-f]{6}$/i.test(bg)) run.bg = bg.toLowerCase();
         const fs = a('font-size');
+        const relative = /^\s*(\d+(?:\.\d+)?|\.\d+)%\s*$/.exec(fs ?? '');
+        if (relative && Number.isFinite(Number(relative[1])) && Number(relative[1]) > 0) sizePercent = Number(relative[1]);
         const sizeCm = cm(fs);
         if (fs && sizeCm != null && sizeCm > 0) {
           // ODF permits all absolute length units, not only pt and px.
@@ -221,6 +230,10 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       const pp = kids(st).find((c) => is(c, NS_STYLE, 'paragraph-properties'));
       const align = pp?.getAttributeNS(NS_FO, 'text-align') ?? undefined;
       if (paragraphDefault) {
+        if (sizePercent !== undefined) {
+          const resolved = relativeFontSize(defaultRun.size,sizePercent);
+          if (resolved) run.size = resolved;
+        }
         // The native Writer normal typography is represented without explicit marks.
         if (run.font === 'Calibri') run.font = undefined;
         if (run.size === '11pt') run.size = undefined;
@@ -238,7 +251,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       target.set(name, {
         para: odtPara(pp),
         name, display: st.getAttributeNS(NS_STYLE, 'display-name') ?? undefined, auto: (st.parentNode as Element | null)?.localName === 'automatic-styles', family: st.getAttributeNS(NS_STYLE, 'family') ?? '',
-        parent: st.getAttributeNS(NS_STYLE, 'parent-style-name') ?? undefined, align, run,
+        parent: st.getAttributeNS(NS_STYLE, 'parent-style-name') ?? undefined, align, run, sizePercent,
         breakAfter: pageBreak('break-after'),
         breakBefore: pageBreak('break-before'),
       });
@@ -275,7 +288,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     return false;
   }
 
-  const resolveRun = (name: string | null, source = styles): RunProps => {
+  const resolveRun = (name: string | null, source = styles, surrounding: RunProps = {}): RunProps => {
     const list: StyleDef[] = [];
     const seen = new Set<string>();
     while (name && source.has(name) && !seen.has(name)) {
@@ -285,7 +298,14 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       name = s.parent ?? null;
     }
     let p: RunProps = source === styles ? { ...defaultRun } : {};
-    for (const s of list.reverse()) p = { ...p, ...s.run };
+    for (const s of list.reverse()) {
+      const inheritedSize = p.size ?? surrounding.size ?? defaultRun.size;
+      p = { ...p, ...s.run };
+      if(s.sizePercent !== undefined){
+        const resolved = relativeFontSize(inheritedSize,s.sizePercent);
+        if(resolved) p.size = resolved;
+      }
+    }
     return p;
   };
   const defPara = [content, ...(shared ? [shared] : [])]
@@ -382,6 +402,18 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   // zakładki mogą zaczynać się w jednym akapicie, a kończyć w innym
   const openBm = new Set<string>();
   const openIns = new Map<string, string>();
+  const rangeComments = new Map<string,string>();
+  const rangedNames = new Set<string>();
+  const officeNs = 'urn:oasis:names:tc:opendocument:xmlns:office:1.0';
+  for(const end of Array.from(body.getElementsByTagNameNS(officeNs,'annotation-end'))){
+    // Deleted archival regions must never cause unclosed live point comments
+    // to become global ranges.
+    let archived=false;
+    for(let parent=end.parentElement;parent&&parent!==body;parent=parent.parentElement){
+      if(is(parent,NS_TEXT,'tracked-changes')){archived=true;break;}
+    }
+    const name=end.getAttributeNS(officeNs,'name');if(!archived&&name)rangedNames.add(name);
+  }
   const inBookmarks = (html: string) => (html ? [...openBm].reduce((h, name) => `<span data-bm="${esc(name)}">${h}</span>`, html) : '');
 
   // ---------- inline
@@ -389,7 +421,8 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     let out = '';
     const openCm: string[] = [];
     const scoped = (html: string) => html && !deletedRegion ? [...openIns.values()].reduce((h,attrs)=>`<span data-ins ${attrs}>${h}</span>`,html) : html;
-    const marked = (html: string) => scoped(inBookmarks(html));
+    const commented = (html: string) => html && !deletedRegion ? [...rangeComments.values()].reduce((h,start)=>start+h+'</span>',html) : html;
+    const marked = (html: string) => commented(scoped(inBookmarks(html)));
     const odoc = parent.ownerDocument;
     const chg = (id: string | null) => {
       const r = Array.from(odoc.getElementsByTagNameNS(NS_TEXT, 'changed-region')).find((x) => x.getAttributeNS(NS_TEXT, 'id') === id);
@@ -408,8 +441,13 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           const txt = noteText(oe);
           const au = oe.getElementsByTagNameNS('http://purl.org/dc/elements/1.1/', 'creator')[0]?.textContent ?? '';
           const dt = oe.getElementsByTagNameNS('http://purl.org/dc/elements/1.1/', 'date')[0]?.textContent ?? '';
-          if (txt) { out += `<span data-comment-id="c${esc(nm)}" data-comment="${esc(txt)}" data-author="${esc(au)}" data-date="${esc(dt)}">`; openCm.push(nm); }
+          if (txt) {
+            const start=`<span data-comment-id="c${esc(nm)}" data-comment="${esc(txt)}" data-author="${esc(au)}" data-date="${esc(dt)}">`;
+            if(!deletedRegion&&rangedNames.has(nm))rangeComments.set(nm,start);
+            else { out+=start;openCm.push(nm); }
+          }
         } else if (oe.localName === 'annotation-end') {
+          if(!deletedRegion&&rangeComments.delete(nm))continue;
           const i = openCm.indexOf(nm); if (i >= 0) { openCm.splice(i, 1); out += '</span>'; }
         }
         continue;
@@ -428,7 +466,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         if(deletedRegion && ['change-start','change-end','change','bookmark-start','bookmark-end'].includes(el.localName))continue;
         switch (el.localName) {
           case 'span': {
-            const props = { ...base, ...resolveRun(el.getAttributeNS(NS_TEXT, 'style-name'), textStyles) };
+            const props = { ...base, ...resolveRun(el.getAttributeNS(NS_TEXT, 'style-name'), textStyles, base) };
             out += await inline(el, props,deletedRegion);
             break;
           }
@@ -436,7 +474,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             const href = el.getAttributeNS(NS_XLINK, 'href');
             // Hyperlink character styles belong to the anchor itself as well
             // as any nested text:span. Retain them before processing children.
-            const props = { ...base, ...resolveRun(el.getAttributeNS(NS_TEXT,'style-name'),textStyles) };
+            const props = { ...base, ...resolveRun(el.getAttributeNS(NS_TEXT,'style-name'),textStyles,base) };
             const inner = await inline(el, props,deletedRegion);
             out += href ? `<a href="${esc(href)}">${inner}</a>` : inner;
             break;
@@ -459,7 +497,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
               // text, rather than reducing the revision to plain text.
               for(const p of c.paragraphs)parts.push(await inline(p,base,true));
               const body=parts.join('<br>');
-              if(body)out+=scoped(`<span data-del ${chgAttr(id!,c)}>${body}</span>`);
+              if(body)out+=commented(scoped(`<span data-del ${chgAttr(id!,c)}>${body}</span>`));
             }
             break;
           }
@@ -787,6 +825,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   }
   return { html: out, page };
 }
+
 
 
 

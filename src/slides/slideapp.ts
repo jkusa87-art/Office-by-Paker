@@ -94,7 +94,7 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
         svg.innerHTML += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"${el.type === 'arrow' ? ` marker-end="url(#${markerId})"${el.doubleArrow ? ` marker-start="url(#${markerId})"` : ''}` : ''}/>`;
         d.style.minHeight = '12px'; d.style.minWidth = '12px';
       } else {
-        const pts = el.type === 'triangle' ? [[W / 2, 0], [W, H], [0, H]] : el.type === 'diamond' ? [[W / 2, 0], [W, H / 2], [W / 2, H], [0, H / 2]] : [[0, H * 0.25], [W * 0.6, H * 0.25], [W * 0.6, 0], [W, H / 2], [W * 0.6, H], [W * 0.6, H * 0.75], [0, H * 0.75]];
+        const pts = el.type === 'triangle' ? [[W / 2, 0], [W, H], [0, H]] : el.type === 'diamond' ? [[W / 2, 0], [W, H / 2], [W / 2, H], [0, H / 2]] : el.type==='downArrow' ? [[W*.25,0],[W*.75,0],[W*.75,H*.6],[W,H*.6],[W/2,H],[0,H*.6],[W*.25,H*.6]] : [[0, H * 0.25], [W * 0.6, H * 0.25], [W * 0.6, 0], [W, H / 2], [W * 0.6, H], [W * 0.6, H * 0.75], [0, H * 0.75]];
         svg.innerHTML = `<polygon points="${pts.map(([x,y])=>[el.fh?W-x:x,el.fv?H-y:y].join(',')).join(' ')}" fill="${esc(String(el.fill || 'none'))}" ${col ? `stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"` : ''}/>`;
       }
       d.appendChild(svg);
@@ -376,7 +376,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       <label class="tb colorbtn" title="Tło slajdu">▭<input type="color" id="bg" value="#ffffff"></label>
       <select id="trans" title="Przejście do tego slajdu w pokazie"><option value="">Przejście: brak</option><option value="fade">Zanikanie</option><option value="push">Przesunięcie</option><option value="zoom">Powiększenie</option></select><button class="tb txt" id="trans-all" title="Zastosuj to przejście do wszystkich slajdów">wszystkie</button><select id="anim" title="Animacja wejścia zaznaczonego obiektu (pojawia się po kliknięciu w pokazie, w kolejności obiektów)"><option value="">Animacja: brak</option><option value="appear">Pojawienie</option><option value="fade">Zanikanie</option><option value="wipe">Wsuwanie z lewej</option></select><span class="sep"></span>
       <button class="tb txt" id="add-text" title="Pole tekstowe">T pole</button>
-      <button class="tb" id="add-rect" title="Prostokąt">▭</button><button class="tb" id="add-round" title="Zaokrąglony prostokąt">▢</button><button class="tb" id="add-ellipse" title="Elipsa">◯</button><button class="tb" id="add-tri" title="Trójkąt">△</button><button class="tb" id="add-dia" title="Romb">◇</button><button class="tb" id="add-rarr" title="Strzałka blokowa">⇨</button><button class="tb" id="add-line" title="Linia">╱</button><button class="tb" id="add-arrow" title="Strzałka">↗</button><button class="tb txt" id="flip" title="Odwróć w pionie">⇅</button><button class="tb txt" id="flip-h" title="Odwróć w poziomie">⇄</button>
+      <button class="tb" id="add-rect" title="Prostokąt">▭</button><button class="tb" id="add-round" title="Zaokrąglony prostokąt">▢</button><button class="tb" id="add-ellipse" title="Elipsa">◯</button><button class="tb" id="add-tri" title="Trójkąt">△</button><button class="tb" id="add-dia" title="Romb">◇</button><button class="tb" id="add-rarr" title="Strzałka blokowa">⇨</button><button class="tb" id="add-darr" title="Strzałka blokowa w dół">⇩</button><button class="tb" id="add-uarr" title="Strzałka blokowa w górę">⇧</button><button class="tb" id="add-line" title="Linia">╱</button><button class="tb" id="add-arrow" title="Strzałka">↗</button><button class="tb txt" id="flip" title="Odwróć w pionie">⇅</button><button class="tb txt" id="flip-h" title="Odwróć w poziomie">⇄</button>
       <button class="tb txt" id="add-img" title="Wstaw obraz">🖼 obraz</button><span class="sep"></span>
       <select id="font" title="Czcionka">${FONTS.map((f) => `<option>${f}</option>`).join('')}</select>
       <select id="size" title="Rozmiar (pt)">${SIZES.map((s) => `<option ${s === 18 ? 'selected' : ''}>${s}</option>`).join('')}</select>
@@ -621,6 +621,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         if(!live())return;
         if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();if(!e.repeat)activate(true);return;}
         if(e.key==='F2'){e.preventDefault();e.stopPropagation();if(!e.repeat){activate(true);void renameSlideDialog();}return;}
+        if(e.key==='ContextMenu'||(e.key==='F10'&&e.shiftKey)){
+          e.preventDefault();e.stopPropagation();
+          if(!e.repeat){const rect=w.getBoundingClientRect();openThumbMenu(rect.left,rect.bottom,true);}
+          return;
+        }
         if(!['ArrowUp','ArrowDown','Home','End'].includes(e.key))return;
         e.preventDefault();e.stopPropagation();
         const visible=Array.from(thumbs.querySelectorAll<HTMLElement>('.thumb[data-i]'));
@@ -634,10 +639,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
           thumbs.querySelector<HTMLElement>('.thumb[data-i="'+index+'"]')?.focus();
         }
       });
-      w.addEventListener('contextmenu', (e) => {
+      const openThumbMenu=(x:number,y:number,keyboard=false)=>{
         if(!live())return;
-        e.preventDefault(); if (cur !== i) { finishEdit(); cur = i; sel = null; render(); }
-        scopedSlideMenu(e.clientX, e.clientY, [
+        if(keyboard||cur!==i)activate(keyboard);
+        if(disposed||masterMode||deck!==owner||owner.slides[i]!==s||cur!==i)return;
+        scopedSlideMenu(x,y, [
           ['Zmień nazwę slajdu…', () => renameSlideDialog()], ['Duplikuj slajd', () => $('sl-dup').click()], ['Usuń slajd', () => $('sl-del').click()], '-',
           ['Przesuń w górę', () => $('sl-up').click()], ['Przesuń w dół', () => $('sl-down').click()], '-',
           ['Nowy slajd: tytuł i punkty', newSlide('content')],
@@ -646,7 +652,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
           [s.hidden?'Włącz w pokazie':'Pomiń w pokazie',()=>act(()=>{s.hidden=s.hidden?undefined:true;})],
           ['Rozpocznij pokaz od tego slajdu', () => $('play').click()],
         ]);
-      });
+        if(keyboard)document.querySelector<HTMLElement>('.ctxmenu [role="menuitem"]')?.focus({preventScroll:true});
+      };
+      w.addEventListener('contextmenu',e=>{if(live()){e.preventDefault();openThumbMenu(e.clientX,e.clientY);}});
       w.addEventListener('dragstart', (e) => {
         if(!e.dataTransfer)return;
         draggedSlide={owner:deck,source:s};
@@ -965,7 +973,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     setTimeout(() => { if (!disposed && root.isConnected && slide() === owner && owner.els.includes(e)) startEdit(e.id); }, 0);
   });
   tool('add-rect', () => addEl('rect')); tool('add-round', () => addEl('roundRect')); tool('add-ellipse', () => addEl('ellipse'));
-  tool('add-tri', () => addEl('triangle')); tool('add-dia', () => addEl('diamond')); tool('add-rarr', () => addEl('rightArrow'));
+  tool('add-tri', () => addEl('triangle')); tool('add-dia', () => addEl('diamond')); tool('add-rarr', () => addEl('rightArrow'));tool('add-darr',()=>addEl('downArrow',{x:400,y:150,w:150,h:220}));tool('add-uarr',()=>addEl('downArrow',{x:400,y:150,w:150,h:220,fv:true}));
   tool('add-line', () => addEl('line', { x: 300, y: 270, w: 300, h: 0, line: '#333333', lineW: 3, fill: undefined, paras: undefined }));
   tool('add-arrow', () => addEl('arrow', { x: 300, y: 270, w: 300, h: 0, line: '#333333', lineW: 3, fill: undefined, paras: undefined }));
   const flip=(axis:'fh'|'fv')=>{
@@ -1688,7 +1696,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const items: CtxEntry[] = [
       ['Wytnij', () => copyFromMenu(true)], ['Kopiuj', () => copyFromMenu(false)], ['Wklej', paste], ['Duplikuj', () => $('el-dup').click()], '-',
     ];
-    if (e.type === 'text' || e.type === 'rect' || e.type === 'roundRect' || e.type === 'ellipse' || e.type === 'triangle' || e.type === 'diamond') items.push(['Pogrubienie', () => $('bold').click()], ['Pochylenie', () => $('italic').click()], ['Podkreślenie', () => $('underline').click()], ['Przekreślenie',()=> $('strike').click()], ['Indeks górny',()=> $('super').click()], ['Indeks dolny',()=> $('sub').click()], '-');
+    if (e.type === 'text' || e.type === 'rect' || e.type === 'roundRect' || e.type === 'ellipse' || isPolygon(e.type)) items.push(['Pogrubienie', () => $('bold').click()], ['Pochylenie', () => $('italic').click()], ['Podkreślenie', () => $('underline').click()], ['Przekreślenie',()=> $('strike').click()], ['Indeks górny',()=> $('super').click()], ['Indeks dolny',()=> $('sub').click()], '-');
     items.push(
       ['Na wierzch', () => $('front').click()], ['Na spód', () => $('back').click()], ['O jeden do przodu', () => move(1)], ['O jeden do tyłu', () => move(-1)], '-',
       ['Wyrównaj do lewej', () => $('al-l').click()], ['Wyśrodkuj w poziomie', () => $('al-c').click()], ['Wyrównaj do prawej', () => $('al-r').click()],
@@ -1721,7 +1729,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ['Wstaw', [
       item('Pole tekstowe', press('add-text')), item('Obraz…', press('add-img')), item('Tabela…', press('add-table')), item('Wykres…', press('add-chart')), '-',
       item('Prostokąt', press('add-rect')), item('Zaokrąglony prostokąt', press('add-round')), item('Elipsa', press('add-ellipse')), item('Trójkąt', press('add-tri')), item('Romb', press('add-dia')),
-      item('Strzałka blokowa', press('add-rarr')), item('Linia', press('add-line')), item('Strzałka', press('add-arrow')), '-',
+      item('Strzałka blokowa', press('add-rarr')), item('Strzałka blokowa w dół',press('add-darr')),item('Strzałka blokowa w górę',press('add-uarr')), item('Linia', press('add-line')), item('Strzałka', press('add-arrow')), '-',
       item('Numer slajdu', () => void insertNum()),
     ]],
     ['Slajd', [
@@ -1931,5 +1939,6 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },
   });
 }
+
 
 
