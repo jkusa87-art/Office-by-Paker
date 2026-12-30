@@ -89,7 +89,7 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
     }),
   );
   root.querySelector('#openfile')!.addEventListener('click', () => input.click());
-  input.addEventListener('change', () => { if (input.files?.[0]) handle(input.files[0]); });
+  input.addEventListener('change', () => { const f=input.files?.[0]; input.value=''; if (f) handle(f); });
   root.addEventListener('dragover', (e) => e.preventDefault());
   root.addEventListener('drop', (e) => {
     e.preventDefault();
@@ -116,7 +116,10 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
   });
   sec.querySelector('#rclear')!.addEventListener('click', async () => {
     if(!active)return;
-    ++recentEpoch; ++requested; sec.hidden = true; list.replaceChildren();
-    await removeRecent();
+    const epoch=++recentEpoch, ask=++requested; sec.hidden = true;
+    const ok=await removeRecent();
+    if(!active || epoch!==recentEpoch)return;
+    if(ok===false){sec.hidden=!list.childElementCount; if(ask===requested) msg.textContent='Nie udało się wyczyścić listy ostatnich plików. Spróbuj ponownie.';}
+    else { list.replaceChildren(); if(ask===requested) msg.textContent=''; }
   });
 }

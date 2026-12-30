@@ -40,11 +40,19 @@ export async function resolveNativeFile(name:string,data:ArrayBuffer):Promise<{f
   const dot=name.lastIndexOf('.');
   const givenExt=dot>0?name.slice(dot+1).toLowerCase():'';
   const originalTarget=targetForExt(givenExt);
-  const ext=originalTarget?givenExt:(await sniffExt(data))??'';
+  const zipped=data.byteLength>=4 && new DataView(data).getUint32(0)===0x504b0304;
+  const detected=(!originalTarget || zipped) ? await sniffExt(data) : null;
+  // Preserve known macro/template suffixes only when they belong to the
+  // detected package family. A file mislabeled XLSX may actually be DOCX/ODT.
+  const family= /^(docx|docm|dotx|dotm)$/.test(givenExt) ? 'docx'
+    : /^(xlsx|xlsm|xltx|xltm)$/.test(givenExt) ? 'xlsx'
+    : /^(pptx|pptm|potx|ppsx|ppsm)$/.test(givenExt) ? 'pptx' : givenExt;
+  const keep=!!originalTarget && (!detected || detected===family);
+  const ext=keep ? givenExt : detected??'';
   const target=targetForExt(ext);
   if(!target)return null;
   const stem=(dot>0?name.slice(0,dot):name).trim() || 'dokument';
-  const fname=originalTarget?name:`${stem}.${ext}`;
+  const fname=keep?name:`${stem}.${ext}`;
   return {file:new File([data],fname),target};
 }
 

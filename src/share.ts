@@ -24,13 +24,13 @@ export function mountShare(root: HTMLElement, job: () => PrintJob, prepare: Shar
 function openShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport) {
   const d = desktop(), native = isNative();
   const formats = Array.from(root.querySelectorAll<HTMLButtonElement>('#savemenu button'))
-    .filter((x) => !/^(print|pdf)$/.test(x.dataset.fmt ?? '')).map((x) => [x.dataset.fmt!, x.textContent!]);
+    .filter((x) => !x.disabled && !!x.dataset.fmt && !/^(print|pdf)$/.test(x.dataset.fmt)).map((x) => [x.dataset.fmt!, x.textContent!]);
   if (d) formats.splice(1, 0, ['pdf', 'PDF (.pdf)']);
   dismissShare?.();
   const previous = document.activeElement;
   const bg = document.createElement('div'); bg.className = 'modal-bg sharedlg';
   bg.innerHTML = `<div class="modal wide" role="dialog" aria-modal="true" aria-label="Udostępnij plik"><h3>📤 Udostępnij plik</h3>
-    <label>Wyślij jako<select>${formats.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</select></label>
+    <label>Wyślij jako<select>${formats.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select></label>
     <div class="share-to">${native ? '<button type="button" class="btn primary" data-t="system">Wybierz aplikację (WhatsApp, Messenger, e-mail…)</button>'
       : TARGETS.map(([id, l]) => `<button type="button" class="btn" data-t="${id}">${l}</button>`).join('') + (d ? '<button type="button" class="btn" data-t="folder">📁 Pokaż plik w folderze</button>' : '')}</div>
     <p class="share-note">${native ? 'PDF: wybierz „Drukuj”, a w oknie systemowym „Zapisz jako PDF”.' : ''}</p>
@@ -61,7 +61,9 @@ function openShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport)
 
   const file = async (): Promise<{ name: string; blob: Blob }> => {
     const fmt = sel.value;
-    if (fmt === 'pdf') { const j = job(); return { name: /\.pdf$/i.test(j.name) ? j.name : `${j.name}.pdf`, blob: new Blob([(await pdfOf(j)) as BlobPart], { type: 'application/pdf' }) }; }
+    if (fmt === 'pdf' && d) { const j = job(); return { name: /\.pdf$/i.test(j.name) ? j.name : `${j.name}.pdf`, blob: new Blob([(await pdfOf(j)) as BlobPart], { type: 'application/pdf' }) }; }
+    const source=Array.from(root.querySelectorAll<HTMLButtonElement>('#savemenu button')).find(b=>b.dataset.fmt===fmt);
+    if(!fmt || !source || source.disabled)throw Error('Wybrany format nie jest obecnie dostępny.');
     return captureDownload(async deliver => { await prepare(fmt, deliver); });
   };
   let busy = false;

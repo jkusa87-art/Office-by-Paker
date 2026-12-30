@@ -198,8 +198,10 @@ export const allToolsItem = (root: HTMLElement): MenuItem => item('Wszystkie prz
 export function mountSaveMenu(trigger: HTMLElement, menu: HTMLElement) {
   const box = menu.parentElement!;
   const close = () => {
+    const restore=menu.classList.contains('open') && menu.contains(document.activeElement);
     menu.classList.remove('open');
     trigger.setAttribute('aria-expanded', 'false');
+    if(restore && trigger.isConnected)trigger.focus();
     document.removeEventListener('click', close);
     window.removeEventListener('resize', close);
   };
