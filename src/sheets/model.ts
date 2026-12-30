@@ -126,7 +126,13 @@ export function parseInput(text: string, prev?: Cell): Cell | undefined {
     // Scale before conversion when the unscaled percentage exceeds Number.MAX_VALUE.
     const normalized = pct[1].replace(',', '.');
     const v = Number(normalized + 'e' + (Number(pct[2] ?? 0) - 2));
-    return Number.isFinite(v) ? { v, s: { ...s, fmt: s?.fmt ?? '0%' } } : { v: text, s };
+    // A newly entered decimal percentage should show the precision the user
+    // typed. Explicit non-General number formats retain their own precision.
+    const exponent = Number(pct[2] ?? 0);
+    const decimals = Math.min(100, Math.max(0, (normalized.split('.')[1]?.length ?? 0) - exponent));
+    const inferred = '0' + (decimals > 0 ? '.' + '0'.repeat(decimals) : '') + '%';
+    const fmt = s?.fmt && !/^general$/i.test(s.fmt) ? s.fmt : inferred;
+    return Number.isFinite(v) ? { v, s: { ...s, fmt } } : { v: text, s };
   }
   if (/^(true|prawda)$/i.test(t)) return { v: true, s };
   if (/^(false|fałsz)$/i.test(t)) return { v: false, s };

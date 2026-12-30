@@ -27,8 +27,10 @@ const THEME = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><a:theme x
 /** Wykres PowerPointa (c:chart) -> dane wykresu prezentacji. */
 function parseChartXml(doc: Document): NonNullable<El['ch']> | null {
    const plot = doc.getElementsByTagNameNS(C, 'plotArea')[0]; if (!plot) return null;
-  let kind: Element | null = null;
-  for (const c of Array.from(plot.children)) if (/(bar|line|pie|doughnut|area|scatter)Chart$/.test(c.localName) && !/3D$/.test(c.localName)) { kind = c; break; }
+  const chartKinds=Array.from(plot.children).filter(c=>c.namespaceURI===C&&/Chart$/.test(c.localName));
+  const supported=chartKinds.filter(c=>/^(bar|line|pie|doughnut|area|scatter)Chart$/.test(c.localName));
+  if(chartKinds.length>1)throw new Error('Nieobsługiwany wykres kombinowany PPTX: nie można bezpiecznie zachować wszystkich serii.');
+  const kind=supported[0];
   if (!kind) return null;
   const nm = kind.localName.replace(/Chart$/, '');
   const type: NonNullable<El['ch']>['type'] = nm === 'bar' ? (Array.from(kind.children).find((e) => e.localName === 'barDir')?.getAttribute('val') === 'bar' ? 'bar' : 'column') : nm === 'doughnut' ? 'pie' : (nm as 'line' | 'pie' | 'area' | 'scatter');
@@ -50,7 +52,29 @@ function parseChartXml(doc: Document): NonNullable<El['ch']> | null {
   const sers = Array.from(kind.children).filter((e) => e.localName === 'ser');
   if (!sers.length) return null;
   if (sers.length > 256) throw new Error('Zbyt wiele serii wykresu PPTX.');
-  const cats = pts(first(sers[0], nm === 'scatter' ? 'xVal' : 'cat'));
+  const category = first(sers[0], nm === 'scatter' ? 'xVal' : 'cat');
+  const multi = category?.getElementsByTagNameNS(C,'multiLvlStrCache')[0];
+  let cats: string[];
+  if (multi) {
+    const levels = Array.from(multi.children).filter(el => el.namespaceURI === C && el.localName === 'lvl');
+    if (levels.length > 32) throw new Error('Zbyt wiele poziomów kategorii wykresu PPTX.');
+    const parsed:string[][] = [];
+    let max = 0;
+    for (const level of levels) {
+      const labels = pts(level);
+      max = Math.max(max, labels.length);
+      if (max * levels.length > 100000) throw new Error('Zbyt duży wykres w pliku PPTX.');
+      parsed.push(labels);
+    }
+    // The OOXML cache starts with the innermost category level. An outer
+    // label is often emitted only at the beginning of its category group.
+    const previous = parsed.map(()=>'');
+    cats = Array.from({length:max},(_,i) => parsed.map((labels,level) => {
+      const label = labels[i] || (level > 0 ? previous[level] : '');
+      previous[level] = label;
+      return label;
+    }).reverse().filter(Boolean).join(' / '));
+  } else cats = pts(category);
   let maxPoints = cats.length;
   const series = sers.map((sr, i) => {
     const name = first(sr, 'tx')?.getElementsByTagNameNS(C, 'v')[0]?.textContent ?? `Seria ${i + 1}`;
@@ -122,7 +146,11 @@ function parasXml(paras: Para[] | undefined, num: number): string {
       const rPr = `<a:rPr ${attrs}>${inner}</a:rPr>`;
       return r.t.split(NUM_FIELD).map(t => t.split(/\r\n?|\n/).map(line => line ? `<a:r>${rPr}<a:t>${esc(line)}</a:t></a:r>` : '').join(`<a:br>${rPr}</a:br>`)).join(`<a:fld id="${SLDNUM}" type="slidenum">${rPr}<a:t>${num}</a:t></a:fld>`);
     }).join('');
-    const end = `<a:endParaRPr lang="pl-PL"${p.runs[0]?.size ? ` sz="${Math.round(p.runs[0].size! * 100)}"` : ''} dirty="0"/>`;
+    const blank=p.runs.every(run=>!run.t);
+    const endRun=p.runs[0];
+    const endAttrs=`lang="pl-PL"${endRun?.size ? ` sz="${Math.round(endRun.size * 100)}"` : ''}${blank&&endRun?.b?' b="1"':''}${blank&&endRun?.i?' i="1"':''}${blank&&endRun?.u?' u="sng"':''} dirty="0"`;
+    const endInner=blank&&endRun?((endRun.color?fillXml(endRun.color):'')+(endRun.font?`<a:latin typeface="${esc(endRun.font)}"/>`:'')):'';
+    const end=endInner?`<a:endParaRPr ${endAttrs}>${endInner}</a:endParaRPr>`:`<a:endParaRPr ${endAttrs}/>`;
     return `<a:p>${ppr}${runs}${end}</a:p>`;
   }).join('');
 }
@@ -215,7 +243,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
         const fl = `${el.fh ? ' flipH="1"' : ''}${el.fv ? ' flipV="1"' : ''}`;
         const xf2 = `<a:xfrm${fl}><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></a:xfrm>`;
         shapes += `<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="${id}" name="${el.type === 'arrow' ? 'Strzałka' : 'Linia'} ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>` +
-          `<p:spPr>${xf2}<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="${emu(el.lineW ?? 3)}">${el.lineW === 0 ? '<a:noFill/>' : fillXml(el.line ?? '#333333')}${el.type === 'arrow' ? '<a:tailEnd type="triangle"/>' : ''}</a:ln></p:spPr></p:cxnSp>`;
+          `<p:spPr>${xf2}<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="${emu(el.lineW ?? 3)}">${el.lineW === 0 ? '<a:noFill/>' : fillXml(el.line ?? '#333333')}${el.type === 'arrow' && el.doubleArrow ? '<a:headEnd type="triangle"/>' : ''}${el.type === 'arrow' ? '<a:tailEnd type="triangle"/>' : ''}</a:ln></p:spPr></p:cxnSp>`;
         return;
       }
       const prst = el.type === 'triangle' ? 'triangle' : el.type === 'diamond' ? 'diamond' : el.type === 'rightArrow' ? 'rightArrow' : el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'roundRect' : 'rect';
@@ -235,7 +263,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
     const bg = bgXml(slide.bg);
     const trans = slide.transition ? `<p:transition spd="med">${slide.transition === 'fade' ? '<p:fade/>' : slide.transition === 'push' ? '<p:push dir="l"/>' : '<p:zoom dir="in"/>'}</p:transition>` : '';
     const timing = timingXml(slide.els);
-    zip.file(`ppt/slides/slide${si + 1}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ${NSD}${slide.hideMaster ? ' showMasterSp="0"' : ''}><p:cSld>${bg}${EMPTY_TREE}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>${trans}${timing}</p:sld>`);
+    zip.file(`ppt/slides/slide${si + 1}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ${NSD}${slide.hidden ? ' show="0"' : ''}${slide.hideMaster ? ' showMasterSp="0"' : ''}><p:cSld>${bg}${EMPTY_TREE}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>${trans}${timing}</p:sld>`);
     if (slide.notes?.trim()) {
       const nn = ++notesCount;
       rels.push(`<Relationship Id="rIdN1" Type="${R}/notesSlide" Target="../notesSlides/notesSlide${nn}.xml"/>`);
@@ -495,6 +523,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     };
 
     const slide: Slide = { els: [] };
+    if (/^(0|false)$/.test(slideRoot.getAttribute('show')??''))slide.hidden=true;
     const section = sectionOf.get(sid.getAttribute('id') ?? '');
     if (section) slide.section = section;
     if ([sdoc, layoutDoc].some((d) => /^(0|false)$/.test(d?.documentElement.getAttribute('showMasterSp') ?? ''))) slide.hideMaster = true;
@@ -569,9 +598,13 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     const firstMaster = !deckMasterPath && !!masterDoc;
     if (firstMaster) deckMasterPath = masterPath;
     const ownMaster = !!deckMasterPath && masterPath === deckMasterPath;
+    const differentMaster=!!deckMasterPath&&!!masterPath&&!!masterDoc&&!ownMaster;
     const masterBg = bgOf(masterDoc);
     slide.bg = bgOf(sdoc) ?? bgOf(layoutDoc) ?? (ownMaster ? undefined : masterBg);
-    if (white(slide.bg) && (!masterBg || white(masterBg))) slide.bg = undefined;
+    // The local model has one shared master. A different master's white
+    // background must stay explicit rather than inherit the first master's.
+    if(differentMaster)slide.bg??='#ffffff';
+    else if (white(slide.bg) && (!masterBg || white(masterBg))) slide.bg = undefined;
 
     /** Domyślne wyrównanie symbolu zastępczego: układ -> wzorzec (lstStyle) -> style tekstu wzorca. */
     const phAlgn = (type: string | null, idx: string | null, kind: 'title' | 'body' | 'other'): string | null => {
@@ -631,6 +664,10 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           else if (c.localName === 'r' || c.localName === 'fld') addRun(drawingKid(c, 'rPr'), drawingKid(c, 't')?.textContent ?? '');
           else if (c.localName === 'br') addRun(drawingKid(c, 'rPr'), '\n');
         }
+        // PowerPoint stores the insertion formatting of an empty paragraph
+        // in endParaRPr rather than in a text run.
+        const endProps=drawingKid(p,'endParaRPr');
+        if(!runs.length&&endProps&&(['sz','b','i','u'].some(k=>endProps.hasAttribute(k))||kid(endProps,'solidFill')||kid(endProps,'latin')))addRun(endProps,'');
         out.push({ runs, align: al === 'ctr' ? 'center' : al === 'r' ? 'right' : al === 'just' || al === 'justLow' || al === 'dist' ? 'justify' : undefined, bullet: bullet || undefined });
       }
       return out;
@@ -693,7 +730,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           };
           const reverse = marker('headEnd') && !marker('tailEnd');
           const arrow = reverse || marker('tailEnd');
-          els.push({ id: newId(), type: arrow ? 'arrow' : 'line', alt, x: tf.ox + xc.x * tf.sx, y: tf.oy + xc.y * tf.sy, w: xc.w * tf.sx, h: xc.h * tf.sy, line: colorOf(lnc) ?? '#333333', lineW: kid(lnc, 'noFill') ? 0 : lnc?.getAttribute('w') ? parseInt(lnc.getAttribute('w')!, 10) / EMU : 1, fh: (xc.fh !== reverse) || undefined, fv: (xc.fv !== reverse) || undefined });
+          els.push({ id: newId(), type: arrow ? 'arrow' : 'line', doubleArrow:marker('headEnd')&&marker('tailEnd')||undefined, alt, x: tf.ox + xc.x * tf.sx, y: tf.oy + xc.y * tf.sy, w: xc.w * tf.sx, h: xc.h * tf.sy, line: colorOf(lnc) ?? '#333333', lineW: kid(lnc, 'noFill') ? 0 : lnc?.getAttribute('w') ? parseInt(lnc.getAttribute('w')!, 10) / EMU : 1, fh: (xc.fh !== reverse) || undefined, fv: (xc.fv !== reverse) || undefined });
           continue;
         }
         if (name !== 'sp' && name !== 'pic' && name !== 'graphicFrame') continue;
@@ -838,12 +875,33 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       const pid = ctn.getAttribute('presetID');
       el.anim = pid === '1' ? 'appear' : pid === '22' ? 'wipe' : 'fade';
     }
+    // Layouts may themselves contain decorations (e.g. a logo). The
+    // slide editor has no editable layout layer; preserve those shapes as
+    // local content beneath regular slide objects, above master decorations.
+    if (layoutDoc && !/^(0|false)$/.test(sdoc.documentElement.getAttribute('showMasterSp') ?? '')) {
+      const layoutTree = layoutDoc.getElementsByTagNameNS(P,'spTree')[0];
+      if (layoutTree) {
+        const under:El[] = [];
+        await walk(layoutTree, {ox:0,oy:0,sx:1,sy:1}, under, lrels, true);
+        slide.els = [...under, ...slide.els];
+      }
+    }
     if (firstMaster) {
       const master: Slide = { els: [] };
       if (masterBg && !white(masterBg)) master.bg = masterBg;
       const mtree = masterDoc!.getElementsByTagNameNS(P, 'spTree')[0];
       if (mtree) await walk(mtree, { ox: 0, oy: 0, sx: 1, sy: 1 }, master.els, await relsOf(masterPath!), true);
       if (master.els.length || master.bg) deck.master = master;
+    } else if(differentMaster) {
+      // Preserve the decorations of other masters as editable slide objects
+      // beneath the local content; never show the first master's objects here.
+      if(!slide.hideMaster) {
+        const under:El[]=[];
+        const mtree=masterDoc!.getElementsByTagNameNS(P,'spTree')[0];
+        if(mtree)await walk(mtree,{ox:0,oy:0,sx:1,sy:1},under,await relsOf(masterPath!),true);
+        slide.els=[...under,...slide.els];
+      }
+      slide.hideMaster=true;
     }
     deck.slides.push(slide);
   }

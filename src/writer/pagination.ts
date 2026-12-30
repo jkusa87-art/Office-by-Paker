@@ -179,6 +179,9 @@ export function layoutColumns(doc: HTMLElement, style: HTMLStyleElement, height:
     for (const rect of child.getClientRects()) bottom = Math.max(bottom, (rect.bottom - origin.top) / zoom);
   }
   const pages = Math.max(Math.ceil((bottom - 0.5) / size), Math.round(previous / size) + 1);
+  // Same bound as the ordinary pagination path: keep the editable content
+  // and column layout intact if the browser reports pathological fragments.
+  if (!Number.isSafeInteger(pages) || pages < 1 || pages > 10001) return [];
   return Array.from({length: pages - 1}, (_,i) => size * (i+1));
 }
 

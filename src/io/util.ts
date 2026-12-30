@@ -189,7 +189,9 @@ export interface PMNode {
 /** Zamienia żywy spis treści na zwykłe akapity (formaty plików nie znają naszego węzła). */
 export function expandToc(json: PMNode): PMNode {
   const heads: { level: number; text: string }[] = [];
-  const text = (n: PMNode): string => (n.type === 'text' ? n.text ?? '' : n.type === 'hardBreak' ? ' ' : n.type === 'seqField' ? String(n.attrs?.n ?? 1) : n.type === 'xref' ? String(n.attrs?.text ?? '') : n.type === 'mergeField' ? `«${n.attrs?.name}»` : (n.content ?? []).map(text).join(''));
+  // Derived contents and figure indexes show the current text, not tracked
+  // deletions copied as ordinary unmarked text into a new static paragraph.
+  const text = (n: PMNode): string => n.marks?.some(m=>m.type==='deletion') ? '' : (n.type === 'text' ? n.text ?? '' : n.type === 'hardBreak' ? ' ' : n.type === 'seqField' ? String(n.attrs?.n ?? 1) : n.type === 'xref' ? String(n.attrs?.text ?? '') : n.type === 'mergeField' ? `«${n.attrs?.name}»` : (n.content ?? []).map(text).join(''));
   const walk = (n: PMNode) => { if (n.type === 'heading' && text(n).trim()) heads.push({ level: Number.isInteger(Number(n.attrs?.level)) ? Math.max(1, Math.min(6, Number(n.attrs?.level))) : 1, text: text(n).trim() }); (n.content ?? []).forEach(walk); };
   walk(json);
   const caps: string[] = [];
@@ -223,25 +225,50 @@ export function expandToc(json: PMNode): PMNode {
 export function tasksFromHtml(html: string): string {
   if (!/[☐☑]/.test(html) || typeof DOMParser === 'undefined') return html;
   const d = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
-  const isTask = (el: Element | null): el is HTMLElement => !!el && el.tagName === 'P' && /^[☐☑]\s/.test(el.textContent ?? '');
+  // A checkbox with no text is a valid task; DOCX/ODT conversion can
+  // collapse the trailing whitespace of a blank checkbox paragraph.
+  const marker = /^[☐☑](?:\s|$)/;
+  const isTask = (el: Element | null): el is HTMLElement => !!el && el.tagName === 'P' && marker.test(el.textContent ?? '');
+  const list = () => { const ul=d.createElement('ul'); ul.setAttribute('data-type','taskList'); return ul; };
+  const indent = (p:HTMLElement):number => {
+    const raw=p.getAttribute('data-il');
+    if(raw===null || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw.trim()))return 0;
+    const value=Number(raw);
+    return Number.isFinite(value)?value:0;
+  };
   for (const p of Array.from(d.body.querySelectorAll('p'))) {
     if (p.closest('li') || !isTask(p) || isTask(p.previousElementSibling)) continue;
-    const ul = d.createElement('ul'); ul.setAttribute('data-type', 'taskList');
+    const ul = list();
     p.before(ul);
+    const stack:HTMLUListElement[]=[ul];
+    // Our exporter encodes nested tasks as absolute 0.63 cm increments.
+    // Infer a hierarchy only for that sequence of indents after an
+    // unindented root; keep arbitrary foreign/imported indent attributes.
+    const recoverNesting = Math.abs(indent(p))<0.03;
     let cur: Element | null = p;
     while (isTask(cur)) {
       const next: Element | null = cur.nextElementSibling;
+      const raw=indent(cur), proposed=Math.round(raw/0.63);
+      const depth=recoverNesting && proposed>=0 && proposed<=stack.length &&
+        Math.abs(raw-proposed*0.63)<0.04 ? proposed : 0;
+      if(depth===stack.length) {
+        const parent=stack[depth-1].lastElementChild;
+        if(parent) { const nested=list(); parent.appendChild(nested); stack.push(nested); }
+      } else stack.length=depth+1;
+      // Remove only the transport indentation that is now represented by
+      // the nested list itself, avoiding an extra visual indent.
+      if(depth>0 && stack[depth])cur.removeAttribute('data-il');
       const li = d.createElement('li'); li.setAttribute('data-type', 'taskItem'); li.setAttribute('data-checked', String((cur.textContent ?? '').startsWith('☑')));
       // The marker and following space may be split across formatted runs.
-      let remaining = /^[☐☑]\s/.exec(cur.textContent ?? '')?.[0].length ?? 0;
-      const w = d.createTreeWalker(cur, NodeFilter.SHOW_TEXT);
+      let remaining = marker.exec(cur.textContent ?? '')?.[0].length ?? 0;
+      const walker = d.createTreeWalker(cur, NodeFilter.SHOW_TEXT);
       while (remaining > 0) {
-        const t = w.nextNode() as Text | null;
+        const t = walker.nextNode() as Text | null;
         if (!t) break;
         const consumed = Math.min(remaining,t.data.length);
         t.deleteData(0,consumed); remaining -= consumed;
       }
-      li.appendChild(cur); ul.appendChild(li); cur = next;
+      li.appendChild(cur); (stack[depth]??ul).appendChild(li); cur = next;
     }
   }
   return d.body.innerHTML;

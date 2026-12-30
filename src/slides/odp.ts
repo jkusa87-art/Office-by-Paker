@@ -114,7 +114,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         return `<draw:frame ${pos}><table:table table:name="Tabela${z}" table:use-first-row-styles="${!!el.hdr}">${colSt.map((c) => `<table:table-column table:style-name="${c}"/>`).join('')}${body}</table:table>${el.alt ? `<svg:desc>${esc(el.alt)}</svg:desc>` : ''}</draw:frame>`;
       }
       if (isLine(el.type)) {
-        const ls = reg(gStyles, 'gr', 'ln' + el.type + el.line + el.lineW, (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${el.lineW === 0 ? 'none' : 'solid'}" svg:stroke-color="${hexc(el.line ?? '#333333')}" svg:stroke-width="${cm(el.lineW ?? 3)}"${el.type === 'arrow' ? ' draw:marker-end="Arrow" draw:marker-end-width="0.35cm" draw:marker-end-center="false"' : ''}/></style:style>`);
+        const ls = reg(gStyles, 'gr', 'ln' + el.type + el.line + el.lineW + !!el.doubleArrow, (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${el.lineW === 0 ? 'none' : 'solid'}" svg:stroke-color="${hexc(el.line ?? '#333333')}" svg:stroke-width="${cm(el.lineW ?? 3)}"${el.type === 'arrow' ? ' draw:marker-end="Arrow" draw:marker-end-width="0.35cm" draw:marker-end-center="false"' : ''}${el.type==='arrow'&&el.doubleArrow?' draw:marker-start="Arrow" draw:marker-start-width="0.35cm" draw:marker-start-center="false"':''}/></style:style>`);
         const xa = el.fh ? el.x + el.w : el.x, xb = el.fh ? el.x : el.x + el.w, ya = el.fv ? el.y + el.h : el.y, yb = el.fv ? el.y : el.y + el.h;
         return `<draw:line draw:style-name="${ls}" svg:x1="${cm(xa)}" svg:y1="${cm(ya)}" svg:x2="${cm(xb)}" svg:y2="${cm(yb)}" draw:z-index="${z - 1}">${description}</draw:line>`;
       }
@@ -127,10 +127,10 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       return `<draw:custom-shape draw:style-name="${gs}" ${pos}>${body}<draw:enhanced-geometry draw:type="${geo}" svg:viewBox="0 0 21600 21600"/>${description}</draw:custom-shape>`;
     }
   };
-  const pageStyle = (bg?: string, transition?: Slide['transition'], hide?: boolean): string => {
-    const pk = (bg ?? '') + '|' + (transition ?? '') + (hide ? '|h' : '');
+  const pageStyle = (bg?: string, transition?: Slide['transition'], hide?: boolean, hidden?:boolean): string => {
+    const pk = (bg ?? '') + '|' + (transition ?? '') + (hide ? '|h' : '')+(hidden?'|hidden':'');
     const TR = { fade: 'smil:type="fade" smil:subtype="crossfade"', push: 'smil:type="pushWipe" smil:subtype="fromRight"', zoom: 'smil:type="irisWipe" smil:subtype="rectangle"' } as const;
-    return pk === '|' ? '' : ` draw:style-name="${reg(pageStyles, 'dp', pk, (n) => `<style:style style:name="${n}" style:family="drawing-page"><style:drawing-page-properties${bg ? ` draw:background-size="border" draw:fill="solid" draw:fill-color="${hexc(bg)}"` : ''}${transition ? ` presentation:transition-type="manual" presentation:transition-speed="medium" ${TR[transition]}` : ''}${hide ? ' presentation:background-objects-visible="false"' : ''}/></style:style>`)}"`;
+    return pk === '|' ? '' : ` draw:style-name="${reg(pageStyles, 'dp', pk, (n) => `<style:style style:name="${n}" style:family="drawing-page"><style:drawing-page-properties${bg ? ` draw:background-size="border" draw:fill="solid" draw:fill-color="${hexc(bg)}"` : ''}${transition ? ` presentation:transition-type="manual" presentation:transition-speed="medium" ${TR[transition]}` : ''}${hide ? ' presentation:background-objects-visible="false"' : ''}${hidden?' presentation:visibility="hidden"':''}/></style:style>`)}"`;
   };
   const bullets = Array.from({ length: 10 }, (_, i) => `<text:list-level-style-bullet text:level="${i + 1}" text:bullet-char="•" text:bullet-relative-size="100%"><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="${(0.9 * (i + 1)).toFixed(2)}cm" fo:text-indent="-0.6cm" fo:margin-left="${(0.9 * (i + 1)).toFixed(2)}cm"/></style:list-level-properties><style:text-properties fo:font-family="Arial"/></text:list-level-style-bullet>`).join('');
   return { elsXml, pageStyle, paragraphs, auto: () => `${auto.join('')}<text:list-style style:name="${prefix}L1">${bullets}</text:list-style>` };
@@ -141,7 +141,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
   const masterXml = mst.elsXml(deck.master?.els ?? []);
   const masterStyle = mst.pageStyle(deck.master?.bg);
   const pages = deck.slides.map((slide, si) => {
-    const ds = main.pageStyle(slide.bg, slide.transition, slide.hideMaster);
+    const ds = main.pageStyle(slide.bg, slide.transition, slide.hideMaster,slide.hidden);
     const sec = slide.section ? ` obp:section="${esc(slide.section.name)}" obp:section-id="${esc(slide.section.id)}"` : '';
     const els = main.elsXml(slide.els);
     const PRESET: Record<string, string> = {
@@ -200,7 +200,7 @@ const toPt = (v: string | null): number | null => {
   return Number.isFinite(points) ? points : null;
 };
 
-interface St { family: string; parent?: string; run: Partial<Run>; align?: string; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; arrow?: boolean; startArrow?: boolean; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; rowh?: string; colw?: string }
+interface St { family: string; parent?: string; run: Partial<Run>; align?: string; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; arrow?: boolean; startArrow?: boolean; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; hidden?:boolean; rowh?: string; colw?: string }
 
 export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
@@ -224,24 +224,33 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     if (name && family) fontNames.set(name, family);
   }
   const styles = new Map<string, St>();
-  for (const d of docs) for (const st of Array.from(d.getElementsByTagNameNS(NS.style, 'style'))) {
+  const defaults = new Map<string, St>();
+  for (const d of docs) for (const st of [...Array.from(d.getElementsByTagNameNS(NS.style, 'style')),
+    ...Array.from(d.getElementsByTagNameNS(NS.style,'default-style'))]) {
     const name = A(st, NS.style, 'name');
-    if (!name) continue;
+    const isDefault=st.localName==='default-style';
+    if (!name&&!isDefault) continue;
     const s: St = { family: A(st, NS.style, 'family') ?? '', parent: A(st, NS.style, 'parent-style-name') ?? undefined, run: {} };
     for (const p of kids(st)) {
       if (p.namespaceURI !== NS.style) continue;
       if (s.family === 'table-cell' && ['table-cell-properties','paragraph-properties'].includes(p.localName)) {
         const common = A(p,NS.fo,'border');
+        // Explicit side-specific declarations override the shorthand. Our
+        // uniform border model uses the first visible side when sides differ.
         const sides = ['left','top','right','bottom'].map(side => A(p,NS.fo,'border-' + side) ?? common);
-        if (sides.some(side => side === 'none' || side === 'hidden')) s.strokeW = 0;
-        for (const side of sides) {
-          const border = /^(\S+)\s+\S+\s+(#[0-9a-f]{6})$/i.exec(side?.trim() ?? '');
-          if (!border) continue;
-          const width = toPt(border[1]);
-          if (width == null || width < 0) continue;
-          s.stroke = border[2].toLowerCase();
-          s.strokeW = width;
-          if (width > 0) break;
+        const specified = sides.filter((side): side is string => side !== null);
+        const visible = specified.map(side => {
+          const parts = side.trim().split(/\s+/);
+          if (parts.some(part => part === 'none' || part === 'hidden')) return null;
+          const width = parts.map(toPt).find(n => n !== null && n > 0);
+          const color = parts.find(part => /^#[0-9a-f]{6}$/i.test(part));
+          return width != null ? {width, color} : null;
+        }).find(edge => edge !== null);
+        if (visible) {
+          s.strokeOn = true; s.strokeW = visible.width;
+          if (visible.color) s.stroke = visible.color.toLowerCase();
+        } else if (specified.length && specified.every(side => /^(?:none|hidden)$/.test(side.trim()) || side.split(/\s+/).some(part => toPt(part) === 0))) {
+          s.strokeOn = false; s.strokeW = 0;
         }
       }
       if (p.localName === 'text-properties') {
@@ -267,21 +276,6 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const an = A(p, NS.draw, 'textarea-vertical-align'); if (an) s.anchor = an;
       } else if (p.localName === 'table-cell-properties') {
         const bgc = A(p, NS.fo, 'background-color'); if (bgc && /^#[0-9a-f]{6}$/i.test(bgc)) { s.fill = bgc.toLowerCase(); s.fillOn = true; }
-        // Table borders are stored as FO properties, not graphic strokes.
-        // Preserve the model's uniform border style, including an explicit none.
-        const border = A(p, NS.fo, 'border');
-        if (border !== null) {
-          const value = border.trim();
-          if (value === 'none' || value === 'hidden') {
-            s.strokeOn = false; s.strokeW = 0;
-          } else {
-            const parts = value.split(/\s+/);
-            const width = parts.map(toPt).find(n => n !== null && n >= 0);
-            const color = parts.find(part => /^#[0-9a-f]{6}$/i.test(part));
-            if (width !== undefined && width !== null) { s.strokeW = width; s.strokeOn = width > 0; }
-            if (color) s.stroke = color.toLowerCase();
-          }
-        }
       } else if (p.localName === 'table-row-properties') {
         s.rowh = A(p, NS.style, 'row-height') ?? A(p, NS.style, 'min-row-height') ?? undefined;
       } else if (p.localName === 'table-column-properties') {
@@ -289,6 +283,8 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       } else if (p.localName === 'drawing-page-properties') {
         const visible = A(p, NS.presentation, 'background-objects-visible');
         if (visible) s.hide = visible === 'false' || visible === '0';
+        const visibility=A(p,NS.presentation,'visibility');
+        if(visibility==='hidden'||visibility==='visible')s.hidden=visibility==='hidden';
         const f = A(p, NS.draw, 'fill'); const fc = A(p, NS.draw, 'fill-color');
         if (f === 'solid' && fc && /^#[0-9a-f]{6}$/i.test(fc)) s.bg = fc.toLowerCase();
         const sm = p.getAttributeNS('urn:oasis:names:tc:opendocument:xmlns:smil-compatible:1.0', 'type') ?? '', ts = A(p, NS.presentation, 'transition-style') ?? '';
@@ -298,8 +294,12 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       }
     }
     // style z content.xml nadpisują te ze styles.xml o tej samej nazwie tylko, gdy brak
-    const key = s.family + ':' + name;
-    if (!styles.has(key) || d === content) styles.set(key, s);
+    if (isDefault) {
+      if (s.family && (!defaults.has(s.family)||d===content)) defaults.set(s.family,s);
+    } else {
+      const key = s.family + ':' + name;
+      if (!styles.has(key) || d === content) styles.set(key, s);
+    }
   }
   const chain = (name: string | null, family: string): St[] => {
     const out: St[] = [], seen = new Set<string>();
@@ -314,7 +314,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   };
   const merged = (name: string | null, family: string): St => {
     const r: St = { family: '', run: {} };
-    for (const s of chain(name, family)) { Object.assign(r.run, s.run); for (const k of ['align', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'arrow', 'startArrow', 'anchor', 'bg', 'trans', 'hide', 'rowh', 'colw'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
+    for (const s of chain(name, family)) { Object.assign(r.run, s.run); for (const k of ['align', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'arrow', 'startArrow', 'anchor', 'bg', 'trans', 'hide', 'hidden', 'rowh', 'colw'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
     return r;
   };
 
@@ -384,8 +384,15 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       const sn = A(p, NS.text, 'style-name');
       const ms = merged(sn, 'paragraph');
       const runs: Run[] = [];
-      flatText(p, { ...base, ...ms.run }, runs);
-      const al = ms.align;
+      const defaultParagraph=defaults.get('paragraph');
+      const effective={...defaultParagraph?.run,...base,...ms.run};
+      flatText(p, effective, runs);
+      if(!runs.length){
+        const span=Array.from(p.getElementsByTagNameNS(NS.text,'span'))[0];
+        const inherited=span?merged(A(span,NS.text,'style-name'),'text').run:{};
+        if(Object.keys(effective).length||Object.keys(inherited).length)runs.push({...effective,...inherited,t:''});
+      }
+      const al = ms.align ?? defaultParagraph?.align;
       out.push({ runs, align: al === 'center' ? 'center' : al === 'end' || al === 'right' ? 'right' : al === 'justify' ? 'justify' : undefined, bullet: bullet || undefined });
     };
     const walk = (el: Element, bullet: boolean) => {
@@ -447,9 +454,11 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         if (x1 === null || y1 === null || x2 === null || y2 === null) return;
         if (![dx+Math.min(x1,x2),dy+Math.min(y1,y2),Math.abs(x2-x1),Math.abs(y2-y1)].every(Number.isFinite))
           throw new Error('Niepoprawna geometria linii ODP.');
-        const lst = merged(A(node, NS.draw, 'style-name'), 'graphic');
+        const named = merged(A(node, NS.draw, 'style-name'), 'graphic');
+        const def = defaults.get('graphic');
+        const lst = { ...def, ...named, run: named.run };
         const reverse = !!lst.startArrow && !lst.arrow;
-        els.push({ id: newId(), type: lst.arrow || reverse ? 'arrow' : 'line', alt: description, x: dx + Math.min(x1, x2), y: dy + Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), line: lst.stroke ?? '#333333', lineW: lst.strokeOn === false ? 0 : lst.strokeW ?? 1, fh: (x2 < x1) !== reverse || undefined, fv: (y2 < y1) !== reverse || undefined });
+        els.push({ id: newId(), type: lst.arrow || reverse ? 'arrow' : 'line', doubleArrow:!!lst.arrow&&!!lst.startArrow||undefined, alt: description, x: dx + Math.min(x1, x2), y: dy + Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), line: lst.stroke ?? '#333333', lineW: lst.strokeOn === false ? 0 : lst.strokeW ?? 1, fh: (x2 < x1) !== reverse || undefined, fv: (y2 < y1) !== reverse || undefined });
         return;
       }
       if (!['frame', 'custom-shape', 'rect', 'ellipse', 'circle'].includes(ln)) return;
@@ -476,7 +485,8 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       if(w<0||h<0)throw new Error('Niepoprawne wymiary obiektu ODP.');
       const pst = merged(A(node, NS.presentation, 'style-name'), 'presentation');
       const graphic = merged(A(node, NS.draw, 'style-name'), 'graphic');
-      const gst = { ...pst, ...graphic, run: { ...pst.run, ...graphic.run } };
+      const def = defaults.get('graphic');
+       const gst = { ...def, ...pst, ...graphic, run: { ...pst.run, ...graphic.run } };
       const base: Partial<Run> = gst.run;
       const anchor = (gst.anchor ?? pst.anchor) as El['anchor'] | undefined;
       const pos = { x: dx + (x ?? 0) - (reversed ? w : 0), y: dy + (y ?? 0) - (reversed ? h : 0), w, h };
@@ -486,8 +496,12 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const tbl = kids(node).find((c) => c.namespaceURI === NS.table && c.localName === 'table');
         // Impress embeds a fallback picture alongside its editable table.
         const hasTable = tbl && tbl.getElementsByTagNameNS(NS.table,'table-row').length > 0;
+        // A frame may contain alternative renderings; retain editable text
+        // instead of an image preview when the text box has real content.
+        const textParas = tb ? parasOf(tb, base, A(node, NS.presentation, 'class') === 'outline') : undefined;
+        const hasText = textParas?.some(p => p.runs.some(run => run.t.trim()));
         let emptyEmbeddedImage=false;
-        for (const img of hasTable ? [] : images) {
+        for (const img of hasTable || hasText ? [] : images) {
           const href = A(img, NS.xlink, 'href');
           const id = href && !href.startsWith('http') ? await addMedia(href) : null;
           if (!id) {
@@ -512,7 +526,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         if(emptyEmbeddedImage&&!tb&&!tbl)throw new Error('Uszkodzony obraz ODP: pusty plik osadzony.');
         if(images.length&&!tb&&!tbl)throw new Error('Nie można odczytać obrazu ODP: brak obsługiwanego osadzonego pliku.');
         if (tb) {
-          const paras = parasOf(tb, base, A(node, NS.presentation, 'class') === 'outline');
+          const paras = textParas!;
           if (!A(node, NS.presentation, 'class') || description || paras.some((p) => p.runs.some((r) => r.t.trim())) || gst.fillOn || gst.strokeOn) {
             els.push({ id: newId(), type: 'text', ...pos, paras, alt: description, fill: gst.fillOn ? gst.fill : undefined, line: gst.strokeOn ? gst.stroke ?? '#000000' : undefined, lineW: gst.strokeW, anchor: anchor ?? (A(node, NS.presentation, 'class') === 'title' ? 'middle' : 'top') });
           }
@@ -540,7 +554,13 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           const rowsT = expand(owned('table-row'), 'rows', 4096);
           if (!rowsT.length) throw new Error('Uszkodzona tabela ODP: brak wierszy.');
           const maxColumns = Math.min(4096, Math.floor(1000000 / Math.max(1, rowsT.length)));
-          const cells: string[][] = rowsT.map((row) => expand(kids(row).filter(c => c.namespaceURI === NS.table && (c.localName === 'table-cell' || c.localName === 'covered-table-cell')), 'columns', maxColumns).map((cell) => cell.localName === 'covered-table-cell' ? '' : parasOf(cell, base, false).map((p) => p.runs.map((r) => r.t).join('')).join('\n')));
+          const cells: string[][] = rowsT.map((row) => expand(kids(row).filter(c => c.namespaceURI === NS.table && (c.localName === 'table-cell' || c.localName === 'covered-table-cell')), 'columns', maxColumns).map((cell) => {
+            if(cell.localName==='covered-table-cell')return '';
+            const paragraphs=parasOf(cell,base,false);
+            if(paragraphs.length)return paragraphs.map(p=>p.runs.map(r=>r.t).join('')).join('\n');
+            const type=A(cell,NS.office,'value-type'),value=type==='string'?'string-value':type==='date'?'date-value':type==='time'?'time-value':type==='boolean'?'boolean-value':['float','currency','percentage'].includes(type??'')?'value':null;
+            return value?A(cell,NS.office,value)??'':'';
+          }));
           const columns = expand(owned('table-column'), 'columns', maxColumns);
           const nc = Math.max(columns.length, ...cells.map((r) => r.length));
           if (!nc) throw new Error('Uszkodzona tabela ODP: brak kolumn.');
@@ -594,13 +614,24 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     const slide: Slide = { els: [] };
     const ps = merged(A(page, NS.draw, 'style-name'), 'drawing-page');
     if (ps.hide) slide.hideMaster = true;
+    if(ps.hidden)slide.hidden=true;
     const secName = page.getAttributeNS(NS_OBP, 'section');
     if (secName !== null && page.hasAttributeNS(NS_OBP, 'section')) {
       const key = page.getAttributeNS(NS_OBP, 'section-id') || secName;
       if (!sections.has(key)) sections.set(key, { id: newId(), name: secName });
       slide.section = sections.get(key);
     }
-    if (ps.bg && (!/^#f{6}$/i.test(ps.bg) || deck.master?.bg)) slide.bg = ps.bg;
+    const pageMasterName = A(page, NS.draw, 'master-page-name');
+     const pageMaster = masters.find(m => A(m, NS.style, 'name') === pageMasterName) ?? mp;
+     const otherMaster = !!pageMaster && pageMaster !== mp;
+     if (pageMaster && otherMaster) {
+       const ms = merged(A(pageMaster, NS.draw, 'style-name'), 'drawing-page');
+       slide.bg = ps.bg ?? ms.bg ?? '#ffffff';
+       if (!slide.hideMaster) {
+         for (const c of kids(pageMaster)) if (!c.getAttributeNS(NS.presentation, 'class')) await handle(c, slide.els);
+       }
+       slide.hideMaster = true;
+     } else if (ps.bg && (!/^#f{6}$/i.test(ps.bg) || deck.master?.bg)) slide.bg = ps.bg;
     if ((ps as any).trans) slide.transition = (ps as any).trans;
     const nt = kids(page).find((k) => k.namespaceURI === NS.presentation && k.localName === 'notes');
     if (nt) {

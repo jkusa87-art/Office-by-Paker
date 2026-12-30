@@ -5,6 +5,7 @@ import { Fragment, Slice, type Node as PMNode, type MarkType } from '@tiptap/pm/
 import { NodeSelection } from '@tiptap/pm/state';
 import { CellSelection, TableMap, isInTable, selectedRect } from '@tiptap/pm/tables';
 import { dropPoint } from '@tiptap/pm/transform';
+import { isHistoryTransaction } from '@tiptap/pm/history';
 import type { EditorView } from '@tiptap/pm/view';
 
 const attrs = () => ({ id: { default: '' }, author: { default: '' }, date: { default: '' } });
@@ -42,7 +43,7 @@ function deleteTracked(tr: Transaction, from: number, to: number, st: TrackStora
   const { insertion, deletion } = tr.doc.type.schema.marks;
   const segs: { from: number; to: number; ins: boolean; del: boolean }[] = [];
   tr.doc.nodesBetween(from, to, (n, pos) => {
-    if (!n.isInline || n.type.name === 'hardBreak') return true;
+    if (!n.isInline) return true;
     const a = Math.max(from, pos), b = Math.min(to, pos + n.nodeSize);
     if (b > a) segs.push({ from: a, to: b, ins: n.marks.some((m) => m.type === insertion), del: n.marks.some((m) => m.type === deletion) });
     return false;
@@ -80,6 +81,7 @@ function freshFragment(f: Fragment): Fragment {
 
 /** Dla wstawek spoza schowka tekstowego (np. obraz): zachowuje zaznaczony tekst jako usunięty. */
 export function keepSelectionAsDeleted(editor: Editor) {
+  if (editor.isDestroyed || !editor.isEditable) return;
   const st = (editor.storage as unknown as { trackChanges: TrackStorage }).trackChanges;
   if (!st.enabled) return;
   const tr = editor.state.tr; retireSelection(tr, st);
@@ -156,7 +158,10 @@ function pasteCells(view: EditorView, rows: PMNode[][], st: TrackStorage): boole
   const group = stamp();
   for (const t of targets.sort((a, b) => b.pos - a.pos)) {
     retireCell(tr, t.pos, st, group);
-    if (t.content.textBetween(0, t.content.size) || t.content.firstChild?.content.size) appendToCell(tr, t.pos, t.content);
+    // The first paragraph can be empty even when later paragraphs contain
+    // an image or another non-text inline atom. Only skip a truly empty cell.
+    if (t.content.size && !(t.content.childCount===1 && t.content.firstChild?.isTextblock && !t.content.firstChild.content.size))
+      appendToCell(tr, t.pos, t.content);
   }
   view.dispatch(tr.scrollIntoView().setMeta('paste', true));
   return true;
@@ -199,7 +204,7 @@ export const TrackChanges = Extension.create<object, TrackStorage>({
         if (!st.enabled) return null;
         const ranges: [number, number][] = [];
         for (const tr of trs) {
-          if (!tr.docChanged || tr.getMeta(SKIP)) continue;
+          if (!tr.docChanged || tr.getMeta(SKIP) || isHistoryTransaction(tr)) continue;
           tr.steps.forEach((step, i) => {
             const slice = (step as any).slice; if (!slice || !slice.size) return;
             tr.mapping.maps[i].forEach((_a: number, _b: number, ns: number, ne: number) => {
@@ -261,10 +266,14 @@ export const TrackChanges = Extension.create<object, TrackStorage>({
           cut(view, ev) {
             const e = ev as ClipboardEvent; const sel = view.state.selection;
             if (!st.enabled || sel.empty || !(isTextRange(sel) || sel instanceof CellSelection) || !e.clipboardData) return false;
-            const { dom, text } = view.serializeForClipboard(sel.content());
-            e.clipboardData.clearData();
-            e.clipboardData.setData('text/html', dom.innerHTML); e.clipboardData.setData('text/plain', text);
+            // If clipboard publication fails, suppress the browser's native
+            // cut as well. Never retire or delete the original selection.
             e.preventDefault();
+            try {
+              const { dom, text } = view.serializeForClipboard(sel.content());
+              e.clipboardData.clearData();
+              e.clipboardData.setData('text/html', dom.innerHTML); e.clipboardData.setData('text/plain', text);
+            } catch { return true; }
             const tr = view.state.tr;
             if (sel instanceof CellSelection) retireCells(tr, st);
             else { deleteTracked(tr, sel.from, sel.to, st); tr.setSelection(TextSelection.near(tr.doc.resolve(tr.mapping.map(sel.from, -1)))); }
@@ -314,7 +323,7 @@ export function listChanges(doc: PMNode): Change[] {
       const kind = m.type.name === 'insertion' ? 'ins' : m.type.name === 'deletion' ? 'del' : null; if (!kind) continue;
       const k = kind + m.attrs.id;
       const c = out.get(k) ?? out.set(k, { id: m.attrs.id, kind, author: m.attrs.author, date: m.attrs.date, text: '', ranges: [] }).get(k)!;
-      c.text += n.isText ? n.text : n.type.name === 'image' ? '[obraz]' : n.type.name === 'footnote' ? '[przypis]' : n.textContent || n.type.spec.leafText?.(n) || ''; c.ranges.push([pos, pos + n.nodeSize]);
+      c.text += n.isText ? n.text : n.type.name === 'hardBreak' ? '\n' : n.type.name === 'image' ? '[obraz]' : n.type.name === 'footnote' ? '[przypis]' : n.textContent || n.type.spec.leafText?.(n) || ''; c.ranges.push([pos, pos + n.nodeSize]);
     }
     return false;
   });

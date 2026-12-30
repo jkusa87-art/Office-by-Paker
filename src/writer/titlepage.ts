@@ -13,7 +13,10 @@ type J = Record<string, unknown>;
 const p = (text: string, attrs: J = {}): J => ({ type: 'paragraph', attrs, ...(text ? { content: [{ type: 'text', text }] } : {}) });
 
 export function titleBlocks(id: string, d: TitleData): J[] {
-  if (![d.title,d.subtitle,d.author,d.org,d.date].some(value => value.trim())) return [];
+  // Whitespace-only fields are omitted like empty fields; otherwise they
+  // create a blank block with a large title-page spacing.
+  d = { title:d.title.trim(), subtitle:d.subtitle.trim(), author:d.author.trim(), org:d.org.trim(), date:d.date.trim() };
+  if (![d.title,d.subtitle,d.author,d.org,d.date].some(Boolean)) return [];
   const align = id === 'left' ? 'left' : 'center';
   const a = (extra: J = {}) => ({ textAlign: align, ...extra });
   const out: J[] = [];

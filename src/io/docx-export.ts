@@ -144,7 +144,7 @@ function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | InternalHyper
     if (cid !== cur) { closeCm(); if (cid !== null) { out.push(new CommentRangeStart(cid)); cur = cid; } }
     for (const name of BM.start.get(n) ?? []) out.push(holder({ kind: 'bmStart', name }));
     // zmiany śledzone na obrazach, polach i przypisach (tekst ma własne przebiegi w:ins/w:del)
-    const atomChg = n.type !== 'text' && n.type !== 'hardBreak' ? n.marks?.find((m) => m.type === 'deletion') ?? n.marks?.find((m) => m.type === 'insertion') : undefined;
+    const atomChg = n.type !== 'text' ? n.marks?.find((m) => m.type === 'deletion') ?? n.marks?.find((m) => m.type === 'insertion') : undefined;
     const chgTag = atomChg?.type === 'deletion' ? 'del' : 'ins';
     if (atomChg) out.push(holder({ kind: 'chgStart', tag: chgTag, id: ++CHG_N, author: String(atomChg.attrs?.author || 'Autor'), date: String(atomChg.attrs?.date || new Date().toISOString()) }));
     if (n.type === 'seqField') {

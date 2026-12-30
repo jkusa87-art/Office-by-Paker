@@ -11,7 +11,7 @@ export function validRangeName(name:string):boolean {
 /** Match a reference exactly, including doubled apostrophes in quoted sheet names.
  * Use the same address limits as the formula parser, and require a real sheet. */
 export function validNamedRange(ref:string, wb:Workbook):boolean {
-  if (!/^(?:(?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(ref)) return false;
+  if (!/^(?:(?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?$/u.test(ref)) return false;
   try {
     const node=parseFormula(ref);
     return (node.t==='ref'||node.t==='range') &&

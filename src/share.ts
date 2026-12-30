@@ -11,6 +11,7 @@ const TARGETS: [string, string, string][] = [
 ];
 
 type ShareExport = (format: string, deliver: typeof download) => Promise<unknown>;
+let dismissShare: (() => void) | undefined;
 
 export function mountShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport) {
   const save = root.querySelector('#save'); if (!save) return;
@@ -25,9 +26,10 @@ function openShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport)
   const formats = Array.from(root.querySelectorAll<HTMLButtonElement>('#savemenu button'))
     .filter((x) => !/^(print|pdf)$/.test(x.dataset.fmt ?? '')).map((x) => [x.dataset.fmt!, x.textContent!]);
   if (d) formats.splice(1, 0, ['pdf', 'PDF (.pdf)']);
-  document.querySelector('.sharedlg')?.remove();
+  dismissShare?.();
+  const previous = document.activeElement;
   const bg = document.createElement('div'); bg.className = 'modal-bg sharedlg';
-  bg.innerHTML = `<div class="modal wide"><h3>📤 Udostępnij plik</h3>
+  bg.innerHTML = `<div class="modal wide" role="dialog" aria-modal="true" aria-label="Udostępnij plik"><h3>📤 Udostępnij plik</h3>
     <label>Wyślij jako<select>${formats.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</select></label>
     <div class="share-to">${native ? '<button type="button" class="btn primary" data-t="system">Wybierz aplikację (WhatsApp, Messenger, e-mail…)</button>'
       : TARGETS.map(([id, l]) => `<button type="button" class="btn" data-t="${id}">${l}</button>`).join('') + (d ? '<button type="button" class="btn" data-t="folder">📁 Pokaż plik w folderze</button>' : '')}</div>
@@ -35,8 +37,27 @@ function openShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport)
     <div class="row"><button type="button" class="btn" data-t="close">Zamknij</button></div></div>`;
   document.body.appendChild(bg);
   const sel = bg.querySelector('select')!, note = bg.querySelector<HTMLElement>('.share-note')!;
-  const close = () => { bg.remove(); window.removeEventListener('paker:leave', close); };
-  window.addEventListener('paker:leave', close);
+  const close = (restore = true) => {
+    if (dismissShare !== close) return;
+    dismissShare = undefined;
+    bg.remove();
+    window.removeEventListener('paker:leave', leave);
+    if (restore && previous instanceof HTMLElement && previous.isConnected) previous.focus({preventScroll:true});
+  };
+  const leave = () => close(false);
+  dismissShare = close;
+  window.addEventListener('paker:leave', leave);
+  bg.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+    else if (e.key === 'Tab') {
+      const controls = Array.from(bg.querySelectorAll<HTMLElement>('button:not(:disabled), select:not(:disabled)'));
+      if (!controls.length) return;
+      const i = controls.indexOf(document.activeElement as HTMLElement);
+      e.preventDefault(); e.stopPropagation();
+      controls[(i < 0 ? (e.shiftKey ? controls.length - 1 : 0) : (i + (e.shiftKey ? -1 : 1) + controls.length) % controls.length)].focus();
+    }
+  });
+  sel.focus();
 
   const file = async (): Promise<{ name: string; blob: Blob }> => {
     const fmt = sel.value;

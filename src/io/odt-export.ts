@@ -150,12 +150,16 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
   let cur: string | null = null;
   let curIns: string | null = null;
   const chgDate = (m: PMMark) => esc(String(m.attrs?.date || new Date().toISOString()).replace(/Z$/, '').replace(/\.\d+$/, ''));
-  const region = (m: PMMark, kind: 'insertion' | 'deletion', delText = '') => {
+  const region = (m: PMMark, kind: 'insertion' | 'deletion', deletedBody = '') => {
     const key = `${kind}:${String(m.attrs?.id || '')}`;
-    let id = ctx.chgIds.get(key);
+    // A deletion marker represents the body of this particular removed
+    // span. Reusing an earlier region with the same revision id would
+    // silently substitute the earlier text for this one on reopening.
+    let id = kind === 'insertion' ? ctx.chgIds.get(key) : undefined;
     if (!id) {
-      id = `ct${++ctx.chgN}`; ctx.chgIds.set(key, id);
-      ctx.regions.push(`<text:changed-region text:id="${id}"><text:${kind}><office:change-info><dc:creator>${esc(String(m.attrs?.author || 'Autor'))}</dc:creator><dc:date>${chgDate(m)}</dc:date></office:change-info>${kind === 'deletion' ? `<text:p text:style-name="Standard">${spaces(delText)}</text:p>` : ''}</text:${kind}></text:changed-region>`);
+      id = `ct${++ctx.chgN}`;
+      if (kind === 'insertion') ctx.chgIds.set(key, id);
+      ctx.regions.push(`<text:changed-region text:id="${id}"><text:${kind}><office:change-info><dc:creator>${esc(String(m.attrs?.author || 'Autor'))}</dc:creator><dc:date>${chgDate(m)}</dc:date></office:change-info>${kind === 'deletion' ? `<text:p text:style-name="Standard">${deletedBody}</text:p>` : ''}</text:${kind}></text:changed-region>`);
     }
     return id;
   };
@@ -172,15 +176,23 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
         cur = cid;
       }
     }
-    const delM = n.type === 'text' ? n.marks?.find((m) => m.type === 'deletion') : undefined;
+    const delM = n.type === 'text' || n.type === 'hardBreak' ? n.marks?.find((m) => m.type === 'deletion') : undefined;
     if (delM) {
       closeIns();
-      let txt = ''; const did = String(delM.attrs?.id || '');
-      while (i < list.length && list[i].type === 'text' && list[i].marks?.some((m) => m.type === 'deletion' && String(m.attrs?.id || '') === did)) { txt += list[i].text ?? ''; i++; }
-      out += `<text:change text:change-id="${region(delM, 'deletion', txt)}"/>`;
+      let body = ''; const did = String(delM.attrs?.id || ''), first=i;
+      const same = (node:PMNode|undefined) => !!node && (node.type==='text' || node.type==='hardBreak') && node.marks?.some(m=>m.type==='deletion' && String(m.attrs?.id || '')===did);
+      while (i < list.length && same(list[i])) {
+        const deleted=list[i];
+        const {style,link}=ctx.textStyle(deleted.marks??[]);
+        let seg=deleted.type==='hardBreak'?'<text:line-break/>':spaces(deleted.text??'',i===first,!same(list[i+1]));
+        if(style)seg=`<text:span text:style-name="${style}">${seg}</text:span>`;
+        if(link)seg=`<text:a xlink:type="simple" xlink:href="${esc(link)}">${seg}</text:a>`;
+        body+=seg; i++;
+      }
+      out += `<text:change text:change-id="${region(delM, 'deletion', body)}"/>`;
       continue;
     }
-    const insM = n.type === 'text' ? n.marks?.find((m) => m.type === 'insertion') : undefined;
+    const insM = n.type === 'text' || n.type === 'hardBreak' ? n.marks?.find((m) => m.type === 'insertion') : undefined;
     const iid = insM ? region(insM, 'insertion') : null;
     if (iid !== curIns) { closeIns(); if (iid) { out += `<text:change-start text:change-id="${iid}"/>`; curIns = iid; } }
     for (const name of ctx.bm.start.get(n) ?? []) out += `<text:bookmark-start text:name="${esc(name)}"/>`;

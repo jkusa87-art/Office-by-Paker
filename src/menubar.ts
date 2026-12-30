@@ -60,7 +60,10 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
     pop.addEventListener('click', (e) => {
       e.stopPropagation();
       const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button'); if (!b || b.disabled) return;
-      const it = items[Number(b.dataset.i)]!; close(); if (it !== '-') it.run();
+      const it = items[Number(b.dataset.i)]!;
+      const restore = pop?.contains(document.activeElement);
+      close(); if (restore) btn.focus();
+      if (it !== '-') it.run();
     });
     document.body.appendChild(pop);
     const r = btn.getBoundingClientRect();
@@ -122,11 +125,14 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
     document.addEventListener('mousedown', away, true);
   };
   q.addEventListener('mousedown', (e) => { e.stopPropagation(); if (document.activeElement !== q) focusBack = document.activeElement; });
-  q.addEventListener('input', showHits);
+  q.addEventListener('input', e=>{if(!(e as InputEvent).isComposing)showHits();});
+  q.addEventListener('compositionend',showHits);
   q.addEventListener('keydown', (e) => {
+    if(e.isComposing || e.keyCode===229){e.stopPropagation();return;}
     const n = hits.length;
     if (e.key === 'Enter') { e.preventDefault(); runHit(hi); }
     else if (e.key === 'Escape') { q.value = ''; closeSearch(); (focusBack as HTMLElement | null)?.focus?.(); }
+    else if (e.key === 'Tab') { closeSearch(); }
     else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && n) {
       e.preventDefault(); hi = (hi + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
       pop?.querySelectorAll('[data-k]').forEach((b, k) => b.classList.toggle('hl', k === hi));
@@ -135,7 +141,7 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
   });
   const slash = (e: KeyboardEvent) => {
     if (!bar.isConnected) { document.removeEventListener('keydown', slash); return; }
-    if (e.altKey && !e.ctrlKey && (e.key === '/' || e.code === 'Slash')) { e.preventDefault(); focusBack = document.activeElement; q.focus(); q.select(); }
+    if (!e.isComposing && e.keyCode!==229 && e.altKey && !e.ctrlKey && (e.key === '/' || e.code === 'Slash')) { e.preventDefault(); focusBack = document.activeElement; q.focus(); q.select(); }
   };
   document.addEventListener('keydown', slash);
   window.addEventListener('paker:leave', () => {

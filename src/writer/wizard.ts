@@ -57,6 +57,8 @@ const f = (s: string) => `[wpisz: ${s}]`;
 const lines = (t: string) => t.split('\n').map((x) => x.trim()).filter(Boolean);
 
 export function openWizard(root: HTMLElement, editor: Editor) {
+  if (editor.isDestroyed) return;
+  const source = editor.state.doc;
   const bg = document.createElement('div'); bg.className = 'modal-bg';
   bg.innerHTML = `<form class="modal wide wiz"><h3>📝 Kreator dokumentu <span class="wiz-step"></span></h3>
     <div class="wiz-voice"><button type="button" class="btn" data-x="voice" title="Kreator zada pytania na głos, a Ty odpowiadasz do mikrofonu">🎙 Kreator głosowy</button><span class="wiz-vstat"></span></div>
@@ -142,6 +144,9 @@ export function openWizard(root: HTMLElement, editor: Editor) {
   let dictateRemaining = false;
   function insert(html: string) {
     if (!bg.isConnected || editor.isDestroyed) return;
+    if (!editor.state.doc.eq(source)) {
+      toast(root, 'Dokument się zmienił. Otwórz ponownie kreator, aby wstawić dokument.'); return;
+    }
     const hits = appendTemplate(editor, html);
     if (!hits) { toast(root, 'Nie udało się wstawić dokumentu.'); return; }
     close();

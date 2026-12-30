@@ -1,0 +1,23 @@
+import {it,expect} from 'vitest';
+import JSZip from 'jszip';
+import {newWorkbook} from '../src/sheets/model';
+import {exportXlsx,importXlsx} from '../src/sheets/xlsx';
+import {exportOds,importOds} from '../src/sheets/ods';
+it('XLSX and ODS chart caches preserve gaps at their original data indices',async()=>{
+ const wb=newWorkbook(),sh=wb.sheets[0];
+ ['A','B','C','D'].forEach((v,r)=>sh.cells[r+',0']={v});
+ sh.cells['0,1']={v:5};sh.cells['2,1']={v:0};sh.cells['3,1']={v:7};
+ sh.charts=[{id:'gap',type:'line',title:'Gaps',r1:0,c1:0,r2:3,c2:1,x:300,y:120,w:440,h:260}];
+ const xlsx=await exportXlsx(wb),xz=await JSZip.loadAsync(xlsx);
+ const xml=await xz.file('xl/charts/chart1.xml')!.async('string');
+ const cache=/<c:numCache>(.*?)<\/c:numCache>/.exec(xml)![1];
+ expect(cache).toContain('<c:ptCount val="4"/>');
+ expect(cache).not.toContain('<c:pt idx="1">');
+ expect(cache).toContain('<c:pt idx="2"><c:v>0</c:v></c:pt>');
+ const back=await importXlsx(xlsx);expect(back.sheets[0].charts?.[0].type).toBe('line');
+ const ods=await exportOds(wb),oz=await JSZip.loadAsync(ods);
+ const chart=await oz.file('Object 1/content.xml')!.async('string');
+ expect(chart).toContain('<text:p>B</text:p></table:table-cell><table:table-cell/>');
+ expect(chart).toContain('<text:p>C</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="0">');
+ const reopened=await importOds(ods);expect(reopened.sheets[0].charts?.[0].type).toBe('line');
+});

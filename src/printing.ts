@@ -79,12 +79,18 @@ export async function printJob(job: PrintJob) {
     const cleanup = setup(job, false);
     try {
       await readyForPrint();
+      if (current !== cleanup) return;
       await PakerPrint.print({ name: job.name, landscape: job.landscape });
     } catch (error) { cleanup(); throw error; }
     return;
   }
   const done = setup(job, false);
-  try { await readyForPrint(); window.print(); await new Promise((r) => setTimeout(r, 300)); } finally { done(); }
+  try {
+    await readyForPrint();
+    if (current !== done) return;
+    window.print();
+    await new Promise((r) => setTimeout(r, 300));
+  } finally { done(); }
 }
 
 /** „1-3, 5” → zakresy liczone od zera; null = błędny zapis. */
@@ -148,6 +154,7 @@ async function printDialog(job: PrintJob) {
   if (id !== dialogId) return;
   const chosen = list.some((p) => p.name === saved.device) ? saved.device! : def;
   dismiss?.();
+  const previous = document.activeElement;
   let done = setup(job, false);
   const bg = document.createElement('div'); bg.className = 'modal-bg printdlg';
   const opt = (v: string, l: string, sel?: string) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(l)}</option>`;
@@ -168,34 +175,59 @@ async function printDialog(job: PrintJob) {
     <div class="row"><button type="button" class="btn" data-x="system">Okno systemowe…</button><button type="button" class="btn" data-x="pdf">Zapisz jako PDF</button><span class="spacer"></span><button type="button" class="btn" data-x="cancel">Anuluj</button><button type="submit" class="btn primary" data-x="print">Drukuj</button></div></form>`;
   document.body.appendChild(bg);
   const form = bg.querySelector('form')!;
+  form.setAttribute('role','dialog');
+  form.setAttribute('aria-modal','true');
+  form.setAttribute('aria-label','Drukuj');
   const f = <T extends HTMLElement = HTMLInputElement>(n: string) => form.querySelector<T>(`[name=${n}]`)!;
   const btn = (x: string) => bg.querySelector<HTMLButtonElement>(`[data-x=${x}]`);
   const count = bg.querySelector<HTMLElement>('.pd-count')!, box = bg.querySelector<HTMLElement>('.pd-pages')!;
   let pages = 0;
   let busy = false;
-  const close = () => { if (dismiss === close) dismiss = undefined; done(); bg.remove(); window.removeEventListener('paker:leave', close); };
+  const close = (restore = true) => {
+    if (dismiss !== close) return;
+    dismiss = undefined; done(); bg.remove(); window.removeEventListener('paker:leave', leave);
+    if (restore && previous instanceof HTMLElement && previous.isConnected) previous.focus();
+  };
+  const leave = () => close(false);
   dismiss = close;
-  window.addEventListener('paker:leave', close);
+  window.addEventListener('paker:leave', leave);
   const say = (t: string) => { count.textContent = t; };
   let revision = 0;
-  const preview = async () => {
+  let previewTail: Promise<void> = Promise.resolve();
+  const preview = () => {
     const request = ++revision;
     const active = () => bg.isConnected && request === revision;
     box.replaceChildren();
     say('Przygotowuję podgląd…');
-    try {
-      await readyForPrint();
-      if (!bg.isConnected || request !== revision) return;
-      const data = await d.pdf({ printBackground: f('bgr').checked });
-      if (!bg.isConnected || request !== revision) return;
-      pages = countPdfPages(data); say(pages ? `Stron: ${pages}` : '');
-      await drawPages(data, box, active, n => { pages = n; say('Stron: ' + n); });
-    } catch { if (active()) say('Nie udało się przygotować podglądu.'); }
+    const task = previewTail.then(async () => {
+      if (!active()) return;
+      try {
+        await readyForPrint();
+        if (!active()) return;
+        const data = await d.pdf({ printBackground: f('bgr').checked });
+        if (!active()) return;
+        pages = countPdfPages(data); say(pages ? `Stron: ${pages}` : '');
+        await drawPages(data, box, active, n => { pages = n; say('Stron: ' + n); });
+      } catch { if (active()) say('Nie udało się przygotować podglądu.'); }
+    });
+    previewTail = task.catch(() => {});
+    return task;
   };
   f('what').addEventListener('change', () => { f('range').hidden = f('what').value !== 'range'; });
   f('bgr').addEventListener('change', () => void preview());
-  btn('cancel')!.addEventListener('click', close);
-  bg.addEventListener('keydown', (e) => { if (!busy && e.key === 'Escape') close(); });
+  btn('cancel')!.addEventListener('click', () => close());
+  bg.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
+    if (e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation(); if (!busy) close();
+    } else if (e.key === 'Tab') {
+      const items = Array.from(form.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled)')).filter(el => !el.closest('[hidden]'));
+      const i = items.indexOf(document.activeElement as HTMLElement);
+      if (!items.length || i < 0 || (e.shiftKey ? i === 0 : i === items.length - 1)) {
+        e.preventDefault(); e.stopPropagation(); items[e.shiftKey ? items.length - 1 : 0]?.focus();
+      }
+    }
+  });
   const run = async (action: () => Promise<void>, error: string) => {
     if (busy) return;
     busy = true;
@@ -203,6 +235,8 @@ async function printDialog(job: PrintJob) {
     const controls = Array.from(form.querySelectorAll<HTMLInputElement>('button,input,select'));
     controls.forEach(el => el.disabled = true);
     try {
+      await previewTail;
+      if (!bg.isConnected) return;
       await readyForPrint();
       if (bg.isConnected) await action();
     } catch { say(error); }

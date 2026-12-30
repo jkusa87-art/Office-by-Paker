@@ -5,6 +5,18 @@ import { formatValue } from './format';
 
 export class Err { constructor(public code: string) {} toString() { return this.code; } }
 export type Val = number | string | boolean | null | Err;
+
+// These built-ins do not accept silently ignored extra arguments or
+// missing required arguments. Leave optional arguments of other functions
+// (including ROUND compatibility) to their own implementations.
+const exactArity: Readonly<Record<string, number>> = {
+  IFERROR:2, IFNA:2,
+  ISNUMBER:1, ISTEXT:1, ISNONTEXT:1, ISERROR:1, ISERR:1, ISNA:1, ISLOGICAL:1, ISEVEN:1, ISODD:1,
+  PI:0, TODAY:0, NOW:0, RAND:0, TRUE:0, FALSE:0, NA:0, RANDBETWEEN:2,
+  ABS:1, INT:1, SQRT:1, QUOTIENT:2, MOD:2,
+  YEAR:1, MONTH:1, DAY:1, HOUR:1, MINUTE:1, SECOND:1, EDATE:2, EOMONTH:2,
+};
+
 // Correct binary noise at the scale of the value, without adding a fixed
 // epsilon that can swallow small nonzero amounts or cross a half boundary.
 function roundDecimal(x: number, digits: number, mode: string): number | Err {
@@ -308,7 +320,7 @@ function tokenize(src: string): Tok[] {
     let m = /^(\d+([.]\d*)?|[.]\d+)([eE][+-]?\d+)?/.exec(rest);
     if (m) { out.push({ t: 'num', v: m[0] }); i += m[0].length; continue; }
     // referencja (opcjonalnie z arkuszem) lub zakres
-    m = /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?(?![\p{L}\p{N}_.(])/u.exec(rest);
+    m = /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?(?![\p{L}\p{N}_.(])/u.exec(rest);
     if (m) { out.push({ t: 'ref', v: m[0] }); i += m[0].length; continue; }
     m = /^[\p{L}_][\p{L}\p{N}_.]*/u.exec(rest);
     if (m) { out.push({ t: 'id', v: m[0] }); i += m[0].length; continue; }
@@ -343,7 +355,7 @@ export function invalidateSheet(src:string, name:string):string {
 }
 
 export function renameReferences(src:string, oldName:string, newName:string):string {
-  return src.replace(/"(?:[^"]|"")*"|('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!/gu,
+  return src.replace(/"(?:[^"]|"")*"|('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!/gu,
     (match, token:string|undefined, offset:number)=>{
       if (!token || (offset && /[\p{L}\p{N}_.\]]/u.test(src[offset-1]))) return match;
       const name=token.replace(/^'|'$/g,'').replace(/''/g,"'");
@@ -396,8 +408,8 @@ export function parseFormula(src: string): Node {
           else if (peek()?.t === 'rp') next();
           else {
             for (;;) {
-              // Selected dynamic-array functions accept omitted optional arguments.
-              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2};
+              // Functions with supported optional arguments may use explicit empty slots.
+              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2};
               const firstOptional=omitAt[PL[up]??up];
               if (firstOptional!==undefined && args.length>=firstOptional && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
               else args.push(expr(1));
@@ -791,7 +803,7 @@ export class Evaluator {
           try{ref=this.conditionalRef(parseFormula(refText));}catch{return new Err('#ADR!');}
         }else{
           // R1C1 absolute and relative addresses; relative axes are measured from the formula cell.
-          const prefix=/^(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?/u.exec(refText)!;
+          const prefix=/^(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?/u.exec(refText)!;
           const sheet=prefix[1]?.replace(/^'|'$/g,'').replace(/''/g,"'");
           const fields=refText.slice(prefix[0].length).split(':');
           if(fields.length>2||!this.origin)return new Err('#ADR!');
@@ -872,6 +884,9 @@ export class Evaluator {
       const lam = this.lookup(name.toLowerCase());
       if (lam instanceof Lambda) return this.invoke(lam, args.map((a) => this.ev(a, si)), si);
     }
+    if (Object.prototype.hasOwnProperty.call(exactArity,name) && args.length!==exactArity[name]) return new Err('#ARG!');
+    if (name==='IF' && (args.length<2 || args.length>3)) return new Err('#ARG!');
+    if (name==='WEEKDAY' && (args.length<1 || args.length>2)) return new Err('#ARG!');
     switch (name) {
       case 'LAMBDA': {
         if (!args.length) return new Err('#ARG!');
@@ -2706,7 +2721,9 @@ export class Evaluator {
         return at < 0 ? new Err('#N/D!') : at + 1;
       }
       case 'SEQUENCE': {
-        const R = n(0, 1), C = n(1, 1), st = n(2, 1), sp = n(3, 1); const e = bad(R, C, st, sp); if (e) return e;
+        if (!args.length || args.length>4 || args.every(a=>a.t==='omitted')) return new Err('#ARG!');
+        const optional=(i:number)=>args[i]?.t==='omitted'?1:n(i,1);
+        const R=optional(0), C=optional(1), st=optional(2), sp=optional(3); const e = bad(R, C, st, sp); if (e) return e;
         if (typeof R !== 'number' || typeof C !== 'number' || typeof st !== 'number' || typeof sp !== 'number') return new Err('#WARTOŚĆ!');
         if (R < 1 || C < 1) return new Err('#WARTOŚĆ!');
         const rows = Math.trunc(R), cols = Math.trunc(C);
@@ -2806,7 +2823,7 @@ export class Evaluator {
         const byRows=name==='WRAPROWS', groups=Math.ceil(vector.length/k);
         const height=byRows?groups:k,width=byRows?k:groups;
         if(height>1048576||width>16384||height*width>2097152)return new Err('#LICZBA!');
-        const pad=args[2]?this.scalar(this.ev(args[2],si)):new Err('#N/D!');
+        const pad=args[2]&&args[2].t!=='omitted'?this.scalar(this.ev(args[2],si)):new Err('#N/D!');
         return Array.from({length:height},(_,r)=>Array.from({length:width},(_,c)=>{
           const index=byRows?r*k+c:c*k+r;
           return index<vector.length?vector[index]:pad;
@@ -2892,14 +2909,16 @@ export class Evaluator {
         return inputs.flatMap(m=>m.map(row=>[...row,...Array.from({length:width-row.length},pad)]));
       }
       case 'UNIQUE': {
-        if (!args.length) return new Err('#ARG!');
+        if (!args.length || args.length>3 || args[0].t==='omitted') return new Err('#ARG!');
         const horizontal = n(1), single = n(2);
         if (isErr(horizontal)) return horizontal;
         if (isErr(single)) return single;
         const rows = horizontal ? transpose(rng(0)) : rng(0);
         const distinct = new Map<string,{row:Val[];count:number}>();
         for (const row of rows) {
-          const key = JSON.stringify(row);
+          // Excel UNIQUE compares text without case; preserve the first spelling
+          // and keep number, logical, text and error values distinct.
+          const key = JSON.stringify(row.map(v=>typeof v==='string'?v.toLowerCase():v));
           const found = distinct.get(key);
           if (found) found.count++;
           else distinct.set(key,{row,count:1});
@@ -2926,7 +2945,7 @@ export class Evaluator {
         let out: Val[][];
         if (byRow) { out = a.filter((_, i) => flags[i]); }
         else { const cols = flags.map((include, j) => include ? j : -1).filter(j => j >= 0); out = a.map(row => cols.map(j => row[j])); }
-        if (!out.length || !out[0].length) return args[2] ? this.scalar(this.ev(args[2], si)) : new Err('#N/D!');
+        if (!out.length || !out[0].length) return args[2] && args[2].t!=='omitted' ? this.scalar(this.ev(args[2], si)) : new Err('#N/D!');
         return out;
       }
       case 'SORTBY': {
@@ -2962,16 +2981,25 @@ export class Evaluator {
         return horizontal?data.map(row=>indices.map(i=>row[i])):indices.map(i=>data[i]);
       }
       case 'SORT': {
-        if (!args.length) return new Err('#ARG!');
-        const index = n(1,1), order = n(2,1), horizontal = n(3);
+        if (!args.length || args.length>4 || args[0].t==='omitted') return new Err('#ARG!');
+        const index = args[1]?.t==='omitted'?1:n(1,1), order = args[2]?.t==='omitted'?1:n(2,1), horizontal = n(3);
         if (isErr(index)) return index;
         if (isErr(order)) return order;
         if (isErr(horizontal)) return horizontal;
         const a = horizontal ? transpose(rng(0)) : rng(0);
         const col = index - 1, desc = order === -1;
         if (!Number.isInteger(col) || col < 0 || col >= (a[0]?.length ?? 0) || Math.abs(order) !== 1) return new Err('#ARG!');
-        const cmp = (x: Val, y: Val) => (typeof x === 'number' && typeof y === 'number' ? x - y : String(x ?? '').localeCompare(String(y ?? ''), 'pl'));
-        const result = [...a].sort((r1, r2) => (desc ? -1 : 1) * cmp(r1[col], r2[col]));
+        const rank=(v:Val)=>v===null?4:isErr(v)?3:typeof v==='number'?0:typeof v==='string'?1:2;
+        const cmp = (x:Val,y:Val)=>{
+          // Blank cells remain at the end in either order; typed numbers must
+          // not become lexicographic text during a mixed-type comparison.
+          if(x===null||y===null)return x===y?0:x===null?1:-1;
+          const a=rank(x),b=rank(y);
+          const order = a!==b?a-b:typeof x==='number'&&typeof y==='number'?(x<y?-1:x>y?1:0):
+            String(x).localeCompare(String(y),'pl',{sensitivity:'accent'});
+          return desc?-order:order;
+        };
+        const result = [...a].sort((r1, r2) => cmp(r1[col], r2[col]));
         return horizontal ? transpose(result) : result;
       }
       case 'XLOOKUP': {
@@ -3240,16 +3268,17 @@ export class Evaluator {
         const year = Math.trunc(y as number);
         if (year < 0 || year >= 10000) return new Err('#LICZBA!');
         const serial = toSerial(year < 1900 ? year + 1900 : year, Math.trunc(m as number), Math.trunc(d as number));
-        return NUM(serial);
+        // Month/day normalization may move even a valid year argument outside the supported calendar.
+        return serial < 0 || serial >= 2958466 ? new Err('#LICZBA!') : NUM(serial);
       }
-      case 'YEAR': case 'MONTH': case 'DAY': { const x = n(0); if (isErr(x)) return x; const d = serialDate(x); return name === 'YEAR' ? d.getUTCFullYear() : name === 'MONTH' ? d.getUTCMonth() + 1 : d.getUTCDate(); }
-      case 'WEEKDAY': { const x = n(0), t = n(1, 1); if (bad(x, t)) return bad(x, t)!; const wd = serialDate(x as number).getUTCDay(); if (t === 3) return (wd + 6) % 7;
+      case 'YEAR': case 'MONTH': case 'DAY': { const x = n(0); if (isErr(x)) return x; const d = serialDate(Math.floor(x)); return name === 'YEAR' ? d.getUTCFullYear() : name === 'MONTH' ? d.getUTCMonth() + 1 : d.getUTCDate(); }
+      case 'WEEKDAY': { const x = n(0), t = args[1]?.t==='omitted'?1:n(1, 1); if (bad(x, t)) return bad(x, t)!; const wd = serialDate(Math.floor(x as number)).getUTCDay(); if (t === 3) return (wd + 6) % 7;
         if (t === 1) return wd + 1;
         if (t === 2) return (wd + 6) % 7 + 1;
         if (typeof t === 'number' && Number.isInteger(t) && t >= 11 && t <= 17) return (wd + 17 - t) % 7 + 1;
         return new Err('#LICZBA!'); }
       case 'EDATE': case 'EOMONTH': {
-        const x = n(0), k = n(1); if (bad(x, k)) return bad(x, k)!; const d = serialDate(x as number);
+        const x = n(0), k = n(1); if (bad(x, k)) return bad(x, k)!; const d = serialDate(Math.floor(x as number));
         const base = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + Math.trunc(k as number), 1));
         if (name === 'EOMONTH') return toSerial(base.getUTCFullYear(), base.getUTCMonth() + 2, 0);
         const last = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + 1, 0)).getUTCDate();
@@ -3666,8 +3695,9 @@ function searchWildcard(key:string,text:string,start:number):number|Err {
   // Convert the case-folded position back to an offset in the original string.
   let offset=start,folded=0;
   for(const ch of text.slice(start)){
-    if(folded>=pos)break;
-    folded+=Array.from(ch.toLowerCase()).length;
+    const size=Array.from(ch.toLowerCase()).length;
+    if(pos<folded+size)break;
+    folded+=size;
     offset+=ch.length;
   }
   return offset;
@@ -3712,9 +3742,9 @@ function criterion(c: Val): (v: Val) => boolean {
 // ---------------- narzędzia: przepisywanie referencji ----------------
 /** Zamienia referencje w formule funkcją f(sheet, r, c) -> tekst; reszta formuły bez zmian. */
 export function mapRefs(src: string, f: (sheet: string | undefined, c1: string, r1: string, c2: string | undefined, r2: string | undefined, raw: string) => string): string {
-  const re = /("([^"]|"")*")|((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?::(\$?)([A-Za-z]{1,3})(\$?)(\d+))?(?![\p{L}\p{N}_.(])/gu;
+  const re = /("([^"]|"")*")|((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?::(\$?)([A-Za-z]{1,3})(\$?)(\d+))?(?![\p{L}\p{N}_.(])/gu;
   return src.replace(re, (m, str, _a, sheetPart, d1, c1, d2, r1, d3, c2, d4, r2, offset) => {
-    if (str || (offset && /[\p{L}\p{N}_.]/u.test(src[offset-1]))) return m;
+    if (str || (offset && /[\p{L}\p{N}_.\]]/u.test(src[offset-1]))) return m;
     const sheet = sheetPart ? sheetPart.slice(0, -1).replace(/^'|'$/g, '').replace(/''/g, "'") : undefined;
     return f(sheet, d1 + c1.toUpperCase(), d2 + r1, c2 ? d3 + c2.toUpperCase() : undefined, c2 ? d4 + r2 : undefined, m);
   });
@@ -3777,7 +3807,10 @@ export function normalizeFormula(src: string): string {
     return part
       .replace(/;/g, ',')
       .replace(/[\p{L}_][\p{L}\p{N}_.]*(?=\()/gu, (id) => PL[id.toUpperCase()] ?? id.toUpperCase())
-      .replace(/\b(PRAWDA|FAŁSZ)\b/giu, (w) => (w.toUpperCase() === 'PRAWDA' ? 'TRUE' : 'FALSE'));
+      .replace(/[\p{L}_][\p{L}\p{N}_.]*/gu, (word, at: number, input: string) => {
+        if (!/^(?:PRAWDA|FAŁSZ)$/iu.test(word) || /^\s*!/.test(input.slice(at+word.length))) return word;
+        return word.toUpperCase() === 'PRAWDA' ? 'TRUE' : 'FALSE';
+      });
   }).join('');
 }
 

@@ -3,6 +3,7 @@ import { TableMap } from '@tiptap/pm/tables';
 import { parseSeparated } from '../io/delimited';
 import { esc } from '../io/util';
 import { MISSING } from './fields';
+import { eqPlain } from './equation';
 
 /** Only infer a spreadsheet for rectangular, multi-row tabular data. */
 export function calcTable(text: string): string | undefined {
@@ -54,6 +55,7 @@ export function tableClipboardText(slice: Slice): string {
           case 'seqField': return String(node.attrs.n ?? '');
           case 'xref': return String(node.attrs.text || MISSING);
           case 'mergeField': return `«${node.attrs.name ?? ''}»`;
+          case 'equation': return eqPlain(String(node.attrs.src ?? ''));
           default: return node.type.spec.leafText?.(node) ?? '';
         }
       }) ?? '';
@@ -77,6 +79,12 @@ export function calcHtml(html: string): string {
     span.style.fontFamily = font.getAttribute('face') ?? '';
     const size = font.getAttribute('size')?.trim() ?? '';
     if (/^[1-7]$/.test(size)) span.style.fontSize = legacySizes[Number(size)] + 'px';
+    else if (/^[+-]\d+$/.test(size)) {
+      // HTML's legacy relative font size is relative to the default size 3.
+      // Clamp to the seven legal sizes before indexing the conversion table.
+      const relative = Math.max(1, Math.min(7, 3 + Number(size)));
+      span.style.fontSize = legacySizes[relative] + 'px';
+    }
     if (!span.style.color && !span.style.fontFamily && !span.style.fontSize) continue;
     while (font.firstChild) span.appendChild(font.firstChild);
     font.appendChild(span);

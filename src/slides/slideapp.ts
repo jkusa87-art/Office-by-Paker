@@ -10,7 +10,9 @@ import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
-import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer } from './model';
+import { rasterizeChart, ensureChartPreviews } from './chartPreview';
+export { rasterizeChart } from './chartPreview';
+import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
 import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -88,8 +90,8 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       if (isLine(el.type)) {
         const markerId = 'slide-arrow-' + (++markerSequence);
         const x1 = el.fh ? W : 0, x2 = el.fh ? 0 : W, y1 = el.fv ? H : 0, y2 = el.fv ? 0 : H;
-        if (el.type === 'arrow') svg.innerHTML = `<defs><marker id="${markerId}" markerWidth="4" markerHeight="4" refX="3.2" refY="2" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L4,2 L0,4 z" fill="${esc(String(col))}"/></marker></defs>`;
-        svg.innerHTML += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"${el.type === 'arrow' ? ` marker-end="url(#${markerId})"` : ''}/>`;
+        if (el.type === 'arrow') svg.innerHTML = `<defs><marker id="${markerId}" markerWidth="4" markerHeight="4" refX="3.2" refY="2" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L4,2 L0,4 z" fill="${esc(String(col))}"/></marker></defs>`;
+        svg.innerHTML += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"${el.type === 'arrow' ? ` marker-end="url(#${markerId})"${el.doubleArrow ? ` marker-start="url(#${markerId})"` : ''}` : ''}/>`;
         d.style.minHeight = '12px'; d.style.minWidth = '12px';
       } else {
         const pts = el.type === 'triangle' ? [[W / 2, 0], [W, H], [0, H]] : el.type === 'diamond' ? [[W / 2, 0], [W, H / 2], [W / 2, H], [0, H / 2]] : [[0, H * 0.25], [W * 0.6, H * 0.25], [W * 0.6, 0], [W, H / 2], [W * 0.6, H], [W * 0.6, H * 0.75], [0, H * 0.75]];
@@ -210,14 +212,14 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
 
 /** Parsuje dane wykresu: 1. wiersz – nagłówki (Kategoria; Seria 1; …), kolejne – etykieta; wartości. */
 export function parseChartData(text: string): { cats: string[]; series: { name: string; vals: number[] }[] } {
-  const rows = parseCsv(text).filter(r => r.some(x => x.trim())).map(r => r.map(x => x.trim()));
+  const rows = parseCsv(text).filter(r => r.some(x => x.trim()));
   const head = rows.shift() ?? [];
   const n = rows.reduce((max,row)=>Math.max(max,row.length-1),Math.max(1,head.length-1));
   if (n>256 || n*rows.length>100000) throw new Error('Zbyt wiele danych wykresu.');
   const series = Array.from({ length: n }, (_, i) => ({
     name: head[i+1] || 'Seria ' + (i+1),
     vals: rows.map((r,index)=>{
-      const raw=r[i+1] ?? '';
+      const raw=(r[i+1] ?? '').trim();
       if (!raw) return 0;
       const v=Number(raw.replace(',','.'));
       if (!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?$/.test(raw) || !Number.isFinite(v))
@@ -232,29 +234,6 @@ export const chartToText = (c: NonNullable<El['ch']>) => {
   return [['Kategoria', ...c.series.map(s => s.name)], ...c.cats.map((k,i) => [k, ...c.series.map(s => String(s.vals[i] ?? ''))])]
     .map(row => row.map(quote).join(';')).join('\n');
 };
-/** Renderuje SVG wykresu do PNG (data URI) na potrzeby eksportu PPTX/ODP. */
-export function rasterizeChart(el: El): Promise<string | null> {
-  return new Promise((res) => {
-    try {
-      if (!el.ch || !Number.isFinite(el.w) || !Number.isFinite(el.h) || el.w <= 0 || el.h <= 0) return res(null);
-      const svg = chartSvg({ type: el.ch.type, title: el.ch.title }, { cats: el.ch.cats, series: el.ch.series }, el.w, el.h);
-      const im = new Image();
-      im.onload = () => {
-        try {
-          const scale = Math.min(2, 4096 / el.w, 4096 / el.h);
-          const c = document.createElement('canvas');
-          c.width = Math.max(1, Math.round(el.w * scale)); c.height = Math.max(1, Math.round(el.h * scale));
-          const g = c.getContext('2d'); if (!g) return res(null);
-          g.drawImage(im, 0, 0, c.width, c.height);
-          const png = c.toDataURL('image/png');
-          res(png.startsWith('data:image/png;base64,') ? png : null);
-        } catch { res(null); }
-      };
-      im.onerror = () => res(null);
-      im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
-    } catch { res(null); }
-  });
-}
 
 export function parasToHtml(paras: Para[]): string {
   return paras.map((p) => {
@@ -263,9 +242,9 @@ export function parasToHtml(paras: Para[]): string {
         r.b ? 'font-weight:700' : '', r.i ? 'font-style:italic' : '', r.u ? 'text-decoration:underline' : '',
         r.color ? `color:${r.color}` : '', `font-size:${r.size ?? 18}px`, r.font ? `font-family:${cssFamily(r.font)}` : '',
       ].filter(Boolean).join(';');
-      return `<span style="${esc(st)}">${esc(r.t) || '&#8203;'}</span>`;
+      return `<span style="${esc(st)}"${r.t === '' ? ' data-paker-empty-run="1"' : ''}>${esc(r.t) || '&#8203;'}</span>`;
     }).join('');
-    return `<p class="${p.bullet ? 'bul' : ''}" style="text-align:${esc(String(p.align ?? 'left'))}">${inner || '<span>&#8203;</span>'}</p>`;
+    return `<p class="${p.bullet ? 'bul' : ''}" style="text-align:${esc(String(p.align ?? 'left'))}">${inner || '<span data-paker-empty-run="1">&#8203;</span>'}</p>`;
   }).join('');
 }
 
@@ -283,9 +262,17 @@ export function htmlToParas(root: HTMLElement): Para[] {
     const runs: Run[] = [];
     // Browsers use <br> both for a manual line break and as the sole
     // placeholder in an empty contenteditable paragraph. Keep real breaks.
-    const emptyBreak = !(b.textContent ?? '').replace(/\u200b/g, '') && b.querySelectorAll('br').length === 1;
-    const append = (t: string, el: Element) => {
-        if (!t) return;
+    const realText = (node: Node) => {
+      const el = node.parentElement;
+      const text = node.textContent ?? '';
+      return el?.hasAttribute('data-paker-empty-run') && node === el.firstChild && text.startsWith('\u200b') ? text.slice(1) : text;
+    };
+    const walker = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
+    let hasText = false;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) if (realText(node)) { hasText = true; break; }
+    const emptyBreak = !hasText && b.querySelectorAll('br').length === 1;
+    const append = (t: string, el: Element, keepEmpty = false) => {
+        if (!t && !keepEmpty) return;
         const cs = getComputedStyle(el);
         const r: Run = { t };
         if (parseInt(cs.fontWeight, 10) >= 600 || cs.fontWeight === 'bold') r.b = true;
@@ -300,13 +287,19 @@ export function htmlToParas(root: HTMLElement): Para[] {
         if (last && JSON.stringify({ ...last, t: '' }) === JSON.stringify({ ...r, t: '' })) last.t += t; else runs.push(r);
     };
     const walk = (n: Node) => {
-      if (n.nodeType === 3) append((n.textContent ?? '').replace(/\u200b/g, ''), n.parentElement!);
+      if (n.nodeType === 3) {
+        const el = n.parentElement!;
+        // Only the marker from an originally empty run is synthetic.
+        // Keep actual zero-width spaces in user content.
+        append(realText(n), el, el.hasAttribute('data-paker-empty-run'));
+      }
       else if (n.nodeName === 'BR') {
         if (!emptyBreak) append('\n', n.parentElement!);
       } else n.childNodes.forEach(walk);
     };
     b.childNodes.forEach(walk);
     const al = getComputedStyle(b).textAlign;
+    if (!runs.length) append('', b.querySelector('[data-paker-empty-run]') ?? b, true);
     const p: Para = { runs: runs.length ? runs : [{ t: '', size: 18 }] };
     if (al === 'center' || al === 'right' || al === 'justify') p.align = al;
     if (b.classList.contains('bul')) p.bullet = true;
@@ -403,7 +396,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   // History shares immutable image strings instead of serializing them per edit.
   const usedMedia = () => mediaOf(deck.slides.flatMap(sl => sl.els).concat(deck.master?.els ?? []));
   const snap = (): Snapshot => ({
-    json: JSON.stringify({ slides: deck.slides, master: deck.master, cur, masterMode }),
+    json: JSON.stringify({ w:deck.w,h:deck.h,slides: deck.slides, master: deck.master, cur, masterMode }),
     media: usedMedia()
   });
 
@@ -455,7 +448,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
 
   function restore(s: Snapshot) {
     deck.media = { ...s.media };
-    const o = JSON.parse(s.json); masterMode = o.masterMode; deck.slides = o.slides; deck.master = o.master; cur = Math.min(o.cur, deck.slides.length - 1); sel = null; multi.clear(); editing = null; render();
+    const o = JSON.parse(s.json); deck.w=o.w;deck.h=o.h;masterMode = o.masterMode; deck.slides = o.slides; deck.master = o.master; cur = Math.min(o.cur, deck.slides.length - 1); sel = null; multi.clear(); editing = null; render();
     drafts.schedule();
   }
   function doUndo() { finishEdit(); const p = undo.pop(); if (p === undefined) return; redo.push(snap()); restore(p); }
@@ -567,7 +560,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       w.draggable = true; w.dataset.i = String(i);
       w.tabIndex=0;
       w.setAttribute('role','button');
-      w.setAttribute('aria-label',T('Slajd')+' '+(i+1));
+      w.setAttribute('aria-label',T('Slajd')+' '+(i+1)+(s.hidden?' — pomijany w pokazie':''));
+      if(s.hidden){w.style.opacity='0.65';w.title='Pomijany w pokazie';}
       if(i===cur)w.setAttribute('aria-current','true');
       const n = document.createElement('span'); n.className = 'num'; n.textContent = String(i + 1);
       w.append(n, thumbBox(s));
@@ -595,6 +589,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
           ['Nowy slajd: tytuł i punkty', newSlide('content')],
           ['Nowy slajd: pusty', newSlide('blank')], '-',
           [deck.slides[i].hideMaster ? 'Pokaż wzorzec na tym slajdzie' : 'Ukryj wzorzec na tym slajdzie', () => act(() => { const s = slide(); if (s.hideMaster) delete s.hideMaster; else s.hideMaster = true; })],
+          [s.hidden?'Włącz w pokazie':'Pomiń w pokazie',()=>act(()=>{s.hidden=s.hidden?undefined:true;})],
           ['Rozpocznij pokaz od tego slajdu', () => $('play').click()],
         ]);
       });
@@ -704,6 +699,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   function startEdit(id: string, cell?:{r:number;c:number}) {
     const el = slide().els.find((e) => e.id === id);
     if (!el || el.type === 'image') return;
+    if (isLine(el.type)) {
+      toast(root,'Aby opisać linię lub strzałkę, wstaw pole tekstowe obok niej.');
+      return;
+    }
     if (el.type !== 'chart') { editing = id; sel = id; }
     if (el.type === 'chart') { void editChart(el); return; }
     if (el.type === 'table') {
@@ -789,10 +788,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   $<HTMLInputElement>('fill').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected)e.fill=value;}); });
   $<HTMLInputElement>('line').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected){e.line=value;if (!(e.lineW!==undefined&&e.lineW>0))e.lineW=isLine(e.type)?3:2;}}); });
   $<HTMLInputElement>('bg').addEventListener('input', (ev) => act(() => {
-    const v = (ev.target as HTMLInputElement).value, old = slide().bg;
-    // slajdy z tłem identycznym jak dotychczasowe tło wzorca idą za wzorcem
-    if (masterMode && old) for (const s of deck.slides) if (s.bg === old) delete s.bg;
-    slide().bg = v;
+    // Only slides without an explicit background inherit the master.
+    slide().bg = (ev.target as HTMLInputElement).value;
   }));
 
   // ---------- slajdy / obiekty ----------
@@ -1020,7 +1017,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   tool('undo', doUndo); tool('redo', doRedo);
 
   // ---------- mysz: zaznaczanie, przesuwanie, zmiana rozmiaru ----------
+  let cancelPointerDrag:(()=>void)|undefined;
   frame.addEventListener('pointerdown', (ev) => {
+    if(ev.button!==0||(ev.pointerType==='touch'&&ev.isPrimary===false))return;
+    cancelPointerDrag?.();
     const target = ev.target as HTMLElement;
     if (editing && target.closest('.editing')) return;
     const hnd = target.closest<HTMLElement>('[data-h]');
@@ -1050,8 +1050,13 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const sx = ev.clientX, sy = ev.clientY, o = { x: e.x, y: e.y, w: e.w, h: e.h };
     const mates = multi.size > 1 && !hnd ? slide().els.filter((x) => multi.has(x.id)).map((x) => ({ x, ox: x.x, oy: x.y })) : [];
     const mode = hnd?.dataset.h ?? 'move';
+    const owner=slide(),ownerDeck=deck,pointer=ev.pointerId;
+    const matching=(m:PointerEvent)=>pointer===undefined||m.pointerId===pointer;
+    const current=()=>!disposed&&root.isConnected&&deck===ownerDeck&&slide()===owner;
     let moved = false;
     const mv = (m: PointerEvent) => {
+      if(!matching(m))return;
+      if(!current()){cancel();return;}
       const dx = (m.clientX - sx) / scale, dy = (m.clientY - sy) / scale;
       if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
       moved = true;
@@ -1064,7 +1069,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         if (mode.includes('s')) h = o.h + dy;
         if (mode.includes('w')) { w = o.w - dx; x = o.x + dx; }
         if (mode.includes('n')) { h = o.h - dy; y = o.y + dy; }
-        if (m.shiftKey && e.type === 'image') { const r = o.w / o.h; if (mode.length === 2 || mode === 'e' || mode === 'w') { h = w / r; } }
+        if(m.shiftKey&&e.type==='image'){
+          const fitted=resizeImageBox(o,mode,dx,dy);
+          if(fitted)({x,y,w,h}=fitted);
+        }
         // Connectors can be exactly horizontal or vertical, unlike area
         // shapes. Do not silently tilt them when resizing the nonzero axis.
         const minimum=isLine(e.type)?0:20;
@@ -1081,12 +1089,31 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (d) Object.assign(d.style, { left: e.x + 'px', top: e.y + 'px', width: e.w + 'px', height: e.h + 'px' });
       drawHandles();
     };
-    const up = () => {
-      window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up);
+    const cleanup=()=>{
+      window.removeEventListener('pointermove',mv);window.removeEventListener('pointerup',up);
+      window.removeEventListener('pointercancel',cancelPointer);window.removeEventListener('blur',cancel);
+      window.removeEventListener('paker:leave',cancel);
+      if(cancelPointerDrag===cancel)cancelPointerDrag=undefined;
+    };
+    const cancel=()=>{
+      cleanup();
+      if(!moved)return;
+      Object.assign(e,o);
+      for(const mate of mates){mate.x.x=mate.ox;mate.x.y=mate.oy;}
+      if(current()){renderStage();renderThumbs();}
+    };
+    const cancelPointer=(m:PointerEvent)=>{if(matching(m))cancel();};
+    const up = (m:PointerEvent) => {
+      if(!matching(m))return;
+      if(!current()){cancel();return;}
+      cleanup();
       if (moved) { commit(before); if(mode!=='move')renderStage(); renderThumbs(); }
       else if (wasSel && !hnd && isPhone() && !editing) startEdit(e.id); // drugie dotknięcie = pisanie
     };
+    cancelPointerDrag=cancel;
     window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel',cancelPointer);window.addEventListener('blur',cancel);
+    window.addEventListener('paker:leave',cancel,{once:true});
     ev.preventDefault();
   });
   frame.addEventListener('focusin', (ev) => {
@@ -1155,7 +1182,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         (!sel && ['ArrowUp','ArrowDown'].includes(e.key)))) { e.preventDefault(); return; }
     if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); }
     else if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); doRedo(); }
-    else if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); multi = new Set(slide().els.map((x) => x.id)); sel = [...multi][0] ?? null; renderStage(); }
+    else if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); multi = new Set(slide().els.map((x) => x.id)); sel = [...multi][0] ?? null; renderStage(); syncTools(); }
     else if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); dupEl(); }
     else if (mod && !e.altKey && ['c','x','v'].includes(e.key.toLowerCase()) && typeof ClipboardEvent !== 'undefined' && !(e.key.toLowerCase() === 'v' && menuFallback && clip)) {
       // Wait for copy/cut/paste to see the actual current system clipboard.
@@ -1300,6 +1327,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (show || disposed || !root.isConnected || !deck.slides.length) return;
     finishEdit(); setMaster(false);
     let i = Number.isInteger(from) ? Math.max(0,Math.min(deck.slides.length-1,from)) : cur;
+    const visible=(start:number,dir:1|-1)=>{
+      for(let j=start;j>=0&&j<deck.slides.length;j+=dir)if(!deck.slides[j].hidden)return j;
+      return -1;
+    };
+    if(deck.slides[i].hidden){const next=visible(i,1);i=next>=0?next:visible(i,-1);}
+    if(i<0){toast(root,'Wszystkie slajdy są pomijane w pokazie.');return;}
     const returnFocus=document.activeElement instanceof HTMLElement?document.activeElement:null;
     const overlay = document.createElement('div'); overlay.className = 'show' + (presenter ? ' presenter' : '');
     show = overlay;
@@ -1335,7 +1368,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         box.style.transform = `translate(-50%,-50%) scale(${k})`;
         const nk = nextWrap!.clientWidth / deck.w; nextBox!.style.transform = `scale(${nk})`; nextWrap!.style.height = deck.h * nk + 'px';
         nextBox!.style.width = deck.w + 'px'; nextBox!.style.height = deck.h + 'px';
-        if (i < deck.slides.length - 1) paintSlide(nextBox!, deck, deck.slides[i + 1]); else nextBox!.innerHTML = '<div class="pv-end">Koniec pokazu</div>';
+        const following=visible(i+1,1);
+        if (following >= 0) paintSlide(nextBox!, deck, deck.slides[following]); else nextBox!.innerHTML = '<div class="pv-end">Koniec pokazu</div>';
         notesBox!.textContent = deck.slides[i].notes?.trim() || '(brak notatek do tego slajdu)';
         countEl!.textContent = `Slajd ${i + 1} z ${deck.slides.length}`;
       } else {
@@ -1369,11 +1403,13 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     };
     const next = () => {
       if (step < animEls().length) { step++; paintSlide(box, deck, deck.slides[i]); applyAnim(true); return; }
-      if (i < deck.slides.length - 1) { i++; draw(); } else close();
+      const following=visible(i+1,1);
+      if(following>=0){i=following;draw();}else close();
     };
     const prev = () => {
       if (step > 0 && animEls().length) { step--; paintSlide(box, deck, deck.slides[i]); applyAnim(false); return; }
-      if (i > 0) { i--; draw(true); }
+      const previous=visible(i-1,-1);
+      if(previous>=0){i=previous;draw(true);}
     };
     let digits = '', lastDigit = 0, blank = '';
     const screen = (color: string) => {
@@ -1408,14 +1444,14 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       }
       if (digits && e.key === 'Enter') {
         const target = Number(digits) - 1; digits = '';
-        if (deck.slides[target]) { i = target; draw(); }
+        if (deck.slides[target] && !deck.slides[target].hidden) { i = target; draw(); }
         return;
       }
       digits = '';
-      if (e.key === 'Home') { i = 0; draw(); }
+      if (e.key === 'Home') { const first=visible(0,1);if(first>=0){i=first;draw();} }
       else if (['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Enter'].includes(e.key)) next();
       else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace'].includes(e.key)) prev();
-      else if (e.key === 'End') { i = deck.slides.length - 1; draw(); }
+      else if (e.key === 'End') {const last=visible(deck.slides.length-1,-1);if(last>=0){i=last;draw();}}
     };
     overlay.querySelector('[data-show=prev]')?.addEventListener('click',()=>{if(blank)screen('');else prev();});
     overlay.querySelector('[data-show=next]')?.addEventListener('click',()=>{if(blank)screen('');else next();});
@@ -1467,7 +1503,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (!buf || !current()) return;
       const d = ext === 'odp' ? await (await import('./odp')).importOdp(buf) : await (await import('./pptx')).importPptx(buf);
       if (!d.slides.length) d.slides.push(blankSlide());
-      for (const sl of d.slides) for (const e of sl.els) if (e.type === 'chart' && e.ch && !e.img) { const png = await rasterizeChart(e); if (png) { const mid = 'm' + newId(); d.media[mid] = png; e.img = mid; } }
+      await ensureChartPreviews(d);
       if (!current()) return;
       if (ext === 'pptm' || ext === 'potx' || ext === 'ppsx' || ext === 'ppsm') toast(root, ext === 'pptm' || ext === 'ppsm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym PPTX.' : 'Plik otwarty jako prezentacja.');
       lastFmt = ext === 'odp' ? 'odp' : 'pptx';
@@ -1508,6 +1544,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (fmt === 'pdf') { await printJob(slidesJob()); return; }
       const name = (title.value.trim() || 'Prezentacja').replace(/[\\/:*?"<>|]/g, '_');
       const snapshot: Deck = JSON.parse(savingState).deck;
+      if (fmt === 'odp') await ensureChartPreviews(snapshot);
       const data = fmt === 'odp' ? await (await import('./odp')).exportOdp(snapshot) : await (await import('./pptx')).exportPptx(snapshot);
       if (!(await deliver(`${name}.${fmt}`, data as BlobPart, fmt === 'odp' ? 'application/vnd.oasis.opendocument.presentation' : 'application/vnd.openxmlformats-officedocument.presentationml.presentation'))) return;
       if (capturing) return;
@@ -1528,6 +1565,15 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const press = (id: string) => () => $(id).click();
   const choose = (id: string, v: string) => () => { const s = $<HTMLSelectElement>(id); s.value = v; s.dispatchEvent(new Event('change')); };
   const picked = { disabled: () => !selEl() };
+  const changeCanvas=(w:number,h:number)=>act(()=>{if(!resizeDeckCanvas(deck,w,h))toast(root,'Niepoprawny rozmiar slajdu.');});
+  async function customCanvas(){
+    const owner=deck,before=state();
+    const values=await dialog(root,'Rozmiar slajdów (punkty)',[{label:'Szerokość (72–4032 pt)',value:String(deck.w),type:'number'},{label:'Wysokość (72–4032 pt)',value:String(deck.h),type:'number'}]);
+    if(!values||disposed||!root.isConnected||deck!==owner||state()!==before)return;
+    const [w,h]=values.map(Number);
+    if(![w,h].every(n=>Number.isFinite(n)&&n>=72&&n<=4032)){toast(root,'Podaj rozmiar od 72 do 4032 pt.');return;}
+    changeCanvas(w,h);
+  }
   // ---- menu kontekstowe obszaru slajdu
   frame.addEventListener('contextmenu', (ev) => {
     const target = ev.target as HTMLElement;
@@ -1561,6 +1607,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     );
     if (multi.size > 1) items.push(['Grupuj', () => $('grp').click()]);
     if (e.grp) items.push(['Rozgrupuj', () => $('ungrp').click()]);
+    if(e.type==='arrow')items.push([e.doubleArrow?'Jeden grot strzałki':'Groty na obu końcach',()=>act(()=>{e.doubleArrow=e.doubleArrow?undefined:true;})]);
     items.push(
       ['Odwróć w pionie', () => $('flip').click()], '-',
       ['Animacja: brak', () => act(() => { for (const x of selEls()) delete x.anim; })], ['Animacja: pojawienie się', () => act(() => { for (const x of selEls()) x.anim = 'appear'; })],
@@ -1592,8 +1639,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Nowy: tytuł i punkty', choose('layout', 'content')), item('Nowy: tytułowy', choose('layout', 'title')), item('Nowy: dwie kolumny', choose('layout', 'two')),
       item('Nowy: obraz i opis', choose('layout', 'picture')), item('Nowy: nagłówek sekcji', choose('layout', 'section')), item('Nowy: pusty', choose('layout', 'blank')), '-',
       item('Duplikuj slajd', press('sl-dup')), item('Usuń slajd', press('sl-del')), item('Przesuń w górę', press('sl-up')), item('Przesuń w dół', press('sl-down')), '-',
+      item('Rozmiar slajdów: 16:9',()=>changeCanvas(960,540)), item('Rozmiar slajdów: 4:3',()=>changeCanvas(720,540)), item('Rozmiar slajdów: pionowy',()=>changeCanvas(540,960)), item('Własny rozmiar slajdów…',customCanvas), '-',
       item('Slajd wzorcowy', press('master'), '', { checked: () => masterMode }),
       item('Ukryj wzorzec na tym slajdzie', () => act(() => { const s = slide(); if (s.hideMaster) delete s.hideMaster; else s.hideMaster = true; }), '', { checked: () => !!slide().hideMaster, disabled: () => masterMode }), '-',
+      item('Pomiń slajd w pokazie',()=>act(()=>{slide().hidden=slide().hidden?undefined:true;}),'',{checked:()=>!!slide().hidden,disabled:()=>masterMode}), '-',
       item('Nowa sekcja od tego slajdu…', newSection, '', inMaster),
       item('Zmień nazwę sekcji…', () => { const s = curSection(); if (s) void renameSectionDialog(s.id); }, '', { disabled: () => !curSection() }),
       item('Usuń sekcję', () => { const s = curSection(); if (s) act(() => removeSection(deck, s.id)); }, '', { disabled: () => !curSection() }),

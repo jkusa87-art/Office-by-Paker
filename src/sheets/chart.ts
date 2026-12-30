@@ -1,7 +1,7 @@
 // Wykresy arkusza: dane z zakresu komórek → SVG (kolumnowy, liniowy, kołowy).
 export type ChartType = 'column' | 'line' | 'pie' | 'bar' | 'area' | 'scatter';
 export interface ChartDef { sourceDeleted?: boolean; id: string; type: ChartType; title: string; r1: number; c1: number; r2: number; c2: number; x: number; y: number; w: number; h: number }
-export interface ChartData { cats: string[]; series: { name: string; vals: number[]; col?: number }[]; meta?: { catCol: number | null; headerRow: boolean; firstData: number } }
+export interface ChartData { cats: string[]; series: { name: string; vals: number[]; col?: number; missing?: boolean[] }[]; meta?: { catCol: number | null; headerRow: boolean; firstData: number } }
 
 export const PALETTE = ['#2b6cb0', '#dd6b20', '#2f855a', '#b83280', '#805ad5', '#d69e2e', '#319795', '#e53e3e'];
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
@@ -28,9 +28,9 @@ export function readChartData(get: (r: number, c: number) => unknown, d: Pick<Ch
   for (let r = firstData; r <= r2; r++) cats.push(catCol ? txt(get(r, d.c1)) : String(r - firstData + 1));
   const series: ChartData['series'] = [];
   for (let c = c1; c <= c2; c++) {
-    const vals: number[] = []; let any = false;
-    for (let r = firstData; r <= r2; r++) { const v = get(r, c); if (isNum(v)) { vals.push(v as number); any = true; } else vals.push(0); }
-    if (any) series.push({ col: c, name: headerRow ? txt(get(r1, c)) || `Seria ${series.length + 1}` : `Seria ${series.length + 1}`, vals });
+    const vals: number[] = [], missing: boolean[] = []; let any = false;
+    for (let r = firstData; r <= r2; r++) { const v = get(r, c); if (isNum(v)) { vals.push(v as number); missing.push(false); any = true; } else {vals.push(0);missing.push(true);} }
+    if (any) series.push({ col: c, name: headerRow ? txt(get(r1, c)) || `Seria ${series.length + 1}` : `Seria ${series.length + 1}`, vals, ...(missing.some(Boolean)?{missing}:{}) });
   }
   void r1;
   return { cats, series, meta: { catCol: catCol ? d.c1 : null, headerRow, firstData } };
@@ -57,7 +57,8 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
   const { cats } = data;
   // Imported and recovered charts may have incomplete or excess cached series values.
   // Keep the category alignment, retaining the existing zero-for-missing convention.
-  const series = data.series.map(s=>({...s, vals:cats.map((_,i)=>Number.isFinite(s.vals[i])?s.vals[i]:0)}));
+  const series = data.series.map(s=>({...s, vals:cats.map((_,i)=>Number.isFinite(s.vals[i])?s.vals[i]:0),
+    missing:cats.map((_,i)=>s.missing?.[i]===true||!Number.isFinite(s.vals[i]))}));
   const head = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" font-family="Segoe UI, Arial, sans-serif"><rect width="${w}" height="${h}" fill="#fff"/>`;
   const title = def.title ? `<text x="${w / 2}" y="20" text-anchor="middle" font-size="14" font-weight="600" fill="#2d3748">${esc(def.title)}</text>` : '';
   if (!series.length || !cats.length) return head + title + `<text x="${w / 2}" y="${h / 2}" text-anchor="middle" font-size="12" fill="#718096">Brak danych liczbowych w zakresie</text></svg>`;
@@ -137,16 +138,27 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
       const x = at(fraction);
       body += `<line x1="${x}" x2="${x}" y1="${top}" y2="${top + ph}" stroke="#f0f4f8"/><text x="${x}" y="${top + ph + 14}" text-anchor="middle" font-size="10" fill="#4a5568">${fmt(v)}</text>`;
     }
-    series.forEach((s, k) => s.vals.forEach((v, i) => { if(!Number.isFinite(xv[i]))return; body += `<circle cx="${px(xv[i]).toFixed(1)}" cy="${y(v).toFixed(1)}" r="4" fill="${PALETTE[k % PALETTE.length]}" fill-opacity=".85"><title>${esc(s.name)}: ${xv[i]} ; ${v}</title></circle>`; }));
+    series.forEach((s, k) => s.vals.forEach((v, i) => { if(!Number.isFinite(xv[i])||s.missing[i])return; body += `<circle cx="${px(xv[i]).toFixed(1)}" cy="${y(v).toFixed(1)}" r="4" fill="${PALETTE[k % PALETTE.length]}" fill-opacity=".85"><title>${esc(s.name)}: ${xv[i]} ; ${v}</title></circle>`; }));
   } else {
     series.forEach((s, k) => {
-      if (def.type === 'area') {
-        const pts0 = s.vals.map((v, i) => `${(left + band * (i + 0.5)).toFixed(1)},${y(v).toFixed(1)}`);
-        body += `<polygon points="${(left + band * 0.5).toFixed(1)},${y(0).toFixed(1)} ${pts0.join(' ')} ${(left + band * (s.vals.length - 0.5)).toFixed(1)},${y(0).toFixed(1)}" fill="${PALETTE[k % PALETTE.length]}" fill-opacity=".4"/>`;
-      }
-      const pts = s.vals.map((v, i) => `${(left + band * (i + 0.5)).toFixed(1)},${y(v).toFixed(1)}`);
-      body += `<polyline points="${pts.join(' ')}" fill="none" stroke="${PALETTE[k % PALETTE.length]}" stroke-width="2.2" stroke-linejoin="round"/>`;
-      if (def.type !== 'area') s.vals.forEach((v, i) => { body += `<circle cx="${(left + band * (i + 0.5)).toFixed(1)}" cy="${y(v).toFixed(1)}" r="3" fill="${PALETTE[k % PALETTE.length]}"><title>${esc(s.name)}: ${esc(cats[i])} = ${v}</title></circle>`; });
+      const px=(i:number)=>(left + band * (i + 0.5)).toFixed(1);
+      const point=(i:number)=>px(i)+','+y(s.vals[i]).toFixed(1);
+      // A missing measurement breaks the line/area instead of inventing a zero.
+      // Keep genuine zeroes as valid points; isolated points remain visible.
+      let segment:number[]=[];
+      const flush=()=>{
+        if(!segment.length)return;
+        const pts=segment.map(point);
+        if(def.type==='area'&&segment.length>1){
+          body += `<polygon points="${px(segment[0])},${y(0).toFixed(1)} ${pts.join(' ')} ${px(segment[segment.length-1])},${y(0).toFixed(1)}" fill="${PALETTE[k % PALETTE.length]}" fill-opacity=".4"/>`;
+        }
+        if(segment.length>1)body += `<polyline points="${pts.join(' ')}" fill="none" stroke="${PALETTE[k % PALETTE.length]}" stroke-width="2.2" stroke-linejoin="round"/>`;
+        if(def.type!=='area'||segment.length===1)for(const i of segment){
+          body += `<circle cx="${px(i)}" cy="${y(s.vals[i]).toFixed(1)}" r="3" fill="${PALETTE[k % PALETTE.length]}"><title>${esc(s.name)}: ${esc(cats[i])} = ${s.vals[i]}</title></circle>`;
+        }
+        segment=[];
+      };
+      s.vals.forEach((_,i)=>{if(s.missing[i])flush();else segment.push(i);});flush();
     });
   }
   if (series.length > 1) {

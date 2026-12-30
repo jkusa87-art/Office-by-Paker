@@ -332,7 +332,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   const inBookmarks = (html: string) => (html ? [...openBm].reduce((h, name) => `<span data-bm="${esc(name)}">${h}</span>`, html) : '');
 
   // ---------- inline
-  async function inline(parent: Element, base: RunProps): Promise<string> {
+  async function inline(parent: Element, base: RunProps, deletedRegion=false): Promise<string> {
     let out = '';
     const openCm: string[] = [];
     let openChg = 0;
@@ -343,7 +343,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       const k = Array.from(r.children).find((c) => c.localName === 'insertion' || c.localName === 'deletion'); if (!k) return null;
       const ci = k.getElementsByTagNameNS('urn:oasis:names:tc:opendocument:xmlns:office:1.0', 'change-info')[0];
       const DC = 'http://purl.org/dc/elements/1.1/';
-      return { kind: k.localName as 'insertion' | 'deletion', author: ci?.getElementsByTagNameNS(DC, 'creator')[0]?.textContent ?? '', date: ci?.getElementsByTagNameNS(DC, 'date')[0]?.textContent ?? '', text: kids(k).filter(p => is(p, NS_TEXT, 'p') || is(p, NS_TEXT, 'h')).map(p => noteText(p, true)).join('\n') };
+      return { kind: k.localName as 'insertion' | 'deletion', author: ci?.getElementsByTagNameNS(DC, 'creator')[0]?.textContent ?? '', date: ci?.getElementsByTagNameNS(DC, 'date')[0]?.textContent ?? '', paragraphs: kids(k).filter(p => is(p, NS_TEXT, 'p') || is(p, NS_TEXT, 'h')) };
     };
     const chgAttr = (id: string, c: { author: string; date: string }) => `data-id="o${esc(id)}" data-author="${esc(c.author)}" data-date="${esc(c.date)}"`;
     for (let node = parent.firstChild; node; node = node.nextSibling) {
@@ -368,10 +368,14 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       if (node.nodeType !== 1) continue;
       const el = node as Element;
       if (el.namespaceURI === NS_TEXT) {
+        // A malformed/cyclic changed-region reference must not recursively
+        // import itself. Bookmarks inside deleted regions also must not
+        // change the enclosing live document's bookmark state.
+        if(deletedRegion && ['change-start','change-end','change','bookmark-start','bookmark-end'].includes(el.localName))continue;
         switch (el.localName) {
           case 'span': {
             const props = { ...base, ...resolveRun(el.getAttributeNS(NS_TEXT, 'style-name'), textStyles) };
-            out += await inline(el, props);
+            out += await inline(el, props,deletedRegion);
             break;
           }
           case 'a': {
@@ -379,7 +383,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             // Hyperlink character styles belong to the anchor itself as well
             // as any nested text:span. Retain them before processing children.
             const props = { ...base, ...resolveRun(el.getAttributeNS(NS_TEXT,'style-name'),textStyles) };
-            const inner = await inline(el, props);
+            const inner = await inline(el, props,deletedRegion);
             out += href ? `<a href="${esc(href)}">${inner}</a>` : inner;
             break;
           }
@@ -393,7 +397,18 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           case 'line-break': out += '<br>'; break;
           case 'change-start': { const id = el.getAttributeNS(NS_TEXT, 'change-id'); const c = chg(id); if (c && c.kind === 'insertion') { out += `<span data-ins ${chgAttr(id!, c)}>`; openChg++; } break; }
           case 'change-end': { const c = chg(el.getAttributeNS(NS_TEXT, 'change-id')); if (c && c.kind === 'insertion' && openChg > 0) { out += '</span>'; openChg--; } break; }
-          case 'change': { const id = el.getAttributeNS(NS_TEXT, 'change-id'); const c = chg(id); if (c && c.kind === 'deletion' && c.text) out += `<span data-del ${chgAttr(id!, c)}>${c.text.split('\n').map(line => runHtml(line.replace(/ {2,}|^ | $/g, spaces => '\u00a0'.repeat(spaces.length)), base)).join('<br>')}</span>`; break; }
+          case 'change': {
+            const id=el.getAttributeNS(NS_TEXT,'change-id'); const c=chg(id);
+            if(c && c.kind==='deletion'){
+              const parts:string[]=[];
+              // Reuse the normal inline style/link parser for deleted
+              // text, rather than reducing the revision to plain text.
+              for(const p of c.paragraphs)parts.push(await inline(p,base,true));
+              const body=parts.join('<br>');
+              if(body)out+=`<span data-del ${chgAttr(id!,c)}>${body}</span>`;
+            }
+            break;
+          }
           case 'note': {
             const bodies = kids(el).filter(c => is(c, NS_TEXT, 'note-body'));
             if (bodies.length > 1) throw new Error('Niejednoznaczna treść przypisu ODT.');
@@ -402,13 +417,13 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             break;
           }
           case 'note-body': case 'tracked-changes': break;
-          default: out += await inline(el, base); break; // date itp.
+          default: out += await inline(el, base,deletedRegion); break; // date itp.
         }
       } else if (is(el, NS_DRAW, 'frame')) {
         out += await frameHtml(el);
       } else if (is(el, NS_DRAW, 'a')) {
         const href = el.getAttributeNS(NS_XLINK, 'href');
-        const inner = await inline(el, base);
+        const inner = await inline(el, base,deletedRegion);
         out += href && inner ? `<a href="${esc(href)}">${inner}</a>` : inner;
       }
     }

@@ -40,6 +40,7 @@ export function dialog(root: HTMLElement, title: string, fields: { label: string
     const leave = () => done(null,false);
     window.addEventListener('paker:leave',leave,{once:true});
     wrap.addEventListener('keydown',e=>{
+      if(e.isComposing || e.keyCode===229){e.stopPropagation();return;}
       if(e.key==='Escape'){e.preventDefault();e.stopPropagation();done(null);return;}
       if(e.key==='Tab'){
         const items=controls();if(!items.length)return;
@@ -61,16 +62,26 @@ export const isNative = () => !!(window as unknown as { Capacitor?: { isNativePl
 /** Route only this export to the share dialog, even if a normal save runs concurrently. */
 export async function captureDownload(trigger: (deliver: typeof download) => Promise<void>) {
   let result: {name: string; blob: Blob} | undefined;
+  let multiple = false;
   await trigger(async (name, data, mime) => {
+    if (result) { multiple = true; throw new Error('Eksport zawiera więcej niż jeden plik. Zapisz je oddzielnie.'); }
     result = { name, blob: new Blob([data], {type:mime}) };
     return true;
   });
+  if (multiple) throw new Error('Eksport zawiera więcej niż jeden plik. Zapisz je oddzielnie.');
   if (!result) throw new Error('Nie udało się przygotować pliku.');
   return result;
 }
 
+/** A native document write accepts only a single leaf name, not a path. */
+function validateNativeName(name:string) {
+  if (!name.trim() || name === '.' || name === '..' || name.includes('/') || name.includes('\\') || /[\x00-\x1f\x7f]/.test(name)) throw new Error('Nieprawidłowa nazwa pliku.');
+}
+
 /** Systemowe okno udostępniania w aplikacji na Androidzie. */
 export async function shareNative(name: string, blob: Blob, active: () => boolean = () => true) {
+  if (!active()) return;
+  validateNativeName(name);
   const [{ Filesystem, Directory }, { Share }] = await Promise.all([import('@capacitor/filesystem'), import('@capacitor/share')]);
   if (!active()) return;
   const data = (await readAsDataUrl(blob)).split(',')[1] ?? '';
@@ -120,10 +131,11 @@ async function deliverFile(name:string, data:BlobPart, mime:string, session?:str
 }
 
 async function nativeSave(name: string, blob: Blob, active: () => boolean): Promise<boolean> {
+  validateNativeName(name);
   const { Filesystem, Directory } = await import('@capacitor/filesystem');
   const b64 = (await readAsDataUrl(blob)).split(',')[1] ?? '';
   if (!active()) return false;
-  const share = () => void shareNative(name, blob);
+  const share = () => { if (active()) void shareNative(name, blob, active); };
   try {
     await Filesystem.writeFile({ path: `Office by Paker/${name}`, data: b64, directory: Directory.Documents, recursive: true });
     if (!active()) return false;
@@ -137,18 +149,24 @@ async function nativeSave(name: string, blob: Blob, active: () => boolean): Prom
   }
 }
 
+let dismissSavedBar: (()=>void) | undefined;
 function savedBar(text: string, share: () => void) {
-  document.querySelector('.savedbar')?.remove();
+  dismissSavedBar?.();
   const bar = document.createElement('div'); bar.className = 'savedbar';
   const t = document.createElement('span'); t.textContent = text;
-  const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Udostępnij'; b.addEventListener('click', () => { bar.remove(); share(); });
+  let timer: ReturnType<typeof setTimeout>;
+  const close=()=>{ if(dismissSavedBar!==close)return; dismissSavedBar=undefined; clearTimeout(timer); window.removeEventListener('paker:leave',close); bar.remove(); };
+  dismissSavedBar=close;
+  const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Udostępnij'; b.addEventListener('click', () => { if(!bar.isConnected)return; close(); share(); });
   bar.append(t, b); document.body.appendChild(bar);
-  setTimeout(() => bar.remove(), 8000);
+  window.addEventListener('paker:leave',close,{once:true});
+  timer=setTimeout(close, 8000);
 }
 
 export const readAsDataUrl = (f: Blob) => new Promise<string>((res, rej) => {
   const r = new FileReader();
   r.onload = () => res(String(r.result));
   r.onerror = () => rej(r.error);
+  r.onabort = () => rej(new DOMException('Przerwano odczyt pliku.','AbortError'));
   r.readAsDataURL(f);
 });

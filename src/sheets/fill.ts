@@ -1,6 +1,7 @@
 import { addr, getCell, key, MAX_COLS, MAX_ROWS, setCell, type Cell, type Merge, type Workbook } from './model';
 import { ARRAY_FN, Evaluator, isErr, shiftFormula } from './formula';
 import { validationAt, validateInput } from './rules';
+import { parseFmt } from './format';
 
 type Write = { r: number; c: number; cell: Cell | undefined };
 type FillPlan = { ok: true; writes: Write[] } | { ok: false; error: string };
@@ -124,7 +125,15 @@ export function planDragFill(wb:Workbook,si:number,src:Merge,tr:number,tc:number
     const cells=Array.from({length:n},(_,k)=>getCell(sh,down?src.r1+k:src.r1+li,down?src.c1+li:src.c1+k));
     const nums=cells.map(x=>x&&x.f===undefined&&typeof x.v==='number'?x.v:null);
     const allNum=n>=2&&nums.every(x=>x!==null);
-    const step=allNum?((nums[n-1] as number)-(nums[0] as number))/(n-1):0;
+    // A single calendar date is extended by one day; a plain number or an
+    // elapsed/time-only value still follows ordinary single-seed copying.
+    const seedFormat = n===1 && nums[0]!==null ? parseFmt(cells[0]?.s?.fmt) : undefined;
+    const dateSeries=seedFormat?.kind==='date' && /[dy]/i.test(seedFormat.date.replace(/"[^"]*"|\\./g,''));
+    const start=nums[0] as number, end=nums[n-1] as number;
+    const difference=allNum?end-start:0;
+    // If endpoint subtraction overflows, divide first; a valid finite
+    // per-cell step can still exist in a series across both numeric signs.
+    const step=allNum?(Number.isFinite(difference)?difference/(n-1):end/(n-1)-start/(n-1)):0;
     // Extend multiple consecutive text-number seeds (e.g. INV007, INV009)
     // only when they share the prefix and have a consistent integer step.
     const labels=cells.map(cell=>cell?.f===undefined&&typeof cell?.v==='string'
@@ -143,6 +152,10 @@ export function planDragFill(wb:Workbook,si:number,src:Merge,tr:number,tc:number
       let cell=shifted(base,down?r-(src.r1+i):0,down?0:c-(src.c1+i));
       if(cell&&allNum){
         const value=(nums[n-1] as number)+step*k;
+        if(!Number.isFinite(value))return fail(addr(r,c)+': wynik serii nie jest skończoną liczbą.');
+        cell.v=value;
+      }else if(cell&&dateSeries){
+        const value=(nums[0] as number)+k;
         if(!Number.isFinite(value))return fail(addr(r,c)+': wynik serii nie jest skończoną liczbą.');
         cell.v=value;
       }else if(cell&&m0&&textSeries){
