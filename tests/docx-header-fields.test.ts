@@ -26,7 +26,7 @@ test('inherit independent references, ignore deleted fragments and preserve lite
   const header = run('Firma') + '<x:del>' + run('stare') + '</x:del><x:r><x:br/></x:r>' + run('Dział') +
     '<x:r><x:noBreakHyphen/></x:r>' + run('B -');
   expect(await fixture(header, run('Razem ') + field('NUMPAGES','23'))).toMatchObject({
-    header: 'Firma Dział‑B -', footer: 'Razem 23', num: 'none', diffEven: true, footerEven: 'parzysta',
+    header: 'Firma\nDział‑B -', footer: 'Razem 23', num: 'none', diffEven: true, footerEven: 'parzysta',
   });
 });
 
@@ -45,6 +45,8 @@ test('split field instructions, tab content and unrelated tab stops', async () =
     .toMatchObject({footer:'Nr',num:'footer-center'});
   expect(await fixture('', run('A') + '<x:r><x:tab/></x:r>' + run('B') + complex))
     .toMatchObject({footer:'A B',num:'footer-right'});
+  expect(await fixture('', run('A') + '<x:r><x:tab/><x:br/></x:r>' + run('B') + complex))
+    .toMatchObject({footer:'A\nB',num:'footer-center'});
 });
 
 test('VML watermark with alternate namespace prefix and encoded text', async () => {
