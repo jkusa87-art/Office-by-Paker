@@ -41,7 +41,13 @@ export const ParaFormat = Extension.create({
         default: null, keepOnSplit: false,
         parseHTML: (el: HTMLElement) => {
           const v = el.getAttribute(attr);
-          return v === '1' ? true : v === '0' ? false : null;
+          if(v !== null)return v === '1' ? true : v === '0' ? false : null;
+          // Imported HTML often carries flow constraints in plain CSS.
+          // Only the supported page constraints are translated into this model.
+          const css = (key==='keepNext' ?
+            el.style.getPropertyValue('break-after') || el.style.getPropertyValue('page-break-after') :
+            el.style.getPropertyValue('break-inside') || el.style.getPropertyValue('page-break-inside')).trim().toLowerCase();
+          return css==='avoid' || css==='avoid-page' ? true : css==='auto' ? false : null;
         },
         renderHTML: (a: Record<string, unknown>) => a[key] == null ? {} : { [attr]: a[key] ? '1' : '0' },
       };

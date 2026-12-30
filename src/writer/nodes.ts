@@ -2,7 +2,7 @@ import { Extension, Node, Mark, type Editor } from '@tiptap/core';
 import { TextSelection } from '@tiptap/pm/state';
 import { colorToHex, esc } from '../io/util';
 import { fullText } from './fields';
-import { parseEq, eqHtml } from './equation';
+import { parseEq, eqHtml, eqPlain } from './equation';
 
 /** Przypis dolny: znacznik w tekście (numer liczony automatycznie), treść w atrybucie. */
 export const Footnote = Node.create({
@@ -18,6 +18,7 @@ export const Equation = Node.create({
   addAttributes() { return { src: { default: '' } }; },
   parseHTML() { return [{ tag: 'span[data-eq]', getAttrs: (el) => ({ src: (el as HTMLElement).getAttribute('data-eq') ?? '' }) }]; },
   renderHTML({ node }) { return ['span', { 'data-eq': node.attrs.src, class: 'eq' }]; },
+  renderText({ node }) { return eqPlain(String(node.attrs.src ?? '')); },
   addNodeView() {
     return ({ node }) => {
       const dom = document.createElement('span');
@@ -160,7 +161,16 @@ export const ParaStyle = Extension.create({
 export const Columns = Node.create({
   name: 'columns', group: 'block', content: 'block+', defining: true, isolating: true,
   addAttributes() { return { count: { default: 2, rendered: false }, gap: { default: 1.25, rendered: false } }; },
-  parseHTML() { return [{ tag: 'div[data-columns]', getAttrs: (el) => { const e = el as HTMLElement; return { count: Math.min(3, Math.max(1, Number(e.getAttribute('data-count')) || 2)), gap: Math.max(0, Math.min(15, Number(e.getAttribute('data-gap') ?? 1.25))) }; } }]; },
+  parseHTML() { return [{ tag: 'div[data-columns]', getAttrs: (el) => {
+    const e = el as HTMLElement;
+    const number = (name:string, fallback:number) => {
+      const raw=e.getAttribute(name)?.trim() ?? '';
+      if(!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw))return fallback;
+      const n=Number(raw);return Number.isFinite(n)?n:fallback;
+    };
+    const count=number('data-count',2), gap=number('data-gap',1.25);
+    return { count:Number.isInteger(count)?Math.min(3,Math.max(1,count)):2, gap:Math.max(0,Math.min(15,gap)) };
+  } }]; },
   renderHTML({ node }) { return ['div', { 'data-columns': '', 'data-count': node.attrs.count, 'data-gap': node.attrs.gap, class: 'cols-sec', style: `column-count:${node.attrs.count};column-gap:${node.attrs.gap}cm` }, 0]; },
 });
 

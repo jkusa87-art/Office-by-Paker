@@ -341,7 +341,7 @@ export function spokenField(label: string, value: string): string {
   return value;
 }
 
-export const FIELD_RE = /\[wpisz[^\]\n]{0,80}\]/gi;
+export const FIELD_RE = /\[wpisz(?=[:\s\]–—-])[^\[\]\r\n]{0,80}\]/gi;
 interface Hit { from: number; to: number }
 
 export function findFields(doc: PMNode): Hit[] {
@@ -351,7 +351,12 @@ export function findFields(doc: PMNode): Hit[] {
     // Word and Writer may split a placeholder across runs with different formatting.
     // Keep offsets aligned with ProseMirror and never match across an inline object.
     let text = '';
-    node.forEach(child => { text += child.text ?? '\n'.repeat(child.nodeSize); });
+    node.forEach(child => {
+      // Deleted revisions remain in the document but cannot be editable
+      // placeholders. Preserve positions and block matches across them.
+      const current = child.isText && !child.marks.some(m=>m.type.name==='deletion');
+      text += current ? child.text ?? '' : '\n'.repeat(child.nodeSize);
+    });
     FIELD_RE.lastIndex = 0;
     for (let m = FIELD_RE.exec(text); m; m = FIELD_RE.exec(text)) {
       const from = pos + 1 + m.index;

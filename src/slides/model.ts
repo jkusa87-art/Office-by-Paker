@@ -9,7 +9,7 @@ export const isLine = (t: ElType) => t === 'line' || t === 'arrow';
 export interface El {
   id: string; type: ElType; x: number; y: number; w: number; h: number;
   paras?: Para[]; fill?: string; line?: string; lineW?: number; anchor?: 'top' | 'middle' | 'bottom';
-  img?: string; alt?: string; fh?: boolean; fv?: boolean;
+  img?: string; alt?: string; fh?: boolean; fv?: boolean; doubleArrow?: boolean;
   /** tabela: tekst komórek, względne szerokości kolumn (suma 1), rozmiar czcionki, wiersz nagłówka */
   cells?: string[][]; colW?: number[]; rowH?: number[]; fs?: number; hdr?: boolean;
   /** identyfikator grupy – obiekty o tym samym `grp` zaznaczają się i przesuwają razem */
@@ -128,7 +128,7 @@ export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol',
 export type Transition = 'fade' | 'push' | 'zoom';
 /** Sekcja: kolejne slajdy z tym samym `id`. */
 export interface Section { id: string; name: string }
-export interface Slide { bg?: string; els: El[]; notes?: string; transition?: Transition; section?: Section; hideMaster?: boolean }
+export interface Slide { bg?: string; els: El[]; notes?: string; transition?: Transition; section?: Section; hideMaster?: boolean; hidden?: boolean }
 /** `master` – slajd wzorcowy: tło i obiekty widoczne na wszystkich slajdach. */
 export interface Deck { w: number; h: number; slides: Slide[]; media: Record<string, string>; master?: Slide }
 
@@ -178,6 +178,38 @@ export function fitSlideTemplate(slide: Slide, w: number, h: number): Slide {
       run.size = (run.size ?? DEF_SIZE) * scale;
   }
   return slide;
+}
+
+/** Resizes the canvas, fitting content without distorting existing objects. */
+export function resizeDeckCanvas(deck: Deck, w: number, h: number): boolean {
+  if (![w,h,deck.w,deck.h].every(n=>Number.isFinite(n)&&n>0) || w>4032 || h>4032) return false;
+  const scale=Math.min(w/deck.w,h/deck.h);
+  const x=(w-deck.w*scale)/2,y=(h-deck.h*scale)/2;
+  const els=[...deck.slides,...(deck.master?[deck.master]:[])].flatMap(sl=>sl.els);
+  if (!Number.isFinite(scale) || scale<=0 || els.some(el=>
+    ![el.x*scale+x,el.y*scale+y,el.w*scale,el.h*scale].every(Number.isFinite))) return false;
+  for(const el of els){
+    el.x=el.x*scale+x;el.y=el.y*scale+y;el.w*=scale;el.h*=scale;
+    if(el.lineW!==undefined)el.lineW*=scale;
+    if(el.fs!==undefined)el.fs*=scale;
+    for(const para of el.paras??[])for(const run of para.runs)run.size=(run.size??DEF_SIZE)*scale;
+  }
+  deck.w=w;deck.h=h;return true;
+}
+
+/** Aspect lock keeps the opposite edge/corner stationary and supports all eight handles. */
+export function resizeImageBox(original:{x:number;y:number;w:number;h:number}, handle:string, dx:number, dy:number) {
+  const {x,y,w,h}=original;
+  if (![x,y,w,h,dx,dy].every(Number.isFinite)||w<=0||h<=0) return null;
+  const horizontal=handle.includes('e')||handle.includes('w'),vertical=handle.includes('n')||handle.includes('s');
+  if(!horizontal&&!vertical)return null;
+  const sx=horizontal?1+(handle.includes('w')?-dx:dx)/w:1;
+  const sy=vertical?1+(handle.includes('n')?-dy:dy)/h:1;
+  const desired=horizontal&&vertical?(Math.abs(sx-1)>=Math.abs(sy-1)?sx:sy):horizontal?sx:sy;
+  const scale=Math.max(20/w,20/h,desired);
+  const nw=w*scale,nh=h*scale;
+  return {x:handle.includes('w')?x+w-nw:!horizontal?x+(w-nw)/2:x,
+    y:handle.includes('n')?y+h-nh:!vertical?y+(h-nh)/2:y,w:nw,h:nh};
 }
 
 export const slideBg = (deck: Deck, s: Slide): string => s.bg || deck.master?.bg || '#ffffff';

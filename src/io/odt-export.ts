@@ -176,15 +176,15 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
         cur = cid;
       }
     }
-    const delM = n.type === 'text' ? n.marks?.find((m) => m.type === 'deletion') : undefined;
+    const delM = n.type === 'text' || n.type === 'hardBreak' ? n.marks?.find((m) => m.type === 'deletion') : undefined;
     if (delM) {
       closeIns();
       let body = ''; const did = String(delM.attrs?.id || ''), first=i;
-      const same = (node:PMNode|undefined) => node?.type === 'text' && node.marks?.some(m=>m.type==='deletion' && String(m.attrs?.id || '')===did);
+      const same = (node:PMNode|undefined) => !!node && (node.type==='text' || node.type==='hardBreak') && node.marks?.some(m=>m.type==='deletion' && String(m.attrs?.id || '')===did);
       while (i < list.length && same(list[i])) {
         const deleted=list[i];
         const {style,link}=ctx.textStyle(deleted.marks??[]);
-        let seg=spaces(deleted.text??'',i===first,!same(list[i+1]));
+        let seg=deleted.type==='hardBreak'?'<text:line-break/>':spaces(deleted.text??'',i===first,!same(list[i+1]));
         if(style)seg=`<text:span text:style-name="${style}">${seg}</text:span>`;
         if(link)seg=`<text:a xlink:type="simple" xlink:href="${esc(link)}">${seg}</text:a>`;
         body+=seg; i++;
@@ -192,7 +192,7 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
       out += `<text:change text:change-id="${region(delM, 'deletion', body)}"/>`;
       continue;
     }
-    const insM = n.type === 'text' ? n.marks?.find((m) => m.type === 'insertion') : undefined;
+    const insM = n.type === 'text' || n.type === 'hardBreak' ? n.marks?.find((m) => m.type === 'insertion') : undefined;
     const iid = insM ? region(insM, 'insertion') : null;
     if (iid !== curIns) { closeIns(); if (iid) { out += `<text:change-start text:change-id="${iid}"/>`; curIns = iid; } }
     for (const name of ctx.bm.start.get(n) ?? []) out += `<text:bookmark-start text:name="${esc(name)}"/>`;

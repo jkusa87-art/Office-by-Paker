@@ -114,7 +114,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         return `<draw:frame ${pos}><table:table table:name="Tabela${z}" table:use-first-row-styles="${!!el.hdr}">${colSt.map((c) => `<table:table-column table:style-name="${c}"/>`).join('')}${body}</table:table>${el.alt ? `<svg:desc>${esc(el.alt)}</svg:desc>` : ''}</draw:frame>`;
       }
       if (isLine(el.type)) {
-        const ls = reg(gStyles, 'gr', 'ln' + el.type + el.line + el.lineW, (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${el.lineW === 0 ? 'none' : 'solid'}" svg:stroke-color="${hexc(el.line ?? '#333333')}" svg:stroke-width="${cm(el.lineW ?? 3)}"${el.type === 'arrow' ? ' draw:marker-end="Arrow" draw:marker-end-width="0.35cm" draw:marker-end-center="false"' : ''}/></style:style>`);
+        const ls = reg(gStyles, 'gr', 'ln' + el.type + el.line + el.lineW + !!el.doubleArrow, (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${el.lineW === 0 ? 'none' : 'solid'}" svg:stroke-color="${hexc(el.line ?? '#333333')}" svg:stroke-width="${cm(el.lineW ?? 3)}"${el.type === 'arrow' ? ' draw:marker-end="Arrow" draw:marker-end-width="0.35cm" draw:marker-end-center="false"' : ''}${el.type==='arrow'&&el.doubleArrow?' draw:marker-start="Arrow" draw:marker-start-width="0.35cm" draw:marker-start-center="false"':''}/></style:style>`);
         const xa = el.fh ? el.x + el.w : el.x, xb = el.fh ? el.x : el.x + el.w, ya = el.fv ? el.y + el.h : el.y, yb = el.fv ? el.y : el.y + el.h;
         return `<draw:line draw:style-name="${ls}" svg:x1="${cm(xa)}" svg:y1="${cm(ya)}" svg:x2="${cm(xb)}" svg:y2="${cm(yb)}" draw:z-index="${z - 1}">${description}</draw:line>`;
       }
@@ -127,10 +127,10 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       return `<draw:custom-shape draw:style-name="${gs}" ${pos}>${body}<draw:enhanced-geometry draw:type="${geo}" svg:viewBox="0 0 21600 21600"/>${description}</draw:custom-shape>`;
     }
   };
-  const pageStyle = (bg?: string, transition?: Slide['transition'], hide?: boolean): string => {
-    const pk = (bg ?? '') + '|' + (transition ?? '') + (hide ? '|h' : '');
+  const pageStyle = (bg?: string, transition?: Slide['transition'], hide?: boolean, hidden?:boolean): string => {
+    const pk = (bg ?? '') + '|' + (transition ?? '') + (hide ? '|h' : '')+(hidden?'|hidden':'');
     const TR = { fade: 'smil:type="fade" smil:subtype="crossfade"', push: 'smil:type="pushWipe" smil:subtype="fromRight"', zoom: 'smil:type="irisWipe" smil:subtype="rectangle"' } as const;
-    return pk === '|' ? '' : ` draw:style-name="${reg(pageStyles, 'dp', pk, (n) => `<style:style style:name="${n}" style:family="drawing-page"><style:drawing-page-properties${bg ? ` draw:background-size="border" draw:fill="solid" draw:fill-color="${hexc(bg)}"` : ''}${transition ? ` presentation:transition-type="manual" presentation:transition-speed="medium" ${TR[transition]}` : ''}${hide ? ' presentation:background-objects-visible="false"' : ''}/></style:style>`)}"`;
+    return pk === '|' ? '' : ` draw:style-name="${reg(pageStyles, 'dp', pk, (n) => `<style:style style:name="${n}" style:family="drawing-page"><style:drawing-page-properties${bg ? ` draw:background-size="border" draw:fill="solid" draw:fill-color="${hexc(bg)}"` : ''}${transition ? ` presentation:transition-type="manual" presentation:transition-speed="medium" ${TR[transition]}` : ''}${hide ? ' presentation:background-objects-visible="false"' : ''}${hidden?' presentation:visibility="hidden"':''}/></style:style>`)}"`;
   };
   const bullets = Array.from({ length: 10 }, (_, i) => `<text:list-level-style-bullet text:level="${i + 1}" text:bullet-char="•" text:bullet-relative-size="100%"><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="${(0.9 * (i + 1)).toFixed(2)}cm" fo:text-indent="-0.6cm" fo:margin-left="${(0.9 * (i + 1)).toFixed(2)}cm"/></style:list-level-properties><style:text-properties fo:font-family="Arial"/></text:list-level-style-bullet>`).join('');
   return { elsXml, pageStyle, paragraphs, auto: () => `${auto.join('')}<text:list-style style:name="${prefix}L1">${bullets}</text:list-style>` };
@@ -141,7 +141,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
   const masterXml = mst.elsXml(deck.master?.els ?? []);
   const masterStyle = mst.pageStyle(deck.master?.bg);
   const pages = deck.slides.map((slide, si) => {
-    const ds = main.pageStyle(slide.bg, slide.transition, slide.hideMaster);
+    const ds = main.pageStyle(slide.bg, slide.transition, slide.hideMaster,slide.hidden);
     const sec = slide.section ? ` obp:section="${esc(slide.section.name)}" obp:section-id="${esc(slide.section.id)}"` : '';
     const els = main.elsXml(slide.els);
     const PRESET: Record<string, string> = {
@@ -200,7 +200,7 @@ const toPt = (v: string | null): number | null => {
   return Number.isFinite(points) ? points : null;
 };
 
-interface St { family: string; parent?: string; run: Partial<Run>; align?: string; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; arrow?: boolean; startArrow?: boolean; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; rowh?: string; colw?: string }
+interface St { family: string; parent?: string; run: Partial<Run>; align?: string; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; arrow?: boolean; startArrow?: boolean; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; hidden?:boolean; rowh?: string; colw?: string }
 
 export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
@@ -283,6 +283,8 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       } else if (p.localName === 'drawing-page-properties') {
         const visible = A(p, NS.presentation, 'background-objects-visible');
         if (visible) s.hide = visible === 'false' || visible === '0';
+        const visibility=A(p,NS.presentation,'visibility');
+        if(visibility==='hidden'||visibility==='visible')s.hidden=visibility==='hidden';
         const f = A(p, NS.draw, 'fill'); const fc = A(p, NS.draw, 'fill-color');
         if (f === 'solid' && fc && /^#[0-9a-f]{6}$/i.test(fc)) s.bg = fc.toLowerCase();
         const sm = p.getAttributeNS('urn:oasis:names:tc:opendocument:xmlns:smil-compatible:1.0', 'type') ?? '', ts = A(p, NS.presentation, 'transition-style') ?? '';
@@ -312,7 +314,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   };
   const merged = (name: string | null, family: string): St => {
     const r: St = { family: '', run: {} };
-    for (const s of chain(name, family)) { Object.assign(r.run, s.run); for (const k of ['align', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'arrow', 'startArrow', 'anchor', 'bg', 'trans', 'hide', 'rowh', 'colw'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
+    for (const s of chain(name, family)) { Object.assign(r.run, s.run); for (const k of ['align', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'arrow', 'startArrow', 'anchor', 'bg', 'trans', 'hide', 'hidden', 'rowh', 'colw'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
     return r;
   };
 
@@ -383,7 +385,13 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       const ms = merged(sn, 'paragraph');
       const runs: Run[] = [];
       const defaultParagraph=defaults.get('paragraph');
-      flatText(p, { ...defaultParagraph?.run, ...base, ...ms.run }, runs);
+      const effective={...defaultParagraph?.run,...base,...ms.run};
+      flatText(p, effective, runs);
+      if(!runs.length){
+        const span=Array.from(p.getElementsByTagNameNS(NS.text,'span'))[0];
+        const inherited=span?merged(A(span,NS.text,'style-name'),'text').run:{};
+        if(Object.keys(effective).length||Object.keys(inherited).length)runs.push({...effective,...inherited,t:''});
+      }
       const al = ms.align ?? defaultParagraph?.align;
       out.push({ runs, align: al === 'center' ? 'center' : al === 'end' || al === 'right' ? 'right' : al === 'justify' ? 'justify' : undefined, bullet: bullet || undefined });
     };
@@ -450,7 +458,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const def = defaults.get('graphic');
         const lst = { ...def, ...named, run: named.run };
         const reverse = !!lst.startArrow && !lst.arrow;
-        els.push({ id: newId(), type: lst.arrow || reverse ? 'arrow' : 'line', alt: description, x: dx + Math.min(x1, x2), y: dy + Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), line: lst.stroke ?? '#333333', lineW: lst.strokeOn === false ? 0 : lst.strokeW ?? 1, fh: (x2 < x1) !== reverse || undefined, fv: (y2 < y1) !== reverse || undefined });
+        els.push({ id: newId(), type: lst.arrow || reverse ? 'arrow' : 'line', doubleArrow:!!lst.arrow&&!!lst.startArrow||undefined, alt: description, x: dx + Math.min(x1, x2), y: dy + Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), line: lst.stroke ?? '#333333', lineW: lst.strokeOn === false ? 0 : lst.strokeW ?? 1, fh: (x2 < x1) !== reverse || undefined, fv: (y2 < y1) !== reverse || undefined });
         return;
       }
       if (!['frame', 'custom-shape', 'rect', 'ellipse', 'circle'].includes(ln)) return;
@@ -546,7 +554,13 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           const rowsT = expand(owned('table-row'), 'rows', 4096);
           if (!rowsT.length) throw new Error('Uszkodzona tabela ODP: brak wierszy.');
           const maxColumns = Math.min(4096, Math.floor(1000000 / Math.max(1, rowsT.length)));
-          const cells: string[][] = rowsT.map((row) => expand(kids(row).filter(c => c.namespaceURI === NS.table && (c.localName === 'table-cell' || c.localName === 'covered-table-cell')), 'columns', maxColumns).map((cell) => cell.localName === 'covered-table-cell' ? '' : parasOf(cell, base, false).map((p) => p.runs.map((r) => r.t).join('')).join('\n')));
+          const cells: string[][] = rowsT.map((row) => expand(kids(row).filter(c => c.namespaceURI === NS.table && (c.localName === 'table-cell' || c.localName === 'covered-table-cell')), 'columns', maxColumns).map((cell) => {
+            if(cell.localName==='covered-table-cell')return '';
+            const paragraphs=parasOf(cell,base,false);
+            if(paragraphs.length)return paragraphs.map(p=>p.runs.map(r=>r.t).join('')).join('\n');
+            const type=A(cell,NS.office,'value-type'),value=type==='string'?'string-value':type==='date'?'date-value':type==='time'?'time-value':type==='boolean'?'boolean-value':['float','currency','percentage'].includes(type??'')?'value':null;
+            return value?A(cell,NS.office,value)??'':'';
+          }));
           const columns = expand(owned('table-column'), 'columns', maxColumns);
           const nc = Math.max(columns.length, ...cells.map((r) => r.length));
           if (!nc) throw new Error('Uszkodzona tabela ODP: brak kolumn.');
@@ -600,6 +614,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     const slide: Slide = { els: [] };
     const ps = merged(A(page, NS.draw, 'style-name'), 'drawing-page');
     if (ps.hide) slide.hideMaster = true;
+    if(ps.hidden)slide.hidden=true;
     const secName = page.getAttributeNS(NS_OBP, 'section');
     if (secName !== null && page.hasAttributeNS(NS_OBP, 'section')) {
       const key = page.getAttributeNS(NS_OBP, 'section-id') || secName;

@@ -31,8 +31,15 @@ export const Bookmark = Mark.create({
 });
 
 const leaf = (n: PMNode) => (n.type.name === 'seqField' ? String(n.attrs.n) : n.type.name === 'xref' ? n.attrs.text : n.type.name === 'hardBreak' ? ' ' : '');
-/** Tekst bloku razem z numerami podpisów i odsyłaczami. */
-export const fullText = (n: PMNode): string => n.textBetween(0, n.content.size, ' ', leaf);
+/** Bieżący tekst nagłówka/podpisu do żywych indeksów i wydruku. */
+export const fullText = (n: PMNode): string => {
+  if (!n.isTextblock) return n.textBetween(0, n.content.size, ' ', leaf);
+  let text = '';
+  n.forEach(c => {
+    if (!c.marks.some(m => m.type.name === 'deletion')) text += c.isText ? c.text ?? '' : leaf(c) ?? '';
+  });
+  return text;
+};
 
 const deleted = (n: PMNode) => n.marks.some((m) => m.type.name === 'deletion');
 

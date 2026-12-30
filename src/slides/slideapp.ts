@@ -12,7 +12,7 @@ import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
-import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer } from './model';
+import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
 import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -90,8 +90,8 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       if (isLine(el.type)) {
         const markerId = 'slide-arrow-' + (++markerSequence);
         const x1 = el.fh ? W : 0, x2 = el.fh ? 0 : W, y1 = el.fv ? H : 0, y2 = el.fv ? 0 : H;
-        if (el.type === 'arrow') svg.innerHTML = `<defs><marker id="${markerId}" markerWidth="4" markerHeight="4" refX="3.2" refY="2" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L4,2 L0,4 z" fill="${esc(String(col))}"/></marker></defs>`;
-        svg.innerHTML += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"${el.type === 'arrow' ? ` marker-end="url(#${markerId})"` : ''}/>`;
+        if (el.type === 'arrow') svg.innerHTML = `<defs><marker id="${markerId}" markerWidth="4" markerHeight="4" refX="3.2" refY="2" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L4,2 L0,4 z" fill="${esc(String(col))}"/></marker></defs>`;
+        svg.innerHTML += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"${el.type === 'arrow' ? ` marker-end="url(#${markerId})"${el.doubleArrow ? ` marker-start="url(#${markerId})"` : ''}` : ''}/>`;
         d.style.minHeight = '12px'; d.style.minWidth = '12px';
       } else {
         const pts = el.type === 'triangle' ? [[W / 2, 0], [W, H], [0, H]] : el.type === 'diamond' ? [[W / 2, 0], [W, H / 2], [W / 2, H], [0, H / 2]] : [[0, H * 0.25], [W * 0.6, H * 0.25], [W * 0.6, 0], [W, H / 2], [W * 0.6, H], [W * 0.6, H * 0.75], [0, H * 0.75]];
@@ -396,7 +396,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   // History shares immutable image strings instead of serializing them per edit.
   const usedMedia = () => mediaOf(deck.slides.flatMap(sl => sl.els).concat(deck.master?.els ?? []));
   const snap = (): Snapshot => ({
-    json: JSON.stringify({ slides: deck.slides, master: deck.master, cur, masterMode }),
+    json: JSON.stringify({ w:deck.w,h:deck.h,slides: deck.slides, master: deck.master, cur, masterMode }),
     media: usedMedia()
   });
 
@@ -448,7 +448,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
 
   function restore(s: Snapshot) {
     deck.media = { ...s.media };
-    const o = JSON.parse(s.json); masterMode = o.masterMode; deck.slides = o.slides; deck.master = o.master; cur = Math.min(o.cur, deck.slides.length - 1); sel = null; multi.clear(); editing = null; render();
+    const o = JSON.parse(s.json); deck.w=o.w;deck.h=o.h;masterMode = o.masterMode; deck.slides = o.slides; deck.master = o.master; cur = Math.min(o.cur, deck.slides.length - 1); sel = null; multi.clear(); editing = null; render();
     drafts.schedule();
   }
   function doUndo() { finishEdit(); const p = undo.pop(); if (p === undefined) return; redo.push(snap()); restore(p); }
@@ -560,7 +560,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       w.draggable = true; w.dataset.i = String(i);
       w.tabIndex=0;
       w.setAttribute('role','button');
-      w.setAttribute('aria-label',T('Slajd')+' '+(i+1));
+      w.setAttribute('aria-label',T('Slajd')+' '+(i+1)+(s.hidden?' — pomijany w pokazie':''));
+      if(s.hidden){w.style.opacity='0.65';w.title='Pomijany w pokazie';}
       if(i===cur)w.setAttribute('aria-current','true');
       const n = document.createElement('span'); n.className = 'num'; n.textContent = String(i + 1);
       w.append(n, thumbBox(s));
@@ -588,6 +589,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
           ['Nowy slajd: tytuł i punkty', newSlide('content')],
           ['Nowy slajd: pusty', newSlide('blank')], '-',
           [deck.slides[i].hideMaster ? 'Pokaż wzorzec na tym slajdzie' : 'Ukryj wzorzec na tym slajdzie', () => act(() => { const s = slide(); if (s.hideMaster) delete s.hideMaster; else s.hideMaster = true; })],
+          [s.hidden?'Włącz w pokazie':'Pomiń w pokazie',()=>act(()=>{s.hidden=s.hidden?undefined:true;})],
           ['Rozpocznij pokaz od tego slajdu', () => $('play').click()],
         ]);
       });
@@ -786,10 +788,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   $<HTMLInputElement>('fill').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected)e.fill=value;}); });
   $<HTMLInputElement>('line').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected){e.line=value;if (!(e.lineW!==undefined&&e.lineW>0))e.lineW=isLine(e.type)?3:2;}}); });
   $<HTMLInputElement>('bg').addEventListener('input', (ev) => act(() => {
-    const v = (ev.target as HTMLInputElement).value, old = slide().bg;
-    // slajdy z tłem identycznym jak dotychczasowe tło wzorca idą za wzorcem
-    if (masterMode && old) for (const s of deck.slides) if (s.bg === old) delete s.bg;
-    slide().bg = v;
+    // Only slides without an explicit background inherit the master.
+    slide().bg = (ev.target as HTMLInputElement).value;
   }));
 
   // ---------- slajdy / obiekty ----------
@@ -1069,7 +1069,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         if (mode.includes('s')) h = o.h + dy;
         if (mode.includes('w')) { w = o.w - dx; x = o.x + dx; }
         if (mode.includes('n')) { h = o.h - dy; y = o.y + dy; }
-        if (m.shiftKey && e.type === 'image') { const r = o.w / o.h; if (mode.length === 2 || mode === 'e' || mode === 'w') { h = w / r; } }
+        if(m.shiftKey&&e.type==='image'){
+          const fitted=resizeImageBox(o,mode,dx,dy);
+          if(fitted)({x,y,w,h}=fitted);
+        }
         // Connectors can be exactly horizontal or vertical, unlike area
         // shapes. Do not silently tilt them when resizing the nonzero axis.
         const minimum=isLine(e.type)?0:20;
@@ -1324,6 +1327,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (show || disposed || !root.isConnected || !deck.slides.length) return;
     finishEdit(); setMaster(false);
     let i = Number.isInteger(from) ? Math.max(0,Math.min(deck.slides.length-1,from)) : cur;
+    const visible=(start:number,dir:1|-1)=>{
+      for(let j=start;j>=0&&j<deck.slides.length;j+=dir)if(!deck.slides[j].hidden)return j;
+      return -1;
+    };
+    if(deck.slides[i].hidden){const next=visible(i,1);i=next>=0?next:visible(i,-1);}
+    if(i<0){toast(root,'Wszystkie slajdy są pomijane w pokazie.');return;}
     const returnFocus=document.activeElement instanceof HTMLElement?document.activeElement:null;
     const overlay = document.createElement('div'); overlay.className = 'show' + (presenter ? ' presenter' : '');
     show = overlay;
@@ -1359,7 +1368,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         box.style.transform = `translate(-50%,-50%) scale(${k})`;
         const nk = nextWrap!.clientWidth / deck.w; nextBox!.style.transform = `scale(${nk})`; nextWrap!.style.height = deck.h * nk + 'px';
         nextBox!.style.width = deck.w + 'px'; nextBox!.style.height = deck.h + 'px';
-        if (i < deck.slides.length - 1) paintSlide(nextBox!, deck, deck.slides[i + 1]); else nextBox!.innerHTML = '<div class="pv-end">Koniec pokazu</div>';
+        const following=visible(i+1,1);
+        if (following >= 0) paintSlide(nextBox!, deck, deck.slides[following]); else nextBox!.innerHTML = '<div class="pv-end">Koniec pokazu</div>';
         notesBox!.textContent = deck.slides[i].notes?.trim() || '(brak notatek do tego slajdu)';
         countEl!.textContent = `Slajd ${i + 1} z ${deck.slides.length}`;
       } else {
@@ -1393,11 +1403,13 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     };
     const next = () => {
       if (step < animEls().length) { step++; paintSlide(box, deck, deck.slides[i]); applyAnim(true); return; }
-      if (i < deck.slides.length - 1) { i++; draw(); } else close();
+      const following=visible(i+1,1);
+      if(following>=0){i=following;draw();}else close();
     };
     const prev = () => {
       if (step > 0 && animEls().length) { step--; paintSlide(box, deck, deck.slides[i]); applyAnim(false); return; }
-      if (i > 0) { i--; draw(true); }
+      const previous=visible(i-1,-1);
+      if(previous>=0){i=previous;draw(true);}
     };
     let digits = '', lastDigit = 0, blank = '';
     const screen = (color: string) => {
@@ -1432,14 +1444,14 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       }
       if (digits && e.key === 'Enter') {
         const target = Number(digits) - 1; digits = '';
-        if (deck.slides[target]) { i = target; draw(); }
+        if (deck.slides[target] && !deck.slides[target].hidden) { i = target; draw(); }
         return;
       }
       digits = '';
-      if (e.key === 'Home') { i = 0; draw(); }
+      if (e.key === 'Home') { const first=visible(0,1);if(first>=0){i=first;draw();} }
       else if (['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Enter'].includes(e.key)) next();
       else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace'].includes(e.key)) prev();
-      else if (e.key === 'End') { i = deck.slides.length - 1; draw(); }
+      else if (e.key === 'End') {const last=visible(deck.slides.length-1,-1);if(last>=0){i=last;draw();}}
     };
     overlay.querySelector('[data-show=prev]')?.addEventListener('click',()=>{if(blank)screen('');else prev();});
     overlay.querySelector('[data-show=next]')?.addEventListener('click',()=>{if(blank)screen('');else next();});
@@ -1553,6 +1565,15 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const press = (id: string) => () => $(id).click();
   const choose = (id: string, v: string) => () => { const s = $<HTMLSelectElement>(id); s.value = v; s.dispatchEvent(new Event('change')); };
   const picked = { disabled: () => !selEl() };
+  const changeCanvas=(w:number,h:number)=>act(()=>{if(!resizeDeckCanvas(deck,w,h))toast(root,'Niepoprawny rozmiar slajdu.');});
+  async function customCanvas(){
+    const owner=deck,before=state();
+    const values=await dialog(root,'Rozmiar slajdów (punkty)',[{label:'Szerokość (72–4032 pt)',value:String(deck.w),type:'number'},{label:'Wysokość (72–4032 pt)',value:String(deck.h),type:'number'}]);
+    if(!values||disposed||!root.isConnected||deck!==owner||state()!==before)return;
+    const [w,h]=values.map(Number);
+    if(![w,h].every(n=>Number.isFinite(n)&&n>=72&&n<=4032)){toast(root,'Podaj rozmiar od 72 do 4032 pt.');return;}
+    changeCanvas(w,h);
+  }
   // ---- menu kontekstowe obszaru slajdu
   frame.addEventListener('contextmenu', (ev) => {
     const target = ev.target as HTMLElement;
@@ -1586,6 +1607,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     );
     if (multi.size > 1) items.push(['Grupuj', () => $('grp').click()]);
     if (e.grp) items.push(['Rozgrupuj', () => $('ungrp').click()]);
+    if(e.type==='arrow')items.push([e.doubleArrow?'Jeden grot strzałki':'Groty na obu końcach',()=>act(()=>{e.doubleArrow=e.doubleArrow?undefined:true;})]);
     items.push(
       ['Odwróć w pionie', () => $('flip').click()], '-',
       ['Animacja: brak', () => act(() => { for (const x of selEls()) delete x.anim; })], ['Animacja: pojawienie się', () => act(() => { for (const x of selEls()) x.anim = 'appear'; })],
@@ -1617,8 +1639,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Nowy: tytuł i punkty', choose('layout', 'content')), item('Nowy: tytułowy', choose('layout', 'title')), item('Nowy: dwie kolumny', choose('layout', 'two')),
       item('Nowy: obraz i opis', choose('layout', 'picture')), item('Nowy: nagłówek sekcji', choose('layout', 'section')), item('Nowy: pusty', choose('layout', 'blank')), '-',
       item('Duplikuj slajd', press('sl-dup')), item('Usuń slajd', press('sl-del')), item('Przesuń w górę', press('sl-up')), item('Przesuń w dół', press('sl-down')), '-',
+      item('Rozmiar slajdów: 16:9',()=>changeCanvas(960,540)), item('Rozmiar slajdów: 4:3',()=>changeCanvas(720,540)), item('Rozmiar slajdów: pionowy',()=>changeCanvas(540,960)), item('Własny rozmiar slajdów…',customCanvas), '-',
       item('Slajd wzorcowy', press('master'), '', { checked: () => masterMode }),
       item('Ukryj wzorzec na tym slajdzie', () => act(() => { const s = slide(); if (s.hideMaster) delete s.hideMaster; else s.hideMaster = true; }), '', { checked: () => !!slide().hideMaster, disabled: () => masterMode }), '-',
+      item('Pomiń slajd w pokazie',()=>act(()=>{slide().hidden=slide().hidden?undefined:true;}),'',{checked:()=>!!slide().hidden,disabled:()=>masterMode}), '-',
       item('Nowa sekcja od tego slajdu…', newSection, '', inMaster),
       item('Zmień nazwę sekcji…', () => { const s = curSection(); if (s) void renameSectionDialog(s.id); }, '', { disabled: () => !curSection() }),
       item('Usuń sekcję', () => { const s = curSection(); if (s) act(() => removeSection(deck, s.id)); }, '', { disabled: () => !curSection() }),
