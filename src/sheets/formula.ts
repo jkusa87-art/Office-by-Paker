@@ -22,7 +22,7 @@ export function externalErrorCode(code:string):string {
 // missing required arguments. Leave optional arguments of other functions
 // (including ROUND compatibility) to their own implementations.
 const exactArity: Readonly<Record<string, number>> = {
-  IFERROR:2, IFNA:2,
+  IFERROR:2, IFNA:2, NOT:1, FACT:1,
   ISNUMBER:1, ISTEXT:1, ISNONTEXT:1, ISERROR:1, ISERR:1, ISNA:1, ISLOGICAL:1, ISEVEN:1, ISODD:1,
   PI:0, TODAY:0, NOW:0, RAND:0, TRUE:0, FALSE:0, NA:0, RANDBETWEEN:2,
   ABS:1, INT:1, SQRT:1, QUOTIENT:2, MOD:2,
@@ -1420,12 +1420,32 @@ export class Evaluator {
         return NUM(Math.round(quotient)*multiple);
       }
       case 'CEILING': case 'FLOOR': {
-        const x = n(0), sg = n(1, 1); if (bad(x, sg)) return bad(x, sg)!; if (sg === 0) return 0;
-        const q = (x as number) / (sg as number);
-        return (name === 'CEILING' ? Math.ceil(q - 1e-12) : Math.floor(q + 1e-12)) * (sg as number);
+        if (args.length < 1 || args.length > 2) return new Err('#ARG!');
+        const x = n(0), sg = n(1, 1);
+        if (isErr(x)) return x;
+        if (isErr(sg)) return sg;
+        if (x === 0 || sg === 0) return 0;
+        if (x > 0 && sg < 0) return new Err('#LICZBA!');
+        const q = x / sg, up = name === 'CEILING';
+        // Never erase a small but nonzero ratio with a fixed epsilon.
+        if (!Number.isFinite(q) || Math.abs(q) >= 2**53) return x;
+        if (q === 0) {
+          const positive = Math.sign(x) === Math.sign(sg);
+          return up ? (positive ? sg : 0) : (positive ? 0 : -sg);
+        }
+        const nearest = Math.round(q);
+        const ratio = nearest !== 0 && Math.abs(q-nearest) <= Math.min(0.125,2*Number.EPSILON*Math.abs(q)) ? nearest : q;
+        return NUM((up ? Math.ceil(ratio) : Math.floor(ratio))*sg || 0);
       }
       case 'EVEN': case 'ODD': { const x = n(0); if (isErr(x)) return x; const a = Math.ceil(Math.abs(x)); const r = name === 'EVEN' ? (a % 2 ? a + 1 : a) : (a % 2 ? a : a + 1); return Math.sign(x) * r || (name === 'EVEN' ? 0 : 1); }
-      case 'FACT': { const x = n(0); if (isErr(x)) return x; if (x < 0 || x > 170) return new Err('#LICZBA!'); let r = 1; for (let i = 2; i <= Math.floor(x); i++) r *= i; return r; }
+      case 'FACT': {
+        const x = n(0); if (isErr(x)) return x;
+        const whole = Math.trunc(x);
+        if (x < 0 || whole > 170) return new Err('#LICZBA!');
+        let r = 1;
+        for (let i = 2; i <= whole; i++) r *= i;
+        return r;
+      }
       case 'PERMUT': case 'PERMUTATIONA': {
         if (args.length !== 2) return new Err('#ARG!');
         const a = n(0), b = n(1);
@@ -1475,8 +1495,11 @@ export class Evaluator {
         if (isErr(a)) return a;
         if (isErr(b)) return b;
         const total = Math.trunc(a), chosen = Math.trunc(b);
-        if (a < 0 || b < 0 || !Number.isSafeInteger(total) || !Number.isSafeInteger(chosen) || chosen > total) return new Err('#LICZBA!');
+        if (a < 0 || b < 0 || !Number.isSafeInteger(total) || !Number.isSafeInteger(chosen)) return new Err('#LICZBA!');
         if (!chosen) return 1;
+        // Repetition is allowed: the number of choices may exceed the number
+        // of available types; only a nonempty selection from zero types is invalid.
+        if (!total) return new Err('#LICZBA!');
         const top = total + chosen - 1;
         if (!Number.isSafeInteger(top)) return new Err('#LICZBA!');
         const k = Math.min(chosen,total-1);
@@ -3532,7 +3555,7 @@ export class Evaluator {
           value=String(h%12+(meridian[3].toUpperCase()==='PM'?12:0))+(meridian[2]??':00');
         }
         const parsed=calendarInput(value),fmt=parsed?.s?.fmt??'';
-        if(typeof parsed?.v!=='number'||!fmt.includes('hh')||fmt.includes('[hh]'))return new Err('#ARG!');
+        if(typeof parsed?.v!=='number'||!/(?:^| )h{1,2}:mm/.test(fmt)||fmt.includes('[hh]'))return new Err('#ARG!');
         const v=parsed.v;
         return Math.round((v-Math.floor(v))*86400000)/86400000;
       }

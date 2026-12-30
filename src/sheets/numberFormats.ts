@@ -33,7 +33,7 @@ function editableSection(code:string):boolean{
   if(/[";\\@]/.test(plain)||/\[(?!hh?\]|mm?\]|ss?\])/i.test(plain))return false;
   const f=parseFmt(code);
   if(f.kind==='num')return f.dec<=100&&(f.minInt??0)<=100;
-  if(f.kind!=='date')return false;
-  const rest=plain.replace(/\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|a\/p|hh?|ss?(?:[.,]0{1,3})?/gi,'');
+  if(f.kind!=='date'||/m{6,}/i.test(plain))return false;
+  const rest=plain.replace(/\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,5}|d{1,4}|am\/pm|a\/p|hh?|ss?(?:[.,]0{1,3})?/gi,'');
   return !/[\p{L}\d]/u.test(rest);
 }

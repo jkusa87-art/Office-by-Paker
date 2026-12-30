@@ -82,7 +82,8 @@ function odtPara(pp: Element | undefined): ParaFmt & Flow {
   if (first != null) f.indentFirst = first;
   const lh = pp.getAttributeNS(NS_FO, 'line-height');
   const atLeast = cm(pp.getAttributeNS(NS_STYLE, 'line-height-at-least'));
-  if (lh?.endsWith('%')) f.lineHeight = String(Math.round(parseFloat(lh)) / 100);
+  const percent = /^([0-9]+(?:\.[0-9]*)?|\.[0-9]+)%$/.exec(lh?.trim() ?? '');
+  if (percent && Number.isFinite(Number(percent[1])) && Number(percent[1]) > 0) f.lineHeight = String(Number((Number(percent[1])/100).toPrecision(12)));
   else if (lh === 'normal') f.lineHeight = '1';
   else if (cm(lh ?? null) != null) f.lineHeight = `${pt(cm(lh)!)}pt`;
   else if (atLeast != null) f.lineHeight = `min${pt(atLeast)}pt`;
@@ -208,7 +209,8 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           if (Number.isFinite(n)) { run.sup = n > 0; run.sub = n < 0; }
         }
         const c = a('color');
-        if (c && /^#[0-9a-f]{6}$/i.test(c)) run.color = c.toLowerCase();
+        if (a('use-window-font-color', NS_STYLE) === 'true') run.color = undefined;
+        else if (c && /^#[0-9a-f]{6}$/i.test(c)) run.color = c.toLowerCase();
         const bg = a('background-color');
         if (bg === 'transparent') run.bg = undefined;
         else if (bg && /^#[0-9a-f]{6}$/i.test(bg)) run.bg = bg.toLowerCase();
@@ -583,7 +585,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             if (!inItem && hasBreak(sn, 'breakBefore')) out += '<div data-page-break></div>';
             delete run.b; delete run.size;
             out += inItem
-              ? `<p>${await inline(el, { ...run, b: true })}</p>`
+              ? `<p${alignAttr(resolveAlign(sn))}${paraAttr(sn, 'p', true)}>${await inline(el, { ...run, b: true })}</p>`
               : `<h${lvl}${alignAttr(resolveAlign(sn))}${paraAttr(sn, `h${lvl}` as ParaKind, false)}>${await inline(el, run)}</h${lvl}>`;
             if (!inItem && hasBreak(sn, 'breakAfter')) out += '<div data-page-break></div>';
             break;
@@ -843,6 +845,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   }
   return { html: out, page };
 }
+
 
 
 

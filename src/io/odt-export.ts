@@ -258,7 +258,7 @@ function paraProps(a: Record<string, any> | undefined, withIndent: boolean): str
   if (a?.spaceBefore != null) out.push(`fo:margin-top="${pt(a.spaceBefore)}"`);
   if (a?.spaceAfter != null) out.push(`fo:margin-bottom="${pt(a.spaceAfter)}"`);
   const l = a?.lineHeight ? parseLine(String(a.lineHeight)) : null;
-  if (l) out.push(l.mode === 'auto' ? `fo:line-height="${Math.round(l.n * 100)}%"` : l.mode === 'exact' ? `fo:line-height="${pt(l.n)}"` : `style:line-height-at-least="${pt(l.n)}"`);
+  if (l) out.push(l.mode === 'auto' ? `fo:line-height="${Number((l.n * 100).toPrecision(12))}%"` : l.mode === 'exact' ? `fo:line-height="${pt(l.n)}"` : `style:line-height-at-least="${pt(l.n)}"`);
   if (withIndent) {
     if (a?.indentLeft != null) out.push(`fo:margin-left="${a.indentLeft}cm"`);
     if (a?.indentRight != null) out.push(`fo:margin-right="${a.indentRight}cm"`);
@@ -550,5 +550,6 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
   for (const p of ctx.pictures) zip.file(p.name, p.bytes);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', mimeType: 'application/vnd.oasis.opendocument.text' });
 }
+
 
 

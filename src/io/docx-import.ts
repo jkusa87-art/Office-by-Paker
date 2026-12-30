@@ -118,6 +118,7 @@ function readHeaderFooter(d: Document) {
           continue;
         case 'br': case 'cr': if (!hidden) text += ' '; continue;
         case 'noBreakHyphen': if (!hidden) text += '‑'; continue;
+        case 'softHyphen': if (!hidden) text += '\u00ad'; continue;
       }
     }
     for (let child = el.lastElementChild; child; child = child.previousElementSibling) pending.push(child);
@@ -276,11 +277,10 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   if (runDefaults.length > 1 || paragraphDefaults.length > 1) throw new Error('Niejednoznaczne ustawienia domyślne DOCX.');
   if (styleRoot) {
     Object.assign(defaults, parseRPr(wordChildren(runDefaults[0] ?? null, 'rPr')[0] ?? null));
-    for (const st of styles.values()) {
-      if (st.type === 'paragraph' && /^normal$/i.test(st.name)) Object.assign(defaults, st.rpr);
-    }
   }
-  const paraBase: RawPara = rawPara(wordChildren(paragraphDefaults[0] ?? null, 'pPr')[0] ?? null);
+  const docParaDefaults = wordChildren(paragraphDefaults[0] ?? null, 'pPr')[0] ?? null;
+  const paraBase: RawPara = rawPara(docParaDefaults);
+  const defaultJc = wattr(wordKid(docParaDefaults, 'jc'), 'val');
   const defaultStyle = Array.from(styles.values()).find((s) => s.type === 'paragraph' && s.isDefault)?.id;
   const chain = (id: string | undefined): StyleDef[] => {
     const out: StyleDef[] = [];
@@ -557,8 +557,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       if (override.size === undefined) delete props.size;
       if (override.font === undefined) delete props.font;
     }
-    if (props.size && props.size === defaults.size && !(headLevel && override.size !== undefined)) delete props.size;
-    if (props.font && props.font === defaults.font && !(headLevel && override.font !== undefined)) delete props.font;
+    if (props.size === '11pt' && !(headLevel && override.size !== undefined)) delete props.size;
+    if (props.font === 'Calibri' && !(headLevel && override.font !== undefined)) delete props.font;
     if (_link) {
       // Paker's link styling supplies the ordinary hyperlink color, but a
       // manually recolored hyperlink should retain that explicit run color.
@@ -571,7 +571,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     const flat: Element[] = [];
     for (const c of kids(r)) {
       if (c.localName === 'AlternateContent') {
-        const choice = kid(c, 'Choice') ?? kid(c, 'Fallback');
+        const choice = kid(c, 'Fallback') ?? kid(c, 'Choice');
         if (choice) flat.push(...kids(choice));
       } else flat.push(c);
     }
@@ -655,7 +655,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   function paraInfo(p: Element, openLevels: number[]) {
     const pPr = kid(p, 'pPr');
     const sid = wattr(kid(pPr, 'pStyle'), 'val') ?? undefined;
-    const ch = chain(sid);
+    const ch = chain(sid ?? defaultStyle);
     let jc = wattr(kid(pPr, 'jc'), 'val');
     let numId = wattr(kid(kid(pPr, 'numPr'), 'numId'), 'val');
     let ilvl = wattr(kid(kid(pPr, 'numPr'), 'ilvl'), 'val');
@@ -694,9 +694,10 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     if (quoteStyle) def.indentLeft = 1.27;
     let fmt = flowData(raw) + paraData(diffPara(paraFmtOf(raw, !isList), def));
     const own = sid ? ch[0] : undefined;
-    if (continuation === null && own && !heading && !pstyle && !quoteStyle && own.name && !/^(normal|default paragraph font|list paragraph|body text|standardowy|akapit z listą)$/i.test(own.name)) fmt += ` data-sname="${own.name.replace(/[&"<>]/g, '')}"`;
-    let base: RunProps = {};
+    if (continuation === null && own && !heading && !pstyle && !quoteStyle && own.name && !/^(normal|default paragraph font|list paragraph|body text|standardowy|akapit z listą)$/i.test(own.name)) fmt += ` data-sname="${esc(own.name)}"`;
+    let base: RunProps = { ...defaults };
     for (const s of [...ch].reverse()) base = { ...base, ...s.rpr };
+    jc ??= defaultJc;
     const align = jc === 'center' ? 'center' : jc === 'right' || jc === 'end' ? 'right' : jc === 'both' || jc === 'distribute' ? 'justify' : jc === 'left' || jc === 'start' ? 'left' : null;
     return {
       continuation, breakBefore:raw.breakBefore, heading: Math.min(heading, 6), pstyle, align, base, quote: quoteStyle, fmt,
@@ -995,6 +996,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   } catch { /* strona domyślna */ }
   return { html, page };
 }
+
 
 
 

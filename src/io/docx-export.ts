@@ -129,6 +129,12 @@ function omml(x: Eq): any[] {
   }
 }
 
+// URI fragment IDs can be percent-escaped; a Word bookmark anchor is a name, not a URI.
+const bookmarkAnchor = (href: string): string => {
+  const fragment=href.slice(1);
+  try { return decodeURIComponent(fragment); } catch { return fragment; }
+};
+
 function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | InternalHyperlink | ExternalHyperlink | ImageRun | FootnoteReferenceRun)[] {
   const out: (TextRun | InternalHyperlink | ExternalHyperlink | ImageRun | FootnoteReferenceRun | CommentRangeStart | CommentRangeEnd)[] = [];
   for (const n of nodes ?? []) {
@@ -162,7 +168,7 @@ function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | InternalHyper
           const tag = revision?.type==='deletion' ? 'del' : 'ins';
           if(revision)out.push(holder({kind:'chgStart',tag,id:++CHG_N,author:String(revision.attrs?.author || 'Autor'),date:String(revision.attrs?.date || new Date().toISOString())}));
           out.push(href.startsWith('#') && href.length > 1
-            ? new InternalHyperlink({ anchor: href.slice(1), children })
+            ? new InternalHyperlink({ anchor: bookmarkAnchor(href), children })
             : new ExternalHyperlink({ link: href, children }));
           if(revision)out.push(holder({kind:'chgEnd',tag}));
         } else {
@@ -190,7 +196,7 @@ function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | InternalHyper
       if (img) {
         const href = n.marks?.find(m => m.type==='link')?.attrs?.href;
         if(typeof href==='string' && href) out.push(href.startsWith('#')&&href.length>1
-          ? new InternalHyperlink({anchor:href.slice(1),children:[img]})
+          ? new InternalHyperlink({anchor:bookmarkAnchor(href),children:[img]})
           : new ExternalHyperlink({link:href,children:[img]}));
         else out.push(img);
       } else if (n.attrs?.alt) out.push(new TextRun({ text: `[${n.attrs.alt}]` }));
@@ -539,5 +545,6 @@ export async function exportDocx(json: PMNode, title?: string, page?: PageSetup)
   if (page?.watermark) await addWatermark(zip, page.watermark);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
+
 
 
