@@ -104,9 +104,12 @@ export function calcHtml(html: string): string {
       return current;
     };
     const base=values(cell,{});
-    if(props.some(p=>base[p])) {
+    {
+      // Paragraphs and descendants may carry all the styling even when the
+      // TD itself has none. Traverse them and only wrap styled text.
       const apply=(n:globalThis.Node, inherited:TextStyle)=>{
         if(n.nodeType===3 && n.nodeValue) {
+          if(!props.some(p=>inherited[p]))return;
           const span=document.createElement('span');
           for(const p of props) if(inherited[p]) span.style[p]=inherited[p]!;
           if(!span.getAttribute('style')) return;

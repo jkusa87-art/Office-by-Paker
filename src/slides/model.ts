@@ -247,6 +247,7 @@ export function resizeDeckCanvas(deck: Deck, w: number, h: number): boolean {
 export function resizeImageBox(original:{x:number;y:number;w:number;h:number}, handle:string, dx:number, dy:number) {
   const {x,y,w,h}=original;
   if (![x,y,w,h,dx,dy].every(Number.isFinite)||w<=0||h<=0) return null;
+  if(!/^(?:n|ne|e|se|s|sw|w|nw)$/.test(handle))return null;
   const horizontal=handle.includes('e')||handle.includes('w'),vertical=handle.includes('n')||handle.includes('s');
   if(!horizontal&&!vertical)return null;
   const sx=horizontal?1+(handle.includes('w')?-dx:dx)/w:1;
@@ -254,8 +255,10 @@ export function resizeImageBox(original:{x:number;y:number;w:number;h:number}, h
   const desired=horizontal&&vertical?(Math.abs(sx-1)>=Math.abs(sy-1)?sx:sy):horizontal?sx:sy;
   const scale=Math.max(20/w,20/h,desired);
   const nw=w*scale,nh=h*scale;
-  return {x:handle.includes('w')?x+w-nw:!horizontal?x+(w-nw)/2:x,
+  const result={x:handle.includes('w')?x+w-nw:!horizontal?x+(w-nw)/2:x,
     y:handle.includes('n')?y+h-nh:!vertical?y+(h-nh)/2:y,w:nw,h:nh};
+  if(![result.x,result.y,nw,nh,result.x+nw,result.y+nh].every(Number.isFinite)||nw<=0||nh<=0)return null;
+  return result;
 }
 
 export const slideBg = (deck: Deck, s: Slide): string => s.bg || deck.master?.bg || '#ffffff';

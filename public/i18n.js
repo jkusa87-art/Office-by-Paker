@@ -15,6 +15,7 @@
   }
   function pref() { var v = null; try { v = localStorage.getItem(KEY); } catch (e) { /* brak dostępu */ } return CODES.indexOf(v) >= 0 ? v : 'system'; }
   var lang = pref() === 'system' ? sys() : pref(), idx = CODES.indexOf(lang);
+  RAW += "\nKopiuj arkusze z pliku…|Copy sheets from file…|Blätter aus Datei kopieren…|Copier les feuilles d’un fichier…|Copiar hojas de un archivo…|Copia fogli da file…|Copiar folhas de ficheiro…|Bladen uit bestand kopiëren…|Kopírovat listy ze souboru…|Kopírovať hárky zo súboru…|Копіювати аркуші з файлу…|Копировать листы из файла…|Dosyadan sayfaları kopyala…|从文件复制工作表…\nNieobsługiwane zależności w kopiowanym skoroszycie.|Unsupported dependencies in the workbook being copied.|Nicht unterstützte Abhängigkeiten in der zu kopierenden Arbeitsmappe.|Dépendances non prises en charge dans le classeur à copier.|Dependencias no compatibles en el libro que se copia.|Dipendenze non supportate nella cartella da copiare.|Dependências não suportadas no livro a copiar.|Niet-ondersteunde afhankelijkheden in de te kopiëren werkmap.|Nepodporované závislosti v kopírovaném sešitu.|Nepodporované závislosti v kopírovanom zošite.|Непідтримувані залежності в книзі, що копіюється.|Неподдерживаемые зависимости в копируемой книге.|Kopyalanan çalışma kitabında desteklenmeyen bağımlılıklar.|复制的工作簿包含不受支持的依赖项。";
   var exact = {}, pats = [], own = Object.prototype.hasOwnProperty;
   RAW.split('\n').forEach(function (line) {
     var f = line.split('|'); if (f.length < 14) return;

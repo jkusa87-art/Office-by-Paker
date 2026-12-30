@@ -1,4 +1,5 @@
 import { literalEditText } from './model';
+import { copyWorkbookSheets } from './copyWorkbook';
 import { T } from '../i18n';
 import { selectionStats, dataRowSet } from './selectionStats';
 import { planFill, planDragFill, planCellWrites, planSparseWrites, planSingleCellWrite } from './fill';
@@ -68,6 +69,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       </div>
       <input type="file" id="mergeinput" hidden multiple accept=".xlsx,.xlsm,.ods,.csv,.tsv,.txt">
       <input type="file" id="fileinput" hidden accept=".xlsx,.xlsm,.xltx,.ods,.csv,.tsv,.txt">
+      <input type="file" id="copybookinput" hidden accept=".xlsx,.ods">
     </div>
     <div class="toolbar">
       <button class="tb" id="undo" title="Cofnij (Ctrl+Z)">↶</button><button class="tb" id="redo" title="Ponów (Ctrl+Y)">↷</button><span class="sep"></span>
@@ -2126,6 +2128,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         '-' as const
       ]:[]),
       ['Nowy arkusz',run(()=>insertTab(owner))],
+      ['Kopiuj arkusze z pliku…',run(()=>$<HTMLInputElement>('copybookinput').click())],
       ...(!owner.protect? [['Zmień nazwę',run(()=>renameTab(owner))] as [string,()=>unknown]]:[]),
       ...(!owner.protect? [['Kolor zakładki…',run(()=>colorTab(owner))] as [string,()=>unknown]]:[]),
       ...(!owner.protect&&owner.tabColor? [['Usuń kolor zakładki',run(()=>clearTabColor(owner))] as [string,()=>unknown]]:[]),
@@ -2197,6 +2200,25 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       void addRecent(file, 'tabele');
       toast(root, `Otwarto: ${file.name}`);
     } catch (e) { if (current()) toast(root, `Nie udało się otworzyć pliku: ${(e as Error).message}`); }
+  }
+  async function copyBook(file:File) {
+    if(editing)commitEdit('none');
+    const current=fileOpens.begin();
+    const ext=file.name.split('.').pop()?.toLowerCase();
+    if(ext!=='xlsx'&&ext!=='ods'){toast(root,'Nieobsługiwany format.');return;}
+    try{
+      const data=await readMaybeEncrypted(root,file,current);
+      if(!data||!current())return;
+      const source=ext==='xlsx'?await (await import('./xlsx')).importXlsx(data):await (await import('./ods')).importOds(data);
+      if(!current())return;
+      const copies=copyWorkbookSheets(source,wb);
+      if(!current())return;
+      change(()=>{
+        views.set(sheet(),currentView());
+        const start=wb.sheets.length;wb.sheets.push(...copies);
+        si=start+copies.findIndex(s=>!s.visibility);restoreView();
+      },true);renderTabs();
+    }catch(e){if(current())toast(root,T((e as Error).message));}
   }
   async function mergeFiles(files: File[]) {
     commitEdit();
@@ -2316,6 +2338,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const mergeInput = $<HTMLInputElement>('mergeinput');
   $('mergefiles').addEventListener('click', () => mergeInput.click());
   mergeInput.addEventListener('change', () => { const fs = [...(mergeInput.files ?? [])]; mergeInput.value = ''; if (fs.length) void mergeFiles(fs); });
+  const copyBookInput=$<HTMLInputElement>('copybookinput');
+  copyBookInput.addEventListener('change',()=>{const file=copyBookInput.files?.[0];copyBookInput.value='';if(file)void copyBook(file);});
   const fileInput = $<HTMLInputElement>('fileinput');
   $('open').addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) void openFile(f); fileInput.value = ''; });
