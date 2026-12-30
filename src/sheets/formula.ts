@@ -228,6 +228,22 @@ function normalQuantile(p:number):number {
 export class Lambda { constructor(public params: string[], public body: Node) {} }
 export const isErr = (v: unknown): v is Err => v instanceof Err;
 const finiteResult = (v: number): number | Err => Number.isFinite(v) ? v : new Err('#LICZBA!');
+function stableSum(xs:number[],divisor=1):number {
+  const compensated=(scale:number)=>{
+    let sum=0,adjust=0;
+    for(const v of xs){
+      const x=v/scale,next=sum+x;
+      if(!Number.isFinite(next))return NaN;
+      adjust+=Math.abs(sum)>=Math.abs(x)?(sum-next)+x:(x-next)+sum;
+      sum=next;
+    }
+    return (sum+adjust)/divisor;
+  };
+  const direct=compensated(1);
+  if(Number.isFinite(direct))return direct;
+  const scale=xs.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+  return scale?compensated(scale)*scale:0;
+}
 // Apply percentage scaling to the decimal exponent before converting to
 // double. Otherwise a finite result may overflow/underflow in an intermediate
 // conversion (e.g. 1e310% or 1e308 followed by many percent marks).
@@ -440,7 +456,7 @@ export function parseFormula(src: string): Node {
           else {
             for (;;) {
               // Functions with supported optional arguments may use explicit empty slots.
-              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,DOLLAR:1,PMT:3,PV:3,FV:3};
+              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,RANDARRAY:0,TREND:1,GROWTH:1,DCOUNT:1,DCOUNTA:1,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,DOLLAR:1,PMT:3,PV:3,FV:3};
               const firstOptional=omitAt[PL[up]??up];
               if (firstOptional!==undefined && args.length>=firstOptional && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
               else args.push(expr(1));
@@ -492,7 +508,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(?:\{|(?:IF|IFERROR|IFNA|JEŻELI|JEŻELI\.BŁĄD|JEŻELI\.ND|XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|INDEX|INDEKS|INDIRECT|ADR\.POŚR|OFFSET|PRZESUNIĘCIE|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\()/i;
+export const ARRAY_FN = /^\s*(?:\{|(?:IF|IFERROR|IFNA|JEŻELI|JEŻELI\.BŁĄD|JEŻELI\.ND|XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|RANDARRAY|TREND|GROWTH|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|INDEX|INDEKS|INDIRECT|ADR\.POŚR|OFFSET|PRZESUNIĘCIE|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\()/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -511,6 +527,7 @@ export class Evaluator {
   private nameAsts = new Map<string, Node>();
   private activeNames = new Set<string>();
   private scope: Map<string, Val | Val[][]>[] = [];
+  private directRandomArrays=new Map<string,Val[][]>();
   constructor(private wb: Workbook) {}
 
   /** Wyniki tablicowe rozlewane atomowo; ponawiamy tylko odczyty zależne od
@@ -543,7 +560,15 @@ export class Evaluator {
           trace.dependencies.set(k,new Set());
           const cell=sh.cells[k],[r0,c0]=k.split(',').map(Number);
           try{
-            const out=this.atOrigin(r0,c0,()=>this.ev(parseFormula(cell.f!),si));
+            const directRandom=/^\s*RANDARRAY\s*\(/i.test(cell.f!);
+            const ast=parseFormula(cell.f!);
+            // The same volatile direct anchor may be revisited while a forward
+            // spill dependency settles. Preserve its draw within this evaluation.
+            const direct=directRandom&&ast.t==='fn'&&ast.name==='RANDARRAY'&&ast.args.every(a=>a.t==='num'||a.t==='bool'||a.t==='omitted'||(a.t==='un'&&a.a.t==='num'));
+            const randomKey=si+':'+k;
+            const cached=direct?this.directRandomArrays.get(randomKey):undefined;
+            const out=cached??this.atOrigin(r0,c0,()=>this.ev(ast,si));
+            if(direct&&Array.isArray(out)&&!cached)this.directRandomArrays.set(randomKey,out);
             if(!Array.isArray(out)||!out.length||!out[0]?.length)continue;
             const h=out.length,w=out[0].length;
             if(h===1&&w===1){anchors.set(k,{blocked:false,dims:null,first:out[0][0]});continue;}
@@ -990,15 +1015,11 @@ export class Evaluator {
           return this.ev(args[args.length - 1], si);
         } finally { this.scope.pop(); }
       }
-      case 'SUM': { const x = nums(); return firstErr(x) ?? (x as number[]).reduce((a, b) => a + b, 0); }
+      case 'SUM': { const x = nums(); return firstErr(x) ?? stableSum(x as number[]); }
       case 'AVERAGE': {
         const x = nums(), error=firstErr(x); if(error)return error;
         if(!x.length)return new Err('#DZIEL/0!');
-        const values=x as number[], sum=values.reduce((a,b)=>a+b,0);
-        if(Number.isFinite(sum))return sum/values.length;
-        // A finite mean may exist even when the intermediate sum overflows.
-        const scale=values.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
-        return (values.reduce((a,v)=>a+v/scale,0)/values.length)*scale;
+        return stableSum(x as number[],x.length);
       }
       case 'MIN': { const x = nums(); return firstErr(x) ?? (x.length ? (x as number[]).reduce((a,b) => Math.min(a,b)) : 0); }
       case 'MAX': { const x = nums(); return firstErr(x) ?? (x.length ? (x as number[]).reduce((a,b) => Math.max(a,b)) : 0); }
@@ -1503,6 +1524,21 @@ export class Evaluator {
         if (!grids.length || grids.some(g => g.length !== grids[0].length || g[0]?.length !== grids[0][0]?.length)) return new Err('#ARG!');
         const arrs = grids.map(g => g.flat()); const len = arrs[0].length;
         let s = 0; for (let i = 0; i < len; i++) { let p = 1; for (const a of arrs) { const v = a[i]; if (isErr(v)) return v; p *= typeof v === 'number' ? v : 0; } s += p; } return s;
+      }
+      case 'RANDARRAY': {
+        if(args.length>5)return new Err('#ARG!');
+        const optional=(i:number,d:number)=>args[i]?.t==='omitted'?d:n(i,d);
+        const rows=optional(0,1),cols=optional(1,1),min=optional(2,0),max=optional(3,1),whole=optional(4,0);
+        if(isErr(rows))return rows;if(isErr(cols))return cols;if(isErr(min))return min;if(isErr(max))return max;if(isErr(whole))return whole;
+        if(!Number.isInteger(rows)||!Number.isInteger(cols)||rows<1||cols<1||rows>1048576||cols>16384||rows*cols>100000||min>max)return new Err('#LICZBA!');
+        const lo=Math.ceil(min),hi=Math.floor(max);
+        if(whole&&(!Number.isSafeInteger(lo)||!Number.isSafeInteger(hi)||lo>hi||!Number.isSafeInteger(hi-lo+1)))return new Err('#LICZBA!');
+        return Array.from({length:rows},()=>Array.from({length:cols},()=>{
+          const t=Math.random();
+          if(whole)return lo+Math.floor(t*(hi-lo+1));
+          const span=max-min;
+          return Number.isFinite(span)?min+t*span:min*(1-t)+max*t;
+        }));
       }
       case 'RAND': return Math.random();
       case 'RANDBETWEEN': { const a = n(0), b = n(1); if (isErr(a)) return a; if (isErr(b)) return b; const lo = Math.ceil(a), hi = Math.floor(b); if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || lo > hi || !Number.isSafeInteger(hi - lo + 1)) return new Err('#LICZBA!'); return lo + Math.floor(Math.random() * (hi - lo + 1)); }
@@ -2180,6 +2216,33 @@ export class Evaluator {
         }
         return sum*density;
       }
+      case 'TREND': case 'GROWTH': {
+        if(args.length<1||args.length>4||args[0].t==='omitted')return new Err('#ARG!');
+        const yGrid=rng(0),ys=yGrid.flat(),known=args[1]&&args[1].t!=='omitted'?rng(1):ys.map((_,i)=>[i+1]);
+        const xs=known.flat(),newX=args[2]&&args[2].t!=='omitted'?rng(2):known;
+        if(xs.length!==ys.length||!xs.length)return new Err('#N/D!');
+        // Support a single explanatory variable (row or column), not a multivariate fit.
+        if((yGrid.length>1&&yGrid[0].length>1)||(known.length>1&&known[0].length>1))return new Err('#ARG!');
+        const err=xs.find(isErr)??ys.find(isErr);if(err)return err;
+        if(xs.some(x=>typeof x!=='number')||ys.some(y=>typeof y!=='number'))return new Err('#ARG!');
+        const growth=name==='GROWTH',xx=xs as number[],rawY=ys as number[];
+        if(growth&&rawY.some(y=>y<=0))return new Err('#LICZBA!');
+        const yy=growth?rawY.map(Math.log):rawY;
+        const intercept=args[3]&&args[3].t!=='omitted'?arg(3):true;if(isErr(intercept))return intercept;
+        const fitIntercept=this.truthy(intercept),sx=xx.reduce((m,v)=>Math.max(m,Math.abs(v)),0),
+          sy=yy.reduce((m,v)=>Math.max(m,Math.abs(v)),0)||1;
+        if(!sx)return new Err('#DZIEL/0!');
+        const nx=xx.map(x=>x/sx),ny=yy.map(y=>y/sy);
+        const mx=fitIntercept?stableSum(nx,nx.length):0,my=fitIntercept?stableSum(ny,ny.length):0;
+        const sxx=stableSum(nx.map(x=>(x-mx)**2)),sxy=stableSum(nx.map((x,i)=>(x-mx)*(ny[i]-my)));
+        if(!sxx)return new Err('#DZIEL/0!');
+        const slope=sxy/sxx;
+        return newX.map(row=>row.map(v=>{
+          if(isErr(v))return v;if(typeof v!=='number')return new Err('#ARG!');
+          const prediction=(my+slope*(v/sx-mx))*sy;
+          return NUM(growth?Math.exp(prediction):prediction);
+        }));
+      }
       case 'CORREL': case 'PEARSON': case 'SLOPE': case 'INTERCEPT': case 'RSQ':
       case 'COVAR': case 'COVARIANCE.S': case 'STEYX': case 'FORECAST': case 'SUMX2MY2': case 'SUMX2PY2': case 'SUMXMY2': {
         const offset = name === 'FORECAST' ? 1 : 0;
@@ -2216,6 +2279,51 @@ export class Evaluator {
           return NUM(Math.sqrt(xs.reduce((s,x,i)=>s+(ys[i]-my-slope*(x-mx))**2,0)/(xs.length-2)));
         }
         return NUM(name==='SLOPE' ? slope : my-slope*mx);
+      }
+      case 'DSUM': case 'DAVERAGE': case 'DCOUNT': case 'DCOUNTA':
+      case 'DGET': case 'DMIN': case 'DMAX': case 'DPRODUCT':
+      case 'DVAR': case 'DVARP': case 'DSTDEV': case 'DSTDEVP': {
+        if(args.length!==3||args[0].t==='omitted'||args[2].t==='omitted')return new Err('#ARG!');
+        const database=rng(0),criteria=rng(2),field=arg(1);
+        if(isErr(field))return field;
+        if(!database[0]?.length||!criteria[0]?.length||criteria.length<2)return new Err('#ARG!');
+        const header=database[0],headerError=header.find(isErr)??criteria[0].find(isErr);if(headerError)return headerError;
+        const findCol=(v:Val)=>typeof v==='string'?header.findIndex(h=>typeof h==='string'&&h.toLowerCase()===v.toLowerCase()):-1;
+        const omitted=args[1].t==='omitted';
+        const countKind=name==='DCOUNT'||name==='DCOUNTA';
+        const col=omitted&&countKind?-1:typeof field==='number'&&Number.isInteger(field)?field-1:findCol(field);
+        if(col<0&&!(omitted&&countKind)||col>=header.length)return new Err('#ARG!');
+        if((database.length-1)*(criteria.length-1)*criteria[0].length>2097152)return new Err('#LICZBA!');
+        const cols=criteria[0].map(findCol),rules:{col:number;test:(v:Val)=>boolean}[][]=[];
+        for(const row of criteria.slice(1)){
+          const tests:{col:number;test:(v:Val)=>boolean}[]=[];
+          for(let i=0;i<row.length;i++){
+            const v=row[i];if(isErr(v))return v;if(v===null||v==='')continue;
+            if(cols[i]<0)return new Err('#ARG!'); // formula criteria require a separate evaluator
+            const c=typeof v==='string'&&!/^[<>=]|[*?~]/.test(v)?v+'*':v;
+            tests.push({col:cols[i],test:criterion(c)});
+          }
+          rules.push(tests);
+        }
+        const records=database.slice(1).filter(row=>rules.some(tests=>tests.every(({col,test})=>test(row[col]))));
+        if(omitted)return records.length;
+        const values=records.map(row=>row[col]);
+        if(name==='DGET')return values.length===1?values[0]??0:new Err(values.length?'#LICZBA!':'#ARG!');
+        if(name==='DCOUNTA')return values.filter(v=>v!==null).length;
+        if(name==='DCOUNT')return values.filter(v=>typeof v==='number').length;
+        const error=values.find(isErr);if(error)return error;
+        const numbers=values.filter((v):v is number=>typeof v==='number');
+        if(name==='DSUM')return stableSum(numbers);
+        if(name==='DAVERAGE')return numbers.length?stableSum(numbers,numbers.length):new Err('#DZIEL/0!');
+        if(name==='DMIN'||name==='DMAX')return numbers.length?numbers.reduce((a,b)=>name==='DMIN'?Math.min(a,b):Math.max(a,b)):0;
+        if(name==='DPRODUCT')return numbers.length?numbers.reduce((a,b)=>a*b,1):0;
+        const population=name==='DVARP'||name==='DSTDEVP',divisor=numbers.length-(population?0:1);
+        if(divisor<1)return new Err('#DZIEL/0!');
+        const scale=numbers.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+        if(!scale)return 0;
+        const normalized=numbers.map(v=>v/scale),mean=stableSum(normalized,normalized.length);
+        const deviation=Math.sqrt(stableSum(normalized.map(v=>(v-mean)**2),divisor))*scale;
+        return NUM(name.startsWith('DSTDEV')?deviation:deviation*deviation);
       }
       case 'COUNTIFS': { const ok = matchAll(0); return isErr(ok) ? ok : ok.length; }
       case 'SUMIFS': case 'AVERAGEIFS': case 'MAXIFS': case 'MINIFS': {
