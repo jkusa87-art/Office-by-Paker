@@ -122,10 +122,14 @@ export function safeFontFamily(value:unknown):string|undefined{
   return family&&family.length<=256&&!/[\u0000-\u001f\u007f]/.test(family)?family:undefined;
 }
 /** Uniform cell formatting. Sparse overrides use row:column (zero based). */
+export const TABLE_SIDES=['left','top','right','bottom'] as const;
+export type TableSide=typeof TABLE_SIDES[number];
+export interface TableCellEdge {width:number;color?:string}
 export interface TableCellStyle {
   fill?:string; color?:string; size?:number; font?:string;
   b?:boolean; i?:boolean; u?:boolean; strike?:boolean;
   align?:'left'|'center'|'right'|'justify'; anchor?:'top'|'middle'|'bottom';
+  borders?:Partial<Record<TableSide,TableCellEdge>>; padding?:Partial<TextInsets>;
 }
 export interface El {
   id: string; type: ElType; x: number; y: number; w: number; h: number;
@@ -164,6 +168,10 @@ export function cleanTableCellStyle(value:unknown):TableCellStyle {
   for(const k of ['b','i','u','strike'] as const)if(typeof s[k]==='boolean')out[k]=s[k];
   if(s.align==='left'||s.align==='center'||s.align==='right'||s.align==='justify')out.align=s.align;
   if(s.anchor==='top'||s.anchor==='middle'||s.anchor==='bottom')out.anchor=s.anchor;
+  for(const side of TABLE_SIDES){
+    const edge=s.borders?.[side];if(edge&&typeof edge.width==='number'&&Number.isFinite(edge.width)&&edge.width>=0&&edge.width<=1584)(out.borders??={})[side]={width:edge.width,...(cellHex(edge.color)?{color:cellHex(edge.color)}:{})};
+    const pad=s.padding?.[side];if(typeof pad==='number'&&Number.isFinite(pad)&&pad>=0&&pad<=2147483647/12700)(out.padding??={})[side]=pad;
+  }
   return out;
 }
 export function tableCellBase(el:El,row:number):TableCellStyle {
@@ -178,6 +186,10 @@ export function tableCellStyle(el:El,row:number,col:number):TableCellStyle {
 export function compactTableCellStyle(el:El,row:number,value:unknown):TableCellStyle|undefined {
   const style=cleanTableCellStyle(value),base=tableCellBase(el,row);
   for(const k of Object.keys(style) as (keyof TableCellStyle)[])if(style[k]===base[k])delete style[k];
+  if(style.borders){
+    for(const side of TABLE_SIDES){const edge=style.borders[side];if(edge&&edge.width===(el.lineW??1)&&(edge.width===0||(edge.color??cellHex(el.line)??'#999999')===(cellHex(el.line)??'#999999')))delete style.borders[side];}
+    if(!Object.keys(style.borders).length)delete style.borders;
+  }
   return Object.keys(style).length?style:undefined;
 }
 export function replaceTableCellStyle(el:El,row:number,col:number,value:unknown):Partial<El>|undefined {
@@ -194,9 +206,102 @@ function remapTableCellStyles(el:El,axis:'row'|'col',map:(index:number)=>number[
     const m=/^(\d+):(\d+)$/.exec(key);if(!m)continue;
     const r=Number(m[1]),c=Number(m[2]);if(r>=rows||c>=cols)continue;
     const style=cleanTableCellStyle(value);if(!Object.keys(style).length)continue;
-    for(const n of map(axis==='row'?r:c))out[axis==='row'?`${n}:${c}`:`${r}:${n}`]={...style};
+    for(const n of map(axis==='row'?r:c))out[axis==='row'?`${n}:${c}`:`${r}:${n}`]=cleanTableCellStyle(style);
   }
   return Object.keys(out).length?out:undefined;
+}
+export function tableCellEdge(el:El,style:TableCellStyle,side:TableSide):Required<TableCellEdge>{
+  const edge=style.borders?.[side];
+  return {width:edge?.width??el.lineW??1,color:edge?.color??cellHex(el.line)??'#999999'};
+}
+export interface TableRange {r1:number;c1:number;r2:number;c2:number}
+function tableShape(el:El):{rows:number;cols:number}|undefined{
+  const cells=el.cells??[],rows=cells.length,cols=cells.reduce((max,row)=>Math.max(max,row.length),0);
+  return el.type==='table'&&rows>0&&cols>0&&rows<=4096&&cols<=4096&&rows*cols<=1000000?{rows,cols}:undefined;
+}
+export function validTableRange(el:El,range:TableRange):boolean{
+  const shape=tableShape(el);if(!shape)return false;
+  const {r1,c1,r2,c2}=range;return [r1,c1,r2,c2].every(Number.isInteger)&&r1>=0&&c1>=0&&r2>=r1&&c2>=c1&&r2<shape.rows&&c2<shape.cols;
+}
+export function formatTableRange(el:El,range:TableRange,style:TableCellStyle,merge=true):Partial<El>|undefined{
+  if(!validTableRange(el,range))return;
+  const styles={...el.cellStyles};
+  for(let r=range.r1;r<=range.r2;r++)for(let c=range.c1;c<=range.c2;c++){
+    const key=`${r}:${c}`,effective=merge?{...cleanTableCellStyle(styles[key]),...style}:style;
+    const next=compactTableCellStyle(el,r,effective);if(next)styles[key]=next;else delete styles[key];
+  }
+  return {cellStyles:Object.keys(styles).length?styles:undefined};
+}
+export function copyTableCellFormat(el:El,row:number,col:number,range:TableRange):Partial<El>|undefined{
+  if(!validTableRange(el,{r1:row,r2:row,c1:col,c2:col}))return;
+  return formatTableRange(el,range,tableCellStyle(el,row,col),false);
+}
+export function clearTableRangeFormat(el:El,range:TableRange):Partial<El>|undefined{
+  if(!validTableRange(el,range))return;
+  const styles={...el.cellStyles};
+  for(const key of Object.keys(styles)){
+    const [r,c]=key.split(':').map(Number);
+    if(r>=range.r1&&r<=range.r2&&c>=range.c1&&c<=range.c2)delete styles[key];
+  }
+  return {cellStyles:Object.keys(styles).length?styles:undefined};
+}
+export function fillTableRange(el:El,range:TableRange,value:string):Partial<El>|undefined{
+  if(!validTableRange(el,range)||typeof value!=='string'||value.length*(range.r2-range.r1+1)*(range.c2-range.c1+1)>2000000)return;
+  const cells=el.cells!.map(row=>[...row]);
+  for(let r=range.r1;r<=range.r2;r++){while(cells[r].length<=range.c2)cells[r].push('');for(let c=range.c1;c<=range.c2;c++)cells[r][c]=value;}
+  return {cells};
+}
+export function tableRangeTsv(el:El,range:TableRange):string|undefined{
+  if(!validTableRange(el,range))return;
+  const rows:string[]=[];let length=0;
+  for(let r=range.r1;r<=range.r2;r++){
+    const row:string[]=[];
+    for(let c=range.c1;c<=range.c2;c++){
+      const value=el.cells![r][c]??'',quoted=/["\t\r\n]/.test(value)||(!value&&range.c1===range.c2)?'"'+value.replace(/"/g,'""')+'"':value;
+      length+=quoted.length+1;if(length>2000000)return;row.push(quoted);
+    }
+    rows.push(row.join('\t'));
+  }
+  return rows.join('\n');
+}
+/** Swap the table axes but keep the absolute outer box. A former header row
+ * becomes a normally formatted first column with its appearance preserved. */
+export function transposeSlideTable(el:El):Partial<El>|undefined{
+  const shape=tableShape(el);if(!shape)return;
+  const {rows,cols}=shape,cells=Array.from({length:cols},(_,c)=>Array.from({length:rows},(_,r)=>el.cells![r][c]??''));
+  const target:El={...el,cells,hdr:false};const styles:Record<string,TableCellStyle>={};
+  for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
+    if(!el.cellStyles?.[`${r}:${c}`]&&!(el.hdr&&r===0))continue;
+    const style=compactTableCellStyle(target,c,tableCellStyle(el,r,c));if(style)styles[`${c}:${r}`]=style;
+  }
+  return {cells,hdr:false,rowH:tableShares(el.colW,cols),colW:tableShares(el.rowH,rows),cellStyles:Object.keys(styles).length?styles:undefined};
+}
+/** Stable sorting of actual rows, dimensions and style records. A heading
+ * never moves; empty values follow populated values for either direction. */
+export function sortSlideTable(el:El,column:number,direction:'asc'|'desc',kind:'text'|'number'):Partial<El>|undefined{
+  const shape=tableShape(el);if(!shape||!Number.isInteger(column)||column<0||column>=shape.cols||!['asc','desc'].includes(direction)||!['text','number'].includes(kind))return;
+  const {rows,cols}=shape,start=el.hdr?1:0,cells=el.cells!,collator=new Intl.Collator(undefined,{sensitivity:'base'});
+  const numberOf=(value:string)=>{const s=value.trim();if(!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?$/.test(s))return;const n=Number(s.replace(',','.'));return Number.isFinite(n)?n:undefined;};
+  const order=Array.from({length:rows-start},(_,i)=>i+start);
+  order.sort((a,b)=>{const x=(cells[a][column]??'').trim(),y=(cells[b][column]??'').trim();if(!x||!y)return !x&&!y?a-b:!x?1:-1;
+    let cmp=0;if(kind==='number'){const nx=numberOf(x),ny=numberOf(y);if(nx===undefined||ny===undefined){if(nx!==ny)return nx===undefined?1:-1;cmp=collator.compare(x,y);}else cmp=nx<ny?-1:nx>ny?1:0;}else cmp=collator.compare(x,y);
+    return cmp===0?a-b:direction==='asc'?cmp:-cmp;});
+  if(start)order.unshift(0);
+  const shares=tableShares(el.rowH,rows),positions=new Map(order.map((old,index)=>[old,index]));
+  return {cells:order.map(r=>Array.from({length:cols},(_,c)=>cells[r][c]??'')),rowH:order.map(r=>shares[r]),...(el.cellStyles?{cellStyles:remapTableCellStyles(el,'row',r=>[positions.get(r)!])}:{})};
+}
+/** Scaling is planned before mutation (used by slide resize and PPTX groups). */
+export function scaleTableCellStyles(el:El,scale:number):Record<string,TableCellStyle>|undefined|null{
+  if(!el.cellStyles)return undefined;
+  if(!Number.isFinite(scale)||scale<=0)return null;
+  const out:Record<string,TableCellStyle>={};
+  for(const [key,value] of Object.entries(el.cellStyles)){
+    const st=cleanTableCellStyle(value);if(st.size!==undefined){st.size*=scale;if(!validFontSize(st.size))return null;}
+    for(const side of TABLE_SIDES){const edge=st.borders?.[side];if(edge){edge.width*=scale;if(!Number.isFinite(edge.width)||edge.width>1584)return null;}
+      if(st.padding?.[side]!==undefined){const n=st.padding[side]!*scale;if(!Number.isFinite(n)||n>2147483647/12700)return null;st.padding[side]=n;}}
+    out[key]=st;
+  }
+  return out;
 }
 /** Dodatnie udziały szerokości/wysokości o sumie 1; uszkodzone proporcje zastępuje równymi. */
 export function tableShares(values: number[] | undefined, count: number): number[] {
@@ -547,6 +652,7 @@ export function resizeDeckCanvas(deck: Deck, w: number, h: number): boolean {
     return ![nx,ny,nw,nh,nx+nw,ny+nh].every(Number.isFinite)||nw<0||nh<0||
       (el.lineW!==undefined&&(!Number.isFinite(el.lineW*scale)||el.lineW<0))||
       (el.fs!==undefined&&!positive(el.fs*scale))||
+      scaleTableCellStyles(el,scale)===null||
       (el.insets!==undefined&&!validTextInsets({left:el.insets.left*scale,top:el.insets.top*scale,right:el.insets.right*scale,bottom:el.insets.bottom*scale}))||
       (el.paras??[]).some(p=>p.runs.some(run=>!positive((run.size??DEF_SIZE)*scale)||(run.tracking!==undefined&&!validTracking(run.tracking*scale)))||(['indentLeft','indentRight','firstLineIndent'] as const).some(k=>p[k]!==undefined&&!validIndent(p[k]!*scale))||(p.lineSpacingPt!==undefined&&!validFixedLineSpacing(p.lineSpacingPt*scale))||(p.spaceBefore!==undefined&&!validParagraphSpace(p.spaceBefore*scale))||(p.spaceAfter!==undefined&&!validParagraphSpace(p.spaceAfter*scale)));
   })) return false;
@@ -554,6 +660,7 @@ export function resizeDeckCanvas(deck: Deck, w: number, h: number): boolean {
     el.x=el.x*scale+x;el.y=el.y*scale+y;el.w*=scale;el.h*=scale;
     if(el.lineW!==undefined)el.lineW*=scale;
     if(el.fs!==undefined)el.fs*=scale;
+    if(el.cellStyles)el.cellStyles=scaleTableCellStyles(el,scale)??undefined;
     if(el.insets)el.insets={left:el.insets.left*scale,top:el.insets.top*scale,right:el.insets.right*scale,bottom:el.insets.bottom*scale};
     for(const para of el.paras??[]){for(const key of ['indentLeft','indentRight','firstLineIndent'] as const)if(para[key]!==undefined)para[key]!*=scale;if(para.lineSpacingPt!==undefined)para.lineSpacingPt*=scale;if(para.spaceBefore!==undefined)para.spaceBefore*=scale;if(para.spaceAfter!==undefined)para.spaceAfter*=scale;for(const run of para.runs){run.size=(run.size??DEF_SIZE)*scale;if(run.tracking!==undefined)run.tracking*=scale;}}
   }
