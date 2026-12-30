@@ -2404,22 +2404,33 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const st=tableCellStyle(target,r,c),yn=(v?:boolean)=>v?'Tak':'Nie',flags=['Tak','Nie'];
     const alignments=['Do lewej','Wyśrodkuj','Do prawej','Wyjustuj'],horizontal=['left','center','right','justify'] as const;
     const anchors=['Do góry','Do środka','Do dołu'],vertical=['top','middle','bottom'] as const;
+    // A range can contain different styles. Do not copy the first cell's
+    // unrelated properties into every other cell on submit.
+    const keep='Bez zmian',initial=(v:string)=>bulk?keep:v,options=(v:string[])=>bulk?[keep,...v]:v;
     const values=await dialog(root,bulk?`Format zakresu ${r+1}:${c+1} – ${range.r2+1}:${range.c2+1}`:`Format komórki ${r+1}:${c+1}`,[
-      {label:'Wypełnienie (#RRGGBB lub transparent)',value:st.fill??'#ffffff'},
-      {label:'Kolor tekstu (#RRGGBB)',value:st.color??'#222222'},
-      {label:'Rozmiar czcionki (pt)',value:String(st.size??18)},
-      {label:'Czcionka (puste = domyślna)',value:st.font??''},
-      {label:'Pogrubienie',value:yn(st.b),options:flags},{label:'Pochylenie',value:yn(st.i),options:flags},
-      {label:'Podkreślenie',value:yn(st.u),options:flags},{label:'Przekreślenie',value:yn(st.strike),options:flags},
-      {label:'Wyrównanie poziome',value:alignments[horizontal.indexOf(st.align??'left')],options:alignments},
-      {label:'Wyrównanie pionowe',value:anchors[vertical.indexOf(st.anchor??'middle')],options:anchors}
+      {label:'Wypełnienie (#RRGGBB lub transparent)',value:initial(st.fill??'#ffffff')},
+      {label:'Kolor tekstu (#RRGGBB)',value:initial(st.color??'#222222')},
+      {label:'Rozmiar czcionki (pt)',value:initial(String(st.size??18))},
+      {label:'Czcionka (puste = domyślna)',value:initial(st.font??'')},
+      {label:'Pogrubienie',value:initial(yn(st.b)),options:options(flags)},{label:'Pochylenie',value:initial(yn(st.i)),options:options(flags)},
+      {label:'Podkreślenie',value:initial(yn(st.u)),options:options(flags)},{label:'Przekreślenie',value:initial(yn(st.strike)),options:options(flags)},
+      {label:'Wyrównanie poziome',value:initial(alignments[horizontal.indexOf(st.align??'left')]),options:options(alignments)},
+      {label:'Wyrównanie pionowe',value:initial(anchors[vertical.indexOf(st.anchor??'middle')]),options:options(anchors)}
     ]);
     if(!values||!current())return;
+    const unchanged=(i:number)=>bulk&&values[i].trim()===keep;
     const fill=values[0].trim().toLowerCase(),color=values[1].trim().toLowerCase(),size=decimal(values[2]),font=safeFontFamily(values[3]);
     const align=horizontal[alignments.indexOf(values[8])],anchor=vertical[anchors.indexOf(values[9])];
     const hex=(v:string)=>/^#[0-9a-f]{6}$/.test(v);
-    if(!(hex(fill)||fill==='transparent')||!hex(color)||!validFontSize(size)||!!values[3].trim()&&!font||values.slice(4,8).some(v=>!flags.includes(v))||!align||!anchor){toast(root,'Nieprawidłowy format komórki. Nic nie zmieniono.');return;}
-    const style:TableCellStyle={fill,color,size,font,b:values[4]==='Tak',i:values[5]==='Tak',u:values[6]==='Tak',strike:values[7]==='Tak',align,anchor};
+    if((!unchanged(0)&&!(hex(fill)||fill==='transparent'))||(!unchanged(1)&&!hex(color))||(!unchanged(2)&&!validFontSize(size))||(!unchanged(3)&&!!values[3].trim()&&!font)||values.slice(4,8).some((v,i)=>!unchanged(i+4)&&!flags.includes(v))||(!unchanged(8)&&!align)||(!unchanged(9)&&!anchor)){toast(root,'Nieprawidłowy format komórki. Nic nie zmieniono.');return;}
+    const style:TableCellStyle={};
+    if(!unchanged(0))style.fill=fill;if(!unchanged(1))style.color=color;
+    if(!unchanged(2)&&validFontSize(size))style.size=size;
+    if(!unchanged(3))style.font=font;
+    const keys=['b','i','u','strike'] as const;
+    keys.forEach((key,i)=>{if(!unchanged(i+4))style[key]=values[i+4]==='Tak';});
+    if(!unchanged(8))style.align=align;if(!unchanged(9))style.anchor=anchor;
+    if(!Object.keys(style).length)return;
     const patch=formatTableRange(target,range,style,true);if(patch)act(()=>Object.assign(target,patch));
   }
   async function cellGeometryDialog(at?:{r:number;c:number}){
