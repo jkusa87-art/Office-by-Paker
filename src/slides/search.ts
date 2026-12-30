@@ -1,4 +1,4 @@
-import { NUM_FIELD, type Deck, type El, type Run, type Slide } from './model';
+import { NUM_FIELD, safeObjectName, type Deck, type El, type Run, type Slide } from './model';
 
 export type SlideSearchScope='all'|'text'|'table'|'notes'|'name'|'metadata'|'chart'|'master';
 type SearchKind=Exclude<SlideSearchScope,'all'|'master'>;
@@ -19,18 +19,19 @@ const overlapField=(text:string,start:number,end:number)=>{
   return false;
 };
 export const REPLACE_SLIDE_LIMIT=10000;
-export const isWritableSlideHit=(h:SlideSearchHit)=>h.kind==='text'||h.kind==='table'||h.kind==='notes'||h.kind==='name';
+export const isWritableSlideHit=(h:SlideSearchHit,editableLabels=false)=>h.kind==='text'||h.kind==='table'||h.kind==='notes'||h.kind==='name'||(editableLabels&&(h.kind==='metadata'||h.kind==='chart'));
+export type SlideSearchOptions={slide?:Slide;visibleOnly?:boolean;editableLabels?:boolean};
 /** Literal Unicode-aware, non-overlapping occurrences. Matching never joins
  * different paragraphs, cells or metadata entries. Number fields remain
  * protected. Search overlays show at most 200, atomic replacement may
  * preflight a larger but explicitly bounded set. */
-export function findSlideMatches(deck:Deck,input:string,scope:SlideSearchScope='all',matchCase=false,limit=200,wholeWord=false,writableOnly=false):{hits:SlideSearchHit[];truncated:boolean}{
+export function findSlideMatches(deck:Deck,input:string,scope:SlideSearchScope='all',matchCase=false,limit=200,wholeWord=false,writableOnly=false,options:SlideSearchOptions={}):{hits:SlideSearchHit[];truncated:boolean}{
   const query=input.trim(),hits:SlideSearchHit[]=[];
   if(!query||query.length>256||!Number.isInteger(limit)||limit<1||limit>REPLACE_SLIDE_LIMIT)return {hits,truncated:false};
   const escaped=Array.from(query,c=>'\\^$.*+?()[]{}|'.includes(c)?'\\'+c:c).join('');
   const regex=new RegExp(escaped,matchCase?'gu':'giu');
   function scan(s:Slide,master:boolean){
-    const allowed=(kind:SearchKind)=>(scope==='all'||(master?scope==='master':scope===kind))&&(!writableOnly||kind!=='metadata'&&kind!=='chart');
+    const allowed=(kind:SearchKind)=>(scope==='all'||(master?scope==='master'||(options.slide===s&&scope===kind):scope===kind))&&(!writableOnly||options.editableLabels||kind!=='metadata'&&kind!=='chart');
     const match=(kind:SearchKind,text:unknown,detail:Pick<SlideSearchHit,'element'|'paragraph'|'row'|'col'|'field'|'fieldIndex'>={})=>{
       if(typeof text!=='string'||!allowed(kind))return false;
       regex.lastIndex=0;
@@ -53,7 +54,7 @@ export function findSlideMatches(deck:Deck,input:string,scope:SlideSearchScope='
       if(allowed('table')&&element.type==='table')for(let r=0;r<(element.cells?.length??0);r++){
         const cells=element.cells![r];for(let c=0;c<cells.length;c++)if(match('table',cells[c],{element,row:r,col:c}))return true;
       }
-      if(!writableOnly){
+      if(!writableOnly||options.editableLabels){
         if(allowed('metadata')&&(match('metadata',element.name,{element,field:'objectName'})||match('metadata',element.alt,{element,field:'alt'})))return true;
         const ch=allowed('chart')&&element.type==='chart'?element.ch:undefined;
         if(ch){
@@ -65,8 +66,13 @@ export function findSlideMatches(deck:Deck,input:string,scope:SlideSearchScope='
     }
     return false;
   }
-  if(scope!=='master')for(const s of deck.slides)if(scan(s,false))return {hits,truncated:true};
-  if((scope==='all'||scope==='master')&&deck.master&&scan(deck.master,true))return {hits,truncated:true};
+  if(options.slide){
+    if(options.slide===deck.master){if(!options.visibleOnly&&scan(options.slide,true))return {hits,truncated:true};}
+    else if(scope!=='master'&&deck.slides.includes(options.slide)&&(!options.visibleOnly||!options.slide.hidden)&&scan(options.slide,false))return {hits,truncated:true};
+  }else{
+    if(scope!=='master')for(const s of deck.slides)if((!options.visibleOnly||!s.hidden)&&scan(s,false))return {hits,truncated:true};
+    if(!options.visibleOnly&&(scope==='all'||scope==='master')&&deck.master&&scan(deck.master,true))return {hits,truncated:true};
+  }
   return {hits,truncated:false};
 }
 
@@ -129,15 +135,15 @@ function richReplacement(runs:Run[],hits:SlideSearchHit[],replacement:string):Ru
  * Prepare every patch before touching the deck; stale, overlapping or
  * unsupported hits reject the entire batch. One caller transaction suffices
  * for undo. Returns changed occurrence count; null means rejected. */
-export function replaceSlideMatches(deck:Deck,hits:SlideSearchHit[],replacement:string):number|null{
+export function replaceSlideMatches(deck:Deck,hits:SlideSearchHit[],replacement:string,editableLabels=false):number|null{
   if(typeof replacement!=='string'||replacement.length>1024||/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(replacement)||replacement.includes(NUM_FIELD)||
       hits.length>REPLACE_SLIDE_LIMIT||hits.length*replacement.length>2000000)return null;
   const liveSlides=new Set(deck.slides.concat(deck.master?[deck.master]:[])),groups=new Map<Slide|El,Map<string,SlideSearchHit[]>>();
   for(const h of hits){
-    if(!isWritableSlideHit(h)||!liveSlides.has(h.slide)||h.element&&!h.slide.els.includes(h.element))return null;
+    if(!isWritableSlideHit(h,editableLabels)||!liveSlides.has(h.slide)||h.element&&!h.slide.els.includes(h.element))return null;
     if((h.kind==='name'||h.kind==='notes')&&(h.element||h.slide===deck.master))return null;
-    if((h.kind==='text'||h.kind==='table')&&!h.element)return null;
-    const owner=h.element??h.slide,key=h.kind==='text'?'text:'+h.paragraph:h.kind==='table'?'table:'+h.row+':'+h.col:h.kind;
+    if((h.kind==='text'||h.kind==='table'||h.kind==='metadata'||h.kind==='chart')&&!h.element)return null;
+    const owner=h.element??h.slide,key=h.kind==='text'?'text:'+h.paragraph:h.kind==='table'?'table:'+h.row+':'+h.col:h.kind==='metadata'||h.kind==='chart'?h.kind+':'+h.field+':'+(h.fieldIndex??''):h.kind;
     let group=groups.get(owner);if(!group){group=new Map();groups.set(owner,group);}
     const list=group.get(key)??[];list.push(h);group.set(key,list);
   }
@@ -161,11 +167,26 @@ export function replaceSlideMatches(deck:Deck,hits:SlideSearchHit[],replacement:
       current=row[h.col!];apply=value=>{row[h.col!]=value;};
     }else if(h.kind==='notes'||h.kind==='name'){
       const kind=h.kind;current=h.slide[kind];apply=value=>{if(value)h.slide[kind]=value;else delete h.slide[kind];};
+    }else if(h.kind==='metadata'&&editableLabels&&h.element){
+      const el=h.element;
+      if(h.field==='objectName'){current=el.name;apply=value=>{if(value.trim())el.name=safeObjectName(value);else delete el.name;};}
+      else if(h.field==='alt'){current=el.alt;apply=value=>{if(value.trim())el.alt=value;else delete el.alt;};}
+      else return null;
+    }else if(h.kind==='chart'&&editableLabels&&h.element?.type==='chart'&&h.element.ch){
+      const el=h.element,ch=el.ch!;
+      if(h.field==='title'){current=ch.title;apply=value=>{ch.title=value;delete el.img;};}
+      else if(h.field==='category'&&Number.isSafeInteger(h.fieldIndex)&&h.fieldIndex!>=0&&h.fieldIndex!<ch.cats.length){
+        const i=h.fieldIndex!;current=ch.cats[i];apply=value=>{ch.cats[i]=value;delete el.img;};
+      }else if(h.field==='series'&&Number.isSafeInteger(h.fieldIndex)&&h.fieldIndex!>=0&&h.fieldIndex!<ch.series.length){
+        const s=ch.series[h.fieldIndex!];current=s.name;apply=value=>{s.name=value;delete el.img;};
+      }else return null;
     }else return null;
     if(typeof current!=='string'||!rangesValid(current,list))return null;
     const different=list.filter(x=>current!.slice(x.offset,x.offset+x.length)!==replacement);
     if(!different.length)continue;
     const next=plainReplacement(current,different,replacement);
+    if(h.kind==='metadata'&&h.field==='objectName'&&next.trim()&&!safeObjectName(next))return null;
+    if((h.kind==='metadata'||h.kind==='chart')&&next.length>32767)return null;
     patches.push(()=>apply(next));changed+=different.length;
   }
   for(const patch of patches)patch();

@@ -1533,8 +1533,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(searchingSlides||disposed||show||!root.isConnected)return;
     searchingSlides=true;
     try{
-      finishEdit();const owner=deck;
-      const scopes=(Object.keys(scopeLabels) as SlideSearchScope[]).filter(s=>!replace||s!=='metadata'&&s!=='chart');
+      finishEdit();const owner=deck,activeSlide=slide();
+      const scopes=Object.keys(scopeLabels) as SlideSearchScope[];
       const defaultScope=scopes.includes(lastSlideScope)?lastSlideScope:'all';
       const queryFields:{label:string;value:string;options?:string[]}[]=[
         {label:'Szukany tekst',value:lastSlideQuery},
@@ -1543,6 +1543,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         {label:'Dopasowanie',value:'Dowolny fragment',options:['Dowolny fragment','Całe słowa']},
       ];
       if(replace)queryFields.push({label:'Zamień na (puste = usuń)',value:lastSlideReplacement},{label:'Operacja',value:'Zamień jedno wystąpienie',options:['Zamień jedno wystąpienie','Zamień wszystkie wystąpienia']});
+      queryFields.push({label:'Które slajdy',value:'Wszystkie slajdy',options:['Wszystkie slajdy','Bieżący slajd','Tylko widoczne slajdy (bez wzorca)']});
       const fields=await dialog(root,replace?'Znajdź i zamień w prezentacji':'Znajdź w prezentacji',queryFields);
       if(!fields||disposed||show||!root.isConnected||deck!==owner)return;
       const q=fields[0].trim();
@@ -1552,7 +1553,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       const replacement=replace?fields[4]??'':'',all=replace&&fields[5]==='Zamień wszystkie wystąpienia';
       if(replace&&replacement.length>1024){toast(root,'Tekst zastępczy może mieć maksymalnie 1024 znaki.');return;}
       if(replace)lastSlideReplacement=replacement;
-      const {hits,truncated}=findSlideMatches(owner,q,scope,fields[2]==='Rozróżniaj',all?REPLACE_SLIDE_LIMIT:200,fields[3]==='Całe słowa',replace);
+      const slideFilter=fields[replace?6:4],editableLabels=replace&&(scope==='metadata'||scope==='chart');
+      if(slideFilter==='Bieżący slajd'&&slide()!==activeSlide)return;
+      const {hits,truncated}=findSlideMatches(owner,q,scope,fields[2]==='Rozróżniaj',all?REPLACE_SLIDE_LIMIT:200,fields[3]==='Całe słowa',replace,{
+        slide:slideFilter==='Bieżący slajd'?activeSlide:undefined,
+        visibleOnly:slideFilter==='Tylko widoczne slajdy (bez wzorca)',editableLabels,
+      });
       if(!hits.length){toast(root,'Nie znaleziono pasujących elementów.');return;}
       const before=state(),current=()=>!disposed&&!show&&root.isConnected&&deck===owner&&state()===before;
       if(all){
@@ -1560,7 +1566,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         const masterCount=hits.filter(h=>h.slide===owner.master).length;
         const confirm=await dialog(root,'Zamienić '+hits.length+' wystąpień'+(masterCount?' (w tym '+masterCount+' we wzorcu)':'')+'? Całość można cofnąć jedną operacją.',[]);
         if(!confirm||!current())return;
-        let count:number|null=0;act(()=>{count=replaceSlideMatches(owner,hits,replacement);});
+        let count:number|null=0;act(()=>{count=replaceSlideMatches(owner,hits,replacement,editableLabels);});
         toast(root,count===null?'Zamiana odrzucona — nic nie zmieniono.':'Zmieniono '+count+' wystąpień.');return;
       }
       const options=hits.map((h,n)=>{
@@ -1572,7 +1578,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if(!selected||!current())return;
       const h=hits[options.indexOf(selected[0])];if(!h)return;
       if(replace){
-        let count:number|null=0;act(()=>{count=replaceSlideMatches(owner,[h],replacement);});
+        let count:number|null=0;act(()=>{count=replaceSlideMatches(owner,[h],replacement,editableLabels);});
         if(count===null){toast(root,'Zamiana odrzucona — nic nie zmieniono.');return;}
         toast(root,'Zmieniono '+count+' wystąpień.');
         navigateSearchHit(owner,{...h,text:h.text.slice(0,h.offset)+replacement+h.text.slice(h.offset+h.length),length:replacement.length});
