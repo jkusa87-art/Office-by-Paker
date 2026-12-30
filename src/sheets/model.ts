@@ -106,6 +106,10 @@ export function calendarInput(t: string, style?: Style): Cell | undefined {
     if (!fmt && oldDuration && !meridiem) return { v, s: { ...style, fmt: style!.fmt } };
     fmt += (fmt ? ' ' : '') + (elapsed ? '[hh]' : meridiem ? 'h' : 'hh') + (parts.length === 3 ? ':mm:ss' : ':mm') + (fraction ? '.' + '0'.repeat(fraction[1].length) : '') + (meridiem ? ' AM/PM' : '');
   }
+  // A calendar date edited after applying a custom date format should not
+  // reset to the automatically inferred Polish date notation.
+  const oldDate=(style?.fmt??'').replace(/"[^"]*"|\\./g,'');
+  if((match[1]||match[4])&&(!match[7]||/[hs]/i.test(oldDate))&&/[dy]/i.test(oldDate)&&!/[0#]/.test(oldDate.replace(/ss?[.,]0{1,3}(?!0)/gi,'ss')))fmt=style!.fmt!;
   return { v, s: { ...style, fmt } };
 }
 
@@ -113,6 +117,7 @@ export function calendarInput(t: string, style?: Style): Cell | undefined {
 export function parseInput(text: string, prev?: Cell): Cell | undefined {
   const s = prev?.s;
   if (text === '') return s ? { s } : undefined;
+  if (text.startsWith("'")) return { v: text.slice(1), s };
   if (s?.fmt === '@') return { v: text, s };
   if (text.startsWith('=') && text.length > 1) return { f: text.slice(1), s };
   const t = text.trim();
@@ -137,4 +142,11 @@ export function parseInput(text: string, prev?: Cell): Cell | undefined {
   if (/^(true|prawda)$/i.test(t)) return { v: true, s };
   if (/^(false|fałsz)$/i.test(t)) return { v: false, s };
   return { v: text, s };
+}
+
+/** Preserve the text type when an imported or quoted value is reopened for editing. */
+export function literalEditText(cell:Cell):string {
+  const v=cell.v;
+  if(typeof v!=='string')return String(v??'');
+  return parseInput(v,cell)?.v===v?v:"'"+v;
 }

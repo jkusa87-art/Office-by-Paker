@@ -3,14 +3,22 @@ import type { Evaluator } from './formula';
 
 // Walk occupied cells rather than truncating the selection or scanning its entire area.
 export function selectionStats(sh:Sheet,ev:Evaluator,si:number,box:Merge) {
-  let n=0,sum=0,mean=0,count=0;
+  let n=0,scale=0,total=0,correction=0,count=0;
   const visit=(r:number,c:number)=>{
     const v=ev.value(si,r,c);
     // COUNT(A) semantics: a formula returning an empty string is still a value.
     if(v!==null)count++;
     if(typeof v==='number'&&Number.isFinite(v)){
-      n++;sum+=v;
-      mean=mean*((n-1)/n)+v/n;
+      n++;
+      const abs=Math.abs(v);
+      if(abs>scale){
+        const factor=scale/abs;total*=factor;correction*=factor;scale=abs;
+      }
+      if(scale){
+        const x=v/scale,next=total+x;
+        correction+=Math.abs(total)>=Math.abs(x)?(total-next)+x:(x-next)+total;
+        total=next;
+      }
     }
   };
   if((box.r2-box.r1+1)*(box.c2-box.c1+1)<=1024){
@@ -22,7 +30,8 @@ export function selectionStats(sh:Sheet,ev:Evaluator,si:number,box:Merge) {
       if(r>=box.r1&&r<=box.r2&&c>=box.c1&&c<=box.c2)visit(r,c);
     }
   }
-  return {n,sum,mean,count};
+  const normalized=total+correction;
+  return {n,sum:normalized*scale,mean:n?normalized/n*scale:0,count};
 }
 
 // Build the row index once, including displayed array results without scanning

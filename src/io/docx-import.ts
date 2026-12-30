@@ -403,10 +403,10 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   // zakładki i pola mogą zaczynać się w jednym akapicie, a kończyć w innym
   const openBm = new Map<string, string>();
   const openComments = new Set<string>();
-  const inComments = (html: string) => html ? [...openComments].reduce((h,id)=>{
-    const cm=comments.get(id);
-    return cm?.text ? `<span data-comment-id="c${esc(id)}" data-comment="${esc(cm.text)}" data-author="${esc(cm.author)}" data-date="${esc(cm.date)}">${h}</span>` : h;
-  },html) : '';
+  const commentOpen = (id: string) => {
+    const cm=comments.get(id)!;
+    return `<span data-comment-id="c${esc(id)}" data-comment="${esc(cm.text)}" data-author="${esc(cm.author)}" data-date="${esc(cm.date)}">`;
+  };
   const openFields: { instr: string; result: string; separated: boolean }[] = [];
   const bookmark = (c: Element) => {
     const id = wattr(c, 'id') ?? '';
@@ -455,7 +455,20 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
 
   async function inlineChildren(parent: Element, base: RunProps, headLevel: number, link: string | null): Promise<string> {
     let out = '';
-    const content = (html: string) => inComments(inBookmarks(html));
+    const rendered: string[] = [];
+    const closeRendered = (keep=0) => { out += '</span>'.repeat(rendered.length-keep); rendered.length=keep; };
+    const content = (html: string) => {
+      if (!html) return;
+      const wanted=[...openComments];
+      let common=0;
+      while (common<rendered.length && common<wanted.length && rendered[common]===wanted[common]) common++;
+      closeRendered(common);
+      for (const id of wanted.slice(common)) { out += commentOpen(id); rendered.push(id); }
+      out += inBookmarks(html);
+    };
+    // Recursive inline containers can have their own range boundaries. Close
+    // our HTML wrappers before entering them; the shared IDs remain active.
+    const nested=async (el:Element, href=link)=>{closeRendered();return inlineChildren(el,base,headLevel,href);};
     for (const c of inlineParts(parent)) {
       switch (c.localName) {
         case 'commentRangeStart': {
@@ -473,18 +486,18 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           if (fc === 'separate') { if (top) top.separated = true; break; }
           if (fc === 'end') {
             const f = openFields.pop();
-            if (f && ownField(f.instr) && !openFields.some(parent => ownField(parent.instr))) out += content(fieldHtml(f.instr, f.result));
+            if (f && ownField(f.instr) && !openFields.some(parent => ownField(parent.instr))) content(fieldHtml(f.instr, f.result));
             break;
           }
           const own = openFields.find((f) => ownField(f.instr));
           if (own) { if (own.separated) own.result += kids(c, 't').map((t) => t.textContent ?? '').join(''); break; }
-          out += content(await runToHtml(c, base, headLevel, link));
+          content(await runToHtml(c, base, headLevel, link));
           break;
         }
         case 'bookmarkStart': case 'bookmarkEnd': bookmark(c); break;
         case 'oMath': case 'oMathPara': {
           const maths = c.localName === 'oMath' ? [c] : Array.from(c.children).filter((m) => m.localName === 'oMath');
-          for (const m of maths) out += content(`<span data-eq="${esc(ommlToLinear(m))}" class="eq"></span>`);
+          for (const m of maths) content(`<span data-eq="${esc(ommlToLinear(m))}" class="eq"></span>`);
           break;
         }
         case 'hyperlink': {
@@ -492,35 +505,41 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           const rel = rid ? rels.get(rid) : undefined;
           const anchor = wattr(c, 'anchor');
           const href = rel?.mode === 'External' ? rel.target : anchor ? '#' + anchor : null;
-          const inner = await inlineChildren(c, base, headLevel, href);
+          const inner = await nested(c, href);
           out += href ? `<a href="${esc(href)}">${inner}</a>` : inner;
           break;
         }
         case 'ins': case 'del': case 'moveFrom': case 'moveTo': {
           const moved = c.localName === 'moveFrom' || c.localName === 'moveTo';
+          // Malformed moves without a revision ID cannot be individually
+          // accepted/rejected. Retain the prior final-text recovery behavior.
+          if (moved && !wattr(c, 'id')) {
+            if (c.localName === 'moveTo') { closeRendered(); out += await inlineChildren(c, base, headLevel, link); }
+            break;
+          }
           const kind = c.localName === 'del' || c.localName === 'moveFrom' ? 'del' : 'ins';
           const attr = `data-id="${moved ? 'move' : 't'}${esc(wattr(c, 'id') ?? '')}" data-author="${esc(wattr(c, 'author') ?? '')}" data-date="${esc(wattr(c, 'date') ?? '')}"`;
-          const inner = await inlineChildren(c, base, headLevel, link);
+          const inner = await nested(c);
           out += inner ? `<span data-${kind} ${attr}>${inner}</span>` : '';
           break;
         }
         case 'fldSimple': {
           const instr = wattr(c, 'instr') ?? '';
-          if (ownField(instr)) { out += content(fieldHtml(instr, Array.from(c.getElementsByTagNameNS(W, 't')).map((t) => t.textContent ?? '').join(''))); break; }
-          out += await inlineChildren(c, base, headLevel, link); break;
+          if (ownField(instr)) { content(fieldHtml(instr, Array.from(c.getElementsByTagNameNS(W, 't')).map((t) => t.textContent ?? '').join(''))); break; }
+          closeRendered(); out += await inlineChildren(c, base, headLevel, link); break;
         }
         case 'AlternateContent': {
           const content = kid(c, 'Fallback') ?? kid(c, 'Choice');
-          if (content) out += await inlineChildren(content, base, headLevel, link);
+          if (content) { closeRendered(); out += await inlineChildren(content, base, headLevel, link); }
           break;
         }
         case 'smartTag': case 'sdtContent': case 'customXml':
-          out += await inlineChildren(c, base, headLevel, link); break;
-        case 'sdt': { const sc = kid(c, 'sdtContent'); if (sc) out += await inlineChildren(sc, base, headLevel, link); break; }
+          closeRendered(); out += await inlineChildren(c, base, headLevel, link); break;
+        case 'sdt': { const sc = kid(c, 'sdtContent'); if (sc) { closeRendered(); out += await inlineChildren(sc, base, headLevel, link); } break; }
         default: break; // proofErr, pPr itd. pomijamy
       }
     }
-    return out;
+    closeRendered(); return out;
   }
 
   async function runToHtml(r: Element, base: RunProps, headLevel: number, _link: string | null): Promise<string> {

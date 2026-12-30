@@ -112,7 +112,7 @@ function general(n: number): string {
 }
 
 // Semicolons in quoted/escaped text or bracket tokens do not delimit sections.
-function fmtSections(code:string):string[] {
+export function fmtSections(code:string):string[] {
   const sections:string[]=[];let start=0,quote=false,bracket=false;
   for(let i=0;i<code.length;i++){
     const ch=code[i];

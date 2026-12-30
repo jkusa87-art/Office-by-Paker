@@ -298,7 +298,7 @@ const PL: Record<string, string> = {
 };
 
 // ---------------- tokenizer ----------------
-type Tok = { t: 'badref' | 'num' | 'str' | 'ref' | 'id' | 'op' | 'sep' | 'lp' | 'rp'; v: string };
+type Tok = { t: 'badref' | 'num' | 'str' | 'ref' | 'id' | 'op' | 'sep' | 'lp' | 'rp' | 'lb' | 'rb'; v: string };
 function tokenize(src: string): Tok[] {
   const out: Tok[] = [];
   let i = 0;
@@ -328,7 +328,9 @@ function tokenize(src: string): Tok[] {
     if (m) { out.push({ t: 'op', v: m[0] }); i += m[0].length; continue; }
     if (ch === '(') { out.push({ t: 'lp', v: ch }); i++; continue; }
     if (ch === ')') { out.push({ t: 'rp', v: ch }); i++; continue; }
-    if (ch === ',' || ch === ';') { out.push({ t: 'sep', v: ',' }); i++; continue; }
+    if (ch === '{') { out.push({t:'lb',v:ch}); i++; continue; }
+    if (ch === '}') { out.push({t:'rb',v:ch}); i++; continue; }
+    if (ch === ',' || ch === ';') { out.push({ t: 'sep', v: ch }); i++; continue; }
     throw new Err('#NAZWA?');
   }
   return out;
@@ -337,6 +339,7 @@ function tokenize(src: string): Tok[] {
 // ---------------- parser ----------------
 export type Node =
   | { t: 'badref' } | { t: 'omitted' }
+  | {t:'array';rows:Val[][]}
   | { t: 'num'; v: number } | { t: 'str'; v: string } | { t: 'bool'; v: boolean }
   | { t: 'ref'; sheet?: string; r: number; c: number }
   | { t: 'range'; sheet?: string; r1: number; c1: number; r2: number; c2: number }
@@ -391,6 +394,34 @@ export function parseFormula(src: string): Node {
       case 'num': return { t: 'num', v: parseFloat(tk.v) };
       case 'str': return { t: 'str', v: tk.v };
       case 'badref': return {t:'badref'};
+      case 'lb': {
+        const rows:Val[][]=[[]];let count=0,width=0;
+        for(;;){
+          let value=next(),sign=1;
+          if(value?.t==='op'&&['+','-'].includes(value.v)){
+            sign=value.v==='-'?-1:1;value=next();
+            if(value?.t!=='num')throw new Err('#BŁĄD!');
+          }
+          if(!value)throw new Err('#BŁĄD!');
+          let atom:Val;
+          if(value.t==='num')atom=finiteResult(sign*Number(value.v));
+          else if(value.t==='str')atom=value.v;
+          else if(value.t==='badref')atom=new Err('#ADR!');
+          else if(value.t==='id'&&/^(?:TRUE|FALSE|PRAWDA|FAŁSZ)$/iu.test(value.v))atom=/^(?:TRUE|PRAWDA)$/iu.test(value.v);
+          else throw new Err('#BŁĄD!');
+          const row=rows[rows.length-1];
+          row.push(atom);
+          if(++count>2097152||row.length>16384||rows.length>1048576)throw new Err('#LICZBA!');
+          const end=next();
+          if(end?.t==='sep'&&end.v===',')continue;
+          if(end?.t!=='rb'&&(end?.t!=='sep'||end.v!==';'))throw new Err('#BŁĄD!');
+          if(!width)width=row.length;
+          if(row.length!==width)throw new Err('#BŁĄD!');
+          if(end.t==='rb')break;
+          rows.push([]);
+        }
+        return {t:'array',rows};
+      }
       case 'ref': return parseRef(tk.v);
       case 'lp': { const e = expr(1); if (next()?.t !== 'rp') throw new Err('#BŁĄD!'); return e; }
       case 'id': {
@@ -461,7 +492,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(IF|IFERROR|IFNA|JEŻELI|JEŻELI\.BŁĄD|JEŻELI\.ND|XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|INDEX|INDEKS|INDIRECT|ADR\.POŚR|OFFSET|PRZESUNIĘCIE|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\(/i;
+export const ARRAY_FN = /^\s*(?:\{|(?:IF|IFERROR|IFNA|JEŻELI|JEŻELI\.BŁĄD|JEŻELI\.ND|XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|INDEX|INDEKS|INDIRECT|ADR\.POŚR|OFFSET|PRZESUNIĘCIE|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\()/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -654,6 +685,7 @@ export class Evaluator {
   private ev(n: Node, si: number): Val | Val[][] {
     switch (n.t) {
       case 'badref': return new Err('#ADR!');
+      case 'array': return n.rows.map(row=>row.slice());
       case 'omitted': return null;
       case 'num': return finiteResult(n.v);
       case 'str': case 'bool': return n.v;
@@ -2701,11 +2733,20 @@ export class Evaluator {
       case 'TEXTSPLIT': {
         if(args.length<2||args.length>6)return new Err('#ARG!');
         const value=arg(0);if(isErr(value))return value;
-        const delimit=(i:number):string|Err|undefined=>{
+        const delimit=(i:number):string[]|Err|undefined=>{
           if(!args[i]||args[i].t==='omitted')return undefined;
           const v=this.ev(args[i],si);if(isErr(v))return v;
-          if(Array.isArray(v))return new Err('#ARG!');
-          return this.str(v);
+          const values=Array.isArray(v)?v.flat():[v],parts:string[]=[];
+          let length=0;
+          for(const value of values){
+            if(isErr(value))return value;
+            const part=this.str(value);
+            if(!part)continue;
+            length+=part.length;
+            if(length>32767||parts.length>=1024)return new Err('#ARG!');
+            parts.push(part);
+          }
+          return parts.length?[...new Set(parts)]:undefined;
         };
         const col=delimit(1),row=delimit(2);
         if(isErr(col))return col;if(isErr(row))return row;
@@ -2715,9 +2756,11 @@ export class Evaluator {
         if(isErr(ignore))return ignore;if(isErr(mode))return mode;
         if(mode!==0&&mode!==1)return new Err('#ARG!');
         const skip=this.truthy(ignore),text=this.str(value);
-        if(text.length>32767||(col?.length??0)>32767||(row?.length??0)>32767)return new Err('#ARG!');
-        const split=(v:string,sep:string|undefined)=>sep?v.split(new RegExp(sep.replace(/[.*+?^$\{\}()|[\]\\]/g,'\\$&'),mode?'giu':'gu')):[v];
-        const rows=split(text,row).filter(v=>!skip||v!=='').map(v=>split(v,col).filter(c=>!skip||c!=='')).filter(v=>v.length);
+        if(text.length>32767)return new Err('#ARG!');
+        const delimitPattern=(sep:string[]|undefined)=>sep?new RegExp(sep.map(part=>part.replace(/[.*+?^$\{\}()|[\]\\]/g,'\\$&')).join('|'),mode?'giu':'gu'):undefined;
+        const rowPattern=delimitPattern(row),colPattern=delimitPattern(col);
+        const split=(v:string,sep:RegExp|undefined)=>sep?v.split(sep):[v];
+        const rows=split(text,rowPattern).filter(v=>!skip||v!=='').map(v=>split(v,colPattern).filter(c=>!skip||c!=='')).filter(v=>v.length);
         const width=rows.reduce((m,r)=>Math.max(m,r.length),0);
         if(!width||!rows.length)return new Err('#N/D!');
         if(width>16384||rows.length>1048576||width*rows.length>2097152)return new Err('#LICZBA!');
@@ -3309,18 +3352,32 @@ export class Evaluator {
         // Month/day normalization may move even a valid year argument outside the supported calendar.
         return serial < 0 || serial >= 2958466 ? new Err('#LICZBA!') : NUM(serial);
       }
-      case 'YEAR': case 'MONTH': case 'DAY': { const x = n(0); if (isErr(x)) return x; const d = serialDate(Math.floor(x)); return name === 'YEAR' ? d.getUTCFullYear() : name === 'MONTH' ? d.getUTCMonth() + 1 : d.getUTCDate(); }
-      case 'WEEKDAY': { const x = n(0), t = args[1]?.t==='omitted'?1:n(1, 1); if (bad(x, t)) return bad(x, t)!; const wd = serialDate(Math.floor(x as number)).getUTCDay(); if (t === 3) return (wd + 6) % 7;
+      case 'YEAR': case 'MONTH': case 'DAY': {
+        if(args.length!==1||args[0].t==='omitted')return new Err('#ARG!');
+        const x = n(0); if (isErr(x)) return x;
+        if(x<0||x>=2958466)return new Err('#LICZBA!');
+        const d = serialDate(Math.floor(x));
+        return name === 'YEAR' ? d.getUTCFullYear() : name === 'MONTH' ? d.getUTCMonth() + 1 : d.getUTCDate();
+      }
+      case 'WEEKDAY': {
+        if(args.length<1||args.length>2||args[0].t==='omitted')return new Err('#ARG!');
+        const x = n(0), t = args[1]?.t==='omitted'?1:n(1, 1);
+        if(isErr(x))return x;if(isErr(t))return t;
+        if(x<0||x>=2958466)return new Err('#LICZBA!');
+        const wd = serialDate(Math.floor(x)).getUTCDay(); if (t === 3) return (wd + 6) % 7;
         if (t === 1) return wd + 1;
         if (t === 2) return (wd + 6) % 7 + 1;
         if (typeof t === 'number' && Number.isInteger(t) && t >= 11 && t <= 17) return (wd + 17 - t) % 7 + 1;
         return new Err('#LICZBA!'); }
       case 'EDATE': case 'EOMONTH': {
-        const x = n(0), k = n(1); if (bad(x, k)) return bad(x, k)!; const d = serialDate(Math.floor(x as number));
-        const base = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + Math.trunc(k as number), 1));
-        if (name === 'EOMONTH') return toSerial(base.getUTCFullYear(), base.getUTCMonth() + 2, 0);
+        if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const x = n(0), k = n(1); if (isErr(x)) return x;if(isErr(k))return k;
+        if(x<0||x>=2958466)return new Err('#LICZBA!');
+        const d = serialDate(Math.floor(x));
+        const base = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + Math.trunc(k), 1));
         const last = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + 1, 0)).getUTCDate();
-        return toSerial(base.getUTCFullYear(), base.getUTCMonth() + 1, Math.min(d.getUTCDate(), last));
+        const result=toSerial(base.getUTCFullYear(),base.getUTCMonth()+1,name==='EOMONTH'?last:Math.min(d.getUTCDate(),last));
+        return Number.isFinite(result)&&result>=0&&result<2958466?result:new Err('#LICZBA!');
       }
       case 'DAYS': {
         if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
@@ -3862,10 +3919,11 @@ export function adjustFormula(src: string, curSheet: string, targetSheet: string
 
 /** Formuła wpisana przez użytkownika -> postać zapisywana w plikach (angielskie nazwy, przecinki). */
 export function normalizeFormula(src: string): string {
+  let arrayDepth=0;
   return src.split(/("(?:[^"]|"")*"|'(?:[^']|'')*')/).map((part, i) => {
     if (i % 2) return part;
     return part
-      .replace(/;/g, ',')
+      .replace(/[{};]/g,ch=>{if(ch==='{')arrayDepth++;else if(ch==='}')arrayDepth=Math.max(0,arrayDepth-1);return ch===';'&&!arrayDepth?',':ch;})
       .replace(/[\p{L}_][\p{L}\p{N}_.]*(?=\()/gu, (id) => PL[id.toUpperCase()] ?? id.toUpperCase())
       .replace(/[\p{L}_][\p{L}\p{N}_.]*/gu, (word, at: number, input: string) => {
         if (!/^(?:PRAWDA|FAŁSZ)$/iu.test(word) || /^\s*!/.test(input.slice(at+word.length))) return word;
@@ -3882,7 +3940,11 @@ export function xlLet(f: string): string {
   try { toks = tokenize(f); } catch { return f; }
   const names = new Set<string>();
   const stack: { kind: 'let' | 'lambda' | 'other'; arg: number }[] = [];
+  let arrayDepth=0;
   toks.forEach((t, i) => {
+    if(t.t==='lb'){arrayDepth++;return;}
+    if(t.t==='rb'){arrayDepth--;return;}
+    if(arrayDepth)return;
     if (t.t === 'lp') { const p = toks[i - 1]; stack.push({ kind: p?.t === 'id' && /^LET$/i.test(p.v) ? 'let' : p?.t === 'id' && /^LAMBDA$/i.test(p.v) ? 'lambda' : 'other', arg: 0 }); }
     else if (t.t === 'rp') stack.pop();
     else if (t.t === 'sep' && stack.length) stack[stack.length - 1].arg++;
@@ -3893,9 +3955,13 @@ export function xlLet(f: string): string {
       else if (top.kind === 'lambda' && whole && next?.t === 'sep') names.add(t.v.toLowerCase());
     }
   });
+  arrayDepth=0;
   return toks.map((t, i) => {
     if (t.t === 'str') return '"' + t.v.replace(/"/g, '""') + '"';
-    if (t.t === 'sep') return ',';
+    if(t.t==='lb'){arrayDepth++;return t.v;}
+    if(t.t==='rb'){arrayDepth--;return t.v;}
+    if (t.t === 'sep') return arrayDepth?t.v:',';
+    if(arrayDepth)return t.v;
     if (t.t === 'id') {
       if (toks[i + 1]?.t === 'lp') return XL_FN.test(t.v) ? '_xlfn.' + t.v.toUpperCase() : names.has(t.v.toLowerCase()) ? '_xlpm.' + t.v : t.v;
       if (names.has(t.v.toLowerCase())) return '_xlpm.' + t.v;

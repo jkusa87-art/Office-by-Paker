@@ -49,6 +49,7 @@ function odsBorders(s: Style): string {
 }
 
 export function odfToExcel(f: string): string {
+  let arrayDepth=0;
   f = f.replace(/^(of:|oooc:|ooow:)?=/, '');
   return mapOutsideStrings(f, (part) =>
     part
@@ -59,7 +60,10 @@ export function odfToExcel(f: string): string {
           const pre = sn ? (/^'/.test(sn) ? sn : /[^\p{L}\p{N}_]/u.test(sn) ? `'${sn}'` : sn) + '!' : '';
           return pre + a + (b ? ':' + b : '');
         })
-      .replace(/'(?:[^']|'')*'|;/g,m=>m===';'?',':m),
+      .replace(/'(?:[^']|'')*'|[{};|]/g,m=>{
+        if(m==='{')arrayDepth++;else if(m==='}')arrayDepth=Math.max(0,arrayDepth-1);
+        return m===';'?',':m==='|'&&arrayDepth?';':m;
+      }),
   );
 }
 // Funkcje nowsze niż ODF: LibreOffice rozpoznaje je w ODS tylko z prefiksem COM.MICROSOFT. (parametry LET/LAMBDA z _xlpm.)
@@ -71,7 +75,11 @@ export function excelToOdf(f: string): string {
     const sp = sheet ? (/[^\p{L}\p{N}_]/u.test(sheet) ? `$'${sheet.replace(/'/g,"''")}'` : `$${sheet}`) : '';
     return `[${sp}.${c1}${r1}${c2 ? `:.${c2}${r2}` : ''}]`;
   });
-  return 'of:=' + mapOutsideStrings(mapped, (p) => p.replace(/'(?:[^']|'')*'|,/g,m=>m===','?';':m));
+  let arrayDepth=0;
+  return 'of:=' + mapOutsideStrings(mapped, (p) => p.replace(/'(?:[^']|'')*'|[{},;]/g,m=>{
+    if(m==='{')arrayDepth++;else if(m==='}')arrayDepth=Math.max(0,arrayDepth-1);
+    return m===','?';':m===';'&&arrayDepth?'|':m;
+  }));
 }
 
 // ---------- pomocnicze ----------

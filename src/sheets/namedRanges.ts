@@ -3,7 +3,8 @@ import { parseFormula } from './formula';
 
 /** A workbook name must be reachable by the formula parser, not a literal boolean. */
 export function validRangeName(name:string):boolean {
-  return /^[\p{L}_][\p{L}\p{N}_.]*$/u.test(name) &&
+  return name.length<=255 && !/^(?:R|C|R\d+C\d+)$/i.test(name) &&
+    /^[\p{L}_][\p{L}\p{N}_.]*$/u.test(name) &&
     !/^[A-Za-z]{1,3}\d+$/.test(name) &&
     !/^(?:TRUE|FALSE|PRAWDA|FAŁSZ)$/iu.test(name);
 }

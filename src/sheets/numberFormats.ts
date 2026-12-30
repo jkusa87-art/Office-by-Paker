@@ -1,4 +1,4 @@
-import { parseFmt } from './format';
+import { fmtSections, parseFmt } from './format';
 
 export const NUMBER_FORMATS:[string,string][]=[
   ['', 'Ogólny'], ['0', 'Liczba 0'], ['0.00', 'Liczba 0,00'], ['0.000', 'Liczba 0,000'],
@@ -15,9 +15,21 @@ export const NUMBER_FORMATS:[string,string][]=[
 /** Accept the formats the calculation/display engine can interpret. */
 export function isEditableNumberFormat(code:string):boolean{
   if(!code||code.length>160||/[\u0000-\u001f]/.test(code))return false;
+  const sections=fmtSections(code);
+  if(sections.length>4)return false;
+  if(sections.length>1)return sections.every((part,index)=>{
+    const plain=part.replace(/"[^"]*"|\\./g,'');
+    if(/["\\;*?_]/.test(plain)||/\[(?!hh?\]|mm?\]|ss?\])/i.test(plain))return false;
+    if(index===3)return !/[\p{L}\d0#%\[\]]/u.test(plain);
+    if(/@/.test(plain))return false;
+    return !part||(!/[\p{L}\d0#%\[\]]/u.test(plain))||editableSection(part);
+  });
+  return editableSection(code);
+}
+function editableSection(code:string):boolean{
   if(/^general$/i.test(code)||code==='@'||/^0(?:\.(0{1,15}))?E[+-]0{1,8}$/i.test(code))return true;
   const plain=code.replace(/"[^"]*"|\\./g,'');
-  // Full Excel conditional/multi-section formats are not supported yet.
+  // Conditional sections and unsupported bracket tokens remain unsupported.
   if(/[";\\]/.test(plain)||/\[(?!hh?\]|mm?\]|ss?\])/i.test(plain))return false;
   const f=parseFmt(code);
   if(f.kind==='num')return f.dec<=100&&(f.minInt??0)<=100;

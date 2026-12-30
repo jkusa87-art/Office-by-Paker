@@ -14,7 +14,7 @@ export function importCsv(text: string, name = 'Arkusz1', tsv = false): Sheet {
   rows.forEach((row, r) => row.forEach((val, c) => {
     if (val === '') return;
     // Identifiers and padded fields must survive numeric coercion and IEEE rounding.
-    const literal = val.startsWith('=') || val !== val.trim() || /^[+-]?(?:0\d+|\d{16,})$/.test(val);
+    const literal = /^[=']/.test(val) || val !== val.trim() || /^[+-]?(?:0\d+|\d{16,})$/.test(val);
     const grouped = /^[+-]?[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+(?:[,.]\d+)?$/.test(val);
     const ungrouped = grouped ? val.replace(/[ \u00a0\u202f]/g, '') : val;
     const longGroupedInteger = grouped && /^[+-]?\d{16,}$/.test(ungrouped);
