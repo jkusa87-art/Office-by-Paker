@@ -1862,8 +1862,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       for (const [r0, x] of Object.entries(sh.rowH)) { const v = Number(r0); const nv = delta > 0 ? (v >= index ? v + delta : v) : v < index ? v : v >= index - delta ? v + delta : null; if (nv !== null) w[nv] = x; }
       sh.rowH = w;
     }
-    const visibility = axis === 'row' ? 'hidden' : 'hiddenCols';
-    for(const hiddenKey of (axis==='row'?['hidden','filterHidden'] as const:[visibility])){
+    const visibility = axis === 'row' ? ['hidden','filterHidden'] as const : ['hiddenCols'] as const;
+    for(const hiddenKey of visibility){
     const hidden = sh[hiddenKey];
     if (hidden) {
       const updated: Record<number,true> = {};
