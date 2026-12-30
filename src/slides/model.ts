@@ -6,6 +6,27 @@ export interface Run { t: string; b?: boolean; i?: boolean; u?: boolean; strike?
 export interface Para { runs: Run[]; align?: 'left' | 'center' | 'right' | 'justify'; bullet?: boolean }
 export type ElType = 'text' | 'rect' | 'ellipse' | 'roundRect' | 'image' | 'triangle' | 'diamond' | 'rightArrow' | 'line' | 'arrow' | 'table' | 'chart';
 export const isLine = (t: ElType) => t === 'line' || t === 'arrow';
+export const isPolygon = (t:ElType) => t==='triangle'||t==='diamond'||t==='rightArrow';
+export const canFlip = (t:ElType) => t==='image'||isLine(t)||isPolygon(t);
+/** Reflect a selection as a unit, preserving readable text while mirroring
+ * geometric shapes and pictures relative to the selection's bounding box. */
+export function flipSlideElements(els:El[],axis:'fh'|'fv'):boolean {
+  if(!els.length||els.length===1&&!canFlip(els[0].type))return false;
+  const coord=axis==='fh'?'x':'y',size=axis==='fh'?'w':'h';
+  let lo=Infinity,hi=-Infinity;
+  for(const el of els){
+    const from=el[coord],length=el[size],to=from+length;
+    if(![from,length,to].every(Number.isFinite)||length<0)return false;
+    lo=Math.min(lo,from);hi=Math.max(hi,to);
+  }
+  const positions=els.map(el=>hi-(el[coord]-lo)-el[size]);
+  if(positions.some(position=>!Number.isFinite(position)))return false;
+  for(const [i,el] of els.entries()){
+    if(els.length>1)el[coord]=positions[i];
+    if(canFlip(el.type))el[axis]=!el[axis]||undefined;
+  }
+  return true;
+}
 export interface El {
   id: string; type: ElType; x: number; y: number; w: number; h: number;
   paras?: Para[]; fill?: string; line?: string; lineW?: number; anchor?: 'top' | 'middle' | 'bottom';
@@ -16,8 +37,9 @@ export interface El {
   grp?: string;
   /** animacja wejścia w pokazie (kolejne kliknięcia, w kolejności obiektów na slajdzie) */
   anim?: 'appear' | 'fade' | 'wipe';
+  animOrder?: number;
   /** wykres: dane i typ (obraz PNG w `img` służy do eksportu) */
-  ch?: { type: 'column' | 'line' | 'pie' | 'bar' | 'area' | 'scatter'; title: string; cats: string[]; series: { name: string; vals: number[] }[] };
+  ch?: { type: 'column' | 'line' | 'pie' | 'bar' | 'area' | 'scatter'; title: string; cats: string[]; series: { name: string; vals: number[]; missing?: boolean[] }[] };
 }
 
 /** Choose the higher contrast of black and white for the actual header fill. */
@@ -124,6 +146,17 @@ export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol',
   }
   const sum = widths.reduce((a,b) => a+b, 0);
   el.colW = widths.map(w => sum > 0 ? w / sum : 1 / widths.length);
+}
+/** Imported animation sequences are independent of stacking order. New
+ * effects without an explicit order follow all imported effects. */
+export function animationElements(els:El[]):El[]{
+  const rank=(el:El)=>Number.isFinite(el.animOrder)&&el.animOrder!>=0?el.animOrder!:Infinity;
+  return els.filter(el=>el.anim).sort((a,b)=>rank(a)-rank(b));
+}
+export function recordAnimationOrder(els:El[],ordered:El[]){
+  const normal=els.filter(el=>el.anim);
+  if(ordered.length===normal.length&&ordered.some((el,i)=>el!==normal[i]))
+    ordered.forEach((el,i)=>el.animOrder=i);
 }
 export type Transition = 'fade' | 'push' | 'zoom';
 /** Sekcja: kolejne slajdy z tym samym `id`. */
@@ -413,6 +446,7 @@ export function applyTheme(deck: Deck, t: Theme) {
     });
   }
 }
+
 
 
 

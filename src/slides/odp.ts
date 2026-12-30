@@ -1,7 +1,7 @@
 import { parseOfficeXml } from '../io/office-xml';
 // Import i eksport ODP (OpenDocument Presentation, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { tableShares, tableHeaderText, isLine, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
+import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
 
 const NS = {
@@ -127,7 +127,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       const body = parasXml(el.paras);
       if (el.type === 'text') return `<draw:frame draw:style-name="${gs}" ${pos}><draw:text-box>${body}</draw:text-box>${description}</draw:frame>`;
       const geo = el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'round-rectangle' : el.type === 'triangle' ? 'isosceles-triangle' : el.type === 'diamond' ? 'diamond' : el.type === 'rightArrow' ? 'right-arrow' : 'rectangle';
-      return `<draw:custom-shape draw:style-name="${gs}" ${pos}>${body}<draw:enhanced-geometry draw:type="${geo}" svg:viewBox="0 0 21600 21600"/>${description}</draw:custom-shape>`;
+      return `<draw:custom-shape draw:style-name="${gs}" ${pos}>${body}<draw:enhanced-geometry draw:type="${geo}" svg:viewBox="0 0 21600 21600"${isPolygon(el.type)&&el.fh?' draw:mirror-horizontal="true"':''}${isPolygon(el.type)&&el.fv?' draw:mirror-vertical="true"':''}/>${description}</draw:custom-shape>`;
     }
   };
   const pageStyle = (bg?: string, transition?: Slide['transition'], hide?: boolean, hidden?:boolean): string => {
@@ -156,7 +156,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       fade: '<anim:transitionFilter smil:dur="0.5s" smil:targetElement="@" smil:type="fade" smil:subtype="crossfade"/>',
       wipe: '<anim:transitionFilter smil:dur="0.5s" smil:targetElement="@" smil:type="barWipe" smil:subtype="leftToRight"/>',
     };
-    const animEls = slide.els.filter((e) => e.anim && PRESET[e.anim]);
+    const animEls=animationElements(slide.els).filter(e=>e.anim&&PRESET[e.anim]);
     const timing = animEls.length ? `<anim:par smil:dur="indefinite" smil:restart="never" presentation:node-type="timing-root"><anim:seq smil:dur="indefinite" presentation:node-type="main-sequence">${animEls.map((e) => {
       const id = animId(e);
       return `<anim:par smil:begin="next" smil:fill="hold"><anim:par smil:begin="0s" smil:fill="hold"><anim:par smil:begin="0s" smil:fill="hold" presentation:node-type="on-click" presentation:preset-class="entrance" ${PRESET[e.anim!]}><anim:set smil:begin="0s" smil:dur="0.001s" smil:fill="hold" smil:targetElement="${id}" smil:attributeName="visibility" smil:to="visible"/>${(FILTER[e.anim!] ?? '').replace('@', id)}</anim:par></anim:par></anim:par>`;
@@ -612,8 +612,10 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       }
       const enhanced = kids(node).find(c => c.namespaceURI === NS.draw && c.localName === 'enhanced-geometry');
       const geo = ln === 'ellipse' || ln === 'circle' ? 'ellipse' : ln === 'rect' && (toPt(A(node, NS.draw, 'corner-radius')) ?? 0) > 0 ? 'round-rectangle' : enhanced ? A(enhanced, NS.draw, 'type') : 'rectangle';
-      const type: ElType = geo === 'isosceles-triangle' ? 'triangle' : geo === 'diamond' ? 'diamond' : geo === 'right-arrow' ? 'rightArrow' : geo === 'ellipse' ? 'ellipse' : geo === 'round-rectangle' ? 'roundRect' : 'rect';
-      els.push({ id: newId(), type, ...pos, alt: description, paras: parasOf(node, base, false), fill: gst.fillOn ? gst.fill ?? '#729fcf' : undefined, line: gst.strokeOn ? gst.stroke ?? '#3465a4' : undefined, lineW: gst.strokeW, anchor: anchor ?? 'middle' });
+      const type: ElType = geo === 'isosceles-triangle' ? 'triangle' : geo === 'diamond' ? 'diamond' : (geo === 'right-arrow'||geo==='left-arrow') ? 'rightArrow' : geo === 'ellipse' ? 'ellipse' : geo === 'round-rectangle' ? 'roundRect' : 'rect';
+      const flipX=enhanced&&/^(true|1)$/.test(A(enhanced,NS.draw,'mirror-horizontal')??'');
+      const flipY=enhanced&&/^(true|1)$/.test(A(enhanced,NS.draw,'mirror-vertical')??'');
+      els.push({ id: newId(), type, ...pos, ...(isPolygon(type)?{fh:((!!flipX!==(geo==='left-arrow'))!==reversed)||undefined,fv:(!!flipY!==reversed)||undefined}:{}), alt: description, paras: parasOf(node, base, false), fill: gst.fillOn ? gst.fill ?? '#729fcf' : undefined, line: gst.strokeOn ? gst.stroke ?? '#3465a4' : undefined, lineW: gst.strokeW, anchor: anchor ?? 'middle' });
     };
   const sections = new Map<string, Section>();
   // wzorzec: obiekty strony głównej pierwszego slajdu (bez symboli zastępczych)
@@ -670,24 +672,31 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     const byId = new Map<string, El>();
     const remember = (c: Element, el: El) => {
       const xid = c.getAttributeNS('http://www.w3.org/XML/1998/namespace', 'id') || c.getAttributeNS(NS.draw, 'id');
-      if (xid) byId.set(xid, el);
+      if(xid){
+        const prior=byId.get(xid);
+        if(prior&&prior!==el)throw new Error('Uszkodzony plik ODP (powielony identyfikator obiektu).');
+        byId.set(xid,el);
+      }
     };
     for (const c of kids(page)) {
       const n0 = slide.els.length; await handle(c, slide.els, remember);
       if (slide.els.length > n0) remember(c, slide.els[slide.els.length - 1]);
     }
     const NS_ANIM = 'urn:oasis:names:tc:opendocument:xmlns:animation:1.0', NS_SMIL = 'urn:oasis:names:tc:opendocument:xmlns:smil-compatible:1.0';
+    const animationOrder:El[]=[];
     for (const pr of Array.from(page.getElementsByTagNameNS(NS_ANIM, 'par'))) {
       if (A(pr, NS.presentation, 'preset-class') !== 'entrance') continue;
       const pid = A(pr, NS.presentation, 'preset-id') ?? '';
       const kind = /appear$/.test(pid) ? 'appear' : /fade-in$/.test(pid) ? 'fade' : /wipe$/.test(pid) ? 'wipe' : null;
       const tgt = pr.getElementsByTagNameNS(NS_ANIM, 'set')[0]?.getAttributeNS(NS_SMIL, 'targetElement');
       const el = tgt ? byId.get(tgt) : undefined;
-      if (kind && el) el.anim = kind;
+      if(kind&&el&&!el.anim){el.anim=kind;animationOrder.push(el);}
     }
+    recordAnimationOrder(slide.els,animationOrder);
     deck.slides.push(slide);
   }
   if (!deck.slides.length) deck.slides.push({ els: [] });
   return deck;
 }
+
 
