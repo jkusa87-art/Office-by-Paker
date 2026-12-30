@@ -12,7 +12,7 @@ import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
-import { tl, makeTable, tableEdit, tableReorder, tableTrackChange, tableShares, tableCellStyle, tableCellEdge, TABLE_SIDES, validTableRange, formatTableRange, copyTableCellFormat, clearTableRangeFormat, fillTableRange, tableRangeTsv, pasteTableData, transferTableRange, transposeSlideTable, sortSlideTable, TableRange, TableCellStyle, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, splitClipFrames, isMaskTransition, isPatternTransition, validPatternOrientation, validWheelSpokes, validCoverDirection, coverOffset, maskTransitionFrames, CoverDirection, validAnimationDirection, validAdvanceAfter, validAnimationDuration, transitionDurationMs, moveAnimationStep, TransitionSpeed, TransitionDirection, AnimationDirection, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
+import { tl, makeTable, tableEdit, tableReorder, tableTrackChange, tableShares, tableCellStyle, tableCellEdge, TABLE_SIDES, validTableRange, formatTableRange, formatTableGeometryRange, TableGeometryUpdate, copyTableCellFormat, clearTableRangeFormat, fillTableRange, tableRangeTsv, pasteTableData, transferTableRange, transposeSlideTable, sortSlideTable, TableRange, TableCellStyle, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, splitClipFrames, isMaskTransition, isPatternTransition, validPatternOrientation, validWheelSpokes, validCoverDirection, coverOffset, maskTransitionFrames, CoverDirection, validAnimationDirection, validAdvanceAfter, validAnimationDuration, transitionDurationMs, moveAnimationStep, TransitionSpeed, TransitionDirection, AnimationDirection, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
 import { esc, colorToHex } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -2436,23 +2436,24 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   async function cellGeometryDialog(at?:{r:number;c:number}){
     const session=selectedTableSession();if(!session)return;const {target,current}=session;
     const range=await chooseTableRange(session,'Krawędzie i marginesy komórek — zakres',at??session.at);if(!range||!current())return;
-    const st=tableCellStyle(target,range.r1,range.c1),labels=['Lewa','Górna','Prawa','Dolna'];
-    const fields:ObjectField[]=[];for(const [i,side] of TABLE_SIDES.entries()){
-      const edge=st.borders?.[side];fields.push({label:`${labels[i]} krawędź — grubość (pt; 0 = brak, puste = domyślna)`,value:edge?String(edge.width):''},
-        {label:`${labels[i]} krawędź — kolor (#RRGGBB; puste = domyślny)`,value:edge?.color??''});
+    const labels=['Lewa','Górna','Prawa','Dolna'],keep='Bez zmian';
+    const fields:ObjectField[]=[];for(const [i] of TABLE_SIDES.entries()){
+      fields.push({label:`${labels[i]} krawędź — grubość (pt; 0 = brak, puste = domyślna)`,value:keep},
+        {label:`${labels[i]} krawędź — kolor (#RRGGBB; puste = domyślny)`,value:keep});
     }
-    for(const [i,side] of TABLE_SIDES.entries())fields.push({label:`Margines ${labels[i].toLowerCase()} (pt; puste = domyślny)`,value:st.padding?.[side]===undefined?'':String(st.padding[side])});
+    for(const [i] of TABLE_SIDES.entries())fields.push({label:`Margines ${labels[i].toLowerCase()} (pt; puste = domyślny)`,value:keep});
     const values=await dialog(root,'Krawędzie i marginesy komórek',fields);if(!values||!current())return;
-    const style:TableCellStyle={borders:{},padding:{}};
+    const update:TableGeometryUpdate={borders:{},padding:{}};
     for(const [i,side] of TABLE_SIDES.entries()){
-      const raw=values[2*i].trim(),color=values[2*i+1].trim().toLowerCase();const width=raw?decimal(raw):color?(target.lineW??1):undefined;
-      if((raw||color)&&(width===undefined||width<0||width>1584||color&&!/^#[0-9a-f]{6}$/.test(color))){toast(root,'Nieprawidłowa krawędź. Nic nie zmieniono.');return;}
-      if(width!==undefined)style.borders![side]={width,...(color?{color}:{})};
-      const padRaw=values[8+i].trim(),pad=padRaw?decimal(padRaw):undefined;
-      if(padRaw&&(pad===undefined||pad<0||pad>2147483647/12700)){toast(root,'Nieprawidłowy margines. Nic nie zmieniono.');return;}
-      if(pad!==undefined)style.padding![side]=pad;
+      const raw=values[2*i].trim(),color=values[2*i+1].trim(),padRaw=values[8+i].trim();
+      const width=raw===keep?undefined:raw===''?null:decimal(raw);
+      const pad=padRaw===keep?undefined:padRaw===''?null:decimal(padRaw);
+      if((raw!==keep&&raw!==''&&(width===undefined||width===null||width<0||width>1584))||(color!==keep&&color!==''&&!/^#[0-9a-f]{6}$/i.test(color))){toast(root,'Nieprawidłowa krawędź. Nic nie zmieniono.');return;}
+      if(padRaw!==keep&&padRaw!==''&&(pad===undefined||pad===null||pad<0||pad>2147483647/12700)){toast(root,'Nieprawidłowy margines. Nic nie zmieniono.');return;}
+      if(raw!==keep||color!==keep)update.borders![side]={width,color:color===keep?undefined:color===''?null:color.toLowerCase()};
+      if(pad!==undefined)update.padding![side]=pad;
     }
-    const patch=formatTableRange(target,range,style,true);if(patch)act(()=>Object.assign(target,patch));
+    const patch=formatTableGeometryRange(target,range,update);if(patch)act(()=>Object.assign(target,patch));
   }
   async function tableRangeAction(kind:'copy-style'|'clear-style'|'clear-content'|'fill'|'tsv',at?:{r:number;c:number}){
     const session=selectedTableSession();if(!session)return;const {target,current,rows,cols}=session;at??=session.at;

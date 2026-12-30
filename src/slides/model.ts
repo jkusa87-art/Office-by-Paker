@@ -236,6 +236,39 @@ export function formatTableRange(el:El,range:TableRange,style:TableCellStyle,mer
   }
   return {cellStyles:Object.keys(styles).length?styles:undefined};
 }
+/** Undefined keeps a property, null restores the table/default margin. */
+export interface TableGeometryUpdate {
+  borders?:Partial<Record<TableSide,{width?:number|null;color?:string|null}>>;
+  padding?:Partial<Record<TableSide,number|null>>;
+}
+export function formatTableGeometryRange(el:El,range:TableRange,update:TableGeometryUpdate):Partial<El>|undefined{
+  if(!validTableRange(el,range))return;
+  let changed=false;
+  for(const side of TABLE_SIDES){
+    const edge=update.borders?.[side],pad=update.padding?.[side];
+    if(edge?.width!=null&&(!Number.isFinite(edge.width)||edge.width<0||edge.width>1584))return;
+    if(edge?.color!=null&&!cellHex(edge.color))return;
+    if(pad!=null&&(!Number.isFinite(pad)||pad<0||pad>2147483647/12700))return;
+    if(edge?.width!==undefined||edge?.color!==undefined||pad!==undefined)changed=true;
+  }
+  if(!changed)return;
+  const styles={...el.cellStyles};
+  for(let r=range.r1;r<=range.r2;r++)for(let c=range.c1;c<=range.c2;c++){
+    const key=`${r}:${c}`,style=cleanTableCellStyle(styles[key]);
+    for(const side of TABLE_SIDES){
+      const edge=update.borders?.[side],pad=update.padding?.[side];
+      if(edge&&(edge.width!==undefined||edge.color!==undefined)){
+        const old=style.borders?.[side],width=edge.width===undefined?(old?.width??el.lineW??1):(edge.width??el.lineW??1);
+        const color=edge.color===undefined?old?.color:edge.color??undefined;
+        (style.borders??={})[side]={width,...(color?{color}:{})};
+      }
+      if(pad===null){if(style.padding)delete style.padding[side];}
+      else if(pad!==undefined)(style.padding??={})[side]=pad;
+    }
+    const next=compactTableCellStyle(el,r,style);if(next)styles[key]=next;else delete styles[key];
+  }
+  return {cellStyles:Object.keys(styles).length?styles:undefined};
+}
 export function copyTableCellFormat(el:El,row:number,col:number,range:TableRange):Partial<El>|undefined{
   if(!validTableRange(el,{r1:row,r2:row,c1:col,c2:col}))return;
   return formatTableRange(el,range,tableCellStyle(el,row,col),false);
