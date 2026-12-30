@@ -17,6 +17,7 @@ const all = (db: IDBDatabase) => new Promise<(RecentItem & { data: Blob })[]>((r
 export async function addRecent(file: File, target: string): Promise<void> {
   let db: IDBDatabase | undefined;
   const epoch = clearEpoch;
+  const openedAt = Date.now();
   const id = `${target}:${file.name}`;
   const pending={id,cancelled:false};
   pendingAdds.add(pending);
@@ -37,8 +38,12 @@ export async function addRecent(file: File, target: string): Promise<void> {
     request.onsuccess = () => {
       if(pending.cancelled || epoch !== clearEpoch)return;
       const items = request.result as (RecentItem & {data: Blob})[];
-      st.put({ id, name: file.name, target, ts: Date.now(), size: file.size, data: new Blob([buf]) });
-      items.filter((i) => i.id !== id).sort((a, b) => b.ts - a.ts).slice(MAX_ITEMS - 1).forEach((i) => st.delete(i.id));
+      const candidate = { id, name: file.name, target, ts: openedAt, size: file.size, data: new Blob([buf]) };
+      // The newest items win even if an earlier read finishes very late.
+      const ranked = [candidate, ...items.filter(i => i.id !== id)].sort((a,b)=>b.ts-a.ts);
+      const keep = new Set(ranked.slice(0,MAX_ITEMS).map(i=>i.id));
+      if (keep.has(id)) st.put(candidate);
+      items.filter(i=>!keep.has(i.id)).forEach(i=>st.delete(i.id));
     };
     await complete;
   } catch { /* tryb prywatny / brak miejsca – to tylko wygoda */ }

@@ -47,7 +47,7 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
       <span class="hint">albo przeciągnij tu plik (DOCX, ODT, XLSX, ODS, PPTX, ODP) – otwiera się lokalnie, nic nie jest wysyłane</span>
     </div>
     <section class="recent" id="recent" hidden><div class="rhead"><h2>Ostatnie pliki</h2><button class="btn small" id="rclear">Wyczyść listę</button></div><div class="rlist"></div></section>
-    <p class="msg" id="msg"></p>
+    <p class="msg" id="msg" role="status" aria-live="polite" aria-atomic="true"></p>
     ${isWeb() ? getSection() : ''}
     <input type="file" id="fileinput" hidden accept=".docx,.docm,.dotx,.dotm,.odt,.txt,.html,.htm,.md,.xlsx,.xlsm,.xltx,.xltm,.ods,.csv,.tsv,.pptx,.pptm,.potx,.ppsx,.ppsm,.odp">
   </div>`;
@@ -60,6 +60,7 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
   const handle = (file: File) => {
     if(!active)return;
     const ask=++requested;
+    msg.textContent='Odczytuję plik…';
     const dot=file.name.lastIndexOf('.');
     const ext = dot>0 ? file.name.slice(dot+1).toLowerCase() : '';
     const app = APPS.find((a) => a.exts.includes(ext));
@@ -68,17 +69,17 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
     // resolver as OS opens, including incorrectly labeled office files.
     void (async()=>{
       try {
-        const prefix=app ? await file.slice(0,4).arrayBuffer() : null;
-        const zipped=prefix!==null && prefix.byteLength===4 && new DataView(prefix).getUint32(0)===0x504b0304;
+        const prefix=await file.slice(0,4).arrayBuffer();
+        const zipped=prefix.byteLength===4 && new DataView(prefix).getUint32(0)===0x504b0304;
         if(!active || ask!==requested)return;
-        if(!app || zipped){
+        if(zipped){
           const resolved=await resolveNativeFile(file.name,await file.arrayBuffer());
           if(!active || ask!==requested)return;
-          if(resolved){open(resolved.file.name===file.name?file:resolved.file,resolved.target);return;}
+          if(resolved){msg.textContent='';open(resolved.file.name===file.name?file:resolved.file,resolved.target);return;}
         }
         if(!app){msg.textContent=ext?`Nieobsługiwany format: .${ext}`:'Nie rozpoznano formatu pliku.';return;}
         if(!app.ready){msg.textContent=`${app.name} będą dostępne wkrótce – plik .${ext} otworzy się tam.`;return;}
-        open(file,app.id);
+        msg.textContent='';open(file,app.id);
       } catch {
         if(active && ask===requested)msg.textContent='Nie udało się odczytać pliku.';
       }
@@ -90,7 +91,7 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
       ++requested;
       const app = APPS.find((a) => a.id === t.dataset.app)!;
       if (!app.ready) { msg.textContent = `${app.name} będą dostępne wkrótce.`; return; }
-      open(null, app.id);
+      msg.textContent='';open(null, app.id);
     }),
   );
   root.querySelector('#openfile')!.addEventListener('click', () => input.click());
@@ -98,32 +99,51 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
   root.addEventListener('dragover', (e) => e.preventDefault());
   root.addEventListener('drop', (e) => {
     e.preventDefault();
-    const f = (e as DragEvent).dataTransfer?.files?.[0];
-    if (f) handle(f);
+    const dropped=(e as DragEvent).dataTransfer?.files;
+    if(!active)return;
+    if(dropped && dropped.length>1){++requested;msg.textContent='Przeciągnij jeden plik, aby go otworzyć.';return;}
+    const f=dropped?.[0];if(f)handle(f);
   });
 
   // ostatnie pliki
   const sec = root.querySelector<HTMLElement>('#recent')!, list = sec.querySelector<HTMLElement>('.rlist')!;
+  const clearButton=sec.querySelector<HTMLButtonElement>('#rclear')!;
   const ICON: Record<string, string> = { dokumenty: 'writer', tabele: 'calc', prezentacje: 'impress' };
   const fmtDate = (t: number) => new Date(t).toLocaleString('pl-PL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   const esc = (x: string) => x.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
   void listRecent().then((items) => {
     if (!active || recentEpoch !== 0 || !items.length) return;
     sec.hidden = false;
-    list.innerHTML = items.map((i) => `<button class="ritem" data-id="${esc(i.id)}" title="${esc(i.name)}"><img src="icons/office_${ICON[i.target] ?? 'writer'}_64x64.png" alt="" width="32" height="32"><span><strong>${esc(i.name)}</strong><small>${fmtDate(i.ts)} · ${Math.max(1, Math.round(i.size / 1024))} KB</small></span></button>`).join('');
+    list.innerHTML = items.map((i) => `<div class="rrow"><button class="ritem" data-id="${esc(i.id)}" title="${esc(i.name)}"><img src="icons/office_${ICON[i.target] ?? 'writer'}_64x64.png" alt="" width="32" height="32"><span><strong>${esc(i.name)}</strong><small>${fmtDate(i.ts)} · ${Math.max(1, Math.round(i.size / 1024))} KB</small></span></button><button type="button" class="rremove btn small" data-id="${esc(i.id)}" aria-label="Usuń z listy: ${esc(i.name)}" title="Usuń z listy">×</button></div>`).join('');
   });
   list.addEventListener('click', async (e) => {
+    const remove=(e.target as HTMLElement).closest<HTMLButtonElement>('.rremove');
+    if(remove){
+      if(!active || remove.disabled || clearButton.disabled)return;
+      const row=remove.closest<HTMLElement>('.rrow')!,id=remove.dataset.id!;
+      const ask=++requested;const hadFocus=document.activeElement===remove;
+      remove.disabled=true;clearButton.disabled=true;
+      const ok=await removeRecent(id);
+      if(!active)return;
+      clearButton.disabled=false;remove.disabled=false;
+      if(ok===false){if(ask===requested)msg.textContent='Nie udało się usunąć pliku z listy. Spróbuj ponownie.';return;}
+      row.remove();sec.hidden=!list.childElementCount;
+      if(ask===requested)msg.textContent='';
+      if(hadFocus && document.activeElement===document.body)(list.querySelector<HTMLElement>('.rremove')??root.querySelector<HTMLElement>('#openfile'))?.focus();
+      return;
+    }
     const b = (e.target as HTMLElement).closest<HTMLElement>('.ritem'); if (!b) return;
     const epoch=recentEpoch, ask=++requested;
     const f = await getRecent(b.dataset.id!);
     if (!active || epoch!==recentEpoch || ask!==requested) return;
     if (f) handle(f); else msg.textContent = 'Nie udało się odczytać pliku z listy.';
   });
-  sec.querySelector('#rclear')!.addEventListener('click', async () => {
-    if(!active)return;
-    const epoch=++recentEpoch, ask=++requested; sec.hidden = true;
+  clearButton.addEventListener('click', async () => {
+    if(!active || clearButton.disabled)return;
+    const epoch=++recentEpoch, ask=++requested; sec.hidden = true;clearButton.disabled=true;
     const ok=await removeRecent();
     if(!active || epoch!==recentEpoch)return;
+    clearButton.disabled=false;
     if(ok===false){sec.hidden=!list.childElementCount; if(ask===requested) msg.textContent='Nie udało się wyczyścić listy ostatnich plików. Spróbuj ponownie.';}
     else { list.replaceChildren(); if(ask===requested) msg.textContent=''; }
   });

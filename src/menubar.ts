@@ -134,7 +134,7 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
     if(e.isComposing || e.keyCode===229){e.stopPropagation();return;}
     const n = hits.length;
     if (e.key === 'Enter') { e.preventDefault(); runHit(hi); }
-    else if (e.key === 'Escape') { q.value = ''; closeSearch(); (focusBack as HTMLElement | null)?.focus?.(); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); q.value = ''; closeSearch(); (focusBack as HTMLElement | null)?.focus?.(); }
     else if (e.key === 'Tab') { closeSearch(); }
     else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && n) {
       e.preventDefault(); hi = (hi + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;

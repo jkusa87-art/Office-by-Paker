@@ -38,6 +38,10 @@ export function showCtxMenu(x: number, y: number, items: CtxEntry[]) {
     closeCtxMenu();
     if (keyboardFocus) restoreFocus();
   };
+  const scrolled = (ev: Event) => {
+    if (ev.target instanceof Node && menu.contains(ev.target)) return;
+    viewportChanged();
+  };
   const key = (ev: KeyboardEvent) => {
     // Escape and Tab may be part of an unfinished IME composition.
     if (ev.isComposing || ev.keyCode === 229) return;
@@ -73,6 +77,7 @@ export function showCtxMenu(x: number, y: number, items: CtxEntry[]) {
     document.removeEventListener('pointerdown', away, true);
     window.removeEventListener('keydown', key, true);
     window.removeEventListener('resize', viewportChanged);
+    window.removeEventListener('scroll', scrolled, true);
     window.removeEventListener('blur', closeCtxMenu);
     window.removeEventListener('paker:leave', closeCtxMenu);
     dismiss = undefined;
@@ -81,6 +86,7 @@ export function showCtxMenu(x: number, y: number, items: CtxEntry[]) {
   document.addEventListener('pointerdown', away, true);
   window.addEventListener('keydown', key, true);
   window.addEventListener('resize', viewportChanged);
+  window.addEventListener('scroll', scrolled, true);
   window.addEventListener('blur', closeCtxMenu);
   window.addEventListener('paker:leave', closeCtxMenu);
 }

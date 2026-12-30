@@ -166,3 +166,27 @@ export function closeSdkSettings(root: ParentNode): boolean {
   close.click();
   return true;
 }
+
+/** Dismiss editor popups through their own Escape handlers before Android Back navigates. */
+export function closeEditorPopup(root: ParentNode): boolean {
+  const escape = (target: EventTarget) => target.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+  // Context and command menus are appended to body; they may sit above
+  // a toolbar or the search bar. Always dismiss the most recent of them first.
+  const popup = Array.from(root.querySelectorAll<HTMLElement>('.ctxmenu, .menupop')).pop();
+  if(popup){
+    const target=popup.classList.contains('menu-hits')?root.querySelector<HTMLElement>('.menusearch'):
+      popup.contains(document.activeElement)?document.activeElement:popup;
+    if(target){escape(target);if(!popup.isConnected)return true;}
+  }
+  const save = root.querySelector<HTMLElement>('#savemenu.open');
+  if(save){
+    const target=save.contains(document.activeElement)?document.activeElement:root.querySelector<HTMLElement>('#save');
+    if(target){escape(target);if(!save.classList.contains('open'))return true;}
+  }
+  const find = root.querySelector<HTMLElement>('.findbar:not([hidden])');
+  if(find){
+    const target=find.contains(document.activeElement)?document.activeElement:find.querySelector<HTMLElement>('.fb-q');
+    if(target){escape(target);if(find.hidden)return true;}
+  }
+  return false;
+}

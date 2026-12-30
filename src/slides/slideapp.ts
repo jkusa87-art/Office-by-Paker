@@ -12,7 +12,7 @@ import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
-import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validParagraphSpace, validImageOpacity, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
+import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
 import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -155,6 +155,19 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       }
       d.appendChild(t);
     }
+    const objectHref=safeSlideHref(el.href);
+    if(objectHref){
+      d.dataset.pakerObjectLink=objectHref;
+      if(interactiveLinks){
+        const link=document.createElement('a');link.href=objectHref;link.target='_blank';link.rel='noopener noreferrer';
+        link.className='object-link';link.setAttribute('aria-label',el.alt?.trim()||el.paras?.flatMap(p=>p.runs.map(r=>r.t)).join(' ').trim()||objectHref);
+        link.style.cssText='position:absolute;inset:0;z-index:1;cursor:pointer;background:transparent';
+        // Text hyperlinks remain independently clickable above the object link.
+        for(const textLink of Array.from(d.querySelectorAll<HTMLAnchorElement>('.txt a[href]')))Object.assign(textLink.style,{position:'relative',zIndex:'2'});
+        if(d.getAttribute('role')==='img')d.setAttribute('role','group');
+        d.appendChild(link);
+      }
+    }
     box.appendChild(d);
   }
 }
@@ -281,11 +294,19 @@ export const chartToText = (c: NonNullable<El['ch']>) => {
 };
 
 export function parasToHtml(paras: Para[],interactiveLinks=false): string {
-  return paras.map((p) => {
+  const numbers=paragraphNumbers(paras);
+  return paras.map((p,index) => {
     const inner = p.runs.map((r) => {
+      const underlineStyle=r.underlineStyle==='wave'?'wavy':r.underlineStyle==='double'?'double':'solid';
+      const strikeStyle=r.strikeStyle==='double'?'double':'solid';
+      const splitDecoration=!!r.u&&!!r.strike&&underlineStyle!==strikeStyle;
+      const decorations=[r.u?'underline':'',r.strike&&!splitDecoration?'line-through':''].filter(Boolean).join(' ');
+      const decorationStyle=r.u?underlineStyle:strikeStyle;
       const st = [
         r.b ? 'font-weight:700' : '', r.i ? 'font-style:italic' : '',
-        r.u||r.strike ? 'text-decoration:'+([r.u?'underline':'',r.strike?'line-through':''].filter(Boolean).join(' ')) : '',
+        decorations?'text-decoration:'+decorations:'',decorations&&decorationStyle!=='solid'?'text-decoration-style:'+decorationStyle:'',
+        r.caps==='all'?'text-transform:uppercase':r.caps==='small'?'font-variant:small-caps':'',
+        r.highlight&&/^#[0-9a-f]{6}$/i.test(r.highlight)?'background-color:'+r.highlight:'',
         r.script ? 'vertical-align:'+r.script : '',
         validTracking(r.tracking)?'letter-spacing:'+r.tracking+'px':'',
         r.color ? `color:${r.color}` : '', `font-size:${r.size ?? 18}px`, r.font ? `font-family:${cssFamily(r.font)}` : '',
@@ -293,12 +314,22 @@ export function parasToHtml(paras: Para[],interactiveLinks=false): string {
       const href=safeSlideHref(r.href);
       const lang=safeTextLanguage(r.lang);const langAttr=lang?` lang="${esc(lang)}"`:'';
       const empty=r.t===''?' data-paker-empty-run="1"':'';
-      const text=esc(r.t)||'&#8203;';
+      const rawText=esc(r.t)||'&#8203;';
+      const text=splitDecoration?`<span style="text-decoration:line-through;text-decoration-style:${strikeStyle}"${empty}>${rawText}</span>`:rawText;
       if(href&&interactiveLinks)return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" style="${esc(st)}"${langAttr}${empty}>${text}</a>`;
       return `<span style="${esc(st+(href?';cursor:default':''))}"${href?` data-paker-link="${esc(href)}"`:''}${langAttr}${empty}>${text}</span>`;
     }).join('');
     const spacing=(validFixedLineSpacing(p.lineSpacingPt)?';line-height:'+p.lineSpacingPt+'px':validLineSpacing(p.lineSpacing)?';line-height:'+p.lineSpacing:'')+(validParagraphSpace(p.spaceBefore)?';margin-top:'+p.spaceBefore+'px':'')+(validParagraphSpace(p.spaceAfter)?';margin-bottom:'+p.spaceAfter+'px':'');
-    return `<p class="${p.bullet ? 'bul' : ''}"${p.dir?` dir="${p.dir}"`:''} style="text-align:${esc(String(p.align ?? 'left'))}${spacing}">${inner || '<span data-paker-empty-run="1">&#8203;</span>'}</p>`;
+    const level=p.bullet&&validBulletLevel(p.bulletLevel)?p.bulletLevel:0;
+    const numbered=validNumberFormat(p.numberFormat)&&numbers[index]!==undefined;
+    const glyph=numbered?numberingLabel(p.numberFormat!,numbers[index]!):p.bullet?safeBulletChar(p.bulletChar):undefined,custom=glyph&&glyph!=='•';
+    const explicitLeft=validIndent(p.indentLeft)?p.indentLeft:undefined,explicitRight=validIndent(p.indentRight)?p.indentRight:undefined,first=validIndent(p.firstLineIndent)?p.firstLineIndent:undefined;
+    const left=explicitLeft??(level&&p.dir!=='rtl'?level*27:undefined),right=explicitRight??(level&&p.dir==='rtl'?level*27:undefined);
+    const physical=(left!==undefined?';margin-left:'+left+'px':'')+(right!==undefined?';margin-right:'+right+'px':'')+(first!==undefined?';text-indent:'+first+'px':'');
+    const data=(level?` data-bullet-level="${level}"`:'')+(custom&&!numbered?` data-bullet-char="${esc(glyph)}"`:'')+(numbered?` data-number-format="${p.numberFormat}"`:'')+(numbered&&validNumberStart(p.numberStart)?` data-number-start="${p.numberStart}"`:'')+(explicitLeft!==undefined?` data-indent-left="${explicitLeft}"`:'')+(explicitRight!==undefined?` data-indent-right="${explicitRight}"`:'')+(first!==undefined?` data-first-line-indent="${first}"`:'');
+    const list=custom?';display:list-item;list-style-position:inside;list-style-type:'+JSON.stringify(glyph+' '):'';
+    const styles='text-align:'+String(p.align??'left')+spacing+physical+list;
+    return `<p class="${p.bullet?(custom?'bul-custom':'bul'):''}"${p.dir?` dir="${p.dir}"`:''}${data} style="${esc(styles)}">${inner || '<span data-paker-empty-run="1">&#8203;</span>'}</p>`;
   }).join('');
 }
 
@@ -341,8 +372,16 @@ export function htmlToParas(root: HTMLElement): Para[] {
         for(let styleEl:Element|null=el;styleEl&&b.contains(styleEl);styleEl=styleEl.parentElement){
           const st=styleEl===el?cs:getComputedStyle(styleEl);
           const decoration=st.textDecorationLine||st.textDecoration||'';
-          if(decoration.includes('underline')||styleEl.tagName==='U')r.u=true;
-          if(decoration.includes('line-through')||['S','STRIKE','DEL'].includes(styleEl.tagName))r.strike=true;
+          const kind=st.textDecorationStyle||'';
+          if(decoration.includes('underline')||styleEl.tagName==='U'){r.u=true;if(!r.underlineStyle){if(kind==='double')r.underlineStyle='double';else if(kind==='wavy')r.underlineStyle='wave';}}
+          if(decoration.includes('line-through')||['S','STRIKE','DEL'].includes(styleEl.tagName)){r.strike=true;if(kind==='double')r.strikeStyle='double';}
+          if(!r.caps){if(st.textTransform==='uppercase')r.caps='all';else if(st.fontVariant==='small-caps')r.caps='small';}
+          if(!r.highlight){
+            const bg=st.backgroundColor||'';
+            if(bg&&!/^(transparent|rgba\([^)]*,\s*0(?:\.0+)?\))$/i.test(bg)){
+              const color=toHex(bg);if(/^#[0-9a-f]{6}$/i.test(color))r.highlight=color;
+            }
+          }
           if(!r.script){
             const shift=st.verticalAlign;
             if(shift==='super'||styleEl.tagName==='SUP')r.script='super';
@@ -380,7 +419,16 @@ export function htmlToParas(root: HTMLElement): Para[] {
     const dir=b.getAttribute('dir')??root.getAttribute('dir');
     if(dir==='rtl'||dir==='ltr')p.dir=dir;
     else if(getComputedStyle(b).direction==='rtl')p.dir='rtl';
-    if (b.classList.contains('bul')) p.bullet = true;
+    if (b.classList.contains('bul')||b.classList.contains('bul-custom')){
+      p.bullet=true;const level=Number(b.dataset.bulletLevel??0),glyph=safeBulletChar(b.dataset.bulletChar);
+      if(validBulletLevel(level)&&level>0)p.bulletLevel=level;
+      if(glyph&&glyph!=='•')p.bulletChar=glyph;
+      const format=b.dataset.numberFormat,start=Number(b.dataset.numberStart);
+      if(validNumberFormat(format)){p.numberFormat=format;if(validNumberStart(start))p.numberStart=start;}
+    }
+    for(const [key,field] of [['indentLeft','indentLeft'],['indentRight','indentRight'],['firstLineIndent','firstLineIndent']] as const){
+      const raw=b.dataset[field];if(raw!==undefined){const value=Number(raw);if(validIndent(value))p[key]=value;}
+    }
     const line=Number(b.style.lineHeight),fixed=parseFloat(b.style.lineHeight);
     if(b.style.lineHeight.endsWith('px')&&validFixedLineSpacing(fixed))p.lineSpacingPt=fixed;else if(b.style.lineHeight&&validLineSpacing(line))p.lineSpacing=line;
     for(const [key,css] of [['spaceBefore','marginTop'],['spaceAfter','marginBottom']] as const){
@@ -972,13 +1020,20 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       const sel_ = getSelection(); const node = sel_?.anchorNode;
       let p = (node?.nodeType === 3 ? node.parentElement : (node as HTMLElement | null))?.closest('p');
       if (!p || !d.contains(p)) p = d.querySelector('p');
-      if (p) p.classList.toggle('bul');
+      if(p){
+        const was=p.classList.contains('bul')||p.classList.contains('bul-custom');
+        if(was){p.classList.remove('bul','bul-custom');delete p.dataset.bulletLevel;delete p.dataset.bulletChar;delete p.dataset.numberFormat;delete p.dataset.numberStart;
+          p.style.removeProperty('display');p.style.removeProperty('list-style-position');p.style.removeProperty('list-style-type');
+          if(p.dataset.indentLeft===undefined)p.style.removeProperty('margin-left');
+          if(p.dataset.indentRight===undefined)p.style.removeProperty('margin-right');
+        }else p.classList.add('bul');
+      }
       return;
     }
     const paras=selEls().flatMap(e=>e.paras??[]);
     if(!paras.length)return;
     const on = paras.every(p=>!!p.bullet);
-    styleAll(() => undefined, (p) => { p.bullet = on ? undefined : true; });
+    styleAll(() => undefined, (p) => { p.bullet = on ? undefined : true;if(on){delete p.bulletLevel;delete p.bulletChar;delete p.numberFormat;delete p.numberStart;} });
   });
   $<HTMLInputElement>('fill').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected)e.fill=value;}); });
   $<HTMLInputElement>('line').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected){e.line=value;if (!(e.lineW!==undefined&&e.lineW>0))e.lineW=isLine(e.type)?3:2;}}); });
@@ -1820,6 +1875,194 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(![w,h].every(n=>Number.isFinite(n)&&n>=72&&n<=4032)){toast(root,'Podaj rozmiar od 72 do 4032 pt.');return;}
     changeCanvas(w,h);
   }
+
+  // Object-level formatting dialogs deliberately target one selected object.
+  // Never apply a delayed response to a different slide, selection or edit.
+  const textObject=(e:El)=>e.type==='text'||e.type==='rect'||e.type==='roundRect'||e.type==='ellipse'||isPolygon(e.type);
+  const imageObject=(e:El)=>e.type==='image';
+  const outlineObject=(e:El)=>isLine(e.type)?(e.lineW??3)>0:(imageObject(e)||textObject(e))&&!!e.line&&(e.lineW??1)>0;
+  const oneSelected=(predicate:(e:El)=>boolean)=>{
+    const selected=selEls();
+    return selected.length===1&&predicate(selected[0])?selected[0]:null;
+  };
+  const decimal=(raw:string):number|undefined=>{
+    const value=raw.trim();
+    if(!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(value))return;
+    const n=Number(value.replace(',','.'));
+    return Number.isFinite(n)?n:undefined;
+  };
+  const sameValue=<T>(values:T[]):T|undefined=>values.length&&values.every(x=>x===values[0])?values[0]:undefined;
+  type ObjectField={label:string;value:string;type?:string;options?:string[]};
+  async function objectSettings(predicate:(e:El)=>boolean,caption:string,fields:(e:El)=>ObjectField[],build:(e:El,values:string[])=>Partial<El>|undefined,error:string){
+    finishEdit();
+    const target=oneSelected(predicate);if(!target||disposed||!root.isConnected)return;
+    const owner=slide(),ownerDeck=deck,mode=masterMode,before=JSON.stringify(target);
+    const values=await dialog(root,caption,fields(target));
+    if(!values||disposed||!root.isConnected||deck!==ownerDeck||masterMode!==mode||slide()!==owner||oneSelected(predicate)!==target||editing!==null||JSON.stringify(target)!==before)return;
+    const patch=build(target,values);
+    if(!patch){toast(root,error);return;}
+    act(()=>Object.assign(target,patch));
+  }
+  const imageOptions={disabled:()=>!oneSelected(imageObject)};
+  const textOptions={disabled:()=>!oneSelected(textObject)};
+  const outlineOptions={disabled:()=>!oneSelected(outlineObject)};
+  const linkObject=()=>objectSettings(()=>true,'Odnośnik obiektu',e=>[{label:'Adres https:// lub mailto: (puste = usuń)',value:e.href??''}],(_e,[value])=>{
+    if(!value.trim())return {href:undefined};
+    const href=safeSlideHref(value);return href?{href}:undefined;
+  },'Podaj bezpieczny adres internetowy lub e-mail.');
+  const sides=[['left','Od lewej'],['top','Od góry'],['right','Od prawej'],['bottom','Od dołu']] as const;
+  const cropImage=()=>objectSettings(imageObject,'Kadrowanie obrazu (%)',e=>sides.map(([key,label])=>({label:label+' (0–99,9%)',value:String(Math.round((e.crop?.[key]??0)*100000)/1000)})),(_e,values)=>{
+    const [left,top,right,bottom]=values.map(decimal);
+    if(left===undefined||top===undefined||right===undefined||bottom===undefined)return;
+    const crop={left:left/100,top:top/100,right:right/100,bottom:bottom/100};
+    if(!validImageCrop(crop))return;
+    return {crop:Object.values(crop).some(Boolean)?crop:undefined};
+  },'Podaj nieujemne marginesy; suma przeciwległych marginesów musi być mniejsza niż 100%.');
+  const opacityImage=()=>objectSettings(imageObject,'Krycie obrazu (%)',e=>[{label:'Krycie (0 = niewidoczny, 100 = pełne)',value:String(Math.round((e.opacity??1)*100000)/1000)}],(_e,[value])=>{
+    const n=decimal(value);if(n===undefined||!validImageOpacity(n/100))return;
+    return {opacity:n===100?undefined:n/100};
+  },'Podaj krycie od 0 do 100 procent.');
+  const textMargins=()=>objectSettings(textObject,'Marginesy wewnętrzne pola (pt)',e=>sides.map(([key,label])=>({label,value:String(e.insets?.[key]??DEFAULT_TEXT_INSETS[key])})),(e,values)=>{
+    const [left,top,right,bottom]=values.map(decimal);
+    if(left===undefined||top===undefined||right===undefined||bottom===undefined)return;
+    const insets={left,top,right,bottom};
+    if(!validTextInsets(insets)||left+right>e.w||top+bottom>e.h)return;
+    return {insets:customTextInsets(insets)};
+  },'Marginesy muszą być nieujemne i mieścić się wewnątrz pola.');
+  const toggleWrapping=()=>{
+    finishEdit();const e=oneSelected(textObject);if(!e)return;
+    act(()=>{e.noWrap=e.noWrap?undefined:true;});
+  };
+  const outlinePattern=()=>objectSettings(outlineObject,'Rodzaj obrysu',e=>[{label:'Wzór linii',value:e.dash==='dash'?'Kreskowany':e.dash==='dot'?'Kropkowany':'Ciągły',options:['Ciągły','Kreskowany','Kropkowany']}],(_e,[value])=>{
+    if(!['Ciągły','Kreskowany','Kropkowany'].includes(value))return;
+    return {dash:value==='Kreskowany'?'dash':value==='Kropkowany'?'dot':undefined};
+  },'Nieznany rodzaj obrysu.');
+  const editableParas=(e:El):Para[]=>e.paras?.length?e.paras:[{runs:[{t:''}]}];
+  const textLanguage=()=>objectSettings(textObject,'Język tekstu obiektu',e=>{
+    const values=(e.paras??[]).flatMap(p=>p.runs.map(r=>r.lang??'domyślny'));
+    return [{label:'Kod języka (np. pl-PL, en-US; domyślny = reset; puste = bez zmian)',value:sameValue(values)??''}];
+  },(e,[value])=>{
+    const raw=value.trim();if(!raw)return {};
+    const lang=raw.toLowerCase()==='domyślny'?undefined:safeTextLanguage(raw);
+    if(raw.toLowerCase()!=='domyślny'&&!lang)return;
+    return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,lang}))}))};
+  },'Podaj poprawny kod języka, np. pl-PL lub en-US.');
+  const paragraphSpacing=()=>objectSettings(textObject,'Odstępy akapitów obiektu',e=>{
+    const paras=e.paras??[];
+    const mode=sameValue(paras.map(p=>p.lineSpacingPt!==undefined?'Stała (pt)':p.lineSpacing!==undefined?'Procentowa':'Domyślna'))??'Bez zmian';
+    const line=sameValue(paras.map(p=>p.lineSpacingPt!==undefined?String(p.lineSpacingPt):p.lineSpacing!==undefined?String(p.lineSpacing*100):''));
+    return [{label:'Interlinia',value:mode,options:['Bez zmian','Domyślna','Procentowa','Stała (pt)']},
+      {label:'Wartość interlinii (% lub pt)',value:line??''},
+      {label:'Przed akapitem (pt; puste = bez zmian)',value:sameValue(paras.map(p=>p.spaceBefore===undefined?'':String(p.spaceBefore)))??''},
+      {label:'Po akapicie (pt; puste = bez zmian)',value:sameValue(paras.map(p=>p.spaceAfter===undefined?'':String(p.spaceAfter)))??''}];
+  },(e,[mode,raw,beforeRaw,afterRaw])=>{
+    if(!['Bez zmian','Domyślna','Procentowa','Stała (pt)'].includes(mode))return;
+    const n=decimal(raw),before=decimal(beforeRaw),after=decimal(afterRaw);
+    if(mode==='Procentowa'&&(n===undefined||!validLineSpacing(n/100))||mode==='Stała (pt)'&&!validFixedLineSpacing(n))return;
+    if(beforeRaw.trim()&&!validParagraphSpace(before)||afterRaw.trim()&&!validParagraphSpace(after))return;
+    return {paras:editableParas(e).map(p=>{
+      const next={...p};
+      if(mode!=='Bez zmian'){
+        next.lineSpacing=mode==='Procentowa'?n!/100:undefined;
+        next.lineSpacingPt=mode==='Stała (pt)'?n:undefined;
+      }
+      if(beforeRaw.trim())next.spaceBefore=before;
+      if(afterRaw.trim())next.spaceAfter=after;
+      return next;
+    })};
+  },'Podaj dodatnią interlinię i nieujemne odstępy akapitu.');
+  const characterTracking=()=>objectSettings(textObject,'Odstępy między znakami obiektu',e=>{
+    const values=(e.paras??[]).flatMap(p=>p.runs.map(r=>r.tracking===undefined?'domyślny':String(r.tracking)));
+    return [{label:'Odstęp w pt (−40 do 40; domyślny = reset; puste = bez zmian)',value:sameValue(values)??''}];
+  },(e,[value])=>{
+    const raw=value.trim();if(!raw)return {};
+    const tracking=raw.toLowerCase()==='domyślny'?undefined:decimal(raw);
+    if(raw.toLowerCase()!=='domyślny'&&!validTracking(tracking))return;
+    return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,tracking}))}))};
+  },'Podaj odstęp znaków od −40 do 40 punktów.');
+
+  const bulletObject=(e:El)=>textObject(e)&&!!e.paras?.some(p=>p.bullet);
+  const bulletOptions={disabled:()=>!oneSelected(bulletObject)};
+  const objectOptions={disabled:()=>selEls().length!==1};
+  const bulletDepth=()=>objectSettings(bulletObject,'Poziom punktorów obiektu',e=>[{label:'Poziom od 1 do 9 (puste = bez zmian)',value:sameValue((e.paras??[]).filter(p=>p.bullet).map(p=>String((p.bulletLevel??0)+1)))??''}],(e,[raw])=>{
+    if(!raw.trim())return {};
+    const n=decimal(raw);if(n===undefined||!validBulletLevel(n-1))return;
+    return {paras:e.paras?.map(p=>p.bullet?{...p,bulletLevel:n>1?n-1:undefined}:p)};
+  },'Podaj całkowity poziom od 1 do 9.');
+  const bulletSymbol=()=>objectSettings(bulletObject,'Znak punktora obiektu',e=>[{label:'Pojedynczy znak, np. •, ✓, → (puste = bez zmian)',value:sameValue((e.paras??[]).filter(p=>p.bullet).map(p=>p.bulletChar??'•'))??''}],(e,[raw])=>{
+    if(!raw.trim())return {};
+    const char=safeBulletChar(raw.trim());if(!char)return;
+    return {paras:e.paras?.map(p=>p.bullet?{...p,bulletChar:char==='•'?undefined:char,numberFormat:undefined,numberStart:undefined}:p)};
+  },'Podaj jeden widoczny znak punktora.');
+  const numberModes:Record<string,NumberFormat>={'1. 2. 3.':'arabicPeriod','1) 2) 3)':'arabicParenR','a. b. c.':'alphaLcPeriod','a) b) c)':'alphaLcParenR','A. B. C.':'alphaUcPeriod','A) B) C)':'alphaUcParenR','i. ii. iii.':'romanLcPeriod','i) ii) iii)':'romanLcParenR','I. II. III.':'romanUcPeriod','I) II) III)':'romanUcParenR'};
+  const numberedList=()=>objectSettings(textObject,'Numerowanie akapitów obiektu',e=>{
+    const ps=editableParas(e),mode=sameValue(ps.map(p=>Object.keys(numberModes).find(k=>numberModes[k]===p.numberFormat)??'Brak numerowania'));
+    return [{label:'Rodzaj numerowania',value:mode??'Bez zmian',options:['Bez zmian','Brak numerowania',...Object.keys(numberModes)]},{label:'Numer początkowy (1–32767)',value:String(ps[0]?.numberStart??1)}];
+  },(e,[mode,raw])=>{
+    if(mode==='Bez zmian')return {};
+    const ps=editableParas(e);
+    if(mode==='Brak numerowania')return {paras:ps.map(p=>p.numberFormat?{...p,bullet:undefined,numberFormat:undefined,numberStart:undefined}:p)};
+    const format=Object.prototype.hasOwnProperty.call(numberModes,mode)?numberModes[mode]:undefined,start=decimal(raw);
+    if(!validNumberFormat(format)||!validNumberStart(start))return;
+    return {paras:ps.map((p,i)=>({...p,bullet:true,bulletChar:undefined,numberFormat:format,numberStart:i===0?start:undefined}))};
+  },'Wybierz rodzaj numerowania i podaj całkowity numer początkowy od 1 do 32767.');
+  const paragraphIndent=()=>objectSettings(textObject,'Wcięcia akapitów obiektu (pt)',e=>{
+    const ps=editableParas(e);
+    return ([['indentLeft','Z lewej'],['indentRight','Z prawej'],['firstLineIndent','Pierwszy wiersz (ujemne = wcięcie wiszące)']] as const).map(([key,label])=>({label:label+'; puste = bez zmian; domyślny = reset',value:sameValue(ps.map(p=>p[key]===undefined?'domyślny':String(p[key])))??''}));
+  },(e,raw)=>{
+    const entries=['indentLeft','indentRight','firstLineIndent'] as const,patch:Partial<Para>={};
+    for(const [i,key] of entries.entries()){
+      const text=raw[i].trim();if(!text)continue;
+      if(text.toLowerCase()==='domyślny'){patch[key]=undefined;continue;}
+      const val=decimal(text);if(!validIndent(val)||(key!=='firstLineIndent'&&val<0))return;patch[key]=val;
+    }
+    return {paras:editableParas(e).map(p=>({...p,...patch}))};
+  },'Podaj nieujemne marginesy akapitu; pierwszy wiersz może być ujemny.');
+  const capitalStyle=()=>objectSettings(textObject,'Wielkość liter tekstu obiektu',e=>{
+    const values=editableParas(e).flatMap(p=>p.runs.map(r=>r.caps==='all'?'WIELKIE LITERY':r.caps==='small'?'Kapitaliki':'Zwykła'));
+    return [{label:'Wielkość liter',value:sameValue(values)??'Bez zmian',options:['Bez zmian','Zwykła','WIELKIE LITERY','Kapitaliki']}];
+  },(e,[mode])=>{
+    if(mode==='Bez zmian')return {};
+    if(!['Zwykła','WIELKIE LITERY','Kapitaliki'].includes(mode))return;
+    const caps:Run['caps']=mode==='WIELKIE LITERY'?'all':mode==='Kapitaliki'?'small':undefined;
+    return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,caps}))}))};
+  },'Nieznany sposób zapisu wielkości liter.');
+  const textHighlight=()=>objectSettings(textObject,'Wyróżnienie tekstu obiektu',e=>[{label:'Kolor #RRGGBB; brak = usuń; puste = bez zmian',value:sameValue(editableParas(e).flatMap(p=>p.runs.map(r=>r.highlight??'brak')))??''}],(e,[raw])=>{
+    const v=raw.trim().toLowerCase();if(!v)return {};
+    if(v!=='brak'&&!/^#[0-9a-f]{6}$/.test(v))return;
+    const highlight=v==='brak'?undefined:v;
+    return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,highlight}))}))};
+  },'Podaj kolor w formacie #RRGGBB albo wpisz brak.');
+  const underlineVariant=()=>objectSettings(textObject,'Rodzaj podkreślenia tekstu obiektu',e=>{
+    const values=editableParas(e).flatMap(p=>p.runs.map(r=>!r.u?'Brak':r.underlineStyle==='double'?'Podwójne':r.underlineStyle==='wave'?'Faliste':'Pojedyncze'));
+    return [{label:'Podkreślenie',value:sameValue(values)??'Bez zmian',options:['Bez zmian','Brak','Pojedyncze','Podwójne','Faliste']}];
+  },(e,[mode])=>{
+    if(mode==='Bez zmian')return {};
+    if(!['Brak','Pojedyncze','Podwójne','Faliste'].includes(mode))return;
+    const underlineStyle:Run['underlineStyle']=mode==='Podwójne'?'double':mode==='Faliste'?'wave':undefined;
+    return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,u:mode==='Brak'?undefined:true,underlineStyle}))}))};
+  },'Nieznany rodzaj podkreślenia.');
+  const strikeVariant=()=>objectSettings(textObject,'Rodzaj przekreślenia tekstu obiektu',e=>{
+    const values=editableParas(e).flatMap(p=>p.runs.map(r=>!r.strike?'Brak':r.strikeStyle==='double'?'Podwójne':'Pojedyncze'));
+    return [{label:'Przekreślenie',value:sameValue(values)??'Bez zmian',options:['Bez zmian','Brak','Pojedyncze','Podwójne']}];
+  },(e,[mode])=>{
+    if(mode==='Bez zmian')return {};
+    if(!['Brak','Pojedyncze','Podwójne'].includes(mode))return;
+    const strikeStyle:Run['strikeStyle']=mode==='Podwójne'?'double':undefined;
+    return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,strike:mode==='Brak'?undefined:true,strikeStyle}))}))};
+  },'Nieznany rodzaj przekreślenia.');
+  const objectPosition=()=>objectSettings(()=>true,'Pozycja obiektu (pt)',e=>[{label:'X od lewej krawędzi',value:String(e.x)},{label:'Y od górnej krawędzi',value:String(e.y)}],(e,values)=>{
+    const [x,y]=values.map(decimal);
+    if(!validIndent(x)||!validIndent(y)||!validIndent(x+e.w)||!validIndent(y+e.h))return;
+    return {x,y};
+  },'Podaj skończone współrzędne w zakresie slajdu i obszaru roboczego.');
+  const objectSize=()=>objectSettings(()=>true,'Rozmiar obiektu (pt)',e=>[{label:'Szerokość',value:String(e.w)},{label:'Wysokość',value:String(e.h)},{label:'Proporcje',value:e.type==='image'?'Zachowaj wg szerokości':'Niezależne wymiary',options:['Zachowaj wg szerokości','Niezależne wymiary']}],(e,[wRaw,hRaw,mode])=>{
+    const w=decimal(wRaw);let h=decimal(hRaw);
+    if(w===undefined||!validIndent(w)||w<0)return;
+    if(mode==='Zachowaj wg szerokości'){if(e.w<=0)return;h=w*e.h/e.w;}else if(mode!=='Niezależne wymiary')return;
+    if(h===undefined||!validIndent(h)||h<0||(!isLine(e.type)&&(w===0||h===0))||(w===0&&h===0)||!validIndent(e.x+w)||!validIndent(e.y+h))return;
+    return {w,h};
+  },'Podaj prawidłowe dodatnie wymiary (dopuszczalne zero jednego wymiaru linii).');
   // ---- menu kontekstowe obszaru slajdu
   frame.addEventListener('contextmenu', (ev) => {
     const target = ev.target as HTMLElement;
@@ -1860,7 +2103,16 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       ['Animacja: zanik', () => act(() => { for (const x of selEls()) x.anim = 'fade'; })], ['Animacja: wycieranie', () => act(() => { for (const x of selEls()) x.anim = 'wipe'; })], '-',
     );
     items.push(['Tekst alternatywny…', async () => { const owner=slide(), old=e.alt; if (!owner.els.includes(e)) return; const r = await dialog(root, 'Tekst alternatywny', [{ label: 'Opis dla czytników ekranu', value: old ?? '' }]); if (r && !disposed && root.isConnected && slide()===owner && owner.els.includes(e) && e.alt===old) act(() => { e.alt = r[0].trim() || undefined; }); }]);
-    if(e.type==='image'&&e.crop)items.push(['Przywróć pełny obraz',()=>act(()=>{delete e.crop;})]);
+    if(oneSelected(imageObject)){
+      items.push(['Kadruj obraz…',cropImage],['Krycie obrazu…',opacityImage]);
+      if(e.crop)items.push(['Przywróć pełny obraz',()=>act(()=>{delete e.crop;})]);
+    }
+    if(oneSelected(textObject))items.push(['Marginesy pola…',textMargins],[e.noWrap?'Włącz zawijanie tekstu':'Wyłącz zawijanie tekstu',toggleWrapping],['Język tekstu obiektu…',textLanguage],['Odstępy akapitów…',paragraphSpacing],['Odstępy między znakami…',characterTracking]);
+    if(oneSelected(outlineObject))items.push(['Rodzaj obrysu…',outlinePattern]);
+    if(selEls().length===1)items.push(['Odnośnik obiektu…',linkObject]);
+    if(oneSelected(bulletObject))items.push(['Poziom punktorów…',bulletDepth],['Znak punktora…',bulletSymbol]);
+    if(oneSelected(textObject))items.push(['Numerowanie akapitów…',numberedList],['Wcięcia akapitów…',paragraphIndent],['Wielkość liter…',capitalStyle],['Wyróżnienie tekstu…',textHighlight],['Rodzaj podkreślenia…',underlineVariant],['Rodzaj przekreślenia…',strikeVariant]);
+    if(selEls().length===1)items.push(['Pozycja obiektu…',objectPosition],['Rozmiar obiektu…',objectSize]);
     if (e.type === 'table') items.push(['Dodaj wiersz', () => $('tb-rowp').click()], ['Usuń wiersz', () => $('tb-rowm').click()], ['Dodaj kolumnę', () => $('tb-colp').click()], ['Usuń kolumnę', () => $('tb-colm').click()], ['Rozłóż równomiernie kolumny', () => $('tb-even-cols').click()], ['Rozłóż równomiernie wiersze', () => $('tb-even-rows').click()], [e.hdr ? 'Wyłącz nagłówek tabeli' : 'Włącz nagłówek tabeli', () => $('tb-header').click()], '-');
     items.push(['Usuń', delEl]);
     scopedSlideMenu(ev.clientX, ev.clientY, items,true);
@@ -1896,6 +2148,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ]],
     ['Format', [
       item('Pogrubienie', press('bold'), 'Ctrl+B', picked), item('Pochylenie', press('italic'), 'Ctrl+I', picked), item('Podkreślenie', press('underline'), 'Ctrl+U', picked), item('Przekreślenie',press('strike'),'',picked),item('Indeks górny',press('super'),'',picked),item('Indeks dolny',press('sub'),'',picked),item('Hiperłącze',press('link'),'',picked), item('Wyjustuj',press('al-justify'),'',picked), item('Kierunek tekstu od lewej do prawej',press('dir-ltr'),'',picked),item('Kierunek tekstu od prawej do lewej',press('dir-rtl'),'',picked), item('Punktory', press('bullet'), '', picked), '-',
+      item('Marginesy pola…',textMargins,'',textOptions),item('Zawijanie tekstu',toggleWrapping,'',{...textOptions,checked:()=>{const e=oneSelected(textObject);return !!e&&!e.noWrap;}}),
+      item('Język tekstu obiektu…',textLanguage,'',textOptions),item('Odstępy akapitów…',paragraphSpacing,'',textOptions),item('Odstępy między znakami…',characterTracking,'',textOptions),'-',
+      item('Kadruj obraz…',cropImage,'',imageOptions),item('Krycie obrazu…',opacityImage,'',imageOptions),item('Rodzaj obrysu…',outlinePattern,'',outlineOptions),item('Odnośnik obiektu…',linkObject,'',{disabled:()=>selEls().length!==1}),'-',
+      item('Poziom punktorów…',bulletDepth,'',bulletOptions),item('Znak punktora…',bulletSymbol,'',bulletOptions),item('Numerowanie akapitów…',numberedList,'',textOptions),item('Wcięcia akapitów…',paragraphIndent,'',textOptions),
+      item('Wielkość liter…',capitalStyle,'',textOptions),item('Wyróżnienie tekstu…',textHighlight,'',textOptions),item('Rodzaj podkreślenia…',underlineVariant,'',textOptions),item('Rodzaj przekreślenia…',strikeVariant,'',textOptions),'-',
       item('Na wierzch', press('front'), '', picked), item('Na spód', press('back'), '', picked), item('Odwróć w pionie', press('flip'), '', {disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}),item('Odwróć w poziomie',press('flip-h'),'',{disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}), '-',
       item('Rozłóż równomiernie kolumny tabeli', press('tb-even-cols'), '', { disabled: () => selEl()?.type !== 'table' }),
       item('Rozłóż równomiernie wiersze tabeli', press('tb-even-rows'), '', { disabled: () => selEl()?.type !== 'table' }),
@@ -1903,6 +2160,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       ...THEMES.map((t) => item(`Motyw: ${t.name}`, choose('theme', t.id))),
     ]],
     ['Ułóż', [
+      item('Pozycja obiektu…',objectPosition,'',objectOptions),item('Rozmiar obiektu…',objectSize,'',objectOptions),'-',
       item('Wyrównaj do lewej', press('al-l'), '', picked), item('Wyśrodkuj w poziomie', press('al-c'), '', picked), item('Wyrównaj do prawej', press('al-r'), '', picked),
       item('Wyrównaj do góry', press('al-t'), '', picked), item('Wyśrodkuj w pionie', press('al-m'), '', picked), item('Wyrównaj do dołu', press('al-b'), '', picked), '-',
       item('Rozmieść poziomo', press('dist-h'), '', picked), item('Rozmieść pionowo', press('dist-v'), '', picked), item('Grupuj', press('grp'), '', picked), item('Rozgrupuj', press('ungrp'), '', picked), '-',

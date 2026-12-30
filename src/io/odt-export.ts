@@ -2,6 +2,7 @@ import { fitImage, printableArea } from './page';
 import { tableWidths } from './util';
 // Eksport JSON-a ProseMirror -> ODT (OpenDocument Text, ISO/IEC 26300). Własny zapis na JSZip.
 import { eqPlain } from '../writer/equation';
+import { mathmlDocument } from './mathml';
 import JSZip from 'jszip';
 import { parseLine } from './para';
 import { bookmarkEdges, commentEdges, expandToc, PMNode, PMMark, colorToHex, dataUriToBytes, esc, extFromMime, firstFontFamily, quoteFontFamily, imageSize, sizeToPt } from './util';
@@ -44,6 +45,7 @@ class Ctx {
     return id;
   }
   pictures: { name: string; bytes: Uint8Array; mime: string }[] = [];
+  formulas: {name:string;xml:string}[]=[];
   tableN = 0;
   tableStyleXml: string[] = [];
   frameN = 0;
@@ -145,44 +147,55 @@ function frame(n: PMNode, ctx: Ctx): string {
   return (
     `<draw:frame draw:style-name="${n.attrs?.wrap === 'left' ? 'frL' : n.attrs?.wrap === 'right' ? 'frR' : 'fr1'}" draw:name="Obraz${ctx.frameN}" text:anchor-type="${n.attrs?.wrap === 'left' || n.attrs?.wrap === 'right' ? 'paragraph' : 'as-char'}" svg:width="${cm(w)}" svg:height="${cm(h)}">` +
     `<draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/>` +
-    `<svg:title>${esc(n.attrs?.title || n.attrs?.alt || '')}</svg:title><svg:desc>${esc(n.attrs?.alt ?? '')}</svg:desc></draw:frame>`
+    `${n.attrs?.title?`<svg:title>${esc(n.attrs.title)}</svg:title>`:''}${n.attrs?.alt!=null?`<svg:desc>${esc(n.attrs.alt)}</svg:desc>`:''}</draw:frame>`
   );
 }
 
 let FN_N = 0;
 let EN_N = 0;
 
-function renderLeaf(n: PMNode, ctx: Ctx, start=true, end=true, deleted=false): string {
+function renderLeaf(n: PMNode, ctx: Ctx, start=true, end=true): string {
   if (n.type === 'seqField' || n.type === 'xref') {
-    const { style } = ctx.textStyle(n.marks ?? []);
+    const { style, link } = ctx.textStyle(n.marks ?? []);
     let seg: string;
     if (n.type === 'seqField') {
       const label = String(n.attrs?.label ?? 'Rysunek'), v = Number(n.attrs?.n) || 1;
       ctx.sequences.add(label);
       seg = `<text:sequence text:ref-name="ref${esc(label)}${v - 1}" text:name="${esc(label)}" text:formula="ooow:${esc(label)}+1" style:num-format="1">${v}</text:sequence>`;
     } else seg = `<text:bookmark-ref text:reference-format="text" text:ref-name="${esc(String(n.attrs?.target))}">${spaces(String(n.attrs?.text ?? ''))}</text:bookmark-ref>`;
-    return style ? `<text:span text:style-name="${style}">${seg}</text:span>` : seg;
+    const styled=style?`<text:span text:style-name="${style}">${seg}</text:span>`:seg;
+    return link?`<text:a xlink:type="simple" xlink:href="${esc(link)}">${styled}</text:a>`:styled;
   }
   if (n.type === 'mergeField') {
-    const { style } = ctx.textStyle(n.marks ?? []);
+    const { style, link } = ctx.textStyle(n.marks ?? []);
     const f = esc(String(n.attrs?.name ?? ''));
     const seg = `<text:database-display text:database-name="" text:table-name="dane" text:table-type="table" text:column-name="${f}">«${f}»</text:database-display>`;
-    return style ? `<text:span text:style-name="${style}">${seg}</text:span>` : seg;
+    const styled=style?`<text:span text:style-name="${style}">${seg}</text:span>`:seg;
+    return link?`<text:a xlink:type="simple" xlink:href="${esc(link)}">${styled}</text:a>`:styled;
   }
-  if (n.type === 'text' || (deleted && n.type === 'hardBreak')) {
+  if (n.type === 'text' || n.type === 'hardBreak') {
     const { style, link } = ctx.textStyle(n.marks ?? []);
     let seg = n.type === 'hardBreak' ? '<text:line-break/>' : spaces(n.text ?? '',start,end);
     if (style) seg = `<text:span text:style-name="${style}">${seg}</text:span>`;
     if (link) seg = `<text:a xlink:type="simple" xlink:href="${esc(link)}">${seg}</text:a>`;
     return seg;
   }
-  if (n.type === 'hardBreak') return '<text:line-break/>';
   if (n.type === 'image') {
     const image=frame(n,ctx),href=n.marks?.find(m=>m.type==='link')?.attrs?.href;
     return typeof href==='string'&&href&&image.startsWith('<draw:frame')
       ? `<draw:a xlink:type="simple" xlink:href="${esc(href)}">${image}</draw:a>` : image;
   }
-  if (n.type === 'equation') return spaces(eqPlain(String(n.attrs?.src ?? '')));
+  if (n.type === 'equation') {
+    const source=String(n.attrs?.src??''),plain=eqPlain(source);
+    if(!source.trim())return '';
+    const name='Object '+(ctx.formulas.length+1);
+    ctx.formulas.push({name,xml:mathmlDocument(source)});
+    const width=Math.max(16,Math.min(ctx.area.w,Array.from(plain).length*9+12));
+    const height=Math.min(ctx.area.h,/[\/^_]|sqrt|root|pre|acc|bar/.test(source)?40:20);
+    const formula=`<draw:frame draw:style-name="fr1" draw:name="Formula${ctx.formulas.length}" text:anchor-type="as-char" svg:width="${cm(width)}" svg:height="${cm(height)}"><draw:object xlink:href="./${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>`;
+    const href=n.marks?.find(m=>m.type==='link')?.attrs?.href;
+    return typeof href==='string'&&href?`<draw:a xlink:type="simple" xlink:href="${esc(href)}">${formula}</draw:a>`:formula;
+  }
   if (n.type === 'footnote' && n.attrs?.kind === 'end') { const id = ++EN_N; return `<text:note text:id="edn${id}" text:note-class="endnote"><text:note-citation>${id}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
   if (n.type === 'footnote') { const id = ++FN_N; return `<text:note text:id="ftn${id}" text:note-class="footnote"><text:note-citation>${id}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
   return '';
@@ -233,7 +246,7 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
       do {
         last=list[i]; const next=list[i+1];
         const join=textLeaf(last)&&!!next&&matches(next)&&!edgeEnd(last)&&!edgeStart(next);
-        body+=renderLeaf(last,ctx,i===first,!join,true); i++;
+        body+=renderLeaf(last,ctx,i===first,!join); i++;
         if(!join)break;
       } while(i<list.length);
       if(body)out+=`<text:change text:change-id="${region(delM,'deletion',body)}"/>`;
@@ -261,7 +274,7 @@ function paraProps(a: Record<string, any> | undefined, withIndent: boolean): str
   if (a?.spaceBefore != null) out.push(`fo:margin-top="${pt(a.spaceBefore)}"`);
   if (a?.spaceAfter != null) out.push(`fo:margin-bottom="${pt(a.spaceAfter)}"`);
   const l = a?.lineHeight ? parseLine(String(a.lineHeight)) : null;
-  if (l) out.push(l.mode === 'auto' ? `fo:line-height="${Number((l.n * 100).toPrecision(12))}%"` : l.mode === 'exact' ? `fo:line-height="${pt(l.n)}"` : `style:line-height-at-least="${pt(l.n)}"`);
+  if (l) out.push(l.mode === 'auto' ? `fo:line-height="${Number((l.n * 100).toPrecision(12))}%"` : l.mode === 'exact' ? `fo:line-height="${l.n}pt"` : `style:line-height-at-least="${l.n}pt"`);
   if (withIndent) {
     if (a?.indentLeft != null) out.push(`fo:margin-left="${a.indentLeft}cm"`);
     if (a?.indentRight != null) out.push(`fo:margin-right="${a.indentRight}cm"`);
@@ -538,6 +551,7 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
     `<manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>` +
     `<manifest:file-entry manifest:full-path="meta.xml" manifest:media-type="text/xml"/>` +
     ctx.pictures.map((p) => `<manifest:file-entry manifest:full-path="${p.name}" manifest:media-type="${p.mime}"/>`).join('') +
+    ctx.formulas.map(f=>`<manifest:file-entry manifest:full-path="${f.name}/" manifest:media-type="application/vnd.oasis.opendocument.formula" manifest:version="1.3"/><manifest:file-entry manifest:full-path="${f.name}/content.xml" manifest:media-type="text/xml"/>`).join('')+
     `</manifest:manifest>`;
 
   const now = new Date().toISOString();
@@ -553,6 +567,7 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
   zip.file('styles.xml', STYLES_XML(cut > 0 ? { ...page, cols: 1 } : page, [...ctx.namedStyles.values()]));
   zip.file('meta.xml', meta);
   for (const p of ctx.pictures) zip.file(p.name, p.bytes);
+  for(const f of ctx.formulas)zip.file(f.name+'/content.xml',f.xml);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', mimeType: 'application/vnd.oasis.opendocument.text' });
 }
 

@@ -6,7 +6,7 @@ import { widthAttr } from './util';
 import JSZip from 'jszip';
 import { ommlToLinear } from '../writer/equation';
 import { Flow, flowData, ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
-import { esc, runHtml, RunProps } from './util';
+import { esc, runHtml, styledRunHtml, RunProps } from './util';
 
 function noteText(root: Element): string {
   // A move-from revision can contain ordinary w:t nodes, not just delText.
@@ -27,6 +27,7 @@ function noteText(root: Element): string {
           case 'ptab': case 'tab': return '\t';
           case 'noBreakHyphen': return '\u2011';
           case 'softHyphen': return '\u00ad';
+          case 'sym': return symbolText(node);
           default: return '';
         }
       }).join('')).join('')).join('\n');
@@ -61,6 +62,13 @@ function wattr(el: Element | null | undefined, name: string, ns = W): string | n
   if (!el) return null;
   return el.getAttributeNS(ns, name) ?? el.getAttribute((ns === W ? 'w:' : 'r:') + name);
 }
+function symbolText(el:Element):string {
+  const raw=wattr(el,'char')??'';
+  const cp=/^[0-9a-f]{4,6}$/i.test(raw)?parseInt(raw,16):0;
+  return cp>=0x20&&cp<=0x10ffff&&!(cp>=0xd800&&cp<=0xdfff)&&cp!==0xfffe&&cp!==0xffff
+    ? String.fromCodePoint(cp) : '';
+}
+
 function onOff(el: Element | null): boolean | undefined {
   if (!el) return undefined;
   const v = wattr(el, 'val');
@@ -119,6 +127,7 @@ function readHeaderFooter(d: Document) {
         case 'br': case 'cr': if (!hidden) text += ' '; continue;
         case 'noBreakHyphen': if (!hidden) text += '‑'; continue;
         case 'softHyphen': if (!hidden) text += '\u00ad'; continue;
+        case 'sym': if(!hidden) text+=symbolText(el); continue;
       }
     }
     for (let child = el.lastElementChild; child; child = child.previousElementSibling) pending.push(child);
@@ -135,7 +144,7 @@ interface StyleDef {
 interface LevelDef { fmt: string; text?: string; start: number }
 
 /** Surowe wartości w:spacing i w:ind (twipy), łączone po kolei: domyślne → style → akapit. */
-interface RawPara extends Flow { breakBefore?: boolean; before?: number; after?: number; line?: number; lineRule?: string; left?: number; right?: number; start?: number; end?: number; first?: number }
+interface RawPara extends Flow { breakBefore?: boolean; before?: number; after?: number; beforeLines?: number; afterLines?: number; line?: number; lineRule?: string; left?: number; right?: number; start?: number; end?: number; first?: number }
 
 function rawPara(pPr: Element | null): RawPara {
   const r: RawPara = {};
@@ -148,7 +157,15 @@ function rawPara(pPr: Element | null): RawPara {
   set('breakBefore', onOff(kid(pPr, 'pageBreakBefore')));
   set('keepNext', onOff(kid(pPr, 'keepNext')));
   set('keepLines', onOff(kid(pPr, 'keepLines')));
-  set('before', num(sp, 'before')); set('after', num(sp, 'after')); set('line', num(sp, 'line'));
+  for(const side of ['before','after'] as const){
+    const relative=side==='before'?'beforeLines':'afterLines';
+    const value=num(sp,side), lineValue=num(sp,relative);
+    set(side,value);
+    // A concrete direct spacing value resets an inherited relative value.
+    if(lineValue!==undefined&&lineValue>=0)r[relative]=lineValue;
+    else if(value!==undefined)r[relative]=undefined;
+  }
+  set('line', num(sp, 'line'));
   set('lineRule', wattr(sp, 'lineRule') ?? undefined);
   set('left', num(ind, 'left')); set('right', num(ind, 'right'));
   set('start', num(ind, 'start')); set('end', num(ind, 'end'));
@@ -172,8 +189,16 @@ function paraFmtOf(r: RawPara, full: boolean): ParaFmt {
   const pt = (v: number | undefined) => (v === undefined ? (full ? 0 : null) : v / 20);
   const cm = (v: number | undefined) => (v === undefined ? (full ? 0 : null) : twipToCm(v));
   const line = r.line === undefined ? (full ? '1' : null)
-    : r.lineRule === 'exact' ? `${r.line / 20}pt` : r.lineRule === 'atLeast' ? `min${r.line / 20}pt` : String(Math.round((r.line / 240) * 100) / 100);
-  return { spaceBefore: pt(r.before), spaceAfter: pt(r.after), lineHeight: line, indentLeft: cm(r.left), indentRight: cm(r.right), indentFirst: cm(r.first) };
+    : r.lineRule === 'exact' ? `${r.line / 20}pt` : r.lineRule === 'atLeast' ? `min${r.line / 20}pt` : String(Number((r.line / 240).toPrecision(12)));
+  // beforeLines/afterLines are hundredths of a line. When the source
+  // specifies an exact line height, the editor can recover the exact points.
+  // An automatic height depends on font metrics, so keep native twips there.
+  const space=(side:'before'|'after')=>{
+    const rel=r[side==='before'?'beforeLines':'afterLines'];
+    return rel!==undefined&&r.lineRule==='exact'&&r.line!==undefined&&r.line>0
+      ? pt(r.line*rel/100) : pt(r[side]);
+  };
+  return { spaceBefore: space('before'), spaceAfter: space('after'), lineHeight: line, indentLeft: cm(r.left), indentRight: cm(r.right), indentFirst: cm(r.first) };
 }
 
 export interface DocxImportResult { html: string; page?: PageSetup; }
@@ -422,7 +447,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     const cm=comments.get(id)!;
     return `<span data-comment-id="c${esc(id)}" data-comment="${esc(cm.text)}" data-author="${esc(cm.author)}" data-date="${esc(cm.date)}">`;
   };
-  const openFields: { instr: string; result: string; separated: boolean }[] = [];
+  const openFields: { instr: string; result: string; separated: boolean; format?:RunProps }[] = [];
   const bookmark = (c: Element) => {
     const id = wattr(c, 'id') ?? '';
     if (c.localName === 'bookmarkEnd') openBm.delete(id);
@@ -539,11 +564,17 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           if (fc === 'separate') { if (top) top.separated = true; break; }
           if (fc === 'end') {
             const f = openFields.pop();
-            if (f && ownField(f.instr) && !openFields.some(parent => ownField(parent.instr))) content(fieldHtml(f.instr, f.result));
+            if (f && ownField(f.instr) && !openFields.some(parent => ownField(parent.instr))) content(styledRunHtml(fieldHtml(f.instr,f.result),f.format??{}));
             break;
           }
           const own = openFields.find((f) => ownField(f.instr));
-          if (own) { if (own.separated) own.result += kids(c, 't').map((t) => t.textContent ?? '').join(''); break; }
+          if (own) {
+            if(own.separated){
+              const value=kids(c,'t').map(t=>t.textContent??'').join('');
+              if(value){own.format??=effectiveRun(c,base,headLevel,link);own.result+=value;}
+            }
+            break;
+          }
           const fieldLink=[...openFields].reverse().map(f=>f.separated?hyperlinkField(f.instr):null).find(Boolean);
           const rendered=await runToHtml(c,base,headLevel,fieldLink??link);
           content(fieldLink && !link && rendered ? `<a href="${esc(fieldLink)}">${rendered}</a>` : rendered);
@@ -584,7 +615,12 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         }
         case 'fldSimple': {
           const instr = wattr(c, 'instr') ?? '';
-          if (ownField(instr)) { content(fieldHtml(instr, Array.from(c.getElementsByTagNameNS(W, 't')).map((t) => t.textContent ?? '').join(''))); break; }
+          if (ownField(instr)) {
+            const result=Array.from(c.getElementsByTagNameNS(W,'t')).map(t=>t.textContent??'').join('');
+            const first=Array.from(c.getElementsByTagNameNS(W,'r')).find(r=>kids(r,'t').some(t=>!!t.textContent));
+            const format=first?effectiveRun(first,base,headLevel,link):{};
+            content(styledRunHtml(fieldHtml(instr,result),format));break;
+          }
           const href=hyperlinkField(instr);
           if(href&&!link){const inner=await nested(c,href); out+=inner?`<a href="${esc(href)}">${inner}</a>`:''; break;}
           closeRendered(); out += await inlineChildren(c, base, headLevel, link); break;
@@ -607,7 +643,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     .filter(box=>{for(let a=box.parentElement;a&&a!==root;a=a.parentElement)if(a.namespaceURI===W&&a.localName==='txbxContent')return false; return true;})
     .map(box=>noteText(box)).filter(Boolean).map(text=>text.split('\n').map(esc).join('<br>')).join('<br>');
 
-  async function runToHtml(r: Element, base: RunProps, headLevel: number, _link: string | null): Promise<string> {
+  function effectiveRun(r:Element,base:RunProps,headLevel:number,_link:string|null):RunProps {
     const direct = parseRPr(wordKid(r, 'rPr'));
     const rstyle = wattr(wordKid(wordKid(r, 'rPr'), 'rStyle'), 'val') ?? undefined;
     let override: RunProps = {};
@@ -629,6 +665,11 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       if (direct.color === undefined) delete props.color;
       delete props.u;
     }
+    return props;
+  }
+
+  async function runToHtml(r:Element,base:RunProps,headLevel:number,_link:string|null):Promise<string> {
+    const props=effectiveRun(r,base,headLevel,_link);
     let out = '';
     let buf = '';
     const flush = () => { if (buf) { out += runHtml(buf, props); buf = ''; } };
@@ -647,10 +688,9 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         case 'noBreakHyphen': buf += '‑'; break;
         case 'softHyphen': buf += '\u00ad'; break;
         case 'sym': {
-          const raw=wattr(c,'char')??'';
-          const cp=/^[0-9a-f]{4,6}$/i.test(raw)?parseInt(raw,16):0;
-          if(cp>=0x20&&cp<=0x10ffff&&!(cp>=0xd800&&cp<=0xdfff)&&cp!==0xfffe&&cp!==0xffff){
-            flush(); out+=runHtml(String.fromCodePoint(cp),{...props,font:wattr(c,'font')??props.font});
+          const symbol=symbolText(c);
+          if(symbol){
+            flush(); out+=runHtml(symbol,{...props,font:wattr(c,'font')??props.font});
           }
           break;
         }
@@ -659,7 +699,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         case 'cr': case 'br': {
           const t = wattr(c, 'type');
           if (t === 'page') { flush(); out += PB; break; }
-          if (t === 'column') break;
+          // A native column break is not yet a separate editor node.
+          // Keep the visible separation instead of joining adjacent text.
           flush(); out += '<br>'; break;
         }
         case 'pict': {
@@ -688,7 +729,10 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           flush();
           const blip = c.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/main', 'blip')[0];
           const rid = blip ? wattr(blip, 'embed', R) : null;
-          const src = rid ? await imageFor(rid) : null;
+          const svg=blip?.getElementsByTagNameNS('http://schemas.microsoft.com/office/drawing/2016/SVG/main','svgBlip')[0];
+          const svgRid=svg?wattr(svg,'embed',R):null;
+          const vector=svgRid?await imageFor(svgRid):null;
+          const src=vector?.startsWith('data:image/svg+xml;')?vector:rid?await imageFor(rid):null;
           if (src) {
             const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
             const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';

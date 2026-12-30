@@ -2,7 +2,7 @@ import { literalEditText } from './model';
 import { copyWorkbookSheets } from './copyWorkbook';
 import { T } from '../i18n';
 import { selectionStats, dataRowSet, duplicateCellKeys } from './selectionStats';
-import { planFill, planDragFill, planCellWrites, planSparseWrites, planSingleCellWrite, copyShiftedCell } from './fill';
+import { planFill, planDragFill, planRemoveDuplicateRows, planCellWrites, planSparseWrites, planSingleCellWrite, copyShiftedCell } from './fill';
 import { validNamedRange, validRangeName } from './namedRanges';
 import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
 import { pxToCell } from './xlsx-chart';
@@ -715,27 +715,11 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const rect=range(),{r1,r2,c1,c2}=rect;
     if(r1===r2){toast(root,'Zaznacz zakres z kilkoma wierszami (razem z kolumnami, po których porównujemy).');return;}
     if(!pasteSize(r2-r1+1,c2-c1+1,r1,c1))return;
-    const preflight=planCellWrites(wb,si,rect,[]);
-    if(!preflight.ok){toast(root,preflight.error);return;}
-    const seen=new Set<string>(),keep:(Cell|undefined)[][]=[];
-    let removed=0;
-    for(let r=r1;r<=r2;r++){
-      const row:(Cell|undefined)[]=[],parts:string[]=[];
-      for(let c=c1;c<=c2;c++){row.push(getCell(sheet(),r,c));parts.push(rawOf(r,c).trim().toLowerCase());}
-      const k=JSON.stringify(parts);
-      if(parts.every(x=>x==='')){keep.push(row);continue;}
-      if(seen.has(k)){removed++;continue;}seen.add(k);keep.push(row);
-    }
-    if(!removed){toast(root,'Nie znaleziono duplikatów.');return;}
-    const writes:{r:number;c:number;cell:Cell|undefined}[]=[];
-    for(let r=r1;r<=r2;r++)for(let c=c1;c<=c2;c++){
-      const cell=keep[r-r1]?.[c-c1];
-      if(cell!==getCell(sheet(),r,c))writes.push({r,c,cell});
-    }
-    const plan=planCellWrites(wb,si,rect,writes);
+    const plan=planRemoveDuplicateRows(wb,si,rect);
     if(!plan.ok){toast(root,plan.error);return;}
+    if(!plan.removed){toast(root,'Nie znaleziono duplikatów.');return;}
     if(plan.writes.length)change(()=>plan.writes.forEach(w=>setCell(sheet(),w.r,w.c,w.cell)));
-    toast(root,`Usunięto duplikatów: ${removed}.`);
+    toast(root,`Usunięto duplikatów: ${plan.removed}.`);
   }
   async function cleanText() {
     const initial=range(),origin=sheet(),original={...sel};

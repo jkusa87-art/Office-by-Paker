@@ -4,6 +4,7 @@ import { esc } from './io/util';
 export function toast(root: HTMLElement, text: string) {
   const t = document.createElement('div');
   t.className = 'toast';
+  t.setAttribute('role','status');t.setAttribute('aria-live','polite');
   t.textContent = text;
   root.appendChild(t);
   setTimeout(() => t.remove(), 3500);
@@ -15,7 +16,7 @@ export function dialog(root: HTMLElement, title: string, fields: { label: string
     const wrap = document.createElement('div');
     wrap.className = 'modal-bg';
     wrap.innerHTML = `<form class="modal"><h3>${esc(title)}</h3>
-      ${fields.map((f, i) => f.options ? `<label>${esc(f.label)}<select name="f${i}">${f.options.map((o) => `<option${o === f.value ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select></label>` : f.type === 'textarea' ? `<label>${esc(f.label)}<textarea name="f${i}" rows="7" style="width:100%;font-family:monospace">${esc(f.value)}</textarea></label>` : `<label>${esc(f.label)}<input name="f${i}" type="${f.type ?? 'text'}" value="${esc(f.value)}"></label>`).join('')}
+      ${fields.map((f, i) => f.options ? `<label>${esc(f.label)}<select name="f${i}">${[...(f.value && !f.options.includes(f.value)?[f.value]:[]),...f.options].map((o) => `<option${o === f.value ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select></label>` : f.type === 'textarea' ? `<label>${esc(f.label)}<textarea name="f${i}" rows="7" style="width:100%;font-family:monospace">${esc(f.value)}</textarea></label>` : `<label>${esc(f.label)}<input name="f${i}" type="${f.type ?? 'text'}" value="${esc(f.value)}"></label>`).join('')}
       <div class="row"><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">OK</button></div></form>`;
     const previous = document.activeElement;
     root.appendChild(wrap);
@@ -24,7 +25,7 @@ export function dialog(root: HTMLElement, title: string, fields: { label: string
     form.setAttribute('aria-modal','true');
     form.setAttribute('aria-label',title);
     const controls = () => Array.from(form.querySelectorAll<HTMLElement>('input:not(:disabled):not([type=hidden]), select:not(:disabled), textarea:not(:disabled), button:not(:disabled)')).filter(el=>!el.hidden && !el.closest('[hidden]'));
-    let settled = false;
+    let settled = false, composing = false;
     const done = (v: string[] | null, restore = true) => {
       if (settled) return;
       settled = true;
@@ -39,6 +40,8 @@ export function dialog(root: HTMLElement, title: string, fields: { label: string
     };
     const leave = () => done(null,false);
     window.addEventListener('paker:leave',leave,{once:true});
+    wrap.addEventListener('compositionstart',()=>{composing=true;});
+    wrap.addEventListener('compositionend',()=>{composing=false;});
     wrap.addEventListener('keydown',e=>{
       if(e.isComposing || e.keyCode===229){e.stopPropagation();return;}
       if(e.key==='Escape'){e.preventDefault();e.stopPropagation();done(null);return;}
@@ -51,7 +54,7 @@ export function dialog(root: HTMLElement, title: string, fields: { label: string
       }
     });
     (form.querySelector<HTMLElement>('input:not([type=hidden]),select,textarea') ?? form.querySelector<HTMLElement>('.primary'))?.focus();
-    form.addEventListener('submit', (e) => { e.preventDefault(); done(fields.map((_, i) => (form.elements.namedItem(`f${i}`) as HTMLInputElement).value)); });
+    form.addEventListener('submit', (e) => { e.preventDefault(); if(composing)return; done(fields.map((_, i) => (form.elements.namedItem(`f${i}`) as HTMLInputElement).value)); });
     wrap.querySelector('[data-x=cancel]')!.addEventListener('click', () => done(null));
     wrap.addEventListener('mousedown', (e) => { if (e.target === wrap) done(null); });
   });
