@@ -26,7 +26,14 @@ async function reopens(e:Editor,key:string,value:unknown){
  const doc=e.getJSON() as PMNode;
  for(const html of [(await importDocx(await exportDocx(doc))).html,(await importOdt(await exportOdt(doc))).html]){
   const copy=new Editor({extensions:createExtensions(),content:html});
-  try{expect(attrs(copy,key).slice(0,2)).toEqual([value,value]);}finally{copy.destroy();}
+  try{
+   const actual=attrs(copy,key);
+   // Native OOXML/ODF colors are case-insensitive hexadecimal RGB.
+   if(key==='pbg'&&typeof value==='string'){
+    for(const v of actual.slice(0,2)){expect(v).toMatch(/^#[0-9a-f]{6}$/i);expect(String(v).toLowerCase()).toBe(value.toLowerCase());}
+    expect(actual[2]).toBeNull();
+   }else expect(actual.slice(0,2)).toEqual([value,value]);
+  }finally{copy.destroy();}
  }
 }
 it('P15-069 direction command edits selected paragraphs, retains other paragraph and roundtrips',async()=>{
