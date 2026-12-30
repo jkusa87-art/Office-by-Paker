@@ -31,7 +31,7 @@ function replacement(hit: Hit, value: string, limit=MAX_REPLACEMENT_TEXT) {
     if (token.startsWith('<')) return m.groups ? capture(m.groups[token.slice(1,-1)]) : original;
     const k = Number(token);
     if (k > 0 && k < m.length) return capture(m[k]);
-    if (token.length === 2 && Number(token[0]) > 0 && Number(token[0]) < m.length) return capture(m[Number(token[0])]) + token[1];
+    if (k >= 10 && Number(token[0]) < m.length) return capture(m[Number(token[0])]) + token[1];
     return original;
   };
   let used=0,last=0;
@@ -83,7 +83,13 @@ function collect(doc: PMNode, q: string, o: FindOpts): Hit[] {
     re.lastIndex = 0;
     for (let m = re.exec(text); m; m = re.exec(text)) {
       if (!m[0].length) { re.lastIndex += (text.codePointAt(m.index) ?? 0) > 0xffff ? 2 : 1; continue; }
-      if (m[0].includes('\u0001')) continue;
+      const barrier=m[0].indexOf('\u0001');
+      if(barrier>=0){
+        // A greedy match may cross an inline object or a tracked deletion.
+        // Do not discard later valid matches by advancing to its far end.
+        re.lastIndex=m.index+barrier+1;
+        continue;
+      }
       hits.push({ match: o.regex ? m : undefined, from: map[m.index], to: map[m.index + m[0].length - 1] + 1 });
     }
     return false;

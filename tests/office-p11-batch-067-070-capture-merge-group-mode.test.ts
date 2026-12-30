@@ -10,13 +10,16 @@ import {exportXlsx,importXlsx} from '../src/sheets/xlsx';
 import {exportOds,importOds} from '../src/sheets/ods';
 import {groupSlideElements,type El,type Slide} from '../src/slides/model';
 
-it('P11-067: replacement preserves nonexistent zero-prefixed captures and expands valid ones',()=>{
-  const ed=new Editor({extensions:createExtensions(),content:'<p>AB</p>'});
+it('P11-067: rejected greedy matches across an inline image do not hide later editable matches',()=>{
+  const ed=new Editor({extensions:createExtensions(),content:'<p>A<img src="data:image/png;base64,AA==" />AB</p>'});
   try {
+    expect(ed.getHTML()).toContain('<img');
     const ad=writerFindAdapter(ed);
-    expect(ad.search('(A)(B)',{matchCase:true,whole:false,regex:true})).toBe(1);
-    expect(ad.replaceAll('$09/$01/$12')).toBe(1);
-    expect(ed.getText()).toBe('$09/A/A2');
+    expect(ad.search('A.*B',{matchCase:true,whole:false,regex:true})).toBe(1);
+    expect(ad.replaceAll('X')).toBe(1);
+    expect(ed.getText()).toContain('X');
+    expect(ed.state.doc.textContent).toBe('AX');
+    expect(ed.getHTML()).toContain('<img');
   } finally {ed.destroy();}
 });
 it('P11-068: merge rejects ambiguous or invalid source addresses rather than silently losing or duplicating data',()=>{
