@@ -121,12 +121,18 @@ export function safeFontFamily(value:unknown):string|undefined{
   const family=value.trim();
   return family&&family.length<=256&&!/[\u0000-\u001f\u007f]/.test(family)?family:undefined;
 }
+/** Uniform cell formatting. Sparse overrides use row:column (zero based). */
+export interface TableCellStyle {
+  fill?:string; color?:string; size?:number; font?:string;
+  b?:boolean; i?:boolean; u?:boolean; strike?:boolean;
+  align?:'left'|'center'|'right'|'justify'; anchor?:'top'|'middle'|'bottom';
+}
 export interface El {
   id: string; type: ElType; x: number; y: number; w: number; h: number;
   paras?: Para[]; insets?: TextInsets; noWrap?:boolean; verticalText?:boolean; rotation?:number; fill?: string; line?: string; lineW?: number; anchor?: 'top' | 'middle' | 'bottom';
   href?:string; name?:string; fillOpacity?:number; lineOpacity?:number; lineCap?:LineCap; lineJoin?:LineJoin; img?: string; crop?: ImageCrop; opacity?:number; dash?:'dash'|'dot'; alt?: string; fh?: boolean; fv?: boolean; doubleArrow?: boolean; arrowStyle?:ArrowStyle; arrowStartStyle?:ArrowStyle;
   /** tabela: tekst komórek, względne szerokości kolumn (suma 1), rozmiar czcionki, wiersz nagłówka */
-  cells?: string[][]; colW?: number[]; rowH?: number[]; fs?: number; hdr?: boolean;
+  cells?: string[][]; colW?: number[]; rowH?: number[]; fs?: number; hdr?: boolean; cellStyles?:Record<string,TableCellStyle>;
   /** identyfikator grupy – obiekty o tym samym `grp` zaznaczają się i przesuwają razem */
   grp?: string;
   /** animacja wejścia w pokazie (kolejne kliknięcia, w kolejności obiektów na slajdzie) */
@@ -146,6 +152,52 @@ export function tableHeaderText(fill?:string):string {
   return (luminance+0.05)/0.05>=1.05/(luminance+0.05)?'#000000':'#ffffff';
 }
 
+const cellHex=(v:unknown):string|undefined=>typeof v==='string'&&/^#[0-9a-f]{6}$/i.test(v)?v.toLowerCase():undefined;
+/** Ignore malformed recovered/clipboard styles and accept explicit false. */
+export function cleanTableCellStyle(value:unknown):TableCellStyle {
+  if(!value||typeof value!=='object')return {};
+  const s=value as TableCellStyle,out:TableCellStyle={};
+  const fill=s.fill==='transparent'?'transparent':cellHex(s.fill),color=cellHex(s.color);
+  if(fill)out.fill=fill;if(color)out.color=color;
+  if(validFontSize(s.size))out.size=s.size;
+  const font=safeFontFamily(s.font);if(font)out.font=font;
+  for(const k of ['b','i','u','strike'] as const)if(typeof s[k]==='boolean')out[k]=s[k];
+  if(s.align==='left'||s.align==='center'||s.align==='right'||s.align==='justify')out.align=s.align;
+  if(s.anchor==='top'||s.anchor==='middle'||s.anchor==='bottom')out.anchor=s.anchor;
+  return out;
+}
+export function tableCellBase(el:El,row:number):TableCellStyle {
+  const head=!!el.hdr&&row===0;
+  return {fill:head?(cellHex(el.fill)??'#2b6cb0'):'#ffffff',color:head?tableHeaderText(el.fill):'#222222',size:validFontSize(el.fs)?el.fs:18,b:head,i:false,u:false,strike:false,align:'left',anchor:'middle'};
+}
+export function tableCellStyle(el:El,row:number,col:number):TableCellStyle {
+  return {...tableCellBase(el,row),...cleanTableCellStyle(el.cellStyles?.[`${row}:${col}`])};
+}
+/** Remove redundant formatting so table-wide changes still affect cells that
+ * use defaults rather than an explicitly different cell appearance. */
+export function compactTableCellStyle(el:El,row:number,value:unknown):TableCellStyle|undefined {
+  const style=cleanTableCellStyle(value),base=tableCellBase(el,row);
+  for(const k of Object.keys(style) as (keyof TableCellStyle)[])if(style[k]===base[k])delete style[k];
+  return Object.keys(style).length?style:undefined;
+}
+export function replaceTableCellStyle(el:El,row:number,col:number,value:unknown):Partial<El>|undefined {
+  const cells=el.cells??[],cols=cells.reduce((max,r)=>Math.max(max,r.length),0);
+  if(el.type!=='table'||!Number.isInteger(row)||!Number.isInteger(col)||row<0||col<0||row>=cells.length||col>=cols)return;
+  const styles={...el.cellStyles},key=`${row}:${col}`;const next=compactTableCellStyle(el,row,value);
+  if(next)styles[key]=next;else delete styles[key];
+  return {cellStyles:Object.keys(styles).length?styles:undefined};
+}
+/** Remap existing styles together with table data, including duplicated tracks. */
+function remapTableCellStyles(el:El,axis:'row'|'col',map:(index:number)=>number[]):Record<string,TableCellStyle>|undefined {
+  const out:Record<string,TableCellStyle>={},rows=el.cells?.length??0,cols=(el.cells??[]).reduce((max,r)=>Math.max(max,r.length),0);
+  for(const [key,value] of Object.entries(el.cellStyles??{})){
+    const m=/^(\d+):(\d+)$/.exec(key);if(!m)continue;
+    const r=Number(m[1]),c=Number(m[2]);if(r>=rows||c>=cols)continue;
+    const style=cleanTableCellStyle(value);if(!Object.keys(style).length)continue;
+    for(const n of map(axis==='row'?r:c))out[axis==='row'?`${n}:${c}`:`${r}:${n}`]={...style};
+  }
+  return Object.keys(out).length?out:undefined;
+}
 /** Dodatnie udziały szerokości/wysokości o sumie 1; uszkodzone proporcje zastępuje równymi. */
 export function tableShares(values: number[] | undefined, count: number): number[] {
   if (count <= 0) return [];
@@ -245,6 +297,7 @@ export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol',
     if (rows>4096 || cols>4096 || rows*cols>1000000) return false;
     for (const row of c) while(row.length<cols) row.push('');
   }
+  if(el.cellStyles)el.cellStyles=remapTableCellStyles(el,rowOp?'row':'col',i=>adding?[i>=index?i+1:i]:i===index?[]:[i>index?i-1:i]);
   if (rowPlan) {
     if (op === 'addRow') c.splice(index, 0, Array(cols).fill(''));
     else c.splice(index, 1);
@@ -271,8 +324,9 @@ export function tableReorder(el:El,axis:'row'|'col',from:number,to:number):Parti
   const shares=tableShares(axis==='row'?el.rowH:el.colW,n),size=axis==='row'?el.h:el.w;
   if(shares.some(s=>!Number.isFinite(s*size)||s*size<=0))return;
   const normalized=cells.map(row=>Array.from({length:cols},(_,i)=>row[i]??''));
-  return axis==='row'?{cells:order.map(i=>normalized[i]),rowH:order.map(i=>shares[i])}:
-    {cells:normalized.map(row=>order.map(i=>row[i])),colW:order.map(i=>shares[i])};
+  const stylePatch=el.cellStyles?{cellStyles:remapTableCellStyles(el,axis,i=>[order.indexOf(i)])}:{};
+  return axis==='row'?{cells:order.map(i=>normalized[i]),rowH:order.map(i=>shares[i]),...stylePatch}:
+    {cells:normalized.map(row=>order.map(i=>row[i])),colW:order.map(i=>shares[i]),...stylePatch};
 }
 
 /** P15-051–054: edit a single physical table track, preserving other
@@ -304,7 +358,8 @@ export function tableTrackChange(el:El,axis:'row'|'col',index:number,change:{siz
     if(axis==='row')copy.splice(index+1,0,[...copy[index]]);
     else copy.forEach(row=>row.splice(index+1,0,row[index]));
   }
-  return axis==='row'?{cells:copy,h:next,rowH:shares}:{cells:copy,w:next,colW:shares};
+  const stylePatch=duplicate&&el.cellStyles?{cellStyles:remapTableCellStyles(el,axis,i=>i===index?[i,i+1]:[i>index?i+1:i])}:{};
+  return axis==='row'?{cells:copy,h:next,rowH:shares,...stylePatch}:{cells:copy,w:next,colW:shares,...stylePatch};
 }
 
 /** Imported animation sequences are independent of stacking order. New

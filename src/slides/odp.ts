@@ -1,7 +1,7 @@
 import { parseOfficeXml } from '../io/office-xml';
 // Import i eksport ODP (OpenDocument Presentation, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, TextInsets, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, NumberFormat, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, COVER_ODP, WHEEL_ODP, validAdvanceAfter, validAnimationDuration, validAnimationDirection, TransitionSpeed, TransitionDirection, LineCap, LineJoin, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
+import { tableShares, tableCellStyle, compactTableCellStyle, TableCellStyle, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, TextInsets, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, NumberFormat, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, COVER_ODP, WHEEL_ODP, validAdvanceAfter, validAnimationDuration, validAnimationDirection, TransitionSpeed, TransitionDirection, LineCap, LineJoin, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName, imageSize } from '../io/util';
 
 const NS = {
@@ -154,15 +154,26 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         const rows = el.cells.length, cols = el.cells.reduce((max,row)=>Math.max(max,row.length),0);
         if (!cols || rows > 4096 || cols > 4096 || rows * cols > 1000000) throw new RangeError('Niepoprawny rozmiar tabeli prezentacji.');
         const cw = tableShares(el.colW, cols), rh = tableShares(el.rowH, rows);
-        const fs = el.fs ?? 18;
-        const tk = (kind: string, bg: string, fg: string, bold: boolean) => reg(gStyles, 'tc', JSON.stringify([kind,bg,fg,bold,el.line,el.lineW,fs]), (n) => `<style:style style:name="${n}" style:family="table-cell"><style:table-cell-properties fo:background-color="${bg}" fo:border="${el.lineW === 0 ? 'none' : (el.lineW ?? 1) + 'pt solid ' + hexc(el.line ?? '#999999')}" style:vertical-align="middle" fo:padding="0.15cm"/><style:text-properties fo:font-size="${fs}pt" fo:color="${fg}"${bold ? ' fo:font-weight="bold"' : ''}/></style:style>`);
+        const tk = (st:TableCellStyle,head:boolean) => reg(gStyles,'tc', JSON.stringify([st,head,el.line,el.lineW]), (n) => {
+          const border=el.lineW===0?'none':(el.lineW??1)+'pt solid '+hexc(el.line??'#999999');
+          const text=`fo:font-size="${st.size??18}pt" fo:color="${st.color??'#222222'}"${st.b?' fo:font-weight="bold"':head?' fo:font-weight="normal"':''}${st.i?' fo:font-style="italic"':''}${st.u?' style:text-underline-style="solid" style:text-underline-width="auto"':''}${st.strike?' style:text-line-through-style="solid"':''}${st.font?` fo:font-family="${esc(st.font)}"`:''}`;
+          return `<style:style style:name="${n}" style:family="table-cell"><style:table-cell-properties fo:background-color="${st.fill??'#ffffff'}" fo:border="${border}" style:vertical-align="${st.anchor??'middle'}" fo:padding="0.15cm"/><style:text-properties ${text}/></style:style>`;
+        });
         const colSt = cw.map((f, i) => reg(gStyles, 'tcol', `${i}:${f}:${el.w}`, (n) => `<style:style style:name="${n}" style:family="table-column"><style:table-column-properties style:column-width="${cm(el.w * f)}"/></style:style>`));
         const body = el.cells.map((row, ri) => {
           const height = el.h * rh[ri];
           const rowSt = reg(gStyles, 'trow', String(height), (n) => `<style:style style:name="${n}" style:family="table-row"><style:table-row-properties style:row-height="${cm(height)}"/></style:style>`);
           const head = !!el.hdr && ri === 0;
-          const st = tk('c', head ? hexc(el.fill ?? '#2b6cb0')! : '#ffffff', head ? tableHeaderText(el.fill) : '#222222', head);
-          return `<table:table-row table:style-name="${rowSt}">` + Array.from({length:cols},(_,i)=>row[i] ?? '').map((t) => `<table:table-cell table:style-name="${st}" office:value-type="string">${paragraphs(t)}</table:table-cell>`).join('') + '</table:table-row>';
+          return `<table:table-row table:style-name="${rowSt}">` + Array.from({length:cols},(_,ci)=>{
+            const st=tableCellStyle(el,ri,ci),style=tk(st,head);
+            let text=paragraphs(row[ci]??'');
+            if(st.align&&st.align!=='left'){
+              const al=st.align==='right'?'end':st.align;
+              const ps=reg(paraStyles,'P','table|'+al,n=>`<style:style style:name="${n}" style:family="paragraph"><style:paragraph-properties fo:text-align="${al}"/></style:style>`);
+              text=(row[ci]??'').split(/\r\n?|\n/).map(line=>`<text:p text:style-name="${ps}">${spaces(line)}</text:p>`).join('');
+            }
+            return `<table:table-cell table:style-name="${style}" office:value-type="string">${text}</table:table-cell>`;
+          }).join('') + '</table:table-row>';
         }).join('');
         return `<draw:frame ${pos}><table:table table:name="Tabela${z}" table:use-first-row-styles="${!!el.hdr}">${colSt.map((c) => `<table:table-column table:style-name="${c}"/>`).join('')}${body}</table:table>${el.alt ? `<svg:desc>${esc(el.alt)}</svg:desc>` : ''}</draw:frame>`;
       }
@@ -440,6 +451,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         }
       } else if (p.localName === 'table-cell-properties') {
         const bgc = A(p, NS.fo, 'background-color'); if(bgc==='transparent'){s.fillOn=false;}else if (bgc && /^#[0-9a-f]{6}$/i.test(bgc)) { s.fill = bgc.toLowerCase(); s.fillOn = true; }
+        const vertical=A(p,NS.style,'vertical-align');if(vertical==='top'||vertical==='middle'||vertical==='bottom')s.anchor=vertical;
       } else if (p.localName === 'table-row-properties') {
         s.rowh = A(p, NS.style, 'row-height') ?? A(p, NS.style, 'min-row-height') ?? undefined;
       } else if (p.localName === 'table-column-properties') {
@@ -869,14 +881,21 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           const rowsT = expand(owned('table-row'), 'rows', 4096);
           if (!rowsT.length) throw new Error('Uszkodzona tabela ODP: brak wierszy.');
           const maxColumns = Math.min(4096, Math.floor(1000000 / Math.max(1, rowsT.length)));
-          const cells: string[][] = rowsT.map((row) => expand(kids(row).filter(c => c.namespaceURI === NS.table && (c.localName === 'table-cell' || c.localName === 'covered-table-cell')), 'columns', maxColumns).map((cell) => {
+          const columns = expand(owned('table-column'), 'columns', maxColumns);
+          const rawStyles:Record<string,TableCellStyle>={};
+          const cells: string[][] = rowsT.map((row,ri) => expand(kids(row).filter(c => c.namespaceURI === NS.table && (c.localName === 'table-cell' || c.localName === 'covered-table-cell')), 'columns', maxColumns).map((cell,ci) => {
             if(cell.localName==='covered-table-cell')return '';
-            const paragraphs=parasOf(cell,base,false);
+            const sn=A(cell,NS.table,'style-name')||A(row,NS.table,'default-cell-style-name')||(columns[ci]&&A(columns[ci],NS.table,'default-cell-style-name'))||null;
+            const st=merged(sn,'table-cell');
+            const paragraphs=parasOf(cell,{...base,...st.run},false),r0=paragraphs[0]?.runs[0]??st.run;
+            const anchor=st.anchor;
+            const paraAlign=paragraphs[0]?.align??(st.align==='center'?'center':st.align==='right'||st.align==='end'?'right':st.align==='justify'?'justify':st.align==='left'||st.align==='start'?'left':undefined);
+            rawStyles[`${ri}:${ci}`]={fill:st.fillOn===false?'transparent':st.fillOn?st.fill:undefined,color:r0?.color,size:r0?.size,font:r0?.font,b:r0?.b,i:r0?.i,u:r0?.u,strike:r0?.strike,align:paraAlign,
+              anchor:anchor==='top'||anchor==='middle'||anchor==='bottom'?anchor:undefined};
             if(paragraphs.length)return paragraphs.map(p=>p.runs.map(r=>r.t).join('')).join('\n');
             const type=A(cell,NS.office,'value-type'),value=type==='string'?'string-value':type==='date'?'date-value':type==='time'?'time-value':type==='boolean'?'boolean-value':['float','currency','percentage'].includes(type??'')?'value':null;
             return value?A(cell,NS.office,value)??'':'';
           }));
-          const columns = expand(owned('table-column'), 'columns', maxColumns);
           const nc = Math.max(columns.length, ...cells.map((r) => r.length));
           if (!nc) throw new Error('Uszkodzona tabela ODP: brak kolumn.');
           cells.forEach((r) => { while (r.length < nc) r.push(''); });
@@ -907,7 +926,13 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           const rowH = totalHeight > 0 ? shares(heights,totalHeight,h) : undefined;
           const colW = widths.length === nc && sum > 0 ? shares(widths,sum,w) : Array(nc).fill(1 / nc);
           const alt = kids(node).find(c=>c.namespaceURI===NS.svg && c.localName==='desc')?.textContent?.trim() || kids(node).find(c=>c.namespaceURI===NS.svg && c.localName==='title')?.textContent?.trim() || undefined;
-          if (cells.length) els.push({ id: newId(), type: 'table', ...pos, ...namedObject, cells, colW, rowH, alt, fs: firstRun?.size ?? fst?.run?.size ?? 18, hdr, fill: fst?.fillOn ? fst.fill : '#2b6cb0', line: fst?.stroke ?? '#999999', lineW: fst?.strokeOn === false ? 0 : fst?.strokeW ?? 1 });
+          if(cells.length){
+            const table:El={ id: newId(), type: 'table', ...pos, ...namedObject, cells, colW, rowH, alt, fs: firstRun?.size ?? fst?.run?.size ?? 18, hdr, fill: fst?.fillOn ? fst.fill : '#2b6cb0', line: fst?.stroke ?? '#999999', lineW: fst?.strokeOn === false ? 0 : fst?.strokeW ?? 1 };
+            for(const [key,value] of Object.entries(rawStyles)){
+              const style=compactTableCellStyle(table,Number(key.split(':')[0]),value);if(style)(table.cellStyles??={})[key]=style;
+            }
+            els.push(table);
+          }
         }
         return;
       }

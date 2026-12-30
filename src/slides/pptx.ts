@@ -1,7 +1,7 @@
 import { parseOfficeXml, officeRelationships, internalPartPath } from '../io/office-xml';
 // Import i eksport PPTX (PresentationML) – własna implementacja na JSZip.
 import JSZip from 'jszip';
-import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, ImageCrop, TextInsets, DEFAULT_TEXT_INSETS, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, isMaskTransition, COVER_DIRECTIONS, validAnimationDirection, validAdvanceAfter, validAnimationDuration, LineCap, LineJoin, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
+import { tableShares, tableHeaderText, tableCellStyle, compactTableCellStyle, TableCellStyle, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, ImageCrop, TextInsets, DEFAULT_TEXT_INSETS, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, isMaskTransition, COVER_DIRECTIONS, validAnimationDirection, validAdvanceAfter, validAnimationDuration, LineCap, LineJoin, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
 import { slideChartXml } from '../sheets/xlsx-chart';
 import { exportXlsx } from '../sheets/xlsx';
@@ -305,12 +305,18 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
         const rows = el.cells.length, cols = el.cells.reduce((max,row)=>Math.max(max,row.length),0);
         if (!cols || rows > 4096 || cols > 4096 || rows * cols > 1000000) throw new RangeError('Niepoprawny rozmiar tabeli prezentacji.');
         const cw = tableShares(el.colW, cols), rh = tableShares(el.rowH, rows);
-        const fs = Math.round((el.fs ?? 18) * 100);
         const bd = (tag: string) => el.lineW === 0 ? `<a:${tag}><a:noFill/></a:${tag}>` : `<a:${tag} w="${emu(el.lineW ?? 1)}">${fillXml(el.line ?? '#999999')}</a:${tag}>`;
         const grid = cw.map((f) => `<a:gridCol w="${emu(el.w * f)}"/>`).join('');
         const trs = el.cells.map((row, ri) => {
-          const head = !!el.hdr && ri === 0;
-          return `<a:tr h="${emu(el.h * rh[ri])}">` + Array.from({length:cols},(_,i)=>row[i] ?? '').map((t) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${t.split(/\r\n?|\n/).map((ln) => `<a:p><a:r><a:rPr lang="pl-PL" sz="${fs}"${head ? ' b="1"' : ''}>${fillXml(head ? tableHeaderText(el.fill) : '#222222')}</a:rPr><a:t>${esc(ln)}</a:t></a:r></a:p>`).join('')}</a:txBody><a:tcPr anchor="ctr">${bd('lnL')}${bd('lnR')}${bd('lnT')}${bd('lnB')}${fillXml(head ? el.fill ?? '#2b6cb0' : '#ffffff')}</a:tcPr></a:tc>`).join('') + '</a:tr>';
+          return `<a:tr h="${emu(el.h * rh[ri])}">` + Array.from({length:cols},(_,ci)=>{
+            const st=tableCellStyle(el,ri,ci),head=!!el.hdr&&ri===0,fs=Math.round((st.size??18)*100);
+            const pPr=st.align==='center'?'<a:pPr algn="ctr"/>':st.align==='right'?'<a:pPr algn="r"/>':st.align==='justify'?'<a:pPr algn="just"/>':'';
+            const props=`lang="pl-PL" sz="${fs}"${st.b?' b="1"':head?' b="0"':''}${st.i?' i="1"':''}${st.u?' u="sng"':''}${st.strike?' strike="sngStrike"':''}`;
+            const font=st.font?`<a:latin typeface="${esc(st.font)}"/>`:'';
+            const paras=(row[ci]??'').split(/\r\n?|\n/).map(ln=>`<a:p>${pPr}<a:r><a:rPr ${props}>${fillXml(st.color)}${font}</a:rPr><a:t>${esc(ln)}</a:t></a:r></a:p>`).join('');
+            const anchor=st.anchor==='top'?'t':st.anchor==='bottom'?'b':'ctr';
+            return `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${paras}</a:txBody><a:tcPr anchor="${anchor}">${bd('lnL')}${bd('lnR')}${bd('lnT')}${bd('lnB')}${st.fill==='transparent'?'<a:noFill/>':fillXml(st.fill)}</a:tcPr></a:tc>`;
+          }).join('') + '</a:tr>';
         }).join('');
         shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??'Tabela '+id)}" descr="${esc(el.alt ?? '')}"${linkTail}<p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>` +
           `<p:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></p:xfrm>` +
@@ -949,6 +955,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         };
         if(el.lineW!==undefined)el.lineW=scaled(el.lineW);
         if(el.fs!==undefined)el.fs=scaled(el.fs);
+        for(const cell of Object.values(el.cellStyles??{}))if(cell.size!==undefined)cell.size=scaled(cell.size);
         if(el.insets)el.insets={left:scaled(el.insets.left),top:scaled(el.insets.top),right:scaled(el.insets.right),bottom:scaled(el.insets.bottom)};
         for(const p of el.paras??[]){for(const key of ['indentLeft','indentRight','firstLineIndent'] as const)if(p[key]!==undefined){const val=p[key]!*visualScale;if(!validIndent(val))throw new Error('Niepoprawne wcięcie grupy PPTX.');p[key]=val;}if(p.lineSpacingPt!==undefined)p.lineSpacingPt=scaled(p.lineSpacingPt);if(p.spaceBefore!==undefined)p.spaceBefore=scaled(p.spaceBefore);if(p.spaceAfter!==undefined)p.spaceAfter=scaled(p.spaceAfter);for(const r of p.runs){r.size=scaled(r.size??18);if(r.tracking!==undefined){const n=r.tracking*visualScale;if(!validTracking(n))throw new Error('Niepoprawny odstęp znaków grupy PPTX.');r.tracking=n;}}}
         return el;
@@ -1087,7 +1094,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           if (rowsT.length > 4096 || cols.length > maxColumns) throw new Error('Zbyt duża tabela na slajdzie.');
           let borderWidth: number | undefined, hiddenBorder = false;
           let styledHeader = true, contrastingBody = false;
-          const cells: string[][] = [];
+          const cells: string[][] = [], rawStyles:Record<string,TableCellStyle>={};
           const heights: number[] = [];
           let hgt = 0, firstFill: string | undefined, fs0 = 0, lineC: string | undefined;
           rowsT.forEach((tr, ri) => {
@@ -1096,12 +1103,19 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
             const row: string[] = [];
             const rowCells = kids(tr, 'tc').filter(e=>e.namespaceURI===A);
             if (rowCells.length > maxColumns) throw new Error('Zbyt duża tabela na slajdzie.');
-            for (const tc of rowCells) {
+            for (const [ci,tc] of rowCells.entries()) {
               const paras = parasOf(tableKid(tc, 'txBody'), 18, false, false);
               row.push(paras.map((p) => p.runs.map((r) => r.t).join('')).join('\n'));
               const r0 = paras[0]?.runs[0]; if (r0?.size && !fs0) fs0 = r0.size;
               const tcPr = kid(tc, 'tcPr');
               const fill = colorOf(tcPr);
+              const body=tableKid(tc,'txBody'),firstP=body&&tableKid(body,'p');
+              const firstR=firstP&&(tableKid(firstP,'r')??tableKid(firstP,'fld')??tableKid(firstP,'br'));
+              const rawBold=(firstR&&tableKid(firstR,'rPr'))?.getAttribute('b')??(firstP&&tableKid(tableKid(firstP,'pPr')??firstP,'defRPr'))?.getAttribute('b');
+              const anchor=tcPr?.getAttribute('anchor');
+              rawStyles[`${ri}:${ci}`]={fill:tableKid(tcPr??tc,'noFill')?'transparent':fill,color:r0?.color,size:r0?.size,font:r0?.font,
+                b:r0?.b===true?true:rawBold==='0'||rawBold==='false'?false:undefined,i:r0?.i,u:r0?.u,strike:r0?.strike,align:paras[0]?.align,
+                anchor:anchor==='t'?'top':anchor==='b'?'bottom':anchor==='ctr'?'middle':undefined};
               // Impress may omit firstRow but explicitly format every header cell.
               if (ri === 0) {
                 firstFill ??= fill;
@@ -1139,7 +1153,12 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           };
           const rowH = complete(heights,pos.h);
           if (!heights.every(h=>h>0)) hgt = pos.h;
-          els.push(scaleNew({ id: newId(), type: 'table', ...pos, ...objectLink(nv), h: hgt || pos.h, cells, alt, rowH, colW: complete(cols,pos.w), fs: fs0 || 18, hdr, fill: firstFill ?? '#2b6cb0', line: lineC ?? '#999999', lineW: borderWidth ?? 1 }));
+          const table:El={ id: newId(), type: 'table', ...pos, ...objectLink(nv), h: hgt || pos.h, cells, alt, rowH, colW: complete(cols,pos.w), fs: fs0 || 18, hdr, fill: firstFill ?? '#2b6cb0', line: lineC ?? '#999999', lineW: borderWidth ?? 1 };
+          for(const [key,value] of Object.entries(rawStyles)){
+            const ri=Number(key.split(':')[0]);const style=compactTableCellStyle(table,ri,value);
+            if(style)(table.cellStyles??={})[key]=style;
+          }
+          els.push(scaleNew(table));
           continue;
         }
         // sp
