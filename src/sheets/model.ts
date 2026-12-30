@@ -10,7 +10,7 @@ export interface Style {
   va?: 'top' | 'middle' | 'bottom'; wrap?: boolean;
 }
 export interface SheetImage { src: string; r: number; c: number; dx: number; dy: number; w: number; h: number }
-export interface Cell { v?: number | string | boolean; f?: string; s?: Style; note?: string; error?: true }
+export interface Cell { v?: number | string | boolean; f?: string; s?: Style; note?: string; error?: true; currency?: string }
 export interface Merge { r1: number; c1: number; r2: number; c2: number }
 export interface Sheet {
   visibility?: 'hidden' | 'veryHidden';
@@ -79,6 +79,8 @@ export function usedRange(sh: Sheet): { rows: number; cols: number } {
 
 /** Daty kalendarzowe i czas w arkuszu są liczbami dni od 30.12.1899. */
 export function calendarInput(t: string, style?: Style): Cell | undefined {
+  const slashDate=/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?=$|[ T])/.exec(t);
+  if(slashDate)t=slashDate[1]+'.'+slashDate[2]+'.'+slashDate[3]+t.slice(slashDate[0].length);
   const match = /^(?:(?:(\d{1,2})\.(\d{1,2})\.(\d{4})|(\d{4})-(\d{2})-(\d{2}))(?:[ T](?=\d))?)?(-?\d{1,6}:\d{2}(?::\d{2}(?:[.,]\d{1,3})?)?)?(?:\s*(AM|PM))?$/i.exec(t);
   if (!match || !t || (match[8] && !match[7])) return;
   let v = 0, fmt = '';
@@ -137,9 +139,9 @@ export function parseInput(text: string, prev?: Cell): Cell | undefined {
   const t = grouped && /^[+-]?\d{16,}$/.test(compact) ? trimmed : compact;
   if (/^[+-]?(\d+([.,]\d*)?|[.,]\d+)(e[+-]?\d+)?$/i.test(t)) {
     const value = Number(t.replace(',', '.'));
-    return { v: Number.isFinite(value) ? value : text, s };
+    return { v: Number.isFinite(value) ? value : text, s, ...(Number.isFinite(value)&&prev?.currency?{currency:prev.currency}:{}) };
   }
-  if (/[:.-]/.test(t)) { const date = calendarInput(t, s); if (date) return date; }
+  if (/[:.\/-]/.test(t)) { const date = calendarInput(t, s); if (date) return date; }
   const pct = /^([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+))(?:e([+-]?\d+))?\s*%$/i.exec(t);
   if (pct) {
     // Scale before conversion when the unscaled percentage exceeds Number.MAX_VALUE.

@@ -25,7 +25,15 @@ function noteText(root: Element, single = false): string {
     return Array.from(node.childNodes, read).join('');
   }
   if (single) return read(root);
-  return Array.from(root.getElementsByTagNameNS(NS_TEXT, 'p'), read).join('\n');
+  // Notes and annotations can contain styled headings and paragraphs in
+  // lists or tables. Keep document order and do not duplicate nested text.
+  const paragraph=(n:Element)=>n.namespaceURI===NS_TEXT&&(n.localName==='p'||n.localName==='h');
+  return Array.from(root.getElementsByTagNameNS(NS_TEXT,'*'))
+    .filter(n=>{
+      if(!paragraph(n))return false;
+      for(let a=n.parentElement;a&&a!==root;a=a.parentElement)if(paragraph(a))return false;
+      return true;
+    }).map(read).join('\n');
 }
 
 const NS_STYLE = 'urn:oasis:names:tc:opendocument:xmlns:style:1.0';
@@ -764,6 +772,12 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         }
       } else if (is(el, NS_TABLE, 'table')) {
         out += await table(el);
+      } else if (is(el,NS_DRAW,'a')) {
+        // A linked page- or paragraph-anchored object can appear directly
+        // inside office:text as well as within a text:p.
+        const href=el.getAttributeNS(NS_XLINK,'href');
+        const inner=await inline(el,{});
+        if(inner)out+=`<p>${href?`<a href="${esc(href)}">${inner}</a>`:inner}</p>`;
       } else if (is(el, NS_DRAW, 'frame')) {
         const box = kids(el).find(c => is(c, NS_DRAW, 'text-box'));
         if (box) { out += await blocks(box, listKind, inItem, parentStyle, depth); continue; }

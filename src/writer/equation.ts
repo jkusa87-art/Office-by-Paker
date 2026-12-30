@@ -1,7 +1,8 @@
 /** Równania w zapisie liniowym: a/b (ułamek), x^2, x_i, sqrt(x), root(3;x), alpha, pi, <=, >=, !=, +-, inf, sum, int. */
 export type Eq =
   | { k: 'seq'; c: Eq[] } | { k: 't'; s: string } | { k: 'grp'; c: Eq[] }
-  | { k: 'f'; n: Eq; d: Eq } | { k: 'sup'; b: Eq; e: Eq } | { k: 'sub'; b: Eq; e: Eq } | { k: 'rad'; c: Eq[]; degree?: Eq[] };
+  | { k: 'f'; n: Eq; d: Eq } | { k: 'sup'; b: Eq; e: Eq } | { k: 'sub'; b: Eq; e: Eq } | { k: 'rad'; c: Eq[]; degree?: Eq[] }
+  | { k:'pre'; sub:Eq[]; sup:Eq[]; base:Eq[] };
 
 const SYM: Record<string, string> = {
   alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', theta: 'θ', lambda: 'λ', mu: 'μ', pi: 'π', rho: 'ρ', sigma: 'σ', tau: 'τ', phi: 'φ', omega: 'ω',
@@ -34,16 +35,34 @@ export function parseEq(src: string): Eq {
     return out;
   };
   const unwrap = (e: Eq): Eq => (e.k === 'grp' ? { k: 'seq', c: e.c } : e);
+  // A unary sign belongs to the operand after '/' or a script marker.
+  // Read signs iteratively so a long pasted sign sequence cannot recurse.
+  const signed=(read:()=>Eq):Eq=>{
+    const start=i, signs:Eq[]=[];
+    while(i<src.length){
+      const ch=peek();
+      if(src.startsWith('->',i))break;
+      if(src.startsWith('+-',i)){signs.push({k:'t',s:'±'});i+=2;}
+      else if(ch==='+'||ch==='-'||ch==='−'||ch==='±'||ch==='∓'){signs.push({k:'t',s:ch});i++;}
+      else break;
+      skipWs();
+    }
+    if(!signs.length || i>=src.length || /[)\/^_;]/.test(peek())){
+      i=start;return read();
+    }
+    const operand=read();
+    return {k:'seq',c:[...signs,operand]};
+  };
   const frac = (): Eq => {
     let l = script(); skipWs();
-    while (peek() === '/') { i++; skipWs(); const r = script(); l = { k: 'f', n: unwrap(l), d: unwrap(r) }; skipWs(); }
+    while (peek() === '/') { i++; skipWs(); const r = signed(script); l = { k: 'f', n: unwrap(l), d: unwrap(r) }; skipWs(); }
     return l;
   };
   const script = (): Eq => {
     let b = atom(); skipWs();
     while (peek() === '^' || peek() === '_') {
       const op = src[i++]; skipWs();
-      const a = unwrap(atom());
+      const a = unwrap(signed(atom));
       b = op === '^' ? { k: 'sup', b, e: a } : { k: 'sub', b, e: a };
       skipWs();
     }
@@ -74,6 +93,24 @@ export function parseEq(src: string): Eq {
     for (const [a, b] of OPS) if (src.startsWith(a, i)) { i += a.length; return { k: 't', s: b }; }
     if (/[A-Za-z]/.test(ch)) {
       let w = ''; while (i < src.length && /[A-Za-z]/.test(src[i])) w += src[i++];
+      if(w==='pre'){
+        const end=i;skipWs();
+        if(peek()==='('){
+          const begin=i;
+          i++;
+          const sub=seq(true,true), hasSub=peek()===';';
+          if(hasSub)i++;
+          const sup=hasSub?seq(true,true):[], hasSup=peek()===';';
+          if(hasSup)i++;
+          const base=hasSup?seq(true,true):[];
+          if(hasSub&&hasSup&&base.length&&peek()===')'){
+            i++;return {k:'pre',sub,sup,base};
+          }
+          // Preserve incomplete input without fabricating a prescript.
+          return {k:'t',s:'pre'+src.slice(begin,i)};
+        }
+        i=end;
+      }
       if (w === 'root') {
         const end = i;
         skipWs();
@@ -126,6 +163,7 @@ export function eqHtml(x: Eq): string {
     case 'f': return `<span class="eq-f"><span class="eq-n">${eqHtml(x.n)}</span><span class="eq-d">${eqHtml(x.d)}</span></span>`;
     case 'sup': return eqHtml(x.b) + `<sup>${eqHtml(x.e)}</sup>`;
     case 'sub': return eqHtml(x.b) + `<sub>${eqHtml(x.e)}</sub>`;
+    case 'pre': return `<span class="eq-prescripts" style="display:inline-grid;vertical-align:middle;line-height:1;font-size:.7em;text-align:right"><span>${x.sup.map(eqHtml).join('') || '&#160;'}</span><span>${x.sub.map(eqHtml).join('') || '&#160;'}</span></span>` + x.base.map(eqHtml).join('');
     case 'rad': return `<span class="eq-r">${x.degree ? `<sup class="eq-degree">${x.degree.map(eqHtml).join('')}</sup>` : ''}√<span class="eq-rc">${x.c.map(eqHtml).join('')}</span></span>`;
   }
 }
@@ -160,6 +198,7 @@ export function eqPlain(src: string): string {
       case 'f': return `${operand(x.n)}/${operand(x.d)}`;
       case 'sup': return `${p(x.b)}^${operand(x.e, true)}`;
       case 'sub': return `${p(x.b)}_${operand(x.e, true)}`;
+      case 'pre': return 'pre('+[x.sub,x.sup,x.base].map(c=>c.map(p).join('')).join(';')+')';
       case 'rad': return x.degree ? 'root(' + x.degree.map(p).join('') + ';' + x.c.map(p).join('') + ')' : '√(' + x.c.map(p).join('') + ')';
     }
   };
@@ -179,6 +218,10 @@ export function ommlToLinear(el: Element): string {
       case 'sSup': return `${g(lin(kid(n, 'e')))}^${g(lin(kid(n, 'sup')))}`;
       case 'sSub': return `${g(lin(kid(n, 'e')))}_${g(lin(kid(n, 'sub')))}`;
       case 'sSubSup': return `${g(lin(kid(n, 'e')))}_${g(lin(kid(n, 'sub')))}^${g(lin(kid(n, 'sup')))}`;
+      case 'sPre': {
+        const part=(name:string)=>{const s=lin(kid(n,name));return s.includes(';')?'('+s+')':s;};
+        return 'pre('+[part('sub'),part('sup'),part('e')].join(';')+')';
+      }
       case 'rad': {
         const body = lin(kid(n, 'e'));
         const hide = kid(kid(n, 'radPr') ?? n, 'degHide');

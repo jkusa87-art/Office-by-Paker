@@ -93,6 +93,37 @@ export const copyShiftedCell=(source:Cell|undefined,dr:number,dc:number):Cell|un
   return copy;
 };
 
+/** Remove repeated data rows using computed values, not formula strings.
+ * Keep blank/error rows instead of deleting data on an uncertain comparison.
+ * Relocate relative references with retained rows and validate all writes. */
+export function planRemoveDuplicateRows(wb:Workbook,si:number,rect:Merge):FillPlan&{removed:number} {
+  const err=rangeError(wb,si,rect);if(err)return {...fail(err),removed:0};
+  const sh=wb.sheets[si],ev=new Evaluator(wb),seen=new Set<string>(),keep:number[]=[];
+  let removed=0;
+  for(let r=rect.r1;r<=rect.r2;r++){
+    const parts:string[]=[];let uncertain=false;
+    for(let c=rect.c1;c<=rect.c2;c++){
+      const v=ev.value(si,r,c);
+      if(isErr(v)){uncertain=true;break;}
+      parts.push(v===null?'':String(v).trim().toLowerCase());
+    }
+    if(uncertain||parts.every(v=>v==='')){keep.push(r);continue;}
+    const k=JSON.stringify(parts);
+    if(seen.has(k)){removed++;continue;}
+    seen.add(k);keep.push(r);
+  }
+  if(!removed)return {ok:true,writes:[],removed:0};
+  const writes:Write[]=[];
+  for(let r=rect.r1;r<=rect.r2;r++)for(let c=rect.c1;c<=rect.c2;c++){
+    const source=keep[r-rect.r1];
+    if(source===r)continue;
+    const cell=source===undefined?undefined:copyShiftedCell(getCell(sh,source,c),r-source,0);
+    if(cell!==undefined||getCell(sh,r,c)!==undefined)writes.push({r,c,cell});
+  }
+  const plan=validatedPlan(wb,si,writes);
+  return {...plan,removed:plan.ok?removed:0};
+}
+
 /** Validate the complete edit before writing anything or adding an undo entry. */
 export function planFill(wb:Workbook, si:number, rect:Merge, dir:'down'|'right'):FillPlan {
   const sh=wb.sheets[si];

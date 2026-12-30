@@ -172,7 +172,7 @@ function paraFmtOf(r: RawPara, full: boolean): ParaFmt {
   const pt = (v: number | undefined) => (v === undefined ? (full ? 0 : null) : v / 20);
   const cm = (v: number | undefined) => (v === undefined ? (full ? 0 : null) : twipToCm(v));
   const line = r.line === undefined ? (full ? '1' : null)
-    : r.lineRule === 'exact' ? `${r.line / 20}pt` : r.lineRule === 'atLeast' ? `min${r.line / 20}pt` : String(Math.round((r.line / 240) * 100) / 100);
+    : r.lineRule === 'exact' ? `${r.line / 20}pt` : r.lineRule === 'atLeast' ? `min${r.line / 20}pt` : String(Number((r.line / 240).toPrecision(12)));
   return { spaceBefore: pt(r.before), spaceAfter: pt(r.after), lineHeight: line, indentLeft: cm(r.left), indentRight: cm(r.right), indentFirst: cm(r.first) };
 }
 
@@ -659,7 +659,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         case 'cr': case 'br': {
           const t = wattr(c, 'type');
           if (t === 'page') { flush(); out += PB; break; }
-          if (t === 'column') break;
+          // A native column break is not yet a separate editor node.
+          // Keep the visible separation instead of joining adjacent text.
           flush(); out += '<br>'; break;
         }
         case 'pict': {

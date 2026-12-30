@@ -183,9 +183,9 @@ function dataStyleToFmt(el: Element): string {
         const exp=intAttr(c,'min-exponent-digits',1,1,8);
         const minInt=intAttr(c,'min-integer-digits',1,0,100);
         const interval=intAttr(c,'exponent-interval',1,1,100);
-        if(minInt!==1 || interval!==1 || minDec!==dec) return 'General';
+        if(minInt!==1 || interval>3 || minDec!==dec) return 'General';
         const sign=['false','0'].includes(A(c,NS.number,'forced-exponent-sign') ?? '')?'-':'+';
-        parts.push('0'+(dec?'.'+'0'.repeat(dec):'')+'E'+sign+'0'.repeat(exp));
+        parts.push('#'.repeat(interval-1)+'0'+(dec?'.'+'0'.repeat(dec):'')+'E'+sign+'0'.repeat(exp));
         break;
       }
       case 'text': parts.push(textFmt(c.textContent ?? '')); break;
@@ -264,22 +264,30 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
   const numberTags=['number-style','percentage-style','currency-style'];
   for(const [name,node] of dataNodes){
     const base=rawDataFmts.get(name);
-    if(!base||!numberTags.includes(node.localName)||parseFmt(base).kind!=='num')continue;
+    if(base===undefined||!numberTags.includes(node.localName)||!(parseFmt(base).kind==='num'||textFormatParts(base,false)))continue;
     const maps=kids(node).filter(c=>c.namespaceURI===NS.style&&c.localName==='map');
     if(!maps.length||maps.length>2)continue;
-    let negative:string|undefined,zero:string|undefined,valid=true;
+    let negative:string|undefined,zero:string|undefined,valid=true,traditional=parseFmt(base).kind==='num';
+    const conditioned:string[]=[];
     for(const map of maps){
       const condition=A(map,NS.style,'condition')?.replace(/\s/g,'')??'';
       const target=A(map,NS.style,'apply-style-name')??'',targetNode=dataNodes.get(target),fmt=rawDataFmts.get(target);
       if(!targetNode||fmt===undefined||!numberTags.includes(targetNode.localName)||
          kids(targetNode).some(c=>c.namespaceURI===NS.style&&c.localName==='map')||
          !(parseFmt(fmt).kind==='num'||textFormatParts(fmt,false))){valid=false;break;}
+      const m=/^value\(\)(<=|>=|!=|<>|<|>|=)([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)$/i.exec(condition);
+      if(!m||!Number.isFinite(Number(m[2]))){valid=false;break;}
+      conditioned.push('['+(m[1]==='!='?'<>':m[1])+m[2]+']'+fmt);
       if(condition==='value()<0'&&negative===undefined)negative=fmt;
       else if(condition==='value()=0'&&zero===undefined)zero=fmt;
-      else{valid=false;break;}
+      else traditional=false;
     }
     if(!valid)continue;
-    dataFmts.set(name,[base,negative??'-'+base,...(zero===undefined?[]:[zero])].join(';'));
+    // Preserve the established sign/zero convention for ordinary formats;
+    // all other simple comparisons retain their ODF map order and fallback.
+    dataFmts.set(name,traditional?[base,negative??'-'+base,...(zero===undefined?[]:[zero])].join(';')
+      :[...conditioned,base].join(';'));
+
   }
   const cellStyles = new Map<string, Style>();
   const colWidth = new Map<string, number>();
@@ -541,6 +549,10 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
             if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw) && Number.isFinite(Number(raw))) {
               cell.v = Number(raw);
               if (vt === 'percentage') cell.s = { ...cell.s, fmt: cell.s?.fmt ?? '0%' };
+              if(vt==='currency'){
+                const unit=A(ce,NS.office,'currency')??'';
+                if(/^[A-Z]{3}$/.test(unit))cell.currency=unit;
+              }
               if (vt === 'currency' && !cell.s?.fmt) {
                 const unit=A(ce,NS.office,'currency')??'';
                 if(/^[A-Z]{3}$/.test(unit))cell.s={...cell.s,fmt:'#,##0.00 "'+unit+'"'};
@@ -795,7 +807,20 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     dataIds.set(fmt, id);
     let maps='';
     const sections=fmtSections(fmt);
-    if(sections.length>=2&&sections.length<=3&&parseFmt(sections[0]).kind==='num'&&
+    const comparisons=sections.map(part=>/^\[(<=|>=|<>|<|>|=)([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\]/i.exec(part));
+    const supported=(part:string)=>parseFmt(part).kind==='num'||!!textFormatParts(part,false);
+    if(sections.length<=3&&comparisons[0]&&comparisons.slice(2).every(m=>!m)&&
+       !(sections.length>2&&!comparisons[1])&&sections.every((part,i)=>{
+         const m=comparisons[i],body=m?part.slice(m[0].length):part;
+         return (!m||Number.isFinite(Number(m[2])))&&supported(body);
+       })){
+      const conditionalCount=comparisons[1]?2:1;
+      for(let i=0;i<conditionalCount;i++){
+        const m=comparisons[i]!,op=m[1]==='<>'?'!=':m[1];
+        maps+=`<style:map style:condition="${esc('value()'+op+m[2])}" style:apply-style-name="${dataStyle(sections[i].slice(m[0].length))}"/>`;
+      }
+      fmt=sections[conditionalCount]??'"########"';
+    }else if(sections.length>=2&&sections.length<=3&&parseFmt(sections[0]).kind==='num'&&
        sections.every(part=>!/[\[\]]/.test(part.replace(/"[^"]*"|\\./g,''))&&
          (parseFmt(part).kind==='num'||!!textFormatParts(part,false)))){
       const [positive,negative,zero]=sections;
@@ -804,15 +829,15 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       fmt=positive;
     }
     const f = parseFmt(fmt);
-    const sci=/^0(?:\.(0{1,15}))?E([+-])(0{1,8})$/i.exec(fmt);
+    const sci=/^(#{0,2})0(?:\.(0{1,15}))?E([+-])(0{1,8})$/i.exec(fmt);
     const textParts=textFormatParts(fmt);
     const fixedText=!textParts&&f.kind==='general'?textFormatParts(fmt,false):undefined;
     if(textParts) {
       dataStyleXml.push(`<number:text-style style:name="${id}">${textParts.map(p=>'placeholder' in p?'<number:text-content/>':`<number:text>${esc(p.text)}</number:text>`).join('')}</number:text-style>`);
     }else if(fixedText){
-      dataStyleXml.push(`<number:number-style style:name="${id}"><number:text>${esc(fixedText.map(p=>'text' in p?p.text:'').join(''))}</number:text></number:number-style>`);
+      dataStyleXml.push(`<number:number-style style:name="${id}"><number:text>${esc(fixedText.map(p=>'text' in p?p.text:'').join(''))}</number:text>${maps}</number:number-style>`);
     } else if (sci) {
-      dataStyleXml.push(`<number:number-style style:name="${id}"><number:scientific-number number:decimal-places="${sci[1]?.length ?? 0}" number:min-integer-digits="1" number:min-exponent-digits="${sci[3].length}" number:forced-exponent-sign="${sci[2]==='+'}" number:exponent-interval="1"/>${maps}</number:number-style>`);
+      dataStyleXml.push(`<number:number-style style:name="${id}"><number:scientific-number number:decimal-places="${sci[2]?.length ?? 0}" number:min-integer-digits="1" number:min-exponent-digits="${sci[4].length}" number:forced-exponent-sign="${sci[3]==='+'}" number:exponent-interval="${sci[1].length+1}"/>${maps}</number:number-style>`);
     } else if (f.kind === 'date') {
       if (timeOnly(f.date)) dataStyleXml.push(`<number:time-style style:name="${id}" number:truncate-on-overflow="${!/\[(?:hh?|mm?|ss?)\]/i.test(f.date.replace(/"[^"]*"/g, ''))}">${dateFmtToOdf(f.date)}</number:time-style>`);
       else dataStyleXml.push(`<number:date-style style:name="${id}" number:language="pl" number:country="PL">${dateFmtToOdf(f.date)}</number:date-style>`);
@@ -1003,13 +1028,17 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         const fmt = parseFmt(cell.s?.fmt);
         if (v === null) x += fr ? `<table:table-cell${attrs}${f}>${fr}</table:table-cell>` : `<table:table-cell${attrs}${f}/>`;
         else if (isErr(v)) x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value="" calcext:value-type="error"><text:p>${esc(externalErrorCode(v.code))}</text:p>${fr}</table:table-cell>`;
-        else if (typeof v === 'number' && fmt.kind === 'date' && Number.isFinite(serialToDate(v).getTime())) {
+        else if (typeof v === 'number' && !cell.currency && fmt.kind === 'date' && Number.isFinite(serialToDate(v).getTime())) {
           const time = timeOnly(fmt.date);
           const iso = time ? durationXml(v) : serialToDate(v).toISOString().replace(/T00:00:00\.000Z$|(?:\.000)?Z$/, '');
           const type = time ? 'time' : 'date';
           x += `<table:table-cell${attrs}${f} office:value-type="${type}" office:${type}-value="${iso}"><text:p>${esc(formatValue(v, fmt.date))}</text:p>${fr}</table:table-cell>`;
         }
-        else if (typeof v === 'number') x += `<table:table-cell${attrs}${f} office:value-type="${fmt.pct ? 'percentage' : 'float'}" office:value="${v}"><text:p>${v}</text:p>${fr}</table:table-cell>`;
+        else if (typeof v === 'number') {
+          const currency=cell.currency&&/^[A-Z]{3}$/.test(cell.currency)?cell.currency:undefined;
+          const type=currency?'currency':fmt.pct?'percentage':'float';
+          x+=`<table:table-cell${attrs}${f} office:value-type="${type}"${currency?` office:currency="${currency}"`:''} office:value="${v}"><text:p>${v}</text:p>${fr}</table:table-cell>`;
+        }
         else if (typeof v === 'boolean') x += `<table:table-cell${attrs}${f} office:value-type="boolean" office:boolean-value="${v}"><text:p>${v ? 'TRUE' : 'FALSE'}</text:p>${fr}</table:table-cell>`;
         else x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value="${stringAttr(v)}">${paragraphs(v)}${fr}</table:table-cell>`;
         if (cell.note) {

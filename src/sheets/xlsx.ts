@@ -56,9 +56,9 @@ const S_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 
 const BUILTIN_FMT: Record<number, string> = {
-  1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00', 9: '0%', 10: '0.00%', 11: '0.00E+00',
-  14: 'dd.mm.yyyy', 15: 'dd.mm.yyyy', 16: 'dd.mm.yyyy', 17: 'dd.mm.yyyy', 18: 'h:mm AM/PM', 19: 'h:mm:ss AM/PM', 20: 'hh:mm', 21: 'hh:mm:ss', 22: 'dd.mm.yyyy hh:mm',
-  45: 'mm:ss', 46: '[h]:mm:ss', 49: '@',
+  1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00', 9: '0%', 10: '0.00%', 11: '0.00E+00', 12: '# ?/?', 13: '# ??/??',
+  14: 'dd.mm.yyyy', 15: 'd-mmm-yy', 16: 'd-mmm', 17: 'mmm-yy', 18: 'h:mm AM/PM', 19: 'h:mm:ss AM/PM', 20: 'hh:mm', 21: 'hh:mm:ss', 22: 'dd.mm.yyyy hh:mm',
+  45: 'mm:ss', 46: '[h]:mm:ss', 48: '##0.0E+0', 49: '@',
 };
 
 function kids(el: Element, name?: string): Element[] {
@@ -496,7 +496,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
   const xfKey = new Map<string, number>([['', 0]]);
   const fontIdx = new Map<string, number>(), fillIdx = new Map<string, number>(), borderIdx = new Map<string, number>();
   const borders: string[] = ['<border><left/><right/><top/><bottom/><diagonal/></border>'];
-  const BUILTIN_REV: Record<string, number> = { '0': 1, '0.00': 2, '#,##0': 3, '#,##0.00': 4, '0%': 9, '0.00%': 10, '@': 49 };
+  const BUILTIN_REV: Record<string, number> = { '0': 1, '0.00': 2, '#,##0': 3, '#,##0.00': 4, '0%': 9, '0.00%': 10, '# ?/?':12, '# ??/??':13, 'd-mmm-yy':15, 'd-mmm':16, 'mmm-yy':17, '##0.0E+0':48, '@': 49 };
 
   const styleId = (s?: Style): number => {
     if (!s) return 0;

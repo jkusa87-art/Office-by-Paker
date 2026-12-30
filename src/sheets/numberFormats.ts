@@ -1,9 +1,10 @@
-import { fmtSections, parseFmt, textFormatParts } from './format';
+import { fmtSections, parseFmt, textFormatParts, fractionFormat } from './format';
 
 export const NUMBER_FORMATS:[string,string][]=[
   ['', 'Ogólny'], ['0', 'Liczba 0'], ['0.00', 'Liczba 0,00'], ['0.000', 'Liczba 0,000'],
   ['#,##0', 'Tysiące 1 234'], ['#,##0.00', 'Tysiące 1 234,50'], ['0%', 'Procent 0%'],
-  ['0.00%', 'Procent 0,00%'], ['0.00E+00', 'Notacja naukowa 1,23E+04'],
+  ['0.00%', 'Procent 0,00%'], ['0.00E+00', 'Notacja naukowa 1,23E+04'], ['##0.0E+0', 'Notacja inżynierska'],
+  ['# ?/?', 'Ułamek 1/2'], ['# ??/??', 'Ułamek dwucyfrowy'],
   ['#,##0.00 "zł"', 'Waluta zł'], ['#,##0.00 "€"', 'Waluta €'], ['#,##0.00 "$"', 'Waluta $'],
   ['dd.mm.yyyy', 'Data'], ['yyyy-mm-dd', 'Data ISO'],
   ['dd.mm.yyyy hh:mm:ss', 'Data i czas'], ['hh:mm', 'Czas (godz:min)'], ['hh:mm:ss', 'Czas (godz:min:sek)'],
@@ -42,7 +43,7 @@ export function isEditableNumberFormat(code:string):boolean{
   return !!textFormatParts(code)||(/["\\]/.test(code)&&!!textFormatParts(code,false))||editableSection(code);
 }
 function editableSection(code:string):boolean{
-  if(/^general$/i.test(code)||code==='@'||/^0(?:\.(0{1,15}))?E[+-]0{1,8}$/i.test(code))return true;
+  if(/^general$/i.test(code)||code==='@'||!!fractionFormat(code)||/^#{0,2}0(?:\.(0{1,15}))?E[+-]0{1,8}$/i.test(code))return true;
   const plain=code.replace(/"[^"]*"|\\./g,'');
   // Conditional sections and unsupported bracket tokens remain unsupported.
   if(/[";\\@]/.test(plain)||/\[(?!hh?\]|mm?\]|ss?\])/i.test(plain))return false;

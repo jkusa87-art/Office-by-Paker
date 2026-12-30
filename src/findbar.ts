@@ -98,11 +98,12 @@ export function mountFindBar(root: HTMLElement, ad: FindAdapter) {
   const q = el.querySelector<HTMLInputElement>('.fb-q')!, r = el.querySelector<HTMLInputElement>('.fb-r')!;
   const cnt = el.querySelector<HTMLElement>('.fb-count')!;
   const o: FindOpts = { matchCase: false, whole: false };
+  const canAct = () => !!q.value && q.getAttribute('aria-invalid') !== 'true';
   const show = (x: { index: number; total: number }) => { cnt.textContent = !q.value ? '' : x.total ? `${x.index}/${x.total}` : 'brak'; };
   const run = () => {
     const invalid = !!(q.value && o.regex && !makeRegex(q.value, o));
     q.setAttribute('aria-invalid', String(invalid));
-    el.querySelectorAll<HTMLButtonElement>('[data-a=rep],[data-a=repall]').forEach(b => b.disabled = invalid || !q.value);
+    el.querySelectorAll<HTMLButtonElement>('[data-a=prev],[data-a=next],[data-a=rep],[data-a=repall]').forEach(b => b.disabled = invalid || !q.value);
     const n = ad.search(invalid ? '' : q.value, {...o});
     if (invalid) { cnt.textContent = 'Błędny wzorzec'; return; }
     show(n ? ad.step(0) : {index:0,total:0});
@@ -121,11 +122,12 @@ export function mountFindBar(root: HTMLElement, ad: FindAdapter) {
     }
     if (key === 'f3' || (mod && key === 'g')) {
       e.preventDefault(); e.stopPropagation();
-      if (q.getAttribute('aria-invalid') !== 'true') show(ad.step(e.shiftKey ? -1 : 1));
+      if (canAct()) show(ad.step(e.shiftKey ? -1 : 1));
     }
   },true);
-  q.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); if (q.getAttribute('aria-invalid') !== 'true') show(ad.step(e.shiftKey ? -1 : 1)); } if (e.key === 'Escape') close(); });
+  q.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); if (canAct()) show(ad.step(e.shiftKey ? -1 : 1)); } if (e.key === 'Escape') close(); });
   const replaceSafe=(all:boolean)=>{
+    if (!canAct()) return;
     try{
       if(all){const n=ad.replaceAll(r.value);cnt.textContent=n?`zamieniono: ${n}`:'brak';}
       else show(ad.replaceCurrent(r.value));
@@ -134,11 +136,11 @@ export function mountFindBar(root: HTMLElement, ad: FindAdapter) {
       cnt.textContent=error.message;
     }
   };
-  r.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); if (q.value && q.getAttribute('aria-invalid') !== 'true') replaceSafe(false); } if (e.key === 'Escape') close(); });
+  r.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); if (canAct()) replaceSafe(false); } if (e.key === 'Escape') close(); });
   el.addEventListener('click', (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('[data-a]'); if (!b) return;
     const a = b.dataset.a;
-    if ((a === 'next' || a === 'prev') && q.getAttribute('aria-invalid') === 'true') return;
+    if ((a === 'next' || a === 'prev' || a === 'rep' || a === 'repall') && !canAct()) return;
     if (a === 'next') show(ad.step(1)); else if (a === 'prev') show(ad.step(-1));
     else if (a === 'close') close();
     else if (a === 'case') { o.matchCase = !o.matchCase; b.classList.toggle('on', o.matchCase); b.setAttribute('aria-pressed',String(!!o.matchCase)); run(); }

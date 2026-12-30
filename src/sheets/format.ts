@@ -113,6 +113,35 @@ function fmtDate(v: number, code: string): string {
   });
 }
 
+/** Common Excel fraction patterns (bounded to three denominator digits). */
+export function fractionFormat(code:string|undefined){
+  const m=/^(?:(#|0) )?([?]{1,3})\/([?]{1,3}|[1-9]\d{0,2})$/.exec(code??'');
+  if(!m)return undefined;
+  const fixed=/^\d/.test(m[3])?Number(m[3]):undefined;
+  return {mixed:!!m[1],requiredInteger:m[1]==='0',numeratorDigits:m[2].length,denominatorDigits:m[3].length,
+    ...(fixed!==undefined?{fixed}:{})};
+}
+function fractionValue(v:number,f:NonNullable<ReturnType<typeof fractionFormat>>):string{
+  const x=Math.abs(v),whole=f.mixed?Math.floor(x):0;
+  if(x>=Number.MAX_SAFE_INTEGER)return general(v);
+  const target=x-whole;
+  let p=0,q=1,best=Infinity;
+  const max=f.fixed??10**f.denominatorDigits-1;
+  for(let d=f.fixed??1;d<=max;d++){
+    const n=Math.round(target*d);
+    if(!Number.isSafeInteger(n))continue;
+    const err=Math.abs(target-n/d);
+    if(err<best){best=err;p=n;q=d;if(!err)break;}
+  }
+  if(best===Infinity)return general(v);
+  let integer=whole;
+  if(f.mixed&&p>=q){integer+=Math.floor(p/q);p%=q;}
+  const sign=v<0&&(integer!==0||p!==0)?'-':'';
+  if(!f.mixed)return sign+p+'/'+q;
+  if(!p)return sign+String(integer);
+  return sign+(integer||f.requiredInteger?integer+' ':'')+p+'/'+q;
+}
+
 function general(n: number): string {
   if (!Number.isFinite(n)) return '#LICZBA!';
   if (n === 0) return '0';
@@ -176,6 +205,24 @@ export function formatValue(v: Val, code?: string): string {
   }
   if (typeof v === 'string') return v;
   if (!Number.isFinite(v)) return '#LICZBA!';
+  const fraction=fractionFormat(code);
+  if(fraction)return fractionValue(v,fraction);
+  // Engineering scientific patterns use a power-of-three exponent for a
+  // three-digit integer mantissa. Scale the string exponent, not the value
+  // itself, to handle very small and very large finite numbers.
+  const engineering=code&&/^(#{1,2})0(?:\.(0{1,15}))?E([+-])(0{1,8})$/i.exec(code);
+  if(engineering){
+    const digits=engineering[2]?.length??0,step=engineering[1].length+1;
+    const [mantissa,exponentText]=Math.abs(v).toExponential().split('e');
+    const original=Number(exponentText);
+    let exponent=Math.floor(original/step)*step;
+    const rounded=roundDecimal(Number(mantissa)*10**(original-exponent),digits,'ROUND');
+    if(isErr(rounded))return rounded.code;
+    let scaled=rounded;
+    if(scaled>=10**step){scaled/=10**step;exponent+=step;}
+    return (v<0?'-':'')+scaled.toFixed(digits).replace('.',',')+'E'+
+      (exponent<0?'-':engineering[3]==='+'?'+':'')+String(Math.abs(exponent)).padStart(engineering[4].length,'0');
+  }
   // Common Excel scientific pattern: one leading digit, required decimal
   // places and a padded exponent. More complex engineering formats remain general.
   const sci = code && /^0(?:\.(0{1,15}))?E([+-])(0{1,8})$/i.exec(code);
