@@ -1,0 +1,98 @@
+import type {PMNode} from '../io/util';
+export type TableOperation='sort-asc'|'sort-desc'|'equal-width'|'equal-height'|'duplicate-row'|'duplicate-column'|'row-up'|'row-down'|'column-left'|'column-right';
+export interface TableLocation {row:number;column:number}
+export interface TableResult extends TableLocation {table:PMNode}
+
+// Structural operations use a checked simple grid; reject spans rather than
+// silently move cells across merged geometry.
+export function simpleGrid(table:PMNode):PMNode[][]|null{
+ if(table.type!=='table'||!table.content?.length)return null;
+ const rows=table.content.map(r=>r.content??[]),cols=rows[0].length;
+ if(!cols||rows.length*cols>10000||table.content.some(r=>r.type!=='tableRow')||!rows.every(r=>r.length===cols&&r.every(c=>
+  (c.type==='tableCell'||c.type==='tableHeader')&&Number(c.attrs?.colspan??1)===1&&Number(c.attrs?.rowspan??1)===1)))return null;
+ return rows;
+}
+const isHeader=(r:PMNode[])=>r.every(c=>c.type==='tableHeader');
+const contentText=(n:PMNode):string=>n.text??(n.type==='hardBreak'?'\n':n.type==='seqField'?String(n.attrs?.n??''):n.type==='xref'?String(n.attrs?.text??''):(n.content??[]).map(contentText).join(n.type==='tableCell'||n.type==='tableHeader'?'\n':''));
+const identity=(n:PMNode):boolean=>['footnote','seqField','xref','formField','mergeField','checkboxField','textField','dropDownField'].includes(n.type)||
+  !!n.marks?.some(m=>['bookmark','comment','insertion','deletion'].includes(m.type))||!!n.content?.some(identity);
+const swap=<T>(a:T[],i:number,j:number)=>{[a[i],a[j]]=[a[j],a[i]];};
+const validNumber=(v:unknown,min:number,max:number)=>typeof v==='number'&&Number.isFinite(v)&&v>=min&&v<=max;
+export function transformTable(table:PMNode,where:TableLocation,operation:TableOperation,measure?:number):TableResult|null{
+ const grid=simpleGrid(table);
+ if(!grid)return null;
+ let {row,column}=where;
+ if(!Number.isInteger(row)||!Number.isInteger(column)||row<0||column<0||row>=grid.length||column>=grid[0].length)return null;
+ const rows=table.content!.map((n,i)=>({...n,content:[...grid[i]]}));
+ const h=()=>rows[row];
+ switch(operation){
+  case 'sort-asc':case 'sort-desc':{
+   let first=0;while(first<grid.length&&isHeader(grid[first]))first++;
+   if(grid.length-first<2)return null;
+   // A later heading row is a section divider, not a sortable data record.
+   if(grid.slice(first).some(isHeader))return null;
+   const picked=h();const collator=new Intl.Collator('pl',{numeric:true,sensitivity:'base'});
+   const direction=operation==='sort-asc'?1:-1;
+   const ordered=rows.slice(first).map((r,index)=>({r,index,value:contentText(r.content[column]).trim()})).sort((a,b)=>
+    // Empty values always last and ties remain in their original order.
+    (!a.value&&!!b.value?1:a.value&&!b.value?-1:direction*collator.compare(a.value,b.value))||a.index-b.index).map(x=>x.r);
+   rows.splice(first,ordered.length,...ordered);row=rows.indexOf(picked);break;
+  }
+  case 'equal-width':{
+   if(!validNumber(measure,grid[0].length*25,100000))return null;
+   const total=Math.round(measure!),count=grid[0].length,base=Math.floor(total/count),remainder=total%count;
+   for(const r of rows)r.content=r.content.map((c,i)=>({...c,attrs:{...c.attrs,colwidth:[base+(i<remainder?1:0)]}}));break;
+  }
+  case 'equal-height':{
+   if(!validNumber(measure,20,31680))return null;
+   const twips=Math.round(measure!);
+   // Minimum rather than exact height prevents tall content being clipped.
+   for(const r of rows)r.attrs={...r.attrs,rowHeight:twips,rowHeightMode:'minimum'};break;
+  }
+  case 'duplicate-row':{
+   if(grid.length>=500||grid.length*grid[0].length+grid[0].length>10000||identity(h()))return null;
+   rows.splice(row+1,0,structuredClone(h()));row++;break;
+  }
+  case 'duplicate-column':{
+   if(grid[0].length>=100||(grid[0].length+1)*grid.length>10000||rows.some(r=>identity(r.content[column])))return null;
+   for(const r of rows)r.content.splice(column+1,0,structuredClone(r.content[column]));column++;break;
+  }
+  case 'row-up':case 'row-down':{
+   const target=row+(operation==='row-up'?-1:1);
+   if(target<0||target>=rows.length||isHeader(grid[row])!==isHeader(grid[target]))return null;
+   swap(rows,row,target);row=target;break;
+  }
+  case 'column-left':case 'column-right':{
+   const target=column+(operation==='column-left'?-1:1);if(target<0||target>=grid[0].length)return null;
+   for(const r of rows)swap(r.content,column,target);column=target;break;
+  }
+ }
+ return {table:{...table,content:rows},row,column};
+}
+
+// Conversion is intentionally limited to one paragraph per cell, without
+// embedded tabs. Cell formatting is removed, but all inline marks and atoms
+// are retained; complex tables are rejected instead of flattening silently.
+export function tableToParagraphs(table:PMNode):PMNode[]|null{
+ const grid=simpleGrid(table);if(!grid)return null;
+ if(grid.some(r=>r.some(c=>c.content?.length!==1||c.content![0].type!=='paragraph'||c.content![0].content?.some(n=>n.text?.includes('\t')))))return null;
+ return grid.map(row=>{
+  const parts:PMNode[]=[];
+  row.forEach((c,i)=>{if(i)parts.push({type:'text',text:'\t'});parts.push(...(c.content![0].content??[]));});
+  return {type:'paragraph',attrs:{...row[0].content![0].attrs},content:parts};
+ });
+}
+export function paragraphsToTable(paragraphs:PMNode[]):PMNode|null{
+ if(!paragraphs.length||paragraphs.length>500||paragraphs.some(p=>p.type!=='paragraph'))return null;
+ const rows=paragraphs.map(p=>{
+  const cells:PMNode[][]=[[]];
+  for(const node of p.content??[]){
+   if(node.type!=='text'||!node.text?.includes('\t')){cells.at(-1)!.push(node);continue;}
+   const parts=node.text.split('\t');parts.forEach((part,i)=>{if(i)cells.push([]);if(part)cells.at(-1)!.push({...node,text:part});});
+  }
+  return cells.map(content=>({type:'tableCell',content:[{type:'paragraph',attrs:{...p.attrs},content}]}));
+ });
+ const width=rows[0].length;
+ if(width<2||width>100||rows.length*width>10000||rows.some(r=>r.length!==width))return null;
+ return {type:'table',content:rows.map(content=>({type:'tableRow',content}))};
+}

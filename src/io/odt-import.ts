@@ -353,6 +353,11 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         // The native Writer normal typography is represented without explicit marks.
         if (run.font === 'Calibri') run.font = undefined;
         if (run.size === '11pt') run.size = undefined;
+        // The exporter writes pl-PL as the ordinary document default; do
+        // not turn that implicit default into a mark on every text run. Explicit
+        // text/paragraph styles (including an explicitly chosen pl-PL) still
+        // retain their language; other document default languages remain visible.
+        if (run.language === 'pl-PL') run.language = undefined;
         defaultRun = { ...defaultRun, ...run }; if (align) defaultAlign = align; if(rtl!==undefined) defaultRtl=rtl; continue;
       }
       const family = st.getAttributeNS(NS_STYLE, 'family') ?? '';
