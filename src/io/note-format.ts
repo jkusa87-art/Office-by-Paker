@@ -10,7 +10,7 @@ export function safeNoteStart(v:unknown):number|undefined{
 }
 /** Plain text only; trim controls and bound XML/UI output. */
 export function noteAffix(v:unknown):string|undefined{
- return typeof v==='string'?Array.from(v.replace(/[\u0000-\u001F\u007F]/g,'')).slice(0,40).join(''):undefined;
+ return typeof v==='string'?Array.from(v.replace(/[\uD800-\uDFFF]/gu,'\uFFFD').replace(/[\u0000-\u001F\u007F\uFFFE\uFFFF]/g,'')).slice(0,40).join(''):undefined;
 }
 export function normalizeNoteSettings(raw:unknown,kind:NoteKind):NoteSettings|undefined{
  if(!raw||typeof raw!=='object')return undefined;

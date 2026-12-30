@@ -76,6 +76,7 @@ it('P17-057 preserves ODT footnote affixes safely, with matching cached citation
  expect(r.ox).toContain('style:num-prefix="&lt;" style:num-suffix="&amp;"');
  expect(r.oc).toContain('<text:note-citation>&lt;1&amp;</text:note-citation>');
  expect(wordNoteXml({prefix:'x',suffix:'y'},'foot')).toBe('');
+ expect(normalizeNoteSettings({prefix:'\uD800\u0000\uFFFF😀'},'foot')?.prefix).toBe('�😀');
 });
 it('P17-058 preserves ODT endnote affixes independently and does not inject defaults into old documents',async()=>{
  const r=await rt({prefix:'(',suffix:')'},{prefix:'[',suffix:']'});

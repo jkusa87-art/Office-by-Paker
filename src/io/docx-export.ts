@@ -662,7 +662,7 @@ export async function exportDocx(json: PMNode, title?: string, page?: PageSetup)
         return '<w:'+tag+'>'+child+remaining+'</w:'+tag+'>';
       });
       else{
-        const at=xml.indexOf('<w:compat');
+        const at=kind==='foot'&&xml.includes('<w:endnotePr')?xml.indexOf('<w:endnotePr'):xml.indexOf('<w:compat');
         const end=at>=0?at:xml.lastIndexOf('</w:settings>');
         if(end<0)throw new Error('Niepoprawna część ustawień DOCX.');
         xml=xml.slice(0,end)+wordNoteXml(value,kind)+xml.slice(end);
