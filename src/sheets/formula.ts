@@ -2,6 +2,9 @@
 // (jak w XLSX/ODS); polskie nazwy funkcji są tłumaczone przy wpisywaniu.
 import { Workbook, colIndex, colName, getCell, calendarInput } from './model';
 import { formatValue } from './format';
+import { fitRegression } from './regression';
+import { bessel } from './bessel';
+import { convertUnit, euroRate } from './unitConvert';
 
 export class Err { constructor(public code: string) {} toString() { return this.code; } }
 export type Val = number | string | boolean | null | Err;
@@ -430,6 +433,8 @@ function complexText(re:number,im:number,suffix:'i'|'j'):string|Err {
 }
 
 const PL: Record<string, string> = {
+  'REGLINP':'LINEST', 'REGEXPP':'LOGEST', 'REGLINW':'TREND', 'REGEXPW':'GROWTH', 'WZROST':'GROWTH',
+  'BESSEL.J':'BESSELJ', 'BESSEL.I':'BESSELI', 'BESSEL.K':'BESSELK', 'BESSEL.Y':'BESSELY', 'KONWERTUJ':'CONVERT', '_XLL.EUROCONVERT':'EUROCONVERT',
   'ROZKŁAD.LIN.GAMMA':'GAMMALN',
   'DATA.WARTOŚĆ':'DATEVALUE', 'CZAS.WARTOŚĆ':'TIMEVALUE',
   'KWOTA': 'DOLLAR', 'ADRES': 'ADDRESS', 'ADR.POŚR': 'INDIRECT', 'PRZESUNIĘCIE': 'OFFSET', 'RZYMSKIE': 'ROMAN', 'ARABSKIE': 'ARABIC', 'ZAOKR.DO.TEKSTU': 'FIXED',
@@ -612,7 +617,7 @@ export function parseFormula(src: string): Node {
           else {
             for (;;) {
               // Functions with supported optional arguments may use explicit empty slots.
-              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,RANDARRAY:0,TREND:1,GROWTH:1,DCOUNT:1,DCOUNTA:1,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,COUPDAYBS:3,COUPDAYS:3,COUPDAYSNC:3,COUPNCD:3,COUPPCD:3,COUPNUM:3,PRICE:6,YIELD:6,DURATION:5,MDURATION:5,PRICEMAT:5,YIELDMAT:5,AMORLINC:6,DOLLAR:1,PMT:3,PV:3,FV:3,ATAN2:0,LOG:0,TRIMMEAN:0,RANK:0,'RANK.AVG':0,NUMBERVALUE:1,ADDRESS:2,PERCENTRANK:2,'PERCENTRANK.INC':2,'PERCENTRANK.EXC':2,FIXED:1,UNIQUE:1,DISC:4,INTRATE:4,RECEIVED:4,PRICEDISC:4,YIELDDISC:4,ACCRINTM:3,VDB:5,DB:4,RATE:3};
+              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,RANDARRAY:0,TREND:1,GROWTH:1,LINEST:1,LOGEST:1,EUROCONVERT:3,DCOUNT:1,DCOUNTA:1,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,COUPDAYBS:3,COUPDAYS:3,COUPDAYSNC:3,COUPNCD:3,COUPPCD:3,COUPNUM:3,PRICE:6,YIELD:6,DURATION:5,MDURATION:5,PRICEMAT:5,YIELDMAT:5,AMORLINC:6,DOLLAR:1,PMT:3,PV:3,FV:3,ATAN2:0,LOG:0,TRIMMEAN:0,RANK:0,'RANK.AVG':0,NUMBERVALUE:1,ADDRESS:2,PERCENTRANK:2,'PERCENTRANK.INC':2,'PERCENTRANK.EXC':2,FIXED:1,UNIQUE:1,DISC:4,INTRATE:4,RECEIVED:4,PRICEDISC:4,YIELDDISC:4,ACCRINTM:3,VDB:5,DB:4,RATE:3};
               const firstOptional=omitAt[PL[up]??up];
               if (firstOptional!==undefined && args.length>=firstOptional && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
               else args.push(expr(1));
@@ -664,7 +669,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(?:\{|(?:IF|IFERROR|IFNA|JEŻELI|JEŻELI\.BŁĄD|JEŻELI\.ND|XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|RANDARRAY|TREND|GROWTH|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|INDEX|INDEKS|INDIRECT|ADR\.POŚR|OFFSET|PRZESUNIĘCIE|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\()/i;
+export const ARRAY_FN = /^\s*(?:\{|(?:IF|IFERROR|IFNA|JEŻELI|JEŻELI\.BŁĄD|JEŻELI\.ND|XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|RANDARRAY|TREND|GROWTH|LINEST|LOGEST|REGLINP|REGEXPP|REGLINW|REGEXPW|WZROST|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|INDEX|INDEKS|INDIRECT|ADR\.POŚR|OFFSET|PRZESUNIĘCIE|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\()/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -2492,6 +2497,37 @@ export class Evaluator {
         if(alpha<=0||alpha>=1||sd<=0||size<1||alpha/2===0)return new Err('#LICZBA!');
         return NUM(sd/Math.sqrt(Math.trunc(size))*(-normalQuantile(alpha/2)));
       }
+      case 'BESSELJ': case 'BESSELI': case 'BESSELK': case 'BESSELY': {
+        if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const x=n(0),order=n(1);if(isErr(x))return x;if(isErr(order))return order;
+        return NUM(bessel(name,x,order));
+      }
+      case 'CONVERT': {
+        if(args.length!==3||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const value=n(0),from=arg(1),to=arg(2);
+        if(isErr(value))return value;if(isErr(from))return from;if(isErr(to))return to;
+        if(typeof from!=='string'||typeof to!=='string')return new Err('#ARG!');
+        const converted=convertUnit(value,from,to);
+        return converted===undefined?new Err('#N/D!'):NUM(converted);
+      }
+      case 'EUROCONVERT': {
+        if(args.length<3||args.length>5||args.slice(0,3).some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const value=n(0),from=arg(1),to=arg(2);
+        if(isErr(value))return value;if(isErr(from))return from;if(isErr(to))return to;
+        if(typeof from!=='string'||typeof to!=='string')return new Err('#ARG!');
+        const a=euroRate(from),b=euroRate(to);if(!a||!b)return new Err('#ARG!');
+        const full=args[3]&&args[3].t!=='omitted'?arg(3):false;
+        if(isErr(full))return full;
+        if(typeof full==='string'&&!/^(true|false|prawda|fałsz)$/i.test(full))return new Err('#ARG!');
+        const precision=args[4]&&args[4].t!=='omitted'?n(4):undefined;
+        if(isErr(precision))return precision;
+        if(precision!==undefined&&(!Number.isInteger(precision)||precision<3))return new Err('#ARG!');
+        if(from.toUpperCase()===to.toUpperCase())return value;
+        let euros=value/a[0];
+        if(a[0]!==1&&precision!==undefined&&precision<=15)euros=Number(euros.toPrecision(precision));
+        const converted=precision===undefined?value*(b[0]/a[0]):euros*b[0];
+        return Number.isFinite(converted)?this.truthy(full)?converted:roundDecimal(converted,b[1],'ROUND'):new Err('#LICZBA!');
+      }
       case 'FISHER': case 'FISHERINV': case 'PHI': case 'GAUSS': {
         const x=n(0); if (isErr(x)) return x;
         if (name==='FISHER') return NUM(Math.atanh(x));
@@ -2507,13 +2543,49 @@ export class Evaluator {
         }
         return sum*density;
       }
-      case 'TREND': case 'GROWTH': {
+      case 'LINEST': case 'LOGEST': case 'TREND': case 'GROWTH': {
         if(args.length<1||args.length>4||args[0].t==='omitted')return new Err('#ARG!');
+        const estimates=name==='LINEST'||name==='LOGEST', exponential=name==='LOGEST'||name==='GROWTH';
         const yGrid=rng(0),ys=yGrid.flat(),known=args[1]&&args[1].t!=='omitted'?rng(1):yGrid.map((row,r)=>row.map((_,c)=>r*row.length+c+1));
-        const xs=known.flat(),newX=args[2]&&args[2].t!=='omitted'?rng(2):known;
-        if(xs.length!==ys.length||!xs.length)return new Err('#N/D!');
-        // Support a single explanatory variable (row or column), not a multivariate fit.
-        if((yGrid.length>1&&yGrid[0].length>1)||(known.length>1&&known[0].length>1))return new Err('#ARG!');
+        const xs=known.flat();
+        if(!xs.length||!ys.length)return new Err('#N/D!');
+        if(yGrid.length>1&&yGrid[0].length>1)return new Err('#ARG!');
+        const single=xs.length===ys.length&&(known.length===1||known[0].length===1);
+        // Keep the established single-predictor TREND/GROWTH behavior.
+        const newX=!estimates&&args[2]&&args[2].t!=='omitted'?rng(2):known;
+        if(estimates||!single){
+          const error=xs.find(isErr)??ys.find(isErr);if(error)return error;
+          if(xs.some(x=>typeof x!=='number')||ys.some(y=>typeof y!=='number'))return new Err('#ARG!');
+          if(exponential&&(ys as number[]).some(y=>y<=0))return new Err('#LICZBA!');
+          const vertical=yGrid.length>1||yGrid[0].length===1;
+          const rows=single?xs.map(x=>[x]):vertical?known:transpose(known);
+          if(rows.length!==ys.length||!rows[0]?.length)return new Err('#N/D!');
+          const intArg=estimates?2:3;
+          const intercept=args[intArg]&&args[intArg].t!=='omitted'?arg(intArg):true;if(isErr(intercept))return intercept;
+          const fitIntercept=this.truthy(intercept),yy=exponential?(ys as number[]).map(Math.log):ys as number[];
+          const fit=fitRegression(rows as number[][],yy,fitIntercept);
+          if(!fit)return new Err('#LICZBA!');
+          const result=(v:number)=>NUM(exponential?Math.exp(v):v);
+          if(estimates){
+            const coefficients=[...fit.coefficients].reverse().map(result);
+            const first=[...coefficients,result(fit.intercept)];
+            const extra=args[3]&&args[3].t!=='omitted'?arg(3):false;if(isErr(extra))return extra;
+            if(!this.truthy(extra))return [first];
+            const stat=(v:number)=>Number.isNaN(v)?new Err('#DZIEL/0!'):NUM(v);
+            const pad=(a:Val,b:Val):Val[]=>[a,b,...Array.from({length:coefficients.length-1},()=>new Err('#N/D!'))];
+            return [first,[...fit.standardErrors].reverse().map(stat).concat([fitIntercept?stat(fit.interceptError):new Err('#N/D!')]),
+              pad(stat(fit.r2),stat(fit.standardError)),pad(stat(fit.f),fit.df),pad(stat(fit.ssreg),stat(fit.ssres))];
+          }
+          const predict=(row:Val[]):Val=>{
+            const err=row.find(isErr);if(err)return err;
+            if(row.length!==rows[0].length||row.some(v=>typeof v!=='number'))return new Err('#ARG!');
+            return result(fit.predict(row as number[]));
+          };
+          const newRows=vertical?newX:transpose(newX);
+          if(newRows.some(row=>row.length!==rows[0].length))return new Err('#N/D!');
+          const predictions=newRows.map(row=>[predict(row)]);
+          return vertical?predictions:transpose(predictions);
+        }
         const err=xs.find(isErr)??ys.find(isErr);if(err)return err;
         if(xs.some(x=>typeof x!=='number')||ys.some(y=>typeof y!=='number'))return new Err('#ARG!');
         const growth=name==='GROWTH',xx=xs as number[],rawY=ys as number[];
