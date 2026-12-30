@@ -61,7 +61,7 @@ export function bytesToDataUri(bytes: Uint8Array, mime: string): string {
 }
 
 export function dataUriToBytes(uri: string): { bytes: Uint8Array; mime: string } | null {
-  const m = /^data:([^;,]+)(;base64)?,([\s\S]*)$/i.exec(uri);
+  const m = /^data:([^;,]+)(?:;charset=utf-8)?(;base64)?,([\s\S]*)$/i.exec(uri);
   if (!m) return null;
   try {
     if (m[2]) {
@@ -174,11 +174,15 @@ export function colorToHex(c: string | undefined | null): string | null {
 /** Rozmiar czcionki CSS ('14px', '12pt') -> punkty. */
 export function sizeToPt(s: string | undefined | null): number | null {
   if (!s) return null;
-  const m = /^(\d+(?:\.\d*)?|\.\d+)\s*(px|pt)?$/i.exec(s.trim());
+  const m = /^(\d+(?:\.\d*)?|\.\d+)\s*(px|pt|cm|mm|in|pc|q)?$/i.exec(s.trim());
   if (!m) return null;
   const v = Number(m[1]);
   if (!Number.isFinite(v) || v <= 0) return null;
-  return m[2]?.toLowerCase() === 'px' ? (v <= Number.MAX_VALUE / 75 ? Math.round(v * 75) / 100 : v * 0.75) : v;
+  const unit=m[2]?.toLowerCase()??'pt';
+  if(unit==='px')return v <= Number.MAX_VALUE / 75 ? Math.round(v * 75) / 100 : v * 0.75;
+  const factor:Record<string,number>={pt:1,cm:72/2.54,mm:72/25.4,in:72,pc:12,q:72/101.6};
+  const points=v*factor[unit];
+  return Number.isFinite(points)&&points>0?points:null;
 }
 
 // Minimalne typy dla JSON-a ProseMirror

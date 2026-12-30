@@ -38,7 +38,15 @@ const NS_DECL = [
 ].join(' ');
 
 function mapOutsideStrings(s: string, fn: (part: string) => string): string {
-  return s.split(/("(?:[^"]|"")*")/).map((p, i) => (i % 2 ? p : fn(p))).join('');
+  // A double quote in an apostrophe-quoted sheet name is not a string
+  // literal. Keep that entire reference together for mapRefs/ODF conversion.
+  let start=0, out='';
+  for(const match of s.matchAll(/('(?:[^']|'')*')|("(?:[^"]|"")*")/g)){
+    if(!match[2])continue;
+    out+=fn(s.slice(start,match.index))+match[2];
+    start=match.index!+match[2].length;
+  }
+  return out+fn(s.slice(start));
 }
 
 // ---------- konwersja formuł ----------
@@ -48,15 +56,20 @@ function odsBorders(s: Style): string {
   return ([['t', 'top'], ['b', 'bottom'], ['l', 'left'], ['r', 'right']] as const).filter(([ch]) => s.bd!.includes(ch)).map(([, n]) => ` fo:border-${n}="${line}"`).join('');
 }
 
-export function odfToExcel(f: string): string {
+export function odfToExcel(f: string, currentSheet?:string): string {
   let arrayDepth=0;
   f = f.replace(/^(of:|oooc:|ooow:)?=/, '');
   return mapOutsideStrings(f, (part) =>
     part
       .replace(/COM\.MICROSOFT\./gi, '').replace(/_xlpm\./g, '')
-      .replace(/\[(\$?(?:'(?:[^']|'')+'|[^.\]:'\s]+)?)\.(\$?[A-Za-z]+\$?\d+)(?::(?:\$?(?:'(?:[^']|'')+'|[^.\]:'\s]+)?)?\.?(\$?[A-Za-z]+\$?\d+))?\]/g,
-        (_m, sheet: string, a: string, b?: string) => {
+      .replace(/\[(\$?(?:'(?:[^']|'')+'|[^.\]:'\s]+)?)\.(\$?[A-Za-z]+\$?\d+)(?::(?:(\$?(?:'(?:[^']|'')+'|[^.\]:'\s]+)?)\.)?(\$?[A-Za-z]+\$?\d+))?\]/g,
+        (_m, sheet: string, a: string, endSheet?: string, b?: string) => {
           const sn = sheet.replace(/^\$/, '');
+          const name=(value:string)=>value.replace(/^\$/,'').replace(/^'|'$/g,'').replace(/''/g,"'").toLowerCase();
+          // The model has no 3-D references. Do not silently reinterpret an
+          // explicit second sheet as the first, which changes calculated data.
+          if(endSheet && name(endSheet)!==(sn?name(sn):currentSheet?.toLowerCase()))
+            throw new Error('Nieobsługiwany zakres formuły ODS obejmujący różne arkusze.');
           const pre = sn ? (/^'/.test(sn) ? sn : /[^\p{L}\p{N}_]/u.test(sn) ? `'${sn}'` : sn) + '!' : '';
           return pre + a + (b ? ':' + b : '');
         })
@@ -546,7 +559,7 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
             const fallback = textOf(ce) || raw;
             if (fallback) cell.v = fallback;
           }
-          if (formula) cell.f = odfToExcel(formula);
+          if (formula) cell.f = odfToExcel(formula,sh.name);
           const ann = kids(ce).find((z) => z.namespaceURI === NS.office && z.localName === 'annotation');
           if (ann) { const nt = textOf(ann); if (nt) cell.note = nt; }
           const has = cell.v !== undefined || cell.f !== undefined || cell.s || cell.note;
