@@ -176,7 +176,10 @@ export function cleanTableCellStyle(value:unknown):TableCellStyle {
 }
 export function tableCellBase(el:El,row:number):TableCellStyle {
   const head=!!el.hdr&&row===0;
-  return {fill:head?(cellHex(el.fill)??'#2b6cb0'):'#ffffff',color:head?tableHeaderText(el.fill):'#222222',size:validFontSize(el.fs)?el.fs:18,b:head,i:false,u:false,strike:false,align:'left',anchor:'middle'};
+  // Table-wide fills in older documents can use CSS rgb()/named colors.
+  // Normalize before deriving the cell default, without relaxing cell overrides.
+  const headerHex=colorToHex(el.fill);
+  return {fill:head?(headerHex?'#'+headerHex.toLowerCase():'#2b6cb0'):'#ffffff',color:head?tableHeaderText(el.fill):'#222222',size:validFontSize(el.fs)?el.fs:18,b:head,i:false,u:false,strike:false,align:'left',anchor:'middle'};
 }
 export function tableCellStyle(el:El,row:number,col:number):TableCellStyle {
   return {...tableCellBase(el,row),...cleanTableCellStyle(el.cellStyles?.[`${row}:${col}`])};

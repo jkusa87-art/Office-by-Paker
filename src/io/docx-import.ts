@@ -120,9 +120,10 @@ function readHeaderFooter(d: Document) {
             if(type==='end'&&fields.pop()?.hidden)hidden--;
           }continue;
         }
-        case 't':if(!hidden){const t=el.textContent??'';if(t.trim())tabBefore=false;text+=t;}continue;
+        // A content tab earlier on this line still positions a later PAGE field.
+        case 't':if(!hidden)text+=el.textContent??'';continue;
         case 'tab':case 'ptab':if(!hidden){text+=' ';tabBefore=true;}continue;
-        case 'br':case 'cr':if(!hidden)text+='\n';continue;
+        case 'br':case 'cr':if(!hidden){text+='\n';tabBefore=false;}continue;
         case 'noBreakHyphen':if(!hidden)text+='‑';continue;
         case 'softHyphen':if(!hidden)text+='\u00ad';continue;
         case 'sym':if(!hidden)text+=symbolText(el);continue;
