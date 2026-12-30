@@ -65,7 +65,9 @@ export function dataUriToBytes(uri: string): { bytes: Uint8Array; mime: string }
   if (!m) return null;
   try {
     if (m[2]) {
-      const bin = atob(m[3]);
+      // Data URL payloads may percent-escape base64 characters (e.g. +, /, =).
+      // Decode exactly once; malformed percent escapes still fail closed.
+      const bin = atob(m[3].includes('%') ? decodeURIComponent(m[3]) : m[3]);
       const b = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
       return { bytes: b, mime: m[1].toLowerCase() };
@@ -130,6 +132,10 @@ export function imageSize(b: Uint8Array): { w: number; h: number } | null {
       if (len < 2 || i + len > b.length) return null;
       if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
         if (len < 8) return null;
+        // SOF contains Nf three-byte component descriptors. A truncated or
+        // zero-component frame is not a valid source of image dimensions.
+        const components = b[i + 7];
+        if (!components || len !== 8 + 3 * components) return null;
         const h = (b[i + 3] << 8) | b[i + 4], w = (b[i + 5] << 8) | b[i + 6];
         return w > 0 && h > 0 ? {w,h} : null;
       }

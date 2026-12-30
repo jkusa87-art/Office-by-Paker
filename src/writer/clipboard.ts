@@ -63,9 +63,11 @@ export function tableClipboardText(slice: Slice): string {
     }
     rows.push(values.join('\t'));
   }
-  const output=rows.join('\n');
-  // Preserve the fact that a single empty table cell was copied (valid TSV).
-  return output===''&&map.width===1&&map.height===1?'""':output;
+  // A trailing line break alone is only a record terminator in TSV.
+  // Emit the last blank row explicitly, including a covered vertical merge.
+  // Multi-column blank rows already carry their tab delimiters.
+  if(map.width===1&&rows.length&&rows[rows.length-1]==='')rows[rows.length-1]='""';
+  return rows.join('\n');
 }
 
 /** Calc still exports legacy font and alignment attributes in HTML. */
