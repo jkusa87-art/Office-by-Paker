@@ -3,7 +3,7 @@ import { colorToHex } from '../io/util';
 
 // Model prezentacji. Współrzędne w punktach (1 pt = 12700 EMU); slajd 16:9 to 960 x 540.
 export interface Run { t: string; b?: boolean; i?: boolean; u?: boolean; underlineStyle?:'double'|'wave'; strike?: boolean; strikeStyle?:'double'; script?: 'super' | 'sub'; color?: string; size?: number; font?: string; href?: string; lang?:string; tracking?:number; caps?:'all'|'small'; highlight?:string }
-export interface Para { runs: Run[]; dir?: 'rtl' | 'ltr'; align?: 'left' | 'center' | 'right' | 'justify'; bullet?: boolean; bulletLevel?:number; bulletChar?:string; indentLeft?:number; indentRight?:number; firstLineIndent?:number; lineSpacing?:number; lineSpacingPt?:number; spaceBefore?:number; spaceAfter?:number }
+export interface Para { runs: Run[]; dir?: 'rtl' | 'ltr'; align?: 'left' | 'center' | 'right' | 'justify'; bullet?: boolean; bulletLevel?:number; bulletChar?:string; numberFormat?:NumberFormat; numberStart?:number; indentLeft?:number; indentRight?:number; firstLineIndent?:number; lineSpacing?:number; lineSpacingPt?:number; spaceBefore?:number; spaceAfter?:number }
 /** Only deliberate external web/mail links, never script/file or relative
  * targets. Retain the supplied URL text after validating its protocol. */
 export function safeSlideHref(value:unknown):string|undefined {
@@ -51,6 +51,34 @@ export const validTracking=(n:unknown):n is number=>typeof n==='number'&&Number.
 export function safeTextLanguage(value:unknown):string|undefined{
   if(typeof value!=='string'||value.length>63||! /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8}){0,7}$/.test(value))return;
   try{return Intl.getCanonicalLocales(value)[0];}catch{return;}
+}
+export const NUMBER_FORMATS=['arabicPeriod','arabicParenR','alphaLcPeriod','alphaLcParenR','alphaUcPeriod','alphaUcParenR','romanLcPeriod','romanLcParenR','romanUcPeriod','romanUcParenR'] as const;
+export type NumberFormat=typeof NUMBER_FORMATS[number];
+export const validNumberFormat=(value:unknown):value is NumberFormat=>typeof value==='string'&&(NUMBER_FORMATS as readonly string[]).includes(value);
+export const validNumberStart=(value:unknown):value is number=>typeof value==='number'&&Number.isInteger(value)&&value>=1&&value<=32767;
+export function paragraphNumbers(paras:Para[]):(number|undefined)[]{
+  const counters=new Map<number,{format:NumberFormat;value:number}>();
+  return paras.map(p=>{
+    const level=validBulletLevel(p.bulletLevel)?p.bulletLevel:0;
+    for(const k of counters.keys())if(k>level)counters.delete(k);
+    if(!p.bullet||!validNumberFormat(p.numberFormat)){if(!p.bullet)counters.clear();else counters.delete(level);return;}
+    const old=counters.get(level);
+    const value=validNumberStart(p.numberStart)?p.numberStart:old?.format===p.numberFormat?Math.min(32767,old.value+1):1;
+    counters.set(level,{format:p.numberFormat,value});return value;
+  });
+}
+export function numberingLabel(format:NumberFormat,n:number):string{
+  if(!validNumberFormat(format)||!validNumberStart(n))return '';
+  let text=String(n);
+  if(format.startsWith('alpha')){
+    text='';for(let m=n;m>0;m=Math.floor((m-1)/26))text=String.fromCharCode(65+(m-1)%26)+text;
+    if(format.startsWith('alphaLc'))text=text.toLowerCase();
+  }else if(format.startsWith('roman')&&n<=3999){
+    const digits:[number,string][]=[[1000,'M'],[900,'CM'],[500,'D'],[400,'CD'],[100,'C'],[90,'XC'],[50,'L'],[40,'XL'],[10,'X'],[9,'IX'],[5,'V'],[4,'IV'],[1,'I']];
+    let m=n;text='';for(const [v,c] of digits)while(m>=v){text+=c;m-=v;}
+    if(format.startsWith('romanLc'))text=text.toLowerCase();
+  }
+  return text+(format.endsWith('ParenR')?')':'.');
 }
 export const validBulletLevel=(n:unknown):n is number=>typeof n==='number'&&Number.isInteger(n)&&n>=0&&n<=8;
 export function safeBulletChar(value:unknown):string|undefined{

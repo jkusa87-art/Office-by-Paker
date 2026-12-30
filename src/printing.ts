@@ -159,7 +159,7 @@ async function printDialog(job: PrintJob) {
   const bg = document.createElement('div'); bg.className = 'modal-bg printdlg';
   const opt = (v: string, l: string, sel?: string) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(l)}</option>`;
   bg.innerHTML = `<form class="modal pd"><h3>🖨 Drukuj</h3><div class="pd-main">
-    <div class="pd-prev"><div class="pd-pages" title="Podgląd wydruku"></div><div class="pd-count">Przygotowuję podgląd…</div></div>
+    <div class="pd-prev"><div class="pd-pages" title="Podgląd wydruku"></div><div class="pd-count" role="status" aria-live="polite" aria-atomic="true">Przygotowuję podgląd…</div></div>
     <div class="pd-opts">
       <label>Drukarka<select name="device">${list.length ? list.map((p) => opt(p.name, (p.displayName || p.name) + (p.name === def ? ' (domyślna)' : ''), chosen)).join('') : opt('', 'Nie znaleziono drukarek')}</select></label>
       ${props ? '<button type="button" class="btn" data-x="props">Właściwości drukarki… (jakość, papier, podajnik)</button>' : ''}
@@ -197,7 +197,7 @@ async function printDialog(job: PrintJob) {
   const preview = () => {
     const request = ++revision;
     const active = () => bg.isConnected && request === revision;
-    box.replaceChildren();
+    pages=0;box.replaceChildren();
     say('Przygotowuję podgląd…');
     const task = previewTail.then(async () => {
       if (!active()) return;
@@ -269,13 +269,15 @@ async function printDialog(job: PrintJob) {
     if (busy) return;
     const device = f('device').value;
     if (!device) { say('Brak drukarki. Dodaj ją w ustawieniach systemu albo zapisz jako PDF.'); return; }
+    const copies=Number(f('copies').value);
+    if(!Number.isInteger(copies)||copies<1||copies>99){say('Liczba kopii musi być liczbą całkowitą od 1 do 99.');f('copies').focus();return;}
     const ranges = f('what').value === 'range' ? parseRanges(f('range').value, pages) : undefined;
     if (ranges === null) { say(`Błędny zakres stron${pages ? ` (dokument ma ${pages})` : ''}. Wpisz np. 1-3, 5.`); return; }
     try { localStorage.setItem(KEY, JSON.stringify({ device, duplex: f('duplex').value, color: f('color').value })); } catch { /* nic */ }
     await run(async () => {
       say('Wysyłam do drukarki…');
       const r = await d.print({
-        deviceName: device, copies: Math.min(99, Math.max(1, Number(f('copies').value) || 1)), collate: f('collate').checked,
+        deviceName: device, copies, collate: f('collate').checked,
         color: f('color').value === 'color', duplexMode: f('duplex').value as PrintOptions['duplexMode'], pagesPerSheet: Number(f('pps').value),
         printBackground: f('bgr').checked, pageRanges: ranges, landscape: job.landscape,
         pageSize: { width: Math.round(job.paper.width * 1000), height: Math.round(job.paper.height * 1000) },

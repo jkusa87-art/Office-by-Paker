@@ -1,7 +1,7 @@
 import { parseOfficeXml } from '../io/office-xml';
 // Import i eksport ODP (OpenDocument Presentation, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, TextInsets, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validParagraphSpace, validImageOpacity, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
+import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, TextInsets, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, NumberFormat, validParagraphSpace, validImageOpacity, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName, imageSize } from '../io/util';
 
 const NS = {
@@ -46,6 +46,8 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
   const auto: string[] = [];
   const listChars=new Map<string,string>([['•',prefix+'L1']]);
   const listStyle=(char:string)=>{let name=listChars.get(char);if(!name){name=prefix+'L'+(listChars.size+1);listChars.set(char,name);}return name;};
+  const numberStyles=new Map<NumberFormat,string>();
+  const numberStyle=(format:NumberFormat)=>{let name=numberStyles.get(format);if(!name){name=prefix+'LN'+(numberStyles.size+1);numberStyles.set(format,name);}return name;};
   const reg = (map: Map<string, string>, kind: string, k: string, xml: (n: string) => string): string => {
     let n = map.get(k);
     if (!n) { n = `${prefix}${kind}${map.size + 1}`; map.set(k, n); auto.push(xml(n)); }
@@ -55,7 +57,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     .replace(/^ +| +$| {2,}/gm, run => `<text:s text:c="${run.length}"/>`)
     .replace(/\n/g, '<text:line-break/>').replace(/\t/g, '<text:tab/>');
   const paragraphs = (text: string) => text.split(/\r\n?|\n/).map(line => `<text:p>${spaces(line)}</text:p>`).join('');
-  const parasXml = (paras?: Para[]): string => (paras ?? []).map((p) => {
+  const parasXml = (paras?: Para[]): string => {const ps=paras??[],numbers=paragraphNumbers(ps);return ps.map((p,index) => {
     const al=p.align==='center'?'center':p.align==='justify'?'justify':p.align==='right'?(p.dir==='rtl'?'start':'end'):(p.dir==='rtl'?'end':'start');
     const direction=p.dir?` style:writing-mode="${p.dir==='rtl'?'rl-tb':'lr-tb'}"`:'';
     if(p.lineSpacing!==undefined&&!validLineSpacing(p.lineSpacing)||p.spaceBefore!==undefined&&!validParagraphSpace(p.spaceBefore)||p.spaceAfter!==undefined&&!validParagraphSpace(p.spaceAfter))throw new Error('Niepoprawne odstępy akapitu ODP.');
@@ -85,10 +87,12 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     const para = `<text:p text:style-name="${ps}">${spans}</text:p>`;
     if(!p.bullet)return para;
     const level=validBulletLevel(p.bulletLevel)?p.bulletLevel:0;
-    const name=listStyle(safeBulletChar(p.bulletChar)??'•');
+    const numbered=validNumberFormat(p.numberFormat)&&numbers[index]!==undefined;
+    const name=numbered?numberStyle(p.numberFormat!):listStyle(safeBulletChar(p.bulletChar)??'•');
     const start=`<text:list text:style-name="${name}"><text:list-item>`;
-    return start.repeat(level+1)+para+'</text:list-item></text:list>'.repeat(level+1);
-  }).join('');
+    const itemStart=numbered?`<text:list text:style-name="${name}"><text:list-item text:start-value="${numbers[index]}">`:start;
+    return start.repeat(level)+itemStart+para+'</text:list-item></text:list>'.repeat(level+1);
+  }).join('');};
 
   const elsXml = (els: El[]) => {
     let z = 0;
@@ -167,7 +171,12 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     return pk === '|' ? '' : ` draw:style-name="${reg(pageStyles, 'dp', pk, (n) => `<style:style style:name="${n}" style:family="drawing-page"><style:drawing-page-properties${bg ? ` draw:background-size="border" draw:fill="solid" draw:fill-color="${hexc(bg)}"` : ''}${transition ? ` presentation:transition-type="manual" presentation:transition-speed="medium" ${TR[transition]}` : ''}${hide ? ' presentation:background-objects-visible="false"' : ''}${hidden?' presentation:visibility="hidden"':''}/></style:style>`)}"`;
   };
   const bullets = (char:string)=>Array.from({ length: 10 }, (_, i) => `<text:list-level-style-bullet text:level="${i + 1}" text:bullet-char="${esc(char)}" text:bullet-relative-size="100%"><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="${(0.9 * (i + 1)).toFixed(2)}cm" fo:text-indent="-0.6cm" fo:margin-left="${(0.9 * (i + 1)).toFixed(2)}cm"/></style:list-level-properties><style:text-properties fo:font-family="Arial"/></text:list-level-style-bullet>`).join('');
-  return { elsXml, pageStyle, paragraphs, auto: () => auto.join('')+Array.from(listChars,([char,name])=>`<text:list-style style:name="${name}">${bullets(char)}</text:list-style>`).join('') };
+  const numbered=(format:NumberFormat)=>{
+    const glyph=format.startsWith('alphaLc')?'a':format.startsWith('alphaUc')?'A':format.startsWith('romanLc')?'i':format.startsWith('romanUc')?'I':'1';
+    const suffix=format.endsWith('ParenR')?')':'.';
+    return Array.from({length:9},(_,i)=>`<text:list-level-style-number text:level="${i+1}" style:num-format="${glyph}" style:num-suffix="${suffix}" text:start-value="1"><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="${(0.9*(i+1)).toFixed(2)}cm" fo:text-indent="-0.6cm" fo:margin-left="${(0.9*(i+1)).toFixed(2)}cm"/></style:list-level-properties></text:list-level-style-number>`).join('');
+  };
+  return { elsXml, pageStyle, paragraphs, auto: () => auto.join('')+Array.from(listChars,([char,name])=>`<text:list-style style:name="${name}">${bullets(char)}</text:list-style>`).join('')+Array.from(numberStyles,([format,name])=>`<text:list-style style:name="${name}">${numbered(format)}</text:list-style>`).join('') };
   };
 
   const main = renderer(''), mst = renderer('M');
@@ -522,18 +531,24 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         }
       }
     };
-    const charAt=(name:string|null,level:number)=>{
+    const listAt=(name:string|null,level:number):{char?:string;format?:NumberFormat;start?:number}|undefined=>{
       if(!name)return;
       const source=inMasterStyles?[stylesDoc,content]:[content,stylesDoc];
       for(const doc of source){
         if(!doc)continue;
         const style=Array.from(doc.getElementsByTagNameNS(NS.text,'list-style')).find(el=>A(el,NS.style,'name')===name);
         if(!style)continue;
-        const lvl=kids(style).find(el=>el.namespaceURI===NS.text&&el.localName==='list-level-style-bullet'&&Number(A(el,NS.text,'level'))===level+1);
-        return lvl?safeBulletChar(A(lvl,NS.text,'bullet-char')):undefined;
+        const lvl=kids(style).find(el=>el.namespaceURI===NS.text&&['list-level-style-bullet','list-level-style-number'].includes(el.localName)&&Number(A(el,NS.text,'level'))===level+1);
+        if(!lvl)return;
+        if(lvl.localName==='list-level-style-bullet')return {char:safeBulletChar(A(lvl,NS.text,'bullet-char'))};
+        const glyph=A(lvl,NS.style,'num-format'),suffix=A(lvl,NS.style,'num-suffix')??'.';
+        const base=glyph==='1'?'arabic':glyph==='a'?'alphaLc':glyph==='A'?'alphaUc':glyph==='i'?'romanLc':glyph==='I'?'romanUc':undefined;
+        const format=base&&(suffix==='.'||suffix===')')?base+(suffix===')'?'ParenR':'Period'):undefined;
+        const rawStart=A(lvl,NS.text,'start-value'),start=rawStart&&/^\d+$/.test(rawStart)?Number(rawStart):undefined;
+        return validNumberFormat(format)?{format,...(validNumberStart(start)?{start}:{})}:undefined;
       }
     };
-    const para = (p: Element, bullet: boolean,level:number,style:string|null) => {
+    const para = (p: Element, bullet: boolean,level:number,style:string|null,itemStart?:number) => {
       const sn = A(p, NS.text, 'style-name');
       const ms = merged(sn, 'paragraph');
       const runs: Run[] = [];
@@ -548,20 +563,31 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       const al = ms.align ?? defaultParagraph?.align;
       const dir=ms.dir??defaultParagraph?.dir;
       const lineSpacing=ms.lineSpacing??(ms.lineSpacingPt===undefined?defaultParagraph?.lineSpacing:undefined),lineSpacingPt=ms.lineSpacingPt??(ms.lineSpacing===undefined?defaultParagraph?.lineSpacingPt:undefined),before=ms.spaceBefore??defaultParagraph?.spaceBefore,after=ms.spaceAfter??defaultParagraph?.spaceAfter;
-      const bulletChar=bullet?charAt(style,level):undefined;
+      const info=bullet?listAt(style,level):undefined,bulletChar=info?.char;
       const left=ms.indentLeft??defaultParagraph?.indentLeft,right=ms.indentRight??defaultParagraph?.indentRight,first=ms.firstLineIndent??defaultParagraph?.firstLineIndent;
-      out.push({ runs,...(dir?{dir}:{}),...(bullet&&validBulletLevel(level)&&level>0?{bulletLevel:level}:{}),...(bulletChar&&bulletChar!=='•'?{bulletChar}:{}),...(validIndent(left)?{indentLeft:left}:{}),...(validIndent(right)?{indentRight:right}:{}),...(validIndent(first)?{firstLineIndent:first}:{}),...(validFixedLineSpacing(lineSpacingPt)?{lineSpacingPt}:validLineSpacing(lineSpacing)?{lineSpacing}:{}),...(validParagraphSpace(before)?{spaceBefore:before}:{}),...(validParagraphSpace(after)?{spaceAfter:after}:{}), align: al==='center'?'center':al==='justify'?'justify':al==='right'||(al==='end'&&dir!=='rtl')||((al==='start'||!al)&&dir==='rtl')?'right':undefined, bullet: bullet || undefined });
+      out.push({ runs,...(dir?{dir}:{}),...(bullet&&validBulletLevel(level)&&level>0?{bulletLevel:level}:{}),...(bulletChar&&bulletChar!=='•'?{bulletChar}:{}),...(info?.format?{numberFormat:info.format,...(validNumberStart(itemStart)?{numberStart:itemStart}:{})}:{}),...(validIndent(left)?{indentLeft:left}:{}),...(validIndent(right)?{indentRight:right}:{}),...(validIndent(first)?{firstLineIndent:first}:{}),...(validFixedLineSpacing(lineSpacingPt)?{lineSpacingPt}:validLineSpacing(lineSpacing)?{lineSpacing}:{}),...(validParagraphSpace(before)?{spaceBefore:before}:{}),...(validParagraphSpace(after)?{spaceAfter:after}:{}), align: al==='center'?'center':al==='justify'?'justify':al==='right'||(al==='end'&&dir!=='rtl')||((al==='start'||!al)&&dir==='rtl')?'right':undefined, bullet: bullet || undefined });
     };
-    const walk = (el: Element, bullet: boolean,level=-1,style:string|null=null) => {
+    const walk = (el: Element, bullet: boolean,level=-1,style:string|null=null,itemStart?:number) => {
       for (const c of kids(el)) {
         if (c.namespaceURI !== NS.text) continue;
-        if (c.localName === 'p' || c.localName === 'h') para(c, bullet,level,style);
+        if (c.localName === 'p' || c.localName === 'h') para(c, bullet,level,style,itemStart);
         else if (c.localName === 'list'){
           const list=A(c,NS.text,'style-name')??style;
           const depth=Math.min(8,level+1);
-          for(const li of kids(c))if(li.namespaceURI===NS.text&&(li.localName==='list-item'||li.localName==='list-header'))walk(li,li.localName!=='list-header',depth,list);
-        }else if(c.localName==='section')walk(c,bullet,level,style);
-        else if(c.localName==='list-item'||c.localName==='list-header')walk(c,bullet,level,style);
+          let at=listAt(list,depth)?.start??1;
+          const priorAtDepth=out.filter(p=>p.bullet&&p.numberFormat&&((p.bulletLevel??0)===depth)),previous=priorAtDepth[priorAtDepth.length-1];
+          // Continued lists without an explicit start use the preceding sequence.
+          if(A(c,NS.text,'continue-numbering')==='true'&&previous){
+            const prior=paragraphNumbers(out);const i=out.lastIndexOf(previous);if(prior[i]!==undefined)at=Math.min(32767,prior[i]!+1);
+          }
+          for(const li of kids(c))if(li.namespaceURI===NS.text&&(li.localName==='list-item'||li.localName==='list-header')){
+            const raw=A(li,NS.text,'start-value'),start=raw&&/^\d+$/.test(raw)?Number(raw):undefined;
+            if(validNumberStart(start))at=start;
+            walk(li,li.localName!=='list-header',depth,list,at);
+            if(li.localName==='list-item')at=Math.min(32767,at+1);
+          }
+        }else if(c.localName==='section')walk(c,bullet,level,style,itemStart);
+        else if(c.localName==='list-item'||c.localName==='list-header')walk(c,bullet,level,style,itemStart);
       }
     };
     walk(box, bulletDefault);

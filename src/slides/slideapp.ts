@@ -12,7 +12,7 @@ import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
-import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validParagraphSpace, validImageOpacity, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
+import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
 import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -294,7 +294,8 @@ export const chartToText = (c: NonNullable<El['ch']>) => {
 };
 
 export function parasToHtml(paras: Para[],interactiveLinks=false): string {
-  return paras.map((p) => {
+  const numbers=paragraphNumbers(paras);
+  return paras.map((p,index) => {
     const inner = p.runs.map((r) => {
       const underlineStyle=r.underlineStyle==='wave'?'wavy':r.underlineStyle==='double'?'double':'solid';
       const strikeStyle=r.strikeStyle==='double'?'double':'solid';
@@ -320,11 +321,12 @@ export function parasToHtml(paras: Para[],interactiveLinks=false): string {
     }).join('');
     const spacing=(validFixedLineSpacing(p.lineSpacingPt)?';line-height:'+p.lineSpacingPt+'px':validLineSpacing(p.lineSpacing)?';line-height:'+p.lineSpacing:'')+(validParagraphSpace(p.spaceBefore)?';margin-top:'+p.spaceBefore+'px':'')+(validParagraphSpace(p.spaceAfter)?';margin-bottom:'+p.spaceAfter+'px':'');
     const level=p.bullet&&validBulletLevel(p.bulletLevel)?p.bulletLevel:0;
-    const glyph=p.bullet?safeBulletChar(p.bulletChar):undefined,custom=glyph&&glyph!=='•';
+    const numbered=validNumberFormat(p.numberFormat)&&numbers[index]!==undefined;
+    const glyph=numbered?numberingLabel(p.numberFormat!,numbers[index]!):p.bullet?safeBulletChar(p.bulletChar):undefined,custom=glyph&&glyph!=='•';
     const explicitLeft=validIndent(p.indentLeft)?p.indentLeft:undefined,explicitRight=validIndent(p.indentRight)?p.indentRight:undefined,first=validIndent(p.firstLineIndent)?p.firstLineIndent:undefined;
     const left=explicitLeft??(level&&p.dir!=='rtl'?level*27:undefined),right=explicitRight??(level&&p.dir==='rtl'?level*27:undefined);
     const physical=(left!==undefined?';margin-left:'+left+'px':'')+(right!==undefined?';margin-right:'+right+'px':'')+(first!==undefined?';text-indent:'+first+'px':'');
-    const data=(level?` data-bullet-level="${level}"`:'')+(custom?` data-bullet-char="${esc(glyph)}"`:'')+(explicitLeft!==undefined?` data-indent-left="${explicitLeft}"`:'')+(explicitRight!==undefined?` data-indent-right="${explicitRight}"`:'')+(first!==undefined?` data-first-line-indent="${first}"`:'');
+    const data=(level?` data-bullet-level="${level}"`:'')+(custom&&!numbered?` data-bullet-char="${esc(glyph)}"`:'')+(numbered?` data-number-format="${p.numberFormat}"`:'')+(numbered&&validNumberStart(p.numberStart)?` data-number-start="${p.numberStart}"`:'')+(explicitLeft!==undefined?` data-indent-left="${explicitLeft}"`:'')+(explicitRight!==undefined?` data-indent-right="${explicitRight}"`:'')+(first!==undefined?` data-first-line-indent="${first}"`:'');
     const list=custom?';display:list-item;list-style-position:inside;list-style-type:'+JSON.stringify(glyph+' '):'';
     const styles='text-align:'+String(p.align??'left')+spacing+physical+list;
     return `<p class="${p.bullet?(custom?'bul-custom':'bul'):''}"${p.dir?` dir="${p.dir}"`:''}${data} style="${esc(styles)}">${inner || '<span data-paker-empty-run="1">&#8203;</span>'}</p>`;
@@ -421,6 +423,8 @@ export function htmlToParas(root: HTMLElement): Para[] {
       p.bullet=true;const level=Number(b.dataset.bulletLevel??0),glyph=safeBulletChar(b.dataset.bulletChar);
       if(validBulletLevel(level)&&level>0)p.bulletLevel=level;
       if(glyph&&glyph!=='•')p.bulletChar=glyph;
+      const format=b.dataset.numberFormat,start=Number(b.dataset.numberStart);
+      if(validNumberFormat(format)){p.numberFormat=format;if(validNumberStart(start))p.numberStart=start;}
     }
     for(const [key,field] of [['indentLeft','indentLeft'],['indentRight','indentRight'],['firstLineIndent','firstLineIndent']] as const){
       const raw=b.dataset[field];if(raw!==undefined){const value=Number(raw);if(validIndent(value))p[key]=value;}
@@ -1018,7 +1022,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (!p || !d.contains(p)) p = d.querySelector('p');
       if(p){
         const was=p.classList.contains('bul')||p.classList.contains('bul-custom');
-        if(was){p.classList.remove('bul','bul-custom');delete p.dataset.bulletLevel;delete p.dataset.bulletChar;
+        if(was){p.classList.remove('bul','bul-custom');delete p.dataset.bulletLevel;delete p.dataset.bulletChar;delete p.dataset.numberFormat;delete p.dataset.numberStart;
           p.style.removeProperty('display');p.style.removeProperty('list-style-position');p.style.removeProperty('list-style-type');
           if(p.dataset.indentLeft===undefined)p.style.removeProperty('margin-left');
           if(p.dataset.indentRight===undefined)p.style.removeProperty('margin-right');
@@ -1029,7 +1033,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const paras=selEls().flatMap(e=>e.paras??[]);
     if(!paras.length)return;
     const on = paras.every(p=>!!p.bullet);
-    styleAll(() => undefined, (p) => { p.bullet = on ? undefined : true;if(on){delete p.bulletLevel;delete p.bulletChar;} });
+    styleAll(() => undefined, (p) => { p.bullet = on ? undefined : true;if(on){delete p.bulletLevel;delete p.bulletChar;delete p.numberFormat;delete p.numberStart;} });
   });
   $<HTMLInputElement>('fill').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected)e.fill=value;}); });
   $<HTMLInputElement>('line').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected){e.line=value;if (!(e.lineW!==undefined&&e.lineW>0))e.lineW=isLine(e.type)?3:2;}}); });
@@ -1976,6 +1980,89 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(raw.toLowerCase()!=='domyślny'&&!validTracking(tracking))return;
     return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,tracking}))}))};
   },'Podaj odstęp znaków od −40 do 40 punktów.');
+
+  const bulletObject=(e:El)=>textObject(e)&&!!e.paras?.some(p=>p.bullet);
+  const bulletOptions={disabled:()=>!oneSelected(bulletObject)};
+  const objectOptions={disabled:()=>selEls().length!==1};
+  const bulletDepth=()=>objectSettings(bulletObject,'Poziom punktorów obiektu',e=>[{label:'Poziom od 1 do 9 (puste = bez zmian)',value:sameValue((e.paras??[]).filter(p=>p.bullet).map(p=>String((p.bulletLevel??0)+1)))??''}],(e,[raw])=>{
+    if(!raw.trim())return {};
+    const n=decimal(raw);if(n===undefined||!validBulletLevel(n-1))return;
+    return {paras:e.paras?.map(p=>p.bullet?{...p,bulletLevel:n>1?n-1:undefined}:p)};
+  },'Podaj całkowity poziom od 1 do 9.');
+  const bulletSymbol=()=>objectSettings(bulletObject,'Znak punktora obiektu',e=>[{label:'Pojedynczy znak, np. •, ✓, → (puste = bez zmian)',value:sameValue((e.paras??[]).filter(p=>p.bullet).map(p=>p.bulletChar??'•'))??''}],(e,[raw])=>{
+    if(!raw.trim())return {};
+    const char=safeBulletChar(raw.trim());if(!char)return;
+    return {paras:e.paras?.map(p=>p.bullet?{...p,bulletChar:char==='•'?undefined:char,numberFormat:undefined,numberStart:undefined}:p)};
+  },'Podaj jeden widoczny znak punktora.');
+  const numberModes:Record<string,NumberFormat>={'1. 2. 3.':'arabicPeriod','1) 2) 3)':'arabicParenR','a. b. c.':'alphaLcPeriod','a) b) c)':'alphaLcParenR','A. B. C.':'alphaUcPeriod','A) B) C)':'alphaUcParenR','i. ii. iii.':'romanLcPeriod','i) ii) iii)':'romanLcParenR','I. II. III.':'romanUcPeriod','I) II) III)':'romanUcParenR'};
+  const numberedList=()=>objectSettings(textObject,'Numerowanie akapitów obiektu',e=>{
+    const ps=editableParas(e),mode=sameValue(ps.map(p=>Object.keys(numberModes).find(k=>numberModes[k]===p.numberFormat)??'Brak numerowania'));
+    return [{label:'Rodzaj numerowania',value:mode??'Bez zmian',options:['Bez zmian','Brak numerowania',...Object.keys(numberModes)]},{label:'Numer początkowy (1–32767)',value:String(ps[0]?.numberStart??1)}];
+  },(e,[mode,raw])=>{
+    if(mode==='Bez zmian')return {};
+    const ps=editableParas(e);
+    if(mode==='Brak numerowania')return {paras:ps.map(p=>p.numberFormat?{...p,bullet:undefined,numberFormat:undefined,numberStart:undefined}:p)};
+    const format=Object.prototype.hasOwnProperty.call(numberModes,mode)?numberModes[mode]:undefined,start=decimal(raw);
+    if(!validNumberFormat(format)||!validNumberStart(start))return;
+    return {paras:ps.map((p,i)=>({...p,bullet:true,bulletChar:undefined,numberFormat:format,numberStart:i===0?start:undefined}))};
+  },'Wybierz rodzaj numerowania i podaj całkowity numer początkowy od 1 do 32767.');
+  const paragraphIndent=()=>objectSettings(textObject,'Wcięcia akapitów obiektu (pt)',e=>{
+    const ps=editableParas(e);
+    return ([['indentLeft','Z lewej'],['indentRight','Z prawej'],['firstLineIndent','Pierwszy wiersz (ujemne = wcięcie wiszące)']] as const).map(([key,label])=>({label:label+'; puste = bez zmian; domyślny = reset',value:sameValue(ps.map(p=>p[key]===undefined?'domyślny':String(p[key])))??''}));
+  },(e,raw)=>{
+    const entries=['indentLeft','indentRight','firstLineIndent'] as const,patch:Partial<Para>={};
+    for(const [i,key] of entries.entries()){
+      const text=raw[i].trim();if(!text)continue;
+      if(text.toLowerCase()==='domyślny'){patch[key]=undefined;continue;}
+      const val=decimal(text);if(!validIndent(val)||(key!=='firstLineIndent'&&val<0))return;patch[key]=val;
+    }
+    return {paras:editableParas(e).map(p=>({...p,...patch}))};
+  },'Podaj nieujemne marginesy akapitu; pierwszy wiersz może być ujemny.');
+  const capitalStyle=()=>objectSettings(textObject,'Wielkość liter tekstu obiektu',e=>{
+    const values=editableParas(e).flatMap(p=>p.runs.map(r=>r.caps==='all'?'WIELKIE LITERY':r.caps==='small'?'Kapitaliki':'Zwykła'));
+    return [{label:'Wielkość liter',value:sameValue(values)??'Bez zmian',options:['Bez zmian','Zwykła','WIELKIE LITERY','Kapitaliki']}];
+  },(e,[mode])=>{
+    if(mode==='Bez zmian')return {};
+    if(!['Zwykła','WIELKIE LITERY','Kapitaliki'].includes(mode))return;
+    const caps:Run['caps']=mode==='WIELKIE LITERY'?'all':mode==='Kapitaliki'?'small':undefined;
+    return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,caps}))}))};
+  },'Nieznany sposób zapisu wielkości liter.');
+  const textHighlight=()=>objectSettings(textObject,'Wyróżnienie tekstu obiektu',e=>[{label:'Kolor #RRGGBB; brak = usuń; puste = bez zmian',value:sameValue(editableParas(e).flatMap(p=>p.runs.map(r=>r.highlight??'brak')))??''}],(e,[raw])=>{
+    const v=raw.trim().toLowerCase();if(!v)return {};
+    if(v!=='brak'&&!/^#[0-9a-f]{6}$/.test(v))return;
+    const highlight=v==='brak'?undefined:v;
+    return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,highlight}))}))};
+  },'Podaj kolor w formacie #RRGGBB albo wpisz brak.');
+  const underlineVariant=()=>objectSettings(textObject,'Rodzaj podkreślenia tekstu obiektu',e=>{
+    const values=editableParas(e).flatMap(p=>p.runs.map(r=>!r.u?'Brak':r.underlineStyle==='double'?'Podwójne':r.underlineStyle==='wave'?'Faliste':'Pojedyncze'));
+    return [{label:'Podkreślenie',value:sameValue(values)??'Bez zmian',options:['Bez zmian','Brak','Pojedyncze','Podwójne','Faliste']}];
+  },(e,[mode])=>{
+    if(mode==='Bez zmian')return {};
+    if(!['Brak','Pojedyncze','Podwójne','Faliste'].includes(mode))return;
+    const underlineStyle:Run['underlineStyle']=mode==='Podwójne'?'double':mode==='Faliste'?'wave':undefined;
+    return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,u:mode==='Brak'?undefined:true,underlineStyle}))}))};
+  },'Nieznany rodzaj podkreślenia.');
+  const strikeVariant=()=>objectSettings(textObject,'Rodzaj przekreślenia tekstu obiektu',e=>{
+    const values=editableParas(e).flatMap(p=>p.runs.map(r=>!r.strike?'Brak':r.strikeStyle==='double'?'Podwójne':'Pojedyncze'));
+    return [{label:'Przekreślenie',value:sameValue(values)??'Bez zmian',options:['Bez zmian','Brak','Pojedyncze','Podwójne']}];
+  },(e,[mode])=>{
+    if(mode==='Bez zmian')return {};
+    if(!['Brak','Pojedyncze','Podwójne'].includes(mode))return;
+    const strikeStyle:Run['strikeStyle']=mode==='Podwójne'?'double':undefined;
+    return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,strike:mode==='Brak'?undefined:true,strikeStyle}))}))};
+  },'Nieznany rodzaj przekreślenia.');
+  const objectPosition=()=>objectSettings(()=>true,'Pozycja obiektu (pt)',e=>[{label:'X od lewej krawędzi',value:String(e.x)},{label:'Y od górnej krawędzi',value:String(e.y)}],(e,values)=>{
+    const [x,y]=values.map(decimal);
+    if(!validIndent(x)||!validIndent(y)||!validIndent(x+e.w)||!validIndent(y+e.h))return;
+    return {x,y};
+  },'Podaj skończone współrzędne w zakresie slajdu i obszaru roboczego.');
+  const objectSize=()=>objectSettings(()=>true,'Rozmiar obiektu (pt)',e=>[{label:'Szerokość',value:String(e.w)},{label:'Wysokość',value:String(e.h)},{label:'Proporcje',value:e.type==='image'?'Zachowaj wg szerokości':'Niezależne wymiary',options:['Zachowaj wg szerokości','Niezależne wymiary']}],(e,[wRaw,hRaw,mode])=>{
+    const w=decimal(wRaw);let h=decimal(hRaw);
+    if(w===undefined||!validIndent(w)||w<0)return;
+    if(mode==='Zachowaj wg szerokości'){if(e.w<=0)return;h=w*e.h/e.w;}else if(mode!=='Niezależne wymiary')return;
+    if(h===undefined||!validIndent(h)||h<0||(!isLine(e.type)&&(w===0||h===0))||(w===0&&h===0)||!validIndent(e.x+w)||!validIndent(e.y+h))return;
+    return {w,h};
+  },'Podaj prawidłowe dodatnie wymiary (dopuszczalne zero jednego wymiaru linii).');
   // ---- menu kontekstowe obszaru slajdu
   frame.addEventListener('contextmenu', (ev) => {
     const target = ev.target as HTMLElement;
@@ -2023,6 +2110,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(oneSelected(textObject))items.push(['Marginesy pola…',textMargins],[e.noWrap?'Włącz zawijanie tekstu':'Wyłącz zawijanie tekstu',toggleWrapping],['Język tekstu obiektu…',textLanguage],['Odstępy akapitów…',paragraphSpacing],['Odstępy między znakami…',characterTracking]);
     if(oneSelected(outlineObject))items.push(['Rodzaj obrysu…',outlinePattern]);
     if(selEls().length===1)items.push(['Odnośnik obiektu…',linkObject]);
+    if(oneSelected(bulletObject))items.push(['Poziom punktorów…',bulletDepth],['Znak punktora…',bulletSymbol]);
+    if(oneSelected(textObject))items.push(['Numerowanie akapitów…',numberedList],['Wcięcia akapitów…',paragraphIndent],['Wielkość liter…',capitalStyle],['Wyróżnienie tekstu…',textHighlight],['Rodzaj podkreślenia…',underlineVariant],['Rodzaj przekreślenia…',strikeVariant]);
+    if(selEls().length===1)items.push(['Pozycja obiektu…',objectPosition],['Rozmiar obiektu…',objectSize]);
     if (e.type === 'table') items.push(['Dodaj wiersz', () => $('tb-rowp').click()], ['Usuń wiersz', () => $('tb-rowm').click()], ['Dodaj kolumnę', () => $('tb-colp').click()], ['Usuń kolumnę', () => $('tb-colm').click()], ['Rozłóż równomiernie kolumny', () => $('tb-even-cols').click()], ['Rozłóż równomiernie wiersze', () => $('tb-even-rows').click()], [e.hdr ? 'Wyłącz nagłówek tabeli' : 'Włącz nagłówek tabeli', () => $('tb-header').click()], '-');
     items.push(['Usuń', delEl]);
     scopedSlideMenu(ev.clientX, ev.clientY, items,true);
@@ -2061,6 +2151,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Marginesy pola…',textMargins,'',textOptions),item('Zawijanie tekstu',toggleWrapping,'',{...textOptions,checked:()=>{const e=oneSelected(textObject);return !!e&&!e.noWrap;}}),
       item('Język tekstu obiektu…',textLanguage,'',textOptions),item('Odstępy akapitów…',paragraphSpacing,'',textOptions),item('Odstępy między znakami…',characterTracking,'',textOptions),'-',
       item('Kadruj obraz…',cropImage,'',imageOptions),item('Krycie obrazu…',opacityImage,'',imageOptions),item('Rodzaj obrysu…',outlinePattern,'',outlineOptions),item('Odnośnik obiektu…',linkObject,'',{disabled:()=>selEls().length!==1}),'-',
+      item('Poziom punktorów…',bulletDepth,'',bulletOptions),item('Znak punktora…',bulletSymbol,'',bulletOptions),item('Numerowanie akapitów…',numberedList,'',textOptions),item('Wcięcia akapitów…',paragraphIndent,'',textOptions),
+      item('Wielkość liter…',capitalStyle,'',textOptions),item('Wyróżnienie tekstu…',textHighlight,'',textOptions),item('Rodzaj podkreślenia…',underlineVariant,'',textOptions),item('Rodzaj przekreślenia…',strikeVariant,'',textOptions),'-',
       item('Na wierzch', press('front'), '', picked), item('Na spód', press('back'), '', picked), item('Odwróć w pionie', press('flip'), '', {disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}),item('Odwróć w poziomie',press('flip-h'),'',{disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}), '-',
       item('Rozłóż równomiernie kolumny tabeli', press('tb-even-cols'), '', { disabled: () => selEl()?.type !== 'table' }),
       item('Rozłóż równomiernie wiersze tabeli', press('tb-even-rows'), '', { disabled: () => selEl()?.type !== 'table' }),
@@ -2068,6 +2160,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       ...THEMES.map((t) => item(`Motyw: ${t.name}`, choose('theme', t.id))),
     ]],
     ['Ułóż', [
+      item('Pozycja obiektu…',objectPosition,'',objectOptions),item('Rozmiar obiektu…',objectSize,'',objectOptions),'-',
       item('Wyrównaj do lewej', press('al-l'), '', picked), item('Wyśrodkuj w poziomie', press('al-c'), '', picked), item('Wyrównaj do prawej', press('al-r'), '', picked),
       item('Wyrównaj do góry', press('al-t'), '', picked), item('Wyśrodkuj w pionie', press('al-m'), '', picked), item('Wyrównaj do dołu', press('al-b'), '', picked), '-',
       item('Rozmieść poziomo', press('dist-h'), '', picked), item('Rozmieść pionowo', press('dist-v'), '', picked), item('Grupuj', press('grp'), '', picked), item('Rozgrupuj', press('ungrp'), '', picked), '-',

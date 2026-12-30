@@ -1,10 +1,12 @@
-import { parseOfficeXml } from './office-xml';
+import { parseOfficeXml, internalPartPath } from './office-xml';
+import { MATHML, mathmlToLinear } from './mathml';
+import { eqPlain } from '../writer/equation';
 import { packageImage } from './package-image';
 import { widthAttr } from './util';
 // Import ODT (OpenDocument Text) -> HTML dla edytora.
 import JSZip from 'jszip';
 import { Flow, flowData, ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
-import { esc, firstFontFamily, runHtml, RunProps } from './util';
+import { esc, firstFontFamily, runHtml, styledRunHtml, RunProps } from './util';
 
 const NS_TEXT = 'urn:oasis:names:tc:opendocument:xmlns:text:1.0';
 function spaceCount(el: Element): number {
@@ -479,6 +481,29 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   }
 
   async function frameHtml(el: Element, deletedRegion=false): Promise<string> {
+    // ODF formulas can be inline MathML or embedded Object N/content.xml.
+    // Resolve package-local content only. A preview image remains the fallback.
+    for(const obj of kids(el).filter(c=>is(c,NS_DRAW,'object'))){
+      let math=obj.getElementsByTagNameNS(MATHML,'math')[0];
+      if(!math){
+        const href=obj.getAttributeNS(NS_XLINK,'href')??'';
+        const path=internalPartPath('content.xml',href);
+        if(path){
+          const name=path.endsWith('.xml')?path:path+'/content.xml';
+          let decoded=name;try{decoded=decodeURIComponent(name);}catch{/* literal percent */}
+          const file=zip.file(name)??zip.file(decoded);
+          try{
+            const raw=await file?.async('string');
+            if(raw&&raw.length<=4*1024*1024){
+              const root=parse(raw).documentElement;
+              math=root.namespaceURI===MATHML&&root.localName==='math'?root:root.getElementsByTagNameNS(MATHML,'math')[0];
+            }
+          }catch{/* malformed formula: retain any preview image */}
+        }
+      }
+      const source=math?mathmlToLinear(math):null;
+      if(source)return `<span data-eq="${esc(source)}" class="eq">${esc(eqPlain(source))}</span>`;
+    }
     const box = kids(el).find(c => is(c, NS_DRAW, 'text-box'));
     if (box) {
       const lines: string[] = [];
@@ -498,11 +523,11 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     const w = toPx(el.getAttributeNS(NS_SVG, 'width'));
     const h = toPx(el.getAttributeNS(NS_SVG, 'height'));
     const title = el.getElementsByTagNameNS(NS_SVG, 'title')[0]?.textContent ?? '';
-    const alt = el.getElementsByTagNameNS(NS_SVG, 'desc')[0]?.textContent || title;
+    const alt = el.getElementsByTagNameNS(NS_SVG, 'desc')[0]?.textContent ?? title;
     const gp = resolveGraphic(el.getAttributeNS(NS_DRAW, 'style-name'));
     const wrapA = el.getAttributeNS(NS_TEXT, 'anchor-type') !== 'as-char' && /^(parallel|dynamic|left|right)$/.test(gp.wrap ?? '')
       ? (gp.pos === 'right' || gp.wrap === 'left' ? 'right' : 'left') : '';
-    return `<img src="${src}" alt="${esc(alt)}"${title && title !== alt ? ` title="${esc(title)}"` : ""}${w ? ` width="${w}"` : ""}${h ? ` height="${h}"` : ""}${wrapA ? ` data-wrap="${wrapA}"` : ''}>`;
+    return `<img src="${src}" alt="${esc(alt)}"${title ? ` title="${esc(title)}"` : ""}${w ? ` width="${w}"` : ""}${h ? ` height="${h}"` : ""}${wrapA ? ` data-wrap="${wrapA}"` : ''}>`;
   }
 
   // zakładki mogą zaczynać się w jednym akapicie, a kończyć w innym
@@ -586,7 +611,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             break;
           }
           case 's': out += marked(runHtml(' '.repeat(spaceCount(el)), base)); break;
-          case 'database-display': { const f = el.getAttributeNS(NS_TEXT, 'column-name') ?? ''; if (f) out += marked(`<span data-merge="${esc(f)}">«${esc(f)}»</span>`); break; }
+          case 'database-display': { const f = el.getAttributeNS(NS_TEXT, 'column-name') ?? ''; if (f) out += marked(styledRunHtml(`<span data-merge="${esc(f)}">«${esc(f)}»</span>`,base)); break; }
           case 'reference-mark-start': case 'bookmark-start': { const n = el.getAttributeNS(NS_TEXT, 'name'); if (n) openBm.add(n); break; }
           case 'reference-mark-end': case 'bookmark-end': openBm.delete(el.getAttributeNS(NS_TEXT, 'name') ?? ''); break;
           case 'sequence': {
@@ -597,14 +622,14 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             const increment=formula===undefined || formula.replace(/\s*\+\s*1$/,'')===label && /\+\s*1$/.test(formula);
             if((format && format!=='1')||!increment||!/^\d+$/.test(cached)||Number(cached)<1||!Number.isSafeInteger(Number(cached)))
               out+=await inline(el,base,deletedRegion);
-            else out+=marked(`<span data-seq="${esc(label)}">${cached}</span>`);
+            else out+=marked(styledRunHtml(`<span data-seq="${esc(label)}">${cached}</span>`,base));
             break;
           }
           case 'reference-ref': case 'bookmark-ref': {
             const format=el.getAttributeNS(NS_TEXT,'reference-format');
             const target=el.getAttributeNS(NS_TEXT,'ref-name');
             if(target && (!format || format==='text'))
-              out += marked(`<span data-xref="${esc(target)}">${esc(el.textContent ?? '')}</span>`);
+              out += marked(styledRunHtml(`<span data-xref="${esc(target)}">${esc(el.textContent ?? '')}</span>`,base));
             else out += await inline(el,base,deletedRegion);
             break;
           }

@@ -6,7 +6,7 @@ import { widthAttr } from './util';
 import JSZip from 'jszip';
 import { ommlToLinear } from '../writer/equation';
 import { Flow, flowData, ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
-import { esc, runHtml, RunProps } from './util';
+import { esc, runHtml, styledRunHtml, RunProps } from './util';
 
 function noteText(root: Element): string {
   // A move-from revision can contain ordinary w:t nodes, not just delText.
@@ -447,7 +447,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     const cm=comments.get(id)!;
     return `<span data-comment-id="c${esc(id)}" data-comment="${esc(cm.text)}" data-author="${esc(cm.author)}" data-date="${esc(cm.date)}">`;
   };
-  const openFields: { instr: string; result: string; separated: boolean }[] = [];
+  const openFields: { instr: string; result: string; separated: boolean; format?:RunProps }[] = [];
   const bookmark = (c: Element) => {
     const id = wattr(c, 'id') ?? '';
     if (c.localName === 'bookmarkEnd') openBm.delete(id);
@@ -564,11 +564,17 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           if (fc === 'separate') { if (top) top.separated = true; break; }
           if (fc === 'end') {
             const f = openFields.pop();
-            if (f && ownField(f.instr) && !openFields.some(parent => ownField(parent.instr))) content(fieldHtml(f.instr, f.result));
+            if (f && ownField(f.instr) && !openFields.some(parent => ownField(parent.instr))) content(styledRunHtml(fieldHtml(f.instr,f.result),f.format??{}));
             break;
           }
           const own = openFields.find((f) => ownField(f.instr));
-          if (own) { if (own.separated) own.result += kids(c, 't').map((t) => t.textContent ?? '').join(''); break; }
+          if (own) {
+            if(own.separated){
+              const value=kids(c,'t').map(t=>t.textContent??'').join('');
+              if(value){own.format??=effectiveRun(c,base,headLevel,link);own.result+=value;}
+            }
+            break;
+          }
           const fieldLink=[...openFields].reverse().map(f=>f.separated?hyperlinkField(f.instr):null).find(Boolean);
           const rendered=await runToHtml(c,base,headLevel,fieldLink??link);
           content(fieldLink && !link && rendered ? `<a href="${esc(fieldLink)}">${rendered}</a>` : rendered);
@@ -609,7 +615,12 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         }
         case 'fldSimple': {
           const instr = wattr(c, 'instr') ?? '';
-          if (ownField(instr)) { content(fieldHtml(instr, Array.from(c.getElementsByTagNameNS(W, 't')).map((t) => t.textContent ?? '').join(''))); break; }
+          if (ownField(instr)) {
+            const result=Array.from(c.getElementsByTagNameNS(W,'t')).map(t=>t.textContent??'').join('');
+            const first=Array.from(c.getElementsByTagNameNS(W,'r')).find(r=>kids(r,'t').some(t=>!!t.textContent));
+            const format=first?effectiveRun(first,base,headLevel,link):{};
+            content(styledRunHtml(fieldHtml(instr,result),format));break;
+          }
           const href=hyperlinkField(instr);
           if(href&&!link){const inner=await nested(c,href); out+=inner?`<a href="${esc(href)}">${inner}</a>`:''; break;}
           closeRendered(); out += await inlineChildren(c, base, headLevel, link); break;
@@ -632,7 +643,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     .filter(box=>{for(let a=box.parentElement;a&&a!==root;a=a.parentElement)if(a.namespaceURI===W&&a.localName==='txbxContent')return false; return true;})
     .map(box=>noteText(box)).filter(Boolean).map(text=>text.split('\n').map(esc).join('<br>')).join('<br>');
 
-  async function runToHtml(r: Element, base: RunProps, headLevel: number, _link: string | null): Promise<string> {
+  function effectiveRun(r:Element,base:RunProps,headLevel:number,_link:string|null):RunProps {
     const direct = parseRPr(wordKid(r, 'rPr'));
     const rstyle = wattr(wordKid(wordKid(r, 'rPr'), 'rStyle'), 'val') ?? undefined;
     let override: RunProps = {};
@@ -654,6 +665,11 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       if (direct.color === undefined) delete props.color;
       delete props.u;
     }
+    return props;
+  }
+
+  async function runToHtml(r:Element,base:RunProps,headLevel:number,_link:string|null):Promise<string> {
+    const props=effectiveRun(r,base,headLevel,_link);
     let out = '';
     let buf = '';
     const flush = () => { if (buf) { out += runHtml(buf, props); buf = ''; } };
@@ -713,7 +729,10 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           flush();
           const blip = c.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/main', 'blip')[0];
           const rid = blip ? wattr(blip, 'embed', R) : null;
-          const src = rid ? await imageFor(rid) : null;
+          const svg=blip?.getElementsByTagNameNS('http://schemas.microsoft.com/office/drawing/2016/SVG/main','svgBlip')[0];
+          const svgRid=svg?wattr(svg,'embed',R):null;
+          const vector=svgRid?await imageFor(svgRid):null;
+          const src=vector?.startsWith('data:image/svg+xml;')?vector:rid?await imageFor(rid):null;
           if (src) {
             const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
             const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';

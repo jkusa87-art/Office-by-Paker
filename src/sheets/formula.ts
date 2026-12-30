@@ -487,7 +487,7 @@ export function parseFormula(src: string): Node {
           else {
             for (;;) {
               // Functions with supported optional arguments may use explicit empty slots.
-              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,RANDARRAY:0,TREND:1,GROWTH:1,DCOUNT:1,DCOUNTA:1,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,DOLLAR:1,PMT:3,PV:3,FV:3,ATAN2:0,LOG:0,TRIMMEAN:0,RANK:0,'RANK.AVG':0};
+              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,RANDARRAY:0,TREND:1,GROWTH:1,DCOUNT:1,DCOUNTA:1,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,DOLLAR:1,PMT:3,PV:3,FV:3,ATAN2:0,LOG:0,TRIMMEAN:0,RANK:0,'RANK.AVG':0,NUMBERVALUE:1,ADDRESS:2,PERCENTRANK:2,'PERCENTRANK.INC':2,'PERCENTRANK.EXC':2,FIXED:1,UNIQUE:1};
               const firstOptional=omitAt[PL[up]??up];
               if (firstOptional!==undefined && args.length>=firstOptional && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
               else args.push(expr(1));
@@ -1552,9 +1552,22 @@ export class Evaluator {
         return result;
       }
       case 'GCD': case 'LCM': {
-        const values = args.flatMap((_, i) => rng(i).flat()); const error = values.find(isErr); if (error) return error;
-        const xs = values.filter((v): v is number => typeof v === 'number').map(Math.floor);
-        if (!xs.length || xs.some(v => v < 0 || !Number.isSafeInteger(v))) return new Err('#LICZBA!');
+        if(!args.length||args.length>255)return new Err('#ARG!');
+        const xs:number[]=[];
+        for(const a of args){
+          const ref=this.referenceNode(a,si);if(isErr(ref))return ref;
+          const reference=ref.t==='ref'||ref.t==='range';
+          const raw=this.ev(reference?ref:a,si);
+          const values=Array.isArray(raw)?raw.flat():[raw];
+          for(const value of values){
+            if(isErr(value))return value;
+            if((reference||Array.isArray(raw))&&typeof value!=='number')continue;
+            const numeric=this.num(value);if(isErr(numeric))return numeric;
+            if(numeric<0||numeric>=2**53)return new Err('#LICZBA!');
+            xs.push(Math.trunc(numeric));
+          }
+        }
+        if(!xs.length)return new Err('#LICZBA!');
         const g = (a: number, b: number): number => (b ? g(b, a % b) : a);
         if(name==='GCD')return xs.reduce(g);
         if(xs.includes(0))return 0;
@@ -1613,14 +1626,14 @@ export class Evaluator {
         const coefficients = rng(3).flat();
         const error = coefficients.find(isErr); if (error) return error;
         if (!coefficients.length || coefficients.some(c => typeof c !== 'number')) return new Err('#ARG!');
-        let sum = 0;
+        const terms:number[]=[];
         for (let i=0;i<coefficients.length;i++) {
-          const term = (coefficients[i] as number)*Math.pow(x,initial+i*step);
+          const coefficient=coefficients[i] as number;
+          const term = coefficient*Math.pow(x,initial+i*step);
           if (!Number.isFinite(term)) return new Err('#LICZBA!');
-          sum += term;
-          if (!Number.isFinite(sum)) return new Err('#LICZBA!');
+          terms.push(term);
         }
-        return sum;
+        return NUM(stableSum(terms));
       }
       case 'SUMPRODUCT': {
         const grids = args.map((_, i) => rng(i));
@@ -1773,8 +1786,8 @@ export class Evaluator {
         const fraction=index-lo;
         return NUM(x[lo]*(1-fraction)+x[hi]*fraction);
       }
-      case 'PERCENTILE': { const p = n(1); if (isErr(p)) return p; const x = sorted(0); return isErr(x) ? x : percentile(x, p); }
-      case 'QUARTILE': { const q = n(1); if (isErr(q)) return q; const x = sorted(0); return isErr(x) ? x : q < 0 || q > 4 ? new Err('#LICZBA!') : percentile(x, Math.floor(q) / 4); }
+      case 'PERCENTILE': { if(args.length!==2)return new Err('#ARG!'); const p = n(1); if (isErr(p)) return p; const x = sorted(0); return isErr(x) ? x : percentile(x, p); }
+      case 'QUARTILE': { if(args.length!==2)return new Err('#ARG!'); const q = n(1); if (isErr(q)) return q; const x = sorted(0); return isErr(x) ? x : q < 0 || q > 4 ? new Err('#LICZBA!') : percentile(x, Math.floor(q) / 4); }
       case 'DEVSQ': case 'SKEW': case 'KURT': case 'TRIMMEAN': {
         if(name==='TRIMMEAN'&&(args.length!==2||args.some(a=>a.t==='omitted')))return new Err('#ARG!');
         const raw = this.flat(name === 'TRIMMEAN' ? args.slice(0,1) : args,si,true);
@@ -2804,7 +2817,7 @@ export class Evaluator {
       }
       case 'ADDRESS': {
         if(args.length<2||args.length>5)return new Err('#ARG!');
-        const row=n(0),col=n(1),kind=n(2,1),a1=args[3]?arg(3):true, sheet=args[4]?arg(4):'';
+        const row=n(0),col=n(1),kind=args[2]?.t==='omitted'?1:n(2,1),a1=args[3]&&args[3].t!=='omitted'?arg(3):true, sheet=args[4]&&args[4].t!=='omitted'?arg(4):'';
         if(isErr(row))return row;if(isErr(col))return col;if(isErr(kind))return kind;
         if(isErr(a1))return a1;if(isErr(sheet))return sheet;
         const r=Math.trunc(row),c=Math.trunc(col),k=Math.trunc(kind);
@@ -2874,7 +2887,7 @@ export class Evaluator {
       }
       case 'FIXED': {
         if(args.length<1||args.length>3)return new Err('#ARG!');
-        const value=n(0),places=n(1,2),noGroup=args[2]?arg(2):false;
+        const value=n(0),places=args[1]?.t==='omitted'?2:n(1,2),noGroup=args[2]&&args[2].t!=='omitted'?arg(2):false;
         if(isErr(value))return value;if(isErr(places))return places;if(isErr(noGroup))return noGroup;
         const dec=Math.trunc(places);
         if(dec>100)return new Err('#ARG!');
@@ -2915,7 +2928,11 @@ export class Evaluator {
         if (args.length!==1) return new Err('#ARG!');
         if (name === 'UNICODE') {
           const text = arg(0); if (isErr(text)) return text;
-          return this.str(text).codePointAt(0) ?? new Err('#ARG!');
+          const source=this.str(text);
+          // UTF-16 accepts lone surrogate code units in JS strings, but they
+          // are not Unicode scalar values and cannot be exported faithfully.
+          for(const char of source)if(char.length===1&&/[\uD800-\uDFFF]/.test(char))return new Err('#ARG!');
+          return source.codePointAt(0) ?? new Err('#ARG!');
         }
         const code = n(0); if (isErr(code)) return code;
         const k = Math.trunc(code);

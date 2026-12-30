@@ -1,7 +1,7 @@
 import { parseOfficeXml, officeRelationships, internalPartPath } from '../io/office-xml';
 // Import i eksport PPTX (PresentationML) – własna implementacja na JSZip.
 import JSZip from 'jszip';
-import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, ImageCrop, TextInsets, DEFAULT_TEXT_INSETS, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validParagraphSpace, validImageOpacity, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
+import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, ImageCrop, TextInsets, DEFAULT_TEXT_INSETS, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, validParagraphSpace, validImageOpacity, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
 import { slideChartXml } from '../sheets/xlsx-chart';
 import { exportXlsx } from '../sheets/xlsx';
@@ -156,7 +156,8 @@ const fillXml = (c?: string) => (c ? `<a:solidFill><a:srgbClr val="${hex(c) ?? '
 
 function parasXml(paras: Para[] | undefined, num: number, linkOf:(url:string)=>string): string {
   const ps = paras?.length ? paras : [{ runs: [] }];
-  return ps.map((p) => {
+  const numbers=paragraphNumbers(ps);
+  return ps.map((p,index) => {
     const algn = p.align === 'center' ? 'ctr' : p.align === 'right' ? 'r' : p.align === 'justify' ? 'just' : 'l';
     const dirAttr=p.dir?` rtl="${p.dir==='rtl'?1:0}"`:'';
     const spacingXml=(key:'spaceBefore'|'spaceAfter',tag:string)=>{
@@ -173,8 +174,9 @@ function parasXml(paras: Para[] | undefined, num: number, linkOf:(url:string)=>s
     const marginLeft=p.bullet&&p.dir==='rtl'&&p.indentLeft===undefined?'':` marL="${emu(p.indentLeft??defaultLeft)}"`;
     const indent=`${marginLeft}${p.indentRight!==undefined||defaultRight?` marR="${emu(p.indentRight??defaultRight)}"`:''} indent="${emu(p.firstLineIndent??(p.bullet?-27:0))}"${level?` lvl="${level}"`:''}`;
     const bulletChar=safeBulletChar(p.bulletChar)??'•';
+    const bulletXml=validNumberFormat(p.numberFormat)&&numbers[index]!==undefined?`<a:buAutoNum type="${p.numberFormat}" startAt="${numbers[index]}"/>`:`<a:buChar char="${esc(bulletChar)}"/>`;
     const ppr = p.bullet
-      ? `<a:pPr${indent} algn="${algn}"${dirAttr}>${spacing}<a:buFont typeface="Arial"/><a:buChar char="${esc(bulletChar)}"/></a:pPr>`
+      ? `<a:pPr${indent} algn="${algn}"${dirAttr}>${spacing}<a:buFont typeface="Arial"/>${bulletXml}</a:pPr>`
       : `<a:pPr${indent} algn="${algn}"${dirAttr}>${spacing}<a:buNone/></a:pPr>`;
     const runs = p.runs.map((r) => {
       if(r.tracking!==undefined&&!validTracking(r.tracking))throw new Error('Niepoprawny odstęp znaków PPTX.');
@@ -787,6 +789,9 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const bulletLevel=bullet&&validBulletLevel(level-1)&&level>1?level-1:undefined;
         const bulletProperty=[pPr,inherited,general].find(q=>bullets(q)!==undefined);
         const bulletChar=bullet?safeBulletChar(kid(bulletProperty,'buChar')?.getAttribute('char')):undefined;
+        const auto=bullet?kid(bulletProperty,'buAutoNum'):null,numberFormat=auto?.getAttribute('type');
+        const startRaw=auto?.getAttribute('startAt');
+        const numberStart=startRaw!==undefined&&startRaw!==null&&/^\d+$/.test(startRaw)?Number(startRaw):undefined;
         const indentOf=(attr:string,defaultValue:number)=>{
           const raw=pPr?.getAttribute(attr)??inherited?.getAttribute(attr)??general?.getAttribute(attr);
           const val=raw!==null&&raw!==undefined&&/^[+-]?\d+$/.test(raw)?Number(raw)/EMU:undefined;
@@ -842,7 +847,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         // in endParaRPr rather than in a text run.
         const endProps=drawingKid(p,'endParaRPr');
         if(!runs.length&&endProps&&(['sz','b','i','u','strike','baseline','spc','cap'].some(k=>endProps.hasAttribute(k))||kid(endProps,'solidFill')||kid(endProps,'highlight')||kid(endProps,'latin')||(safeTextLanguage(endProps.getAttribute('lang'))??'pl-PL')!=='pl-PL'))addRun(endProps,'');
-        out.push({ runs, ...(dir?{dir}:{}), ...(bulletLevel?{bulletLevel}:{}),...(bulletChar&&bulletChar!=='•'?{bulletChar}:{}),...(indentLeft!==undefined?{indentLeft}:{}),...(indentRight!==undefined?{indentRight}:{}),...(firstLineIndent!==undefined?{firstLineIndent}:{}), ...(validFixedLineSpacing(lineSpacingPt)?{lineSpacingPt}:validLineSpacing(lineSpacing)?{lineSpacing}:{}),...(validParagraphSpace(before)?{spaceBefore:before}:{}),...(validParagraphSpace(after)?{spaceAfter:after}:{}), align: al === 'ctr' ? 'center' : al === 'r' ? 'right' : al === 'just' || al === 'justLow' || al === 'dist' ? 'justify' : undefined, bullet: bullet || undefined });
+        out.push({ runs, ...(dir?{dir}:{}), ...(bulletLevel?{bulletLevel}:{}),...(bulletChar&&bulletChar!=='•'?{bulletChar}:{}),...(validNumberFormat(numberFormat)?{numberFormat,...(validNumberStart(numberStart)?{numberStart}:{})}:{}),...(indentLeft!==undefined?{indentLeft}:{}),...(indentRight!==undefined?{indentRight}:{}),...(firstLineIndent!==undefined?{firstLineIndent}:{}), ...(validFixedLineSpacing(lineSpacingPt)?{lineSpacingPt}:validLineSpacing(lineSpacing)?{lineSpacing}:{}),...(validParagraphSpace(before)?{spaceBefore:before}:{}),...(validParagraphSpace(after)?{spaceAfter:after}:{}), align: al === 'ctr' ? 'center' : al === 'r' ? 'right' : al === 'just' || al === 'justLow' || al === 'dist' ? 'justify' : undefined, bullet: bullet || undefined });
       }
       return out;
     };

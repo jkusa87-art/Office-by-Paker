@@ -40,8 +40,14 @@ export function quoteFontFamily(font: string): string {
   return '"' + font.replace(/["\\]/g,'\\$&').replace(/[\r\n\f]/g,' ') + '"';
 }
 
-export function runHtml(text: string, p: RunProps): string {
-  let h = esc(text);
+export function runHtml(text: string,p:RunProps):string {
+  return styledRunHtml(esc(text),p);
+}
+
+/** Apply run formatting to already-escaped internal markup such as a field
+ * atom, retaining its data attributes rather than replacing it with text. */
+export function styledRunHtml(markup:string,p:RunProps):string {
+  let h=markup;
   if (p.b) h = `<strong>${h}</strong>`;
   if (p.i) h = `<em>${h}</em>`;
   if (p.u) h = `<u>${h}</u>`;
@@ -165,6 +171,31 @@ export function imageSize(b: Uint8Array): { w: number; h: number } | null {
         return w > 0 && h > 0 ? {w,h} : null;
       }
       i += len;
+    }
+  }
+  // Vector graphics may have only a viewBox or dimensions in CSS units.
+  // Read the root metadata without loading external resources or rendering.
+  if(b.length<=2*1024*1024&&typeof DOMParser!=='undefined'){
+    const prefix=new TextDecoder().decode(b.subarray(0,256)).trimStart();
+    if(prefix.startsWith('<')){
+      try{
+        const xml=new TextDecoder('utf-8',{fatal:true}).decode(b);
+        if(/<!DOCTYPE|<!ENTITY/i.test(xml))return null;
+        const doc=new DOMParser().parseFromString(xml,'application/xml'),root=doc.documentElement;
+        if(root.localName!=='svg'||root.namespaceURI!=='http://www.w3.org/2000/svg'||doc.getElementsByTagNameNS('*','parsererror').length)return null;
+        const dim=(v:string|null)=>{
+          const m=/^([+]?(?:\d+(?:\.\d*)?|\.\d+))(px|pt|pc|mm|cm|in)?$/i.exec(v?.trim()??'');
+          if(!m)return 0;
+          const scales:Record<string,number>={px:1,pt:96/72,pc:16,mm:96/25.4,cm:96/2.54,in:96};
+          const n=Number(m[1])*scales[(m[2]??'px').toLowerCase()];
+          return Number.isFinite(n)&&n>0?n:0;
+        };
+        const box=(root.getAttribute('viewBox')??'').trim().split(/[ ,]+/).map(Number);
+        const ratio=box.length===4&&box.every(Number.isFinite)&&box[2]>0&&box[3]>0?box[2]/box[3]:0;
+        let w=dim(root.getAttribute('width')),h=dim(root.getAttribute('height'));
+        if(ratio){if(!w&&!h){w=box[2];h=box[3];}else if(!w)w=h*ratio;else if(!h)h=w/ratio;}
+        if(w&&h&&w<=0x7fffffff&&h<=0x7fffffff)return positive(Math.max(1,Math.round(w)),Math.max(1,Math.round(h)));
+      }catch{/* malformed or unsupported SVG */}
     }
   }
   return null;

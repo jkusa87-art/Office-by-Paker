@@ -169,14 +169,16 @@ function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | InternalHyper
     const atomChg = n.type !== 'text' ? n.marks?.find((m) => m.type === 'deletion') ?? n.marks?.find((m) => m.type === 'insertion') : undefined;
     const chgTag = atomChg?.type === 'deletion' ? 'del' : 'ins';
     if (atomChg) out.push(holder({ kind: 'chgStart', tag: chgTag, id: ++CHG_N, author: String(atomChg.attrs?.author || 'Autor'), date: String(atomChg.attrs?.date || new Date().toISOString()) }));
-    if (n.type === 'seqField') {
-      const label = String(n.attrs?.label ?? 'Rysunek');
-      out.push(holder({ kind: 'field', instr: `SEQ ${fieldArg(label)} \\* ARABIC`, value: String(n.attrs?.n ?? 1) }, runOpts({ ...n, text: '' })));
-    } else if (n.type === 'mergeField') {
-      const f = String(n.attrs?.name ?? '');
-      out.push(holder({ kind: 'field', instr: `MERGEFIELD ${fieldArg(f)}`, value: `«${f}»` }, runOpts({ ...n, text: '' })));
-    } else if (n.type === 'xref') {
-      out.push(holder({ kind: 'field', instr: `REF ${n.attrs?.target} \\h`, value: String(n.attrs?.text ?? '') }, runOpts({ ...n, text: '' })));
+    if (n.type === 'seqField' || n.type==='mergeField' || n.type==='xref') {
+      const label=String(n.attrs?.label??'Rysunek'),f=String(n.attrs?.name??'');
+      const instr=n.type==='seqField'?`SEQ ${fieldArg(label)} \\* ARABIC`:n.type==='mergeField'?`MERGEFIELD ${fieldArg(f)}`:`REF ${fieldArg(String(n.attrs?.target??''))} \\h`;
+      const value=n.type==='seqField'?String(n.attrs?.n??1):n.type==='mergeField'?`«${f}»`:String(n.attrs?.text??'');
+      const field=holder({kind:'field',instr,value},runOpts({...n,text:''}));
+      const href=n.marks?.find(m=>m.type==='link')?.attrs?.href;
+      if(typeof href==='string'&&href)out.push(href.startsWith('#')&&href.length>1
+        ? new InternalHyperlink({anchor:bookmarkAnchor(href),children:[field]})
+        : new ExternalHyperlink({link:href,children:[field]}));
+      else out.push(field);
     } else if (n.type === 'text') {
       const link = n.marks?.find((m) => m.type === 'link');
       const parts = (n.text ?? '').split('\n');
@@ -220,7 +222,12 @@ function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | InternalHyper
         : new ExternalHyperlink({link:href,children:[math]}));
       else out.push(math as any);
     } else if (n.type === 'hardBreak') {
-      out.push(new TextRun({ break: 1 }));
+      const br=new TextRun({break:1});
+      const href=n.marks?.find(m=>m.type==='link')?.attrs?.href;
+      if(typeof href==='string'&&href)out.push(href.startsWith('#')&&href.length>1
+        ? new InternalHyperlink({anchor:bookmarkAnchor(href),children:[br]})
+        : new ExternalHyperlink({link:href,children:[br]}));
+      else out.push(br);
     } else if (n.type === 'image') {
       const img = imageRun(n, ctx);
       if (img) {
