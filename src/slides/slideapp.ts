@@ -2081,16 +2081,18 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const href=safeSlideHref(value);return href?{href}:undefined;
   },'Podaj bezpieczny adres internetowy lub e-mail.');
   const sides=[['left','Od lewej'],['top','Od góry'],['right','Od prawej'],['bottom','Od dołu']] as const;
-  const cropImage=()=>objectSettings(imageObject,'Kadrowanie obrazu (%)',e=>sides.map(([key,label])=>({label:label+' (0–99,9%)',value:String(Math.round((e.crop?.[key]??0)*100000)/1000)})),(_e,values)=>{
-    const [left,top,right,bottom]=values.map(decimal);
+  const cropImage=()=>groupSettings(imageObject,'Kadrowanie obrazu (%)',els=>sides.map(([key,label])=>({label:label+' (0–99,9%; puste = bez zmian)',value:sameValue(els.map(e=>String(Math.round((e.crop?.[key]??0)*100000)/1000)))??''})),(e,values)=>{
+    if(values.every(v=>!v.trim()))return {};
+    const [left,top,right,bottom]=values.map((raw,i)=>raw.trim()?decimal(raw):(e.crop?.[sides[i][0]]??0)*100);
     if(left===undefined||top===undefined||right===undefined||bottom===undefined)return;
     const crop={left:left/100,top:top/100,right:right/100,bottom:bottom/100};
     if(!validImageCrop(crop))return;
     return {crop:Object.values(crop).some(Boolean)?crop:undefined};
   },'Podaj nieujemne marginesy; suma przeciwległych marginesów musi być mniejsza niż 100%.');
   const opacityImage=opacityGroup('opacity',imageObject,'Krycie obrazu (%)');
-  const textMargins=()=>objectSettings(textObject,'Marginesy wewnętrzne pola (pt)',e=>sides.map(([key,label])=>({label,value:String(e.insets?.[key]??DEFAULT_TEXT_INSETS[key])})),(e,values)=>{
-    const [left,top,right,bottom]=values.map(decimal);
+  const textMargins=()=>groupSettings(textObject,'Marginesy wewnętrzne pola (pt)',els=>sides.map(([key,label])=>({label:label+' (puste = bez zmian)',value:sameValue(els.map(e=>String(e.insets?.[key]??DEFAULT_TEXT_INSETS[key])))??''})),(e,values)=>{
+    if(values.every(v=>!v.trim()))return {};
+    const [left,top,right,bottom]=values.map((raw,i)=>raw.trim()?decimal(raw):(e.insets?.[sides[i][0]]??DEFAULT_TEXT_INSETS[sides[i][0]]));
     if(left===undefined||top===undefined||right===undefined||bottom===undefined)return;
     const insets={left,top,right,bottom};
     if(!validTextInsets(insets)||left+right>e.w||top+bottom>e.h)return;
@@ -2109,8 +2111,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     return {dash:value==='Kreskowany'?'dash':value==='Kropkowany'?'dot':undefined};
   },'Nieznany rodzaj obrysu.');
   const editableParas=(e:El):Para[]=>e.paras?.length?e.paras:[{runs:[{t:''}]}];
-  const textLanguage=()=>objectSettings(textObject,'Język tekstu obiektu',e=>{
-    const values=(e.paras??[]).flatMap(p=>p.runs.map(r=>r.lang??'domyślny'));
+  const textLanguage=()=>groupSettings(textObject,'Język tekstu obiektu',els=>{
+    const values=els.flatMap(e=>editableParas(e).flatMap(p=>p.runs.map(r=>r.lang??'domyślny')));
     return [{label:'Kod języka (np. pl-PL, en-US; domyślny = reset; puste = bez zmian)',value:sameValue(values)??''}];
   },(e,[value])=>{
     const raw=value.trim();if(!raw)return {};
@@ -2142,8 +2144,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       return next;
     })};
   },'Podaj dodatnią interlinię i nieujemne odstępy akapitu.');
-  const characterTracking=()=>objectSettings(textObject,'Odstępy między znakami obiektu',e=>{
-    const values=(e.paras??[]).flatMap(p=>p.runs.map(r=>r.tracking===undefined?'domyślny':String(r.tracking)));
+  const characterTracking=()=>groupSettings(textObject,'Odstępy między znakami obiektu',els=>{
+    const values=els.flatMap(e=>editableParas(e).flatMap(p=>p.runs.map(r=>r.tracking===undefined?'domyślny':String(r.tracking))));
     return [{label:'Odstęp w pt (−40 do 40; domyślny = reset; puste = bez zmian)',value:sameValue(values)??''}];
   },(e,[value])=>{
     const raw=value.trim();if(!raw)return {};
@@ -2201,7 +2203,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     return {lineW,...(lineW>0&&!e.line?{line:e.type==='table'?'#999999':'#333333'}:{})};
   },'Podaj grubość od 0 do 1584 punktów.');
   const toggleFill=()=>{const e=oneSelected(textObject);if(e)act(()=>{if(e.fill){delete e.fill;delete e.fillOpacity;}else e.fill=ACCENT;});};
-  const underlineColor=()=>objectSettings(textObject,'Kolor podkreślenia',e=>[{label:'Kolor #RRGGBB; domyślny = kolor tekstu',value:sameValue(editableParas(e).flatMap(p=>p.runs.map(r=>r.underlineColor??'domyślny')))??''}],(e,[raw])=>{
+  const underlineColor=()=>groupSettings(textObject,'Kolor podkreślenia',els=>[{label:'Kolor #RRGGBB; domyślny = kolor tekstu; puste = bez zmian',value:sameValue(els.flatMap(e=>editableParas(e).flatMap(p=>p.runs.map(r=>r.underlineColor??'domyślny'))))??''}],(e,[raw])=>{
     const v=raw.trim().toLowerCase();if(!v)return {};
     if(v!=='domyślny'&&!/^#[0-9a-f]{6}$/.test(v))return;
     return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,u:v==='domyślny'?r.u:true,underlineColor:v==='domyślny'?undefined:v}))}))};
@@ -2213,7 +2215,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(!validArrowStyle(arrowStyle)||(head!=='Brak'&&!validArrowStyle(start)))return;
     return {arrowStyle,arrowStartStyle:head==='Brak'?undefined:start,doubleArrow:head==='Brak'?undefined:true};
   },'Wybierz prawidłowe groty strzałki.');
-  const baselineShift=()=>objectSettings(textObject,'Przesunięcie linii bazowej tekstu',e=>[{label:'Przesunięcie w % wysokości czcionki (−100 do 100; 0 = reset)',value:sameValue(editableParas(e).flatMap(p=>p.runs.map(r=>String(r.baseline??(r.script==='super'?30:r.script==='sub'?-25:0)))))??''}],(e,[raw])=>{
+  const baselineShift=()=>groupSettings(textObject,'Przesunięcie linii bazowej tekstu',els=>[{label:'Przesunięcie w % wysokości czcionki (−100 do 100; 0 = reset; puste = bez zmian)',value:sameValue(els.flatMap(e=>editableParas(e).flatMap(p=>p.runs.map(r=>String(r.baseline??(r.script==='super'?30:r.script==='sub'?-25:0))))))??''}],(e,[raw])=>{
+    if(!raw.trim())return {};
     const n=decimal(raw);if(!validScriptBaseline(n))return;
     const script:Run['script']=n>0?'super':n<0?'sub':undefined;
     return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,script,baseline:n||undefined}))}))};
@@ -2361,11 +2364,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       ['Animacja: zanik', () => act(() => { for (const x of selEls()) x.anim = 'fade'; })], ['Animacja: wycieranie', () => act(() => { for (const x of selEls()) x.anim = 'wipe'; })], '-',
     );
     items.push(['Tekst alternatywny…', async () => { const owner=slide(), old=e.alt; if (!owner.els.includes(e)) return; const r = await dialog(root, 'Tekst alternatywny', [{ label: 'Opis dla czytników ekranu', value: old ?? '' }]); if (r && !disposed && root.isConnected && slide()===owner && owner.els.includes(e) && e.alt===old) act(() => { e.alt = r[0].trim() || undefined; }); }]);
+    if(allSelected(imageObject).length)items.push(['Kadruj obraz…',cropImage]);
     if(oneSelected(imageObject)){
-      items.push(['Kadruj obraz…',cropImage]);
       if(e.crop)items.push(['Przywróć pełny obraz',()=>act(()=>{delete e.crop;})]);
     }
-    if(oneSelected(textObject))items.push(['Marginesy pola…',textMargins],[e.noWrap?'Włącz zawijanie tekstu':'Wyłącz zawijanie tekstu',toggleWrapping],['Język tekstu obiektu…',textLanguage],['Odstępy akapitów…',paragraphSpacing],['Odstępy między znakami…',characterTracking]);
+    if(allSelected(textObject).length)items.push(['Marginesy pola…',textMargins],['Język tekstu obiektu…',textLanguage],['Odstępy między znakami…',characterTracking]);
+    if(oneSelected(textObject))items.push([e.noWrap?'Włącz zawijanie tekstu':'Wyłącz zawijanie tekstu',toggleWrapping],['Odstępy akapitów…',paragraphSpacing]);
     if(allSelected(imageObject).length)items.push(['Krycie obrazu…',opacityImage]);
     if(allSelected(outlineObject).length)items.push(['Rodzaj obrysu…',outlinePattern],['Krycie obrysu…',outlineOpacity]);
     if(allSelected(fillObject).length)items.push(['Krycie wypełnienia…',fillOpacity]);
@@ -2373,8 +2377,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(allSelected(polygonOutline).length)items.push(['Połączenia narożników…',lineJoin]);
     if(selEls().length===1)items.push(['Nazwa obiektu…',objectName]);
     if(allSelected(e=>canRotate(e.type)).length)items.push(['Obrót obiektu…',rotateObject]);
-    if(allSelected(textObject).length)items.push(['Wyrównanie pionowe tekstu…',textAnchor]);
-    if(oneSelected(textObject))items.push([e.verticalText?'Tekst poziomy':'Tekst pionowy',verticalText],['Własna czcionka…',customFont],[e.fill?'Usuń wypełnienie':'Dodaj wypełnienie',toggleFill],['Kolor podkreślenia…',underlineColor],['Przesunięcie linii bazowej…',baselineShift]);
+    if(allSelected(textObject).length)items.push(['Wyrównanie pionowe tekstu…',textAnchor],['Kolor podkreślenia…',underlineColor],['Przesunięcie linii bazowej…',baselineShift]);
+    if(oneSelected(textObject))items.push([e.verticalText?'Tekst poziomy':'Tekst pionowy',verticalText],['Własna czcionka…',customFont],[e.fill?'Usuń wypełnienie':'Dodaj wypełnienie',toggleFill]);
     if(allSelected(fontSizeObject).length)items.push(['Dokładny rozmiar czcionki…',exactFontSize]);
     if(allSelected(e=>e.type!=='chart').length)items.push(['Dokładna grubość obrysu…',preciseOutline]);
     if(oneSelected(arrowObject))items.push(['Groty strzałki…',arrowHeads]);
@@ -2421,9 +2425,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ]],
     ['Format', [
       item('Pogrubienie', press('bold'), 'Ctrl+B', picked), item('Pochylenie', press('italic'), 'Ctrl+I', picked), item('Podkreślenie', press('underline'), 'Ctrl+U', picked), item('Przekreślenie',press('strike'),'',picked),item('Indeks górny',press('super'),'',picked),item('Indeks dolny',press('sub'),'',picked),item('Hiperłącze',press('link'),'',picked), item('Wyjustuj',press('al-justify'),'',picked), item('Kierunek tekstu od lewej do prawej',press('dir-ltr'),'',picked),item('Kierunek tekstu od prawej do lewej',press('dir-rtl'),'',picked), item('Punktory', press('bullet'), '', picked), '-',
-      item('Marginesy pola…',textMargins,'',textOptions),item('Zawijanie tekstu',toggleWrapping,'',{...textOptions,checked:()=>{const e=oneSelected(textObject);return !!e&&!e.noWrap;}}),
-      item('Język tekstu obiektu…',textLanguage,'',textOptions),item('Odstępy akapitów…',paragraphSpacing,'',textOptions),item('Odstępy między znakami…',characterTracking,'',textOptions),'-',
-      item('Kadruj obraz…',cropImage,'',imageOptions),item('Krycie obrazu…',opacityImage,'',{disabled:()=>!allSelected(imageObject).length}),item('Rodzaj obrysu…',outlinePattern,'',outlineOptions),item('Krycie obrysu…',outlineOpacity,'',outlineOptions),item('Krycie wypełnienia…',fillOpacity,'',{disabled:()=>!allSelected(fillObject).length}),item('Zakończenia linii…',lineCap,'',{disabled:()=>!allSelected(lineObject).length}),item('Połączenia narożników…',lineJoin,'',{disabled:()=>!allSelected(polygonOutline).length}),item('Nazwa obiektu…',objectName,'',objectOptions),item('Wyrównanie pionowe tekstu…',textAnchor,'',{disabled:()=>!allSelected(textObject).length}),item('Tekst pionowy',verticalText,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.verticalText}),item('Dokładny rozmiar czcionki…',exactFontSize,'',{disabled:()=>!allSelected(fontSizeObject).length}),item('Własna czcionka…',customFont,'',textOptions),item('Dokładna grubość obrysu…',preciseOutline,'',{disabled:()=>!allSelected(e=>e.type!=='chart').length}),item('Wypełnienie obiektu',toggleFill,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.fill}),item('Kolor podkreślenia…',underlineColor,'',textOptions),item('Groty strzałki…',arrowHeads,'',{disabled:()=>!oneSelected(arrowObject)}),item('Przesunięcie linii bazowej…',baselineShift,'',textOptions),item('Odnośnik obiektu…',linkObject,'',{disabled:()=>selEls().length!==1}),'-',
+      item('Marginesy pola…',textMargins,'',{disabled:()=>!allSelected(textObject).length}),item('Zawijanie tekstu',toggleWrapping,'',{...textOptions,checked:()=>{const e=oneSelected(textObject);return !!e&&!e.noWrap;}}),
+      item('Język tekstu obiektu…',textLanguage,'',{disabled:()=>!allSelected(textObject).length}),item('Odstępy akapitów…',paragraphSpacing,'',textOptions),item('Odstępy między znakami…',characterTracking,'',{disabled:()=>!allSelected(textObject).length}),'-',
+      item('Kadruj obraz…',cropImage,'',{disabled:()=>!allSelected(imageObject).length}),item('Krycie obrazu…',opacityImage,'',{disabled:()=>!allSelected(imageObject).length}),item('Rodzaj obrysu…',outlinePattern,'',outlineOptions),item('Krycie obrysu…',outlineOpacity,'',outlineOptions),item('Krycie wypełnienia…',fillOpacity,'',{disabled:()=>!allSelected(fillObject).length}),item('Zakończenia linii…',lineCap,'',{disabled:()=>!allSelected(lineObject).length}),item('Połączenia narożników…',lineJoin,'',{disabled:()=>!allSelected(polygonOutline).length}),item('Nazwa obiektu…',objectName,'',objectOptions),item('Wyrównanie pionowe tekstu…',textAnchor,'',{disabled:()=>!allSelected(textObject).length}),item('Tekst pionowy',verticalText,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.verticalText}),item('Dokładny rozmiar czcionki…',exactFontSize,'',{disabled:()=>!allSelected(fontSizeObject).length}),item('Własna czcionka…',customFont,'',textOptions),item('Dokładna grubość obrysu…',preciseOutline,'',{disabled:()=>!allSelected(e=>e.type!=='chart').length}),item('Wypełnienie obiektu',toggleFill,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.fill}),item('Kolor podkreślenia…',underlineColor,'',{disabled:()=>!allSelected(textObject).length}),item('Groty strzałki…',arrowHeads,'',{disabled:()=>!oneSelected(arrowObject)}),item('Przesunięcie linii bazowej…',baselineShift,'',{disabled:()=>!allSelected(textObject).length}),item('Odnośnik obiektu…',linkObject,'',{disabled:()=>selEls().length!==1}),'-',
       item('Poziom punktorów…',bulletDepth,'',bulletOptions),item('Znak punktora…',bulletSymbol,'',bulletOptions),item('Numerowanie akapitów…',numberedList,'',textOptions),item('Wcięcia akapitów…',paragraphIndent,'',textOptions),
       item('Wielkość liter…',capitalStyle,'',textOptions),item('Wyróżnienie tekstu…',textHighlight,'',textOptions),item('Rodzaj podkreślenia…',underlineVariant,'',textOptions),item('Rodzaj przekreślenia…',strikeVariant,'',textOptions),'-',
       item('Na wierzch', press('front'), '', picked), item('Na spód', press('back'), '', picked), item('Odwróć w pionie', press('flip'), '', {disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}),item('Odwróć w poziomie',press('flip-h'),'',{disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}), '-',
