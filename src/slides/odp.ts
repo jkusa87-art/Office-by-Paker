@@ -1,7 +1,7 @@
 import { parseOfficeXml } from '../io/office-xml';
 // Import i eksport ODP (OpenDocument Presentation, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
+import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
 
 const NS = {
@@ -53,15 +53,18 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     .replace(/\n/g, '<text:line-break/>').replace(/\t/g, '<text:tab/>');
   const paragraphs = (text: string) => text.split(/\r\n?|\n/).map(line => `<text:p>${spaces(line)}</text:p>`).join('');
   const parasXml = (paras?: Para[]): string => (paras ?? []).map((p) => {
-    const al = p.align === 'center' ? 'center' : p.align === 'right' ? 'end' : p.align === 'justify' ? 'justify' : 'start';
-    const ps = reg(paraStyles, 'P', al, (n) => `<style:style style:name="${n}" style:family="paragraph"><style:paragraph-properties fo:text-align="${al}"/></style:style>`);
+    const al=p.align==='center'?'center':p.align==='justify'?'justify':p.align==='right'?(p.dir==='rtl'?'start':'end'):(p.dir==='rtl'?'end':'start');
+    const direction=p.dir?` style:writing-mode="${p.dir==='rtl'?'rl-tb':'lr-tb'}"`:'';
+    const ps = reg(paraStyles, 'P', al+'|'+(p.dir??''), (n) => `<style:style style:name="${n}" style:family="paragraph"><style:paragraph-properties fo:text-align="${al}"${direction}/></style:style>`);
     const spans = p.runs.map((r) => {
       const props = [r.size ? `fo:font-size="${r.size}pt"` : '', r.b ? 'fo:font-weight="bold"' : '', r.i ? 'fo:font-style="italic"' : '',
         r.u ? 'style:text-underline-style="solid" style:text-underline-width="auto" style:text-underline-color="font-color"' : '',
         r.strike ? 'style:text-line-through-style="solid" style:text-line-through-type="single"' : '',
         r.script ? `style:text-position="${r.script} 58%"` : '',
         r.color ? `fo:color="${hexc(r.color)}"` : '', r.font ? `fo:font-family="${esc(r.font)}"` : ''].filter(Boolean).join(' ');
-      const body = r.t.split(NUM_FIELD).map(spaces).join('<text:page-number>1</text:page-number>');
+      const value=r.t.split(NUM_FIELD).map(spaces).join('<text:page-number>1</text:page-number>');
+      const href=safeSlideHref(r.href);
+      const body=href?`<text:a xlink:type="simple" xlink:href="${esc(href)}">${value}</text:a>`:value;
       if (!props) return body;
       const tn = reg(textStyles, 'T', props, (n) => `<style:style style:name="${n}" style:family="text"><style:text-properties ${props}/></style:style>`);
       return `<text:span text:style-name="${tn}">${body}</text:span>`;
@@ -203,7 +206,7 @@ const toPt = (v: string | null): number | null => {
   return Number.isFinite(points) ? points : null;
 };
 
-interface St { family: string; parent?: string; run: Partial<Run>; align?: string; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; mirror?: string; arrow?: boolean; startArrow?: boolean; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; hidden?:boolean; rowh?: string; colw?: string }
+interface St { family: string; parent?: string; run: Partial<Run>; align?: string; dir?: 'rtl'|'ltr'; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; mirror?: string; arrow?: boolean; startArrow?: boolean; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; hidden?:boolean; rowh?: string; colw?: string }
 
 export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
@@ -274,6 +277,9 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const ff = A(p, NS.fo, 'font-family') ?? (alias && (fontNames.get(alias) ?? alias)); if (ff) s.run.font = ff.replace(/['"]/g, '').split(',')[0].trim();
       } else if (p.localName === 'paragraph-properties') {
         const al = A(p, NS.fo, 'text-align'); if (al) s.align = al;
+        const mode=A(p,NS.style,'writing-mode');
+        if(mode==='rl-tb'||mode==='rl')s.dir='rtl';
+        else if(mode==='lr-tb'||mode==='lr')s.dir='ltr';
       } else if (p.localName === 'graphic-properties') {
         const f = A(p, NS.draw, 'fill'); if (f) s.fillOn = f !== 'none';
         const fc = A(p, NS.draw, 'fill-color'); if (fc && /^#[0-9a-f]{6}$/i.test(fc)) s.fill = fc.toLowerCase();
@@ -324,7 +330,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   };
   const merged = (name: string | null, family: string): St => {
     const r: St = { family: '', run: {} };
-    for (const s of chain(name, family)) { Object.assign(r.run, s.run); for (const k of ['align', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'mirror', 'arrow', 'startArrow', 'anchor', 'bg', 'trans', 'hide', 'hidden', 'rowh', 'colw'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
+    for (const s of chain(name, family)) { Object.assign(r.run, s.run); for (const k of ['align', 'dir', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'mirror', 'arrow', 'startArrow', 'anchor', 'bg', 'trans', 'hide', 'hidden', 'rowh', 'colw'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
     return r;
   };
 
@@ -386,6 +392,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           else if (e.localName === 'line-break') runs.push({ t: '\n', ...props });
           else if (e.localName === 'page-number') runs.push({ t: pageNumber, ...props });
           else if (e.localName === 'span') flatText(e, { ...props, ...merged(A(e, NS.text, 'style-name'), 'text').run }, runs);
+          else if(e.localName==='a')flatText(e,{...props,...merged(A(e,NS.text,'style-name'),'text').run,href:safeSlideHref(A(e,NS.xlink,'href'))},runs);
           else flatText(e, props, runs);
         }
       }
@@ -403,7 +410,8 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         if(Object.keys(effective).length||Object.keys(inherited).length)runs.push({...effective,...inherited,t:''});
       }
       const al = ms.align ?? defaultParagraph?.align;
-      out.push({ runs, align: al === 'center' ? 'center' : al === 'end' || al === 'right' ? 'right' : al === 'justify' ? 'justify' : undefined, bullet: bullet || undefined });
+      const dir=ms.dir??defaultParagraph?.dir;
+      out.push({ runs,...(dir?{dir}:{}), align: al==='center'?'center':al==='justify'?'justify':al==='right'||(al==='end'&&dir!=='rtl')||((al==='start'||!al)&&dir==='rtl')?'right':undefined, bullet: bullet || undefined });
     };
     const walk = (el: Element, bullet: boolean) => {
       for (const c of kids(el)) {
@@ -427,7 +435,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       // Impress writes a double reflection as a half-turn around the local origin.
       const rotation = /^rotate\s*\(\s*([+-]?[\d.]+)\s*\)\s*(?=translate)/.exec(transform);
       const halfTurn = rotation && Math.abs(Math.abs(Number(rotation[1])) - Math.PI) < 1e-6 &&
-        !['g','a','line','connector'].includes(ln);
+        !['g','a'].includes(ln);
       const offset = /^translate\s*\(\s*([^,\s)]+)(?:[,\s]+([^,\s)]+))?\s*\)$/.exec(halfTurn ? transform.slice(rotation[0].length) : transform);
       let reversed = false;
       if (offset) {
@@ -458,10 +466,11 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       }
       if (ln === 'line' || ln === 'connector') {
         const raw = ['x1','y1','x2','y2'].map(key=>A(node,NS.svg,key));
-        const [x1,y1,x2,y2] = raw.map(v=>v?.trim()==='0'?0:toPt(v));
+        let [x1,y1,x2,y2] = raw.map(v=>v?.trim()==='0'?0:toPt(v));
         if (raw.some((v,i)=>v!==null && [x1,y1,x2,y2][i]===null))
           throw new Error('Niepoprawna geometria linii ODP.');
         if (x1 === null || y1 === null || x2 === null || y2 === null) return;
+        if(reversed){x1=-x1;y1=-y1;x2=-x2;y2=-y2;}
         if (![dx+Math.min(x1,x2),dy+Math.min(y1,y2),Math.abs(x2-x1),Math.abs(y2-y1)].every(Number.isFinite))
           throw new Error('Niepoprawna geometria linii ODP.');
         const named = merged(A(node, NS.draw, 'style-name'), 'graphic');
@@ -698,6 +707,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   if (!deck.slides.length) deck.slides.push({ els: [] });
   return deck;
 }
+
 
 
 

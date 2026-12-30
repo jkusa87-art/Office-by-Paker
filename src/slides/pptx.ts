@@ -1,7 +1,7 @@
 import { parseOfficeXml, officeRelationships, internalPartPath } from '../io/office-xml';
 // Import i eksport PPTX (PresentationML) – własna implementacja na JSZip.
 import JSZip from 'jszip';
-import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
+import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
 import { slideChartXml } from '../sheets/xlsx-chart';
 import { exportXlsx } from '../sheets/xlsx';
@@ -153,16 +153,18 @@ const SLDNUM = '{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}';
 const hex = (c?: string) => colorToHex(c) ?? undefined;
 const fillXml = (c?: string) => (c ? `<a:solidFill><a:srgbClr val="${hex(c) ?? '000000'}"/></a:solidFill>` : '<a:noFill/>');
 
-function parasXml(paras: Para[] | undefined, num: number): string {
+function parasXml(paras: Para[] | undefined, num: number, linkOf:(url:string)=>string): string {
   const ps = paras?.length ? paras : [{ runs: [] }];
   return ps.map((p) => {
     const algn = p.align === 'center' ? 'ctr' : p.align === 'right' ? 'r' : p.align === 'justify' ? 'just' : 'l';
+    const dirAttr=p.dir?` rtl="${p.dir==='rtl'?1:0}"`:'';
     const ppr = p.bullet
-      ? `<a:pPr marL="342900" indent="-342900" algn="${algn}"><a:buFont typeface="Arial"/><a:buChar char="•"/></a:pPr>`
-      : `<a:pPr marL="0" indent="0" algn="${algn}"><a:buNone/></a:pPr>`;
+      ? `<a:pPr ${p.dir==='rtl'?'marR':'marL'}="342900" indent="-342900" algn="${algn}"${dirAttr}><a:buFont typeface="Arial"/><a:buChar char="•"/></a:pPr>`
+      : `<a:pPr marL="0" indent="0" algn="${algn}"${dirAttr}><a:buNone/></a:pPr>`;
     const runs = p.runs.map((r) => {
       const attrs = `lang="pl-PL"${r.size ? ` sz="${Math.round(r.size * 100)}"` : ''}${r.b ? ' b="1"' : ''}${r.i ? ' i="1"' : ''}${r.u ? ' u="sng"' : ''}${r.strike ? ' strike="sngStrike"' : ''}${r.script ? ` baseline="${r.script==='super'?30000:-25000}"` : ''} dirty="0"`;
-      const inner = (r.color ? fillXml(r.color) : '') + (r.font ? `<a:latin typeface="${esc(r.font)}"/>` : '');
+      const href=safeSlideHref(r.href);
+      const inner = (r.color ? fillXml(r.color) : '') + (r.font ? `<a:latin typeface="${esc(r.font)}"/>` : '')+(href?`<a:hlinkClick r:id="${linkOf(href)}"/>`:'');
       const rPr = `<a:rPr ${attrs}>${inner}</a:rPr>`;
       return r.t.split(NUM_FIELD).map(t => t.split(/\r\n?|\n/).map(line => line ? `<a:r>${rPr}<a:t>${esc(line)}</a:t></a:r>` : '').join(`<a:br>${rPr}</a:br>`)).join(`<a:fld id="${SLDNUM}" type="slidenum">${rPr}<a:t>${num}</a:t></a:fld>`);
     }).join('');
@@ -206,6 +208,13 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
   const shapesOf = (els: El[], rels: string[], num: number): string => {
     const relOfMedia = new Map<string, string>();
     let n = rels.length + 1;
+    const linkIds=new Map<string,string>();
+    const linkOf=(url:string)=>{
+      let id=linkIds.get(url);if(id)return id;
+      id=`rId${n++}`;linkIds.set(url,id);
+      rels.push(`<Relationship Id="${id}" Type="${R}/hyperlink" Target="${esc(url)}" TargetMode="External"/>`);
+      return id;
+    };
     let shapes = '';
     let groupEnd = -1;
     els.forEach((el, i) => {
@@ -278,7 +287,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
       const anchor = el.anchor === 'middle' ? 'ctr' : el.anchor === 'bottom' ? 'b' : 't';
       shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${el.type === 'text' ? 'Pole tekstowe' : 'Kształt'} ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvSpPr${el.type === 'text' ? ' txBox="1"' : ''}/><p:nvPr/></p:nvSpPr>` +
         `<p:spPr>${isPolygon(el.type)?xfrm.replace('<a:xfrm>',`<a:xfrm${el.fh?' flipH="1"':''}${el.fv?' flipV="1"':''}>`):xfrm}<a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>${fillXml(el.fill)}${ln}</p:spPr>` +
-        `<p:txBody><a:bodyPr wrap="square" lIns="91440" tIns="45720" rIns="91440" bIns="45720" rtlCol="0" anchor="${anchor}"><a:noAutofit/></a:bodyPr><a:lstStyle/>${parasXml(el.paras, num)}</p:txBody></p:sp>`;
+        `<p:txBody><a:bodyPr wrap="square" lIns="91440" tIns="45720" rIns="91440" bIns="45720" rtlCol="0" anchor="${anchor}"><a:noAutofit/></a:bodyPr><a:lstStyle/>${parasXml(el.paras, num,linkOf)}</p:txBody></p:sp>`;
     });
     return groupEnd === els.length ? shapes + '</p:grpSp>' : shapes;
   };
@@ -389,17 +398,22 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
   };
   const deck: Deck = { w: dimension('cx', 960), h: dimension('cy', 540), slides: [], media: {} };
 
-  const relsOf = async (part: string): Promise<Map<string, { target: string; type: string }>> => {
+  const relsOf = async (part: string): Promise<Map<string, { target: string; type: string; external?:boolean }>> => {
     const dir = part.slice(0, part.lastIndexOf('/'));
     const xml = await read(`${dir}/_rels/${part.slice(part.lastIndexOf('/') + 1)}.rels`);
-    const m = new Map<string, { target: string; type: string }>();
+    const m = new Map<string, { target: string; type: string; external?:boolean }>();
     const seenIds = new Set<string>();
     if (xml) for (const r of officeRelationships(parse(xml))) {
       const id = r.getAttribute('Id');
       if (!id || seenIds.has(id)) throw new Error('Uszkodzony plik PPTX (niejednoznaczny identyfikator relacji).');
       seenIds.add(id);
-      // This resolver is used only for local slide/layout/theme/image/chart/notes parts.
-      if (r.getAttribute('TargetMode') === 'External') continue;
+      // External inputs are never read from the network. Only safe hyperlink
+      // targets are retained as inert text for the presentation model.
+      if(r.getAttribute('TargetMode')==='External'){
+        const type=r.getAttribute('Type')??'',href=safeSlideHref(r.getAttribute('Target'));
+        if(type===R+'/hyperlink'&&href)m.set(id,{target:href,type,external:true});
+        continue;
+      }
       let t = internalPartPath(part, r.getAttribute('Target') ?? '');
       if (!t) continue;
       if (t.includes('%') && !zip.file(t)) {
@@ -567,8 +581,11 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       if (names.includes('fade')) slide.transition = 'fade'; else if (names.includes('zoom')) slide.transition = 'zoom';
       else if (names.some((n) => ['push', 'wipe', 'cover', 'pull', 'split', 'cut', 'dissolve'].includes(n))) slide.transition = 'push';
     }
-    const notesPath = [...srels.values()].find((r) => r.type.endsWith('/notesSlide'))?.target;
-    const nxml = notesPath ? await read(notesPath) : null;
+    const noteRels=[...srels.values()].filter(r=>r.type.endsWith('/notesSlide'));
+    if(noteRels.length>1)throw new Error('Uszkodzony plik PPTX (niejednoznaczne notatki slajdu).');
+    const notesPath=noteRels[0]?.target;
+    const nxml=notesPath?await read(notesPath):null;
+    if(notesPath&&!nxml)throw new Error('Uszkodzony plik PPTX (brak pliku notatek slajdu).');
     if (nxml) {
       const nd = parse(nxml);
       // Resolve compatibility branches before walking shapes, so a fallback
@@ -656,7 +673,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     const fontRefColor = (node: Element): string | undefined => {
       return resolveColor(kid(kid(node, 'style'), 'fontRef'), mapping);
     };
-    const parasOf = (tx: Element | null, defSize: number | undefined, bulletDefault: boolean, bold: boolean, dAl: string | null = null, dfc?: string): Para[] => {
+    const parasOf = (tx: Element | null, defSize: number | undefined, bulletDefault: boolean, bold: boolean, dAl: string | null = null, dfc?: string, rels?:Map<string,{target:string;type:string;external?:boolean}>): Para[] => {
       const out: Para[] = [];
       const drawingKid = (el: Element | null | undefined, name: string) =>
         el ? kids(el, name).find(e => e.namespaceURI === A) ?? null : null;
@@ -668,6 +685,8 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const general = kid(list, 'defPPr');
         const generalRun = kid(general, 'defRPr');
         const al = pPr?.getAttribute('algn') ?? inherited?.getAttribute('algn') ?? general?.getAttribute('algn') ?? dAl;
+        const rtl=pPr?.getAttribute('rtl')??inherited?.getAttribute('rtl')??general?.getAttribute('rtl');
+        const dir=rtl==='1'||rtl==='true'?'rtl':rtl==='0'||rtl==='false'?'ltr':undefined;
         const bullets = (el:Element|null) => kid(el,'buNone') ? false :
           kid(el,'buChar') || kid(el,'buAutoNum') || kid(el,'buBlip') ? true : undefined;
         const bullet = bullets(pPr) ?? bullets(inherited) ?? bullets(general) ?? bulletDefault;
@@ -688,6 +707,9 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const c = colorOf(rPr) ?? colorOf(para) ?? colorOf(dflt) ?? colorOf(generalRun) ?? dfc; if (c) r.color = c;
           const f = (kid(rPr,'latin') ?? kid(para,'latin') ?? kid(dflt,'latin') ?? kid(generalRun,'latin'))?.getAttribute('typeface');
           if (f) r.font = f.startsWith('+') ? fonts.get(f) : f;
+          const link=drawingKid(rPr,'hlinkClick')?.getAttributeNS(R,'id');
+          const rel=link?rels?.get(link):undefined;
+          if(rel?.external&&rel.type===R+'/hyperlink')r.href=safeSlideHref(rel.target);
           runs.push(r);
         };
         for (const c of kids(p)) {
@@ -700,7 +722,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         // in endParaRPr rather than in a text run.
         const endProps=drawingKid(p,'endParaRPr');
         if(!runs.length&&endProps&&(['sz','b','i','u','strike','baseline'].some(k=>endProps.hasAttribute(k))||kid(endProps,'solidFill')||kid(endProps,'latin')))addRun(endProps,'');
-        out.push({ runs, align: al === 'ctr' ? 'center' : al === 'r' ? 'right' : al === 'just' || al === 'justLow' || al === 'dist' ? 'justify' : undefined, bullet: bullet || undefined });
+        out.push({ runs, ...(dir?{dir}:{}), align: al === 'ctr' ? 'center' : al === 'r' ? 'right' : al === 'just' || al === 'justLow' || al === 'dist' ? 'justify' : undefined, bullet: bullet || undefined });
       }
       return out;
     };
@@ -708,7 +730,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     type Tf = { ox: number; oy: number; sx: number; sy: number };
     /** `master` – czytamy wzorzec: bez symboli zastępczych. */
     let curSpid = '';
-    const walk = async (tree: Element, tf: Tf, els: El[], rels: Map<string, { target: string; type: string }>, master = false) => {
+    const walk = async (tree: Element, tf: Tf, els: El[], rels: Map<string, { target: string; type: string; external?:boolean }>, master = false) => {
       for (const node of kids(tree)) {
         if (node.namespaceURI !== P) continue;
         const name = node.localName;
@@ -884,7 +906,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const defSize = ph ? styleSize(kind) : styleSize('other') ?? 18;
         const bodyPr = kid(body, 'bodyPr');
         const anc = bodyPr?.getAttribute('anchor');
-        const paras = parasOf(body, defSize, kind === 'body' && phType !== 'subTitle', false, ph ? phAlgn(phType, phIdx, kind) : null, fontRefColor(node));
+        const paras = parasOf(body, defSize, kind === 'body' && phType !== 'subTitle', false, ph ? phAlgn(phType, phIdx, kind) : null, fontRefColor(node),rels);
         const lnEl = kid(spPr, 'ln');
         const line = kid(lnEl, 'noFill') ? undefined : colorOf(lnEl) ?? refColor('lnRef');
         const hasText = paras.some((p) => p.runs.some((r) => r.t.trim()));
@@ -967,6 +989,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
   if (!deck.slides.length) deck.slides.push({ els: [] });
   return deck;
 }
+
 
 
 

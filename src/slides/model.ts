@@ -2,8 +2,21 @@ import { T } from '../i18n';
 import { colorToHex } from '../io/util';
 
 // Model prezentacji. Współrzędne w punktach (1 pt = 12700 EMU); slajd 16:9 to 960 x 540.
-export interface Run { t: string; b?: boolean; i?: boolean; u?: boolean; strike?: boolean; script?: 'super' | 'sub'; color?: string; size?: number; font?: string }
-export interface Para { runs: Run[]; align?: 'left' | 'center' | 'right' | 'justify'; bullet?: boolean }
+export interface Run { t: string; b?: boolean; i?: boolean; u?: boolean; strike?: boolean; script?: 'super' | 'sub'; color?: string; size?: number; font?: string; href?: string }
+export interface Para { runs: Run[]; dir?: 'rtl' | 'ltr'; align?: 'left' | 'center' | 'right' | 'justify'; bullet?: boolean }
+/** Only deliberate external web/mail links, never script/file or relative
+ * targets. Retain the supplied URL text after validating its protocol. */
+export function safeSlideHref(value:unknown):string|undefined {
+  if(typeof value!=='string')return;
+  const href=value.trim();
+  if(!href||href.length>8192||/[\u0000-\u001f\u007f]/.test(value))return;
+  try{
+    const url=new URL(href);
+    if((url.protocol==='http:'||url.protocol==='https:')&&/^https?:\/\//i.test(href)&&url.hostname&&!url.username&&!url.password)return href;
+    if(url.protocol==='mailto:'&&url.pathname)return href;
+  }catch{/* malformed URL */}
+  return;
+}
 export type ElType = 'text' | 'rect' | 'ellipse' | 'roundRect' | 'image' | 'triangle' | 'diamond' | 'rightArrow' | 'downArrow' | 'line' | 'arrow' | 'table' | 'chart';
 export const isLine = (t: ElType) => t === 'line' || t === 'arrow';
 export const isPolygon = (t:ElType) => t==='triangle'||t==='diamond'||t==='rightArrow'||t==='downArrow';
@@ -446,6 +459,7 @@ export function applyTheme(deck: Deck, t: Theme) {
     });
   }
 }
+
 
 
 
