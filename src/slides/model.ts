@@ -318,7 +318,72 @@ export function recordAnimationOrder(els:El[],ordered:El[]){
   if(ordered.length===normal.length&&ordered.some((el,i)=>el!==normal[i]))
     ordered.forEach((el,i)=>el.animOrder=i);
 }
-export type Transition = 'fade' | 'push' | 'zoom' | 'wipe' | 'split';
+export type MaskTransition='circle'|'diamond'|'plus'|'blinds'|'checker'|'randomBar'|'dissolve'|'wedge'|'wheel';
+export type Transition = 'fade' | 'push' | 'zoom' | 'wipe' | 'split' | 'cover' | MaskTransition;
+export type PatternOrientation='horizontal'|'vertical';
+export type WheelSpokes=1|2|3|4|8;
+export type CoverDirection=TransitionDirection|'up-left'|'up-right'|'down-left'|'down-right';
+export const validPatternOrientation=(v:unknown):v is PatternOrientation=>v==='horizontal'||v==='vertical';
+export const validWheelSpokes=(v:unknown):v is WheelSpokes=>v===1||v===2||v===3||v===4||v===8;
+export const validCoverDirection=(v:unknown):v is CoverDirection=>validTransitionDirection(v)||v==='up-left'||v==='up-right'||v==='down-left'||v==='down-right';
+export const isPatternTransition=(v:unknown):v is 'blinds'|'checker'|'randomBar'=>v==='blinds'||v==='checker'||v==='randomBar';
+export const isMaskTransition=(v:unknown):v is MaskTransition=>v==='circle'||v==='diamond'||v==='plus'||isPatternTransition(v)||v==='dissolve'||v==='wedge'||v==='wheel';
+export const COVER_DIRECTIONS:Record<CoverDirection,string>={left:'l',right:'r',up:'u',down:'d','up-left':'lu','up-right':'ru','down-left':'ld','down-right':'rd'};
+export const COVER_ODP:Record<CoverDirection,string>={left:'fromRight',right:'fromLeft',up:'fromBottom',down:'fromTop','up-left':'fromBottomRight','up-right':'fromBottomLeft','down-left':'fromTopRight','down-right':'fromTopLeft'};
+export const WHEEL_ODP:Record<WheelSpokes,string>={1:'oneBlade',2:'twoBladeVertical',3:'threeBlade',4:'fourBlade',8:'eightBlade'};
+export function coverOffset(d:CoverDirection='left'):string{
+  const x=d.includes('left')?100:d.includes('right')?-100:0,y=d.includes('up')?100:d.includes('down')?-100:0;
+  return `translate(${x}%,${y}%)`;
+}
+type MaskPoint=[number,number];
+// A single even-odd polygon can express several separate paths: each piece
+// closes at its own start and uses a retraced zero-width link to the origin.
+const maskUnion=(parts:MaskPoint[][]):string=>'polygon(evenodd, '+parts.flatMap(p=>[[0,0] as MaskPoint,...p,p[0],[0,0] as MaskPoint]).map(([x,y])=>`${Number(x.toFixed(3))}% ${Number(y.toFixed(3))}%`).join(',')+')';
+const maskRect=(x:number,y:number,w:number,h:number):MaskPoint[]=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
+const maskClamp=(n:number)=>Math.max(0,Math.min(1,n));
+/** Clip keyframes used by both CSS and browser animation APIs. No random
+ * order is derived from slide data, and viewport size cannot increase work. */
+export function maskTransitionFrames(t:MaskTransition,axis:PatternOrientation='horizontal',spokes:WheelSpokes=4):string[]{
+  if(t==='circle')return ['circle(0% at 50% 50%)','circle(75% at 50% 50%)'];
+  if(t==='diamond')return ['polygon(50% 50%,50% 50%,50% 50%,50% 50%)','polygon(50% -50%,150% 50%,50% 150%,-50% 50%)'];
+  if(t==='plus'){
+    const cross=(p:number)=>{const a=50-50*p,b=50+50*p;return `polygon(${a}% 0,${b}% 0,${b}% ${a}%,100% ${a}%,100% ${b}%,${b}% ${b}%,${b}% 100%,${a}% 100%,${a}% ${b}%,0 ${b}%,0 ${a}%,${a}% ${a}%)`;};
+    return [cross(0),cross(1)];
+  }
+  if(t==='blinds'||t==='randomBar'||t==='checker'||t==='dissolve'){
+    const vertical=axis==='vertical',cols=t==='checker'?8:t==='dissolve'?12:vertical?12:1,rows=t==='checker'?6:t==='dissolve'?8:vertical?1:12;
+    const w=100/cols,h=100/rows,count=cols*rows;
+    // A fixed shuffled ordering gives discrete reveal patterns without flaky
+    // tests or making the transition depend on global Math.random state.
+    const order=Array.from({length:count},(_,i)=>i);
+    let seed=11939;for(let i=count-1;i>0;i--){seed=(Math.imul(seed,1664525)+1013904223)|0;const j=(seed>>>0)%(i+1);[order[i],order[j]]=[order[j],order[i]];}
+    const ranks=new Map(order.map((k,i)=>[k,i]));
+    const at=(p:number)=>maskUnion(Array.from({length:count},(_,i)=>{
+      const x=(i%cols)*w,y=Math.floor(i/cols)*h;
+      const parity=(i%cols+Math.floor(i/cols))%2;
+      if(t==='randomBar'||t==='dissolve'){
+        const step=maskClamp(p*count-(ranks.get(i)??0));
+        return t==='dissolve'?maskRect(x+w*(1-step)/2,y+h*(1-step)/2,w*step,h*step):vertical?maskRect(x,y,w*step,h):maskRect(x,y,w,h*step);
+      }
+      const step=t==='checker'?maskClamp(p*1.6-.6*parity):p;
+      return (t==='checker'?!vertical:vertical)?maskRect(x,y,w*step,h):maskRect(x,y,w,h*step);
+    }));
+    const steps=t==='blinds'?1:t==='checker'?8:t==='dissolve'?16:12;
+    return Array.from({length:steps+1},(_,i)=>at(i/steps));
+  }
+  // Sectors expand from the slide centre. The radius extends beyond every
+  // corner; each arc has a fixed number of vertices for interpolation.
+  const blades=t==='wedge'?1:validWheelSpokes(spokes)?spokes:4;
+  const span=360/blades,segments=Math.ceil(48/blades);
+  return Array.from({length:17},(_,i)=>maskUnion(Array.from({length:blades},(_,j)=>{
+    const progress=i/16,from=t==='wedge'?-90-180*progress:-90+j*span,arc=progress*span;
+    const points=Array.from({length:segments+1},(_,k)=>{
+      const angle=(from+arc*k/segments)*Math.PI/180;
+      return [50+150*Math.cos(angle),50+150*Math.sin(angle)] as MaskPoint;
+    });
+    return [[50,50] as MaskPoint,...points];
+  })));
+}
 export type TransitionSpeed='fast'|'med'|'slow';
 export type TransitionDirection='left'|'right'|'up'|'down';
 export type AnimationDirection='left'|'right'|'top'|'bottom';
@@ -355,7 +420,7 @@ export function moveAnimationStep(els:El[],target:El,index:number):boolean{
 }
 /** Sekcja: kolejne slajdy z tym samym `id`. */
 export interface Section { id: string; name: string }
-export interface Slide { name?: string; bg?: string; els: El[]; notes?: string; transition?: Transition; transitionSpeed?:TransitionSpeed; transitionDirection?:TransitionDirection; zoomDirection?:'in'|'out'; splitOrientation?:SplitOrientation; splitDirection?:SplitDirection; advanceAfter?:number; section?: Section; hideMaster?: boolean; hidden?: boolean }
+export interface Slide { name?: string; bg?: string; els: El[]; notes?: string; transition?: Transition; transitionSpeed?:TransitionSpeed; transitionDirection?:TransitionDirection; zoomDirection?:'in'|'out'; splitOrientation?:SplitOrientation; splitDirection?:SplitDirection; patternOrientation?:PatternOrientation; wheelSpokes?:WheelSpokes; coverDirection?:CoverDirection; advanceAfter?:number; section?: Section; hideMaster?: boolean; hidden?: boolean }
 /** `master` – slajd wzorcowy: tło i obiekty widoczne na wszystkich slajdach. */
 export interface Deck { w: number; h: number; slides: Slide[]; media: Record<string, string>; master?: Slide }
 

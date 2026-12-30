@@ -12,7 +12,7 @@ import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
-import { tl, makeTable, tableEdit, tableReorder, tableTrackChange, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, splitClipFrames, validAnimationDirection, validAdvanceAfter, validAnimationDuration, transitionDurationMs, moveAnimationStep, TransitionSpeed, TransitionDirection, AnimationDirection, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
+import { tl, makeTable, tableEdit, tableReorder, tableTrackChange, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, splitClipFrames, isMaskTransition, isPatternTransition, validPatternOrientation, validWheelSpokes, validCoverDirection, coverOffset, maskTransitionFrames, CoverDirection, validAnimationDirection, validAdvanceAfter, validAnimationDuration, transitionDurationMs, moveAnimationStep, TransitionSpeed, TransitionDirection, AnimationDirection, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
 import { esc, colorToHex } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -502,7 +502,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       <button class="tb txt" id="sl-up" title="Przesuń slajd w górę">▲</button><button class="tb txt" id="sl-down" title="Przesuń slajd w dół">▼</button>
       <button class="tb txt" id="master" title="Slajd wzorcowy: tło i obiekty widoczne na wszystkich slajdach">▦ Wzorzec</button>
       <label class="tb colorbtn" title="Tło slajdu">▭<input type="color" id="bg" value="#ffffff"></label>
-      <select id="trans" title="Przejście do tego slajdu w pokazie"><option value="">Przejście: brak</option><option value="fade">Zanikanie</option><option value="push">Przesunięcie</option><option value="zoom">Powiększenie</option><option value="wipe">Odsłanianie</option><option value="split">Rozsunięcie od środka</option></select><button class="tb txt" id="trans-all" title="Zastosuj to przejście do wszystkich slajdów">wszystkie</button><select id="anim" title="Animacja wejścia zaznaczonego obiektu (pojawia się po kliknięciu w pokazie, w kolejności obiektów)"><option value="">Animacja: brak</option><option value="appear">Pojawienie</option><option value="fade">Zanikanie</option><option value="wipe">Wsuwanie z lewej</option></select><span class="sep"></span>
+      <select id="trans" title="Przejście do tego slajdu w pokazie"><option value="">Przejście: brak</option><option value="fade">Zanikanie</option><option value="push">Przesunięcie</option><option value="zoom">Powiększenie</option><option value="wipe">Odsłanianie</option><option value="split">Rozsunięcie</option><option value="circle">Okrąg</option><option value="diamond">Romb</option><option value="plus">Krzyż</option><option value="blinds">Żaluzje</option><option value="checker">Szachownica</option><option value="randomBar">Losowe pasy</option><option value="dissolve">Mozaikowe przenikanie</option><option value="wedge">Klin</option><option value="wheel">Koło sektorowe</option><option value="cover">Nasuwanie</option></select><button class="tb txt" id="trans-all" title="Zastosuj to przejście do wszystkich slajdów">wszystkie</button><select id="anim" title="Animacja wejścia zaznaczonego obiektu (pojawia się po kliknięciu w pokazie, w kolejności obiektów)"><option value="">Animacja: brak</option><option value="appear">Pojawienie</option><option value="fade">Zanikanie</option><option value="wipe">Wsuwanie z lewej</option></select><span class="sep"></span>
       <button class="tb txt" id="add-text" title="Pole tekstowe">T pole</button>
       <button class="tb" id="add-rect" title="Prostokąt">▭</button><button class="tb" id="add-round" title="Zaokrąglony prostokąt">▢</button><button class="tb" id="add-ellipse" title="Elipsa">◯</button><button class="tb" id="add-tri" title="Trójkąt">△</button><button class="tb" id="add-dia" title="Romb">◇</button><button class="tb" id="add-rarr" title="Strzałka blokowa">⇨</button><button class="tb" id="add-darr" title="Strzałka blokowa w dół">⇩</button><button class="tb" id="add-uarr" title="Strzałka blokowa w górę">⇧</button><button class="tb" id="add-line" title="Linia">╱</button><button class="tb" id="add-arrow" title="Strzałka">↗</button><button class="tb txt" id="flip" title="Odwróć w pionie">⇅</button><button class="tb txt" id="flip-h" title="Odwróć w poziomie">⇄</button>
       <button class="tb txt" id="add-img" title="Wstaw obraz">🖼 obraz</button><span class="sep"></span>
@@ -799,6 +799,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
           ...(s.transition==='push'||s.transition==='wipe'?[['Kierunek przejścia…',transitionDirectionDialog] as CtxEntry]:[]),
           ...(s.transition==='zoom'?[['Kierunek powiększenia…',zoomDirectionDialog] as CtxEntry]:[]),
           ...(s.transition==='split'?[['Oś rozsunięcia…',splitOrientationDialog] as CtxEntry,['Kierunek rozsunięcia…',splitDirectionDialog] as CtxEntry]:[]),
+          ...(isPatternTransition(s.transition)?[['Orientacja wzoru…',patternOrientationDialog] as CtxEntry]:[]),
+          ...(s.transition==='wheel'?[['Liczba sektorów…',wheelSpokesDialog] as CtxEntry]:[]),
+          ...(s.transition==='cover'?[['Kierunek nasuwania…',coverDirectionDialog] as CtxEntry]:[]),
           ['Automatyczne przejście…',advanceDialog],
           ['Rozpocznij pokaz od tego slajdu', () => $('play').click()],
           ['Pokaz w oknie od tego slajdu', () => play(cur,false,false)],
@@ -1673,6 +1676,18 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const v=mode==='Od krawędzi do środka'?'in':mode==='Od środka do krawędzi'?'out':undefined;
     return validSplitDirection(v)?{splitDirection:v==='out'?undefined:v}:undefined;
   },'Wybierz prawidłowy kierunek rozsunięcia.');
+  const patternOrientationDialog=()=>slideSetting(s=>isPatternTransition(s.transition),'Orientacja wzoru',s=>[{label:'Orientacja',value:s.patternOrientation==='vertical'?'Pionowa':'Pozioma',options:['Pozioma','Pionowa']}],(_s,[v])=>{
+    const axis=v==='Pozioma'?'horizontal':v==='Pionowa'?'vertical':undefined;
+    return validPatternOrientation(axis)?{patternOrientation:axis==='horizontal'?undefined:axis}:undefined;
+  },'Wybierz prawidłową orientację.');
+  const wheelSpokesDialog=()=>slideSetting(s=>s.transition==='wheel','Liczba sektorów',s=>[{label:'Sektory',value:String(validWheelSpokes(s.wheelSpokes)?s.wheelSpokes:4),options:['1','2','3','4','8']}],(_s,[v])=>{
+    const n=Number(v);return validWheelSpokes(n)?{wheelSpokes:n===4?undefined:n}:undefined;
+  },'Wybierz 1, 2, 3, 4 lub 8 sektorów.');
+  const coverModes:Record<string,CoverDirection>={...directionModes,'W lewo i w górę':'up-left','W prawo i w górę':'up-right','W lewo i w dół':'down-left','W prawo i w dół':'down-right'};
+  const coverDirectionDialog=()=>slideSetting(s=>s.transition==='cover','Kierunek nasuwania',s=>[{label:'Kierunek',value:Object.keys(coverModes).find(k=>coverModes[k]===(s.coverDirection??'left'))??'Z prawej do lewej',options:Object.keys(coverModes)}],(_s,[mode])=>{
+    const v=Object.prototype.hasOwnProperty.call(coverModes,mode)?coverModes[mode]:undefined;
+    return validCoverDirection(v)?{coverDirection:v==='left'?undefined:v}:undefined;
+  },'Wybierz prawidłowy kierunek nasuwania.');
   const advanceDialog=()=>slideSetting(()=>true,'Automatyczne przejście do następnego slajdu',s=>[{label:'Sekundy (od 0,1 do 3600; 0 = ręcznie)',value:String(s.advanceAfter??0)}],(_s,[raw])=>{
     const seconds=decimal(raw);if(seconds===0)return {advanceAfter:undefined};if(!validAdvanceAfter(seconds))return;
     return {advanceAfter:Math.round(seconds*1000)/1000};
@@ -1682,11 +1697,14 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(v!=='push'&&v!=='wipe')delete s.transitionDirection;
     if(v!=='zoom')delete s.zoomDirection;
     if(v!=='split'){delete s.splitOrientation;delete s.splitDirection;}
+    if(!isPatternTransition(v))delete s.patternOrientation;
+    if(v!=='wheel')delete s.wheelSpokes;
+    if(v!=='cover')delete s.coverDirection;
     if(!v)delete s.transitionSpeed;
   };
   transEl.addEventListener('change', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; act(() => applyTransition(slide(),v)); });
   $('anim').addEventListener('change', () => { const v = ($('anim') as HTMLSelectElement).value as El['anim'] || undefined; act(() => { for (const e of selEls()) { if(v){e.anim=v;if(v!=='wipe')delete e.animDirection;if(v==='appear')delete e.animDuration;}else{delete e.anim;delete e.animOrder;delete e.animDuration;delete e.animDirection;} } }); });
-  $('trans-all').addEventListener('click', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; const source=slide(),speed=source.transitionSpeed,direction=source.transitionDirection,zoom=source.zoomDirection,axis=source.splitOrientation,split=source.splitDirection;act(()=>{deck.slides.forEach(s=>{applyTransition(s,v);if(v)s.transitionSpeed=speed;if(v==='push'||v==='wipe')s.transitionDirection=direction;if(v==='zoom')s.zoomDirection=zoom;if(v==='split'){s.splitOrientation=axis;s.splitDirection=split;}});}); toast(root, v ? 'Przejście zastosowane do wszystkich slajdów' : 'Usunięto przejścia ze wszystkich slajdów'); });
+  $('trans-all').addEventListener('click', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; const source=slide(),speed=source.transitionSpeed,direction=source.transitionDirection,zoom=source.zoomDirection,axis=source.splitOrientation,split=source.splitDirection,pattern=source.patternOrientation,spokes=source.wheelSpokes,cover=source.coverDirection;act(()=>{deck.slides.forEach(s=>{applyTransition(s,v);if(v)s.transitionSpeed=speed;if(v==='push'||v==='wipe')s.transitionDirection=direction;if(v==='zoom')s.zoomDirection=zoom;if(v==='split'){s.splitOrientation=axis;s.splitDirection=split;}if(isPatternTransition(v))s.patternOrientation=pattern;if(v==='wheel')s.wheelSpokes=spokes;if(v==='cover')s.coverDirection=cover;});}); toast(root, v ? 'Przejście zastosowane do wszystkich slajdów' : 'Usunięto przejścia ze wszystkich slajdów'); });
   syncMetaFn = syncMeta; syncMeta();
 
   // ---------- pokaz slajdów ----------
@@ -1712,9 +1730,14 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     let nextBox: HTMLElement | null = null, notesBox: HTMLElement | null = null, countEl: HTMLElement | null = null, timerEl: HTMLElement | null = null, mainEl: HTMLElement | null = null, nextWrap: HTMLElement | null = null;
     let timer=0,clockStarted=Date.now(),clockElapsed=0,clockRunning=true;
     const updateClock=()=>{if(timerEl){const seconds=Math.floor((clockElapsed+(clockRunning?Date.now()-clockStarted:0))/1000);timerEl.textContent=`${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`;}};
-    let transitionAnimation:Animation|undefined;
+    let transitionAnimation:Animation|undefined,underlay:HTMLElement|undefined,underlayTimer=0;
+    const effectStyle=document.createElement('style');
+    const clearUnderlay=()=>{
+      if(underlayTimer)window.clearTimeout(underlayTimer);underlayTimer=0;underlay?.remove();underlay=undefined;
+      effectStyle.textContent='';
+    };
     if (presenter) {
-      show.innerHTML = '<div class="pv-main"></div><aside class="pv-side"><div class="pv-label">Następny slajd</div><div class="pv-next"><div class="stage pv-nstage"></div></div><div class="pv-info"><span class="pv-count"></span><span class="pv-timer" aria-label="Czas prezentacji">00:00</span></div><div class="row"><button type="button" class="btn" data-show="clock-pause">Wstrzymaj zegar</button><button type="button" class="btn" data-show="clock-reset">Wyzeruj zegar</button></div><div class="row"><button type="button" class="btn" data-show="prev">Wstecz</button><button type="button" class="btn" data-show="next">Dalej</button><button type="button" class="btn" data-show="close">Zakończ pokaz</button></div><div class="row"><button type="button" class="btn" data-show="slide-prev">Poprzedni slajd</button><button type="button" class="btn" data-show="slide-next">Następny slajd</button></div><form class="row" data-role="show-jump"><label for="show-slide-number">Numer slajdu</label><input id="show-slide-number" data-show="slide-number" type="number" min="1" step="1" required style="width:5em"><button type="submit" class="btn" data-show="jump">Przejdź</button></form><div data-role="show-jump-status" role="status"></div><div class="row"><button type="button" class="btn" data-show="black" aria-pressed="false">Czarny ekran</button><button type="button" class="btn" data-show="white" aria-pressed="false">Biały ekran</button></div><div class="row"><button type="button" class="btn" data-show="auto-pause" aria-pressed="false">Wstrzymaj auto-przejścia</button><span data-role="auto-remaining" aria-label="Czas do następnego slajdu"></span></div><div class="pv-label">Notatki</div><div class="pv-notes"></div><div class="pv-help">← → zmiana slajdu · Esc koniec</div></aside>';
+      show.innerHTML = '<div class="pv-main"></div><aside class="pv-side" style="overflow:auto"><div class="pv-label">Następny slajd</div><div class="pv-next"><div class="stage pv-nstage"></div></div><div class="pv-info"><span class="pv-count"></span><span class="pv-timer" aria-label="Czas prezentacji">00:00</span></div><div class="row"><button type="button" class="btn" data-show="clock-pause">Wstrzymaj zegar</button><button type="button" class="btn" data-show="clock-reset">Wyzeruj zegar</button></div><div class="row"><button type="button" class="btn" data-show="prev">Wstecz</button><button type="button" class="btn" data-show="next">Dalej</button><button type="button" class="btn" data-show="close">Zakończ pokaz</button></div><div class="row"><button type="button" class="btn" data-show="slide-prev">Poprzedni slajd</button><button type="button" class="btn" data-show="slide-next">Następny slajd</button></div><form class="row" data-role="show-jump"><label for="show-slide-number">Numer slajdu</label><input id="show-slide-number" data-show="slide-number" type="number" min="1" step="1" required style="width:5em"><button type="submit" class="btn" data-show="jump">Przejdź</button></form><div data-role="show-jump-status" role="status"></div><div class="row"><button type="button" class="btn" data-show="black" aria-pressed="false">Czarny ekran</button><button type="button" class="btn" data-show="white" aria-pressed="false">Biały ekran</button></div><div class="row"><button type="button" class="btn" data-show="auto-pause" aria-pressed="false">Wstrzymaj auto-przejścia</button><span data-role="auto-remaining" aria-label="Czas do następnego slajdu"></span></div><div class="pv-label">Notatki</div><div class="pv-notes" style="min-height:80px"></div><div class="pv-help">← → zmiana slajdu · Esc koniec</div></aside>';
       mainEl = show.querySelector('.pv-main'); mainEl!.append(box);
       nextBox = show.querySelector('.pv-nstage'); nextWrap = show.querySelector('.pv-next'); notesBox = show.querySelector('.pv-notes'); countEl = show.querySelector('.pv-count'); timerEl = show.querySelector('.pv-timer');
       clockStarted=Date.now();
@@ -1723,7 +1746,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       pause.addEventListener('click',()=>{if(clockRunning){clockElapsed+=Date.now()-clockStarted;clockRunning=false;pause.textContent='Wznów zegar';}else{clockStarted=Date.now();clockRunning=true;pause.textContent='Wstrzymaj zegar';}updateClock();});
       overlay.querySelector('[data-show=clock-reset]')?.addEventListener('click',()=>{clockElapsed=0;clockStarted=Date.now();updateClock();});
     } else show.append(box);
-    document.body.appendChild(show);
+    overlay.append(effectStyle);document.body.appendChild(show);
     let first = true;
     let step = 0; // ile animowanych obiektów już się pojawiło na bieżącym slajdzie
     const animEls = () => animationElements(deck.slides[i].els);
@@ -1815,7 +1838,20 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       }
     };
     const draw = (fromPrev = false, resizing = false) => {
-      if (!resizing) step = fromPrev ? animEls().length : 0;
+      const source=deck.slides[i],tr=source.transition;
+      if(!resizing){
+        clearUnderlay();
+        if(!first&&!reduced()&&(tr==='cover'||isMaskTransition(tr))){
+          // Preserve the actual last presented frame under the incoming
+          // masked/covered slide. It cannot participate in focus or clicks.
+          underlay=box.cloneNode(true) as HTMLElement;underlay.className='stage transition-underlay';
+          Object.assign(underlay.style,{position:'absolute',left:'50%',top:'50%',transformOrigin:'center',animation:'none',clipPath:'none',pointerEvents:'none'});
+          underlay.setAttribute('aria-hidden','true');underlay.setAttribute('inert','');
+          for(const node of underlay.querySelectorAll<HTMLElement>('.an-appear,.an-fade,.an-wipe'))node.style.animation='none';
+          box.before(underlay);
+        }
+        step = fromPrev ? animEls().length : 0;
+      }
       if (presenter && mainEl) {
         const k = Math.min(mainEl.clientWidth / deck.w, mainEl.clientHeight / deck.h) * 0.96;
         box.style.transform = `translate(-50%,-50%) scale(${k})`;
@@ -1830,15 +1866,15 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         const k = Math.min(innerWidth / deck.w, innerHeight / deck.h);
         box.style.transform = `translate(-50%,-50%) scale(${k})`;
       }
+      if(underlay)underlay.style.transform=box.style.transform;
       repaint(false,resizing);
-      const source=deck.slides[i],tr=source.transition;
       if(!resizing){
         transitionAnimation?.cancel();transitionAnimation=undefined;
-        box.classList.remove('tr-fade','tr-push','tr-zoom','tr-wipe','tr-split');
-        box.style.animation='';box.style.animationDuration='';box.style.animationName='';
+        for(const c of Array.from(box.classList))if(c.startsWith('tr-'))box.classList.remove(c);
+        box.style.animation='';box.style.animationDuration='';box.style.animationName='';box.style.animationTimingFunction='';
         transitionDeadline=0;
         delete box.dataset.transitionDirection;delete box.dataset.transitionSpeed;delete box.dataset.zoomDirection;
-        delete box.dataset.splitOrientation;delete box.dataset.splitDirection;
+        delete box.dataset.splitOrientation;delete box.dataset.splitDirection;delete box.dataset.patternOrientation;delete box.dataset.wheelSpokes;delete box.dataset.coverDirection;
         void box.offsetWidth;
         if(tr&&!first){
           box.classList.add('tr-'+tr);
@@ -1852,9 +1888,24 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
             box.dataset.splitOrientation=axis;box.dataset.splitDirection=split;
             box.style.animationName=`paker-split-${axis}-${split}`;
           }
+          const mask=isMaskTransition(tr)?maskTransitionFrames(tr,validPatternOrientation(source.patternOrientation)?source.patternOrientation:'horizontal',validWheelSpokes(source.wheelSpokes)?source.wheelSpokes:4):undefined;
+          const cover=tr==='cover'?(validCoverDirection(source.coverDirection)?source.coverDirection:'left'):undefined;
+          if(isPatternTransition(tr))box.dataset.patternOrientation=validPatternOrientation(source.patternOrientation)?source.patternOrientation:'horizontal';
+          if(tr==='wheel')box.dataset.wheelSpokes=String(validWheelSpokes(source.wheelSpokes)?source.wheelSpokes:4);
+          if(cover)box.dataset.coverDirection=cover;
           if(!reduced())transitionDeadline=Date.now()+duration;
           if(reduced())box.style.animation='none';
-          else if(typeof box.animate==='function'){
+          else if(mask||cover){
+            const base=box.style.transform,frames:Keyframe[]=mask?mask.map(clipPath=>({clipPath})):[{transform:base+' '+coverOffset(cover!)},{transform:base}];
+            if(typeof box.animate==='function'){
+              box.style.animation='none';transitionAnimation=box.animate(frames,{duration,easing:'linear'});
+            }else{
+              const css=frames.map((f,k)=>`${100*k/(frames.length-1)}%{${f.clipPath?'clip-path:'+f.clipPath:'transform:'+f.transform}}`).join('');
+              effectStyle.textContent=`@keyframes paker-mask-transition{${css}}`;
+              box.style.animationName='paker-mask-transition';box.style.animationTimingFunction='linear';
+            }
+            underlayTimer=window.setTimeout(clearUnderlay,duration+50);
+          }else if(typeof box.animate==='function'){
             const base=box.style.transform;
             const offset=direction==='left'?'translateX(100%)':direction==='right'?'translateX(-100%)':direction==='up'?'translateY(100%)':'translateY(-100%)';
             const fromDir:AnimationDirection=direction==='left'?'right':direction==='right'?'left':direction==='up'?'bottom':'top';
@@ -1873,7 +1924,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     };
     const close = () => {
       if (show!==overlay) return;
-      window.removeEventListener('paker:leave', close); clearInterval(timer);clearAdvance();transitionAnimation?.cancel();
+      window.removeEventListener('paker:leave', close); clearInterval(timer);clearAdvance();clearUnderlay();transitionAnimation?.cancel();
       document.removeEventListener('keydown', key, true); window.removeEventListener('resize', resizeH);
       document.removeEventListener('fullscreenchange', fullscreenChanged);
       document.removeEventListener('visibilitychange',visibilityChanged);
@@ -1910,7 +1961,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       blank = color;
       const area = mainEl ?? show!;
       area.style.backgroundColor = color;
-      box.style.visibility = color ? 'hidden' : '';
+      box.style.visibility = color ? 'hidden' : '';if(underlay)underlay.style.visibility=color?'hidden':'';
       if(color){pauseAdvance();overlay.focus();}else resumeAdvance();
       overlay.querySelector('[data-show=black]')?.setAttribute('aria-pressed',String(color==='black'));
       overlay.querySelector('[data-show=white]')?.setAttribute('aria-pressed',String(color==='white'));
@@ -2532,8 +2583,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Rozmieść poziomo', press('dist-h'), '', picked), item('Rozmieść pionowo', press('dist-v'), '', picked), item('Grupuj', press('grp'), '', picked), item('Rozgrupuj', press('ungrp'), '', picked), '-',
       item('Animacja: brak', choose('anim', ''), '', picked), item('Animacja: pojawienie', choose('anim', 'appear'), '', picked), item('Animacja: zanikanie', choose('anim', 'fade'), '', picked), item('Animacja: wsuwanie z lewej', choose('anim', 'wipe'), '', picked), '-',
       item('Kolejność animacji…',animOrderDialog,'',{disabled:()=>!oneSelected(animObject)}),item('Czas trwania animacji…',animDurationDialog,'',{disabled:()=>!allSelected(timedAnim).length}),item('Kierunek animacji…',animDirectionDialog,'',{disabled:()=>!allSelected(e=>e.anim==='wipe').length}),
-      item('Przejście: odsłanianie',choose('trans','wipe'),'',inMaster),item('Przejście: rozsunięcie od środka',choose('trans','split'),'',inMaster),
-      item('Szybkość przejścia…',transitionSpeedDialog,'',{disabled:()=>masterMode||!slide().transition}),item('Kierunek przejścia…',transitionDirectionDialog,'',{disabled:()=>masterMode||!directional(slide())}),item('Kierunek powiększenia…',zoomDirectionDialog,'',{disabled:()=>masterMode||slide().transition!=='zoom'}),item('Oś rozsunięcia…',splitOrientationDialog,'',{disabled:()=>masterMode||slide().transition!=='split'}),item('Kierunek rozsunięcia…',splitDirectionDialog,'',{disabled:()=>masterMode||slide().transition!=='split'}),item('Automatyczne przejście…',advanceDialog,'',inMaster),
+      item('Przejście: odsłanianie',choose('trans','wipe'),'',inMaster),item('Przejście: rozsunięcie',choose('trans','split'),'',inMaster),
+      item('Szybkość przejścia…',transitionSpeedDialog,'',{disabled:()=>masterMode||!slide().transition}),item('Kierunek przejścia…',transitionDirectionDialog,'',{disabled:()=>masterMode||!directional(slide())}),item('Kierunek powiększenia…',zoomDirectionDialog,'',{disabled:()=>masterMode||slide().transition!=='zoom'}),item('Oś rozsunięcia…',splitOrientationDialog,'',{disabled:()=>masterMode||slide().transition!=='split'}),item('Kierunek rozsunięcia…',splitDirectionDialog,'',{disabled:()=>masterMode||slide().transition!=='split'}),item('Orientacja wzoru…',patternOrientationDialog,'',{disabled:()=>masterMode||!isPatternTransition(slide().transition)}),item('Liczba sektorów…',wheelSpokesDialog,'',{disabled:()=>masterMode||slide().transition!=='wheel'}),item('Kierunek nasuwania…',coverDirectionDialog,'',{disabled:()=>masterMode||slide().transition!=='cover'}),item('Automatyczne przejście…',advanceDialog,'',inMaster),
       item('Przejście tego slajdu do wszystkich', press('trans-all')),
     ]],
     ['Pokaz', [

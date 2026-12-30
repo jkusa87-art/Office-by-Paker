@@ -1,7 +1,7 @@
 import { parseOfficeXml, officeRelationships, internalPartPath } from '../io/office-xml';
 // Import i eksport PPTX (PresentationML) – własna implementacja na JSZip.
 import JSZip from 'jszip';
-import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, ImageCrop, TextInsets, DEFAULT_TEXT_INSETS, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validAnimationDirection, validAdvanceAfter, validAnimationDuration, LineCap, LineJoin, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
+import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, ImageCrop, TextInsets, DEFAULT_TEXT_INSETS, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, isMaskTransition, COVER_DIRECTIONS, validAnimationDirection, validAdvanceAfter, validAnimationDuration, LineCap, LineJoin, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
 import { slideChartXml } from '../sheets/xlsx-chart';
 import { exportXlsx } from '../sheets/xlsx';
@@ -345,7 +345,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
     const direction=validTransitionDirection(slide.transitionDirection)?({left:'l',right:'r',up:'u',down:'d'}[slide.transitionDirection]):'l';
     const speed=validTransitionSpeed(slide.transitionSpeed)?slide.transitionSpeed:'med';
     const advance=validAdvanceAfter(slide.advanceAfter)?` advTm="${Math.round(slide.advanceAfter*1000)}"`:'';
-    const effect=slide.transition==='fade'?'<p:fade/>':slide.transition==='push'||slide.transition==='wipe'?`<p:${slide.transition} dir="${direction}"/>`:slide.transition==='zoom'?`<p:zoom dir="${slide.zoomDirection==='out'?'out':'in'}"/>`:slide.transition==='split'?`<p:split orient="${slide.splitOrientation==='horizontal'?'horz':'vert'}" dir="${slide.splitDirection==='in'?'in':'out'}"/>`:'';
+    const effect=slide.transition==='fade'?'<p:fade/>':slide.transition==='push'||slide.transition==='wipe'?`<p:${slide.transition} dir="${direction}"/>`:slide.transition==='zoom'?`<p:zoom dir="${slide.zoomDirection==='out'?'out':'in'}"/>`:slide.transition==='split'?`<p:split orient="${slide.splitOrientation==='horizontal'?'horz':'vert'}" dir="${slide.splitDirection==='in'?'in':'out'}"/>`:slide.transition==='cover'?`<p:cover dir="${COVER_DIRECTIONS[validCoverDirection(slide.coverDirection)?slide.coverDirection:'left']}"/>`:isPatternTransition(slide.transition)?`<p:${slide.transition} dir="${slide.patternOrientation==='vertical'?'vert':'horz'}"/>`:slide.transition==='wheel'?`<p:wheel spokes="${validWheelSpokes(slide.wheelSpokes)?slide.wheelSpokes:4}"/>`:isMaskTransition(slide.transition)?`<p:${slide.transition}/>`:'';
     const trans=effect||advance?`<p:transition spd="${speed}"${advance}>${effect}</p:transition>`:'';
     const timing = timingXml(slide.els);
     zip.file(`ppt/slides/slide${si + 1}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ${NSD}${slide.hidden ? ' show="0"' : ''}${slide.hideMaster ? ' showMasterSp="0"' : ''}><p:cSld${slide.name ? ` name="${esc(slide.name)}"` : ''}>${bg}${EMPTY_TREE}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>${trans}${timing}</p:sld>`);
@@ -700,14 +700,26 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       const raw=tr.getAttribute('advTm'),seconds=raw&&/^\d+$/.test(raw)?Number(raw)/1000:undefined;
       if(validAdvanceAfter(seconds))slide.advanceAfter=seconds;
       const effects=kids(tr).filter(e=>e.namespaceURI===P);
-      const effect=effects.find(e=>['fade','zoom','push','wipe','split','cover','pull','cut','dissolve'].includes(e.localName));
+      const effect=effects.find(e=>isMaskTransition(e.localName)||['fade','zoom','push','wipe','split','cover','pull','cut'].includes(e.localName));
       if(effect){
         const type=effect.localName;
-        if(type==='fade'||type==='zoom'||type==='push'||type==='wipe'||type==='split')slide.transition=type;
+        if(type==='fade'||type==='zoom'||type==='push'||type==='wipe'||type==='split'||type==='cover'||isMaskTransition(type))slide.transition=type;
         else slide.transition='push';
         if(type==='push'||type==='wipe'){
           const dir=effect.getAttribute('dir'),direction=dir==='r'?'right':dir==='u'?'up':dir==='d'?'down':dir==='l'?'left':undefined;
           if(validTransitionDirection(direction)&&direction!=='left')slide.transitionDirection=direction;
+        }
+        if(type==='cover'){
+          const dir=Object.entries(COVER_DIRECTIONS).find(([,v])=>v===effect.getAttribute('dir'))?.[0];
+          if(validCoverDirection(dir)&&dir!=='left')slide.coverDirection=dir;
+        }
+        if(isPatternTransition(type)){
+          const axis=effect.getAttribute('dir')==='vert'?'vertical':'horizontal';
+          if(validPatternOrientation(axis)&&axis!=='horizontal')slide.patternOrientation=axis;
+        }
+        if(type==='wheel'){
+          const raw=effect.getAttribute('spokes'),spokes=raw&&/^\d+$/.test(raw)?Number(raw):4;
+          if(validWheelSpokes(spokes)&&spokes!==4)slide.wheelSpokes=spokes;
         }
         if(type==='zoom'&&effect.getAttribute('dir')==='out')slide.zoomDirection='out';
         if(type==='split'){
