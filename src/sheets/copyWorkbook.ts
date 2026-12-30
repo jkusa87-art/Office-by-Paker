@@ -24,14 +24,38 @@ export function copyWorkbookSheets(source:Workbook,target:Workbook):Sheet[]{
     }
     reserved.add(candidate.toLowerCase());names.set(lower,candidate);
   }
-  const check=(node:Node):void=>{
+  const check=(node:Node,locals:ReadonlySet<string>=new Set()):void=>{
     if((node.t==='ref'||node.t==='range')&&node.sheet!==undefined&&!names.has(node.sheet.toLowerCase()))fail();
-    if(node.t==='name')fail(); // workbook names and LET/LAMBDA locals require a separate migration contract
+    // Only statically bound local names are safe. A free name may resolve
+    // differently in the destination workbook, so keep rejecting it.
+    if(node.t==='name'&&!locals.has(node.name.toLowerCase()))fail();
     if(node.t==='fn'){
-      if(/^(?:INDIRECT|SHEET|SHEETS|CELL|INFO|GETPIVOTDATA|LET|LAMBDA)$/i.test(node.name))fail();
-      node.args.forEach(check);
-    }else if(node.t==='bin'){check(node.a);check(node.b);}
-    else if(node.t==='un'||node.t==='pct')check(node.a);
+      if(/^(?:INDIRECT|SHEET|SHEETS|CELL|INFO|GETPIVOTDATA)$/i.test(node.name))fail();
+      if(node.name==='LET'){
+        if(node.args.length<3||node.args.length%2===0)fail();
+        const scope=new Set(locals);
+        for(let i=0;i<node.args.length-1;i+=2){
+          const binding=node.args[i];
+          if(binding.t!=='name')return fail();
+          // A binding's value can see earlier bindings, not itself.
+          check(node.args[i+1],scope);scope.add(binding.name.toLowerCase());
+        }
+        check(node.args[node.args.length-1],scope);return;
+      }
+      if(node.name==='LAMBDA'){
+        if(!node.args.length)fail();
+        const scope=new Set(locals),params=new Set<string>();
+        for(const param of node.args.slice(0,-1)){
+          if(param.t!=='name')return fail();
+          const name=param.name.toLowerCase();
+          if(params.has(name))fail();
+          params.add(name);scope.add(name);
+        }
+        check(node.args[node.args.length-1],scope);return;
+      }
+      node.args.forEach(arg=>check(arg,locals));
+    }else if(node.t==='bin'){check(node.a,locals);check(node.b,locals);}
+    else if(node.t==='un'||node.t==='pct')check(node.a,locals);
   };
   return source.sheets.map(s=>{
     const cloned:Sheet=JSON.parse(JSON.stringify(s));
