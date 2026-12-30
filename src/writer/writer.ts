@@ -23,6 +23,7 @@ import { mountFindBar } from '../findbar';
 import { isPhone, mountMobile } from '../mobile';
 import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { mountContextMenu } from './ctxmenu';
+import { editCellPadding, editCellBorders, editCellDirection, editTableRowHeight, editTableRowSplit } from './tableCommands';
 import { mountImageResize } from './imgresize';
 import { insertPageBreak, setColumns } from './nodes';
 import { mergeDocument, previewMeta, readData, type MergeData } from './mailmerge';
@@ -1012,6 +1013,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       item('Kolumna z lewej', chain((c) => c.addColumnBefore()), '', inTable), item('Kolumna z prawej', press('t-col'), '', inTable), '-',
       item('Usuń wiersz', press('t-delrow'), '', inTable), item('Usuń kolumnę', press('t-delcol'), '', inTable), item('Usuń tabelę', press('t-del'), '', inTable), '-',
       item('Scal komórki', press('t-merge'), '', inTable), item('Rozdziel komórkę', press('t-split'), '', inTable), item('Wiersz nagłówka', press('t-head'), '', inTable), item('Usuń tło komórek', press('t-nobg'), '', inTable), item('Obramowanie komórek: przełącz', press('t-bd'), '', inTable), item('Wyrównanie pionowe komórek: przełącz', press('t-valign'), '', inTable),
+      item('Marginesy komórek…', () => void editCellPadding(editor,root), '', inTable), item('Obramowanie krawędzi…', () => void editCellBorders(editor,root), '', inTable),
+      item('Kierunek tekstu komórek…', () => void editCellDirection(editor,root), '', inTable), item('Wysokość wierszy…', () => void editTableRowHeight(editor,root), '', inTable),
+      item('Podział wierszy między stronami…', () => void editTableRowSplit(editor,root), '', inTable),
     ]],
     ['Narzędzia', [
       item('Korespondencja seryjna…', press('merge')), item('Kolumny zaznaczenia…', press('secCols')), item('Kolumny i znak wodny…', press('pagesetup')), '-',

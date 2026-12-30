@@ -6,6 +6,7 @@ import { NodeSelection, TextSelection } from '@tiptap/pm/state';
 import { Fragment, type Node as PMNode } from '@tiptap/pm/model';
 import { dataUriToBytes } from '../io/util';
 import { dialog, download, readAsDataUrl, toast } from '../ui';
+import { editCellPadding, editCellBorders, editCellDirection, editTableRowHeight, editTableRowSplit } from './tableCommands';
 
 type Entry = [string, () => unknown] | '-';
 
@@ -191,6 +192,12 @@ export function mountContextMenu(editor: Editor, h: CtxHelpers) {
     ['Usuń wiersz', () => ed().deleteRow().run()], ['Usuń kolumnę', () => ed().deleteColumn().run()],
     ['Scal komórki', () => ed().mergeCells().run()], ['Podziel komórkę', () => ed().splitCell().run()],
     ['Wiersz nagłówkowy wł./wył.', () => ed().toggleHeaderRow().run()], ['Usuń tabelę', () => ed().deleteTable().run()],
+    '-',
+    ['Marginesy komórek…', () => editCellPadding(editor,h.root)],
+    ['Obramowanie krawędzi…', () => editCellBorders(editor,h.root)],
+    ['Kierunek tekstu komórek…', () => editCellDirection(editor,h.root)],
+    ['Wysokość wierszy…', () => editTableRowHeight(editor,h.root)],
+    ['Podział wierszy między stronami…', () => editTableRowSplit(editor,h.root)],
   ];
 
   const textEntries = (hasSel: boolean): Entry[] => {
