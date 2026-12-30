@@ -107,7 +107,14 @@ export function calcHtml(html: string): string {
       }
       return current;
     };
-    const base=values(cell,{});
+    // Table, row group and row can define inherited text properties too.
+    // Stop at the containing table so a nested table is handled independently.
+    const ancestors:HTMLElement[]=[];
+    for(let parent=cell.parentElement;parent;parent=parent.parentElement){
+      ancestors.unshift(parent);
+      if(parent.tagName==='TABLE')break;
+    }
+    const base=values(cell,ancestors.reduce<TextStyle>((style,el)=>values(el,style),{}));
     {
       // Paragraphs and descendants may carry all the styling even when the
       // TD itself has none. Traverse them and only wrap styled text.

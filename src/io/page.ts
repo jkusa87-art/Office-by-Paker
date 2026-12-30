@@ -27,7 +27,9 @@ export const defaultPage = (): PageSetup => ({
 
 export const pageW = (p: PageSetup) => (p.landscape ? p.h : p.w);
 export const pageH = (p: PageSetup) => (p.landscape ? p.w : p.h);
-export const contentCm = (p: PageSetup) => Math.max(2, pageW(p) - p.ml - p.mr);
+// Match normalizePage's minimum content width on very small custom media.
+// A 1 cm page cannot have a 2 cm content area.
+export const contentCm = (p: PageSetup) => Math.max(Math.min(2,pageW(p)/2), pageW(p) - p.ml - p.mr);
 export const cmToTwip = (c: number) => Math.round((c / 2.54) * 1440);
 export const twipToCm = (t: number) => (t / 1440) * 2.54;
 export const cmToPx = (c: number) => (c / 2.54) * 96;

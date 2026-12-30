@@ -143,6 +143,18 @@ export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol',
     if(!Number.isFinite(height)||height<=0||shares.some(v=>!Number.isFinite(v)||v<=0))return false;
     rowPlan={height,shares};
   }
+  // Column edits must not turn a positive column into a zero-width one.
+  // Compute normalized shares before modifying or padding any cell.
+  let colPlan:number[]|undefined;
+  if(!rowOp){
+    const widths=tableShares(el.colW,cols);
+    if(adding)widths.splice(index,0,1/cols);
+    else widths.splice(index,1);
+    const sum=widths.reduce((a,b)=>a+b,0);
+    const shares=widths.map(v=>v/sum);
+    if(shares.some(v=>!Number.isFinite(v)||v<=0||el.w*v<=0||!Number.isFinite(el.w*v)))return false;
+    colPlan=shares;
+  }
   if (c.some(row=>row.length!==cols)) {
     if (rows>4096 || cols>4096 || rows*cols>1000000) return false;
     for (const row of c) while(row.length<cols) row.push('');
@@ -153,16 +165,9 @@ export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol',
     el.h=rowPlan.height;el.rowH=rowPlan.shares;
     return;
   }
-  const widths = tableShares(el.colW, cols);
-  if (op === 'addCol') {
-    c.forEach(row => row.splice(at ?? cols, 0, ''));
-    widths.splice(at ?? cols, 0, 1 / Math.max(1, cols));
-  } else if (cols > 1) {
-    c.forEach(row => row.splice(at ?? cols - 1, 1));
-    widths.splice(at ?? cols - 1, 1);
-  }
-  const sum = widths.reduce((a,b) => a+b, 0);
-  el.colW = widths.map(w => sum > 0 ? w / sum : 1 / widths.length);
+  if (op === 'addCol') c.forEach(row => row.splice(index, 0, ''));
+  else c.forEach(row => row.splice(index, 1));
+  el.colW=colPlan!;
 }
 /** Imported animation sequences are independent of stacking order. New
  * effects without an explicit order follow all imported effects. */

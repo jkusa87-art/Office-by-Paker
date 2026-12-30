@@ -40,7 +40,7 @@ export function readChartData(get: (r: number, c: number) => unknown, d: Pick<Ch
 
 function chartAxis(series: ChartData['series']) {
   let lo=0,hi=0;
-  for(const s of series) for(const v of s.vals) if(Number.isFinite(v)){lo=Math.min(lo,v);hi=Math.max(hi,v);}
+  for(const s of series) s.vals.forEach((v,i)=>{if(!s.missing?.[i]&&Number.isFinite(v)){lo=Math.min(lo,v);hi=Math.max(hi,v);}});
   const magnitude=Math.max(-lo,hi) || 1;
   const min=lo/magnitude,max=hi/magnitude;
   const span=max-min || 1;
