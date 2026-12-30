@@ -40,6 +40,7 @@ export function dialog(root: HTMLElement, title: string, fields: { label: string
     const leave = () => done(null,false);
     window.addEventListener('paker:leave',leave,{once:true});
     wrap.addEventListener('keydown',e=>{
+      if(e.isComposing || e.keyCode===229){e.stopPropagation();return;}
       if(e.key==='Escape'){e.preventDefault();e.stopPropagation();done(null);return;}
       if(e.key==='Tab'){
         const items=controls();if(!items.length)return;

@@ -60,7 +60,10 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
     pop.addEventListener('click', (e) => {
       e.stopPropagation();
       const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button'); if (!b || b.disabled) return;
-      const it = items[Number(b.dataset.i)]!; close(); if (it !== '-') it.run();
+      const it = items[Number(b.dataset.i)]!;
+      const restore = pop?.contains(document.activeElement);
+      close(); if (restore) btn.focus();
+      if (it !== '-') it.run();
     });
     document.body.appendChild(pop);
     const r = btn.getBoundingClientRect();
@@ -129,6 +132,7 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
     const n = hits.length;
     if (e.key === 'Enter') { e.preventDefault(); runHit(hi); }
     else if (e.key === 'Escape') { q.value = ''; closeSearch(); (focusBack as HTMLElement | null)?.focus?.(); }
+    else if (e.key === 'Tab') { closeSearch(); }
     else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && n) {
       e.preventDefault(); hi = (hi + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
       pop?.querySelectorAll('[data-k]').forEach((b, k) => b.classList.toggle('hl', k === hi));
