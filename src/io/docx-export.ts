@@ -151,6 +151,14 @@ function omml(x: Eq): any[] {
     case 't': return x.s ? [new MathRun(x.s)] : [];
     case 'f': return [new MathFraction({ numerator: omml(x.n), denominator: omml(x.d) })];
     case 'fracstyle': return [new OmmlNode('m:f',[new OmmlNode('m:fPr',[ommlValue('m:type',x.style==='nobar'?'noBar':'skw')]),new OmmlNode('m:num',x.n.flatMap(omml)),new OmmlNode('m:den',x.d.flatMap(omml))])];
+    case 'limpair':{
+      let inner=x.base.flatMap(omml);
+      if(x.lower.length)inner=[new MathLimitLower({children:inner,limit:x.lower.flatMap(omml)})];
+      if(x.upper.length)inner=[new MathLimitUpper({children:inner,limit:x.upper.flatMap(omml)})];
+      return inner;
+    }
+    case 'box':return [new OmmlNode('m:borderBox',[new OmmlNode('m:e',x.base.flatMap(omml))])];
+    case 'brace':return [new OmmlNode('m:groupChr',[new OmmlNode('m:groupChrPr',[ommlValue('m:chr',x.bottom?'⏟':'⏞'),ommlValue('m:pos',x.bottom?'bot':'top'),ommlValue('m:vertJc',x.bottom?'top':'bot')]),new OmmlNode('m:e',x.base.flatMap(omml))])];
     case 'sup': return x.b.k==='sub'
       ? [new MathSubSuperScript({children:omml(x.b.b),subScript:omml(x.b.e),superScript:omml(x.e)})]
       : limitOperator(x.b)

@@ -15,6 +15,11 @@ function presentation(x:Eq):string {
       /^\S+$/u.test(x.s)?operator(x.s):tag('mtext',escapeXml(x.s));
     case 'f':return tag('mfrac',presentation(x.n)+presentation(x.d));
     case 'fracstyle':return `<math:mfrac ${x.style==='nobar'?'linethickness="0"':'bevelled="true"'}>${row(x.n)}${row(x.d)}</math:mfrac>`;
+    case 'limpair':return x.lower.length&&x.upper.length?tag('munderover',row(x.base)+row(x.lower)+row(x.upper)):
+      x.lower.length?tag('munder',row(x.base)+row(x.lower)):tag('mover',row(x.base)+row(x.upper));
+    case 'box':return '<math:menclose notation="box">'+row(x.base)+'</math:menclose>';
+    case 'brace':return x.bottom?'<math:munder accentunder="true">'+row(x.base)+operator('⏟')+'</math:munder>':
+      '<math:mover accent="true">'+row(x.base)+operator('⏞')+'</math:mover>';
     case 'sup':return x.b.k==='sub'?tag('msubsup',presentation(x.b.b)+presentation(x.b.e)+presentation(x.e)):tag('msup',presentation(x.b)+presentation(x.e));
     case 'sub':return x.b.k==='sup'?tag('msubsup',presentation(x.b.b)+presentation(x.e)+presentation(x.b.e)):tag('msub',presentation(x.b)+presentation(x.e));
     case 'rad':return x.degree?tag('mroot',row(x.c)+row(x.degree)):tag('msqrt',row(x.c));
@@ -76,8 +81,16 @@ export function mathmlToLinear(math:Element):string|null {
       case 'msubsup':return g(one(0))+'_'+g(one(1))+'^'+g(one(2));
       case 'msqrt':return 'sqrt('+seq()+')';
       case 'mroot':return 'root('+one(1)+';'+one(0)+')';
+      case 'munderover':{
+        const base=one(0),lower=one(1),upper=one(2);
+        return base&&(lower||upper)?'limpair('+[base,lower,upper].map(part).join(';')+')':base;
+      }
+      case 'menclose':{
+        return (e.getAttribute('notation')??'longdiv').trim()==='box'?'box('+seq()+')':seq();
+      }
       case 'mover':case 'munder':{
         const base=one(0),mark=one(1);
+        if(mark==='⏞'||mark==='⏟')return (e.localName==='munder'?'underbrace':'overbrace')+'('+base+')';
         if(mark==='¯'||mark==='‾'||mark==='\u0305')return (e.localName==='munder'?'underbar':'bar')+'('+base+')';
         if(e.localName==='mover'&&e.getAttribute('accent')==='true'&&Array.from(mark).length===1)
           return 'acc('+mark.codePointAt(0)!.toString(16).toUpperCase().padStart(4,'0')+';'+base+')';

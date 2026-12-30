@@ -2021,21 +2021,36 @@ export class Evaluator {
           const middle=values.sort((a,b)=>a-b).slice(trim,count-trim);
           return NUM(stableSum(middle,middle.length));
         }
-        const avg = mean(values);
-        const ss = values.reduce((s,x)=>s+(x-avg)**2,0);
-        if (name === 'DEVSQ') return NUM(ss);
-        if (!ss || count < (name === 'SKEW' ? 3 : 4)) return new Err('#DZIEL/0!');
-        const sd = Math.sqrt(ss/(count-1));
-        const moment = values.reduce((s,x)=>s+((x-avg)/sd)**(name === 'SKEW' ? 3 : 4),0);
-        if (name === 'SKEW') return NUM(count*moment/((count-1)*(count-2)));
+        // Center before scaling where subtraction is representable, retaining
+        // close differences at large offsets. If a subtraction overflows,
+        // scale the original values first. Dimensionless moments must not
+        // depend on the physical magnitudes of otherwise identical data.
+        const first=values[0],diffs=values.map(v=>v-first);
+        const overflow=diffs.some(v=>!Number.isFinite(v));
+        const chosen=overflow?values:diffs;
+        const scale=chosen.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+        if(!scale)return name==='DEVSQ'?0:new Err('#DZIEL/0!');
+        const normalized=chosen.map(v=>v/scale);
+        const avg=stableSum(normalized,count),centered=normalized.map(v=>v-avg);
+        const ss=stableSum(centered.map(v=>v*v));
+        if(name==='DEVSQ')return NUM(stableProduct([ss,scale,scale]));
+        if(!ss||count<(name==='SKEW'?3:4))return new Err('#DZIEL/0!');
+        const sd=Math.sqrt(ss/(count-1));
+        const moment=stableSum(centered.map(v=>(v/sd)**(name==='SKEW'?3:4)));
+        if(name==='SKEW')return NUM(count*moment/((count-1)*(count-2)));
         return NUM((count*(count+1)*moment/(count-1)-3*(count-1)**2)/((count-2)*(count-3)));
       }
       case 'STANDARDIZE': {
+        if(args.length!==3||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
         const value=n(0), average=n(1), sd=n(2);
         if (isErr(value)) return value;
         if (isErr(average)) return average;
         if (isErr(sd)) return sd;
-        return sd <= 0 ? new Err('#LICZBA!') : NUM((value-average)/sd);
+        if(sd<=0)return new Err('#LICZBA!');
+        const difference=value-average;
+        // An opposite-sign subtraction may overflow even though its quotient
+        // is finite. For close same-sign inputs, subtract first for precision.
+        return NUM(Number.isFinite(difference)?difference/sd:value/sd-average/sd);
       }
       case 'ERF': case 'ERF.PRECISE': {
         if(args.length<1||args.length>(name==='ERF'?2:1))return new Err('#ARG!');
@@ -4426,7 +4441,18 @@ export class Evaluator {
         }
         const [a,b,c,d,e,f]=v;
         const invalid = new Err('#LICZBA!');
-        if (name==='RRI') return a<=0 || b===0 || c/b<0 ? invalid : NUM((c/b)**(1/a)-1);
+        if(name==='RRI'){
+          if(a<=0||b===0)return invalid;
+          if(c===0)return -1;
+          if(Math.sign(b)!==Math.sign(c))return invalid;
+          const present=Math.abs(b),future=Math.abs(c),change=(future-present)/present;
+          // Use log1p for nearby positive amounts and log difference for
+          // extreme ratios. Neither the quotient nor 1+rate needs to exist
+          // as an intermediate double.
+          const logRatio=change> -0.5&&change<0.5?Math.log1p(change):
+            Math.log(future)-Math.log(present);
+          return NUM(Math.expm1(logRatio/a));
+        }
         if (name==='PDURATION') return a<=0 || b<=0 || c<=0 ? invalid : NUM((Math.log(c)-Math.log(b))/Math.log1p(a));
         if (name==='ISPMT') return c===0 ? new Err('#DZIEL/0!') : NUM(-d*a*(1-b/c));
         if (name==='DDB') {
@@ -4552,7 +4578,25 @@ export class Evaluator {
         const values=this.flat(args.slice(1),si,true);
         const error=values.find(isErr);if(error)return error;
         const vs=values as number[];
-        return NUM(vs.reduce((sum,v,i)=>sum+v/Math.pow(1+r,i+1),0));
+        // Evaluate discount powers in logarithmic coordinates. log1p keeps
+        // rates below the spacing around 1, and negative discount bases
+        // retain their alternating sign. Near zero, retain the undiscounted
+        // term and its small adjustment separately to preserve cancellation.
+        const negative=r< -1,logBase=negative?Math.log1p(-r-2):Math.log1p(r);
+        const terms:number[]=[];
+        for(let i=0;i<vs.length;i++){
+          const v=vs[i],period=i+1;if(!v)continue;
+          const signed=negative&&period%2?-v:v,discount=-period*logBase;
+          if(Math.abs(discount)<=0.5){terms.push(signed,signed*Math.expm1(discount));continue;}
+          const factor=Math.exp(discount),direct=signed*factor;
+          // A subnormal factor may have already lost most significant bits
+          // although the discounted amount itself is normal.
+          if(factor>=2**-1022&&Number.isFinite(direct)&&direct!==0){terms.push(direct);continue;}
+          const restored=Math.sign(signed)*Math.exp(Math.log(Math.abs(signed))+discount);
+          if(!Number.isFinite(restored))return new Err('#LICZBA!');
+          terms.push(restored);
+        }
+        return NUM(stableSum(terms));
       }
       default: return new Err('#NAZWA?');
     }
