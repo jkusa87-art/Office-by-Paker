@@ -12,7 +12,7 @@ import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
-import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
+import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
 import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -113,8 +113,17 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       img.src = (el.img && deck.media[el.img]) || '';
       img.alt = el.alt ?? '';
       img.draggable = false;
-      if(el.fh||el.fv)img.style.transform=`scale(${el.fh?-1:1},${el.fv?-1:1})`;
-      d.appendChild(img);
+      if(el.crop&&validImageCrop(el.crop)){
+        const crop=el.crop, rw=1-crop.left-crop.right,rh=1-crop.top-crop.bottom;
+        const viewport=document.createElement('div');viewport.className='image-crop';
+        viewport.style.cssText='position:absolute;inset:0;overflow:hidden';
+        Object.assign(img.style,{position:'absolute',left:`${-100*crop.left/rw}%`,top:`${-100*crop.top/rh}%`,width:`${100/rw}%`,height:`${100/rh}%`,objectFit:'fill',maxWidth:'none',maxHeight:'none'});
+        if(el.fh||el.fv)viewport.style.transform=`scale(${el.fh?-1:1},${el.fv?-1:1})`;
+        viewport.appendChild(img);d.appendChild(viewport);
+      }else{
+        if(el.fh||el.fv)img.style.transform=`scale(${el.fh?-1:1},${el.fv?-1:1})`;
+        d.appendChild(img);
+      }
     } else if (el.type === 'chart' && el.ch) {
       d.innerHTML = chartSvg({ type: el.ch.type, title: el.ch.title }, { cats: el.ch.cats, series: el.ch.series }, el.w, el.h).replace('<svg ', '<svg preserveAspectRatio="none" style="width:100%;height:100%;display:block" ');
       const graphic = d.querySelector('svg');
@@ -129,7 +138,13 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       t.className = 'txt';
       t.dataset.anchor = el.anchor ?? 'top';
       t.innerHTML = parasToHtml(el.paras ?? [],interactiveLinks);
-      if (num) t.innerHTML = t.innerHTML.split(NUM_FIELD).join(String(num));
+      if(num){
+        // Replace the field in visible text only, not in hyperlink targets,
+        // data attributes or font names in serialized HTML.
+        const walker=document.createTreeWalker(t,NodeFilter.SHOW_TEXT);
+        for(let node=walker.nextNode();node;node=walker.nextNode())if(node.nodeValue?.includes(NUM_FIELD))
+          node.nodeValue=node.nodeValue.split(NUM_FIELD).join(String(num));
+      }
       d.appendChild(t);
     }
     box.appendChild(d);
@@ -231,7 +246,9 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
 
 /** Parsuje dane wykresu: 1. wiersz – nagłówki (Kategoria; Seria 1; …), kolejne – etykieta; wartości. */
 export function parseChartData(text: string): { cats: string[]; series: { name: string; vals: number[]; missing?: boolean[] }[] } {
-  const rows = parseCsv(text).filter(r => r.some(x => x.trim()));
+  // A separator-only row is a real empty category with missing values.
+  // Ignore only a completely blank physical line, not a structured record.
+  const rows = parseCsv(text).filter(r => r.length>1 || r.some(x => x.trim()));
   const head = rows.shift() ?? [];
   const n = rows.reduce((max,row)=>Math.max(max,row.length-1),Math.max(1,head.length-1));
   if (n>256 || n*rows.length>100000) throw new Error('Zbyt wiele danych wykresu.');
@@ -1552,6 +1569,21 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         if (animate && k === step - 1 && e.anim !== 'appear') { d.classList.add('an-' + e.anim); }
       });
     };
+    // Animations and resizing rebuild the slide DOM. Retain the same visible
+    // focused hyperlink on this slide, or restore focus to the show shell on
+    // a navigation/hidden target rather than dropping it to the document.
+    const repaint=(animate:boolean, preserveLink:boolean)=>{
+      const active=document.activeElement;
+      const focused=active instanceof HTMLElement&&box.contains(active);
+      const links=Array.from(box.querySelectorAll<HTMLAnchorElement>('a[href]'));
+      const index=links.indexOf(active as HTMLAnchorElement),href=index>=0?links[index].getAttribute('href'):null;
+      paintSlide(box,deck,deck.slides[i],undefined,true);applyAnim(animate);
+      if(focused){
+        const candidate=preserveLink&&index>=0?box.querySelectorAll<HTMLAnchorElement>('a[href]')[index]:undefined;
+        if(candidate&&candidate.getAttribute('href')===href&&candidate.closest<HTMLElement>('.sel-el')?.style.visibility!=='hidden')candidate.focus({preventScroll:true});
+        else overlay.focus({preventScroll:true});
+      }
+    };
     const draw = (fromPrev = false, resizing = false) => {
       if (!resizing) step = fromPrev ? animEls().length : 0;
       if (presenter && mainEl) {
@@ -1567,12 +1599,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         const k = Math.min(innerWidth / deck.w, innerHeight / deck.h);
         box.style.transform = `translate(-50%,-50%) scale(${k})`;
       }
-      paintSlide(box, deck, deck.slides[i],undefined,true);
+      repaint(false,resizing);
       const tr = deck.slides[i].transition;
       box.classList.remove('tr-fade', 'tr-push', 'tr-zoom'); void box.offsetWidth;
       if (tr && !first && !resizing) box.classList.add('tr-' + tr);
       first = false;
-      applyAnim(false);
     };
     let enteredFullscreen=false;
     const fullscreenChanged = () => {
@@ -1593,12 +1624,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (returnFocus?.isConnected) returnFocus.focus();
     };
     const next = () => {
-      if (step < animEls().length) { step++; paintSlide(box, deck, deck.slides[i],undefined,true); applyAnim(true); return; }
+      if (step < animEls().length) { step++; repaint(true,true); return; }
       const following=visible(i+1,1);
       if(following>=0){i=following;draw();}else close();
     };
     const prev = () => {
-      if (step > 0 && animEls().length) { step--; paintSlide(box, deck, deck.slides[i],undefined,true); applyAnim(false); return; }
+      if (step > 0 && animEls().length) { step--; repaint(false,true); return; }
       const previous=visible(i-1,-1);
       if(previous>=0){i=previous;draw(true);}
     };

@@ -364,6 +364,16 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     return false;
   };
 
+  const horizontalLine = (name: string | null): boolean => {
+    const seen=new Set<string>();
+    while(name && !seen.has(name)){
+      seen.add(name);
+      const st=styles.get(name);
+      if(name==='Horizontal_20_Line' || st?.display==='Horizontal Line')return true;
+      name=st?.parent??null;
+    }
+    return false;
+  };
   const namedStyle = (name: string | null): 'title' | 'subtitle' | null => {
     const seen = new Set<string>();
     while (name && !seen.has(name)) {
@@ -483,7 +493,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         // A malformed/cyclic changed-region reference must not recursively
         // import itself. Bookmarks inside deleted regions also must not
         // change the enclosing live document's bookmark state.
-        if(deletedRegion && ['change-start','change-end','change','bookmark-start','bookmark-end'].includes(el.localName))continue;
+        if(deletedRegion && ['change-start','change-end','change','bookmark-start','bookmark-end','reference-mark-start','reference-mark-end'].includes(el.localName))continue;
         switch (el.localName) {
           case 'span': {
             const props = { ...base, ...resolveRun(el.getAttributeNS(NS_TEXT, 'style-name'), textStyles, base) };
@@ -501,10 +511,17 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           }
           case 's': out += marked(runHtml(' '.repeat(spaceCount(el)), base)); break;
           case 'database-display': { const f = el.getAttributeNS(NS_TEXT, 'column-name') ?? ''; if (f) out += marked(`<span data-merge="${esc(f)}">«${esc(f)}»</span>`); break; }
-          case 'bookmark-start': { const n = el.getAttributeNS(NS_TEXT, 'name'); if (n) openBm.add(n); break; }
-          case 'bookmark-end': openBm.delete(el.getAttributeNS(NS_TEXT, 'name') ?? ''); break;
+          case 'reference-mark-start': case 'bookmark-start': { const n = el.getAttributeNS(NS_TEXT, 'name'); if (n) openBm.add(n); break; }
+          case 'reference-mark-end': case 'bookmark-end': openBm.delete(el.getAttributeNS(NS_TEXT, 'name') ?? ''); break;
           case 'sequence': out += marked(`<span data-seq="${esc(el.getAttributeNS(NS_TEXT, 'name') ?? 'Rysunek')}">${parseInt(el.textContent ?? '', 10) || 1}</span>`); break;
-          case 'bookmark-ref': out += marked(`<span data-xref="${esc(el.getAttributeNS(NS_TEXT, 'ref-name') ?? '')}">${esc(el.textContent ?? '')}</span>`); break;
+          case 'reference-ref': case 'bookmark-ref': {
+            const format=el.getAttributeNS(NS_TEXT,'reference-format');
+            const target=el.getAttributeNS(NS_TEXT,'ref-name');
+            if(target && (!format || format==='text'))
+              out += marked(`<span data-xref="${esc(target)}">${esc(el.textContent ?? '')}</span>`);
+            else out += await inline(el,base,deletedRegion);
+            break;
+          }
           case 'tab': out += marked(runHtml('\t', base)); break;
           case 'line-break': out += marked('<br>'); break;
           case 'change-start': { const id = el.getAttributeNS(NS_TEXT, 'change-id'); const c = chg(id); if (id && c && c.kind === 'insertion') openIns.set(id, chgAttr(id, c)); break; }
@@ -572,6 +589,12 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             if (named) { delete pr.b; delete pr.size; delete pr.color; }
             const body = await inline(el, pr);
             const quote = isQuote(sn) && !inItem;
+            if(!body && !inItem && horizontalLine(sn)){
+              if(hasBreak(sn,'breakBefore'))out += '<div data-page-break></div>';
+              out += '<hr>';
+              if(hasBreak(sn,'breakAfter'))out += '<div data-page-break></div>';
+              break;
+            }
             const ph = `<p${named ? ` data-pstyle="${named}"` : ''}${snameAttr(sn, named, inItem, quote)}${alignAttr(resolveAlign(sn))}${paraAttr(sn, named ?? 'p', inItem, quote)}>${body}</p>`;
             if (!inItem && hasBreak(sn, 'breakBefore')) { out += '<div data-page-break></div>'; if (!body) break; }
             out += quote ? `<blockquote>${ph}</blockquote>` : ph;
@@ -845,6 +868,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   }
   return { html: out, page };
 }
+
 
 
 

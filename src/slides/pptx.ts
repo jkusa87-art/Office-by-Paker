@@ -1,7 +1,7 @@
 import { parseOfficeXml, officeRelationships, internalPartPath } from '../io/office-xml';
 // Import i eksport PPTX (PresentationML) – własna implementacja na JSZip.
 import JSZip from 'jszip';
-import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
+import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, ImageCrop, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
 import { slideChartXml } from '../sheets/xlsx-chart';
 import { exportXlsx } from '../sheets/xlsx';
@@ -253,8 +253,16 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
         if (!m) throw new Error('Nie można zapisać obrazu w PPTX: brak obsługiwanych danych obrazu.');
         let rid = relOfMedia.get(el.img!);
         if (!rid) { rid = `rId${n++}`; relOfMedia.set(el.img!, rid); rels.push(`<Relationship Id="${rid}" Type="${R}/image" Target="../media/${m.name}"/>`); }
+        let cropXml='';
+        if(el.crop){
+          if(!validImageCrop(el.crop))throw new Error('Niepoprawne kadrowanie obrazu PPTX.');
+          const {left,top,right,bottom}=el.crop;
+          const units=[left,top,right,bottom].map(v=>Math.round(v*100000));
+          if(units[0]+units[2]>=100000||units[1]+units[3]>=100000)throw new Error('Zbyt mały obszar obrazu PPTX po kadrowaniu.');
+          if(units.some(Boolean))cropXml=`<a:srcRect l="${units[0]}" t="${units[1]}" r="${units[2]}" b="${units[3]}"/>`;
+        }
         shapes += `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="Obraz ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>` +
-          `<p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrm.replace('<a:xfrm>',`<a:xfrm${el.fh?' flipH="1"':''}${el.fv?' flipV="1"':''}>`)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${el.line&&(el.lineW??1)>0?`<a:ln w="${emu(el.lineW??1)}">${fillXml(el.line)}</a:ln>`:'<a:ln><a:noFill/></a:ln>'}</p:spPr></p:pic>`;
+          `<p:blipFill><a:blip r:embed="${rid}"/>${cropXml}<a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrm.replace('<a:xfrm>',`<a:xfrm${el.fh?' flipH="1"':''}${el.fv?' flipV="1"':''}>`)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${el.line&&(el.lineW??1)>0?`<a:ln w="${emu(el.lineW??1)}">${fillXml(el.line)}</a:ln>`:'<a:ln><a:noFill/></a:ln>'}</p:spPr></p:pic>`;
         return;
       }
       if (el.type === 'table') {
@@ -482,13 +490,41 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     return '#' + channels.map(c => Math.round(c*255).toString(16).padStart(2,'0')).join('');
   };
 
+  // OPC image parts may have no filename extension. Use their exact MIME
+  // declaration from [Content_Types].xml, not a guessed extension.
+  const typeOverrides=new Map<string,string>(), typeDefaults=new Map<string,string>();
+  const contentTypesXml=await read('[Content_Types].xml');
+  if(contentTypesXml){
+    const doc=parse(contentTypesXml),ns='http://schemas.openxmlformats.org/package/2006/content-types';
+    if(doc.documentElement.namespaceURI===ns&&doc.documentElement.localName==='Types')for(const el of kids(doc.documentElement)){
+      if(el.namespaceURI!==ns)continue;
+      const type=el.getAttribute('ContentType')?.toLowerCase();if(!type)continue;
+      if(el.localName==='Override'){
+        const path=el.getAttribute('PartName');
+        if(path&&path.startsWith('/')){typeOverrides.set(path.slice(1),type);try{typeOverrides.set(decodeURIComponent(path.slice(1)),type);}catch{/* exact encoded name */}}
+      }else if(el.localName==='Default'){
+        const ext=el.getAttribute('Extension')?.toLowerCase();if(ext)typeDefaults.set(ext,type);
+      }
+    }
+  }
   const mediaCache = new Map<string, string>();
   const addMedia = async (path: string): Promise<string | null> => {
     if (mediaCache.has(path)) return mediaCache.get(path)!;
-    const mime = mimeFromName(path), f = zip.file(path);
+    const knownMime=mimeFromName(path), leaf=path.split('/').pop()??'';
+    const declared=typeOverrides.get(path)??(leaf.includes('.')?typeDefaults.get(leaf.split('.').pop()!.toLowerCase()):undefined);
+    // Keep established extension-backed interoperability; the new fallback
+    // is limited to declared raster image types, never HTML or executable XML.
+    const mime=knownMime??(declared&&['image/png','image/jpeg','image/gif','image/bmp','image/webp'].includes(declared)?declared:null);
+    const f = zip.file(path);
     if (!mime || !f) return null;
     const id = `m${Object.keys(deck.media).length + 1}`;
-    deck.media[id] = bytesToDataUri(await f.async('uint8array'), mime);
+    const bytes=await f.async('uint8array');
+    if(!knownMime){
+      const sig=(a:number[],offset=0)=>a.every((v,i)=>bytes[i+offset]===v);
+      const valid=mime==='image/png'?sig([137,80,78,71,13,10,26,10]):mime==='image/jpeg'?sig([255,216]):mime==='image/gif'?sig([71,73,70,56]):mime==='image/bmp'?sig([66,77]):sig([82,73,70,70])&&sig([87,69,66,80],8);
+      if(!valid)return null;
+    }
+    deck.media[id] = bytesToDataUri(bytes, mime);
     mediaCache.set(path, id);
     return id;
   };
@@ -689,11 +725,26 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       const st = masterDoc?.getElementsByTagNameNS(P, tag)[0];
       return kid(st ?? null, 'lvl1pPr')?.getAttribute('algn') ?? null;
     };
+    const phAnchor=(type:string|null,idx:string|null):string|null=>{
+      for(const doc of [layoutDoc,masterDoc]){
+        if(!doc)continue;
+        for(const sp of Array.from(doc.getElementsByTagNameNS(P,'sp'))){
+          const ph=sp.getElementsByTagNameNS(P,'ph')[0];if(!ph||!matchesPlaceholder(ph,type,idx))continue;
+          const anchor=kid(kid(sp,'txBody'),'bodyPr')?.getAttribute('anchor');
+          if(anchor&&['t','ctr','b'].includes(anchor))return anchor;
+        }
+      }
+      return null;
+    };
+    const fontRefName=(node:Element):string|undefined=>{
+      const ref=kid(kid(node,'style'),'fontRef')?.getAttribute('idx');
+      return ref==='major'?fonts.get('+mj-lt'):ref==='minor'?fonts.get('+mn-lt'):undefined;
+    };
     /** Kolor tekstu z <p:style><a:fontRef> (np. biały w kształtach z PowerPointa). */
     const fontRefColor = (node: Element): string | undefined => {
       return resolveColor(kid(kid(node, 'style'), 'fontRef'), mapping);
     };
-    const parasOf = (tx: Element | null, defSize: number | undefined, bulletDefault: boolean, bold: boolean, dAl: string | null = null, dfc?: string, rels?:Map<string,{target:string;type:string;external?:boolean}>): Para[] => {
+    const parasOf = (tx: Element | null, defSize: number | undefined, bulletDefault: boolean, bold: boolean, dAl: string | null = null, dfc?: string, rels?:Map<string,{target:string;type:string;external?:boolean}>, defFont?:string): Para[] => {
       const out: Para[] = [];
       const drawingKid = (el: Element | null | undefined, name: string) =>
         el ? kids(el, name).find(e => e.namespaceURI === A) ?? null : null;
@@ -726,7 +777,8 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           if(Number.isFinite(baseline)&&baseline!==0)r.script=baseline>0?'super':'sub';
           const c = colorOf(rPr) ?? colorOf(para) ?? colorOf(dflt) ?? colorOf(generalRun) ?? dfc; if (c) r.color = c;
           const f = (kid(rPr,'latin') ?? kid(para,'latin') ?? kid(dflt,'latin') ?? kid(generalRun,'latin'))?.getAttribute('typeface');
-          if (f) r.font = f.startsWith('+') ? fonts.get(f) : f;
+          const resolved=f?(f.startsWith('+')?fonts.get(f):f):undefined;
+          if(resolved??defFont)r.font=resolved??defFont;
           const link=drawingKid(rPr,'hlinkClick')?.getAttributeNS(R,'id');
           const rel=link?rels?.get(link):undefined;
           if(rel?.external&&rel.type===R+'/hyperlink')r.href=safeSlideHref(rel.target);
@@ -840,9 +892,21 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const t = rid ? rels.get(rid)?.target : null;
           const id = t ? await addMedia(t) : null;
           if (!id) throw new Error('Nie można odczytać obrazu PPTX: brak obsługiwanego osadzonego pliku.');
+          const src=kid(kid(node,'blipFill'),'srcRect');
+          let crop:ImageCrop|undefined;
+          if(src){
+            const percentage=(name:string)=>{
+              const raw=src.getAttribute(name)??'0';
+              const value=/^[+-]?\d+$/.test(raw)?Number(raw)/100000:/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)%$/.test(raw)?Number(raw.slice(0,-1))/100:NaN;
+              return value;
+            };
+            const candidate={left:percentage('l'),top:percentage('t'),right:percentage('r'),bottom:percentage('b')};
+            if(!validImageCrop(candidate))throw new Error('Nieobsługiwane lub niepoprawne kadrowanie obrazu PPTX.');
+            if(Object.values(candidate).some(Boolean))crop=candidate;
+          }
           const ln=kid(spPr,'ln'),line=kid(ln,'noFill')?undefined:colorOf(ln);
           const width=ln?.hasAttribute('w')?Number(ln.getAttribute('w'))/EMU:1;
-          els.push(scaleNew({ id: newId(), type: 'image', ...pos, img: id, alt, fh:xf.fh||undefined, fv:xf.fv||undefined,
+          els.push(scaleNew({ id: newId(), type: 'image', ...pos, img: id, ...(crop?{crop}:{}), alt, fh:xf.fh||undefined, fv:xf.fv||undefined,
             line, lineW:line&&Number.isFinite(width)&&width>=0?width:undefined }));
           continue;
         }
@@ -941,8 +1005,8 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const kind: 'title' | 'body' | 'other' = phType === 'title' || phType === 'ctrTitle' ? 'title' : phType === 'body' || (ph && !phType && phIdx !== null && phIdx !== '0') ? 'body' : 'other';
         const defSize = ph ? styleSize(kind) : styleSize('other') ?? 18;
         const bodyPr = kid(body, 'bodyPr');
-        const anc = bodyPr?.getAttribute('anchor');
-        const paras = parasOf(body, defSize, kind === 'body' && phType !== 'subTitle', false, ph ? phAlgn(phType, phIdx, kind) : null, fontRefColor(node),rels);
+        const anc = bodyPr?.getAttribute('anchor')??(ph?phAnchor(phType,phIdx):null);
+        const paras = parasOf(body, defSize, kind === 'body' && phType !== 'subTitle', false, ph ? phAlgn(phType, phIdx, kind) : null, fontRefColor(node),rels,fontRefName(node));
         const lnEl = kid(spPr, 'ln');
         const line = kid(lnEl, 'noFill') ? undefined : colorOf(lnEl) ?? refColor('lnRef');
         const hasText = paras.some((p) => p.runs.some((r) => r.t.trim()));

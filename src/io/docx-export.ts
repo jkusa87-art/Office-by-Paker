@@ -130,6 +130,9 @@ function omml(x: Eq): any[] {
 }
 
 // URI fragment IDs can be percent-escaped; a Word bookmark anchor is a name, not a URI.
+// Quote field arguments containing separators or literal quotation marks.
+const fieldArg = (value:string):string => /[\s"\\]/.test(value)
+  ? '"' + value.replace(/\\/g,'\\\\').replace(/"/g,'\\"') + '"' : value;
 const bookmarkAnchor = (href: string): string => {
   const fragment=href.slice(1);
   try { return decodeURIComponent(fragment); } catch { return fragment; }
@@ -146,10 +149,10 @@ function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | InternalHyper
     if (atomChg) out.push(holder({ kind: 'chgStart', tag: chgTag, id: ++CHG_N, author: String(atomChg.attrs?.author || 'Autor'), date: String(atomChg.attrs?.date || new Date().toISOString()) }));
     if (n.type === 'seqField') {
       const label = String(n.attrs?.label ?? 'Rysunek');
-      out.push(holder({ kind: 'field', instr: `SEQ ${/\s/.test(label) ? `"${label}"` : label} \\* ARABIC`, value: String(n.attrs?.n ?? 1) }, runOpts({ ...n, text: '' })));
+      out.push(holder({ kind: 'field', instr: `SEQ ${fieldArg(label)} \\* ARABIC`, value: String(n.attrs?.n ?? 1) }, runOpts({ ...n, text: '' })));
     } else if (n.type === 'mergeField') {
       const f = String(n.attrs?.name ?? '');
-      out.push(holder({ kind: 'field', instr: `MERGEFIELD ${/\s/.test(f) ? `"${f}"` : f}`, value: `«${f}»` }, runOpts({ ...n, text: '' })));
+      out.push(holder({ kind: 'field', instr: `MERGEFIELD ${fieldArg(f)}`, value: `«${f}»` }, runOpts({ ...n, text: '' })));
     } else if (n.type === 'xref') {
       out.push(holder({ kind: 'field', instr: `REF ${n.attrs?.target} \\h`, value: String(n.attrs?.text ?? '') }, runOpts({ ...n, text: '' })));
     } else if (n.type === 'text') {
@@ -174,8 +177,8 @@ function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | InternalHyper
         } else {
           const ins = n.marks?.find((m) => m.type === 'insertion'), del = n.marks?.find((m) => m.type === 'deletion');
           const chg = (m: any) => ({ id: ++CHG_N, author: String(m.attrs?.author || 'Autor'), date: String(m.attrs?.date || new Date().toISOString()) });
-          if (del) out.push(new DeletedTextRun({ ...opts, ...chg(del) } as any) as any);
-          else if (ins) out.push(new InsertedTextRun({ ...opts, ...chg(ins) } as any) as any);
+          if (del) out.push(new DeletedTextRun({ ...tabbed(opts), ...chg(del) } as any) as any);
+          else if (ins) out.push(new InsertedTextRun({ ...tabbed(opts), ...chg(ins) } as any) as any);
           else out.push(new TextRun(tabbed(opts) as any));
         }
       });
@@ -545,6 +548,7 @@ export async function exportDocx(json: PMNode, title?: string, page?: PageSetup)
   if (page?.watermark) await addWatermark(zip, page.watermark);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
+
 
 
 

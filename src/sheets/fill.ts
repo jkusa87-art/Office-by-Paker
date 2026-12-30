@@ -81,14 +81,14 @@ export function planSparseWrites(wb:Workbook,si:number,writes:Write[]):FillPlan 
   return validatedPlan(wb,si,writes);
 }
 
-const shifted=(source:Cell|undefined,dr:number,dc:number):Cell|undefined=>{
+export const copyShiftedCell=(source:Cell|undefined,dr:number,dc:number):Cell|undefined=>{
   if (!source) return undefined;
   const copy={...source,s:source.s?{...source.s}:undefined};
   if (source.f!==undefined) {
     copy.f=shiftFormula(source.f,dr,dc);
     // A cached result belongs to the source cell, not a newly copied formula.
     // In particular, an unsupported function must not display a stale value.
-    if (dr || dc) delete copy.v;
+    if (dr || dc) {delete copy.v;delete copy.error;}
   }
   return copy;
 };
@@ -104,7 +104,7 @@ export function planFill(wb:Workbook, si:number, rect:Merge, dir:'down'|'right')
   const writes:Write[]=[];
   for(let r=r1;r<=r2;r++) for(let c=c1;c<=c2;c++) {
     if(down?r===r1:c===c1)continue;
-    writes.push({r,c,cell:shifted(getCell(sh,down?r1:r,down?c:c1),down?r-r1:0,down?0:c-c1)});
+    writes.push({r,c,cell:copyShiftedCell(getCell(sh,down?r1:r,down?c:c1),down?r-r1:0,down?0:c-c1)});
   }
   return validatedPlan(wb,si,writes);
 }
@@ -149,7 +149,7 @@ export function planDragFill(wb:Workbook,si:number,src:Merge,tr:number,tc:number
     for(let k=1;k<=total;k++){
       const r=down?src.r2+k:src.r1+li,c=down?src.c1+li:src.c2+k;
       const i=(k-1)%n,base=cells[i];
-      let cell=shifted(base,down?r-(src.r1+i):0,down?0:c-(src.c1+i));
+      let cell=copyShiftedCell(base,down?r-(src.r1+i):0,down?0:c-(src.c1+i));
       if(cell&&allNum){
         const last=nums[n-1] as number;
         const product=step*k;

@@ -2,7 +2,7 @@ import { literalEditText } from './model';
 import { copyWorkbookSheets } from './copyWorkbook';
 import { T } from '../i18n';
 import { selectionStats, dataRowSet } from './selectionStats';
-import { planFill, planDragFill, planCellWrites, planSparseWrites, planSingleCellWrite } from './fill';
+import { planFill, planDragFill, planCellWrites, planSparseWrites, planSingleCellWrite, copyShiftedCell } from './fill';
 import { validNamedRange, validRangeName } from './namedRanges';
 import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
 import { pxToCell } from './xlsx-chart';
@@ -18,7 +18,7 @@ import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
 import { MAX_ROWS, MAX_COLS, Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange, validTabColor } from './model';
-import { Evaluator, adjustFormula, invalidateSheet, renameReferences, isErr, normalizeFormula, shiftFormula } from './formula';
+import { Evaluator, adjustFormula, invalidateSheet, renameReferences, isErr, normalizeFormula } from './formula';
 import { formatValue, parseFmt } from './format';
 import { adjacentVisibleSheetIndex, nearestVisibleSheetIndex } from './sheetTabs';
 import { NUMBER_FORMATS as FORMATS, isEditableNumberFormat } from './numberFormats';
@@ -1160,7 +1160,6 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if (!plan.writes.length) return;
     change(() => plan.writes.forEach(({r,c,cell}) => setCell(sheet(), r, c, cell)));
   }
-  const cloneShift = (cell: Cell, dr: number, dc: number): Cell => ({ ...cell, s: cell.s ? { ...cell.s } : undefined, f: cell.f !== undefined ? shiftFormula(cell.f, dr, dc) : undefined });
 
   // ---------- schowek
   const toTsv = () => {
@@ -1246,7 +1245,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if(!pasteSize(height,width,r1,c1))return;
     const dr=local.cut?0:r1-local.r,dc=local.cut?0:c1-local.c;
     const writes:{r:number;c:number;cell:Cell|undefined}[]=[];
-    local.cells.forEach((row,i)=>row.forEach((cell,j)=>writes.push({r:r1+i,c:c1+j,cell:cell?cloneShift(cell,dr,dc):undefined})));
+    local.cells.forEach((row,i)=>row.forEach((cell,j)=>writes.push({r:r1+i,c:c1+j,cell:copyShiftedCell(cell,dr,dc)})));
     applyPaste(r1,c1,height,width,writes,()=>{if(local.cut){local.cut=false;local.r=r1;local.c=c1;}});
   });
   // ---------- pasek narzędzi
@@ -1509,7 +1508,9 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       const n=(id:string)=>{const t=m.g<HTMLInputElement>(id).value.trim().replace(',','.');return t===''?undefined:Number(t);};
       let rule:Validation|undefined;
       if(k==='list'){
-        const items=m.g<HTMLInputElement>('dv-items').value.split(',').map(x=>x.trim()).filter(Boolean);
+        const raw=m.g<HTMLInputElement>('dv-items').value;
+        const items=cur?.kind==='list'&&raw===(cur.items??[]).join(', ')
+          ? [...(cur.items??[])] : raw.split(',').map(x=>x.trim()).filter(Boolean);
         if(!items.length){toast(root,'Podaj co najmniej jedną dozwoloną wartość.');return;}
         rule={...target,kind:k,items};
       }else if(k==='whole'||k==='decimal'){

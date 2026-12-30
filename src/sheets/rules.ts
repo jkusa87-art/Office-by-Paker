@@ -138,8 +138,11 @@ export function replaceValidation(rules: readonly Validation[], target: Rect, ru
 /** Zwraca komunikat błędu, jeśli wpis narusza regułę; null, gdy poprawny. */
 export function validateInput(g: Validation, text: string, allowFormula = true): string | null {
   const t = text.trim();
-  if (t === '' || (allowFormula && t.startsWith('=') && t.length > 1)) return null;
-  if (g.kind === 'list') return (g.items ?? []).some((x) => x.toLowerCase() === t.toLowerCase()) ? null : `Dozwolone wartości: ${(g.items ?? []).join(', ')}`;
+  if (text === '' || (allowFormula && text.startsWith('=') && text.length > 1)) return null;
+  // List items are exact cell strings, including their leading/trailing
+  // spaces. Match case-insensitively without trimming either side.
+  if (g.kind === 'list') return (g.items ?? []).some((x) => x.toLowerCase() === text.toLowerCase()) ? null : `Dozwolone wartości: ${(g.items ?? []).join(', ')}`;
+  if (t === '') return null;
   const n = num(t);
   if (n === null) return 'Wpisz liczbę.';
   if (g.kind === 'whole' && !Number.isInteger(n)) return 'Wpisz liczbę całkowitą.';
@@ -281,7 +284,7 @@ export function readRules(sheetDoc: Document, stylesDoc: Document | null, sh: Sh
     const ranges = rectsOf(d.getAttribute('sqref') ?? ''); if (!ranges.length) continue;
     for (const g of ranges) {
     const type = d.getAttribute('type'); const f1 = kidsOf(d, 'formula1')[0]?.textContent ?? '', f2 = kidsOf(d, 'formula2')[0]?.textContent ?? '';
-    if (type === 'list' && /^".*"$/.test(f1.trim())) (sh.dv ??= []).push({ ...g, kind: 'list', items: unlit(f1).split(',').map((x) => x.trim()).filter(Boolean) });
+    if (type === 'list' && /^".*"$/.test(f1.trim())) (sh.dv ??= []).push({ ...g, kind: 'list', items: unlit(f1).split(',').filter(x=>x!=='') });
     else if (type === 'whole' || type === 'decimal') {
       const op = d.getAttribute('operator') ?? 'between'; const a = num(f1) ?? undefined, b = num(f2) ?? undefined;
       const min = ['between','greaterThanOrEqual','greaterThan','equal'].includes(op) ? a : undefined;

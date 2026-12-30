@@ -22,7 +22,7 @@ it('keeps native binary data unchanged when the filesystem delivers a Blob inste
     expect(new Uint8Array(await nativeDataBuffer(payload))).toEqual(bytes);
   }
 });
-it('allows supported macro templates and shows in the file picker the same types handled by each editor',()=>{
+it('allows supported macro templates and shows in the file picker the same types handled by each editor',async()=>{
   const root=document.createElement('main');document.body.append(root);const open=vi.fn();mountLauncher(root,open);
   const input=root.querySelector<HTMLInputElement>('#fileinput')!;
   for(const [name,target] of [['w.dotm','dokumenty'],['s.xltm','tabele'],['p.ppsm','prezentacje']]){
@@ -30,7 +30,7 @@ it('allows supported macro templates and shows in the file picker the same types
     const file=new File(['test'],name);
     const event=new Event('drop',{bubbles:true,cancelable:true});
     Object.defineProperty(event,'dataTransfer',{value:{files:[file]}});
-    root.dispatchEvent(event);expect(open).toHaveBeenLastCalledWith(file,target);
+    root.dispatchEvent(event);await vi.waitFor(()=>expect(open).toHaveBeenLastCalledWith(file,target));
   }
 });
 it('does not open a stale recent-file result after navigating out of the launcher',async()=>{

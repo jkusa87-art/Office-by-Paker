@@ -40,10 +40,16 @@ export function flipSlideElements(els:El[],axis:'fh'|'fv'):boolean {
   }
   return true;
 }
+/** Fraction removed from each side of the source image, before mirroring. */
+export interface ImageCrop { left:number; top:number; right:number; bottom:number }
+export const validImageCrop = (crop:ImageCrop):boolean => {
+  const values=[crop.left,crop.top,crop.right,crop.bottom];
+  return values.every(n=>Number.isFinite(n)&&n>=0&&n<1)&&crop.left+crop.right<1&&crop.top+crop.bottom<1;
+};
 export interface El {
   id: string; type: ElType; x: number; y: number; w: number; h: number;
   paras?: Para[]; fill?: string; line?: string; lineW?: number; anchor?: 'top' | 'middle' | 'bottom';
-  img?: string; alt?: string; fh?: boolean; fv?: boolean; doubleArrow?: boolean;
+  img?: string; crop?: ImageCrop; alt?: string; fh?: boolean; fv?: boolean; doubleArrow?: boolean;
   /** tabela: tekst komórek, względne szerokości kolumn (suma 1), rozmiar czcionki, wiersz nagłówka */
   cells?: string[][]; colW?: number[]; rowH?: number[]; fs?: number; hdr?: boolean;
   /** identyfikator grupy – obiekty o tym samym `grp` zaznaczają się i przesuwają razem */

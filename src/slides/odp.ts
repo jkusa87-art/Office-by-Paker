@@ -87,6 +87,10 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       const description = el.alt ? `<svg:desc>${esc(el.alt)}</svg:desc>` : '';
       const pos = `svg:x="${cm(el.x)}" svg:y="${cm(el.y)}" svg:width="${cm(el.w)}" svg:height="${cm(el.h)}" draw:z-index="${z++}"`;
       if (el.type === 'image' || el.type === 'chart') {
+        // Native source-rectangle cropping is now retained in PPTX. Until
+        // equivalent ODF clip geometry is supported, don't silently export
+        // the uncropped image and overwrite the user's document.
+        if(el.crop&&Object.values(el.crop).some(Boolean))throw new Error('Nie można zachować kadrowania obrazu w ODP. Zapisz prezentację jako PPTX.');
         const d = el.img && deck.media[el.img] ? dataUriToBytes(deck.media[el.img]) : null;
         const ext = d ? extFromMime(d.mime) : null;
         // ODP currently supports raster previews, not native editable charts.
@@ -224,13 +228,24 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const pages = kids(presentation).filter(el => el.namespaceURI === NS.draw && el.localName === 'page');
   const docs = stylesDoc ? [stylesDoc, content] : [content];
 
-  const fontNames = new Map<string,string>();
-  for (const d of docs) for (const face of Array.from(d.getElementsByTagNameNS(NS.style, 'font-face'))) {
-    const name = A(face, NS.style, 'name'), family = A(face, NS.svg, 'font-family');
-    if (name && family) fontNames.set(name, family);
+  const fontNames = new Map<string,string>(), fontsBySource = new Map<Document,Map<string,string>>();
+  for (const d of docs){
+    const sourceNames = new Map<string,string>();fontsBySource.set(d,sourceNames);
+    for (const face of Array.from(d.getElementsByTagNameNS(NS.style, 'font-face'))) {
+      const name = A(face, NS.style, 'name'), family = A(face, NS.svg, 'font-family');
+      if (name && family) {fontNames.set(name, family);sourceNames.set(name,family);}
+    }
   }
-  const styles = new Map<string, St>();
-  const defaults = new Map<string, St>();
+  const styles = new Map<string, St>(), masterStyles = new Map<string,St>();
+  const defaults = new Map<string, St>(), masterDefaults = new Map<string,St>();
+  // Automatic style names are local to the XML part. A master object in
+  // styles.xml must not accidentally pick up a same-named slide style.
+  let inMasterStyles=false;
+  const defaultOf=(family:string)=>inMasterStyles?masterDefaults.get(family)??defaults.get(family):defaults.get(family);
+  const withMasterStyles=async<T>(run:()=>Promise<T>):Promise<T>=>{
+    const old=inMasterStyles;inMasterStyles=true;
+    try{return await run();}finally{inMasterStyles=old;}
+  };
   for (const d of docs) for (const st of [...Array.from(d.getElementsByTagNameNS(NS.style, 'style')),
     ...Array.from(d.getElementsByTagNameNS(NS.style,'default-style'))]) {
     const name = A(st, NS.style, 'name');
@@ -274,7 +289,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         }
         const c = A(p, NS.fo, 'color'); if (c && /^#[0-9a-f]{6}$/i.test(c)) s.run.color = c.toLowerCase();
         const alias = A(p, NS.style, 'font-name');
-        const ff = A(p, NS.fo, 'font-family') ?? (alias && (fontNames.get(alias) ?? alias)); if (ff) s.run.font = ff.replace(/['"]/g, '').split(',')[0].trim();
+        const ff = A(p, NS.fo, 'font-family') ?? (alias && (fontsBySource.get(d)?.get(alias) ?? fontNames.get(alias) ?? alias)); if (ff) s.run.font = ff.replace(/['"]/g, '').split(',')[0].trim();
       } else if (p.localName === 'paragraph-properties') {
         const al = A(p, NS.fo, 'text-align'); if (al) s.align = al;
         const mode=A(p,NS.style,'writing-mode');
@@ -312,16 +327,19 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     // style z content.xml nadpisują te ze styles.xml o tej samej nazwie tylko, gdy brak
     if (isDefault) {
       if (s.family && (!defaults.has(s.family)||d===content)) defaults.set(s.family,s);
+      if(s.family&&d===stylesDoc)masterDefaults.set(s.family,s);
     } else {
       const key = s.family + ':' + name;
       if (!styles.has(key) || d === content) styles.set(key, s);
+      if(d===stylesDoc)masterStyles.set(key,s);
     }
   }
   const chain = (name: string | null, family: string): St[] => {
     const out: St[] = [], seen = new Set<string>();
     while (name && !seen.has(name)) {
       seen.add(name);
-      const style: St | undefined = styles.get(family + ':' + name) ?? styles.get(':' + name);
+      const key=family+':'+name, fallback=':'+name;
+      const style:St|undefined=(inMasterStyles?masterStyles.get(key)??masterStyles.get(fallback):undefined)??styles.get(key)??styles.get(fallback);
       if (!style) break;
       out.push(style);
       name = style.parent ?? null;
@@ -423,7 +441,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       const sn = A(p, NS.text, 'style-name');
       const ms = merged(sn, 'paragraph');
       const runs: Run[] = [];
-      const defaultParagraph=defaults.get('paragraph');
+      const defaultParagraph=defaultOf('paragraph');
       const effective={...defaultParagraph?.run,...base,...ms.run};
       flatText(p, effective, runs);
       if(!runs.length){
@@ -511,7 +529,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         if (![dx+Math.min(x1,x2),dy+Math.min(y1,y2),Math.abs(x2-x1),Math.abs(y2-y1)].every(Number.isFinite))
           throw new Error('Niepoprawna geometria linii ODP.');
         const named = merged(A(node, NS.draw, 'style-name'), 'graphic');
-        const def = defaults.get('graphic');
+        const def = defaultOf('graphic');
         const lst = { ...def, ...named, run: named.run };
         const reverse = !!lst.startArrow && !lst.arrow;
         els.push({ id: newId(), type: lst.arrow || reverse ? 'arrow' : 'line', doubleArrow:!!lst.arrow&&!!lst.startArrow||undefined, alt: description, x: dx + Math.min(x1, x2), y: dy + Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), line: lst.stroke ?? '#333333', lineW: lst.strokeOn === false ? 0 : lst.strokeW ?? 1, fh: (x2 < x1) !== reverse || undefined, fv: (y2 < y1) !== reverse || undefined });
@@ -541,11 +559,11 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       if(w<0||h<0)throw new Error('Niepoprawne wymiary obiektu ODP.');
       const pst = merged(A(node, NS.presentation, 'style-name'), 'presentation');
       const graphic = merged(A(node, NS.draw, 'style-name'), 'graphic');
-      const def = defaults.get('graphic');
+      const def = defaultOf('graphic');
       // Graphic-family defaults supply the inherited typeface and size of
       // drawing text. A paragraph-family default and then explicit shape
       // styles can override them; do not throw the graphic defaults away.
-      const gst = { ...def, ...pst, ...graphic, run: { ...def?.run, ...defaults.get('paragraph')?.run, ...pst.run, ...graphic.run } };
+      const gst = { ...def, ...pst, ...graphic, run: { ...def?.run, ...defaultOf('paragraph')?.run, ...pst.run, ...graphic.run } };
       const base: Partial<Run> = gst.run;
       const anchor = (gst.anchor ?? pst.anchor) as El['anchor'] | undefined;
       const pos = { x: dx + (x ?? 0) - (reversed ? w : 0), y: dy + (y ?? 0) - (reversed ? h : 0), w, h };
@@ -668,13 +686,13 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     };
   const sections = new Map<string, Section>();
   // wzorzec: obiekty strony głównej pierwszego slajdu (bez symboli zastępczych)
-  if (mp) {
+  if (mp) await withMasterStyles(async()=>{
     const master: Slide = { els: [] };
     const ms = merged(A(mp, NS.draw, 'style-name'), 'drawing-page');
     if (ms.bg && !/^#f{6}$/i.test(ms.bg)) master.bg = ms.bg;
     for (const c of drawingOrder(mp)) if (!c.getAttributeNS(NS.presentation, 'class')) await handle(c, master.els);
     if (master.els.length || master.bg) deck.master = master;
-  }
+  });
   for (const page of pages) {
     const slide: Slide = { els: [] };
     const name = A(page,NS.draw,'name');
@@ -691,14 +709,14 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     const pageMasterName = A(page, NS.draw, 'master-page-name');
      const pageMaster = masters.find(m => A(m, NS.style, 'name') === pageMasterName) ?? mp;
      const otherMaster = !!pageMaster && pageMaster !== mp;
-     if (pageMaster && otherMaster) {
+     if (pageMaster && otherMaster) await withMasterStyles(async()=>{
        const ms = merged(A(pageMaster, NS.draw, 'style-name'), 'drawing-page');
        slide.bg = ps.bg ?? ms.bg ?? '#ffffff';
        if (!slide.hideMaster) {
          for (const c of drawingOrder(pageMaster)) if (!c.getAttributeNS(NS.presentation, 'class')) await handle(c, slide.els);
        }
        slide.hideMaster = true;
-     } else if (ps.bg && (!/^#f{6}$/i.test(ps.bg) || deck.master?.bg)) slide.bg = ps.bg;
+     }); else if (ps.bg && (!/^#f{6}$/i.test(ps.bg) || deck.master?.bg)) slide.bg = ps.bg;
     if ((ps as any).trans) slide.transition = (ps as any).trans;
     const nt = kids(page).find((k) => k.namespaceURI === NS.presentation && k.localName === 'notes');
     if (nt) {

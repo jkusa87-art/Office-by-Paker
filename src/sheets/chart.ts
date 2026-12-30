@@ -55,6 +55,18 @@ function chartAxis(series: ChartData['series']) {
 
 const fmt = (n: number) => (Math.abs(n) >= 1e12 || (n !== 0 && Math.abs(n) < 0.01) ? n.toExponential(2).replace('.', ',') : Math.abs(n) >= 1e6 ? (n / 1e6).toFixed(1) + ' mln' : Math.abs(n) >= 1e4 ? Math.round(n).toLocaleString('pl-PL') : String(Math.round(n * 100) / 100).replace('.', ','));
 
+/** Use the same numeric/ordinal X coordinate policy in display and export. */
+export function scatterXValues(cats:readonly string[]) {
+  const xs=cats.map(c=>{
+    const t=c.trim();
+    // Labels such as 0x10 are identifiers, not decimal X coordinates.
+    return /^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?$/i.test(t)
+      ? Number(t.replace(',','.')) : NaN;
+  });
+  const numeric=xs.some(Number.isFinite);
+  return {numeric,values:numeric?xs:cats.map((_,i)=>i+1)};
+}
+
 export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData, w: number, h: number): string {
   // A tiny imported or resized chart still needs positive plot dimensions.
   // Keep the requested output size and draw in a minimum logical viewport.
@@ -128,14 +140,7 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
       body += `<rect x="${x.toFixed(1)}" y="${Math.min(y0, y1).toFixed(1)}" width="${Math.max(1, bw - 1).toFixed(1)}" height="${Math.abs(y0 - y1).toFixed(1)}" fill="${PALETTE[k % PALETTE.length]}"><title>${esc(s.name)}: ${esc(cats[i])} = ${v}</title></rect>`;
     }));
   } else if (def.type === 'scatter') {
-    const xs = cats.map(c => {
-      const t=c.trim();
-      // Labels representing identifiers such as 0x10 are not decimal X values.
-      return /^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?$/i.test(t)
-        ? Number(t.replace(',', '.')) : NaN;
-    });
-    const numX = xs.some(Number.isFinite);
-    const xv = numX ? xs : cats.map((_, i) => i + 1);
+    const xv = scatterXValues(cats).values;
     // Mixed numerical/invalid X values must not silently replace the whole X
     // axis with ordinal positions, or plot an empty cell at X=0.
     const finiteX=xv.filter(Number.isFinite);

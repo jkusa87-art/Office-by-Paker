@@ -390,7 +390,9 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       else if (hl === 'none') p.bg = undefined;
     }
     const f = wordKid(rpr, 'rFonts');
-    const font = (complex ? wattr(f, 'cs') : null) ?? wattr(f, 'ascii') ?? wattr(f, 'hAnsi');
+    const eastAsian = wattr(f, 'eastAsia');
+    const preferred = complex ? wattr(f, 'cs') : wattr(f, 'hint') === 'eastAsia' ? eastAsian : null;
+    const font = preferred ?? wattr(f, 'ascii') ?? wattr(f, 'hAnsi') ?? eastAsian;
     if (font) p.font = font;
     return p;
   }
@@ -416,11 +418,17 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   };
   const inBookmarks = (html: string) => (html ? [...openBm.values()].reduce((h, name) => `<span data-bm="${esc(name)}">${h}</span>`, html) : '');
   /** SEQ i REF zamieniamy na nasze pola; inne pola zostają zwykłym tekstem (wynik). */
-  const fieldCode = /^\s*(SEQ|REF|MERGEFIELD)\s+(?:"([^"]+)"|([^\s"\\]+))/i;
-  const ownField = (instr: string) => fieldCode.test(instr);
+  const fieldCode = /^\s*(SEQ|REF|MERGEFIELD)\s+(?:"((?:[^"\\]|\\.)+)"|([^\s"\\]+))/i;
+  const ownField = (instr: string) => {
+    const m=fieldCode.exec(instr);
+    if(!m)return false;
+    // REF can display a relative position, footnote or list number rather
+    // than bookmark text. Keep its Word-calculated result for those switches.
+    return m[1].toUpperCase()!=='REF' || !/\\(?:p|n|r|w|f|t)(?=\s|$)/i.test(instr.slice(m[0].length));
+  };
   const fieldHtml = (instr: string, result: string): string => {
     const m = fieldCode.exec(instr)!;
-    const arg = m[2] ?? m[3];
+    const arg = m[2] !== undefined ? m[2].replace(/\\(["\\])/g,'$1') : m[3];
     if (m[1].toUpperCase() === 'MERGEFIELD') return `<span data-merge="${esc(arg)}">«${esc(arg)}»</span>`;
     return m[1].toUpperCase() === 'SEQ'
       ? `<span data-seq="${esc(arg)}">${parseInt(result, 10) || 1}</span>`
@@ -787,6 +795,19 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           continue;
         }
         inner = inner.split(PB).join('');
+        const pPr=wordKid(el,'pPr'), borders=wordKid(pPr,'pBdr'), bottom=wordKid(borders,'bottom');
+        const borderType=wattr(bottom,'val');
+        // A textless paragraph containing just a visible bottom rule is a
+        // native Word representation of a horizontal rule. Do not turn a
+        // bordered paragraph with text, multiple edges or list/section
+        // semantics into a non-text atom.
+        if(!inner && !sect && !info.numId && info.continuation===null && !info.heading && !info.pstyle && !info.quote &&
+            !info.breakBefore && bottom && borderType && !['none','nil'].includes(borderType) &&
+            Array.from(borders!.children).filter(c=>c.namespaceURI===W).every(c=>c.localName==='bottom') &&
+            Array.from(el.children).every(c=>c===pPr || (c.namespaceURI===W && c.localName==='r' &&
+              Array.from(c.children).every(n=>n.namespaceURI===W && (n.localName==='rPr' || (n.localName==='t'&&!n.textContent)))))){
+          closeAll(); out += '<hr>'; continue;
+        }
         if (info.continuation !== null) {
           while (stack[stack.length - 1].level > info.continuation) closeTop();
           out += '<p' + alignAttr(info.align) + info.fmt + '>' + inner + '</p>';
@@ -996,6 +1017,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   } catch { /* strona domyślna */ }
   return { html, page };
 }
+
 
 
 

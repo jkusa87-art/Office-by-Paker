@@ -58,7 +58,7 @@ const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationship
 const BUILTIN_FMT: Record<number, string> = {
   1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00', 9: '0%', 10: '0.00%', 11: '0.00E+00',
   14: 'dd.mm.yyyy', 15: 'dd.mm.yyyy', 16: 'dd.mm.yyyy', 17: 'dd.mm.yyyy', 18: 'h:mm AM/PM', 19: 'h:mm:ss AM/PM', 20: 'hh:mm', 21: 'hh:mm:ss', 22: 'dd.mm.yyyy hh:mm',
-  45: 'mm:ss', 46: '[h]:mm:ss',
+  45: 'mm:ss', 46: '[h]:mm:ss', 49: '@',
 };
 
 function kids(el: Element, name?: string): Element[] {
@@ -282,15 +282,20 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     const seenCells = new Set<string>();
     for (const row of (dataSections.length === 1 ? kids(dataSections[0], 'row').filter(e => e.namespaceURI === S_NS) : [])) {
       const rawRow = row.getAttribute('r');
-      const rr = rawRow === null ? nextRow : Number(rawRow)-1;
+      const entries=kids(row,'c').filter(e=>e.namespaceURI===S_NS);
+      // The row index is optional. If a cell explicitly identifies the row,
+      // use that coordinate for heights, visibility and implicit cell addresses.
+      const firstAddress=entries.find(cell=>cell.hasAttribute('r'))?.getAttribute('r');
+      const inferred=firstAddress!=null?parseAddr(firstAddress)?.r:undefined;
+      const rr = rawRow === null ? inferred??nextRow : Number(rawRow)-1;
       if ((rawRow !== null && !/^\d+$/.test(rawRow)) || !Number.isSafeInteger(rr) || rr < 0 || rr >= 1048576)
         throw new Error('Uszkodzony plik XLSX (niepoprawny numer wiersza).');
       nextRow = rr+1;
       let nextCol = 0;
-      for (const cell of kids(row,'c').filter(e => e.namespaceURI === S_NS)) {
+      for (const cell of entries) {
         if (!cell.hasAttribute('r')) cell.setAttribute('r',addr(rr,nextCol));
         const loc = parseAddr(cell.getAttribute('r') ?? '');
-        if (!loc) throw new Error('Uszkodzony plik XLSX (niepoprawny adres komórki).');
+        if (!loc || loc.r!==rr) throw new Error('Uszkodzony plik XLSX (niepoprawny adres komórki lub wiersza).');
         const cellKey = key(loc.r, loc.c);
         if (seenCells.has(cellKey)) throw new Error('Uszkodzony plik XLSX (powielona komórka).');
         seenCells.add(cellKey);
@@ -398,8 +403,12 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
         const raw=vEl.textContent.trim();
         const number=(t===null||t==='n')&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw)?Number(raw):NaN;
         const fmt = parseFmt(st?.fmt);
+        const tokens=fmt.date.replace(/"[^"]*"|\\./g,'');
+        // A month-only display is still a calendar date, unlike elapsed
+        // durations or minutes paired with a time token.
+        const calendar=fmt.kind==='date' && (/[dy]/i.test(tokens)||(/m/i.test(tokens)&&!/[hs]|\[(?:hh?|mm?|ss?)\]/i.test(tokens)));
         val = !Number.isFinite(number) ? vEl.textContent :
-          macDates && fmt.kind === 'date' && /[dy]/i.test(fmt.date.replace(/"[^"]*"/g,'')) ? number + 1462 : number;
+          macDates && calendar ? number + 1462 : number;
       }
       if (val !== undefined) cell.v = val;
       if (fEl) {
@@ -412,7 +421,8 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
             f = shiftFormula(m.f, a.r - m.r, a.c - m.c);
           }
         }
-        f = f.replace(/"(?:[^"]|"")*"|_xlfn\.(?:_xlws\.)?|_xlpm\./gi, part => part.startsWith('"') ? part : '');
+        f = f.replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'|[\p{L}_][\p{L}\p{N}_.]*!|_xlfn\.(?:_xlws\.)?|_xlpm\./giu,
+          part => part.startsWith('"') || part.startsWith("'") || part.endsWith('!') ? part : '');
         if (f) cell.f = f;
         if (f && ARRAY_FN.test(f) && fEl.getAttribute('t') === 'array' && fEl.getAttribute('ref')) arrayRefs.push({ref:fEl.getAttribute('ref')!,r:a.r,c:a.c});
       }
@@ -486,7 +496,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
   const xfKey = new Map<string, number>([['', 0]]);
   const fontIdx = new Map<string, number>(), fillIdx = new Map<string, number>(), borderIdx = new Map<string, number>();
   const borders: string[] = ['<border><left/><right/><top/><bottom/><diagonal/></border>'];
-  const BUILTIN_REV: Record<string, number> = { '0': 1, '0.00': 2, '#,##0': 3, '#,##0.00': 4, '0%': 9, '0.00%': 10 };
+  const BUILTIN_REV: Record<string, number> = { '0': 1, '0.00': 2, '#,##0': 3, '#,##0.00': 4, '0%': 9, '0.00%': 10, '@': 49 };
 
   const styleId = (s?: Style): number => {
     if (!s) return 0;
@@ -538,7 +548,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
   const selectedSheet = Math.max(0,wb.sheets.findIndex(s=>!s.visibility));
   const renames = new Map(wb.sheets.filter((s) => s.origName && s.origName !== s.name).map((s) => [s.origName!, s.name]));
   const sheetXmls = wb.sheets.map((sh, si) => {
-    hasDrawing[si] = writeSheetCharts(chartZip, sh, si, (r, c) => (sh.cells[`${r},${c}`] ? ev.value(si, r, c) : null), chartCounter, chartCt, keep, renames);
+    hasDrawing[si] = writeSheetCharts(chartZip, sh, si, (r, c) => ev.value(si, r, c), chartCounter, chartCt, keep, renames);
     const byRow = new Map<number, [number, Cell][]>();
     const arrRef = new Map<string, string>();
     const allCells: [string, Cell][] = Object.entries(sh.cells);
