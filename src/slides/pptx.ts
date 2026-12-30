@@ -50,7 +50,29 @@ function parseChartXml(doc: Document): NonNullable<El['ch']> | null {
   const sers = Array.from(kind.children).filter((e) => e.localName === 'ser');
   if (!sers.length) return null;
   if (sers.length > 256) throw new Error('Zbyt wiele serii wykresu PPTX.');
-  const cats = pts(first(sers[0], nm === 'scatter' ? 'xVal' : 'cat'));
+  const category = first(sers[0], nm === 'scatter' ? 'xVal' : 'cat');
+  const multi = category?.getElementsByTagNameNS(C,'multiLvlStrCache')[0];
+  let cats: string[];
+  if (multi) {
+    const levels = Array.from(multi.children).filter(el => el.namespaceURI === C && el.localName === 'lvl');
+    if (levels.length > 32) throw new Error('Zbyt wiele poziomów kategorii wykresu PPTX.');
+    const parsed:string[][] = [];
+    let max = 0;
+    for (const level of levels) {
+      const labels = pts(level);
+      max = Math.max(max, labels.length);
+      if (max * levels.length > 100000) throw new Error('Zbyt duży wykres w pliku PPTX.');
+      parsed.push(labels);
+    }
+    // The OOXML cache starts with the innermost category level. An outer
+    // label is often emitted only at the beginning of its category group.
+    const previous = parsed.map(()=>'');
+    cats = Array.from({length:max},(_,i) => parsed.map((labels,level) => {
+      const label = labels[i] || (level > 0 ? previous[level] : '');
+      previous[level] = label;
+      return label;
+    }).reverse().filter(Boolean).join(' / '));
+  } else cats = pts(category);
   let maxPoints = cats.length;
   const series = sers.map((sr, i) => {
     const name = first(sr, 'tx')?.getElementsByTagNameNS(C, 'v')[0]?.textContent ?? `Seria ${i + 1}`;
@@ -849,6 +871,17 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       const el = spid ? spOf.get(spid) : undefined; if (!el) continue;
       const pid = ctn.getAttribute('presetID');
       el.anim = pid === '1' ? 'appear' : pid === '22' ? 'wipe' : 'fade';
+    }
+    // Layouts may themselves contain decorations (e.g. a logo). The
+    // slide editor has no editable layout layer; preserve those shapes as
+    // local content beneath regular slide objects, above master decorations.
+    if (layoutDoc && !/^(0|false)$/.test(sdoc.documentElement.getAttribute('showMasterSp') ?? '')) {
+      const layoutTree = layoutDoc.getElementsByTagNameNS(P,'spTree')[0];
+      if (layoutTree) {
+        const under:El[] = [];
+        await walk(layoutTree, {ox:0,oy:0,sx:1,sy:1}, under, lrels, true);
+        slide.els = [...under, ...slide.els];
+      }
     }
     if (firstMaster) {
       const master: Slide = { els: [] };

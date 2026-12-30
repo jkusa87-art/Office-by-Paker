@@ -235,16 +235,22 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       if (p.namespaceURI !== NS.style) continue;
       if (s.family === 'table-cell' && ['table-cell-properties','paragraph-properties'].includes(p.localName)) {
         const common = A(p,NS.fo,'border');
+        // Explicit side-specific declarations override the shorthand. Our
+        // uniform border model uses the first visible side when sides differ.
         const sides = ['left','top','right','bottom'].map(side => A(p,NS.fo,'border-' + side) ?? common);
-        if (sides.some(side => side === 'none' || side === 'hidden')) s.strokeW = 0;
-        for (const side of sides) {
-          const border = /^(\S+)\s+\S+\s+(#[0-9a-f]{6})$/i.exec(side?.trim() ?? '');
-          if (!border) continue;
-          const width = toPt(border[1]);
-          if (width == null || width < 0) continue;
-          s.stroke = border[2].toLowerCase();
-          s.strokeW = width;
-          if (width > 0) break;
+        const specified = sides.filter((side): side is string => side !== null);
+        const visible = specified.map(side => {
+          const parts = side.trim().split(/\s+/);
+          if (parts.some(part => part === 'none' || part === 'hidden')) return null;
+          const width = parts.map(toPt).find(n => n !== null && n > 0);
+          const color = parts.find(part => /^#[0-9a-f]{6}$/i.test(part));
+          return width != null ? {width, color} : null;
+        }).find(edge => edge !== null);
+        if (visible) {
+          s.strokeOn = true; s.strokeW = visible.width;
+          if (visible.color) s.stroke = visible.color.toLowerCase();
+        } else if (specified.length && specified.every(side => /^(?:none|hidden)$/.test(side.trim()) || side.split(/\s+/).some(part => toPt(part) === 0))) {
+          s.strokeOn = false; s.strokeW = 0;
         }
       }
       if (p.localName === 'text-properties') {
@@ -270,21 +276,6 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const an = A(p, NS.draw, 'textarea-vertical-align'); if (an) s.anchor = an;
       } else if (p.localName === 'table-cell-properties') {
         const bgc = A(p, NS.fo, 'background-color'); if (bgc && /^#[0-9a-f]{6}$/i.test(bgc)) { s.fill = bgc.toLowerCase(); s.fillOn = true; }
-        // Table borders are stored as FO properties, not graphic strokes.
-        // Preserve the model's uniform border style, including an explicit none.
-        const border = A(p, NS.fo, 'border');
-        if (border !== null) {
-          const value = border.trim();
-          if (value === 'none' || value === 'hidden') {
-            s.strokeOn = false; s.strokeW = 0;
-          } else {
-            const parts = value.split(/\s+/);
-            const width = parts.map(toPt).find(n => n !== null && n >= 0);
-            const color = parts.find(part => /^#[0-9a-f]{6}$/i.test(part));
-            if (width !== undefined && width !== null) { s.strokeW = width; s.strokeOn = width > 0; }
-            if (color) s.stroke = color.toLowerCase();
-          }
-        }
       } else if (p.localName === 'table-row-properties') {
         s.rowh = A(p, NS.style, 'row-height') ?? A(p, NS.style, 'min-row-height') ?? undefined;
       } else if (p.localName === 'table-column-properties') {
@@ -455,7 +446,9 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         if (x1 === null || y1 === null || x2 === null || y2 === null) return;
         if (![dx+Math.min(x1,x2),dy+Math.min(y1,y2),Math.abs(x2-x1),Math.abs(y2-y1)].every(Number.isFinite))
           throw new Error('Niepoprawna geometria linii ODP.');
-        const lst = merged(A(node, NS.draw, 'style-name'), 'graphic');
+        const named = merged(A(node, NS.draw, 'style-name'), 'graphic');
+        const def = defaults.get('graphic');
+        const lst = { ...def, ...named, run: named.run };
         const reverse = !!lst.startArrow && !lst.arrow;
         els.push({ id: newId(), type: lst.arrow || reverse ? 'arrow' : 'line', alt: description, x: dx + Math.min(x1, x2), y: dy + Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), line: lst.stroke ?? '#333333', lineW: lst.strokeOn === false ? 0 : lst.strokeW ?? 1, fh: (x2 < x1) !== reverse || undefined, fv: (y2 < y1) !== reverse || undefined });
         return;
@@ -484,7 +477,8 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       if(w<0||h<0)throw new Error('Niepoprawne wymiary obiektu ODP.');
       const pst = merged(A(node, NS.presentation, 'style-name'), 'presentation');
       const graphic = merged(A(node, NS.draw, 'style-name'), 'graphic');
-      const gst = { ...pst, ...graphic, run: { ...pst.run, ...graphic.run } };
+      const def = defaults.get('graphic');
+       const gst = { ...def, ...pst, ...graphic, run: { ...pst.run, ...graphic.run } };
       const base: Partial<Run> = gst.run;
       const anchor = (gst.anchor ?? pst.anchor) as El['anchor'] | undefined;
       const pos = { x: dx + (x ?? 0) - (reversed ? w : 0), y: dy + (y ?? 0) - (reversed ? h : 0), w, h };
@@ -494,8 +488,12 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const tbl = kids(node).find((c) => c.namespaceURI === NS.table && c.localName === 'table');
         // Impress embeds a fallback picture alongside its editable table.
         const hasTable = tbl && tbl.getElementsByTagNameNS(NS.table,'table-row').length > 0;
+        // A frame may contain alternative renderings; retain editable text
+        // instead of an image preview when the text box has real content.
+        const textParas = tb ? parasOf(tb, base, A(node, NS.presentation, 'class') === 'outline') : undefined;
+        const hasText = textParas?.some(p => p.runs.some(run => run.t.trim()));
         let emptyEmbeddedImage=false;
-        for (const img of hasTable ? [] : images) {
+        for (const img of hasTable || hasText ? [] : images) {
           const href = A(img, NS.xlink, 'href');
           const id = href && !href.startsWith('http') ? await addMedia(href) : null;
           if (!id) {
@@ -520,7 +518,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         if(emptyEmbeddedImage&&!tb&&!tbl)throw new Error('Uszkodzony obraz ODP: pusty plik osadzony.');
         if(images.length&&!tb&&!tbl)throw new Error('Nie można odczytać obrazu ODP: brak obsługiwanego osadzonego pliku.');
         if (tb) {
-          const paras = parasOf(tb, base, A(node, NS.presentation, 'class') === 'outline');
+          const paras = textParas!;
           if (!A(node, NS.presentation, 'class') || description || paras.some((p) => p.runs.some((r) => r.t.trim())) || gst.fillOn || gst.strokeOn) {
             els.push({ id: newId(), type: 'text', ...pos, paras, alt: description, fill: gst.fillOn ? gst.fill : undefined, line: gst.strokeOn ? gst.stroke ?? '#000000' : undefined, lineW: gst.strokeW, anchor: anchor ?? (A(node, NS.presentation, 'class') === 'title' ? 'middle' : 'top') });
           }
@@ -608,7 +606,17 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       if (!sections.has(key)) sections.set(key, { id: newId(), name: secName });
       slide.section = sections.get(key);
     }
-    if (ps.bg && (!/^#f{6}$/i.test(ps.bg) || deck.master?.bg)) slide.bg = ps.bg;
+    const pageMasterName = A(page, NS.draw, 'master-page-name');
+     const pageMaster = masters.find(m => A(m, NS.style, 'name') === pageMasterName) ?? mp;
+     const otherMaster = !!pageMaster && pageMaster !== mp;
+     if (pageMaster && otherMaster) {
+       const ms = merged(A(pageMaster, NS.draw, 'style-name'), 'drawing-page');
+       slide.bg = ps.bg ?? ms.bg ?? '#ffffff';
+       if (!slide.hideMaster) {
+         for (const c of kids(pageMaster)) if (!c.getAttributeNS(NS.presentation, 'class')) await handle(c, slide.els);
+       }
+       slide.hideMaster = true;
+     } else if (ps.bg && (!/^#f{6}$/i.test(ps.bg) || deck.master?.bg)) slide.bg = ps.bg;
     if ((ps as any).trans) slide.transition = (ps as any).trans;
     const nt = kids(page).find((k) => k.namespaceURI === NS.presentation && k.localName === 'notes');
     if (nt) {

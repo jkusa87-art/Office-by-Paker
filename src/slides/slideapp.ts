@@ -212,14 +212,14 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
 
 /** Parsuje dane wykresu: 1. wiersz – nagłówki (Kategoria; Seria 1; …), kolejne – etykieta; wartości. */
 export function parseChartData(text: string): { cats: string[]; series: { name: string; vals: number[] }[] } {
-  const rows = parseCsv(text).filter(r => r.some(x => x.trim())).map(r => r.map(x => x.trim()));
+  const rows = parseCsv(text).filter(r => r.some(x => x.trim()));
   const head = rows.shift() ?? [];
   const n = rows.reduce((max,row)=>Math.max(max,row.length-1),Math.max(1,head.length-1));
   if (n>256 || n*rows.length>100000) throw new Error('Zbyt wiele danych wykresu.');
   const series = Array.from({ length: n }, (_, i) => ({
     name: head[i+1] || 'Seria ' + (i+1),
     vals: rows.map((r,index)=>{
-      const raw=r[i+1] ?? '';
+      const raw=(r[i+1] ?? '').trim();
       if (!raw) return 0;
       const v=Number(raw.replace(',','.'));
       if (!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?$/.test(raw) || !Number.isFinite(v))
@@ -242,9 +242,9 @@ export function parasToHtml(paras: Para[]): string {
         r.b ? 'font-weight:700' : '', r.i ? 'font-style:italic' : '', r.u ? 'text-decoration:underline' : '',
         r.color ? `color:${r.color}` : '', `font-size:${r.size ?? 18}px`, r.font ? `font-family:${cssFamily(r.font)}` : '',
       ].filter(Boolean).join(';');
-      return `<span style="${esc(st)}">${esc(r.t) || '&#8203;'}</span>`;
+      return `<span style="${esc(st)}"${r.t === '' ? ' data-paker-empty-run="1"' : ''}>${esc(r.t) || '&#8203;'}</span>`;
     }).join('');
-    return `<p class="${p.bullet ? 'bul' : ''}" style="text-align:${esc(String(p.align ?? 'left'))}">${inner || '<span>&#8203;</span>'}</p>`;
+    return `<p class="${p.bullet ? 'bul' : ''}" style="text-align:${esc(String(p.align ?? 'left'))}">${inner || '<span data-paker-empty-run="1">&#8203;</span>'}</p>`;
   }).join('');
 }
 
@@ -262,9 +262,17 @@ export function htmlToParas(root: HTMLElement): Para[] {
     const runs: Run[] = [];
     // Browsers use <br> both for a manual line break and as the sole
     // placeholder in an empty contenteditable paragraph. Keep real breaks.
-    const emptyBreak = !(b.textContent ?? '').replace(/\u200b/g, '') && b.querySelectorAll('br').length === 1;
-    const append = (t: string, el: Element) => {
-        if (!t) return;
+    const realText = (node: Node) => {
+      const el = node.parentElement;
+      const text = node.textContent ?? '';
+      return el?.hasAttribute('data-paker-empty-run') && node === el.firstChild && text.startsWith('\u200b') ? text.slice(1) : text;
+    };
+    const walker = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
+    let hasText = false;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) if (realText(node)) { hasText = true; break; }
+    const emptyBreak = !hasText && b.querySelectorAll('br').length === 1;
+    const append = (t: string, el: Element, keepEmpty = false) => {
+        if (!t && !keepEmpty) return;
         const cs = getComputedStyle(el);
         const r: Run = { t };
         if (parseInt(cs.fontWeight, 10) >= 600 || cs.fontWeight === 'bold') r.b = true;
@@ -279,13 +287,19 @@ export function htmlToParas(root: HTMLElement): Para[] {
         if (last && JSON.stringify({ ...last, t: '' }) === JSON.stringify({ ...r, t: '' })) last.t += t; else runs.push(r);
     };
     const walk = (n: Node) => {
-      if (n.nodeType === 3) append((n.textContent ?? '').replace(/\u200b/g, ''), n.parentElement!);
+      if (n.nodeType === 3) {
+        const el = n.parentElement!;
+        // Only the marker from an originally empty run is synthetic.
+        // Keep actual zero-width spaces in user content.
+        append(realText(n), el, el.hasAttribute('data-paker-empty-run'));
+      }
       else if (n.nodeName === 'BR') {
         if (!emptyBreak) append('\n', n.parentElement!);
       } else n.childNodes.forEach(walk);
     };
     b.childNodes.forEach(walk);
     const al = getComputedStyle(b).textAlign;
+    if (!runs.length) append('', b.querySelector('[data-paker-empty-run]') ?? b, true);
     const p: Para = { runs: runs.length ? runs : [{ t: '', size: 18 }] };
     if (al === 'center' || al === 'right' || al === 'justify') p.align = al;
     if (b.classList.contains('bul')) p.bullet = true;
