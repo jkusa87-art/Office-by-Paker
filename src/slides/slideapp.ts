@@ -470,6 +470,40 @@ export function htmlToParas(root: HTMLElement): Para[] {
   return paras.length ? paras : [{ runs: [{ t: '', size: 18 }] }];
 }
 
+export type SlideSearchScope='all'|'text'|'table'|'notes'|'name';
+export type SlideSearchHit={slide:Slide;kind:Exclude<SlideSearchScope,'all'>;element?:El;row?:number;col?:number;text:string;offset:number;length:number};
+/** Find literal matches in four distinct document domains, never joining
+ * unrelated objects/cells. The first occurrence of each source is returned.
+ * Adjacent formatting runs do not interrupt a phrase. Hidden slides remain
+ * searchable in the editor and results are bounded for large presentations. */
+export function findSlideMatches(deck:Deck,input:string,scope:SlideSearchScope='all',matchCase=false,limit=200):{hits:SlideSearchHit[];truncated:boolean}{
+  const query=input.trim(),hits:SlideSearchHit[]=[];
+  if(!query||query.length>256||!Number.isInteger(limit)||limit<1||limit>200)return {hits,truncated:false};
+  const escaped=Array.from(query,c=>'\\^$.*+?()[]{}|'.includes(c)?'\\'+c:c).join('');
+  const regex=new RegExp(escaped,matchCase?'u':'iu');
+  const match=(kind:SlideSearchHit['kind'],slide:Slide,text:unknown,element?:El,row?:number,col?:number)=>{
+    if(typeof text!=='string'||(scope!=='all'&&scope!==kind))return false;
+    const m=regex.exec(text);if(!m)return false;
+    if(hits.length===limit)return true;
+    hits.push({slide,kind,text,element,row,col,offset:m.index,length:m[0].length});return false;
+  };
+  for(const s of deck.slides){
+    if(match('name',s,s.name)||match('notes',s,s.notes))return {hits,truncated:true};
+    for(const element of s.els){
+      if((scope==='all'||scope==='text')&&element.type!=='table'&&element.paras?.length){
+        const text=element.paras.map(p=>p.runs.map(r=>r.t).join('')).join('\n');
+        if(match('text',s,text,element))return {hits,truncated:true};
+      }
+      if((scope==='all'||scope==='table')&&element.type==='table')for(let r=0;r<(element.cells?.length??0);r++){
+        const cells=element.cells![r];for(let c=0;c<cells.length;c++){
+          if(match('table',s,cells[c],element,r,c))return {hits,truncated:true};
+        }
+      }
+    }
+  }
+  return {hits,truncated:false};
+}
+
 export async function mountSlides(root: HTMLElement, initial: File | null) {
   root.innerHTML = `
   <div class="writer slides">
@@ -847,6 +881,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
 
   const HND = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
   function drawHandles() {
+    for(const node of stage.querySelectorAll<HTMLElement>('[data-slide-search-hit]')){delete node.dataset.slideSearchHit;node.style.outline='';node.style.outlineOffset='';}
     if (multi.size) multi = new Set([...multi].filter((id) => slide().els.some((x) => x.id === id)));
     const e = selEl();
     stage.querySelectorAll('.msel').forEach((n) => n.classList.remove('msel'));
@@ -1468,6 +1503,54 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(files.length){e.preventDefault();await addImages(files);}
   });
 
+  // ---------- wyszukiwanie w prezentacji ----------
+  let searchingSlides=false,lastSlideQuery='',lastSlideScope:SlideSearchScope='all';
+  const scopeLabels:Record<SlideSearchScope,string>={all:'Cała prezentacja',text:'Tekst obiektów',table:'Komórki tabel',notes:'Notatki prelegenta',name:'Nazwy slajdów'};
+  async function searchSlides(){
+    if(searchingSlides||disposed||show||!root.isConnected)return;
+    searchingSlides=true;
+    try{
+      finishEdit();const owner=deck;
+      const fields=await dialog(root,'Znajdź w prezentacji',[{label:'Szukany tekst',value:lastSlideQuery},{label:'Zakres',value:scopeLabels[lastSlideScope],options:Object.values(scopeLabels)},{label:'Wielkość liter',value:'Nie rozróżniaj',options:['Nie rozróżniaj','Rozróżniaj']}]);
+      if(!fields||disposed||show||!root.isConnected||deck!==owner)return;
+      const q=fields[0].trim();
+      if(!q||q.length>256){toast(root,'Wpisz od 1 do 256 znaków.');return;}
+      const scope=(Object.keys(scopeLabels) as SlideSearchScope[]).find(k=>scopeLabels[k]===fields[1])??'all';
+      lastSlideQuery=q;lastSlideScope=scope;
+      const {hits,truncated}=findSlideMatches(owner,q,scope,fields[2]==='Rozróżniaj');
+      if(!hits.length){toast(root,'Nie znaleziono pasujących elementów.');return;}
+      const options=hits.map((h,n)=>{
+        const kind=h.kind==='table'?'Tabela, wiersz '+(h.row!+1)+', kolumna '+(h.col!+1):scopeLabels[h.kind];
+        const from=Math.max(0,h.offset-24),end=Math.min(h.text.length,h.offset+h.length+48);
+        const excerpt=(from?'…':'')+h.text.slice(from,end).replace(/\s+/g,' ')+(end<h.text.length?'…':'');
+        return (n+1)+'. Slajd '+(owner.slides.indexOf(h.slide)+1)+' — '+kind+': '+excerpt;
+      });
+      const before=state();
+      const selected=await dialog(root,truncated?'Wyniki — pierwsze 200 dopasowań':'Wyniki wyszukiwania: '+hits.length,[{label:'Wybierz element, do którego chcesz przejść',value:options[0],options}]);
+      if(!selected||disposed||show||!root.isConnected||deck!==owner||state()!==before)return;
+      const h=hits[options.indexOf(selected[0])];if(!h)return;
+      const index=owner.slides.indexOf(h.slide);if(index<0||h.element&&!h.slide.els.includes(h.element))return;
+      finishEdit();
+      // Search does not edit content, and may deliberately reveal a hidden
+      // slide or collapsed section. Leave master mode without deleting it.
+      masterMode=false;cur=index;sel=null;multi.clear();
+      if(h.slide.section)collapsed.delete(h.slide.section.id);
+      render();
+      const thumb=thumbs.querySelector<HTMLElement>('.thumb[data-i="'+index+'"]');
+      thumb?.scrollIntoView?.({block:'nearest'});
+      if(h.kind==='notes'){
+        if(isPhone()){root.querySelector('.writer')?.classList.add('m-notes');window.dispatchEvent(new Event('resize'));}
+        notesEl.focus();notesEl.setSelectionRange(h.offset,h.offset+h.length);
+      }else if(h.element){
+        sel=h.element.id;multi.clear();drawHandles();syncTools();
+        const shape=Array.from(stage.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node=>node.dataset.id===h.element!.id);
+        const found=h.kind==='table'?shape?.querySelector<HTMLElement>('td[data-r="'+h.row+'"][data-c="'+h.col+'"]'):shape;
+        if(found){found.dataset.slideSearchHit='true';found.style.outline='3px solid #e08b00';found.style.outlineOffset='-2px';}
+        stage.tabIndex=-1;stage.focus({preventScroll:true});
+      }else thumb?.focus({preventScroll:true});
+    }finally{searchingSlides=false;}
+  }
+
   // ---------- klawiatura ----------
   const onKey = (e: KeyboardEvent) => {
     if (!root.isConnected) { document.removeEventListener('keydown', onKey); return; }
@@ -1481,6 +1564,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     // AltGr is represented as Ctrl+Alt on Windows; it is not an editor shortcut.
     if(e.altKey||e.getModifierState('AltGraph'))return;
     const mod = e.ctrlKey || e.metaKey;
+    if(mod&&e.key.toLowerCase()==='f'){e.preventDefault();if(!e.repeat)void searchSlides();return;}
     if (mod && !e.altKey && e.key.toLowerCase() === 's') {
       e.preventDefault();
       if (!e.repeat) void save(lastFmt, download, !e.shiftKey);
@@ -1605,7 +1689,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ],
     extra: [{ id: 'play', label: '▶', title: 'Pokaz slajdów' }],
     insert: [['Wstaw', null], ['Slajd: tytuł i punkty', newSlide('content')], ['Slajd tytułowy', newSlide('title')], ['Pusty slajd', newSlide('blank')], ['T Pole tekstowe', mpress('add-text')], ['🖼 Obraz', mpress('add-img')], ['▦ Tabela', mpress('add-table')], ['📊 Wykres', mpress('add-chart')]],
-    more: [['Plik', null], ['📄 Nowa prezentacja', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['Slajd', null], ['Duplikuj slajd', mpress('sl-dup')], ['Usuń slajd', mpress('sl-del')], ['Notatki prelegenta', () => { root.querySelector('.writer')!.classList.toggle('m-notes'); window.dispatchEvent(new Event('resize')); }], ['Narzędzia', null], ['🎙 Polecenia głosowe', mpress('voice')], ['🎞 Kreator prezentacji', mpress('slwiz')], ['✨ Asystent AI', mpress('ai')]],
+    more: [['Plik', null], ['📄 Nowa prezentacja', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['Slajd', null], ['Duplikuj slajd', mpress('sl-dup')], ['Usuń slajd', mpress('sl-del')], ['Notatki prelegenta', () => { root.querySelector('.writer')!.classList.toggle('m-notes'); window.dispatchEvent(new Event('resize')); }], ['Narzędzia', null], ['Znajdź w prezentacji…',()=>void searchSlides()], ['🎙 Polecenia głosowe', mpress('voice')], ['🎞 Kreator prezentacji', mpress('slwiz')], ['✨ Asystent AI', mpress('ai')]],
   });
 
   // ---------- notatki i przejścia ----------
@@ -2570,6 +2654,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ]],
     ['Edycja', [
       item('Cofnij', press('undo'), 'Ctrl+Z'), item('Ponów', press('redo'), 'Ctrl+Y'), '-',
+      item('Znajdź w prezentacji…',()=>void searchSlides(),'Ctrl+F'),'-',
       item('Duplikuj obiekt', press('el-dup'), 'Ctrl+D', picked), item('Usuń obiekt', press('el-del'), 'Del', picked),
     ]],
     ['Widok', [allToolsItem(root)]],
@@ -2619,7 +2704,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Rozpocznij od bieżącego slajdu', press('play'), 'Shift+F5'), item('Rozpocznij od początku', () => play(0), 'F5'), item('Widok prowadzącego', press('presenter')),item('Widok prowadzącego w oknie',()=>play(cur,true,false)),item('Pokaz w oknie',()=>play(cur,false,false)),
     ]],
     ['Pomoc', [
-      item('Skróty klawiszowe', () => sheet(root, 'Skróty klawiszowe', shortcutsTable([['F5', 'Pokaz od początku'], ['Shift+F5', 'Pokaz od bieżącego slajdu'], ['Ctrl+M', 'Nowy slajd'], ['B / W', 'Czarny lub biały ekran'], ['Numer + Enter', 'Przejdź do slajdu'], ['Ctrl+D', 'Duplikuj obiekt'], ['Del', 'Usuń obiekt'], ['Enter', 'Edytuj tekst'], ['Strzałki', 'Przesuń obiekt (z Shift szybciej)']]))),
+      item('Skróty klawiszowe', () => sheet(root, 'Skróty klawiszowe', shortcutsTable([['F5', 'Pokaz od początku'], ['Shift+F5', 'Pokaz od bieżącego slajdu'], ['Ctrl+M', 'Nowy slajd'], ['B / W', 'Czarny lub biały ekran'], ['Numer + Enter', 'Przejdź do slajdu'], ['Ctrl+D', 'Duplikuj obiekt'], ['Ctrl+F', 'Znajdź w prezentacji'], ['Del', 'Usuń obiekt'], ['Enter', 'Edytuj tekst'], ['Strzałki', 'Przesuń obiekt (z Shift szybciej)']]))),
       item('Asystent AI…', press('ai')), item('Sprawdź nową wersję', openSite),
     ]],
   ]);
