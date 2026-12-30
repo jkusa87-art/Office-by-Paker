@@ -12,7 +12,7 @@ export class Err { constructor(public code: string) {} toString() { return this.
 export type Val = number | string | boolean | null | Err;
 const errorNames:Readonly<Record<string,string>>={
   '#NULL!':'#ZERO!', '#DIV/0!':'#DZIEL/0!', '#VALUE!':'#ARG!', '#REF!':'#ADR!',
-  '#NAME?':'#NAZWA?', '#NUM!':'#LICZBA!', '#N/A':'#N/D!', '#SPILL!':'#ROZLANIE!'
+  '#NAME?':'#NAZWA?', '#NUM!':'#LICZBA!', '#N/A':'#N/D!', '#SPILL!':'#ROZLANIE!', '#CALC!':'#CALC!'
 };
 export function internalErrorCode(code:string):string|undefined {
   const upper=code.trim().toUpperCase();
@@ -246,6 +246,8 @@ function normalQuantile(p:number):number {
 }
 
 export class Lambda { constructor(public params: string[], public body: Node) {} }
+// An omitted LAMBDA parameter is distinct from a genuinely empty cell.
+const omittedParameter=new Err('#ARG!');
 export const isErr = (v: unknown): v is Err => v instanceof Err;
 const finiteResult = (v: number): number | Err => Number.isFinite(v) ? v : new Err('#LICZBA!');
 function stableSum(xs:number[],divisor=1):number {
@@ -571,7 +573,7 @@ function tokenize(src: string): Tok[] {
     const rest = src.slice(i);
     const bad = /^#(?:REF|ADR)!/i.exec(rest);
     if (bad) { out.push({t:'badref',v:'#REF!'}); i += bad[0].length; continue; }
-    const error=/^#(?:NULL!|ZERO!|DIV\/0!|DZIEL\/0!|VALUE!|ARG!|WARTOŚĆ!|NAME\?|NAZWA\?|NUM!|LICZBA!|N\/D!|N\/A|SPILL!|ROZLANIE!)/iu.exec(rest);
+    const error=/^#(?:NULL!|ZERO!|DIV\/0!|DZIEL\/0!|VALUE!|ARG!|WARTOŚĆ!|NAME\?|NAZWA\?|NUM!|LICZBA!|N\/D!|N\/A|SPILL!|ROZLANIE!|CALC!)/iu.exec(rest);
     if(error){out.push({t:'error',v:error[0].toUpperCase()});i+=error[0].length;continue;}
     let m = /^(\d+([.]\d*)?|[.]\d+)([eE][+-]?\d+)?/.exec(rest);
     if (m) { out.push({ t: 'num', v: m[0] }); i += m[0].length; continue; }
@@ -640,6 +642,7 @@ function parseRef(v: string): Node {
 export function parseFormula(src: string): Node {
   const toks = tokenize(src);
   let p = 0;
+  const lambdaNames=new Set<string>();
   const peek = () => toks[p];
   const next = () => toks[p++];
   const prec: Record<string, number> = { '=': 1, '<>': 1, '<': 1, '>': 1, '<=': 1, '>=': 1, '&': 2, '+': 3, '-': 3, '*': 4, '/': 4, '^': 5 };
@@ -700,8 +703,13 @@ export function parseFormula(src: string): Node {
               // Functions with supported optional arguments may use explicit empty slots.
               const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,RANDARRAY:0,TREND:1,GROWTH:1,LINEST:1,LOGEST:1,EUROCONVERT:3,DCOUNT:1,DCOUNTA:1,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,COUPDAYBS:3,COUPDAYS:3,COUPDAYSNC:3,COUPNCD:3,COUPPCD:3,COUPNUM:3,PRICE:6,YIELD:6,DURATION:5,MDURATION:5,PRICEMAT:5,YIELDMAT:5,AMORLINC:6,DOLLAR:1,PMT:3,PV:3,FV:3,ATAN2:0,LOG:0,TRIMMEAN:0,RANK:0,'RANK.AVG':0,NUMBERVALUE:1,ADDRESS:2,PERCENTRANK:2,'PERCENTRANK.INC':2,'PERCENTRANK.EXC':2,FIXED:1,UNIQUE:1,DISC:4,INTRATE:4,RECEIVED:4,PRICEDISC:4,YIELDDISC:4,ACCRINTM:3,ACCRINT:4,ODDLPRICE:7,ODDLYIELD:7,VDB:5,DB:4,RATE:3};
               const firstOptional=omitAt[PL[up]??up];
-              if (firstOptional!==undefined && args.length>=firstOptional && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
+              if ((lambdaNames.has(up.toLowerCase())||(firstOptional!==undefined && args.length>=firstOptional)) && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
               else args.push(expr(1));
+              // Recognize a LET-bound LAMBDA before parsing later arguments.
+              if((PL[up]??up)==='LET'&&args.length%2===0){
+                const binding=args[args.length-2],value=args[args.length-1];
+                if(binding.t==='name'&&value.t==='fn'&&value.name==='LAMBDA')lambdaNames.add(binding.name.toLowerCase());
+              }
               const n = next();
               if (n?.t === 'rp') break;
               if (n?.t !== 'sep') throw new Err('#BŁĄD!');
@@ -711,7 +719,7 @@ export function parseFormula(src: string): Node {
           while (peek()?.t === 'lp') { // wywołanie wyniku: LAMBDA(x,x+1)(5)
             next(); const a2: Node[] = [];
             if (peek()?.t === 'rp') next();
-            else for (;;) { a2.push(expr(1)); const n2 = next(); if (n2?.t === 'rp') break; if (n2?.t !== 'sep') throw new Err('#BŁĄD!'); }
+            else for (;;) { a2.push(peek()?.t==='sep'||peek()?.t==='rp'?{t:'omitted'}:expr(1)); const n2 = next(); if (n2?.t === 'rp') break; if (n2?.t !== 'sep') throw new Err('#BŁĄD!'); }
             fnNode = { t: 'fn', name: '@CALL', args: [fnNode, ...a2] };
           }
           return fnNode;
@@ -750,7 +758,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(?:\{|(?:IF|IFERROR|IFNA|JEŻELI|JEŻELI\.BŁĄD|JEŻELI\.ND|XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|RANDARRAY|TREND|GROWTH|LINEST|LOGEST|REGLINP|REGEXPP|REGLINW|REGEXPW|WZROST|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|INDEX|INDEKS|INDIRECT|ADR\.POŚR|OFFSET|PRZESUNIĘCIE|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\()/i;
+export const ARRAY_FN = /^\s*(?:\{|(?:IF|IFERROR|IFNA|JEŻELI|JEŻELI\.BŁĄD|JEŻELI\.ND|XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|RANDARRAY|TREND|GROWTH|LINEST|LOGEST|REGLINP|REGEXPP|REGLINW|REGEXPW|WZROST|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|LET|REDUCE|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|INDEX|INDEKS|INDIRECT|ADR\.POŚR|OFFSET|PRZESUNIĘCIE|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\()/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -942,6 +950,12 @@ export class Evaluator {
     lam.params.forEach((p, i) => frame.set(p, vals[i]));
     this.scope.push(frame);
     try { return this.ev(lam.body, si); } finally { this.scope.pop(); }
+  }
+
+  private invokeCall(lam:Lambda,args:Node[],si:number):Val|Val[][] {
+    const values=args.map(a=>a.t==='omitted'?omittedParameter:this.ev(a,si));
+    if(!values.length&&lam.params.length===1)values.push(omittedParameter);
+    return this.invoke(lam,values,si);
   }
 
   private scalar(v: Val | Val[][]): Val {
@@ -1185,7 +1199,7 @@ export class Evaluator {
     const n = (i: number, d = 0): number | Err => (args[i] ? this.num(this.ev(args[i], si)) : d);
     if (this.scope.length) {
       const lam = this.lookup(name.toLowerCase());
-      if (lam instanceof Lambda) return this.invoke(lam, args.map((a) => this.ev(a, si)), si);
+      if (lam instanceof Lambda) return this.invokeCall(lam,args,si);
     }
     if (Object.prototype.hasOwnProperty.call(exactArity,name) && args.length!==exactArity[name]) return new Err('#ARG!');
     if(/^(?:EXP|LN|LOG10|SIN|COS|TAN|ASIN|ACOS|ATAN|ATAN2|DEGREES|RADIANS|SINH|COSH|TANH|ASINH|ACOSH|ATANH|COT|SEC|CSC|ACOT|SQRTPI|EVEN|ODD)$/.test(name)&&args.some(a=>a.t==='omitted'))return new Err('#ARG!');
@@ -1204,6 +1218,11 @@ export class Evaluator {
       return Array.from({length:height},(_,r)=>Array.from({length:width},(_,c)=>fn(r,c)));
     };
     switch (name) {
+      case 'ISOMITTED': {
+        if(args.length!==1||args[0].t!=='name')return new Err('#ARG!');
+        const value=this.lookup(args[0].name.toLowerCase());
+        return value!==undefined?value===omittedParameter:new Err('#ARG!');
+      }
       case 'LAMBDA': {
         if (!args.length) return new Err('#ARG!');
         const ps: string[] = [];
@@ -1219,7 +1238,7 @@ export class Evaluator {
         const lam = this.ev(args[0], si);
         if (isErr(lam)) return lam;
         if (!(lam instanceof Lambda)) return new Err('#NAZWA?');
-        return this.invoke(lam, args.slice(1).map((a) => this.ev(a, si)), si);
+        return this.invokeCall(lam,args.slice(1),si);
       }
       case 'MAP': case 'SCAN': case 'BYROW': case 'BYCOL': case 'REDUCE': case 'MAKEARRAY': {
         const lam = this.ev(args[args.length - 1], si);
@@ -1227,7 +1246,12 @@ export class Evaluator {
         if (!(lam instanceof Lambda)) return new Err('#ARG!');
         if ((name === 'BYROW' || name === 'BYCOL') && (args.length !== 2 || lam.params.length !== 1)) return new Err('#ARG!');
         const M = (a: Node): Val[][] => { const v = this.ev(a, si); return Array.isArray(v) ? v : [[v]]; };
-        const sc = (v: Val | Val[][]): Val => this.scalar(v);
+        let nested=false;
+        const sc = (v: Val | Val[][]): Val => {
+          if(Array.isArray(v)&&(v.length!==1||v[0]?.length!==1)){nested=true;return new Err('#CALC!');}
+          return this.scalar(v);
+        };
+        const finish=(out:Val[][]):Val|Val[][]=>nested?new Err('#CALC!'):out;
         if (name === 'MAP') {
           const arrs = args.slice(0, -1).map(M);
           if (!arrs.length || lam.params.length!==arrs.length) return new Err('#ARG!');
@@ -1235,24 +1259,32 @@ export class Evaluator {
           // Until unequal-array padding is supported, report mismatches rather
           // than drop excess rows/columns or turn missing arguments into zero.
           if(!rows||!cols||arrs.some(m=>m.length!==rows||m.some(row=>row.length!==cols)))return new Err('#ARG!');
-          return arrs[0].map((row, i) => row.map((_, j) => sc(this.invoke(lam, arrs.map((m) => m[i][j]), si))));
+          return finish(arrs[0].map((row, i) => row.map((_, j) => sc(this.invoke(lam, arrs.map((m) => m[i][j]), si)))));
         }
-        if (name === 'BYROW') return M(args[0]).map((row) => [sc(this.invoke(lam, [[row]], si))]);
-        if (name === 'BYCOL') { const m = M(args[0]); return [m[0].map((_, j) => sc(this.invoke(lam, [m.map((r) => [r[j]])], si)))]; }
+        if (name === 'BYROW') return finish(M(args[0]).map((row) => [sc(this.invoke(lam, [[row]], si))]));
+        if (name === 'BYCOL') { const m = M(args[0]); return finish([m[0].map((_, j) => sc(this.invoke(lam, [m.map((r) => [r[j]])], si)))]); }
         if (name === 'MAKEARRAY') {
           if (args.length !== 3 || lam.params.length !== 2) return new Err('#ARG!');
           const R = this.num(this.ev(args[0], si)), C = this.num(this.ev(args[1], si));
           if (isErr(R)) return R;
           if (isErr(C)) return C;
           if (!Number.isInteger(R) || !Number.isInteger(C) || R < 1 || C < 1 || R * C > 100000) return new Err('#ARG!');
-          return Array.from({ length: R }, (_, i) => Array.from({ length: C }, (_, j) => sc(this.invoke(lam, [i + 1, j + 1], si))));
+          return finish(Array.from({ length: R }, (_, i) => Array.from({ length: C }, (_, j) => sc(this.invoke(lam, [i + 1, j + 1], si)))));
         }
         // REDUCE / SCAN: (początek; tablica; funkcja)
-        if (args.length !== 3) return new Err('#ARG!');
-        let acc = sc(this.ev(args[0], si));
-        const m = M(args[1]);
-        if (name === 'REDUCE') { for (const v of m.flat()) { acc = sc(this.invoke(lam, [acc, v], si)); if (isErr(acc)) return acc; } return acc; }
-        return m.map((row) => row.map((v) => (acc = sc(this.invoke(lam, [acc, v], si)))));
+        if (args.length !== 3||lam.params.length!==2) return new Err('#ARG!');
+        const initial=this.ev(args[0],si),m=M(args[1]);
+        if (name === 'REDUCE') {
+          let acc=initial;
+          for(const row of m)for(const v of row){
+            acc=this.invoke(lam,[acc,v],si);
+            if(isErr(acc))return acc;
+            if(Array.isArray(acc)&&(acc.length*(acc[0]?.length??0)>2097152||acc.length>1048576||(acc[0]?.length??0)>16384))return new Err('#LICZBA!');
+          }
+          return acc;
+        }
+        let acc=sc(initial);
+        return finish(m.map((row) => row.map((v) => (acc = sc(this.invoke(lam, [acc, v], si))))));
       }
       case 'LET': {
         if (args.length < 3 || args.length % 2 === 0) return new Err('#ARG!');
@@ -2997,6 +3029,8 @@ export class Evaluator {
           case '#NAZWA?': return 5;
           case '#LICZBA!': return 6;
           case '#N/D!': return 7;
+          case '#ROZLANIE!': return 9;
+          case '#CALC!': return 14;
           default: return new Err('#N/D!');
         }
       }
@@ -4921,9 +4955,9 @@ export function normalizeFormula(src: string): string {
 }
 
 /** Dla Excela: LET/LAMBDA -> _xlfn.* i parametry z prefiksem _xlpm. */
-const XL_FN = /^(RRI|PDURATION|PHI|GAUSS|XLOOKUP|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY)$/i;
+const XL_FN = /^(RRI|PDURATION|PHI|GAUSS|XLOOKUP|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY|ISOMITTED)$/i;
 export function xlLet(f: string): string {
-  if (!/\b(RRI|PDURATION|PHI|GAUSS|XLOOKUP|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY)\s*\(/i.test(f)) return f;
+  if (!/\b(RRI|PDURATION|PHI|GAUSS|XLOOKUP|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY|ISOMITTED)\s*\(/i.test(f)) return f;
   let toks: Tok[];
   try { toks = tokenize(f); } catch { return f; }
   const names = new Set<string>();
