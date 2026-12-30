@@ -805,6 +805,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
           ['Automatyczne przejście…',advanceDialog],
           ['Rozpocznij pokaz od tego slajdu', () => $('play').click()],
           ['Pokaz w oknie od tego slajdu', () => play(cur,false,false)],
+          ['Widok prowadzącego w oknie od tego slajdu',()=>play(cur,true,false)],
         ]);
         if(keyboard)document.querySelector<HTMLElement>('.ctxmenu [role="menuitem"]')?.focus({preventScroll:true});
       };
@@ -1737,7 +1738,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       effectStyle.textContent='';
     };
     if (presenter) {
-      show.innerHTML = '<div class="pv-main"></div><aside class="pv-side" style="overflow:auto"><div class="pv-label">Następny slajd</div><div class="pv-next"><div class="stage pv-nstage"></div></div><div class="pv-info"><span class="pv-count"></span><span class="pv-timer" aria-label="Czas prezentacji">00:00</span></div><div class="row"><button type="button" class="btn" data-show="clock-pause">Wstrzymaj zegar</button><button type="button" class="btn" data-show="clock-reset">Wyzeruj zegar</button></div><div class="row"><button type="button" class="btn" data-show="prev">Wstecz</button><button type="button" class="btn" data-show="next">Dalej</button><button type="button" class="btn" data-show="close">Zakończ pokaz</button></div><div class="row"><button type="button" class="btn" data-show="slide-prev">Poprzedni slajd</button><button type="button" class="btn" data-show="slide-next">Następny slajd</button></div><form class="row" data-role="show-jump"><label for="show-slide-number">Numer slajdu</label><input id="show-slide-number" data-show="slide-number" type="number" min="1" step="1" required style="width:5em"><button type="submit" class="btn" data-show="jump">Przejdź</button></form><div data-role="show-jump-status" role="status"></div><div class="row"><button type="button" class="btn" data-show="black" aria-pressed="false">Czarny ekran</button><button type="button" class="btn" data-show="white" aria-pressed="false">Biały ekran</button></div><div class="row"><button type="button" class="btn" data-show="auto-pause" aria-pressed="false">Wstrzymaj auto-przejścia</button><span data-role="auto-remaining" aria-label="Czas do następnego slajdu"></span></div><div class="pv-label">Notatki</div><div class="pv-notes" style="min-height:80px"></div><div class="pv-help">← → zmiana slajdu · Esc koniec</div></aside>';
+      show.innerHTML = '<div class="pv-main"></div><aside class="pv-side" style="overflow:auto"><div class="pv-label">Następny slajd</div><div class="pv-next"><div class="stage pv-nstage"></div></div><div class="pv-info"><span class="pv-count"></span><span class="pv-timer" aria-label="Czas prezentacji">00:00</span></div><div class="row"><label for="show-progress" data-role="visible-progress-label">Postęp pokazu</label><progress id="show-progress" data-role="visible-progress" max="1" value="0" style="width:7em"></progress><span data-role="visible-progress-count"></span></div><div class="row"><button type="button" class="btn" data-show="clock-pause" aria-keyshortcuts="T">Wstrzymaj zegar</button><button type="button" class="btn" data-show="clock-reset" aria-keyshortcuts="R">Wyzeruj zegar</button></div><div class="row"><button type="button" class="btn" data-show="prev">Wstecz</button><button type="button" class="btn" data-show="next">Dalej</button><button type="button" class="btn" data-show="close">Zakończ pokaz</button></div><div class="row"><button type="button" class="btn" data-show="slide-prev">Poprzedni slajd</button><button type="button" class="btn" data-show="slide-next">Następny slajd</button></div><div class="row"><button type="button" class="btn" data-show="slide-first">Pierwszy slajd</button><button type="button" class="btn" data-show="slide-last">Ostatni slajd</button></div><form class="row" data-role="show-jump"><label for="show-slide-number">Numer slajdu</label><input id="show-slide-number" data-show="slide-number" type="number" min="1" step="1" required style="width:5em"><button type="submit" class="btn" data-show="jump">Przejdź</button></form><div data-role="show-jump-status" role="status"></div><div class="row"><button type="button" class="btn" data-show="black" aria-pressed="false">Czarny ekran</button><button type="button" class="btn" data-show="white" aria-pressed="false">Biały ekran</button></div><div class="row"><button type="button" class="btn" data-show="auto-pause" aria-keyshortcuts="P" aria-pressed="false">Wstrzymaj auto-przejścia</button><span data-role="auto-remaining" aria-label="Czas do następnego slajdu"></span></div><div class="row"><div class="pv-label">Notatki</div><button type="button" class="btn" data-show="notes-toggle" aria-pressed="false" aria-controls="show-notes">Ukryj notatki</button></div><div class="row" data-role="notes-font"><label for="show-notes-size">Rozmiar notatek</label><input id="show-notes-size" type="range" data-show="notes-size" min="14" max="36" step="2" value="20"></div><div id="show-notes" class="pv-notes" style="min-height:80px;font-size:20px"></div><div class="pv-help">← → krok · Home/End pierwszy/ostatni · P auto-przejścia · T zegar · R wyzeruj · Esc koniec</div></aside>';
       mainEl = show.querySelector('.pv-main'); mainEl!.append(box);
       nextBox = show.querySelector('.pv-nstage'); nextWrap = show.querySelector('.pv-next'); notesBox = show.querySelector('.pv-notes'); countEl = show.querySelector('.pv-count'); timerEl = show.querySelector('.pv-timer');
       clockStarted=Date.now();
@@ -1745,6 +1746,15 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       const pause=overlay.querySelector<HTMLButtonElement>('[data-show=clock-pause]')!;
       pause.addEventListener('click',()=>{if(clockRunning){clockElapsed+=Date.now()-clockStarted;clockRunning=false;pause.textContent='Wznów zegar';}else{clockStarted=Date.now();clockRunning=true;pause.textContent='Wstrzymaj zegar';}updateClock();});
       overlay.querySelector('[data-show=clock-reset]')?.addEventListener('click',()=>{clockElapsed=0;clockStarted=Date.now();updateClock();});
+      const notesToggle=overlay.querySelector<HTMLButtonElement>('[data-show=notes-toggle]')!,notesSize=overlay.querySelector<HTMLInputElement>('[data-show=notes-size]')!,fontRow=overlay.querySelector<HTMLElement>('[data-role=notes-font]')!;
+      notesSize.addEventListener('input',()=>{
+        const size=notesSize.valueAsNumber;if(Number.isFinite(size)&&size>=14&&size<=36)notesBox!.style.fontSize=size+'px';
+      });
+      notesToggle.addEventListener('click',()=>{
+        const hidden=!notesBox!.hidden;notesBox!.hidden=hidden;fontRow.hidden=hidden;
+        fontRow.style.display=hidden?'none':'';notesSize.disabled=hidden;
+        notesToggle.textContent=hidden?'Pokaż notatki':'Ukryj notatki';notesToggle.setAttribute('aria-pressed',String(hidden));
+      });
     } else show.append(box);
     overlay.append(effectStyle);document.body.appendChild(show);
     let first = true;
@@ -1861,6 +1871,13 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         if (following >= 0) paintSlide(nextBox!, deck, deck.slides[following]); else nextBox!.innerHTML = '<div class="pv-end">Koniec pokazu</div>';
         notesBox!.textContent = deck.slides[i].notes?.trim() || '(brak notatek do tego slajdu)';
         countEl!.textContent = `Slajd ${i + 1} z ${deck.slides.length}`;
+        const shown=deck.slides.filter(s=>!s.hidden).length,position=deck.slides.slice(0,i+1).filter(s=>!s.hidden).length;
+        const progress=overlay.querySelector<HTMLProgressElement>('[data-role=visible-progress]'),progressCount=overlay.querySelector<HTMLElement>('[data-role=visible-progress-count]');
+        if(progress){progress.max=shown;progress.value=position;progress.setAttribute('aria-valuetext',`${position} z ${shown} widocznych slajdów`);}
+        if(progressCount)progressCount.textContent=`${position}/${shown}`;
+        for(const [which,target] of [['slide-first',visible(0,1)],['slide-last',visible(deck.slides.length-1,-1)]] as const){
+          const button=overlay.querySelector<HTMLButtonElement>('[data-show='+which+']');if(button)button.disabled=target===i;
+        }
         if(jumpInput&&!resizing){jumpInput.value=String(i+1);if(jumpStatus)jumpStatus.textContent='';}
       } else {
         const k = Math.min(innerWidth / deck.w, innerHeight / deck.h);
@@ -1970,14 +1987,18 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
       if (e.key==='Tab') {
         e.preventDefault(); e.stopPropagation();
-        const buttons=[...Array.from(overlay.querySelectorAll<HTMLElement>('button[data-show],input[data-show]')),...(blank?[]:Array.from(box.querySelectorAll<HTMLElement>('a[href]')).filter(a=>a.closest<HTMLElement>('.sel-el')?.style.visibility!=='hidden'))];
+        const buttons=[...Array.from(overlay.querySelectorAll<HTMLElement>('button[data-show]:not(:disabled),input[data-show]:not(:disabled)')),...(blank?[]:Array.from(box.querySelectorAll<HTMLElement>('a[href]')).filter(a=>a.closest<HTMLElement>('.sel-el')?.style.visibility!=='hidden'))];
         if (!buttons.length) return;
         const index=buttons.indexOf(document.activeElement as HTMLElement);
         const nextIndex=index<0?(e.shiftKey?buttons.length-1:0):(index+(e.shiftKey?-1:1)+buttons.length)%buttons.length;
         buttons[nextIndex].focus();
         return;
       }
-      if(e.key!=='Escape'&&e.target instanceof Element&&e.target.closest('[data-role=show-jump] input')){e.stopPropagation();return;}
+      if(e.key!=='Escape'&&e.target instanceof Element&&e.target.closest('input[data-show]')){e.stopPropagation();return;}
+      if(presenter&&!e.repeat&&/^[ptr]$/i.test(e.key)){
+        const control=({'p':'auto-pause','t':'clock-pause','r':'clock-reset'} as const)[e.key.toLowerCase() as 'p'|'t'|'r'];
+        e.preventDefault();e.stopPropagation();overlay.querySelector<HTMLButtonElement>('[data-show='+control+']')?.click();return;
+      }
       if (['Enter',' '].includes(e.key) && e.target instanceof Element && e.target.closest('button[data-show],a[href]')) return;
       if (!/^[bw0-9]$/i.test(e.key) && !['Escape','Home','End','ArrowRight','ArrowDown','PageDown',' ','Enter','ArrowLeft','ArrowUp','PageUp','Backspace'].includes(e.key)) return;
       e.preventDefault(); e.stopPropagation();
@@ -2007,6 +2028,13 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     overlay.querySelector('[data-show=close]')?.addEventListener('click',close);
     overlay.querySelector('[data-show=slide-prev]')?.addEventListener('click',()=>{if(blank)screen('');previousSlide();});
     overlay.querySelector('[data-show=slide-next]')?.addEventListener('click',()=>{if(blank)screen('');nextSlide();});
+    const goBoundary=(dir:1|-1)=>{
+      const target=visible(dir===1?0:deck.slides.length-1,dir);
+      if(target<0||target===i)return;
+      if(blank)screen('');i=target;draw();overlay.focus({preventScroll:true});
+    };
+    overlay.querySelector('[data-show=slide-first]')?.addEventListener('click',()=>goBoundary(1));
+    overlay.querySelector('[data-show=slide-last]')?.addEventListener('click',()=>goBoundary(-1));
     overlay.querySelector('[data-show=black]')?.addEventListener('click',()=>screen(blank==='black'?'':'black'));
     overlay.querySelector('[data-show=white]')?.addEventListener('click',()=>screen(blank==='white'?'':'white'));
     overlay.querySelector('[data-role=show-jump]')?.addEventListener('submit',e=>{
@@ -2588,7 +2616,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Przejście tego slajdu do wszystkich', press('trans-all')),
     ]],
     ['Pokaz', [
-      item('Rozpocznij od bieżącego slajdu', press('play'), 'Shift+F5'), item('Rozpocznij od początku', () => play(0), 'F5'), item('Widok prowadzącego', press('presenter')),item('Pokaz w oknie',()=>play(cur,false,false)),
+      item('Rozpocznij od bieżącego slajdu', press('play'), 'Shift+F5'), item('Rozpocznij od początku', () => play(0), 'F5'), item('Widok prowadzącego', press('presenter')),item('Widok prowadzącego w oknie',()=>play(cur,true,false)),item('Pokaz w oknie',()=>play(cur,false,false)),
     ]],
     ['Pomoc', [
       item('Skróty klawiszowe', () => sheet(root, 'Skróty klawiszowe', shortcutsTable([['F5', 'Pokaz od początku'], ['Shift+F5', 'Pokaz od bieżącego slajdu'], ['Ctrl+M', 'Nowy slajd'], ['B / W', 'Czarny lub biały ekran'], ['Numer + Enter', 'Przejdź do slajdu'], ['Ctrl+D', 'Duplikuj obiekt'], ['Del', 'Usuń obiekt'], ['Enter', 'Edytuj tekst'], ['Strzałki', 'Przesuń obiekt (z Shift szybciej)']]))),
