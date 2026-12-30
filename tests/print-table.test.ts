@@ -114,6 +114,10 @@ it('rejects invalid print bounds before allocating the grid', () => {
   const sh = newSheet('Corrupt');
   sh.cells['0,16384'] = {v:1};
   expect(()=>printTable(sh,()=>1)).toThrow(/druk/i);
+  sh.cells={'01,0':{v:1}};
+  expect(()=>printTable(sh,()=>1)).toThrow(/druk/i);
+  sh.cells={'0,0':{v:1}};
+  expect(()=>printTable(sh,()=>1,new Map([['1048576,0',2]]))).toThrow(/druk/i);
 });
 
 it('rejects a sparse grid before traversing millions of empty cells', () => {

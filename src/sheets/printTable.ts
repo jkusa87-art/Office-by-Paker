@@ -28,8 +28,16 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
       if (count > 1000000) throw new Error(tooLarge);
     }
   }
+  // usedRange deliberately ignores invalid sparse aliases for safe grid
+  // navigation. Printing must instead fail before silently omitting data.
+  const validAddress=(address:string)=>{
+    const [r,c]=address.split(',').map(Number);
+    return Number.isSafeInteger(r)&&Number.isSafeInteger(c)&&address===key(r,c)&&r>=0&&c>=0&&r<1048576&&c<16384;
+  };
+  if(Object.keys(sh.cells).some(address=>!validAddress(address)))throw new Error(tooLarge);
   const u = usedRange(sh);
   for (const address of spill?.keys() ?? []) {
+    if(!validAddress(address))throw new Error(tooLarge);
     const [r,c] = address.split(',').map(Number);
     u.rows = Math.max(u.rows, r+1);
     u.cols = Math.max(u.cols, c+1);
