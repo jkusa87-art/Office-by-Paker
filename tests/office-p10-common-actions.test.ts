@@ -21,12 +21,16 @@ it('shows old recent items and an actionable error if clearing IndexedDB fails, 
  clear.click();await Promise.resolve();expect(root.querySelector('#recent')?.hasAttribute('hidden')).toBe(true);expect(root.querySelector('.ritem')).toBeNull();
  expect(root.querySelector('#msg')?.textContent).toBe('');
 });
-it('clears the file chooser value before dispatch so the same file can be selected again',()=>{
+it('clears the file chooser value before dispatch so the same file can be selected again',async()=>{
  const root=document.body.appendChild(document.createElement('main')),open=vi.fn();mountLauncher(root,open);
  const input=root.querySelector<HTMLInputElement>('#fileinput')!,f=new File(['test'],'file.txt');
  Object.defineProperty(input,'files',{value:[f]});
  let value='C:\\fakepath\\file.txt';Object.defineProperty(input,'value',{get:()=>value,set:v=>value=v});
- input.dispatchEvent(new Event('change',{bubbles:true}));expect(value).toBe('');expect(open).toHaveBeenCalledWith(f,'dokumenty');
+ input.dispatchEvent(new Event('change',{bubbles:true}));expect(value).toBe('');
+ await vi.waitFor(()=>expect(open).toHaveBeenCalledWith(f,'dokumenty'));
+ expect(open).toHaveBeenCalledTimes(1);
+ value='C:\\fakepath\\file.txt';input.dispatchEvent(new Event('change',{bubbles:true}));expect(value).toBe('');
+ await vi.waitFor(()=>expect(open).toHaveBeenCalledTimes(2));expect(open).toHaveBeenNthCalledWith(2,f,'dokumenty');
 });
 it('uses actual OOXML/ODF format when a native file was mislabeled with a different supported suffix',async()=>{
  const zip=new JSZip();zip.file('word/document.xml','<document/>');const buf=await zip.generateAsync({type:'arraybuffer'});
