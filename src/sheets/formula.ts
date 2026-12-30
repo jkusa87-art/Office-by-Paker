@@ -12,7 +12,7 @@ export class Err { constructor(public code: string) {} toString() { return this.
 export type Val = number | string | boolean | null | Err;
 const errorNames:Readonly<Record<string,string>>={
   '#NULL!':'#ZERO!', '#DIV/0!':'#DZIEL/0!', '#VALUE!':'#ARG!', '#REF!':'#ADR!',
-  '#NAME?':'#NAZWA?', '#NUM!':'#LICZBA!', '#N/A':'#N/D!', '#SPILL!':'#ROZLANIE!'
+  '#NAME?':'#NAZWA?', '#NUM!':'#LICZBA!', '#N/A':'#N/D!', '#SPILL!':'#ROZLANIE!', '#CALC!':'#CALC!'
 };
 export function internalErrorCode(code:string):string|undefined {
   const upper=code.trim().toUpperCase();
@@ -246,6 +246,8 @@ function normalQuantile(p:number):number {
 }
 
 export class Lambda { constructor(public params: string[], public body: Node) {} }
+// An omitted LAMBDA parameter is distinct from a genuinely empty cell.
+const omittedParameter=new Err('#ARG!');
 export const isErr = (v: unknown): v is Err => v instanceof Err;
 const finiteResult = (v: number): number | Err => Number.isFinite(v) ? v : new Err('#LICZBA!');
 function stableSum(xs:number[],divisor=1):number {
@@ -264,6 +266,16 @@ function stableSum(xs:number[],divisor=1):number {
   const scale=xs.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
   return scale?compensated(scale)*scale:0;
 }
+function scaledRatio(factor:number,numerator:number,denominator:number):number {
+  if(!factor||!numerator)return 0;
+  const abs=Math.abs(factor);
+  const power=(v:number)=>Math.min(1023,Math.floor(Math.log2(v)));
+  const f=power(abs),n=power(numerator),d=power(denominator);
+  let e=f+n-d,m=(abs/2**f)*(numerator/2**n)/(denominator/2**d);
+  while(m>=2){m/=2;e++;}
+  while(m<1){m*=2;e--;}
+  return Math.sign(factor)*(e< -1022?m*2**(e+1074)*Number.MIN_VALUE:m*2**e);
+}
 function stableProduct(values:number[]):number {
   let mantissa=1,exponent=0,sign=1;
   for(const v of values){
@@ -275,6 +287,42 @@ function stableProduct(values:number[]):number {
   }
   const absolute=exponent< -1022?mantissa*2**(exponent+1074)*Number.MIN_VALUE:mantissa*2**exponent;
   return sign*absolute;
+}
+// Paired sums of squares must not discard a representable result when an
+// individual square overflows/underflows. Convert binary64 to exact units
+// of 2^-1074 only on the exceptional path; round the final integer once.
+function pairedSquareSum(xs:number[],ys:number[],name:string):number {
+  const terms:number[]=[];let exceptional=false;
+  for(let i=0;i<xs.length;i++){
+    const x=xs[i],y=ys[i];
+    const zero=name==='SUMXMY2'?y===x:name==='SUMX2MY2'?Math.abs(y)===Math.abs(x):!y&&!x;
+    const t=zero?0:name==='SUMXMY2'?(y-x)**2:name==='SUMX2MY2'?(y-x)*(y+x):y*y+x*x;
+    if(!Number.isFinite(t)||(!zero&&Math.abs(t)<2**-1022))exceptional=true;
+    terms.push(t);
+  }
+  if(!exceptional)return stableSum(terms);
+  const view=new DataView(new ArrayBuffer(8));
+  const integer=(n:number)=>{
+    view.setFloat64(0,n);
+    const bits=view.getBigUint64(0),exp=Number((bits>>52n)&2047n),fraction=bits&((1n<<52n)-1n);
+    const absolute=exp===0?fraction:((1n<<52n)|fraction)<<BigInt(exp-1);
+    return bits>>63n?-absolute:absolute;
+  };
+  let total=0n;
+  for(let i=0;i<xs.length;i++){
+    const x=integer(xs[i]),y=integer(ys[i]);
+    total+=name==='SUMXMY2'?(y-x)*(y-x):name==='SUMX2MY2'?(y-x)*(y+x):y*y+x*x;
+  }
+  if(!total)return 0;
+  const negative=total<0,absolute=negative?-total:total;
+  const length=absolute.toString(2).length;
+  // The squares are now in units of 2^-2148. Round to the binary64
+  // significand, retaining the subnormal grid and ties-to-even.
+  const shift=Math.max(1074,length-53),unit=1n<<BigInt(shift);
+  let leading=absolute>>BigInt(shift);const remainder=absolute%unit,half=unit>>1n;
+  if(remainder>half||(remainder===half&&(leading&1n)!==0n))leading++;
+  const result=Number(leading)*2**(shift-2148);
+  return negative?-result:result;
 }
 // Regular coupon schedule anchored to maturity. Compute the month offset
 // directly, so February cannot permanently change a later 29th/30th/31st.
@@ -467,6 +515,7 @@ function complexText(re:number,im:number,suffix:'i'|'j'):string|Err {
 }
 
 const PL: Record<string, string> = {
+  'SUMY.CZĘŚCIOWE':'SUBTOTAL', 'AGREGUJ':'AGGREGATE',
   'WYSZUKAJ':'LOOKUP', 'PROCENT':'PERCENTOF', 'KOMÓRKA':'CELL', 'BAT.TEKST':'BAHTTEXT',
   'REGLINP':'LINEST', 'REGEXPP':'LOGEST', 'REGLINW':'TREND', 'REGEXPW':'GROWTH', 'WZROST':'GROWTH',
   'BESSEL.J':'BESSELJ', 'BESSEL.I':'BESSELI', 'BESSEL.K':'BESSELK', 'BESSEL.Y':'BESSELY', 'KONWERTUJ':'CONVERT', '_XLL.EUROCONVERT':'EUROCONVERT',
@@ -525,7 +574,7 @@ function tokenize(src: string): Tok[] {
     const rest = src.slice(i);
     const bad = /^#(?:REF|ADR)!/i.exec(rest);
     if (bad) { out.push({t:'badref',v:'#REF!'}); i += bad[0].length; continue; }
-    const error=/^#(?:NULL!|ZERO!|DIV\/0!|DZIEL\/0!|VALUE!|ARG!|WARTOŚĆ!|NAME\?|NAZWA\?|NUM!|LICZBA!|N\/D!|N\/A|SPILL!|ROZLANIE!)/iu.exec(rest);
+    const error=/^#(?:NULL!|ZERO!|DIV\/0!|DZIEL\/0!|VALUE!|ARG!|WARTOŚĆ!|NAME\?|NAZWA\?|NUM!|LICZBA!|N\/D!|N\/A|SPILL!|ROZLANIE!|CALC!)/iu.exec(rest);
     if(error){out.push({t:'error',v:error[0].toUpperCase()});i+=error[0].length;continue;}
     let m = /^(\d+([.]\d*)?|[.]\d+)([eE][+-]?\d+)?/.exec(rest);
     if (m) { out.push({ t: 'num', v: m[0] }); i += m[0].length; continue; }
@@ -594,6 +643,7 @@ function parseRef(v: string): Node {
 export function parseFormula(src: string): Node {
   const toks = tokenize(src);
   let p = 0;
+  const lambdaNames=new Set<string>();
   const peek = () => toks[p];
   const next = () => toks[p++];
   const prec: Record<string, number> = { '=': 1, '<>': 1, '<': 1, '>': 1, '<=': 1, '>=': 1, '&': 2, '+': 3, '-': 3, '*': 4, '/': 4, '^': 5 };
@@ -654,8 +704,13 @@ export function parseFormula(src: string): Node {
               // Functions with supported optional arguments may use explicit empty slots.
               const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,RANDARRAY:0,TREND:1,GROWTH:1,LINEST:1,LOGEST:1,EUROCONVERT:3,DCOUNT:1,DCOUNTA:1,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,COUPDAYBS:3,COUPDAYS:3,COUPDAYSNC:3,COUPNCD:3,COUPPCD:3,COUPNUM:3,PRICE:6,YIELD:6,DURATION:5,MDURATION:5,PRICEMAT:5,YIELDMAT:5,AMORLINC:6,DOLLAR:1,PMT:3,PV:3,FV:3,ATAN2:0,LOG:0,TRIMMEAN:0,RANK:0,'RANK.AVG':0,NUMBERVALUE:1,ADDRESS:2,PERCENTRANK:2,'PERCENTRANK.INC':2,'PERCENTRANK.EXC':2,FIXED:1,UNIQUE:1,DISC:4,INTRATE:4,RECEIVED:4,PRICEDISC:4,YIELDDISC:4,ACCRINTM:3,ACCRINT:4,ODDLPRICE:7,ODDLYIELD:7,VDB:5,DB:4,RATE:3};
               const firstOptional=omitAt[PL[up]??up];
-              if (firstOptional!==undefined && args.length>=firstOptional && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
+              if ((lambdaNames.has(up.toLowerCase())||(firstOptional!==undefined && args.length>=firstOptional)) && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
               else args.push(expr(1));
+              // Recognize a LET-bound LAMBDA before parsing later arguments.
+              if((PL[up]??up)==='LET'&&args.length%2===0){
+                const binding=args[args.length-2],value=args[args.length-1];
+                if(binding.t==='name'&&value.t==='fn'&&value.name==='LAMBDA')lambdaNames.add(binding.name.toLowerCase());
+              }
               const n = next();
               if (n?.t === 'rp') break;
               if (n?.t !== 'sep') throw new Err('#BŁĄD!');
@@ -665,7 +720,7 @@ export function parseFormula(src: string): Node {
           while (peek()?.t === 'lp') { // wywołanie wyniku: LAMBDA(x,x+1)(5)
             next(); const a2: Node[] = [];
             if (peek()?.t === 'rp') next();
-            else for (;;) { a2.push(expr(1)); const n2 = next(); if (n2?.t === 'rp') break; if (n2?.t !== 'sep') throw new Err('#BŁĄD!'); }
+            else for (;;) { a2.push(peek()?.t==='sep'||peek()?.t==='rp'?{t:'omitted'}:expr(1)); const n2 = next(); if (n2?.t === 'rp') break; if (n2?.t !== 'sep') throw new Err('#BŁĄD!'); }
             fnNode = { t: 'fn', name: '@CALL', args: [fnNode, ...a2] };
           }
           return fnNode;
@@ -704,7 +759,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(?:\{|(?:IF|IFERROR|IFNA|JEŻELI|JEŻELI\.BŁĄD|JEŻELI\.ND|XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|RANDARRAY|TREND|GROWTH|LINEST|LOGEST|REGLINP|REGEXPP|REGLINW|REGEXPW|WZROST|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|INDEX|INDEKS|INDIRECT|ADR\.POŚR|OFFSET|PRZESUNIĘCIE|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\()/i;
+export const ARRAY_FN = /^\s*(?:\{|(?:IF|IFERROR|IFNA|JEŻELI|JEŻELI\.BŁĄD|JEŻELI\.ND|XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|RANDARRAY|TREND|GROWTH|LINEST|LOGEST|REGLINP|REGEXPP|REGLINW|REGEXPW|WZROST|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|LET|REDUCE|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|INDEX|INDEKS|INDIRECT|ADR\.POŚR|OFFSET|PRZESUNIĘCIE|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\()/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -896,6 +951,12 @@ export class Evaluator {
     lam.params.forEach((p, i) => frame.set(p, vals[i]));
     this.scope.push(frame);
     try { return this.ev(lam.body, si); } finally { this.scope.pop(); }
+  }
+
+  private invokeCall(lam:Lambda,args:Node[],si:number):Val|Val[][] {
+    const values=args.map(a=>a.t==='omitted'?omittedParameter:this.ev(a,si));
+    if(!values.length&&lam.params.length===1)values.push(omittedParameter);
+    return this.invoke(lam,values,si);
   }
 
   private scalar(v: Val | Val[][]): Val {
@@ -1115,6 +1176,51 @@ export class Evaluator {
     }
     return result.length?result:new Err('#ARG!');
   }
+  private aggregateValues(nodes:Node[],si:number,opts:{refsOnly:boolean;filtered:boolean;hidden:boolean;errors:boolean;nested:boolean;aggregate:boolean}):Val[]|Err {
+    const values:Val[]=[];
+    let visited=0;
+    const add=(v:Val)=>{if(!opts.errors||!isErr(v))values.push(v);};
+    for(const node of nodes){
+      const ref=this.referenceNode(node,si);if(isErr(ref))return ref;
+      if(ref.t==='badref')return new Err('#ADR!');
+      if(ref.t!=='ref'&&ref.t!=='range'){
+        if(opts.refsOnly||node.t==='omitted')return new Err('#ARG!');
+        const v=this.ev(node,si),raw=Array.isArray(v)?v.flat():[v];
+        visited+=raw.length;if(visited>2097152)return new Err('#LICZBA!');
+        for(const x of raw)add(x);
+        continue;
+      }
+      const index=this.sheetIdx(ref.sheet,si);if(index<0)return new Err('#ADR!');
+      const sh=this.wb.sheets[index];
+      const r1=ref.t==='ref'?ref.r:ref.r1,r2=ref.t==='ref'?ref.r:ref.r2,c1=ref.t==='ref'?ref.c:ref.c1,c2=ref.t==='ref'?ref.c:ref.c2;
+      visited+=(r2-r1+1)*(c2-c1+1);if(visited>2097152)return new Err('#LICZBA!');
+      for(let r=r1;r<=r2;r++){
+        if((opts.filtered&&sh.filterHidden?.[r])||(opts.hidden&&(sh.hidden?.[r]||sh.filterHidden?.[r])))continue;
+        for(let c=c1;c<=c2;c++){
+          const cell=getCell(sh,r,c);
+          if(opts.nested&&cell?.f&&this.nestedAggregate(cell.f,opts.aggregate))continue;
+          add(this.value(index,r,c));
+        }
+      }
+    }
+    return values;
+  }
+  private nestedAggregate(source:string,aggregate:boolean):boolean {
+    if(!/\b(?:SUBTOTAL|AGGREGATE|AGREGUJ)\s*\(|SUMY\.CZĘŚCIOWE\s*\(/i.test(source))return false;
+    let ast=this.asts.get(source);
+    if(!ast){try{ast=parseFormula(source);}catch{return false;}this.asts.set(source,ast);}
+    if(isErr(ast))return false;
+    const pending:Node[]=[ast];
+    while(pending.length){
+      const n=pending.pop()!;
+      if(n.t==='fn'){
+        if(n.name==='SUBTOTAL'||(aggregate&&n.name==='AGGREGATE'))return true;
+        for(const a of n.args)pending.push(a);
+      }else if(n.t==='bin')pending.push(n.a,n.b);
+      else if(n.t==='un'||n.t==='pct')pending.push(n.a);
+    }
+    return false;
+  }
   private cells(a: Node, si: number): Val[] {
     const v = this.ev(a, si);
     return Array.isArray(v) ? v.flat() : [v];
@@ -1139,7 +1245,7 @@ export class Evaluator {
     const n = (i: number, d = 0): number | Err => (args[i] ? this.num(this.ev(args[i], si)) : d);
     if (this.scope.length) {
       const lam = this.lookup(name.toLowerCase());
-      if (lam instanceof Lambda) return this.invoke(lam, args.map((a) => this.ev(a, si)), si);
+      if (lam instanceof Lambda) return this.invokeCall(lam,args,si);
     }
     if (Object.prototype.hasOwnProperty.call(exactArity,name) && args.length!==exactArity[name]) return new Err('#ARG!');
     if(/^(?:EXP|LN|LOG10|SIN|COS|TAN|ASIN|ACOS|ATAN|ATAN2|DEGREES|RADIANS|SINH|COSH|TANH|ASINH|ACOSH|ATANH|COT|SEC|CSC|ACOT|SQRTPI|EVEN|ODD)$/.test(name)&&args.some(a=>a.t==='omitted'))return new Err('#ARG!');
@@ -1158,6 +1264,33 @@ export class Evaluator {
       return Array.from({length:height},(_,r)=>Array.from({length:width},(_,c)=>fn(r,c)));
     };
     switch (name) {
+      case 'SUBTOTAL': case 'AGGREGATE': {
+        const aggregate=name==='AGGREGATE',first=aggregate?2:1;
+        if(args.length<=first||args.length>255+first||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const op=n(0);if(isErr(op))return op;
+        const code=!aggregate&&op>=101?op-100:op;
+        const table=['','AVERAGE','COUNT','COUNTA','MAX','MIN','PRODUCT','STDEV','STDEVP','SUM','VAR','VARP','MEDIAN','MODE','LARGE','SMALL','PERCENTILE','QUARTILE','PERCENTILE.EXC','QUARTILE.EXC'];
+        if(!Number.isInteger(op)||code<1||code>(aggregate?19:11)||(!aggregate&&op>11&&op<101))return new Err('#ARG!');
+        const option=aggregate?n(1):0;if(isErr(option))return option;
+        if(!Number.isInteger(option)||option<0||option>7)return new Err('#ARG!');
+        const arrayForm=aggregate&&code>=14;
+        if(arrayForm&&args.length!==4)return new Err('#ARG!');
+        const values=this.aggregateValues(arrayForm?[args[2]]:args.slice(first),si,{
+          refsOnly:!aggregate,filtered:true,hidden:aggregate?[1,3,5,7].includes(option):op>=101,
+          errors:aggregate&&[2,3,6,7].includes(option),nested:!aggregate||option<4,aggregate
+        });
+        if(isErr(values))return values;
+        // A referenced empty numeric set has zero product in spreadsheets.
+        if(code===6&&!values.some(v=>typeof v==='number'||isErr(v)))return 0;
+        const inputs:Node[]=[{t:'array',rows:[values]}];
+        if(arrayForm)inputs.push(args[3]);
+        return this.call(table[code],inputs,si);
+      }
+      case 'ISOMITTED': {
+        if(args.length!==1||args[0].t!=='name')return new Err('#ARG!');
+        const value=this.lookup(args[0].name.toLowerCase());
+        return value!==undefined?value===omittedParameter:new Err('#ARG!');
+      }
       case 'LAMBDA': {
         if (!args.length) return new Err('#ARG!');
         const ps: string[] = [];
@@ -1173,7 +1306,7 @@ export class Evaluator {
         const lam = this.ev(args[0], si);
         if (isErr(lam)) return lam;
         if (!(lam instanceof Lambda)) return new Err('#NAZWA?');
-        return this.invoke(lam, args.slice(1).map((a) => this.ev(a, si)), si);
+        return this.invokeCall(lam,args.slice(1),si);
       }
       case 'MAP': case 'SCAN': case 'BYROW': case 'BYCOL': case 'REDUCE': case 'MAKEARRAY': {
         const lam = this.ev(args[args.length - 1], si);
@@ -1181,7 +1314,12 @@ export class Evaluator {
         if (!(lam instanceof Lambda)) return new Err('#ARG!');
         if ((name === 'BYROW' || name === 'BYCOL') && (args.length !== 2 || lam.params.length !== 1)) return new Err('#ARG!');
         const M = (a: Node): Val[][] => { const v = this.ev(a, si); return Array.isArray(v) ? v : [[v]]; };
-        const sc = (v: Val | Val[][]): Val => this.scalar(v);
+        let nested=false;
+        const sc = (v: Val | Val[][]): Val => {
+          if(Array.isArray(v)&&(v.length!==1||v[0]?.length!==1)){nested=true;return new Err('#CALC!');}
+          return this.scalar(v);
+        };
+        const finish=(out:Val[][]):Val|Val[][]=>nested?new Err('#CALC!'):out;
         if (name === 'MAP') {
           const arrs = args.slice(0, -1).map(M);
           if (!arrs.length || lam.params.length!==arrs.length) return new Err('#ARG!');
@@ -1189,24 +1327,32 @@ export class Evaluator {
           // Until unequal-array padding is supported, report mismatches rather
           // than drop excess rows/columns or turn missing arguments into zero.
           if(!rows||!cols||arrs.some(m=>m.length!==rows||m.some(row=>row.length!==cols)))return new Err('#ARG!');
-          return arrs[0].map((row, i) => row.map((_, j) => sc(this.invoke(lam, arrs.map((m) => m[i][j]), si))));
+          return finish(arrs[0].map((row, i) => row.map((_, j) => sc(this.invoke(lam, arrs.map((m) => m[i][j]), si)))));
         }
-        if (name === 'BYROW') return M(args[0]).map((row) => [sc(this.invoke(lam, [[row]], si))]);
-        if (name === 'BYCOL') { const m = M(args[0]); return [m[0].map((_, j) => sc(this.invoke(lam, [m.map((r) => [r[j]])], si)))]; }
+        if (name === 'BYROW') return finish(M(args[0]).map((row) => [sc(this.invoke(lam, [[row]], si))]));
+        if (name === 'BYCOL') { const m = M(args[0]); return finish([m[0].map((_, j) => sc(this.invoke(lam, [m.map((r) => [r[j]])], si)))]); }
         if (name === 'MAKEARRAY') {
           if (args.length !== 3 || lam.params.length !== 2) return new Err('#ARG!');
           const R = this.num(this.ev(args[0], si)), C = this.num(this.ev(args[1], si));
           if (isErr(R)) return R;
           if (isErr(C)) return C;
           if (!Number.isInteger(R) || !Number.isInteger(C) || R < 1 || C < 1 || R * C > 100000) return new Err('#ARG!');
-          return Array.from({ length: R }, (_, i) => Array.from({ length: C }, (_, j) => sc(this.invoke(lam, [i + 1, j + 1], si))));
+          return finish(Array.from({ length: R }, (_, i) => Array.from({ length: C }, (_, j) => sc(this.invoke(lam, [i + 1, j + 1], si)))));
         }
         // REDUCE / SCAN: (początek; tablica; funkcja)
-        if (args.length !== 3) return new Err('#ARG!');
-        let acc = sc(this.ev(args[0], si));
-        const m = M(args[1]);
-        if (name === 'REDUCE') { for (const v of m.flat()) { acc = sc(this.invoke(lam, [acc, v], si)); if (isErr(acc)) return acc; } return acc; }
-        return m.map((row) => row.map((v) => (acc = sc(this.invoke(lam, [acc, v], si)))));
+        if (args.length !== 3||lam.params.length!==2) return new Err('#ARG!');
+        const initial=this.ev(args[0],si),m=M(args[1]);
+        if (name === 'REDUCE') {
+          let acc=initial;
+          for(const row of m)for(const v of row){
+            acc=this.invoke(lam,[acc,v],si);
+            if(isErr(acc))return acc;
+            if(Array.isArray(acc)&&(acc.length*(acc[0]?.length??0)>2097152||acc.length>1048576||(acc[0]?.length??0)>16384))return new Err('#LICZBA!');
+          }
+          return acc;
+        }
+        let acc=sc(initial);
+        return finish(m.map((row) => row.map((v) => (acc = sc(this.invoke(lam, [acc, v], si))))));
       }
       case 'LET': {
         if (args.length < 3 || args.length % 2 === 0) return new Err('#ARG!');
@@ -1849,7 +1995,17 @@ export class Evaluator {
         const terms:number[]=[];
         for (let i=0;i<coefficients.length;i++) {
           const coefficient=coefficients[i] as number;
-          const term = coefficient*Math.pow(x,initial+i*step);
+          const exponent=initial+i*step;
+          if(!Number.isFinite(exponent)||(x<0&&!Number.isInteger(exponent))||(!x&&exponent<0))return new Err('#LICZBA!');
+          if(!coefficient){terms.push(0);continue;}
+          const power=Math.pow(x,exponent);
+          let term=coefficient*power;
+          // Recover a representable product even when the power alone did
+          // not fit into binary64 (including subnormal rounding).
+          if(x!==0&&(!Number.isFinite(power)||Math.abs(power)<2**-1022)){
+            const sign=Math.sign(coefficient)*(x<0&&Math.abs(exponent%2)===1?-1:1);
+            term=sign*Math.exp(Math.log(Math.abs(coefficient))+exponent*Math.log(Math.abs(x)));
+          }
           if (!Number.isFinite(term)) return new Err('#LICZBA!');
           terms.push(term);
         }
@@ -2090,13 +2246,14 @@ export class Evaluator {
         if(name==='MINA'||name==='MAXA')return values.length?values.reduce((a,b)=>name==='MINA'?Math.min(a,b):Math.max(a,b)):0;
         const sample=name==='VARA'||name==='STDEVA';
         if(values.length<(sample?2:1))return new Err('#DZIEL/0!');
-        const scale=values.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+        if(name==='AVERAGEA')return NUM(stableSum(values,values.length));
+        const first=values[0],diffs=values.map(v=>v-first);
+        const chosen=diffs.some(v=>!Number.isFinite(v))?values:diffs;
+        const scale=chosen.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
         if(!scale)return 0;
-        const scaled=values.map(v=>v/scale), avg=mean(scaled);
-        if(name==='AVERAGEA')return NUM(avg*scale);
-        const variance=scaled.reduce((sum,v)=>sum+(v-avg)**2,0)/(values.length-(sample?1:0));
-        const sd=Math.sqrt(variance)*scale;
-        return NUM(name.startsWith('STDEV')?sd:sd*sd);
+        const scaled=chosen.map(v=>v/scale),avg=stableSum(scaled,scaled.length);
+        const variance=stableSum(scaled.map(v=>(v-avg)**2),values.length-(sample?1:0));
+        return NUM(name.startsWith('STDEV')?Math.sqrt(variance)*scale:stableProduct([variance,scale,scale]));
       }
       case 'SKEW.P': {
         if(!args.length||args.length>254)return new Err('#ARG!');
@@ -2114,13 +2271,15 @@ export class Evaluator {
           }
         }
         if(values.length<3)return new Err('#DZIEL/0!');
-        const scale=values.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+        const first=values[0],diffs=values.map(v=>v-first);
+        const chosen=diffs.some(v=>!Number.isFinite(v))?values:diffs;
+        const scale=chosen.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
         if(!scale)return new Err('#DZIEL/0!');
-        const scaled=values.map(v=>v/scale), avg=mean(scaled);
-        const variance=mean(scaled.map(v=>(v-avg)**2));
+        const scaled=chosen.map(v=>v/scale),avg=stableSum(scaled,scaled.length);
+        const centered=scaled.map(v=>v-avg),variance=stableSum(centered.map(v=>v*v),centered.length);
         if(!variance)return new Err('#DZIEL/0!');
         const sd=Math.sqrt(variance);
-        return NUM(mean(scaled.map(v=>((v-avg)/sd)**3)));
+        return NUM(stableSum(centered.map(v=>(v/sd)**3),centered.length));
       }
       case 'Z.TEST': case 'ZTEST': {
         if(args.length<2||args.length>3)return new Err('#ARG!');
@@ -2513,7 +2672,11 @@ export class Evaluator {
         if(isErr(mean))return mean;
         if(isErr(sd))return sd;
         if(p<=0||p>=1||sd<=0)return new Err('#LICZBA!');
-        return NUM(mean+sd*normalQuantile(p));
+        const quantile=normalQuantile(p), product=sd*quantile;
+        if(Number.isFinite(product))return NUM(mean+product);
+        // The product can exceed binary64 even when its sum with mean fits.
+        const scale=Math.max(Math.abs(mean),sd);
+        return NUM((mean/scale+(sd/scale)*quantile)*scale);
       }
       case 'LOGNORM.DIST': case 'LOGNORMDIST': {
         const legacy=name==='LOGNORMDIST';
@@ -2555,7 +2718,8 @@ export class Evaluator {
         if(typeof cumulative!=='boolean'&&typeof cumulative!=='number'&&
            !(typeof cumulative==='string'&&/^(true|false|prawda|fałsz)$/i.test(cumulative)))return new Err('#ARG!');
         if(x===0)return this.truthy(cumulative)?0:a===1?NUM(1/b):a>1?0:new Err('#LICZBA!');
-        const ratio=Math.log(x)-Math.log(b), power=Math.exp(a*ratio);
+        const relative=(x-b)/b;
+        const ratio=Math.abs(relative)<0.5?Math.log1p(relative):Math.log(x)-Math.log(b), power=Math.exp(a*ratio);
         if(this.truthy(cumulative))return -Math.expm1(-power)||0;
         if(power===Infinity)return 0;
         return NUM(Math.exp(Math.log(a)-Math.log(b)+(a-1)*ratio-power));
@@ -2706,10 +2870,7 @@ export class Evaluator {
           const x=b[i],y=a[i];
           if (typeof x==='number' && typeof y==='number') {xs.push(x); ys.push(y);}
         }
-        if (name.startsWith('SUMX')) return NUM(xs.reduce((s,x,i)=>{
-          const y=ys[i];
-          return s + (name==='SUMXMY2' ? (y-x)**2 : name==='SUMX2MY2' ? y*y-x*x : y*y+x*x);
-        },0));
+        if (name.startsWith('SUMX')) return NUM(pairedSquareSum(xs,ys,name));
         if (!xs.length) return new Err('#DZIEL/0!');
         if(name==='CORREL'||name==='PEARSON'||name==='RSQ'){
           // Center each axis before scaling to retain close distinctions at
@@ -2936,6 +3097,8 @@ export class Evaluator {
           case '#NAZWA?': return 5;
           case '#LICZBA!': return 6;
           case '#N/D!': return 7;
+          case '#ROZLANIE!': return 9;
+          case '#CALC!': return 14;
           default: return new Err('#N/D!');
         }
       }
@@ -3048,6 +3211,7 @@ export class Evaluator {
         const variadic=name==='IMSUM'||name==='IMPRODUCT';
         if(variadic?(args.length<1||args.length>255):args.length!==2)return new Err('#ARG!');
         let suffix:'i'|'j'|undefined;
+        const realTerms:number[]=[],imaginaryTerms:number[]=[];
         let re=name==='IMPRODUCT'?1:0, im=0, first=true;
         for(let i=0;i<args.length;i++) for(const raw of variadic?this.cells(args[i],si):[arg(i)]){
           const z=parseComplex(raw);if(isErr(z))return z;
@@ -3055,7 +3219,7 @@ export class Evaluator {
             if(suffix&&suffix!==z.suffix)return new Err('#ARG!');
             suffix=z.suffix;
           }
-          if(name==='IMSUM'){re+=z.re;im+=z.im;}
+          if(name==='IMSUM'){realTerms.push(z.re);imaginaryTerms.push(z.im);}
           else if(name==='IMPRODUCT'){const r=re*z.re-im*z.im;im=re*z.im+im*z.re;re=r;}
           else if(first){re=z.re;im=z.im;}
           else if(name==='IMSUB'){re-=z.re;im-=z.im;}
@@ -3063,17 +3227,34 @@ export class Evaluator {
             const scale=Math.max(Math.abs(z.re),Math.abs(z.im));
             if(!scale)return new Err('#LICZBA!');
             const a=z.re/scale,b=z.im/scale,d=a*a+b*b,x=re/scale,y=im/scale;
-            re=(x*a+y*b)/d;im=(y*a-x*b)/d;
+            const real=(x*a+y*b)/d,imag=(y*a-x*b)/d;
+            if(Number.isFinite(real)&&Number.isFinite(imag)){re=real;im=imag;}
+            else {
+              // Normalize both operands so neither intermediate numerator
+              // nor the magnitude ratio can overflow before division.
+              const top=Math.max(Math.abs(re),Math.abs(im));
+              if(!top){re=0;im=0;}
+              else {
+                const u=re/top,v=im/top;
+                re=scaledRatio((u*a+v*b)/d,top,scale);
+                im=scaledRatio((v*a-u*b)/d,top,scale);
+              }
+            }
           }
           first=false;
           if(!Number.isFinite(re)||!Number.isFinite(im))return new Err('#LICZBA!');
         }
+        if(name==='IMSUM')return complexText(stableSum(realTerms),stableSum(imaginaryTerms),suffix??'i');
         return complexText(re,im,suffix??'i');
       }
       case 'IMLN': case 'IMLOG10': case 'IMLOG2': case 'IMEXP': {
         if(args.length!==1)return new Err('#ARG!');
         const z=parseComplex(arg(0));if(isErr(z))return z;
-        if(name==='IMEXP'){const m=Math.exp(z.re);return complexText(m*Math.cos(z.im),m*Math.sin(z.im),z.suffix);}
+        if(name==='IMEXP'){
+          const m=Math.exp(z.re);
+          const component=(v:number)=>!v?0:Number.isFinite(m)&&m>=2**-1022?m*v:Math.sign(v)*Math.exp(z.re+Math.log(Math.abs(v)));
+          return complexText(component(Math.cos(z.im)),component(Math.sin(z.im)),z.suffix);
+        }
         const m=Math.max(Math.abs(z.re),Math.abs(z.im));
         if(!m)return new Err('#LICZBA!');
         const divisor=name==='IMLOG10'?Math.LN10:name==='IMLOG2'?Math.LN2:1;
@@ -3104,9 +3285,12 @@ export class Evaluator {
         if(name==='IMCOSH')return complexText(Math.cosh(a)*Math.cos(b),Math.sinh(a)*Math.sin(b),suffix);
         if(!b)return complexText(Math.tan(a),0,suffix);
         // Divide numerator and denominator by exp(2|b|) to avoid cosh overflow.
-        const t=Math.exp(-2*Math.abs(b)),den=1+t*t+2*t*Math.cos(2*a);
+        const t=Math.exp(-2*Math.abs(b)),delta=-Math.expm1(-2*Math.abs(b)),cos=Math.cos(a),sin=Math.sin(a);
+        // Rewrite the denominator as nonnegative squares. The direct
+        // 1+t²+2t*cos(2a) loses all significant digits near tangent poles.
+        const den=delta*delta+4*t*cos*cos;
         if(!den)return new Err('#LICZBA!');
-        return complexText(2*t*Math.sin(2*a)/den,Math.sign(b)*(-Math.expm1(-4*Math.abs(b)))/den,suffix);
+        return complexText(4*t*sin*cos/den,Math.sign(b)*(-Math.expm1(-4*Math.abs(b)))/den,suffix);
       }
       case 'IMCOT': case 'IMSEC': case 'IMCSC': case 'IMSECH': case 'IMCSCH': {
         if(args.length!==1)return new Err('#ARG!');
@@ -4229,7 +4413,12 @@ export class Evaluator {
         const log=Math.log1p(rate);
         const terms:number[]=[];
         for(let i=0;i<cash.length;i++){
-          const term=cash[i]===0?0:cash[i]*Math.exp(-log*(days[i]-days[0])/365);
+          const value=cash[i];if(!value)continue;
+          const discount=-log*((days[i]-days[0])/365);
+          if(Math.abs(discount)<=0.5){terms.push(value,value*Math.expm1(discount));continue;}
+          const factor=Math.exp(discount),direct=value*factor;
+          const term=factor>=2**-1022&&Number.isFinite(direct)&&direct!==0?direct:
+            Math.sign(value)*Math.exp(Math.log(Math.abs(value))+discount);
           if(!Number.isFinite(term))return new Err('#LICZBA!');
           terms.push(term);
         }
@@ -4417,15 +4606,18 @@ export class Evaluator {
         if (isErr(reinvest)) return reinvest;
         const values=this.cells(args[0],si);
         const err=values.find(isErr); if (err) return err;
-        let costs=0, proceeds=0, periods=0;
-        for (const v of values) {
-          if (typeof v!=='number') continue;
-          proceeds=proceeds*(1+reinvest)+Math.max(0,v);
-          if (v<0) costs-=v/(1+finance)**periods;
-          periods++;
+        if(finance<=-1||reinvest<=-1)return new Err('#LICZBA!');
+        const cash=values.filter((v):v is number=>typeof v==='number'),periods=cash.length;
+        if(periods<2)return new Err('#DZIEL/0!');
+        const financeLog=Math.log1p(finance),reinvestLog=Math.log1p(reinvest);
+        let costs=-Infinity,proceeds=-Infinity;
+        for(let i=0;i<periods;i++){
+          const v=cash[i];
+          if(v<0)costs=logAdd(costs,Math.log(-v)-i*financeLog);
+          else if(v>0)proceeds=logAdd(proceeds,Math.log(v)+(periods-1-i)*reinvestLog);
         }
-        if (!costs || !proceeds || periods<2) return new Err('#DZIEL/0!');
-        return NUM((proceeds/costs)**(1/(periods-1))-1);
+        if(costs===-Infinity||proceeds===-Infinity)return new Err('#DZIEL/0!');
+        return NUM(Math.expm1((proceeds-costs)/(periods-1)));
       }
       case 'RRI': case 'PDURATION': case 'ISPMT': case 'DDB': case 'NPER':
       case 'IPMT': case 'PPMT': case 'CUMIPMT': case 'CUMPRINC': {
@@ -4453,7 +4645,12 @@ export class Evaluator {
             Math.log(future)-Math.log(present);
           return NUM(Math.expm1(logRatio/a));
         }
-        if (name==='PDURATION') return a<=0 || b<=0 || c<=0 ? invalid : NUM((Math.log(c)-Math.log(b))/Math.log1p(a));
+        if (name==='PDURATION') {
+          if(a<=0||b<=0||c<=0)return invalid;
+          const change=(c-b)/b;
+          const logRatio=change> -0.5&&change<0.5?Math.log1p(change):Math.log(c)-Math.log(b);
+          return NUM(logRatio/Math.log1p(a));
+        }
         if (name==='ISPMT') return c===0 ? new Err('#DZIEL/0!') : NUM(-d*a*(1-b/c));
         if (name==='DDB') {
           if (a<0 || b<0 || c<=0 || d<1 || d>c || e<=0) return invalid;
@@ -4461,10 +4658,22 @@ export class Evaluator {
           return NUM(Math.max(0,Math.min(opening*rate,opening-b)));
         }
         if (name==='NPER') {
-          if (a===0) return b===0 ? new Err('#DZIEL/0!') : NUM(-(c+d)/b);
           if (a<=-1) return invalid;
-          const payment=b*(1+(e ? a : 0));
-          return NUM(Math.log((payment-a*d)/(payment+a*c))/Math.log1p(a));
+          const scale=Math.max(Math.abs(b),Math.abs(c),Math.abs(d))||1;
+          const payment=b/scale,present=c/scale,future=d/scale;
+          if(a===0)return b===0?new Err('#DZIEL/0!'):NUM(-(present+future)/payment);
+          // Divide both endpoints by rate for large positive rates to avoid
+          // overflowing their products. Near zero, obtain the relative change
+          // analytically rather than subtracting two rounded endpoints.
+          const large=a>1,rate=large?1:a;
+          const dueFactor=large?(1/a+(e?1:0)):(1+(e?a:0));
+          const common=payment*dueFactor;
+          const denominator=stableSum([common,rate*present]);
+          const numerator=stableSum([common,-rate*future]);
+          if(!denominator||!numerator||Math.sign(denominator)!==Math.sign(numerator))return invalid;
+          const delta=(-rate*(present+future))/denominator;
+          const logRatio=delta> -0.5&&delta<0.5?Math.log1p(delta):Math.log(Math.abs(numerator))-Math.log(Math.abs(denominator));
+          return NUM(logRatio/Math.log1p(a));
         }
         const rate=a, periods=cumulative ? b : c, principal=cumulative ? c : d;
         const first=cumulative ? Math.trunc(d) : b, last=cumulative ? Math.trunc(e) : b;
@@ -4814,9 +5023,9 @@ export function normalizeFormula(src: string): string {
 }
 
 /** Dla Excela: LET/LAMBDA -> _xlfn.* i parametry z prefiksem _xlpm. */
-const XL_FN = /^(RRI|PDURATION|PHI|GAUSS|XLOOKUP|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY)$/i;
+const XL_FN = /^(RRI|PDURATION|PHI|GAUSS|XLOOKUP|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY|ISOMITTED|AGGREGATE)$/i;
 export function xlLet(f: string): string {
-  if (!/\b(RRI|PDURATION|PHI|GAUSS|XLOOKUP|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY)\s*\(/i.test(f)) return f;
+  if (!/\b(RRI|PDURATION|PHI|GAUSS|XLOOKUP|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY|ISOMITTED|AGGREGATE)\s*\(/i.test(f)) return f;
   let toks: Tok[];
   try { toks = tokenize(f); } catch { return f; }
   const names = new Set<string>();

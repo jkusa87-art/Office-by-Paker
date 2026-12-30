@@ -1,3 +1,4 @@
+import { TableLayoutFormat } from './tableLayout';
 import StarterKit from '@tiptap/starter-kit';
 import { TextStyleKit } from '@tiptap/extension-text-style';
 import TextAlign from '@tiptap/extension-text-align';
@@ -45,6 +46,7 @@ export function createExtensions() {
     Fields,
     Columns,
     CellFormat,
+    TableLayoutFormat,
     ImageWrap,
     ListStyle,
     MergeField,

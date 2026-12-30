@@ -1,3 +1,5 @@
+import { odfNoteXml } from './note-format';
+import { tableLayout, tableAvailableWidth, layoutColumnWidths } from './table-layout';
 import { characterProps, safeUnderline, safeUnderlineInk } from './writer-run';
 import { CELL_SIDES, cellVAlign, cellDirection, ODT_CELL_PADDING, normalPadding, normalBorders, borderCss, rowHeight } from './table-format';
 import { fitImage, printableArea } from './page';
@@ -9,7 +11,7 @@ import { rasterFallback } from './raster-image';
 import JSZip from 'jszip';
 import { parseLine } from './para';
 import { bookmarkEdges, commentEdges, expandToc, PMNode, PMMark, colorToHex, dataUriToBytes, esc, extFromMime, firstFontFamily, quoteFontFamily, imageSize, sizeToPt } from './util';
-import { PageSetup, defaultPage, contentCm, pageW, pageH } from './page';
+import { PageSetup, defaultPage, contentCm, pageW, pageH, pageVariant, pageNumPosition, safePageStart, safePageFormat, odfPageFormat, formatPageNumber, noteLabel } from './page';
 
 const NS = [
   'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"',
@@ -220,8 +222,8 @@ function renderLeaf(n: PMNode, ctx: Ctx, start=true, end=true): string {
     const href=n.marks?.find(m=>m.type==='link')?.attrs?.href;
     return typeof href==='string'&&href?`<draw:a xlink:type="simple" xlink:href="${esc(href)}">${formula}</draw:a>`:formula;
   }
-  if (n.type === 'footnote' && n.attrs?.kind === 'end') { const id = ++EN_N; return `<text:note text:id="edn${id}" text:note-class="endnote"><text:note-citation>${id}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
-  if (n.type === 'footnote') { const id = ++FN_N; return `<text:note text:id="ftn${id}" text:note-class="footnote"><text:note-citation>${id}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
+  if (n.type === 'footnote' && n.attrs?.kind === 'end') { const id = ++EN_N; return `<text:note text:id="edn${id}" text:note-class="endnote"><text:note-citation>${esc(noteLabel(ctx.page.endnoteSettings,id-1))}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
+  if (n.type === 'footnote') { const id = ++FN_N; return `<text:note text:id="ftn${id}" text:note-class="footnote"><text:note-citation>${esc(noteLabel(ctx.page.footnoteSettings,id-1))}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
   return '';
 }
 
@@ -348,10 +350,11 @@ function table(n: PMNode, ctx: Ctx): string {
 
   const id = ++ctx.tableN;
   const tname = `Table${id}`;
-  const widths = tableWidths(rows[0]?.content ?? [], ctx.area.w, rows).map(w => w * PX_TO_CM);
+  const layout=tableLayout(n.attrs),target=tableAvailableWidth(layout,ctx.area.w);
+  const widths=layoutColumnWidths(layout,tableWidths(rows[0]?.content??[],target,rows),ctx.area.w).map(w=>w*PX_TO_CM);
   const cols=widths.length;
   ctx.tableStyleXml.push(
-    `<style:style style:name="${tname}" style:family="table"><style:table-properties style:width="${widths.reduce((a,b) => a+b, 0).toFixed(4)}cm" table:align="left"/></style:style>`,
+    `<style:style style:name="${tname}" style:family="table"><style:table-properties style:width="${widths.reduce((a,b)=>a+b,0).toFixed(4)}cm" table:align="${layout.tableAlign??'left'}"${layout.tableWidthMode==='percent'&&layout.tableWidth!=null?' style:rel-width="'+layout.tableWidth/50+'%"':''}${layout.tableIndent!=null?' fo:margin-left="'+layout.tableIndent/20+'pt"':''}${layout.tableRTL?' style:writing-mode="rl-tb"':''}${layout.tableKeepNext?' fo:keep-with-next="always"':''}${layout.tableKeepTogether?' style:may-break-between-rows="false"':''}${layout.tableBefore!=null?' fo:margin-top="'+layout.tableBefore/20+'pt"':''}${layout.tableAfter!=null?' fo:margin-bottom="'+layout.tableAfter/20+'pt"':''}/></style:style>`,
     ...widths.map((w,i) => `<style:style style:name="${tname}.C${i}" style:family="table-column"><style:table-column-properties style:column-width="${w.toFixed(4)}cm"/></style:style>`),
   );
   let h = `<table:table table:name="${tname}" table:style-name="${tname}">`;
@@ -474,41 +477,41 @@ function withWatermark(xml: string, pg: PageSetup, tag: string): string {
   return xml.replace(/<text:p([^>]*?)\/>/, (_, attrs) => `<text:p${attrs}>${wm}</text:p>`).replace(new RegExp(`(<style:${tag}><text:p[^>]*>)(?!<draw:)`), (_, start) => start + wm);
 }
 
-function odtHf(pg: PageSetup, kind: 'header' | 'footer', even = false): string {
-  const text = even ? (kind === 'header' ? pg.headerEven : pg.footerEven) : kind === 'header' ? pg.header : pg.footer;
-  const numHere = kind === 'header' ? pg.num === 'header-right' : (pg.num === 'footer-center' || pg.num === 'footer-right');
-  if (!text && !numHere) return '';
-  const right = pg.num === (kind === 'header' ? 'header-right' : 'footer-right');
-  const num = '<text:page-number text:select-page="current">1</text:page-number>';
+function odtHf(pg: PageSetup, kind: 'header' | 'footer', variant:'default'|'first'|'even'='default'): string {
+  const text = variant==='first'?(kind==='header'?pg.headerFirst:pg.footerFirst):variant==='even'?(kind==='header'?pg.headerEven:pg.footerEven):kind==='header'?pg.header:pg.footer;
+  const position=pageNumPosition(pageVariant(pg,variant),kind);
+  if (!text && !position) return '';
+  const fmt=safePageFormat(pg.numFormat);
+  const number= '<text:page-number text:select-page="current"'+(fmt==='decimal'?'':' style:num-format="'+odfPageFormat(fmt)+'"')+'>'+formatPageNumber(safePageStart(pg.numStart),fmt)+'</text:page-number>';
+  const num=number+(pg.numTotal?' / <text:page-count>1</text:page-count>':'');
   let inner: string, style: string;
-  if (numHere && right) { inner = `${esc(text)}<text:tab/>${num}`; style = 'HFRight'; }
-  else { inner = numHere ? `${text ? esc(text) + '  ·  ' : ''}${num}` : esc(text); style = 'HFCenter'; }
-  const tag = even ? `${kind}-left` : kind;
-  return `<style:${tag}><text:p text:style-name="${style}">${inner}</text:p></style:${tag}>`;
+  if (position==='right') { inner = spaces(text)+'<text:tab/>'+num; style = 'HFRight'; }
+  else { inner = position ? (text ? spaces(text)+'  ·  ' : '')+num : spaces(text); style = position==='left'?'HFLeft':'HFCenter'; }
+  const tag=kind+(variant==='even'?'-left':variant==='first'?'-first':'');
+  return '<style:'+tag+'><text:p text:style-name="'+style+'">'+inner+'</text:p></style:'+tag+'>';
 }
-
-const odtFirst = (pg: PageSetup, kind: 'header' | 'footer'): string =>
-  pg.diffFirst ? `<style:${kind}-first><text:p text:style-name="HFCenter">${esc(kind === 'header' ? pg.headerFirst : pg.footerFirst)}</text:p></style:${kind}-first>` : '';
 
 const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
   // ODF reserves the header and footer inside the text area, unlike PageSetup.
   function band(kind: 'header' | 'footer', margin: number) {
     const ordinary = odtHf(pg, kind);
-    const even = pg.diffEven ? odtHf(pg, kind, true) : '';
-    const first = pg.diffFirst && (kind === 'header' ? pg.headerFirst : pg.footerFirst);
+    const even = pg.diffEven ? odtHf(pg, kind, 'even') : '';
+    const first = pg.diffFirst ? odtHf(pg,kind,'first') : '';
     const enabled = ordinary || even || first || (kind === 'header' && pg.watermark);
     if (!enabled) return { margin, height: 0, gap:0, xml: '' };
-    const height = Math.min(1, Math.max(0, margin / 2));
+    const distance=kind==='header'?pg.headerDist:pg.footerDist;
+    const remaining=distance===undefined?undefined:Math.max(0,margin-distance);
+    const height = Math.min(1, Math.max(0, remaining??margin / 2));
     const wrap = (tag: string, value: string) => {
       const xml = value || `<style:${tag}><text:p text:style-name="HFCenter"/></style:${tag}>`;
       return kind === 'header' ? withWatermark(xml, pg, tag) : xml;
     };
-    const gap=Math.min(0.3,height/3,Math.max(0,margin-height));
+    const gap=remaining===undefined?Math.min(0.3,height/3,Math.max(0,margin-height)):Math.max(0,remaining-height);
     return {
       margin: Number((margin - height-gap).toFixed(6)), height,gap,
       xml: wrap(kind, ordinary) +
         (pg.diffEven ? wrap(kind + '-left', even) : '') +
-        (pg.diffFirst ? wrap(kind + '-first', odtFirst(pg, kind)) : ''),
+        (pg.diffFirst ? wrap(kind + '-first', first) : ''),
     };
   }
   const header = band('header', pg.mt), footer = band('footer', pg.mb);
@@ -521,6 +524,7 @@ const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
     `<office:font-face-decls/>` +
     `<office:styles>` +
     `<style:style style:name="HFCenter" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/><style:text-properties fo:font-size="10pt" fo:color="#555555"/></style:style>` +
+    `<style:style style:name="HFLeft" style:family="paragraph"><style:paragraph-properties fo:text-align="left"/><style:text-properties fo:font-size="10pt" fo:color="#555555"/></style:style>` +
     `<style:style style:name="HFRight" style:family="paragraph"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="${contentCm(pg).toFixed(2)}cm" style:type="right"/></style:tab-stops></style:paragraph-properties><style:text-properties fo:font-size="10pt" fo:color="#555555"/></style:style>` +
     `<style:default-style style:family="paragraph"><style:paragraph-properties fo:margin-bottom="0.212cm" fo:widows="2" fo:orphans="2" fo:line-height="115%"/><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="11pt" fo:language="pl" fo:country="PL"/></style:default-style>` +
     `<style:style style:name="Standard" style:family="paragraph" style:class="text"/>` +
@@ -532,10 +536,10 @@ const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
     `<style:style style:name="Preformatted_20_Text" style:display-name="Preformatted Text" style:family="paragraph" style:parent-style-name="Standard" style:class="html"><style:paragraph-properties fo:margin-bottom="0cm" fo:background-color="#f2f2f2"/><style:text-properties fo:font-family="'Courier New'" fo:font-size="10pt"/></style:style>` +
     `<style:style style:name="Horizontal_20_Line" style:display-name="Horizontal Line" style:family="paragraph" style:parent-style-name="Standard" style:class="html"><style:paragraph-properties fo:margin-top="0cm" fo:margin-bottom="0.2cm" fo:border-bottom="0.5pt solid #999999" fo:padding="0cm"/></style:style>` +
     `<style:style style:name="Table_20_Heading" style:display-name="Table Heading" style:family="paragraph" style:parent-style-name="Standard" style:class="extra"><style:text-properties fo:font-weight="bold"/></style:style>` +
-    named.join('') + `</office:styles>` +
+    named.join('') + odfNoteXml(pg.footnoteSettings,'foot') + odfNoteXml(pg.endnoteSettings,'end') + `</office:styles>` +
     `<office:automatic-styles>` +
     (pg.watermark ? `<style:style style:name="obpWM" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="solid" draw:fill-color="#c0c0c0" draw:opacity="50%" draw:auto-grow-height="false" draw:auto-grow-width="false" fo:min-width="16cm" fo:min-height="4cm" style:wrap="run-through" style:run-through="background" style:number-wrapped-paragraphs="no-limit" style:vertical-pos="middle" style:vertical-rel="page-content" style:horizontal-pos="center" style:horizontal-rel="page-content"/></style:style>` : '') +
-    `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="${pageW(pg)}cm" fo:page-height="${pageH(pg)}cm" style:print-orientation="${pg.landscape ? 'landscape' : 'portrait'}" fo:margin-top="${header.margin}cm" fo:margin-bottom="${footer.margin}cm" fo:margin-left="${pg.ml}cm" fo:margin-right="${pg.mr}cm">${pg.cols > 1 ? `<style:columns fo:column-count="${pg.cols}" fo:column-gap="${pg.colGap}cm"/>` : ''}</style:page-layout-properties>` +
+    `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="${pageW(pg)}cm" fo:page-height="${pageH(pg)}cm" style:num-format="${odfPageFormat(pg.numFormat)}" style:print-orientation="${pg.landscape ? 'landscape' : 'portrait'}" fo:margin-top="${header.margin}cm" fo:margin-bottom="${footer.margin}cm" fo:margin-left="${pg.ml}cm" fo:margin-right="${pg.mr}cm">${pg.cols > 1 ? `<style:columns fo:column-count="${pg.cols}" fo:column-gap="${pg.colGap}cm"/>` : ''}</style:page-layout-properties>` +
     `<style:header-style><style:header-footer-properties fo:min-height="${header.height}cm" fo:margin-bottom="${header.gap}cm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="${footer.height}cm" fo:margin-top="${footer.gap}cm"/></style:footer-style></style:page-layout></office:automatic-styles>` +
     `<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1">${header.xml}${footer.xml}</style:master-page></office:master-styles>` +
     `</office:document-styles>`
@@ -571,7 +575,23 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
     cover.pop();
     cover[cut - 1] = {...last, attrs:{...last.attrs, pageBreakAfter:true}};
   }
-  const bodyXml = (cut > 0 ? `${xml(cover, 1)}<text:section text:style-name="obpCols" text:name="Treść">${xml(all.slice(cut + 1)) || '<text:p text:style-name="Standard"/>'}</text:section>` : xml(all)) || '<text:p text:style-name="Standard"/>';
+  let bodyXml = (cut > 0 ? `${xml(cover, 1)}<text:section text:style-name="obpCols" text:name="Treść">${xml(all.slice(cut + 1)) || '<text:p text:style-name="Standard"/>'}</text:section>` : xml(all)) || '<text:p text:style-name="Standard"/>';
+  const firstPage=safePageStart(page.numStart);
+  if(firstPage!==1)bodyXml=bodyXml.replace(/<(text:p|text:h|table:table)\b[^>]*?\b(text|table):style-name="([^"]+)"[^>]*>/,(tag,element,ns,style)=>{
+    const table=element==='table:table',family=table?'table':'paragraph',property=family+'-properties';
+    const target=table?ctx.tableStyleXml:ctx.paraStyleXml;
+    const original=target.find(x=>x.startsWith('<style:style style:name="'+style+'"'));
+    if(original){
+      // Automatic styles may only inherit common styles, not another
+      // automatic style. Copy the original properties to the new style.
+      let clone=original.replace('style:name="'+style+'"','style:name="PakerPageStart" style:master-page-name="Standard"');
+      const marker='<style:'+property;
+      if(clone.includes(marker))clone=clone.replace(marker,marker+' style:page-number="'+firstPage+'"');
+      else clone=clone.replace('</style:style>',marker+' style:page-number="'+firstPage+'"/></style:style>');
+      target.push(clone);
+    }else target.push('<style:style style:name="PakerPageStart" style:family="'+family+'" style:parent-style-name="'+style+'" style:master-page-name="Standard"><style:'+property+' style:page-number="'+firstPage+'"/></style:style>');
+    return tag.replace(ns+':style-name="'+style+'"',ns+':style-name="PakerPageStart"');
+  });
   const colsStyle = cut > 0 ? `<style:style style:name="obpCols" style:family="section"><style:section-properties><style:columns fo:column-count="${page.cols}" fo:column-gap="${page.colGap}cm"/></style:section-properties></style:style>` : '';
   const content =
     `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${NS} office:version="1.3">` +

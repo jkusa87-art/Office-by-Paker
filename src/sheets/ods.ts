@@ -2,7 +2,7 @@ import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
 import { readAreas, writeAreas } from './printAreas';
 // Import i eksport ODS (OpenDocument Spreadsheet, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { Cell, Sheet, Style, Workbook, addr, key, newSheet, parseAddr, MAX_ROWS, MAX_COLS, validTabColor } from './model';
+import { Cell, Sheet, Style, Workbook, addr, key, newSheet, parseAddr, MAX_ROWS, MAX_COLS, validTabColor, rowHidden, rowHiddenMap } from './model';
 import { ChartDef, ChartType, readChartData } from './chart';
 import { CondRule, cellsToRects, condFromOds, condToOds, dvFromOds, dvToOds, parseOdsRange } from './rules';
 import { Err, Evaluator, isErr, externalErrorCode, internalErrorCode, mapRefs, xlLet } from './formula';
@@ -509,7 +509,9 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
         if (rowRep > 1048576-r) throw new Error('Zbyt wiele wierszy w arkuszu ODS.');
         const rowStyle = A(row,NS.table,'default-cell-style-name');
         const rh = rowHeight.get(A(row, NS.table, 'style-name') ?? '');
-        if (collapsed || A(row, NS.table, 'visibility') === 'collapse' || A(row, NS.table, 'visibility') === 'filter') { sh.hidden ??= {}; for (let k = 0; k < rowRep; k++) sh.hidden[r + k] = true; }
+        const visibility=A(row,NS.table,'visibility');
+        if (collapsed || visibility==='collapse') { sh.hidden ??= {}; for (let k = 0; k < rowRep; k++) sh.hidden[r + k] = true; }
+        if (visibility==='filter') { sh.filterHidden ??= {}; for (let k=0;k<rowRep;k++)sh.filterHidden[r+k]=true; }
         if (rh) { sh.rowH ??= {}; for (let k = 0; k < rowRep; k++) sh.rowH[r + k] = Math.round(rh); }
         const cells: { c: number; cell: Cell; rs: number; cs: number }[] = [];
         let c = 0;
@@ -947,7 +949,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     for (const c of Object.keys(sh.colW).concat(Object.keys(sh.hiddenCols ?? {}))) maxC = Math.max(maxC, Number(c));
     for (const r0 of Object.keys(sh.rowH ?? {})) maxR = Math.max(maxR, Number(r0));
     for (const im of sh.images ?? []) { maxR = Math.max(maxR, im.r); maxC = Math.max(maxC, im.c); }
-    for (const r of Object.keys(sh.hidden ?? {})) maxR = Math.max(maxR, Number(r));
+    for (const r of Object.keys(rowHiddenMap(sh) ?? {})) maxR = Math.max(maxR, Number(r));
     const frames = new Map<string, string[]>();
     for (const im of sh.images ?? []) {
       const d = dataUriToBytes(im.src); if (!d) continue;
@@ -1004,15 +1006,17 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       }
     }
     for (let r = 0; r <= maxR; r++) {
-      if (!lastCol.has(r) && !sh.hidden?.[r] && !sh.rowH?.[r]) {
+      if (!lastCol.has(r) && !rowHidden(sh,r) && !sh.rowH?.[r]) {
         const first = r;
-        while (r < maxR && !lastCol.has(r+1) && !sh.hidden?.[r+1] && !sh.rowH?.[r+1]) r++;
+        while (r < maxR && !lastCol.has(r+1) && !rowHidden(sh,r+1) && !sh.rowH?.[r+1]) r++;
         x += `<table:table-row table:number-rows-repeated="${r-first+1}"><table:table-cell/></table:table-row>`;
         continue;
       }
-      x += `<table:table-row${sh.hidden?.[r] ? ' table:visibility="collapse"' : ''}${sh.rowH?.[r] ? ` table:style-name="${rowStyle(sh.rowH[r])}"` : ''}>`;
+      const both=sh.hidden?.[r]&&sh.filterHidden?.[r];
+      if(both)x+='<table:table-row-group table:display="false">';
+      x += `<table:table-row${sh.filterHidden?.[r]?' table:visibility="filter"':sh.hidden?.[r] ? ' table:visibility="collapse"' : ''}${sh.rowH?.[r] ? ` table:style-name="${rowStyle(sh.rowH[r])}"` : ''}>`;
       if (!lastCol.has(r)) {
-        x += '<table:table-cell/></table:table-row>';
+        x += '<table:table-cell/></table:table-row>';if(both)x+='</table:table-row-group>';
         continue;
       }
       let gap = 0;
@@ -1076,7 +1080,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         }
       }
       flushGap();
-      x += '</table:table-row>';
+      x += '</table:table-row>';if(both)x+='</table:table-row-group>';
     }
     if (sh.cf?.length || sh.scales?.length) {
       x += '<calcext:conditional-formats>';

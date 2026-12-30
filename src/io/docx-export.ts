@@ -1,3 +1,5 @@
+import { wordNoteXml, wordNoteProperties, type NoteKind } from './note-format';
+import { tableLayout, tableAvailableWidth, layoutColumnWidths } from './table-layout';
 import { characterProps, safeUnderline, safeUnderlineInk } from './writer-run';
 import { CELL_SIDES, cellVAlign, cellDirection, DOCX_CELL_PADDING, normalPadding, normalBorders, rowHeight } from './table-format';
 import { fitImage, printableArea } from './page';
@@ -9,7 +11,7 @@ import { PageBreak,
   AlignmentType, BorderStyle, CommentRangeEnd, CommentRangeStart, CommentReference, DeletedTextRun, InsertedTextRun, Document, InternalHyperlink, ExternalHyperlink, FootnoteReferenceRun, EndnoteReferenceRun, Footer, Header, HeadingLevel, HorizontalPositionAlign, HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType, TextWrappingSide, ImageRun, Math as DMath, MathRun, MathFraction, MathSuperScript, MathSubScript, MathSubSuperScript, MathPreSubSuperScript, MathLimitLower, MathLimitUpper, MathRadical, XmlComponent, XmlAttributeComponent, LevelFormat,
   PageNumber, PageOrientation, Packer, Paragraph, Tab, TabStopType, ShadingType, Table, TableCell, TableRow, TableLayoutType, TextRun, UnderlineType, WidthType,
 } from 'docx';
-import { PageSetup, defaultPage, contentCm, cmToTwip } from './page';
+import { PageSetup, defaultPage, contentCm, cmToTwip, pageVariant, pageNumPosition, safePageStart, safePageFormat } from './page';
 import { parseLine } from './para';
 import JSZip from 'jszip';
 import { bookmarkEdges, commentEdges, esc, expandToc, PMNode, colorToHex, dataUriToBytes, imageSize, sizeToPt } from './util';
@@ -382,7 +384,9 @@ function listBlocks(node: PMNode, ctx: Ctx, level: number, ref: string | null): 
 
 function tableBlock(node: PMNode, ctx: Ctx): Table {
   const rowsN = node.content ?? [];
-  const columnWidths = tableWidths(rowsN[0]?.content ?? [], ctx.area.w, rowsN).map(w => Math.max(1,Math.round(w * 15)));
+  const layout=tableLayout(node.attrs);
+  const target=tableAvailableWidth(layout,ctx.area.w);
+  const columnWidths=layoutColumnWidths(layout,tableWidths(rowsN[0]?.content??[],target,rowsN),ctx.area.w).map(w=>Math.max(1,Math.round(w*15)));
   const cols=columnWidths.length;
   const occupied = Array(cols).fill(0);
   let col = 0;
@@ -432,8 +436,13 @@ function tableBlock(node: PMNode, ctx: Ctx): Table {
     });
   return new Table({
     rows,
-    width: { size: columnWidths.reduce((a,b) => a+b, 0), type: WidthType.DXA },
-    columnWidths, layout: TableLayoutType.FIXED,
+    width: layout.tableWidthMode==='percent'&&layout.tableWidth!=null?{size:layout.tableWidth/50,type:WidthType.PERCENTAGE}:
+      {size:columnWidths.reduce((a,b)=>a+b,0),type:WidthType.DXA},
+    columnWidths, layout: layout.tableAutoFit?TableLayoutType.AUTOFIT:TableLayoutType.FIXED,
+    ...(layout.tableAlign?{alignment:layout.tableAlign}:{}),
+    ...(layout.tableIndent!=null?{indent:{size:layout.tableIndent,type:WidthType.DXA}}:{}),
+    ...(layout.tableRTL?{visuallyRightToLeft:true}:{}),
+    ...(layout.tableSpacing!=null?{cellSpacing:{type:'dxa' as const,value:layout.tableSpacing}}:{}),
   });
 }
 
@@ -480,18 +489,19 @@ function block(node: PMNode, ctx: Ctx): Block[] {
   }
 }
 
-function hfParagraph(text: string, withNum: boolean, numRight: boolean, width: number): Paragraph {
-  const kids: (TextRun)[] = [];
-  const run = (t: string) => new TextRun({ text: t, size: 20, color: '555555' });
-  const num = () => new TextRun({ children: [PageNumber.CURRENT], size: 20, color: '555555' });
-  if (withNum && numRight) {
-    if (text) kids.push(run(text));
-    kids.push(new TextRun({ children: [new Tab()], size: 20 }), num());
-    return new Paragraph({ tabStops: [{ type: TabStopType.RIGHT, position: width }], children: kids });
+function hfParagraph(text:string,position:'left'|'center'|'right'|null,width:number,total=false):Paragraph {
+  const kids:TextRun[]=[];
+  const run=(t:string,br=0)=>new TextRun({text:t,size:20,color:'555555',...(br?{break:br}:{})});
+  const num=()=>new TextRun({children:[PageNumber.CURRENT],size:20,color:'555555'});
+  const numbers=()=>{kids.push(num());if(total)kids.push(run(' / '),new TextRun({children:[PageNumber.TOTAL_PAGES],size:20,color:'555555'}));};
+  if(text)text.replace(/\r\n?/g,'\n').split('\n').forEach((line,i)=>kids.push(run(line,i?1:0)));
+  if(position==='right'){
+    kids.push(new TextRun({children:[new Tab()],size:20}),num());
+    if(total)kids.push(run(' / '),new TextRun({children:[PageNumber.TOTAL_PAGES],size:20,color:'555555'}));
+    return new Paragraph({tabStops:[{type:TabStopType.RIGHT,position:width}],children:kids});
   }
-  if (text) kids.push(run(text));
-  if (withNum) { if (text) kids.push(run('  ·  ')); kids.push(num()); }
-  return new Paragraph({ alignment: AlignmentType.CENTER, children: kids });
+  if(position){if(text)kids.push(run('  ·  '));numbers();}
+  return new Paragraph({alignment:position==='left'?AlignmentType.LEFT:AlignmentType.CENTER,children:kids});
 }
 
 export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = defaultPage()): Document {
@@ -568,30 +578,40 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
     },
     sections,
   });
+  const hf=(kind:'header'|'footer',variant:'default'|'first'|'even')=>{
+    const text=kind==='header'?(variant==='first'?page.headerFirst:variant==='even'?page.headerEven:page.header):
+      (variant==='first'?page.footerFirst:variant==='even'?page.footerEven:page.footer);
+    return hfParagraph(text,pageNumPosition(pageVariant(page,variant),kind),CONTENT_WIDTH_DXA,page.numTotal===true);
+  };
+  const pageNumbers={...(safePageStart(page.numStart)!==1?{start:safePageStart(page.numStart)}:{}),
+    ...(safePageFormat(page.numFormat)!=='decimal'?{formatType:safePageFormat(page.numFormat)}:{})};
   const main: any =
       {
         properties: {
           ...(page.diffFirst ? { titlePage: true } : {}),
           page: {
             size: { width: cmToTwip(page.w), height: cmToTwip(page.h), orientation: page.landscape ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT },
-            margin: { top: cmToTwip(page.mt), bottom: cmToTwip(page.mb), left: cmToTwip(page.ml), right: cmToTwip(page.mr), header: 709, footer: 709 },
+            ...(Object.keys(pageNumbers).length?{pageNumbers}:{}),
+            margin: { top: cmToTwip(page.mt), bottom: cmToTwip(page.mb), left: cmToTwip(page.ml), right: cmToTwip(page.mr), header:page.headerDist!=null?cmToTwip(Math.max(0,Math.min(page.mt,page.headerDist))):709, footer:page.footerDist!=null?cmToTwip(Math.max(0,Math.min(page.mb,page.footerDist))):709 },
           },
           ...(segs[0]!.cols > 1 ? { column: { count: segs[0]!.cols, space: cmToTwip(segs[0]!.gap), equalWidth: true } } : {}),
         },
-        ...((page.header || page.num === 'header-right' || page.diffFirst || page.diffEven || page.watermark) ? { headers: {
-          default: new Header({ children: [hfParagraph(page.header, page.num === 'header-right', page.num === 'header-right', CONTENT_WIDTH_DXA)] }),
-          ...(page.diffEven ? { even: new Header({ children: [hfParagraph(page.headerEven, page.num === 'header-right', page.num === 'header-right', CONTENT_WIDTH_DXA)] }) } : {}),
-          ...(page.diffFirst ? { first: new Header({ children: [hfParagraph(page.headerFirst, false, false, CONTENT_WIDTH_DXA)] }) } : {}),
-        } } : {}),
-        ...((page.footer || page.num === 'footer-center' || page.num === 'footer-right' || page.diffFirst || page.diffEven) ? { footers: {
-          default: new Footer({ children: [hfParagraph(page.footer, page.num === 'footer-center' || page.num === 'footer-right', page.num === 'footer-right', CONTENT_WIDTH_DXA)] }),
-          ...(page.diffEven ? { even: new Footer({ children: [hfParagraph(page.footerEven, page.num === 'footer-center' || page.num === 'footer-right', page.num === 'footer-right', CONTENT_WIDTH_DXA)] }) } : {}),
-          ...(page.diffFirst ? { first: new Footer({ children: [hfParagraph(page.footerFirst, false, false, CONTENT_WIDTH_DXA)] }) } : {}),
-        } } : {}),
+        ...((page.header || pageNumPosition(page.num,'header') || page.diffFirst || page.diffEven || page.watermark) ? { headers: {
+          default: new Header({children:[hf('header','default')]}),
+          ...(page.diffEven?{even:new Header({children:[hf('header','even')]})}:{}),
+          ...(page.diffFirst?{first:new Header({children:[hf('header','first')]})}:{}),
+        }}:{}),
+        ...((page.footer || pageNumPosition(page.num,'footer') || page.diffFirst || page.diffEven) ? { footers: {
+          default: new Footer({children:[hf('footer','default')]}),
+          ...(page.diffEven?{even:new Footer({children:[hf('footer','even')]})}:{}),
+          ...(page.diffFirst?{first:new Footer({children:[hf('footer','first')]})}:{}),
+        }}:{}),
         children,
       };
   if (segs.length === 1) return doc([main]);
   const { column: _c, titlePage, ...rest } = main.properties;
+  // Continuous sections must not restart page numbers.
+  if(rest.page.pageNumbers){const {start:_start,...following}=rest.page.pageNumbers;rest.page={...rest.page,pageNumbers:Object.keys(following).length?following:undefined};}
   const noFirst = (h?: Record<string, unknown>) => (h ? Object.fromEntries(Object.entries(h).filter(([k]) => k !== 'first')) : undefined);
   return doc(segs.map((s, i) => i === 0
     ? { ...main, properties: { ...main.properties, column: undefined, ...(s.cols > 1 ? { column: { count: s.cols, space: cmToTwip(s.gap), equalWidth: true } } : {}) }, children: s.children }
@@ -622,10 +642,34 @@ export async function exportDocx(json: PMNode, title?: string, page?: PageSetup)
   // Capture before the first await. Another export can build its own fields during packing.
   const marks = MARKS, exportId = markerId;
   const buf = await Packer.toArrayBuffer(document);
-  if (!marks.length && !page?.watermark) return new Uint8Array(buf);
+  const notes=[wordNoteXml(page?.footnoteSettings,'foot'),wordNoteXml(page?.endnoteSettings,'end')].join('');
+  if (!marks.length && !page?.watermark && !notes) return new Uint8Array(buf);
   const zip = await JSZip.loadAsync(buf);
   if (marks.length) zip.file('word/document.xml', fillMarks(await zip.file('word/document.xml')!.async('string'), marks, exportId));
   if (page?.watermark) await addWatermark(zip, page.watermark);
+  if(notes){
+    const part=zip.file('word/settings.xml');if(!part)throw new Error('Brak części ustawień DOCX.');
+    let xml=await part.async('string');
+    // Only the XML just generated by the docx library is patched. Retain any
+    // separator references produced by the library; emit properties in schema order.
+    for(const kind of ['foot','end'] as NoteKind[]){
+      const value=kind==='foot'?page?.footnoteSettings:page?.endnoteSettings;
+      const child=wordNoteProperties(value,kind);if(!child)continue;
+      const tag=kind==='foot'?'footnotePr':'endnotePr';
+      const re=new RegExp('<w:'+tag+'(?:\\s[^>]*)?>([\\s\\S]*?)</w:'+tag+'>|<w:'+tag+'(?:\\s[^>]*)?\\s*/>');
+      if(re.test(xml))xml=xml.replace(re,(_,inside='')=>{
+        const remaining=inside.replace(/<w:(pos|numFmt|numStart|numRestart)\b[^>]*\/>|<w:(pos|numFmt|numStart|numRestart)\b[^>]*>[\s\S]*?<\/w:\2>/g,'');
+        return '<w:'+tag+'>'+child+remaining+'</w:'+tag+'>';
+      });
+      else{
+        const at=kind==='foot'&&xml.includes('<w:endnotePr')?xml.indexOf('<w:endnotePr'):xml.indexOf('<w:compat');
+        const end=at>=0?at:xml.lastIndexOf('</w:settings>');
+        if(end<0)throw new Error('Niepoprawna część ustawień DOCX.');
+        xml=xml.slice(0,end)+wordNoteXml(value,kind)+xml.slice(end);
+      }
+    }
+    zip.file('word/settings.xml',xml);
+  }
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
 

@@ -3,7 +3,7 @@ import { readAreas, writeAreas } from './printAreas';
 import { writeSheetCharts, readSheetCharts } from './xlsx-chart';
 import { renameRefs } from './xlsx-foreign';
 import JSZip from 'jszip';
-import { Cell, Merge, Sheet, Style, Workbook, addr, colIndex, colName, key, newSheet, parseAddr, validTabColor, MAX_ROWS, MAX_COLS } from './model';
+import { Cell, Merge, Sheet, Style, Workbook, addr, colIndex, colName, key, newSheet, parseAddr, validTabColor, rowHidden, rowHiddenMap, filterValue, MAX_ROWS, MAX_COLS } from './model';
 import type { Sparkline } from './rules';
 import { ARRAY_FN, Err, Evaluator, isErr, externalErrorCode, internalErrorCode, shiftFormula, xlLet } from './formula';
 import { esc } from '../io/util';
@@ -428,6 +428,35 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
       }
       if (cell.v !== undefined || cell.f !== undefined || cell.s) sh.cells[key(a.r, a.c)] = cell;
     }
+    // Distinguish an ordinary single-value AutoFilter from manual hiding.
+    // Other filter types are not reinterpreted; their row visibility stays intact.
+    const auto=kids(sheetRoot,'autoFilter').filter(e=>e.namespaceURI===S_NS);
+    if(auto.length===1){
+      const parts=(auto[0].getAttribute('ref')??'').split(':'),a=parseAddr(parts[0]),b=parts.length===2?parseAddr(parts[1]):null;
+      const fields=kids(auto[0],'filterColumn').filter(e=>e.namespaceURI===S_NS);
+      if(a&&b&&b.r>a.r&&b.c>=a.c&&fields.length===1){
+        const id=fields[0].getAttribute('colId')??'',offset=/^\d+$/.test(id)?Number(id):NaN,c=a.c+offset;
+        const fs=kids(fields[0],'filters').filter(e=>e.namespaceURI===S_NS);
+        if(Number.isSafeInteger(c)&&c<=b.c&&fs.length===1){
+          const entries=kids(fs[0]).filter(e=>e.namespaceURI===S_NS);
+          const blank=['1','true'].includes(fs[0].getAttribute('blank')??'');
+          const val=entries.length===1&&entries[0].localName==='filter'&&!blank?entries[0].getAttribute('val'):blank&&!entries.length?'':null;
+          if(val!==null){
+            const value=decodeString(val);
+            sh.filter={r1:a.r,r2:b.r,c,value};
+            for(const raw of Object.keys(sh.hidden??{})){
+              const r=Number(raw);if(r<=a.r||r>b.r)continue;
+              const cell=sh.cells[key(r,c)];
+              if(cell?.f!==undefined&&cell.v===undefined)continue; // unknown formula cache
+              if(filterValue(cell?.v).toLowerCase()!==value.toLowerCase()){
+                (sh.filterHidden??={})[r]=true;delete sh.hidden![r];
+              }
+            }
+            if(sh.hidden&&!Object.keys(sh.hidden).length)delete sh.hidden;
+          }
+        }
+      }
+    }
     for (const [ref, txt] of cmts) { const a = parseAddr(ref); if (!a) continue; const k = key(a.r, a.c); (sh.cells[k] ??= {}).note = txt; }
     // zbuforowane wartości rozlanej tablicy usuwamy – silnik rozleje je sam
     // Only explicitly declared, correctly anchored array ranges may discard caches.
@@ -564,7 +593,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
       if (!byRow.has(r)) byRow.set(r, []);
       byRow.get(r)!.push([c, cell]);
     }
-    for (const r0 of Object.keys(sh.rowH ?? {}).concat(Object.keys(sh.hidden ?? {}))) if (!byRow.has(+r0)) byRow.set(+r0, []);
+    for (const r0 of Object.keys(sh.rowH ?? {}).concat(Object.keys(rowHiddenMap(sh) ?? {}))) if (!byRow.has(+r0)) byRow.set(+r0, []);
     const rows = [...byRow.keys()].sort((a, b) => a - b).map((r) => {
       const cells = byRow.get(r)!.sort((a, b) => a[0] - b[0]).map(([c, cell]) => {
         const ref = addr(r, c);
@@ -587,17 +616,22 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
         if (typeof cell.v === 'boolean') return `<c r="${ref}"${sAttr} t="b"><v>${cell.v ? 1 : 0}</v></c>`;
         return `<c r="${ref}"${sAttr} t="s"><v>${sstOf(cell.v)}</v></c>`;
       });
-      const rowAttr = (sh.rowH?.[r] ? ` ht="${((sh.rowH[r] * 72) / 96).toFixed(2)}" customHeight="1"` : '') + (sh.hidden?.[r] ? ' hidden="1"' : '');
+      const rowAttr = (sh.rowH?.[r] ? ` ht="${((sh.rowH[r] * 72) / 96).toFixed(2)}" customHeight="1"` : '') + (rowHidden(sh,r) ? ' hidden="1"' : '');
       return `<row r="${r + 1}"${rowAttr}>${cells.join('')}</row>`;
     });
     const colIdx = [...new Set([...Object.keys(sh.colW), ...Object.keys(sh.hiddenCols ?? {})].map(Number))].sort((a, b) => a - b);
     const cols = colIdx.map((c) => `<col min="${c + 1}" max="${c + 1}" width="${(((sh.colW[c] ?? 96) - 5) / 7).toFixed(2)}" customWidth="1"${sh.hiddenCols?.[c] ? ' hidden="1"' : ''}/>`).join('');
     const merges = sh.merges.map((m: Merge) => `<mergeCell ref="${addr(m.r1, m.c1)}:${addr(m.r2, m.c2)}"/>`).join('');
     const freeze={rows:frozenCount(sh.freeze?.rows,MAX_ROWS),cols:frozenCount(sh.freeze?.cols,MAX_COLS)};
+    const filter=sh.filter;
+    const validFilter=filter&&[filter.r1,filter.r2,filter.c].every(Number.isSafeInteger)&&filter.r1>=0&&filter.r2>filter.r1&&filter.r2<1048576&&filter.c>=0&&filter.c<16384&&typeof filter.value==='string';
+    const filterXml=validFilter&&filter?'<autoFilter ref="'+addr(filter.r1,filter.c)+':'+addr(filter.r2,filter.c)+'"><filterColumn colId="0">'+
+      (filter.value===''?'<filters blank="1"/>':'<filters><filter val="'+encodeString(filter.value).replace(/\r/g,'&#13;').replace(/\n/g,'&#10;').replace(/\t/g,'&#9;')+'"/></filters>')+
+      '</filterColumn></autoFilter>':'';
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="${S_NS}" xmlns:r="${R_NS}">` +
       (validTabColor(sh.tabColor) ? '<sheetPr><tabColor rgb="FF' + sh.tabColor.slice(1).toUpperCase() + '"/></sheetPr>' : '') +
       `<sheetViews><sheetView workbookViewId="0"${sh.showGridLines===false?' showGridLines="0"':''}${si === selectedSheet ? ' tabSelected="1"' : ''}>${freeze.rows || freeze.cols ? `<pane${freeze.cols ? ` xSplit="${freeze.cols}"` : ''}${freeze.rows ? ` ySplit="${freeze.rows}"` : ''} topLeftCell="${addr(freeze.rows, freeze.cols)}" activePane="${freeze.rows && freeze.cols ? 'bottomRight' : freeze.rows ? 'bottomLeft' : 'topRight'}" state="frozen"/>` : ''}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>` +
-      (cols ? `<cols>${cols}</cols>` : '') + `<sheetData>${rows.join('')}</sheetData>` + (sh.protect ? '<sheetProtection sheet="1" objects="1" scenarios="1"/>' : '') +
+      (cols ? `<cols>${cols}</cols>` : '') + `<sheetData>${rows.join('')}</sheetData>` + (sh.protect ? '<sheetProtection sheet="1" objects="1" scenarios="1"/>' : '') + filterXml +
       (merges ? `<mergeCells count="${sh.merges.length}">${merges}</mergeCells>` : '') + rules.sheetXml[si] + (hasDrawing[si] ? '<drawing r:id="rId1"/>' : '') + sparkXml(sh) + `</worksheet>`;
   });
 

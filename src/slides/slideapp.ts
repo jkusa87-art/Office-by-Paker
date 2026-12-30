@@ -12,13 +12,16 @@ import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
-import { tl, makeTable, tableEdit, tableReorder, tableTrackChange, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, splitClipFrames, isMaskTransition, isPatternTransition, validPatternOrientation, validWheelSpokes, validCoverDirection, coverOffset, maskTransitionFrames, CoverDirection, validAnimationDirection, validAdvanceAfter, validAnimationDuration, transitionDurationMs, moveAnimationStep, TransitionSpeed, TransitionDirection, AnimationDirection, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
+import { tl, makeTable, tableEdit, tableReorder, tableTrackChange, tableShares, tableCellStyle, tableCellEdge, TABLE_SIDES, validTableRange, formatTableRange, copyTableCellFormat, clearTableRangeFormat, fillTableRange, tableRangeTsv, transposeSlideTable, sortSlideTable, TableRange, TableCellStyle, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, splitClipFrames, isMaskTransition, isPatternTransition, validPatternOrientation, validWheelSpokes, validCoverDirection, coverOffset, maskTransitionFrames, CoverDirection, validAnimationDirection, validAdvanceAfter, validAnimationDuration, transitionDurationMs, moveAnimationStep, TransitionSpeed, TransitionDirection, AnimationDirection, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
 import { esc, colorToHex } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
 import { extractSlides } from '../ai/core';
 import { openSlideWizard, type DeckSpec } from './wizard';
 import { createVoice } from '../voicecmd';
+import { findSlideMatches, replaceSlideMatches, REPLACE_SLIDE_LIMIT, type SlideSearchScope, type SlideSearchHit } from './search';
+export { findSlideMatches } from './search';
+export type { SlideSearchScope, SlideSearchHit } from './search';
 import { dialog, download, readAsDataUrl, toast } from '../ui';
 import { printJob, type PrintJob } from '../printing';
 import { mountShare } from '../share';
@@ -214,15 +217,21 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
       const td = document.createElement('td');
       td.dataset.r = String(ri); td.dataset.c = String(ci);
       td.textContent = txt;
-      td.style.fontSize = (el.fs ?? 18) + 'px';
-      td.style.border = `${el.lineW ?? 1}px solid ${el.line ?? '#999999'}`;
-      const head = el.hdr && ri === 0;
-      td.style.background = head ? el.fill ?? '#2b6cb0' : '#ffffff';
-      td.style.color = head ? tableHeaderText(el.fill) : '#222222';
-      if (head) {
-        td.style.fontWeight = 'bold';
-        td.setAttribute('role','columnheader');
+      const style=tableCellStyle(el,ri,ci),head=el.hdr&&ri===0;
+      td.style.fontSize=(style.size??18)+'px';
+      td.style.border=`${el.lineW??1}px solid ${el.line??'#999999'}`;
+      if(style.fill)td.style.background=style.fill;
+      if(style.color)td.style.color=style.color;
+      if(style.font)td.style.fontFamily=cssFamily(style.font);
+      for(const side of TABLE_SIDES){
+        if(style.borders?.[side]){const edge=tableCellEdge(el,style,side);td.style.setProperty('border-'+side,`${edge.width}px solid ${edge.color}`);}
+        if(style.padding?.[side]!==undefined)td.style.setProperty('padding-'+side,`${style.padding[side]}px`);
       }
+      td.style.fontWeight=style.b?'bold':'normal';
+      td.style.fontStyle=style.i?'italic':'normal';
+      td.style.textDecorationLine=[style.u?'underline':'',style.strike?'line-through':''].filter(Boolean).join(' ')||'none';
+      td.style.textAlign=style.align??'left';td.style.verticalAlign=style.anchor??'middle';
+      if(head)td.setAttribute('role','columnheader');
       if (editable) {
         td.setAttribute('contenteditable','true'); td.tabIndex = 0;
         // A cell stores text, not rich HTML. Keep pasted markup out of the
@@ -468,40 +477,6 @@ export function htmlToParas(root: HTMLElement): Para[] {
     paras.push(p);
   }
   return paras.length ? paras : [{ runs: [{ t: '', size: 18 }] }];
-}
-
-export type SlideSearchScope='all'|'text'|'table'|'notes'|'name';
-export type SlideSearchHit={slide:Slide;kind:Exclude<SlideSearchScope,'all'>;element?:El;row?:number;col?:number;text:string;offset:number;length:number};
-/** Find literal matches in four distinct document domains, never joining
- * unrelated objects/cells. The first occurrence of each source is returned.
- * Adjacent formatting runs do not interrupt a phrase. Hidden slides remain
- * searchable in the editor and results are bounded for large presentations. */
-export function findSlideMatches(deck:Deck,input:string,scope:SlideSearchScope='all',matchCase=false,limit=200):{hits:SlideSearchHit[];truncated:boolean}{
-  const query=input.trim(),hits:SlideSearchHit[]=[];
-  if(!query||query.length>256||!Number.isInteger(limit)||limit<1||limit>200)return {hits,truncated:false};
-  const escaped=Array.from(query,c=>'\\^$.*+?()[]{}|'.includes(c)?'\\'+c:c).join('');
-  const regex=new RegExp(escaped,matchCase?'u':'iu');
-  const match=(kind:SlideSearchHit['kind'],slide:Slide,text:unknown,element?:El,row?:number,col?:number)=>{
-    if(typeof text!=='string'||(scope!=='all'&&scope!==kind))return false;
-    const m=regex.exec(text);if(!m)return false;
-    if(hits.length===limit)return true;
-    hits.push({slide,kind,text,element,row,col,offset:m.index,length:m[0].length});return false;
-  };
-  for(const s of deck.slides){
-    if(match('name',s,s.name)||match('notes',s,s.notes))return {hits,truncated:true};
-    for(const element of s.els){
-      if((scope==='all'||scope==='text')&&element.type!=='table'&&element.paras?.length){
-        const text=element.paras.map(p=>p.runs.map(r=>r.t).join('')).join('\n');
-        if(match('text',s,text,element))return {hits,truncated:true};
-      }
-      if((scope==='all'||scope==='table')&&element.type==='table')for(let r=0;r<(element.cells?.length??0);r++){
-        const cells=element.cells![r];for(let c=0;c<cells.length;c++){
-          if(match('table',s,cells[c],element,r,c))return {hits,truncated:true};
-        }
-      }
-    }
-  }
-  return {hits,truncated:false};
 }
 
 export async function mountSlides(root: HTMLElement, initial: File | null) {
@@ -881,6 +856,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
 
   const HND = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
   function drawHandles() {
+    for(const mark of stage.querySelectorAll<HTMLElement>('[data-slide-search-text]')){const parent=mark.parentNode;mark.replaceWith(...mark.childNodes);parent?.normalize();}
     for(const node of stage.querySelectorAll<HTMLElement>('[data-slide-search-hit]')){delete node.dataset.slideSearchHit;node.style.outline='';node.style.outlineOffset='';}
     if (multi.size) multi = new Set([...multi].filter((id) => slide().els.some((x) => x.id === id)));
     const e = selEl();
@@ -1503,51 +1479,116 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(files.length){e.preventDefault();await addImages(files);}
   });
 
-  // ---------- wyszukiwanie w prezentacji ----------
-  let searchingSlides=false,lastSlideQuery='',lastSlideScope:SlideSearchScope='all';
-  const scopeLabels:Record<SlideSearchScope,string>={all:'Cała prezentacja',text:'Tekst obiektów',table:'Komórki tabel',notes:'Notatki prelegenta',name:'Nazwy slajdów'};
-  async function searchSlides(){
+  // ---------- wyszukiwanie i zamiana w prezentacji ----------
+  let searchingSlides=false,lastSlideQuery='',lastSlideScope:SlideSearchScope='all',lastSlideReplacement='';
+  const scopeLabels:Record<SlideSearchScope,string>={all:'Cała prezentacja',text:'Tekst obiektów',table:'Komórki tabel',notes:'Notatki prelegenta',name:'Nazwy slajdów',metadata:'Nazwy i opisy obiektów',chart:'Tytuły i etykiety wykresów',master:'Slajd wzorcowy'};
+  const hitKind=(h:SlideSearchHit)=>{
+    if(h.kind==='table')return 'Tabela, wiersz '+(h.row!+1)+', kolumna '+(h.col!+1);
+    if(h.kind==='text')return 'Tekst obiektu, akapit '+(h.paragraph!+1);
+    if(h.kind==='metadata')return h.field==='objectName'?'Nazwa obiektu':'Tekst alternatywny';
+    if(h.kind==='chart')return h.field==='title'?'Tytuł wykresu':h.field==='category'?'Kategoria wykresu '+(h.fieldIndex!+1):'Seria wykresu '+(h.fieldIndex!+1);
+    return scopeLabels[h.kind];
+  };
+  const hitLocation=(owner:Deck,h:SlideSearchHit)=>h.slide===owner.master?'Slajd wzorcowy':'Slajd '+(owner.slides.indexOf(h.slide)+1);
+  // Paint only the matching characters, across formatting spans. These
+  // markers are display-only and are removed whenever selection changes.
+  function markSearchRange(container:HTMLElement,h:SlideSearchHit,slideNumber:number){
+    if(h.length<1)return;
+    const walker=document.createTreeWalker(container,NodeFilter.SHOW_TEXT),nodes:Text[]=[];
+    for(let n=walker.nextNode();n;n=walker.nextNode())if(!n.parentElement?.closest('[data-paker-empty-run="1"]'))nodes.push(n as Text);
+    const visible=nodes.map(n=>n.data).join('');
+    let start=h.offset;
+    if(visible!==h.text){
+      if(h.kind!=='text'||!slideNumber||visible!==h.text.split(NUM_FIELD).join(String(slideNumber)))return;
+      start=h.text.slice(0,start).split(NUM_FIELD).join(String(slideNumber)).length;
+    }
+    const end=start+h.length;let pos=0;
+    for(const node of nodes){
+      const size=node.length,a=Math.max(0,start-pos),b=Math.min(size,end-pos);
+      if(a<b){
+        const range=document.createRange();range.setStart(node,a);range.setEnd(node,b);
+        const mark=document.createElement('mark');mark.dataset.slideSearchText='true';mark.style.cssText='background:#ffcb54;color:inherit;';range.surroundContents(mark);
+      }
+      pos+=size;if(pos>=end)break;
+    }
+  }
+  function navigateSearchHit(owner:Deck,h:SlideSearchHit){
+    const master=h.slide===owner.master,index=owner.slides.indexOf(h.slide);
+    if(!master&&index<0||h.element&&!h.slide.els.includes(h.element))return;
+    finishEdit();masterMode=master;if(!master)cur=index;sel=null;multi.clear();
+    if(h.slide.section&&!master)collapsed.delete(h.slide.section.id);
+    render();
+    const thumb=master?undefined:thumbs.querySelector<HTMLElement>('.thumb[data-i="'+index+'"]');
+    thumb?.scrollIntoView?.({block:'nearest'});
+    if(h.kind==='notes'&&!master){
+      if(isPhone()){root.querySelector('.writer')?.classList.add('m-notes');window.dispatchEvent(new Event('resize'));}
+      notesEl.focus();notesEl.setSelectionRange(h.offset,h.offset+h.length);
+    }else if(h.element){
+      sel=h.element.id;multi.clear();drawHandles();syncTools();
+      const shape=Array.from(stage.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node=>node.dataset.id===h.element!.id);
+      const found=h.kind==='table'?shape?.querySelector<HTMLElement>('td[data-r="'+h.row+'"][data-c="'+h.col+'"]'):shape;
+      if(found){
+        found.dataset.slideSearchHit='true';found.style.outline='3px solid #e08b00';found.style.outlineOffset='-2px';
+        const text=h.kind==='table'?found:h.kind==='text'?found.querySelectorAll<HTMLElement>('.txt > p')[h.paragraph!]:undefined;
+        if(text)markSearchRange(text,h,master?0:index+1);
+      }
+      stage.tabIndex=-1;stage.focus({preventScroll:true});
+    }else thumb?.focus({preventScroll:true});
+  }
+  async function searchSlides(replace=false){
     if(searchingSlides||disposed||show||!root.isConnected)return;
     searchingSlides=true;
     try{
-      finishEdit();const owner=deck;
-      const fields=await dialog(root,'Znajdź w prezentacji',[{label:'Szukany tekst',value:lastSlideQuery},{label:'Zakres',value:scopeLabels[lastSlideScope],options:Object.values(scopeLabels)},{label:'Wielkość liter',value:'Nie rozróżniaj',options:['Nie rozróżniaj','Rozróżniaj']}]);
+      finishEdit();const owner=deck,activeSlide=slide();
+      const scopes=Object.keys(scopeLabels) as SlideSearchScope[];
+      const defaultScope=scopes.includes(lastSlideScope)?lastSlideScope:'all';
+      const queryFields:{label:string;value:string;options?:string[]}[]=[
+        {label:'Szukany tekst',value:lastSlideQuery},
+        {label:'Zakres',value:scopeLabels[defaultScope],options:scopes.map(s=>scopeLabels[s])},
+        {label:'Wielkość liter',value:'Nie rozróżniaj',options:['Nie rozróżniaj','Rozróżniaj']},
+        {label:'Dopasowanie',value:'Dowolny fragment',options:['Dowolny fragment','Całe słowa']},
+      ];
+      if(replace)queryFields.push({label:'Zamień na (puste = usuń)',value:lastSlideReplacement},{label:'Operacja',value:'Zamień jedno wystąpienie',options:['Zamień jedno wystąpienie','Zamień wszystkie wystąpienia']});
+      queryFields.push({label:'Które slajdy',value:'Wszystkie slajdy',options:['Wszystkie slajdy','Bieżący slajd','Tylko widoczne slajdy (bez wzorca)']});
+      const fields=await dialog(root,replace?'Znajdź i zamień w prezentacji':'Znajdź w prezentacji',queryFields);
       if(!fields||disposed||show||!root.isConnected||deck!==owner)return;
       const q=fields[0].trim();
       if(!q||q.length>256){toast(root,'Wpisz od 1 do 256 znaków.');return;}
-      const scope=(Object.keys(scopeLabels) as SlideSearchScope[]).find(k=>scopeLabels[k]===fields[1])??'all';
+      const scope=scopes.find(k=>scopeLabels[k]===fields[1])??'all';
       lastSlideQuery=q;lastSlideScope=scope;
-      const {hits,truncated}=findSlideMatches(owner,q,scope,fields[2]==='Rozróżniaj');
+      const replacement=replace?fields[4]??'':'',all=replace&&fields[5]==='Zamień wszystkie wystąpienia';
+      if(replace&&replacement.length>1024){toast(root,'Tekst zastępczy może mieć maksymalnie 1024 znaki.');return;}
+      if(replace)lastSlideReplacement=replacement;
+      const slideFilter=fields[replace?6:4],editableLabels=replace&&(scope==='metadata'||scope==='chart');
+      if(slideFilter==='Bieżący slajd'&&slide()!==activeSlide)return;
+      const {hits,truncated}=findSlideMatches(owner,q,scope,fields[2]==='Rozróżniaj',all?REPLACE_SLIDE_LIMIT:200,fields[3]==='Całe słowa',replace,{
+        slide:slideFilter==='Bieżący slajd'?activeSlide:undefined,
+        visibleOnly:slideFilter==='Tylko widoczne slajdy (bez wzorca)',editableLabels,
+      });
       if(!hits.length){toast(root,'Nie znaleziono pasujących elementów.');return;}
+      const before=state(),current=()=>!disposed&&!show&&root.isConnected&&deck===owner&&state()===before;
+      if(all){
+        if(truncated){toast(root,'Ponad 10 000 dopasowań. Zawęź wyszukiwanie — nic nie zmieniono.');return;}
+        const masterCount=hits.filter(h=>h.slide===owner.master).length;
+        const confirm=await dialog(root,'Zamienić '+hits.length+' wystąpień'+(masterCount?' (w tym '+masterCount+' we wzorcu)':'')+'? Całość można cofnąć jedną operacją.',[]);
+        if(!confirm||!current())return;
+        let count:number|null=0;act(()=>{count=replaceSlideMatches(owner,hits,replacement,editableLabels);});
+        toast(root,count===null?'Zamiana odrzucona — nic nie zmieniono.':'Zmieniono '+count+' wystąpień.');return;
+      }
       const options=hits.map((h,n)=>{
-        const kind=h.kind==='table'?'Tabela, wiersz '+(h.row!+1)+', kolumna '+(h.col!+1):scopeLabels[h.kind];
         const from=Math.max(0,h.offset-24),end=Math.min(h.text.length,h.offset+h.length+48);
         const excerpt=(from?'…':'')+h.text.slice(from,end).replace(/\s+/g,' ')+(end<h.text.length?'…':'');
-        return (n+1)+'. Slajd '+(owner.slides.indexOf(h.slide)+1)+' — '+kind+': '+excerpt;
+        return (n+1)+'. '+hitLocation(owner,h)+' — '+hitKind(h)+' (znak '+(h.offset+1)+'): '+excerpt;
       });
-      const before=state();
-      const selected=await dialog(root,truncated?'Wyniki — pierwsze 200 dopasowań':'Wyniki wyszukiwania: '+hits.length,[{label:'Wybierz element, do którego chcesz przejść',value:options[0],options}]);
-      if(!selected||disposed||show||!root.isConnected||deck!==owner||state()!==before)return;
+      const selected=await dialog(root,truncated?'Wyniki — pierwsze 200 dopasowań':'Wyniki wyszukiwania: '+hits.length,[{label:replace?'Wybierz wystąpienie do zamiany':'Wybierz element, do którego chcesz przejść',value:options[0],options}]);
+      if(!selected||!current())return;
       const h=hits[options.indexOf(selected[0])];if(!h)return;
-      const index=owner.slides.indexOf(h.slide);if(index<0||h.element&&!h.slide.els.includes(h.element))return;
-      finishEdit();
-      // Search does not edit content, and may deliberately reveal a hidden
-      // slide or collapsed section. Leave master mode without deleting it.
-      masterMode=false;cur=index;sel=null;multi.clear();
-      if(h.slide.section)collapsed.delete(h.slide.section.id);
-      render();
-      const thumb=thumbs.querySelector<HTMLElement>('.thumb[data-i="'+index+'"]');
-      thumb?.scrollIntoView?.({block:'nearest'});
-      if(h.kind==='notes'){
-        if(isPhone()){root.querySelector('.writer')?.classList.add('m-notes');window.dispatchEvent(new Event('resize'));}
-        notesEl.focus();notesEl.setSelectionRange(h.offset,h.offset+h.length);
-      }else if(h.element){
-        sel=h.element.id;multi.clear();drawHandles();syncTools();
-        const shape=Array.from(stage.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node=>node.dataset.id===h.element!.id);
-        const found=h.kind==='table'?shape?.querySelector<HTMLElement>('td[data-r="'+h.row+'"][data-c="'+h.col+'"]'):shape;
-        if(found){found.dataset.slideSearchHit='true';found.style.outline='3px solid #e08b00';found.style.outlineOffset='-2px';}
-        stage.tabIndex=-1;stage.focus({preventScroll:true});
-      }else thumb?.focus({preventScroll:true});
+      if(replace){
+        let count:number|null=0;act(()=>{count=replaceSlideMatches(owner,[h],replacement,editableLabels);});
+        if(count===null){toast(root,'Zamiana odrzucona — nic nie zmieniono.');return;}
+        toast(root,'Zmieniono '+count+' wystąpień.');
+        navigateSearchHit(owner,{...h,text:h.text.slice(0,h.offset)+replacement+h.text.slice(h.offset+h.length),length:replacement.length});
+      }else navigateSearchHit(owner,h);
     }finally{searchingSlides=false;}
   }
 
@@ -1564,7 +1605,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     // AltGr is represented as Ctrl+Alt on Windows; it is not an editor shortcut.
     if(e.altKey||e.getModifierState('AltGraph'))return;
     const mod = e.ctrlKey || e.metaKey;
-    if(mod&&e.key.toLowerCase()==='f'){e.preventDefault();if(!e.repeat)void searchSlides();return;}
+    if(mod&&['f','h'].includes(e.key.toLowerCase())){e.preventDefault();if(!e.repeat)void searchSlides(e.key.toLowerCase()==='h');return;}
     if (mod && !e.altKey && e.key.toLowerCase() === 's') {
       e.preventDefault();
       if (!e.repeat) void save(lastFmt, download, !e.shiftKey);
@@ -1689,7 +1730,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ],
     extra: [{ id: 'play', label: '▶', title: 'Pokaz slajdów' }],
     insert: [['Wstaw', null], ['Slajd: tytuł i punkty', newSlide('content')], ['Slajd tytułowy', newSlide('title')], ['Pusty slajd', newSlide('blank')], ['T Pole tekstowe', mpress('add-text')], ['🖼 Obraz', mpress('add-img')], ['▦ Tabela', mpress('add-table')], ['📊 Wykres', mpress('add-chart')]],
-    more: [['Plik', null], ['📄 Nowa prezentacja', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['Slajd', null], ['Duplikuj slajd', mpress('sl-dup')], ['Usuń slajd', mpress('sl-del')], ['Notatki prelegenta', () => { root.querySelector('.writer')!.classList.toggle('m-notes'); window.dispatchEvent(new Event('resize')); }], ['Narzędzia', null], ['Znajdź w prezentacji…',()=>void searchSlides()], ['🎙 Polecenia głosowe', mpress('voice')], ['🎞 Kreator prezentacji', mpress('slwiz')], ['✨ Asystent AI', mpress('ai')]],
+    more: [['Plik', null], ['📄 Nowa prezentacja', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['Slajd', null], ['Duplikuj slajd', mpress('sl-dup')], ['Usuń slajd', mpress('sl-del')], ['Notatki prelegenta', () => { root.querySelector('.writer')!.classList.toggle('m-notes'); window.dispatchEvent(new Event('resize')); }], ['Narzędzia', null], ['Znajdź w prezentacji…',()=>void searchSlides()],['Znajdź i zamień…',()=>void searchSlides(true)], ['🎙 Polecenia głosowe', mpress('voice')], ['🎞 Kreator prezentacji', mpress('slwiz')], ['✨ Asystent AI', mpress('ai')]],
   });
 
   // ---------- notatki i przejścia ----------
@@ -2323,6 +2364,113 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(duplicate)return tableTrackChange(e,axis,index,{duplicate:true});
     const size=decimal(values[1]);return size===undefined?undefined:tableTrackChange(e,axis,index,{size});
   },'Nieprawidłowa pozycja lub rozmiar tabeli.');
+  function selectedTableSession(){
+    const active=document.activeElement instanceof HTMLElement?document.activeElement.closest<HTMLElement>('td[data-r][data-c]'):null;
+    const at=active&&stage.contains(active)&&active.closest<HTMLElement>('.sel-el')?.dataset.id===editing?{r:Number(active.dataset.r),c:Number(active.dataset.c)}:undefined;
+    finishEdit();
+    const target=oneSelected(e=>e.type==='table');if(!target||disposed||!root.isConnected)return;
+    const owner=slide(),ownerDeck=deck,mode=masterMode,before=JSON.stringify(target);
+    const current=()=>!disposed&&root.isConnected&&deck===ownerDeck&&masterMode===mode&&slide()===owner&&oneSelected(e=>e.type==='table')===target&&editing===null&&JSON.stringify(target)===before;
+    const rows=target.cells?.length??0,cols=(target.cells??[]).reduce((max,row)=>Math.max(max,row.length),0);
+    if(!rows||!cols)return;
+    return {target,current,rows,cols,at};
+  }
+  type TableSession=NonNullable<ReturnType<typeof selectedTableSession>>;
+  function rangeFields(session:TableSession,at?:{r:number;c:number}):ObjectField[]{
+    const {rows,cols}=session;
+    return [{label:`Pierwszy wiersz (1–${rows})`,value:String((at?.r??0)+1)},{label:`Pierwsza kolumna (1–${cols})`,value:String((at?.c??0)+1)},
+      {label:`Ostatni wiersz (1–${rows})`,value:String(at?at.r+1:rows)},{label:`Ostatnia kolumna (1–${cols})`,value:String(at?at.c+1:cols)}];
+  }
+  function readTableRange(target:El,values:string[]):TableRange|undefined{
+    if(values.length<4||values.slice(0,4).some(v=>!/^\d+$/.test(v.trim())))return;
+    const [r1,c1,r2,c2]=values.slice(0,4).map(v=>Number(v)-1),range={r1,c1,r2,c2};return validTableRange(target,range)?range:undefined;
+  }
+  async function chooseTableRange(session:TableSession,caption:string,at?:{r:number;c:number}):Promise<TableRange|undefined>{
+    const values=await dialog(root,caption,rangeFields(session,at));if(!values||!session.current())return;
+    const range=readTableRange(session.target,values);if(!range)toast(root,'Nieprawidłowy zakres tabeli.');return range;
+  }
+  async function cellFormatDialog(at?:{r:number;c:number},bulk=false){
+    const session=selectedTableSession();if(!session)return;
+    const {target,current,rows,cols}=session;at??=session.at;
+    let range:TableRange|undefined;
+    if(bulk)range=await chooseTableRange(session,'Wybierz zakres do formatowania',at);
+    else{
+      if(!at){const values=await dialog(root,'Wybierz komórkę tabeli',[{label:`Wiersz (1–${rows})`,value:'1'},{label:`Kolumna (1–${cols})`,value:'1'}]);
+        if(!values||!current())return;if(values.some(v=>!/^\d+$/.test(v.trim()))){toast(root,'Nieprawidłowa komórka.');return;}at={r:Number(values[0])-1,c:Number(values[1])-1};}
+      if(at)range={r1:at.r,r2:at.r,c1:at.c,c2:at.c};
+    }
+    if(!range||!current()||!validTableRange(target,range))return;
+    const {r1:r,c1:c}=range;
+    const st=tableCellStyle(target,r,c),yn=(v?:boolean)=>v?'Tak':'Nie',flags=['Tak','Nie'];
+    const alignments=['Do lewej','Wyśrodkuj','Do prawej','Wyjustuj'],horizontal=['left','center','right','justify'] as const;
+    const anchors=['Do góry','Do środka','Do dołu'],vertical=['top','middle','bottom'] as const;
+    const values=await dialog(root,bulk?`Format zakresu ${r+1}:${c+1} – ${range.r2+1}:${range.c2+1}`:`Format komórki ${r+1}:${c+1}`,[
+      {label:'Wypełnienie (#RRGGBB lub transparent)',value:st.fill??'#ffffff'},
+      {label:'Kolor tekstu (#RRGGBB)',value:st.color??'#222222'},
+      {label:'Rozmiar czcionki (pt)',value:String(st.size??18)},
+      {label:'Czcionka (puste = domyślna)',value:st.font??''},
+      {label:'Pogrubienie',value:yn(st.b),options:flags},{label:'Pochylenie',value:yn(st.i),options:flags},
+      {label:'Podkreślenie',value:yn(st.u),options:flags},{label:'Przekreślenie',value:yn(st.strike),options:flags},
+      {label:'Wyrównanie poziome',value:alignments[horizontal.indexOf(st.align??'left')],options:alignments},
+      {label:'Wyrównanie pionowe',value:anchors[vertical.indexOf(st.anchor??'middle')],options:anchors}
+    ]);
+    if(!values||!current())return;
+    const fill=values[0].trim().toLowerCase(),color=values[1].trim().toLowerCase(),size=decimal(values[2]),font=safeFontFamily(values[3]);
+    const align=horizontal[alignments.indexOf(values[8])],anchor=vertical[anchors.indexOf(values[9])];
+    const hex=(v:string)=>/^#[0-9a-f]{6}$/.test(v);
+    if(!(hex(fill)||fill==='transparent')||!hex(color)||!validFontSize(size)||!!values[3].trim()&&!font||values.slice(4,8).some(v=>!flags.includes(v))||!align||!anchor){toast(root,'Nieprawidłowy format komórki. Nic nie zmieniono.');return;}
+    const style:TableCellStyle={fill,color,size,font,b:values[4]==='Tak',i:values[5]==='Tak',u:values[6]==='Tak',strike:values[7]==='Tak',align,anchor};
+    const patch=formatTableRange(target,range,style,true);if(patch)act(()=>Object.assign(target,patch));
+  }
+  async function cellGeometryDialog(at?:{r:number;c:number}){
+    const session=selectedTableSession();if(!session)return;const {target,current}=session;
+    const range=await chooseTableRange(session,'Krawędzie i marginesy komórek — zakres',at??session.at);if(!range||!current())return;
+    const st=tableCellStyle(target,range.r1,range.c1),labels=['Lewa','Górna','Prawa','Dolna'];
+    const fields:ObjectField[]=[];for(const [i,side] of TABLE_SIDES.entries()){
+      const edge=st.borders?.[side];fields.push({label:`${labels[i]} krawędź — grubość (pt; 0 = brak, puste = domyślna)`,value:edge?String(edge.width):''},
+        {label:`${labels[i]} krawędź — kolor (#RRGGBB; puste = domyślny)`,value:edge?.color??''});
+    }
+    for(const [i,side] of TABLE_SIDES.entries())fields.push({label:`Margines ${labels[i].toLowerCase()} (pt; puste = domyślny)`,value:st.padding?.[side]===undefined?'':String(st.padding[side])});
+    const values=await dialog(root,'Krawędzie i marginesy komórek',fields);if(!values||!current())return;
+    const style:TableCellStyle={borders:{},padding:{}};
+    for(const [i,side] of TABLE_SIDES.entries()){
+      const raw=values[2*i].trim(),color=values[2*i+1].trim().toLowerCase();const width=raw?decimal(raw):color?(target.lineW??1):undefined;
+      if((raw||color)&&(width===undefined||width<0||width>1584||color&&!/^#[0-9a-f]{6}$/.test(color))){toast(root,'Nieprawidłowa krawędź. Nic nie zmieniono.');return;}
+      if(width!==undefined)style.borders![side]={width,...(color?{color}:{})};
+      const padRaw=values[8+i].trim(),pad=padRaw?decimal(padRaw):undefined;
+      if(padRaw&&(pad===undefined||pad<0||pad>2147483647/12700)){toast(root,'Nieprawidłowy margines. Nic nie zmieniono.');return;}
+      if(pad!==undefined)style.padding![side]=pad;
+    }
+    const patch=formatTableRange(target,range,style,true);if(patch)act(()=>Object.assign(target,patch));
+  }
+  async function tableRangeAction(kind:'copy-style'|'clear-style'|'clear-content'|'fill'|'tsv',at?:{r:number;c:number}){
+    const session=selectedTableSession();if(!session)return;const {target,current,rows,cols}=session;at??=session.at;
+    const title=kind==='copy-style'?'Kopiuj format komórki na zakres':kind==='clear-style'?'Wyczyść formatowanie zakresu':kind==='clear-content'?'Wyczyść zawartość zakresu':kind==='fill'?'Wypełnij zakres tekstem':'Kopiuj zakres tabeli jako TSV';
+    const fields=rangeFields(session,kind==='copy-style'?undefined:at);
+    if(kind==='copy-style')fields.push({label:`Wiersz komórki źródłowej (1–${rows})`,value:String((at?.r??0)+1)},{label:`Kolumna komórki źródłowej (1–${cols})`,value:String((at?.c??0)+1)});
+    if(kind==='fill')fields.push({label:'Tekst dla wszystkich komórek',value:'',type:'textarea'});
+    const values=await dialog(root,title,fields);if(!values||!current())return;
+    const range=readTableRange(target,values);if(!range){toast(root,'Nieprawidłowy zakres tabeli.');return;}
+    if(kind==='tsv'){
+      const text=tableRangeTsv(target,range);if(text===undefined){toast(root,'Zakres jest za duży do skopiowania.');return;}
+      try{if(!navigator.clipboard?.writeText)throw new Error('clipboard unavailable');await navigator.clipboard.writeText(text);toast(root,'Skopiowano zakres jako TSV.');}
+      catch{if(current())await dialog(root,'Skopiuj zaznaczony tekst TSV ręcznie',[{label:'Dane TSV',value:text,type:'textarea'}]);}return;
+    }
+    let patch:Partial<El>|undefined;
+    if(kind==='copy-style'){
+      if(values.slice(4,6).some(v=>!/^\d+$/.test(v.trim()))){toast(root,'Nieprawidłowa komórka źródłowa.');return;}
+      patch=copyTableCellFormat(target,Number(values[4])-1,Number(values[5])-1,range);
+    }else if(kind==='clear-style')patch=clearTableRangeFormat(target,range);
+    else patch=fillTableRange(target,range,kind==='fill'?values[4]:'');
+    if(!patch){toast(root,'Nieprawidłowy lub zbyt duży zakres. Nic nie zmieniono.');return;}
+    act(()=>Object.assign(target,patch));
+  }
+  const transposeTable=()=>objectSettings(e=>e.type==='table','Transponuj tabelę (zamień wiersze z kolumnami)',()=>[],e=>transposeSlideTable(e),'Nie można transponować tej tabeli.');
+  const sortTable=()=>objectSettings(e=>e.type==='table','Sortuj wiersze tabeli',e=>{
+    const cols=(e.cells??[]).reduce((max,row)=>Math.max(max,row.length),0);
+    return [{label:`Kolumna (1–${cols})`,value:'1'},{label:'Kolejność',value:'Rosnąco',options:['Rosnąco','Malejąco']},{label:'Porównanie',value:'Tekst',options:['Tekst','Liczby']}];
+  },(e,[col,order,kind])=>{if(!/^\d+$/.test(col.trim())||!['Rosnąco','Malejąco'].includes(order)||!['Tekst','Liczby'].includes(kind))return;
+    return sortSlideTable(e,Number(col)-1,order==='Rosnąco'?'asc':'desc',kind==='Liczby'?'number':'text');},'Nieprawidłowe sortowanie tabeli.');
   const imageOptions={disabled:()=>!oneSelected(imageObject)};
   const textOptions={disabled:()=>!oneSelected(textObject)};
   const outlineOptions={disabled:()=>!allSelected(outlineObject).length};
@@ -2641,6 +2789,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(allSelected(bulletObject).length)items.push(['Poziom punktorów…',bulletDepth],['Znak punktora…',bulletSymbol]);
     if(allSelected(textObject).length)items.push(['Numerowanie akapitów…',numberedList],['Wcięcia akapitów…',paragraphIndent],['Wielkość liter…',capitalStyle],['Wyróżnienie tekstu…',textHighlight],['Rodzaj podkreślenia…',underlineVariant],['Rodzaj przekreślenia…',strikeVariant]);
     if(selEls().length===1)items.push(['Pozycja obiektu…',objectPosition],['Rozmiar obiektu…',objectSize]);
+    if(e.type==='table'&&selEls().length===1){const cell=target.closest<HTMLElement>('td[data-r][data-c]'),at=cell?{r:Number(cell.dataset.r),c:Number(cell.dataset.c)}:undefined;
+      items.push(['Formatuj komórkę…',()=>void cellFormatDialog(at)],['Formatuj zakres komórek…',()=>void cellFormatDialog(at,true)],['Krawędzie i marginesy komórek…',()=>void cellGeometryDialog(at)],
+        ['Kopiuj format komórki na zakres…',()=>void tableRangeAction('copy-style',at)],['Wyczyść formatowanie zakresu…',()=>void tableRangeAction('clear-style',at)],
+        ['Wyczyść zawartość zakresu…',()=>void tableRangeAction('clear-content',at)],['Wypełnij zakres tekstem…',()=>void tableRangeAction('fill',at)],['Kopiuj zakres jako TSV…',()=>void tableRangeAction('tsv',at)],['Sortuj wiersze tabeli…',sortTable],['Transponuj tabelę…',transposeTable]);}
+
     if(e.type==='table'&&selEls().length===1)items.push(['Przenieś wiersz tabeli…',()=>reorderTable('row')],['Przenieś kolumnę tabeli…',()=>reorderTable('col')],['Wysokość wiersza tabeli…',()=>trackChange('row',false)],['Szerokość kolumny tabeli…',()=>trackChange('col',false)],['Powiel wiersz tabeli…',()=>trackChange('row',true)],['Powiel kolumnę tabeli…',()=>trackChange('col',true)]);
     if (e.type === 'table') items.push(['Dodaj wiersz', () => $('tb-rowp').click()], ['Usuń wiersz', () => $('tb-rowm').click()], ['Dodaj kolumnę', () => $('tb-colp').click()], ['Usuń kolumnę', () => $('tb-colm').click()], ['Rozłóż równomiernie kolumny', () => $('tb-even-cols').click()], ['Rozłóż równomiernie wiersze', () => $('tb-even-rows').click()], [e.hdr ? 'Wyłącz nagłówek tabeli' : 'Włącz nagłówek tabeli', () => $('tb-header').click()], '-');
     items.push(['Usuń', delEl]);
@@ -2654,7 +2807,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ]],
     ['Edycja', [
       item('Cofnij', press('undo'), 'Ctrl+Z'), item('Ponów', press('redo'), 'Ctrl+Y'), '-',
-      item('Znajdź w prezentacji…',()=>void searchSlides(),'Ctrl+F'),'-',
+      item('Znajdź w prezentacji…',()=>void searchSlides(),'Ctrl+F'),item('Znajdź i zamień…',()=>void searchSlides(true),'Ctrl+H'),'-',
       item('Duplikuj obiekt', press('el-dup'), 'Ctrl+D', picked), item('Usuń obiekt', press('el-del'), 'Del', picked),
     ]],
     ['Widok', [allToolsItem(root)]],
@@ -2684,6 +2837,16 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Poziom punktorów…',bulletDepth,'',bulletOptions),item('Znak punktora…',bulletSymbol,'',bulletOptions),item('Numerowanie akapitów…',numberedList,'',{disabled:()=>!allSelected(textObject).length}),item('Wcięcia akapitów…',paragraphIndent,'',{disabled:()=>!allSelected(textObject).length}),
       item('Wielkość liter…',capitalStyle,'',{disabled:()=>!allSelected(textObject).length}),item('Wyróżnienie tekstu…',textHighlight,'',{disabled:()=>!allSelected(textObject).length}),item('Rodzaj podkreślenia…',underlineVariant,'',{disabled:()=>!allSelected(textObject).length}),item('Rodzaj przekreślenia…',strikeVariant,'',{disabled:()=>!allSelected(textObject).length}),'-',
       item('Na wierzch', press('front'), '', picked), item('Na spód', press('back'), '', picked), item('Odwróć w pionie', press('flip'), '', {disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}),item('Odwróć w poziomie',press('flip-h'),'',{disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}), '-',
+      item('Formatuj komórkę…',()=>void cellFormatDialog(),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
+      item('Formatuj zakres komórek…',()=>void cellFormatDialog(undefined,true),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
+      item('Krawędzie i marginesy komórek…',()=>void cellGeometryDialog(),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
+      item('Kopiuj format komórki na zakres…',()=>void tableRangeAction('copy-style'),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
+      item('Wyczyść formatowanie zakresu…',()=>void tableRangeAction('clear-style'),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
+      item('Wyczyść zawartość zakresu…',()=>void tableRangeAction('clear-content'),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
+      item('Wypełnij zakres tekstem…',()=>void tableRangeAction('fill'),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
+      item('Kopiuj zakres jako TSV…',()=>void tableRangeAction('tsv'),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
+      item('Sortuj wiersze tabeli…',sortTable,'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
+      item('Transponuj tabelę…',transposeTable,'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
       item('Rozłóż równomiernie kolumny tabeli', press('tb-even-cols'), '', { disabled: () => selEl()?.type !== 'table' }),
       item('Rozłóż równomiernie wiersze tabeli', press('tb-even-rows'), '', { disabled: () => selEl()?.type !== 'table' }),
       item('Wiersz nagłówka tabeli', press('tb-header'), '', { disabled: () => selEl()?.type !== 'table', checked: () => !!selEl()?.hdr }), '-',
@@ -2704,7 +2867,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Rozpocznij od bieżącego slajdu', press('play'), 'Shift+F5'), item('Rozpocznij od początku', () => play(0), 'F5'), item('Widok prowadzącego', press('presenter')),item('Widok prowadzącego w oknie',()=>play(cur,true,false)),item('Pokaz w oknie',()=>play(cur,false,false)),
     ]],
     ['Pomoc', [
-      item('Skróty klawiszowe', () => sheet(root, 'Skróty klawiszowe', shortcutsTable([['F5', 'Pokaz od początku'], ['Shift+F5', 'Pokaz od bieżącego slajdu'], ['Ctrl+M', 'Nowy slajd'], ['B / W', 'Czarny lub biały ekran'], ['Numer + Enter', 'Przejdź do slajdu'], ['Ctrl+D', 'Duplikuj obiekt'], ['Ctrl+F', 'Znajdź w prezentacji'], ['Del', 'Usuń obiekt'], ['Enter', 'Edytuj tekst'], ['Strzałki', 'Przesuń obiekt (z Shift szybciej)']]))),
+      item('Skróty klawiszowe', () => sheet(root, 'Skróty klawiszowe', shortcutsTable([['F5', 'Pokaz od początku'], ['Shift+F5', 'Pokaz od bieżącego slajdu'], ['Ctrl+M', 'Nowy slajd'], ['B / W', 'Czarny lub biały ekran'], ['Numer + Enter', 'Przejdź do slajdu'], ['Ctrl+D', 'Duplikuj obiekt'], ['Ctrl+F', 'Znajdź w prezentacji'], ['Ctrl+H', 'Znajdź i zamień'], ['Del', 'Usuń obiekt'], ['Enter', 'Edytuj tekst'], ['Strzałki', 'Przesuń obiekt (z Shift szybciej)']]))),
       item('Asystent AI…', press('ai')), item('Sprawdź nową wersję', openSite),
     ]],
   ]);

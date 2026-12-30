@@ -1,3 +1,5 @@
+import { normalizeNoteSettings, noteFormatFromOdf, noteRestartFromOdf, notePositionFromOdf, type NoteKind } from './note-format';
+import { tableAlign, tableWidthValue, tablePreferredPercent, tableTwips, tableLayoutHtml, type TableLayout } from './table-layout';
 import { CELL_SIDES, cellVAlign, cellDirection, ODT_CELL_PADDING, paddingValue, paddingData, normalBorder, customBorders, bordersData, rowHeight, type CellPadding, type CellBorders, type CellBorder } from './table-format';
 import { parseOfficeXml, internalPartPath } from './office-xml';
 import { MATHML, mathmlToLinear } from './mathml';
@@ -75,7 +77,7 @@ function toPx(v: string | null): number | null {
   return n != null && n >= 0 ? Math.round(n * 96 / 2.54) : null;
 }
 
-import { PageSetup, normalizePage } from './page';
+import { PageSetup, defaultPage, normalizePage, safePageNum, safePageStart, pageFormatFromOdf, type PageNumFormat } from './page';
 
 /** Odstępy (pt), interlinia i wcięcia (cm) zapisane w style:paragraph-properties. */
 function odtPara(pp: Element | undefined): ParaFmt & Flow & {pbg?:string|null} {
@@ -129,6 +131,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   let defaultRtl=false;
   const textStyles = new Map<string, StyleDef>();
   const masterNames = new Map<string,string>();
+  const pageStarts=new Map<string,number>();
   const sectionStyles = new Map<string, Element>();
   const graphicStyles = new Map<string, { parent?: string; wrap?: string; pos?: string }>();
   const resolveGraphic = (name: string | null) => {
@@ -140,7 +143,15 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     return Object.assign({}, ...chain.reverse()) as { wrap?: string; pos?: string };
   };
   const columnStyles = new Map<string, { width?: number; relative?:number; parent?: string }>();
-  const tableStyles = new Map<string,{width?:number;parent?:string;master?:string}>();
+  const tableStyles = new Map<string,{width?:number;parent?:string;master?:string;layout:TableLayout}>();
+  const resolveTableLayout=(name:string):TableLayout=>{
+    const seen=new Set<string>(),chain:TableLayout[]=[];
+    while(name&&!seen.has(name)){
+      seen.add(name);const t=tableStyles.get(name);if(!t)break;
+      chain.push(t.layout);name=t.parent??'';
+    }
+    return Object.assign({},...chain.reverse());
+  };
   const tableWidth = (name:string):number=>{
     const seen=new Set<string>();
     while(name&&!seen.has(name)){
@@ -232,6 +243,9 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       const paragraphDefault = st.localName === 'default-style' && st.getAttributeNS(NS_STYLE, 'family') === 'paragraph';
       const cellDefault=st.localName==='default-style'&&st.getAttributeNS(NS_STYLE,'family')==='table-cell';
       if (!name && !paragraphDefault && !cellDefault) continue;
+      const pageProperties=kids(st).find(c=>is(c,NS_STYLE,'paragraph-properties')||is(c,NS_STYLE,'table-properties'));
+      const pageStart=pageProperties?.getAttributeNS(NS_STYLE,'page-number');
+      if(pageStart&&/^\d+$/.test(pageStart))pageStarts.set(name,safePageStart(pageStart));
       if (st.getAttributeNS(NS_STYLE, 'family') === 'section') sectionStyles.set(name, st);
       if (st.getAttributeNS(NS_STYLE, 'family') === 'graphic') {
         const gp = kids(st).find(c => is(c, NS_STYLE, 'graphic-properties'));
@@ -249,7 +263,24 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       if(st.getAttributeNS(NS_STYLE,'family')==='table'){
         const tp=kids(st).find(c=>is(c,NS_STYLE,'table-properties'));
         const width=toPx(tp?.getAttributeNS(NS_STYLE,'width')??null);
-        tableStyles.set(name,{parent:st.getAttributeNS(NS_STYLE,'parent-style-name')??undefined,master:st.getAttributeNS(NS_STYLE,'master-page-name')??undefined,...(width!=null&&width>0?{width}:{})});
+        const a=(ns:string,key:string)=>tp?.getAttributeNS(ns,key)??null;
+        const pct=tablePreferredPercent(a(NS_STYLE,'rel-width'));
+        const fixed=tableWidthValue(measure(a(NS_STYLE,'width')),'fixed');
+        const align=a(NS_TABLE,'align');
+        const margin=(side:string)=>tableTwips(measure(a(NS_FO,'margin-'+side)??a(NS_FO,'margin')));
+        const writing=a(NS_STYLE,'writing-mode');
+        const keep=a(NS_FO,'keep-with-next'),split=a(NS_STYLE,'may-break-between-rows');
+        const layout:TableLayout={
+          ...(align!=null?{tableAlign:tableAlign(align==='margins'?'left':align)}:{}),
+          ...(pct!=null?{tableWidthMode:'percent',tableWidth:pct}:fixed!=null?{tableWidthMode:'fixed',tableWidth:fixed}:{}),
+          ...(margin('left')!=null?{tableIndent:margin('left')}:{}),
+          ...(margin('top')!=null?{tableBefore:margin('top')}:{}),
+          ...(margin('bottom')!=null?{tableAfter:margin('bottom')}:{}),
+          ...(writing!=null?{tableRTL:writing==='rl-tb'}:{}),
+          ...(keep!=null?{tableKeepNext:keep==='always' || keep==='true'}:{}),
+          ...(split!=null?{tableKeepTogether:split==='false' || split==='0'}:{}),
+        };
+        tableStyles.set(name,{parent:st.getAttributeNS(NS_STYLE,'parent-style-name')??undefined,master:st.getAttributeNS(NS_STYLE,'master-page-name')??undefined,...(width!=null&&width>0?{width}:{}),layout});
       }
       if(st.getAttributeNS(NS_STYLE,'family')==='table-row'){
         const prop=kids(st).find(c=>is(c,NS_STYLE,'table-row-properties'));
@@ -988,7 +1019,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       return h;
     };
     rowsHtml = await rowsOf(tbl, false);
-    return `<table><tbody>${rowsHtml}</tbody></table>`;
+    return `<table${tableLayoutHtml(resolveTableLayout(tbl.getAttributeNS(NS_TABLE,'style-name')??''))}><tbody>${rowsHtml}</tbody></table>`;
   }
 
   const html = await blocks(body);
@@ -997,13 +1028,23 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     if (shared) {
       const sd = shared;
       const masters = Array.from(sd.getElementsByTagNameNS(NS_STYLE, 'master-page'));
-      const opening = kids(body).find(el => is(el, NS_TEXT, 'p') || is(el, NS_TEXT, 'h') || is(el, NS_TABLE, 'table'));
+      const firstBlock=(parent:Element):Element|undefined=>{
+        for(const el of kids(parent)){
+          if(is(el,NS_TEXT,'p')||is(el,NS_TEXT,'h')||is(el,NS_TABLE,'table'))return el;
+          if(is(el,NS_TEXT,'list')||is(el,NS_TEXT,'list-item')||is(el,NS_TEXT,'list-header')||is(el,NS_TEXT,'section')){
+            const nested=firstBlock(el);if(nested)return nested;
+          }
+        }
+        return undefined;
+      };
+      const opening=firstBlock(body);
       const startsWithTable=!!opening&&is(opening,NS_TABLE,'table');
       let name = opening?.getAttributeNS(startsWithTable?NS_TABLE:NS_TEXT, 'style-name');
       const visited = new Set<string>();
-      let active:string|undefined;
+      let active:string|undefined,numStart:number|undefined;
       while(name&&!visited.has(name)){
         visited.add(name);
+        numStart??=pageStarts.get(name);
         if(startsWithTable){
           const style=tableStyles.get(name);
           if(style?.master){active=style.master;break;}
@@ -1041,46 +1082,36 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         };
         const hfText = (kind: string) => {
           const el = visiblePart(kind);
-          if (!el) return { text: '', num: false, right: false };
-          const plain = el.cloneNode(true) as Element;
-          for (const sh of Array.from(plain.getElementsByTagName('*')).filter((e) => e.localName === 'custom-shape')) sh.remove();
-          for (const comment of Array.from(plain.getElementsByTagNameNS('urn:oasis:names:tc:opendocument:xmlns:office:1.0', 'annotation'))) comment.remove();
-          const fields = Array.from(plain.getElementsByTagNameNS(NS_TEXT, 'page-number'));
-          const num = fields.length > 0;
-          let right = false;
-          for (const field of fields) {
-            let paragraph = field.parentElement;
-            while (paragraph && paragraph !== plain && !is(paragraph, NS_TEXT, 'p')) paragraph = paragraph.parentElement;
-            if (paragraph && paragraph !== plain) {
-              const align = resolveAlign(paragraph.getAttributeNS(NS_TEXT, 'style-name'));
-              if (align === 'right') right = true;
-              // Walk back over formatting spans, stopping at the first visible content.
-              const walker = plain.ownerDocument.createTreeWalker(paragraph, 5);
-              walker.currentNode = field;
-              for (let prev = walker.previousNode(); prev; prev = walker.previousNode()) {
-                if (prev.nodeType === 3 && prev.textContent?.trim()) {
-                  prev.textContent = prev.textContent.replace(/\s*·\s*$/, '');
-                  break;
-                }
-                if (prev.nodeType !== 1) continue;
-                if (is(prev as Element, NS_TEXT, 'tab')) { right = true; break; }
-                if (is(prev as Element, NS_TEXT, 'line-break')) break;
-              }
+          let text='',num=false,total=false,tab=false,inParagraph=false;
+          let align:string|null=null,position:'left'|'center'|'right'|undefined,format:PageNumFormat|undefined;
+          function read(node:Node){
+            if(node.nodeType===3){const t=node.nodeValue??'';if(t.trim())tab=false;text+=t.replace(/[ \t\r\n]+/g,' ');return;}
+            if(node.nodeType!==1)return;
+            const e=node as Element;
+            if(e.localName==='custom-shape'||e.localName==='annotation')return;
+            if(is(e,NS_TEXT,'p')){text+=' ';align=resolveAlign(e.getAttributeNS(NS_TEXT,'style-name'));tab=false;inParagraph=false;}
+            if(is(e,NS_TEXT,'page-number')){
+              num=true;inParagraph=true;
+              position=tab||align==='right'||align==='end'?'right':align==='left'||align==='start'?'left':align==='center'?'center':undefined;
+              const f=e.getAttributeNS(NS_STYLE,'num-format');if(f)format=pageFormatFromOdf(f);
+              text=text.replace(/\s*·\s*$/,'');return;
             }
-            field.remove();
+            if(is(e,NS_TEXT,'page-count')&&inParagraph&&/\/\s*$/.test(text)){total=true;text=text.replace(/\s*\/\s*$/,'');return;}
+            if(is(e,NS_TEXT,'tab')){tab=true;text+=' ';return;}
+            if(is(e,NS_TEXT,'s')){text+=' ';return;}
+            if(is(e,NS_TEXT,'line-break')){text+='\n';tab=false;return;}
+            for(const child of Array.from(e.childNodes))read(child);
           }
-          for (const tag of ['tab', 'line-break', 's']) {
-            for (const space of Array.from(plain.getElementsByTagNameNS(NS_TEXT, tag))) space.replaceWith(' ');
-          }
-          const paragraphs = Array.from(plain.getElementsByTagNameNS(NS_TEXT, 'p'));
-          const text = (paragraphs.length ? paragraphs.map(p => p.textContent).join(' ') : plain.textContent ?? '').replace(/\s+/g, ' ').trim();
-          return { text, num, right };
+          if(el)read(el);
+          return {text:text.replace(/[^\S\n]+/g,' ').replace(/ *\n */g,'\n').trim(),num,total,position,format};
         };
         const hd = hfText('header'), ft = hfText('footer');
         const hL = hfText('header-left'), fL = hfText('footer-left');
         const diffEven = !!(visiblePart('header-left') || visiblePart('footer-left'));
         const h1 = hfText('header-first'), f1 = hfText('footer-first');
         const diffFirst = !!(visiblePart('header-first') || visiblePart('footer-first'));
+        const position=(head:typeof hd,foot:typeof hd)=>safePageNum(foot.num?'footer-'+(foot.position??'center'):head.num?'header-'+(head.position??'right'):'none');
+        const format=hd.format??ft.format??hL.format??fL.format??h1.format??f1.format??pageFormatFromOdf(pp.getAttributeNS(NS_STYLE,'num-format'));
         const colEl = Array.from(pp.children).find((c) => c.localName === 'columns');
         const wmEl = mp && Array.from(mp.getElementsByTagName('*')).find((e) => e.localName === 'custom-shape' && /WaterMark/i.test(e.getAttribute('draw:name') ?? ''));
         const gap = colEl?.getAttributeNS(NS_FO, 'column-gap') ?? '';
@@ -1091,7 +1122,11 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           w, h, landscape: pp.getAttributeNS(NS_STYLE, 'print-orientation') === 'landscape',
           mt: bodyMargin('header'), mb: bodyMargin('footer'), ml: len('margin-left'), mr: len('margin-right'),
           header: hd.text, footer: ft.text, diffEven, headerEven: hL.text, footerEven: fL.text, diffFirst, headerFirst: h1.text, footerFirst: f1.text,
-          num: ft.num ? (ft.right ? 'footer-right' : 'footer-center') : hd.num ? 'header-right' : 'none',
+          num:position(hd,ft),...(numStart!==undefined?{numStart}:{}),
+          ...(format!=='decimal'?{numFormat:format}:{}),
+          ...(diffFirst?{numFirst:position(h1,f1)}:{}),...(diffEven?{numEven:position(hL,fL)}:{}),
+          ...(hd.total||ft.total||h1.total||f1.total||hL.total||fL.total?{numTotal:true}:{}),
+          ...(visiblePart('header')?{headerDist:len('margin-top')}:{}),...(visiblePart('footer')?{footerDist:len('margin-bottom')}:{}),
         });
       }
     }
@@ -1103,6 +1138,19 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     page = normalizePage({ ...page, cols: titleCols.count, colGap: titleCols.gap });
     out = out.replace('<div data-page-break></div>', '<div data-page-break data-title></div>');
   }
+  // Notes configuration is document-level under office:styles, not a
+  // similarly named element embedded in body content or a section.
+  const globalStyles=[shared?.documentElement,root].flatMap(e=>e?kids(e).filter(c=>is(c,officeNS,'styles')):[]);
+  const readNotes=(kind:NoteKind)=>{
+    const name=kind==='foot'?'footnote':'endnote';
+    const configs=globalStyles.flatMap(el=>kids(el).filter(c=>is(c,NS_TEXT,'notes-configuration')&&c.getAttributeNS(NS_TEXT,'note-class')===name));
+    const el=configs[0];if(!el)return undefined;
+    const a=(ns:string,p:string)=>el.getAttributeNS(ns,p);
+    return normalizeNoteSettings({format:noteFormatFromOdf(a(NS_STYLE,'num-format')),start:a(NS_TEXT,'start-value'),restart:noteRestartFromOdf(a(NS_TEXT,'start-numbering-at')),
+      position:kind==='foot'?notePositionFromOdf(a(NS_TEXT,'footnotes-position')):undefined,prefix:a(NS_STYLE,'num-prefix'),suffix:a(NS_STYLE,'num-suffix')},kind);
+  };
+  const footnoteSettings=readNotes('foot'),endnoteSettings=readNotes('end');
+  if(footnoteSettings||endnoteSettings)page=normalizePage({...(page??defaultPage()),footnoteSettings,endnoteSettings});
   return { html: out, page };
 }
 
