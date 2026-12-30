@@ -355,8 +355,8 @@ function listBlocks(node: PMNode, ctx: Ctx, level: number, ref: string | null): 
 
 function tableBlock(node: PMNode, ctx: Ctx): Table {
   const rowsN = node.content ?? [];
-  const cols = Math.max(1, (rowsN[0]?.content ?? []).reduce((s, c) => s + (Number(c.attrs?.colspan) || 1), 0));
-  const columnWidths = tableWidths(rowsN[0]?.content ?? [], ctx.area.w).map(w => Math.round(w * 15));
+  const columnWidths = tableWidths(rowsN[0]?.content ?? [], ctx.area.w, rowsN).map(w => Math.max(1,Math.round(w * 15)));
+  const cols=columnWidths.length;
   const occupied = Array(cols).fill(0);
   let col = 0;
   const border = { style: BorderStyle.SINGLE, size: 4, color: '999999' };
@@ -375,7 +375,13 @@ function tableBlock(node: PMNode, ctx: Ctx): Table {
           const width = columnWidths.slice(col, col + colspan).reduce((a,b) => a+b, 0);
           occupied.fill(index + rowspan, col, col + colspan);
           col += colspan;
-          let children = spaceTables((tc.content ?? []).flatMap((b) => block(b, ctx)));
+          // Cell interiors are narrower than the page; constrain nested
+          // tables and inline images to their actual available width.
+          const outer=ctx.area;
+          ctx.area={...outer,w:Math.max(1,Math.min(outer.w,Math.floor((width-200)/15)))};
+          let children:Block[];
+          try{children=spaceTables((tc.content ?? []).flatMap((b) => block(b, ctx)));}
+          finally{ctx.area=outer;}
           if (!children.length) children = [new Paragraph({})];
           return new TableCell({
             children,

@@ -79,9 +79,10 @@ function onOff(el: Element | null): boolean | undefined {
 function readHeaderFooter(d: Document) {
   const pageField = (code: string) => /^\s*PAGE(?:\s|\\|$)/i.test(code);
   const fields: { code: string; page: boolean }[] = [];
-  let text = '', num = false, right = false, hidden = 0;
+  let text = '', num = false, right = false, hidden = 0, paragraphRight=false, tabBefore=false;
   const markPage = () => {
     num = true;
+    right ||= paragraphRight||tabBefore;
     text = text.replace(/\s*·\s*$/, '');
   };
   const pending: Element[] = [d.documentElement];
@@ -92,10 +93,9 @@ function readHeaderFooter(d: Document) {
         case 'del': case 'moveFrom': case 'rPr': continue;
         case 'p': {
           const props = kid(el, 'pPr');
-          const tabs = kid(props, 'tabs');
-          if (tabs && kids(tabs, 'tab').some(t => wattr(t, 'val') === 'right')) right = true;
           const align = wattr(kid(props, 'jc'), 'val');
-          if (align === 'right' || align === 'end') right = true;
+          paragraphRight=align==='right'||align==='end';
+          tabBefore=false;
           if (!hidden) text += ' ';
           break;
         }
@@ -122,7 +122,7 @@ function readHeaderFooter(d: Document) {
         }
         case 't': if (!hidden) text += el.textContent ?? ''; continue;
         case 'tab': case 'ptab':
-          if (!hidden) { text += ' '; right = true; }
+          if (!hidden) { text += ' '; tabBefore=true; }
           continue;
         case 'br': case 'cr': if (!hidden) text += ' '; continue;
         case 'noBreakHyphen': if (!hidden) text += '‑'; continue;
@@ -203,7 +203,7 @@ function paraFmtOf(r: RawPara, full: boolean): ParaFmt {
 
 export interface DocxImportResult { html: string; page?: PageSetup; }
 
-import { PageSetup, normalizePage, twipToCm } from './page';
+import { PageSetup, normalizePage, twipToCm, defaultPage } from './page';
 
 const PB = '\uE000PB\uE000'; // chwilowy znacznik podziału strony
 
@@ -841,7 +841,11 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const alignAttr = (a: string | null) => (a ? ` style="text-align:${a}"` : '');
 
   // strona tytułowa: pierwsza sekcja ma jedną kolumnę, dalsze kilka
-  const colsOf = (s: Element) => parseInt(wattr(kid(s, 'cols'), 'num') ?? '1', 10) || 1;
+  const colsOf=(s:Element)=>{
+    const col=kid(s,'cols');
+    const raw=wattr(col,'num'),n=Number(raw);
+    return Math.max(1,Math.min(3,raw!=null&&Number.isInteger(n)&&n>0?n:col?kids(col,'col').length||1:1));
+  };
   // Section properties inside revision history or extension elements are not
   // live sections. Use the same body-level paragraphs as the section renderer.
   const allSects: Element[] = [];
@@ -857,7 +861,15 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const lastSect = allSects[allSects.length - 1];
   const titleSect = allSects.length >= 2 && colsOf(allSects[0]!) === 1 && colsOf(lastSect!) > 1 &&
     allSects[0]!.parentElement?.localName === 'pPr' && wattr(kid(allSects[1]!, 'type'), 'val') !== 'continuous' ? allSects[0]! : null;
-  const gapOf = (s: Element) => { const g = wattr(kid(s, 'cols'), 'space'); return g ? Math.round(twipToCm(parseInt(g, 10)) * 1000) / 1000 : 1.25; };
+  const columnGap=(s:Element):number|undefined=>{
+    const col=kid(s,'cols');
+    const explicit=wattr(col,'space');
+    const first=col&&kids(col,'col').slice(0,-1).map(c=>wattr(c,'space')).find(v=>v!=null&&/^\d+$/.test(v));
+    const unequal=wattr(col,'equalWidth')==='0'||wattr(col,'equalWidth')==='false';
+    const value=(unequal?first??explicit:explicit??first);
+    return value!=null&&/^\d+$/.test(value)&&Number.isFinite(Number(value))?twipToCm(Number(value)):undefined;
+  };
+  const gapOf = (s: Element) => Math.round((columnGap(s)??1.25)*1000)/1000;
   const marker = (s: Element) => `\u0001${colsOf(s)}:${gapOf(s)}\u0001`;
 
   /** Sekcje o innej liczbie kolumn niż reszta dokumentu stają się węzłami „columns”. */
@@ -1157,12 +1169,20 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     // sekcje bez własnych nagłówków dziedziczą je po poprzednich; układ strony bierzemy z ostatniej sekcji,
     // chyba że ma inną orientację niż pierwsza (np. pojedyncza strona pozioma na końcu) – wtedy z pierwszej
     const lastS = sects[sects.length - 1], firstS = sects[0];
-    const orient = (e: Element | undefined) => wattr(kid(e ?? null, 'pgSz'), 'orient') === 'landscape';
+    const sizeBefore=(e:Element)=>sects.slice(0,sects.indexOf(e)+1).reverse().map(s=>kid(s,'pgSz')).find(sz=>sz&&wattr(sz,'w')&&wattr(sz,'h'));
+    const orient = (e: Element | undefined) => {
+      const sz=e?(kid(e,'pgSz')??sizeBefore(e)):null;
+      return wattr(sz,'orient')==='landscape'||Number(wattr(sz,'w'))>Number(wattr(sz,'h'));
+    };
     const sp = lastS && firstS && orient(lastS) !== orient(firstS) ? firstS : lastS;
     if (sp) {
-      const sz = kid(sp, 'pgSz'); const mar = kid(sp, 'pgMar');
+      // A section may carry margins or header references without a page-size
+      // element. Recover the previous known dimensions, or the document's
+      // default media, instead of discarding all the other settings.
+      const priorSize=sizeBefore(sp);
+      const sz = kid(sp, 'pgSz')??priorSize??null; const mar = kid(sp, 'pgMar');
       const n = (e: Element | null, a: string) => { const v = wattr(e, a); return v == null ? undefined : twipToCm(parseInt(v, 10)); };
-      const w = n(sz, 'w'), h = n(sz, 'h');
+      const d=defaultPage(),w = n(sz, 'w')||n(priorSize??null,'w')||d.w, h = n(sz, 'h')||n(priorSize??null,'h')||d.h;
       if (w && h) {
         const textOf = async (kind: 'header' | 'footer', which = 'default', from: Element = lastS) => {
           // Each reference type inherits independently from the nearest previous section.
@@ -1183,23 +1203,33 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           if (!x) return { text: '', num: false, right: false, wm: '' };
           return readHeaderFooter(parse(x));
         };
-        const cols = kid(sp, 'cols');
         const hd = await textOf('header'), ft = await textOf('footer');
         const first = titleSect ?? sp;
         const diffFirst = !!kid(first, 'titlePg') && onOff(kid(first, 'titlePg')) !== false;
         const setX = await read('word/settings.xml');
-        const diffEven = !!setX && onOff(kid(parse(setX).documentElement, 'evenAndOddHeaders')) === true;
+        const settings=setX?parse(setX).documentElement:null;
+        const diffEven=onOff(kid(settings,'evenAndOddHeaders'))===true;
+        // The editor has physical margins instead of a separate binding
+        // gutter. Fold a nonnegative gutter into the correct physical edge.
+        const gutter=Math.max(0,n(mar,'gutter')??0);
+        const bindingTop=onOff(kid(settings,'gutterAtTop'))===true;
+        const bindingRight=onOff(kid(sp,'rtlGutter'))===true;
+        const margin=(edge:'top'|'bottom'|'left'|'right')=>{
+          const val=n(mar,edge);
+          if(!gutter||edge!==(bindingTop?'top':bindingRight?'right':'left'))return val;
+          return (val??({top:d.mt,bottom:d.mb,left:d.ml,right:d.mr}[edge]))+gutter;
+        };
         const none = { text: '', num: false, right: false };
         const he = diffEven ? await textOf('header', 'even') : none, fe = diffEven ? await textOf('footer', 'even') : none;
         const hf1 = diffFirst ? await textOf('header', 'first', first) : { text: '' }, ff1 = diffFirst ? await textOf('footer', 'first', first) : { text: '' };
         page = normalizePage({
-          w, h, landscape: wattr(sz, 'orient') === 'landscape',
-          mt: n(mar, 'top'), mb: n(mar, 'bottom'), ml: n(mar, 'left'), mr: n(mar, 'right'),
+          w, h, landscape:orient(sp),
+          mt: margin('top'), mb: margin('bottom'), ml: margin('left'), mr: margin('right'),
           header: hd.text, footer: ft.text,
           num: ft.num ? (ft.right ? 'footer-right' : 'footer-center') : hd.num ? 'header-right' : 'none',
           diffEven, headerEven: he.text, footerEven: fe.text,
           diffFirst, headerFirst: hf1.text, footerFirst: ff1.text,
-          cols: parseInt(wattr(cols, 'num') ?? '1', 10) || 1, colGap: cols && wattr(cols, 'space') != null ? n(cols, 'space') : undefined,
+          cols:colsOf(sp),colGap:columnGap(sp),
           watermark: hd.wm,
         });
       }

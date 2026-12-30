@@ -325,10 +325,11 @@ function list(n: PMNode, ctx: Ctx): string {
 
 function table(n: PMNode, ctx: Ctx): string {
   const rows = n.content ?? [];
-  const cols = Math.max(1, (rows[0]?.content ?? []).reduce((s, c) => s + (Number(c.attrs?.colspan) || 1), 0));
+
   const id = ++ctx.tableN;
   const tname = `Table${id}`;
-  const widths = tableWidths(rows[0]?.content ?? [], ctx.area.w).map(w => w * PX_TO_CM);
+  const widths = tableWidths(rows[0]?.content ?? [], ctx.area.w, rows).map(w => w * PX_TO_CM);
+  const cols=widths.length;
   ctx.tableStyleXml.push(
     `<style:style style:name="${tname}" style:family="table"><style:table-properties style:width="${widths.reduce((a,b) => a+b, 0).toFixed(4)}cm" table:align="left"/></style:style>`,
     ...widths.map((w,i) => `<style:style style:name="${tname}.C${i}" style:family="table-column"><style:table-column-properties style:column-width="${w.toFixed(4)}cm"/></style:style>`),
@@ -356,7 +357,10 @@ function table(n: PMNode, ctx: Ctx): string {
         cstyle = nm;
       }
       let inner = '';
-      for (const c of tc.content ?? []) inner += block(c, ctx, tc.type === 'tableHeader' ? 'Table_20_Heading' : 'Standard');
+      const outer=ctx.area,cellWidth=widths.slice(col,col+cs).reduce((a,b)=>a+b,0);
+      ctx.area={...outer,w:Math.max(1,Math.min(outer.w,Math.floor((cellWidth-0.2)/PX_TO_CM)))};
+      try{for (const c of tc.content ?? []) inner += block(c, ctx, tc.type === 'tableHeader' ? 'Table_20_Heading' : 'Standard');}
+      finally{ctx.area=outer;}
       if (!inner) inner = '<text:p text:style-name="Standard"/>';
       h += `<table:table-cell table:style-name="${cstyle}" office:value-type="string"${attrs}>${inner}</table:table-cell>`;
       for (let k = 0; k < cs; k++) { if (rs > 1) occupied[col + k] = rs - 1; }
@@ -457,14 +461,15 @@ const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
     const even = pg.diffEven ? odtHf(pg, kind, true) : '';
     const first = pg.diffFirst && (kind === 'header' ? pg.headerFirst : pg.footerFirst);
     const enabled = ordinary || even || first || (kind === 'header' && pg.watermark);
-    if (!enabled) return { margin, height: 0, xml: '' };
+    if (!enabled) return { margin, height: 0, gap:0, xml: '' };
     const height = Math.min(1, Math.max(0, margin / 2));
     const wrap = (tag: string, value: string) => {
       const xml = value || `<style:${tag}><text:p text:style-name="HFCenter"/></style:${tag}>`;
       return kind === 'header' ? withWatermark(xml, pg, tag) : xml;
     };
+    const gap=Math.min(0.3,height/3,Math.max(0,margin-height));
     return {
-      margin: Number((margin - height).toFixed(6)), height,
+      margin: Number((margin - height-gap).toFixed(6)), height,gap,
       xml: wrap(kind, ordinary) +
         (pg.diffEven ? wrap(kind + '-left', even) : '') +
         (pg.diffFirst ? wrap(kind + '-first', odtFirst(pg, kind)) : ''),
@@ -495,7 +500,7 @@ const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
     `<office:automatic-styles>` +
     (pg.watermark ? `<style:style style:name="obpWM" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="solid" draw:fill-color="#c0c0c0" draw:opacity="50%" draw:auto-grow-height="false" draw:auto-grow-width="false" fo:min-width="16cm" fo:min-height="4cm" style:wrap="run-through" style:run-through="background" style:number-wrapped-paragraphs="no-limit" style:vertical-pos="middle" style:vertical-rel="page-content" style:horizontal-pos="center" style:horizontal-rel="page-content"/></style:style>` : '') +
     `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="${pageW(pg)}cm" fo:page-height="${pageH(pg)}cm" style:print-orientation="${pg.landscape ? 'landscape' : 'portrait'}" fo:margin-top="${header.margin}cm" fo:margin-bottom="${footer.margin}cm" fo:margin-left="${pg.ml}cm" fo:margin-right="${pg.mr}cm">${pg.cols > 1 ? `<style:columns fo:column-count="${pg.cols}" fo:column-gap="${pg.colGap}cm"/>` : ''}</style:page-layout-properties>` +
-    `<style:header-style><style:header-footer-properties fo:min-height="${header.height}cm" fo:margin-bottom="${Math.min(0.3, header.height / 3)}cm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="${footer.height}cm" fo:margin-top="${Math.min(0.3, footer.height / 3)}cm"/></style:footer-style></style:page-layout></office:automatic-styles>` +
+    `<style:header-style><style:header-footer-properties fo:min-height="${header.height}cm" fo:margin-bottom="${header.gap}cm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="${footer.height}cm" fo:margin-top="${footer.gap}cm"/></style:footer-style></style:page-layout></office:automatic-styles>` +
     `<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1">${header.xml}${footer.xml}</style:master-page></office:master-styles>` +
     `</office:document-styles>`
   );
