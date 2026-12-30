@@ -10,6 +10,7 @@ export interface PageBlock {
   manual?: boolean;
   keepNext?: boolean;
   keepLines?: boolean;
+  widowControl?: boolean;
   // Read line or row positions only for blocks crossing a page boundary.
   starts?: (height: number) => number[];
   rows?: boolean;
@@ -39,10 +40,21 @@ export function paginate(blocks: PageBlock[], height: number) {
     if(cuts.length>=maxCuts||b.bottom<b.top||!Number.isFinite(b.bottom+shift)||!Number.isFinite(end))return {cuts:[],gaps:[]};
     if (b.manual) {
       const next = blocks[i+1]?.top ?? b.bottom;
+      // A large vertical space is still part of the layout. Account for all
+      // intervening physical pages before the explicit break.
+      while(next+shift>end+0.5){
+        if(cuts.length>=maxCuts)return {cuts:[],gaps:[]};
+        advance(end);
+      }
+      if(cuts.length>=maxCuts)return {cuts:[],gaps:[]};
       advance(next + shift, i);
       continue;
     }
     const top = b.top + shift;
+    while(top>end+0.5){
+      if(cuts.length>=maxCuts)return {cuts:[],gaps:[]};
+      advance(end);
+    }
     let last = i;
     while (blocks[last].keepNext && blocks[last+1] && !blocks[last+1].manual &&
            blocks[last+1].bottom - b.top <= height) last++;
@@ -52,13 +64,14 @@ export function paginate(blocks: PageBlock[], height: number) {
     if (blocks[last].keepNext && following && !following.manual && groupEnd <= end &&
         following.bottom + shift > end && following.bottom - b.top > height) {
       const starts = following.starts?.(height) ?? [];
-      const required = starts[following.rows ? 1 : 2] ?? following.bottom;
+      const required = starts[following.rows || following.widowControl===false ? 1 : 2] ?? following.bottom;
       if (required - b.top <= height) groupEnd = required + shift;
     }
     if (top > end - height + 0.5 && groupEnd > end + 0.5 &&
         (last > i || b.keepNext || b.keepLines || top >= end)) advance(top, i);
     if (b.bottom + shift <= end + 0.5) continue;
     const starts = b.starts?.(height) ?? [];
+    const protectWidows=!b.rows&&b.widowControl!==false;
     let first = 0;
     while (b.bottom + shift > end + 0.5) {
       if(cuts.length>=maxCuts||!Number.isFinite(end)||!Number.isFinite(b.bottom+shift))return {cuts:[],gaps:[]};
@@ -66,10 +79,10 @@ export function paginate(blocks: PageBlock[], height: number) {
       while (split < starts.length && starts[split] + shift <= end + 0.5) split++;
       // The line preceding the first overflowing start may itself cross the edge.
       if (split > first) split--;
-      if (!b.rows && starts.length - split === 1 && split - first >= 3) split--;
-      const min = b.rows ? 1 : 2;
+      if (protectWidows && starts.length - split === 1 && split - first >= 3) split--;
+      const min = protectWidows ? 2 : 1;
       if (first === 0 && b.top + shift > end - height + 0.5 &&
-          (split < min || (!b.rows && starts.length < 4))) {
+          (split < min || (protectWidows && starts.length < 4))) {
         advance(b.top + shift, i);
       } else if (split > first && starts[split] + shift > end - height + 0.5) {
         advance(starts[split] + shift);
@@ -83,6 +96,12 @@ export function paginate(blocks: PageBlock[], height: number) {
   return Number.isFinite(end)&&Number.isFinite(shift)?{cuts,gaps}:{cuts:[],gaps:[]};
 }
 
+const layoutTable=(el:Element):HTMLTableElement|null=>el.matches('table')?el as HTMLTableElement:el.matches('.tableWrapper')?el.querySelector<HTMLTableElement>('table'):null;
+const tableOrBlockFlag=(el:Element,table:HTMLTableElement|null,attr:string,tableAttr:string,fallback=false):boolean=>{
+ const explicit=el.getAttribute(attr);if(explicit!==null)return explicit==='1';
+ const value=table?.getAttribute(tableAttr);return value==null?fallback:value==='1';
+};
+
 export function measureBlocks(doc: HTMLElement, sheet: HTMLElement): PageBlock[] {
   const origin = sheet.getBoundingClientRect();
   const zoom = origin.width / sheet.offsetWidth || 1;
@@ -92,13 +111,14 @@ export function measureBlocks(doc: HTMLElement, sheet: HTMLElement): PageBlock[]
     const rect = el.getBoundingClientRect();
     const heading = /^H[1-6]$/.test(el.tagName);
     const rows = el.matches('table,.tableWrapper,ul,ol');
+    const table=layoutTable(el);
     return {
       top:y(rect.top), bottom:y(rect.bottom), manual:el.hasAttribute('data-page-break'), rows,
-      keepNext:el.hasAttribute('data-keep-next') ? el.getAttribute('data-keep-next') === '1' : heading,
-      keepLines:el.hasAttribute('data-keep-lines') ? el.getAttribute('data-keep-lines') === '1' : heading,
+      keepNext:tableOrBlockFlag(el,table,'data-keep-next','data-table-keep-next',heading),
+      keepLines:tableOrBlockFlag(el,table,'data-keep-lines','data-table-keep-together',heading),
+      widowControl:el.getAttribute('data-widow-control')!=='0',
       starts: (height: number) => {
         if (rows) {
-          const table = el.matches('table') ? el as HTMLTableElement : el.querySelector<HTMLTableElement>('table');
           if (el.matches('ul,ol') || !table) return Array.from(el.children, r => y(r.getBoundingClientRect().top));
           // Native rows follow visual section order and exclude nested tables.
           const records = Array.from(table.rows);
@@ -142,9 +162,12 @@ export function layoutColumns(doc: HTMLElement, style: HTMLStyleElement, height:
     scope + '{column-height:' + size + 'px;column-wrap:wrap;row-gap:0;min-height:0}',
     scope + ' > .pagebreak{column-span:all;height:0;margin:0;border:0;overflow:visible}',
     scope + ' > .cols-sec{column-span:all}',
-    scope + ' :is(h1,h2,h3,h4,h5,h6,[data-keep-next="1"]):not([data-keep-next="0"]){break-after:avoid}',
-    scope + ' :is(tr,[data-keep-lines="1"]){break-inside:avoid}',
+    scope + ' :is(h1,h2,h3,h4,h5,h6,[data-keep-next="1"],table[data-table-keep-next="1"]):not([data-keep-next="0"]){break-after:avoid}',
+    scope + ' .tableWrapper:has(> table[data-table-keep-next="1"]){break-after:avoid}',
+    scope + ' :is(tr,[data-keep-lines="1"],table[data-table-keep-together="1"]){break-inside:avoid}',
+    scope + ' .tableWrapper:has(> table[data-table-keep-together="1"]){break-inside:avoid}',
     scope + ' p{widows:2;orphans:2}',
+    scope + ' [data-widow-control="0"]{widows:1;orphans:1}',
   ];
   const apply = () => { style.textContent = '@media screen {' + rules.join('') + '}'; };
   const native = typeof CSS !== 'undefined' && CSS.supports('column-height:1px') && CSS.supports('column-wrap:wrap');
@@ -283,7 +306,7 @@ function legacyRules(doc: HTMLElement, size: number, scope: string, rules: strin
   const blocks = children.map((el,i) => {
     const span = i <= title || el.matches('[data-page-break],[data-columns]');
     const style = getComputedStyle(el);
-    const keep = el.matches('h1,h2,h3,h4,h5,h6,[data-keep-next="1"]') && !el.matches('[data-keep-next="0"]');
+    const keep = tableOrBlockFlag(el,layoutTable(el),'data-keep-next','data-table-keep-next',el.matches('h1,h2,h3,h4,h5,h6'));
     return {span, keep, height:el.getBoundingClientRect().height / zoom + (parseFloat(style.marginBottom) || 0)};
   });
   rules.pop();
