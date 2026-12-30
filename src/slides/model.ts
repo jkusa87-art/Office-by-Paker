@@ -131,6 +131,7 @@ export interface El {
   grp?: string;
   /** animacja wejścia w pokazie (kolejne kliknięcia, w kolejności obiektów na slajdzie) */
   anim?: 'appear' | 'fade' | 'wipe';
+  animDuration?:number; animDirection?:AnimationDirection;
   animOrder?: number;
   /** wykres: dane i typ (obraz PNG w `img` służy do eksportu) */
   ch?: { type: 'column' | 'line' | 'pie' | 'bar' | 'area' | 'scatter'; title: string; cats: string[]; series: { name: string; vals: number[]; missing?: boolean[] }[] };
@@ -265,10 +266,26 @@ export function recordAnimationOrder(els:El[],ordered:El[]){
   if(ordered.length===normal.length&&ordered.some((el,i)=>el!==normal[i]))
     ordered.forEach((el,i)=>el.animOrder=i);
 }
-export type Transition = 'fade' | 'push' | 'zoom';
+export type Transition = 'fade' | 'push' | 'zoom' | 'wipe' | 'split';
+export type TransitionSpeed='fast'|'med'|'slow';
+export type TransitionDirection='left'|'right'|'up'|'down';
+export type AnimationDirection='left'|'right'|'top'|'bottom';
+export const validTransitionSpeed=(value:unknown):value is TransitionSpeed=>value==='fast'||value==='med'||value==='slow';
+export const validTransitionDirection=(value:unknown):value is TransitionDirection=>value==='left'||value==='right'||value==='up'||value==='down';
+export const validAnimationDirection=(value:unknown):value is AnimationDirection=>value==='left'||value==='right'||value==='top'||value==='bottom';
+export const validAdvanceAfter=(value:unknown):value is number=>typeof value==='number'&&Number.isFinite(value)&&value>=.1&&value<=3600;
+export const validAnimationDuration=(value:unknown):value is number=>typeof value==='number'&&Number.isInteger(value)&&value>=50&&value<=60000;
+export const transitionDurationMs=(speed?:TransitionSpeed)=>speed==='fast'?300:speed==='slow'?1000:600;
+/** Change the click sequence without changing z-order or modifying other slides. */
+export function moveAnimationStep(els:El[],target:El,index:number):boolean{
+  const ordered=animationElements(els),from=ordered.indexOf(target);
+  if(from<0||!Number.isInteger(index)||index<0||index>=ordered.length||index===from)return false;
+  ordered.splice(from,1);ordered.splice(index,0,target);
+  ordered.forEach((el,i)=>el.animOrder=i);return true;
+}
 /** Sekcja: kolejne slajdy z tym samym `id`. */
 export interface Section { id: string; name: string }
-export interface Slide { name?: string; bg?: string; els: El[]; notes?: string; transition?: Transition; section?: Section; hideMaster?: boolean; hidden?: boolean }
+export interface Slide { name?: string; bg?: string; els: El[]; notes?: string; transition?: Transition; transitionSpeed?:TransitionSpeed; transitionDirection?:TransitionDirection; zoomDirection?:'in'|'out'; advanceAfter?:number; section?: Section; hideMaster?: boolean; hidden?: boolean }
 /** `master` – slajd wzorcowy: tło i obiekty widoczne na wszystkich slajdach. */
 export interface Deck { w: number; h: number; slides: Slide[]; media: Record<string, string>; master?: Slide }
 

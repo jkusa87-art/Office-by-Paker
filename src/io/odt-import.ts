@@ -1,3 +1,4 @@
+import { CELL_SIDES, cellVAlign, cellDirection, ODT_CELL_PADDING, paddingValue, paddingData, normalBorder, customBorders, bordersData, rowHeight, type CellPadding, type CellBorders, type CellBorder } from './table-format';
 import { parseOfficeXml, internalPartPath } from './office-xml';
 import { MATHML, mathmlToLinear } from './mathml';
 import { eqPlain } from '../writer/equation';
@@ -45,7 +46,7 @@ const NS_DRAW = 'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0';
 const NS_SVG = 'urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0';
 const NS_XLINK = 'http://www.w3.org/1999/xlink';
 
-interface StyleDef { para: ParaFmt & Flow; breakBefore?: boolean; breakAfter?: boolean; name: string; family: string; display?: string; auto?: boolean; parent?: string; align?: string; rtl?: boolean; run: RunProps; sizePercent?: number }
+interface StyleDef { para: ParaFmt & Flow & {pbg?:string|null}; breakBefore?: boolean; breakAfter?: boolean; name: string; family: string; display?: string; auto?: boolean; parent?: string; align?: string; rtl?: boolean; run: RunProps; sizePercent?: number }
 
 function kids(el: Element): Element[] {
   const out: Element[] = [];
@@ -76,12 +77,18 @@ function toPx(v: string | null): number | null {
 import { PageSetup, normalizePage } from './page';
 
 /** Odstępy (pt), interlinia i wcięcia (cm) zapisane w style:paragraph-properties. */
-function odtPara(pp: Element | undefined): ParaFmt & Flow {
-  const f: ParaFmt & Flow = {};
+function odtPara(pp: Element | undefined): ParaFmt & Flow & {pbg?:string|null} {
+  const f: ParaFmt & Flow & {pbg?:string|null} = {};
   if (!pp) return f;
   const next = pp.getAttributeNS(NS_FO, 'keep-with-next'), lines = pp.getAttributeNS(NS_FO, 'keep-together');
   if (next) f.keepNext = next === 'always';
   if (lines) f.keepLines = lines === 'always';
+  const w=pp.getAttributeNS(NS_FO,'widows'),o=pp.getAttributeNS(NS_FO,'orphans');
+  if(w!=null||o!=null)f.widowControl=(w==null||Number(w)>1)||(o==null||Number(o)>1);
+  const contextual=pp.getAttributeNS(NS_STYLE,'contextual-spacing')??pp.getAttributeNS('urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0','contextual-spacing');
+  if(contextual!=null)f.contextualSpacing=contextual==='true'||contextual==='1';
+  const bg=pp.getAttributeNS(NS_FO,'background-color');
+  if(bg==='transparent')f.pbg=null;else if(bg&&/^#[0-9a-f]{6}$/i.test(bg))f.pbg=bg.toLowerCase();
   const pt = (v: number) => Math.round((v / 2.54) * 72 * 10) / 10;
   const side = (n: string) => cm(pp.getAttributeNS(NS_FO, `margin-${n}`) || pp.getAttributeNS(NS_FO, 'margin'));
   const top = side('top'), bottom = side('bottom'), left = side('left'), right = side('right'), first = cm(pp.getAttributeNS(NS_FO, 'text-indent'));
@@ -160,7 +167,24 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   };
   const borderSides=['top','right','bottom','left'] as const;
   type BorderSide=typeof borderSides[number];
-  type CellStyle = { bg?: string | null; bd?: boolean; edges?:Partial<Record<BorderSide,boolean>>; parent?: string };
+  type CellStyle = { bg?: string | null; bd?: boolean; edges?:Partial<Record<BorderSide,boolean>>; parent?: string;
+    valign?:'top'|'center'|'bottom';direction?:'vertical-rl'|'horizontal-tb';padding?:CellPadding;borders?:CellBorders };
+  const measure=(v:string|null):number|null=>{const n=cm(v);return n==null?null:Math.round(n*1440/2.54);};
+  const parseCellBorder=(v:string|null):CellBorder|null=>{
+    if(!v)return null;if(v==='none'||v==='hidden')return normalBorder({style:'none'});
+    const parts=v.trim().split(/\s+/),style=parts.find(x=>['solid','double','dashed','dotted'].includes(x));
+    const color=parts.find(x=>/^#[0-9a-f]{6}$/i.test(x));
+    const width=parts.map(x=>cm(x)).find(n=>n!=null);
+    if(!style||width==null)return null;
+    return normalBorder({style:style==='solid'?'single':style,size:Math.round(width*72/2.54*8),color:color?.slice(1)??'auto'});
+  };
+  type RowStyle={parent?:string;height?:number;mode?:'exact'|'minimum';split?:boolean};
+  const rowStyles=new Map<string,RowStyle>();
+  const resolveRow=(name:string):RowStyle=>{
+    const seen=new Set<string>(),chain:RowStyle[]=[];
+    while(name&&!seen.has(name)){seen.add(name);const st=rowStyles.get(name);if(!st)break;chain.push(st);name=st.parent??'';}
+    return Object.assign({},...chain.reverse());
+  };
   const cellStyles = new Map<string, CellStyle>();
   let defaultCell:CellStyle={};
   const resolveCell = (name: string): CellStyle => {
@@ -175,6 +199,8 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     const result:CellStyle=Object.assign({},...inherited);
     const edges:Partial<Record<BorderSide,boolean>>=Object.assign({},...inherited.map(st=>st.edges));
     result.bd=borderSides.every(side=>edges[side]===true);
+    result.padding=Object.assign({},...inherited.map(st=>st.padding));
+    result.borders=Object.assign({},...inherited.map(st=>st.borders));
     return result;
   };
   const listLevels = new Map<string,Map<number,Element>>();
@@ -224,6 +250,15 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         const width=toPx(tp?.getAttributeNS(NS_STYLE,'width')??null);
         tableStyles.set(name,{parent:st.getAttributeNS(NS_STYLE,'parent-style-name')??undefined,master:st.getAttributeNS(NS_STYLE,'master-page-name')??undefined,...(width!=null&&width>0?{width}:{})});
       }
+      if(st.getAttributeNS(NS_STYLE,'family')==='table-row'){
+        const prop=kids(st).find(c=>is(c,NS_STYLE,'table-row-properties'));
+        const height=rowHeight(measure(prop?.getAttributeNS(NS_STYLE,'row-height')??null));
+        const min=rowHeight(measure(prop?.getAttributeNS(NS_STYLE,'min-row-height')??null));
+        const keep=prop?.getAttributeNS(NS_FO,'keep-together');
+        rowStyles.set(name,{parent:st.getAttributeNS(NS_STYLE,'parent-style-name')??undefined,
+          ...(height?{height,mode:'exact' as const}:min?{height:min,mode:'minimum' as const}:{}),
+          ...(keep?{split:keep==='auto'}:{})});
+      }
       if (st.getAttributeNS(NS_STYLE, 'family') === 'table-cell') {
         const cp = kids(st).find((c) => is(c, NS_STYLE, 'table-cell-properties'));
         const b = cp?.getAttributeNS(NS_FO, 'background-color');
@@ -238,6 +273,19 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           if(value)edges[side]=value==='none';
         }
         item.edges=edges;
+        const va=cellVAlign(cp?.getAttributeNS(NS_STYLE,'vertical-align'));
+        if(va)item.valign=va;
+        const mode=cp?.getAttributeNS(NS_STYLE,'writing-mode');
+        const direction=cellDirection(mode==='tb-rl'||mode==='tb'?'vertical-rl':mode==='lr-tb'||mode==='lr'?'horizontal-tb':null);
+        if(direction)item.direction=direction;
+        const padding:CellPadding={},borders:CellBorders={};
+        for(const k of CELL_SIDES){
+          const n=paddingValue(measure(cp?.getAttributeNS(NS_FO,'padding-'+k)??cp?.getAttributeNS(NS_FO,'padding')??null));
+          if(n!=null)padding[k]=n;
+          const b=parseCellBorder(cp?.getAttributeNS(NS_FO,'border-'+k)??border??null);
+          if(b)borders[k]=b;
+        }
+        item.padding=padding;item.borders=borders;
         if(cellDefault)defaultCell=item;else cellStyles.set(name, item);
       }
       const run: RunProps = {};
@@ -370,7 +418,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     .reduce((a, b) => ({ ...a, ...b }), {} as ParaFmt);
   /** Atrybuty data-* z formatowaniem akapitu; w listach liczy się tylko styl nadany wprost. */
   const paraAttr = (name: string | null, kind: ParaKind, inItem: boolean, quote = false): string => {
-    let f: ParaFmt & Flow = {};
+    let f: ParaFmt & Flow & {pbg?:string|null} = {};
     const seen = new Set<string>();
     let cur = name;
     while (cur && styles.has(cur) && !seen.has(cur)) {
@@ -383,7 +431,8 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     else f = { spaceBefore: 0, spaceAfter: 0, lineHeight: '1', indentLeft: 0, indentRight: 0, indentFirst: 0, ...defPara, ...f };
     const def = paraDefaults(kind);
     if (quote) def.indentLeft = 1;
-    return flowData(f) + paraData(diffPara(f, def));
+    return flowData(f) + paraData(diffPara(f, def))+(f.pbg?' data-p-bg="'+f.pbg+'"':'')+
+      (resolveDirection(name)==='rtl'?' dir="rtl"':resolveDirection(name)==='ltr'?' dir="ltr"':'');
   };
   const snameAttr = (name: string | null, named: unknown, inItem: boolean, quote: boolean): string => {
     if (!name || named || inItem || quote) return '';
@@ -398,6 +447,15 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   const alignValue = (align: string | undefined,rtl:boolean): string | null =>
     align==='start'?(rtl?'right':'left'):align==='end'?(rtl?'left':'right'):
     align==='center'||align==='right'||align==='left'||align==='justify'?align:rtl?'right':null;
+  const resolveDirection=(name:string|null):'rtl'|'ltr'|null=>{
+    const seen=new Set<string>();
+    while(name&&styles.has(name)&&!seen.has(name)){
+      seen.add(name);const st=styles.get(name)!;
+      if(st.rtl!==undefined)return st.rtl?'rtl':'ltr';
+      name=st.parent??null;
+    }
+    return defaultRtl?'rtl':null;
+  };
   const resolveAlign = (name: string | null): string | null => {
     const seen = new Set<string>();
     let align:string|undefined, rtl:boolean|undefined;
@@ -863,7 +921,8 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           const reps = count(c, 'number-rows-repeated', rowsLeft);
           rowsLeft -= reps;
           const rowStyle = c.getAttributeNS(NS_TABLE, 'default-cell-style-name');
-          let rowH = '<tr>';
+          const rsStyle=resolveRow(c.getAttributeNS(NS_TABLE,'style-name')??'');
+          let rowH = '<tr'+(rsStyle.height?' data-row-height="'+rsStyle.height+'" data-row-height-mode="'+(rsStyle.mode??'minimum')+'"':'')+(rsStyle.split?' data-row-split="1"':'')+'>';
           let col = 0;
           for (const cell of kids(c)) {
             if (is(cell, NS_TABLE, 'covered-table-cell')) {
@@ -891,7 +950,12 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
               const csn = cell.getAttributeNS(NS_TABLE, 'style-name') || rowStyle || defaults[col] || '';
               // CellD/CellH are ordinary style names, not reserved identifiers.
               const cst = resolveCell(csn);
-              const attrs = (cs > 1 ? ` colspan="${cs}"` : '') + (rs > 1 ? ` rowspan="${rs}"` : '') + (cst?.bg && !(header && cst.bg === '#eeeeee') ? ` data-bg="${cst.bg}"` : '') + (cst?.bd ? ' data-bd="none"' : '');
+              const pad=cst.padding??{},customPad=CELL_SIDES.some(k=>pad[k]!=null&&pad[k]!==ODT_CELL_PADDING[k]);
+              const borders=cst.bd?null:customBorders(cst.borders??{});
+              const extra=(cst.valign?' data-valign="'+cst.valign+'"':'')+
+                (cst.direction?' data-cell-direction="'+cst.direction+'"':'')+
+                (customPad?' data-cpad="'+paddingData(pad)+'"':'')+(borders?' data-cborder="'+bordersData(borders)+'"':'');
+              const attrs = (cs > 1 ? ` colspan="${cs}"` : '') + (rs > 1 ? ` rowspan="${rs}"` : '') + (cst?.bg && !(header && cst.bg === '#eeeeee') ? ` data-bg="${cst.bg}"` : '') + (cst?.bd ? ' data-bd="none"' : '')+extra;
               const html = `<${tag}${attrs}${widthAttr(grid, col++, cs)}>${inner}</${tag}>`;
               bytesLeft -= html.length * reps;
               if (bytesLeft < 0) throw new Error('Zbyt duża zawartość tabeli ODT.');

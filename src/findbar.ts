@@ -49,6 +49,7 @@ export function expandRepl(q: string, o: FindOpts, matched: string, rep: string)
 /** Bounded replacement of one string, preserving JS capture and context
  * substitution semantics. Limit before materializing an oversized result. */
 export function boundedReplace(raw:string,re:RegExp,rep:string,regex:boolean,limit:number):string {
+  if(!Number.isSafeInteger(limit)||limit<0)throw new FindReplacementLimitError();
   const parts:string[]=[];let used=0,last=0;
   const append=(s:string)=>{used+=s.length;if(used>limit)throw new FindReplacementLimitError();parts.push(s);};
   re.lastIndex=0;
@@ -98,25 +99,38 @@ export function mountFindBar(root: HTMLElement, ad: FindAdapter) {
   const q = el.querySelector<HTMLInputElement>('.fb-q')!, r = el.querySelector<HTMLInputElement>('.fb-r')!;
   const cnt = el.querySelector<HTMLElement>('.fb-count')!;
   const o: FindOpts = { matchCase: false, whole: false };
-  const canAct = () => !!q.value && q.getAttribute('aria-invalid') !== 'true';
+  let alive=true, queryComposing=false, replacementComposing=false, validatedQuery:string|undefined;
+  const canAct = () => alive&&!el.hidden&&!queryComposing&&validatedQuery===q.value&&!!q.value&&q.getAttribute('aria-invalid')!=='true';
+  const canReplace=()=>canAct()&&!replacementComposing&&el.classList.contains('with-rep');
+  const syncControls=()=>{
+    el.querySelectorAll<HTMLButtonElement>('[data-a=prev],[data-a=next]').forEach(b=>b.disabled=!canAct());
+    el.querySelectorAll<HTMLButtonElement>('[data-a=rep],[data-a=repall]').forEach(b=>b.disabled=!canReplace());
+  };
   const show = (x: { index: number; total: number }) => { cnt.textContent = !q.value ? '' : x.total ? `${x.index}/${x.total}` : 'brak'; };
   const run = () => {
+    if(!alive||el.hidden||queryComposing){validatedQuery=undefined;syncControls();return;}
+    validatedQuery=undefined;
     const invalid = !!(q.value && o.regex && !makeRegex(q.value, o));
     q.setAttribute('aria-invalid', String(invalid));
-    el.querySelectorAll<HTMLButtonElement>('[data-a=prev],[data-a=next],[data-a=rep],[data-a=repall]').forEach(b => b.disabled = invalid || !q.value);
     const n = ad.search(invalid ? '' : q.value, {...o});
+    validatedQuery=q.value;syncControls();
     if (invalid) { cnt.textContent = 'Błędny wzorzec'; return; }
     show(n ? ad.step(0) : {index:0,total:0});
   };
-  q.addEventListener('input', e => { if (!(e as InputEvent).isComposing) run(); });
-  q.addEventListener('compositionend', run);
+  q.addEventListener('compositionstart',()=>{queryComposing=true;validatedQuery=undefined;syncControls();});
+  q.addEventListener('input', e => { if ((e as InputEvent).isComposing){queryComposing=true;validatedQuery=undefined;syncControls();}else run(); });
+  q.addEventListener('compositionend',()=>{queryComposing=false;run();});
+  r.addEventListener('compositionstart',()=>{replacementComposing=true;syncControls();});
+  r.addEventListener('input',e=>{if((e as InputEvent).isComposing){replacementComposing=true;syncControls();}});
+  r.addEventListener('compositionend',()=>{replacementComposing=false;syncControls();});
   el.addEventListener('keydown', e => {
+    if(!alive||el.hidden)return;
     if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
     const key = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
     if (key === 'escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
     if (mod && (key === 'f' || key === 'h')) {
       e.preventDefault(); e.stopPropagation();
-      if (key === 'h') el.classList.add('with-rep');
+      if (key === 'h'){el.classList.add('with-rep');syncControls();}
       const target = key === 'h' && q.value ? r : q;
       target.focus(); target.select(); return;
     }
@@ -127,7 +141,7 @@ export function mountFindBar(root: HTMLElement, ad: FindAdapter) {
   },true);
   q.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); if (canAct()) show(ad.step(e.shiftKey ? -1 : 1)); } if (e.key === 'Escape') close(); });
   const replaceSafe=(all:boolean)=>{
-    if (!canAct()) return;
+    if (!canReplace()) return;
     try{
       if(all){const n=ad.replaceAll(r.value);cnt.textContent=n?`zamieniono: ${n}`:'brak';}
       else show(ad.replaceCurrent(r.value));
@@ -138,7 +152,7 @@ export function mountFindBar(root: HTMLElement, ad: FindAdapter) {
   };
   r.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); if (canAct()) replaceSafe(false); } if (e.key === 'Escape') close(); });
   el.addEventListener('click', (e) => {
-    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-a]'); if (!b) return;
+    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-a]'); if (!b || !alive || el.hidden) return;
     const a = b.dataset.a;
     if ((a === 'next' || a === 'prev' || a === 'rep' || a === 'repall') && !canAct()) return;
     if (a === 'next') show(ad.step(1)); else if (a === 'prev') show(ad.step(-1));
@@ -152,12 +166,21 @@ export function mountFindBar(root: HTMLElement, ad: FindAdapter) {
   let previous: HTMLElement | null = null;
   function close() {
     if (el.hidden) return;
-    el.hidden = true; ad.clear();
-    if (previous?.isConnected) previous.focus({preventScroll:true});
+    el.hidden = true;validatedQuery=undefined;queryComposing=replacementComposing=false;syncControls();ad.clear();
+    if (previous?.isConnected){
+      const touchEditor=previous.matches('input,textarea,[contenteditable="true"]')&&(navigator.maxTouchPoints>0||/Android/i.test(navigator.userAgent));
+      if(!touchEditor)previous.focus({preventScroll:true});
+    }
     previous = null;
   }
+  window.addEventListener('paker:leave',()=>{
+    if(!alive)return;
+    const wasOpen=el.isConnected&&!el.hidden;alive=false;el.hidden=true;validatedQuery=undefined;previous=null;syncControls();
+    if(wasOpen)ad.clear();
+  },{once:true});
   return {
     open(withReplace = false) {
+      if(!alive)return;
       const opening = el.hidden;
       if (opening && document.activeElement instanceof HTMLElement && root.contains(document.activeElement))
         previous = document.activeElement;

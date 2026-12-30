@@ -271,6 +271,126 @@ function stableProduct(values:number[]):number {
   const absolute=exponent< -1022?mantissa*2**(exponent+1074)*Number.MIN_VALUE:mantissa*2**exponent;
   return sign*absolute;
 }
+// Regular coupon schedule anchored to maturity. Compute the month offset
+// directly, so February cannot permanently change a later 29th/30th/31st.
+interface CouponPeriod {
+  previous:number; next:number; count:number; frequency:number;
+  elapsed:number; length:number; remaining:number;
+}
+function couponPeriod(settlement:number,maturity:number,frequency:number,basis:number):CouponPeriod|Err {
+  frequency=Math.trunc(frequency);basis=Math.trunc(basis);
+  if(![1,2,4].includes(frequency)||basis<0||basis>4||settlement>=maturity)return new Err('#LICZBA!');
+  const date=(serial:number)=>new Date((serial-25569)*86400000);
+  const a=date(settlement),m=date(maturity),step=12/frequency;
+  const month=m.getUTCFullYear()*12+m.getUTCMonth(),day=m.getUTCDate();
+  const lastDay=(y:number,mon:number)=>new Date(Date.UTC(y,mon+1,0)).getUTCDate();
+  const eom=day===lastDay(m.getUTCFullYear(),m.getUTCMonth());
+  const at=(back:number)=>{
+    const target=month-back*step,y=Math.floor(target/12),mon=target-y*12;
+    const days=lastDay(y,mon),d=eom?days:Math.min(day,days);
+    return Math.round(Date.UTC(y,mon,d)/86400000+25569);
+  };
+  let count=Math.floor((month-(a.getUTCFullYear()*12+a.getUTCMonth()))/step);
+  if(at(count)>settlement)count++;
+  // Dates exactly on a coupon belong to the following period.
+  const previous=Math.max(0,at(count)),next=at(count-1);
+  if(count<1||previous>settlement||next<=settlement)return new Err('#LICZBA!');
+  const days=(start:number,end:number)=>{
+    if(basis!==0&&basis!==4)return end-start;
+    const p=date(start),q=date(end),py=p.getUTCFullYear(),pm=p.getUTCMonth(),qy=q.getUTCFullYear(),qm=q.getUTCMonth();
+    const px=p.getUTCDate(),qx=q.getUTCDate();
+    // The coupon US convention treats month-end February like day 30.
+    // The European convention adjusts day 31, but not February's last day.
+    const d1=basis===0&&pm===1&&px===lastDay(py,pm)?30:Math.min(px,30);
+    const d2=basis===0&&qm===1&&qx===lastDay(qy,qm)?30:Math.min(qx,30);
+    return (qy-py)*360+(qm-pm)*30+d2-d1;
+  };
+  const elapsed=days(previous,settlement);
+  const length=basis===1?next-previous:(basis===3?365:360)/frequency;
+  // Published COUPDAYSNC uses the forward calendar span on actual bases.
+  // PRICE/DURATION use the declared period length less accrued days instead.
+  const remaining=basis===0?days(previous,next)-elapsed:days(settlement,next);
+  return {previous,next,count,frequency,elapsed,length,remaining};
+}
+// Discounted geometric coupon stream in log coordinates, preserving tiny
+// yields and preventing long-dated bonds from overflowing during YIELD.
+function couponLogSum(x:number,count:number):number {
+  if(x===0)return Math.log(count);
+  const t=-Math.abs(x);
+  return Math.log(-Math.expm1(t*count))-Math.log(-Math.expm1(t))+(x<0?-x*(count-1):0);
+}
+function logAdd(a:number,b:number):number {
+  const high=Math.max(a,b);
+  return high===-Infinity?high:high+Math.log1p(Math.exp(Math.min(a,b)-high));
+}
+function bondDirtyLog(period:CouponPeriod,coupon:number,redemption:number,logDiscount:number):number {
+  const offset=(period.length-period.elapsed)/period.length;
+  const principal=Math.log(redemption)-(offset+period.count-1)*logDiscount;
+  return coupon===0?principal:logAdd(principal,Math.log(coupon)-offset*logDiscount+couponLogSum(logDiscount,period.count));
+}
+function bondPrice(period:CouponPeriod,coupon:number,redemption:number,yieldRate:number):number|Err {
+  const offset=(period.length-period.elapsed)/period.length,interest=coupon*period.elapsed/period.length;
+  if(period.count===1){
+    const denominator=1+yieldRate/period.frequency*offset;
+    return denominator>0?finiteResult(redemption/denominator+coupon/denominator-interest):new Err('#LICZBA!');
+  }
+  if(yieldRate===0)return finiteResult(stableSum([redemption,coupon*(period.count-period.elapsed/period.length)]));
+  const logDiscount=Math.log1p(yieldRate/period.frequency);
+  return finiteResult(Math.exp(bondDirtyLog(period,coupon,redemption,logDiscount))-interest);
+}
+function bondYield(period:CouponPeriod,coupon:number,redemption:number,price:number):number|Err {
+  const offset=(period.length-period.elapsed)/period.length,interest=coupon*period.elapsed/period.length;
+  const target=price+interest;
+  if(!Number.isFinite(target)||target<=0)return new Err('#LICZBA!');
+  if(period.count===1){
+    if(offset===0)return new Err('#DZIEL/0!');
+    return finiteResult((redemption/target+coupon/target-1)/offset*period.frequency);
+  }
+  const logTarget=Math.log(target);
+  const fn=(x:number)=>bondDirtyLog(period,coupon,redemption,x)-logTarget;
+  const center=fn(0);
+  if(Math.abs(center)<=1e-14)return 0;
+  // Locate the root on either side of zero. The variable is log(1+y/f),
+  // so even a negative yield never crosses the discount base's singularity.
+  let lo=0,hi=0;
+  if(center>0){
+    for(let i=0;i<32;i++){
+      hi=Math.min(709,0.01*2**i);
+      if(fn(hi)<=0)break;
+      if(hi===709)return new Err('#LICZBA!');
+    }
+    if(fn(hi)>0)return new Err('#LICZBA!');
+  }else{
+    for(let i=0;i<32;i++){
+      lo=Math.max(-36, -0.01*2**i);
+      if(fn(lo)>=0)break;
+      if(lo===-36)return new Err('#LICZBA!');
+    }
+    if(fn(lo)<0)return new Err('#LICZBA!');
+  }
+  for(let i=0;i<100;i++){
+    const mid=lo+(hi-lo)/2,residual=fn(mid);
+    if(Math.abs(residual)<=1e-12)return finiteResult(Math.expm1(mid)*period.frequency);
+    if(mid===lo||mid===hi)break;
+    if(residual>0)lo=mid;else hi=mid;
+  }
+  return new Err('#LICZBA!');
+}
+function bondDuration(period:CouponPeriod,coupon:number,yieldRate:number):number|Err {
+  const offset=(period.length-period.elapsed)/period.length,last=offset+period.count-1;
+  if(!coupon)return last/period.frequency;
+  const logDiscount=Math.log1p(yieldRate/period.frequency),logCoupon=Math.log(coupon);
+  // Center the discounted weights to avoid underflow when one cash stream
+  // is negligible compared with the other; use at most one pass over coupons.
+  const principalLog=Math.log(100)-last*logDiscount;
+  const peak=Math.max(logCoupon-offset*logDiscount,principalLog);
+  let weight=Math.exp(principalLog-peak),weighted=last*weight;
+  for(let i=0;i<period.count;i++){
+    const time=offset+i,w=Math.exp(logCoupon-time*logDiscount-peak);
+    weight+=w;weighted+=time*w;
+  }
+  return finiteResult(weighted/weight/period.frequency);
+}
 // Apply percentage scaling to the decimal exponent before converting to
 // double. Otherwise a finite result may overflow/underflow in an intermediate
 // conversion (e.g. 1e310% or 1e308 followed by many percent marks).
@@ -338,6 +458,10 @@ const PL: Record<string, string> = {
   'MIN': 'MIN', 'MAX': 'MAX', 'ZAOKR.W.GÓRĘ.DO.WIELOKR': 'CEILING', 'ZAOKR.W.DÓŁ.DO.WIELOKR': 'FLOOR', 'STDEV.S': 'STDEV', 'STDEV.P': 'STDEVP', 'VAR.S': 'VAR', 'VAR.P': 'VARP',
   'RANK.EQ': 'RANK', 'MODE.SNGL': 'MODE', 'PERCENTILE.INC': 'PERCENTILE', 'QUARTILE.INC': 'QUARTILE', 'COVARIANCE.P': 'COVAR', 'FORECAST.LINEAR': 'FORECAST',
   'STOPA.DYSK': 'DISC', 'CENA.DYSK': 'PRICEDISC', 'RENT.DYSK': 'YIELDDISC',
+  'WYPŁ.DNI.OD.POCZ':'COUPDAYBS', 'WYPŁ.DNI':'COUPDAYS', 'WYPŁ.DNI.NAST':'COUPDAYSNC',
+  'WYPŁ.DATA.NAST':'COUPNCD', 'WYPŁ.DATA.POPRZ':'COUPPCD', 'WYPŁ.LICZBA':'COUPNUM',
+  'CENA':'PRICE', 'RENTOWNOŚĆ':'YIELD', 'ROCZ.PRZYCH':'DURATION', 'ROCZ.PRZYCH.M':'MDURATION',
+  'DURATION_ADD':'DURATION',
   'CAŁKOWITA': 'INT', 'POTĘGA': 'POWER', 'ILE.PUSTYCH': 'COUNTBLANK', 'ZMIENNA': 'LET', 'MAPUJ': 'MAP', 'REDUKUJ': 'REDUCE', 'SKANUJ': 'SCAN', 'PRZEZWIERSZ': 'BYROW', 'PRZEZKOL': 'BYCOL', 'TWÓRZTABLICĘ': 'MAKEARRAY',
 };
 
@@ -488,7 +612,7 @@ export function parseFormula(src: string): Node {
           else {
             for (;;) {
               // Functions with supported optional arguments may use explicit empty slots.
-              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,RANDARRAY:0,TREND:1,GROWTH:1,DCOUNT:1,DCOUNTA:1,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,DOLLAR:1,PMT:3,PV:3,FV:3,ATAN2:0,LOG:0,TRIMMEAN:0,RANK:0,'RANK.AVG':0,NUMBERVALUE:1,ADDRESS:2,PERCENTRANK:2,'PERCENTRANK.INC':2,'PERCENTRANK.EXC':2,FIXED:1,UNIQUE:1,DISC:4,INTRATE:4,RECEIVED:4,PRICEDISC:4,YIELDDISC:4,ACCRINTM:3,VDB:5,DB:4,RATE:3};
+              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,RANDARRAY:0,TREND:1,GROWTH:1,DCOUNT:1,DCOUNTA:1,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,COUPDAYBS:3,COUPDAYS:3,COUPDAYSNC:3,COUPNCD:3,COUPPCD:3,COUPNUM:3,PRICE:6,YIELD:6,DURATION:5,MDURATION:5,DOLLAR:1,PMT:3,PV:3,FV:3,ATAN2:0,LOG:0,TRIMMEAN:0,RANK:0,'RANK.AVG':0,NUMBERVALUE:1,ADDRESS:2,PERCENTRANK:2,'PERCENTRANK.INC':2,'PERCENTRANK.EXC':2,FIXED:1,UNIQUE:1,DISC:4,INTRATE:4,RECEIVED:4,PRICEDISC:4,YIELDDISC:4,ACCRINTM:3,VDB:5,DB:4,RATE:3};
               const firstOptional=omitAt[PL[up]??up];
               if (firstOptional!==undefined && args.length>=firstOptional && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
               else args.push(expr(1));
@@ -3871,6 +3995,43 @@ export class Evaluator {
           terms.push(term);
         }
         return NUM(stableSum(terms));
+      }
+      case 'COUPDAYBS': case 'COUPDAYS': case 'COUPDAYSNC':
+      case 'COUPNCD': case 'COUPPCD': case 'COUPNUM': {
+        if(args.length<3||args.length>4||args.slice(0,3).some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const start=calendarDay(arg(0)),end=calendarDay(arg(1)),frequency=n(2);
+        const basis=args[3]?.t==='omitted'?0:n(3,0);
+        if(isErr(start))return start;if(isErr(end))return end;
+        if(isErr(frequency))return frequency;if(isErr(basis))return basis;
+        const period=couponPeriod(start,end,frequency,basis);
+        if(isErr(period))return period;
+        switch(name){
+          case 'COUPDAYBS':return period.elapsed;
+          case 'COUPDAYS':return period.length;
+          case 'COUPDAYSNC':return period.remaining;
+          case 'COUPNCD':return period.next;
+          case 'COUPPCD':return period.previous;
+          default:return period.count;
+        }
+      }
+      case 'PRICE': case 'YIELD': case 'DURATION': case 'MDURATION': {
+        const duration=name==='DURATION'||name==='MDURATION',required=duration?5:6;
+        if(args.length<required||args.length>required+1||args.slice(0,required).some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const start=calendarDay(arg(0)),end=calendarDay(arg(1)),rate=n(2),amount=n(3),
+          redemption=duration?100:n(4),frequency=n(required-1),basis=args[required]?.t==='omitted'?0:n(required,0);
+        if(isErr(start))return start;if(isErr(end))return end;
+        if(isErr(rate))return rate;if(isErr(amount))return amount;if(isErr(redemption))return redemption;
+        if(isErr(frequency))return frequency;if(isErr(basis))return basis;
+        if(rate<0||redemption<=0||(name==='YIELD'?amount<=0:amount<0))return new Err('#LICZBA!');
+        const period=couponPeriod(start,end,frequency,basis);
+        if(isErr(period))return period;
+        const coupon=rate*(100/period.frequency);
+        if(!Number.isFinite(coupon))return new Err('#LICZBA!');
+        if(name==='PRICE')return bondPrice(period,coupon,redemption,amount);
+        if(name==='YIELD')return bondYield(period,coupon,redemption,amount);
+        const d=bondDuration(period,coupon,amount);
+        if(isErr(d))return d;
+        return name==='MDURATION'?NUM(d/(1+amount/period.frequency)):d;
       }
       case 'DISC': case 'INTRATE': case 'RECEIVED': case 'PRICEDISC': case 'YIELDDISC': case 'ACCRINTM': {
         const accrued=name==='ACCRINTM';

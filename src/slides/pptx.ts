@@ -1,7 +1,7 @@
 import { parseOfficeXml, officeRelationships, internalPartPath } from '../io/office-xml';
 // Import i eksport PPTX (PresentationML) – własna implementacja na JSZip.
 import JSZip from 'jszip';
-import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, ImageCrop, TextInsets, DEFAULT_TEXT_INSETS, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, LineCap, LineJoin, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
+import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, ImageCrop, TextInsets, DEFAULT_TEXT_INSETS, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validTransitionSpeed, validTransitionDirection, validAnimationDirection, validAdvanceAfter, validAnimationDuration, LineCap, LineJoin, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
 import { slideChartXml } from '../sheets/xlsx-chart';
 import { exportXlsx } from '../sheets/xlsx';
@@ -130,10 +130,13 @@ function timingXml(els: El[]): string {
     const a = el.anim!;
     const tgt = `<p:tgtEl><p:spTgt spid="${spid}"/></p:tgtEl>`;
     const preset = a === 'appear' ? 1 : a === 'fade' ? 10 : 22;
-    const sub = a === 'wipe' ? 8 : 0;
+    const direction=validAnimationDirection(el.animDirection)?el.animDirection:'left';
+    const wipeDir=direction==='top'?'up':direction==='bottom'?'down':direction;
+    const sub=a==='wipe'?({left:8,right:2,top:4,bottom:1}[direction]):0;
+    const duration=validAnimationDuration(el.animDuration)?el.animDuration:500;
     const i1 = nid(), i2 = nid(), i3 = nid(), i4 = nid(), i5 = nid();
     const set = `<p:set><p:cBhvr><p:cTn id="${i4}" dur="1" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst></p:cTn>${tgt}<p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="visible"/></p:to></p:set>`;
-    const eff = a === 'appear' ? '' : `<p:animEffect transition="in" filter="${a === 'fade' ? 'fade' : 'wipe(left)'}"><p:cBhvr><p:cTn id="${i5}" dur="500"/>${tgt}</p:cBhvr></p:animEffect>`;
+    const eff = a === 'appear' ? '' : `<p:animEffect transition="in" filter="${a === 'fade' ? 'fade' : `wipe(${wipeDir})`}"><p:cBhvr><p:cTn id="${i5}" dur="${duration}"/>${tgt}</p:cBhvr></p:animEffect>`;
     return `<p:par><p:cTn id="${i1}" fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="${i2}" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="${i3}" presetID="${preset}" presetClass="entr" presetSubtype="${sub}" fill="hold" grpId="0" nodeType="clickEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>${set}${eff}</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>`;
   });
   if (!steps.length) return '';
@@ -339,7 +342,11 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
     const rels: string[] = [`<Relationship Id="rId1" Type="${R}/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>`];
     const shapes = shapesOf(slide.els, rels, si + 1);
     const bg = bgXml(slide.bg);
-    const trans = slide.transition ? `<p:transition spd="med">${slide.transition === 'fade' ? '<p:fade/>' : slide.transition === 'push' ? '<p:push dir="l"/>' : '<p:zoom dir="in"/>'}</p:transition>` : '';
+    const direction=validTransitionDirection(slide.transitionDirection)?({left:'l',right:'r',up:'u',down:'d'}[slide.transitionDirection]):'l';
+    const speed=validTransitionSpeed(slide.transitionSpeed)?slide.transitionSpeed:'med';
+    const advance=validAdvanceAfter(slide.advanceAfter)?` advTm="${Math.round(slide.advanceAfter*1000)}"`:'';
+    const effect=slide.transition==='fade'?'<p:fade/>':slide.transition==='push'||slide.transition==='wipe'?`<p:${slide.transition} dir="${direction}"/>`:slide.transition==='zoom'?`<p:zoom dir="${slide.zoomDirection==='out'?'out':'in'}"/>`:slide.transition==='split'?'<p:split orient="vert" dir="out"/>':'';
+    const trans=effect||advance?`<p:transition spd="${speed}"${advance}>${effect}</p:transition>`:'';
     const timing = timingXml(slide.els);
     zip.file(`ppt/slides/slide${si + 1}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ${NSD}${slide.hidden ? ' show="0"' : ''}${slide.hideMaster ? ' showMasterSp="0"' : ''}><p:cSld${slide.name ? ` name="${esc(slide.name)}"` : ''}>${bg}${EMPTY_TREE}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>${trans}${timing}</p:sld>`);
     if (slide.notes?.trim()) {
@@ -689,9 +696,21 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     };
     const tr = sdoc.getElementsByTagNameNS(P, 'transition')[0];
     if (tr) {
-      const names = Array.from(tr.getElementsByTagName('*')).map((e) => e.localName);
-      if (names.includes('fade')) slide.transition = 'fade'; else if (names.includes('zoom')) slide.transition = 'zoom';
-      else if (names.some((n) => ['push', 'wipe', 'cover', 'pull', 'split', 'cut', 'dissolve'].includes(n))) slide.transition = 'push';
+      const speed=tr.getAttribute('spd');if(validTransitionSpeed(speed)&&speed!=='med')slide.transitionSpeed=speed;
+      const raw=tr.getAttribute('advTm'),seconds=raw&&/^\d+$/.test(raw)?Number(raw)/1000:undefined;
+      if(validAdvanceAfter(seconds))slide.advanceAfter=seconds;
+      const effects=kids(tr).filter(e=>e.namespaceURI===P);
+      const effect=effects.find(e=>['fade','zoom','push','wipe','split','cover','pull','cut','dissolve'].includes(e.localName));
+      if(effect){
+        const type=effect.localName;
+        if(type==='fade'||type==='zoom'||type==='push'||type==='wipe'||type==='split')slide.transition=type;
+        else slide.transition='push';
+        if(type==='push'||type==='wipe'){
+          const dir=effect.getAttribute('dir'),direction=dir==='r'?'right':dir==='u'?'up':dir==='d'?'down':dir==='l'?'left':undefined;
+          if(validTransitionDirection(direction)&&direction!=='left')slide.transitionDirection=direction;
+        }
+        if(type==='zoom'&&effect.getAttribute('dir')==='out')slide.zoomDirection='out';
+      }
     }
     const noteRels=[...srels.values()].filter(r=>r.type.endsWith('/notesSlide'));
     if(noteRels.length>1)throw new Error('Uszkodzony plik PPTX (niejednoznaczne notatki slajdu).');
@@ -1190,7 +1209,19 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       const spid = ctn.getElementsByTagNameNS(P, 'spTgt')[0]?.getAttribute('spid');
       const el = spid ? spOf.get(spid) : undefined; if (!el||el.anim) continue;
       const pid = ctn.getAttribute('presetID');
-      el.anim = pid === '1' ? 'appear' : pid === '22' ? 'wipe' : 'fade';animationOrder.push(el);
+      el.anim = pid === '1' ? 'appear' : pid === '22' ? 'wipe' : 'fade';
+      const effect=ctn.getElementsByTagNameNS(P,'animEffect')[0];
+      if(el.anim!=='appear'&&effect){
+        const raw=effect.getElementsByTagNameNS(P,'cTn')[0]?.getAttribute('dur');
+        const duration=raw&&/^\d+$/.test(raw)?Number(raw):undefined;
+        if(validAnimationDuration(duration)&&duration!==500)el.animDuration=duration;
+        if(el.anim==='wipe'){
+          const dir=/^wipe\((left|right|up|down)\)$/.exec(effect.getAttribute('filter')??'')?.[1];
+          const mapped=dir==='up'?'top':dir==='down'?'bottom':dir;
+          if(validAnimationDirection(mapped)&&mapped!=='left')el.animDirection=mapped;
+        }
+      }
+      animationOrder.push(el);
     }
     recordAnimationOrder(slide.els,animationOrder);
     // Layouts may themselves contain decorations (e.g. a logo). The

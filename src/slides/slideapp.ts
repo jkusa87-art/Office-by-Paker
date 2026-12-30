@@ -12,7 +12,7 @@ import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
-import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
+import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, validTransitionSpeed, validTransitionDirection, validAnimationDirection, validAdvanceAfter, validAnimationDuration, transitionDurationMs, moveAnimationStep, TransitionSpeed, TransitionDirection, AnimationDirection, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
 import { esc, colorToHex } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -502,7 +502,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       <button class="tb txt" id="sl-up" title="Przesuń slajd w górę">▲</button><button class="tb txt" id="sl-down" title="Przesuń slajd w dół">▼</button>
       <button class="tb txt" id="master" title="Slajd wzorcowy: tło i obiekty widoczne na wszystkich slajdach">▦ Wzorzec</button>
       <label class="tb colorbtn" title="Tło slajdu">▭<input type="color" id="bg" value="#ffffff"></label>
-      <select id="trans" title="Przejście do tego slajdu w pokazie"><option value="">Przejście: brak</option><option value="fade">Zanikanie</option><option value="push">Przesunięcie</option><option value="zoom">Powiększenie</option></select><button class="tb txt" id="trans-all" title="Zastosuj to przejście do wszystkich slajdów">wszystkie</button><select id="anim" title="Animacja wejścia zaznaczonego obiektu (pojawia się po kliknięciu w pokazie, w kolejności obiektów)"><option value="">Animacja: brak</option><option value="appear">Pojawienie</option><option value="fade">Zanikanie</option><option value="wipe">Wsuwanie z lewej</option></select><span class="sep"></span>
+      <select id="trans" title="Przejście do tego slajdu w pokazie"><option value="">Przejście: brak</option><option value="fade">Zanikanie</option><option value="push">Przesunięcie</option><option value="zoom">Powiększenie</option><option value="wipe">Odsłanianie</option><option value="split">Rozsunięcie od środka</option></select><button class="tb txt" id="trans-all" title="Zastosuj to przejście do wszystkich slajdów">wszystkie</button><select id="anim" title="Animacja wejścia zaznaczonego obiektu (pojawia się po kliknięciu w pokazie, w kolejności obiektów)"><option value="">Animacja: brak</option><option value="appear">Pojawienie</option><option value="fade">Zanikanie</option><option value="wipe">Wsuwanie z lewej</option></select><span class="sep"></span>
       <button class="tb txt" id="add-text" title="Pole tekstowe">T pole</button>
       <button class="tb" id="add-rect" title="Prostokąt">▭</button><button class="tb" id="add-round" title="Zaokrąglony prostokąt">▢</button><button class="tb" id="add-ellipse" title="Elipsa">◯</button><button class="tb" id="add-tri" title="Trójkąt">△</button><button class="tb" id="add-dia" title="Romb">◇</button><button class="tb" id="add-rarr" title="Strzałka blokowa">⇨</button><button class="tb" id="add-darr" title="Strzałka blokowa w dół">⇩</button><button class="tb" id="add-uarr" title="Strzałka blokowa w górę">⇧</button><button class="tb" id="add-line" title="Linia">╱</button><button class="tb" id="add-arrow" title="Strzałka">↗</button><button class="tb txt" id="flip" title="Odwróć w pionie">⇅</button><button class="tb txt" id="flip-h" title="Odwróć w poziomie">⇄</button>
       <button class="tb txt" id="add-img" title="Wstaw obraz">🖼 obraz</button><span class="sep"></span>
@@ -795,6 +795,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
           ['Nowy slajd: pusty', newSlide('blank')], '-',
           [deck.slides[i].hideMaster ? 'Pokaż wzorzec na tym slajdzie' : 'Ukryj wzorzec na tym slajdzie', () => act(() => { const s = slide(); if (s.hideMaster) delete s.hideMaster; else s.hideMaster = true; })],
           [s.hidden?'Włącz w pokazie':'Pomiń w pokazie',()=>act(()=>{s.hidden=s.hidden?undefined:true;})],
+          ...(s.transition?[['Szybkość przejścia…',transitionSpeedDialog] as CtxEntry]:[]),
+          ...(s.transition==='push'||s.transition==='wipe'?[['Kierunek przejścia…',transitionDirectionDialog] as CtxEntry]:[]),
+          ...(s.transition==='zoom'?[['Kierunek powiększenia…',zoomDirectionDialog] as CtxEntry]:[]),
+          ['Automatyczne przejście…',advanceDialog],
           ['Rozpocznij pokaz od tego slajdu', () => $('play').click()],
         ]);
         if(keyboard)document.querySelector<HTMLElement>('.ctxmenu [role="menuitem"]')?.focus({preventScroll:true});
@@ -1639,9 +1643,39 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     drafts.schedule();
   });
   notesEl.addEventListener('blur', commitNotes);
-  transEl.addEventListener('change', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; act(() => { slide().transition = v; }); });
-  $('anim').addEventListener('change', () => { const v = ($('anim') as HTMLSelectElement).value as El['anim'] || undefined; act(() => { for (const e of selEls()) { if (v) e.anim = v; else {delete e.anim;delete e.animOrder;} } }); });
-  $('trans-all').addEventListener('click', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; act(() => { deck.slides.forEach((s) => { s.transition = v; }); }); toast(root, v ? 'Przejście zastosowane do wszystkich slajdów' : 'Usunięto przejścia ze wszystkich slajdów'); });
+  const slideSetting=async(predicate:(s:Slide)=>boolean,title:string,fields:(s:Slide)=>ObjectField[],build:(s:Slide,values:string[])=>Partial<Slide>|undefined,error:string)=>{
+    if(masterMode||disposed||!root.isConnected)return;
+    finishEdit();const owner=deck,target=slide(),before=JSON.stringify(target);
+    if(!predicate(target))return;
+    const r=await dialog(root,title,fields(target));
+    if(!r||disposed||!root.isConnected||masterMode||deck!==owner||slide()!==target||JSON.stringify(target)!==before||!predicate(target))return;
+    const patch=build(target,r);if(!patch){toast(root,error);return;}act(()=>Object.assign(target,patch));
+  };
+  const speedModes:Record<string,TransitionSpeed>={'Szybkie':'fast','Normalne':'med','Wolne':'slow'};
+  const transitionSpeedDialog=()=>slideSetting(s=>!!s.transition,'Szybkość przejścia slajdu',s=>[{label:'Szybkość',value:Object.keys(speedModes).find(k=>speedModes[k]===(s.transitionSpeed??'med'))??'Normalne',options:Object.keys(speedModes)}],(_s,[mode])=>{
+    const speed=Object.prototype.hasOwnProperty.call(speedModes,mode)?speedModes[mode]:undefined;
+    return validTransitionSpeed(speed)?{transitionSpeed:speed==='med'?undefined:speed}:undefined;
+  },'Wybierz prawidłową szybkość przejścia.');
+  const directionModes:Record<string,TransitionDirection>={'Z prawej do lewej':'left','Z lewej do prawej':'right','Z dołu do góry':'up','Z góry do dołu':'down'};
+  const directional=(s:Slide)=>s.transition==='push'||s.transition==='wipe';
+  const transitionDirectionDialog=()=>slideSetting(directional,'Kierunek przejścia slajdu',s=>[{label:'Kierunek',value:Object.keys(directionModes).find(k=>directionModes[k]===(s.transitionDirection??'left'))??'Z prawej do lewej',options:Object.keys(directionModes)}],(_s,[mode])=>{
+    const d=Object.prototype.hasOwnProperty.call(directionModes,mode)?directionModes[mode]:undefined;
+    return validTransitionDirection(d)?{transitionDirection:d==='left'?undefined:d}:undefined;
+  },'Wybierz prawidłowy kierunek przejścia.');
+  const zoomDirectionDialog=()=>slideSetting(s=>s.transition==='zoom','Kierunek powiększenia',s=>[{label:'Kierunek',value:s.zoomDirection==='out'?'Pomniejszenie':'Powiększenie',options:['Powiększenie','Pomniejszenie']}],(_s,[mode])=>mode==='Powiększenie'?{zoomDirection:undefined}:mode==='Pomniejszenie'?{zoomDirection:'out'}:undefined,'Wybierz prawidłowy kierunek.');
+  const advanceDialog=()=>slideSetting(()=>true,'Automatyczne przejście do następnego slajdu',s=>[{label:'Sekundy (od 0,1 do 3600; 0 = ręcznie)',value:String(s.advanceAfter??0)}],(_s,[raw])=>{
+    const seconds=decimal(raw);if(seconds===0)return {advanceAfter:undefined};if(!validAdvanceAfter(seconds))return;
+    return {advanceAfter:Math.round(seconds*1000)/1000};
+  },'Podaj czas od 0,1 do 3600 sekund albo 0 dla ręcznego przejścia.');
+  const applyTransition=(s:Slide,v:Slide['transition'])=>{
+    s.transition=v;
+    if(v!=='push'&&v!=='wipe')delete s.transitionDirection;
+    if(v!=='zoom')delete s.zoomDirection;
+    if(!v)delete s.transitionSpeed;
+  };
+  transEl.addEventListener('change', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; act(() => applyTransition(slide(),v)); });
+  $('anim').addEventListener('change', () => { const v = ($('anim') as HTMLSelectElement).value as El['anim'] || undefined; act(() => { for (const e of selEls()) { if(v){e.anim=v;if(v!=='wipe')delete e.animDirection;if(v==='appear')delete e.animDuration;}else{delete e.anim;delete e.animOrder;delete e.animDuration;delete e.animDirection;} } }); });
+  $('trans-all').addEventListener('click', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; const source=slide(),speed=source.transitionSpeed,direction=source.transitionDirection,zoom=source.zoomDirection;act(()=>{deck.slides.forEach(s=>{applyTransition(s,v);if(v)s.transitionSpeed=speed;if(v==='push'||v==='wipe')s.transitionDirection=direction;if(v==='zoom')s.zoomDirection=zoom;});}); toast(root, v ? 'Przejście zastosowane do wszystkich slajdów' : 'Usunięto przejścia ze wszystkich slajdów'); });
   syncMetaFn = syncMeta; syncMeta();
 
   // ---------- pokaz slajdów ----------
@@ -1665,23 +1699,50 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     overlay.tabIndex=-1;
     const box = document.createElement('div'); box.className = 'stage showstage';
     let nextBox: HTMLElement | null = null, notesBox: HTMLElement | null = null, countEl: HTMLElement | null = null, timerEl: HTMLElement | null = null, mainEl: HTMLElement | null = null, nextWrap: HTMLElement | null = null;
-    let timer = 0;
+    let timer=0,clockStarted=Date.now(),clockElapsed=0,clockRunning=true;
+    const updateClock=()=>{if(timerEl){const seconds=Math.floor((clockElapsed+(clockRunning?Date.now()-clockStarted:0))/1000);timerEl.textContent=`${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`;}};
+    let transitionAnimation:Animation|undefined;
     if (presenter) {
-      show.innerHTML = '<div class="pv-main"></div><aside class="pv-side"><div class="pv-label">Następny slajd</div><div class="pv-next"><div class="stage pv-nstage"></div></div><div class="pv-info"><span class="pv-count"></span><span class="pv-timer">00:00</span></div><div class="row"><button type="button" class="btn" data-show="prev">Wstecz</button><button type="button" class="btn" data-show="next">Dalej</button><button type="button" class="btn" data-show="close">Zakończ pokaz</button></div><div class="pv-label">Notatki</div><div class="pv-notes"></div><div class="pv-help">← → zmiana slajdu · Esc koniec</div></aside>';
+      show.innerHTML = '<div class="pv-main"></div><aside class="pv-side"><div class="pv-label">Następny slajd</div><div class="pv-next"><div class="stage pv-nstage"></div></div><div class="pv-info"><span class="pv-count"></span><span class="pv-timer" aria-label="Czas prezentacji">00:00</span></div><div class="row"><button type="button" class="btn" data-show="clock-pause">Wstrzymaj zegar</button><button type="button" class="btn" data-show="clock-reset">Wyzeruj zegar</button></div><div class="row"><button type="button" class="btn" data-show="prev">Wstecz</button><button type="button" class="btn" data-show="next">Dalej</button><button type="button" class="btn" data-show="close">Zakończ pokaz</button></div><div class="pv-label">Notatki</div><div class="pv-notes"></div><div class="pv-help">← → zmiana slajdu · Esc koniec</div></aside>';
       mainEl = show.querySelector('.pv-main'); mainEl!.append(box);
       nextBox = show.querySelector('.pv-nstage'); nextWrap = show.querySelector('.pv-next'); notesBox = show.querySelector('.pv-notes'); countEl = show.querySelector('.pv-count'); timerEl = show.querySelector('.pv-timer');
-      const t0 = Date.now();
-      timer = window.setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000); timerEl!.textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; }, 1000);
+      clockStarted=Date.now();
+      timer=window.setInterval(updateClock,1000);
+      const pause=overlay.querySelector<HTMLButtonElement>('[data-show=clock-pause]')!;
+      pause.addEventListener('click',()=>{if(clockRunning){clockElapsed+=Date.now()-clockStarted;clockRunning=false;pause.textContent='Wznów zegar';}else{clockStarted=Date.now();clockRunning=true;pause.textContent='Wstrzymaj zegar';}updateClock();});
+      overlay.querySelector('[data-show=clock-reset]')?.addEventListener('click',()=>{clockElapsed=0;clockStarted=Date.now();updateClock();});
     } else show.append(box);
     document.body.appendChild(show);
     let first = true;
     let step = 0; // ile animowanych obiektów już się pojawiło na bieżącym slajdzie
     const animEls = () => animationElements(deck.slides[i].els);
+    const reduced=()=>typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const clipFrom=(direction:AnimationDirection)=>direction==='right'?'inset(0 0 0 100%)':direction==='top'?'inset(0 0 100% 0)':direction==='bottom'?'inset(100% 0 0 0)':'inset(0 100% 0 0)';
+    let advanceTimer=0,advanceDeadline=0,advanceRemaining:number|undefined;
+    const clearAdvance=()=>{if(advanceTimer)window.clearTimeout(advanceTimer);advanceTimer=0;};
+    const pauseAdvance=()=>{if(advanceTimer){advanceRemaining=Math.max(0,advanceDeadline-Date.now());clearAdvance();}};
+    const resumeAdvance=()=>{
+      if(advanceTimer||advanceRemaining===undefined||step<animEls().length||blank||show!==overlay)return;
+      advanceDeadline=Date.now()+advanceRemaining;
+      advanceTimer=window.setTimeout(()=>{advanceTimer=0;advanceRemaining=undefined;if(show===overlay&&!blank)next();},advanceRemaining);
+    };
+    const resetAdvance=(effectDelay=0)=>{clearAdvance();const seconds=deck.slides[i].advanceAfter;advanceRemaining=validAdvanceAfter(seconds)?Math.round(seconds*1000)+effectDelay:undefined;resumeAdvance();};
     const applyAnim = (animate: boolean) => {
       animEls().forEach((e, k) => {
         const d = Array.from(box.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node => node.dataset.id === e.id); if (!d) return;
         if (k >= step) { d.style.visibility = 'hidden'; return; }
-        if (animate && k === step - 1 && e.anim !== 'appear') { d.classList.add('an-' + e.anim); }
+        if(animate&&k===step-1&&e.anim!=='appear'){
+          d.classList.add('an-'+e.anim);
+          const duration=validAnimationDuration(e.animDuration)?e.animDuration:500;
+          const direction=validAnimationDirection(e.animDirection)?e.animDirection:'left';
+          d.style.animationDuration=duration+'ms';
+          if(e.anim==='wipe')d.dataset.animDirection=direction;
+          if(reduced())d.style.animation='none';
+          else if(typeof d.animate==='function'){
+            d.style.animation='none';
+            d.animate(e.anim==='fade'?[{opacity:0},{opacity:1}]:[{clipPath:clipFrom(direction)},{clipPath:'inset(0)'}],{duration,easing:'ease-out'});
+          }
+        }
       });
     };
     // Animations and resizing rebuild the slide DOM. Retain the same visible
@@ -1715,9 +1776,31 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         box.style.transform = `translate(-50%,-50%) scale(${k})`;
       }
       repaint(false,resizing);
-      const tr = deck.slides[i].transition;
-      box.classList.remove('tr-fade', 'tr-push', 'tr-zoom'); void box.offsetWidth;
-      if (tr && !first && !resizing) box.classList.add('tr-' + tr);
+      const source=deck.slides[i],tr=source.transition;
+      if(!resizing){
+        transitionAnimation?.cancel();transitionAnimation=undefined;
+        box.classList.remove('tr-fade','tr-push','tr-zoom','tr-wipe','tr-split');
+        box.style.animation='';box.style.animationDuration='';
+        delete box.dataset.transitionDirection;delete box.dataset.transitionSpeed;delete box.dataset.zoomDirection;
+        void box.offsetWidth;
+        if(tr&&!first){
+          box.classList.add('tr-'+tr);
+          const speed=validTransitionSpeed(source.transitionSpeed)?source.transitionSpeed:'med';
+          const duration=transitionDurationMs(speed),direction=validTransitionDirection(source.transitionDirection)?source.transitionDirection:'left';
+          box.dataset.transitionSpeed=speed;box.style.animationDuration=duration+'ms';
+          if(tr==='push'||tr==='wipe')box.dataset.transitionDirection=direction;
+          if(tr==='zoom')box.dataset.zoomDirection=source.zoomDirection??'in';
+          if(reduced())box.style.animation='none';
+          else if(typeof box.animate==='function'){
+            const base=box.style.transform;
+            const offset=direction==='left'?'translateX(100%)':direction==='right'?'translateX(-100%)':direction==='up'?'translateY(100%)':'translateY(-100%)';
+            const fromDir:AnimationDirection=direction==='left'?'right':direction==='right'?'left':direction==='up'?'bottom':'top';
+            const frames:Keyframe[]=tr==='fade'?[{opacity:0},{opacity:1}]:tr==='push'?[{transform:base+' '+offset},{transform:base}]:tr==='zoom'?[{transform:base+` scale(${source.zoomDirection==='out'?1.3:.7})`,opacity:0},{transform:base,opacity:1}]:tr==='wipe'?[{clipPath:clipFrom(fromDir)},{clipPath:'inset(0)'}]:[{clipPath:'inset(0 50% 0 50%)'},{clipPath:'inset(0)'}];
+            box.style.animation='none';transitionAnimation=box.animate(frames,{duration,easing:'ease-out'});
+          }
+        }
+        resetAdvance();
+      }
       first = false;
     };
     let enteredFullscreen=false;
@@ -1727,7 +1810,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     };
     const close = () => {
       if (show!==overlay) return;
-      window.removeEventListener('paker:leave', close); clearInterval(timer);
+      window.removeEventListener('paker:leave', close); clearInterval(timer);clearAdvance();transitionAnimation?.cancel();
       document.removeEventListener('keydown', key, true); window.removeEventListener('resize', resizeH);
       document.removeEventListener('fullscreenchange', fullscreenChanged);
       show = null;
@@ -1739,12 +1822,16 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (returnFocus?.isConnected) returnFocus.focus();
     };
     const next = () => {
-      if (step < animEls().length) { step++; repaint(true,true); return; }
+      if(step<animEls().length){
+        const effect=animEls()[step];step++;repaint(true,true);
+        if(step>=animEls().length)resetAdvance(effect.anim==='appear'||reduced()?0:validAnimationDuration(effect.animDuration)?effect.animDuration:500);
+        return;
+      }
       const following=visible(i+1,1);
       if(following>=0){i=following;draw();}else close();
     };
     const prev = () => {
-      if (step > 0 && animEls().length) { step--; repaint(false,true); return; }
+      if (step > 0 && animEls().length) { step--; clearAdvance();advanceRemaining=undefined;repaint(false,true);return; }
       const previous=visible(i-1,-1);
       if(previous>=0){i=previous;draw(true);}
     };
@@ -1754,7 +1841,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       const area = mainEl ?? show!;
       area.style.backgroundColor = color;
       box.style.visibility = color ? 'hidden' : '';
-      if(color)overlay.focus();
+      if(color){pauseAdvance();overlay.focus();}else resumeAdvance();
     };
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
@@ -2083,6 +2170,26 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const script:Run['script']=n>0?'super':n<0?'sub':undefined;
     return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,script,baseline:n||undefined}))}))};
   },'Podaj przesunięcie od −100% do 100%.');
+  const animObject=(e:El)=>!!e.anim;
+  const timedAnim=(e:El)=>e.anim==='fade'||e.anim==='wipe';
+  const animDurationDialog=()=>objectSettings(timedAnim,'Czas trwania animacji',e=>[{label:'Czas od 0,05 do 60 sekund',value:String((e.animDuration??500)/1000)}],(_e,[raw])=>{
+    const seconds=decimal(raw),ms=seconds===undefined?undefined:Math.round(seconds*1000);
+    if(!validAnimationDuration(ms))return;
+    return {animDuration:ms===500?undefined:ms};
+  },'Podaj czas od 0,05 do 60 sekund.');
+  const animDirectionModes:Record<string,AnimationDirection>={'Od lewej':'left','Od prawej':'right','Od góry':'top','Od dołu':'bottom'};
+  const animDirectionDialog=()=>objectSettings(e=>e.anim==='wipe','Kierunek animacji wsuwania',e=>[{label:'Kierunek',value:Object.keys(animDirectionModes).find(k=>animDirectionModes[k]===(e.animDirection??'left'))??'Od lewej',options:Object.keys(animDirectionModes)}],(_e,[mode])=>{
+    const d=Object.prototype.hasOwnProperty.call(animDirectionModes,mode)?animDirectionModes[mode]:undefined;
+    return validAnimationDirection(d)?{animDirection:d==='left'?undefined:d}:undefined;
+  },'Wybierz prawidłowy kierunek animacji.');
+  const animOrderDialog=async()=>{
+    finishEdit();const target=oneSelected(animObject);if(!target||disposed||!root.isConnected)return;
+    const owner=slide(),ownerDeck=deck,mode=masterMode,ordered=animationElements(owner.els),initial=ordered.map(e=>e.id).join('|'),index=ordered.indexOf(target);
+    const r=await dialog(root,'Kolejność animacji obiektu',[{label:'Numer efektu w kolejności kliknięć (1–'+ordered.length+')',value:String(index+1)}]);
+    if(!r||disposed||!root.isConnected||deck!==ownerDeck||slide()!==owner||masterMode!==mode||oneSelected(animObject)!==target||animationElements(owner.els).map(e=>e.id).join('|')!==initial)return;
+    const n=decimal(r[0]);if(n===undefined||!Number.isInteger(n)||n<1||n>ordered.length){toast(root,'Podaj numer istniejącego efektu.');return;}
+    if(n===index+1)return;act(()=>{moveAnimationStep(owner.els,target,n-1);});
+  };
   const objectName=()=>objectSettings(()=>true,'Nazwa obiektu',e=>[{label:'Nazwa robocza obiektu (puste = usuń)',value:e.name??''}],(_e,[raw])=>{
     if(!raw.trim())return {name:undefined};
     const name=safeObjectName(raw);return name?{name}:undefined;
@@ -2221,6 +2328,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(oneSelected(fontSizeObject))items.push(['Dokładny rozmiar czcionki…',exactFontSize]);
     if(oneSelected(e=>e.type!=='chart'))items.push(['Dokładna grubość obrysu…',preciseOutline]);
     if(oneSelected(arrowObject))items.push(['Groty strzałki…',arrowHeads]);
+    if(oneSelected(animObject))items.push(['Kolejność animacji…',animOrderDialog]);
+    if(oneSelected(timedAnim))items.push(['Czas trwania animacji…',animDurationDialog]);
+    if(oneSelected(e=>e.anim==='wipe'))items.push(['Kierunek animacji…',animDirectionDialog]);
     if(selEls().length===1)items.push(['Odnośnik obiektu…',linkObject]);
     if(oneSelected(bulletObject))items.push(['Poziom punktorów…',bulletDepth],['Znak punktora…',bulletSymbol]);
     if(oneSelected(textObject))items.push(['Numerowanie akapitów…',numberedList],['Wcięcia akapitów…',paragraphIndent],['Wielkość liter…',capitalStyle],['Wyróżnienie tekstu…',textHighlight],['Rodzaj podkreślenia…',underlineVariant],['Rodzaj przekreślenia…',strikeVariant]);
@@ -2277,6 +2387,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Wyrównaj do góry', press('al-t'), '', picked), item('Wyśrodkuj w pionie', press('al-m'), '', picked), item('Wyrównaj do dołu', press('al-b'), '', picked), '-',
       item('Rozmieść poziomo', press('dist-h'), '', picked), item('Rozmieść pionowo', press('dist-v'), '', picked), item('Grupuj', press('grp'), '', picked), item('Rozgrupuj', press('ungrp'), '', picked), '-',
       item('Animacja: brak', choose('anim', ''), '', picked), item('Animacja: pojawienie', choose('anim', 'appear'), '', picked), item('Animacja: zanikanie', choose('anim', 'fade'), '', picked), item('Animacja: wsuwanie z lewej', choose('anim', 'wipe'), '', picked), '-',
+      item('Kolejność animacji…',animOrderDialog,'',{disabled:()=>!oneSelected(animObject)}),item('Czas trwania animacji…',animDurationDialog,'',{disabled:()=>!oneSelected(timedAnim)}),item('Kierunek animacji…',animDirectionDialog,'',{disabled:()=>!oneSelected(e=>e.anim==='wipe')}),
+      item('Przejście: odsłanianie',choose('trans','wipe'),'',inMaster),item('Przejście: rozsunięcie od środka',choose('trans','split'),'',inMaster),
+      item('Szybkość przejścia…',transitionSpeedDialog,'',{disabled:()=>masterMode||!slide().transition}),item('Kierunek przejścia…',transitionDirectionDialog,'',{disabled:()=>masterMode||!directional(slide())}),item('Kierunek powiększenia…',zoomDirectionDialog,'',{disabled:()=>masterMode||slide().transition!=='zoom'}),item('Automatyczne przejście…',advanceDialog,'',inMaster),
       item('Przejście tego slajdu do wszystkich', press('trans-all')),
     ]],
     ['Pokaz', [

@@ -1,10 +1,10 @@
 // Formatowanie akapitu (wspólne dla edytora, DOCX i ODT): odstępy w pt, wcięcia w cm.
 // Interlinia: "1.5" (wielokrotność), "14pt" (dokładnie), "min14pt" (co najmniej). null = domyślne.
-export const FLOW = {keepNext:'data-keep-next', keepLines:'data-keep-lines'} as const;
+export const FLOW = {keepNext:'data-keep-next', keepLines:'data-keep-lines', widowControl:'data-widow-control', contextualSpacing:'data-contextual-spacing'} as const;
 export type Flow = Partial<Record<keyof typeof FLOW, boolean>>;
 export function flowData(flow: Flow): string {
   return (Object.keys(FLOW) as (keyof Flow)[]).map(k =>
-    flow[k] == null ? '' : ' ' + FLOW[k] + '="' + Number(flow[k]) + '"').join('');
+    flow[k] == null || k==='widowControl'&&flow[k]===true || k==='contextualSpacing'&&flow[k]===false ? '' : ' ' + FLOW[k] + '="' + Number(flow[k]) + '"').join('');
 }
 
 export interface ParaFmt {

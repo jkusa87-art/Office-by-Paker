@@ -1,6 +1,7 @@
 import { Extension, Node, Mark, type Editor } from '@tiptap/core';
 import { TextSelection } from '@tiptap/pm/state';
 import { colorToHex, esc } from '../io/util';
+import { CELL_SIDES, cellVAlign, cellDirection, parsePadding, normalPadding, paddingData, parseBorders, normalBorders, bordersData, borderCss, rowHeight } from '../io/table-format';
 import { fullText } from './fields';
 import { parseEq, eqHtml, eqPlain } from './equation';
 
@@ -208,6 +209,14 @@ export const CellFormat = Extension.create({
     return [{
       types: ['tableCell', 'tableHeader'],
       attributes: {
+        valign:{default:null,parseHTML:(el:HTMLElement)=>cellVAlign(el.getAttribute('data-valign')||el.style.verticalAlign||el.getAttribute('valign')),
+          renderHTML:(a:Record<string,unknown>)=>{const v=cellVAlign(a.valign);return v?{'data-valign':v,style:'vertical-align:'+(v==='center'?'middle':v)}:{}}},
+        cellDirection:{default:null,parseHTML:(el:HTMLElement)=>cellDirection(el.getAttribute('data-cell-direction')||el.style.writingMode),
+          renderHTML:(a:Record<string,unknown>)=>{const v=cellDirection(a.cellDirection);return v?{'data-cell-direction':v,style:'writing-mode:'+v}:{}}},
+        cellPadding:{default:null,parseHTML:(el:HTMLElement)=>parsePadding(el.getAttribute('data-cpad')),
+          renderHTML:(a:Record<string,unknown>)=>{const v=normalPadding(a.cellPadding);return v?{'data-cpad':paddingData(v),style:CELL_SIDES.filter(s=>v[s]!=null).map(s=>'padding-'+s+':'+v[s]!/20+'pt').join(';')}:{};}},
+        cellBorders:{default:null,parseHTML:(el:HTMLElement)=>parseBorders(el.getAttribute('data-cborder')),
+          renderHTML:(a:Record<string,unknown>)=>{const v=normalBorders(a.cellBorders);return v?{'data-cborder':bordersData(v),...(a.bd==='none'?{}:{style:CELL_SIDES.filter(s=>v[s]).map(s=>'border-'+s+':'+borderCss(v[s]!)).join(';')})}:{};}},
         bg: {
           default: null,
           parseHTML: (el: HTMLElement) => {
@@ -240,7 +249,14 @@ export const CellFormat = Extension.create({
           renderHTML: (a: Record<string, any>) => (a.bd === 'none' ? { 'data-bd': 'none', style: 'border-color:transparent' } : {}),
         },
       },
-    }];
+    },{types:['tableRow'],attributes:{
+      rowHeight:{default:null,parseHTML:(el:HTMLElement)=>rowHeight(el.getAttribute('data-row-height')),
+        renderHTML:(a:Record<string,unknown>)=>{const h=rowHeight(a.rowHeight);return h?{'data-row-height':h,style:'height:'+h/20+'pt'}:{}}},
+      rowHeightMode:{default:null,parseHTML:(el:HTMLElement)=>el.getAttribute('data-row-height-mode')==='exact'?'exact':el.hasAttribute('data-row-height')?'minimum':null,
+        renderHTML:(a:Record<string,unknown>)=>rowHeight(a.rowHeight)?{'data-row-height-mode':a.rowHeightMode==='exact'?'exact':'minimum'}:{}},
+      rowSplit:{default:null,parseHTML:(el:HTMLElement)=>el.getAttribute('data-row-split')==='1'?true:null,
+        renderHTML:(a:Record<string,unknown>)=>a.rowSplit===true?{'data-row-split':'1',style:'break-inside:auto'}:{}},
+    }}];
   },
 });
 

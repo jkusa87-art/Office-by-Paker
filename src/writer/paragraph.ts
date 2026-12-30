@@ -1,4 +1,5 @@
 import { Extension, type Editor } from '@tiptap/core';
+import { colorToHex } from '../io/util';
 import { FLOW, PARA_DATA, PARA_KEYS, ParaFmt, ParaKind, paraCss, paraDefaults, parseLine } from '../io/para';
 
 const INDENT_STEP = 1.25; // cm
@@ -44,14 +45,26 @@ export const ParaFormat = Extension.create({
           if(v !== null)return v === '1' ? true : v === '0' ? false : null;
           // Imported HTML often carries flow constraints in plain CSS.
           // Only the supported page constraints are translated into this model.
+          if(key==='widowControl'){
+            const values=[el.style.widows,el.style.orphans].filter(Boolean);
+            return values.length?values.some(v=>Number(v)>1):null;
+          }
+          if(key==='contextualSpacing')return null;
           const css = (key==='keepNext' ?
             el.style.getPropertyValue('break-after') || el.style.getPropertyValue('page-break-after') :
             el.style.getPropertyValue('break-inside') || el.style.getPropertyValue('page-break-inside')).trim().toLowerCase();
           return css==='avoid' || css==='avoid-page' ? true : css==='auto' ? false : null;
         },
-        renderHTML: (a: Record<string, unknown>) => a[key] == null ? {} : { [attr]: a[key] ? '1' : '0' },
+        renderHTML: (a: Record<string, unknown>) => a[key] == null ? {} : { [attr]: a[key] ? '1' : '0', ...(key==='widowControl'?{style:a[key]?'widows:2;orphans:2':'widows:1;orphans:1'}:{}) },
       };
     }
+    attributes.direction={default:null,keepOnSplit:true,parseHTML:(el:HTMLElement)=>{
+      const v=el.getAttribute('dir')||el.style.direction;return v==='rtl'||v==='ltr'?v:null;
+    },renderHTML:(a:Record<string,unknown>)=>a.direction==='rtl'||a.direction==='ltr'?{dir:a.direction}:{}};
+    attributes.pbg={default:null,keepOnSplit:true,parseHTML:(el:HTMLElement)=>{
+      const v=el.getAttribute('data-p-bg')||el.style.backgroundColor;const color=v&&colorToHex(v);
+      return color&&v!=='transparent'?'#'+color:null;
+    },renderHTML:(a:Record<string,unknown>)=>typeof a.pbg==='string'&&/^#[0-9a-f]{6}$/i.test(a.pbg)?{'data-p-bg':a.pbg,style:'background-color:'+a.pbg}:{}};
     for (const k of PARA_KEYS) {
       attributes[k] = {
         default: null, keepOnSplit: true,
