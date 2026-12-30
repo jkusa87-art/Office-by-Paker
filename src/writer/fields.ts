@@ -186,12 +186,18 @@ export function refTargets(doc: PMNode): RefTarget[] {
     if (!n.isTextblock) return true;
     if (!n.content.size) return false;
     const start = pos + 1, end = pos + n.nodeSize - 1;
-    if (n.type.name === 'heading') out.push({ kind: 'heading', title: fullText(n), from: start, to: end });
-    let numEnd = 0;
-    n.forEach((c, off) => { if (!numEnd && c.type.name === 'seqField') numEnd = start + off + c.nodeSize; });
+    // Reference targets describe the current text, not removed revisions.
+    // Keep original positions so an inserted bookmark preserves the revision history.
+    let title='', numbered='', numEnd=0;
+    n.forEach((c,off)=>{
+      if(deleted(c))return;
+      title+=c.isText?c.text??'':leaf(c)??'';
+      if(!numEnd&&c.type.name==='seqField'){numEnd=start+off+c.nodeSize;numbered=title;}
+    });
+    if (n.type.name === 'heading' && title.trim()) out.push({ kind: 'heading', title, from: start, to: end });
     if (numEnd) {
-      out.push({ kind: 'caption', title: doc.textBetween(start, numEnd, ' ', leaf), from: start, to: numEnd });
-      if (end > numEnd) out.push({ kind: 'caption', title: fullText(n), from: start, to: end });
+      out.push({ kind: 'caption', title: numbered, from: start, to: numEnd });
+      if (title.trim() !== numbered.trim()) out.push({ kind: 'caption', title, from: start, to: end });
     }
     return false;
   });

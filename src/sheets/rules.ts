@@ -34,12 +34,25 @@ export function sparkSvg(vals: (number | null)[], type: 'line' | 'column', color
     const bw = W / n; const y0 = y(0);
     vals.forEach((v, i) => { if (!finite(v)) return; const yy = y(v); const top = Math.min(+yy, +y0), h = Math.max(1, Math.abs(+yy - +y0)); body += `<rect x="${(i * bw + bw * 0.15).toFixed(1)}" y="${top}" width="${(bw * 0.7).toFixed(1)}" height="${h}" fill="${color}"/>`; });
   } else {
-    const pts = vals.map((v, i) => (finite(v) ? `${(n === 1 ? W / 2 : (i / (n - 1)) * (W - 4) + 2).toFixed(1)},${y(v)}` : '')).filter(Boolean).join(' ');
-    if (nums.length === 1) {
-      // A one-point polyline has no visible segment. Keep its actual slot in the series.
-      const [x, yy] = pts.split(',');
-      body = `<circle cx="${x}" cy="${yy}" r="2" fill="${color}"/>`;
-    } else body = `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`;
+    // Empty samples are gaps, not interpolated measurements. Isolated
+    // samples (including those separated by gaps) still get a visible dot.
+    let points:string[]=[];
+    const segments:string[]=[];
+    const flush=()=>{
+      if(points.length===1){
+        const [x,yy]=points[0].split(',');
+        segments.push(`<circle cx="${x}" cy="${yy}" r="2" fill="${color}"/>`);
+      }else if(points.length>1){
+        segments.push(`<polyline points="${points.join(' ')}" fill="none" stroke="${color}" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`);
+      }
+      points=[];
+    };
+    vals.forEach((v,i)=>{
+      if(!finite(v)){flush();return;}
+      points.push(`${(n===1?W/2:(i/(n-1))*(W-4)+2).toFixed(1)},${y(v)}`);
+    });
+    flush();
+    body=segments.join('');
   }
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${body}</svg>`;
 }
@@ -61,8 +74,11 @@ const num = (s: string | undefined) => {
 
 export function condMatch(rule: CondRule, v: unknown): boolean {
   const empty = v === null || v === undefined || v === '';
-  if (rule.op === 'empty') return empty;
-  if (rule.op === 'notempty') return !empty;
+  // Match the LEN(TRIM(...)) condition written to XLSX and ODS:
+  // TRIM removes ordinary spaces, not tabs or nonbreaking spaces.
+  const blank = empty || (typeof v === 'string' && /^ *$/.test(v));
+  if (rule.op === 'empty') return blank;
+  if (rule.op === 'notempty') return !blank;
   if (rule.op === 'contains') return !empty && String(v).toLowerCase().includes((rule.v1 ?? '').toLowerCase());
   if (empty) return false;
   const a = typeof v === 'number' ? v : num(String(v)); const b = num(rule.v1), b2 = num(rule.v2);

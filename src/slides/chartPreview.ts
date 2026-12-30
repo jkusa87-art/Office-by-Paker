@@ -3,12 +3,21 @@ import { newId, type Deck, type El } from './model';
 
 /** Renderuje SVG wykresu do PNG (data URI) na potrzeby eksportu PPTX/ODP. */
 export function rasterizeChart(el: El): Promise<string | null> {
-  return new Promise((res) => {
+  return new Promise((resolve) => {
+    // A renderer or browser may never deliver load/error for a damaged image.
+    // Bound the wait; ODP export will report the missing preview explicitly.
+    let settled=false;
+    const timer=setTimeout(()=>res(null),15000);
+    function res(value:string|null){
+      if(settled)return;
+      settled=true;clearTimeout(timer);resolve(value);
+    }
     try {
       if (!el.ch || !Number.isFinite(el.w) || !Number.isFinite(el.h) || el.w <= 0 || el.h <= 0) return res(null);
       const svg = chartSvg({ type: el.ch.type, title: el.ch.title }, { cats: el.ch.cats, series: el.ch.series }, el.w, el.h);
       const im = new Image();
       im.onload = () => {
+        if(settled)return;
         try {
           const scale = Math.min(2, 4096 / el.w, 4096 / el.h);
           const c = document.createElement('canvas');
