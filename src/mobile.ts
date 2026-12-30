@@ -37,11 +37,11 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
     if ('color' in it) {
       const l = document.createElement('label'); l.className = 'm-btn m-color'; l.title = it.title; l.innerHTML = `${it.label}<input type="color" aria-label="${it.title}">`;
       const own = l.querySelector('input')!;
-      own.addEventListener('pointerdown', () => { own.value = el<HTMLInputElement>(it.color)?.value ?? own.value; });
-      own.addEventListener('input', () => { const src = el<HTMLInputElement>(it.color); if (!src || src.disabled) return; src.value = own.value; src.dispatchEvent(new Event('input')); l.style.borderBottomColor = own.value; });
+      own.addEventListener('pointerdown', () => { const src=el<HTMLInputElement>(it.color);if(src&&!src.disabled&&!src.hidden)own.value=src.value; });
+      own.addEventListener('input', () => { const src = el<HTMLInputElement>(it.color); if (!src || src.disabled || src.hidden) return; src.value = own.value; src.dispatchEvent(new Event('input')); l.style.borderBottomColor = own.value; });
       updaters.push(() => {
         const src = el<HTMLInputElement>(it.color);
-        own.disabled = !src || src.disabled;
+        l.hidden=!!src?.hidden;own.disabled = !src || src.disabled || src.hidden;
         if (src) { own.value = src.value; l.style.borderBottomColor = src.value; }
       });
       return l;
@@ -53,7 +53,7 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
         const src=el<HTMLSelectElement>(it.select);
         if(!src){s.disabled=true;return;}
         const option=Array.from(src.options).find(o=>o.value===s.value);
-        if(src.disabled || !option || option.disabled || option.closest('optgroup')?.disabled){s.value=src.value;return;}
+        if(src.disabled || src.hidden || !option || option.disabled || option.closest('optgroup')?.disabled){s.value=src.value;return;}
         src.value = s.value; src.dispatchEvent(new Event('change'));
       });
       updaters.push(() => {
@@ -62,7 +62,7 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
         if(!src){s.disabled=true;return;}
         if (s.innerHTML !== src.innerHTML) s.replaceChildren(...Array.from(src.childNodes, node=>node.cloneNode(true)));
         s.value = src.value;
-        s.disabled = src.disabled;
+        s.hidden=src.hidden;s.disabled = src.disabled||src.hidden;
       });
       return s;
     }
@@ -76,12 +76,12 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
       };
       const b = button(it.label, it.title, () => {
         const s = el<HTMLSelectElement>(it.step);
-        if (!s || s.disabled) return;
+        if (!s || s.disabled || s.hidden) return;
         const i = next(s);
         if (i < 0) return;
         s.selectedIndex = i; s.dispatchEvent(new Event('change'));
       });
-      updaters.push(() => { const s = el<HTMLSelectElement>(it.step); b.disabled = !s || s.disabled || next(s) < 0; });
+      updaters.push(() => { const s = el<HTMLSelectElement>(it.step); b.hidden=!!s?.hidden;b.disabled = !s || s.disabled || s.hidden || next(s) < 0; });
       return b;
     }
     const b = 'id' in it ? button(it.label, it.title, () => click(it.id)) : button(it.label, it.title, it.run);
