@@ -264,6 +264,16 @@ function stableSum(xs:number[],divisor=1):number {
   const scale=xs.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
   return scale?compensated(scale)*scale:0;
 }
+function scaledRatio(factor:number,numerator:number,denominator:number):number {
+  if(!factor||!numerator)return 0;
+  const abs=Math.abs(factor);
+  const power=(v:number)=>Math.min(1023,Math.floor(Math.log2(v)));
+  const f=power(abs),n=power(numerator),d=power(denominator);
+  let e=f+n-d,m=(abs/2**f)*(numerator/2**n)/(denominator/2**d);
+  while(m>=2){m/=2;e++;}
+  while(m<1){m*=2;e--;}
+  return Math.sign(factor)*(e< -1022?m*2**(e+1074)*Number.MIN_VALUE:m*2**e);
+}
 function stableProduct(values:number[]):number {
   let mantissa=1,exponent=0,sign=1;
   for(const v of values){
@@ -1885,7 +1895,17 @@ export class Evaluator {
         const terms:number[]=[];
         for (let i=0;i<coefficients.length;i++) {
           const coefficient=coefficients[i] as number;
-          const term = coefficient*Math.pow(x,initial+i*step);
+          const exponent=initial+i*step;
+          if(!Number.isFinite(exponent)||(x<0&&!Number.isInteger(exponent))||(!x&&exponent<0))return new Err('#LICZBA!');
+          if(!coefficient){terms.push(0);continue;}
+          const power=Math.pow(x,exponent);
+          let term=coefficient*power;
+          // Recover a representable product even when the power alone did
+          // not fit into binary64 (including subnormal rounding).
+          if(x!==0&&(!Number.isFinite(power)||Math.abs(power)<2**-1022)){
+            const sign=Math.sign(coefficient)*(x<0&&Math.abs(exponent%2)===1?-1:1);
+            term=sign*Math.exp(Math.log(Math.abs(coefficient))+exponent*Math.log(Math.abs(x)));
+          }
           if (!Number.isFinite(term)) return new Err('#LICZBA!');
           terms.push(term);
         }
@@ -2552,7 +2572,11 @@ export class Evaluator {
         if(isErr(mean))return mean;
         if(isErr(sd))return sd;
         if(p<=0||p>=1||sd<=0)return new Err('#LICZBA!');
-        return NUM(mean+sd*normalQuantile(p));
+        const quantile=normalQuantile(p), product=sd*quantile;
+        if(Number.isFinite(product))return NUM(mean+product);
+        // The product can exceed binary64 even when its sum with mean fits.
+        const scale=Math.max(Math.abs(mean),sd);
+        return NUM((mean/scale+(sd/scale)*quantile)*scale);
       }
       case 'LOGNORM.DIST': case 'LOGNORMDIST': {
         const legacy=name==='LOGNORMDIST';
@@ -2594,7 +2618,8 @@ export class Evaluator {
         if(typeof cumulative!=='boolean'&&typeof cumulative!=='number'&&
            !(typeof cumulative==='string'&&/^(true|false|prawda|fałsz)$/i.test(cumulative)))return new Err('#ARG!');
         if(x===0)return this.truthy(cumulative)?0:a===1?NUM(1/b):a>1?0:new Err('#LICZBA!');
-        const ratio=Math.log(x)-Math.log(b), power=Math.exp(a*ratio);
+        const relative=(x-b)/b;
+        const ratio=Math.abs(relative)<0.5?Math.log1p(relative):Math.log(x)-Math.log(b), power=Math.exp(a*ratio);
         if(this.truthy(cumulative))return -Math.expm1(-power)||0;
         if(power===Infinity)return 0;
         return NUM(Math.exp(Math.log(a)-Math.log(b)+(a-1)*ratio-power));
@@ -3100,7 +3125,19 @@ export class Evaluator {
             const scale=Math.max(Math.abs(z.re),Math.abs(z.im));
             if(!scale)return new Err('#LICZBA!');
             const a=z.re/scale,b=z.im/scale,d=a*a+b*b,x=re/scale,y=im/scale;
-            re=(x*a+y*b)/d;im=(y*a-x*b)/d;
+            const real=(x*a+y*b)/d,imag=(y*a-x*b)/d;
+            if(Number.isFinite(real)&&Number.isFinite(imag)){re=real;im=imag;}
+            else {
+              // Normalize both operands so neither intermediate numerator
+              // nor the magnitude ratio can overflow before division.
+              const top=Math.max(Math.abs(re),Math.abs(im));
+              if(!top){re=0;im=0;}
+              else {
+                const u=re/top,v=im/top;
+                re=scaledRatio((u*a+v*b)/d,top,scale);
+                im=scaledRatio((v*a-u*b)/d,top,scale);
+              }
+            }
           }
           first=false;
           if(!Number.isFinite(re)||!Number.isFinite(im))return new Err('#LICZBA!');
@@ -3111,7 +3148,11 @@ export class Evaluator {
       case 'IMLN': case 'IMLOG10': case 'IMLOG2': case 'IMEXP': {
         if(args.length!==1)return new Err('#ARG!');
         const z=parseComplex(arg(0));if(isErr(z))return z;
-        if(name==='IMEXP'){const m=Math.exp(z.re);return complexText(m*Math.cos(z.im),m*Math.sin(z.im),z.suffix);}
+        if(name==='IMEXP'){
+          const m=Math.exp(z.re);
+          const component=(v:number)=>!v?0:Number.isFinite(m)&&m>=2**-1022?m*v:Math.sign(v)*Math.exp(z.re+Math.log(Math.abs(v)));
+          return complexText(component(Math.cos(z.im)),component(Math.sin(z.im)),z.suffix);
+        }
         const m=Math.max(Math.abs(z.re),Math.abs(z.im));
         if(!m)return new Err('#LICZBA!');
         const divisor=name==='IMLOG10'?Math.LN10:name==='IMLOG2'?Math.LN2:1;
