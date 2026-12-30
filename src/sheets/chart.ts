@@ -123,9 +123,17 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
       a0 = a1;
     });
     const lx = w * 0.36 + rad + 20; let ly = top + 10;
-    cats.slice(0, 12).forEach((c, i) => {
-      body += `<rect x="${lx}" y="${ly - 9}" width="10" height="10" fill="${PALETTE[i % PALETTE.length]}"/><text x="${lx + 15}" y="${ly}" font-size="11" fill="#2d3748">${esc(shortLabel(c,18))} (${series[0].missing[i] ? "—" : Math.round((vals[i] / sum) * 100)+"%"})</text>`; ly += 16;
+    const slots=Math.max(1,Math.floor((h-8-ly)/16)+1);
+    const visible=cats.length>slots?Math.max(0,slots-1):cats.length;
+    cats.slice(0,visible).forEach((c,i)=>{
+      const percent=series[0].missing[i]?"—":Math.round(vals[i]/sum*100)+"%";
+      const tail=' ('+percent+')';
+      const maxChars=Math.max(0,Math.min(18,Math.floor((w-lx-20)/6.2)-tail.length));
+      const label=Array.from(c).length>maxChars?maxChars?shortLabel(c,maxChars-1)+'…':'':c;
+      body+=`<rect x="${lx}" y="${ly-9}" width="10" height="10" fill="${PALETTE[i%PALETTE.length]}"/><text x="${lx+15}" y="${ly}" font-size="11" fill="#2d3748"><title>${esc(c)}${tail}</title>${esc(label)}${tail}</text>`;
+      ly+=16;
     });
+    if(visible<cats.length)body+=`<text x="${lx}" y="${ly}" font-size="11" fill="#4a5568"><title>${esc(cats.slice(visible).join(', '))}</title>+${cats.length-visible}</text>`;
     return head + title + body + '</svg>';
   }
   if (def.type === 'bar') {

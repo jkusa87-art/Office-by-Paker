@@ -488,7 +488,7 @@ export function parseFormula(src: string): Node {
           else {
             for (;;) {
               // Functions with supported optional arguments may use explicit empty slots.
-              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,RANDARRAY:0,TREND:1,GROWTH:1,DCOUNT:1,DCOUNTA:1,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,DOLLAR:1,PMT:3,PV:3,FV:3,ATAN2:0,LOG:0,TRIMMEAN:0,RANK:0,'RANK.AVG':0,NUMBERVALUE:1,ADDRESS:2,PERCENTRANK:2,'PERCENTRANK.INC':2,'PERCENTRANK.EXC':2,FIXED:1,UNIQUE:1,DISC:4,INTRATE:4,RECEIVED:4,PRICEDISC:4,YIELDDISC:4,ACCRINTM:3};
+              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,RANDARRAY:0,TREND:1,GROWTH:1,DCOUNT:1,DCOUNTA:1,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,DOLLAR:1,PMT:3,PV:3,FV:3,ATAN2:0,LOG:0,TRIMMEAN:0,RANK:0,'RANK.AVG':0,NUMBERVALUE:1,ADDRESS:2,PERCENTRANK:2,'PERCENTRANK.INC':2,'PERCENTRANK.EXC':2,FIXED:1,UNIQUE:1,DISC:4,INTRATE:4,RECEIVED:4,PRICEDISC:4,YIELDDISC:4,ACCRINTM:3,VDB:5,DB:4,RATE:3};
               const firstOptional=omitAt[PL[up]??up];
               if (firstOptional!==undefined && args.length>=firstOptional && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
               else args.push(expr(1));
@@ -1342,6 +1342,29 @@ export class Evaluator {
         const k = Math.trunc(periods);
         if (rate <= 0 || k < 1) return new Err('#LICZBA!');
         return NUM(name === 'EFFECT' ? Math.expm1(k * Math.log1p(rate / k)) : k * Math.expm1(Math.log1p(rate) / k));
+      }
+      case 'VDB': {
+        if(args.length<5||args.length>7||args.slice(0,5).some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const cost=n(0),salvage=n(1),life=n(2),start=n(3),end=n(4),factor=args[5]?.t==='omitted'?2:n(5,2);
+        const noSwitch=args[6]&&args[6].t!=='omitted'?arg(6):false;
+        if(isErr(cost))return cost;if(isErr(salvage))return salvage;if(isErr(life))return life;
+        if(isErr(start))return start;if(isErr(end))return end;if(isErr(factor))return factor;if(isErr(noSwitch))return noSwitch;
+        if(cost<0||salvage<0||life<=0||start<0||end<start||end>life||factor<=0)return new Err('#LICZBA!');
+        if(cost<=salvage||end===start)return 0;
+        if(Math.ceil(end)>100000)return new Err('#LICZBA!'); // bound period-by-period work
+        const rate=Math.min(1,factor/life),terms:number[]=[];
+        let balance=cost,switched=false;
+        for(let period=0;period<end&&balance>salvage;period++){
+          const available=balance-salvage,span=Math.min(1,life-period);
+          const declining=Math.min(available,balance*rate*span);
+          const straight=available*(span/(life-period));
+          if(!this.truthy(noSwitch)&&straight>declining)switched=true;
+          const amount=Math.min(available,switched?straight:declining);
+          const overlap=Math.max(0,Math.min(end,period+span)-Math.max(start,period));
+          if(overlap)terms.push(amount*(overlap/span));
+          balance=Math.max(salvage,balance-amount);
+        }
+        return NUM(stableSum(terms));
       }
       case 'DB': {
         if(args.length<4||args.length>5||args.slice(0,4).some(a=>a.t==='omitted'))return new Err('#ARG!');
@@ -2425,20 +2448,44 @@ export class Evaluator {
           const r=Math.max(-1,Math.min(1,xy/Math.sqrt(xx)/Math.sqrt(yy)));
           return NUM(name==='RSQ'?r*r:r);
         }
-        const mx = mean(xs), my = mean(ys); let sxy = 0, sxx = 0;
-        xs.forEach((x,i)=>{ sxy+=(x-mx)*(ys[i]-my);sxx+=(x-mx)**2; });
-        if (name==='COVAR') return NUM(sxy/xs.length);
-        if (name==='COVARIANCE.S') return xs.length<2 ? new Err('#DZIEL/0!') : NUM(sxy/(xs.length-1));
-        if (!sxx) return new Err('#DZIEL/0!');
-        const slope=sxy/sxx;
-        if (name==='FORECAST') {
-          const x=n(0); return isErr(x) ? x : NUM(my+slope*(x-mx));
+        if (name==='COVAR'||name==='COVARIANCE.S') {
+          const mx=mean(xs),my=mean(ys);let sxy=0;
+          xs.forEach((x,i)=>{sxy+=(x-mx)*(ys[i]-my);});
+          return name==='COVAR'?NUM(sxy/xs.length):xs.length<2?new Err('#DZIEL/0!'):NUM(sxy/(xs.length-1));
         }
-        if (name==='STEYX') {
-          if (xs.length<3) return new Err('#DZIEL/0!');
-          return NUM(Math.sqrt(xs.reduce((s,x,i)=>s+(ys[i]-my-slope*(x-mx))**2,0)/(xs.length-2)));
+        // Fit on independently centered and scaled axes. Avoid squaring
+        // raw values (overflow/underflow) and preserve small differences at
+        // large offsets by subtracting the first observation before scaling.
+        const axis=(values:number[])=>{
+          const origin=values[0],diffs=values.map(v=>v-origin),overflow=diffs.some(v=>!Number.isFinite(v));
+          const size=(overflow?values:diffs).reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+          const scale=size||Math.abs(origin)||1;
+          const relative=(v:number)=>{const d=v-origin;return Number.isFinite(d)?d/scale:v/scale-origin/scale;};
+          const deltas=values.map(relative),center=stableSum(deltas,deltas.length);
+          return {origin,scale,center,relative,centered:deltas.map(v=>v-center)};
+        };
+        const x=axis(xs),y=axis(ys);
+        const xx=stableSum(x.centered.map(v=>v*v));if(!xx)return new Err('#DZIEL/0!');
+        const slope=stableSum(x.centered.map((v,i)=>v*y.centered[i]))/xx;
+        if(name==='STEYX'){
+          if(xs.length<3)return new Err('#DZIEL/0!');
+          const squared=y.centered.map((v,i)=>(v-slope*x.centered[i])**2);
+          return NUM(Math.sqrt(stableSum(squared,squared.length-2))*y.scale);
         }
-        return NUM(name==='SLOPE' ? slope : my-slope*mx);
+        if(name==='SLOPE'){
+          if(!slope)return 0;
+          const ratio=y.scale/x.scale;
+          return NUM(Number.isFinite(ratio)&&ratio!==0?slope*ratio:(slope*y.scale)/x.scale);
+        }
+        if(name==='FORECAST'||name==='INTERCEPT'){
+          const input=name==='FORECAST'?n(0):0;if(isErr(input))return input;
+          if(!slope)return NUM(stableSum(ys,ys.length));
+          // Add the scaled y-origin after fitting to avoid overflowing the
+          // raw difference between opposite-sign observations.
+          const predicted=stableSum([y.origin/y.scale,y.center,slope*(x.relative(input)-x.center)]);
+          return NUM(predicted*y.scale);
+        }
+        return new Err('#NAZWA?');
       }
       case 'DSUM': case 'DAVERAGE': case 'DCOUNT': case 'DCOUNTA':
       case 'DGET': case 'DMIN': case 'DMAX': case 'DPRODUCT':
@@ -3140,14 +3187,14 @@ export class Evaluator {
         }
         const inverse=name==='MINVERSE',width=inverse?size*2:size;
         const a=(raw as number[][]).map((row,r)=>inverse?[...row,...Array.from({length:size},(_,c)=>Number(r===c))]:[...row]);
-        let determinant=1;
+        const determinantFactors:number[]=[];
         for(let i=0;i<size;i++){
           let pivot=i;
           for(let r=i+1;r<size;r++)if(Math.abs(a[r][i])>Math.abs(a[pivot][i]))pivot=r;
           if(a[pivot][i]===0)return inverse?new Err('#LICZBA!'):0;
-          if(pivot!==i){[a[i],a[pivot]]=[a[pivot],a[i]];determinant=-determinant;}
+          if(pivot!==i){[a[i],a[pivot]]=[a[pivot],a[i]];if(!inverse)determinantFactors.push(-1);}
           const d=a[i][i];
-          if(!inverse){determinant*=d;if(!Number.isFinite(determinant))return new Err('#LICZBA!');}
+          if(!inverse)determinantFactors.push(d);
           else for(let c=0;c<width;c++){a[i][c]/=d;if(!Number.isFinite(a[i][c]))return new Err('#LICZBA!');}
           for(let r=inverse?0:i+1;r<size;r++){
             if(r===i)continue;
@@ -3160,7 +3207,7 @@ export class Evaluator {
             a[r][i]=0;
           }
         }
-        return inverse?a.map(row=>row.slice(size)):determinant;
+        return inverse?a.map(row=>row.slice(size)):NUM(stableProduct(determinantFactors));
       }
       case 'MUNIT': {
         if(args.length!==1)return new Err('#ARG!');
@@ -3182,9 +3229,9 @@ export class Evaluator {
         }
         const aa=a as number[][],bb=b as number[][];
         return Array.from({length:h},(_,r)=>Array.from({length:w},(_,c)=>{
-          let sum=0;
-          for(let i=0;i<k;i++){sum+=aa[r][i]*bb[i][c];if(!Number.isFinite(sum))return new Err('#LICZBA!');}
-          return sum;
+          const terms:number[]=[];
+          for(let i=0;i<k;i++){const term=aa[r][i]*bb[i][c];if(!Number.isFinite(term))return new Err('#LICZBA!');terms.push(term);}
+          return NUM(stableSum(terms));
         }));
       }
       case 'TRANSPOSE': return args.length ? transpose(rng(0)) : new Err('#ARG!');
@@ -3817,13 +3864,13 @@ export class Evaluator {
         const cash=values as number[],days=(dates as number[]).map(Math.trunc);
         if(rate<=-1||!cash.some(v=>v>0)||!cash.some(v=>v<0)||days.some(d=>d<days[0]))return new Err('#LICZBA!');
         const log=Math.log1p(rate);
-        let total=0;
+        const terms:number[]=[];
         for(let i=0;i<cash.length;i++){
           const term=cash[i]===0?0:cash[i]*Math.exp(-log*(days[i]-days[0])/365);
           if(!Number.isFinite(term))return new Err('#LICZBA!');
-          total+=term;if(!Number.isFinite(total))return new Err('#LICZBA!');
+          terms.push(term);
         }
-        return total;
+        return NUM(stableSum(terms));
       }
       case 'DISC': case 'INTRATE': case 'RECEIVED': case 'PRICEDISC': case 'YIELDDISC': case 'ACCRINTM': {
         const accrued=name==='ACCRINTM';
@@ -3880,14 +3927,14 @@ export class Evaluator {
       case 'FVSCHEDULE': {
         if (args.length!==2) return new Err('#ARG!');
         const principal=n(0); if (isErr(principal)) return principal;
-        let result=principal;
+        const factors=[principal];
         for (const rate of this.cells(args[1],si)) {
           if (isErr(rate)) return rate;
           if (rate===null) continue;
           if (typeof rate!=='number') return new Err('#ARG!');
-          result *= 1+rate;
+          factors.push(1+rate);
         }
-        return NUM(result);
+        return NUM(stableProduct(factors));
       }
       case 'MIRR': {
         if (args.length!==3) return new Err('#ARG!');
@@ -3957,7 +4004,7 @@ export class Evaluator {
       }
       case 'RATE': {
         if(args.length<3||args.length>6)return new Err('#ARG!');
-        const values=[n(0),n(1),n(2),n(3),n(4),n(5,0.1)];
+        const values=[n(0),n(1),n(2),n(3),n(4),args[5]?.t==='omitted'?0.1:n(5,0.1)];
         const error=values.find(isErr);if(error)return error;
         const [periods,payment,present,future,type,guess]=values as number[];
         if(periods<=0||periods>1e8||(type!==0&&type!==1)||guess<=-1)return new Err('#LICZBA!');
