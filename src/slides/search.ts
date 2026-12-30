@@ -26,7 +26,7 @@ export type SlideSearchOptions={slide?:Slide;visibleOnly?:boolean;editableLabels
  * protected. Search overlays show at most 200, atomic replacement may
  * preflight a larger but explicitly bounded set. */
 export function findSlideMatches(deck:Deck,input:string,scope:SlideSearchScope='all',matchCase=false,limit=200,wholeWord=false,writableOnly=false,options:SlideSearchOptions={}):{hits:SlideSearchHit[];truncated:boolean}{
-  const query=input.trim(),hits:SlideSearchHit[]=[];
+  const query=input,hits:SlideSearchHit[]=[];
   if(!query||query.length>256||!Number.isInteger(limit)||limit<1||limit>REPLACE_SLIDE_LIMIT)return {hits,truncated:false};
   const escaped=Array.from(query,c=>'\\^$.*+?()[]{}|'.includes(c)?'\\'+c:c).join('');
   const regex=new RegExp(escaped,matchCase?'gu':'giu');

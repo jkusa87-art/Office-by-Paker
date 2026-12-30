@@ -1552,7 +1552,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       queryFields.push({label:'Które slajdy',value:'Wszystkie slajdy',options:['Wszystkie slajdy','Bieżący slajd','Tylko widoczne slajdy (bez wzorca)']});
       const fields=await dialog(root,replace?'Znajdź i zamień w prezentacji':'Znajdź w prezentacji',queryFields);
       if(!fields||disposed||show||!root.isConnected||deck!==owner)return;
-      const q=fields[0].trim();
+      const q=fields[0];
       if(!q||q.length>256){toast(root,'Wpisz od 1 do 256 znaków.');return;}
       const scope=scopes.find(k=>scopeLabels[k]===fields[1])??'all';
       lastSlideQuery=q;lastSlideScope=scope;
