@@ -45,7 +45,7 @@ describe('P17-079–088 per-cell formatting and native table XML',()=>{
  it('edits the clicked cell through the context menu and undoes the entire style edit',async()=>{
    const deck=makeDeck(),root=document.body.appendChild(document.createElement('main'));localStorage.setItem('obp.slides.draft.v1',JSON.stringify({deck,cur:0}));
    vi.stubGlobal('matchMedia',()=>({matches:false,addEventListener(){},removeEventListener(){}}));await mountSlides(root,null);
-   root.querySelector<HTMLElement>('.sel-el[data-id="target-table"] td[data-r="1"][data-c="1"]')!.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:10,clientY:10}));
+   root.querySelector<HTMLElement>('#stage .sel-el[data-id="target-table"] td[data-r="1"][data-c="1"]')!.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:10,clientY:10}));
    const button=Array.from(document.querySelectorAll<HTMLButtonElement>('.ctxmenu button')).find(e=>e.textContent?.includes('Formatuj komórkę'));expect(button).toBeTruthy();button!.click();
    const form=root.querySelector<HTMLFormElement>('form.modal')!;expect(form).toBeTruthy();const values=['#abcdef','#123456','25','Liberation Sans','Tak','Nie','Tak','Nie','Wyśrodkuj','Do góry'];
    values.forEach((v,i)=>(form.elements.namedItem('f'+i) as HTMLInputElement|HTMLSelectElement).value=v);form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await Promise.resolve();await Promise.resolve();
