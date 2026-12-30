@@ -105,9 +105,13 @@ it('P15-005 distinct exact and minimum row heights survive both native formats',
 
 it('P15-006 native explicit permission to split a table row across pages survives editing',async()=>{
  const x=await roundtrip(tab({},{rowSplit:true}));
- expect(['false','0']).toContain(x.w.getElementsByTagNameNS(W,'cantSplit')[0].getAttributeNS(W,'val'));
+ expect(['false','0','off']).toContain(x.w.getElementsByTagNameNS(W,'cantSplit')[0].getAttributeNS(W,'val'));
  expect(odfHas(x.o,'table-row-properties',FO,'keep-together','auto')).toBe(true);
  for(const h of [x.wh,x.oh])expect(nodeAttrs(h,'tableRow').rowSplit).toBe(true);
+ const locked=await roundtrip(tab({},{}));
+ expect([null,'true','1','on']).toContain(locked.w.getElementsByTagNameNS(W,'cantSplit')[0].getAttributeNS(W,'val'));
+ expect(odfHas(locked.o,'table-row-properties',FO,'keep-together','always')).toBe(true);
+ for(const h of [locked.wh,locked.oh])expect(nodeAttrs(h,'tableRow').rowSplit).not.toBe(true);
 });
 
 it('P15-007 explicit RTL and LTR paragraph direction survives native import and editor JSON',async()=>{
