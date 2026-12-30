@@ -63,7 +63,9 @@ export function tableClipboardText(slice: Slice): string {
     }
     rows.push(values.join('\t'));
   }
-  return rows.join('\n');
+  const output=rows.join('\n');
+  // Preserve the fact that a single empty table cell was copied (valid TSV).
+  return output===''&&map.width===1&&map.height===1?'""':output;
 }
 
 /** Calc still exports legacy font and alignment attributes in HTML. */
@@ -74,11 +76,13 @@ export function calcHtml(html: string): string {
   const legacySizes = [0,10,13,16,18,24,32,48];
   for (const font of template.content.querySelectorAll<HTMLElement>('td font,th font')) {
     const span = document.createElement('span');
-    span.style.color = font.getAttribute('color') ?? '';
+    // Inline CSS takes precedence over obsolete HTML presentational attributes.
+    span.style.color = font.style.color || font.getAttribute('color') || '';
     // Assign through CSSOM rather than concatenate untrusted clipboard CSS.
-    span.style.fontFamily = font.getAttribute('face') ?? '';
+    span.style.fontFamily = font.style.fontFamily || font.getAttribute('face') || '';
     const size = font.getAttribute('size')?.trim() ?? '';
-    if (/^[1-7]$/.test(size)) span.style.fontSize = legacySizes[Number(size)] + 'px';
+    if (font.style.fontSize) span.style.fontSize=font.style.fontSize;
+    else if (/^[1-7]$/.test(size)) span.style.fontSize = legacySizes[Number(size)] + 'px';
     else if (/^[+-]\d+$/.test(size)) {
       // HTML's legacy relative font size is relative to the default size 3.
       // Clamp to the seven legal sizes before indexing the conversion table.
