@@ -83,7 +83,15 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
     if(restore&&previousFocus?.isConnected)previousFocus.focus();
   };
   bg.addEventListener('keydown',e=>{
-    if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();}
+    if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();return;}
+    if(e.key==='Tab'){
+      const controls=Array.from(bg.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled])')).filter(el=>el.tabIndex>=0&&!el.closest('[hidden]'));
+      if(!controls.length)return;
+      const i=controls.indexOf(document.activeElement as HTMLElement);
+      if(i<0||(e.shiftKey?i===0:i===controls.length-1)){
+        e.preventDefault();e.stopPropagation();controls[e.shiftKey?controls.length-1:0].focus();
+      }
+    }
   });
   const finish = (d: DeckSpec) => { close(); apply(d); };
   btn('cancel').addEventListener('click', close);

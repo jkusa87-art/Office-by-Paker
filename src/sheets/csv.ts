@@ -29,7 +29,7 @@ export function exportCsv(wb: Workbook, si = 0, delim = ';'): string {
   const ev = new Evaluator(wb);
   let maxR = -1, maxC = -1;
   const spill = ev.spillOf(si);
-  for (const k of [...Object.keys(sh.cells), ...spill.keys()]) { const [r, c] = k.split(',').map(Number); maxR = Math.max(maxR, r); maxC = Math.max(maxC, c); }
+  for (const k of [...Object.keys(sh.cells).filter(k => sh.cells[k].v !== undefined || sh.cells[k].f !== undefined), ...spill.keys()]) { const [r, c] = k.split(',').map(Number); maxR = Math.max(maxR, r); maxC = Math.max(maxC, c); }
   // Delimited formats cannot encode sparse ranges; reject oversized dense output
   // before allocating rows, rather than hanging or silently truncating data.
   if ((maxR + 1) * (maxC + 1) > 5000000) throw new Error('Za duży zakres eksportu CSV/TSV. Użyj XLSX lub ODS.');

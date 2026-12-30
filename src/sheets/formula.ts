@@ -308,7 +308,7 @@ function tokenize(src: string): Tok[] {
     let m = /^(\d+([.]\d*)?|[.]\d+)([eE][+-]?\d+)?/.exec(rest);
     if (m) { out.push({ t: 'num', v: m[0] }); i += m[0].length; continue; }
     // referencja (opcjonalnie z arkuszem) lub zakres
-    m = /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?(?![\p{L}\p{N}_.(])/u.exec(rest);
+    m = /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?(?![\p{L}\p{N}_.(])/u.exec(rest);
     if (m) { out.push({ t: 'ref', v: m[0] }); i += m[0].length; continue; }
     m = /^[\p{L}_][\p{L}\p{N}_.]*/u.exec(rest);
     if (m) { out.push({ t: 'id', v: m[0] }); i += m[0].length; continue; }
@@ -343,7 +343,7 @@ export function invalidateSheet(src:string, name:string):string {
 }
 
 export function renameReferences(src:string, oldName:string, newName:string):string {
-  return src.replace(/"(?:[^"]|"")*"|('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!/gu,
+  return src.replace(/"(?:[^"]|"")*"|('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!/gu,
     (match, token:string|undefined, offset:number)=>{
       if (!token || (offset && /[\p{L}\p{N}_.\]]/u.test(src[offset-1]))) return match;
       const name=token.replace(/^'|'$/g,'').replace(/''/g,"'");
@@ -791,7 +791,7 @@ export class Evaluator {
           try{ref=this.conditionalRef(parseFormula(refText));}catch{return new Err('#ADR!');}
         }else{
           // R1C1 absolute and relative addresses; relative axes are measured from the formula cell.
-          const prefix=/^(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?/u.exec(refText)!;
+          const prefix=/^(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?/u.exec(refText)!;
           const sheet=prefix[1]?.replace(/^'|'$/g,'').replace(/''/g,"'");
           const fields=refText.slice(prefix[0].length).split(':');
           if(fields.length>2||!this.origin)return new Err('#ADR!');
@@ -3712,9 +3712,9 @@ function criterion(c: Val): (v: Val) => boolean {
 // ---------------- narzędzia: przepisywanie referencji ----------------
 /** Zamienia referencje w formule funkcją f(sheet, r, c) -> tekst; reszta formuły bez zmian. */
 export function mapRefs(src: string, f: (sheet: string | undefined, c1: string, r1: string, c2: string | undefined, r2: string | undefined, raw: string) => string): string {
-  const re = /("([^"]|"")*")|((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_]*)!)?(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?::(\$?)([A-Za-z]{1,3})(\$?)(\d+))?(?![\p{L}\p{N}_.(])/gu;
+  const re = /("([^"]|"")*")|((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?::(\$?)([A-Za-z]{1,3})(\$?)(\d+))?(?![\p{L}\p{N}_.(])/gu;
   return src.replace(re, (m, str, _a, sheetPart, d1, c1, d2, r1, d3, c2, d4, r2, offset) => {
-    if (str || (offset && /[\p{L}\p{N}_.]/u.test(src[offset-1]))) return m;
+    if (str || (offset && /[\p{L}\p{N}_.\]]/u.test(src[offset-1]))) return m;
     const sheet = sheetPart ? sheetPart.slice(0, -1).replace(/^'|'$/g, '').replace(/''/g, "'") : undefined;
     return f(sheet, d1 + c1.toUpperCase(), d2 + r1, c2 ? d3 + c2.toUpperCase() : undefined, c2 ? d4 + r2 : undefined, m);
   });
@@ -3777,7 +3777,10 @@ export function normalizeFormula(src: string): string {
     return part
       .replace(/;/g, ',')
       .replace(/[\p{L}_][\p{L}\p{N}_.]*(?=\()/gu, (id) => PL[id.toUpperCase()] ?? id.toUpperCase())
-      .replace(/\b(PRAWDA|FAŁSZ)\b/giu, (w) => (w.toUpperCase() === 'PRAWDA' ? 'TRUE' : 'FALSE'));
+      .replace(/[\p{L}_][\p{L}\p{N}_.]*/gu, (word, at: number, input: string) => {
+        if (!/^(?:PRAWDA|FAŁSZ)$/iu.test(word) || /^\s*!/.test(input.slice(at+word.length))) return word;
+        return word.toUpperCase() === 'PRAWDA' ? 'TRUE' : 'FALSE';
+      });
   }).join('');
 }
 
