@@ -5,6 +5,18 @@ import { formatValue } from './format';
 
 export class Err { constructor(public code: string) {} toString() { return this.code; } }
 export type Val = number | string | boolean | null | Err;
+
+// These built-ins do not accept silently ignored extra arguments or
+// missing required arguments. Leave optional arguments of other functions
+// (including ROUND compatibility) to their own implementations.
+const exactArity: Readonly<Record<string, number>> = {
+  IFERROR:2, IFNA:2,
+  ISNUMBER:1, ISTEXT:1, ISNONTEXT:1, ISERROR:1, ISERR:1, ISNA:1, ISLOGICAL:1, ISEVEN:1, ISODD:1,
+  PI:0, TODAY:0, NOW:0, RAND:0, TRUE:0, FALSE:0, NA:0, RANDBETWEEN:2,
+  ABS:1, INT:1, SQRT:1, QUOTIENT:2, MOD:2,
+  YEAR:1, MONTH:1, DAY:1, HOUR:1, MINUTE:1, SECOND:1, EDATE:2, EOMONTH:2,
+};
+
 // Correct binary noise at the scale of the value, without adding a fixed
 // epsilon that can swallow small nonzero amounts or cross a half boundary.
 function roundDecimal(x: number, digits: number, mode: string): number | Err {
@@ -872,6 +884,9 @@ export class Evaluator {
       const lam = this.lookup(name.toLowerCase());
       if (lam instanceof Lambda) return this.invoke(lam, args.map((a) => this.ev(a, si)), si);
     }
+    if (Object.prototype.hasOwnProperty.call(exactArity,name) && args.length!==exactArity[name]) return new Err('#ARG!');
+    if (name==='IF' && (args.length<2 || args.length>3)) return new Err('#ARG!');
+    if (name==='WEEKDAY' && (args.length<1 || args.length>2)) return new Err('#ARG!');
     switch (name) {
       case 'LAMBDA': {
         if (!args.length) return new Err('#ARG!');

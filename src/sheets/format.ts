@@ -58,7 +58,7 @@ function fmtDate(v: number, code: string): string {
   const hasDay = /(?:^|[^d])d{1,2}(?!d)/i.test(tokens);
   // Excel m/mm means minutes after h/hh (including elapsed hours), or before s/ss.
   // Literal punctuation or quoted words do not by themselves change month tokens.
-  const dateToken = /"([^"]*)"|\\(.)|\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|a\/p|hh|h|ss?(?:[.,]0{1,3})?/gi;
+  const dateToken = /"([^"]*)"|\\(.)|\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,5}|d{1,4}|am\/pm|a\/p|hh|h|ss?(?:[.,]0{1,3})?/gi;
   const parts = [...code.matchAll(dateToken)].filter(m => !m[0].startsWith('"') && !m[0].startsWith('\\'));
   const minuteOffsets = new Set<number>();
   parts.forEach((m,i)=>{
@@ -85,6 +85,7 @@ function fmtDate(v: number, code: string): string {
       case 'yy': return pad(Y % 100);
       case 'dddd': return weekdays[d.getUTCDay()];
       case 'ddd': return shortWeekdays[d.getUTCDay()];
+      case 'mmmmm': return months[M - 1][0];
       case 'mmmm': return (hasDay ? monthsWithDay : months)[M - 1];
       case 'mmm': return shortMonths[M - 1];
       case 'dd': return pad(D);

@@ -1,4 +1,4 @@
-import { MAX_ROWS, MAX_COLS, Cell, Sheet, getCell, newSheet, setCell, usedRange } from './model';
+import { MAX_ROWS, MAX_COLS, Cell, Sheet, getCell, newSheet, setCell } from './model';
 
 export interface MergePart { name: string; sheet: Sheet }
 
@@ -15,7 +15,14 @@ export function mergeSheets(parts: MergePart[], name = 'Scalone'): Sheet {
   setCell(out, 0, 0, { v: 'Plik', s: { b: true } });
   let targetRow = 0;
   for (const { name: source, sheet } of parts) {
-    const { cols } = usedRange(sheet);
+    // Style-only trailing columns do not form part of the imported data table.
+    // Keep their formatting only when they fall within the actual data width.
+    let cols = 0;
+    for (const [address, cell] of Object.entries(sheet.cells)) {
+      if (!hasData(cell)) continue;
+      const c = Number(address.split(',')[1]);
+      if (Number.isInteger(c) && c >= 0) cols = Math.max(cols,c+1);
+    }
     if (!cols) continue;
     if (cols >= MAX_COLS) throw new Error('Brak miejsca na kolumnę z nazwą pliku.');
     const occurrences = new Map<string, number>();
@@ -49,7 +56,7 @@ export function mergeSheets(parts: MergePart[], name = 'Scalone'): Sheet {
     const rows = new Map<number, [number, Cell][]>();
     for (const [address, cell] of Object.entries(sheet.cells)) {
       const [r, c] = address.split(',').map(Number);
-      if (!r) continue;
+      if (!r || mapping[c] === undefined) continue;
       let row = rows.get(r);
       if (!row) rows.set(r, row = []);
       row.push([mapping[c], cell]);

@@ -129,7 +129,11 @@ export function planDragFill(wb:Workbook,si:number,src:Merge,tr:number,tc:number
     // elapsed/time-only value still follows ordinary single-seed copying.
     const seedFormat = n===1 && nums[0]!==null ? parseFmt(cells[0]?.s?.fmt) : undefined;
     const dateSeries=seedFormat?.kind==='date' && /[dy]/i.test(seedFormat.date.replace(/"[^"]*"|\\./g,''));
-    const step=allNum?((nums[n-1] as number)-(nums[0] as number))/(n-1):0;
+    const start=nums[0] as number, end=nums[n-1] as number;
+    const difference=allNum?end-start:0;
+    // If endpoint subtraction overflows, divide first; a valid finite
+    // per-cell step can still exist in a series across both numeric signs.
+    const step=allNum?(Number.isFinite(difference)?difference/(n-1):end/(n-1)-start/(n-1)):0;
     // Extend multiple consecutive text-number seeds (e.g. INV007, INV009)
     // only when they share the prefix and have a consistent integer step.
     const labels=cells.map(cell=>cell?.f===undefined&&typeof cell?.v==='string'
