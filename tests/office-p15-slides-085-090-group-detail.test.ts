@@ -67,12 +67,15 @@ it('P15-087 sets language for multiple text objects preserving the text and run 
  const deck=runDeck('lang','en-US','de-DE');const app=await launch(deck);app.selectAll();app.menu('Język tekstu obiektu');await app.submit('fr-FR');
  const runs=()=>app.elements().map(e=>e.paras?.[0].runs[0]);expect(runs().map(r=>r?.lang)).toEqual(['fr-FR','fr-FR']);expect(runs()[0]?.b).toBe(true);expect(runs()[1]?.i).toBe(true);
  await runReopen(deck,app.elements(),'lang','fr-FR');app.undo();expect(runs().map(r=>r?.lang)).toEqual(['en-US','de-DE']);
- app.menu('Język tekstu obiektu');await app.submit('pl-PL');expect(runs().map(r=>r?.lang)).toEqual(['pl-PL','pl-PL']);
+ // Undo restores document content but intentionally clears selection; select both objects again.
+ app.selectAll();app.menu('Język tekstu obiektu');await app.submit('pl-PL');expect(runs().map(r=>r?.lang)).toEqual(['pl-PL','pl-PL']);
  deck.slides[0].els=app.elements();
  // PPTX normalizes the default pl-PL to an omitted model property; native ODP retains explicit tags.
  const ppt=await importPptx(await exportPptx(deck)),odp=await importOdp(await exportOdp(deck));
  expect(ppt.slides[0].els.map(e=>e.paras?.[0].runs[0].lang??'pl-PL')).toEqual(['pl-PL','pl-PL']);
  expect(odp.slides[0].els.map(e=>e.paras?.[0].runs[0].lang)).toEqual(['pl-PL','pl-PL']);
+ app.undo();expect(runs().map(r=>r?.lang)).toEqual(['en-US','de-DE']);
+ app.redo();expect(runs().map(r=>r?.lang)).toEqual(['pl-PL','pl-PL']);
 });
 it('P15-088 sets common character tracking on multiple text objects with mixed no-change',async()=>{
  const deck=runDeck('tracking',1,2);const app=await launch(deck);app.selectAll();app.menu('Odstępy między znakami');await app.submit('');
