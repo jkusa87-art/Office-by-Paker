@@ -76,6 +76,16 @@ export function transformTable(table:PMNode,where:TableLocation,operation:TableO
 export function tableToParagraphs(table:PMNode):PMNode[]|null{
  const grid=simpleGrid(table);if(!grid)return null;
  if(grid.some(r=>r.some(c=>c.content?.length!==1||c.content![0].type!=='paragraph'||c.content![0].content?.some(n=>n.text?.includes('\t')))))return null;
+ // One output paragraph cannot carry two different paragraph layouts.
+ // Reject that conversion rather than silently apply the first cell's layout.
+ const layoutKey=(attrs:PMNode['attrs'])=>JSON.stringify(attrs??{},(_key,value:unknown)=>{
+  if(value&&typeof value==='object'&&!Array.isArray(value)){
+   const obj=value as Record<string,unknown>;
+   return Object.fromEntries(Object.keys(obj).sort().map(k=>[k,obj[k]]));
+  }
+  return value;
+ });
+ if(grid.some(row=>row.some(cell=>layoutKey(cell.content![0].attrs)!==layoutKey(row[0].content![0].attrs))))return null;
  return grid.map(row=>{
   const parts:PMNode[]=[];
   row.forEach((c,i)=>{if(i)parts.push({type:'text',text:'\t'});parts.push(...(c.content![0].content??[]));});
@@ -84,6 +94,22 @@ export function tableToParagraphs(table:PMNode):PMNode[]|null{
 }
 export function paragraphsToTable(paragraphs:PMNode[]):PMNode|null{
  if(!paragraphs.length||paragraphs.length>500||paragraphs.some(p=>p.type!=='paragraph'))return null;
+ // Preflight the tab count and shape before splitting large text nodes or
+ // creating cell/paragraph objects. Stop at the existing supported limits.
+ let expectedWidth:number|undefined;
+ for(const p of paragraphs){
+  let width=1;
+  for(const node of p.content??[]){
+   if(node.type!=='text'||!node.text)continue;
+   let offset=0;
+   while((offset=node.text.indexOf('\t',offset))!==-1){
+    if(++width>100)return null;
+    offset++;
+   }
+  }
+  if(width<2||width*paragraphs.length>10000||(expectedWidth!==undefined&&width!==expectedWidth))return null;
+  expectedWidth=width;
+ }
  const rows=paragraphs.map(p=>{
   const cells:PMNode[][]=[[]];
   for(const node of p.content??[]){

@@ -57,13 +57,17 @@ const fmt = (n: number) => (Math.abs(n) >= 1e12 || (n !== 0 && Math.abs(n) < 0.0
 
 /** Use the same numeric/ordinal X coordinate policy in display and export. */
 export function scatterXValues(cats:readonly string[]) {
+  let numeric=false;
   const xs=cats.map(c=>{
     const t=c.trim();
     // Labels such as 0x10 are identifiers, not decimal X coordinates.
-    return /^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?$/i.test(t)
-      ? Number(t.replace(',','.')) : NaN;
+    if(!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?$/i.test(t))return NaN;
+    // An overflowing decimal is an invalid numerical coordinate, not a
+    // reason to invent ordinal coordinates for the entire numeric series.
+    numeric=true;
+    const value=Number(t.replace(',','.'));
+    return Number.isFinite(value)?value:NaN;
   });
-  const numeric=xs.some(Number.isFinite);
   return {numeric,values:numeric?xs:cats.map((_,i)=>i+1)};
 }
 

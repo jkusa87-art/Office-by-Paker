@@ -70,7 +70,7 @@ export function convertTableToText(editor:Editor,root:HTMLElement){
  if(!changingAllowed(editor,root))return false;
  const c=context(editor);if(!c)return false;
  const source=tableToParagraphs(c.table.toJSON());
- if(!source){toast(root,'Do konwersji potrzebna jest prostokątna tabela bez scaleń, tabulatorów i wieloakapitowych komórek.');return false;}
+ if(!source){toast(root,'Do konwersji potrzebna jest prostokątna tabela bez scaleń, tabulatorów i wieloakapitowych komórek oraz ze zgodnym układem akapitów w każdym wierszu.');return false;}
  const nodes=Fragment.fromArray(source.map(n=>editor.schema.nodeFromJSON(n)));
  const parent=c.$from.node(c.depth-1),index=c.$from.index(c.depth-1);
  if(!parent.canReplace(index,index+1,nodes))return false;
