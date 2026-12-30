@@ -260,8 +260,19 @@ export const ImageWrap = Extension.create({
             const side = raw?.trim().toLowerCase();
             return side === 'left' || side === 'right' ? side : null;
           },
-          renderHTML: (a: Record<string, any>) => (a.wrap === 'left' || a.wrap === 'right'
-            ? { 'data-wrap': a.wrap, style: `float:${a.wrap};margin:${a.wrap === 'left' ? '4px 14px 4px 0' : '4px 0 4px 14px'}` } : {}),
+          renderHTML: (a: Record<string, any>) => {
+            const style: string[] = [];
+            const floating = a.wrap === 'left' || a.wrap === 'right';
+            if (floating) style.push(`float:${a.wrap}`, `margin:${a.wrap === 'left' ? '4px 14px 4px 0' : '4px 0 4px 14px'}`);
+            const width = Number(a.width), height = Number(a.height);
+            // The editor deliberately uses height:auto and max-width:100%.
+            // Supply a preferred ratio for images with two explicit dimensions,
+            // so a stretched imported image renders at that ratio even when
+            // constrained by the page width. Otherwise keep its natural ratio.
+            if (Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0)
+              style.push(`aspect-ratio:${width} / ${height}`);
+            return { ...(floating ? { 'data-wrap': a.wrap } : {}), ...(style.length ? { style: style.join(';') } : {}) };
+          },
         },
       },
     }];
