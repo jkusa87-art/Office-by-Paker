@@ -5,7 +5,7 @@ import { renameRefs } from './xlsx-foreign';
 import JSZip from 'jszip';
 import { Cell, Merge, Sheet, Style, Workbook, addr, colIndex, colName, key, newSheet, parseAddr, validTabColor, MAX_ROWS, MAX_COLS } from './model';
 import type { Sparkline } from './rules';
-import { ARRAY_FN, Err, Evaluator, isErr, externalErrorCode, shiftFormula, xlLet } from './formula';
+import { ARRAY_FN, Err, Evaluator, isErr, externalErrorCode, internalErrorCode, shiftFormula, xlLet } from './formula';
 import { esc } from '../io/util';
 import { parseOfficeXml, officeRelationships, internalPartPath } from '../io/office-xml';
 import { dateToSerial, parseFmt } from './format';
@@ -375,9 +375,18 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
         }
       }
       else if (t === 'inlineStr') val = richText(cEl);
-      else if (t === 'b') val = ['1','true'].includes(vEl?.textContent ?? '');
+      else if (t === 'b') {
+        const raw=vEl?.textContent?.trim();
+        val=raw==='1'||raw==='true'?true:raw==='0'||raw==='false'?false:raw||undefined;
+      }
       else if (t === 'str') val = decodeString(vEl?.textContent ?? '');
-      else if (t === 'e') val = undefined;
+      else if (t === 'e') {
+        // A formula's cached error is recomputed; a standalone error itself is data.
+        if(!fEl&&vEl?.textContent?.trim()){
+          const raw=vEl.textContent.trim(),code=internalErrorCode(raw);
+          val=code??raw;if(code)cell.error=true;
+        }
+      }
       else if (t === 'd' && vEl?.textContent) {
         const iso = vEl.textContent.trim();
         const date = isoCellDate(iso);
@@ -386,7 +395,8 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
           cell.s = {...st,fmt:st?.fmt ?? (/T/i.test(iso) ? 'dd.mm.yyyy hh:mm:ss' : 'dd.mm.yyyy')};
         } else val = iso;
       } else if (vEl?.textContent?.trim()) {
-        const number = Number(vEl.textContent);
+        const raw=vEl.textContent.trim();
+        const number=(t===null||t==='n')&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw)?Number(raw):NaN;
         const fmt = parseFmt(st?.fmt);
         val = !Number.isFinite(number) ? vEl.textContent :
           macDates && fmt.kind === 'date' && /[dy]/i.test(fmt.date.replace(/"[^"]*"/g,'')) ? number + 1462 : number;
@@ -420,7 +430,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     const clearCache=(k:string)=>{
       const ce=sh.cells[k];
       if(!ce||ce.f!==undefined||ce.v===undefined)return;
-      if(ce.s||ce.note)delete ce.v;else delete sh.cells[k];
+      if(ce.s||ce.note){delete ce.v;delete ce.error;}else delete sh.cells[k];
     };
     // Small ranges use direct lookups; large ranges scan only occupied keys.
     // Reject metadata beyond the evaluator's supported array size.
@@ -561,6 +571,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
         const spilled=spill.get(key(r,c));
         if(isErr(spilled))return `<c r="${ref}"${sAttr} t="e"><v>${esc(externalErrorCode(spilled.code))}</v></c>`;
         if(spill.has(key(r,c))&&spilled!==null&&spilled!==undefined)cell={...cell,v:spilled};
+        if(cell.error&&typeof cell.v==='string')return `<c r="${ref}"${sAttr} t="e"><v>${esc(externalErrorCode(internalErrorCode(cell.v)??'#ARG!'))}</v></c>`;
         if (cell.v === undefined) return `<c r="${ref}"${sAttr}/>`;
         if (typeof cell.v === 'number') return `<c r="${ref}"${sAttr}><v>${cell.v}</v></c>`;
         if (typeof cell.v === 'boolean') return `<c r="${ref}"${sAttr} t="b"><v>${cell.v ? 1 : 0}</v></c>`;

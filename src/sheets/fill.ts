@@ -39,7 +39,7 @@ function validatedPlan(wb:Workbook,si:number,writes:Write[]):FillPlan {
     const evalCandidate=new Evaluator({...wb,sheets:wb.sheets.map((s,i)=>i===si?candidate:s)});
     for(const {r,c,cell} of validated){
       const rule=validationAt(sh,r,c)!;
-      const value=cell?.f===undefined?cell?.v:evalCandidate.value(si,r,c);
+      const value=cell?.f===undefined&&!cell?.error?cell?.v:evalCandidate.value(si,r,c);
       if(isErr(value)) return fail(addr(r,c)+': błąd formuły w komórce z walidacją.');
       const error=validateInput(rule,value==null?'':String(value),false);
       if(error) return fail(addr(r,c)+': '+error);

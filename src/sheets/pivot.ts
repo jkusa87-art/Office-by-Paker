@@ -33,18 +33,24 @@ const groupLabels = (keys: ReadonlyMap<string,Group>): Map<string,string> => {
   }
   return out;
 };
-interface Group { n: number; value: number; sum?: number }
+interface Group { n: number; value: number; scale?: number; sum?: number; correction?:number; direct?:number; directCorrection?:number; overflow?:boolean }
 function add(group: Group, x: number, fn: PivotFn) {
-  if (fn === 'avg') {
-    const sum = group.n ? (group.sum === undefined ? undefined : group.sum + x) : x;
-    group.sum = sum !== undefined && Number.isFinite(sum) ? sum : undefined;
-  }
-  if (!group.n) group.value = x;
-  else if (fn === 'min') group.value = Math.min(group.value,x);
-  else if (fn === 'max') group.value = Math.max(group.value,x);
-  else if (fn === 'avg') group.value = group.sum !== undefined ? group.sum/(group.n+1) : group.value*(group.n/(group.n+1)) + x/(group.n+1);
-  else group.value += x;
-  if (!Number.isFinite(group.value)) throw new RangeError('Wynik tabeli przestawnej przekracza zakres liczbowy.');
+  if(fn==='sum'||fn==='avg'){
+    if(!group.overflow){
+      const direct=group.direct??0,next=direct+x;
+      if(Number.isFinite(next)){
+        group.direct=next;
+        group.directCorrection=(group.directCorrection??0)+(Math.abs(direct)>=Math.abs(x)?(direct-next)+x:(x-next)+direct);
+      }else group.overflow=true;
+    }
+    let scale=group.scale??0,sum=group.sum??0,correction=group.correction??0;
+    const abs=Math.abs(x);
+    if(abs>scale){const factor=scale/abs;sum*=factor;correction*=factor;scale=abs;}
+    if(scale){const v=x/scale,next=sum+v;correction+=Math.abs(sum)>=Math.abs(v)?(sum-next)+v:(v-next)+sum;sum=next;}
+    group.scale=scale;group.sum=sum;group.correction=correction;
+  }else if(!group.n)group.value=x;
+  else if(fn==='min')group.value=Math.min(group.value,x);
+  else if(fn==='max')group.value=Math.max(group.value,x);
   group.n++;
 }
 
@@ -65,7 +71,11 @@ export function buildPivot(rows: unknown[][], spec: PivotSpec): (string | number
   function result(g?: Group) {
     if (spec.fn === 'count') return g?.n ?? 0;
     if (!g?.n) return null;
-    return g.value;
+    const divisor=spec.fn==='avg'?g.n:1;
+    const direct=g.overflow?NaN:((g.direct??0)+(g.directCorrection??0))/divisor;
+    const value=spec.fn==='sum'||spec.fn==='avg'?(Number.isFinite(direct)?direct:((g.sum??0)+(g.correction??0))/divisor*(g.scale??0)):g.value;
+    if(!Number.isFinite(value))throw new RangeError('Wynik tabeli przestawnej przekracza zakres liczbowy.');
+    return value;
   }
   const num = (v: unknown): number | null => {
     if (typeof v === 'number') return Number.isFinite(v) ? v : null;

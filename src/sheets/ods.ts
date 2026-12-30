@@ -5,8 +5,8 @@ import JSZip from 'jszip';
 import { Cell, Sheet, Style, Workbook, addr, key, newSheet, parseAddr, MAX_ROWS, MAX_COLS, validTabColor } from './model';
 import { ChartDef, ChartType, readChartData } from './chart';
 import { CondRule, cellsToRects, condFromOds, condToOds, dvFromOds, dvToOds, parseOdsRange } from './rules';
-import { Err, Evaluator, isErr, externalErrorCode, mapRefs, xlLet } from './formula';
-import { parseFmt, dateToSerial, serialToDate, formatValue } from './format';
+import { Err, Evaluator, isErr, externalErrorCode, internalErrorCode, mapRefs, xlLet } from './formula';
+import { parseFmt, dateToSerial, serialToDate, formatValue, fmtSections, textFormatParts } from './format';
 import { dataUriToBytes, esc, extFromMime, imageSize } from '../io/util';
 import { packageImage } from '../io/package-image';
 // XML normalizuje surowe znaki odstępu w atrybutach. Calc czyta też treść akapitów.
@@ -118,10 +118,12 @@ function framePx(el: Element, name: string) {
   return px && Number.isFinite(px) ? (negative ? -px : px) : 0;
 }
 
+const quoteFormatText=(text:string)=>text.split('"').map(part=>part?'"'+part+'"':'').join('\\\"');
 function dataStyleToFmt(el: Element): string {
   if(el.localName==='text-style') {
     const content=kids(el).filter(c=>c.namespaceURI===NS.number);
-    return content.length===1 && content[0].localName==='text-content' ? '@' : 'General';
+    if(content.filter(c=>c.localName==='text-content').length!==1||content.some(c=>!['text','text-content'].includes(c.localName)))return 'General';
+    return content.map(c=>c.localName==='text-content'?'@':quoteFormatText(c.textContent??'')).join('');
   }
   const parts: string[] = [];
   const intAttr=(e:Element,name:string,fallback:number,min:number,max:number)=>{
@@ -232,14 +234,35 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
   const stylesStr = await zip.file('styles.xml')?.async('string');
   const stylesDoc = stylesStr !== undefined ? parseOdsXml(stylesStr) : null;
   const docs = stylesDoc ? [stylesDoc, doc] : [doc]; // LibreOffice trzyma style danych w styles.xml
-  const dataFmts = new Map<string, string>();
+  const dataFmts = new Map<string, string>(),dataNodes=new Map<string,Element>();
   for (const d of docs) {
     for (const tag of ['number-style', 'percentage-style', 'currency-style', 'date-style', 'time-style', 'text-style']) {
       for (const e of Array.from(d.getElementsByTagNameNS(NS.number, tag))) {
         const n = A(e, NS.style, 'name');
-        if (n) dataFmts.set(n, dataStyleToFmt(e));
+        if (n){dataFmts.set(n,dataStyleToFmt(e));dataNodes.set(n,e);}
       }
     }
+  }
+  const rawDataFmts=new Map(dataFmts);
+  const numberTags=['number-style','percentage-style','currency-style'];
+  for(const [name,node] of dataNodes){
+    const base=rawDataFmts.get(name);
+    if(!base||!numberTags.includes(node.localName)||parseFmt(base).kind!=='num')continue;
+    const maps=kids(node).filter(c=>c.namespaceURI===NS.style&&c.localName==='map');
+    if(!maps.length||maps.length>2)continue;
+    let negative:string|undefined,zero:string|undefined,valid=true;
+    for(const map of maps){
+      const condition=A(map,NS.style,'condition')?.replace(/\s/g,'')??'';
+      const target=A(map,NS.style,'apply-style-name')??'',targetNode=dataNodes.get(target),fmt=rawDataFmts.get(target);
+      if(!targetNode||fmt===undefined||!numberTags.includes(targetNode.localName)||
+         kids(targetNode).some(c=>c.namespaceURI===NS.style&&c.localName==='map')||
+         !(parseFmt(fmt).kind==='num'||textFormatParts(fmt,false))){valid=false;break;}
+      if(condition==='value()<0'&&negative===undefined)negative=fmt;
+      else if(condition==='value()=0'&&zero===undefined)zero=fmt;
+      else{valid=false;break;}
+    }
+    if(!valid)continue;
+    dataFmts.set(name,[base,negative??'-'+base,...(zero===undefined?[]:[zero])].join(';'));
   }
   const cellStyles = new Map<string, Style>();
   const colWidth = new Map<string, number>();
@@ -514,6 +537,11 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
             const ms = odsDateMillis(raw);
             if (!Number.isNaN(ms)) { cell.v = dateToSerial(new Date(ms)); cell.s = { ...cell.s, fmt: cell.s?.fmt ?? (/T/i.test(raw) ? 'dd.mm.yyyy hh:mm:ss' : 'dd.mm.yyyy') }; }
           } else if (vt === 'string') cell.v = A(ce, NS.office, 'string-value') ?? textOf(ce);
+          if(!formula&&(vt==='error'||A(ce,'urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0','value-type')==='error')){
+            const raw=textOf(ce)||A(ce,NS.office,'string-value')||'';
+            const code=internalErrorCode(raw);
+            cell.v=code??raw;if(code)cell.error=true;
+          }
           if (cell.v === undefined && !formula) {
             const fallback = textOf(ce) || raw;
             if (fallback) cell.v = fallback;
@@ -732,12 +760,26 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     if (id) return id;
     id = `N${dataIds.size + 1}`;
     dataIds.set(fmt, id);
+    let maps='';
+    const sections=fmtSections(fmt);
+    if(sections.length>=2&&sections.length<=3&&parseFmt(sections[0]).kind==='num'&&
+       sections.every(part=>!/[\[\]]/.test(part.replace(/"[^"]*"|\\./g,''))&&
+         (parseFmt(part).kind==='num'||!!textFormatParts(part,false)))){
+      const [positive,negative,zero]=sections;
+      maps=`<style:map style:condition="value()&lt;0" style:apply-style-name="${dataStyle(negative)}"/>`;
+      if(zero!==undefined)maps+=`<style:map style:condition="value()=0" style:apply-style-name="${dataStyle(zero)}"/>`;
+      fmt=positive;
+    }
     const f = parseFmt(fmt);
     const sci=/^0(?:\.(0{1,15}))?E([+-])(0{1,8})$/i.exec(fmt);
-    if (fmt==='@') {
-      dataStyleXml.push(`<number:text-style style:name="${id}"><number:text-content/></number:text-style>`);
+    const textParts=textFormatParts(fmt);
+    const fixedText=!textParts&&f.kind==='general'?textFormatParts(fmt,false):undefined;
+    if(textParts) {
+      dataStyleXml.push(`<number:text-style style:name="${id}">${textParts.map(p=>'placeholder' in p?'<number:text-content/>':`<number:text>${esc(p.text)}</number:text>`).join('')}</number:text-style>`);
+    }else if(fixedText){
+      dataStyleXml.push(`<number:number-style style:name="${id}"><number:text>${esc(fixedText.map(p=>'text' in p?p.text:'').join(''))}</number:text></number:number-style>`);
     } else if (sci) {
-      dataStyleXml.push(`<number:number-style style:name="${id}"><number:scientific-number number:decimal-places="${sci[1]?.length ?? 0}" number:min-integer-digits="1" number:min-exponent-digits="${sci[3].length}" number:forced-exponent-sign="${sci[2]==='+'}" number:exponent-interval="1"/></number:number-style>`);
+      dataStyleXml.push(`<number:number-style style:name="${id}"><number:scientific-number number:decimal-places="${sci[1]?.length ?? 0}" number:min-integer-digits="1" number:min-exponent-digits="${sci[3].length}" number:forced-exponent-sign="${sci[2]==='+'}" number:exponent-interval="1"/>${maps}</number:number-style>`);
     } else if (f.kind === 'date') {
       if (timeOnly(f.date)) dataStyleXml.push(`<number:time-style style:name="${id}" number:truncate-on-overflow="${!/\[(?:hh?|mm?|ss?)\]/i.test(f.date.replace(/"[^"]*"/g, ''))}">${dateFmtToOdf(f.date)}</number:time-style>`);
       else dataStyleXml.push(`<number:date-style style:name="${id}" number:language="pl" number:country="PL">${dateFmtToOdf(f.date)}</number:date-style>`);
@@ -748,8 +790,8 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       const pre = before ? `<number:text>${esc(before)}</number:text>` : '';
       const suf = after ? `<number:text>${esc(after)}</number:text>` : '';
       dataStyleXml.push(f.pct
-        ? `<number:percentage-style style:name="${id}">${pre}${num}${suf}</number:percentage-style>`
-        : `<number:number-style style:name="${id}">${pre}${num}${suf}</number:number-style>`);
+        ? `<number:percentage-style style:name="${id}">${pre}${num}${suf}${maps}</number:percentage-style>`
+        : `<number:number-style style:name="${id}">${pre}${num}${suf}${maps}</number:number-style>`);
     }
     return id;
   };
@@ -917,7 +959,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         const startLen = x.length;
         const ad = arrDims.get(k);
         const f = cell.f !== undefined ? ` table:formula="${esc(excelToOdf(cell.f))}"${ad ? ` table:number-matrix-rows-spanned="${ad[0]}" table:number-matrix-columns-spanned="${ad[1]}"` : ''}` : '';
-        const v = cell.f !== undefined ? ev.value(si, r, c) : cell.v ?? null;
+        const v = cell.f !== undefined || cell.error ? ev.value(si, r, c) : cell.v ?? null;
         const fmt = parseFmt(cell.s?.fmt);
         if (v === null) x += fr ? `<table:table-cell${attrs}${f}>${fr}</table:table-cell>` : `<table:table-cell${attrs}${f}/>`;
         else if (isErr(v)) x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value="" calcext:value-type="error"><text:p>${esc(externalErrorCode(v.code))}</text:p>${fr}</table:table-cell>`;

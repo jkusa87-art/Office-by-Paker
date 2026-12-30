@@ -9,7 +9,7 @@ export interface Style {
   va?: 'top' | 'middle' | 'bottom'; wrap?: boolean;
 }
 export interface SheetImage { src: string; r: number; c: number; dx: number; dy: number; w: number; h: number }
-export interface Cell { v?: number | string | boolean; f?: string; s?: Style; note?: string }
+export interface Cell { v?: number | string | boolean; f?: string; s?: Style; note?: string; error?: true }
 export interface Merge { r1: number; c1: number; r2: number; c2: number }
 export interface Sheet {
   visibility?: 'hidden' | 'veryHidden';
