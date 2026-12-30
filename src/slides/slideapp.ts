@@ -12,7 +12,7 @@ import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
-import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, validLineSpacing, validParagraphSpace, validImageOpacity, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
+import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validParagraphSpace, validImageOpacity, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
 import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -101,21 +101,21 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
         svg.innerHTML += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"${el.dash?` stroke-dasharray="${el.dash==='dot'?`${sw},${sw*2}`:`${sw*4},${sw*2}`}"`:''}${el.type === 'arrow' ? ` marker-end="url(#${markerId})"${el.doubleArrow ? ` marker-start="url(#${markerId})"` : ''}` : ''}/>`;
         d.style.minHeight = '12px'; d.style.minWidth = '12px';
       } else {
-        const pts = el.type==='rightTriangle'?[[0,0],[W,H],[0,H]]:el.type==='hexagon'?[[W*.25,0],[W*.75,0],[W,H*.5],[W*.75,H],[W*.25,H],[0,H*.5]]:el.type === 'triangle' ? [[W / 2, 0], [W, H], [0, H]] : el.type === 'diamond' ? [[W / 2, 0], [W, H / 2], [W / 2, H], [0, H / 2]] : el.type==='downArrow' ? [[W*.25,0],[W*.75,0],[W*.75,H*.6],[W,H*.6],[W/2,H],[0,H*.6],[W*.25,H*.6]] : [[0, H * 0.25], [W * 0.6, H * 0.25], [W * 0.6, 0], [W, H / 2], [W * 0.6, H], [W * 0.6, H * 0.75], [0, H * 0.75]];
-        svg.innerHTML = `<polygon points="${pts.map(([x,y])=>[el.fh?W-x:x,el.fv?H-y:y].join(',')).join(' ')}" fill="${esc(String(el.fill || 'none'))}" ${col ? `stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"` : ''}/>`;
+        const pts = el.type==='parallelogram'?[[W*.25,0],[W,0],[W*.75,H],[0,H]]:el.type==='rightTriangle'?[[0,0],[W,H],[0,H]]:el.type==='hexagon'?[[W*.25,0],[W*.75,0],[W,H*.5],[W*.75,H],[W*.25,H],[0,H*.5]]:el.type === 'triangle' ? [[W / 2, 0], [W, H], [0, H]] : el.type === 'diamond' ? [[W / 2, 0], [W, H / 2], [W / 2, H], [0, H / 2]] : el.type==='downArrow' ? [[W*.25,0],[W*.75,0],[W*.75,H*.6],[W,H*.6],[W/2,H],[0,H*.6],[W*.25,H*.6]] : [[0, H * 0.25], [W * 0.6, H * 0.25], [W * 0.6, 0], [W, H / 2], [W * 0.6, H], [W * 0.6, H * 0.75], [0, H * 0.75]];
+        svg.innerHTML = `<polygon points="${pts.map(([x,y])=>[el.fh?W-x:x,el.fv?H-y:y].join(',')).join(' ')}" fill="${esc(String(el.fill || 'none'))}" ${col ? `stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"${el.dash?` stroke-dasharray="${el.dash==='dot'?`${sw},${sw*2}`:`${sw*4},${sw*2}`}"`:''}` : ''}/>`;
       }
       d.appendChild(svg);
     } else if (el.type !== 'text' && el.type !== 'image') {
       d.style.background = el.fill || 'transparent';
-      if (el.line) d.style.border = `${el.lineW ?? 1}px solid ${el.line}`;
+      if (el.line) d.style.border = `${el.lineW ?? 1}px ${el.dash==='dot'?'dotted':el.dash?'dashed':'solid'} ${el.line}`;
       if (el.type === 'ellipse') d.style.borderRadius = '50%';
       if (el.type === 'roundRect') d.style.borderRadius = Math.min(el.w, el.h) * 0.16 + 'px';
     } else if (el.type === 'text') {
       if (el.fill) d.style.background = el.fill;
-      if (el.line) d.style.border = `${el.lineW ?? 1}px solid ${el.line}`;
+      if (el.line) d.style.border = `${el.lineW ?? 1}px ${el.dash==='dot'?'dotted':el.dash?'dashed':'solid'} ${el.line}`;
     }
     if (el.type === 'image') {
-      if(el.line && (el.lineW??1)>0)d.style.border=`${el.lineW??1}px solid ${el.line}`;
+      if(el.line && (el.lineW??1)>0)d.style.border=`${el.lineW??1}px ${el.dash==='dot'?'dotted':el.dash?'dashed':'solid'} ${el.line}`;
       const img = document.createElement('img');
       img.src = (el.img && deck.media[el.img]) || '';
       img.alt = el.alt ?? '';
@@ -287,15 +287,17 @@ export function parasToHtml(paras: Para[],interactiveLinks=false): string {
         r.b ? 'font-weight:700' : '', r.i ? 'font-style:italic' : '',
         r.u||r.strike ? 'text-decoration:'+([r.u?'underline':'',r.strike?'line-through':''].filter(Boolean).join(' ')) : '',
         r.script ? 'vertical-align:'+r.script : '',
+        validTracking(r.tracking)?'letter-spacing:'+r.tracking+'px':'',
         r.color ? `color:${r.color}` : '', `font-size:${r.size ?? 18}px`, r.font ? `font-family:${cssFamily(r.font)}` : '',
       ].filter(Boolean).join(';');
       const href=safeSlideHref(r.href);
+      const lang=safeTextLanguage(r.lang);const langAttr=lang?` lang="${esc(lang)}"`:'';
       const empty=r.t===''?' data-paker-empty-run="1"':'';
       const text=esc(r.t)||'&#8203;';
-      if(href&&interactiveLinks)return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" style="${esc(st)}"${empty}>${text}</a>`;
-      return `<span style="${esc(st+(href?';cursor:default':''))}"${href?` data-paker-link="${esc(href)}"`:''}${empty}>${text}</span>`;
+      if(href&&interactiveLinks)return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" style="${esc(st)}"${langAttr}${empty}>${text}</a>`;
+      return `<span style="${esc(st+(href?';cursor:default':''))}"${href?` data-paker-link="${esc(href)}"`:''}${langAttr}${empty}>${text}</span>`;
     }).join('');
-    const spacing=(validLineSpacing(p.lineSpacing)?';line-height:'+p.lineSpacing:'')+(validParagraphSpace(p.spaceBefore)?';margin-top:'+p.spaceBefore+'px':'')+(validParagraphSpace(p.spaceAfter)?';margin-bottom:'+p.spaceAfter+'px':'');
+    const spacing=(validFixedLineSpacing(p.lineSpacingPt)?';line-height:'+p.lineSpacingPt+'px':validLineSpacing(p.lineSpacing)?';line-height:'+p.lineSpacing:'')+(validParagraphSpace(p.spaceBefore)?';margin-top:'+p.spaceBefore+'px':'')+(validParagraphSpace(p.spaceAfter)?';margin-bottom:'+p.spaceAfter+'px':'');
     return `<p class="${p.bullet ? 'bul' : ''}"${p.dir?` dir="${p.dir}"`:''} style="text-align:${esc(String(p.align ?? 'left'))}${spacing}">${inner || '<span data-paker-empty-run="1">&#8203;</span>'}</p>`;
   }).join('');
 }
@@ -327,6 +329,11 @@ export function htmlToParas(root: HTMLElement): Para[] {
         if (!t && !keepEmpty) return;
         const cs = getComputedStyle(el);
         const r: Run = { t };
+        for(let ancestor:Element|null=el;ancestor&&b.contains(ancestor);ancestor=ancestor.parentElement){
+          const lang=safeTextLanguage(ancestor.getAttribute('lang'));if(lang){r.lang=lang;break;}
+        }
+        const tracking=cs.letterSpacing;
+        if(tracking?.endsWith('px')&&validTracking(parseFloat(tracking)))r.tracking=parseFloat(tracking);
         if (parseInt(cs.fontWeight, 10) >= 600 || cs.fontWeight === 'bold') r.b = true;
         if (cs.fontStyle === 'italic') r.i = true;
         // Inline decoration and baseline shifts can belong to a parent
@@ -374,8 +381,8 @@ export function htmlToParas(root: HTMLElement): Para[] {
     if(dir==='rtl'||dir==='ltr')p.dir=dir;
     else if(getComputedStyle(b).direction==='rtl')p.dir='rtl';
     if (b.classList.contains('bul')) p.bullet = true;
-    const line=Number(b.style.lineHeight);
-    if(b.style.lineHeight&&validLineSpacing(line))p.lineSpacing=line;
+    const line=Number(b.style.lineHeight),fixed=parseFloat(b.style.lineHeight);
+    if(b.style.lineHeight.endsWith('px')&&validFixedLineSpacing(fixed))p.lineSpacingPt=fixed;else if(b.style.lineHeight&&validLineSpacing(line))p.lineSpacing=line;
     for(const [key,css] of [['spaceBefore','marginTop'],['spaceAfter','marginBottom']] as const){
       const raw=b.style[css],value=parseFloat(raw);
       if(raw.endsWith('px')&&validParagraphSpace(value))p[key]=value;
@@ -1871,7 +1878,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ['Widok', [allToolsItem(root)]],
     ['Wstaw', [
       item('Pole tekstowe', press('add-text')), item('Obraz…', press('add-img')), item('Tabela…', press('add-table')), item('Wykres…', press('add-chart')), '-',
-      item('Prostokąt', press('add-rect')), item('Zaokrąglony prostokąt', press('add-round')), item('Elipsa', press('add-ellipse')), item('Trójkąt', press('add-tri')), item('Trójkąt prostokątny',()=>addEl('rightTriangle')),item('Sześciokąt',()=>addEl('hexagon')), item('Romb', press('add-dia')),
+      item('Prostokąt', press('add-rect')), item('Zaokrąglony prostokąt', press('add-round')), item('Elipsa', press('add-ellipse')), item('Trójkąt', press('add-tri')), item('Trójkąt prostokątny',()=>addEl('rightTriangle')),item('Sześciokąt',()=>addEl('hexagon')),item('Równoległobok',()=>addEl('parallelogram')), item('Romb', press('add-dia')),
       item('Strzałka blokowa', press('add-rarr')), item('Strzałka blokowa w dół',press('add-darr')),item('Strzałka blokowa w górę',press('add-uarr')), item('Linia', press('add-line')), item('Strzałka', press('add-arrow')), '-',
       item('Numer slajdu', () => void insertNum()),
     ]],

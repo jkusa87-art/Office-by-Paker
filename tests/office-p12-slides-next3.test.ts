@@ -83,6 +83,12 @@ describe('P12 slides changes 068–075',()=>{
     expect(round.slides[0].els.map(e=>[e.type,e.dash])).toEqual([['line','dash'],['arrow','dot']]);
     const box=document.createElement('div');paintSlide(box,round,round.slides[0]);
     const dashValues=Array.from(box.querySelectorAll('line')).map(l=>l.getAttribute('stroke-dasharray')?.split(',').map(Number));
-    expect(dashValues[0]?.[0]).toBeCloseTo(8,1);expect(dashValues[1]?.[0]).toBeCloseTo(2,1);
+    // ODP writes physical widths in centimetres rounded to three decimals.
+    // Verify both the independently imported physical width and the exact
+    // SVG dash-to-width ratios, not a rounded hard-coded pixel length.
+    const [dashWidth,dotWidth]=round.slides[0].els.map(e=>e.lineW!);
+    expect(dashWidth).toBeCloseTo(2,1);expect(dotWidth).toBeCloseTo(2,1);
+    expect(dashValues[0]).toEqual([4*dashWidth,2*dashWidth]);
+    expect(dashValues[1]).toEqual([dotWidth,2*dotWidth]);
   });
 });
