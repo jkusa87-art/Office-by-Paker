@@ -373,6 +373,23 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     return null;
   };
 
+  function embeddedImage(img:Element):string|null {
+    const binary=kids(img).find(c=>is(c,'urn:oasis:names:tc:opendocument:xmlns:office:1.0','binary-data'));
+    const raw=binary?.textContent??'';
+    if(!raw||raw.length>44*1024*1024)return null;
+    const encoded=raw.replace(/\s/g,'');
+    if(!encoded||encoded.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded))return null;
+    try{
+      const b=atob(encoded), byte=(i:number)=>b.charCodeAt(i);
+      const mime=[137,80,78,71,13,10,26,10].every((v,i)=>byte(i)===v)?'image/png'
+        : b.startsWith('GIF87a')||b.startsWith('GIF89a')?'image/gif'
+        : byte(0)===255&&byte(1)===216&&byte(2)===255?'image/jpeg'
+        : b.startsWith('BM')?'image/bmp'
+        : b.startsWith('RIFF')&&b.slice(8,12)==='WEBP'?'image/webp':null;
+      return mime?`data:${mime};base64,${encoded}`:null;
+    }catch{return null;}
+  }
+
   async function frameHtml(el: Element, deletedRegion=false): Promise<string> {
     const box = kids(el).find(c => is(c, NS_DRAW, 'text-box'));
     if (box) {
@@ -386,6 +403,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     for (const img of kids(el).filter(c => is(c, NS_DRAW, 'image'))) {
       const href = img.getAttributeNS(NS_XLINK, 'href');
       if (href) src = await packageImage(zip, href);
+      if (!src) src=embeddedImage(img);
       if (src) break;
     }
     if (!src) return '';
@@ -825,6 +843,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   }
   return { html: out, page };
 }
+
 
 
 

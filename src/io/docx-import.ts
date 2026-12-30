@@ -598,6 +598,27 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           if (t === 'column') break;
           flush(); out += '<br>'; break;
         }
+        case 'pict': {
+          flush();
+          const VML='urn:schemas-microsoft-com:vml', OFFICE='urn:schemas-microsoft-com:office:office';
+          const px=(value:string|null|undefined):number|null=>{
+            const m=/^([+]?(?:\d+(?:\.\d+)?|\.\d+))(px|pt|in|cm|mm|pc)?$/i.exec(value?.trim()??'');
+            if(!m)return null;
+            const scales:Record<string,number>={px:1,pt:96/72,in:96,cm:96/2.54,mm:96/25.4,pc:16};
+            const n=Number(m[1])*scales[(m[2]??'px').toLowerCase()];return Number.isFinite(n)&&n>0?Math.max(1,Math.round(n)):null;
+          };
+          for(const data of Array.from(c.getElementsByTagNameNS(VML,'imagedata'))){
+            const rid=wattr(data,'id',R)??data.getAttributeNS(OFFICE,'relid');
+            const src=rid?await imageFor(rid):null;if(!src)continue;
+            const shape=data.parentElement;
+            const style=new Map<string,string>((shape?.getAttribute('style')??'').split(';').map((d):[string,string]=>{const i=d.indexOf(':');return i>=0?[d.slice(0,i).trim().toLowerCase(),d.slice(i+1).trim()]:['',''];}));
+            const w=px(style.get('width')),h=px(style.get('height'));
+            const title=data.getAttributeNS(OFFICE,'title')||shape?.getAttribute('title')||'';
+            const alt=shape?.getAttribute('alt')||title;
+            out+=`<img src="${src}" alt="${esc(alt)}"${title?` title="${esc(title)}"`:''}${w?` width="${w}"`:''}${h?` height="${h}"`:''}>`;
+          }
+          break;
+        }
         case 'drawing': {
           flush();
           const blip = c.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/main', 'blip')[0];
@@ -974,5 +995,6 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   } catch { /* strona domyślna */ }
   return { html, page };
 }
+
 
 

@@ -287,6 +287,39 @@ export function bookmarkEdges(json: PMNode): { start: Map<PMNode, string[]>; end
   return { start: by(first), end: by(last) };
 }
 
+export interface CommentRange { id: number; mark: PMMark }
+/** Native DOCX/ODT comment markers describe one range per ID. Split a
+ * genuinely disjoint range, but keep continuous and crossing ranges intact. */
+export function commentEdges(json: PMNode): { start: Map<PMNode,CommentRange[]>; end: Map<PMNode,CommentRange[]>; ranges: CommentRange[] } {
+  const start = new Map<PMNode,CommentRange[]>(), end = new Map<PMNode,CommentRange[]>(), ranges:CommentRange[]=[];
+  const active = new Map<string,{range:CommentRange;last:PMNode}>();
+  const push=(map:Map<PMNode,CommentRange[]>,node:PMNode,range:CommentRange)=>{
+    const found=map.get(node);if(found)found.push(range);else map.set(node,[range]);
+  };
+  const close=(key:string,state:{range:CommentRange;last:PMNode})=>{push(end,state.last,state.range);active.delete(key);};
+  const supported = new Set(['text','hardBreak','image','footnote','equation','seqField','xref','mergeField']);
+  const walk=(n:PMNode)=>{
+    if(supported.has(n.type)){
+      const current=new Map<string,PMMark>();
+      for(const mark of n.marks??[])if(mark.type==='comment'){
+        const a=mark.attrs??{};
+        current.set(JSON.stringify([a.id,a.text,a.author,a.date]),mark);
+      }
+      for(const [key,state] of active)if(!current.has(key))close(key,state);
+      for(const [key,mark] of current){
+        const state=active.get(key);
+        if(state)state.last=n;
+        else{const range={id:ranges.length,mark};ranges.push(range);push(start,n,range);active.set(key,{range,last:n});}
+      }
+    }else{
+      if(n.type==='pageBreak')for(const [key,state] of active)close(key,state);
+      for(const child of n.content??[])walk(child);
+    }
+  };
+  walk(json);for(const [key,state] of active)close(key,state);
+  return {start,end,ranges};
+}
+
 export function tableWidths(first: PMNode[], available: number): number[] {
   const area = Number.isFinite(available) && available > 0 ? available : 1;
   const widths: number[] = [];
@@ -316,3 +349,4 @@ export function widthAttr(grid: number[], start: number, span: number): string {
   const widths = grid.slice(start, start + span).map(Math.round);
   return widths.length === span && widths.every(w => Number.isSafeInteger(w) && w > 0) ? ' colwidth="' + widths.join(',') + '"' : '';
 }
+

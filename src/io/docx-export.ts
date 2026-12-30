@@ -9,7 +9,7 @@ import { PageBreak,
 import { PageSetup, defaultPage, contentCm, cmToTwip } from './page';
 import { parseLine } from './para';
 import JSZip from 'jszip';
-import { bookmarkEdges, esc, expandToc, PMNode, colorToHex, dataUriToBytes, imageSize, sizeToPt } from './util';
+import { bookmarkEdges, commentEdges, esc, expandToc, PMNode, colorToHex, dataUriToBytes, imageSize, sizeToPt } from './util';
 
 type Block = Paragraph | Table;
 let CONTENT_WIDTH_DXA = 9026; // domyślnie A4 przy marginesach 2,54 cm; ustawiane przy eksporcie
@@ -90,7 +90,7 @@ let EN: Record<number, { children: Paragraph[] }> = {};
 let EN_N = 0;
 let CHG_N = 1000;
 let CM: { id: number; author: string; date: Date; children: Paragraph[] }[] = [];
-let CM_IDS = new Map<string, number>();
+let CM_EDGES: ReturnType<typeof commentEdges> = { start: new Map(), end: new Map(), ranges: [] };
 // Pola i zakładki: biblioteka wstawia znacznik, a po spakowaniu podmieniamy go na właściwy XML.
 type Mark = { kind: 'field'; instr: string; value: string } | { kind: 'bmStart'; name: string } | { kind: 'bmEnd'; name: string }
   | { kind: 'chgStart'; tag: 'ins' | 'del'; id: number; author: string; date: string } | { kind: 'chgEnd'; tag: 'ins' | 'del' };
@@ -131,17 +131,8 @@ function omml(x: Eq): any[] {
 
 function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | InternalHyperlink | ExternalHyperlink | ImageRun | FootnoteReferenceRun)[] {
   const out: (TextRun | InternalHyperlink | ExternalHyperlink | ImageRun | FootnoteReferenceRun | CommentRangeStart | CommentRangeEnd)[] = [];
-  let cur: number | null = null;
-  const closeCm = () => { if (cur !== null) { out.push(new CommentRangeEnd(cur)); out.push(new TextRun({ children: [new CommentReference(cur)] })); cur = null; } };
   for (const n of nodes ?? []) {
-    const cm = n.type === 'text' ? n.marks?.find((m) => m.type === 'comment') : undefined;
-    const cid = cm ? (CM_IDS.get(String(cm.attrs?.id)) ?? (() => {
-      const id = CM.length; CM_IDS.set(String(cm.attrs?.id), id);
-      const date = new Date(String(cm.attrs?.date ?? ''));
-      CM.push({ id, author: String(cm.attrs?.author || 'Autor'), date: Number.isFinite(date.getTime()) ? date : new Date(), children: noteParagraphs(cm.attrs?.text) });
-      return id;
-    })()) : null;
-    if (cid !== cur) { closeCm(); if (cid !== null) { out.push(new CommentRangeStart(cid)); cur = cid; } }
+    for (const range of CM_EDGES.start.get(n) ?? []) out.push(new CommentRangeStart(range.id));
     for (const name of BM.start.get(n) ?? []) out.push(holder({ kind: 'bmStart', name }));
     // zmiany śledzone na obrazach, polach i przypisach (tekst ma własne przebiegi w:ins/w:del)
     const atomChg = n.type !== 'text' ? n.marks?.find((m) => m.type === 'deletion') ?? n.marks?.find((m) => m.type === 'insertion') : undefined;
@@ -206,8 +197,8 @@ function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | InternalHyper
     }
     if (atomChg) out.push(holder({ kind: 'chgEnd', tag: chgTag }));
     for (const name of BM.end.get(n) ?? []) out.push(holder({ kind: 'bmEnd', name }));
+    for (const range of CM_EDGES.end.get(n) ?? []) { out.push(new CommentRangeEnd(range.id)); out.push(new TextRun({ children: [new CommentReference(range.id)] })); }
   }
-  closeCm();
   return out as any;
 }
 
@@ -419,8 +410,13 @@ function hfParagraph(text: string, withNum: boolean, numRight: boolean, width: n
 
 export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = defaultPage()): Document {
   CONTENT_WIDTH_DXA = cmToTwip(contentCm(page));
-  FN = {}; FN_N = 0; EN = {}; EN_N = 0; CM = []; CM_IDS = new Map();
+  FN = {}; FN_N = 0; EN = {}; EN_N = 0;
   json = expandToc(json);
+  CM_EDGES = commentEdges(json);
+  CM = CM_EDGES.ranges.map(({id,mark})=>{
+    const date=new Date(String(mark.attrs?.date??''));
+    return {id,author:String(mark.attrs?.author||'Autor'),date:Number.isFinite(date.getTime())?date:new Date(),children:noteParagraphs(mark.attrs?.text)};
+  });
   markerId = Math.max(Date.now(), markerId + 1);
   MARKS = []; BM = bookmarkEdges(json);
   const ctx: Ctx = { area: printableArea(page), olCount: 0, numbering: [], inQuote: false };
@@ -543,4 +539,5 @@ export async function exportDocx(json: PMNode, title?: string, page?: PageSetup)
   if (page?.watermark) await addWatermark(zip, page.watermark);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
+
 
