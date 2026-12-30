@@ -136,7 +136,7 @@ function richReplacement(runs:Run[],hits:SlideSearchHit[],replacement:string):Ru
  * unsupported hits reject the entire batch. One caller transaction suffices
  * for undo. Returns changed occurrence count; null means rejected. */
 export function replaceSlideMatches(deck:Deck,hits:SlideSearchHit[],replacement:string,editableLabels=false):number|null{
-  if(typeof replacement!=='string'||replacement.length>1024||/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(replacement)||replacement.includes(NUM_FIELD)||
+  if(typeof replacement!=='string'||replacement.length>1024||/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(replacement)||replacement.includes(NUM_FIELD)||/[\uD800-\uDFFF\uFFFE\uFFFF]/u.test(replacement)||
       hits.length>REPLACE_SLIDE_LIMIT||hits.length*replacement.length>2000000)return null;
   const liveSlides=new Set(deck.slides.concat(deck.master?[deck.master]:[])),groups=new Map<Slide|El,Map<string,SlideSearchHit[]>>();
   for(const h of hits){

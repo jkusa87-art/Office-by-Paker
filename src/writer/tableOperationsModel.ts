@@ -33,9 +33,16 @@ export function transformTable(table:PMNode,where:TableLocation,operation:TableO
    if(grid.slice(first).some(isHeader))return null;
    const picked=h();const collator=new Intl.Collator('pl',{numeric:true,sensitivity:'base'});
    const direction=operation==='sort-asc'?1:-1;
-   const ordered=rows.slice(first).map((r,index)=>({r,index,value:contentText(r.content[column]).trim()})).sort((a,b)=>
+   const records=rows.slice(first).map((r,index)=>({r,index,value:contentText(r.content[column]).trim()}));
+   // Natural string ordering is useful for mixed labels but puts 1.10
+   // after 1.2. For a wholly numerical column use decimal values, including
+   // Polish decimal commas; leave identifiers/mixed text in natural order.
+   const decimal=(v:string)=>/^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(v)&&Number.isFinite(Number(v.replace(',','.')));
+   const numeric=records.every(x=>!x.value||decimal(x.value));
+   const compare=(a:string,b:string)=>numeric?Number(a.replace(',','.'))-Number(b.replace(',','.')):collator.compare(a,b);
+   const ordered=records.sort((a,b)=>
     // Empty values always last and ties remain in their original order.
-    (!a.value&&!!b.value?1:a.value&&!b.value?-1:direction*collator.compare(a.value,b.value))||a.index-b.index).map(x=>x.r);
+    (!a.value&&!!b.value?1:a.value&&!b.value?-1:direction*compare(a.value,b.value))||a.index-b.index).map(x=>x.r);
    rows.splice(first,ordered.length,...ordered);row=rows.indexOf(picked);break;
   }
   case 'equal-width':{

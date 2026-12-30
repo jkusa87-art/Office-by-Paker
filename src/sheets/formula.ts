@@ -1767,9 +1767,9 @@ export class Evaluator {
         const f: Record<string, (v: number) => number> = { SIN: Math.sin, COS: Math.cos, TAN: Math.tan, ASIN: Math.asin, ACOS: Math.acos, ATAN: Math.atan, DEGREES: (v) => v * (180 / Math.PI), RADIANS: (v) => v * (Math.PI / 180) };
         return NUM(f[name](x));
       }
-      case 'ATAN2': { const x = n(0), y = n(1); if (isErr(x)) return x; if (isErr(y)) return y; return x === 0 && y === 0 ? new Err('#DZIEL/0!') : Math.atan2(y, x); }
+      case 'ATAN2': { if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!'); const x = n(0), y = n(1); if (isErr(x)) return x; if (isErr(y)) return y; return x === 0 && y === 0 ? new Err('#DZIEL/0!') : Math.atan2(y, x); }
       case 'SIGN': { if (args.length !== 1) return new Err('#ARG!'); const x = n(0); return isErr(x) ? x : Math.sign(x); }
-      case 'TRUNC': { const x = n(0), d = n(1, 0); if (bad(x, d)) return bad(x, d)!; return roundDecimal(x as number, d as number, name); }
+      case 'TRUNC': { if(args.length<1||args.length>2||args[0].t==='omitted')return new Err('#ARG!'); const x = n(0), d = args[1]?.t==='omitted'?0:n(1, 0); if (bad(x, d)) return bad(x, d)!; return roundDecimal(x as number, d as number, name); }
       case 'CEILING.MATH': case 'FLOOR.MATH': case 'CEILING.PRECISE': case 'ISO.CEILING': case 'FLOOR.PRECISE': {
         const mathVariant = name.endsWith('.MATH');
         if (args.length < 1 || args.length > (mathVariant ? 3 : 2)) return new Err('#ARG!');
@@ -4308,6 +4308,7 @@ export class Evaluator {
         return new Err('#LICZBA!');
       }
       case 'HOUR': case 'MINUTE': case 'SECOND': {
+        if(args.length!==1||args[0].t==='omitted')return new Err('#ARG!');
         const x = n(0); if (isErr(x)) return x;
         // The editor and TIMEVALUE preserve milliseconds. Recover that
         // precision before rounding to the nearest whole second: IEEE day

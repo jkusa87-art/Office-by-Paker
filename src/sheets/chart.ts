@@ -107,7 +107,7 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
     missing:cats.map((_,i)=>s.missing?.[i]===true||!Number.isFinite(s.vals[i]))}));
   const head = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${width}" height="${height}" font-family="Segoe UI, Arial, sans-serif"><rect width="${w}" height="${h}" fill="#fff"/>`;
   const title = def.title ? `<text x="${w / 2}" y="20" text-anchor="middle" font-size="14" font-weight="600" fill="#2d3748">${esc(def.title)}</text>` : '';
-  if (!series.length || !cats.length) return head + title + `<text x="${w / 2}" y="${h / 2}" text-anchor="middle" font-size="12" fill="#718096">Brak danych liczbowych w zakresie</text></svg>`;
+  if (!series.length || !cats.length || !series.some(s=>s.missing.some(m=>!m))) return head + title + `<text x="${w / 2}" y="${h / 2}" text-anchor="middle" font-size="12" fill="#718096">Brak danych liczbowych w zakresie</text></svg>`;
   const legendH = series.length > 1 || def.type === 'pie' ? 22 : 0;
   const top = def.title ? 32 : 12, bottom = 28 + legendH;
   let body = '';
