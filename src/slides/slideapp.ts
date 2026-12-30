@@ -31,7 +31,7 @@ let sharedClip: ObjectClip | null = null;
 function selectionText(els: El[], page: number) {
   const quote = (s:string) => /["\t\r\n]/.test(s) ? '"' + s.replace(/"/g,'""') + '"' : s;
   return els.map(el => {
-    if (el.cells) return el.cells.map(row => row.map(quote).join('\t')).join('\n');
+    if (el.cells) return el.cells.map(row => row.length===1 && row[0]==='' ? '""' : row.map(quote).join('\t')).join('\n');
     if (el.ch) return el.ch.title;
     return el.paras?.map(p => p.runs.map(r => r.t).join('')).join('\n').split(NUM_FIELD).join(String(page)) || el.alt || '';
   }).filter(Boolean).join('\n');

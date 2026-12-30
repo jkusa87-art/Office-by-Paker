@@ -56,12 +56,16 @@ function chartAxis(series: ChartData['series']) {
 const fmt = (n: number) => (Math.abs(n) >= 1e12 || (n !== 0 && Math.abs(n) < 0.01) ? n.toExponential(2).replace('.', ',') : Math.abs(n) >= 1e6 ? (n / 1e6).toFixed(1) + ' mln' : Math.abs(n) >= 1e4 ? Math.round(n).toLocaleString('pl-PL') : String(Math.round(n * 100) / 100).replace('.', ','));
 
 export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData, w: number, h: number): string {
+  // A tiny imported or resized chart still needs positive plot dimensions.
+  // Keep the requested output size and draw in a minimum logical viewport.
+  const width=Number.isFinite(w)&&w>0?w:1,height=Number.isFinite(h)&&h>0?h:1;
+  w=Math.max(width,240);h=Math.max(height,160);
   const { cats } = data;
   // Imported and recovered charts may have incomplete or excess cached series values.
   // Keep the category alignment, retaining the existing zero-for-missing convention.
   const series = data.series.map(s=>({...s, vals:cats.map((_,i)=>Number.isFinite(s.vals[i])?s.vals[i]:0),
     missing:cats.map((_,i)=>s.missing?.[i]===true||!Number.isFinite(s.vals[i]))}));
-  const head = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" font-family="Segoe UI, Arial, sans-serif"><rect width="${w}" height="${h}" fill="#fff"/>`;
+  const head = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${width}" height="${height}" font-family="Segoe UI, Arial, sans-serif"><rect width="${w}" height="${h}" fill="#fff"/>`;
   const title = def.title ? `<text x="${w / 2}" y="20" text-anchor="middle" font-size="14" font-weight="600" fill="#2d3748">${esc(def.title)}</text>` : '';
   if (!series.length || !cats.length) return head + title + `<text x="${w / 2}" y="${h / 2}" text-anchor="middle" font-size="12" fill="#718096">Brak danych liczbowych w zakresie</text></svg>`;
   const legendH = series.length > 1 || def.type === 'pie' ? 22 : 0;
