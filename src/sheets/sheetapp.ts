@@ -71,6 +71,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       <input type="file" id="mergeinput" hidden multiple accept=".xlsx,.xlsm,.ods,.csv,.tsv,.txt">
       <input type="file" id="fileinput" hidden accept=".xlsx,.xlsm,.xltx,.ods,.csv,.tsv,.txt">
       <input type="file" id="copybookinput" hidden accept=".xlsx,.ods">
+      <input type="file" id="copyselectedbookinput" hidden accept=".xlsx,.ods">
     </div>
     <div class="toolbar">
       <button class="tb" id="undo" title="Cofnij (Ctrl+Z)">↶</button><button class="tb" id="redo" title="Ponów (Ctrl+Y)">↷</button><span class="sep"></span>
@@ -2156,6 +2157,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       ]:[]),
       ['Nowy arkusz',run(()=>insertTab(owner))],
       ['Kopiuj arkusze z pliku…',run(()=>$<HTMLInputElement>('copybookinput').click())],
+      ['Kopiuj wybrane arkusze z pliku…',run(()=>$<HTMLInputElement>('copyselectedbookinput').click())],
       ...(!owner.protect? [['Zmień nazwę',run(()=>renameTab(owner))] as [string,()=>unknown]]:[]),
       ...(!owner.protect? [['Kolor zakładki…',run(()=>colorTab(owner))] as [string,()=>unknown]]:[]),
       ...(!owner.protect&&owner.tabColor? [['Usuń kolor zakładki',run(()=>clearTabColor(owner))] as [string,()=>unknown]]:[]),
@@ -2228,7 +2230,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       toast(root, `Otwarto: ${file.name}`);
     } catch (e) { if (current()) toast(root, `Nie udało się otworzyć pliku: ${(e as Error).message}`); }
   }
-  async function copyBook(file:File) {
+  async function copyBook(file:File,advanced=false) {
     if(editing)commitEdit('none');
     const current=fileOpens.begin();
     const ext=file.name.split('.').pop()?.toLowerCase();
@@ -2238,12 +2240,30 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       if(!data||!current())return;
       const source=ext==='xlsx'?await (await import('./xlsx')).importXlsx(data):await (await import('./ods')).importOds(data);
       if(!current())return;
-      const copies=copyWorkbookSheets(source,wb);
-      if(!current())return;
+      const book=wb, owner=sheet();
+      let selected:number[]|undefined, afterActive=false;
+      if(advanced){
+        if(!source.sheets.length||source.sheets.length>500){toast(root,T('Wybór arkuszy obsługuje od 1 do 500 zakładek.'));return;}
+        const yes=T('Kopiuj'),no=T('Pomiń'),end=T('Na końcu'),after=T('Za bieżącym arkuszem');
+        const result=await dialog(root,T('Kopiuj wybrane arkusze'),[
+          ...source.sheets.map((s,i)=>({label:(i+1)+'. '+s.name+(s.visibility?' ('+T('ukryty')+')':''),value:yes,options:[yes,no]})),
+          {label:T('Miejsce wstawienia'),value:end,options:[end,after]},
+        ]);
+        if(!result||!current()||wb!==book||!book.sheets.includes(owner))return;
+        selected=source.sheets.map((_,i)=>i).filter(i=>result[i]===yes);
+        if(!selected.length){toast(root,T('Wybierz co najmniej jeden arkusz.'));return;}
+        afterActive=result[source.sheets.length]===after;
+      }
+      const copies=copyWorkbookSheets(source,wb,selected);
+      if(!current()||wb!==book||!book.sheets.includes(owner))return;
       change(()=>{
-        views.set(sheet(),currentView());
-        const start=wb.sheets.length;wb.sheets.push(...copies);
-        si=start+copies.findIndex(s=>!s.visibility);restoreView();
+        const active=sheet();
+        views.set(active,currentView());
+        const start=afterActive?wb.sheets.indexOf(owner)+1:wb.sheets.length;
+        wb.sheets.splice(start,0,...copies);
+        const firstVisible=copies.findIndex(s=>!s.visibility);
+        si=firstVisible>=0?start+firstVisible:wb.sheets.indexOf(active);
+        restoreView();
       },true);renderTabs();
     }catch(e){if(current())toast(root,T((e as Error).message));}
   }
@@ -2367,6 +2387,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   mergeInput.addEventListener('change', () => { const fs = [...(mergeInput.files ?? [])]; mergeInput.value = ''; if (fs.length) void mergeFiles(fs); });
   const copyBookInput=$<HTMLInputElement>('copybookinput');
   copyBookInput.addEventListener('change',()=>{const file=copyBookInput.files?.[0];copyBookInput.value='';if(file)void copyBook(file);});
+  const copySelectedBookInput=$<HTMLInputElement>('copyselectedbookinput');
+  copySelectedBookInput.addEventListener('change',()=>{const file=copySelectedBookInput.files?.[0];copySelectedBookInput.value='';if(file)void copyBook(file,true);});
   const fileInput = $<HTMLInputElement>('fileinput');
   $('open').addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) void openFile(f); fileInput.value = ''; });
