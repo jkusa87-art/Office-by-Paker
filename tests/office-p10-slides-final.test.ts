@@ -39,7 +39,8 @@ describe('P10 slides final fixes',()=>{
   });
   it('opens the slide thumbnail context menu using the keyboard and restores focus after Escape',async()=>{
     const {root,app}=await start();
-    app.deck.slides=[{...blankSlide(),name:'first'},{...blankSlide(),name:'second'}];
+    app.deck.slides[0].name='first';
+    app.deck.slides.push({...blankSlide(),name:'second'});
     root.querySelector<HTMLElement>('.thumb[data-i="0"]')!.click();
     const second=root.querySelector<HTMLElement>('.thumb[data-i="1"]')!;
     second.focus();

@@ -897,12 +897,29 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     };
     const tree = shapeTrees[0];
     const ids=new Set<string>();
-    for(const node of Array.from(tree?.getElementsByTagNameNS(P,'cNvPr')??[])){
-      const id=node.getAttribute('id');
-      if(!id)continue;
-      if(ids.has(id))throw new Error('Uszkodzony plik PPTX (powielony identyfikator kształtu).');
-      ids.add(id);
-    }
+    // Only native nonvisual properties in the actual native shape tree
+    // participate in OOXML shape-ID uniqueness. A foreign wrapper may
+    // contain native-looking nodes; it is ignored by walk() as well.
+    const registerNativeId=(nv:Element)=>{
+      for(const pr of kids(nv,'cNvPr').filter(e=>e.namespaceURI===P)){
+        const id=pr.getAttribute('id');
+        if(!id)continue;
+        if(ids.has(id))throw new Error('Uszkodzony plik PPTX (powielony identyfikator kształtu).');
+        ids.add(id);
+      }
+    };
+    const registerShapeIds=(container:Element)=>{
+      for(const node of kids(container)){
+        if(node.namespaceURI!==P)continue;
+        if(node.localName==='nvGrpSpPr'&&container===tree){registerNativeId(node);continue;}
+        const nvTag:Record<string,string>={sp:'nvSpPr',pic:'nvPicPr',cxnSp:'nvCxnSpPr',graphicFrame:'nvGraphicFramePr',grpSp:'nvGrpSpPr'};
+        const nv=nvTag[node.localName];
+        if(!nv)continue;
+        for(const entry of kids(node,nv).filter(e=>e.namespaceURI===P))registerNativeId(entry);
+        if(node.localName==='grpSp')registerShapeIds(node);
+      }
+    };
+    if(tree)registerShapeIds(tree);
     const spOf = new Map<string, El>();
     const push0 = slide.els.push.bind(slide.els);
     slide.els.push = (...x: El[]) => { for (const e of x) if (curSpid && !spOf.has(curSpid)) spOf.set(curSpid, e); return push0(...x); };
