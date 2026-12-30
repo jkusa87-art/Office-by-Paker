@@ -41,7 +41,7 @@ it('copy refuses unsupported dependencies instead of binding a source reference 
 it('P11-034: materialize clipboard paragraph styling without relying on a styled TD',()=>{
  const dom=document.createElement('div');dom.innerHTML=calcHtml('<table><tr><td><p style="color:#123456;font-size:18pt">A <b>B</b></p><p>C</p></td></tr></table>');
  const ps=dom.querySelectorAll('p');expect(ps[0].querySelector('span')?.style.color).toBe('rgb(18, 52, 86)');
- expect(ps[0].querySelector('b span')?.style.fontSize).toBe('18pt');
+ expect(ps[0].querySelector<HTMLElement>('b span')?.style.fontSize).toBe('18pt');
  expect(ps[1].querySelector('span')).toBeNull();
 });
 it('P11-035: image resize rejects invalid handle or overflowing result without returning broken coordinates',()=>{
