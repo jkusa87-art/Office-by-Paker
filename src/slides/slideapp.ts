@@ -12,7 +12,7 @@ import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
-import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
+import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
 import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -60,6 +60,12 @@ const toHex = (c: string) => {
 
 /** Rysuje slajd (w jednostkach 960x540) do kontenera. */
 let markerSequence = 0;
+function applyTextInsets(node:HTMLElement,el:El){
+  if(el.insets&&validTextInsets(el.insets)){
+    const {top,right,bottom,left}=el.insets;
+    node.style.padding=`${top}px ${right}px ${bottom}px ${left}px`;
+  }
+}
 export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: string,interactiveLinks=false) {
   box.innerHTML = '';
   box.style.width = deck.w + 'px';
@@ -136,7 +142,7 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
     } else if ((under.includes(el) || el.id !== skip) && !isLine(el.type)) {
       const t = document.createElement('div');
       t.className = 'txt';
-      t.dataset.anchor = el.anchor ?? 'top';
+      t.dataset.anchor = el.anchor ?? 'top';applyTextInsets(t,el);
       t.innerHTML = parasToHtml(el.paras ?? [],interactiveLinks);
       if(num){
         // Replace the field in visible text only, not in hyperlink targets,
@@ -537,7 +543,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (!el || !d) editing = null;
       else if (el.type !== 'table') {
         const ed = document.createElement('div');
-        ed.className = 'txt editing'; ed.contentEditable = 'true'; ed.dataset.anchor = el.anchor ?? 'top';
+        ed.className = 'txt editing'; ed.contentEditable = 'true'; ed.dataset.anchor = el.anchor ?? 'top';applyTextInsets(ed,el);
         ed.innerHTML = parasToHtml(el.paras ?? [],true);
         d.appendChild(ed);
         setTimeout(() => {
@@ -1838,6 +1844,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       ['Animacja: zanik', () => act(() => { for (const x of selEls()) x.anim = 'fade'; })], ['Animacja: wycieranie', () => act(() => { for (const x of selEls()) x.anim = 'wipe'; })], '-',
     );
     items.push(['Tekst alternatywny…', async () => { const owner=slide(), old=e.alt; if (!owner.els.includes(e)) return; const r = await dialog(root, 'Tekst alternatywny', [{ label: 'Opis dla czytników ekranu', value: old ?? '' }]); if (r && !disposed && root.isConnected && slide()===owner && owner.els.includes(e) && e.alt===old) act(() => { e.alt = r[0].trim() || undefined; }); }]);
+    if(e.type==='image'&&e.crop)items.push(['Przywróć pełny obraz',()=>act(()=>{delete e.crop;})]);
     if (e.type === 'table') items.push(['Dodaj wiersz', () => $('tb-rowp').click()], ['Usuń wiersz', () => $('tb-rowm').click()], ['Dodaj kolumnę', () => $('tb-colp').click()], ['Usuń kolumnę', () => $('tb-colm').click()], ['Rozłóż równomiernie kolumny', () => $('tb-even-cols').click()], ['Rozłóż równomiernie wiersze', () => $('tb-even-rows').click()], [e.hdr ? 'Wyłącz nagłówek tabeli' : 'Włącz nagłówek tabeli', () => $('tb-header').click()], '-');
     items.push(['Usuń', delEl]);
     scopedSlideMenu(ev.clientX, ev.clientY, items,true);

@@ -16,7 +16,8 @@ export interface MobileOpts { bar: MobileItem[]; insert: MobileAction[]; more: M
 /** Formaty zapisu i drukowanie z rozwijanego menu pełnego paska. */
 export const saveActions = (root: HTMLElement): MobileAction[] =>
   Array.from(root.querySelectorAll<HTMLButtonElement>('#savemenu button'))
-    .map((b) => [`${/^(print|pdf)$/.test(b.dataset.fmt ?? '') ? '🖨' : '💾'} ${b.textContent}`, () => b.click()]);
+    .filter(b=>!b.disabled && !b.hidden)
+    .map((b) => [`${/^(print|pdf)$/.test(b.dataset.fmt ?? '') ? '🖨' : '💾'} ${b.textContent}`, () => {if(b.isConnected && !b.disabled && !b.hidden)b.click();}]);
 
 export function mountMobile(root: HTMLElement, opts: MobileOpts) {
   const app = root.querySelector<HTMLElement>('.writer')!;
@@ -46,16 +47,19 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
       return l;
     }
     if ('select' in it) {
-      const src = el<HTMLSelectElement>(it.select)!;
-      const s = src.cloneNode(true) as HTMLSelectElement; s.removeAttribute('id'); s.className = 'm-select'; s.title = it.title;
+      const initial=el<HTMLSelectElement>(it.select);
+      const s=initial ? initial.cloneNode(true) as HTMLSelectElement : document.createElement('select'); s.removeAttribute('id'); s.className = 'm-select'; s.title = it.title;
       s.addEventListener('change', () => {
+        const src=el<HTMLSelectElement>(it.select);
+        if(!src){s.disabled=true;return;}
         const option=Array.from(src.options).find(o=>o.value===s.value);
         if(src.disabled || !option || option.disabled || option.closest('optgroup')?.disabled){s.value=src.value;return;}
         src.value = s.value; src.dispatchEvent(new Event('change'));
       });
       updaters.push(() => {
-        // Imported/custom formats may add or remove options after mounting.
-        // Clone the current option structure, including optgroups and disabled state.
+        // Imported/custom formats may replace the source select entirely.
+        const src=el<HTMLSelectElement>(it.select);
+        if(!src){s.disabled=true;return;}
         if (s.innerHTML !== src.innerHTML) s.replaceChildren(...Array.from(src.childNodes, node=>node.cloneNode(true)));
         s.value = src.value;
         s.disabled = src.disabled;

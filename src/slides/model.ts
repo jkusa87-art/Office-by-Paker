@@ -42,13 +42,21 @@ export function flipSlideElements(els:El[],axis:'fh'|'fv'):boolean {
 }
 /** Fraction removed from each side of the source image, before mirroring. */
 export interface ImageCrop { left:number; top:number; right:number; bottom:number }
+/** Physical text-box interior margins, in slide units. */
+export interface TextInsets { left:number; top:number; right:number; bottom:number }
+export const DEFAULT_TEXT_INSETS:TextInsets={left:7.2,top:3.6,right:7.2,bottom:3.6};
+export const validTextInsets=(value:TextInsets):boolean=>([value.left,value.top,value.right,value.bottom]).every(n=>Number.isFinite(n)&&n>=0&&n<=2147483647/12700);
+export const customTextInsets=(partial:Partial<TextInsets>):TextInsets|undefined=>{
+  const value={...DEFAULT_TEXT_INSETS,...partial};
+  return validTextInsets(value)&&Object.entries(value).some(([key,n])=>Math.abs(n-DEFAULT_TEXT_INSETS[key as keyof TextInsets])>1e-8)?value:undefined;
+};
 export const validImageCrop = (crop:ImageCrop):boolean => {
   const values=[crop.left,crop.top,crop.right,crop.bottom];
   return values.every(n=>Number.isFinite(n)&&n>=0&&n<1)&&crop.left+crop.right<1&&crop.top+crop.bottom<1;
 };
 export interface El {
   id: string; type: ElType; x: number; y: number; w: number; h: number;
-  paras?: Para[]; fill?: string; line?: string; lineW?: number; anchor?: 'top' | 'middle' | 'bottom';
+  paras?: Para[]; insets?: TextInsets; fill?: string; line?: string; lineW?: number; anchor?: 'top' | 'middle' | 'bottom';
   img?: string; crop?: ImageCrop; alt?: string; fh?: boolean; fv?: boolean; doubleArrow?: boolean;
   /** tabela: tekst komórek, względne szerokości kolumn (suma 1), rozmiar czcionki, wiersz nagłówka */
   cells?: string[][]; colW?: number[]; rowH?: number[]; fs?: number; hdr?: boolean;
@@ -239,6 +247,7 @@ export function fitSlideTemplate(slide: Slide, w: number, h: number): Slide {
     e.x = dx + e.x * scale; e.y = dy + e.y * scale;
     e.w *= scale; e.h *= scale;
     if (e.lineW !== undefined) e.lineW *= scale;
+    if(e.insets)e.insets={left:e.insets.left*scale,top:e.insets.top*scale,right:e.insets.right*scale,bottom:e.insets.bottom*scale};
     for (const para of e.paras ?? []) for (const run of para.runs)
       run.size = (run.size ?? DEF_SIZE) * scale;
   }
@@ -259,12 +268,14 @@ export function resizeDeckCanvas(deck: Deck, w: number, h: number): boolean {
     return ![nx,ny,nw,nh,nx+nw,ny+nh].every(Number.isFinite)||nw<0||nh<0||
       (el.lineW!==undefined&&(!Number.isFinite(el.lineW*scale)||el.lineW<0))||
       (el.fs!==undefined&&!positive(el.fs*scale))||
+      (el.insets!==undefined&&!validTextInsets({left:el.insets.left*scale,top:el.insets.top*scale,right:el.insets.right*scale,bottom:el.insets.bottom*scale}))||
       (el.paras??[]).some(p=>p.runs.some(run=>!positive((run.size??DEF_SIZE)*scale)));
   })) return false;
   for(const el of els){
     el.x=el.x*scale+x;el.y=el.y*scale+y;el.w*=scale;el.h*=scale;
     if(el.lineW!==undefined)el.lineW*=scale;
     if(el.fs!==undefined)el.fs*=scale;
+    if(el.insets)el.insets={left:el.insets.left*scale,top:el.insets.top*scale,right:el.insets.right*scale,bottom:el.insets.bottom*scale};
     for(const para of el.paras??[])for(const run of para.runs)run.size=(run.size??DEF_SIZE)*scale;
   }
   deck.w=w;deck.h=h;return true;

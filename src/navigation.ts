@@ -79,12 +79,15 @@ export function documentGuard(root: HTMLElement, options: {
       cancelPending = () => finish(false);
       bg.addEventListener('keydown', e => {
         e.stopPropagation();
+        if(e.isComposing || e.keyCode===229)return;
         if (e.key === 'Escape') { e.preventDefault(); finish(false); }
         if (e.key === 'Tab') {
-          const buttons = Array.from(bg.querySelectorAll('button'));
+          const buttons = Array.from(bg.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
+          if(!buttons.length)return;
           const current = buttons.findIndex(b => b === document.activeElement);
           e.preventDefault();
-          buttons[(current + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length].focus();
+          const target=current<0?(e.shiftKey?buttons.length-1:0):(current+(e.shiftKey?-1:1)+buttons.length)%buttons.length;
+          buttons[target].focus();
         }
       });
       bg.querySelector<HTMLElement>('[data-action=cancel]')!.focus();

@@ -134,7 +134,7 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
         const v = read(sr,sc), s = sh.cells[key(sr,sc)]?.s;
         const rule = sh.cf?.length ? condFor(sh,sr,sc,v) : undefined;
         const scaleRule = typeof v === 'number' && sh.scales?.find(g => inRect(g,sr,sc));
-        const bg = printColor(rule?.bg) ?? printColor(s?.bg) ?? (scaleRule && typeof v === 'number' && printColor(scaleFill(scaleRule,v)));
+        const bg = printColor(rule?.bg) ?? (scaleRule && typeof v === 'number' ? printColor(scaleFill(scaleRule,v)) : undefined) ?? printColor(s?.bg);
         const color = printColor(rule?.color) ?? printColor(s?.color);
         const align = s?.align && ['left','center','right'].includes(s.align) ? s.align : (typeof v === 'number' ? 'right' : typeof v === 'boolean' ? 'center' : 'left');
         const st = [`text-align:${align}`];

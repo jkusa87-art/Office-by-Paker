@@ -1,7 +1,7 @@
 import { parseOfficeXml } from '../io/office-xml';
 // Import i eksport ODP (OpenDocument Presentation, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
+import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, TextInsets, customTextInsets, validTextInsets, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName, imageSize } from '../io/util';
 
 const NS = {
@@ -23,6 +23,7 @@ const DECL = [
   'xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0"',
 ].join(' ');
 
+const pageDimension=(pt:number)=>Number.isInteger(pt)?cm(pt):`${pt}pt`;
 const cm = (pt: number) => `${((pt * 2.54) / 72).toFixed(3)}cm`;
 
 // ======================= eksport =======================
@@ -129,8 +130,11 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         return `<draw:line draw:style-name="${ls}" svg:x1="${cm(xa)}" svg:y1="${cm(ya)}" svg:x2="${cm(xb)}" svg:y2="${cm(yb)}" draw:z-index="${z - 1}">${description}</draw:line>`;
       }
       const outline=el.line&&(el.lineW??1)>0;
-      const gk = JSON.stringify([el.fill, outline?el.line:null, outline?el.lineW??1:null, el.anchor, el.type]);
-      const gs = reg(gStyles, 'gr', gk, (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${outline ? 'solid' : 'none'}"${outline ? ` svg:stroke-color="${hexc(el.line)}" svg:stroke-width="${cm(el.lineW ?? 1)}"` : ''} draw:fill="${el.fill ? 'solid' : 'none'}"${el.fill ? ` draw:fill-color="${hexc(el.fill)}"` : ''} draw:textarea-vertical-align="${el.anchor ?? 'top'}" draw:textarea-horizontal-align="justify" draw:auto-grow-height="false" draw:auto-grow-width="false" fo:padding-top="0.127cm" fo:padding-bottom="0.127cm" fo:padding-left="0.254cm" fo:padding-right="0.254cm" fo:wrap-option="wrap"/></style:style>`);
+      const inset=el.insets;
+      if(inset&&!validTextInsets(inset))throw new Error('Niepoprawne marginesy pola tekstowego ODP.');
+      const padding=inset?`fo:padding-top="${inset.top}pt" fo:padding-bottom="${inset.bottom}pt" fo:padding-left="${inset.left}pt" fo:padding-right="${inset.right}pt"`:'fo:padding-top="0.127cm" fo:padding-bottom="0.127cm" fo:padding-left="0.254cm" fo:padding-right="0.254cm"';
+      const gk = JSON.stringify([el.fill, outline?el.line:null, outline?el.lineW??1:null, el.anchor, el.type,inset]);
+      const gs = reg(gStyles, 'gr', gk, (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${outline ? 'solid' : 'none'}"${outline ? ` svg:stroke-color="${hexc(el.line)}" svg:stroke-width="${cm(el.lineW ?? 1)}"` : ''} draw:fill="${el.fill ? 'solid' : 'none'}"${el.fill ? ` draw:fill-color="${hexc(el.fill)}"` : ''} draw:textarea-vertical-align="${el.anchor ?? 'top'}" draw:textarea-horizontal-align="justify" draw:auto-grow-height="false" draw:auto-grow-width="false" ${padding} fo:wrap-option="wrap"/></style:style>`);
       const body = parasXml(el.paras);
       if (el.type === 'text') return `<draw:frame draw:style-name="${gs}" ${pos}><draw:text-box>${body}</draw:text-box>${description}</draw:frame>`;
       const geo = el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'round-rectangle' : el.type === 'triangle' ? 'isosceles-triangle' : el.type === 'diamond' ? 'diamond' : el.type === 'rightArrow' ? 'right-arrow' : el.type==='downArrow'?'down-arrow':'rectangle';
@@ -178,7 +182,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
   const styles = `<?xml version="1.0" encoding="UTF-8"?><office:document-styles ${DECL} office:version="1.3"><office:styles>` +
     `<style:default-style style:family="graphic"><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="18pt"/></style:default-style>` +
     `<draw:marker draw:name="Arrow" svg:viewBox="0 0 20 30" svg:d="m10 0-10 30h20z"/><style:style style:name="standard" style:family="graphic"/></office:styles>` +
-    `<office:automatic-styles><style:page-layout style:name="PM1"><style:page-layout-properties fo:margin-top="0cm" fo:margin-bottom="0cm" fo:margin-left="0cm" fo:margin-right="0cm" fo:page-width="${cm(deck.w)}" fo:page-height="${cm(deck.h)}" style:print-orientation="${deck.h > deck.w ? 'portrait' : 'landscape'}"/></style:page-layout>${mst.auto()}</office:automatic-styles>` +
+    `<office:automatic-styles><style:page-layout style:name="PM1"><style:page-layout-properties fo:margin-top="0cm" fo:margin-bottom="0cm" fo:margin-left="0cm" fo:margin-right="0cm" fo:page-width="${pageDimension(deck.w)}" fo:page-height="${pageDimension(deck.h)}" style:print-orientation="${deck.h > deck.w ? 'portrait' : 'landscape'}"/></style:page-layout>${mst.auto()}</office:automatic-styles>` +
     `<office:master-styles><style:master-page style:name="Default" style:page-layout-name="PM1"${masterStyle}>${masterXml}</style:master-page></office:master-styles></office:document-styles>`;
   const manifest = `<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">` +
     `<manifest:file-entry manifest:full-path="/" manifest:version="1.3" manifest:media-type="application/vnd.oasis.opendocument.presentation"/>` +
@@ -210,7 +214,7 @@ const toPt = (v: string | null): number | null => {
   return Number.isFinite(points) ? points : null;
 };
 
-interface St { family: string; parent?: string; run: Partial<Run>; align?: string; dir?: 'rtl'|'ltr'; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; mirror?: string; arrow?: boolean; startArrow?: boolean; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; hidden?:boolean; rowh?: string; colw?: string }
+interface St { family: string; parent?: string; run: Partial<Run>; align?: string; dir?: 'rtl'|'ltr'; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; mirror?: string; arrow?: boolean; startArrow?: boolean; anchor?: string; insets?:Partial<TextInsets>; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; hidden?:boolean; rowh?: string; colw?: string }
 
 export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
@@ -287,7 +291,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           const n=/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)%$/.test(shift)?parseFloat(shift):0;
           s.run.script=shift==='super'||n>0?'super':shift==='sub'||n<0?'sub':undefined;
         }
-        const c = A(p, NS.fo, 'color'); if (c && /^#[0-9a-f]{6}$/i.test(c)) s.run.color = c.toLowerCase();
+        const c = A(p, NS.fo, 'color'); if (/^(true|1)$/.test(A(p,NS.style,'use-window-font-color')??''))s.run.color=undefined;else if (c && /^#[0-9a-f]{6}$/i.test(c)) s.run.color = c.toLowerCase();
         const alias = A(p, NS.style, 'font-name');
         const ff = A(p, NS.fo, 'font-family') ?? (alias && (fontsBySource.get(d)?.get(alias) ?? fontNames.get(alias) ?? alias)); if (ff) s.run.font = ff.replace(/['"]/g, '').split(',')[0].trim();
       } else if (p.localName === 'paragraph-properties') {
@@ -305,8 +309,14 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const ms = A(p, NS.draw, 'marker-start'); if (ms !== null) s.startArrow = !!ms && ms !== 'none';
         const me = A(p, NS.draw, 'marker-end'); if (me !== null) s.arrow = !!me && me !== 'none';
         const an = A(p, NS.draw, 'textarea-vertical-align'); if (an) s.anchor = an;
+        const common=A(p,NS.fo,'padding');
+        for(const side of ['left','top','right','bottom'] as const){
+          const raw=A(p,NS.fo,'padding-'+side)??common;if(raw===null)continue;
+          const n=raw.trim()==='0'?0:toPt(raw);
+          if(n!==null&&n>=0&&n<=2147483647/12700)(s.insets??={})[side]=n;
+        }
       } else if (p.localName === 'table-cell-properties') {
-        const bgc = A(p, NS.fo, 'background-color'); if (bgc && /^#[0-9a-f]{6}$/i.test(bgc)) { s.fill = bgc.toLowerCase(); s.fillOn = true; }
+        const bgc = A(p, NS.fo, 'background-color'); if(bgc==='transparent'){s.fillOn=false;}else if (bgc && /^#[0-9a-f]{6}$/i.test(bgc)) { s.fill = bgc.toLowerCase(); s.fillOn = true; }
       } else if (p.localName === 'table-row-properties') {
         s.rowh = A(p, NS.style, 'row-height') ?? A(p, NS.style, 'min-row-height') ?? undefined;
       } else if (p.localName === 'table-column-properties') {
@@ -348,7 +358,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   };
   const merged = (name: string | null, family: string): St => {
     const r: St = { family: '', run: {} };
-    for (const s of chain(name, family)) { Object.assign(r.run, s.run); for (const k of ['align', 'dir', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'mirror', 'arrow', 'startArrow', 'anchor', 'bg', 'trans', 'hide', 'hidden', 'rowh', 'colw'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
+    for (const s of chain(name, family)) { Object.assign(r.run, s.run); if(s.insets)r.insets={...r.insets,...s.insets}; for (const k of ['align', 'dir', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'mirror', 'arrow', 'startArrow', 'anchor', 'bg', 'trans', 'hide', 'hidden', 'rowh', 'colw'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
     return r;
   };
 
@@ -368,9 +378,20 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     const pw = toPt(rawWidth), ph = toPt(rawHeight);
     const valid = (v: number | null): v is number => v !== null && Number.isSafeInteger(Math.round(v)) && Math.round(v) > 0;
     if (!valid(pw) || !valid(ph)) throw new Error('Niepoprawne wymiary slajdu ODP.');
-    deck.w = Math.round(pw); deck.h = Math.round(ph);
+    const physical=(value:number,raw:string|null)=>/^-?\d+(?:\.\d{1,3})?cm$/.test(raw??'')&&Math.abs(value-Math.round(value))<=0.015?Math.round(value):value;
+    deck.w = physical(pw,rawWidth); deck.h = physical(ph,rawHeight);
   }
 
+  const mediaTypes=new Map<string,string>();
+  const manifestXml=await zip.file('META-INF/manifest.xml')?.async('string');
+  if(manifestXml){
+    const doc=parse(manifestXml),ns='urn:oasis:names:tc:opendocument:xmlns:manifest:1.0';
+    if(doc.documentElement.namespaceURI===ns&&doc.documentElement.localName==='manifest')for(const entry of kids(doc.documentElement)){
+      if(entry.namespaceURI!==ns||entry.localName!=='file-entry')continue;
+      const path=A(entry,ns,'full-path'),mime=A(entry,ns,'media-type');
+      if(path&&mime){mediaTypes.set(path,mime.toLowerCase());try{mediaTypes.set(decodeURIComponent(path),mime.toLowerCase());}catch{/* use exact name */}}
+    }
+  }
   const mediaCache = new Map<string, string>();
   const addMedia = async (path: string): Promise<string | null> => {
     path = path.replace(/^\.\//, '');
@@ -378,11 +399,17 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       try { path = decodeURIComponent(path); } catch { return null; }
     }
     if (mediaCache.has(path)) return mediaCache.get(path)!;
-    const mime = mimeFromName(path), f = zip.file(path);
+    const known=mimeFromName(path),declared=mediaTypes.get(path);
+    const mime=known??(declared&&['image/png','image/jpeg','image/gif','image/bmp','image/webp'].includes(declared)?declared:null), f=zip.file(path);
     if (!mime || !f) return null;
     const id = `m${Object.keys(deck.media).length + 1}`;
     const bytes=await f.async('uint8array');
     if(!bytes.length)return null;
+    if(!known){
+      const sig=(a:number[],offset=0)=>a.every((v,i)=>bytes[i+offset]===v);
+      const matching=mime==='image/png'?sig([137,80,78,71,13,10,26,10]):mime==='image/jpeg'?sig([255,216]):mime==='image/gif'?sig([71,73,70,56]):mime==='image/bmp'?sig([66,77]):sig([82,73,70,70])&&sig([87,69,66,80],8);
+      if(!matching)return null;
+    }
     deck.media[id] = bytesToDataUri(bytes, mime);
     mediaCache.set(path, id);
     return id;
@@ -420,7 +447,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         else { last = { ...props, t }; runs.push(last); }
       };
       for (let x = n.firstChild; x; x = x.nextSibling) {
-        if (x.nodeType === 3) { const t = (x.nodeValue ?? '').replace(/[ \t\r\n]+/g, ' '); if (t) append(t); }
+        if (x.nodeType === 3 || x.nodeType===4) { const t = (x.nodeValue ?? '').replace(/[ \t\r\n]+/g, ' '); if (t) append(t); }
         else if (x.nodeType === 1) {
           const e = x as Element;
           if (e.namespaceURI !== NS.text) continue;
@@ -566,6 +593,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       const gst = { ...def, ...pst, ...graphic, run: { ...def?.run, ...defaultOf('paragraph')?.run, ...pst.run, ...graphic.run } };
       const base: Partial<Run> = gst.run;
       const anchor = (gst.anchor ?? pst.anchor) as El['anchor'] | undefined;
+      const insets=customTextInsets({...def?.insets,...pst.insets,...graphic.insets});
       const pos = { x: dx + (x ?? 0) - (reversed ? w : 0), y: dy + (y ?? 0) - (reversed ? h : 0), w, h };
       if (ln === 'frame') {
         const images = kids(node).filter(c => c.namespaceURI === NS.draw && c.localName === 'image');
@@ -609,7 +637,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         if (tb) {
           const paras = textParas!;
           if (!A(node, NS.presentation, 'class') || description || paras.some((p) => p.runs.some((r) => r.t.trim())) || gst.fillOn || gst.strokeOn) {
-            els.push({ id: newId(), type: 'text', ...pos, paras, alt: description, fill: gst.fillOn ? gst.fill : undefined, line: gst.strokeOn ? gst.stroke ?? '#000000' : undefined, lineW: gst.strokeW, anchor: anchor ?? (A(node, NS.presentation, 'class') === 'title' ? 'middle' : 'top') });
+            els.push({ id: newId(), type: 'text', ...pos, paras, ...(insets?{insets}:{}), alt: description, fill: gst.fillOn ? gst.fill : undefined, line: gst.strokeOn ? gst.stroke ?? '#000000' : undefined, lineW: gst.strokeW, anchor: anchor ?? (A(node, NS.presentation, 'class') === 'title' ? 'middle' : 'top') });
           }
         } else if (tbl) {
           // A slide table only stores plain cell text, not nested table structures.
@@ -682,7 +710,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       const type: ElType = geo === 'isosceles-triangle' ? 'triangle' : geo === 'diamond' ? 'diamond' : (geo === 'right-arrow'||geo==='left-arrow') ? 'rightArrow' : (geo==='down-arrow'||geo==='up-arrow')?'downArrow': geo === 'ellipse' ? 'ellipse' : geo === 'round-rectangle' ? 'roundRect' : 'rect';
       const flipX=enhanced&&/^(true|1)$/.test(A(enhanced,NS.draw,'mirror-horizontal')??'');
       const flipY=enhanced&&/^(true|1)$/.test(A(enhanced,NS.draw,'mirror-vertical')??'');
-      els.push({ id: newId(), type, ...pos, ...(isPolygon(type)?{fh:((!!flipX!==(geo==='left-arrow'))!==reversed)||undefined,fv:((!!flipY!==(geo==='up-arrow'))!==reversed)||undefined}:{}), alt: description, paras: parasOf(node, base, false), fill: gst.fillOn ? gst.fill ?? '#729fcf' : undefined, line: gst.strokeOn ? gst.stroke ?? '#3465a4' : undefined, lineW: gst.strokeW, anchor: anchor ?? 'middle' });
+      els.push({ id: newId(), type, ...pos, ...(insets?{insets}:{}), ...(isPolygon(type)?{fh:((!!flipX!==(geo==='left-arrow'))!==reversed)||undefined,fv:((!!flipY!==(geo==='up-arrow'))!==reversed)||undefined}:{}), alt: description, paras: parasOf(node, base, false), fill: gst.fillOn ? gst.fill ?? '#729fcf' : undefined, line: gst.strokeOn ? gst.stroke ?? '#3465a4' : undefined, lineW: gst.strokeW, anchor: anchor ?? 'middle' });
     };
   const sections = new Map<string, Section>();
   // wzorzec: obiekty strony głównej pierwszego slajdu (bez symboli zastępczych)

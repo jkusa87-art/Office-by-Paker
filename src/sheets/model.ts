@@ -70,6 +70,7 @@ export function usedRange(sh: Sheet): { rows: number; cols: number } {
   let rows = 0, cols = 0;
   for (const k of Object.keys(sh.cells)) {
     const [r, c] = k.split(',').map(Number);
+    if(!Number.isSafeInteger(r)||!Number.isSafeInteger(c)||k!==key(r,c)||r<0||c<0||r>=1048576||c>=16384)continue;
     if (r + 1 > rows) rows = r + 1;
     if (c + 1 > cols) cols = c + 1;
   }

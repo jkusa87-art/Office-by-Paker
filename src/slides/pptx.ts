@@ -1,7 +1,7 @@
 import { parseOfficeXml, officeRelationships, internalPartPath } from '../io/office-xml';
 // Import i eksport PPTX (PresentationML) – własna implementacja na JSZip.
 import JSZip from 'jszip';
-import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, ImageCrop, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
+import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, ImageCrop, TextInsets, DEFAULT_TEXT_INSETS, customTextInsets, validTextInsets, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
 import { slideChartXml } from '../sheets/xlsx-chart';
 import { exportXlsx } from '../sheets/xlsx';
@@ -293,9 +293,11 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
       const prst = el.type === 'triangle' ? 'triangle' : el.type === 'diamond' ? 'diamond' : el.type === 'rightArrow' ? 'rightArrow' : el.type==='downArrow'?'downArrow': el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'roundRect' : 'rect';
       const ln = el.line && (el.lineW ?? 1) > 0 ? `<a:ln w="${emu(el.lineW ?? 1)}">${fillXml(el.line)}</a:ln>` : '<a:ln><a:noFill/></a:ln>';
       const anchor = el.anchor === 'middle' ? 'ctr' : el.anchor === 'bottom' ? 'b' : 't';
+      const inset=el.insets??DEFAULT_TEXT_INSETS;
+      if(!validTextInsets(inset))throw new Error('Niepoprawne marginesy pola tekstowego PPTX.');
       shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${el.type === 'text' ? 'Pole tekstowe' : 'Kształt'} ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvSpPr${el.type === 'text' ? ' txBox="1"' : ''}/><p:nvPr/></p:nvSpPr>` +
         `<p:spPr>${isPolygon(el.type)?xfrm.replace('<a:xfrm>',`<a:xfrm${el.fh?' flipH="1"':''}${el.fv?' flipV="1"':''}>`):xfrm}<a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>${fillXml(el.fill)}${ln}</p:spPr>` +
-        `<p:txBody><a:bodyPr wrap="square" lIns="91440" tIns="45720" rIns="91440" bIns="45720" rtlCol="0" anchor="${anchor}"><a:noAutofit/></a:bodyPr><a:lstStyle/>${parasXml(el.paras, num,linkOf)}</p:txBody></p:sp>`;
+        `<p:txBody><a:bodyPr wrap="square" lIns="${emu(inset.left)}" tIns="${emu(inset.top)}" rIns="${emu(inset.right)}" bIns="${emu(inset.bottom)}" rtlCol="0" anchor="${anchor}"><a:noAutofit/></a:bodyPr><a:lstStyle/>${parasXml(el.paras, num,linkOf)}</p:txBody></p:sp>`;
     });
     return groupEnd === els.length ? shapes + '</p:grpSp>' : shapes;
   };
@@ -816,6 +818,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         };
         if(el.lineW!==undefined)el.lineW=scaled(el.lineW);
         if(el.fs!==undefined)el.fs=scaled(el.fs);
+        if(el.insets)el.insets={left:scaled(el.insets.left),top:scaled(el.insets.top),right:scaled(el.insets.right),bottom:scaled(el.insets.bottom)};
         for(const p of el.paras??[])for(const r of p.runs)r.size=scaled(r.size??18);
         return el;
       };
@@ -889,8 +892,8 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const pos = { x: tf.ox + xf.x * tf.sx, y: tf.oy + xf.y * tf.sy, w: xf.w * tf.sx, h: xf.h * tf.sy };
         if (name === 'pic') {
           const rid = kid(kid(node, 'blipFill'), 'blip')?.getAttributeNS(R, 'embed');
-          const t = rid ? rels.get(rid)?.target : null;
-          const id = t ? await addMedia(t) : null;
+          const relation=rid?rels.get(rid):undefined;
+          const id = relation&&!relation.external&&relation.type===R+'/image' ? await addMedia(relation.target) : null;
           if (!id) throw new Error('Nie można odczytać obrazu PPTX: brak obsługiwanego osadzonego pliku.');
           const src=kid(kid(node,'blipFill'),'srcRect');
           let crop:ImageCrop|undefined;
@@ -1006,13 +1009,32 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const defSize = ph ? styleSize(kind) : styleSize('other') ?? 18;
         const bodyPr = kid(body, 'bodyPr');
         const anc = bodyPr?.getAttribute('anchor')??(ph?phAnchor(phType,phIdx):null);
+        let insets:TextInsets|undefined;
+        {
+          const inherited:Element[]=[];
+          if(ph)for(const doc of [layoutDoc,masterDoc]){
+            if(!doc)continue;
+            for(const sp of Array.from(doc.getElementsByTagNameNS(P,'sp'))){
+              const p=sp.getElementsByTagNameNS(P,'ph')[0];
+              if(p&&matchesPlaceholder(p,phType,phIdx)){const props=kid(kid(sp,'txBody'),'bodyPr');if(props)inherited.push(props);break;}
+            }
+          }
+          const partial:Partial<TextInsets>={};
+          for(const [side,key] of [['left','lIns'],['top','tIns'],['right','rIns'],['bottom','bIns']] as const){
+            const raw=bodyPr?.getAttribute(key)??inherited.find(props=>props.hasAttribute(key))?.getAttribute(key)??null;if(raw===null)continue;
+            const value=Number(raw);
+            if(!/^\d+$/.test(raw)||!Number.isSafeInteger(value)||value>2147483647)throw new Error('Niepoprawne marginesy pola tekstowego PPTX.');
+            partial[side]=value/EMU;
+          }
+          insets=customTextInsets(partial);
+        }
         const paras = parasOf(body, defSize, kind === 'body' && phType !== 'subTitle', false, ph ? phAlgn(phType, phIdx, kind) : null, fontRefColor(node),rels,fontRefName(node));
         const lnEl = kid(spPr, 'ln');
         const line = kid(lnEl, 'noFill') ? undefined : colorOf(lnEl) ?? refColor('lnRef');
         const hasText = paras.some((p) => p.runs.some((r) => r.t.trim()));
         if (type === 'text' && !hasText && !fillEl && !line && !alt && (ph || !isTxBox)) continue;
         els.push(scaleNew({
-          id: newId(), type, ...pos, paras, alt, ...(isPolygon(type)?{fh:(xf.fh!==(geom==='leftArrow'))||undefined,fv:(xf.fv!==(geom==='upArrow'))||undefined}:{}), fill: fillEl, line, lineW: lnEl?.getAttribute('w') ? parseInt(lnEl.getAttribute('w')!, 10) / EMU : 1,
+          id: newId(), type, ...pos, paras, ...(insets?{insets}:{}), alt, ...(isPolygon(type)?{fh:(xf.fh!==(geom==='leftArrow'))||undefined,fv:(xf.fv!==(geom==='upArrow'))||undefined}:{}), fill: fillEl, line, lineW: lnEl?.getAttribute('w') ? parseInt(lnEl.getAttribute('w')!, 10) / EMU : 1,
           anchor: anc === 'ctr' ? 'middle' : anc === 'b' ? 'bottom' : anc === 't' ? 'top' : kind === 'title' ? 'middle' : type === 'text' ? 'top' : 'middle',
         }));
       }

@@ -36,7 +36,7 @@ import { ChartDef, ChartType, chartSvg, readChartData } from './chart';
 import { mountFindBar, makeRegex, boundedReplace, type FindOpts } from '../findbar';
 import { extractFormula, extractTable, askVision, loadAiSettings } from '../ai/core';
 
-import { parseSeparated } from './csv';
+import { clipboardCells, encodeClipboardField, parseClipboardTsv } from './clipboard';
 type Fmt = 'xlsx' | 'ods' | 'csv' | 'tsv' | 'pdf';
 const DRAFT_KEY = 'obp.sheets.draft.v1';
 const ROW_H = 24, HEAD_H = 24, ROWHEAD_W = 48, DEF_COL_W = 96;
@@ -253,9 +253,12 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         }
         const cr = sheet().cf?.length ? condFor(sheet(), r, c, v) : undefined;
         const sc = typeof v === 'number' ? sheet().scales?.find((g) => inRect(g, r, c)) : undefined;
-        if (sc) { const [lo, hi] = scaleRange(sc); st.push(`background:${scaleColor(sc.colors, v as number, lo, hi)}`); }
+        let scaledBg:string|undefined;
+        if (sc) { const [lo, hi] = scaleRange(sc); scaledBg=scaleColor(sc.colors, v as number, lo, hi); }
         if (s?.b || cr?.b) st.push('font-weight:700'); if (s?.i) st.push('font-style:italic'); if (s?.u) st.push('text-decoration:underline');
-        if (cr?.color || s?.color) st.push(`color:${cr?.color ?? s?.color}`); if (cr?.bg || s?.bg) st.push(`background:${cr?.bg ?? s?.bg}`);
+        if (cr?.color || s?.color) st.push(`color:${cr?.color ?? s?.color}`);
+        const bg=cr?.bg || scaledBg || s?.bg;
+        if(bg)st.push(`background:${bg}`);
         if (s?.font) st.push(`font-family:'${s.font.replace(/'/g, '')}',Calibri,Carlito,Arial,sans-serif`);
         if (s?.size) st.push(`font-size:${s.size}pt`);
         if (s?.bd) for (const [ch, side] of [['t', 'top'], ['b', 'bottom'], ['l', 'left'], ['r', 'right']] as const) if (s.bd.includes(ch)) st.push(`border-${side}:${s.bw === 'thick' ? 3 : s.bw === 'medium' ? 2 : 1}px solid ${s.bc ?? '#111'}`);
@@ -1164,16 +1167,19 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   // ---------- schowek
   const toTsv = () => {
     const { r1, r2, c1, c2 } = range();
-    const rows: string[] = [], cells: (Cell | undefined)[][] = [];
+    const rows: string[] = [],cells=clipboardCells(sheet(),ev,si,{r1,r2,c1,c2});
     let length=0;
     for (let r = r1; r <= r2; r++) {
-      const line: string[] = [], cl: (Cell | undefined)[] = [];
-      for (let c = c1; c <= c2; c++) { const cell = getCell(sheet(), r, c); cl.push(cell ? { ...cell } : undefined); const value = formatValue(ev.value(si, r, c), cell?.s?.fmt);
-        const field=/["\t\n\r]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value;
+      const line: string[] = [];
+      for (let c = c1; c <= c2; c++) {
+        const cell = getCell(sheet(), r, c);
+        const value = formatValue(ev.value(si, r, c), cell?.s?.fmt);
+        const field=encodeClipboardField(value,c1===c2);
         length+=field.length+1;
         if(length>10000000)return null;
-        line.push(field); }
-      rows.push(line.join('\t')); cells.push(cl);
+        line.push(field);
+      }
+      rows.push(line.join('\t'));
     }
     return { text: rows.join('\n'), cells, r: r1, c: c1 };
   };
@@ -1221,7 +1227,9 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if(!text)return;
     if(text.length>10000000){toast(root,'Tekst schowka jest zbyt duży.');return;}
     const {r1,c1}=range();
-    const lines=parseSeparated(text.replace(/\r\n?/g,'\n'),'\t');
+    let lines:string[][];
+    try {lines=parseClipboardTsv(text);}
+    catch(error){toast(root,error instanceof Error?error.message:'Nieprawidłowe dane schowka.');return;}
     const height=lines.length,width=lines.reduce((w,line)=>Math.max(w,line.length),0);
     if(!pasteSize(height,width,r1,c1))return;
     const writes:{r:number;c:number;cell:Cell|undefined}[]=[];
