@@ -2,7 +2,7 @@ import { T } from '../i18n';
 import { Selection as PMSelection } from '@tiptap/pm/state';
 import { calcHtml, calcTable, parseClipboardText, tableClipboardText } from './clipboard';
 import { documentSaves } from '../ui';
-import { mountPrintLayout, layoutColumns, measureBlocks, paginate } from './pagination';
+import { mountPrintLayout, layoutColumns, measureBlocks, paginate, pageMarker } from './pagination';
 import { documentGuard, draftQueue } from '../navigation';
 import { Editor } from '@tiptap/core';
 import { addRecent } from '../recent';
@@ -38,7 +38,7 @@ import { TEMPLATES } from './templates';
 import { toggleAutoCorrect } from './autocorrect';
 import { writerFindAdapter } from './find';
 import { CaseMode, EMOJI, changeCase, marksShown, mountFormatPainter, mountOutline, mountRuler, moveBlock, stepFontSize, toggleFormattingMarks } from './everyday';
-import { PageSetup, PAPERS, defaultPage, normalizePage, printableArea, paperName, pageW, pageH, cmToPx } from '../io/page';
+import { PageSetup, PAPERS, defaultPage, normalizePage, printableArea, paperName, pageW, pageH, cmToPx, PAGE_NUMS, safePageNum, safePageStart, safePageFormat, pageNumPosition, formatPageNumber, customPaper } from '../io/page';
 
 type Fmt = 'docx' | 'odt' | 'html' | 'txt';
 const DRAFT_KEY = 'obp.writer.draft.v1';
@@ -117,7 +117,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       <input type="file" id="mm-file" hidden accept=".csv,.tsv,.txt,.xlsx,.xlsm,.ods">
     </div>
     <div class="canvas" id="canvas"><aside class="cmtpanel" id="cmtlist" hidden></aside><div class="sheet" id="sheet"><div class="pg-hd" id="pghd"></div><div class="pg-ft" id="pgft"></div><div class="fnlist" id="fnlist"></div></div></div>
-    <div class="statusbar"><span id="stats" class="statlink" title="Liczba słów (Ctrl+Shift+C)"></span><span class="spacer"></span><span id="saved"></span>
+    <div class="statusbar"><span id="stats" class="statlink" title="Liczba słów (Ctrl+Shift+C)"></span><button type="button" class="btn" id="goto-page" title="Przejdź do strony w układzie druku">Przejdź do strony…</button><span class="spacer"></span><span id="saved"></span>
       <label>Powiększenie <input type="range" id="zoom" min="50" max="200" step="10" value="100"> <span id="zoomv">100%</span></label></div>
   </div>`;
 
@@ -131,21 +131,22 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   let page: PageSetup = defaultPage();
   let ruler: ReturnType<typeof mountRuler> | null = null;
   const pageStyle = document.createElement('style'); pageStyle.id = 'obp-page-style'; document.head.appendChild(pageStyle);
-  const hfHtml = (t: string, numHere: boolean, right: boolean) => {
-    const n = '<span class="pgn">1</span>';
-    if (numHere && right) return `<span>${esc(t)}</span><span>${n}</span>`;
-    return `<span class="mid">${numHere ? (t ? esc(t) + '  ·  ' : '') + n : esc(t)}</span>`;
+  const hfHtml = (t: string, position:'left'|'center'|'right'|null) => {
+    const n = '<span class="pgn">'+formatPageNumber(safePageStart(page.numStart),safePageFormat(page.numFormat))+'</span>'+(page.numTotal?' / <span class="pgtotal">1</span>':'');
+    const text=esc(t).replace(/\r\n?|\n/g,'<br>');
+    if (position==='right') return '<span>'+text+'</span><span>'+n+'</span>';
+    return '<span class="'+(position==='left'?'left':'mid')+'">'+(position?(t?text+'  ·  ':'')+n:text)+'</span>';
   };
   function applyPage() {
     const s = $('sheet').style;
     s.width = cmToPx(pageW(page)) + 'px'; s.setProperty('--paper-width', s.width); s.minHeight = cmToPx(pageH(page)) + 'px';
     s.padding = `${cmToPx(page.mt)}px ${cmToPx(page.mr)}px ${cmToPx(page.mb)}px ${cmToPx(page.ml)}px`;
-    const hdNum = page.num === 'header-right', ftNum = page.num === 'footer-center' || page.num === 'footer-right';
+    const hdNum=pageNumPosition(page.num,'header'),ftNum=pageNumPosition(page.num,'footer');
     const hd = $('pghd'), ft = $('pgft');
-    hd.innerHTML = page.header || hdNum ? hfHtml(page.header, hdNum, true) : ''; ft.innerHTML = page.footer || ftNum ? hfHtml(page.footer, ftNum, page.num === 'footer-right') : '';
-    hd.style.cssText = `top:${Math.max(4, cmToPx(page.mt) - 30)}px;left:${cmToPx(page.ml)}px;right:${cmToPx(page.mr)}px`;
-    ft.style.cssText = `bottom:${Math.max(4, cmToPx(page.mb) - 30)}px;left:${cmToPx(page.ml)}px;right:${cmToPx(page.mr)}px`;
-    hd.className = 'pg-hd' + (hdNum ? ' r' : ''); ft.className = 'pg-ft' + (page.num === 'footer-right' ? ' r' : '');
+    hd.innerHTML = page.header || hdNum ? hfHtml(page.header, hdNum) : ''; ft.innerHTML = page.footer || ftNum ? hfHtml(page.footer, ftNum) : '';
+    hd.style.cssText = `top:${page.headerDist===undefined?Math.max(4,cmToPx(page.mt)-30):cmToPx(page.headerDist)}px;left:${cmToPx(page.ml)}px;right:${cmToPx(page.mr)}px`;
+    ft.style.cssText = `bottom:${page.footerDist===undefined?Math.max(4,cmToPx(page.mb)-30):cmToPx(page.footerDist)}px;left:${cmToPx(page.ml)}px;right:${cmToPx(page.mr)}px`;
+    hd.className = 'pg-hd' + (hdNum==='right' ? ' r' : ''); ft.className = 'pg-ft' + (ftNum==='right' ? ' r' : '');
     const doc = $('sheet').querySelector<HTMLElement>('.doc');
     if (doc) { doc.style.columnCount = page.cols > 1 ? String(page.cols) : ''; doc.style.columnGap = page.cols > 1 ? cmToPx(page.colGap) + 'px' : ''; }
     const wm = page.watermark;
@@ -156,7 +157,8 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     s.backgroundRepeat = 'repeat-y'; s.backgroundSize = `${pw}px ${ph}px`;
     scheduleMarks(); ruler?.layout();
     const wmPrint = wm ? ` #sheet { background-image:none !important; } body::after { content:"${wm.replace(/[\\"]/g, '\\$&')}"; position:fixed; left:0; right:0; top:45%; text-align:center; transform:rotate(-45deg); font:${size}px Calibri,Arial,sans-serif; color:rgba(128,128,128,.25); pointer-events:none; white-space:nowrap; }` : '';
-    pageStyle.textContent = `@media print {${wmPrint} @page { size:${pageW(page)}cm ${pageH(page)}cm; margin:${page.mt}cm ${page.mr}cm ${page.mb}cm ${page.ml}cm; } .pg-hd,.pg-ft { position:fixed !important; left:0 !important; right:0 !important; } .pg-hd { top:0 !important; } .pg-ft { bottom:0 !important; } .pgn::after { content:counter(page); } .pgn { font-size:0; } .pgn::after { font-size:9pt; } }`;
+    const numberingCss={decimal:'decimal',upperRoman:'upper-roman',lowerRoman:'lower-roman',upperLetter:'upper-alpha',lowerLetter:'lower-alpha'}[safePageFormat(page.numFormat)];
+    pageStyle.textContent = `@media print {${wmPrint} @page { size:${pageW(page)}cm ${pageH(page)}cm; margin:${page.mt}cm ${page.mr}cm ${page.mb}cm ${page.ml}cm; } .pg-hd,.pg-ft { position:fixed !important; left:0 !important; right:0 !important; } .pg-hd { top:0 !important; } .pg-ft { bottom:0 !important; } .pgn::after { content:counter(page, ${numberingCss}); } .pgtotal::after { content:counter(pages); } .pgn,.pgtotal { font-size:0; } .pgn::after,.pgtotal::after { font-size:9pt; } }`;
   }
   const gapStyle = document.head.appendChild(document.createElement('style'));
   const pgMarks = $('sheet').appendChild(document.createElement('div')); pgMarks.className = 'pgmarks';
@@ -184,11 +186,28 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       gapStyle.textContent = doc.closest('.draft,.mobile') ? '' : '@media screen { ' + rules.join('') + ' }';
     }
     pgCount = cuts.length + 1;
-    pgMarks.innerHTML = cuts.map((y,i) => '<div class="pgm" style="top:' + Math.round(mt+y) + 'px"><span>strona ' + (i+2) + '</span></div>').join('');
+    pgMarks.innerHTML = cuts.map((y,i) => '<div class="pgm" data-page="'+(i+2)+'" style="top:' + Math.round(mt+y) + 'px"><span>strona ' + formatPageNumber(safePageStart(page.numStart)+i+1,safePageFormat(page.numFormat)) + '</span></div>').join('');
+    for(const total of root.querySelectorAll('.pgtotal'))total.textContent=String(pgCount);
     const st = $('stats');
     if (st) st.textContent = (st.textContent ?? '').replace(/str\. ≈ [0-9]+/, 'str. ≈ ' + pgCount);
   };
   let marksRaf = 0; const scheduleMarks = () => { cancelAnimationFrame(marksRaf); marksRaf = requestAnimationFrame(updateMarks); };
+  $('goto-page').addEventListener('click',()=>{
+    updateMarks();
+    if($('sheet').closest('.draft,.mobile')){toast(root,'Przełącz na układ druku, aby przejść do strony.');return;}
+    const wrap=document.createElement('div');wrap.className='modal-bg';
+    wrap.innerHTML='<form class="modal"><h3>Przejdź do strony</h3><label>Strona w dokumencie (1–'+pgCount+')<input type="number" step="1" min="1" max="'+pgCount+'" required value="1"></label><div class="row"><button class="btn" type="button">Anuluj</button><button class="btn primary">Przejdź</button></div></form>';
+    root.appendChild(wrap);
+    const input=wrap.querySelector('input')!;
+    wrap.querySelector('button')!.addEventListener('click',()=>wrap.remove());
+    wrap.addEventListener('mousedown',e=>{if(e.target===wrap)wrap.remove();});
+    input.focus();input.select();
+    wrap.querySelector('form')!.addEventListener('submit',e=>{
+      e.preventDefault();const n=input.valueAsNumber;
+      const marker=pageMarker($('sheet'),pgMarks,n,pgCount);
+      if(!marker)return;wrap.remove();marker.scrollIntoView({block:'start',inline:'nearest'});
+    });
+  });
   applyPage();
 
   const editor = new Editor({
@@ -455,7 +474,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       const [t, subtitle, au, org, date] = r.map((x) => (x ?? '').trim());
       if(!insertTitlePage(editor, id, { title: t || 'Tytuł dokumentu', subtitle, author: au, org, date }))return;
       // pierwsza strona bez nagłówka, stopki i numeru
-      if ((page.header || page.footer || page.num !== 'none') && !page.diffFirst) { page = { ...page, diffFirst: true, headerFirst: '', footerFirst: '' }; applyPage(); }
+      if ((page.header || page.footer || page.num !== 'none') && !page.diffFirst) { page = { ...page, diffFirst: true, headerFirst: '', footerFirst: '', numFirst:'none' }; applyPage(); }
       dirty = true; persistDraft();
     });
   });
@@ -1151,24 +1170,36 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     const wrap = document.createElement('div'); wrap.className = 'modal-bg';
     const pn = paperName(page);
     const num = (id: string, label: string, v: number) => `<label>${label}<input id="${id}" type="number" step="any" min="0" max="10" value="${v}"></label>`;
-    wrap.innerHTML = `<form class="modal wide"><h3>Układ strony</h3>
-      <div class="grid2"><label>Rozmiar papieru<select id="pg-paper">${Object.entries(PAPERS).map(([k, v]) => `<option value="${k}" ${k === pn ? 'selected' : ''}>${v.label}</option>`).join('')}${pn === 'custom' ? `<option value="custom" selected>Własny (${page.w} × ${page.h} cm)</option>` : ''}</select></label>
+    const positions:Record<string,string>={none:'Brak','footer-left':'W stopce, po lewej','footer-center':'W stopce, środek','footer-right':'W stopce, po prawej','header-left':'W nagłówku, po lewej','header-center':'W nagłówku, środek','header-right':'W nagłówku, po prawej'};
+    const numberSelect=(id:string,label:string)=>'<label>'+label+'<select id="'+id+'">'+PAGE_NUMS.map(value=>'<option value="'+value+'">'+positions[value]+'</option>').join('')+'</select></label>';
+    const edge=(id:string,label:string,value:number|undefined)=>'<label>'+label+'<input id="'+id+'" type="number" min="0" max="15" step="any" value="'+(value??'')+'" placeholder="Automatycznie"></label>';
+    wrap.innerHTML = `<form class="modal wide" style="max-height:90vh;overflow:auto"><h3>Układ strony</h3>
+      <div class="grid2"><label>Rozmiar papieru<select id="pg-paper">${Object.entries(PAPERS).map(([k, v]) => `<option value="${k}" ${k === pn ? 'selected' : ''}>${v.label}</option>`).join('')}<option value="custom" ${pn==='custom'?'selected':''}>Własny</option></select></label>
       <label>Orientacja<select id="pg-orient"><option value="p" ${page.landscape ? '' : 'selected'}>Pionowa</option><option value="l" ${page.landscape ? 'selected' : ''}>Pozioma</option></select></label></div>
+      <div class="grid2" id="pg-custom" ${pn==='custom'?'':'hidden'}><label>Szerokość (cm)<input id="pg-w" type="number" step="any" min="1" max="200" value="${page.w}"></label><label>Wysokość (cm)<input id="pg-h" type="number" step="any" min="1" max="200" value="${page.h}"></label></div>
       <div class="lbl2">Marginesy (cm)</div>
       <div class="grid4">${num('pg-mt', 'Góra', page.mt)}${num('pg-mb', 'Dół', page.mb)}${num('pg-ml', 'Lewy', page.ml)}${num('pg-mr', 'Prawy', page.mr)}</div>
-      <label>Nagłówek (tekst)<input id="pg-hd" type="text" value="${esc(page.header)}" placeholder="np. Raport kwartalny"></label>
-      <label>Stopka (tekst)<input id="pg-ft" type="text" value="${esc(page.footer)}" placeholder="np. Poufne"></label>
+      <label>Nagłówek (tekst)<textarea id="pg-hd" rows="2">${esc(page.header)}</textarea></label>
+      <label>Stopka (tekst)<textarea id="pg-ft" rows="2">${esc(page.footer)}</textarea></label>
       <label class="chk"><input id="pg-de" type="checkbox" ${page.diffEven ? 'checked' : ''}> Inny nagłówek i stopka na stronach parzystych</label>
-      <div class="grid2" id="pg-evenrow" ${page.diffEven ? '' : 'hidden'}><label>Nagłówek stron parzystych<input id="pg-hde" type="text" value="${esc(page.headerEven)}"></label><label>Stopka stron parzystych<input id="pg-fte" type="text" value="${esc(page.footerEven)}"></label></div>
+      <div class="grid2" id="pg-evenrow" ${page.diffEven ? '' : 'hidden'}><label>Nagłówek stron parzystych<textarea id="pg-hde" rows="2">${esc(page.headerEven)}</textarea></label><label>Stopka stron parzystych<textarea id="pg-fte" rows="2">${esc(page.footerEven)}</textarea></label>${numberSelect('pg-nume','Numer strony parzystej')}</div>
       <label class="chk"><input id="pg-df" type="checkbox" ${page.diffFirst ? 'checked' : ''}> Inny nagłówek i stopka na pierwszej stronie</label>
-      <div class="grid2" id="pg-firstrow" ${page.diffFirst ? '' : 'hidden'}><label>Nagłówek 1. strony<input id="pg-hd1" type="text" value="${esc(page.headerFirst)}"></label><label>Stopka 1. strony<input id="pg-ft1" type="text" value="${esc(page.footerFirst)}"></label></div>
+      <div class="grid2" id="pg-firstrow" ${page.diffFirst ? '' : 'hidden'}><label>Nagłówek 1. strony<textarea id="pg-hd1" rows="2">${esc(page.headerFirst)}</textarea></label><label>Stopka 1. strony<textarea id="pg-ft1" rows="2">${esc(page.footerFirst)}</textarea></label>${numberSelect('pg-num1','Numer pierwszej strony')}</div>
       <div class="grid2"><label>Kolumny tekstu<select id="pg-cols"><option value="1">Jedna</option><option value="2">Dwie</option><option value="3">Trzy</option></select></label>${num('pg-gap', 'Odstęp kolumn (cm)', page.colGap)}</div>
       <label>Znak wodny<input id="pg-wm" type="text" maxlength="60" list="pg-wmlist" value="${esc(page.watermark)}" placeholder="brak"><datalist id="pg-wmlist"><option value="POUFNE"><option value="PROJEKT"><option value="KOPIA"><option value="WZÓR"></datalist></label>
-      <label>Numer strony<select id="pg-num"><option value="none">Brak</option><option value="footer-center">W stopce, środek</option><option value="footer-right">W stopce, po prawej</option><option value="header-right">W nagłówku, po prawej</option></select></label>
+      <div class="grid2">${edge('pg-hdd','Nagłówek od krawędzi (cm)',page.headerDist)}${edge('pg-ftd','Stopka od krawędzi (cm)',page.footerDist)}</div>
+      ${numberSelect('pg-num','Numer strony')}
+      <div class="grid2"><label>Numer początkowy<input id="pg-start" type="number" min="1" max="999999" step="1" value="${safePageStart(page.numStart)}" required></label><label>Format numeru<select id="pg-format"><option value="decimal">1, 2, 3</option><option value="upperRoman">I, II, III</option><option value="lowerRoman">i, ii, iii</option><option value="upperLetter">A, B, C</option><option value="lowerLetter">a, b, c</option></select></label></div>
+      <label class="chk"><input id="pg-total" type="checkbox" ${page.numTotal?'checked':''}> Pokazuj również liczbę stron (numer / liczba)</label>
       <div class="row"><button type="button" class="btn" data-x="reset">Domyślne</button><span class="spacer"></span><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">OK</button></div></form>`;
     root.appendChild(wrap);
     const g = <T extends HTMLElement>(id: string) => wrap.querySelector<T>('#' + id)!;
     g<HTMLSelectElement>('pg-num').value = page.num;
+    g<HTMLSelectElement>('pg-num1').value=page.numFirst??'none';
+    g<HTMLSelectElement>('pg-nume').value=page.numEven??page.num;
+    g<HTMLSelectElement>('pg-format').value=safePageFormat(page.numFormat);
+    const sizeChanged=()=>{const custom=g<HTMLSelectElement>('pg-paper').value==='custom';g('pg-custom').hidden=!custom;g<HTMLInputElement>('pg-w').disabled=!custom;g<HTMLInputElement>('pg-h').disabled=!custom;};
+    g('pg-paper').addEventListener('change',sizeChanged);sizeChanged();
     g<HTMLSelectElement>('pg-cols').value = String(page.cols);
     g<HTMLInputElement>('pg-de').addEventListener('change', () => { g('pg-evenrow').hidden = !g<HTMLInputElement>('pg-de').checked; });
     g<HTMLInputElement>('pg-df').addEventListener('change', () => { g('pg-firstrow').hidden = !g<HTMLInputElement>('pg-df').checked; });
@@ -1179,16 +1210,21 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     wrap.querySelector('form')!.addEventListener('submit', (e) => {
       e.preventDefault();
       const paper = g<HTMLSelectElement>('pg-paper').value;
-      const dims = paper === 'custom' ? { w: page.w, h: page.h } : PAPERS[paper];
+      const dims = paper === 'custom' ? customPaper(g<HTMLInputElement>('pg-w').value,g<HTMLInputElement>('pg-h').value) : PAPERS[paper];
+      if(!dims){toast(root,'Podaj wymiary papieru od 1 do 200 cm.');return;}
+      const dist=(id:string)=>g<HTMLInputElement>(id).value===''?undefined:g<HTMLInputElement>(id).valueAsNumber;
       const v = (id: string) => Math.min(10, Math.max(0, parseFloat(g<HTMLInputElement>(id).value.replace(',', '.')) || 0));
       page = normalizePage({
         w: dims.w, h: dims.h, landscape: g<HTMLSelectElement>('pg-orient').value === 'l',
         mt: v('pg-mt'), mb: v('pg-mb'), ml: v('pg-ml'), mr: v('pg-mr'),
-        header: g<HTMLInputElement>('pg-hd').value.trim(), footer: g<HTMLInputElement>('pg-ft').value.trim(),
-        num: g<HTMLSelectElement>('pg-num').value as PageSetup['num'],
+        header: g<HTMLTextAreaElement>('pg-hd').value.trim(), footer: g<HTMLTextAreaElement>('pg-ft').value.trim(),
+        num: safePageNum(g<HTMLSelectElement>('pg-num').value),
+        numStart:safePageStart(g<HTMLInputElement>('pg-start').value),numFormat:safePageFormat(g<HTMLSelectElement>('pg-format').value),
+        numFirst:safePageNum(g<HTMLSelectElement>('pg-num1').value),numEven:safePageNum(g<HTMLSelectElement>('pg-nume').value),numTotal:g<HTMLInputElement>('pg-total').checked,
+        headerDist:dist('pg-hdd'),footerDist:dist('pg-ftd'),
         cols: Number(g<HTMLSelectElement>('pg-cols').value), colGap: v('pg-gap'), watermark: g<HTMLInputElement>('pg-wm').value,
-        diffEven: g<HTMLInputElement>('pg-de').checked, headerEven: g<HTMLInputElement>('pg-hde').value.trim(), footerEven: g<HTMLInputElement>('pg-fte').value.trim(),
-        diffFirst: g<HTMLInputElement>('pg-df').checked, headerFirst: g<HTMLInputElement>('pg-hd1').value.trim(), footerFirst: g<HTMLInputElement>('pg-ft1').value.trim(),
+        diffEven: g<HTMLInputElement>('pg-de').checked, headerEven: g<HTMLTextAreaElement>('pg-hde').value.trim(), footerEven: g<HTMLTextAreaElement>('pg-fte').value.trim(),
+        diffFirst: g<HTMLInputElement>('pg-df').checked, headerFirst: g<HTMLTextAreaElement>('pg-hd1').value.trim(), footerFirst: g<HTMLTextAreaElement>('pg-ft1').value.trim(),
       });
       applyPage(); dirty = true; persistDraft(); close();
     });
