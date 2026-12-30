@@ -457,7 +457,7 @@ const PL: Record<string, string> = {
   'ARCSIN': 'ASIN', 'ARCCOS': 'ACOS', 'ARCTG': 'ATAN', 'TG': 'TAN', 'PRAWDA': 'TRUE', 'FAŁSZ': 'FALSE', 'XLOOKUP': 'XLOOKUP', 'WYSZUKAJ.X': 'XLOOKUP', 'MAKS.WARUNKÓW': 'MAXIFS', 'MIN.WARUNKÓW': 'MINIFS',
   'MIN': 'MIN', 'MAX': 'MAX', 'ZAOKR.W.GÓRĘ.DO.WIELOKR': 'CEILING', 'ZAOKR.W.DÓŁ.DO.WIELOKR': 'FLOOR', 'STDEV.S': 'STDEV', 'STDEV.P': 'STDEVP', 'VAR.S': 'VAR', 'VAR.P': 'VARP',
   'RANK.EQ': 'RANK', 'MODE.SNGL': 'MODE', 'PERCENTILE.INC': 'PERCENTILE', 'QUARTILE.INC': 'QUARTILE', 'COVARIANCE.P': 'COVAR', 'FORECAST.LINEAR': 'FORECAST',
-  'STOPA.DYSK': 'DISC', 'CENA.DYSK': 'PRICEDISC', 'RENT.DYSK': 'YIELDDISC',
+  'STOPA.DYSK': 'DISC', 'CENA.DYSK': 'PRICEDISC', 'RENT.DYSK': 'YIELDDISC', 'RENT.WYKUP':'YIELDMAT', 'AMORT.LIN':'AMORLINC',
   'WYPŁ.DNI.OD.POCZ':'COUPDAYBS', 'WYPŁ.DNI':'COUPDAYS', 'WYPŁ.DNI.NAST':'COUPDAYSNC',
   'WYPŁ.DATA.NAST':'COUPNCD', 'WYPŁ.DATA.POPRZ':'COUPPCD', 'WYPŁ.LICZBA':'COUPNUM',
   'CENA':'PRICE', 'RENTOWNOŚĆ':'YIELD', 'ROCZ.PRZYCH':'DURATION', 'ROCZ.PRZYCH.M':'MDURATION',
@@ -612,7 +612,7 @@ export function parseFormula(src: string): Node {
           else {
             for (;;) {
               // Functions with supported optional arguments may use explicit empty slots.
-              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,RANDARRAY:0,TREND:1,GROWTH:1,DCOUNT:1,DCOUNTA:1,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,COUPDAYBS:3,COUPDAYS:3,COUPDAYSNC:3,COUPNCD:3,COUPPCD:3,COUPNUM:3,PRICE:6,YIELD:6,DURATION:5,MDURATION:5,DOLLAR:1,PMT:3,PV:3,FV:3,ATAN2:0,LOG:0,TRIMMEAN:0,RANK:0,'RANK.AVG':0,NUMBERVALUE:1,ADDRESS:2,PERCENTRANK:2,'PERCENTRANK.INC':2,'PERCENTRANK.EXC':2,FIXED:1,UNIQUE:1,DISC:4,INTRATE:4,RECEIVED:4,PRICEDISC:4,YIELDDISC:4,ACCRINTM:3,VDB:5,DB:4,RATE:3};
+              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,RANDARRAY:0,TREND:1,GROWTH:1,DCOUNT:1,DCOUNTA:1,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,COUPDAYBS:3,COUPDAYS:3,COUPDAYSNC:3,COUPNCD:3,COUPPCD:3,COUPNUM:3,PRICE:6,YIELD:6,DURATION:5,MDURATION:5,PRICEMAT:5,YIELDMAT:5,AMORLINC:6,DOLLAR:1,PMT:3,PV:3,FV:3,ATAN2:0,LOG:0,TRIMMEAN:0,RANK:0,'RANK.AVG':0,NUMBERVALUE:1,ADDRESS:2,PERCENTRANK:2,'PERCENTRANK.INC':2,'PERCENTRANK.EXC':2,FIXED:1,UNIQUE:1,DISC:4,INTRATE:4,RECEIVED:4,PRICEDISC:4,YIELDDISC:4,ACCRINTM:3,VDB:5,DB:4,RATE:3};
               const firstOptional=omitAt[PL[up]??up];
               if (firstOptional!==undefined && args.length>=firstOptional && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
               else args.push(expr(1));
@@ -4060,7 +4060,7 @@ export class Evaluator {
       }
       // P14-017/018: T-bill price and yield use actual days / 360 and a
       // maximum term of one calendar year, not a hard-coded 365-day year.
-      case 'TBILLPRICE': case 'TBILLYIELD': {
+      case 'TBILLPRICE': case 'TBILLYIELD': case 'TBILLEQ': {
         if(args.length!==3)return new Err('#ARG!');
         const start=calendarDay(arg(0)),end=calendarDay(arg(1)),amount=n(2);
         if(isErr(start))return start;if(isErr(end))return end;if(isErr(amount))return amount;
@@ -4070,7 +4070,48 @@ export class Evaluator {
         if(end>anniversary)return new Err('#LICZBA!');
         const days=end-start;
         if(name==='TBILLPRICE')return NUM(100*(1-amount*days/360));
+        if(name==='TBILLEQ'){
+          const denominator=360-amount*days;
+          return denominator>0?NUM(365*amount/denominator):new Err('#LICZBA!');
+        }
         return NUM(((100-amount)/amount)/(days/360));
+      }
+      case 'PRICEMAT': case 'YIELDMAT': {
+        if(args.length<5||args.length>6||args.slice(0,5).some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const settlement=calendarDay(arg(0)),maturity=calendarDay(arg(1)),issue=calendarDay(arg(2));
+        const rate=n(3),amount=n(4),basis=args[5]?.t==='omitted'?0:n(5,0);
+        if(isErr(settlement))return settlement;if(isErr(maturity))return maturity;if(isErr(issue))return issue;
+        if(isErr(rate))return rate;if(isErr(amount))return amount;if(isErr(basis))return basis;
+        const mode=Math.trunc(basis);
+        if(issue>settlement||settlement>=maturity||rate<0||mode<0||mode>4||
+          (name==='PRICEMAT'?amount<0:amount<=0))return new Err('#LICZBA!');
+        const year=serialDate(settlement).getUTCFullYear();
+        const B=mode===1?(Date.UTC(year+1,0,1)-Date.UTC(year,0,1))/86400000:mode===3?365:360;
+        const fraction=(a:number,b:number):number|Err=>{
+          if(mode!==0&&mode!==4)return (b-a)/B;
+          const v=this.call2('YEARFRAC',[{t:'num',v:a},{t:'num',v:b},{t:'num',v:mode}],si);
+          return typeof v==='number'||isErr(v)?v:new Err('#ARG!');
+        };
+        const total=fraction(issue,maturity),elapsed=fraction(issue,settlement),remaining=fraction(settlement,maturity);
+        if(isErr(total))return total;if(isErr(elapsed))return elapsed;if(isErr(remaining))return remaining;
+        const payment=100+100*rate*total,accrued=100*rate*elapsed;
+        if(!Number.isFinite(payment)||!Number.isFinite(accrued)||remaining<=0)return new Err('#LICZBA!');
+        if(name==='PRICEMAT')return NUM(payment/(1+amount*remaining)-accrued);
+        return NUM((payment/(amount+accrued)-1)/remaining);
+      }
+      case 'AMORLINC': {
+        if(args.length<6||args.length>7||args.slice(0,6).some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const cost=n(0),start=calendarDay(arg(1)),end=calendarDay(arg(2)),salvage=n(3),period=n(4),rate=n(5),basis=args[6]?.t==='omitted'?0:n(6,0);
+        if(isErr(cost))return cost;if(isErr(start))return start;if(isErr(end))return end;if(isErr(salvage))return salvage;
+        if(isErr(period))return period;if(isErr(rate))return rate;if(isErr(basis))return basis;
+        const mode=Math.trunc(basis),p=Math.trunc(period);
+        if(cost<0||salvage<0||salvage>cost||start>end||period<0||rate<0||![0,1,3,4].includes(mode))return new Err('#LICZBA!');
+        const fraction=this.call2('YEARFRAC',[{t:'num',v:start},{t:'num',v:end},{t:'num',v:mode}],si);
+        if(typeof fraction!=='number')return isErr(fraction)?fraction:new Err('#ARG!');
+        const annual=cost*rate,limit=cost-salvage;
+        if(!Number.isFinite(annual))return new Err('#LICZBA!');
+        const first=Math.min(limit,annual*fraction);
+        return p===0?NUM(first):NUM(Math.max(0,Math.min(annual,limit-first-(p-1)*annual)));
       }
       case 'DOLLARDE': case 'DOLLARFR': {
         if(args.length!==2)return new Err('#ARG!');
