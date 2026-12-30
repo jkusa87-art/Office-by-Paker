@@ -46,7 +46,7 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
       <button id="openfile" class="btn primary">Otwórz plik…</button>
       <span class="hint">albo przeciągnij tu plik (DOCX, ODT, XLSX, ODS, PPTX, ODP) – otwiera się lokalnie, nic nie jest wysyłane</span>
     </div>
-    <section class="recent" id="recent" hidden><div class="rhead"><h2>Ostatnie pliki</h2><button class="btn small" id="rclear">Wyczyść listę</button></div><label class="rsearch">Szukaj ostatnich plików <input type="search" id="rsearch" placeholder="Nazwa pliku…" autocomplete="off"></label><p id="rresult" role="status" aria-live="polite" hidden></p><div class="rlist"></div></section>
+    <section class="recent" id="recent" hidden><div class="rhead"><h2>Ostatnie pliki</h2><button class="btn small" id="rclear">Wyczyść listę</button></div><div class="rfilters"><label class="rsearch">Szukaj ostatnich plików <input type="search" id="rsearch" placeholder="Nazwa pliku…" autocomplete="off"></label><label>Rodzaj <select id="rtype"><option value="">Wszystkie</option><option value="dokumenty">Dokumenty</option><option value="tabele">Tabele</option><option value="prezentacje">Prezentacje</option></select></label><label>Sortuj <select id="rsort"><option value="recent">Ostatnio otwarte</option><option value="name">Nazwa A–Z</option><option value="reverse">Nazwa Z–A</option></select></label></div><p id="rresult" role="status" aria-live="polite" hidden></p><div class="rlist"></div></section>
     <p class="msg" id="msg" role="status" aria-live="polite" aria-atomic="true"></p>
     ${isWeb() ? getSection() : ''}
     <input type="file" id="fileinput" hidden accept=".docx,.docm,.dotx,.dotm,.odt,.ott,.txt,.html,.htm,.md,.xlsx,.xlsm,.xltx,.xltm,.ods,.ots,.csv,.tsv,.pptx,.pptm,.potx,.ppsx,.ppsm,.odp,.otp">
@@ -56,7 +56,12 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
   const msg = root.querySelector<HTMLElement>('#msg')!;
   const input = root.querySelector<HTMLInputElement>('#fileinput')!;
   let active=true, requested=0, recentEpoch=0;
-  window.addEventListener('paker:leave',()=>{active=false;},{once:true});
+  const openKey=(e:KeyboardEvent)=>{
+    if(!active || e.isComposing || e.keyCode===229 || e.altKey || e.shiftKey || !(e.ctrlKey||e.metaKey) || e.key.toLowerCase()!=='o' || document.querySelector('.modal-bg,.m-sheet-bg'))return;
+    e.preventDefault();e.stopPropagation();input.click();
+  };
+  document.addEventListener('keydown',openKey);
+  window.addEventListener('paker:leave',()=>{active=false;document.removeEventListener('keydown',openKey);},{once:true});
   const handle = (file: File) => {
     if(!active)return;
     const ask=++requested;
@@ -109,22 +114,29 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
   const sec = root.querySelector<HTMLElement>('#recent')!, list = sec.querySelector<HTMLElement>('.rlist')!;
   const clearButton=sec.querySelector<HTMLButtonElement>('#rclear')!;
   const search=sec.querySelector<HTMLInputElement>('#rsearch')!, result=sec.querySelector<HTMLElement>('#rresult')!;
+  const typeFilter=sec.querySelector<HTMLSelectElement>('#rtype')!, sort=sec.querySelector<HTMLSelectElement>('#rsort')!;
+  const sortRecent=()=>{
+    const rows=Array.from(list.querySelectorAll<HTMLElement>('.rrow'));
+    const name=(row:HTMLElement)=>row.querySelector<HTMLElement>('.ritem')?.title??'';
+    rows.sort((a,b)=>{const rank=Number(a.dataset.order)-Number(b.dataset.order);if(sort.value==='recent')return rank;const cmp=name(a).localeCompare(name(b),'pl',{numeric:true,sensitivity:'base'});return (sort.value==='reverse'?-cmp:cmp)||rank;});
+    for(const row of rows)list.append(row);
+  };
   const fold=(value:string)=>value.toLocaleLowerCase('pl-PL').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/ł/g,'l');
   const filterRecent=()=>{
     const query=fold(search.value.trim());
     const rows=Array.from(list.querySelectorAll<HTMLElement>('.rrow'));
-    let shown=0;for(const row of rows){const name=row.querySelector<HTMLElement>('.ritem')?.title??'';row.hidden=!!query&&!fold(name).includes(query);row.style.display=row.hidden?'none':'';if(!row.hidden)shown++;}
-    result.hidden=!query;result.textContent=shown?('Znaleziono: '+shown):'Nie znaleziono plików.';
+    let shown=0;for(const row of rows){const name=row.querySelector<HTMLElement>('.ritem')?.title??'';row.hidden=(!!query&&!fold(name).includes(query))||(!!typeFilter.value&&typeFilter.value!==row.dataset.target);row.style.display=row.hidden?'none':'';if(!row.hidden)shown++;}
+    result.hidden=!query&&!typeFilter.value;result.textContent=shown?('Znaleziono: '+shown):'Nie znaleziono plików.';
   };
-  search.addEventListener('input',filterRecent);
+  search.addEventListener('input',filterRecent);typeFilter.addEventListener('change',filterRecent);sort.addEventListener('change',()=>{sortRecent();filterRecent();});
   const ICON: Record<string, string> = { dokumenty: 'writer', tabele: 'calc', prezentacje: 'impress' };
   const fmtDate = (t: number) => new Date(t).toLocaleString('pl-PL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   const esc = (x: string) => x.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
   void listRecent().then((items) => {
     if (!active || recentEpoch !== 0 || !items.length) return;
     sec.hidden = false;
-    list.innerHTML = items.map((i) => `<div class="rrow"><button class="ritem" data-id="${esc(i.id)}" title="${esc(i.name)}"><img src="icons/office_${ICON[i.target] ?? 'writer'}_64x64.png" alt="" width="32" height="32"><span><strong>${esc(i.name)}</strong><small>${fmtDate(i.ts)} · ${Math.max(1, Math.round(i.size / 1024))} KB</small></span></button><button type="button" class="rremove btn small" data-id="${esc(i.id)}" aria-label="Usuń z listy: ${esc(i.name)}" title="Usuń z listy">×</button></div>`).join('');
-    filterRecent();
+    list.innerHTML = items.map((i,order) => `<div class="rrow" data-order="${order}" data-target="${esc(i.target)}"><button class="ritem" data-id="${esc(i.id)}" title="${esc(i.name)}"><img src="icons/office_${ICON[i.target] ?? 'writer'}_64x64.png" alt="" width="32" height="32"><span><strong>${esc(i.name)}</strong><small>${fmtDate(i.ts)} · ${Math.max(1, Math.round(i.size / 1024))} KB</small></span></button><button type="button" class="rremove btn small" data-id="${esc(i.id)}" aria-label="Usuń z listy: ${esc(i.name)}" title="Usuń z listy">×</button></div>`).join('');
+    sortRecent();filterRecent();
   });
   list.addEventListener('click', async (e) => {
     const remove=(e.target as HTMLElement).closest<HTMLButtonElement>('.rremove');
@@ -156,6 +168,6 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
     if(!active || epoch!==recentEpoch)return;
     clearButton.disabled=false;
     if(ok===false){sec.hidden=!list.childElementCount; if(ask===requested) msg.textContent='Nie udało się wyczyścić listy ostatnich plików. Spróbuj ponownie.';}
-    else { list.replaceChildren(); search.value='';filterRecent();if(ask===requested){msg.textContent='';if(hadFocus && (document.activeElement===document.body||sec.contains(document.activeElement)))root.querySelector<HTMLElement>('#openfile')?.focus();} }
+    else { list.replaceChildren(); search.value='';typeFilter.value='';sort.value='recent';filterRecent();if(ask===requested){msg.textContent='';if(hadFocus && (document.activeElement===document.body||sec.contains(document.activeElement)))root.querySelector<HTMLElement>('#openfile')?.focus();} }
   });
 }

@@ -74,3 +74,22 @@ it('P16-047 refuses arbitrary and empty ZIP archives renamed to office files; st
  const recoverable=await zip({'content.xml':'<office:document-content/>'});
  expect((await resolveNativeFile('stary.odt',recoverable))?.file.name).toBe('stary.odt');
 });
+it('P16-048 recent documents can be sorted in both alphabetical directions and restored to opening order',async()=>{
+ vi.mocked(listRecent).mockResolvedValueOnce(recentItems);const el=root();mountLauncher(el,vi.fn());await Promise.resolve();
+ const sort=el.querySelector<HTMLSelectElement>('#rsort')!,names=()=>Array.from(el.querySelectorAll<HTMLElement>('.ritem'),e=>e.title);
+ expect(names()).toEqual(['Zażółć.docx','Budżet.xlsx','Raport.pptx']);
+ for(const [value,expected] of [['name',['Budżet.xlsx','Raport.pptx','Zażółć.docx']],['reverse',['Zażółć.docx','Raport.pptx','Budżet.xlsx']],['recent',['Zażółć.docx','Budżet.xlsx','Raport.pptx']]] as const){sort.value=value;sort.dispatchEvent(new Event('change'));expect(names()).toEqual(expected);}
+});
+it('P16-049 recent editor filter combines with name search and never removes other files',async()=>{
+ vi.mocked(listRecent).mockResolvedValueOnce(recentItems);const el=root();mountLauncher(el,vi.fn());await Promise.resolve();
+ const type=el.querySelector<HTMLSelectElement>('#rtype')!,search=el.querySelector<HTMLInputElement>('#rsearch')!;
+ type.value='tabele';type.dispatchEvent(new Event('change'));expect(el.querySelector('.rrow:not([hidden]) .ritem')?.textContent).toContain('Budżet');expect(el.querySelectorAll('.rrow:not([hidden])')).toHaveLength(1);
+ search.value='raport';search.dispatchEvent(new Event('input'));expect(el.querySelectorAll('.rrow:not([hidden])')).toHaveLength(0);
+ type.value='';type.dispatchEvent(new Event('change'));expect(el.querySelector('.rrow:not([hidden]) .ritem')?.textContent).toContain('Raport');expect(el.querySelectorAll('.rrow')).toHaveLength(3);expect(removeRecent).not.toHaveBeenCalled();
+});
+it('P16-050 launcher responds to Ctrl/Cmd+O, not during IME or after navigating away',()=>{
+ const el=root();mountLauncher(el,vi.fn());const click=vi.spyOn(el.querySelector<HTMLInputElement>('#fileinput')!,'click').mockImplementation(()=>{});
+ const key=(extra:KeyboardEventInit)=>{const e=new KeyboardEvent('keydown',{key:'o',bubbles:true,cancelable:true,...extra});document.dispatchEvent(e);return e;};
+ expect(key({ctrlKey:true}).defaultPrevented).toBe(true);expect(key({metaKey:true}).defaultPrevented).toBe(true);expect(key({ctrlKey:true,isComposing:true}).defaultPrevented).toBe(false);expect(key({ctrlKey:true,shiftKey:true}).defaultPrevented).toBe(false);expect(click).toHaveBeenCalledTimes(2);
+ window.dispatchEvent(new Event('paker:leave'));expect(key({ctrlKey:true}).defaultPrevented).toBe(false);expect(click).toHaveBeenCalledTimes(2);
+});
