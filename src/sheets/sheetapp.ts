@@ -2105,6 +2105,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       if(editing)commitEdit('none');
       fn();
     });
+    const sameGroup=()=>sheetAlive(owner,book)&&selectedGroup(owner).length===group.length&&selectedGroup(owner).every((s,j)=>s===group[j]);
     const suffix=' ('+group.length+')';
     const items:([string,()=>unknown]|'-')[]=[
       ...(group.length>1?[
@@ -2121,10 +2122,25 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
           if(group.every(s=>show?s.showGridLines!==false:s.showGridLines===false))return;
           change(()=>group.forEach(s=>{if(show)delete s.showGridLines;else s.showGridLines=false;}),true);
         })] as [string,()=>unknown],
+        ...(!group.some(s=>s.protect)? [[T('Kolor zakładki…')+suffix,groupRun(()=>{void (async()=>{
+          if(group.some(s=>s.protect))return;
+          const previous=group.map(s=>s.tabColor);
+          const r=await dialog(root,'Kolor zakładki…',[{label:'Kolor (#RRGGBB)',type:'color',value:validTabColor(owner.tabColor)?owner.tabColor:'#287C65'}]);
+          if(!r||!sameGroup()||group.some((s,j)=>s.protect||s.tabColor!==previous[j]))return;
+          const color=r[0].trim();
+          if(!validTabColor(color)){toast(root,'Nieprawidłowy kolor zakładki.');return;}
+          if(group.every(s=>s.tabColor?.toUpperCase()===color.toUpperCase()))return;
+          if(editing)commitEdit('none');
+          change(()=>group.forEach(s=>s.tabColor=color.toUpperCase()),true);renderTabs();
+        })();})] as [string,()=>unknown]]:[]),
         ...(!group.some(s=>s.protect)&&group.some(s=>s.tabColor)? [[T('Usuń kolor zakładki')+suffix,groupRun(()=>{
           if(group.some(s=>s.protect)||!group.some(s=>s.tabColor))return;
           change(()=>group.forEach(s=>{delete s.tabColor;}),true);renderTabs();
         })] as [string,()=>unknown]]:[]),
+        [T(group.every(s=>s.protect)?'Odblokuj arkusz':'Chroń arkusz')+suffix,groupRun(()=>{
+          const protect=!group.every(s=>s.protect);
+          change(()=>group.forEach(s=>{if(protect)s.protect=true;else delete s.protect;}),true);renderTabs();
+        })] as [string,()=>unknown],
         '-' as const
       ]:[]),
       ['Nowy arkusz',run(()=>insertTab(owner))],

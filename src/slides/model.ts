@@ -232,8 +232,16 @@ export function resizeDeckCanvas(deck: Deck, w: number, h: number): boolean {
   const scale=Math.min(w/deck.w,h/deck.h);
   const x=(w-deck.w*scale)/2,y=(h-deck.h*scale)/2;
   const els=[...deck.slides,...(deck.master?[deck.master]:[])].flatMap(sl=>sl.els);
-  if (!Number.isFinite(scale) || scale<=0 || els.some(el=>
-    ![el.x*scale+x,el.y*scale+y,el.w*scale,el.h*scale].every(Number.isFinite))) return false;
+  // Preflight every transformed property, including text and outlines, before
+  // any mutation. A finite box alone does not guarantee finite styles.
+  const positive=(n:number)=>Number.isFinite(n)&&n>0;
+  if (!Number.isFinite(scale) || scale<=0 || els.some(el=>{
+    const nx=el.x*scale+x,ny=el.y*scale+y,nw=el.w*scale,nh=el.h*scale;
+    return ![nx,ny,nw,nh,nx+nw,ny+nh].every(Number.isFinite)||nw<0||nh<0||
+      (el.lineW!==undefined&&(!Number.isFinite(el.lineW*scale)||el.lineW<0))||
+      (el.fs!==undefined&&!positive(el.fs*scale))||
+      (el.paras??[]).some(p=>p.runs.some(run=>!positive((run.size??DEF_SIZE)*scale)));
+  })) return false;
   for(const el of els){
     el.x=el.x*scale+x;el.y=el.y*scale+y;el.w*=scale;el.h*=scale;
     if(el.lineW!==undefined)el.lineW*=scale;
