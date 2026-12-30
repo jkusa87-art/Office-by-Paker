@@ -2394,6 +2394,16 @@ export class Evaluator {
       case 'TRUE': return true;
       case 'FALSE': return false;
       case 'NA': return new Err('#N/D!');
+      case 'N': {
+        if(args.length!==1)return new Err('#ARG!');
+        const value=arg(0);
+        return isErr(value)||typeof value==='number'?value:typeof value==='boolean'?Number(value):0;
+      }
+      case 'T': {
+        if(args.length!==1)return new Err('#ARG!');
+        const value=arg(0);
+        return isErr(value)||typeof value==='string'?value:'';
+      }
       case 'ISNUMBER': return typeof arg(0) === 'number';
       case 'ISTEXT': return typeof arg(0) === 'string';
       case 'ISBLANK': {

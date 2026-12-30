@@ -83,6 +83,8 @@ export function openSlideWizard(root: HTMLElement, themes: { id: string; name: s
     if(restore&&previousFocus?.isConnected)previousFocus.focus();
   };
   bg.addEventListener('keydown',e=>{
+    // Let the input method finish or cancel its own composition first.
+    if(e.isComposing||e.keyCode===229)return;
     if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();return;}
     if(e.key==='Tab'){
       const controls=Array.from(bg.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled])')).filter(el=>el.tabIndex>=0&&!el.closest('[hidden]'));
