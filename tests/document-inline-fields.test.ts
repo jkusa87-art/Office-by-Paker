@@ -17,7 +17,19 @@ const end = '<w:fldChar w:fldCharType="end"/>';
 test('malformed field preserves visible text, packed and nested fields render once', async () => {
   const html = await docx(`<w:p><w:fldSimple w:instr="REF ">${run('cached')}</w:fldSimple>
     <w:r><w:rPr><w:b/></w:rPr><w:t>A</w:t>${start('REF link')}${start('SEQ item')}<w:t>3</w:t>${end}${end}<w:t>B</w:t></w:r></w:p>`);
-  expect(html).toContain('cached<strong>A</strong><span data-xref="link">3</span><strong>B</strong>');
+  // All three visible fragments inside the packed Word run share w:b.
+  // Verify content, nesting and formatting independently of whether adjacent
+  // bold wrappers are merged. The malformed field's cache remains unbolded.
+  const paragraph = new DOMParser().parseFromString(html, 'text/html').querySelector('p')!;
+  expect(paragraph.textContent).toBe('cachedA3B');
+  expect(paragraph.firstChild?.nodeType).toBe(3);
+  expect(paragraph.firstChild?.textContent).toBe('cached');
+  const fields = paragraph.querySelectorAll('[data-xref], [data-seq]');
+  expect(fields).toHaveLength(1);
+  expect(fields[0].getAttribute('data-xref')).toBe('link');
+  expect(fields[0].textContent).toBe('3');
+  expect(fields[0].closest('strong')).not.toBeNull();
+  expect(Array.from(paragraph.querySelectorAll('strong')).map(el=>el.textContent).join('')).toBe('A3B');
 });
 
 test('accept moved text and choose a single compatibility fallback at both levels', async () => {

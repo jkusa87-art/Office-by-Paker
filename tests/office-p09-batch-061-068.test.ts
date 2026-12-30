@@ -33,10 +33,22 @@ it('opens an office package dropped with a temporary suffix, but not after a new
  let finish!:(b:ArrayBuffer)=>void;
  const old=new File([bytes],'old.temp');
  Object.defineProperty(old,'arrayBuffer',{value:()=>new Promise<ArrayBuffer>(r=>finish=r)});
- drop(root,old);drop(root,new File(['text'],'new.txt'));
- finish(bytes);
+ // P13 checks the bounded ZIP prefix asynchronously before starting a full
+ // read. Wait until that full read is actually pending, then supersede it.
+ drop(root,old);await vi.waitFor(()=>expect(finish).toBeTypeOf('function'));
+ drop(root,new File(['text'],'new.txt'));finish(bytes);
+ await vi.waitFor(()=>expect(open).toHaveBeenCalledTimes(2));
  await new Promise(r=>setTimeout(r,10));
  expect(open).toHaveBeenCalledTimes(2);expect(open.mock.calls[1][0].name).toBe('new.txt');
+ // Also supersede the earlier, prefix-only phase; it must not even begin
+ // reading the stale complete archive.
+ let releasePrefix!:(b:ArrayBuffer)=>void;
+ const stale=new File([bytes],'stale.temp'),fullRead=vi.fn().mockResolvedValue(bytes);
+ Object.defineProperty(stale,'slice',{value:()=>({arrayBuffer:()=>new Promise<ArrayBuffer>(r=>releasePrefix=r)})});
+ Object.defineProperty(stale,'arrayBuffer',{value:fullRead});
+ drop(root,stale);expect(releasePrefix).toBeTypeOf('function');drop(root,new File(['text'],'newest.txt'));
+ releasePrefix(bytes.slice(0,4));await vi.waitFor(()=>expect(open).toHaveBeenCalledTimes(3));
+ await new Promise(r=>setTimeout(r,10));expect(open).toHaveBeenCalledTimes(3);expect(open.mock.calls[2][0].name).toBe('newest.txt');expect(fullRead).not.toHaveBeenCalled();
 });
 it('clearing the recent list invalidates an already pending recent-file open',async()=>{
  const root=document.body.appendChild(document.createElement('main')),open=vi.fn();

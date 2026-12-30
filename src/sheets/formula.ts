@@ -2948,9 +2948,11 @@ export class Evaluator {
       case 'NUMBERVALUE': {
         if(args.length<1||args.length>3)return new Err('#ARG!');
         const value=arg(0);if(isErr(value))return value;
-        const locale=new Intl.NumberFormat().formatToParts(1234.5);
+        // Some locales (including pl-PL) deliberately suppress grouping for
+        // four-digit values. Sample a larger number to detect their separator.
+        const locale=new Intl.NumberFormat().formatToParts(1234567.5);
         const defaultDecimal=locale.find(p=>p.type==='decimal')?.value??'.';
-        const defaultGroup=locale.find(p=>p.type==='group')?.value??',';
+        const defaultGroup=locale.find(p=>p.type==='group')?.value??(defaultDecimal===','?'.':',');
         const sep=(i:number,d:string):string|Err=>{
           if(!args[i]||args[i].t==='omitted')return d;
           const v=arg(i);if(isErr(v))return v;

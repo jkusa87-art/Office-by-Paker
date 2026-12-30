@@ -29,10 +29,22 @@ it('P13-074: UNICODE rejects isolated high and low surrogates while valid supple
  expect(String(calc('UNICODE("A\ud800")'))).toBe('#ARG!');
 });
 it('P13-075: NUMBERVALUE permits omitted optional separators with current locale defaults',()=>{
- const parts=new Intl.NumberFormat().formatToParts(1234.5),decimal=parts.find(p=>p.type==='decimal')!.value,group=parts.find(p=>p.type==='group')!.value;
- expect(calc(`NUMBERVALUE("12${decimal}5",,"_")`)).toBe(12.5);
- const alternate=group==='.'?',':'.';expect(calc(`NUMBERVALUE("12${alternate}5","${alternate}",)`)).toBe(12.5);
- expect(calc('NUMBERVALUE("123",,)')).toBe(123);
+ const Native=Intl.NumberFormat;
+ // Exercise the real evaluation with both decimal-comma and decimal-point
+ // defaults independently of the operating system used by CI.
+ try{
+  for(const locale of ['pl-PL','en-US']){
+   Intl.NumberFormat=new Proxy(Native,{
+    construct(target,args){return Reflect.construct(target,[args[0]??locale,args[1]]);},
+    apply(target,_self,args){return Reflect.apply(target,Intl,[args[0]??locale,args[1]]);}
+   });
+   const parts=new Native(locale).formatToParts(1234567.5),decimal=parts.find(p=>p.type==='decimal')!.value,group=parts.find(p=>p.type==='group')!.value;
+   expect(calc(`NUMBERVALUE("12${decimal}5",,"_")`)).toBe(12.5);
+   const alternate=group==='.'?',':'.';expect(calc(`NUMBERVALUE("12${alternate}5","${alternate}",)`)).toBe(12.5);
+   expect(calc('NUMBERVALUE("123",,)')).toBe(123);
+   expect(calc(`NUMBERVALUE("${new Native(locale).format(1234567.5)}",,)`)).toBe(1234567.5);
+  }
+ }finally{Intl.NumberFormat=Native;}
 });
 it('P13-076: ADDRESS omitted style and reference mode retain documented defaults',()=>{
  expect(calc('ADDRESS(2,3,,FALSE)')).toBe('R2C3');
