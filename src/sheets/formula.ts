@@ -276,6 +276,42 @@ function stableProduct(values:number[]):number {
   const absolute=exponent< -1022?mantissa*2**(exponent+1074)*Number.MIN_VALUE:mantissa*2**exponent;
   return sign*absolute;
 }
+// Paired sums of squares must not discard a representable result when an
+// individual square overflows/underflows. Convert binary64 to exact units
+// of 2^-1074 only on the exceptional path; round the final integer once.
+function pairedSquareSum(xs:number[],ys:number[],name:string):number {
+  const terms:number[]=[];let exceptional=false;
+  for(let i=0;i<xs.length;i++){
+    const x=xs[i],y=ys[i];
+    const zero=name==='SUMXMY2'?y===x:name==='SUMX2MY2'?Math.abs(y)===Math.abs(x):!y&&!x;
+    const t=zero?0:name==='SUMXMY2'?(y-x)**2:name==='SUMX2MY2'?(y-x)*(y+x):y*y+x*x;
+    if(!Number.isFinite(t)||(!zero&&Math.abs(t)<2**-1022))exceptional=true;
+    terms.push(t);
+  }
+  if(!exceptional)return stableSum(terms);
+  const view=new DataView(new ArrayBuffer(8));
+  const integer=(n:number)=>{
+    view.setFloat64(0,n);
+    const bits=view.getBigUint64(0),exp=Number((bits>>52n)&2047n),fraction=bits&((1n<<52n)-1n);
+    const absolute=exp===0?fraction:((1n<<52n)|fraction)<<BigInt(exp-1);
+    return bits>>63n?-absolute:absolute;
+  };
+  let total=0n;
+  for(let i=0;i<xs.length;i++){
+    const x=integer(xs[i]),y=integer(ys[i]);
+    total+=name==='SUMXMY2'?(y-x)*(y-x):name==='SUMX2MY2'?(y-x)*(y+x):y*y+x*x;
+  }
+  if(!total)return 0;
+  const negative=total<0,absolute=negative?-total:total;
+  const length=absolute.toString(2).length;
+  // The squares are now in units of 2^-2148. Round to the binary64
+  // significand, retaining the subnormal grid and ties-to-even.
+  const shift=Math.max(1074,length-53),unit=1n<<BigInt(shift);
+  let leading=absolute>>BigInt(shift);const remainder=absolute%unit,half=unit>>1n;
+  if(remainder>half||(remainder===half&&(leading&1n)!==0n))leading++;
+  const result=Number(leading)*2**(shift-2148);
+  return negative?-result:result;
+}
 // Regular coupon schedule anchored to maturity. Compute the month offset
 // directly, so February cannot permanently change a later 29th/30th/31st.
 interface CouponPeriod {
@@ -2090,13 +2126,14 @@ export class Evaluator {
         if(name==='MINA'||name==='MAXA')return values.length?values.reduce((a,b)=>name==='MINA'?Math.min(a,b):Math.max(a,b)):0;
         const sample=name==='VARA'||name==='STDEVA';
         if(values.length<(sample?2:1))return new Err('#DZIEL/0!');
-        const scale=values.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+        if(name==='AVERAGEA')return NUM(stableSum(values,values.length));
+        const first=values[0],diffs=values.map(v=>v-first);
+        const chosen=diffs.some(v=>!Number.isFinite(v))?values:diffs;
+        const scale=chosen.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
         if(!scale)return 0;
-        const scaled=values.map(v=>v/scale), avg=mean(scaled);
-        if(name==='AVERAGEA')return NUM(avg*scale);
-        const variance=scaled.reduce((sum,v)=>sum+(v-avg)**2,0)/(values.length-(sample?1:0));
-        const sd=Math.sqrt(variance)*scale;
-        return NUM(name.startsWith('STDEV')?sd:sd*sd);
+        const scaled=chosen.map(v=>v/scale),avg=stableSum(scaled,scaled.length);
+        const variance=stableSum(scaled.map(v=>(v-avg)**2),values.length-(sample?1:0));
+        return NUM(name.startsWith('STDEV')?Math.sqrt(variance)*scale:stableProduct([variance,scale,scale]));
       }
       case 'SKEW.P': {
         if(!args.length||args.length>254)return new Err('#ARG!');
@@ -2114,13 +2151,15 @@ export class Evaluator {
           }
         }
         if(values.length<3)return new Err('#DZIEL/0!');
-        const scale=values.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+        const first=values[0],diffs=values.map(v=>v-first);
+        const chosen=diffs.some(v=>!Number.isFinite(v))?values:diffs;
+        const scale=chosen.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
         if(!scale)return new Err('#DZIEL/0!');
-        const scaled=values.map(v=>v/scale), avg=mean(scaled);
-        const variance=mean(scaled.map(v=>(v-avg)**2));
+        const scaled=chosen.map(v=>v/scale),avg=stableSum(scaled,scaled.length);
+        const centered=scaled.map(v=>v-avg),variance=stableSum(centered.map(v=>v*v),centered.length);
         if(!variance)return new Err('#DZIEL/0!');
         const sd=Math.sqrt(variance);
-        return NUM(mean(scaled.map(v=>((v-avg)/sd)**3)));
+        return NUM(stableSum(centered.map(v=>(v/sd)**3),centered.length));
       }
       case 'Z.TEST': case 'ZTEST': {
         if(args.length<2||args.length>3)return new Err('#ARG!');
@@ -2706,10 +2745,7 @@ export class Evaluator {
           const x=b[i],y=a[i];
           if (typeof x==='number' && typeof y==='number') {xs.push(x); ys.push(y);}
         }
-        if (name.startsWith('SUMX')) return NUM(xs.reduce((s,x,i)=>{
-          const y=ys[i];
-          return s + (name==='SUMXMY2' ? (y-x)**2 : name==='SUMX2MY2' ? y*y-x*x : y*y+x*x);
-        },0));
+        if (name.startsWith('SUMX')) return NUM(pairedSquareSum(xs,ys,name));
         if (!xs.length) return new Err('#DZIEL/0!');
         if(name==='CORREL'||name==='PEARSON'||name==='RSQ'){
           // Center each axis before scaling to retain close distinctions at
@@ -3048,6 +3084,7 @@ export class Evaluator {
         const variadic=name==='IMSUM'||name==='IMPRODUCT';
         if(variadic?(args.length<1||args.length>255):args.length!==2)return new Err('#ARG!');
         let suffix:'i'|'j'|undefined;
+        const realTerms:number[]=[],imaginaryTerms:number[]=[];
         let re=name==='IMPRODUCT'?1:0, im=0, first=true;
         for(let i=0;i<args.length;i++) for(const raw of variadic?this.cells(args[i],si):[arg(i)]){
           const z=parseComplex(raw);if(isErr(z))return z;
@@ -3055,7 +3092,7 @@ export class Evaluator {
             if(suffix&&suffix!==z.suffix)return new Err('#ARG!');
             suffix=z.suffix;
           }
-          if(name==='IMSUM'){re+=z.re;im+=z.im;}
+          if(name==='IMSUM'){realTerms.push(z.re);imaginaryTerms.push(z.im);}
           else if(name==='IMPRODUCT'){const r=re*z.re-im*z.im;im=re*z.im+im*z.re;re=r;}
           else if(first){re=z.re;im=z.im;}
           else if(name==='IMSUB'){re-=z.re;im-=z.im;}
@@ -3068,6 +3105,7 @@ export class Evaluator {
           first=false;
           if(!Number.isFinite(re)||!Number.isFinite(im))return new Err('#LICZBA!');
         }
+        if(name==='IMSUM')return complexText(stableSum(realTerms),stableSum(imaginaryTerms),suffix??'i');
         return complexText(re,im,suffix??'i');
       }
       case 'IMLN': case 'IMLOG10': case 'IMLOG2': case 'IMEXP': {
@@ -3104,9 +3142,12 @@ export class Evaluator {
         if(name==='IMCOSH')return complexText(Math.cosh(a)*Math.cos(b),Math.sinh(a)*Math.sin(b),suffix);
         if(!b)return complexText(Math.tan(a),0,suffix);
         // Divide numerator and denominator by exp(2|b|) to avoid cosh overflow.
-        const t=Math.exp(-2*Math.abs(b)),den=1+t*t+2*t*Math.cos(2*a);
+        const t=Math.exp(-2*Math.abs(b)),delta=-Math.expm1(-2*Math.abs(b)),cos=Math.cos(a),sin=Math.sin(a);
+        // Rewrite the denominator as nonnegative squares. The direct
+        // 1+t²+2t*cos(2a) loses all significant digits near tangent poles.
+        const den=delta*delta+4*t*cos*cos;
         if(!den)return new Err('#LICZBA!');
-        return complexText(2*t*Math.sin(2*a)/den,Math.sign(b)*(-Math.expm1(-4*Math.abs(b)))/den,suffix);
+        return complexText(4*t*sin*cos/den,Math.sign(b)*(-Math.expm1(-4*Math.abs(b)))/den,suffix);
       }
       case 'IMCOT': case 'IMSEC': case 'IMCSC': case 'IMSECH': case 'IMCSCH': {
         if(args.length!==1)return new Err('#ARG!');
@@ -4229,7 +4270,12 @@ export class Evaluator {
         const log=Math.log1p(rate);
         const terms:number[]=[];
         for(let i=0;i<cash.length;i++){
-          const term=cash[i]===0?0:cash[i]*Math.exp(-log*(days[i]-days[0])/365);
+          const value=cash[i];if(!value)continue;
+          const discount=-log*((days[i]-days[0])/365);
+          if(Math.abs(discount)<=0.5){terms.push(value,value*Math.expm1(discount));continue;}
+          const factor=Math.exp(discount),direct=value*factor;
+          const term=factor>=2**-1022&&Number.isFinite(direct)&&direct!==0?direct:
+            Math.sign(value)*Math.exp(Math.log(Math.abs(value))+discount);
           if(!Number.isFinite(term))return new Err('#LICZBA!');
           terms.push(term);
         }
@@ -4417,15 +4463,18 @@ export class Evaluator {
         if (isErr(reinvest)) return reinvest;
         const values=this.cells(args[0],si);
         const err=values.find(isErr); if (err) return err;
-        let costs=0, proceeds=0, periods=0;
-        for (const v of values) {
-          if (typeof v!=='number') continue;
-          proceeds=proceeds*(1+reinvest)+Math.max(0,v);
-          if (v<0) costs-=v/(1+finance)**periods;
-          periods++;
+        if(finance<=-1||reinvest<=-1)return new Err('#LICZBA!');
+        const cash=values.filter((v):v is number=>typeof v==='number'),periods=cash.length;
+        if(periods<2)return new Err('#DZIEL/0!');
+        const financeLog=Math.log1p(finance),reinvestLog=Math.log1p(reinvest);
+        let costs=-Infinity,proceeds=-Infinity;
+        for(let i=0;i<periods;i++){
+          const v=cash[i];
+          if(v<0)costs=logAdd(costs,Math.log(-v)-i*financeLog);
+          else if(v>0)proceeds=logAdd(proceeds,Math.log(v)+(periods-1-i)*reinvestLog);
         }
-        if (!costs || !proceeds || periods<2) return new Err('#DZIEL/0!');
-        return NUM((proceeds/costs)**(1/(periods-1))-1);
+        if(costs===-Infinity||proceeds===-Infinity)return new Err('#DZIEL/0!');
+        return NUM(Math.expm1((proceeds-costs)/(periods-1)));
       }
       case 'RRI': case 'PDURATION': case 'ISPMT': case 'DDB': case 'NPER':
       case 'IPMT': case 'PPMT': case 'CUMIPMT': case 'CUMPRINC': {
@@ -4453,7 +4502,12 @@ export class Evaluator {
             Math.log(future)-Math.log(present);
           return NUM(Math.expm1(logRatio/a));
         }
-        if (name==='PDURATION') return a<=0 || b<=0 || c<=0 ? invalid : NUM((Math.log(c)-Math.log(b))/Math.log1p(a));
+        if (name==='PDURATION') {
+          if(a<=0||b<=0||c<=0)return invalid;
+          const change=(c-b)/b;
+          const logRatio=change> -0.5&&change<0.5?Math.log1p(change):Math.log(c)-Math.log(b);
+          return NUM(logRatio/Math.log1p(a));
+        }
         if (name==='ISPMT') return c===0 ? new Err('#DZIEL/0!') : NUM(-d*a*(1-b/c));
         if (name==='DDB') {
           if (a<0 || b<0 || c<=0 || d<1 || d>c || e<=0) return invalid;
@@ -4461,10 +4515,22 @@ export class Evaluator {
           return NUM(Math.max(0,Math.min(opening*rate,opening-b)));
         }
         if (name==='NPER') {
-          if (a===0) return b===0 ? new Err('#DZIEL/0!') : NUM(-(c+d)/b);
           if (a<=-1) return invalid;
-          const payment=b*(1+(e ? a : 0));
-          return NUM(Math.log((payment-a*d)/(payment+a*c))/Math.log1p(a));
+          const scale=Math.max(Math.abs(b),Math.abs(c),Math.abs(d))||1;
+          const payment=b/scale,present=c/scale,future=d/scale;
+          if(a===0)return b===0?new Err('#DZIEL/0!'):NUM(-(present+future)/payment);
+          // Divide both endpoints by rate for large positive rates to avoid
+          // overflowing their products. Near zero, obtain the relative change
+          // analytically rather than subtracting two rounded endpoints.
+          const large=a>1,rate=large?1:a;
+          const dueFactor=large?(1/a+(e?1:0)):(1+(e?a:0));
+          const common=payment*dueFactor;
+          const denominator=stableSum([common,rate*present]);
+          const numerator=stableSum([common,-rate*future]);
+          if(!denominator||!numerator||Math.sign(denominator)!==Math.sign(numerator))return invalid;
+          const delta=(-rate*(present+future))/denominator;
+          const logRatio=delta> -0.5&&delta<0.5?Math.log1p(delta):Math.log(Math.abs(numerator))-Math.log(Math.abs(denominator));
+          return NUM(logRatio/Math.log1p(a));
         }
         const rate=a, periods=cumulative ? b : c, principal=cumulative ? c : d;
         const first=cumulative ? Math.trunc(d) : b, last=cumulative ? Math.trunc(e) : b;
