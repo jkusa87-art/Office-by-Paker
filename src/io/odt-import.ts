@@ -4,7 +4,7 @@ import { widthAttr } from './util';
 // Import ODT (OpenDocument Text) -> HTML dla edytora.
 import JSZip from 'jszip';
 import { Flow, flowData, ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
-import { esc, runHtml, RunProps } from './util';
+import { esc, firstFontFamily, runHtml, RunProps } from './util';
 
 const NS_TEXT = 'urn:oasis:names:tc:opendocument:xmlns:text:1.0';
 function spaceCount(el: Element): number {
@@ -263,8 +263,9 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         }
         // ODF style:font-name is an identifier, not necessarily an installed font.
         const fontName = a('font-name', NS_STYLE);
-        const ff = a('font-family') ?? (fontName ? faces.get(fontName) ?? fontName : null);
-        if (ff) run.font = ff.replace(/['"]/g, '').split(',')[0].trim();
+        const ff = a('font-family') ?? (fontName ? faces.get(fontName) : null);
+        if (ff) run.font = firstFontFamily(ff);
+        else if(fontName) run.font=fontName;
       }
       const pp = kids(st).find((c) => is(c, NS_STYLE, 'paragraph-properties'));
       const align = pp?.getAttributeNS(NS_FO, 'text-align') ?? undefined;
@@ -959,6 +960,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   }
   return { html: out, page };
 }
+
 
 
 

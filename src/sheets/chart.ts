@@ -24,7 +24,7 @@ export function readChartData(get: (r: number, c: number) => unknown, d: Pick<Ch
   if (catCol) c1++;
   // pierwszy wiersz jako nagłówki, jeśli w kolumnach danych jest tekst
   let headerRow = false;
-  if (rowsN > 1) for (let c = c1; c <= c2; c++) { const v = get(r1, c); if (v !== null && v !== undefined && v !== '' && !isNum(v)) headerRow = true; }
+  if (rowsN > 1) for (let c = c1; c <= c2; c++) { const v = get(r1, c); if (typeof v==='string' && v!=='') headerRow = true; }
   const firstData = headerRow ? r1 + 1 : r1;
   const cats: string[] = [];
   for (let r = firstData; r <= r2; r++) cats.push(catCol ? txt(get(r, d.c1)) : String(r - firstData + 1));
@@ -125,7 +125,9 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
     return head + title + body + '</svg>';
   }
   const left = 46, right = 12, pw = w - left - right, ph = h - top - bottom;
-  const axis=chartAxis(series);
+  const scatterX=def.type==='scatter'?scatterXValues(cats).values:undefined;
+  const paired=scatterX?series.map(s=>({...s,missing:s.missing.map((missing,i)=>missing||!Number.isFinite(scatterX[i]))})):series;
+  const axis=chartAxis(paired);
   const y = (v: number) => top + ph - axis.ratio(v)*ph;
   for (const tick of axis.ticks) { const v=tick.value,py=top+ph-tick.ratio*ph; body += `<line x1="${left}" x2="${w - right}" y1="${py}" y2="${py}" stroke="#e2e8f0"/><text x="${left - 6}" y="${py + 4}" text-anchor="end" font-size="10" fill="#718096">${fmt(v)}</text>`; }
   body += `<line x1="${left}" x2="${w - right}" y1="${y(0)}" y2="${y(0)}" stroke="#a0aec0"/>`;
@@ -140,10 +142,11 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
       body += `<rect x="${x.toFixed(1)}" y="${Math.min(y0, y1).toFixed(1)}" width="${Math.max(1, bw - 1).toFixed(1)}" height="${Math.abs(y0 - y1).toFixed(1)}" fill="${PALETTE[k % PALETTE.length]}"><title>${esc(s.name)}: ${esc(cats[i])} = ${v}</title></rect>`;
     }));
   } else if (def.type === 'scatter') {
-    const xv = scatterXValues(cats).values;
+    const xv = scatterX!;
     // Mixed numerical/invalid X values must not silently replace the whole X
     // axis with ordinal positions, or plot an empty cell at X=0.
-    const finiteX=xv.filter(Number.isFinite);
+    const finiteX=xv.filter((x,i)=>Number.isFinite(x)&&paired.some(s=>!s.missing[i]));
+    if(!finiteX.length)return head+title+'<text x="50%" y="50%" text-anchor="middle" fill="#718096">Brak par danych liczbowych</text></svg>';
     const xmin = finiteX.reduce((a,b) => Math.min(a,b), Infinity), xmax = finiteX.reduce((a,b) => Math.max(a,b), -Infinity);
     // Scale before subtracting: opposite large finite values may have an infinite difference.
     const magnitude = Math.max(Math.abs(xmin), Math.abs(xmax)) || 1;

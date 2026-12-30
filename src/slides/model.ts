@@ -3,7 +3,7 @@ import { colorToHex } from '../io/util';
 
 // Model prezentacji. Współrzędne w punktach (1 pt = 12700 EMU); slajd 16:9 to 960 x 540.
 export interface Run { t: string; b?: boolean; i?: boolean; u?: boolean; strike?: boolean; script?: 'super' | 'sub'; color?: string; size?: number; font?: string; href?: string }
-export interface Para { runs: Run[]; dir?: 'rtl' | 'ltr'; align?: 'left' | 'center' | 'right' | 'justify'; bullet?: boolean }
+export interface Para { runs: Run[]; dir?: 'rtl' | 'ltr'; align?: 'left' | 'center' | 'right' | 'justify'; bullet?: boolean; lineSpacing?:number; spaceBefore?:number; spaceAfter?:number }
 /** Only deliberate external web/mail links, never script/file or relative
  * targets. Retain the supplied URL text after validating its protocol. */
 export function safeSlideHref(value:unknown):string|undefined {
@@ -17,9 +17,9 @@ export function safeSlideHref(value:unknown):string|undefined {
   }catch{/* malformed URL */}
   return;
 }
-export type ElType = 'text' | 'rect' | 'ellipse' | 'roundRect' | 'image' | 'triangle' | 'diamond' | 'rightArrow' | 'downArrow' | 'line' | 'arrow' | 'table' | 'chart';
+export type ElType = 'text' | 'rect' | 'ellipse' | 'roundRect' | 'image' | 'triangle' | 'rightTriangle' | 'hexagon' | 'diamond' | 'rightArrow' | 'downArrow' | 'line' | 'arrow' | 'table' | 'chart';
 export const isLine = (t: ElType) => t === 'line' || t === 'arrow';
-export const isPolygon = (t:ElType) => t==='triangle'||t==='diamond'||t==='rightArrow'||t==='downArrow';
+export const isPolygon = (t:ElType) => t==='triangle'||t==='rightTriangle'||t==='hexagon'||t==='diamond'||t==='rightArrow'||t==='downArrow';
 export const canFlip = (t:ElType) => t==='image'||isLine(t)||isPolygon(t);
 /** Reflect a selection as a unit, preserving readable text while mirroring
  * geometric shapes and pictures relative to the selection's bounding box. */
@@ -45,6 +45,9 @@ export interface ImageCrop { left:number; top:number; right:number; bottom:numbe
 /** Physical text-box interior margins, in slide units. */
 export interface TextInsets { left:number; top:number; right:number; bottom:number }
 export const DEFAULT_TEXT_INSETS:TextInsets={left:7.2,top:3.6,right:7.2,bottom:3.6};
+export const validLineSpacing=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&n>0&&n<=1000;
+export const validParagraphSpace=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=100000;
+export const validImageOpacity=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=1;
 export const validTextInsets=(value:TextInsets):boolean=>([value.left,value.top,value.right,value.bottom]).every(n=>Number.isFinite(n)&&n>=0&&n<=2147483647/12700);
 export const customTextInsets=(partial:Partial<TextInsets>):TextInsets|undefined=>{
   const value={...DEFAULT_TEXT_INSETS,...partial};
@@ -56,8 +59,8 @@ export const validImageCrop = (crop:ImageCrop):boolean => {
 };
 export interface El {
   id: string; type: ElType; x: number; y: number; w: number; h: number;
-  paras?: Para[]; insets?: TextInsets; fill?: string; line?: string; lineW?: number; anchor?: 'top' | 'middle' | 'bottom';
-  img?: string; crop?: ImageCrop; alt?: string; fh?: boolean; fv?: boolean; doubleArrow?: boolean;
+  paras?: Para[]; insets?: TextInsets; noWrap?:boolean; fill?: string; line?: string; lineW?: number; anchor?: 'top' | 'middle' | 'bottom';
+  img?: string; crop?: ImageCrop; opacity?:number; dash?:'dash'|'dot'; alt?: string; fh?: boolean; fv?: boolean; doubleArrow?: boolean;
   /** tabela: tekst komórek, względne szerokości kolumn (suma 1), rozmiar czcionki, wiersz nagłówka */
   cells?: string[][]; colW?: number[]; rowH?: number[]; fs?: number; hdr?: boolean;
   /** identyfikator grupy – obiekty o tym samym `grp` zaznaczają się i przesuwają razem */
@@ -248,8 +251,11 @@ export function fitSlideTemplate(slide: Slide, w: number, h: number): Slide {
     e.w *= scale; e.h *= scale;
     if (e.lineW !== undefined) e.lineW *= scale;
     if(e.insets)e.insets={left:e.insets.left*scale,top:e.insets.top*scale,right:e.insets.right*scale,bottom:e.insets.bottom*scale};
-    for (const para of e.paras ?? []) for (const run of para.runs)
-      run.size = (run.size ?? DEF_SIZE) * scale;
+    for (const para of e.paras??[]){
+      if(para.spaceBefore!==undefined)para.spaceBefore*=scale;
+      if(para.spaceAfter!==undefined)para.spaceAfter*=scale;
+      for(const run of para.runs)run.size=(run.size??DEF_SIZE)*scale;
+    }
   }
   return slide;
 }
@@ -269,14 +275,14 @@ export function resizeDeckCanvas(deck: Deck, w: number, h: number): boolean {
       (el.lineW!==undefined&&(!Number.isFinite(el.lineW*scale)||el.lineW<0))||
       (el.fs!==undefined&&!positive(el.fs*scale))||
       (el.insets!==undefined&&!validTextInsets({left:el.insets.left*scale,top:el.insets.top*scale,right:el.insets.right*scale,bottom:el.insets.bottom*scale}))||
-      (el.paras??[]).some(p=>p.runs.some(run=>!positive((run.size??DEF_SIZE)*scale)));
+      (el.paras??[]).some(p=>p.runs.some(run=>!positive((run.size??DEF_SIZE)*scale))||(p.spaceBefore!==undefined&&!validParagraphSpace(p.spaceBefore*scale))||(p.spaceAfter!==undefined&&!validParagraphSpace(p.spaceAfter*scale)));
   })) return false;
   for(const el of els){
     el.x=el.x*scale+x;el.y=el.y*scale+y;el.w*=scale;el.h*=scale;
     if(el.lineW!==undefined)el.lineW*=scale;
     if(el.fs!==undefined)el.fs*=scale;
     if(el.insets)el.insets={left:el.insets.left*scale,top:el.insets.top*scale,right:el.insets.right*scale,bottom:el.insets.bottom*scale};
-    for(const para of el.paras??[])for(const run of para.runs)run.size=(run.size??DEF_SIZE)*scale;
+    for(const para of el.paras??[]){if(para.spaceBefore!==undefined)para.spaceBefore*=scale;if(para.spaceAfter!==undefined)para.spaceAfter*=scale;for(const run of para.runs)run.size=(run.size??DEF_SIZE)*scale;}
   }
   deck.w=w;deck.h=h;return true;
 }

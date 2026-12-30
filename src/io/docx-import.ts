@@ -519,7 +519,11 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           const rid = wattr(c, 'id', R);
           const rel = rid ? rels.get(rid) : undefined;
           const anchor = wattr(c, 'anchor');
-          const href = rel?.mode === 'External' ? rel.target : anchor ? '#' + anchor : null;
+          // A hyperlink may have both a relationship target and a separate
+          // fragment. Word uses this representation for bookmarks in another file.
+          const href = rel?.mode === 'External'
+            ? rel.target + (anchor && !rel.target.includes('#') ? '#' + encodeURIComponent(anchor) : '')
+            : anchor ? '#' + anchor : null;
           const inner = await nested(c, href);
           out += href ? `<a href="${esc(href)}">${inner}</a>` : inner;
           break;
@@ -914,6 +918,22 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     interface Cell { el: Element | null; col: number; span: number; rowspan: number; header: boolean }
     const grid = kids(kid(tbl, 'tblGrid') ?? tbl, 'gridCol').map(el => Number(wattr(el, 'w')) / 15);
     const rows: Cell[][] = [];
+    const mergedWidths: {col:number;span:number;width:number}[] = [];
+    let gridSize = grid.length;
+    const validWidth = (w: number | undefined) => Number.isFinite(w) && w! > 0;
+    // Fill only absent grid entries; never change explicit gridCol or tcW.
+    const fillWidths = (start:number, span:number, total:number) => {
+      let missing=0, remaining=total;
+      for(let i=start;i<start+span;i++) {
+        if(validWidth(grid[i])) remaining-=grid[i];
+        else missing++;
+      }
+      if(!missing || !validWidth(remaining)) return;
+      const each=remaining/missing;
+      if(each<1 || !Number.isSafeInteger(Math.round(each))) return;
+      while(grid.length<start+span) grid.push(0);
+      for(let i=start;i<start+span;i++) if(!validWidth(grid[i])) grid[i]=each;
+    };
     const structural = (parent: Element, target: string): Element[] => {
       const result: Element[] = [];
       for (const child of kids(parent)) {
@@ -954,10 +974,13 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         if (span > 16384 - col) throw new Error('Zbyt wiele kolumn w tabeli DOCX.');
         const width = kid(tcPr,'tcW');
         const twips = Number(wattr(width,'w'));
-        if (span === 1 && !grid[col] && wattr(width,'type') === 'dxa' && twips > 0 && Number.isFinite(twips))
-        {
-          while (grid.length <= col) grid.push(0);
-          grid[col] = twips / 15;
+        if (wattr(width,'type') === 'dxa' && validWidth(twips)) {
+          if(span===1) {
+            if(!validWidth(grid[col])) {
+              while(grid.length<=col) grid.push(0);
+              grid[col]=twips/15;
+            }
+          } else mergedWidths.push({col,span,width:twips/15});
         }
         const vm = kid(tcPr,'vMerge');
         const start = open.get(col);
@@ -973,8 +996,24 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       }
       gap(count(kid(props,'gridAfter'),0));
       open = next;
+      gridSize=Math.max(gridSize,col);
       if (col) rows.push(row);
     }
+    // Smaller constraints generally contain more precise column information.
+    // Once an explicit width or more specific merged width is known, do not
+    // replace it with a wider preferred cell width from another row.
+    for(const c of mergedWidths.sort((a,b)=>a.span-b.span)) fillWidths(c.col,c.span,c.width);
+    const tblPr=wordKid(tbl,'tblPr');
+    const preferred=wordKid(tblPr,'tblW');
+    const tableWidth=Number(wattr(preferred,'w'))/15;
+    if(gridSize<=16384 && wattr(preferred,'type')==='dxa' && validWidth(tableWidth))
+      fillWidths(0,gridSize,tableWidth);
+    const tb=wordKid(tblPr,'tblBorders');
+    const side=(parent:Element|null,k:string)=>wordKid(parent,k)??(k==='left'?wordKid(parent,'start'):k==='right'?wordKid(parent,'end'):null);
+    const absent=(el:Element|null)=>['nil','none'].includes(wattr(el,'val')??'');
+    // A fully borderless table is representable by the cell's borderless
+    // flag, but mixed borders are not. Respect a cell's explicit border.
+    const tableBorderless=!!tb && ['top','bottom','left','right','insideH','insideV'].every(k=>absent(side(tb,k)));
     let h = '<table><tbody>';
     for (const row of rows) {
       h += '<tr>';
@@ -984,8 +1023,10 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         const cellShade=wordKid(tcp,'shd'), tableShade=wordKid(wordKid(tbl,'tblPr'),'shd');
         const shade=cellShade??tableShade;
         const fillV = wattr(shade,'val')==='nil' ? null : wattr(shade,'fill');
-        const bdr = kid(tcp, 'tcBorders');
-        const noBd = !!bdr && ['top', 'left', 'bottom', 'right'].every((k) => ['nil', 'none'].includes(wattr(kid(bdr, k) ?? (k === 'left' ? kid(bdr,'start') : k === 'right' ? kid(bdr,'end') : null), 'val') ?? ''));
+        const bdr = wordKid(tcp, 'tcBorders');
+        const noBd = ['top','left','bottom','right'].every(k => {
+          const own=side(bdr,k); return own ? absent(own) : tableBorderless;
+        });
         const attrs = widthAttr(grid, c.col, c.span) + (c.span > 1 ? ` colspan="${c.span}"` : '') + (c.rowspan > 1 ? ` rowspan="${c.rowspan}"` : '')
           + (fillV && /^[0-9a-f]{6}$/i.test(fillV) && !(c.header && fillV.toUpperCase() === 'EEEEEE') ? ` data-bg="#${fillV.toLowerCase()}"` : '') + (noBd ? ' data-bd="none"' : '');
         let inner = c.el ? await blocks(c.el) : '';
@@ -1057,6 +1098,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   } catch { /* strona domyślna */ }
   return { html, page };
 }
+
 
 
 

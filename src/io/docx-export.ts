@@ -1,5 +1,5 @@
 import { fitImage, printableArea } from './page';
-import { tableWidths } from './util';
+import { firstFontFamily, tableWidths } from './util';
 // Eksport JSON-a ProseMirror -> DOCX (biblioteka `docx`, licencja MIT).
 import { parseEq, type Eq } from '../writer/equation';
 import { PageBreak,
@@ -60,7 +60,7 @@ function runOpts(node: PMNode, extra: Record<string, any> = {}) {
         const pt = sizeToPt(m.attrs?.fontSize);
         if (pt) o.size = Math.round(pt * 2);
         const ff = m.attrs?.fontFamily as string | undefined;
-        if (ff) o.font = ff.split(',')[0].replace(/["']/g, '').trim();
+        if (ff) o.font = firstFontFamily(ff);
         break;
       }
       default: break;
@@ -548,6 +548,7 @@ export async function exportDocx(json: PMNode, title?: string, page?: PageSetup)
   if (page?.watermark) await addWatermark(zip, page.watermark);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
+
 
 
 

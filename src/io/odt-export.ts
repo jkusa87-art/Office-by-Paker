@@ -4,7 +4,7 @@ import { tableWidths } from './util';
 import { eqPlain } from '../writer/equation';
 import JSZip from 'jszip';
 import { parseLine } from './para';
-import { bookmarkEdges, commentEdges, expandToc, PMNode, PMMark, colorToHex, dataUriToBytes, esc, extFromMime, imageSize, sizeToPt } from './util';
+import { bookmarkEdges, commentEdges, expandToc, PMNode, PMMark, colorToHex, dataUriToBytes, esc, extFromMime, firstFontFamily, quoteFontFamily, imageSize, sizeToPt } from './util';
 import { PageSetup, defaultPage, contentCm, pageW, pageH } from './page';
 
 const NS = [
@@ -76,7 +76,10 @@ class Ctx {
           const pt = sizeToPt(m.attrs?.fontSize);
           if (pt) props.push(`fo:font-size="${pt}pt"`);
           const ff = m.attrs?.fontFamily as string | undefined;
-          if (ff) props.push(`fo:font-family="${esc(ff.split(',')[0].replace(/["']/g, '').trim())}"`);
+          if (ff) {
+            const family=firstFontFamily(ff);
+            if(family) props.push(`fo:font-family="${esc(/[,"'\\]/.test(family) ? quoteFontFamily(family) : family)}"`);
+          }
           break;
         }
         default: break;
@@ -552,6 +555,7 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
   for (const p of ctx.pictures) zip.file(p.name, p.bytes);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', mimeType: 'application/vnd.oasis.opendocument.text' });
 }
+
 
 
 

@@ -112,6 +112,13 @@ export function calendarInput(t: string, style?: Style): Cell | undefined {
   // reset to the automatically inferred Polish date notation.
   const oldDate=(style?.fmt??'').replace(/"[^"]*"|\\./g,'');
   if((match[1]||match[4])&&(!match[7]||/[hs]/i.test(oldDate))&&(/[dy]/i.test(oldDate)||/^m{1,5}$/i.test(oldDate.trim()))&&!/[0#]/.test(oldDate.replace(/ss?[.,]0{1,3}(?!0)/gi,'ss')))fmt=style!.fmt!;
+  // Explicit clock-only display settings survive re-entry of an ordinary
+  // clock value. Durations and dates must keep their own semantic formats.
+  if(!match[1]&&!match[4]&&match[7]&&!match[7].startsWith('-')&&
+     Number(match[7].split(':')[0])<24&&!/\[/.test(oldDate)&&/[hs]/i.test(oldDate)&&!/[dy]/i.test(oldDate)){
+    const rest=oldDate.replace(/am\/pm|a\/p|hh?|mm?|ss?(?:[.,]0{1,3})?/gi,'');
+    if(!/[\p{L}\d#@%]/u.test(rest))fmt=style!.fmt!;
+  }
   return { v, s: { ...style, fmt } };
 }
 
