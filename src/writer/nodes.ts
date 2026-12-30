@@ -1,7 +1,7 @@
 import { Extension, Node, Mark, type Editor } from '@tiptap/core';
 import { TextSelection } from '@tiptap/pm/state';
-import { colorToHex, esc } from '../io/util';
-import { CELL_SIDES, cellVAlign, cellDirection, parsePadding, normalPadding, paddingData, parseBorders, normalBorders, bordersData, borderCss, rowHeight } from '../io/table-format';
+import { colorToHex, esc, sizeToPt } from '../io/util';
+import { CELL_SIDES, cellVAlign, cellDirection, parsePadding, normalPadding, paddingData, parseBorders, normalBorders, bordersData, borderCss, rowHeight, paddingValue, normalBorder, type CellPadding, type CellBorders } from '../io/table-format';
 import { fullText } from './fields';
 import { parseEq, eqHtml, eqPlain } from './equation';
 
@@ -203,6 +203,48 @@ export function setColumns(editor: Editor, count: number, gap = 1.25) {
 
 
 /** Tło i obramowanie komórek tabeli (atrybuty `bg` – kolor #rrggbb, `bd` – 'none' = bez obramowania). */
+// External HTML clipboard values have no Paker data attributes. Convert
+// only absolute CSS lengths; percentages, em and automatic sizes need layout.
+function tableCssPoints(value:string):number|null{
+  const v=value.trim();
+  if(/^0(?:\.0+)?(?:px|pt|cm|mm|in|pc|q)?$/i.test(v))return 0;
+  if(!/^(?:\d+(?:\.\d*)?|\.\d+)(?:px|pt|cm|mm|in|pc|q)$/i.test(v))return null;
+  return sizeToPt(v);
+}
+function cssCellPadding(el:HTMLElement):CellPadding|null{
+  const out:CellPadding={};
+  for(const side of CELL_SIDES){
+    const points=tableCssPoints(el.style.getPropertyValue('padding-'+side));
+    if(points!==null){const v=paddingValue(Math.round(points*20));if(v!==null)out[side]=v;}
+  }
+  return Object.keys(out).length?out:null;
+}
+function cssCellBorders(el:HTMLElement):CellBorders|null{
+  const out:CellBorders={};
+  for(const side of CELL_SIDES){
+    const prefix='border-'+side+'-',style=el.style.getPropertyValue(prefix+'style').trim().toLowerCase();
+    const points=tableCssPoints(el.style.getPropertyValue(prefix+'width'));
+    if(style==='none'||style==='hidden'||points===0){
+      const edge=normalBorder({style:'none'});if(edge)out[side]=edge;continue;
+    }
+    const raw=el.style.getPropertyValue(prefix+'color').trim();
+    // Native cell borders are opaque. Do not silently flatten a translucent CSS color.
+    if(/^(?:transparent|rgba\()/i.test(raw))continue;
+    const color=!raw||raw.toLowerCase()==='currentcolor'?'auto':colorToHex(raw);
+    if(points===null||color===null)continue;
+    const edge=normalBorder({style:style==='solid'?'single':style,size:Math.max(1,Math.round(points*8)),color});
+    if(edge)out[side]=edge;
+  }
+  return Object.keys(out).length?out:null;
+}
+function htmlRowHeight(el:HTMLElement):number|null{
+  const explicit=el.getAttribute('data-row-height');
+  if(explicit!==null)return rowHeight(explicit);
+  const css=el.style.height||el.style.minHeight;
+  const legacy=el.getAttribute('height')?.trim()??'';
+  const points=tableCssPoints(css||(/^\d+(?:\.\d+)?$/.test(legacy)?legacy+'px':legacy));
+  return points===null?null:rowHeight(Math.round(points*20));
+}
 export const CellFormat = Extension.create({
   name: 'cellFormat',
   addGlobalAttributes() {
@@ -213,9 +255,9 @@ export const CellFormat = Extension.create({
           renderHTML:(a:Record<string,unknown>)=>{const v=cellVAlign(a.valign);return v?{'data-valign':v,style:'vertical-align:'+(v==='center'?'middle':v)}:{}}},
         cellDirection:{default:null,parseHTML:(el:HTMLElement)=>cellDirection(el.getAttribute('data-cell-direction')||el.style.writingMode),
           renderHTML:(a:Record<string,unknown>)=>{const v=cellDirection(a.cellDirection);return v?{'data-cell-direction':v,style:'writing-mode:'+v}:{}}},
-        cellPadding:{default:null,parseHTML:(el:HTMLElement)=>parsePadding(el.getAttribute('data-cpad')),
+        cellPadding:{default:null,parseHTML:(el:HTMLElement)=>el.hasAttribute('data-cpad')?parsePadding(el.getAttribute('data-cpad')):cssCellPadding(el),
           renderHTML:(a:Record<string,unknown>)=>{const v=normalPadding(a.cellPadding);return v?{'data-cpad':paddingData(v),style:CELL_SIDES.filter(s=>v[s]!=null).map(s=>'padding-'+s+':'+v[s]!/20+'pt').join(';')}:{};}},
-        cellBorders:{default:null,parseHTML:(el:HTMLElement)=>parseBorders(el.getAttribute('data-cborder')),
+        cellBorders:{default:null,parseHTML:(el:HTMLElement)=>el.hasAttribute('data-cborder')?parseBorders(el.getAttribute('data-cborder')):cssCellBorders(el),
           renderHTML:(a:Record<string,unknown>)=>{const v=normalBorders(a.cellBorders);return v?{'data-cborder':bordersData(v),...(a.bd==='none'?{}:{style:CELL_SIDES.filter(s=>v[s]).map(s=>'border-'+s+':'+borderCss(v[s]!)).join(';')})}:{};}},
         bg: {
           default: null,
@@ -232,8 +274,8 @@ export const CellFormat = Extension.create({
             const explicit = el.getAttribute('data-bd');
             if (explicit) return explicit;
             // Pasted HTML commonly expresses a borderless cell as CSS.
-            // Import only uniform absence; a partially bordered cell
-            // cannot be represented faithfully by the current model.
+            // Preserve the legacy uniform borderless flag; mixed explicit
+            // CSS sides are independently represented by cellBorders.
             const css = el.style;
             const absent = (style:string,width:string) =>
               /^(?:none|hidden)(?:\s+(?:none|hidden)){0,3}$/i.test(style.trim()) ||
@@ -250,11 +292,11 @@ export const CellFormat = Extension.create({
         },
       },
     },{types:['tableRow'],attributes:{
-      rowHeight:{default:null,parseHTML:(el:HTMLElement)=>rowHeight(el.getAttribute('data-row-height')),
+      rowHeight:{default:null,parseHTML:htmlRowHeight,
         renderHTML:(a:Record<string,unknown>)=>{const h=rowHeight(a.rowHeight);return h?{'data-row-height':h,style:'height:'+h/20+'pt'}:{}}},
-      rowHeightMode:{default:null,parseHTML:(el:HTMLElement)=>el.getAttribute('data-row-height-mode')==='exact'?'exact':el.hasAttribute('data-row-height')?'minimum':null,
+      rowHeightMode:{default:null,parseHTML:(el:HTMLElement)=>htmlRowHeight(el)===null?null:el.getAttribute('data-row-height-mode')==='exact'?'exact':'minimum',
         renderHTML:(a:Record<string,unknown>)=>rowHeight(a.rowHeight)?{'data-row-height-mode':a.rowHeightMode==='exact'?'exact':'minimum'}:{}},
-      rowSplit:{default:null,parseHTML:(el:HTMLElement)=>el.getAttribute('data-row-split')==='1'?true:null,
+      rowSplit:{default:null,parseHTML:(el:HTMLElement)=>el.hasAttribute('data-row-split')?(el.getAttribute('data-row-split')==='1'?true:null):(el.style.getPropertyValue('break-inside')||el.style.getPropertyValue('page-break-inside')).trim().toLowerCase()==='auto'?true:null,
         renderHTML:(a:Record<string,unknown>)=>a.rowSplit===true?{'data-row-split':'1',style:'break-inside:auto'}:{}},
     }}];
   },
