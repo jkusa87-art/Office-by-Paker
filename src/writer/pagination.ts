@@ -291,3 +291,9 @@ function legacyRules(doc: HTMLElement, size: number, scope: string, rules: strin
   for (const i of ends) rules.push(scope + ' > :nth-child(' + (i+1) + ')::after{content:"";display:block;column-span:all;height:0}');
   return ends;
 }
+
+/** Resolve a physical page without modifying selection or editor content. */
+export function pageMarker(sheet:HTMLElement,marks:HTMLElement,index:number,count:number):HTMLElement|null {
+  if(!Number.isSafeInteger(index)||index<1||index>count)return null;
+  return index===1?sheet:marks.querySelector<HTMLElement>('[data-page="'+index+'"]');
+}

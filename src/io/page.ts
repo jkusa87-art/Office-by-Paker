@@ -1,5 +1,43 @@
 // Ustawienia strony dokumentu (wspólne dla edytora, DOCX i ODT). Wymiary w centymetrach.
-export type PageNum = 'none' | 'footer-center' | 'footer-right' | 'header-right';
+export type PageNum = 'none' | 'footer-left' | 'footer-center' | 'footer-right' | 'header-left' | 'header-center' | 'header-right';
+export type PageNumFormat='decimal'|'upperRoman'|'lowerRoman'|'upperLetter'|'lowerLetter';
+export const PAGE_NUMS:readonly PageNum[]=['none','footer-left','footer-center','footer-right','header-left','header-center','header-right'];
+export const PAGE_FORMATS:readonly PageNumFormat[]=['decimal','upperRoman','lowerRoman','upperLetter','lowerLetter'];
+export const safePageNum=(v:unknown):PageNum=>PAGE_NUMS.includes(v as PageNum)?v as PageNum:'none';
+export const safePageFormat=(v:unknown):PageNumFormat=>PAGE_FORMATS.includes(v as PageNumFormat)?v as PageNumFormat:'decimal';
+export function safePageStart(v:unknown):number{
+  const n=typeof v==='number'||typeof v==='string'&&/^\d+$/.test(v)?Number(v):NaN;
+  return Number.isInteger(n)&&n>=1&&n<=999999?n:1;
+}
+export function pageVariant(p:PageSetup,variant:'default'|'first'|'even'):PageNum{
+  return variant==='first'&&p.diffFirst?safePageNum(p.numFirst):
+    variant==='even'&&p.diffEven&&p.numEven!==undefined?safePageNum(p.numEven):safePageNum(p.num);
+}
+export function pageNumPosition(num:PageNum,kind:'header'|'footer'):'left'|'center'|'right'|null{
+  return num.startsWith(kind+'-')?num.slice(kind.length+1) as 'left'|'center'|'right':null;
+}
+export function formatPageNumber(index:number,format:PageNumFormat='decimal'):string{
+  const n=Math.max(1,Math.floor(index));if(!Number.isSafeInteger(n))return '';
+  if(format==='upperRoman'||format==='lowerRoman'){
+    if(n>3999)return String(n);
+    let value=n,out='';
+    for(const [amount,mark] of [[1000,'M'],[900,'CM'],[500,'D'],[400,'CD'],[100,'C'],[90,'XC'],[50,'L'],[40,'XL'],[10,'X'],[9,'IX'],[5,'V'],[4,'IV'],[1,'I']] as const)
+      while(value>=amount){out+=mark;value-=amount;}
+    return format==='lowerRoman'?out.toLowerCase():out;
+  }
+  if(format==='upperLetter'||format==='lowerLetter'){
+    let value=n,out='';while(value>0){value--;out=String.fromCharCode(65+value%26)+out;value=Math.floor(value/26);}
+    return format==='lowerLetter'?out.toLowerCase():out;
+  }
+  return String(n);
+}
+export const odfPageFormat=(format:unknown):string=>({decimal:'1',upperRoman:'I',lowerRoman:'i',upperLetter:'A',lowerLetter:'a'}[safePageFormat(format)]);
+export const pageFormatFromOdf=(v:unknown):PageNumFormat=>({I:'upperRoman',i:'lowerRoman',A:'upperLetter',a:'lowerLetter'} as Record<string,PageNumFormat>)[String(v)]??'decimal';
+export function customPaper(w:unknown,h:unknown):{w:number;h:number}|null{
+  const value=(x:unknown)=>typeof x==='number'||typeof x==='string'&&/^\d+(?:[.,]\d+)?$/.test(x.trim())?Number(String(x).replace(',','.')):NaN;
+  const a=value(w),b=value(h);
+  return Number.isFinite(a)&&Number.isFinite(b)&&a>=1&&a<=200&&b>=1&&b<=200?{w:a,h:b}:null;
+}
 
 export interface PageSetup {
   w: number; h: number;            // wymiary w orientacji pionowej (cm)
@@ -9,6 +47,8 @@ export interface PageSetup {
   diffEven: boolean; headerEven: string; footerEven: string; // inny nagłówek/stopka na stronach parzystych
   diffFirst: boolean; headerFirst: string; footerFirst: string; // inny nagłówek/stopka na pierwszej stronie
   num: PageNum;
+  numStart?:number; numFormat?:PageNumFormat; numFirst?:PageNum; numEven?:PageNum; numTotal?:boolean;
+  headerDist?:number; footerDist?:number; // physical edge distance, cm
   cols: number; colGap: number;   // kolumny tekstu (1–3) i odstęp między nimi (cm)
   watermark: string;               // napis znaku wodnego (pusty = brak)
 }
@@ -47,12 +87,19 @@ export function normalizePage(p: Partial<PageSetup> & { w: number; h: number }):
   if (w > h) { [w, h] = [h, w]; landscape = true; }
   const m = (v: number | undefined, def: number) => (v == null || !Number.isFinite(v) || v < 0 || v > 15 ? def : v);
   const str = (v: unknown) => typeof v === 'string' ? v : '';
-  const num = p.num === 'footer-center' || p.num === 'footer-right' || p.num === 'header-right' ? p.num : 'none';
+  const num=safePageNum(p.num);
   const cols = typeof p.cols === 'number' && Number.isFinite(p.cols) ? p.cols : d.cols;
   const out: PageSetup = {
     ...d, ...p, w, h, landscape,
     mt: m(p.mt, d.mt), mb: m(p.mb, d.mb), ml: m(p.ml, d.ml), mr: m(p.mr, d.mr),
     header: str(p.header), footer: str(p.footer), num,
+    ...(p.numStart!==undefined?{numStart:safePageStart(p.numStart)}:{}),
+    ...(p.numFormat!==undefined?{numFormat:safePageFormat(p.numFormat)}:{}),
+    ...(p.numFirst!==undefined?{numFirst:safePageNum(p.numFirst)}:{}),
+    ...(p.numEven!==undefined?{numEven:safePageNum(p.numEven)}:{}),
+    ...(p.numTotal!==undefined?{numTotal:p.numTotal===true}:{}),
+    ...(typeof p.headerDist==='number'&&Number.isFinite(p.headerDist)?{headerDist:Math.max(0,Math.min(15,p.headerDist))}:{}),
+    ...(typeof p.footerDist==='number'&&Number.isFinite(p.footerDist)?{footerDist:Math.max(0,Math.min(15,p.footerDist))}:{}),
     diffEven: p.diffEven === true, headerEven: str(p.headerEven), footerEven: str(p.footerEven),
     diffFirst: p.diffFirst === true, headerFirst: str(p.headerFirst), footerFirst: str(p.footerFirst),
     cols: Math.min(3, Math.max(1, Math.round(cols))), colGap: m(p.colGap, d.colGap), watermark: str(p.watermark).trim().slice(0, 60).replace(/[\uD800-\uDBFF]$/,''),
@@ -63,6 +110,8 @@ export function normalizePage(p: Partial<PageSetup> & { w: number; h: number }):
   };
   [out.ml,out.mr]=margins(pageW(out),out.ml,out.mr);
   [out.mt,out.mb]=margins(pageH(out),out.mt,out.mb);
+  if(typeof out.headerDist==='number'&&Number.isFinite(out.headerDist))out.headerDist=Math.min(out.headerDist,out.mt);else delete out.headerDist;
+  if(typeof out.footerDist==='number'&&Number.isFinite(out.footerDist))out.footerDist=Math.min(out.footerDist,out.mb);else delete out.footerDist;
   if(out.cols>1)out.colGap=Math.min(out.colGap,Math.max(0,(pageW(out)-out.ml-out.mr)/(2*(out.cols-1))));
   return out;
 }

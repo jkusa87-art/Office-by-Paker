@@ -4,10 +4,16 @@ import { mapRefs, parseFormula, sheetPrefix, type Node } from './formula';
 /** Copy an entire supported workbook as new tabs, never change source or target.
  * Reject dependencies we cannot faithfully migrate instead of silently pointing
  * them at the destination's unrelated names or external workbook. */
-export function copyWorkbookSheets(source:Workbook,target:Workbook):Sheet[]{
+export function copyWorkbookSheets(source:Workbook,target:Workbook,selected?:readonly number[]):Sheet[]{
   const fail=()=>{throw new Error('Nieobsługiwane zależności w kopiowanym skoroszycie.');};
-  if(!source.sheets.length||!source.sheets.some(s=>!s.visibility)||
-    source.names?.length||source.chartNames?.length||source.sheets.some(s=>s.foreign?.length))return fail();
+  if(!source.sheets.length||source.names?.length||source.chartNames?.length)return fail();
+  if(selected!==undefined&&(!selected.length||new Set(selected).size!==selected.length||
+    selected.some(i=>!Number.isSafeInteger(i)||i<0||i>=source.sheets.length)))return fail();
+  const chosen=selected===undefined?source.sheets:source.sheets.filter((_,i)=>selected.includes(i));
+  // An explicit hidden-only selection is safe if a visible destination tab
+  // remains. Keep the existing whole-workbook rejection for malformed inputs.
+  if((!chosen.some(s=>!s.visibility)&&(selected===undefined||!target.sheets.some(s=>!s.visibility)))||
+    chosen.some(s=>s.foreign?.length))return fail();
   const names=new Map<string,string>(),reserved=new Set(target.sheets.map(s=>s.name.toLowerCase()));
   const sourceNames=new Set<string>();
   for(const s of source.sheets){
@@ -15,7 +21,7 @@ export function copyWorkbookSheets(source:Workbook,target:Workbook):Sheet[]{
     if(!s.name||s.name.length>31||/[\\/?*[\]:\u0000-\u001f]/.test(s.name)||/^'|'$/.test(s.name)||/^history$/i.test(s.name)||sourceNames.has(lower))return fail();
     sourceNames.add(lower);
   }
-  for(const s of source.sheets){
+  for(const s of chosen){
     const lower=s.name.toLowerCase();
     let candidate=s.name,n=1;
     while(reserved.has(candidate.toLowerCase())||(candidate.toLowerCase()!==lower&&sourceNames.has(candidate.toLowerCase()))){
@@ -57,7 +63,7 @@ export function copyWorkbookSheets(source:Workbook,target:Workbook):Sheet[]{
     }else if(node.t==='bin'){check(node.a,locals);check(node.b,locals);}
     else if(node.t==='un'||node.t==='pct')check(node.a,locals);
   };
-  return source.sheets.map(s=>{
+  return chosen.map(s=>{
     const cloned:Sheet=JSON.parse(JSON.stringify(s));
     cloned.name=names.get(s.name.toLowerCase())!;
     delete cloned.origName;

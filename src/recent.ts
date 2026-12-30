@@ -1,6 +1,9 @@
 // Ostatnio otwarte pliki: kopie w IndexedDB przeglądarki (tylko na tym urządzeniu).
 export interface RecentItem { id: string; name: string; target: string; ts: number; size: number; mime?: string; lastModified?: number; order?: number }
 const DB = 'obp-recent', STORE = 'files', MAX_ITEMS = 12, MAX_BYTES = 25 * 1024 * 1024;
+// Recent copies are a convenience cache, not the user's saved documents.
+// Bound total storage as well as document count and individual file size.
+const MAX_TOTAL_BYTES = 100 * 1024 * 1024;
 // A pending read of an old opened file must not reinsert it after Clear all.
 let clearEpoch = 0;
 let openingOrder=0;
@@ -26,10 +29,22 @@ export async function addRecent(file: File, target: string): Promise<void> {
   const pending={id,cancelled:false};
   pendingAdds.add(pending);
   try {
-    if (!('indexedDB' in globalThis) || file.size > MAX_BYTES) return;
+    if (!('indexedDB' in globalThis)) return;
     // A previous opening of the same recent-list identity may have a slower
     // pending read. It must not overwrite the newer copy after it completes.
     for(const older of pendingAdds)if(older!==pending && older.id===id)older.cancelled=true;
+    if (file.size > MAX_BYTES) {
+      // The newest opening cannot be cached. Do not silently leave a stale
+      // copy under the same name or let an earlier pending read restore it.
+      // The transaction affects only the recent cache, never the saved file.
+      db = await open();
+      if (pending.cancelled || epoch !== clearEpoch) return;
+      const tx = db.transaction(STORE, 'readwrite');
+      const complete = done(tx);
+      tx.objectStore(STORE).delete(id);
+      await complete;
+      return;
+    }
     const buf = await file.arrayBuffer();
     if (pending.cancelled || epoch !== clearEpoch) return;
     db = await open();
@@ -45,7 +60,17 @@ export async function addRecent(file: File, target: string): Promise<void> {
       const candidate = { id, name: file.name, target, ts: openedAt, order, size: file.size, mime: file.type, lastModified: file.lastModified, data: new Blob([buf],{type:file.type}) };
       // The newest items win even if an earlier read finishes very late.
       const ranked = [candidate, ...items.filter(i => i.id !== id)].sort(newest);
-      const keep = new Set(ranked.slice(0,MAX_ITEMS).map(i=>i.id));
+      const keep = new Set<string>();
+      let total = 0;
+      for (const item of ranked.slice(0, MAX_ITEMS)) {
+        const size = item.data?.size ?? item.size;
+        if (!Number.isSafeInteger(size) || size < 0) continue;
+        // Keep a prefix of the newest eligible files rather than skip a
+        // recent large document to preserve older small ones.
+        if (total + size > MAX_TOTAL_BYTES) break;
+        total += size;
+        keep.add(item.id);
+      }
       if (keep.has(id)) st.put(candidate);
       items.filter(i=>!keep.has(i.id)).forEach(i=>st.delete(i.id));
     };
@@ -75,3 +100,4 @@ export async function removeRecent(id?: string): Promise<boolean> {
   let db: IDBDatabase | undefined;
   try { db = await open(); const tx = db.transaction(STORE, 'readwrite'); id ? tx.objectStore(STORE).delete(id) : tx.objectStore(STORE).clear(); await done(tx); return true; } catch { return false; } finally { db?.close(); }
 }
+

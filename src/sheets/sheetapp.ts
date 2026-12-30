@@ -4,7 +4,7 @@ import { T } from '../i18n';
 import { selectionStats, dataRowSet, duplicateCellKeys, searchCellCoordinates } from './selectionStats';
 import { planFill, planDragFill, planRemoveDuplicateRows, planCellWrites, planSparseWrites, planSingleCellWrite, copyShiftedCell } from './fill';
 import { validNamedRange, validRangeName } from './namedRanges';
-import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
+import { columns as columnAxis, rows as rowAxis, sparseAxis } from './axisGeometry';
 import { pxToCell } from './xlsx-chart';
 import {cellBorder, mountBorders} from './borders';
 import { prepareScan } from '../ai/scan';
@@ -26,7 +26,8 @@ import { esc } from '../io/util';
 import { showCtxMenu, closeCtxMenu as closeCtx } from '../ctxpopup';
 import { openTableWizard, tableValue, type TableSpec } from './wizard';
 import { createVoice, toNum } from '../voicecmd';
-import { PIVOT_LABEL, PivotFn, buildPivot } from './pivot';
+import { buildPivotTable } from './pivot';
+import { mountPivotConfigurator, writePivotTable } from './pivotConfig';
 import { Sparkline, sparkSvg, sparkValues, ColorScale, scaleColor, sparseScaleBounds, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt, replaceValidation, validationBoundKind, validationBounds, conditionalColor } from './rules';
 import { dialog, download, toast } from '../ui';
 import { printJob, type PrintJob } from '../printing';
@@ -70,6 +71,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       <input type="file" id="mergeinput" hidden multiple accept=".xlsx,.xlsm,.ods,.csv,.tsv,.txt">
       <input type="file" id="fileinput" hidden accept=".xlsx,.xlsm,.xltx,.ods,.csv,.tsv,.txt">
       <input type="file" id="copybookinput" hidden accept=".xlsx,.ods">
+      <input type="file" id="copyselectedbookinput" hidden accept=".xlsx,.ods">
     </div>
     <div class="toolbar">
       <button class="tb" id="undo" title="Cofnij (Ctrl+Z)">↶</button><button class="tb" id="redo" title="Ponów (Ctrl+Y)">↷</button><span class="sep"></span>
@@ -118,31 +120,27 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const sheet = (): Sheet => wb.sheets[si];
   const range = () => ({ r1: Math.min(sel.ar, sel.fr), r2: Math.max(sel.ar, sel.fr), c1: Math.min(sel.ac, sel.fc), c2: Math.max(sel.ac, sel.fc) });
   let resizePreview:{owner:Sheet;axis:'row'|'col';index:number;size:number}|null=null;
-  const previewSize=(axis:'row'|'col',index:number)=>resizePreview?.owner===sheet()&&resizePreview.axis===axis&&resizePreview.index===index?resizePreview.size:undefined;
-  const colW = (c: number) => (sheet().hiddenCols?.[c] ? 0 : previewSize('col',c) ?? sheet().colW[c] ?? DEF_COL_W);
   const dims = () => { const u = usedRange(sheet()); return { rows: Math.min(Math.max(u.rows + 40, 100, sel.fr + 20), MAX_ROWS), cols: Math.min(Math.max(u.cols + 4, 26, sel.fc + 3), MAX_COLS) }; };
-  const colX = (c: number) => { let x = ROWHEAD_W; for (let i = 0; i < c; i++) x += colW(i); return x; };
-  // wysokości wierszy: domyślnie ROW_H; arkusze z własnymi wysokościami liczą sumy prefiksowe
-  let offs: number[] | null = null, offsKey = '';
-  const rowHt = (r: number) => (sheet().hidden?.[r] ? 0 : previewSize('row',r) ?? sheet().rowH?.[r] ?? ROW_H);
-  const prefix = (): number[] | null => {
-    const rh = resizePreview?.owner===sheet()&&resizePreview.axis==='row'?{...sheet().rowH,[resizePreview.index]:resizePreview.size}:sheet().rowH, hid = sheet().hidden;
-    if ((!rh || !Object.keys(rh).length) && (!hid || !Object.keys(hid).length)) {
-      offs = null; offsKey = ''; return null;
+  // Immutable sparse positions, rebuilt only after actual model changes or a resize
+  // preview. Scrolling and rendering no longer allocate a million-row prefix.
+  let geometryOwner:Sheet|undefined;
+  let rowGeometry:ReturnType<typeof sparseAxis>|undefined,colGeometry:ReturnType<typeof sparseAxis>|undefined;
+  const clearGeometry=()=>{geometryOwner=undefined;rowGeometry=undefined;colGeometry=undefined;};
+  const geometry=()=>{
+    const sh=sheet();
+    if(geometryOwner!==sh || !rowGeometry || !colGeometry){
+      const preview=resizePreview?.owner===sh?resizePreview:undefined;
+      rowGeometry=sparseAxis(ROW_H,MAX_ROWS,sh.rowH,sh.hidden,preview?.axis==='row'?preview:undefined);
+      colGeometry=sparseAxis(DEF_COL_W,MAX_COLS,sh.colW,sh.hiddenCols,preview?.axis==='col'?preview:undefined);
+      geometryOwner=sh;
     }
-    const n = dims().rows + 2, k = JSON.stringify([si, n, rh, hid]);
-    if (offs && offsKey === k) return offs;
-    const a = new Array<number>(n + 1); a[0] = 0;
-    for (let i = 0; i < n; i++) a[i + 1] = a[i] + (hid?.[i] ? 0 : rh?.[i] ?? ROW_H);
-    offs = a; offsKey = k; return a;
+    return {rows:rowGeometry,cols:colGeometry};
   };
-  const rowY = (r: number): number => { const p = prefix(); return p ? (r < p.length ? p[r] : p[p.length - 1] + (r - p.length + 1) * ROW_H) : r * ROW_H; };
-  const rowAt = (y: number): number => {
-    const p = prefix(); if (!p) return Math.max(0, Math.floor(y / ROW_H));
-    let lo = 0, hi = p.length - 1;
-    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (p[m] <= y) lo = m; else hi = m - 1; }
-    return lo;
-  };
+  const colW=(c:number)=>geometry().cols.size(c);
+  const colX=(c:number)=>ROWHEAD_W+geometry().cols.offset(c);
+  const rowHt=(r:number)=>geometry().rows.size(r);
+  const rowY=(r:number)=>geometry().rows.offset(r);
+  const rowAt=(y:number)=>geometry().rows.locate(y).index;
 
   // ---------- zmiany z historią
   const snapshot = () => JSON.stringify(wb);
@@ -155,7 +153,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     afterChange();
   }
   function afterChange() {
-    ev = new Evaluator(wb); dirty = true; render(); persistSoon();
+    clearGeometry();ev = new Evaluator(wb); dirty = true; render(); persistSoon();
   }
   function restore(json: string) { wb = JSON.parse(json); si = visibleIndex(Math.min(si, wb.sheets.length - 1)); ev = new Evaluator(wb); dirty = true; renderTabs(); render(); persistSoon(); }
   function undo() { if (!undoStack.length) return; redoStack.push(snapshot()); restore(undoStack.pop()!); }
@@ -202,7 +200,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     scaleCache.clear();
     const { rows, cols } = dims();
     const spacer = $('spacer');
-    let totalW = ROWHEAD_W; for (let c = 0; c < cols; c++) totalW += colW(c);
+    const totalW=colX(cols);
     spacer.style.width = totalW + 'px';
     spacer.style.height = HEAD_H + rowY(rows) + 'px';
     // Apply after sizing the target sheet so the previous sheet cannot clamp the offset.
@@ -378,7 +376,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   let imgSig = '';
   function renderImages() {
     const list = sheet().images ?? [];
-    const sig = si + ':' + list.length + ':' + prefix()?.length + ':' + list.map((i) => `${i.r},${i.c},${i.dx},${i.dy},${i.w},${i.h},${i.src.length}`).join('|') + JSON.stringify([sheet().colW,sheet().hiddenCols,resizePreview?.owner===sheet()?[resizePreview.axis,resizePreview.index,resizePreview.size]:null]) + offsKey;
+    const sig=si+':'+list.length+':'+list.map(i=>`${i.r},${i.c},${i.dx},${i.dy},${i.w},${i.h},${i.src.length}`).join('|')+geometry().cols.signature+geometry().rows.signature;
     if (sig === imgSig) return; imgSig = sig;
     imageLayer.innerHTML = list.map((im) => `<img class="sheet-img" src="${esc(im.src)}" draggable="false" style="left:${colX(im.c) + im.dx}px;top:${HEAD_H + rowY(im.r) + im.dy}px;width:${im.w}px;height:${im.h}px">`).join('');
     try { placeImgSel(); } catch { /* przed inicjalizacją */ }
@@ -501,7 +499,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const imgBox = document.createElement('div'); imgBox.className = 'sheet-imgsel'; imgBox.hidden = true;
   imgBox.innerHTML = '<i class="sih" data-d="se"></i><i class="sih" data-d="sw"></i><i class="sih" data-d="ne"></i><i class="sih" data-d="nw"></i>';
   imageLayer.parentElement!.appendChild(imgBox);
-  const colAt = (x: number): number => { let c = 0, cx = ROWHEAD_W; while (c < MAX_COLS && cx + colW(c) <= x) { cx += colW(c); c++; } return c; };
+  const colAt=(x:number)=>geometry().cols.locate(Math.max(0,x-ROWHEAD_W)).index;
   const imgRect = (im: SImg) => ({ x: colX(im.c) + im.dx, y: HEAD_H + rowY(im.r) + im.dy, w: im.w, h: im.h });
   function placeImgSel() {
     if (!selImg || !(sheet().images ?? []).includes(selImg)) { selImg = null; imgBox.hidden = true; return; }
@@ -633,7 +631,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const owner=sheet(),row=axis==='row',minimum=row?10:30;
     const start=row?e.clientY:e.clientX, original=row?(rowHt(index)||ROW_H):colW(index);
     const active=()=>root.isConnected&&!leftWorkbook&&sheet()===owner;
-    const clearPreview=()=>{resizePreview=null;offs=null;offsKey='';};
+    const clearPreview=()=>{resizePreview=null;clearGeometry();};
     const cleanup=()=>{
       document.removeEventListener('mousemove',move);document.removeEventListener('mouseup',up);
       window.removeEventListener('blur',cancel);window.removeEventListener('paker:leave',leave);
@@ -646,7 +644,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       if(!active()||owner.protect||m.buttons===0){cancel();return;}
       const value=Math.max(minimum,Math.round(original+(row?m.clientY:m.clientX)-start));
       if(!Number.isFinite(value))return;
-      resizePreview={owner,axis,index,size:value};offs=null;offsKey='';render();
+      resizePreview={owner,axis,index,size:value};clearGeometry();render();
     };
     const up=()=>{
       const value=resizePreview?.size;
@@ -1567,29 +1565,26 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const { r1, r2, c1, c2 } = range();
     if (r2 - r1 < 1 || c2 - c1 < 1) { toast(root, 'Zaznacz dane z nagłówkami (min. 2 wiersze i 2 kolumny), np. całą tabelę.'); return; }
     if(!pasteSize(r2-r1+1,c2-c1+1,r1,c1))return;
-    const heads: string[] = []; for (let c = c1; c <= c2; c++) heads.push(String(ev.value(si, r1, c) ?? `Kolumna ${colName(c)}`));
-    const opts = (sel: number, none = false) => (none ? '<option value="-1">(brak)</option>' : '') + heads.map((h, i) => `<option value="${i}" ${i === sel ? 'selected' : ''}>${esc(h)}</option>`).join('');
+    const rows: unknown[][] = [];
+    for (let r = r1; r <= r2; r++) { const row: unknown[] = []; for (let c = c1; c <= c2; c++) row.push(ev.value(si, r, c)); rows.push(row); }
     const m = modal(`<h3>Tabela przestawna — ${esc(rangeLabel({ r1, c1, r2, c2 }))}</h3>
-      <div class="grid2"><label>Wiersze (grupuj wg)<select id="pv-row">${opts(0)}</select></label><label>Kolumny (opcjonalnie)<select id="pv-col">${opts(0, true)}</select></label></div>
-      <div class="grid2"><label>Wartości<select id="pv-val">${opts(Math.min(1, heads.length - 1))}</select></label><label>Funkcja<select id="pv-fn">${(Object.keys(PIVOT_LABEL) as PivotFn[]).map((f) => `<option value="${f}">${PIVOT_LABEL[f]}</option>`).join('')}</select></label></div>
+      <div id="pv-config" style="max-height:55vh;overflow:auto"></div>
       <p class="cmt-e">Wynik trafi do nowego arkusza jako tabela wartości (odśwież, tworząc ją ponownie po zmianie danych).</p>
       <div class="row"><span class="spacer"></span><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">Utwórz</button></div>`);
+    const config=mountPivotConfigurator(m.g<HTMLElement>('pv-config'),rows);
     m.bg.querySelector('form')!.addEventListener('submit', (e) => {
       e.preventDefault();
       if (leftWorkbook || !root.isConnected || wb !== book || sheet() !== owner || importState() !== before) {
         m.close(); toast(root, 'Zmieniono źródło — tabela przestawna anulowana.'); return;
       }
       if (owner.protect) { toast(root, 'Arkusz jest chroniony.'); return; }
-      const colV = +m.g<HTMLSelectElement>('pv-col').value;
-      const rows: unknown[][] = []; for (let r = r1; r <= r2; r++) { const row: unknown[] = []; for (let c = c1; c <= c2; c++) row.push(ev.value(si, r, c)); rows.push(row); }
-      let res: ReturnType<typeof buildPivot>;
-      try { res = buildPivot(rows, { rowField: +m.g<HTMLSelectElement>('pv-row').value, colField: colV < 0 ? null : colV, valField: +m.g<HTMLSelectElement>('pv-val').value, fn: m.g<HTMLSelectElement>('pv-fn').value as PivotFn }); }
+      let res: ReturnType<typeof buildPivotTable>;
+      try { res = buildPivotTable(rows, config.getSpec()); }
       catch (error) { toast(root, (error as Error).message); return; }
       change(() => {
         let n = 1; while (wb.sheets.some((s) => s.name.toLowerCase() === `przestawna${n}`)) n++;
         const ns = newSheet(`Przestawna${n}`);
-        res.forEach((row, r) => row.forEach((v, c) => { if (v !== null) ns.cells[key(r, c)] = { v, s: r === 0 || c === 0 || r === res.length - 1 || c === row.length - 1 ? { b: true, ...(r === 0 ? { bg: '#e2e8f0' } : {}) } : undefined }; }));
-        ns.colW[0] = 200; wb.sheets.push(ns); si = wb.sheets.length - 1; sel = { ar: 0, ac: 0, fr: 0, fc: 0 };
+        writePivotTable(ns,res); wb.sheets.push(ns); si = wb.sheets.length - 1; sel = { ar: 0, ac: 0, fr: 0, fc: 0 };
       });
       renderTabs(); m.close();
     });
@@ -2162,6 +2157,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       ]:[]),
       ['Nowy arkusz',run(()=>insertTab(owner))],
       ['Kopiuj arkusze z pliku…',run(()=>$<HTMLInputElement>('copybookinput').click())],
+      ['Kopiuj wybrane arkusze z pliku…',run(()=>$<HTMLInputElement>('copyselectedbookinput').click())],
       ...(!owner.protect? [['Zmień nazwę',run(()=>renameTab(owner))] as [string,()=>unknown]]:[]),
       ...(!owner.protect? [['Kolor zakładki…',run(()=>colorTab(owner))] as [string,()=>unknown]]:[]),
       ...(!owner.protect&&owner.tabColor? [['Usuń kolor zakładki',run(()=>clearTabColor(owner))] as [string,()=>unknown]]:[]),
@@ -2234,7 +2230,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       toast(root, `Otwarto: ${file.name}`);
     } catch (e) { if (current()) toast(root, `Nie udało się otworzyć pliku: ${(e as Error).message}`); }
   }
-  async function copyBook(file:File) {
+  async function copyBook(file:File,advanced=false) {
     if(editing)commitEdit('none');
     const current=fileOpens.begin();
     const ext=file.name.split('.').pop()?.toLowerCase();
@@ -2244,12 +2240,30 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       if(!data||!current())return;
       const source=ext==='xlsx'?await (await import('./xlsx')).importXlsx(data):await (await import('./ods')).importOds(data);
       if(!current())return;
-      const copies=copyWorkbookSheets(source,wb);
-      if(!current())return;
+      const book=wb, owner=sheet();
+      let selected:number[]|undefined, afterActive=false;
+      if(advanced){
+        if(!source.sheets.length||source.sheets.length>500){toast(root,T('Wybór arkuszy obsługuje od 1 do 500 zakładek.'));return;}
+        const yes=T('Kopiuj'),no=T('Pomiń'),end=T('Na końcu'),after=T('Za bieżącym arkuszem');
+        const result=await dialog(root,T('Kopiuj wybrane arkusze'),[
+          ...source.sheets.map((s,i)=>({label:(i+1)+'. '+s.name+(s.visibility?' ('+T('ukryty')+')':''),value:yes,options:[yes,no]})),
+          {label:T('Miejsce wstawienia'),value:end,options:[end,after]},
+        ]);
+        if(!result||!current()||wb!==book||!book.sheets.includes(owner))return;
+        selected=source.sheets.map((_,i)=>i).filter(i=>result[i]===yes);
+        if(!selected.length){toast(root,T('Wybierz co najmniej jeden arkusz.'));return;}
+        afterActive=result[source.sheets.length]===after;
+      }
+      const copies=copyWorkbookSheets(source,wb,selected);
+      if(!current()||wb!==book||!book.sheets.includes(owner))return;
       change(()=>{
-        views.set(sheet(),currentView());
-        const start=wb.sheets.length;wb.sheets.push(...copies);
-        si=start+copies.findIndex(s=>!s.visibility);restoreView();
+        const active=sheet();
+        views.set(active,currentView());
+        const start=afterActive?wb.sheets.indexOf(owner)+1:wb.sheets.length;
+        wb.sheets.splice(start,0,...copies);
+        const firstVisible=copies.findIndex(s=>!s.visibility);
+        si=firstVisible>=0?start+firstVisible:wb.sheets.indexOf(active);
+        restoreView();
       },true);renderTabs();
     }catch(e){if(current())toast(root,T((e as Error).message));}
   }
@@ -2373,6 +2387,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   mergeInput.addEventListener('change', () => { const fs = [...(mergeInput.files ?? [])]; mergeInput.value = ''; if (fs.length) void mergeFiles(fs); });
   const copyBookInput=$<HTMLInputElement>('copybookinput');
   copyBookInput.addEventListener('change',()=>{const file=copyBookInput.files?.[0];copyBookInput.value='';if(file)void copyBook(file);});
+  const copySelectedBookInput=$<HTMLInputElement>('copyselectedbookinput');
+  copySelectedBookInput.addEventListener('change',()=>{const file=copySelectedBookInput.files?.[0];copySelectedBookInput.value='';if(file)void copyBook(file,true);});
   const fileInput = $<HTMLInputElement>('fileinput');
   $('open').addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) void openFile(f); fileInput.value = ''; });

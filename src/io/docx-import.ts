@@ -77,65 +77,59 @@ function onOff(el: Element | null): boolean | undefined {
   return !(v === '0' || v === 'false' || v === 'off');
 }
 
-// PAGE is rendered dynamically. Preserve cached values of unrelated fields such as NUMPAGES.
+// PAGE is rendered dynamically. Only promote an adjacent slash-separated
+// NUMPAGES to the same live counter; unrelated cached fields remain text.
 function readHeaderFooter(d: Document) {
   const pageField = (code: string) => /^\s*PAGE(?:\s|\\|$)/i.test(code);
-  const fields: { code: string; page: boolean }[] = [];
-  let text = '', num = false, right = false, hidden = 0, paragraphRight=false, tabBefore=false;
-  const markPage = () => {
-    num = true;
-    right ||= paragraphRight||tabBefore;
-    text = text.replace(/\s*·\s*$/, '');
+  const totalField=(code:string)=>/^\s*NUMPAGES(?:\s|\\|$)/i.test(code);
+  const fields: { code: string; hidden: boolean }[] = [];
+  let text='',num=false,total=false,hidden=0,tabBefore=false,pageInParagraph=false;
+  let paragraphAlign:'left'|'center'|'right'|undefined,position:typeof paragraphAlign;
+  const mark=(code:string):boolean=>{
+    if(pageField(code)){
+      num=true;pageInParagraph=true;position=tabBefore?'right':paragraphAlign;
+      text=text.replace(/\s*·\s*$/,'');return true;
+    }
+    if(totalField(code)&&pageInParagraph&&/\/\s*$/.test(text)){
+      total=true;text=text.replace(/\s*\/\s*$/,'');return true;
+    }
+    return false;
   };
-  const pending: Element[] = [d.documentElement];
-  while (pending.length) {
-    const el = pending.pop()!;
-    if (el.namespaceURI === W) {
-      switch (el.localName) {
-        case 'del': case 'moveFrom': case 'rPr': continue;
-        case 'p': {
-          const props = kid(el, 'pPr');
-          const align = wattr(kid(props, 'jc'), 'val');
-          paragraphRight=align==='right'||align==='end';
-          tabBefore=false;
-          if (!hidden) text += ' ';
-          break;
+  const pending:Element[]=[d.documentElement];
+  while(pending.length){
+    const el=pending.pop()!;
+    if(el.namespaceURI===W){
+      switch(el.localName){
+        case 'del':case 'moveFrom':case 'rPr':continue;
+        case 'p':{
+          const align=wattr(kid(kid(el,'pPr'),'jc'),'val');
+          paragraphAlign=align==='right'||align==='end'?'right':align==='left'||align==='start'?'left':align==='center'?'center':undefined;
+          tabBefore=false;pageInParagraph=false;if(!hidden)text+=' ';break;
         }
-        case 'pPr': continue;
-        case 'fldSimple':
-          if (pageField(wattr(el, 'instr') ?? '')) { markPage(); continue; }
-          break;
-        case 'instrText':
-          if (fields.length) fields[fields.length - 1].code += el.textContent ?? '';
-          continue;
-        case 'fldChar': {
-          const type = wattr(el, 'fldCharType');
-          if (type === 'begin') fields.push({ code: '', page: false });
-          else if (type === 'separate' || type === 'end') {
-            const field = fields[fields.length - 1];
-            if (field && !field.page && pageField(field.code)) {
-              markPage();
-              field.page = true;
-              hidden++;
-            }
-            if (type === 'end' && fields.pop()?.page) hidden--;
-          }
-          continue;
+        case 'pPr':continue;
+        case 'fldSimple':if(mark(wattr(el,'instr')??''))continue;break;
+        case 'instrText':if(fields.length)fields[fields.length-1].code+=el.textContent??'';continue;
+        case 'fldChar':{
+          const type=wattr(el,'fldCharType');
+          if(type==='begin')fields.push({code:'',hidden:false});
+          else if(type==='separate'||type==='end'){
+            const field=fields[fields.length-1];
+            if(field&&!field.hidden&&mark(field.code)){field.hidden=true;hidden++;}
+            if(type==='end'&&fields.pop()?.hidden)hidden--;
+          }continue;
         }
-        case 't': if (!hidden) text += el.textContent ?? ''; continue;
-        case 'tab': case 'ptab':
-          if (!hidden) { text += ' '; tabBefore=true; }
-          continue;
-        case 'br': case 'cr': if (!hidden) text += ' '; continue;
-        case 'noBreakHyphen': if (!hidden) text += '‑'; continue;
-        case 'softHyphen': if (!hidden) text += '\u00ad'; continue;
-        case 'sym': if(!hidden) text+=symbolText(el); continue;
+        case 't':if(!hidden){const t=el.textContent??'';if(t.trim())tabBefore=false;text+=t;}continue;
+        case 'tab':case 'ptab':if(!hidden){text+=' ';tabBefore=true;}continue;
+        case 'br':case 'cr':if(!hidden)text+='\n';continue;
+        case 'noBreakHyphen':if(!hidden)text+='‑';continue;
+        case 'softHyphen':if(!hidden)text+='\u00ad';continue;
+        case 'sym':if(!hidden)text+=symbolText(el);continue;
       }
     }
-    for (let child = el.lastElementChild; child; child = child.previousElementSibling) pending.push(child);
+    for(let child=el.lastElementChild;child;child=child.previousElementSibling)pending.push(child);
   }
-  const wm = Array.from(d.getElementsByTagNameNS('urn:schemas-microsoft-com:vml', 'textpath')).find(t => t.hasAttribute('string'))?.getAttribute('string') ?? '';
-  return { text: text.replace(/\s+/g, ' ').trim(), num, right, wm };
+  const wm=Array.from(d.getElementsByTagNameNS('urn:schemas-microsoft-com:vml','textpath')).find(t=>t.hasAttribute('string'))?.getAttribute('string')??'';
+  return {text:text.split('\n').map(line=>line.replace(/[^\S\n]+/g,' ').trim()).join('\n').trim(),num,position,total,wm};
 }
 
 interface StyleDef {
@@ -210,7 +204,7 @@ function paraFmtOf(r: RawPara, full: boolean): ParaFmt {
 
 export interface DocxImportResult { html: string; page?: PageSetup; }
 
-import { PageSetup, normalizePage, twipToCm, defaultPage } from './page';
+import { PageSetup, normalizePage, twipToCm, defaultPage, safePageNum, safePageStart, safePageFormat } from './page';
 
 const PB = '\uE000PB\uE000'; // chwilowy znacznik podziału strony
 
@@ -1244,14 +1238,14 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           const rid = wattr(ref, 'id', R) ?? '';
           const rel = rels.get(rid);
           const target = rel && rel.mode !== 'External' ? internalPartPath('word/document.xml', rel.target) : null;
-          if (!target) return { text: '', num: false, right: false, wm: '' };
+          if (!target) return {text:'',num:false,position:undefined,total:false,wm:''};
           let x = await read(target);
           if (!x) {
             // OPC part names may encode spaces; internalPartPath already
             // rejected encoded separators and encoded dot segments.
             try { x = await read(decodeURIComponent(target)); } catch { /* literal percent */ }
           }
-          if (!x) return { text: '', num: false, right: false, wm: '' };
+          if (!x) return {text:'',num:false,position:undefined,total:false,wm:''};
           return readHeaderFooter(parse(x));
         };
         const hd = await textOf('header'), ft = await textOf('footer');
@@ -1270,14 +1264,21 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           if(!gutter||edge!==(bindingTop?'top':bindingRight?'right':'left'))return val;
           return (val??({top:d.mt,bottom:d.mb,left:d.ml,right:d.mr}[edge]))+gutter;
         };
-        const none = { text: '', num: false, right: false };
+        const none:{text:string;num:boolean;position:'left'|'center'|'right'|undefined;total:boolean}={text:'',num:false,position:undefined,total:false};
         const he = diffEven ? await textOf('header', 'even') : none, fe = diffEven ? await textOf('footer', 'even') : none;
-        const hf1 = diffFirst ? await textOf('header', 'first', first) : { text: '' }, ff1 = diffFirst ? await textOf('footer', 'first', first) : { text: '' };
+        const hf1 = diffFirst ? await textOf('header', 'first', first) : none, ff1 = diffFirst ? await textOf('footer', 'first', first) : none;
+        const position=(head:typeof none,foot:typeof none)=>safePageNum(foot.num?'footer-'+(foot.position??'center'):head.num?'header-'+(head.position??'right'):'none');
+        const pn=kid(sects[0],'pgNumType');
         page = normalizePage({
           w, h, landscape:orient(sp),
           mt: margin('top'), mb: margin('bottom'), ml: margin('left'), mr: margin('right'),
           header: hd.text, footer: ft.text,
-          num: ft.num ? (ft.right ? 'footer-right' : 'footer-center') : hd.num ? 'header-right' : 'none',
+          num:position(hd,ft),
+          ...(wattr(pn,'start')!=null?{numStart:safePageStart(wattr(pn,'start'))}:{}),
+          ...(wattr(pn,'fmt')!=null?{numFormat:safePageFormat(wattr(pn,'fmt'))}:{}),
+          ...(diffFirst?{numFirst:position(hf1,ff1)}:{}),...(diffEven?{numEven:position(he,fe)}:{}),
+          ...(hd.total||ft.total||hf1.total||ff1.total||he.total||fe.total?{numTotal:true}:{}),
+          headerDist:n(mar,'header'),footerDist:n(mar,'footer'),
           diffEven, headerEven: he.text, footerEven: fe.text,
           diffFirst, headerFirst: hf1.text, footerFirst: ff1.text,
           cols:colsOf(sp),colGap:columnGap(sp),
