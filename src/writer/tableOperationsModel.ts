@@ -95,9 +95,12 @@ export function transformTable(table:PMNode,where:TableLocation,operation:TableO
 // Conversion is intentionally limited to one paragraph per cell, without
 // embedded tabs. Cell formatting is removed, but all inline marks and atoms
 // are retained; complex tables are rejected instead of flattening silently.
-export function tableToParagraphs(table:PMNode):PMNode[]|null{
+export type TableSeparator='\t'|';'|',';
+const supportedSeparator=(s:TableSeparator)=>s==='\t'||s===';'||s===',';
+export function tableToParagraphs(table:PMNode,separator:TableSeparator='\t'):PMNode[]|null{
+ if(!supportedSeparator(separator))return null;
  const grid=simpleGrid(table);if(!grid)return null;
- if(grid.some(r=>r.some(c=>c.content?.length!==1||c.content![0].type!=='paragraph'||c.content![0].content?.some(n=>n.text?.includes('\t')))))return null;
+ if(grid.some(r=>r.some(c=>c.content?.length!==1||c.content![0].type!=='paragraph'||c.content![0].content?.some(n=>n.text?.includes(separator)))))return null;
  // One output paragraph cannot carry two different paragraph layouts.
  // Reject that conversion rather than silently apply the first cell's layout.
  const layoutKey=(attrs:PMNode['attrs'])=>JSON.stringify(attrs??{},(_key,value:unknown)=>{
@@ -110,11 +113,12 @@ export function tableToParagraphs(table:PMNode):PMNode[]|null{
  if(grid.some(row=>row.some(cell=>layoutKey(cell.content![0].attrs)!==layoutKey(row[0].content![0].attrs))))return null;
  return grid.map(row=>{
   const parts:PMNode[]=[];
-  row.forEach((c,i)=>{if(i)parts.push({type:'text',text:'\t'});parts.push(...(c.content![0].content??[]));});
+  row.forEach((c,i)=>{if(i)parts.push({type:'text',text:separator});parts.push(...(c.content![0].content??[]));});
   return {type:'paragraph',attrs:{...row[0].content![0].attrs},content:parts};
  });
 }
-export function paragraphsToTable(paragraphs:PMNode[]):PMNode|null{
+export function paragraphsToTable(paragraphs:PMNode[],separator:TableSeparator='\t'):PMNode|null{
+ if(!supportedSeparator(separator))return null;
  if(!paragraphs.length||paragraphs.length>500||paragraphs.some(p=>p.type!=='paragraph'))return null;
  // Preflight the tab count and shape before splitting large text nodes or
  // creating cell/paragraph objects. Stop at the existing supported limits.
@@ -124,7 +128,7 @@ export function paragraphsToTable(paragraphs:PMNode[]):PMNode|null{
   for(const node of p.content??[]){
    if(node.type!=='text'||!node.text)continue;
    let offset=0;
-   while((offset=node.text.indexOf('\t',offset))!==-1){
+   while((offset=node.text.indexOf(separator,offset))!==-1){
     if(++width>100)return null;
     offset++;
    }
@@ -135,8 +139,8 @@ export function paragraphsToTable(paragraphs:PMNode[]):PMNode|null{
  const rows=paragraphs.map(p=>{
   const cells:PMNode[][]=[[]];
   for(const node of p.content??[]){
-   if(node.type!=='text'||!node.text?.includes('\t')){cells.at(-1)!.push(node);continue;}
-   const parts=node.text.split('\t');parts.forEach((part,i)=>{if(i)cells.push([]);if(part)cells.at(-1)!.push({...node,text:part});});
+   if(node.type!=='text'||!node.text?.includes(separator)){cells.at(-1)!.push(node);continue;}
+   const parts=node.text.split(separator);parts.forEach((part,i)=>{if(i)cells.push([]);if(part)cells.at(-1)!.push({...node,text:part});});
   }
   return cells.map(content=>({type:'tableCell',content:[{type:'paragraph',attrs:{...p.attrs},content}]}));
  });
