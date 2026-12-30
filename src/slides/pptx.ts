@@ -42,7 +42,7 @@ function parseChartXml(doc: Document): NonNullable<El['ch']> | null {
     for (const pt of Array.from(nodes)) {
       const raw = pt.getAttribute('idx') ?? '';
       const i = Number(raw);
-      if (!/^\d+$/.test(raw) || !Number.isSafeInteger(i) || i >= 100000)
+      if (!/^\d+$/.test(raw) || !Number.isSafeInteger(i) || i >= 100000 || Object.prototype.hasOwnProperty.call(out,i))
         throw new Error('Niepoprawny lub zbyt duży indeks danych wykresu PPTX.');
       out[i] = pt.getElementsByTagNameNS(C, 'v')[0]?.textContent ?? '';
     }
@@ -77,6 +77,15 @@ function parseChartXml(doc: Document): NonNullable<El['ch']> | null {
   } else cats = pts(category);
   let maxPoints = cats.length;
   const series = sers.map((sr, i) => {
+    if (nm === 'scatter' && i > 0) {
+      // The presentation model shares the X coordinates across all series.
+      // Refuse series with independent X coordinates instead of silently shifting points.
+      const xs = pts(first(sr,'xVal'));
+      const same = (v:string,w:string) => v === w ||
+        (!!v.trim() && !!w.trim() && Number.isFinite(Number(v)) && Number(v) === Number(w));
+      if(xs.length !== cats.length || xs.some((x,j)=>!same(x,cats[j])))
+        throw new Error('Nieobsługiwane różne współrzędne X serii wykresu PPTX.');
+    }
     const name = first(sr, 'tx')?.getElementsByTagNameNS(C, 'v')[0]?.textContent ?? `Seria ${i + 1}`;
     const values = pts(first(sr, nm === 'scatter' ? 'yVal' : 'val'));
     maxPoints = Math.max(maxPoints, values.length);
@@ -141,14 +150,14 @@ function parasXml(paras: Para[] | undefined, num: number): string {
       ? `<a:pPr marL="342900" indent="-342900" algn="${algn}"><a:buFont typeface="Arial"/><a:buChar char="•"/></a:pPr>`
       : `<a:pPr marL="0" indent="0" algn="${algn}"><a:buNone/></a:pPr>`;
     const runs = p.runs.map((r) => {
-      const attrs = `lang="pl-PL"${r.size ? ` sz="${Math.round(r.size * 100)}"` : ''}${r.b ? ' b="1"' : ''}${r.i ? ' i="1"' : ''}${r.u ? ' u="sng"' : ''} dirty="0"`;
+      const attrs = `lang="pl-PL"${r.size ? ` sz="${Math.round(r.size * 100)}"` : ''}${r.b ? ' b="1"' : ''}${r.i ? ' i="1"' : ''}${r.u ? ' u="sng"' : ''}${r.strike ? ' strike="sngStrike"' : ''}${r.script ? ` baseline="${r.script==='super'?30000:-25000}"` : ''} dirty="0"`;
       const inner = (r.color ? fillXml(r.color) : '') + (r.font ? `<a:latin typeface="${esc(r.font)}"/>` : '');
       const rPr = `<a:rPr ${attrs}>${inner}</a:rPr>`;
       return r.t.split(NUM_FIELD).map(t => t.split(/\r\n?|\n/).map(line => line ? `<a:r>${rPr}<a:t>${esc(line)}</a:t></a:r>` : '').join(`<a:br>${rPr}</a:br>`)).join(`<a:fld id="${SLDNUM}" type="slidenum">${rPr}<a:t>${num}</a:t></a:fld>`);
     }).join('');
     const blank=p.runs.every(run=>!run.t);
     const endRun=p.runs[0];
-    const endAttrs=`lang="pl-PL"${endRun?.size ? ` sz="${Math.round(endRun.size * 100)}"` : ''}${blank&&endRun?.b?' b="1"':''}${blank&&endRun?.i?' i="1"':''}${blank&&endRun?.u?' u="sng"':''} dirty="0"`;
+    const endAttrs=`lang="pl-PL"${endRun?.size ? ` sz="${Math.round(endRun.size * 100)}"` : ''}${blank&&endRun?.b?' b="1"':''}${blank&&endRun?.i?' i="1"':''}${blank&&endRun?.u?' u="sng"':''}${blank&&endRun?.strike?' strike="sngStrike"':''}${blank&&endRun?.script?` baseline="${endRun.script==='super'?30000:-25000}"`:''} dirty="0"`;
     const endInner=blank&&endRun?((endRun.color?fillXml(endRun.color):'')+(endRun.font?`<a:latin typeface="${esc(endRun.font)}"/>`:'')):'';
     const end=endInner?`<a:endParaRPr ${endAttrs}>${endInner}</a:endParaRPr>`:`<a:endParaRPr ${endAttrs}/>`;
     return `<a:p>${ppr}${runs}${end}</a:p>`;
@@ -218,7 +227,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
         let rid = relOfMedia.get(el.img!);
         if (!rid) { rid = `rId${n++}`; relOfMedia.set(el.img!, rid); rels.push(`<Relationship Id="${rid}" Type="${R}/image" Target="../media/${m.name}"/>`); }
         shapes += `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="Obraz ${id}" descr="${esc(el.alt ?? '')}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>` +
-          `<p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrm}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${el.line&&(el.lineW??1)>0?`<a:ln w="${emu(el.lineW??1)}">${fillXml(el.line)}</a:ln>`:'<a:ln><a:noFill/></a:ln>'}</p:spPr></p:pic>`;
+          `<p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrm.replace('<a:xfrm>',`<a:xfrm${el.fh?' flipH="1"':''}${el.fv?' flipV="1"':''}>`)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${el.line&&(el.lineW??1)>0?`<a:ln w="${emu(el.lineW??1)}">${fillXml(el.line)}</a:ln>`:'<a:ln><a:noFill/></a:ln>'}</p:spPr></p:pic>`;
         return;
       }
       if (el.type === 'table') {
@@ -263,7 +272,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
     const bg = bgXml(slide.bg);
     const trans = slide.transition ? `<p:transition spd="med">${slide.transition === 'fade' ? '<p:fade/>' : slide.transition === 'push' ? '<p:push dir="l"/>' : '<p:zoom dir="in"/>'}</p:transition>` : '';
     const timing = timingXml(slide.els);
-    zip.file(`ppt/slides/slide${si + 1}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ${NSD}${slide.hidden ? ' show="0"' : ''}${slide.hideMaster ? ' showMasterSp="0"' : ''}><p:cSld>${bg}${EMPTY_TREE}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>${trans}${timing}</p:sld>`);
+    zip.file(`ppt/slides/slide${si + 1}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ${NSD}${slide.hidden ? ' show="0"' : ''}${slide.hideMaster ? ' showMasterSp="0"' : ''}><p:cSld${slide.name ? ` name="${esc(slide.name)}"` : ''}>${bg}${EMPTY_TREE}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>${trans}${timing}</p:sld>`);
     if (slide.notes?.trim()) {
       const nn = ++notesCount;
       rels.push(`<Relationship Id="rIdN1" Type="${R}/notesSlide" Target="../notesSlides/notesSlide${nn}.xml"/>`);
@@ -523,6 +532,8 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     };
 
     const slide: Slide = { els: [] };
+    const name = kid(slideRoot,'cSld')?.getAttribute('name');
+    if(name?.trim()) slide.name=name;
     if (/^(0|false)$/.test(slideRoot.getAttribute('show')??''))slide.hidden=true;
     const section = sectionOf.get(sid.getAttribute('id') ?? '');
     if (section) slide.section = section;
@@ -653,6 +664,9 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const b = prop('b'); if (b === '1' || b === 'true' || (b == null && bold)) r.b = true;
           const i = prop('i'); if (i === '1' || i === 'true') r.i = true;
           const u = prop('u'); if (u && u !== 'none') r.u = true;
+          const strike=prop('strike'); if(strike==='sngStrike'||strike==='dblStrike')r.strike=true;
+          const baseline=Number(prop('baseline')??0);
+          if(Number.isFinite(baseline)&&baseline!==0)r.script=baseline>0?'super':'sub';
           const c = colorOf(rPr) ?? colorOf(para) ?? colorOf(dflt) ?? colorOf(generalRun) ?? dfc; if (c) r.color = c;
           const f = (kid(rPr,'latin') ?? kid(para,'latin') ?? kid(dflt,'latin') ?? kid(generalRun,'latin'))?.getAttribute('typeface');
           if (f) r.font = f.startsWith('+') ? fonts.get(f) : f;
@@ -667,7 +681,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         // PowerPoint stores the insertion formatting of an empty paragraph
         // in endParaRPr rather than in a text run.
         const endProps=drawingKid(p,'endParaRPr');
-        if(!runs.length&&endProps&&(['sz','b','i','u'].some(k=>endProps.hasAttribute(k))||kid(endProps,'solidFill')||kid(endProps,'latin')))addRun(endProps,'');
+        if(!runs.length&&endProps&&(['sz','b','i','u','strike','baseline'].some(k=>endProps.hasAttribute(k))||kid(endProps,'solidFill')||kid(endProps,'latin')))addRun(endProps,'');
         out.push({ runs, align: al === 'ctr' ? 'center' : al === 'r' ? 'right' : al === 'just' || al === 'justLow' || al === 'dist' ? 'justify' : undefined, bullet: bullet || undefined });
       }
       return out;
@@ -701,7 +715,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
               for (const child of els.slice(first)) {
                 if (flipX) child.x = twiceX - child.x - child.w;
                 if (flipY) child.y = twiceY - child.y - child.h;
-                if (isLine(child.type)) {
+                if (isLine(child.type)||child.type==='image') {
                   if (flipX) child.fh = !child.fh;
                   if (flipY) child.fv = !child.fv;
                 }
@@ -752,7 +766,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           if (!id) throw new Error('Nie można odczytać obrazu PPTX: brak obsługiwanego osadzonego pliku.');
           const ln=kid(spPr,'ln'),line=kid(ln,'noFill')?undefined:colorOf(ln);
           const width=ln?.hasAttribute('w')?Number(ln.getAttribute('w'))/EMU:1;
-          els.push({ id: newId(), type: 'image', ...pos, img: id, alt,
+          els.push({ id: newId(), type: 'image', ...pos, img: id, alt, fh:xf.fh||undefined, fv:xf.fv||undefined,
             line, lineW:line&&Number.isFinite(width)&&width>=0?width:undefined });
           continue;
         }
@@ -908,3 +922,4 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
   if (!deck.slides.length) deck.slides.push({ els: [] });
   return deck;
 }
+

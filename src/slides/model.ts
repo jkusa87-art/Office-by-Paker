@@ -2,7 +2,7 @@ import { T } from '../i18n';
 import { colorToHex } from '../io/util';
 
 // Model prezentacji. Współrzędne w punktach (1 pt = 12700 EMU); slajd 16:9 to 960 x 540.
-export interface Run { t: string; b?: boolean; i?: boolean; u?: boolean; color?: string; size?: number; font?: string }
+export interface Run { t: string; b?: boolean; i?: boolean; u?: boolean; strike?: boolean; script?: 'super' | 'sub'; color?: string; size?: number; font?: string }
 export interface Para { runs: Run[]; align?: 'left' | 'center' | 'right' | 'justify'; bullet?: boolean }
 export type ElType = 'text' | 'rect' | 'ellipse' | 'roundRect' | 'image' | 'triangle' | 'diamond' | 'rightArrow' | 'line' | 'arrow' | 'table' | 'chart';
 export const isLine = (t: ElType) => t === 'line' || t === 'arrow';
@@ -128,7 +128,7 @@ export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol',
 export type Transition = 'fade' | 'push' | 'zoom';
 /** Sekcja: kolejne slajdy z tym samym `id`. */
 export interface Section { id: string; name: string }
-export interface Slide { bg?: string; els: El[]; notes?: string; transition?: Transition; section?: Section; hideMaster?: boolean; hidden?: boolean }
+export interface Slide { name?: string; bg?: string; els: El[]; notes?: string; transition?: Transition; section?: Section; hideMaster?: boolean; hidden?: boolean }
 /** `master` – slajd wzorcowy: tło i obiekty widoczne na wszystkich slajdach. */
 export interface Deck { w: number; h: number; slides: Slide[]; media: Record<string, string>; master?: Slide }
 
@@ -413,5 +413,6 @@ export function applyTheme(deck: Deck, t: Theme) {
     });
   }
 }
+
 
 
