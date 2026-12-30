@@ -28,7 +28,7 @@ let lang = 'pl';
 const fromOffice=e=>!!win && e.sender===win.webContents;
 ipcMain.on('lang', (e, value) => { if (fromOffice(e) && Object.prototype.hasOwnProperty.call(TEXTS, value)) lang = value; });
 const OK_URL = /^(https?:|mailto:)/i;
-const EXTS = /\.(docx|docm|dotx|dotm|odt|txt|html?|md|xlsx|xlsm|xltx|xltm|ods|csv|tsv|pptx|pptm|potx|ppsx|ppsm|odp)$/i;
+const EXTS = /\.(docx|docm|dotx|dotm|odt|ott|txt|html?|md|xlsx|xlsm|xltx|xltm|ods|ots|csv|tsv|pptx|pptm|potx|ppsx|ppsm|odp|otp)$/i;
 
 // Plik przekazany w wierszu poleceń (dwuklik, „Otwórz za pomocą”).
 function filesFromArgs(argv) {

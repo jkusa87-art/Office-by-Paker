@@ -4,6 +4,7 @@ import 'core-js/modules/es.array.at.js';
 import 'core-js/modules/es.object.has-own.js';
 import './style.css';
 import { mountLauncher } from './launcher';
+import { toast } from './ui';
 import { initNativeOpen, tellVersion } from './native';
 import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
@@ -80,6 +81,6 @@ async function start() {
     });
   }
   await route();
-  await initNativeOpen((file, target) => navigate('#/' + target, file));
+  await initNativeOpen((file, target) => navigate('#/' + target, file),message=>toast(app,message));
 }
 void start();

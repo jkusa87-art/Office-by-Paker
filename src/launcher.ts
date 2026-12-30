@@ -1,10 +1,10 @@
 import { getRecent, listRecent, removeRecent } from './recent';
-import { resolveNativeFile } from './native';
+import { hasZipSignature, NativeFileError, resolveNativeFile } from './native';
 // Ekran startowy pakietu: wybór edytora albo otwarcie pliku (edytor dobierany po rozszerzeniu).
 const APPS = [
-  { id: 'dokumenty', name: 'Dokumenty', tag: 'pisz i formatuj', color: '#2b6cb0', icon: 'writer', ready: true, exts: ['docx', 'docm', 'dotx', 'dotm', 'odt', 'txt', 'html', 'htm', 'md'], desc: 'Edytor tekstu: DOCX, ODT, TXT, HTML' },
-  { id: 'tabele', name: 'Tabele', tag: 'policzy wszystko', color: '#2f855a', icon: 'calc', ready: true, exts: ['xlsx', 'xlsm', 'xltx', 'xltm', 'ods', 'csv', 'tsv'], desc: 'Arkusze: XLSX, ODS, CSV, TSV' },
-  { id: 'prezentacje', name: 'Prezentacje', tag: 'pokaże wszystko', color: '#dd6b20', icon: 'impress', ready: true, exts: ['pptx', 'pptm', 'potx', 'ppsx', 'ppsm', 'odp'], desc: 'Slajdy: PPTX, ODP' },
+  { id: 'dokumenty', name: 'Dokumenty', tag: 'pisz i formatuj', color: '#2b6cb0', icon: 'writer', ready: true, exts: ['docx', 'docm', 'dotx', 'dotm', 'odt', 'ott', 'txt', 'html', 'htm', 'md'], desc: 'Edytor tekstu: DOCX, ODT, TXT, HTML' },
+  { id: 'tabele', name: 'Tabele', tag: 'policzy wszystko', color: '#2f855a', icon: 'calc', ready: true, exts: ['xlsx', 'xlsm', 'xltx', 'xltm', 'ods', 'ots', 'csv', 'tsv'], desc: 'Arkusze: XLSX, ODS, CSV, TSV' },
+  { id: 'prezentacje', name: 'Prezentacje', tag: 'pokaże wszystko', color: '#dd6b20', icon: 'impress', ready: true, exts: ['pptx', 'pptm', 'potx', 'ppsx', 'ppsm', 'odp', 'otp'], desc: 'Slajdy: PPTX, ODP' },
 ];
 
 const REL = 'https://github.com/jkusa87-art/Office-by-Paker/releases/latest';
@@ -46,10 +46,10 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
       <button id="openfile" class="btn primary">Otwórz plik…</button>
       <span class="hint">albo przeciągnij tu plik (DOCX, ODT, XLSX, ODS, PPTX, ODP) – otwiera się lokalnie, nic nie jest wysyłane</span>
     </div>
-    <section class="recent" id="recent" hidden><div class="rhead"><h2>Ostatnie pliki</h2><button class="btn small" id="rclear">Wyczyść listę</button></div><div class="rlist"></div></section>
+    <section class="recent" id="recent" hidden><div class="rhead"><h2>Ostatnie pliki</h2><button class="btn small" id="rclear">Wyczyść listę</button></div><label class="rsearch">Szukaj ostatnich plików <input type="search" id="rsearch" placeholder="Nazwa pliku…" autocomplete="off"></label><p id="rresult" role="status" aria-live="polite" hidden></p><div class="rlist"></div></section>
     <p class="msg" id="msg" role="status" aria-live="polite" aria-atomic="true"></p>
     ${isWeb() ? getSection() : ''}
-    <input type="file" id="fileinput" hidden accept=".docx,.docm,.dotx,.dotm,.odt,.txt,.html,.htm,.md,.xlsx,.xlsm,.xltx,.xltm,.ods,.csv,.tsv,.pptx,.pptm,.potx,.ppsx,.ppsm,.odp">
+    <input type="file" id="fileinput" hidden accept=".docx,.docm,.dotx,.dotm,.odt,.ott,.txt,.html,.htm,.md,.xlsx,.xlsm,.xltx,.xltm,.ods,.ots,.csv,.tsv,.pptx,.pptm,.potx,.ppsx,.ppsm,.odp,.otp">
   </div>`;
 
   (window as unknown as { PakerI18n?: { initSelect: (e: Element | null) => void } }).PakerI18n?.initSelect(root.querySelector('#lang'));
@@ -70,9 +70,9 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
     void (async()=>{
       try {
         const prefix=await file.slice(0,4).arrayBuffer();
-        const zipped=prefix.byteLength===4 && new DataView(prefix).getUint32(0)===0x504b0304;
+        const zipped=hasZipSignature(prefix);
         if(!active || ask!==requested)return;
-        if(zipped){
+        if(zipped || /^(ott|ots|otp)$/.test(ext)){
           const resolved=await resolveNativeFile(file.name,await file.arrayBuffer());
           if(!active || ask!==requested)return;
           if(resolved){msg.textContent='';open(resolved.file.name===file.name?file:resolved.file,resolved.target);return;}
@@ -80,8 +80,8 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
         if(!app){msg.textContent=ext?`Nieobsługiwany format: .${ext}`:'Nie rozpoznano formatu pliku.';return;}
         if(!app.ready){msg.textContent=`${app.name} będą dostępne wkrótce – plik .${ext} otworzy się tam.`;return;}
         msg.textContent='';open(file,app.id);
-      } catch {
-        if(active && ask===requested)msg.textContent='Nie udało się odczytać pliku.';
+      } catch(e) {
+        if(active && ask===requested)msg.textContent=e instanceof NativeFileError?e.message:'Nie udało się odczytać pliku.';
       }
     })();
   };
@@ -108,6 +108,15 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
   // ostatnie pliki
   const sec = root.querySelector<HTMLElement>('#recent')!, list = sec.querySelector<HTMLElement>('.rlist')!;
   const clearButton=sec.querySelector<HTMLButtonElement>('#rclear')!;
+  const search=sec.querySelector<HTMLInputElement>('#rsearch')!, result=sec.querySelector<HTMLElement>('#rresult')!;
+  const fold=(value:string)=>value.toLocaleLowerCase('pl-PL').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/ł/g,'l');
+  const filterRecent=()=>{
+    const query=fold(search.value.trim());
+    const rows=Array.from(list.querySelectorAll<HTMLElement>('.rrow'));
+    let shown=0;for(const row of rows){const name=row.querySelector<HTMLElement>('.ritem')?.title??'';row.hidden=!!query&&!fold(name).includes(query);row.style.display=row.hidden?'none':'';if(!row.hidden)shown++;}
+    result.hidden=!query;result.textContent=shown?('Znaleziono: '+shown):'Nie znaleziono plików.';
+  };
+  search.addEventListener('input',filterRecent);
   const ICON: Record<string, string> = { dokumenty: 'writer', tabele: 'calc', prezentacje: 'impress' };
   const fmtDate = (t: number) => new Date(t).toLocaleString('pl-PL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   const esc = (x: string) => x.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
@@ -115,6 +124,7 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
     if (!active || recentEpoch !== 0 || !items.length) return;
     sec.hidden = false;
     list.innerHTML = items.map((i) => `<div class="rrow"><button class="ritem" data-id="${esc(i.id)}" title="${esc(i.name)}"><img src="icons/office_${ICON[i.target] ?? 'writer'}_64x64.png" alt="" width="32" height="32"><span><strong>${esc(i.name)}</strong><small>${fmtDate(i.ts)} · ${Math.max(1, Math.round(i.size / 1024))} KB</small></span></button><button type="button" class="rremove btn small" data-id="${esc(i.id)}" aria-label="Usuń z listy: ${esc(i.name)}" title="Usuń z listy">×</button></div>`).join('');
+    filterRecent();
   });
   list.addEventListener('click', async (e) => {
     const remove=(e.target as HTMLElement).closest<HTMLButtonElement>('.rremove');
@@ -127,9 +137,9 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
       if(!active)return;
       clearButton.disabled=false;remove.disabled=false;
       if(ok===false){if(ask===requested)msg.textContent='Nie udało się usunąć pliku z listy. Spróbuj ponownie.';return;}
-      row.remove();sec.hidden=!list.childElementCount;
+      row.remove();sec.hidden=!list.childElementCount;filterRecent();
       if(ask===requested)msg.textContent='';
-      if(hadFocus && document.activeElement===document.body)(list.querySelector<HTMLElement>('.rremove')??root.querySelector<HTMLElement>('#openfile'))?.focus();
+      if(hadFocus && document.activeElement===document.body)(list.querySelector<HTMLElement>('.rrow:not([hidden]) .rremove')??(!sec.hidden?search:root.querySelector<HTMLElement>('#openfile')))?.focus();
       return;
     }
     const b = (e.target as HTMLElement).closest<HTMLElement>('.ritem'); if (!b) return;
@@ -140,11 +150,12 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
   });
   clearButton.addEventListener('click', async () => {
     if(!active || clearButton.disabled)return;
+    const hadFocus=document.activeElement===clearButton||sec.contains(document.activeElement);
     const epoch=++recentEpoch, ask=++requested; sec.hidden = true;clearButton.disabled=true;
     const ok=await removeRecent();
     if(!active || epoch!==recentEpoch)return;
     clearButton.disabled=false;
     if(ok===false){sec.hidden=!list.childElementCount; if(ask===requested) msg.textContent='Nie udało się wyczyścić listy ostatnich plików. Spróbuj ponownie.';}
-    else { list.replaceChildren(); if(ask===requested) msg.textContent=''; }
+    else { list.replaceChildren(); search.value='';filterRecent();if(ask===requested){msg.textContent='';if(hadFocus && (document.activeElement===document.body||sec.contains(document.activeElement)))root.querySelector<HTMLElement>('#openfile')?.focus();} }
   });
 }

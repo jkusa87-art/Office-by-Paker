@@ -1,9 +1,9 @@
 // Otwieranie plików przekazanych przez system: Electron (argument wiersza poleceń / "Otwórz za pomocą") i Android (intent VIEW).
 export type Target = 'dokumenty' | 'tabele' | 'prezentacje';
 const MAP: Record<string, Target> = {
-  docx: 'dokumenty', docm: 'dokumenty', dotx: 'dokumenty', dotm: 'dokumenty', odt: 'dokumenty', txt: 'dokumenty', html: 'dokumenty', htm: 'dokumenty', md: 'dokumenty',
-  xlsx: 'tabele', xlsm: 'tabele', xltx: 'tabele', xltm: 'tabele', ods: 'tabele', csv: 'tabele', tsv: 'tabele',
-  pptx: 'prezentacje', pptm: 'prezentacje', potx: 'prezentacje', ppsx: 'prezentacje', ppsm: 'prezentacje', odp: 'prezentacje',
+  docx: 'dokumenty', docm: 'dokumenty', dotx: 'dokumenty', dotm: 'dokumenty', odt: 'dokumenty', ott: 'dokumenty', txt: 'dokumenty', html: 'dokumenty', htm: 'dokumenty', md: 'dokumenty',
+  xlsx: 'tabele', xlsm: 'tabele', xltx: 'tabele', xltm: 'tabele', ods: 'tabele', ots: 'tabele', csv: 'tabele', tsv: 'tabele',
+  pptx: 'prezentacje', pptm: 'prezentacje', potx: 'prezentacje', ppsx: 'prezentacje', ppsm: 'prezentacje', odp: 'prezentacje', otp: 'prezentacje',
 };
 export const targetForExt = (ext: string): Target | null => {
   const key=ext.toLowerCase();
@@ -35,22 +35,35 @@ function smallMime(entry:unknown):Promise<string|null>{
   });
 }
 
-/** Rozpoznaje typ po zawartości, gdy system nie podał nazwy pliku (np. content:// na Androidzie). */
-export async function sniffExt(data: ArrayBuffer): Promise<string | null> {
+/** ZIP containers can be documents, arbitrary archives or conflicting office packages. */
+type PackageInfo={format:string|null;archive:boolean;ambiguous:boolean;odfContent:boolean};
+const notPackage:PackageInfo={format:null,archive:false,ambiguous:false,odfContent:false};
+async function inspectPackage(data:ArrayBuffer):Promise<PackageInfo>{
   try {
     const JSZip = (await import('jszip')).default;
     const z = await JSZip.loadAsync(data);
-    if (z.file('word/document.xml')) return 'docx';
-    if (z.file('xl/workbook.xml')) return 'xlsx';
-    if (z.file('ppt/presentation.xml')) return 'pptx';
-    const m = await smallMime(z.file('mimetype'));
-    const kind = /^application\/vnd\.oasis\.opendocument\.(text|spreadsheet|presentation)(?:-template)?$/.exec(m?.trim() ?? '')?.[1];
-    if (kind === 'text') return 'odt';
-    if (kind === 'spreadsheet') return 'ods';
-    if (kind === 'presentation') return 'odp';
-  } catch { /* nie jest archiwum */ }
-  return null;
+    const families:string[]=[];
+    if (z.file('word/document.xml')) families.push('docx');
+    if (z.file('xl/workbook.xml')) families.push('xlsx');
+    if (z.file('ppt/presentation.xml')) families.push('pptx');
+    const m=await smallMime(z.file('mimetype'));
+    const kind=/^application\/vnd\.oasis\.opendocument\.(text|spreadsheet|presentation)(?:-template)?$/.exec(m?.trim()??'')?.[1];
+    if(kind==='text')families.push('odt');
+    if(kind==='spreadsheet')families.push('ods');
+    if(kind==='presentation')families.push('odp');
+    return {format:families.length===1?families[0]:null,archive:true,ambiguous:families.length>1,odfContent:!!z.file('content.xml')};
+  } catch {return notPackage;}
 }
+/** Recognize only an unambiguous office package. */
+export async function sniffExt(data:ArrayBuffer):Promise<string|null>{
+  return (await inspectPackage(data)).format;
+}
+export function hasZipSignature(data:ArrayBuffer):boolean{
+  if(data.byteLength<4)return false;
+  const signature=new DataView(data).getUint32(0);
+  return signature===0x504b0304 || signature===0x504b0506 || signature===0x504b0708;
+}
+export class NativeFileError extends Error {}
 
 type Cap = { isNativePlatform?: () => boolean };
 declare const __WERSJA__: string;
@@ -68,15 +81,24 @@ export async function resolveNativeFile(name:string,data:ArrayBuffer):Promise<{f
   const dot=name.lastIndexOf('.');
   const givenExt=dot>0?name.slice(dot+1).toLowerCase():'';
   const originalTarget=targetForExt(givenExt);
-  const zipped=data.byteLength>=4 && new DataView(data).getUint32(0)===0x504b0304;
-  const detected=(!originalTarget || zipped) ? await sniffExt(data) : null;
+  const zipped=hasZipSignature(data);
+  const templateFamily=givenExt==='ott'?'odt':givenExt==='ots'?'ods':givenExt==='otp'?'odp':undefined;
+  const info=(!originalTarget || zipped || templateFamily) ? await inspectPackage(data) : notPackage;
+  if(info.ambiguous)throw new NativeFileError('Plik zawiera sprzeczne formaty pakietu biurowego.');
+  const detected=info.format;
+  // A recoverable legacy ODF package may lack its short mimetype entry;
+  // let the proper ODF importer inspect content.xml rather than guessing an unrelated format.
+  const odfFallback=info.odfContent && /^(odt|ods|odp|ott|ots|otp)$/.test(givenExt);
+  if(info.archive && !detected && !odfFallback)throw new NativeFileError('Archiwum ZIP nie zawiera obsługiwanego dokumentu.');
+  if(templateFamily && !detected && !odfFallback)throw new NativeFileError('Nieprawidłowy szablon OpenDocument.');
   // Preserve known macro/template suffixes only when they belong to the
   // detected package family. A file mislabeled XLSX may actually be DOCX/ODT.
   const family= /^(docx|docm|dotx|dotm)$/.test(givenExt) ? 'docx'
     : /^(xlsx|xlsm|xltx|xltm)$/.test(givenExt) ? 'xlsx'
-    : /^(pptx|pptm|potx|ppsx|ppsm)$/.test(givenExt) ? 'pptx' : givenExt;
-  const keep=!!originalTarget && (!detected || detected===family);
-  const ext=keep ? givenExt : detected??'';
+    : /^(pptx|pptm|potx|ppsx|ppsm)$/.test(givenExt) ? 'pptx' : templateFamily ?? givenExt;
+  const keep=!!originalTarget && !templateFamily && (!detected || detected===family);
+  // Import templates as fresh standard documents; never infer a template save target.
+  const ext=keep ? givenExt : detected??(odfFallback?templateFamily:'')??'';
   const target=targetForExt(ext);
   if(!target)return null;
   const stem=(dot>0?name.slice(0,dot):name).trim() || 'dokument';
@@ -100,10 +122,15 @@ export async function nativeDataBuffer(data:string|Blob):Promise<ArrayBuffer> {
   return buf.buffer;
 }
 
-export async function initNativeOpen(open: (file: File, target: Target) => void | Promise<void>) {
+export async function initNativeOpen(open: (file: File, target: Target) => void | Promise<void>, onError:(message:string)=>void = ()=>{}) {
+  const report=(e:unknown)=>{
+    console.error('Nie udało się otworzyć pliku z systemu',e);
+    onError(e instanceof NativeFileError ? e.message : 'Nie udało się otworzyć pliku z systemu.');
+  };
   const accept = async (name: string, data: ArrayBuffer) => {
     const resolved=await resolveNativeFile(name,data);
-    if(resolved)await open(resolved.file,resolved.target);
+    if(!resolved)throw new NativeFileError('Nieobsługiwany format pliku.');
+    await open(resolved.file,resolved.target);
   };
   const w = window as unknown as { paker?: { initialFile(): Promise<{ name: string; data: Uint8Array } | null>; onOpen(cb: (f: { name: string; data: Uint8Array }) => void): void }; Capacitor?: Cap };
   if (w.paker) {
@@ -111,8 +138,8 @@ export async function initNativeOpen(open: (file: File, target: Target) => void 
     // Register the listener before waiting for initialization; otherwise a
     // second OS open can disappear. Serialize with the navigation guard.
     const initial = Promise.resolve().then(()=>w.paker!.initialFile());
-    let pending = initial.then(f=>f ? accept(f.name,toBuf(f.data)) : undefined).catch(e=>{console.error('Nie udało się otworzyć pliku z systemu',e);});
-    w.paker.onOpen(x=>{pending=pending.then(()=>accept(x.name,toBuf(x.data))).catch(e=>{console.error('Nie udało się otworzyć pliku z systemu',e);});});
+    let pending = initial.then(f=>f ? accept(f.name,toBuf(f.data)) : undefined).catch(report);
+    w.paker.onOpen(x=>{pending=pending.then(()=>accept(x.name,toBuf(x.data))).catch(report);});
     await pending;
   }
   if (w.Capacitor?.isNativePlatform?.()) {
@@ -128,9 +155,9 @@ export async function initNativeOpen(open: (file: File, target: Target) => void 
         let name=segment;
         try { name=decodeURIComponent(segment); } catch { /* malformed URI: sniff content instead */ }
         await accept(name,buf);
-      } catch (e) { console.error('Nie udało się otworzyć pliku z systemu', e); }
+      } catch (e) { report(e); }
     };
-    const initial=App.getLaunchUrl().then(launch=>launch?.url ? handle(launch.url) : undefined).catch(e=>{console.error('Nie udało się odczytać adresu startowego',e);});
+    const initial=App.getLaunchUrl().then(launch=>launch?.url ? handle(launch.url) : undefined).catch(report);
     let pending=initial;
     await App.addListener('appUrlOpen',e=>{pending=pending.then(()=>handle(e.url));});
     await pending;
