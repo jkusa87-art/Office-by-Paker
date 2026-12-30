@@ -12,7 +12,7 @@ import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
-import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
+import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
 import { esc, colorToHex } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -68,6 +68,7 @@ function inkWithOpacity(color:string|undefined,opacity:number|undefined):string{
 /** Rysuje slajd (w jednostkach 960x540) do kontenera. */
 let markerSequence = 0;
 function applyTextInsets(node:HTMLElement,el:El){
+  if(el.verticalText){node.style.writingMode='vertical-rl';node.style.textOrientation='mixed';}
   if(el.noWrap){node.style.whiteSpace='pre';for(const p of Array.from(node.querySelectorAll<HTMLElement>('p')))p.style.whiteSpace='pre';}
   if(el.insets&&validTextInsets(el.insets)){
     const {top,right,bottom,left}=el.insets;
@@ -93,6 +94,7 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       d.setAttribute('role',hasText || el.id===skip ? 'group' : 'img');
       d.setAttribute('aria-label',el.alt.trim());
     }
+    if(canRotate(el.type)&&validRotation(el.rotation)){d.style.transform=`rotate(${el.rotation}deg)`;d.style.transformOrigin='center center';}
     Object.assign(d.style, { left: el.x + 'px', top: el.y + 'px', width: el.w + 'px', height: el.h + 'px' });
     if (isLine(el.type) || isPolygon(el.type)) {
       const W = el.w, H = el.h, ns = 'http://www.w3.org/2000/svg';
@@ -105,8 +107,14 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       if (isLine(el.type)) {
         const markerId = 'slide-arrow-' + (++markerSequence);
         const x1 = el.fh ? W : 0, x2 = el.fh ? 0 : W, y1 = el.fv ? H : 0, y2 = el.fv ? 0 : H;
-        if (el.type === 'arrow') svg.innerHTML = `<defs><marker id="${markerId}" markerWidth="4" markerHeight="4" refX="3.2" refY="2" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L4,2 L0,4 z" fill="${esc(String(col))}"${validImageOpacity(el.lineOpacity)?` fill-opacity="${el.lineOpacity}"`:''}/></marker></defs>`;
-        svg.innerHTML += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"${validImageOpacity(el.lineOpacity)?` stroke-opacity="${el.lineOpacity}"`:''}${validLineCap(el.lineCap)?` stroke-linecap="${el.lineCap==='flat'?'butt':el.lineCap}"`:''}${el.dash?` stroke-dasharray="${el.dash==='dot'?`${sw},${sw*2}`:`${sw*4},${sw*2}`}"`:''}${el.type === 'arrow' ? ` marker-end="url(#${markerId})"${el.doubleArrow ? ` marker-start="url(#${markerId})"` : ''}` : ''}/>`;
+        const markerShape=(id:string,style:ArrowStyle|undefined)=>{
+          const path=style==='stealth'?'M0 0 L4 2 L0 4 L1 2 Z':style==='diamond'?'M0 2 L2 0 L4 2 L2 4 Z':style==='oval'?'M0 2 C0 -0.5 4 -0.5 4 2 C4 4.5 0 4.5 0 2 Z':style==='open'?'M0 0 L4 2 L0 4 L0.3 3.2 L2.7 2 L0.3 0.8 Z':'M0,0 L4,2 L0,4 z';
+          return `<marker id="${id}" markerWidth="4" markerHeight="4" refX="3.2" refY="2" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="${path}" fill="${esc(String(col))}"${validImageOpacity(el.lineOpacity)?` fill-opacity="${el.lineOpacity}"`:''}/></marker>`;
+        };
+        const separateStart=el.doubleArrow&&(el.arrowStartStyle??el.arrowStyle??'triangle')!==(el.arrowStyle??'triangle');
+        const startMarkerId=separateStart?markerId+'-start':markerId;
+        if(el.type==='arrow')svg.innerHTML=`<defs>${markerShape(markerId,el.arrowStyle)}${separateStart?markerShape(startMarkerId,el.arrowStartStyle??el.arrowStyle):''}</defs>`;
+        svg.innerHTML += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"${validImageOpacity(el.lineOpacity)?` stroke-opacity="${el.lineOpacity}"`:''}${validLineCap(el.lineCap)?` stroke-linecap="${el.lineCap==='flat'?'butt':el.lineCap}"`:''}${el.dash?` stroke-dasharray="${el.dash==='dot'?`${sw},${sw*2}`:`${sw*4},${sw*2}`}"`:''}${el.type === 'arrow' ? ` marker-end="url(#${markerId})"${el.doubleArrow ? ` marker-start="url(#${startMarkerId})"` : ''}` : ''}/>`;
         d.style.minHeight = '12px'; d.style.minWidth = '12px';
       } else {
         const pts =
@@ -313,25 +321,28 @@ export function parasToHtml(paras: Para[],interactiveLinks=false): string {
     const inner = p.runs.map((r) => {
       const underlineStyle=r.underlineStyle==='wave'?'wavy':r.underlineStyle==='double'?'double':'solid';
       const strikeStyle=r.strikeStyle==='double'?'double':'solid';
-      const splitDecoration=!!r.u&&!!r.strike&&underlineStyle!==strikeStyle;
+      const underlineColor=r.u&&r.underlineColor&&/^#[0-9a-f]{6}$/i.test(r.underlineColor)?r.underlineColor:undefined;
+      const splitDecoration=!!r.u&&!!r.strike&&(underlineStyle!==strikeStyle||!!underlineColor);
       const decorations=[r.u?'underline':'',r.strike&&!splitDecoration?'line-through':''].filter(Boolean).join(' ');
       const decorationStyle=r.u?underlineStyle:strikeStyle;
       const st = [
         r.b ? 'font-weight:700' : '', r.i ? 'font-style:italic' : '',
-        decorations?'text-decoration:'+decorations:'',decorations&&decorationStyle!=='solid'?'text-decoration-style:'+decorationStyle:'',
+        decorations?'text-decoration:'+decorations:'',decorations&&decorationStyle!=='solid'?'text-decoration-style:'+decorationStyle:'',underlineColor?'text-decoration-color:'+underlineColor:'',
         r.caps==='all'?'text-transform:uppercase':r.caps==='small'?'font-variant:small-caps':'',
         r.highlight&&/^#[0-9a-f]{6}$/i.test(r.highlight)?'background-color:'+r.highlight:'',
-        r.script ? 'vertical-align:'+r.script : '',
+        validScriptBaseline(r.baseline)?'vertical-align:'+((r.size??18)*r.baseline/100)+'px':r.script ? 'vertical-align:'+r.script : '',
         validTracking(r.tracking)?'letter-spacing:'+r.tracking+'px':'',
         r.color ? `color:${r.color}` : '', `font-size:${r.size ?? 18}px`, r.font ? `font-family:${cssFamily(r.font)}` : '',
       ].filter(Boolean).join(';');
       const href=safeSlideHref(r.href);
       const lang=safeTextLanguage(r.lang);const langAttr=lang?` lang="${esc(lang)}"`:'';
       const empty=r.t===''?' data-paker-empty-run="1"':'';
+      const baseline=validScriptBaseline(r.baseline)?` data-baseline="${r.baseline}"`:'';
+      const underlineInk=underlineColor?` data-underline-color="${underlineColor}"`:'';
       const rawText=esc(r.t)||'&#8203;';
       const text=splitDecoration?`<span style="text-decoration:line-through;text-decoration-style:${strikeStyle}"${empty}>${rawText}</span>`:rawText;
-      if(href&&interactiveLinks)return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" style="${esc(st)}"${langAttr}${empty}>${text}</a>`;
-      return `<span style="${esc(st+(href?';cursor:default':''))}"${href?` data-paker-link="${esc(href)}"`:''}${langAttr}${empty}>${text}</span>`;
+      if(href&&interactiveLinks)return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" style="${esc(st)}"${langAttr}${empty}${baseline}${underlineInk}>${text}</a>`;
+      return `<span style="${esc(st+(href?';cursor:default':''))}"${href?` data-paker-link="${esc(href)}"`:''}${langAttr}${empty}${baseline}${underlineInk}>${text}</span>`;
     }).join('');
     const spacing=(validFixedLineSpacing(p.lineSpacingPt)?';line-height:'+p.lineSpacingPt+'px':validLineSpacing(p.lineSpacing)?';line-height:'+p.lineSpacing:'')+(validParagraphSpace(p.spaceBefore)?';margin-top:'+p.spaceBefore+'px':'')+(validParagraphSpace(p.spaceAfter)?';margin-bottom:'+p.spaceAfter+'px':'');
     const level=p.bullet&&validBulletLevel(p.bulletLevel)?p.bulletLevel:0;
@@ -387,7 +398,8 @@ export function htmlToParas(root: HTMLElement): Para[] {
           const st=styleEl===el?cs:getComputedStyle(styleEl);
           const decoration=st.textDecorationLine||st.textDecoration||'';
           const kind=st.textDecorationStyle||'';
-          if(decoration.includes('underline')||styleEl.tagName==='U'){r.u=true;if(!r.underlineStyle){if(kind==='double')r.underlineStyle='double';else if(kind==='wavy')r.underlineStyle='wave';}}
+          const explicitInk=styleEl.getAttribute('data-underline-color');if(explicitInk&&/^#[0-9a-f]{6}$/i.test(explicitInk)){r.u=true;r.underlineColor=explicitInk.toLowerCase();}
+          if(decoration.includes('underline')||styleEl.tagName==='U'){r.u=true;if(!r.underlineStyle){if(kind==='double')r.underlineStyle='double';else if(kind==='wavy')r.underlineStyle='wave';}if(!r.underlineColor&&st.textDecorationColor&&st.textDecorationColor!=='currentcolor'){const ink=toHex(st.textDecorationColor);if(/^#[0-9a-f]{6}$/i.test(ink)&&ink!==toHex(st.color))r.underlineColor=ink;}}
           if(decoration.includes('line-through')||['S','STRIKE','DEL'].includes(styleEl.tagName)){r.strike=true;if(kind==='double')r.strikeStyle='double';}
           if(!r.caps){if(st.textTransform==='uppercase')r.caps='all';else if(st.fontVariant==='small-caps')r.caps='small';}
           if(!r.highlight){
@@ -396,7 +408,11 @@ export function htmlToParas(root: HTMLElement): Para[] {
               const color=toHex(bg);if(/^#[0-9a-f]{6}$/i.test(color))r.highlight=color;
             }
           }
-          if(!r.script){
+          const rawBaseline=styleEl.getAttribute('data-baseline');
+          if(r.baseline===undefined&&rawBaseline!==null&&validScriptBaseline(Number(rawBaseline))){
+            r.baseline=Number(rawBaseline);r.script=r.baseline>0?'super':r.baseline<0?'sub':undefined;
+          }
+          if(!r.script&&r.baseline===undefined){
             const shift=st.verticalAlign;
             if(shift==='super'||styleEl.tagName==='SUP')r.script='super';
             else if(shift==='sub'||styleEl.tagName==='SUB')r.script='sub';
@@ -408,7 +424,7 @@ export function htmlToParas(root: HTMLElement): Para[] {
         }
         if (cs.color) r.color = toHex(cs.color);
         const fs = parseFloat(cs.fontSize);
-        if (fs) r.size = Math.round(fs * 10) / 10;
+        if (fs) r.size = Math.round(fs * 100) / 100;
         const ff = firstFontFamily(cs.fontFamily || '');
         if (ff && ff.toLowerCase() !== DEF_FONT.toLowerCase()) r.font = ff;
         const last = runs[runs.length - 1];
@@ -827,6 +843,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (multi.size > 1) multi.forEach((id) => Array.from(stage.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node => node.dataset.id === id)?.classList.add('msel'));
     if (!e || editing || multi.size > 1) { handles.hidden = true; return; }
     handles.hidden = false;
+    handles.style.transform=canRotate(e.type)&&validRotation(e.rotation)?`rotate(${e.rotation}deg)`:'';
+    handles.style.transformOrigin='center center';
     Object.assign(handles.style, { left: e.x * scale + 'px', top: e.y * scale + 'px', width: e.w * scale + 'px', height: e.h * scale + 'px' });
     handles.innerHTML = HND.map((h) => `<i class="h ${h}" data-h="${h}"></i>`).join('');
   }
@@ -978,7 +996,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const toggleScript=(mode:'super'|'sub')=>{
     if(editing){document.execCommand(mode==='super'?'superscript':'subscript');return;}
     const runs=selEls().flatMap(e=>(e.paras??[]).flatMap(p=>p.runs));
-    if(runs.length){const on=runs.every(r=>r.script===mode);styleAll(r=>{r.script=on?undefined:mode;});}
+    if(runs.length){const on=runs.every(r=>r.script===mode);styleAll(r=>{r.script=on?undefined:mode;delete r.baseline;});}
   };
   tool('super',()=>toggleScript('super'));tool('sub',()=>toggleScript('sub'));
   $<HTMLInputElement>('color').addEventListener('input', (ev) => {
@@ -1363,12 +1381,14 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       } else if (mode === 'move') { e.x = Math.round(o.x + dx); e.y = Math.round(o.y + dy); }
       else {
         let { x, y, w, h } = o;
-        if (mode.includes('e')) w = o.w + dx;
-        if (mode.includes('s')) h = o.h + dy;
-        if (mode.includes('w')) { w = o.w - dx; x = o.x + dx; }
-        if (mode.includes('n')) { h = o.h - dy; y = o.y + dy; }
+        const angle=canRotate(e.type)&&validRotation(e.rotation)?e.rotation*Math.PI/180:0;
+        const c=Math.cos(angle),q=Math.sin(angle),localX=c*dx+q*dy,localY=-q*dx+c*dy;
+        if (mode.includes('e')) w = o.w + localX;
+        if (mode.includes('s')) h = o.h + localY;
+        if (mode.includes('w')) { w = o.w - localX; x = o.x + localX; }
+        if (mode.includes('n')) { h = o.h - localY; y = o.y + localY; }
         if(m.shiftKey&&e.type==='image'){
-          const fitted=resizeImageBox(o,mode,dx,dy);
+          const fitted=resizeImageBox(o,mode,localX,localY);
           if(fitted)({x,y,w,h}=fitted);
         }
         // Connectors can be exactly horizontal or vertical, unlike area
@@ -1380,6 +1400,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         if (isLine(e.type) && !w && !h) {
           if (mode.includes('e')||mode.includes('w')) {w=1;if(mode.includes('w'))x--;}
           else {h=1;if(mode.includes('n'))y--;}
+        }
+        if(angle){
+          const cx=o.x+o.w/2,cy=o.y+o.h/2,lx=x+w/2-cx,ly=y+h/2-cy;
+          x=cx+c*lx-q*ly-w/2;y=cy+q*lx+c*ly-h/2;
         }
         Object.assign(e, { x: Math.round(x), y: Math.round(y), w, h });
       }
@@ -2017,6 +2041,48 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const value=Object.prototype.hasOwnProperty.call(joinModes,mode)?joinModes[mode]:undefined;
     return validLineJoin(value)?{lineJoin:value}:undefined;
   },'Wybierz prawidłowy rodzaj narożnika.');
+  const rotateObject=()=>objectSettings(e=>canRotate(e.type),'Obrót obiektu',e=>[{label:'Kąt w stopniach (−360 do 360)',value:String(e.rotation??0)}],(_e,[raw])=>{
+    const n=decimal(raw);if(n===undefined||Math.abs(n)>360)return;
+    return {rotation:normalizeRotation(n)};
+  },'Podaj kąt obrotu od −360 do 360 stopni.');
+  const verticalText=()=>{const e=oneSelected(textObject);if(e)act(()=>{e.verticalText=!e.verticalText||undefined;});};
+  const textAnchor=()=>objectSettings(textObject,'Wyrównanie pionowe tekstu',e=>[{label:'Położenie treści w obiekcie',value:e.anchor==='middle'?'Środek':e.anchor==='bottom'?'Dół':'Góra',options:['Góra','Środek','Dół']}],(_e,[mode])=>{
+    const anchor:El['anchor']=mode==='Góra'?'top':mode==='Środek'?'middle':mode==='Dół'?'bottom':undefined;
+    return anchor?{anchor}:undefined;
+  },'Wybierz prawidłowe wyrównanie pionowe tekstu.');
+  const fontSizeObject=(e:El)=>textObject(e)||e.type==='table';
+  const exactFontSize=()=>objectSettings(fontSizeObject,'Dokładny rozmiar czcionki (pt)',e=>[{label:'Rozmiar od 1 do 4000 pt',value:e.type==='table'?String(e.fs??18):sameValue(editableParas(e).flatMap(p=>p.runs.map(r=>String(r.size??18))))??''}],(e,[raw])=>{
+    const n=decimal(raw);if(!validFontSize(n))return;
+    const size=Math.round(n*100)/100;
+    if(e.type==='table')return {fs:size};
+    return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,size}))}))};
+  },'Podaj rozmiar od 1 do 4000 punktów.');
+  const customFont=()=>objectSettings(textObject,'Własna rodzina czcionki',e=>[{label:'Nazwa zainstalowanej czcionki; puste = domyślna',value:sameValue(editableParas(e).flatMap(p=>p.runs.map(r=>r.font??DEF_FONT)))??''}],(e,[raw])=>{
+    const font=safeFontFamily(raw);if(raw.trim()&&(!font||font.includes(',')))return;
+    return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,font:font===DEF_FONT?undefined:font}))}))};
+  },'Podaj pojedynczą nazwę czcionki bez znaków sterujących i przecinka.');
+  const preciseOutline=()=>objectSettings(e=>e.type!=='chart','Dokładna grubość obrysu (pt)',e=>[{label:'Grubość od 0 do 1584 pt (0 = brak)',value:String(isLine(e.type)?e.lineW??3:e.type==='table'?e.lineW??1:e.line?e.lineW??1:0)}],(e,[raw])=>{
+    const lineW=decimal(raw);if(lineW===undefined||lineW<0||lineW>1584)return;
+    return {lineW,...(lineW>0&&!e.line?{line:e.type==='table'?'#999999':'#333333'}:{})};
+  },'Podaj grubość od 0 do 1584 punktów.');
+  const toggleFill=()=>{const e=oneSelected(textObject);if(e)act(()=>{if(e.fill){delete e.fill;delete e.fillOpacity;}else e.fill=ACCENT;});};
+  const underlineColor=()=>objectSettings(textObject,'Kolor podkreślenia',e=>[{label:'Kolor #RRGGBB; domyślny = kolor tekstu',value:sameValue(editableParas(e).flatMap(p=>p.runs.map(r=>r.underlineColor??'domyślny')))??''}],(e,[raw])=>{
+    const v=raw.trim().toLowerCase();if(!v)return {};
+    if(v!=='domyślny'&&!/^#[0-9a-f]{6}$/.test(v))return;
+    return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,u:v==='domyślny'?r.u:true,underlineColor:v==='domyślny'?undefined:v}))}))};
+  },'Podaj kolor #RRGGBB lub wpisz domyślny.');
+  const arrowModes:Record<string,ArrowStyle>={'Trójkątny':'triangle','Wcięty':'stealth','Romb':'diamond','Owal':'oval','Otwarty':'open'};
+  const arrowObject=(e:El)=>e.type==='arrow';
+  const arrowHeads=()=>objectSettings(arrowObject,'Groty strzałki',e=>[{label:'Grot końcowy',value:Object.keys(arrowModes).find(k=>arrowModes[k]===(e.arrowStyle??'triangle'))??'Trójkątny',options:Object.keys(arrowModes)},{label:'Grot początkowy',value:e.doubleArrow?Object.keys(arrowModes).find(k=>arrowModes[k]===(e.arrowStartStyle??e.arrowStyle??'triangle'))??'Trójkątny':'Brak',options:['Brak',...Object.keys(arrowModes)]}],(_e,[tail,head])=>{
+    const arrowStyle=Object.prototype.hasOwnProperty.call(arrowModes,tail)?arrowModes[tail]:undefined,start=Object.prototype.hasOwnProperty.call(arrowModes,head)?arrowModes[head]:undefined;
+    if(!validArrowStyle(arrowStyle)||(head!=='Brak'&&!validArrowStyle(start)))return;
+    return {arrowStyle,arrowStartStyle:head==='Brak'?undefined:start,doubleArrow:head==='Brak'?undefined:true};
+  },'Wybierz prawidłowe groty strzałki.');
+  const baselineShift=()=>objectSettings(textObject,'Przesunięcie linii bazowej tekstu',e=>[{label:'Przesunięcie w % wysokości czcionki (−100 do 100; 0 = reset)',value:sameValue(editableParas(e).flatMap(p=>p.runs.map(r=>String(r.baseline??(r.script==='super'?30:r.script==='sub'?-25:0)))))??''}],(e,[raw])=>{
+    const n=decimal(raw);if(!validScriptBaseline(n))return;
+    const script:Run['script']=n>0?'super':n<0?'sub':undefined;
+    return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,script,baseline:n||undefined}))}))};
+  },'Podaj przesunięcie od −100% do 100%.');
   const objectName=()=>objectSettings(()=>true,'Nazwa obiektu',e=>[{label:'Nazwa robocza obiektu (puste = usuń)',value:e.name??''}],(_e,[raw])=>{
     if(!raw.trim())return {name:undefined};
     const name=safeObjectName(raw);return name?{name}:undefined;
@@ -2150,6 +2216,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(oneSelected(lineObject))items.push(['Zakończenia linii…',lineCap]);
     if(oneSelected(polygonOutline))items.push(['Połączenia narożników…',lineJoin]);
     if(selEls().length===1)items.push(['Nazwa obiektu…',objectName]);
+    if(oneSelected(e=>canRotate(e.type)))items.push(['Obrót obiektu…',rotateObject]);
+    if(oneSelected(textObject))items.push([e.verticalText?'Tekst poziomy':'Tekst pionowy',verticalText],['Wyrównanie pionowe tekstu…',textAnchor],['Własna czcionka…',customFont],[e.fill?'Usuń wypełnienie':'Dodaj wypełnienie',toggleFill],['Kolor podkreślenia…',underlineColor],['Przesunięcie linii bazowej…',baselineShift]);
+    if(oneSelected(fontSizeObject))items.push(['Dokładny rozmiar czcionki…',exactFontSize]);
+    if(oneSelected(e=>e.type!=='chart'))items.push(['Dokładna grubość obrysu…',preciseOutline]);
+    if(oneSelected(arrowObject))items.push(['Groty strzałki…',arrowHeads]);
     if(selEls().length===1)items.push(['Odnośnik obiektu…',linkObject]);
     if(oneSelected(bulletObject))items.push(['Poziom punktorów…',bulletDepth],['Znak punktora…',bulletSymbol]);
     if(oneSelected(textObject))items.push(['Numerowanie akapitów…',numberedList],['Wcięcia akapitów…',paragraphIndent],['Wielkość liter…',capitalStyle],['Wyróżnienie tekstu…',textHighlight],['Rodzaj podkreślenia…',underlineVariant],['Rodzaj przekreślenia…',strikeVariant]);
@@ -2191,7 +2262,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Pogrubienie', press('bold'), 'Ctrl+B', picked), item('Pochylenie', press('italic'), 'Ctrl+I', picked), item('Podkreślenie', press('underline'), 'Ctrl+U', picked), item('Przekreślenie',press('strike'),'',picked),item('Indeks górny',press('super'),'',picked),item('Indeks dolny',press('sub'),'',picked),item('Hiperłącze',press('link'),'',picked), item('Wyjustuj',press('al-justify'),'',picked), item('Kierunek tekstu od lewej do prawej',press('dir-ltr'),'',picked),item('Kierunek tekstu od prawej do lewej',press('dir-rtl'),'',picked), item('Punktory', press('bullet'), '', picked), '-',
       item('Marginesy pola…',textMargins,'',textOptions),item('Zawijanie tekstu',toggleWrapping,'',{...textOptions,checked:()=>{const e=oneSelected(textObject);return !!e&&!e.noWrap;}}),
       item('Język tekstu obiektu…',textLanguage,'',textOptions),item('Odstępy akapitów…',paragraphSpacing,'',textOptions),item('Odstępy między znakami…',characterTracking,'',textOptions),'-',
-      item('Kadruj obraz…',cropImage,'',imageOptions),item('Krycie obrazu…',opacityImage,'',imageOptions),item('Rodzaj obrysu…',outlinePattern,'',outlineOptions),item('Krycie obrysu…',outlineOpacity,'',outlineOptions),item('Krycie wypełnienia…',fillOpacity,'',{disabled:()=>!oneSelected(fillObject)}),item('Zakończenia linii…',lineCap,'',{disabled:()=>!oneSelected(lineObject)}),item('Połączenia narożników…',lineJoin,'',{disabled:()=>!oneSelected(polygonOutline)}),item('Nazwa obiektu…',objectName,'',objectOptions),item('Odnośnik obiektu…',linkObject,'',{disabled:()=>selEls().length!==1}),'-',
+      item('Kadruj obraz…',cropImage,'',imageOptions),item('Krycie obrazu…',opacityImage,'',imageOptions),item('Rodzaj obrysu…',outlinePattern,'',outlineOptions),item('Krycie obrysu…',outlineOpacity,'',outlineOptions),item('Krycie wypełnienia…',fillOpacity,'',{disabled:()=>!oneSelected(fillObject)}),item('Zakończenia linii…',lineCap,'',{disabled:()=>!oneSelected(lineObject)}),item('Połączenia narożników…',lineJoin,'',{disabled:()=>!oneSelected(polygonOutline)}),item('Nazwa obiektu…',objectName,'',objectOptions),item('Wyrównanie pionowe tekstu…',textAnchor,'',textOptions),item('Tekst pionowy',verticalText,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.verticalText}),item('Dokładny rozmiar czcionki…',exactFontSize,'',{disabled:()=>!oneSelected(fontSizeObject)}),item('Własna czcionka…',customFont,'',textOptions),item('Dokładna grubość obrysu…',preciseOutline,'',{disabled:()=>!oneSelected(e=>e.type!=='chart')}),item('Wypełnienie obiektu',toggleFill,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.fill}),item('Kolor podkreślenia…',underlineColor,'',textOptions),item('Groty strzałki…',arrowHeads,'',{disabled:()=>!oneSelected(arrowObject)}),item('Przesunięcie linii bazowej…',baselineShift,'',textOptions),item('Odnośnik obiektu…',linkObject,'',{disabled:()=>selEls().length!==1}),'-',
       item('Poziom punktorów…',bulletDepth,'',bulletOptions),item('Znak punktora…',bulletSymbol,'',bulletOptions),item('Numerowanie akapitów…',numberedList,'',textOptions),item('Wcięcia akapitów…',paragraphIndent,'',textOptions),
       item('Wielkość liter…',capitalStyle,'',textOptions),item('Wyróżnienie tekstu…',textHighlight,'',textOptions),item('Rodzaj podkreślenia…',underlineVariant,'',textOptions),item('Rodzaj przekreślenia…',strikeVariant,'',textOptions),'-',
       item('Na wierzch', press('front'), '', picked), item('Na spód', press('back'), '', picked), item('Odwróć w pionie', press('flip'), '', {disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}),item('Odwróć w poziomie',press('flip-h'),'',{disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}), '-',
@@ -2201,7 +2272,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       ...THEMES.map((t) => item(`Motyw: ${t.name}`, choose('theme', t.id))),
     ]],
     ['Ułóż', [
-      item('Pozycja obiektu…',objectPosition,'',objectOptions),item('Rozmiar obiektu…',objectSize,'',objectOptions),'-',
+      item('Obrót obiektu…',rotateObject,'',{disabled:()=>!oneSelected(e=>canRotate(e.type))}),item('Pozycja obiektu…',objectPosition,'',objectOptions),item('Rozmiar obiektu…',objectSize,'',objectOptions),'-',
       item('Wyrównaj do lewej', press('al-l'), '', picked), item('Wyśrodkuj w poziomie', press('al-c'), '', picked), item('Wyrównaj do prawej', press('al-r'), '', picked),
       item('Wyrównaj do góry', press('al-t'), '', picked), item('Wyśrodkuj w pionie', press('al-m'), '', picked), item('Wyrównaj do dołu', press('al-b'), '', picked), '-',
       item('Rozmieść poziomo', press('dist-h'), '', picked), item('Rozmieść pionowo', press('dist-v'), '', picked), item('Grupuj', press('grp'), '', picked), item('Rozgrupuj', press('ungrp'), '', picked), '-',

@@ -62,6 +62,9 @@ export function tellVersion() {
 /** Use the sniffed extension when the source provided no usable suffix.
  * Editors dispatch by the resulting File.name, not just by Target. */
 export async function resolveNativeFile(name:string,data:ArrayBuffer):Promise<{file:File;target:Target}|null> {
+  // Content-provider display paths may contain encoded directory segments.
+  // Keep only the actual leaf and never carry control characters into a save name.
+  name=(name.split(/[\\/]/).pop()??'').replace(/[\x00-\x1f\x7f]/g,'_').trim();
   const dot=name.lastIndexOf('.');
   const givenExt=dot>0?name.slice(dot+1).toLowerCase():'';
   const originalTarget=targetForExt(givenExt);
@@ -78,7 +81,14 @@ export async function resolveNativeFile(name:string,data:ArrayBuffer):Promise<{f
   if(!target)return null;
   const stem=(dot>0?name.slice(0,dot):name).trim() || 'dokument';
   const fname=keep?name:`${stem}.${ext}`;
-  return {file:new File([data],fname),target};
+  const mime:Record<string,string>={
+    docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    docm:'application/vnd.ms-word.document.macroEnabled.12',dotx:'application/vnd.openxmlformats-officedocument.wordprocessingml.template',dotm:'application/vnd.ms-word.template.macroEnabled.12',
+    xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',xlsm:'application/vnd.ms-excel.sheet.macroEnabled.12',xltx:'application/vnd.openxmlformats-officedocument.spreadsheetml.template',xltm:'application/vnd.ms-excel.template.macroEnabled.12',
+    pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation',pptm:'application/vnd.ms-powerpoint.presentation.macroEnabled.12',potx:'application/vnd.openxmlformats-officedocument.presentationml.template',ppsx:'application/vnd.openxmlformats-officedocument.presentationml.slideshow',ppsm:'application/vnd.ms-powerpoint.slideshow.macroEnabled.12',
+    odt:'application/vnd.oasis.opendocument.text',ods:'application/vnd.oasis.opendocument.spreadsheet',odp:'application/vnd.oasis.opendocument.presentation',txt:'text/plain',html:'text/html',htm:'text/html',md:'text/markdown',csv:'text/csv',tsv:'text/tab-separated-values'
+  };
+  return {file:new File([data],fname,{type:mime[ext]??'application/octet-stream'}),target};
 }
 
 export async function nativeDataBuffer(data:string|Blob):Promise<ArrayBuffer> {
@@ -109,6 +119,9 @@ export async function initNativeOpen(open: (file: File, target: Target) => void 
     const [{ App }, { Filesystem }] = await Promise.all([import('@capacitor/app'), import('@capacitor/filesystem')]);
     const handle = async (url: string) => {
       try {
+        // Only OS-provided local document URIs; do not make a filesystem call
+        // for web links or unrelated app navigation intents.
+        if(typeof url!=='string'||! /^(?:content|file):\/\//i.test(url))return;
         const r = await Filesystem.readFile({ path: url });
         const buf=await nativeDataBuffer(r.data);
         const segment=url.split('?')[0].split('/').pop() ?? '';
