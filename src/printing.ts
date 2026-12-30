@@ -79,12 +79,18 @@ export async function printJob(job: PrintJob) {
     const cleanup = setup(job, false);
     try {
       await readyForPrint();
+      if (current !== cleanup) return;
       await PakerPrint.print({ name: job.name, landscape: job.landscape });
     } catch (error) { cleanup(); throw error; }
     return;
   }
   const done = setup(job, false);
-  try { await readyForPrint(); window.print(); await new Promise((r) => setTimeout(r, 300)); } finally { done(); }
+  try {
+    await readyForPrint();
+    if (current !== done) return;
+    window.print();
+    await new Promise((r) => setTimeout(r, 300));
+  } finally { done(); }
 }
 
 /** „1-3, 5” → zakresy liczone od zera; null = błędny zapis. */

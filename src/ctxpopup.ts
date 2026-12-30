@@ -63,11 +63,13 @@ export function showCtxMenu(x: number, y: number, items: CtxEntry[]) {
   dismiss = () => {
     menu.remove();
     document.removeEventListener('mousedown', away, true);
+    document.removeEventListener('pointerdown', away, true);
     window.removeEventListener('keydown', key, true);
     window.removeEventListener('paker:leave', closeCtxMenu);
     dismiss = undefined;
   };
   document.addEventListener('mousedown', away, true);
+  document.addEventListener('pointerdown', away, true);
   window.addEventListener('keydown', key, true);
   window.addEventListener('paker:leave', closeCtxMenu);
 }

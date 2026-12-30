@@ -32,7 +32,8 @@ export async function addRecent(file: File, target: string): Promise<void> {
   finally { db?.close(); }
 }
 export async function listRecent(): Promise<RecentItem[]> {
-  try { const db = await open(); const l = await all(db); db.close(); return l.map(({ data: _d, ...m }) => m).sort((a, b) => b.ts - a.ts); } catch { return []; }
+  let db: IDBDatabase | undefined;
+  try { db = await open(); const l = await all(db); return l.map(({ data: _d, ...m }) => m).sort((a, b) => b.ts - a.ts); } catch { return []; } finally { db?.close(); }
 }
 export async function getRecent(id: string): Promise<File | null> {
   let db: IDBDatabase | undefined;
@@ -47,5 +48,6 @@ export async function getRecent(id: string): Promise<File | null> {
   } catch { return null; } finally { db?.close(); }
 }
 export async function removeRecent(id?: string): Promise<void> {
-  try { const db = await open(); const tx = db.transaction(STORE, 'readwrite'); id ? tx.objectStore(STORE).delete(id) : tx.objectStore(STORE).clear(); await done(tx); db.close(); } catch { /* */ }
+  let db: IDBDatabase | undefined;
+  try { db = await open(); const tx = db.transaction(STORE, 'readwrite'); id ? tx.objectStore(STORE).delete(id) : tx.objectStore(STORE).clear(); await done(tx); } catch { /* */ } finally { db?.close(); }
 }

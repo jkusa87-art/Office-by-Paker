@@ -37,7 +37,12 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
       const l = document.createElement('label'); l.className = 'm-btn m-color'; l.title = it.title; l.innerHTML = `${it.label}<input type="color" aria-label="${it.title}">`;
       const own = l.querySelector('input')!;
       own.addEventListener('pointerdown', () => { own.value = el<HTMLInputElement>(it.color)?.value ?? own.value; });
-      own.addEventListener('input', () => { const src = el<HTMLInputElement>(it.color); if (!src) return; src.value = own.value; src.dispatchEvent(new Event('input')); l.style.borderBottomColor = own.value; });
+      own.addEventListener('input', () => { const src = el<HTMLInputElement>(it.color); if (!src || src.disabled) return; src.value = own.value; src.dispatchEvent(new Event('input')); l.style.borderBottomColor = own.value; });
+      updaters.push(() => {
+        const src = el<HTMLInputElement>(it.color);
+        own.disabled = !src || src.disabled;
+        if (src) { own.value = src.value; l.style.borderBottomColor = src.value; }
+      });
       return l;
     }
     if ('select' in it) {
@@ -53,11 +58,24 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
       });
       return s;
     }
-    if ('step' in it) return button(it.label, it.title, () => {
-      const s = el<HTMLSelectElement>(it.step)!;
-      const i = Math.min(s.options.length - 1, Math.max(0, s.selectedIndex + it.dir));
-      s.selectedIndex = i; s.dispatchEvent(new Event('change'));
-    });
+    if ('step' in it) {
+      const next = (s: HTMLSelectElement) => {
+        for (let i = s.selectedIndex + it.dir; i >= 0 && i < s.options.length; i += it.dir) {
+          const option = s.options[i];
+          if (!option.disabled && !option.closest('optgroup')?.disabled) return i;
+        }
+        return -1;
+      };
+      const b = button(it.label, it.title, () => {
+        const s = el<HTMLSelectElement>(it.step);
+        if (!s || s.disabled) return;
+        const i = next(s);
+        if (i < 0) return;
+        s.selectedIndex = i; s.dispatchEvent(new Event('change'));
+      });
+      updaters.push(() => { const s = el<HTMLSelectElement>(it.step); b.disabled = !s || s.disabled || next(s) < 0; });
+      return b;
+    }
     const b = 'id' in it ? button(it.label, it.title, () => click(it.id)) : button(it.label, it.title, it.run);
     updaters.push(() => {
       if (it.when) b.hidden = !it.when();
@@ -116,7 +134,7 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
   const observer = new MutationObserver(update);
   const toolbar = app.querySelector('.toolbar');
   if (toolbar) observer.observe(toolbar, { subtree: true, childList:true, attributes: true, attributeFilter: ['class', 'hidden', 'style', 'disabled', 'selected', 'value'] });
-  for (const id of ['voice','undo','redo', ...[...opts.bar,...(opts.extra??[])].flatMap(item=>'id' in item?[item.id]:'select' in item?[item.select]:[])]) {
+  for (const id of ['voice','undo','redo', ...[...opts.bar,...(opts.extra??[])].flatMap(item=>'id' in item?[item.id]:'select' in item?[item.select]:'step' in item?[item.step]:'color' in item?[item.color]:[])]) {
     const source=el(id);
     if(source && !toolbar?.contains(source)) observer.observe(source,{subtree:true,childList:true,attributes:true,attributeFilter:['class','hidden','disabled','selected','value']});
   }
@@ -126,8 +144,13 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
     frame=requestAnimationFrame(()=>{frame=undefined;if(app.isConnected)update();});
   };
   document.addEventListener('selectionchange', onSelection);
-  const onSourceChange=()=>update();
+  const onSourceChange=(e:Event)=>{
+    // The capture-phase listener must not reset a mobile clone before its own handler copies the choice to the source.
+    if (e.target instanceof Element && e.target.closest('.m-bar,.m-actions')) return;
+    update();
+  };
   root.addEventListener('change',onSourceChange,true);
+  root.addEventListener('input',onSourceChange,true);
   const mq = typeof matchMedia === 'function' ? matchMedia(QUERY) : null;
   const apply = () => { app.classList.toggle('mobile', !!mq?.matches); if (!mq?.matches) { closeSheet(); app.classList.remove('m-full'); } update(); resized(); };
   const mqChange=()=>{if(app.isConnected)apply();};
@@ -136,6 +159,7 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
     observer.disconnect();
     document.removeEventListener('selectionchange',onSelection);
     root.removeEventListener('change',onSourceChange,true);
+    root.removeEventListener('input',onSourceChange,true);
     mq?.removeEventListener('change',mqChange);
     if(frame!==undefined)cancelAnimationFrame(frame);
     closeSheet();
