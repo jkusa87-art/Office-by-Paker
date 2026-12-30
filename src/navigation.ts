@@ -54,8 +54,16 @@ export function documentGuard(root: HTMLElement, options: {
     if (!activeGuard) return false;
     if (pending) return pending;
     const previous = document.activeElement;
-    options.prepare?.();
-    if (!options.dirty()) return true;
+    try{
+      options.prepare?.();
+      if (!options.dirty()) return true;
+    }catch{
+      // Do not navigate when the editor cannot commit its pending input or
+      // determine whether the document is dirty.
+      const notice=document.createElement('div');notice.className='toast';notice.setAttribute('role','alert');
+      notice.textContent='Nie udało się sprawdzić niezapisanych zmian. Dokument pozostaje otwarty.';
+      root.appendChild(notice);window.setTimeout(()=>notice.remove(),3500);return false;
+    }
     pending = new Promise<boolean>((resolve) => {
       const bg = document.createElement('div');
       bg.className = 'modal-bg leave-dialog';

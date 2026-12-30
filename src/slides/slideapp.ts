@@ -12,7 +12,7 @@ import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
-import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
+import { tl, makeTable, tableEdit, tableReorder, tableTrackChange, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, validTransitionSpeed, validTransitionDirection, validAnimationDirection, validAdvanceAfter, validAnimationDuration, transitionDurationMs, moveAnimationStep, TransitionSpeed, TransitionDirection, AnimationDirection, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
 import { esc, colorToHex } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -502,7 +502,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       <button class="tb txt" id="sl-up" title="Przesuń slajd w górę">▲</button><button class="tb txt" id="sl-down" title="Przesuń slajd w dół">▼</button>
       <button class="tb txt" id="master" title="Slajd wzorcowy: tło i obiekty widoczne na wszystkich slajdach">▦ Wzorzec</button>
       <label class="tb colorbtn" title="Tło slajdu">▭<input type="color" id="bg" value="#ffffff"></label>
-      <select id="trans" title="Przejście do tego slajdu w pokazie"><option value="">Przejście: brak</option><option value="fade">Zanikanie</option><option value="push">Przesunięcie</option><option value="zoom">Powiększenie</option></select><button class="tb txt" id="trans-all" title="Zastosuj to przejście do wszystkich slajdów">wszystkie</button><select id="anim" title="Animacja wejścia zaznaczonego obiektu (pojawia się po kliknięciu w pokazie, w kolejności obiektów)"><option value="">Animacja: brak</option><option value="appear">Pojawienie</option><option value="fade">Zanikanie</option><option value="wipe">Wsuwanie z lewej</option></select><span class="sep"></span>
+      <select id="trans" title="Przejście do tego slajdu w pokazie"><option value="">Przejście: brak</option><option value="fade">Zanikanie</option><option value="push">Przesunięcie</option><option value="zoom">Powiększenie</option><option value="wipe">Odsłanianie</option><option value="split">Rozsunięcie od środka</option></select><button class="tb txt" id="trans-all" title="Zastosuj to przejście do wszystkich slajdów">wszystkie</button><select id="anim" title="Animacja wejścia zaznaczonego obiektu (pojawia się po kliknięciu w pokazie, w kolejności obiektów)"><option value="">Animacja: brak</option><option value="appear">Pojawienie</option><option value="fade">Zanikanie</option><option value="wipe">Wsuwanie z lewej</option></select><span class="sep"></span>
       <button class="tb txt" id="add-text" title="Pole tekstowe">T pole</button>
       <button class="tb" id="add-rect" title="Prostokąt">▭</button><button class="tb" id="add-round" title="Zaokrąglony prostokąt">▢</button><button class="tb" id="add-ellipse" title="Elipsa">◯</button><button class="tb" id="add-tri" title="Trójkąt">△</button><button class="tb" id="add-dia" title="Romb">◇</button><button class="tb" id="add-rarr" title="Strzałka blokowa">⇨</button><button class="tb" id="add-darr" title="Strzałka blokowa w dół">⇩</button><button class="tb" id="add-uarr" title="Strzałka blokowa w górę">⇧</button><button class="tb" id="add-line" title="Linia">╱</button><button class="tb" id="add-arrow" title="Strzałka">↗</button><button class="tb txt" id="flip" title="Odwróć w pionie">⇅</button><button class="tb txt" id="flip-h" title="Odwróć w poziomie">⇄</button>
       <button class="tb txt" id="add-img" title="Wstaw obraz">🖼 obraz</button><span class="sep"></span>
@@ -795,6 +795,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
           ['Nowy slajd: pusty', newSlide('blank')], '-',
           [deck.slides[i].hideMaster ? 'Pokaż wzorzec na tym slajdzie' : 'Ukryj wzorzec na tym slajdzie', () => act(() => { const s = slide(); if (s.hideMaster) delete s.hideMaster; else s.hideMaster = true; })],
           [s.hidden?'Włącz w pokazie':'Pomiń w pokazie',()=>act(()=>{s.hidden=s.hidden?undefined:true;})],
+          ...(s.transition?[['Szybkość przejścia…',transitionSpeedDialog] as CtxEntry]:[]),
+          ...(s.transition==='push'||s.transition==='wipe'?[['Kierunek przejścia…',transitionDirectionDialog] as CtxEntry]:[]),
+          ...(s.transition==='zoom'?[['Kierunek powiększenia…',zoomDirectionDialog] as CtxEntry]:[]),
+          ['Automatyczne przejście…',advanceDialog],
           ['Rozpocznij pokaz od tego slajdu', () => $('play').click()],
         ]);
         if(keyboard)document.querySelector<HTMLElement>('.ctxmenu [role="menuitem"]')?.focus({preventScroll:true});
@@ -1639,9 +1643,39 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     drafts.schedule();
   });
   notesEl.addEventListener('blur', commitNotes);
-  transEl.addEventListener('change', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; act(() => { slide().transition = v; }); });
-  $('anim').addEventListener('change', () => { const v = ($('anim') as HTMLSelectElement).value as El['anim'] || undefined; act(() => { for (const e of selEls()) { if (v) e.anim = v; else {delete e.anim;delete e.animOrder;} } }); });
-  $('trans-all').addEventListener('click', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; act(() => { deck.slides.forEach((s) => { s.transition = v; }); }); toast(root, v ? 'Przejście zastosowane do wszystkich slajdów' : 'Usunięto przejścia ze wszystkich slajdów'); });
+  const slideSetting=async(predicate:(s:Slide)=>boolean,title:string,fields:(s:Slide)=>ObjectField[],build:(s:Slide,values:string[])=>Partial<Slide>|undefined,error:string)=>{
+    if(masterMode||disposed||!root.isConnected)return;
+    finishEdit();const owner=deck,target=slide(),before=JSON.stringify(target);
+    if(!predicate(target))return;
+    const r=await dialog(root,title,fields(target));
+    if(!r||disposed||!root.isConnected||masterMode||deck!==owner||slide()!==target||JSON.stringify(target)!==before||!predicate(target))return;
+    const patch=build(target,r);if(!patch){toast(root,error);return;}act(()=>Object.assign(target,patch));
+  };
+  const speedModes:Record<string,TransitionSpeed>={'Szybkie':'fast','Normalne':'med','Wolne':'slow'};
+  const transitionSpeedDialog=()=>slideSetting(s=>!!s.transition,'Szybkość przejścia slajdu',s=>[{label:'Szybkość',value:Object.keys(speedModes).find(k=>speedModes[k]===(s.transitionSpeed??'med'))??'Normalne',options:Object.keys(speedModes)}],(_s,[mode])=>{
+    const speed=Object.prototype.hasOwnProperty.call(speedModes,mode)?speedModes[mode]:undefined;
+    return validTransitionSpeed(speed)?{transitionSpeed:speed==='med'?undefined:speed}:undefined;
+  },'Wybierz prawidłową szybkość przejścia.');
+  const directionModes:Record<string,TransitionDirection>={'Z prawej do lewej':'left','Z lewej do prawej':'right','Z dołu do góry':'up','Z góry do dołu':'down'};
+  const directional=(s:Slide)=>s.transition==='push'||s.transition==='wipe';
+  const transitionDirectionDialog=()=>slideSetting(directional,'Kierunek przejścia slajdu',s=>[{label:'Kierunek',value:Object.keys(directionModes).find(k=>directionModes[k]===(s.transitionDirection??'left'))??'Z prawej do lewej',options:Object.keys(directionModes)}],(_s,[mode])=>{
+    const d=Object.prototype.hasOwnProperty.call(directionModes,mode)?directionModes[mode]:undefined;
+    return validTransitionDirection(d)?{transitionDirection:d==='left'?undefined:d}:undefined;
+  },'Wybierz prawidłowy kierunek przejścia.');
+  const zoomDirectionDialog=()=>slideSetting(s=>s.transition==='zoom','Kierunek powiększenia',s=>[{label:'Kierunek',value:s.zoomDirection==='out'?'Pomniejszenie':'Powiększenie',options:['Powiększenie','Pomniejszenie']}],(_s,[mode])=>mode==='Powiększenie'?{zoomDirection:undefined}:mode==='Pomniejszenie'?{zoomDirection:'out'}:undefined,'Wybierz prawidłowy kierunek.');
+  const advanceDialog=()=>slideSetting(()=>true,'Automatyczne przejście do następnego slajdu',s=>[{label:'Sekundy (od 0,1 do 3600; 0 = ręcznie)',value:String(s.advanceAfter??0)}],(_s,[raw])=>{
+    const seconds=decimal(raw);if(seconds===0)return {advanceAfter:undefined};if(!validAdvanceAfter(seconds))return;
+    return {advanceAfter:Math.round(seconds*1000)/1000};
+  },'Podaj czas od 0,1 do 3600 sekund albo 0 dla ręcznego przejścia.');
+  const applyTransition=(s:Slide,v:Slide['transition'])=>{
+    s.transition=v;
+    if(v!=='push'&&v!=='wipe')delete s.transitionDirection;
+    if(v!=='zoom')delete s.zoomDirection;
+    if(!v)delete s.transitionSpeed;
+  };
+  transEl.addEventListener('change', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; act(() => applyTransition(slide(),v)); });
+  $('anim').addEventListener('change', () => { const v = ($('anim') as HTMLSelectElement).value as El['anim'] || undefined; act(() => { for (const e of selEls()) { if(v){e.anim=v;if(v!=='wipe')delete e.animDirection;if(v==='appear')delete e.animDuration;}else{delete e.anim;delete e.animOrder;delete e.animDuration;delete e.animDirection;} } }); });
+  $('trans-all').addEventListener('click', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; const source=slide(),speed=source.transitionSpeed,direction=source.transitionDirection,zoom=source.zoomDirection;act(()=>{deck.slides.forEach(s=>{applyTransition(s,v);if(v)s.transitionSpeed=speed;if(v==='push'||v==='wipe')s.transitionDirection=direction;if(v==='zoom')s.zoomDirection=zoom;});}); toast(root, v ? 'Przejście zastosowane do wszystkich slajdów' : 'Usunięto przejścia ze wszystkich slajdów'); });
   syncMetaFn = syncMeta; syncMeta();
 
   // ---------- pokaz slajdów ----------
@@ -1665,23 +1699,50 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     overlay.tabIndex=-1;
     const box = document.createElement('div'); box.className = 'stage showstage';
     let nextBox: HTMLElement | null = null, notesBox: HTMLElement | null = null, countEl: HTMLElement | null = null, timerEl: HTMLElement | null = null, mainEl: HTMLElement | null = null, nextWrap: HTMLElement | null = null;
-    let timer = 0;
+    let timer=0,clockStarted=Date.now(),clockElapsed=0,clockRunning=true;
+    const updateClock=()=>{if(timerEl){const seconds=Math.floor((clockElapsed+(clockRunning?Date.now()-clockStarted:0))/1000);timerEl.textContent=`${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`;}};
+    let transitionAnimation:Animation|undefined;
     if (presenter) {
-      show.innerHTML = '<div class="pv-main"></div><aside class="pv-side"><div class="pv-label">Następny slajd</div><div class="pv-next"><div class="stage pv-nstage"></div></div><div class="pv-info"><span class="pv-count"></span><span class="pv-timer">00:00</span></div><div class="row"><button type="button" class="btn" data-show="prev">Wstecz</button><button type="button" class="btn" data-show="next">Dalej</button><button type="button" class="btn" data-show="close">Zakończ pokaz</button></div><div class="pv-label">Notatki</div><div class="pv-notes"></div><div class="pv-help">← → zmiana slajdu · Esc koniec</div></aside>';
+      show.innerHTML = '<div class="pv-main"></div><aside class="pv-side"><div class="pv-label">Następny slajd</div><div class="pv-next"><div class="stage pv-nstage"></div></div><div class="pv-info"><span class="pv-count"></span><span class="pv-timer" aria-label="Czas prezentacji">00:00</span></div><div class="row"><button type="button" class="btn" data-show="clock-pause">Wstrzymaj zegar</button><button type="button" class="btn" data-show="clock-reset">Wyzeruj zegar</button></div><div class="row"><button type="button" class="btn" data-show="prev">Wstecz</button><button type="button" class="btn" data-show="next">Dalej</button><button type="button" class="btn" data-show="close">Zakończ pokaz</button></div><div class="pv-label">Notatki</div><div class="pv-notes"></div><div class="pv-help">← → zmiana slajdu · Esc koniec</div></aside>';
       mainEl = show.querySelector('.pv-main'); mainEl!.append(box);
       nextBox = show.querySelector('.pv-nstage'); nextWrap = show.querySelector('.pv-next'); notesBox = show.querySelector('.pv-notes'); countEl = show.querySelector('.pv-count'); timerEl = show.querySelector('.pv-timer');
-      const t0 = Date.now();
-      timer = window.setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000); timerEl!.textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; }, 1000);
+      clockStarted=Date.now();
+      timer=window.setInterval(updateClock,1000);
+      const pause=overlay.querySelector<HTMLButtonElement>('[data-show=clock-pause]')!;
+      pause.addEventListener('click',()=>{if(clockRunning){clockElapsed+=Date.now()-clockStarted;clockRunning=false;pause.textContent='Wznów zegar';}else{clockStarted=Date.now();clockRunning=true;pause.textContent='Wstrzymaj zegar';}updateClock();});
+      overlay.querySelector('[data-show=clock-reset]')?.addEventListener('click',()=>{clockElapsed=0;clockStarted=Date.now();updateClock();});
     } else show.append(box);
     document.body.appendChild(show);
     let first = true;
     let step = 0; // ile animowanych obiektów już się pojawiło na bieżącym slajdzie
     const animEls = () => animationElements(deck.slides[i].els);
+    const reduced=()=>typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const clipFrom=(direction:AnimationDirection)=>direction==='right'?'inset(0 0 0 100%)':direction==='top'?'inset(0 0 100% 0)':direction==='bottom'?'inset(100% 0 0 0)':'inset(0 100% 0 0)';
+    let advanceTimer=0,advanceDeadline=0,advanceRemaining:number|undefined;
+    const clearAdvance=()=>{if(advanceTimer)window.clearTimeout(advanceTimer);advanceTimer=0;};
+    const pauseAdvance=()=>{if(advanceTimer){advanceRemaining=Math.max(0,advanceDeadline-Date.now());clearAdvance();}};
+    const resumeAdvance=()=>{
+      if(advanceTimer||advanceRemaining===undefined||step<animEls().length||blank||show!==overlay)return;
+      advanceDeadline=Date.now()+advanceRemaining;
+      advanceTimer=window.setTimeout(()=>{advanceTimer=0;advanceRemaining=undefined;if(show===overlay&&!blank)next();},advanceRemaining);
+    };
+    const resetAdvance=(effectDelay=0)=>{clearAdvance();const seconds=deck.slides[i].advanceAfter;advanceRemaining=validAdvanceAfter(seconds)?Math.round(seconds*1000)+effectDelay:undefined;resumeAdvance();};
     const applyAnim = (animate: boolean) => {
       animEls().forEach((e, k) => {
         const d = Array.from(box.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node => node.dataset.id === e.id); if (!d) return;
         if (k >= step) { d.style.visibility = 'hidden'; return; }
-        if (animate && k === step - 1 && e.anim !== 'appear') { d.classList.add('an-' + e.anim); }
+        if(animate&&k===step-1&&e.anim!=='appear'){
+          d.classList.add('an-'+e.anim);
+          const duration=validAnimationDuration(e.animDuration)?e.animDuration:500;
+          const direction=validAnimationDirection(e.animDirection)?e.animDirection:'left';
+          d.style.animationDuration=duration+'ms';
+          if(e.anim==='wipe')d.dataset.animDirection=direction;
+          if(reduced())d.style.animation='none';
+          else if(typeof d.animate==='function'){
+            d.style.animation='none';
+            d.animate(e.anim==='fade'?[{opacity:0},{opacity:1}]:[{clipPath:clipFrom(direction)},{clipPath:'inset(0)'}],{duration,easing:'ease-out'});
+          }
+        }
       });
     };
     // Animations and resizing rebuild the slide DOM. Retain the same visible
@@ -1715,9 +1776,31 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         box.style.transform = `translate(-50%,-50%) scale(${k})`;
       }
       repaint(false,resizing);
-      const tr = deck.slides[i].transition;
-      box.classList.remove('tr-fade', 'tr-push', 'tr-zoom'); void box.offsetWidth;
-      if (tr && !first && !resizing) box.classList.add('tr-' + tr);
+      const source=deck.slides[i],tr=source.transition;
+      if(!resizing){
+        transitionAnimation?.cancel();transitionAnimation=undefined;
+        box.classList.remove('tr-fade','tr-push','tr-zoom','tr-wipe','tr-split');
+        box.style.animation='';box.style.animationDuration='';
+        delete box.dataset.transitionDirection;delete box.dataset.transitionSpeed;delete box.dataset.zoomDirection;
+        void box.offsetWidth;
+        if(tr&&!first){
+          box.classList.add('tr-'+tr);
+          const speed=validTransitionSpeed(source.transitionSpeed)?source.transitionSpeed:'med';
+          const duration=transitionDurationMs(speed),direction=validTransitionDirection(source.transitionDirection)?source.transitionDirection:'left';
+          box.dataset.transitionSpeed=speed;box.style.animationDuration=duration+'ms';
+          if(tr==='push'||tr==='wipe')box.dataset.transitionDirection=direction;
+          if(tr==='zoom')box.dataset.zoomDirection=source.zoomDirection??'in';
+          if(reduced())box.style.animation='none';
+          else if(typeof box.animate==='function'){
+            const base=box.style.transform;
+            const offset=direction==='left'?'translateX(100%)':direction==='right'?'translateX(-100%)':direction==='up'?'translateY(100%)':'translateY(-100%)';
+            const fromDir:AnimationDirection=direction==='left'?'right':direction==='right'?'left':direction==='up'?'bottom':'top';
+            const frames:Keyframe[]=tr==='fade'?[{opacity:0},{opacity:1}]:tr==='push'?[{transform:base+' '+offset},{transform:base}]:tr==='zoom'?[{transform:base+` scale(${source.zoomDirection==='out'?1.3:.7})`,opacity:0},{transform:base,opacity:1}]:tr==='wipe'?[{clipPath:clipFrom(fromDir)},{clipPath:'inset(0)'}]:[{clipPath:'inset(0 50% 0 50%)'},{clipPath:'inset(0)'}];
+            box.style.animation='none';transitionAnimation=box.animate(frames,{duration,easing:'ease-out'});
+          }
+        }
+        resetAdvance();
+      }
       first = false;
     };
     let enteredFullscreen=false;
@@ -1727,7 +1810,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     };
     const close = () => {
       if (show!==overlay) return;
-      window.removeEventListener('paker:leave', close); clearInterval(timer);
+      window.removeEventListener('paker:leave', close); clearInterval(timer);clearAdvance();transitionAnimation?.cancel();
       document.removeEventListener('keydown', key, true); window.removeEventListener('resize', resizeH);
       document.removeEventListener('fullscreenchange', fullscreenChanged);
       show = null;
@@ -1739,12 +1822,16 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (returnFocus?.isConnected) returnFocus.focus();
     };
     const next = () => {
-      if (step < animEls().length) { step++; repaint(true,true); return; }
+      if(step<animEls().length){
+        const effect=animEls()[step];step++;repaint(true,true);
+        if(step>=animEls().length)resetAdvance(effect.anim==='appear'||reduced()?0:validAnimationDuration(effect.animDuration)?effect.animDuration:500);
+        return;
+      }
       const following=visible(i+1,1);
       if(following>=0){i=following;draw();}else close();
     };
     const prev = () => {
-      if (step > 0 && animEls().length) { step--; repaint(false,true); return; }
+      if (step > 0 && animEls().length) { step--; clearAdvance();advanceRemaining=undefined;repaint(false,true);return; }
       const previous=visible(i-1,-1);
       if(previous>=0){i=previous;draw(true);}
     };
@@ -1754,7 +1841,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       const area = mainEl ?? show!;
       area.style.backgroundColor = color;
       box.style.visibility = color ? 'hidden' : '';
-      if(color)overlay.focus();
+      if(color){pauseAdvance();overlay.focus();}else resumeAdvance();
     };
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
@@ -1941,27 +2028,71 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(!patch){toast(root,error);return;}
     act(()=>Object.assign(target,patch));
   }
+  const allSelected=(predicate:(e:El)=>boolean)=>{
+    const selected=selEls();
+    return selected.length&&selected.every(predicate)?selected:[];
+  };
+  async function groupSettings(predicate:(e:El)=>boolean,caption:string,fields:(els:El[])=>ObjectField[],build:(e:El,values:string[])=>Partial<El>|undefined,error:string){
+    finishEdit();
+    const targets=allSelected(predicate);if(!targets.length||disposed||!root.isConnected)return;
+    const owner=slide(),ownerDeck=deck,mode=masterMode,before=targets.map(e=>JSON.stringify(e));
+    const values=await dialog(root,caption,fields(targets));
+    if(!values||disposed||!root.isConnected||deck!==ownerDeck||masterMode!==mode||slide()!==owner||editing!==null)return;
+    const now=allSelected(predicate);
+    if(now.length!==targets.length||targets.some((e,i)=>now[i]!==e||JSON.stringify(e)!==before[i]))return;
+    const patches=targets.map(e=>build(e,values));
+    if(patches.some(p=>p===undefined)){toast(root,error);return;}
+    if(patches.every(p=>!Object.keys(p!).length))return;
+    act(()=>targets.forEach((e,i)=>Object.assign(e,patches[i]!)));
+  }
+  const opacityGroup=(kind:'opacity'|'fillOpacity'|'lineOpacity',test:(e:El)=>boolean,label:string)=>()=>groupSettings(test,label,els=>{
+    const same=sameValue(els.map(e=>e[kind]??1));
+    return [{label:'Krycie 0–100% (puste = bez zmian)',value:same===undefined?'':String(Math.round(same*100000)/1000)}];
+  },(_e,[raw])=>{
+    if(!raw.trim())return {};
+    const value=decimal(raw);if(value===undefined||!validImageOpacity(value/100))return;
+    return {[kind]:value===100?undefined:value/100};
+  },'Podaj krycie od 0 do 100 procent.');
+  const reorderTable=(axis:'row'|'col')=>objectSettings(e=>e.type==='table',axis==='row'?'Przenieś wiersz tabeli':'Przenieś kolumnę tabeli',e=>{
+    const first=axis==='row'&&e.hdr?'2':'1';
+    const count=axis==='row'?(e.cells?.length??0):(e.cells??[]).reduce((max,row)=>Math.max(max,row.length),0);
+    return [{label:'Z pozycji (1–'+count+')',value:first},{label:'Na pozycję (1–'+count+')',value:String(count)}];
+  },(e,values)=>{
+    if(values.some(v=>!/^\d+$/.test(v.trim())))return;
+    return tableReorder(e,axis,Number(values[0])-1,Number(values[1])-1);
+  },'Nieprawidłowe pozycje lub chroniony wiersz nagłówka.');
+  const trackChange=(axis:'row'|'col',duplicate:boolean)=>objectSettings(e=>e.type==='table',
+    duplicate?(axis==='row'?'Powiel wiersz tabeli':'Powiel kolumnę tabeli'):(axis==='row'?'Wysokość wiersza tabeli':'Szerokość kolumny tabeli'),e=>{
+    const count=axis==='row'?(e.cells?.length??0):(e.cells??[]).reduce((max,row)=>Math.max(max,row.length),0);
+    const first=duplicate&&axis==='row'&&e.hdr&&count>1?2:1;
+    const value=tableShares(axis==='row'?e.rowH:e.colW,count)[first-1]*(axis==='row'?e.h:e.w);
+    return [{label:'Pozycja (1–'+count+')',value:String(first)},...(!duplicate?[{label:'Rozmiar w jednostkach slajdu',value:String(Math.round(value*100)/100)}]:[])];
+  },(e,values)=>{
+    if(!/^\d+$/.test(values[0].trim()))return;
+    const index=Number(values[0])-1;
+    if(duplicate)return tableTrackChange(e,axis,index,{duplicate:true});
+    const size=decimal(values[1]);return size===undefined?undefined:tableTrackChange(e,axis,index,{size});
+  },'Nieprawidłowa pozycja lub rozmiar tabeli.');
   const imageOptions={disabled:()=>!oneSelected(imageObject)};
   const textOptions={disabled:()=>!oneSelected(textObject)};
-  const outlineOptions={disabled:()=>!oneSelected(outlineObject)};
+  const outlineOptions={disabled:()=>!allSelected(outlineObject).length};
   const linkObject=()=>objectSettings(()=>true,'Odnośnik obiektu',e=>[{label:'Adres https:// lub mailto: (puste = usuń)',value:e.href??''}],(_e,[value])=>{
     if(!value.trim())return {href:undefined};
     const href=safeSlideHref(value);return href?{href}:undefined;
   },'Podaj bezpieczny adres internetowy lub e-mail.');
   const sides=[['left','Od lewej'],['top','Od góry'],['right','Od prawej'],['bottom','Od dołu']] as const;
-  const cropImage=()=>objectSettings(imageObject,'Kadrowanie obrazu (%)',e=>sides.map(([key,label])=>({label:label+' (0–99,9%)',value:String(Math.round((e.crop?.[key]??0)*100000)/1000)})),(_e,values)=>{
-    const [left,top,right,bottom]=values.map(decimal);
+  const cropImage=()=>groupSettings(imageObject,'Kadrowanie obrazu (%)',els=>sides.map(([key,label])=>({label:label+' (0–99,9%; puste = bez zmian)',value:sameValue(els.map(e=>String(Math.round((e.crop?.[key]??0)*100000)/1000)))??''})),(e,values)=>{
+    if(values.every(v=>!v.trim()))return {};
+    const [left,top,right,bottom]=values.map((raw,i)=>raw.trim()?decimal(raw):(e.crop?.[sides[i][0]]??0)*100);
     if(left===undefined||top===undefined||right===undefined||bottom===undefined)return;
     const crop={left:left/100,top:top/100,right:right/100,bottom:bottom/100};
     if(!validImageCrop(crop))return;
     return {crop:Object.values(crop).some(Boolean)?crop:undefined};
   },'Podaj nieujemne marginesy; suma przeciwległych marginesów musi być mniejsza niż 100%.');
-  const opacityImage=()=>objectSettings(imageObject,'Krycie obrazu (%)',e=>[{label:'Krycie (0 = niewidoczny, 100 = pełne)',value:String(Math.round((e.opacity??1)*100000)/1000)}],(_e,[value])=>{
-    const n=decimal(value);if(n===undefined||!validImageOpacity(n/100))return;
-    return {opacity:n===100?undefined:n/100};
-  },'Podaj krycie od 0 do 100 procent.');
-  const textMargins=()=>objectSettings(textObject,'Marginesy wewnętrzne pola (pt)',e=>sides.map(([key,label])=>({label,value:String(e.insets?.[key]??DEFAULT_TEXT_INSETS[key])})),(e,values)=>{
-    const [left,top,right,bottom]=values.map(decimal);
+  const opacityImage=opacityGroup('opacity',imageObject,'Krycie obrazu (%)');
+  const textMargins=()=>groupSettings(textObject,'Marginesy wewnętrzne pola (pt)',els=>sides.map(([key,label])=>({label:label+' (puste = bez zmian)',value:sameValue(els.map(e=>String(e.insets?.[key]??DEFAULT_TEXT_INSETS[key])))??''})),(e,values)=>{
+    if(values.every(v=>!v.trim()))return {};
+    const [left,top,right,bottom]=values.map((raw,i)=>raw.trim()?decimal(raw):(e.insets?.[sides[i][0]]??DEFAULT_TEXT_INSETS[sides[i][0]]));
     if(left===undefined||top===undefined||right===undefined||bottom===undefined)return;
     const insets={left,top,right,bottom};
     if(!validTextInsets(insets)||left+right>e.w||top+bottom>e.h)return;
@@ -1971,13 +2102,17 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     finishEdit();const e=oneSelected(textObject);if(!e)return;
     act(()=>{e.noWrap=e.noWrap?undefined:true;});
   };
-  const outlinePattern=()=>objectSettings(outlineObject,'Rodzaj obrysu',e=>[{label:'Wzór linii',value:e.dash==='dash'?'Kreskowany':e.dash==='dot'?'Kropkowany':'Ciągły',options:['Ciągły','Kreskowany','Kropkowany']}],(_e,[value])=>{
+  const outlinePattern=()=>groupSettings(outlineObject,'Rodzaj obrysu',els=>{
+    const patterns=els.map(e=>e.dash==='dash'?'Kreskowany':e.dash==='dot'?'Kropkowany':'Ciągły');
+    return [{label:'Wzór linii',value:sameValue(patterns)??'Bez zmian',options:['Bez zmian','Ciągły','Kreskowany','Kropkowany']}];
+  },(_e,[value])=>{
+    if(value==='Bez zmian')return {};
     if(!['Ciągły','Kreskowany','Kropkowany'].includes(value))return;
     return {dash:value==='Kreskowany'?'dash':value==='Kropkowany'?'dot':undefined};
   },'Nieznany rodzaj obrysu.');
   const editableParas=(e:El):Para[]=>e.paras?.length?e.paras:[{runs:[{t:''}]}];
-  const textLanguage=()=>objectSettings(textObject,'Język tekstu obiektu',e=>{
-    const values=(e.paras??[]).flatMap(p=>p.runs.map(r=>r.lang??'domyślny'));
+  const textLanguage=()=>groupSettings(textObject,'Język tekstu obiektu',els=>{
+    const values=els.flatMap(e=>editableParas(e).flatMap(p=>p.runs.map(r=>r.lang??'domyślny')));
     return [{label:'Kod języka (np. pl-PL, en-US; domyślny = reset; puste = bez zmian)',value:sameValue(values)??''}];
   },(e,[value])=>{
     const raw=value.trim();if(!raw)return {};
@@ -2009,8 +2144,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       return next;
     })};
   },'Podaj dodatnią interlinię i nieujemne odstępy akapitu.');
-  const characterTracking=()=>objectSettings(textObject,'Odstępy między znakami obiektu',e=>{
-    const values=(e.paras??[]).flatMap(p=>p.runs.map(r=>r.tracking===undefined?'domyślny':String(r.tracking)));
+  const characterTracking=()=>groupSettings(textObject,'Odstępy między znakami obiektu',els=>{
+    const values=els.flatMap(e=>editableParas(e).flatMap(p=>p.runs.map(r=>r.tracking===undefined?'domyślny':String(r.tracking))));
     return [{label:'Odstęp w pt (−40 do 40; domyślny = reset; puste = bez zmian)',value:sameValue(values)??''}];
   },(e,[value])=>{
     const raw=value.trim();if(!raw)return {};
@@ -2020,38 +2155,39 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   },'Podaj odstęp znaków od −40 do 40 punktów.');
 
   const bulletObject=(e:El)=>textObject(e)&&!!e.paras?.some(p=>p.bullet);
-  const bulletOptions={disabled:()=>!oneSelected(bulletObject)};
+  const bulletOptions={disabled:()=>!allSelected(bulletObject).length};
   const objectOptions={disabled:()=>selEls().length!==1};
   const fillObject=(e:El)=>textObject(e)&&!!e.fill;
   const lineObject=(e:El)=>isLine(e.type)&&(e.lineW??3)>0;
   const polygonOutline=(e:El)=>isPolygon(e.type)&&outlineObject(e);
-  const opacitySettings=(kind:'fillOpacity'|'lineOpacity',test:(e:El)=>boolean,label:string)=>()=>objectSettings(test,label,e=>[{label:'Krycie 0–100% (0 = przezroczyste)',value:String(Math.round((e[kind]??1)*100000)/1000)}],(_e,[raw])=>{
-    const value=decimal(raw);if(value===undefined||!validImageOpacity(value/100))return;
-    return {[kind]:value===100?undefined:value/100};
-  },'Podaj krycie od 0 do 100 procent.');
-  const fillOpacity=opacitySettings('fillOpacity',fillObject,'Krycie wypełnienia obiektu');
-  const outlineOpacity=opacitySettings('lineOpacity',outlineObject,'Krycie obrysu obiektu');
+  const fillOpacity=opacityGroup('fillOpacity',fillObject,'Krycie wypełnienia obiektu');
+  const outlineOpacity=opacityGroup('lineOpacity',outlineObject,'Krycie obrysu obiektu');
   const capModes:Record<string,LineCap>={'Płaskie':'flat','Okrągłe':'round','Kwadratowe':'square'};
-  const lineCap=()=>objectSettings(lineObject,'Zakończenia linii',e=>[{label:'Kształt zakończenia kreski',value:Object.keys(capModes).find(k=>capModes[k]===e.lineCap)??'Płaskie',options:Object.keys(capModes)}],(_e,[mode])=>{
+  const lineCap=()=>groupSettings(lineObject,'Zakończenia linii',els=>[{label:'Kształt zakończenia kreski',value:sameValue(els.map(e=>Object.keys(capModes).find(k=>capModes[k]===e.lineCap)??'Płaskie'))??'Bez zmian',options:['Bez zmian',...Object.keys(capModes)]}],(_e,[mode])=>{
+    if(mode==='Bez zmian')return {};
     const value=Object.prototype.hasOwnProperty.call(capModes,mode)?capModes[mode]:undefined;
     return validLineCap(value)?{lineCap:value}:undefined;
   },'Wybierz prawidłowe zakończenie linii.');
   const joinModes:Record<string,LineJoin>={'Ostre':'miter','Zaokrąglone':'round','Ścięte':'bevel'};
-  const lineJoin=()=>objectSettings(polygonOutline,'Połączenia narożników obrysu',e=>[{label:'Rodzaj narożnika',value:Object.keys(joinModes).find(k=>joinModes[k]===e.lineJoin)??'Ostre',options:Object.keys(joinModes)}],(_e,[mode])=>{
+  const lineJoin=()=>groupSettings(polygonOutline,'Połączenia narożników obrysu',els=>[{label:'Rodzaj narożnika',value:sameValue(els.map(e=>Object.keys(joinModes).find(k=>joinModes[k]===e.lineJoin)??'Ostre'))??'Bez zmian',options:['Bez zmian',...Object.keys(joinModes)]}],(_e,[mode])=>{
+    if(mode==='Bez zmian')return {};
     const value=Object.prototype.hasOwnProperty.call(joinModes,mode)?joinModes[mode]:undefined;
     return validLineJoin(value)?{lineJoin:value}:undefined;
   },'Wybierz prawidłowy rodzaj narożnika.');
-  const rotateObject=()=>objectSettings(e=>canRotate(e.type),'Obrót obiektu',e=>[{label:'Kąt w stopniach (−360 do 360)',value:String(e.rotation??0)}],(_e,[raw])=>{
+  const rotateObject=()=>groupSettings(e=>canRotate(e.type),'Obrót obiektu',els=>[{label:'Kąt każdego obiektu w stopniach (−360 do 360; puste = bez zmian)',value:sameValue(els.map(e=>String(e.rotation??0)))??''}],(_e,[raw])=>{
+    if(!raw.trim())return {};
     const n=decimal(raw);if(n===undefined||Math.abs(n)>360)return;
     return {rotation:normalizeRotation(n)};
   },'Podaj kąt obrotu od −360 do 360 stopni.');
   const verticalText=()=>{const e=oneSelected(textObject);if(e)act(()=>{e.verticalText=!e.verticalText||undefined;});};
-  const textAnchor=()=>objectSettings(textObject,'Wyrównanie pionowe tekstu',e=>[{label:'Położenie treści w obiekcie',value:e.anchor==='middle'?'Środek':e.anchor==='bottom'?'Dół':'Góra',options:['Góra','Środek','Dół']}],(_e,[mode])=>{
+  const textAnchor=()=>groupSettings(textObject,'Wyrównanie pionowe tekstu',els=>[{label:'Położenie treści w obiekcie',value:sameValue(els.map(e=>e.anchor==='middle'?'Środek':e.anchor==='bottom'?'Dół':'Góra'))??'Bez zmian',options:['Bez zmian','Góra','Środek','Dół']}],(_e,[mode])=>{
+    if(mode==='Bez zmian')return {};
     const anchor:El['anchor']=mode==='Góra'?'top':mode==='Środek'?'middle':mode==='Dół'?'bottom':undefined;
     return anchor?{anchor}:undefined;
   },'Wybierz prawidłowe wyrównanie pionowe tekstu.');
   const fontSizeObject=(e:El)=>textObject(e)||e.type==='table';
-  const exactFontSize=()=>objectSettings(fontSizeObject,'Dokładny rozmiar czcionki (pt)',e=>[{label:'Rozmiar od 1 do 4000 pt',value:e.type==='table'?String(e.fs??18):sameValue(editableParas(e).flatMap(p=>p.runs.map(r=>String(r.size??18))))??''}],(e,[raw])=>{
+  const exactFontSize=()=>groupSettings(fontSizeObject,'Dokładny rozmiar czcionki (pt)',els=>[{label:'Rozmiar od 1 do 4000 pt (puste = bez zmian)',value:sameValue(els.flatMap(e=>e.type==='table'?[String(e.fs??18)]:editableParas(e).flatMap(p=>p.runs.map(r=>String(r.size??18)))))??''}],(e,[raw])=>{
+    if(!raw.trim())return {};
     const n=decimal(raw);if(!validFontSize(n))return;
     const size=Math.round(n*100)/100;
     if(e.type==='table')return {fs:size};
@@ -2061,12 +2197,13 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const font=safeFontFamily(raw);if(raw.trim()&&(!font||font.includes(',')))return;
     return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,font:font===DEF_FONT?undefined:font}))}))};
   },'Podaj pojedynczą nazwę czcionki bez znaków sterujących i przecinka.');
-  const preciseOutline=()=>objectSettings(e=>e.type!=='chart','Dokładna grubość obrysu (pt)',e=>[{label:'Grubość od 0 do 1584 pt (0 = brak)',value:String(isLine(e.type)?e.lineW??3:e.type==='table'?e.lineW??1:e.line?e.lineW??1:0)}],(e,[raw])=>{
+  const preciseOutline=()=>groupSettings(e=>e.type!=='chart','Dokładna grubość obrysu (pt)',els=>[{label:'Grubość od 0 do 1584 pt (0 = brak; puste = bez zmian)',value:sameValue(els.map(e=>String(isLine(e.type)?e.lineW??3:e.type==='table'?e.lineW??1:e.line?e.lineW??1:0)))??''}],(e,[raw])=>{
+    if(!raw.trim())return {};
     const lineW=decimal(raw);if(lineW===undefined||lineW<0||lineW>1584)return;
     return {lineW,...(lineW>0&&!e.line?{line:e.type==='table'?'#999999':'#333333'}:{})};
   },'Podaj grubość od 0 do 1584 punktów.');
   const toggleFill=()=>{const e=oneSelected(textObject);if(e)act(()=>{if(e.fill){delete e.fill;delete e.fillOpacity;}else e.fill=ACCENT;});};
-  const underlineColor=()=>objectSettings(textObject,'Kolor podkreślenia',e=>[{label:'Kolor #RRGGBB; domyślny = kolor tekstu',value:sameValue(editableParas(e).flatMap(p=>p.runs.map(r=>r.underlineColor??'domyślny')))??''}],(e,[raw])=>{
+  const underlineColor=()=>groupSettings(textObject,'Kolor podkreślenia',els=>[{label:'Kolor #RRGGBB; domyślny = kolor tekstu; puste = bez zmian',value:sameValue(els.flatMap(e=>editableParas(e).flatMap(p=>p.runs.map(r=>r.underlineColor??'domyślny'))))??''}],(e,[raw])=>{
     const v=raw.trim().toLowerCase();if(!v)return {};
     if(v!=='domyślny'&&!/^#[0-9a-f]{6}$/.test(v))return;
     return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,u:v==='domyślny'?r.u:true,underlineColor:v==='domyślny'?undefined:v}))}))};
@@ -2078,39 +2215,62 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(!validArrowStyle(arrowStyle)||(head!=='Brak'&&!validArrowStyle(start)))return;
     return {arrowStyle,arrowStartStyle:head==='Brak'?undefined:start,doubleArrow:head==='Brak'?undefined:true};
   },'Wybierz prawidłowe groty strzałki.');
-  const baselineShift=()=>objectSettings(textObject,'Przesunięcie linii bazowej tekstu',e=>[{label:'Przesunięcie w % wysokości czcionki (−100 do 100; 0 = reset)',value:sameValue(editableParas(e).flatMap(p=>p.runs.map(r=>String(r.baseline??(r.script==='super'?30:r.script==='sub'?-25:0)))))??''}],(e,[raw])=>{
+  const baselineShift=()=>groupSettings(textObject,'Przesunięcie linii bazowej tekstu',els=>[{label:'Przesunięcie w % wysokości czcionki (−100 do 100; 0 = reset; puste = bez zmian)',value:sameValue(els.flatMap(e=>editableParas(e).flatMap(p=>p.runs.map(r=>String(r.baseline??(r.script==='super'?30:r.script==='sub'?-25:0))))))??''}],(e,[raw])=>{
+    if(!raw.trim())return {};
     const n=decimal(raw);if(!validScriptBaseline(n))return;
     const script:Run['script']=n>0?'super':n<0?'sub':undefined;
     return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,script,baseline:n||undefined}))}))};
   },'Podaj przesunięcie od −100% do 100%.');
+  const animObject=(e:El)=>!!e.anim;
+  const timedAnim=(e:El)=>e.anim==='fade'||e.anim==='wipe';
+  const animDurationDialog=()=>groupSettings(timedAnim,'Czas trwania animacji',els=>[{label:'Czas od 0,05 do 60 sekund (puste = bez zmian)',value:sameValue(els.map(e=>String((e.animDuration??500)/1000)))??''}],(_e,[raw])=>{
+    if(!raw.trim())return {};
+    const seconds=decimal(raw),ms=seconds===undefined?undefined:Math.round(seconds*1000);
+    if(!validAnimationDuration(ms))return;
+    return {animDuration:ms===500?undefined:ms};
+  },'Podaj czas od 0,05 do 60 sekund.');
+  const animDirectionModes:Record<string,AnimationDirection>={'Od lewej':'left','Od prawej':'right','Od góry':'top','Od dołu':'bottom'};
+  const animDirectionDialog=()=>groupSettings(e=>e.anim==='wipe','Kierunek animacji wsuwania',els=>[{label:'Kierunek',value:sameValue(els.map(e=>Object.keys(animDirectionModes).find(k=>animDirectionModes[k]===(e.animDirection??'left'))??'Od lewej'))??'Bez zmian',options:['Bez zmian',...Object.keys(animDirectionModes)]}],(_e,[mode])=>{
+    if(mode==='Bez zmian')return {};
+    const d=Object.prototype.hasOwnProperty.call(animDirectionModes,mode)?animDirectionModes[mode]:undefined;
+    return validAnimationDirection(d)?{animDirection:d==='left'?undefined:d}:undefined;
+  },'Wybierz prawidłowy kierunek animacji.');
+  const animOrderDialog=async()=>{
+    finishEdit();const target=oneSelected(animObject);if(!target||disposed||!root.isConnected)return;
+    const owner=slide(),ownerDeck=deck,mode=masterMode,ordered=animationElements(owner.els),initial=ordered.map(e=>e.id).join('|'),index=ordered.indexOf(target);
+    const r=await dialog(root,'Kolejność animacji obiektu',[{label:'Numer efektu w kolejności kliknięć (1–'+ordered.length+')',value:String(index+1)}]);
+    if(!r||disposed||!root.isConnected||deck!==ownerDeck||slide()!==owner||masterMode!==mode||oneSelected(animObject)!==target||animationElements(owner.els).map(e=>e.id).join('|')!==initial)return;
+    const n=decimal(r[0]);if(n===undefined||!Number.isInteger(n)||n<1||n>ordered.length){toast(root,'Podaj numer istniejącego efektu.');return;}
+    if(n===index+1)return;act(()=>{moveAnimationStep(owner.els,target,n-1);});
+  };
   const objectName=()=>objectSettings(()=>true,'Nazwa obiektu',e=>[{label:'Nazwa robocza obiektu (puste = usuń)',value:e.name??''}],(_e,[raw])=>{
     if(!raw.trim())return {name:undefined};
     const name=safeObjectName(raw);return name?{name}:undefined;
   },'Nazwa obiektu musi mieć do 1024 znaków i nie może zawierać znaków sterujących.');
-  const bulletDepth=()=>objectSettings(bulletObject,'Poziom punktorów obiektu',e=>[{label:'Poziom od 1 do 9 (puste = bez zmian)',value:sameValue((e.paras??[]).filter(p=>p.bullet).map(p=>String((p.bulletLevel??0)+1)))??''}],(e,[raw])=>{
+  const bulletDepth=()=>groupSettings(bulletObject,'Poziom punktorów obiektu',els=>[{label:'Poziom od 1 do 9 (puste = bez zmian)',value:sameValue(els.flatMap(e=>(e.paras??[]).filter(p=>p.bullet).map(p=>String((p.bulletLevel??0)+1))))??''}],(e,[raw])=>{
     if(!raw.trim())return {};
     const n=decimal(raw);if(n===undefined||!validBulletLevel(n-1))return;
     return {paras:e.paras?.map(p=>p.bullet?{...p,bulletLevel:n>1?n-1:undefined}:p)};
   },'Podaj całkowity poziom od 1 do 9.');
-  const bulletSymbol=()=>objectSettings(bulletObject,'Znak punktora obiektu',e=>[{label:'Pojedynczy znak, np. •, ✓, → (puste = bez zmian)',value:sameValue((e.paras??[]).filter(p=>p.bullet).map(p=>p.bulletChar??'•'))??''}],(e,[raw])=>{
+  const bulletSymbol=()=>groupSettings(bulletObject,'Znak punktora obiektu',els=>[{label:'Pojedynczy znak, np. •, ✓, → (puste = bez zmian)',value:sameValue(els.flatMap(e=>(e.paras??[]).filter(p=>p.bullet).map(p=>p.bulletChar??'•')))??''}],(e,[raw])=>{
     if(!raw.trim())return {};
     const char=safeBulletChar(raw.trim());if(!char)return;
     return {paras:e.paras?.map(p=>p.bullet?{...p,bulletChar:char==='•'?undefined:char,numberFormat:undefined,numberStart:undefined}:p)};
   },'Podaj jeden widoczny znak punktora.');
   const numberModes:Record<string,NumberFormat>={'1. 2. 3.':'arabicPeriod','1) 2) 3)':'arabicParenR','a. b. c.':'alphaLcPeriod','a) b) c)':'alphaLcParenR','A. B. C.':'alphaUcPeriod','A) B) C)':'alphaUcParenR','i. ii. iii.':'romanLcPeriod','i) ii) iii)':'romanLcParenR','I. II. III.':'romanUcPeriod','I) II) III)':'romanUcParenR'};
-  const numberedList=()=>objectSettings(textObject,'Numerowanie akapitów obiektu',e=>{
-    const ps=editableParas(e),mode=sameValue(ps.map(p=>Object.keys(numberModes).find(k=>numberModes[k]===p.numberFormat)??'Brak numerowania'));
-    return [{label:'Rodzaj numerowania',value:mode??'Bez zmian',options:['Bez zmian','Brak numerowania',...Object.keys(numberModes)]},{label:'Numer początkowy (1–32767)',value:String(ps[0]?.numberStart??1)}];
+  const numberedList=()=>groupSettings(textObject,'Numerowanie akapitów obiektu',els=>{
+    const ps=els.flatMap(editableParas),mode=sameValue(ps.map(p=>Object.keys(numberModes).find(k=>numberModes[k]===p.numberFormat)??'Brak numerowania'));
+    return [{label:'Rodzaj numerowania',value:mode??'Bez zmian',options:['Bez zmian','Brak numerowania',...Object.keys(numberModes)]},{label:'Numer początkowy (1–32767; puste = zachowaj)',value:sameValue(els.map(e=>String(editableParas(e)[0]?.numberStart??1)))??''}];
   },(e,[mode,raw])=>{
     if(mode==='Bez zmian')return {};
     const ps=editableParas(e);
     if(mode==='Brak numerowania')return {paras:ps.map(p=>p.numberFormat?{...p,bullet:undefined,numberFormat:undefined,numberStart:undefined}:p)};
-    const format=Object.prototype.hasOwnProperty.call(numberModes,mode)?numberModes[mode]:undefined,start=decimal(raw);
+    const format=Object.prototype.hasOwnProperty.call(numberModes,mode)?numberModes[mode]:undefined,start=raw.trim()?decimal(raw):ps[0]?.numberStart??1;
     if(!validNumberFormat(format)||!validNumberStart(start))return;
     return {paras:ps.map((p,i)=>({...p,bullet:true,bulletChar:undefined,numberFormat:format,numberStart:i===0?start:undefined}))};
   },'Wybierz rodzaj numerowania i podaj całkowity numer początkowy od 1 do 32767.');
-  const paragraphIndent=()=>objectSettings(textObject,'Wcięcia akapitów obiektu (pt)',e=>{
-    const ps=editableParas(e);
+  const paragraphIndent=()=>groupSettings(textObject,'Wcięcia akapitów obiektu (pt)',els=>{
+    const ps=els.flatMap(editableParas);
     return ([['indentLeft','Z lewej'],['indentRight','Z prawej'],['firstLineIndent','Pierwszy wiersz (ujemne = wcięcie wiszące)']] as const).map(([key,label])=>({label:label+'; puste = bez zmian; domyślny = reset',value:sameValue(ps.map(p=>p[key]===undefined?'domyślny':String(p[key])))??''}));
   },(e,raw)=>{
     const entries=['indentLeft','indentRight','firstLineIndent'] as const,patch:Partial<Para>={};
@@ -2121,8 +2281,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     }
     return {paras:editableParas(e).map(p=>({...p,...patch}))};
   },'Podaj nieujemne marginesy akapitu; pierwszy wiersz może być ujemny.');
-  const capitalStyle=()=>objectSettings(textObject,'Wielkość liter tekstu obiektu',e=>{
-    const values=editableParas(e).flatMap(p=>p.runs.map(r=>r.caps==='all'?'WIELKIE LITERY':r.caps==='small'?'Kapitaliki':'Zwykła'));
+  const capitalStyle=()=>groupSettings(textObject,'Wielkość liter tekstu obiektu',els=>{
+    const values=els.flatMap(e=>editableParas(e).flatMap(p=>p.runs.map(r=>r.caps==='all'?'WIELKIE LITERY':r.caps==='small'?'Kapitaliki':'Zwykła')));
     return [{label:'Wielkość liter',value:sameValue(values)??'Bez zmian',options:['Bez zmian','Zwykła','WIELKIE LITERY','Kapitaliki']}];
   },(e,[mode])=>{
     if(mode==='Bez zmian')return {};
@@ -2130,14 +2290,14 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const caps:Run['caps']=mode==='WIELKIE LITERY'?'all':mode==='Kapitaliki'?'small':undefined;
     return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,caps}))}))};
   },'Nieznany sposób zapisu wielkości liter.');
-  const textHighlight=()=>objectSettings(textObject,'Wyróżnienie tekstu obiektu',e=>[{label:'Kolor #RRGGBB; brak = usuń; puste = bez zmian',value:sameValue(editableParas(e).flatMap(p=>p.runs.map(r=>r.highlight??'brak')))??''}],(e,[raw])=>{
+  const textHighlight=()=>groupSettings(textObject,'Wyróżnienie tekstu obiektu',els=>[{label:'Kolor #RRGGBB; brak = usuń; puste = bez zmian',value:sameValue(els.flatMap(e=>editableParas(e).flatMap(p=>p.runs.map(r=>r.highlight??'brak'))))??''}],(e,[raw])=>{
     const v=raw.trim().toLowerCase();if(!v)return {};
     if(v!=='brak'&&!/^#[0-9a-f]{6}$/.test(v))return;
     const highlight=v==='brak'?undefined:v;
     return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,highlight}))}))};
   },'Podaj kolor w formacie #RRGGBB albo wpisz brak.');
-  const underlineVariant=()=>objectSettings(textObject,'Rodzaj podkreślenia tekstu obiektu',e=>{
-    const values=editableParas(e).flatMap(p=>p.runs.map(r=>!r.u?'Brak':r.underlineStyle==='double'?'Podwójne':r.underlineStyle==='wave'?'Faliste':'Pojedyncze'));
+  const underlineVariant=()=>groupSettings(textObject,'Rodzaj podkreślenia tekstu obiektu',els=>{
+    const values=els.flatMap(e=>editableParas(e).flatMap(p=>p.runs.map(r=>!r.u?'Brak':r.underlineStyle==='double'?'Podwójne':r.underlineStyle==='wave'?'Faliste':'Pojedyncze')));
     return [{label:'Podkreślenie',value:sameValue(values)??'Bez zmian',options:['Bez zmian','Brak','Pojedyncze','Podwójne','Faliste']}];
   },(e,[mode])=>{
     if(mode==='Bez zmian')return {};
@@ -2145,8 +2305,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const underlineStyle:Run['underlineStyle']=mode==='Podwójne'?'double':mode==='Faliste'?'wave':undefined;
     return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,u:mode==='Brak'?undefined:true,underlineStyle}))}))};
   },'Nieznany rodzaj podkreślenia.');
-  const strikeVariant=()=>objectSettings(textObject,'Rodzaj przekreślenia tekstu obiektu',e=>{
-    const values=editableParas(e).flatMap(p=>p.runs.map(r=>!r.strike?'Brak':r.strikeStyle==='double'?'Podwójne':'Pojedyncze'));
+  const strikeVariant=()=>groupSettings(textObject,'Rodzaj przekreślenia tekstu obiektu',els=>{
+    const values=els.flatMap(e=>editableParas(e).flatMap(p=>p.runs.map(r=>!r.strike?'Brak':r.strikeStyle==='double'?'Podwójne':'Pojedyncze')));
     return [{label:'Przekreślenie',value:sameValue(values)??'Bez zmian',options:['Bez zmian','Brak','Pojedyncze','Podwójne']}];
   },(e,[mode])=>{
     if(mode==='Bez zmian')return {};
@@ -2206,25 +2366,32 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       ['Animacja: zanik', () => act(() => { for (const x of selEls()) x.anim = 'fade'; })], ['Animacja: wycieranie', () => act(() => { for (const x of selEls()) x.anim = 'wipe'; })], '-',
     );
     items.push(['Tekst alternatywny…', async () => { const owner=slide(), old=e.alt; if (!owner.els.includes(e)) return; const r = await dialog(root, 'Tekst alternatywny', [{ label: 'Opis dla czytników ekranu', value: old ?? '' }]); if (r && !disposed && root.isConnected && slide()===owner && owner.els.includes(e) && e.alt===old) act(() => { e.alt = r[0].trim() || undefined; }); }]);
+    if(allSelected(imageObject).length)items.push(['Kadruj obraz…',cropImage]);
     if(oneSelected(imageObject)){
-      items.push(['Kadruj obraz…',cropImage],['Krycie obrazu…',opacityImage]);
       if(e.crop)items.push(['Przywróć pełny obraz',()=>act(()=>{delete e.crop;})]);
     }
-    if(oneSelected(textObject))items.push(['Marginesy pola…',textMargins],[e.noWrap?'Włącz zawijanie tekstu':'Wyłącz zawijanie tekstu',toggleWrapping],['Język tekstu obiektu…',textLanguage],['Odstępy akapitów…',paragraphSpacing],['Odstępy między znakami…',characterTracking]);
-    if(oneSelected(outlineObject))items.push(['Rodzaj obrysu…',outlinePattern],['Krycie obrysu…',outlineOpacity]);
-    if(oneSelected(fillObject))items.push(['Krycie wypełnienia…',fillOpacity]);
-    if(oneSelected(lineObject))items.push(['Zakończenia linii…',lineCap]);
-    if(oneSelected(polygonOutline))items.push(['Połączenia narożników…',lineJoin]);
+    if(allSelected(textObject).length)items.push(['Marginesy pola…',textMargins],['Język tekstu obiektu…',textLanguage],['Odstępy między znakami…',characterTracking]);
+    if(oneSelected(textObject))items.push([e.noWrap?'Włącz zawijanie tekstu':'Wyłącz zawijanie tekstu',toggleWrapping],['Odstępy akapitów…',paragraphSpacing]);
+    if(allSelected(imageObject).length)items.push(['Krycie obrazu…',opacityImage]);
+    if(allSelected(outlineObject).length)items.push(['Rodzaj obrysu…',outlinePattern],['Krycie obrysu…',outlineOpacity]);
+    if(allSelected(fillObject).length)items.push(['Krycie wypełnienia…',fillOpacity]);
+    if(allSelected(lineObject).length)items.push(['Zakończenia linii…',lineCap]);
+    if(allSelected(polygonOutline).length)items.push(['Połączenia narożników…',lineJoin]);
     if(selEls().length===1)items.push(['Nazwa obiektu…',objectName]);
-    if(oneSelected(e=>canRotate(e.type)))items.push(['Obrót obiektu…',rotateObject]);
-    if(oneSelected(textObject))items.push([e.verticalText?'Tekst poziomy':'Tekst pionowy',verticalText],['Wyrównanie pionowe tekstu…',textAnchor],['Własna czcionka…',customFont],[e.fill?'Usuń wypełnienie':'Dodaj wypełnienie',toggleFill],['Kolor podkreślenia…',underlineColor],['Przesunięcie linii bazowej…',baselineShift]);
-    if(oneSelected(fontSizeObject))items.push(['Dokładny rozmiar czcionki…',exactFontSize]);
-    if(oneSelected(e=>e.type!=='chart'))items.push(['Dokładna grubość obrysu…',preciseOutline]);
+    if(allSelected(e=>canRotate(e.type)).length)items.push(['Obrót obiektu…',rotateObject]);
+    if(allSelected(textObject).length)items.push(['Wyrównanie pionowe tekstu…',textAnchor],['Kolor podkreślenia…',underlineColor],['Przesunięcie linii bazowej…',baselineShift]);
+    if(oneSelected(textObject))items.push([e.verticalText?'Tekst poziomy':'Tekst pionowy',verticalText],['Własna czcionka…',customFont],[e.fill?'Usuń wypełnienie':'Dodaj wypełnienie',toggleFill]);
+    if(allSelected(fontSizeObject).length)items.push(['Dokładny rozmiar czcionki…',exactFontSize]);
+    if(allSelected(e=>e.type!=='chart').length)items.push(['Dokładna grubość obrysu…',preciseOutline]);
     if(oneSelected(arrowObject))items.push(['Groty strzałki…',arrowHeads]);
+    if(oneSelected(animObject))items.push(['Kolejność animacji…',animOrderDialog]);
+    if(allSelected(timedAnim).length)items.push(['Czas trwania animacji…',animDurationDialog]);
+    if(allSelected(e=>e.anim==='wipe').length)items.push(['Kierunek animacji…',animDirectionDialog]);
     if(selEls().length===1)items.push(['Odnośnik obiektu…',linkObject]);
-    if(oneSelected(bulletObject))items.push(['Poziom punktorów…',bulletDepth],['Znak punktora…',bulletSymbol]);
-    if(oneSelected(textObject))items.push(['Numerowanie akapitów…',numberedList],['Wcięcia akapitów…',paragraphIndent],['Wielkość liter…',capitalStyle],['Wyróżnienie tekstu…',textHighlight],['Rodzaj podkreślenia…',underlineVariant],['Rodzaj przekreślenia…',strikeVariant]);
+    if(allSelected(bulletObject).length)items.push(['Poziom punktorów…',bulletDepth],['Znak punktora…',bulletSymbol]);
+    if(allSelected(textObject).length)items.push(['Numerowanie akapitów…',numberedList],['Wcięcia akapitów…',paragraphIndent],['Wielkość liter…',capitalStyle],['Wyróżnienie tekstu…',textHighlight],['Rodzaj podkreślenia…',underlineVariant],['Rodzaj przekreślenia…',strikeVariant]);
     if(selEls().length===1)items.push(['Pozycja obiektu…',objectPosition],['Rozmiar obiektu…',objectSize]);
+    if(e.type==='table'&&selEls().length===1)items.push(['Przenieś wiersz tabeli…',()=>reorderTable('row')],['Przenieś kolumnę tabeli…',()=>reorderTable('col')],['Wysokość wiersza tabeli…',()=>trackChange('row',false)],['Szerokość kolumny tabeli…',()=>trackChange('col',false)],['Powiel wiersz tabeli…',()=>trackChange('row',true)],['Powiel kolumnę tabeli…',()=>trackChange('col',true)]);
     if (e.type === 'table') items.push(['Dodaj wiersz', () => $('tb-rowp').click()], ['Usuń wiersz', () => $('tb-rowm').click()], ['Dodaj kolumnę', () => $('tb-colp').click()], ['Usuń kolumnę', () => $('tb-colm').click()], ['Rozłóż równomiernie kolumny', () => $('tb-even-cols').click()], ['Rozłóż równomiernie wiersze', () => $('tb-even-rows').click()], [e.hdr ? 'Wyłącz nagłówek tabeli' : 'Włącz nagłówek tabeli', () => $('tb-header').click()], '-');
     items.push(['Usuń', delEl]);
     scopedSlideMenu(ev.clientX, ev.clientY, items,true);
@@ -2260,11 +2427,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ]],
     ['Format', [
       item('Pogrubienie', press('bold'), 'Ctrl+B', picked), item('Pochylenie', press('italic'), 'Ctrl+I', picked), item('Podkreślenie', press('underline'), 'Ctrl+U', picked), item('Przekreślenie',press('strike'),'',picked),item('Indeks górny',press('super'),'',picked),item('Indeks dolny',press('sub'),'',picked),item('Hiperłącze',press('link'),'',picked), item('Wyjustuj',press('al-justify'),'',picked), item('Kierunek tekstu od lewej do prawej',press('dir-ltr'),'',picked),item('Kierunek tekstu od prawej do lewej',press('dir-rtl'),'',picked), item('Punktory', press('bullet'), '', picked), '-',
-      item('Marginesy pola…',textMargins,'',textOptions),item('Zawijanie tekstu',toggleWrapping,'',{...textOptions,checked:()=>{const e=oneSelected(textObject);return !!e&&!e.noWrap;}}),
-      item('Język tekstu obiektu…',textLanguage,'',textOptions),item('Odstępy akapitów…',paragraphSpacing,'',textOptions),item('Odstępy między znakami…',characterTracking,'',textOptions),'-',
-      item('Kadruj obraz…',cropImage,'',imageOptions),item('Krycie obrazu…',opacityImage,'',imageOptions),item('Rodzaj obrysu…',outlinePattern,'',outlineOptions),item('Krycie obrysu…',outlineOpacity,'',outlineOptions),item('Krycie wypełnienia…',fillOpacity,'',{disabled:()=>!oneSelected(fillObject)}),item('Zakończenia linii…',lineCap,'',{disabled:()=>!oneSelected(lineObject)}),item('Połączenia narożników…',lineJoin,'',{disabled:()=>!oneSelected(polygonOutline)}),item('Nazwa obiektu…',objectName,'',objectOptions),item('Wyrównanie pionowe tekstu…',textAnchor,'',textOptions),item('Tekst pionowy',verticalText,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.verticalText}),item('Dokładny rozmiar czcionki…',exactFontSize,'',{disabled:()=>!oneSelected(fontSizeObject)}),item('Własna czcionka…',customFont,'',textOptions),item('Dokładna grubość obrysu…',preciseOutline,'',{disabled:()=>!oneSelected(e=>e.type!=='chart')}),item('Wypełnienie obiektu',toggleFill,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.fill}),item('Kolor podkreślenia…',underlineColor,'',textOptions),item('Groty strzałki…',arrowHeads,'',{disabled:()=>!oneSelected(arrowObject)}),item('Przesunięcie linii bazowej…',baselineShift,'',textOptions),item('Odnośnik obiektu…',linkObject,'',{disabled:()=>selEls().length!==1}),'-',
-      item('Poziom punktorów…',bulletDepth,'',bulletOptions),item('Znak punktora…',bulletSymbol,'',bulletOptions),item('Numerowanie akapitów…',numberedList,'',textOptions),item('Wcięcia akapitów…',paragraphIndent,'',textOptions),
-      item('Wielkość liter…',capitalStyle,'',textOptions),item('Wyróżnienie tekstu…',textHighlight,'',textOptions),item('Rodzaj podkreślenia…',underlineVariant,'',textOptions),item('Rodzaj przekreślenia…',strikeVariant,'',textOptions),'-',
+      item('Marginesy pola…',textMargins,'',{disabled:()=>!allSelected(textObject).length}),item('Zawijanie tekstu',toggleWrapping,'',{...textOptions,checked:()=>{const e=oneSelected(textObject);return !!e&&!e.noWrap;}}),
+      item('Język tekstu obiektu…',textLanguage,'',{disabled:()=>!allSelected(textObject).length}),item('Odstępy akapitów…',paragraphSpacing,'',textOptions),item('Odstępy między znakami…',characterTracking,'',{disabled:()=>!allSelected(textObject).length}),'-',
+      item('Kadruj obraz…',cropImage,'',{disabled:()=>!allSelected(imageObject).length}),item('Krycie obrazu…',opacityImage,'',{disabled:()=>!allSelected(imageObject).length}),item('Rodzaj obrysu…',outlinePattern,'',outlineOptions),item('Krycie obrysu…',outlineOpacity,'',outlineOptions),item('Krycie wypełnienia…',fillOpacity,'',{disabled:()=>!allSelected(fillObject).length}),item('Zakończenia linii…',lineCap,'',{disabled:()=>!allSelected(lineObject).length}),item('Połączenia narożników…',lineJoin,'',{disabled:()=>!allSelected(polygonOutline).length}),item('Nazwa obiektu…',objectName,'',objectOptions),item('Wyrównanie pionowe tekstu…',textAnchor,'',{disabled:()=>!allSelected(textObject).length}),item('Tekst pionowy',verticalText,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.verticalText}),item('Dokładny rozmiar czcionki…',exactFontSize,'',{disabled:()=>!allSelected(fontSizeObject).length}),item('Własna czcionka…',customFont,'',textOptions),item('Dokładna grubość obrysu…',preciseOutline,'',{disabled:()=>!allSelected(e=>e.type!=='chart').length}),item('Wypełnienie obiektu',toggleFill,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.fill}),item('Kolor podkreślenia…',underlineColor,'',{disabled:()=>!allSelected(textObject).length}),item('Groty strzałki…',arrowHeads,'',{disabled:()=>!oneSelected(arrowObject)}),item('Przesunięcie linii bazowej…',baselineShift,'',{disabled:()=>!allSelected(textObject).length}),item('Odnośnik obiektu…',linkObject,'',{disabled:()=>selEls().length!==1}),'-',
+      item('Poziom punktorów…',bulletDepth,'',bulletOptions),item('Znak punktora…',bulletSymbol,'',bulletOptions),item('Numerowanie akapitów…',numberedList,'',{disabled:()=>!allSelected(textObject).length}),item('Wcięcia akapitów…',paragraphIndent,'',{disabled:()=>!allSelected(textObject).length}),
+      item('Wielkość liter…',capitalStyle,'',{disabled:()=>!allSelected(textObject).length}),item('Wyróżnienie tekstu…',textHighlight,'',{disabled:()=>!allSelected(textObject).length}),item('Rodzaj podkreślenia…',underlineVariant,'',{disabled:()=>!allSelected(textObject).length}),item('Rodzaj przekreślenia…',strikeVariant,'',{disabled:()=>!allSelected(textObject).length}),'-',
       item('Na wierzch', press('front'), '', picked), item('Na spód', press('back'), '', picked), item('Odwróć w pionie', press('flip'), '', {disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}),item('Odwróć w poziomie',press('flip-h'),'',{disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}), '-',
       item('Rozłóż równomiernie kolumny tabeli', press('tb-even-cols'), '', { disabled: () => selEl()?.type !== 'table' }),
       item('Rozłóż równomiernie wiersze tabeli', press('tb-even-rows'), '', { disabled: () => selEl()?.type !== 'table' }),
@@ -2272,11 +2439,14 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       ...THEMES.map((t) => item(`Motyw: ${t.name}`, choose('theme', t.id))),
     ]],
     ['Ułóż', [
-      item('Obrót obiektu…',rotateObject,'',{disabled:()=>!oneSelected(e=>canRotate(e.type))}),item('Pozycja obiektu…',objectPosition,'',objectOptions),item('Rozmiar obiektu…',objectSize,'',objectOptions),'-',
+      item('Obrót obiektu…',rotateObject,'',{disabled:()=>!allSelected(e=>canRotate(e.type)).length}),item('Pozycja obiektu…',objectPosition,'',objectOptions),item('Rozmiar obiektu…',objectSize,'',objectOptions),'-',
       item('Wyrównaj do lewej', press('al-l'), '', picked), item('Wyśrodkuj w poziomie', press('al-c'), '', picked), item('Wyrównaj do prawej', press('al-r'), '', picked),
       item('Wyrównaj do góry', press('al-t'), '', picked), item('Wyśrodkuj w pionie', press('al-m'), '', picked), item('Wyrównaj do dołu', press('al-b'), '', picked), '-',
       item('Rozmieść poziomo', press('dist-h'), '', picked), item('Rozmieść pionowo', press('dist-v'), '', picked), item('Grupuj', press('grp'), '', picked), item('Rozgrupuj', press('ungrp'), '', picked), '-',
       item('Animacja: brak', choose('anim', ''), '', picked), item('Animacja: pojawienie', choose('anim', 'appear'), '', picked), item('Animacja: zanikanie', choose('anim', 'fade'), '', picked), item('Animacja: wsuwanie z lewej', choose('anim', 'wipe'), '', picked), '-',
+      item('Kolejność animacji…',animOrderDialog,'',{disabled:()=>!oneSelected(animObject)}),item('Czas trwania animacji…',animDurationDialog,'',{disabled:()=>!allSelected(timedAnim).length}),item('Kierunek animacji…',animDirectionDialog,'',{disabled:()=>!allSelected(e=>e.anim==='wipe').length}),
+      item('Przejście: odsłanianie',choose('trans','wipe'),'',inMaster),item('Przejście: rozsunięcie od środka',choose('trans','split'),'',inMaster),
+      item('Szybkość przejścia…',transitionSpeedDialog,'',{disabled:()=>masterMode||!slide().transition}),item('Kierunek przejścia…',transitionDirectionDialog,'',{disabled:()=>masterMode||!directional(slide())}),item('Kierunek powiększenia…',zoomDirectionDialog,'',{disabled:()=>masterMode||slide().transition!=='zoom'}),item('Automatyczne przejście…',advanceDialog,'',inMaster),
       item('Przejście tego slajdu do wszystkich', press('trans-all')),
     ]],
     ['Pokaz', [

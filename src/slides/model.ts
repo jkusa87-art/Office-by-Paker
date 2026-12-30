@@ -131,6 +131,7 @@ export interface El {
   grp?: string;
   /** animacja wejścia w pokazie (kolejne kliknięcia, w kolejności obiektów na slajdzie) */
   anim?: 'appear' | 'fade' | 'wipe';
+  animDuration?:number; animDirection?:AnimationDirection;
   animOrder?: number;
   /** wykres: dane i typ (obraz PNG w `img` służy do eksportu) */
   ch?: { type: 'column' | 'line' | 'pie' | 'bar' | 'area' | 'scatter'; title: string; cats: string[]; series: { name: string; vals: number[]; missing?: boolean[] }[] };
@@ -254,6 +255,58 @@ export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol',
   else c.forEach(row => row.splice(index, 1));
   el.colW=colPlan!;
 }
+/** Plan a table reorder without modifying the source. Keep cell contents and
+ * corresponding physical sizes together; the first row remains the header. */
+export function tableReorder(el:El,axis:'row'|'col',from:number,to:number):Partial<El>|undefined {
+  const cells=el.cells;
+  if(el.type!=='table'||!cells?.length||!Number.isFinite(el.w)||!Number.isFinite(el.h)||el.w<=0||el.h<=0)return;
+  const rows=cells.length,cols=cells.reduce((max,row)=>Math.max(max,row.length),0);
+  if(!cols||rows>4096||cols>4096||rows*cols>1000000)return;
+  const n=axis==='row'?rows:cols;
+  if(!Number.isInteger(from)||!Number.isInteger(to)||from<0||to<0||from>=n||to>=n||from===to)return;
+  // Do not silently turn a heading into a body row or vice versa.
+  if(axis==='row'&&el.hdr&&(from===0||to===0))return;
+  const order=Array.from({length:n},(_,i)=>i);
+  order.splice(to,0,order.splice(from,1)[0]);
+  const shares=tableShares(axis==='row'?el.rowH:el.colW,n),size=axis==='row'?el.h:el.w;
+  if(shares.some(s=>!Number.isFinite(s*size)||s*size<=0))return;
+  const normalized=cells.map(row=>Array.from({length:cols},(_,i)=>row[i]??''));
+  return axis==='row'?{cells:order.map(i=>normalized[i]),rowH:order.map(i=>shares[i])}:
+    {cells:normalized.map(row=>order.map(i=>row[i])),colW:order.map(i=>shares[i])};
+}
+
+/** P15-051–054: edit a single physical table track, preserving other
+ * tracks' absolute sizes. Copying a track also copies its data, never aliases
+ * the source and never silently promotes or duplicates the header row. */
+export function tableTrackChange(el:El,axis:'row'|'col',index:number,change:{size:number}|{duplicate:true}):Partial<El>|undefined {
+  const cells=el.cells;
+  if(el.type!=='table'||!cells?.length||!Number.isFinite(el.w)||!Number.isFinite(el.h)||el.w<=0||el.h<=0)return;
+  const rows=cells.length,cols=cells.reduce((max,row)=>Math.max(max,row.length),0);
+  if(!cols||rows>4096||cols>4096||rows*cols>1000000)return;
+  const count=axis==='row'?rows:cols,total=axis==='row'?el.h:el.w;
+  if(!Number.isInteger(index)||index<0||index>=count)return;
+  const sizes=tableShares(axis==='row'?el.rowH:el.colW,count).map(v=>v*total);
+  if(sizes.some(v=>!Number.isFinite(v)||v<=0))return;
+  const duplicate='duplicate' in change;
+  if(duplicate){
+    if(axis==='row'&&el.hdr&&index===0)return;
+    const r=rows+(axis==='row'?1:0),c=cols+(axis==='col'?1:0);
+    if(r>4096||c>4096||r*c>1000000)return;
+    sizes.splice(index+1,0,sizes[index]);
+  }else{
+    if(!Number.isFinite(change.size)||change.size<1||change.size>100000||Math.abs(sizes[index]-change.size)<1e-8)return;
+    sizes[index]=change.size;
+  }
+  const next=sizes.reduce((a,b)=>a+b,0),shares=sizes.map(v=>v/next);
+  if(!Number.isFinite(next)||next<=0||next>100000||shares.some(v=>!Number.isFinite(v)||v<=0))return;
+  const copy=cells.map(row=>Array.from({length:cols},(_,i)=>row[i]??''));
+  if(duplicate){
+    if(axis==='row')copy.splice(index+1,0,[...copy[index]]);
+    else copy.forEach(row=>row.splice(index+1,0,row[index]));
+  }
+  return axis==='row'?{cells:copy,h:next,rowH:shares}:{cells:copy,w:next,colW:shares};
+}
+
 /** Imported animation sequences are independent of stacking order. New
  * effects without an explicit order follow all imported effects. */
 export function animationElements(els:El[]):El[]{
@@ -265,10 +318,26 @@ export function recordAnimationOrder(els:El[],ordered:El[]){
   if(ordered.length===normal.length&&ordered.some((el,i)=>el!==normal[i]))
     ordered.forEach((el,i)=>el.animOrder=i);
 }
-export type Transition = 'fade' | 'push' | 'zoom';
+export type Transition = 'fade' | 'push' | 'zoom' | 'wipe' | 'split';
+export type TransitionSpeed='fast'|'med'|'slow';
+export type TransitionDirection='left'|'right'|'up'|'down';
+export type AnimationDirection='left'|'right'|'top'|'bottom';
+export const validTransitionSpeed=(value:unknown):value is TransitionSpeed=>value==='fast'||value==='med'||value==='slow';
+export const validTransitionDirection=(value:unknown):value is TransitionDirection=>value==='left'||value==='right'||value==='up'||value==='down';
+export const validAnimationDirection=(value:unknown):value is AnimationDirection=>value==='left'||value==='right'||value==='top'||value==='bottom';
+export const validAdvanceAfter=(value:unknown):value is number=>typeof value==='number'&&Number.isFinite(value)&&value>=.1&&value<=3600;
+export const validAnimationDuration=(value:unknown):value is number=>typeof value==='number'&&Number.isInteger(value)&&value>=50&&value<=60000;
+export const transitionDurationMs=(speed?:TransitionSpeed)=>speed==='fast'?300:speed==='slow'?1000:600;
+/** Change the click sequence without changing z-order or modifying other slides. */
+export function moveAnimationStep(els:El[],target:El,index:number):boolean{
+  const ordered=animationElements(els),from=ordered.indexOf(target);
+  if(from<0||!Number.isInteger(index)||index<0||index>=ordered.length||index===from)return false;
+  ordered.splice(from,1);ordered.splice(index,0,target);
+  ordered.forEach((el,i)=>el.animOrder=i);return true;
+}
 /** Sekcja: kolejne slajdy z tym samym `id`. */
 export interface Section { id: string; name: string }
-export interface Slide { name?: string; bg?: string; els: El[]; notes?: string; transition?: Transition; section?: Section; hideMaster?: boolean; hidden?: boolean }
+export interface Slide { name?: string; bg?: string; els: El[]; notes?: string; transition?: Transition; transitionSpeed?:TransitionSpeed; transitionDirection?:TransitionDirection; zoomDirection?:'in'|'out'; advanceAfter?:number; section?: Section; hideMaster?: boolean; hidden?: boolean }
 /** `master` – slajd wzorcowy: tło i obiekty widoczne na wszystkich slajdach. */
 export interface Deck { w: number; h: number; slides: Slide[]; media: Record<string, string>; master?: Slide }
 

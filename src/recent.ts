@@ -1,8 +1,12 @@
 // Ostatnio otwarte pliki: kopie w IndexedDB przeglądarki (tylko na tym urządzeniu).
-export interface RecentItem { id: string; name: string; target: string; ts: number; size: number; mime?: string; lastModified?: number }
+export interface RecentItem { id: string; name: string; target: string; ts: number; size: number; mime?: string; lastModified?: number; order?: number }
 const DB = 'obp-recent', STORE = 'files', MAX_ITEMS = 12, MAX_BYTES = 25 * 1024 * 1024;
 // A pending read of an old opened file must not reinsert it after Clear all.
 let clearEpoch = 0;
+let openingOrder=0;
+// Date.now can be equal for several rapid opens; keep their true timestamp
+// but break ties by the sequence of opening, never completion.
+const newest=(a:RecentItem,b:RecentItem)=>b.ts-a.ts || (b.order??0)-(a.order??0);
 // Track only outstanding adds; removing one item must not cancel unrelated reads.
 const pendingAdds=new Set<{id:string;cancelled:boolean}>();
 
@@ -17,7 +21,7 @@ const all = (db: IDBDatabase) => new Promise<(RecentItem & { data: Blob })[]>((r
 export async function addRecent(file: File, target: string): Promise<void> {
   let db: IDBDatabase | undefined;
   const epoch = clearEpoch;
-  const openedAt = Date.now();
+  const openedAt = Date.now(),order=++openingOrder;
   const id = `${target}:${file.name}`;
   const pending={id,cancelled:false};
   pendingAdds.add(pending);
@@ -38,9 +42,9 @@ export async function addRecent(file: File, target: string): Promise<void> {
     request.onsuccess = () => {
       if(pending.cancelled || epoch !== clearEpoch)return;
       const items = request.result as (RecentItem & {data: Blob})[];
-      const candidate = { id, name: file.name, target, ts: openedAt, size: file.size, mime: file.type, lastModified: file.lastModified, data: new Blob([buf],{type:file.type}) };
+      const candidate = { id, name: file.name, target, ts: openedAt, order, size: file.size, mime: file.type, lastModified: file.lastModified, data: new Blob([buf],{type:file.type}) };
       // The newest items win even if an earlier read finishes very late.
-      const ranked = [candidate, ...items.filter(i => i.id !== id)].sort((a,b)=>b.ts-a.ts);
+      const ranked = [candidate, ...items.filter(i => i.id !== id)].sort(newest);
       const keep = new Set(ranked.slice(0,MAX_ITEMS).map(i=>i.id));
       if (keep.has(id)) st.put(candidate);
       items.filter(i=>!keep.has(i.id)).forEach(i=>st.delete(i.id));
@@ -51,7 +55,7 @@ export async function addRecent(file: File, target: string): Promise<void> {
 }
 export async function listRecent(): Promise<RecentItem[]> {
   let db: IDBDatabase | undefined;
-  try { db = await open(); const l = await all(db); return l.map(({ data: _d, ...m }) => m).sort((a, b) => b.ts - a.ts); } catch { return []; } finally { db?.close(); }
+  try { db = await open(); const l = await all(db); return l.map(({ data: _d, ...m }) => m).sort(newest); } catch { return []; } finally { db?.close(); }
 }
 export async function getRecent(id: string): Promise<File | null> {
   let db: IDBDatabase | undefined;

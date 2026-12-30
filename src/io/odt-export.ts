@@ -1,3 +1,4 @@
+import { CELL_SIDES, cellVAlign, cellDirection, ODT_CELL_PADDING, normalPadding, normalBorders, borderCss, rowHeight } from './table-format';
 import { fitImage, printableArea } from './page';
 import { tableWidths } from './util';
 // Eksport JSON-a ProseMirror -> ODT (OpenDocument Text, ISO/IEC 26300). Własny zapis na JSZip.
@@ -20,6 +21,7 @@ const NS = [
   'xmlns:dc="http://purl.org/dc/elements/1.1/"',
   'xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0"',
   'xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"',
+  'xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0"',
 ].join(' ');
 
 const PX_TO_CM = 2.54 / 96;
@@ -277,6 +279,10 @@ function paraProps(a: Record<string, any> | undefined, withIndent: boolean): str
   const pt = (v: number) => `${((v * 2.54) / 72).toFixed(3)}cm`;
   if (a?.pageBreakAfter) out.push('fo:break-after="page"');
   if (a?.pageBreakBefore) out.push('fo:break-before="page"');
+  if(a?.direction==='rtl'||a?.direction==='ltr')out.push('style:writing-mode="'+(a.direction==='rtl'?'rl-tb':'lr-tb')+'"');
+  if(a?.widowControl!=null)out.push('fo:widows="'+(a.widowControl?2:1)+'" fo:orphans="'+(a.widowControl?2:1)+'"');
+  if(a?.contextualSpacing!=null)out.push('loext:contextual-spacing="'+(a.contextualSpacing?'true':'false')+'"');
+  if(typeof a?.pbg==='string'&&/^#[0-9a-f]{6}$/i.test(a.pbg))out.push('fo:background-color="'+a.pbg+'"');
   if (a?.keepNext != null) out.push('fo:keep-with-next="' + (a.keepNext ? 'always' : 'auto') + '"');
   if (a?.keepLines != null) out.push('fo:keep-together="' + (a.keepLines ? 'always' : 'auto') + '"');
   if (a?.spaceBefore != null) out.push(`fo:margin-top="${pt(a.spaceBefore)}"`);
@@ -342,7 +348,14 @@ function table(n: PMNode, ctx: Ctx): string {
   while (rows[headerCount]?.content?.length && rows[headerCount].content!.every(cell => cell.type === 'tableHeader')) headerCount++;
   if (headerCount) h += '<table:table-header-rows>';
   for (const [index,tr] of rows.entries()) {
-    h += '<table:table-row table:style-name="KeepRow">';
+    const ht=rowHeight(tr.attrs?.rowHeight),split=tr.attrs?.rowSplit===true;
+    let rowStyle='KeepRow';
+    if(ht||split){
+      rowStyle='RowX'+ctx.secStyles.size;
+      const props='fo:keep-together="'+(split?'auto':'always')+'"'+(ht?' style:'+(tr.attrs?.rowHeightMode==='exact'?'row-height':'min-row-height')+'="'+ht/20+'pt"':'');
+      ctx.secStyles.add('<style:style style:name="'+rowStyle+'" style:family="table-row"><style:table-row-properties '+props+'/></style:style>');
+    }
+    h += '<table:table-row table:style-name="'+rowStyle+'">';
     let col = 0;
     for (const tc of tr.content ?? []) {
       while (col < cols && occupied[col] > 0) { h += '<table:covered-table-cell/>'; occupied[col]--; col++; }
@@ -351,14 +364,23 @@ function table(n: PMNode, ctx: Ctx): string {
       const attrs = (cs > 1 ? ` table:number-columns-spanned="${cs}"` : '') + (rs > 1 ? ` table:number-rows-spanned="${rs}"` : '');
       let cstyle = tc.type === 'tableHeader' ? 'CellH' : 'CellD';
       const cbg = tc.attrs?.bg && /^#[0-9a-f]{6}$/i.test(tc.attrs.bg) ? tc.attrs.bg.toLowerCase() : null, cnb = tc.attrs?.bd === 'none';
-      if (cbg || cnb) {
-        const nm = `CellX${[...ctx.secStyles].filter((x) => x.includes('CellX')).length + 1}`;
-        ctx.secStyles.add(`<style:style style:name="${nm}" style:family="table-cell"><style:table-cell-properties fo:padding="0.1cm" fo:border="${cnb ? 'none' : '0.5pt solid #999999'}"${cbg ? ` fo:background-color="${cbg}"` : tc.type === 'tableHeader' ? ' fo:background-color="#eeeeee"' : ''}/></style:style>`);
+      const va=cellVAlign(tc.attrs?.valign),direction=cellDirection(tc.attrs?.cellDirection);
+      const customPad=normalPadding(tc.attrs?.cellPadding),padding={...ODT_CELL_PADDING,...customPad};
+      const customBorders=normalBorders(tc.attrs?.cellBorders);
+      if (cbg || cnb || va || direction || customPad || customBorders) {
+        const nm = 'CellX'+ctx.secStyles.size;
+        const props=['fo:padding="0.1cm"','fo:border="'+(cnb?'none':'0.5pt solid #999999')+'"'];
+        if(cbg||tc.type==='tableHeader')props.push('fo:background-color="'+(cbg??'#eeeeee')+'"');
+        if(va)props.push('style:vertical-align="'+(va==='center'?'middle':va)+'"');
+        if(direction)props.push('style:writing-mode="'+(direction==='vertical-rl'?'tb-rl':'lr-tb')+'"');
+        if(customPad)for(const k of CELL_SIDES)if(customPad[k]!=null)props.push('fo:padding-'+k+'="'+customPad[k]!/20+'pt"');
+        if(!cnb&&customBorders)for(const k of CELL_SIDES)if(customBorders[k])props.push('fo:border-'+k+'="'+borderCss(customBorders[k]!)+'"');
+        ctx.secStyles.add('<style:style style:name="'+nm+'" style:family="table-cell"><style:table-cell-properties '+props.join(' ')+'/></style:style>');
         cstyle = nm;
       }
       let inner = '';
       const outer=ctx.area,cellWidth=widths.slice(col,col+cs).reduce((a,b)=>a+b,0);
-      ctx.area={...outer,w:Math.max(1,Math.min(outer.w,Math.floor((cellWidth-0.2)/PX_TO_CM)))};
+      ctx.area={...outer,w:Math.max(1,Math.min(outer.w,Math.floor((cellWidth-(padding.left+padding.right)*2.54/1440)/PX_TO_CM)))};
       try{for (const c of tc.content ?? []) inner += block(c, ctx, tc.type === 'tableHeader' ? 'Table_20_Heading' : 'Standard');}
       finally{ctx.area=outer;}
       if (!inner) inner = '<text:p text:style-name="Standard"/>';

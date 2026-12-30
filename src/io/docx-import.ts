@@ -1,3 +1,4 @@
+import { CELL_SIDES, cellVAlign, paddingValue, paddingData, DOCX_CELL_PADDING, normalBorder, customBorders, bordersData, rowHeight, type CellPadding, type CellBorders } from './table-format';
 import { parseOfficeXml, officeRelationships, internalPartPath } from './office-xml';
 import { packageImage } from './package-image';
 import { widthAttr } from './util';
@@ -144,7 +145,7 @@ interface StyleDef {
 interface LevelDef { fmt: string; text?: string; start: number }
 
 /** Surowe wartości w:spacing i w:ind (twipy), łączone po kolei: domyślne → style → akapit. */
-interface RawPara extends Flow { breakBefore?: boolean; before?: number; after?: number; beforeLines?: number; afterLines?: number; line?: number; lineRule?: string; left?: number; right?: number; start?: number; end?: number; first?: number }
+interface RawPara extends Flow { breakBefore?: boolean; pbg?:string|null; before?: number; after?: number; beforeLines?: number; afterLines?: number; line?: number; lineRule?: string; left?: number; right?: number; start?: number; end?: number; first?: number }
 
 function rawPara(pPr: Element | null): RawPara {
   const r: RawPara = {};
@@ -157,6 +158,11 @@ function rawPara(pPr: Element | null): RawPara {
   set('breakBefore', onOff(kid(pPr, 'pageBreakBefore')));
   set('keepNext', onOff(kid(pPr, 'keepNext')));
   set('keepLines', onOff(kid(pPr, 'keepLines')));
+  set('widowControl',onOff(kid(pPr,'widowControl')));
+  set('contextualSpacing',onOff(kid(pPr,'contextualSpacing')));
+  const shade=kid(pPr,'shd'),fill=wattr(shade,'fill');
+  if(shade&&(wattr(shade,'val')==='nil'||fill==='auto'))r.pbg=null;
+  else if(fill&&/^[0-9a-f]{6}$/i.test(fill))r.pbg='#'+fill.toLowerCase();
   for(const side of ['before','after'] as const){
     const relative=side==='before'?'beforeLines':'afterLines';
     const value=num(sp,side), lineValue=num(sp,relative);
@@ -821,7 +827,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     const kind: ParaKind = heading ? (`h${Math.min(heading, 6)}` as ParaKind) : pstyle ?? 'p';
     const def = paraDefaults(kind);
     if (quoteStyle) def.indentLeft = 1.27;
-    let fmt = flowData(raw) + paraData(diffPara(paraFmtOf(raw, !isList), def));
+    let fmt = flowData(raw) + paraData(diffPara(paraFmtOf(raw, !isList), def))+
+      (rtl?' dir="rtl"':bidi===false?' dir="ltr"':'')+(raw.pbg?' data-p-bg="'+raw.pbg+'"':'');
     const own = sid ? ch[0] : undefined;
     if (continuation === null && own && !heading && !pstyle && !quoteStyle && own.name && !/^(normal|default paragraph font|list paragraph|body text|standardowy|akapit z listą)$/i.test(own.name)) fmt += ` data-sname="${esc(own.name)}"`;
     let base: RunProps = { ...defaults };
@@ -1039,6 +1046,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     interface Cell { el: Element | null; col: number; span: number; rowspan: number; header: boolean }
     const grid = kids(kid(tbl, 'tblGrid') ?? tbl, 'gridCol').map(el => Number(wattr(el, 'w')) / 15);
     const rows: Cell[][] = [];
+    const rowProps:(Element|null)[]=[];
     const mergedWidths: {col:number;span:number;width:number}[] = [];
     let gridSize = grid.length;
     const validWidth = (w: number | undefined) => Number.isFinite(w) && w! > 0;
@@ -1118,7 +1126,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       gap(count(kid(props,'gridAfter'),0));
       open = next;
       gridSize=Math.max(gridSize,col);
-      if (col) rows.push(row);
+      if (col){rows.push(row);rowProps.push(props);}
     }
     // Smaller constraints generally contain more precise column information.
     // Once an explicit width or more specific merged width is known, do not
@@ -1136,8 +1144,11 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     // flag, but mixed borders are not. Respect a cell's explicit border.
     const tableBorderless=!!tb && ['top','bottom','left','right','insideH','insideV'].every(k=>absent(side(tb,k)));
     let h = '<table><tbody>';
-    for (const row of rows) {
-      h += '<tr>';
+    for (const [index,row] of rows.entries()) {
+      const props=rowProps[index],height=wordKid(props,'trHeight'),ht=rowHeight(wattr(height,'val'));
+      const hr=wattr(height,'hRule');
+      h += '<tr'+(ht&&hr!=='auto'?' data-row-height="'+ht+'" data-row-height-mode="'+(hr==='exact'?'exact':'minimum')+'"':'')+
+        (onOff(wordKid(props,'cantSplit'))===false?' data-row-split="1"':'')+'>';
       for (const c of row) {
         const tag = c.header ? 'th' : 'td';
         const tcp = kid(c.el, 'tcPr');
@@ -1148,8 +1159,29 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         const noBd = ['top','left','bottom','right'].every(k => {
           const own=side(bdr,k); return own ? absent(own) : tableBorderless;
         });
+        const va=cellVAlign(wattr(wordKid(tcp,'vAlign'),'val'));
+        const direction=wattr(wordKid(tcp,'textDirection'),'val');
+        const cpad:CellPadding={};
+        const pad=wordKid(tcp,'tcMar'),tblPad=wordKid(tblPr,'tblCellMar');
+        const edges:CellBorders={};
+        for(const k of CELL_SIDES){
+          const m=side(pad,k)??side(tblPad,k);
+          const n=m&&(wattr(m,'type')??'dxa')==='dxa'?paddingValue(wattr(m,'w')):null;
+          if(n!=null)cpad[k]=n;
+          const key=k==='top'?(index===0?'top':'insideH'):k==='bottom'?(index+c.rowspan>=rows.length?'bottom':'insideH'):
+            k==='left'?(c.col===0?'left':'insideV'):(c.col+c.span>=gridSize?'right':'insideV');
+          const own=side(bdr,k)??side(tb,key);if(!own)continue;
+          const style=wattr(own,'val');
+          const val=style==='nil'||style==='none'?'none':style==='dashSmallGap'?'dashed':style;
+          const edge=normalBorder({style:val,size:Number(wattr(own,'sz')??4),color:wattr(own,'color')??'auto'});
+          if(edge)edges[k]=edge;
+        }
+        const custom=noBd?null:customBorders(edges);
+        const extra=(va?' data-valign="'+va+'"':'')+
+          (direction==='tbRl'?' data-cell-direction="vertical-rl"':direction==='lrTb'?' data-cell-direction="horizontal-tb"':'')+
+          (CELL_SIDES.some(k=>cpad[k]!=null&&cpad[k]!==DOCX_CELL_PADDING[k])?' data-cpad="'+paddingData(cpad)+'"':'')+(custom?' data-cborder="'+bordersData(custom)+'"':'');
         const attrs = widthAttr(grid, c.col, c.span) + (c.span > 1 ? ` colspan="${c.span}"` : '') + (c.rowspan > 1 ? ` rowspan="${c.rowspan}"` : '')
-          + (fillV && /^[0-9a-f]{6}$/i.test(fillV) && !(c.header && fillV.toUpperCase() === 'EEEEEE') ? ` data-bg="#${fillV.toLowerCase()}"` : '') + (noBd ? ' data-bd="none"' : '');
+          + (fillV && /^[0-9a-f]{6}$/i.test(fillV) && !(c.header && fillV.toUpperCase() === 'EEEEEE') ? ` data-bg="#${fillV.toLowerCase()}"` : '') + (noBd ? ' data-bd="none"' : '')+extra;
         let inner = c.el ? await blocks(c.el) : '';
         if (!inner) inner = '<p></p>';
         h += `<${tag}${attrs}>${inner}</${tag}>`;

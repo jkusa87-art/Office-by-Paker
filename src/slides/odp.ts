@@ -1,7 +1,7 @@
 import { parseOfficeXml } from '../io/office-xml';
 // Import i eksport ODP (OpenDocument Presentation, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, TextInsets, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, NumberFormat, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, safeFontFamily, LineCap, LineJoin, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
+import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, TextInsets, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, NumberFormat, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, safeFontFamily, validTransitionSpeed, validTransitionDirection, validAdvanceAfter, validAnimationDuration, validAnimationDirection, TransitionSpeed, TransitionDirection, LineCap, LineJoin, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName, imageSize } from '../io/util';
 
 const NS = {
@@ -183,10 +183,16 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       return `<draw:custom-shape draw:style-name="${gs}" ${pos}>${body}<draw:enhanced-geometry draw:type="${geo}" svg:viewBox="0 0 21600 21600"${isPolygon(el.type)&&el.fh?' draw:mirror-horizontal="true"':''}${isPolygon(el.type)&&el.fv?' draw:mirror-vertical="true"':''}/>${description}</draw:custom-shape>`;
     }
   };
-  const pageStyle = (bg?: string, transition?: Slide['transition'], hide?: boolean, hidden?:boolean): string => {
-    const pk = (bg ?? '') + '|' + (transition ?? '') + (hide ? '|h' : '')+(hidden?'|hidden':'');
-    const TR = { fade: 'smil:type="fade" smil:subtype="crossfade"', push: 'smil:type="pushWipe" smil:subtype="fromRight"', zoom: 'smil:type="irisWipe" smil:subtype="rectangle"' } as const;
-    return pk === '|' ? '' : ` draw:style-name="${reg(pageStyles, 'dp', pk, (n) => `<style:style style:name="${n}" style:family="drawing-page"><style:drawing-page-properties${bg ? ` draw:background-size="border" draw:fill="solid" draw:fill-color="${hexc(bg)}"` : ''}${transition ? ` presentation:transition-type="manual" presentation:transition-speed="medium" ${TR[transition]}` : ''}${hide ? ' presentation:background-objects-visible="false"' : ''}${hidden?' presentation:visibility="hidden"':''}/></style:style>`)}"`;
+  const pageStyle=(bg?:string,transition?:Slide['transition'],hide?:boolean,hidden?:boolean,speed?:TransitionSpeed,direction?:TransitionDirection,zoom?:Slide['zoomDirection'],advance?:number):string=>{
+    const d=validTransitionDirection(direction)?direction:'left';
+    const bar=d==='up'||d==='down'?'topToBottom':'leftToRight';
+    const reverse=d==='up'||d==='left'?' smil:direction="reverse"':'';
+    const effect=transition==='fade'?'smil:type="fade" smil:subtype="crossfade"':transition==='push'?`smil:type="pushWipe" smil:subtype="${d==='left'?'fromRight':d==='right'?'fromLeft':d==='up'?'fromBottom':'fromTop'}"`:transition==='wipe'?`smil:type="barWipe" smil:subtype="${bar}"${reverse}`:transition==='zoom'?`smil:type="irisWipe" smil:subtype="rectangle"${zoom==='out'?' smil:direction="reverse"':''}`:transition==='split'?'smil:type="barnDoorWipe" smil:subtype="vertical"':'';
+    const timing=validAdvanceAfter(advance)?` presentation:transition-type="automatic" presentation:duration="PT${advance}S"`:effect?' presentation:transition-type="manual"':'';
+    const speedAttr=effect?` presentation:transition-speed="${speed==='fast'?'fast':speed==='slow'?'slow':'medium'}" ${effect}`:'';
+    if(!bg&&!effect&&!timing&&!hide&&!hidden)return'';
+    const key=JSON.stringify([bg,effect,timing,speedAttr,hide,hidden]);
+    return ` draw:style-name="${reg(pageStyles,'dp',key,n=>`<style:style style:name="${n}" style:family="drawing-page"><style:drawing-page-properties${bg?` draw:background-size="border" draw:fill="solid" draw:fill-color="${hexc(bg)}"`:''}${timing}${speedAttr}${hide?' presentation:background-objects-visible="false"':''}${hidden?' presentation:visibility="hidden"':''}/></style:style>`)}"`;
   };
   const bullets = (char:string)=>Array.from({ length: 10 }, (_, i) => `<text:list-level-style-bullet text:level="${i + 1}" text:bullet-char="${esc(char)}" text:bullet-relative-size="100%"><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="${(0.9 * (i + 1)).toFixed(2)}cm" fo:text-indent="-0.6cm" fo:margin-left="${(0.9 * (i + 1)).toFixed(2)}cm"/></style:list-level-properties><style:text-properties fo:font-family="Arial"/></text:list-level-style-bullet>`).join('');
   const numbered=(format:NumberFormat)=>{
@@ -202,7 +208,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
   const masterXml = mst.elsXml(deck.master?.els ?? []);
   const masterStyle = mst.pageStyle(deck.master?.bg);
   const pages = deck.slides.map((slide, si) => {
-    const ds = main.pageStyle(slide.bg, slide.transition, slide.hideMaster,slide.hidden);
+    const ds = main.pageStyle(slide.bg,slide.transition,slide.hideMaster,slide.hidden,slide.transitionSpeed,slide.transitionDirection,slide.zoomDirection,slide.advanceAfter);
     const sec = slide.section ? ` obp:section="${esc(slide.section.name)}" obp:section-id="${esc(slide.section.id)}"` : '';
     const els = main.elsXml(slide.els);
     const PRESET: Record<string, string> = {
@@ -210,14 +216,17 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       fade: 'presentation:preset-id="ooo-entrance-fade-in"',
       wipe: 'presentation:preset-id="ooo-entrance-wipe" presentation:preset-sub-type="from-left"',
     };
-    const FILTER: Record<string, string> = {
-      fade: '<anim:transitionFilter smil:dur="0.5s" smil:targetElement="@" smil:type="fade" smil:subtype="crossfade"/>',
-      wipe: '<anim:transitionFilter smil:dur="0.5s" smil:targetElement="@" smil:type="barWipe" smil:subtype="leftToRight"/>',
+    const animFilter=(e:El,id:string)=>{
+      if(e.anim==='appear')return '';
+      const duration=(validAnimationDuration(e.animDuration)?e.animDuration:500)/1000;
+      const d=validAnimationDirection(e.animDirection)?e.animDirection:'left';
+      const attrs=e.anim==='fade'?'smil:type="fade" smil:subtype="crossfade"':`smil:type="barWipe" smil:subtype="${d==='top'||d==='bottom'?'topToBottom':'leftToRight'}"${d==='right'||d==='bottom'?' smil:direction="reverse"':''}`;
+      return `<anim:transitionFilter smil:dur="${duration}s" smil:targetElement="${id}" ${attrs}/>`;
     };
     const animEls=animationElements(slide.els).filter(e=>e.anim&&PRESET[e.anim]);
     const timing = animEls.length ? `<anim:par smil:dur="indefinite" smil:restart="never" presentation:node-type="timing-root"><anim:seq smil:dur="indefinite" presentation:node-type="main-sequence">${animEls.map((e) => {
       const id = animId(e);
-      return `<anim:par smil:begin="next" smil:fill="hold"><anim:par smil:begin="0s" smil:fill="hold"><anim:par smil:begin="0s" smil:fill="hold" presentation:node-type="on-click" presentation:preset-class="entrance" ${PRESET[e.anim!]}><anim:set smil:begin="0s" smil:dur="0.001s" smil:fill="hold" smil:targetElement="${id}" smil:attributeName="visibility" smil:to="visible"/>${(FILTER[e.anim!] ?? '').replace('@', id)}</anim:par></anim:par></anim:par>`;
+      return `<anim:par smil:begin="next" smil:fill="hold"><anim:par smil:begin="0s" smil:fill="hold"><anim:par smil:begin="0s" smil:fill="hold" presentation:node-type="on-click" presentation:preset-class="entrance" ${e.anim==='wipe'&&validAnimationDirection(e.animDirection)?PRESET.wipe.replace('from-left','from-'+e.animDirection):PRESET[e.anim!]}><anim:set smil:begin="0s" smil:dur="0.001s" smil:fill="hold" smil:targetElement="${id}" smil:attributeName="visibility" smil:to="visible"/>${animFilter(e,id)}</anim:par></anim:par></anim:par>`;
     }).join('')}</anim:seq></anim:par>` : '';
     const notes = slide.notes?.trim() ? `<presentation:notes><draw:page-thumbnail draw:layer="layout" svg:width="${thumbW.toFixed(3)}cm" svg:height="${thumbH.toFixed(3)}cm" svg:x="${((21-thumbW)/2).toFixed(3)}cm" svg:y="${(2.2+(8.3-thumbH)/2).toFixed(3)}cm" draw:page-number="${si + 1}" presentation:class="page"/><draw:frame presentation:class="notes" svg:width="16.8cm" svg:height="11.8cm" svg:x="2.1cm" svg:y="13.4cm"><draw:text-box>${paragraphs(slide.notes)}</draw:text-box></draw:frame></presentation:notes>` : '';
     return `<draw:page draw:name="${esc(slide.name ?? `Slajd${si + 1}`)}"${slide.name?'':' obp:generated-name="true"'}${ds}${sec} draw:master-page-name="Default">${els}${timing}${notes}</draw:page>`;
@@ -261,7 +270,7 @@ const toPt = (v: string | null): number | null => {
   return Number.isFinite(points) ? points : null;
 };
 
-interface St { family: string; parent?: string; run: Partial<Run>; align?: string; dir?: 'rtl'|'ltr'; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; mirror?: string; arrow?: boolean; startArrow?: boolean; arrowStyle?:ArrowStyle; arrowStartStyle?:ArrowStyle; verticalText?:boolean; anchor?: string; insets?:Partial<TextInsets>; noWrap?:boolean; opacity?:number; fillOpacity?:number; lineOpacity?:number; lineCap?:LineCap; lineJoin?:LineJoin; dash?:'dash'|'dot'|'solid'; lineSpacing?:number; lineSpacingPt?:number; indentLeft?:number; indentRight?:number; firstLineIndent?:number; spaceBefore?:number; spaceAfter?:number; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; hidden?:boolean; rowh?: string; colw?: string }
+interface St { family: string; parent?: string; run: Partial<Run>; align?: string; dir?: 'rtl'|'ltr'; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; mirror?: string; arrow?: boolean; startArrow?: boolean; arrowStyle?:ArrowStyle; arrowStartStyle?:ArrowStyle; verticalText?:boolean; anchor?: string; insets?:Partial<TextInsets>; noWrap?:boolean; opacity?:number; fillOpacity?:number; lineOpacity?:number; lineCap?:LineCap; lineJoin?:LineJoin; dash?:'dash'|'dot'|'solid'; lineSpacing?:number; lineSpacingPt?:number; indentLeft?:number; indentRight?:number; firstLineIndent?:number; spaceBefore?:number; spaceAfter?:number; bg?: string; trans?:Slide['transition']; transitionSpeed?:TransitionSpeed; transitionDirection?:TransitionDirection; zoomDirection?:Slide['zoomDirection']; advanceAfter?:number; hide?: boolean; hidden?:boolean; rowh?: string; colw?: string }
 
 export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
@@ -433,10 +442,25 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         if(visibility==='hidden'||visibility==='visible')s.hidden=visibility==='hidden';
         const f = A(p, NS.draw, 'fill'); const fc = A(p, NS.draw, 'fill-color');
         if (f === 'solid' && fc && /^#[0-9a-f]{6}$/i.test(fc)) s.bg = fc.toLowerCase();
-        const sm = p.getAttributeNS('urn:oasis:names:tc:opendocument:xmlns:smil-compatible:1.0', 'type') ?? '', ts = A(p, NS.presentation, 'transition-style') ?? '';
-        if (/^fade$/i.test(sm) || /fade/.test(ts)) s.trans = 'fade';
-        else if (/push|slide/i.test(sm) || /move|uncover|roll|stripes|wipe/.test(ts)) s.trans = 'push';
-        else if (/iris|zoom|clock|star|heart|fan|ellipse/i.test(sm) || /open|close|zoom|dissolve/.test(ts)) s.trans = 'zoom';
+        const smil='urn:oasis:names:tc:opendocument:xmlns:smil-compatible:1.0';
+        const sm=p.getAttributeNS(smil,'type')??'',sub=p.getAttributeNS(smil,'subtype')??'',reverse=p.getAttributeNS(smil,'direction')==='reverse',ts=A(p,NS.presentation,'transition-style')??'';
+        const speed=A(p,NS.presentation,'transition-speed');if(speed==='fast'||speed==='slow')s.transitionSpeed=speed;else if(speed==='medium')s.transitionSpeed='med';
+        const mode=A(p,NS.presentation,'transition-type'),raw=A(p,NS.presentation,'duration')??'';
+        const time=/^PT(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?$/.exec(raw);
+        if(mode==='automatic'&&time){
+          const seconds=Number(time[1]??0)*3600+Number(time[2]??0)*60+Number(time[3]??0);
+          if(validAdvanceAfter(seconds))s.advanceAfter=seconds;
+        }
+        if(/^fade$/i.test(sm)||/fade/.test(ts))s.trans='fade';
+        else if(sm==='barWipe'){
+          s.trans='wipe';s.transitionDirection=sub==='topToBottom'?(reverse?'up':'down'):(reverse?'left':'right');
+        }else if(sm==='barnDoorWipe')s.trans='split';
+        else if(/push|slide/i.test(sm)||/move|uncover|roll|stripes|wipe/.test(ts)){
+          s.trans='push';
+          s.transitionDirection=sub==='fromLeft'?'right':sub==='fromBottom'?'up':sub==='fromTop'?'down':'left';
+        }else if(/iris|zoom|clock|star|heart|fan|ellipse/i.test(sm)||/open|close|zoom|dissolve/.test(ts)){
+          s.trans='zoom';if(reverse)s.zoomDirection='out';
+        }
       }
     }
     // style z content.xml nadpisują te ze styles.xml o tej samej nazwie tylko, gdy brak
@@ -463,7 +487,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   };
   const merged = (name: string | null, family: string): St => {
     const r: St = { family: '', run: {} };
-    for (const s of chain(name, family)) { Object.assign(r.run, s.run); if(s.insets)r.insets={...r.insets,...s.insets}; if(s.lineSpacing!==undefined)r.lineSpacingPt=undefined;if(s.lineSpacingPt!==undefined)r.lineSpacing=undefined; for (const k of ['align', 'dir', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'mirror', 'arrow', 'startArrow', 'arrowStyle','arrowStartStyle','verticalText','anchor', 'bg', 'trans', 'hide', 'hidden', 'rowh', 'colw','noWrap','opacity','fillOpacity','lineOpacity','lineCap','lineJoin','dash','lineSpacing','lineSpacingPt','indentLeft','indentRight','firstLineIndent','spaceBefore','spaceAfter'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
+    for (const s of chain(name, family)) { Object.assign(r.run, s.run); if(s.insets)r.insets={...r.insets,...s.insets}; if(s.lineSpacing!==undefined)r.lineSpacingPt=undefined;if(s.lineSpacingPt!==undefined)r.lineSpacing=undefined; for (const k of ['align', 'dir', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'mirror', 'arrow', 'startArrow', 'arrowStyle','arrowStartStyle','verticalText','anchor', 'bg', 'trans', 'transitionSpeed','transitionDirection','zoomDirection','advanceAfter','hide', 'hidden', 'rowh', 'colw','noWrap','opacity','fillOpacity','lineOpacity','lineCap','lineJoin','dash','lineSpacing','lineSpacingPt','indentLeft','indentRight','firstLineIndent','spaceBefore','spaceAfter'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
     return r;
   };
 
@@ -903,7 +927,11 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
        }
        slide.hideMaster = true;
      }); else if (ps.bg && (!/^#f{6}$/i.test(ps.bg) || deck.master?.bg)) slide.bg = ps.bg;
-    if ((ps as any).trans) slide.transition = (ps as any).trans;
+    if(ps.trans)slide.transition=ps.trans;
+    if(validTransitionSpeed(ps.transitionSpeed)&&ps.transitionSpeed!=='med')slide.transitionSpeed=ps.transitionSpeed;
+    if(validTransitionDirection(ps.transitionDirection)&&ps.transitionDirection!=='left')slide.transitionDirection=ps.transitionDirection;
+    if(ps.zoomDirection==='out')slide.zoomDirection='out';
+    if(validAdvanceAfter(ps.advanceAfter))slide.advanceAfter=ps.advanceAfter;
     const nt = kids(page).find((k) => k.namespaceURI === NS.presentation && k.localName === 'notes');
     if (nt) {
       const boxes: Element[] = [];
@@ -943,7 +971,21 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       const kind = /appear$/.test(pid) ? 'appear' : /fade-in$/.test(pid) ? 'fade' : /wipe$/.test(pid) ? 'wipe' : null;
       const tgt = pr.getElementsByTagNameNS(NS_ANIM, 'set')[0]?.getAttributeNS(NS_SMIL, 'targetElement');
       const el = tgt ? byId.get(tgt) : undefined;
-      if(kind&&el&&!el.anim){el.anim=kind;animationOrder.push(el);}
+      if(kind&&el&&!el.anim){
+        el.anim=kind;
+        const filter=pr.getElementsByTagNameNS(NS_ANIM,'transitionFilter')[0];
+        if(kind!=='appear'&&filter){
+          const raw=filter.getAttributeNS(NS_SMIL,'dur')??'';
+          const value=/^\d+(?:\.\d+)?ms$/.test(raw)?Number(raw.slice(0,-2)):/^\d+(?:\.\d+)?s$/.test(raw)?Number(raw.slice(0,-1))*1000:NaN;
+          const duration=Math.round(value);if(validAnimationDuration(duration)&&duration!==500)el.animDuration=duration;
+          if(kind==='wipe'){
+            const sub=filter.getAttributeNS(NS_SMIL,'subtype'),reverse=filter.getAttributeNS(NS_SMIL,'direction')==='reverse';
+            const direction=sub==='topToBottom'?(reverse?'bottom':'top'):(reverse?'right':'left');
+            if(validAnimationDirection(direction)&&direction!=='left')el.animDirection=direction;
+          }
+        }
+        animationOrder.push(el);
+      }
     }
     recordAnimationOrder(slide.els,animationOrder);
     deck.slides.push(slide);

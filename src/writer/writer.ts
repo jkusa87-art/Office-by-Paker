@@ -23,6 +23,8 @@ import { mountFindBar } from '../findbar';
 import { isPhone, mountMobile } from '../mobile';
 import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { mountContextMenu } from './ctxmenu';
+import { editCellPadding, editCellBorders, editCellDirection, editTableRowHeight, editTableRowSplit } from './tableCommands';
+import { editParagraphDirection, editParagraphBackground, editParagraphWidows, editParagraphContextSpacing } from './paragraphCommands';
 import { mountImageResize } from './imgresize';
 import { insertPageBreak, setColumns } from './nodes';
 import { mergeDocument, previewMeta, readData, type MergeData } from './mailmerge';
@@ -99,7 +101,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
         ${btn('t-row', '+wiersz', 'Dodaj wiersz poniżej', 'txt')}${btn('t-col', '+kolumna', 'Dodaj kolumnę po prawej', 'txt')}
         ${btn('t-delrow', '−wiersz', 'Usuń wiersz', 'txt')}${btn('t-delcol', '−kolumna', 'Usuń kolumnę', 'txt')}
         ${btn('t-merge', 'scal', 'Scal zaznaczone komórki', 'txt')}${btn('t-split', 'rozdziel', 'Rozdziel komórkę', 'txt')}
-        ${btn('t-head', 'nagłówek', 'Przełącz wiersz nagłówka', 'txt')}<label class="tb colorbtn" title="Tło komórek">▦<input type="color" id="t-bg" value="#fff2cc"></label>${btn('t-nobg', '⊘ tło', 'Usuń tło komórek', 'txt')}${btn('t-bd', 'ramki', 'Przełącz obramowanie komórek (są/brak)', 'txt')}${btn('t-del', 'usuń tabelę', 'Usuń tabelę', 'txt')}
+        ${btn('t-head', 'nagłówek', 'Przełącz wiersz nagłówka', 'txt')}<label class="tb colorbtn" title="Tło komórek">▦<input type="color" id="t-bg" value="#fff2cc"></label>${btn('t-nobg', '⊘ tło', 'Usuń tło komórek', 'txt')}${btn('t-bd', 'ramki', 'Przełącz obramowanie komórek (są/brak)', 'txt')}${btn('t-valign', '↕', 'Przełącz wyrównanie pionowe komórek: góra, środek, dół')}${btn('t-del', 'usuń tabelę', 'Usuń tabelę', 'txt')}
       </span>
     </div>
     <div class="merge-bar" id="mergebar" hidden>
@@ -755,6 +757,10 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   on('t-merge', () => editor.chain().mergeCells().run());
   on('t-split', () => editor.chain().splitCell().run());
   $<HTMLInputElement>('t-bg').addEventListener('input', (e) => { editor.chain().focus().setCellAttribute('bg', (e.target as HTMLInputElement).value).run(); });
+  on('t-valign', () => {
+    const current=editor.getAttributes('tableCell').valign??editor.getAttributes('tableHeader').valign??'top';
+    editor.chain().focus().setCellAttribute('valign',current==='top'?'center':current==='center'?'bottom':'top').run();
+  });
   on('t-nobg', () => editor.chain().focus().setCellAttribute('bg', null).run());
   on('t-bd', () => { const a = editor.getAttributes('tableCell').bd ?? editor.getAttributes('tableHeader').bd; editor.chain().focus().setCellAttribute('bd', a === 'none' ? null : 'none').run(); });
   const imageArea = () => {
@@ -988,6 +994,10 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       item('WIELKIE LITERY', caseTo('upper')), item('małe litery', caseTo('lower')), item('Każde Słowo Wielką', caseTo('title')), item('Jak w zdaniu', caseTo('sentence')), item('zAMIEŃ wIELKOŚĆ lITER', caseTo('toggle')), '-',
       item('Wyrównaj do lewej', press('al-left'), 'Ctrl+L'), item('Wyśrodkuj', press('al-center'), 'Ctrl+E'), item('Wyrównaj do prawej', press('al-right'), 'Ctrl+R'), item('Wyjustuj', press('al-justify'), 'Ctrl+J'), '-',
       item('Akapit…', press('para')),
+      item('Kierunek akapitu…', () => void editParagraphDirection(editor,root)),
+      item('Tło akapitu…', () => void editParagraphBackground(editor,root)),
+      item('Kontrola wdów i sierot…', () => void editParagraphWidows(editor,root)),
+      item('Odstępy akapitów tego samego stylu…', () => void editParagraphContextSpacing(editor,root)),
       item('Odstęp przed akapitem', spaceToggle('spaceBefore', 12), '', { checked: () => currentPara(editor).spaceBefore > 0 }),
       item('Odstęp po akapicie', spaceToggle('spaceAfter', 8), '', { checked: () => currentPara(editor).spaceAfter > 0 }), item('Zwiększ wcięcie', press('indent'), 'Ctrl+]'), item('Zmniejsz wcięcie', press('outdent'), 'Ctrl+['), '-',
       item('Lista punktowana', press('ul'), 'Ctrl+Shift+8', mark('bulletList')), item('Lista numerowana', press('ol'), 'Ctrl+Shift+7', mark('orderedList')), item('Lista zadań', press('task'), 'Ctrl+Shift+9', mark('taskList')),
@@ -1007,7 +1017,10 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       item('Wiersz powyżej', chain((c) => c.addRowBefore()), '', inTable), item('Wiersz poniżej', press('t-row'), '', inTable),
       item('Kolumna z lewej', chain((c) => c.addColumnBefore()), '', inTable), item('Kolumna z prawej', press('t-col'), '', inTable), '-',
       item('Usuń wiersz', press('t-delrow'), '', inTable), item('Usuń kolumnę', press('t-delcol'), '', inTable), item('Usuń tabelę', press('t-del'), '', inTable), '-',
-      item('Scal komórki', press('t-merge'), '', inTable), item('Rozdziel komórkę', press('t-split'), '', inTable), item('Wiersz nagłówka', press('t-head'), '', inTable), item('Usuń tło komórek', press('t-nobg'), '', inTable), item('Obramowanie komórek: przełącz', press('t-bd'), '', inTable),
+      item('Scal komórki', press('t-merge'), '', inTable), item('Rozdziel komórkę', press('t-split'), '', inTable), item('Wiersz nagłówka', press('t-head'), '', inTable), item('Usuń tło komórek', press('t-nobg'), '', inTable), item('Obramowanie komórek: przełącz', press('t-bd'), '', inTable), item('Wyrównanie pionowe komórek: przełącz', press('t-valign'), '', inTable),
+      item('Marginesy komórek…', () => void editCellPadding(editor,root), '', inTable), item('Obramowanie krawędzi…', () => void editCellBorders(editor,root), '', inTable),
+      item('Kierunek tekstu komórek…', () => void editCellDirection(editor,root), '', inTable), item('Wysokość wierszy…', () => void editTableRowHeight(editor,root), '', inTable),
+      item('Podział wierszy między stronami…', () => void editTableRowSplit(editor,root), '', inTable),
     ]],
     ['Narzędzia', [
       item('Korespondencja seryjna…', press('merge')), item('Kolumny zaznaczenia…', press('secCols')), item('Kolumny i znak wodny…', press('pagesetup')), '-',

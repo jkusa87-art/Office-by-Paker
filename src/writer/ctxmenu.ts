@@ -6,6 +6,8 @@ import { NodeSelection, TextSelection } from '@tiptap/pm/state';
 import { Fragment, type Node as PMNode } from '@tiptap/pm/model';
 import { dataUriToBytes } from '../io/util';
 import { dialog, download, readAsDataUrl, toast } from '../ui';
+import { editCellPadding, editCellBorders, editCellDirection, editTableRowHeight, editTableRowSplit } from './tableCommands';
+import { editParagraphDirection, editParagraphBackground, editParagraphWidows, editParagraphContextSpacing } from './paragraphCommands';
 
 type Entry = [string, () => unknown] | '-';
 
@@ -191,6 +193,12 @@ export function mountContextMenu(editor: Editor, h: CtxHelpers) {
     ['Usuń wiersz', () => ed().deleteRow().run()], ['Usuń kolumnę', () => ed().deleteColumn().run()],
     ['Scal komórki', () => ed().mergeCells().run()], ['Podziel komórkę', () => ed().splitCell().run()],
     ['Wiersz nagłówkowy wł./wył.', () => ed().toggleHeaderRow().run()], ['Usuń tabelę', () => ed().deleteTable().run()],
+    '-',
+    ['Marginesy komórek…', () => editCellPadding(editor,h.root)],
+    ['Obramowanie krawędzi…', () => editCellBorders(editor,h.root)],
+    ['Kierunek tekstu komórek…', () => editCellDirection(editor,h.root)],
+    ['Wysokość wierszy…', () => editTableRowHeight(editor,h.root)],
+    ['Podział wierszy między stronami…', () => editTableRowSplit(editor,h.root)],
   ];
 
   const textEntries = (hasSel: boolean): Entry[] => {
@@ -212,7 +220,7 @@ export function mountContextMenu(editor: Editor, h: CtxHelpers) {
       const href = String(editor.getAttributes('link').href ?? '');
       out.push(['Otwórz łącze', () => window.open(href, '_blank', 'noopener')], ['Usuń łącze', () => editor.chain().focus().extendMarkRange('link').unsetLink().run()]);
     }
-    out.push('-', ['Akapit…', () => h.press('para')], ['Wstaw obraz…', () => h.press('image')], ['Wstaw tabelę…', () => h.press('table')]);
+    out.push('-', ['Akapit…', () => h.press('para')], ['Kierunek akapitu…', () => editParagraphDirection(editor,h.root)], ['Tło akapitu…', () => editParagraphBackground(editor,h.root)], ['Kontrola wdów i sierot…', () => editParagraphWidows(editor,h.root)], ['Odstępy akapitów tego samego stylu…', () => editParagraphContextSpacing(editor,h.root)], ['Wstaw obraz…', () => h.press('image')], ['Wstaw tabelę…', () => h.press('table')]);
     return out;
   };
 

@@ -1,3 +1,4 @@
+import { CELL_SIDES, cellVAlign, cellDirection, DOCX_CELL_PADDING, normalPadding, normalBorders, rowHeight } from './table-format';
 import { fitImage, printableArea } from './page';
 import { prepareDocxImages, rasterFallback } from './raster-image';
 import { firstFontFamily, tableWidths } from './util';
@@ -271,6 +272,10 @@ function imageRun(n: PMNode, ctx: Ctx): ImageRun | null {
 
 function paragraph(node: PMNode, ctx: Ctx, extra: Record<string, any> = {}): Paragraph {
   const base: Record<string, any> = { widowControl: true, children: inline(ctx, node.content), alignment: alignOf(node.attrs), ...extra };
+  if(node.attrs?.direction==='rtl'||node.attrs?.direction==='ltr')base.bidirectional=node.attrs.direction==='rtl';
+  if(node.attrs?.widowControl!=null)base.widowControl=node.attrs.widowControl===true;
+  if(node.attrs?.contextualSpacing!=null)base.contextualSpacing=node.attrs.contextualSpacing===true;
+  if(typeof node.attrs?.pbg==='string'&&/^#[0-9a-f]{6}$/i.test(node.attrs.pbg))base.shading={type:ShadingType.CLEAR,fill:node.attrs.pbg.slice(1).toUpperCase(),color:'auto'};
   if (node.attrs?.keepNext != null) base.keepNext = node.attrs.keepNext;
   if (node.attrs?.keepLines != null) base.keepLines = node.attrs.keepLines;
   if (ctx.inQuote && !base.style) base.style = 'Quote';
@@ -366,7 +371,8 @@ function tableBlock(node: PMNode, ctx: Ctx): Table {
     (tr, index) => {
       col = 0;
       return new TableRow({
-        cantSplit: true,
+        cantSplit: tr.attrs?.rowSplit!==true,
+        ...(rowHeight(tr.attrs?.rowHeight)?{height:{value:rowHeight(tr.attrs?.rowHeight)!,rule:tr.attrs?.rowHeightMode==='exact'?'exact':'atLeast'}}:{}),
         tableHeader: (tr.content ?? []).every((c) => c.type === 'tableHeader') && (tr.content ?? []).length > 0,
         children: (tr.content ?? []).map((tc) => {
           const colspan = Number(tc.attrs?.colspan) || 1;
@@ -377,8 +383,13 @@ function tableBlock(node: PMNode, ctx: Ctx): Table {
           col += colspan;
           // Cell interiors are narrower than the page; constrain nested
           // tables and inline images to their actual available width.
+          const padding={...DOCX_CELL_PADDING,...normalPadding(tc.attrs?.cellPadding)};
+          const vb=normalBorders(tc.attrs?.cellBorders);
+          const cellBorders={...borders};
+          for(const k of CELL_SIDES){const edge=vb?.[k];if(edge)cellBorders[k]={style:edge.style,size:edge.size,color:edge.color} as typeof border;}
+          const va=cellVAlign(tc.attrs?.valign),direction=cellDirection(tc.attrs?.cellDirection);
           const outer=ctx.area;
-          ctx.area={...outer,w:Math.max(1,Math.min(outer.w,Math.floor((width-200)/15)))};
+          ctx.area={...outer,w:Math.max(1,Math.min(outer.w,Math.floor((width-padding.left-padding.right)/15)))};
           let children:Block[];
           try{children=spaceTables((tc.content ?? []).flatMap((b) => block(b, ctx)));}
           finally{ctx.area=outer;}
@@ -388,9 +399,11 @@ function tableBlock(node: PMNode, ctx: Ctx): Table {
             columnSpan: colspan > 1 ? colspan : undefined,
             rowSpan: rowspan > 1 ? rowspan : undefined,
             width: { size: width, type: WidthType.DXA },
-            borders: tc.attrs?.bd === 'none' ? { top: noBorder, bottom: noBorder, left: noBorder, right: noBorder } : borders,
+            borders: tc.attrs?.bd === 'none' ? { top: noBorder, bottom: noBorder, left: noBorder, right: noBorder } : cellBorders,
             shading: tc.attrs?.bg && /^#[0-9a-f]{6}$/i.test(tc.attrs.bg) ? { type: ShadingType.CLEAR, fill: tc.attrs.bg.slice(1).toUpperCase(), color: 'auto' } : tc.type === 'tableHeader' ? { type: ShadingType.CLEAR, fill: 'EEEEEE', color: 'auto' } : undefined,
-            margins: { top: 60, bottom: 60, left: 100, right: 100 },
+            margins:padding,
+            ...(va?{verticalAlign:va}:{}),
+            ...(direction?{textDirection:direction==='vertical-rl'?'tbRl':'lrTb'}:{}),
           });
         }),
       });
