@@ -3,6 +3,7 @@
 import { Extension, Mark, Node, type Editor } from '@tiptap/core';
 import { Plugin, PluginKey, TextSelection, EditorState, type Transaction } from '@tiptap/pm/state';
 import type { Node as PMNode } from '@tiptap/pm/model';
+import { eqPlain } from './equation';
 
 export const CAPTION_LABELS = ['Rysunek', 'Tabela', 'Ilustracja'];
 export const MISSING = 'Błąd: brak zakładki';
@@ -30,7 +31,7 @@ export const Bookmark = Mark.create({
   renderHTML({ mark }) { return ['span', { 'data-bm': mark.attrs.name, class: 'bm' }, 0]; },
 });
 
-const leaf = (n: PMNode) => (n.type.name === 'seqField' ? String(n.attrs.n) : n.type.name === 'xref' ? n.attrs.text : n.type.name === 'hardBreak' ? ' ' : '');
+const leaf = (n: PMNode) => (n.type.name === 'seqField' ? String(n.attrs.n) : n.type.name === 'xref' ? n.attrs.text : n.type.name === 'hardBreak' ? ' ' : n.type.name === 'mergeField' ? `«${n.attrs.name ?? ''}»` : n.type.name === 'equation' ? eqPlain(String(n.attrs.src ?? '')) : '');
 /** Bieżący tekst nagłówka/podpisu do żywych indeksów i wydruku. */
 export const fullText = (n: PMNode): string => {
   if (!n.isTextblock) return n.textBetween(0, n.content.size, ' ', leaf);

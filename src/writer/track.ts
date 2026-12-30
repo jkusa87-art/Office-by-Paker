@@ -48,7 +48,10 @@ function deleteTracked(tr: Transaction, from: number, to: number, st: TrackStora
     if (b > a) segs.push({ from: a, to: b, ins: n.marks.some((m) => m.type === insertion), del: n.marks.some((m) => m.type === deletion) });
     return false;
   });
-  const prev = textBefore(tr.doc, from, deletion) ?? textAfter(tr.doc, to, deletion);
+  // A new deletion must never adopt the identity/date of a different
+  // reviewer's adjacent deletion, even when both were made in one session.
+  const prev = [textBefore(tr.doc, from, deletion), textAfter(tr.doc, to, deletion)]
+    .find(m => m?.attrs.author === st.author && m.attrs.id);
   const id = group?.id ?? (prev?.attrs.id || newId()); const date = group?.date ?? (prev?.attrs.date || new Date().toISOString());
   let removed = 0;
   for (const s of segs.reverse()) {
@@ -56,6 +59,30 @@ function deleteTracked(tr: Transaction, from: number, to: number, st: TrackStora
     else if (!s.del) tr.addMark(s.from, s.to, deletion.create({ id, author: st.author, date }));
   }
   return removed;
+}
+
+// Segment only the contiguous text surrounding the caret; inline atoms
+// are independent positions and may not become part of a grapheme.
+const Segmenter = (Intl as unknown as { Segmenter?: new (locale?: string, opts?: {granularity:'grapheme'}) => {segment(text:string):{containing(index:number):{index:number;segment:string}|undefined}} }).Segmenter;
+const graphemeSegmenter = Segmenter ? new Segmenter(undefined,{granularity:'grapheme'}) : null;
+function graphemeRange(parent:PMNode, offset:number, backwards:boolean):[number,number] | null {
+  const segmenter=graphemeSegmenter;
+  if (!segmenter) return null;
+  const target=offset-(backwards?1:0);
+  let start=0, text='', result:[number,number]|null=null;
+  const check=()=>{
+    if(target>=start&&target<start+text.length) {
+      const match=segmenter.segment(text).containing(target-start);
+      if(match) result=[start+match.index,start+match.index+match.segment.length];
+    }
+    text='';
+  };
+  parent.forEach((n,pos)=>{
+    if (n.isText) { if(!text) start=pos; text+=n.text; }
+    else check();
+  });
+  check();
+  return result;
 }
 
 const isTextRange = (s: Selection) => s instanceof TextSelection || s instanceof AllSelection;
@@ -217,7 +244,8 @@ export const TrackChanges = Extension.create<object, TrackStorage>({
         if (!ranges.length) return null;
         const { insertion } = state.schema.marks; const t2 = state.tr; let any = false;
         for (const [f, t] of ranges) {
-          const prev = textBefore(state.doc, f, insertion);
+          const neighbor = textBefore(state.doc, f, insertion);
+          const prev = neighbor?.attrs.author === st.author ? neighbor : null;
           const id = prev?.attrs.id || newId(); const date = prev?.attrs.date || new Date().toISOString();
           const attrsV = { id, author: st.author, date };
           state.doc.nodesBetween(f, t, (n, pos) => {
@@ -237,7 +265,16 @@ export const TrackChanges = Extension.create<object, TrackStorage>({
             const tr = view.state.tr; retireCells(tr, st, Fragment.from(view.state.schema.text(text)));
             view.dispatch(tr); return true;
           }
-          if (from === to) return false;
+          if (from === to) {
+            const ins = view.state.schema.marks.insertion;
+            const marks = view.state.storedMarks ?? view.state.doc.resolve(from).marks();
+            if (!marks.some(m => m.type === ins && m.attrs.author !== st.author)) return false;
+            // ProseMirror normally inherits the inclusive insertion mark at a
+            // caret. Explicitly start a new reviewer's insertion instead.
+            const tr = view.state.tr.setStoredMarks(marks.filter(m => m.type !== ins || m.attrs.author === st.author));
+            tr.insertText(text, from, to);
+            view.dispatch(tr); return true;
+          }
           const tr = view.state.tr; const removed = deleteTracked(tr, from, to, st);
           const at = to - removed;
           tr.insertText(text, at);
@@ -289,9 +326,13 @@ export const TrackChanges = Extension.create<object, TrackStorage>({
           const { from, to, empty, $from } = view.state.selection;
           let a = from, b = to;
           if (empty) {
-            // ProseMirror positions count UTF-16 code units. A single
-            // Unicode character can therefore occupy two positions.
-            if (ev.key === 'Backspace') {
+            // Prefer a complete user-visible grapheme (accents, flags,
+            // emoji ZWJ sequences) across formatting runs. Older webviews
+            // without Intl.Segmenter retain the existing surrogate safety.
+            const cluster=graphemeRange($from.parent,$from.parentOffset,ev.key==='Backspace');
+            if(cluster) {
+              a=$from.start()+cluster[0]; b=$from.start()+cluster[1];
+            } else if (ev.key === 'Backspace') {
               if ($from.parentOffset === 0) return false;
               const text=$from.nodeBefore?.text ?? '';
               const n=text.length;
@@ -343,7 +384,18 @@ export function resolveChanges(editor: Editor, ids: string[] | null, accept: boo
     // adjacent text or adjacent revisions that were not selected.
     const from = tr.mapping.map(r[0],1), to = tr.mapping.map(r[1],-1);
     if(to<=from)continue;
-    if (drop) tr.delete(from,to); else tr.removeMark(from,to,c.kind === 'ins' ? insertion : deletion);
+    if (drop) tr.delete(from,to);
+    else {
+      const type = c.kind === 'ins' ? insertion : deletion;
+      // Removing by type would erase every concurrent revision mark on that
+      // text, even when the user selected just one of the revisions.
+      const marks = new Map<string, ReturnType<MarkType['create']>>();
+      tr.doc.nodesBetween(from,to,n=>{
+        for(const m of n.marks) if(m.type===type && m.attrs.id===c.id)
+          marks.set(JSON.stringify(m.attrs),m);
+      });
+      for(const m of marks.values()) tr.removeMark(from,to,m);
+    }
   }
   tr.setMeta(SKIP, true);
   editor.view.dispatch(tr);

@@ -5,7 +5,7 @@ import JSZip from 'jszip';
 import { Cell, Sheet, Style, Workbook, addr, key, newSheet, parseAddr, MAX_ROWS, MAX_COLS, validTabColor } from './model';
 import { ChartDef, ChartType, readChartData } from './chart';
 import { CondRule, cellsToRects, condFromOds, condToOds, dvFromOds, dvToOds, parseOdsRange } from './rules';
-import { Err, Evaluator, isErr, mapRefs, xlLet } from './formula';
+import { Err, Evaluator, isErr, externalErrorCode, mapRefs, xlLet } from './formula';
 import { parseFmt, dateToSerial, serialToDate, formatValue } from './format';
 import { dataUriToBytes, esc, extFromMime, imageSize } from '../io/util';
 import { packageImage } from '../io/package-image';
@@ -49,6 +49,7 @@ function odsBorders(s: Style): string {
 }
 
 export function odfToExcel(f: string): string {
+  let arrayDepth=0;
   f = f.replace(/^(of:|oooc:|ooow:)?=/, '');
   return mapOutsideStrings(f, (part) =>
     part
@@ -59,11 +60,14 @@ export function odfToExcel(f: string): string {
           const pre = sn ? (/^'/.test(sn) ? sn : /[^\p{L}\p{N}_]/u.test(sn) ? `'${sn}'` : sn) + '!' : '';
           return pre + a + (b ? ':' + b : '');
         })
-      .replace(/'(?:[^']|'')*'|;/g,m=>m===';'?',':m),
+      .replace(/'(?:[^']|'')*'|[{};|]/g,m=>{
+        if(m==='{')arrayDepth++;else if(m==='}')arrayDepth=Math.max(0,arrayDepth-1);
+        return m===';'?',':m==='|'&&arrayDepth?';':m;
+      }),
   );
 }
 // Funkcje nowsze niż ODF: LibreOffice rozpoznaje je w ODS tylko z prefiksem COM.MICROSOFT. (parametry LET/LAMBDA z _xlpm.)
-const ODF_MS_FN = /(CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|VALUETOTEXT|TEXTBEFORE|TEXTAFTER|TEXTSPLIT|TEXTJOIN|CONCAT|XLOOKUP|XMATCH|FILTER|SORT|SORTBY|UNIQUE|SEQUENCE|RANDARRAY|CEILING\.MATH|FLOOR\.MATH|COVARIANCE\.S|COMBINA|BINOM\.DIST|BINOM\.DIST\.RANGE|BINOM\.INV|GAMMA|GAMMALN\.PRECISE|GAMMA\.DIST|GAMMA\.INV|CHISQ\.DIST|CHISQ\.DIST\.RT|CHISQ\.TEST|CHISQ\.INV|CHISQ\.INV\.RT|BETA\.DIST|BETA\.INV|T\.DIST|T\.DIST\.RT|T\.DIST\.2T|T\.INV|T\.INV\.2T|F\.DIST|F\.DIST\.RT|F\.INV|F\.INV\.RT|F\.TEST|T\.TEST|POISSON\.DIST|HYPGEOM\.DIST|NEGBINOM\.DIST|EXPON\.DIST|NORM\.DIST|NORM\.S\.DIST|NORM\.INV|NORM\.S\.INV|LOGNORM\.DIST|LOGNORM\.INV|WEIBULL\.DIST|CONFIDENCE\.NORM|CONFIDENCE\.T|SKEW\.P|Z\.TEST|ERF\.PRECISE|ERFC\.PRECISE|CEILING\.PRECISE|FLOOR\.PRECISE|ISO\.CEILING|RANK\.AVG|MODE\.MULT|RANK\.EQ|MODE\.SNGL|PERCENTILE\.INC|QUARTILE\.INC|COVARIANCE\.P|FORECAST\.LINEAR|PERCENTRANK\.INC|PERCENTRANK\.EXC|PERCENTILE\.EXC|QUARTILE\.EXC|IMSINH|IMCOSH|IMTAN|IMCOT|IMSEC|IMCSC|IMSECH|IMCSCH|WORKDAY\.INTL|NETWORKDAYS\.INTL)\(/gi;
+const ODF_MS_FN = /(CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|VALUETOTEXT|ENCODEURL|TEXTBEFORE|TEXTAFTER|TEXTSPLIT|TEXTJOIN|CONCAT|XLOOKUP|XMATCH|FILTER|SORT|SORTBY|UNIQUE|SEQUENCE|RANDARRAY|CEILING\.MATH|FLOOR\.MATH|COVARIANCE\.S|COMBINA|BINOM\.DIST|BINOM\.DIST\.RANGE|BINOM\.INV|GAMMA|GAMMALN\.PRECISE|GAMMA\.DIST|GAMMA\.INV|CHISQ\.DIST|CHISQ\.DIST\.RT|CHISQ\.TEST|CHISQ\.INV|CHISQ\.INV\.RT|BETA\.DIST|BETA\.INV|T\.DIST|T\.DIST\.RT|T\.DIST\.2T|T\.INV|T\.INV\.2T|F\.DIST|F\.DIST\.RT|F\.INV|F\.INV\.RT|F\.TEST|T\.TEST|POISSON\.DIST|HYPGEOM\.DIST|NEGBINOM\.DIST|EXPON\.DIST|NORM\.DIST|NORM\.S\.DIST|NORM\.INV|NORM\.S\.INV|LOGNORM\.DIST|LOGNORM\.INV|WEIBULL\.DIST|CONFIDENCE\.NORM|CONFIDENCE\.T|SKEW\.P|Z\.TEST|ERF\.PRECISE|ERFC\.PRECISE|CEILING\.PRECISE|FLOOR\.PRECISE|ISO\.CEILING|RANK\.AVG|MODE\.MULT|RANK\.EQ|MODE\.SNGL|PERCENTILE\.INC|QUARTILE\.INC|COVARIANCE\.P|FORECAST\.LINEAR|PERCENTRANK\.INC|PERCENTRANK\.EXC|PERCENTILE\.EXC|QUARTILE\.EXC|IMSINH|IMCOSH|IMTAN|IMCOT|IMSEC|IMCSC|IMSECH|IMCSCH|WORKDAY\.INTL|NETWORKDAYS\.INTL)\(/gi;
 export function excelToOdf(f: string): string {
   f = mapOutsideStrings(xlLet(f), (p) => p.replace(/_xlfn\.(?=(?:RRI|PDURATION|PHI|GAUSS)\()/gi,'').replace(/_xlfn\.(?:_xlws\.)?/g, 'COM.MICROSOFT.').replace(ODF_MS_FN, (match, n: string, at: number, text: string) =>
     at && /[.\w]/.test(text[at-1]) ? match : `COM.MICROSOFT.${n.toUpperCase()}(`));
@@ -71,7 +75,11 @@ export function excelToOdf(f: string): string {
     const sp = sheet ? (/[^\p{L}\p{N}_]/u.test(sheet) ? `$'${sheet.replace(/'/g,"''")}'` : `$${sheet}`) : '';
     return `[${sp}.${c1}${r1}${c2 ? `:.${c2}${r2}` : ''}]`;
   });
-  return 'of:=' + mapOutsideStrings(mapped, (p) => p.replace(/'(?:[^']|'')*'|,/g,m=>m===','?';':m));
+  let arrayDepth=0;
+  return 'of:=' + mapOutsideStrings(mapped, (p) => p.replace(/'(?:[^']|'')*'|[{},;]/g,m=>{
+    if(m==='{')arrayDepth++;else if(m==='}')arrayDepth=Math.max(0,arrayDepth-1);
+    return m===','?';':m===';'&&arrayDepth?'|':m;
+  }));
 }
 
 // ---------- pomocnicze ----------
@@ -896,7 +904,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
           if (typeof sv === 'number') { valueAttrs=` office:value-type="float" office:value="${sv}"`; body=`<text:p>${sv}</text:p>`; }
           else if (typeof sv === 'string') { valueAttrs=` office:value-type="string" office:string-value="${stringAttr(sv)}"`; body=paragraphs(sv); }
           else if (typeof sv === 'boolean') { valueAttrs=` office:value-type="boolean" office:boolean-value="${sv}"`; body=`<text:p>${sv?'TRUE':'FALSE'}</text:p>`; }
-          else if (isErr(sv)) { valueAttrs=' office:value-type="string" office:string-value="" calcext:value-type="error"'; body=`<text:p>${esc(sv.code==='#ADR!'?'#REF!':sv.code)}</text:p>`; }
+          else if (isErr(sv)) { valueAttrs=' office:value-type="string" office:string-value="" calcext:value-type="error"'; body=`<text:p>${esc(externalErrorCode(sv.code))}</text:p>`; }
           x += `<table:covered-table-cell${attrs}${valueAttrs}>${ann}${body}${fr}</table:covered-table-cell>`;
           continue;
         }
@@ -912,7 +920,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         const v = cell.f !== undefined ? ev.value(si, r, c) : cell.v ?? null;
         const fmt = parseFmt(cell.s?.fmt);
         if (v === null) x += fr ? `<table:table-cell${attrs}${f}>${fr}</table:table-cell>` : `<table:table-cell${attrs}${f}/>`;
-        else if (isErr(v)) x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value="" calcext:value-type="error"><text:p>${esc(v.code==="#ADR!"?"#REF!":v.code)}</text:p>${fr}</table:table-cell>`;
+        else if (isErr(v)) x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value="" calcext:value-type="error"><text:p>${esc(externalErrorCode(v.code))}</text:p>${fr}</table:table-cell>`;
         else if (typeof v === 'number' && fmt.kind === 'date' && Number.isFinite(serialToDate(v).getTime())) {
           const time = timeOnly(fmt.date);
           const iso = time ? durationXml(v) : serialToDate(v).toISOString().replace(/T00:00:00\.000Z$|(?:\.000)?Z$/, '');

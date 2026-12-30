@@ -123,11 +123,19 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
   // Reserve existing bookmark and unresolved reference names, so a newly
   // generated name cannot accidentally turn a broken reference into a valid one.
   const sourceNames=new Set<string>(),reserved=new Set<string>();
+  const localTarget=(href:unknown):string|null=>{
+    if(typeof href!=='string'||!href.startsWith('#')||href.length<2)return null;
+    try{return decodeURIComponent(href.slice(1));}catch{return href.slice(1);}
+  };
   const stack=[doc];
   while(stack.length){
     const n=stack.pop()!;
-    for(const m of n.marks??[])if(m.type==='bookmark'&&typeof m.attrs?.name==='string'){
-      sourceNames.add(m.attrs.name);reserved.add(m.attrs.name);
+    for(const m of n.marks??[]){
+      if(m.type==='bookmark'&&typeof m.attrs?.name==='string'){
+        sourceNames.add(m.attrs.name);reserved.add(m.attrs.name);
+      } else if(m.type==='link'){
+        const target=localTarget(m.attrs?.href);if(target!==null)reserved.add(target);
+      }
     }
     if(n.type==='xref'&&typeof n.attrs?.target==='string')reserved.add(n.attrs.target);
     for(const child of n.content??[])stack.push(child);
@@ -146,9 +154,15 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
   const fill = (n: J, row: Record<string, string>, first: boolean): J[] => {
     // Comments are still kept only in the first copy. Bookmark names are
     // rewritten together with their references, not discarded.
-    const marks = n.marks?.filter(m=>first||m.type!=='comment').map(m=>
-      m.type==='bookmark'&&typeof m.attrs?.name==='string'
-        ? {...m,attrs:{...m.attrs,name:recordName(m.attrs.name,first)}}:m);
+    const marks = n.marks?.filter(m=>first||m.type!=='comment').map(m=>{
+      if(m.type==='bookmark'&&typeof m.attrs?.name==='string')
+        return {...m,attrs:{...m.attrs,name:recordName(m.attrs.name,first)}};
+      if(m.type==='link'){
+        const target=localTarget(m.attrs?.href);
+        if(target!==null){const next=recordName(target,first);if(next!==target)return {...m,attrs:{...m.attrs,href:'#'+encodeURIComponent(next)}};}
+      }
+      return m;
+    });
     if (n.type === 'mergeField') {
       const name = n.attrs?.name;
       if (!Object.prototype.hasOwnProperty.call(row,name)) throw new Error('Brak kolumny: ' + name);
@@ -165,7 +179,7 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
       account(2 * lines - 1, value.length);
       const parts: J[] = [];
       value.split(/\r\n?|\n/).forEach((line,i) => {
-        if (i) parts.push({type:'hardBreak'});
+        if (i) parts.push({type:'hardBreak',...(marks?.length?{marks}:{})});
         if (line) parts.push({type:'text',text:line,marks});
       });
       return parts;
@@ -190,3 +204,4 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
   });
   return { type: 'doc', content };
 }
+

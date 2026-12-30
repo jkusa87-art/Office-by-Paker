@@ -151,7 +151,11 @@ export function planDragFill(wb:Workbook,si:number,src:Merge,tr:number,tc:number
       const i=(k-1)%n,base=cells[i];
       let cell=shifted(base,down?r-(src.r1+i):0,down?0:c-(src.c1+i));
       if(cell&&allNum){
-        const value=(nums[n-1] as number)+step*k;
+        const last=nums[n-1] as number;
+        const product=step*k;
+        // Step multiplication can overflow although adding the opposite-signed
+        // last seed would bring the extrapolated value into the finite range.
+        const value=Number.isFinite(product)?last+product:(last/2+step*(k/2))*2;
         if(!Number.isFinite(value))return fail(addr(r,c)+': wynik serii nie jest skończoną liczbą.');
         cell.v=value;
       }else if(cell&&dateSeries){

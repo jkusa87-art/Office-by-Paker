@@ -295,12 +295,19 @@ Section "Program" SecMain
   !macroend
   !insertmacro OpenWith docx docx
   !insertmacro OpenWith docm docx
+  !insertmacro OpenWith dotx docx
+  !insertmacro OpenWith dotm docx
   !insertmacro OpenWith odt odt
   !insertmacro OpenWith xlsx xlsx
   !insertmacro OpenWith xlsm xlsx
+  !insertmacro OpenWith xltx xlsx
+  !insertmacro OpenWith xltm xlsx
   !insertmacro OpenWith ods ods
   !insertmacro OpenWith pptx pptx
   !insertmacro OpenWith pptm pptx
+  !insertmacro OpenWith potx pptx
+  !insertmacro OpenWith ppsx pptx
+  !insertmacro OpenWith ppsm pptx
   !insertmacro OpenWith odp odp
   WriteRegStr HKLM "Software\Classes\Applications\${EXE}\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
 
@@ -369,12 +376,19 @@ Section "Uninstall"
   !macroend
   !insertmacro OpenWithDel docx
   !insertmacro OpenWithDel docm
+  !insertmacro OpenWithDel dotx
+  !insertmacro OpenWithDel dotm
   !insertmacro OpenWithDel odt
   !insertmacro OpenWithDel xlsx
   !insertmacro OpenWithDel xlsm
+  !insertmacro OpenWithDel xltx
+  !insertmacro OpenWithDel xltm
   !insertmacro OpenWithDel ods
   !insertmacro OpenWithDel pptx
   !insertmacro OpenWithDel pptm
+  !insertmacro OpenWithDel potx
+  !insertmacro OpenWithDel ppsx
+  !insertmacro OpenWithDel ppsm
   !insertmacro OpenWithDel odp
   DeleteRegKey HKLM "Software\Paker\Office"
   !insertmacro PakerUsunSkroty "$INSTDIR\${EXE}" all

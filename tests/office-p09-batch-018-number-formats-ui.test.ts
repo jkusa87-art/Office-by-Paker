@@ -24,16 +24,29 @@ it('exposes usable scientific, 12-hour, ISO, millisecond and custom number forma
  const submit=()=>root.querySelector<HTMLFormElement>('.cell-format')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
  custom().value='0.000 "kg"';submit();
  expect(read().sheets[0].cells['0,0'].s?.fmt).toBe('0.000 "kg"');expect(value()).toBe('12,345 kg');
- click('fmtcells');custom().value='0;0';submit();
+ const sections='0.000 "szt.";(0.000);"zero";@';
+ click('fmtcells');custom().value=sections;submit();
+ expect(custom()).toBeNull();expect(read().sheets[0].cells['0,0'].s?.fmt).toBe(sections);expect(value()).toBe('12,345 szt.');
+ // Undo the supported section format to preserve the original clear-format undo contract.
+ click('undo');expect(read().sheets[0].cells['0,0'].s?.fmt).toBe('0.000 "kg"');expect(value()).toBe('12,345 kg');
+ click('fmtcells');custom().value='[>10]0;0';submit();
+ expect(custom()).toBeTruthy();expect(read().sheets[0].cells['0,0'].s?.fmt).toBe('0.000 "kg"');expect(value()).toBe('12,345 kg');
+ custom().value='0;"unterminated';submit();
  expect(custom()).toBeTruthy();expect(read().sheets[0].cells['0,0'].s?.fmt).toBe('0.000 "kg"');
  custom().value='General';submit();
  expect(read().sheets[0].cells['0,0'].s?.fmt).toBeUndefined();expect(value()).toBe('12,345');
  click('undo');expect(read().sheets[0].cells['0,0'].s?.fmt).toBe('0.000 "kg"');
 });
-it('recognizes supported custom formats without presenting unsupported section or conditional codes as valid',()=>{
+it('recognizes supported section formats without presenting unsupported or conditional codes as valid',()=>{
  for(const [fmt] of NUMBER_FORMATS)if(fmt)expect(isEditableNumberFormat(fmt),fmt).toBe(true);
  expect(isEditableNumberFormat('0.000 "kg"')).toBe(true);
  expect(isEditableNumberFormat('0.00E+00')).toBe(true);
+ expect(isEditableNumberFormat('0;0')).toBe(true);
+ const sections='0.000 "szt.";(0.000);"zero";@';
+ expect(isEditableNumberFormat(sections)).toBe(true);
+ expect(formatValue(-12.345,sections)).toBe('(12,345)');
+ expect(formatValue(0,sections)).toBe('zero');
+ expect(formatValue('abc',sections)).toBe('abc');
  expect(isEditableNumberFormat('0;[Red](0)')).toBe(false);
  expect(isEditableNumberFormat('[>10]0')).toBe(false);
  expect(isEditableNumberFormat('hello')).toBe(false);

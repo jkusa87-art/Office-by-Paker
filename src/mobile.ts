@@ -48,7 +48,11 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
     if ('select' in it) {
       const src = el<HTMLSelectElement>(it.select)!;
       const s = src.cloneNode(true) as HTMLSelectElement; s.removeAttribute('id'); s.className = 'm-select'; s.title = it.title;
-      s.addEventListener('change', () => { src.value = s.value; src.dispatchEvent(new Event('change')); });
+      s.addEventListener('change', () => {
+        const option=Array.from(src.options).find(o=>o.value===s.value);
+        if(src.disabled || !option || option.disabled || option.closest('optgroup')?.disabled){s.value=src.value;return;}
+        src.value = s.value; src.dispatchEvent(new Event('change'));
+      });
       updaters.push(() => {
         // Imported/custom formats may add or remove options after mounting.
         // Clone the current option structure, including optgroups and disabled state.

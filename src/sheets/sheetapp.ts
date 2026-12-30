@@ -1,3 +1,4 @@
+import { literalEditText } from './model';
 import { T } from '../i18n';
 import { selectionStats, dataRowSet } from './selectionStats';
 import { planFill, planDragFill, planCellWrites, planSparseWrites, planSingleCellWrite } from './fill';
@@ -327,10 +328,15 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     return cell.v === undefined ? '' : String(cell.v).replace(/(\d)\.(\d)/, (m, a, b) => (typeof cell.v === 'number' ? `${a},${b}` : m));
   };
 
+  const editTextOf=(r:number,c:number):string=>{
+    const cell=getCell(sheet(),r,c);
+    return cell?.f===undefined&&typeof cell?.v==='string'?literalEditText(cell):rawOf(r,c);
+  };
+
   function updateBars() {
     const { r1, r2, c1, c2 } = range();
     $<HTMLInputElement>('cellname').value = r1 === r2 && c1 === c2 ? addr(sel.ar, sel.ac) : `${addr(r1, c1)}:${addr(r2, c2)}`;
-    if (!editing) fx.value = rawOf(sel.ar, sel.ac);
+    if (!editing) fx.value = editTextOf(sel.ar, sel.ac);
     const st = getCell(sheet(), sel.ar, sel.ac)?.s;
     const on = (id: string, v: boolean) => $(id).classList.toggle('active', v);
     on('bold', !!st?.b); on('italic', !!st?.i); on('underline', !!st?.u);
@@ -439,7 +445,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   }
   function startEdit(r: number, c: number, initialText?: string) {
     if (sheet().protect) { toast(root, 'Arkusz jest chroniony. Wybierz Dane → Chroń / odblokuj arkusz.'); return; }
-    editing = { r, c, orig: rawOf(r, c) };
+    editing = { r, c, orig: editTextOf(r, c) };
     editor.value = initialText ?? editing.orig;
     if (initialText !== undefined) persistSoon();
     placeEditor();
@@ -454,7 +460,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const text = editor.value;
     if (text !== editing.orig) persistSoon();
     editing = null; editor.hidden = true;
-    if (text !== rawOf(r,c)) {
+    if (text !== editTextOf(r,c)) {
       if(!applyCellInput(r,c,parseUser(text,getCell(sheet(),r,c)))) {
         render();wrap.focus();return;
       }
@@ -474,7 +480,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     e.stopPropagation();
   });
   editor.addEventListener('blur', () => { if (editing && document.activeElement !== fx) commitEdit('none'); });
-  fx.addEventListener('focus', () => { if (!editing) editing = { r: sel.ar, c: sel.ac, orig: rawOf(sel.ar, sel.ac) }; editor.value = fx.value; });
+  fx.addEventListener('focus', () => { if (!editing) editing = { r: sel.ar, c: sel.ac, orig: editTextOf(sel.ar, sel.ac) }; editor.value = fx.value; });
   fx.addEventListener('input', () => { persistSoon(); editor.value = fx.value; });
   fx.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;

@@ -12,7 +12,7 @@ import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
-import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
+import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
 import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -79,7 +79,7 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       d.setAttribute('aria-label',el.alt.trim());
     }
     Object.assign(d.style, { left: el.x + 'px', top: el.y + 'px', width: el.w + 'px', height: el.h + 'px' });
-    if (isLine(el.type) || el.type === 'triangle' || el.type === 'diamond' || el.type === 'rightArrow') {
+    if (isLine(el.type) || isPolygon(el.type)) {
       const W = el.w, H = el.h, ns = 'http://www.w3.org/2000/svg';
       const vw = Math.max(1,W), vh = Math.max(1,H);
       const svg = document.createElementNS(ns, 'svg');
@@ -94,8 +94,8 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
         svg.innerHTML += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"${el.type === 'arrow' ? ` marker-end="url(#${markerId})"${el.doubleArrow ? ` marker-start="url(#${markerId})"` : ''}` : ''}/>`;
         d.style.minHeight = '12px'; d.style.minWidth = '12px';
       } else {
-        const pts = el.type === 'triangle' ? [[W / 2, 0], [W, H], [0, H]] : el.type === 'diamond' ? [[W / 2, 0], [W, H / 2], [W / 2, H], [0, H / 2]] : [[0, H * 0.25], [W * 0.6, H * 0.25], [W * 0.6, 0], [W, H / 2], [W * 0.6, H], [W * 0.6, H * 0.75], [0, H * 0.75]];
-        svg.innerHTML = `<polygon points="${pts.map((p) => p.join(',')).join(' ')}" fill="${esc(String(el.fill || 'none'))}" ${col ? `stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"` : ''}/>`;
+        const pts = el.type === 'triangle' ? [[W / 2, 0], [W, H], [0, H]] : el.type === 'diamond' ? [[W / 2, 0], [W, H / 2], [W / 2, H], [0, H / 2]] : el.type==='downArrow' ? [[W*.25,0],[W*.75,0],[W*.75,H*.6],[W,H*.6],[W/2,H],[0,H*.6],[W*.25,H*.6]] : [[0, H * 0.25], [W * 0.6, H * 0.25], [W * 0.6, 0], [W, H / 2], [W * 0.6, H], [W * 0.6, H * 0.75], [0, H * 0.75]];
+        svg.innerHTML = `<polygon points="${pts.map(([x,y])=>[el.fh?W-x:x,el.fv?H-y:y].join(',')).join(' ')}" fill="${esc(String(el.fill || 'none'))}" ${col ? `stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"` : ''}/>`;
       }
       d.appendChild(svg);
     } else if (el.type !== 'text' && el.type !== 'image') {
@@ -113,6 +113,7 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       img.src = (el.img && deck.media[el.img]) || '';
       img.alt = el.alt ?? '';
       img.draggable = false;
+      if(el.fh||el.fv)img.style.transform=`scale(${el.fh?-1:1},${el.fv?-1:1})`;
       d.appendChild(img);
     } else if (el.type === 'chart' && el.ch) {
       d.innerHTML = chartSvg({ type: el.ch.type, title: el.ch.title }, { cats: el.ch.cats, series: el.ch.series }, el.w, el.h).replace('<svg ', '<svg preserveAspectRatio="none" style="width:100%;height:100%;display:block" ');
@@ -177,6 +178,23 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
           selection.removeAllRanges();selection.addRange(range);
           td.dispatchEvent(new Event('input',{bubbles:true}));
         };
+        const matrix=(plain:string):boolean=>{
+          if(!plain.includes('\t'))return false;
+          let rows:string[][];
+          try{rows=parseSeparated(plain,'\t');}catch{return false;}
+          if(!rows.length||rows.length>t.rows.length-ri||rows.reduce((n,r)=>n+r.length,0)>1000000)return false;
+          const targets:{cell:HTMLTableCellElement;value:string}[]=[];
+          for(const [dy,cells] of rows.entries())for(const [dx,value] of cells.entries()){
+            const cell=t.rows[ri+dy]?.cells[ci+dx];
+            if(!cell||cell.getAttribute('contenteditable')!=='true')return false;
+            targets.push({cell,value});
+          }
+          if(!targets.length)return false;
+          // If the matrix won't fit, leave the original text to the normal
+          // single-cell paste fallback; never silently truncate a selection.
+          for(const {cell,value} of targets)cell.textContent=value;
+          td.dispatchEvent(new Event('input',{bubbles:true}));return true;
+        };
         // A drop is also an external editing input. Never insert arbitrary HTML
         // or delete the source selection when copying text into a table cell.
         td.addEventListener('dragover',e=>{
@@ -191,12 +209,13 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
           const point=doc.caretRangeFromPoint?.(e.clientX,e.clientY);
           if(!selection||!point||!td.contains(point.startContainer)||!td.contains(point.endContainer))return;
           point.collapse(true);td.focus();selection.removeAllRanges();selection.addRange(point);
-          insertPlain(plain,point,selection);
+          if(!matrix(plain))insertPlain(plain,point,selection);
         });
         td.addEventListener('paste', e=>{
           if(!e.clipboardData)return;
           e.preventDefault();
           const plain=e.clipboardData.getData('text/plain').replace(/\r\n?/g,'\n');
+          if(matrix(plain))return;
           const selection=td.ownerDocument.getSelection();
           if(!plain||!selection||selection.rangeCount!==1)return;
           const range=selection.getRangeAt(0);
@@ -211,13 +230,14 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
 }
 
 /** Parsuje dane wykresu: 1. wiersz – nagłówki (Kategoria; Seria 1; …), kolejne – etykieta; wartości. */
-export function parseChartData(text: string): { cats: string[]; series: { name: string; vals: number[] }[] } {
+export function parseChartData(text: string): { cats: string[]; series: { name: string; vals: number[]; missing?: boolean[] }[] } {
   const rows = parseCsv(text).filter(r => r.some(x => x.trim()));
   const head = rows.shift() ?? [];
   const n = rows.reduce((max,row)=>Math.max(max,row.length-1),Math.max(1,head.length-1));
   if (n>256 || n*rows.length>100000) throw new Error('Zbyt wiele danych wykresu.');
   const series = Array.from({ length: n }, (_, i) => ({
     name: head[i+1] || 'Seria ' + (i+1),
+    ...(rows.some(r=>!(r[i+1]??'').trim())?{missing:rows.map(r=>!(r[i+1]??'').trim())}:{}),
     vals: rows.map((r,index)=>{
       const raw=(r[i+1] ?? '').trim();
       if (!raw) return 0;
@@ -231,7 +251,7 @@ export function parseChartData(text: string): { cats: string[]; series: { name: 
 }
 export const chartToText = (c: NonNullable<El['ch']>) => {
   const quote = (value: string) => /[;,"\t\r\n]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value;
-  return [['Kategoria', ...c.series.map(s => s.name)], ...c.cats.map((k,i) => [k, ...c.series.map(s => String(s.vals[i] ?? ''))])]
+  return [['Kategoria', ...c.series.map(s => s.name)], ...c.cats.map((k,i) => [k, ...c.series.map(s => s.missing?.[i]?'':String(s.vals[i] ?? ''))])]
     .map(row => row.map(quote).join(';')).join('\n');
 };
 
@@ -239,7 +259,9 @@ export function parasToHtml(paras: Para[]): string {
   return paras.map((p) => {
     const inner = p.runs.map((r) => {
       const st = [
-        r.b ? 'font-weight:700' : '', r.i ? 'font-style:italic' : '', r.u ? 'text-decoration:underline' : '',
+        r.b ? 'font-weight:700' : '', r.i ? 'font-style:italic' : '',
+        r.u||r.strike ? 'text-decoration:'+([r.u?'underline':'',r.strike?'line-through':''].filter(Boolean).join(' ')) : '',
+        r.script ? 'vertical-align:'+r.script : '',
         r.color ? `color:${r.color}` : '', `font-size:${r.size ?? 18}px`, r.font ? `font-family:${cssFamily(r.font)}` : '',
       ].filter(Boolean).join(';');
       return `<span style="${esc(st)}"${r.t === '' ? ' data-paker-empty-run="1"' : ''}>${esc(r.t) || '&#8203;'}</span>`;
@@ -277,7 +299,19 @@ export function htmlToParas(root: HTMLElement): Para[] {
         const r: Run = { t };
         if (parseInt(cs.fontWeight, 10) >= 600 || cs.fontWeight === 'bold') r.b = true;
         if (cs.fontStyle === 'italic') r.i = true;
-        if ((cs.textDecorationLine || cs.textDecoration || '').includes('underline')) r.u = true;
+        // Inline decoration and baseline shifts can belong to a parent
+        // formatting tag created by contenteditable, not the text's own span.
+        for(let styleEl:Element|null=el;styleEl&&b.contains(styleEl);styleEl=styleEl.parentElement){
+          const st=styleEl===el?cs:getComputedStyle(styleEl);
+          const decoration=st.textDecorationLine||st.textDecoration||'';
+          if(decoration.includes('underline')||styleEl.tagName==='U')r.u=true;
+          if(decoration.includes('line-through')||['S','STRIKE','DEL'].includes(styleEl.tagName))r.strike=true;
+          if(!r.script){
+            const shift=st.verticalAlign;
+            if(shift==='super'||styleEl.tagName==='SUP')r.script='super';
+            else if(shift==='sub'||styleEl.tagName==='SUB')r.script='sub';
+          }
+        }
         if (cs.color) r.color = toHex(cs.color);
         const fs = parseFloat(cs.fontSize);
         if (fs) r.size = Math.round(fs * 10) / 10;
@@ -330,7 +364,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         </div>
       </div>
       <input type="file" id="fileinput" hidden accept=".pptx,.pptm,.potx,.ppsx,.ppsm,.odp">
-      <input type="file" id="imginput" hidden accept="image/*">
+      <input type="file" id="imginput" multiple hidden accept="image/*">
     </div>
     <div class="toolbar">
       <button class="tb" id="undo" title="Cofnij (Ctrl+Z)">↶</button><button class="tb" id="redo" title="Ponów (Ctrl+Y)">↷</button><span class="sep"></span>
@@ -342,15 +376,15 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       <label class="tb colorbtn" title="Tło slajdu">▭<input type="color" id="bg" value="#ffffff"></label>
       <select id="trans" title="Przejście do tego slajdu w pokazie"><option value="">Przejście: brak</option><option value="fade">Zanikanie</option><option value="push">Przesunięcie</option><option value="zoom">Powiększenie</option></select><button class="tb txt" id="trans-all" title="Zastosuj to przejście do wszystkich slajdów">wszystkie</button><select id="anim" title="Animacja wejścia zaznaczonego obiektu (pojawia się po kliknięciu w pokazie, w kolejności obiektów)"><option value="">Animacja: brak</option><option value="appear">Pojawienie</option><option value="fade">Zanikanie</option><option value="wipe">Wsuwanie z lewej</option></select><span class="sep"></span>
       <button class="tb txt" id="add-text" title="Pole tekstowe">T pole</button>
-      <button class="tb" id="add-rect" title="Prostokąt">▭</button><button class="tb" id="add-round" title="Zaokrąglony prostokąt">▢</button><button class="tb" id="add-ellipse" title="Elipsa">◯</button><button class="tb" id="add-tri" title="Trójkąt">△</button><button class="tb" id="add-dia" title="Romb">◇</button><button class="tb" id="add-rarr" title="Strzałka blokowa">⇨</button><button class="tb" id="add-line" title="Linia">╱</button><button class="tb" id="add-arrow" title="Strzałka">↗</button><button class="tb txt" id="flip" title="Odwróć linię/kształt w pionie">⇅</button>
+      <button class="tb" id="add-rect" title="Prostokąt">▭</button><button class="tb" id="add-round" title="Zaokrąglony prostokąt">▢</button><button class="tb" id="add-ellipse" title="Elipsa">◯</button><button class="tb" id="add-tri" title="Trójkąt">△</button><button class="tb" id="add-dia" title="Romb">◇</button><button class="tb" id="add-rarr" title="Strzałka blokowa">⇨</button><button class="tb" id="add-darr" title="Strzałka blokowa w dół">⇩</button><button class="tb" id="add-uarr" title="Strzałka blokowa w górę">⇧</button><button class="tb" id="add-line" title="Linia">╱</button><button class="tb" id="add-arrow" title="Strzałka">↗</button><button class="tb txt" id="flip" title="Odwróć w pionie">⇅</button><button class="tb txt" id="flip-h" title="Odwróć w poziomie">⇄</button>
       <button class="tb txt" id="add-img" title="Wstaw obraz">🖼 obraz</button><span class="sep"></span>
       <select id="font" title="Czcionka">${FONTS.map((f) => `<option>${f}</option>`).join('')}</select>
       <select id="size" title="Rozmiar (pt)">${SIZES.map((s) => `<option ${s === 18 ? 'selected' : ''}>${s}</option>`).join('')}</select>
-      <button class="tb" id="bold" title="Pogrubienie (Ctrl+B)"><b>B</b></button><button class="tb" id="italic" title="Pochylenie (Ctrl+I)"><i>I</i></button><button class="tb" id="underline" title="Podkreślenie (Ctrl+U)"><u>U</u></button>
+      <button class="tb" id="bold" title="Pogrubienie (Ctrl+B)"><b>B</b></button><button class="tb" id="italic" title="Pochylenie (Ctrl+I)"><i>I</i></button><button class="tb" id="underline" title="Podkreślenie (Ctrl+U)"><u>U</u></button><button class="tb" id="strike" title="Przekreślenie"><s>S</s></button><button class="tb" id="super" title="Indeks górny">x²</button><button class="tb" id="sub" title="Indeks dolny">x₂</button>
       <label class="tb colorbtn" title="Kolor tekstu">A<input type="color" id="color" value="#000000"></label>
       <label class="tb colorbtn hl" title="Wypełnienie obiektu">▇<input type="color" id="fill" value="#dd6b20"></label>
       <label class="tb colorbtn" title="Obrys obiektu">□<input type="color" id="line" value="#333333"></label><span class="sep"></span>
-      <button class="tb" id="al-left" title="Do lewej">≡</button><button class="tb" id="al-center" title="Wyśrodkuj">☰</button><button class="tb" id="al-right" title="Do prawej">≣</button>
+      <button class="tb" id="al-left" title="Do lewej">≡</button><button class="tb" id="al-center" title="Wyśrodkuj">☰</button><button class="tb" id="al-right" title="Do prawej">≣</button><button class="tb" id="al-justify" title="Wyjustuj">☷</button>
       <button class="tb" id="bullet" title="Punktory">•≡</button><span class="sep"></span>
       <button class="tb" id="al-l" title="Wyrównaj obiekty do lewej (Shift+klik zaznacza kilka)">⇤</button><button class="tb" id="al-c" title="Wyśrodkuj poziomo">⇹</button><button class="tb" id="al-r" title="Wyrównaj do prawej">⇥</button><button class="tb" id="al-t" title="Wyrównaj do góry">⤒</button><button class="tb" id="al-m" title="Wyśrodkuj pionowo">⇕</button><button class="tb" id="al-b" title="Wyrównaj do dołu">⤓</button><button class="tb txt" id="dist-h" title="Rozmieść poziomo (min. 3 obiekty)">↔ rozmieść</button><button class="tb txt" id="dist-v" title="Rozmieść pionowo (min. 3 obiekty)">↕ rozmieść</button><button class="tb txt" id="grp" title="Grupuj zaznaczone obiekty">grupuj</button><button class="tb txt" id="ungrp" title="Rozgrupuj">rozgrupuj</button><span class="sep"></span>
       <button class="tb txt" id="front" title="Na wierzch">▲ wierzch</button><button class="tb txt" id="back" title="Na spód">▼ spód</button>
@@ -532,6 +566,13 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (n && !disposed && root.isConnected && !masterMode && deck===owner &&
         owner.slides.includes(source) && source.section===section) act(()=>renameSection(owner,id,n));
   }
+  async function renameSlideDialog() {
+    const owner=deck,target=slide();
+    if(masterMode)return;
+    const name=(await dialog(root,'Zmień nazwę slajdu…',[{label:'Nazwa',value:target.name??''}]))?.[0]?.trim();
+    if(name===undefined||disposed||!root.isConnected||masterMode||deck!==owner||!owner.slides.includes(target))return;
+    if((target.name??'')!==name)act(()=>{if(name)target.name=name;else delete target.name;});
+  }
   // Context menu callbacks can outlive a slide/selection change (keyboard,
   // voice, queued UI action). They must not edit a different target.
   function scopedSlideMenu(x:number,y:number,items:CtxEntry[],guardSelection=false){
@@ -560,8 +601,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       w.draggable = true; w.dataset.i = String(i);
       w.tabIndex=0;
       w.setAttribute('role','button');
-      w.setAttribute('aria-label',T('Slajd')+' '+(i+1)+(s.hidden?' — pomijany w pokazie':''));
-      if(s.hidden){w.style.opacity='0.65';w.title='Pomijany w pokazie';}
+      w.setAttribute('aria-label',T('Slajd')+' '+(i+1)+(s.name?' — '+s.name:'')+(s.hidden?' — '+T('Pomijany w pokazie'):''));
+      if(s.name)w.title=s.name;
+      if(s.hidden){w.style.opacity='0.65';w.title=(s.name?s.name+' — ':'')+T('Pomijany w pokazie');}
       if(i===cur)w.setAttribute('aria-current','true');
       const n = document.createElement('span'); n.className = 'num'; n.textContent = String(i + 1);
       w.append(n, thumbBox(s));
@@ -576,15 +618,33 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       };
       w.addEventListener('click', () => activate(document.activeElement===w));
       w.addEventListener('keydown',e=>{
-        if(!live()||(e.key!=='Enter'&&e.key!==' '))return;
-        e.preventDefault();e.stopPropagation();
-        if(!e.repeat)activate(true);
-      });
-      w.addEventListener('contextmenu', (e) => {
         if(!live())return;
-        e.preventDefault(); if (cur !== i) { finishEdit(); cur = i; sel = null; render(); }
-        scopedSlideMenu(e.clientX, e.clientY, [
-          ['Duplikuj slajd', () => $('sl-dup').click()], ['Usuń slajd', () => $('sl-del').click()], '-',
+        if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();if(!e.repeat)activate(true);return;}
+        if(e.key==='F2'){e.preventDefault();e.stopPropagation();if(!e.repeat){activate(true);void renameSlideDialog();}return;}
+        if(e.key==='ContextMenu'||(e.key==='F10'&&e.shiftKey)){
+          e.preventDefault();e.stopPropagation();
+          if(!e.repeat){const rect=w.getBoundingClientRect();openThumbMenu(rect.left,rect.bottom,true);}
+          return;
+        }
+        if(!['ArrowUp','ArrowDown','Home','End'].includes(e.key))return;
+        e.preventDefault();e.stopPropagation();
+        const visible=Array.from(thumbs.querySelectorAll<HTMLElement>('.thumb[data-i]'));
+        const pos=visible.indexOf(w);
+        const j=e.key==='Home'?0:e.key==='End'?visible.length-1:e.key==='ArrowUp'?Math.max(0,pos-1):Math.min(visible.length-1,pos+1);
+        const index=Number(visible[j]?.dataset.i);
+        if(Number.isInteger(index)&&index!==i){
+          finishEdit();
+          if(disposed||masterMode||deck!==owner||!owner.slides[index])return;
+          cur=index;sel=null;render();
+          thumbs.querySelector<HTMLElement>('.thumb[data-i="'+index+'"]')?.focus();
+        }
+      });
+      const openThumbMenu=(x:number,y:number,keyboard=false)=>{
+        if(!live())return;
+        if(keyboard||cur!==i)activate(keyboard);
+        if(disposed||masterMode||deck!==owner||owner.slides[i]!==s||cur!==i)return;
+        scopedSlideMenu(x,y, [
+          ['Zmień nazwę slajdu…', () => renameSlideDialog()], ['Duplikuj slajd', () => $('sl-dup').click()], ['Usuń slajd', () => $('sl-del').click()], '-',
           ['Przesuń w górę', () => $('sl-up').click()], ['Przesuń w dół', () => $('sl-down').click()], '-',
           ['Nowy slajd: tytuł i punkty', newSlide('content')],
           ['Nowy slajd: pusty', newSlide('blank')], '-',
@@ -592,7 +652,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
           [s.hidden?'Włącz w pokazie':'Pomiń w pokazie',()=>act(()=>{s.hidden=s.hidden?undefined:true;})],
           ['Rozpocznij pokaz od tego slajdu', () => $('play').click()],
         ]);
-      });
+        if(keyboard)document.querySelector<HTMLElement>('.ctxmenu [role="menuitem"]')?.focus({preventScroll:true});
+      };
+      w.addEventListener('contextmenu',e=>{if(live()){e.preventDefault();openThumbMenu(e.clientX,e.clientY);}});
       w.addEventListener('dragstart', (e) => {
         if(!e.dataTransfer)return;
         draggedSlide={owner:deck,source:s};
@@ -624,7 +686,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     }
     renderedSlide=current;
     fit(); renderStage(); renderThumbs(); syncTools(); syncMetaFn();
-    $('stats').textContent = masterMode ? 'Slajd wzorcowy' : `Slajd ${cur + 1} z ${deck.slides.length}`;
+    $('stats').textContent = masterMode ? 'Slajd wzorcowy' : `Slajd ${cur + 1} z ${deck.slides.length}${current.name?' — '+current.name:''}`;
   }
   const refreshStageAndThumb = () => { renderStage(); renderThumbs(); syncTools(); };
 
@@ -644,6 +706,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const e = selEl();
     $<HTMLSelectElement>('anim').value = e?.anim ?? ''; ($('anim') as HTMLSelectElement).disabled = !e;
     $('tblgrp').style.display = e?.type === 'table' ? '' : 'none';
+    for(const id of ['flip','flip-h'])($<HTMLButtonElement>(id)).disabled=selEls().length<2&&(!e||!canFlip(e.type));
     $('tb-header').setAttribute('aria-pressed', String(e?.type === 'table' && !!e.hdr));
     $('tb-header').classList.toggle('active', e?.type === 'table' && !!e.hdr);
     const r = e?.paras?.[0]?.runs[0];
@@ -659,12 +722,16 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     }
     const on = (id: string, v: boolean) => $(id).classList.toggle('active', v);
     const runs=selEls().flatMap(item=>(item.paras??[]).flatMap(p=>p.runs));
-    for(const [id,key] of [['bold','b'],['italic','i'],['underline','u']] as const){
+    for(const [id,key] of [['bold','b'],['italic','i'],['underline','u'],['strike','strike']] as const){
       const any=runs.some(run=>!!run[key]),all=runs.length>0&&runs.every(run=>!!run[key]);
       on(id,all);
       $(id).setAttribute('aria-pressed',all?'true':any?'mixed':'false');
     }
-    on('al-left', !e?.paras?.[0]?.align || e.paras[0].align === 'left'); on('al-center', e?.paras?.[0]?.align === 'center'); on('al-right', e?.paras?.[0]?.align === 'right');
+    for(const mode of ['super','sub'] as const){
+      const any=runs.some(run=>run.script===mode),all=runs.length>0&&runs.every(run=>run.script===mode);
+      on(mode,all);$(mode).setAttribute('aria-pressed',all?'true':any?'mixed':'false');
+    }
+    on('al-left', !e?.paras?.[0]?.align || e.paras[0].align === 'left'); on('al-center', e?.paras?.[0]?.align === 'center'); on('al-right', e?.paras?.[0]?.align === 'right'); on('al-justify',e?.paras?.[0]?.align==='justify');
     on('bullet', !!e?.paras?.[0]?.bullet);
     const font = $<HTMLSelectElement>('font');
     font.querySelector('[data-imported-font]')?.remove();
@@ -730,7 +797,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const tool = (id: string, fn: () => void) => $(id).addEventListener('click', fn);
   root.querySelectorAll<HTMLElement>('.toolbar button').forEach((b) => b.addEventListener('mousedown', (e) => e.preventDefault()));
 
-  function fmtToggle(cmd: string, key: 'b' | 'i' | 'u') {
+  function fmtToggle(cmd: string, key: 'b' | 'i' | 'u' | 'strike') {
     if (editing) { document.execCommand(cmd); return; }
     const runs = selEls().flatMap(e => (e.paras ?? []).flatMap(p=>p.runs));
     if (!runs.length) return;
@@ -738,6 +805,13 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     styleAll((r) => { r[key] = !on || undefined; });
   }
   tool('bold', () => fmtToggle('bold', 'b')); tool('italic', () => fmtToggle('italic', 'i')); tool('underline', () => fmtToggle('underline', 'u'));
+  tool('strike',()=>fmtToggle('strikeThrough','strike'));
+  const toggleScript=(mode:'super'|'sub')=>{
+    if(editing){document.execCommand(mode==='super'?'superscript':'subscript');return;}
+    const runs=selEls().flatMap(e=>(e.paras??[]).flatMap(p=>p.runs));
+    if(runs.length){const on=runs.every(r=>r.script===mode);styleAll(r=>{r.script=on?undefined:mode;});}
+  };
+  tool('super',()=>toggleScript('super'));tool('sub',()=>toggleScript('sub'));
   $<HTMLInputElement>('color').addEventListener('input', (ev) => {
     const v = (ev.target as HTMLInputElement).value;
     if (editing) { document.execCommand('styleWithCSS', false, 'true'); document.execCommand('foreColor', false, v); } else styleAll((r) => { r.color = v; });
@@ -767,10 +841,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     styleAll((r) => { r.font = v === DEF_FONT ? undefined : v; });
   });
   const align = (a: Para['align']) => {
-    if (editing) { document.execCommand(a === 'center' ? 'justifyCenter' : a === 'right' ? 'justifyRight' : 'justifyLeft'); return; }
+    if (editing) { document.execCommand(a === 'center' ? 'justifyCenter' : a === 'right' ? 'justifyRight' : a==='justify'?'justifyFull':'justifyLeft'); return; }
     styleAll(() => undefined, (p) => { p.align = a === 'left' ? undefined : a; });
   };
-  tool('al-left', () => align('left')); tool('al-center', () => align('center')); tool('al-right', () => align('right'));
+  tool('al-left', () => align('left')); tool('al-center', () => align('center')); tool('al-right', () => align('right'));tool('al-justify',()=>align('justify'));
   tool('bullet', () => {
     if (editing) {
       const d = stage.querySelector<HTMLElement>('.editing')!;
@@ -899,36 +973,58 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     setTimeout(() => { if (!disposed && root.isConnected && slide() === owner && owner.els.includes(e)) startEdit(e.id); }, 0);
   });
   tool('add-rect', () => addEl('rect')); tool('add-round', () => addEl('roundRect')); tool('add-ellipse', () => addEl('ellipse'));
-  tool('add-tri', () => addEl('triangle')); tool('add-dia', () => addEl('diamond')); tool('add-rarr', () => addEl('rightArrow'));
+  tool('add-tri', () => addEl('triangle')); tool('add-dia', () => addEl('diamond')); tool('add-rarr', () => addEl('rightArrow'));tool('add-darr',()=>addEl('downArrow',{x:400,y:150,w:150,h:220}));tool('add-uarr',()=>addEl('downArrow',{x:400,y:150,w:150,h:220,fv:true}));
   tool('add-line', () => addEl('line', { x: 300, y: 270, w: 300, h: 0, line: '#333333', lineW: 3, fill: undefined, paras: undefined }));
   tool('add-arrow', () => addEl('arrow', { x: 300, y: 270, w: 300, h: 0, line: '#333333', lineW: 3, fill: undefined, paras: undefined }));
-  tool('flip', () => { const e = selEl(); if (e) act(() => { e.fv = !e.fv; }); });
+  const flip=(axis:'fh'|'fv')=>{
+    const els=selEls();if(els.length)act(()=>{flipSlideElements(els,axis);});
+  };
+  tool('flip',()=>flip('fv'));tool('flip-h',()=>flip('fh'));
   tool('add-img', () => $('imginput').click());
   let disposed = false;
-  async function addImage(f: Blob) {
-    const target = slide();
-    const current = () => !disposed && root.isConnected && slide() === target;
-    try {
-      const uri = await readAsDataUrl(f);
-      if (!current()) return;
-      const image = new Image();
-      await new Promise<void>((resolve,reject) => {
-        image.onload = () => resolve();
-        image.onerror = () => reject(new Error('image'));
-        image.src = uri;
-      });
-      if (!current()) return;
-      const {naturalWidth, naturalHeight} = image;
-      if (!naturalWidth || !naturalHeight) throw new Error('size');
-      const k = Math.min(1, Math.min(560,deck.w) / naturalWidth, Math.min(400,deck.h) / naturalHeight);
-      const w = Math.max(1, Math.round(naturalWidth * k)), h = Math.max(1, Math.round(naturalHeight * k));
-      const id = 'm' + newId();
-      addEl('image', { x: Math.round((deck.w - w) / 2), y: Math.round((deck.h - h) / 2), w, h, img: id, fill: undefined, paras: undefined }, uri);
-    } catch {
-      if (current()) toast(root, 'Nie udało się odczytać obrazu. Wybierz inny plik.');
+  async function addImages(files: readonly Blob[]) {
+    if(!files.length)return;
+    const owner=deck,target=slide(),mode=masterMode;
+    const current=()=>!disposed&&root.isConnected&&deck===owner&&masterMode===mode&&slide()===target;
+    // Decode one file at a time; don't put a partly loaded selection into
+    // history or insert a late image into a subsequently opened slide.
+    const decoded:{uri:string;w:number;h:number}[]=[];
+    let failed=false;
+    for(const f of files){
+      try{
+        const uri=await readAsDataUrl(f);if(!current())return;
+        const image=new Image();
+        await new Promise<void>((resolve,reject)=>{
+          image.onload=()=>resolve();
+          image.onerror=()=>reject(new Error('image'));
+          image.src=uri;
+        });
+        if(!current())return;
+        const {naturalWidth:w,naturalHeight:h}=image;
+        if(!Number.isFinite(w)||!Number.isFinite(h)||w<=0||h<=0)throw new Error('size');
+        decoded.push({uri,w,h});
+      }catch{if(!current())return;failed=true;}
     }
+    if(!current())return;
+    if(decoded.length)act(()=>{
+      multi.clear();
+      for(const [i,pic] of decoded.entries()){
+        const k=Math.min(1,Math.min(560,deck.w)/pic.w,Math.min(400,deck.h)/pic.h);
+        const w=Math.max(1,Math.round(pic.w*k)),h=Math.max(1,Math.round(pic.h*k));
+        const dx=Math.min(60,i*12),dy=dx;
+        const x=Math.max(0,Math.min(deck.w-w,Math.round((deck.w-w)/2+dx)));
+        const y=Math.max(0,Math.min(deck.h-h,Math.round((deck.h-h)/2+dy)));
+        const id='m'+newId(),el:El={id:newId(),type:'image',x,y,w,h,img:id};
+        deck.media[id]=pic.uri;target.els.push(el);multi.add(el.id);sel=el.id;
+      }
+      if(decoded.length===1)multi.clear();
+    });
+    if(failed&&current())toast(root,'Nie udało się odczytać obrazu. Wybierz inny plik.');
   }
-  $<HTMLInputElement>('imginput').addEventListener('change', async (ev) => { const f = (ev.target as HTMLInputElement).files?.[0]; if (f) await addImage(f); (ev.target as HTMLInputElement).value = ''; });
+  $<HTMLInputElement>('imginput').addEventListener('change',async ev=>{
+    const input=ev.target as HTMLInputElement,files=Array.from(input.files??[]);
+    input.value='';await addImages(files);
+  });
 
   const delEl = () => { if (sel && !editing) act(() => { const ids = selIds(); slide().els = slide().els.filter((e) => !ids.includes(e.id)); sel = null; multi.clear(); }); };
   function copySelection(cut = false, data?: DataTransfer) {
@@ -970,7 +1066,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const dx=delta('x','w',deck.w),dy=delta('y','h',deck.h);
     act(() => {
       for (const c of copies) {
-        c.id = newId(); c.x += dx; c.y += dy;
+        c.id = newId(); c.x += dx; c.y += dy;delete c.animOrder;
         if (c.grp) {
           if (!groups.has(c.grp)) groups.set(c.grp,'g' + newId());
           c.grp = groups.get(c.grp);
@@ -1132,8 +1228,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   // upuszczanie obrazów
   wrap.addEventListener('dragover', (e) => e.preventDefault());
   wrap.addEventListener('drop', async (e) => {
-    const f = e.dataTransfer?.files?.[0];
-    if (f?.type.startsWith('image/')) { e.preventDefault(); await addImage(f); }
+    const files=Array.from(e.dataTransfer?.files??[]).filter(f=>f.type.startsWith('image/'));
+    if(files.length){e.preventDefault();await addImages(files);}
   });
 
   // ---------- klawiatura ----------
@@ -1144,6 +1240,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     // background editor's delete/duplicate/navigation shortcuts.
     if (e.target instanceof Element && e.target.closest('.modal-bg, .wiz, .ai-panel')) return;
     const tag = (e.target as HTMLElement).tagName;
+    if(['Enter',' '].includes(e.key)&&e.target instanceof Element&&e.target.closest('button,[role="button"],[role="menuitem"],[role="menuitemcheckbox"]'))return;
     const inField = tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
     // AltGr is represented as Ctrl+Alt on Windows; it is not an editor shortcut.
     if(e.altKey||e.getModifierState('AltGraph'))return;
@@ -1219,8 +1316,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       paste();
       return;
     }
-    const f = Array.from(data.files ?? []).find(x => x.type.startsWith('image/'));
-    if (f) { e.preventDefault(); clip = null; await addImage(f); return; }
+    const files=Array.from(data.files??[]).filter(f=>f.type.startsWith('image/'));
+    if(files.length){e.preventDefault();clip=null;await addImages(files);return;}
     const text = data.getData?.('text/plain');
     if (!text?.trim()) return;
     e.preventDefault();
@@ -1266,7 +1363,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       { id: 'bold', label: '<b>B</b>', title: 'Pogrubienie' }, { id: 'italic', label: '<i>I</i>', title: 'Pochylenie' },
       { step: 'size', dir: -1, label: 'A−', title: 'Mniejsza czcionka' }, { step: 'size', dir: 1, label: 'A+', title: 'Większa czcionka' },
       { color: 'color', label: 'A', title: 'Kolor tekstu' },
-      { run: () => { const a = selEl()?.paras?.[0]?.align; mpress(a === 'center' ? 'al-right' : a === 'right' ? 'al-left' : 'al-center')(); }, label: '≡', title: 'Wyrównanie' },
+      { run: () => { const a = selEl()?.paras?.[0]?.align; mpress(a === 'center' ? 'al-right' : a === 'right' ? 'al-justify' : a==='justify'?'al-left':'al-center')(); }, label: '≡', title: 'Wyrównanie' },
       { id: 'bullet', label: '•≡', title: 'Punktory' },
       { run: mpress('el-del'), label: '🗑', title: 'Usuń obiekt', when: () => !!selEl() },
     ],
@@ -1317,7 +1414,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   });
   notesEl.addEventListener('blur', commitNotes);
   transEl.addEventListener('change', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; act(() => { slide().transition = v; }); });
-  $('anim').addEventListener('change', () => { const v = ($('anim') as HTMLSelectElement).value as El['anim'] || undefined; act(() => { for (const e of selEls()) { if (v) e.anim = v; else delete e.anim; } }); });
+  $('anim').addEventListener('change', () => { const v = ($('anim') as HTMLSelectElement).value as El['anim'] || undefined; act(() => { for (const e of selEls()) { if (v) e.anim = v; else {delete e.anim;delete e.animOrder;} } }); });
   $('trans-all').addEventListener('click', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; act(() => { deck.slides.forEach((s) => { s.transition = v; }); }); toast(root, v ? 'Przejście zastosowane do wszystkich slajdów' : 'Usunięto przejścia ze wszystkich slajdów'); });
   syncMetaFn = syncMeta; syncMeta();
 
@@ -1353,7 +1450,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     document.body.appendChild(show);
     let first = true;
     let step = 0; // ile animowanych obiektów już się pojawiło na bieżącym slajdzie
-    const animEls = () => deck.slides[i].els.filter((e) => e.anim);
+    const animEls = () => animationElements(deck.slides[i].els);
     const applyAnim = (animate: boolean) => {
       animEls().forEach((e, k) => {
         const d = Array.from(box.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node => node.dataset.id === e.id); if (!d) return;
@@ -1599,7 +1696,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const items: CtxEntry[] = [
       ['Wytnij', () => copyFromMenu(true)], ['Kopiuj', () => copyFromMenu(false)], ['Wklej', paste], ['Duplikuj', () => $('el-dup').click()], '-',
     ];
-    if (e.type === 'text' || e.type === 'rect' || e.type === 'roundRect' || e.type === 'ellipse' || e.type === 'triangle' || e.type === 'diamond') items.push(['Pogrubienie', () => $('bold').click()], ['Pochylenie', () => $('italic').click()], ['Podkreślenie', () => $('underline').click()], '-');
+    if (e.type === 'text' || e.type === 'rect' || e.type === 'roundRect' || e.type === 'ellipse' || isPolygon(e.type)) items.push(['Pogrubienie', () => $('bold').click()], ['Pochylenie', () => $('italic').click()], ['Podkreślenie', () => $('underline').click()], ['Przekreślenie',()=> $('strike').click()], ['Indeks górny',()=> $('super').click()], ['Indeks dolny',()=> $('sub').click()], '-');
     items.push(
       ['Na wierzch', () => $('front').click()], ['Na spód', () => $('back').click()], ['O jeden do przodu', () => move(1)], ['O jeden do tyłu', () => move(-1)], '-',
       ['Wyrównaj do lewej', () => $('al-l').click()], ['Wyśrodkuj w poziomie', () => $('al-c').click()], ['Wyrównaj do prawej', () => $('al-r').click()],
@@ -1608,9 +1705,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (multi.size > 1) items.push(['Grupuj', () => $('grp').click()]);
     if (e.grp) items.push(['Rozgrupuj', () => $('ungrp').click()]);
     if(e.type==='arrow')items.push([e.doubleArrow?'Jeden grot strzałki':'Groty na obu końcach',()=>act(()=>{e.doubleArrow=e.doubleArrow?undefined:true;})]);
+    if(selEls().length>1||canFlip(e.type))items.push(['Odwróć w pionie', () => $('flip').click()],['Odwróć w poziomie',()=> $('flip-h').click()],'-');
     items.push(
-      ['Odwróć w pionie', () => $('flip').click()], '-',
-      ['Animacja: brak', () => act(() => { for (const x of selEls()) delete x.anim; })], ['Animacja: pojawienie się', () => act(() => { for (const x of selEls()) x.anim = 'appear'; })],
+      ['Animacja: brak', () => act(() => { for (const x of selEls()){delete x.anim;delete x.animOrder;} })], ['Animacja: pojawienie się', () => act(() => { for (const x of selEls()) x.anim = 'appear'; })],
       ['Animacja: zanik', () => act(() => { for (const x of selEls()) x.anim = 'fade'; })], ['Animacja: wycieranie', () => act(() => { for (const x of selEls()) x.anim = 'wipe'; })], '-',
     );
     items.push(['Tekst alternatywny…', async () => { const owner=slide(), old=e.alt; if (!owner.els.includes(e)) return; const r = await dialog(root, 'Tekst alternatywny', [{ label: 'Opis dla czytników ekranu', value: old ?? '' }]); if (r && !disposed && root.isConnected && slide()===owner && owner.els.includes(e) && e.alt===old) act(() => { e.alt = r[0].trim() || undefined; }); }]);
@@ -1632,7 +1729,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ['Wstaw', [
       item('Pole tekstowe', press('add-text')), item('Obraz…', press('add-img')), item('Tabela…', press('add-table')), item('Wykres…', press('add-chart')), '-',
       item('Prostokąt', press('add-rect')), item('Zaokrąglony prostokąt', press('add-round')), item('Elipsa', press('add-ellipse')), item('Trójkąt', press('add-tri')), item('Romb', press('add-dia')),
-      item('Strzałka blokowa', press('add-rarr')), item('Linia', press('add-line')), item('Strzałka', press('add-arrow')), '-',
+      item('Strzałka blokowa', press('add-rarr')), item('Strzałka blokowa w dół',press('add-darr')),item('Strzałka blokowa w górę',press('add-uarr')), item('Linia', press('add-line')), item('Strzałka', press('add-arrow')), '-',
       item('Numer slajdu', () => void insertNum()),
     ]],
     ['Slajd', [
@@ -1648,8 +1745,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Usuń sekcję', () => { const s = curSection(); if (s) act(() => removeSection(deck, s.id)); }, '', { disabled: () => !curSection() }),
     ]],
     ['Format', [
-      item('Pogrubienie', press('bold'), 'Ctrl+B', picked), item('Pochylenie', press('italic'), 'Ctrl+I', picked), item('Podkreślenie', press('underline'), 'Ctrl+U', picked), item('Punktory', press('bullet'), '', picked), '-',
-      item('Na wierzch', press('front'), '', picked), item('Na spód', press('back'), '', picked), item('Odwróć w pionie', press('flip'), '', picked), '-',
+      item('Pogrubienie', press('bold'), 'Ctrl+B', picked), item('Pochylenie', press('italic'), 'Ctrl+I', picked), item('Podkreślenie', press('underline'), 'Ctrl+U', picked), item('Przekreślenie',press('strike'),'',picked),item('Indeks górny',press('super'),'',picked),item('Indeks dolny',press('sub'),'',picked), item('Wyjustuj',press('al-justify'),'',picked), item('Punktory', press('bullet'), '', picked), '-',
+      item('Na wierzch', press('front'), '', picked), item('Na spód', press('back'), '', picked), item('Odwróć w pionie', press('flip'), '', {disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}),item('Odwróć w poziomie',press('flip-h'),'',{disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}), '-',
       item('Rozłóż równomiernie kolumny tabeli', press('tb-even-cols'), '', { disabled: () => selEl()?.type !== 'table' }),
       item('Rozłóż równomiernie wiersze tabeli', press('tb-even-rows'), '', { disabled: () => selEl()?.type !== 'table' }),
       item('Wiersz nagłówka tabeli', press('tb-header'), '', { disabled: () => selEl()?.type !== 'table', checked: () => !!selEl()?.hdr }), '-',
@@ -1842,3 +1939,6 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },
   });
 }
+
+
+

@@ -5,6 +5,8 @@ const fs = require('fs');
 const { execFile, spawn } = require('child_process');
 
 let win = null;
+let openReady = false;
+const pendingOpen = [];
 // Okna i menu systemowe: brak podpowiedzi, dodaj do słownika, wytnij, kopiuj, wklej, zaznacz wszystko, pytanie o zapis, zapisz, nie zapisuj, anuluj.
 const TEXTS = {
   pl: ['(brak podpowiedzi)', 'Dodaj „{0}” do słownika', 'Wytnij', 'Kopiuj', 'Wklej', 'Zaznacz wszystko', 'Czy zapisać zmiany przed zamknięciem?', 'Zapisz', 'Nie zapisuj', 'Anuluj'],
@@ -25,13 +27,34 @@ const TEXTS = {
 let lang = 'pl';
 ipcMain.on('lang', (_e, value) => { if (Object.prototype.hasOwnProperty.call(TEXTS, value)) lang = value; });
 const OK_URL = /^(https?:|mailto:)/i;
-const EXTS = /\.(docx|docm|dotx|odt|txt|html?|md|xlsx|xlsm|xltx|xltm|ods|csv|tsv|pptx|pptm|potx|ppsx|ppsm|odp)$/i;
+const EXTS = /\.(docx|docm|dotx|dotm|odt|txt|html?|md|xlsx|xlsm|xltx|xltm|ods|csv|tsv|pptx|pptm|potx|ppsx|ppsm|odp)$/i;
 
 // Plik przekazany w wierszu poleceń (dwuklik, „Otwórz za pomocą”).
 function fileFromArgs(argv) {
-  return argv.slice(1).find((a) => !a.startsWith('-') && EXTS.test(a) && fs.existsSync(a)) || null;
+  return argv.slice(1).find((a) => {
+    if (typeof a !== 'string' || a.startsWith('-') || !EXTS.test(a)) return false;
+    try { return fs.statSync(a).isFile(); } catch { return false; }
+  }) || null;
 }
-const readFile = (p) => ({ name: path.basename(p), data: new Uint8Array(fs.readFileSync(p)) });
+const FILE_READ_ERROR = {
+  pl:'Nie udało się otworzyć pliku:', en:'Could not open file:', de:'Datei konnte nicht geöffnet werden:', fr:'Impossible d’ouvrir le fichier :', es:'No se pudo abrir el archivo:', it:'Impossibile aprire il file:', pt:'Não foi possível abrir o ficheiro:', nl:'Kan bestand niet openen:', cs:'Soubor nelze otevřít:', sk:'Súbor sa nepodarilo otvoriť:', uk:'Не вдалося відкрити файл:', ru:'Не удалось открыть файл:', tr:'Dosya açılamadı:', zh:'无法打开文件：'
+};
+function readFile(p) {
+  try { return { name: path.basename(p), data: new Uint8Array(fs.readFileSync(p)) }; }
+  catch { dialog.showErrorBox('Office by Paker', FILE_READ_ERROR[lang] + ' ' + path.basename(p)); return null; }
+}
+function flushOpen() {
+  if (!openReady || !win || win.isDestroyed() || win.webContents.isDestroyed()) return;
+  while (pendingOpen.length && openReady) {
+    const file = readFile(pendingOpen.shift());
+    if (file) win.webContents.send('open-file', file);
+  }
+}
+function safeLeaf(name, fallback) {
+  const clean = path.basename(String(name || fallback)).replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').replace(/[. ]+$/g, '');
+  if (!clean || clean === '.' || clean === '..') return fallback;
+  return process.platform === 'win32' && /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(clean) ? '_' + clean : clean;
+}
 
 function createWindow() {
   win = new BrowserWindow({
@@ -72,7 +95,7 @@ function createWindow() {
     savingOnClose = false;
     if (saved === true) win.close(); // beforeunload checks for newer edits again
   });
-  win.webContents.on('did-start-loading', () => { savingOnClose = false; });
+  win.webContents.on('did-start-loading', () => { savingOnClose = false; openReady = false; });
   win.webContents.setWindowOpenHandler(({ url }) => { if (OK_URL.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (OK_URL.test(url)) shell.openExternal(url); } });
 }
@@ -98,8 +121,13 @@ function registerPrintAndShare() {
   // Okno „Preferencje drukowania” sterownika: ustawienia zapamiętuje system i obowiązują przy wydruku.
   ipcMain.handle('printer-props', async (e, name) => {
     if (process.platform !== 'win32' || !(await win.webContents.getPrintersAsync()).some((p) => p.name === name)) return false;
-    spawn('rundll32.exe', ['printui.dll,PrintUIEntry', '/e', '/n', name], { detached: true, stdio: 'ignore' }).unref();
-    return true;
+    return new Promise(resolve => {
+      try {
+        const child = spawn('rundll32.exe', ['printui.dll,PrintUIEntry', '/e', '/n', name], { detached: true, stdio: 'ignore' });
+        child.once('error', () => resolve(false));
+        child.once('spawn', () => { child.unref(); resolve(true); });
+      } catch { resolve(false); }
+    });
   });
   // o === null: systemowe okno drukowania
   ipcMain.handle('print', (e, o) => new Promise((res) => {
@@ -110,10 +138,13 @@ function registerPrintAndShare() {
   ipcMain.handle('pdf', (e, o) => win.webContents.printToPDF({ printBackground: !o || o.printBackground !== false, preferCSSPageSize: true }));
   // Windows nie pozwala dołączyć pliku z zewnątrz, więc kopiujemy go do schowka (Ctrl+V w rozmowie lub wiadomości).
   ipcMain.handle('share', async (e, { name, data, target }) => {
-    const dir = path.join(app.getPath('temp'), 'Office by Paker');
-    fs.mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, path.basename(String(name || 'plik')).replace(/[\\/:*?"<>|]+/g, '_'));
-    fs.writeFileSync(file, Buffer.from(data));
+    if (e.sender !== win.webContents || !(data instanceof Uint8Array) ||
+      !(target === 'folder' || target === 'whatsapp' || Object.prototype.hasOwnProperty.call(SHARE_URL, target))) throw new Error('Nieprawidłowe udostępnianie.');
+    // Clipboard paths must remain independent even if two documents have the same title.
+    const dir = fs.mkdtempSync(path.join(app.getPath('temp'), 'paker-office-share-'));
+    const file = path.join(dir, safeLeaf(name, 'plik'));
+    try { fs.writeFileSync(file, Buffer.from(data), {flag:'wx', mode:0o600}); }
+    catch (error) { fs.rmSync(dir, {recursive:true,force:true}); throw error; }
     if (target === 'folder') { shell.showItemInFolder(file); return { copied: false }; }
     const copied = process.platform === 'win32' && (await powershell(OLD ? "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; $c=New-Object System.Collections.Specialized.StringCollection; [void]$c.Add($env:PAKER_FILE); [System.Windows.Forms.Clipboard]::SetFileDropList($c)" : 'Set-Clipboard -LiteralPath $env:PAKER_FILE', { PAKER_FILE: file })).ok;
     if (!copied) shell.showItemInFolder(file);
@@ -127,7 +158,15 @@ Menu.setApplicationMenu(null);
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   const initial = fileFromArgs(process.argv);
-  ipcMain.handle('initial-file', () => (initial ? readFile(initial) : null));
+  if (initial) pendingOpen.push(initial);
+  ipcMain.handle('initial-file', (e) => {
+    if (e.sender !== win?.webContents || openReady) return null;
+    openReady = true;
+    let first = null;
+    while (pendingOpen.length && !first) first = readFile(pendingOpen.shift());
+    setImmediate(flushOpen);
+    return first;
+  });
   let target = null;
   let writing = false;
   async function fingerprint(file) {
@@ -170,18 +209,27 @@ else {
     return true;
   }
   ipcMain.handle('save-pdf', async (e, name, background) => {
-    const safe = String(name || 'dokument.pdf').replace(/[^\w.\- ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+/g, '_');
+    if (e.sender !== win.webContents) return false;
+    const safe = safeLeaf(name, 'dokument.pdf');
     const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('documents'), safe.toLowerCase().endsWith('.pdf') ? safe : safe + '.pdf'), filters: [{ name: 'PDF', extensions: ['pdf'] }] });
     if (r.canceled || !r.filePath) return false;
+    if (!r.filePath.toLowerCase().endsWith('.pdf')) throw new Error('Wybierz rozszerzenie .pdf');
     const data = await win.webContents.printToPDF({ printBackground: background !== false, preferCSSPageSize: true });
-    await fs.promises.writeFile(r.filePath, data);
+    // Never truncate an existing PDF if its replacement fails during writing or syncing.
+    const tmp = path.join(path.dirname(r.filePath), '.paker-' + require('crypto').randomUUID() + '.tmp');
+    const handle = await fs.promises.open(tmp, 'wx', 0o600);
+    try {
+      try { await handle.writeFile(data); await handle.sync(); }
+      finally { await handle.close(); }
+      await fs.promises.rename(tmp, r.filePath);
+    } catch (error) { await fs.promises.unlink(tmp).catch(() => {}); throw error; }
     return true;
   });
   registerPrintAndShare();
   app.on('second-instance', (e, argv) => {
     if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
     const f = fileFromArgs(argv);
-    if (f && win) win.webContents.send('open-file', readFile(f));
+    if (f) { pendingOpen.push(f); flushOpen(); }
   });
   app.whenReady().then(createWindow);
   app.on('window-all-closed', () => app.quit());

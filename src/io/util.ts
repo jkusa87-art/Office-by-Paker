@@ -1,4 +1,5 @@
 // Wspólne narzędzia dla importerów i eksporterów (bez zależności od przeglądarki).
+import { eqPlain } from '../writer/equation';
 
 /** Strip characters disallowed by XML 1.0, preserving tabs and paragraph breaks. */
 export function escapeXml(s: string): string {
@@ -191,7 +192,7 @@ export function expandToc(json: PMNode): PMNode {
   const heads: { level: number; text: string }[] = [];
   // Derived contents and figure indexes show the current text, not tracked
   // deletions copied as ordinary unmarked text into a new static paragraph.
-  const text = (n: PMNode): string => n.marks?.some(m=>m.type==='deletion') ? '' : (n.type === 'text' ? n.text ?? '' : n.type === 'hardBreak' ? ' ' : n.type === 'seqField' ? String(n.attrs?.n ?? 1) : n.type === 'xref' ? String(n.attrs?.text ?? '') : n.type === 'mergeField' ? `«${n.attrs?.name}»` : (n.content ?? []).map(text).join(''));
+  const text = (n: PMNode): string => n.marks?.some(m=>m.type==='deletion') ? '' : (n.type === 'text' ? n.text ?? '' : n.type === 'hardBreak' ? ' ' : n.type === 'seqField' ? String(n.attrs?.n ?? 1) : n.type === 'xref' ? String(n.attrs?.text ?? '') : n.type === 'mergeField' ? `«${n.attrs?.name ?? ''}»` : n.type === 'equation' ? eqPlain(String(n.attrs?.src ?? '')) : (n.content ?? []).map(text).join(''));
   const walk = (n: PMNode) => { if (n.type === 'heading' && text(n).trim()) heads.push({ level: Number.isInteger(Number(n.attrs?.level)) ? Math.max(1, Math.min(6, Number(n.attrs?.level))) : 1, text: text(n).trim() }); (n.content ?? []).forEach(walk); };
   walk(json);
   const caps: string[] = [];

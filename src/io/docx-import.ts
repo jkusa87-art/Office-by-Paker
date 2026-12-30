@@ -362,8 +362,9 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   function parseRPr(rpr: Element | null): RunProps {
     const p: RunProps = {}; let posSz = false;
     if (!rpr) return p;
-    const b = onOff(wordKid(rpr, 'b')); if (b !== undefined) p.b = b;
-    const i = onOff(wordKid(rpr, 'i')); if (i !== undefined) p.i = i;
+    const complex = onOff(wordKid(rpr, 'cs')) === true || onOff(wordKid(rpr, 'rtl')) === true;
+    const b = (complex ? onOff(wordKid(rpr,'bCs')) : undefined) ?? onOff(wordKid(rpr, 'b')); if (b !== undefined) p.b = b;
+    const i = (complex ? onOff(wordKid(rpr,'iCs')) : undefined) ?? onOff(wordKid(rpr, 'i')); if (i !== undefined) p.i = i;
     const st = onOff(wordKid(rpr, 'strike')) ?? onOff(wordKid(rpr, 'dstrike')); if (st !== undefined) p.s = st;
     const va = wattr(wordKid(rpr, 'vertAlign'), 'val');
     if (va === 'superscript' || va === 'subscript' || va === 'baseline') {
@@ -378,7 +379,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     const c = wattr(wordKid(rpr, 'color'), 'val');
     if (c === 'auto') p.color = undefined;
     else if (c && /^[0-9a-f]{6}$/i.test(c)) p.color = '#' + c.toLowerCase();
-    const sz = wattr(wordKid(rpr, 'sz'), 'val');
+    const sz = (complex ? wattr(wordKid(rpr, 'szCs'), 'val') : null) ?? wattr(wordKid(rpr, 'sz'), 'val');
     if (sz && /^\d+$/.test(sz) && !posSz) p.size = `${parseInt(sz, 10) / 2}pt`;
     const hl = wattr(wordKid(rpr, 'highlight'), 'val');
     if (hl && HIGHLIGHTS[hl]) p.bg = HIGHLIGHTS[hl];
@@ -389,7 +390,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       else if (hl === 'none') p.bg = undefined;
     }
     const f = wordKid(rpr, 'rFonts');
-    const font = wattr(f, 'ascii') ?? wattr(f, 'hAnsi');
+    const font = (complex ? wattr(f, 'cs') : null) ?? wattr(f, 'ascii') ?? wattr(f, 'hAnsi');
     if (font) p.font = font;
     return p;
   }
@@ -402,6 +403,11 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
 
   // zakładki i pola mogą zaczynać się w jednym akapicie, a kończyć w innym
   const openBm = new Map<string, string>();
+  const openComments = new Set<string>();
+  const commentOpen = (id: string) => {
+    const cm=comments.get(id)!;
+    return `<span data-comment-id="c${esc(id)}" data-comment="${esc(cm.text)}" data-author="${esc(cm.author)}" data-date="${esc(cm.date)}">`;
+  };
   const openFields: { instr: string; result: string; separated: boolean }[] = [];
   const bookmark = (c: Element) => {
     const id = wattr(c, 'id') ?? '';
@@ -450,15 +456,28 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
 
   async function inlineChildren(parent: Element, base: RunProps, headLevel: number, link: string | null): Promise<string> {
     let out = '';
-    const open: string[] = [];
+    const rendered: string[] = [];
+    const closeRendered = (keep=0) => { out += '</span>'.repeat(rendered.length-keep); rendered.length=keep; };
+    const content = (html: string) => {
+      if (!html) return;
+      const wanted=[...openComments];
+      let common=0;
+      while (common<rendered.length && common<wanted.length && rendered[common]===wanted[common]) common++;
+      closeRendered(common);
+      for (const id of wanted.slice(common)) { out += commentOpen(id); rendered.push(id); }
+      out += inBookmarks(html);
+    };
+    // Recursive inline containers can have their own range boundaries. Close
+    // our HTML wrappers before entering them; the shared IDs remain active.
+    const nested=async (el:Element, href=link)=>{closeRendered();return inlineChildren(el,base,headLevel,href);};
     for (const c of inlineParts(parent)) {
       switch (c.localName) {
         case 'commentRangeStart': {
-          const id = wattr(c, 'id') ?? ''; const cm = comments.get(id);
-          if (cm && cm.text) { out += `<span data-comment-id="c${esc(id)}" data-comment="${esc(cm.text)}" data-author="${esc(cm.author)}" data-date="${esc(cm.date)}">`; open.push(id); }
+          const id = wattr(c, 'id') ?? '';
+          if (comments.get(id)?.text) openComments.add(id);
           break;
         }
-        case 'commentRangeEnd': { const id = wattr(c, 'id') ?? ''; const i = open.indexOf(id); if (i >= 0) { open.splice(i, 1); out += '</span>'; } break; }
+        case 'commentRangeEnd': { openComments.delete(wattr(c, 'id') ?? ''); break; }
         case 'r': {
           const fc = wattr(kid(c, 'fldChar'), 'fldCharType');
           const it = kid(c, 'instrText');
@@ -468,18 +487,18 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           if (fc === 'separate') { if (top) top.separated = true; break; }
           if (fc === 'end') {
             const f = openFields.pop();
-            if (f && ownField(f.instr) && !openFields.some(parent => ownField(parent.instr))) out += inBookmarks(fieldHtml(f.instr, f.result));
+            if (f && ownField(f.instr) && !openFields.some(parent => ownField(parent.instr))) content(fieldHtml(f.instr, f.result));
             break;
           }
           const own = openFields.find((f) => ownField(f.instr));
           if (own) { if (own.separated) own.result += kids(c, 't').map((t) => t.textContent ?? '').join(''); break; }
-          out += inBookmarks(await runToHtml(c, base, headLevel, link));
+          content(await runToHtml(c, base, headLevel, link));
           break;
         }
         case 'bookmarkStart': case 'bookmarkEnd': bookmark(c); break;
         case 'oMath': case 'oMathPara': {
           const maths = c.localName === 'oMath' ? [c] : Array.from(c.children).filter((m) => m.localName === 'oMath');
-          for (const m of maths) out += `<span data-eq="${esc(ommlToLinear(m))}" class="eq"></span>`;
+          for (const m of maths) content(`<span data-eq="${esc(ommlToLinear(m))}" class="eq"></span>`);
           break;
         }
         case 'hyperlink': {
@@ -487,33 +506,41 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           const rel = rid ? rels.get(rid) : undefined;
           const anchor = wattr(c, 'anchor');
           const href = rel?.mode === 'External' ? rel.target : anchor ? '#' + anchor : null;
-          const inner = await inlineChildren(c, base, headLevel, href);
+          const inner = await nested(c, href);
           out += href ? `<a href="${esc(href)}">${inner}</a>` : inner;
           break;
         }
-        case 'ins': case 'del': {
-          const attr = `data-id="t${esc(wattr(c, 'id') ?? '')}" data-author="${esc(wattr(c, 'author') ?? '')}" data-date="${esc(wattr(c, 'date') ?? '')}"`;
-          const inner = await inlineChildren(c, base, headLevel, link);
-          out += inner ? `<span data-${c.localName} ${attr}>${inner}</span>` : '';
+        case 'ins': case 'del': case 'moveFrom': case 'moveTo': {
+          const moved = c.localName === 'moveFrom' || c.localName === 'moveTo';
+          // Malformed moves without a revision ID cannot be individually
+          // accepted/rejected. Retain the prior final-text recovery behavior.
+          if (moved && !wattr(c, 'id')) {
+            if (c.localName === 'moveTo') { closeRendered(); out += await inlineChildren(c, base, headLevel, link); }
+            break;
+          }
+          const kind = c.localName === 'del' || c.localName === 'moveFrom' ? 'del' : 'ins';
+          const attr = `data-id="${moved ? 'move' : 't'}${esc(wattr(c, 'id') ?? '')}" data-author="${esc(wattr(c, 'author') ?? '')}" data-date="${esc(wattr(c, 'date') ?? '')}"`;
+          const inner = await nested(c);
+          out += inner ? `<span data-${kind} ${attr}>${inner}</span>` : '';
           break;
         }
         case 'fldSimple': {
           const instr = wattr(c, 'instr') ?? '';
-          if (ownField(instr)) { out += inBookmarks(fieldHtml(instr, Array.from(c.getElementsByTagNameNS(W, 't')).map((t) => t.textContent ?? '').join(''))); break; }
-          out += await inlineChildren(c, base, headLevel, link); break;
+          if (ownField(instr)) { content(fieldHtml(instr, Array.from(c.getElementsByTagNameNS(W, 't')).map((t) => t.textContent ?? '').join(''))); break; }
+          closeRendered(); out += await inlineChildren(c, base, headLevel, link); break;
         }
         case 'AlternateContent': {
           const content = kid(c, 'Fallback') ?? kid(c, 'Choice');
-          if (content) out += await inlineChildren(content, base, headLevel, link);
+          if (content) { closeRendered(); out += await inlineChildren(content, base, headLevel, link); }
           break;
         }
-        case 'moveTo': case 'smartTag': case 'sdtContent': case 'customXml':
-          out += await inlineChildren(c, base, headLevel, link); break;
-        case 'sdt': { const sc = kid(c, 'sdtContent'); if (sc) out += await inlineChildren(sc, base, headLevel, link); break; }
+        case 'smartTag': case 'sdtContent': case 'customXml':
+          closeRendered(); out += await inlineChildren(c, base, headLevel, link); break;
+        case 'sdt': { const sc = kid(c, 'sdtContent'); if (sc) { closeRendered(); out += await inlineChildren(sc, base, headLevel, link); } break; }
         default: break; // proofErr, pPr itd. pomijamy
       }
     }
-    return out + '</span>'.repeat(open.length);
+    closeRendered(); return out;
   }
 
   async function runToHtml(r: Element, base: RunProps, headLevel: number, _link: string | null): Promise<string> {
@@ -555,6 +582,14 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         case 'ptab': case 'tab': buf += '\t'; break;
         case 'noBreakHyphen': buf += '‑'; break;
         case 'softHyphen': buf += '\u00ad'; break;
+        case 'sym': {
+          const raw=wattr(c,'char')??'';
+          const cp=/^[0-9a-f]{4,6}$/i.test(raw)?parseInt(raw,16):0;
+          if(cp>=0x20&&cp<=0x10ffff&&!(cp>=0xd800&&cp<=0xdfff)&&cp!==0xfffe&&cp!==0xffff){
+            flush(); out+=runHtml(String.fromCodePoint(cp),{...props,font:wattr(c,'font')??props.font});
+          }
+          break;
+        }
         case 'endnoteReference': { flush(); out += `<sup data-footnote="${esc(endnotes.get(wattr(c, 'id') ?? '') ?? '')}" data-kind="end"></sup>`; break; }
         case 'footnoteReference': { flush(); out += `<sup data-footnote="${esc(footnotes.get(wattr(c, 'id') ?? '') ?? '')}"></sup>`; break; }
         case 'cr': case 'br': {
@@ -939,4 +974,5 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   } catch { /* strona domyślna */ }
   return { html, page };
 }
+
 

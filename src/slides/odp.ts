@@ -1,7 +1,7 @@
 import { parseOfficeXml } from '../io/office-xml';
 // Import i eksport ODP (OpenDocument Presentation, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { tableShares, tableHeaderText, isLine, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
+import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
 
 const NS = {
@@ -58,6 +58,8 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     const spans = p.runs.map((r) => {
       const props = [r.size ? `fo:font-size="${r.size}pt"` : '', r.b ? 'fo:font-weight="bold"' : '', r.i ? 'fo:font-style="italic"' : '',
         r.u ? 'style:text-underline-style="solid" style:text-underline-width="auto" style:text-underline-color="font-color"' : '',
+        r.strike ? 'style:text-line-through-style="solid" style:text-line-through-type="single"' : '',
+        r.script ? `style:text-position="${r.script} 58%"` : '',
         r.color ? `fo:color="${hexc(r.color)}"` : '', r.font ? `fo:font-family="${esc(r.font)}"` : ''].filter(Boolean).join(' ');
       const body = r.t.split(NUM_FIELD).map(spaces).join('<text:page-number>1</text:page-number>');
       if (!props) return body;
@@ -93,7 +95,8 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         let name = picOf.get(el.img!);
         if (!name) { name = `Pictures/img${pics.length + 1}.${ext}`; picOf.set(el.img!, name); pics.push({ name, bytes: d.bytes, mime: d.mime }); }
         const outline=el.line&&(el.lineW??1)>0;
-        const gs = reg(gStyles, 'gr', JSON.stringify(['img',outline?el.line:null,outline?el.lineW??1:null]), (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${outline?'solid':'none'}"${outline?` svg:stroke-color="${hexc(el.line)}" svg:stroke-width="${cm(el.lineW??1)}"`:''} draw:fill="none"/></style:style>`);
+        const mirror=[el.fh?'horizontal':'',el.fv?'vertical':''].filter(Boolean).join(' ')||'none';
+        const gs = reg(gStyles, 'gr', JSON.stringify(['img',outline?el.line:null,outline?el.lineW??1:null,mirror]), (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${outline?'solid':'none'}"${outline?` svg:stroke-color="${hexc(el.line)}" svg:stroke-width="${cm(el.lineW??1)}"`:''} draw:fill="none" style:mirror="${mirror}"/></style:style>`);
         return `<draw:frame draw:style-name="${gs}" ${pos}><draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/><svg:title>${esc(el.alt ?? '')}</svg:title></draw:frame>`;
       }
       if (el.type === 'table') {
@@ -123,8 +126,8 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       const gs = reg(gStyles, 'gr', gk, (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${outline ? 'solid' : 'none'}"${outline ? ` svg:stroke-color="${hexc(el.line)}" svg:stroke-width="${cm(el.lineW ?? 1)}"` : ''} draw:fill="${el.fill ? 'solid' : 'none'}"${el.fill ? ` draw:fill-color="${hexc(el.fill)}"` : ''} draw:textarea-vertical-align="${el.anchor ?? 'top'}" draw:textarea-horizontal-align="justify" draw:auto-grow-height="false" draw:auto-grow-width="false" fo:padding-top="0.127cm" fo:padding-bottom="0.127cm" fo:padding-left="0.254cm" fo:padding-right="0.254cm" fo:wrap-option="wrap"/></style:style>`);
       const body = parasXml(el.paras);
       if (el.type === 'text') return `<draw:frame draw:style-name="${gs}" ${pos}><draw:text-box>${body}</draw:text-box>${description}</draw:frame>`;
-      const geo = el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'round-rectangle' : el.type === 'triangle' ? 'isosceles-triangle' : el.type === 'diamond' ? 'diamond' : el.type === 'rightArrow' ? 'right-arrow' : 'rectangle';
-      return `<draw:custom-shape draw:style-name="${gs}" ${pos}>${body}<draw:enhanced-geometry draw:type="${geo}" svg:viewBox="0 0 21600 21600"/>${description}</draw:custom-shape>`;
+      const geo = el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'round-rectangle' : el.type === 'triangle' ? 'isosceles-triangle' : el.type === 'diamond' ? 'diamond' : el.type === 'rightArrow' ? 'right-arrow' : el.type==='downArrow'?'down-arrow':'rectangle';
+      return `<draw:custom-shape draw:style-name="${gs}" ${pos}>${body}<draw:enhanced-geometry draw:type="${geo}" svg:viewBox="0 0 21600 21600"${isPolygon(el.type)&&el.fh?' draw:mirror-horizontal="true"':''}${isPolygon(el.type)&&el.fv?' draw:mirror-vertical="true"':''}/>${description}</draw:custom-shape>`;
     }
   };
   const pageStyle = (bg?: string, transition?: Slide['transition'], hide?: boolean, hidden?:boolean): string => {
@@ -153,13 +156,13 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       fade: '<anim:transitionFilter smil:dur="0.5s" smil:targetElement="@" smil:type="fade" smil:subtype="crossfade"/>',
       wipe: '<anim:transitionFilter smil:dur="0.5s" smil:targetElement="@" smil:type="barWipe" smil:subtype="leftToRight"/>',
     };
-    const animEls = slide.els.filter((e) => e.anim && PRESET[e.anim]);
+    const animEls=animationElements(slide.els).filter(e=>e.anim&&PRESET[e.anim]);
     const timing = animEls.length ? `<anim:par smil:dur="indefinite" smil:restart="never" presentation:node-type="timing-root"><anim:seq smil:dur="indefinite" presentation:node-type="main-sequence">${animEls.map((e) => {
       const id = animId(e);
       return `<anim:par smil:begin="next" smil:fill="hold"><anim:par smil:begin="0s" smil:fill="hold"><anim:par smil:begin="0s" smil:fill="hold" presentation:node-type="on-click" presentation:preset-class="entrance" ${PRESET[e.anim!]}><anim:set smil:begin="0s" smil:dur="0.001s" smil:fill="hold" smil:targetElement="${id}" smil:attributeName="visibility" smil:to="visible"/>${(FILTER[e.anim!] ?? '').replace('@', id)}</anim:par></anim:par></anim:par>`;
     }).join('')}</anim:seq></anim:par>` : '';
     const notes = slide.notes?.trim() ? `<presentation:notes><draw:page-thumbnail draw:layer="layout" svg:width="${thumbW.toFixed(3)}cm" svg:height="${thumbH.toFixed(3)}cm" svg:x="${((21-thumbW)/2).toFixed(3)}cm" svg:y="${(2.2+(8.3-thumbH)/2).toFixed(3)}cm" draw:page-number="${si + 1}" presentation:class="page"/><draw:frame presentation:class="notes" svg:width="16.8cm" svg:height="11.8cm" svg:x="2.1cm" svg:y="13.4cm"><draw:text-box>${paragraphs(slide.notes)}</draw:text-box></draw:frame></presentation:notes>` : '';
-    return `<draw:page draw:name="Slajd${si + 1}"${ds}${sec} draw:master-page-name="Default">${els}${timing}${notes}</draw:page>`;
+    return `<draw:page draw:name="${esc(slide.name ?? `Slajd${si + 1}`)}"${slide.name?'':' obp:generated-name="true"'}${ds}${sec} draw:master-page-name="Default">${els}${timing}${notes}</draw:page>`;
   });
 
   const content = `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${DECL} office:version="1.3"><office:font-face-decls/>` +
@@ -200,7 +203,7 @@ const toPt = (v: string | null): number | null => {
   return Number.isFinite(points) ? points : null;
 };
 
-interface St { family: string; parent?: string; run: Partial<Run>; align?: string; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; arrow?: boolean; startArrow?: boolean; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; hidden?:boolean; rowh?: string; colw?: string }
+interface St { family: string; parent?: string; run: Partial<Run>; align?: string; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; mirror?: string; arrow?: boolean; startArrow?: boolean; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; hidden?:boolean; rowh?: string; colw?: string }
 
 export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
@@ -260,6 +263,12 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const slant = A(p, NS.fo, 'font-style');
         if (slant) s.run.i = slant === 'italic' || slant === 'oblique';
         const u = A(p, NS.style, 'text-underline-style'); if (u) s.run.u = u !== 'none';
+        const strike=A(p,NS.style,'text-line-through-style'); if(strike)s.run.strike=strike!=='none';
+        const shift=A(p,NS.style,'text-position')?.trim().split(/\s+/)[0];
+        if(shift){
+          const n=/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)%$/.test(shift)?parseFloat(shift):0;
+          s.run.script=shift==='super'||n>0?'super':shift==='sub'||n<0?'sub':undefined;
+        }
         const c = A(p, NS.fo, 'color'); if (c && /^#[0-9a-f]{6}$/i.test(c)) s.run.color = c.toLowerCase();
         const alias = A(p, NS.style, 'font-name');
         const ff = A(p, NS.fo, 'font-family') ?? (alias && (fontNames.get(alias) ?? alias)); if (ff) s.run.font = ff.replace(/['"]/g, '').split(',')[0].trim();
@@ -270,7 +279,8 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const fc = A(p, NS.draw, 'fill-color'); if (fc && /^#[0-9a-f]{6}$/i.test(fc)) s.fill = fc.toLowerCase();
         const sk = A(p, NS.draw, 'stroke'); if (sk) s.strokeOn = sk !== 'none';
         const sc = A(p, NS.svg, 'stroke-color'); if (sc && /^#[0-9a-f]{6}$/i.test(sc)) s.stroke = sc.toLowerCase();
-        const sw = toPt(A(p, NS.svg, 'stroke-width')); if (sw) s.strokeW = sw;
+        const width = A(p,NS.svg,'stroke-width'); const sw = width?.trim()==='0' ? 0 : toPt(width); if (sw !== null && sw >= 0) s.strokeW = sw;
+        const mirror=A(p,NS.style,'mirror');if(mirror!==null)s.mirror=mirror;
         const ms = A(p, NS.draw, 'marker-start'); if (ms !== null) s.startArrow = !!ms && ms !== 'none';
         const me = A(p, NS.draw, 'marker-end'); if (me !== null) s.arrow = !!me && me !== 'none';
         const an = A(p, NS.draw, 'textarea-vertical-align'); if (an) s.anchor = an;
@@ -314,7 +324,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   };
   const merged = (name: string | null, family: string): St => {
     const r: St = { family: '', run: {} };
-    for (const s of chain(name, family)) { Object.assign(r.run, s.run); for (const k of ['align', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'arrow', 'startArrow', 'anchor', 'bg', 'trans', 'hide', 'hidden', 'rowh', 'colw'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
+    for (const s of chain(name, family)) { Object.assign(r.run, s.run); for (const k of ['align', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'mirror', 'arrow', 'startArrow', 'anchor', 'bg', 'trans', 'hide', 'hidden', 'rowh', 'colw'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
     return r;
   };
 
@@ -515,7 +525,11 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           }
           // The frame's own description is the alternative text; a short title is only a fallback.
           const alt = description ?? '';
+          const mirror=gst.mirror?.trim().split(/\s+/)??[];
+          const horizontal=mirror.includes('horizontal')||
+            mirror.includes(deck.slides.length%2===0?'horizontal-on-odd':'horizontal-on-even');
           els.push({ id: newId(), type: 'image', ...pos, img: id, alt,
+            fh:horizontal!==reversed||undefined,fv:mirror.includes('vertical')!==reversed||undefined,
             line:gst.strokeOn?gst.stroke??'#000000':undefined,lineW:gst.strokeOn?gst.strokeW??1:undefined });
           return;
         }
@@ -598,8 +612,10 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       }
       const enhanced = kids(node).find(c => c.namespaceURI === NS.draw && c.localName === 'enhanced-geometry');
       const geo = ln === 'ellipse' || ln === 'circle' ? 'ellipse' : ln === 'rect' && (toPt(A(node, NS.draw, 'corner-radius')) ?? 0) > 0 ? 'round-rectangle' : enhanced ? A(enhanced, NS.draw, 'type') : 'rectangle';
-      const type: ElType = geo === 'isosceles-triangle' ? 'triangle' : geo === 'diamond' ? 'diamond' : geo === 'right-arrow' ? 'rightArrow' : geo === 'ellipse' ? 'ellipse' : geo === 'round-rectangle' ? 'roundRect' : 'rect';
-      els.push({ id: newId(), type, ...pos, alt: description, paras: parasOf(node, base, false), fill: gst.fillOn ? gst.fill ?? '#729fcf' : undefined, line: gst.strokeOn ? gst.stroke ?? '#3465a4' : undefined, lineW: gst.strokeW, anchor: anchor ?? 'middle' });
+      const type: ElType = geo === 'isosceles-triangle' ? 'triangle' : geo === 'diamond' ? 'diamond' : (geo === 'right-arrow'||geo==='left-arrow') ? 'rightArrow' : (geo==='down-arrow'||geo==='up-arrow')?'downArrow': geo === 'ellipse' ? 'ellipse' : geo === 'round-rectangle' ? 'roundRect' : 'rect';
+      const flipX=enhanced&&/^(true|1)$/.test(A(enhanced,NS.draw,'mirror-horizontal')??'');
+      const flipY=enhanced&&/^(true|1)$/.test(A(enhanced,NS.draw,'mirror-vertical')??'');
+      els.push({ id: newId(), type, ...pos, ...(isPolygon(type)?{fh:((!!flipX!==(geo==='left-arrow'))!==reversed)||undefined,fv:((!!flipY!==(geo==='up-arrow'))!==reversed)||undefined}:{}), alt: description, paras: parasOf(node, base, false), fill: gst.fillOn ? gst.fill ?? '#729fcf' : undefined, line: gst.strokeOn ? gst.stroke ?? '#3465a4' : undefined, lineW: gst.strokeW, anchor: anchor ?? 'middle' });
     };
   const sections = new Map<string, Section>();
   // wzorzec: obiekty strony głównej pierwszego slajdu (bez symboli zastępczych)
@@ -612,6 +628,8 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   }
   for (const page of pages) {
     const slide: Slide = { els: [] };
+    const name = A(page,NS.draw,'name');
+    if(name?.trim() && page.getAttributeNS(NS_OBP,'generated-name')!=='true') slide.name=name;
     const ps = merged(A(page, NS.draw, 'style-name'), 'drawing-page');
     if (ps.hide) slide.hideMaster = true;
     if(ps.hidden)slide.hidden=true;
@@ -654,23 +672,32 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     const byId = new Map<string, El>();
     const remember = (c: Element, el: El) => {
       const xid = c.getAttributeNS('http://www.w3.org/XML/1998/namespace', 'id') || c.getAttributeNS(NS.draw, 'id');
-      if (xid) byId.set(xid, el);
+      if(xid){
+        const prior=byId.get(xid);
+        if(prior&&prior!==el)throw new Error('Uszkodzony plik ODP (powielony identyfikator obiektu).');
+        byId.set(xid,el);
+      }
     };
     for (const c of kids(page)) {
       const n0 = slide.els.length; await handle(c, slide.els, remember);
       if (slide.els.length > n0) remember(c, slide.els[slide.els.length - 1]);
     }
     const NS_ANIM = 'urn:oasis:names:tc:opendocument:xmlns:animation:1.0', NS_SMIL = 'urn:oasis:names:tc:opendocument:xmlns:smil-compatible:1.0';
+    const animationOrder:El[]=[];
     for (const pr of Array.from(page.getElementsByTagNameNS(NS_ANIM, 'par'))) {
       if (A(pr, NS.presentation, 'preset-class') !== 'entrance') continue;
       const pid = A(pr, NS.presentation, 'preset-id') ?? '';
       const kind = /appear$/.test(pid) ? 'appear' : /fade-in$/.test(pid) ? 'fade' : /wipe$/.test(pid) ? 'wipe' : null;
       const tgt = pr.getElementsByTagNameNS(NS_ANIM, 'set')[0]?.getAttributeNS(NS_SMIL, 'targetElement');
       const el = tgt ? byId.get(tgt) : undefined;
-      if (kind && el) el.anim = kind;
+      if(kind&&el&&!el.anim){el.anim=kind;animationOrder.push(el);}
     }
+    recordAnimationOrder(slide.els,animationOrder);
     deck.slides.push(slide);
   }
   if (!deck.slides.length) deck.slides.push({ els: [] });
   return deck;
 }
+
+
+

@@ -33,9 +33,14 @@ class Ctx {
   paraStyles = new Map<string, string>();
   paraStyleXml: string[] = [];
   namedStyles = new Map<string, string>();
+  private namedIds = new Map<string, string>();
   namedStyle(sname: string, props: string): string {
-    const id = sname.replace(/[^\p{L}\p{N}]/gu, (ch) => (ch === ' ' ? '_20_' : '')) || 'Styl';
-    if (!this.namedStyles.has(id)) this.namedStyles.set(id, `<style:style style:name="${id}" style:display-name="${sname.replace(/[&<>"]/g, '')}" style:family="paragraph" style:parent-style-name="Standard" style:class="text">${props ? `<style:paragraph-properties ${props}/>` : ''}</style:style>`);
+    let id = this.namedIds.get(sname);
+    if (!id) {
+      id = `PakerNamed${this.namedIds.size + 1}`;
+      this.namedIds.set(sname, id);
+      this.namedStyles.set(id, `<style:style style:name="${id}" style:display-name="${esc(sname)}" style:family="paragraph" style:parent-style-name="Standard" style:class="text">${props ? `<style:paragraph-properties ${props}/>` : ''}</style:style>`);
+    }
     return id;
   }
   pictures: { name: string; bytes: Uint8Array; mime: string }[] = [];
@@ -217,7 +222,11 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
       if (link) seg = `<text:a xlink:type="simple" xlink:href="${esc(link)}">${seg}</text:a>`;
       out += seg;
     } else if (n.type === 'hardBreak') out += '<text:line-break/>';
-    else if (n.type === 'image') out += frame(n, ctx);
+    else if (n.type === 'image') {
+      const image=frame(n,ctx),href=n.marks?.find(m=>m.type==='link')?.attrs?.href;
+      out += typeof href==='string'&&href&&image.startsWith('<draw:frame')
+        ? `<draw:a xlink:type="simple" xlink:href="${esc(href)}">${image}</draw:a>` : image;
+    }
     else if (n.type === 'equation') out += spaces(eqPlain(String(n.attrs?.src ?? '')));
     else if (n.type === 'footnote' && n.attrs?.kind === 'end') { const id = ++EN_N; out += `<text:note text:id="edn${id}" text:note-class="endnote"><text:note-citation>${id}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
     else if (n.type === 'footnote') { const id = ++FN_N; out += `<text:note text:id="ftn${id}" text:note-class="footnote"><text:note-citation>${id}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
@@ -531,3 +540,4 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
   for (const p of ctx.pictures) zip.file(p.name, p.bytes);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', mimeType: 'application/vnd.oasis.opendocument.text' });
 }
+

@@ -1,5 +1,5 @@
 // Formatowanie wartości komórek wg kodów w stylu Excela (ogólny, 0,00, #,##0, 0%, daty, teksty w cudzysłowie).
-import { Err, Val, isErr } from './formula';
+import { Err, Val, isErr, roundDecimal } from './formula';
 
 export interface Fmt {
   kind: 'general' | 'num' | 'date';
@@ -111,10 +111,46 @@ function general(n: number): string {
   return String(parseFloat(n.toPrecision(10))).replace('.', ',');
 }
 
+// Semicolons in quoted/escaped text or bracket tokens do not delimit sections.
+export function fmtSections(code:string):string[] {
+  const sections:string[]=[];let start=0,quote=false,bracket=false;
+  for(let i=0;i<code.length;i++){
+    const ch=code[i];
+    if(ch==='\\'&&!quote){i++;continue;}
+    if(ch==='"'&&!bracket)quote=!quote;
+    else if(!quote){
+      if(ch==='[')bracket=true;else if(ch===']')bracket=false;
+      else if(ch===';'&&!bracket){sections.push(code.slice(start,i));start=i+1;}
+    }
+  }
+  sections.push(code.slice(start));return sections;
+}
+function literalFmt(code:string,value:string):string {
+  return code.replace(/"([^"]*)"|\\(.)|\[[^\]]*\]|@/g,(_match,quoted:string|undefined,escaped:string|undefined)=>quoted??escaped??(_match==='@'?value:''));
+}
 export function formatValue(v: Val, code?: string): string {
   if (v === null || v === undefined) return '';
   if (isErr(v)) return (v as Err).code;
   if (typeof v === 'boolean') return v ? 'PRAWDA' : 'FAŁSZ';
+  if(code){
+    const sections=fmtSections(code);
+    // Explicit conditions require different selection rules; do not pretend
+    // they are positive/negative/zero sections.
+    const conditioned=sections.some(part=>/\[(?:[<>=])/.test(part.replace(/"[^"]*"|\\./g,'')));
+    if(!conditioned&&sections.length>1&&sections.length<=4){
+      if(typeof v==='string')return sections.length===4?literalFmt(sections[3],v):v;
+      const negative=v<0;
+      code=negative?sections[1]:v===0&&sections.length>=3?sections[2]:sections[0];
+      if(negative)v=-v;
+      // An empty section explicitly hides that category. Quoted and escaped
+      // characters alone form a literal label (e.g. zero shown as a dash).
+      if(code==='')return '';
+      const plain=code.replace(/"[^"]*"|\\.|\[[^\]]*\]/g,'');
+      if(!/[0#?dmyhs@]/i.test(plain)&&!/^general$/i.test(plain))return literalFmt(code,'');
+    }else if(typeof v==='string'&&sections.length===1&&/@/.test(code.replace(/"[^"]*"|\\./g,''))){
+      return literalFmt(code,v);
+    }
+  }
   if (typeof v === 'string') return v;
   if (!Number.isFinite(v)) return '#LICZBA!';
   // Common Excel scientific pattern: one leading digit, required decimal
@@ -147,7 +183,9 @@ export function formatValue(v: Val, code?: string): string {
   }
   const neg = x < 0;
   x = Math.abs(x);
-  let s = x.toFixed(f.dec);
+  const rounded=roundDecimal(x,f.dec,'ROUND');
+  if(isErr(rounded))return rounded.code;
+  let s = rounded.toFixed(f.dec);
   if (!/[eE]/.test(s)) {
     let [integer, decimal = ''] = s.split('.');
     if(integer==='0' && f.minInt===0)integer='';
@@ -157,5 +195,5 @@ export function formatValue(v: Val, code?: string): string {
     s = integer + (decimal ? '.' + decimal : '');
   }
   s = s.replace('.', ',');
-  return (neg && Number(x.toFixed(f.dec)) !== 0 ? '-' : '') + prefix + s + suffix;
+  return (neg && rounded !== 0 ? '-' : '') + prefix + s + suffix;
 }

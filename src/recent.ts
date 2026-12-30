@@ -1,6 +1,8 @@
 // Ostatnio otwarte pliki: kopie w IndexedDB przeglądarki (tylko na tym urządzeniu).
 export interface RecentItem { id: string; name: string; target: string; ts: number; size: number }
 const DB = 'obp-recent', STORE = 'files', MAX_ITEMS = 12, MAX_BYTES = 25 * 1024 * 1024;
+// A pending read of an old opened file must not reinsert it after Clear all.
+let clearEpoch = 0;
 
 const open = (): Promise<IDBDatabase> => new Promise((res, rej) => {
   const rq = indexedDB.open(DB, 1);
@@ -12,10 +14,13 @@ const all = (db: IDBDatabase) => new Promise<(RecentItem & { data: Blob })[]>((r
 
 export async function addRecent(file: File, target: string): Promise<void> {
   let db: IDBDatabase | undefined;
+  const epoch = clearEpoch;
   try {
     if (!('indexedDB' in globalThis) || file.size > MAX_BYTES) return;
     const buf = await file.arrayBuffer();
+    if (epoch !== clearEpoch) return;
     db = await open();
+    if (epoch !== clearEpoch) return;
     const id = `${target}:${file.name}`;
     const tx = db.transaction(STORE, 'readwrite'); const st = tx.objectStore(STORE);
     const complete = done(tx);
@@ -47,7 +52,8 @@ export async function getRecent(id: string): Promise<File | null> {
     return i ? new File([i.data], i.name) : null;
   } catch { return null; } finally { db?.close(); }
 }
-export async function removeRecent(id?: string): Promise<void> {
+export async function removeRecent(id?: string): Promise<boolean> {
+  if (!id) ++clearEpoch;
   let db: IDBDatabase | undefined;
-  try { db = await open(); const tx = db.transaction(STORE, 'readwrite'); id ? tx.objectStore(STORE).delete(id) : tx.objectStore(STORE).clear(); await done(tx); } catch { /* */ } finally { db?.close(); }
+  try { db = await open(); const tx = db.transaction(STORE, 'readwrite'); id ? tx.objectStore(STORE).delete(id) : tx.objectStore(STORE).clear(); await done(tx); return true; } catch { return false; } finally { db?.close(); }
 }

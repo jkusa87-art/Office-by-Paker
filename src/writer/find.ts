@@ -70,7 +70,11 @@ function collect(doc: PMNode, q: string, o: FindOpts): Hit[] {
     if (!node.isTextblock) return true;
     let text = ''; const map: number[] = [];
     node.descendants((n, p) => {
-      if (n.isText) { for (let i = 0; i < n.text!.length; i++) { map.push(pos + 1 + p + i); } text += n.text; }
+      if (n.marks.some(mark => mark.type.name === 'deletion')) {
+        // Revisions are retained so they can be rejected. Never search as if
+        // that historical content were editable, or join across its range.
+        map.push(pos + 1 + p); text += '\u0001';
+      } else if (n.isText) { for (let i = 0; i < n.text!.length; i++) { map.push(pos + 1 + p + i); } text += n.text; }
       else if (n.isLeaf) { map.push(pos + 1 + p); text += n.type.name === 'hardBreak' ? '\n' : '\u0001'; }
     });
     re.lastIndex = 0;
