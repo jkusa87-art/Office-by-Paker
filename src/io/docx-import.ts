@@ -7,7 +7,8 @@ import { widthAttr } from './util';
 import JSZip from 'jszip';
 import { ommlToLinear } from '../writer/equation';
 import { Flow, flowData, ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
-import { esc, runHtml, styledRunHtml, RunProps } from './util';
+import { esc } from './util';
+import { runHtml, styledRunHtml, type RunProps, safeUnderline, safeUnderlineInk, safeSpacing, safeScale, safeLanguage, safeEmphasis, safeKerning } from './writer-run';
 
 function noteText(root: Element): string {
   // A move-from revision can contain ordinary w:t nodes, not just delText.
@@ -408,7 +409,21 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     const complex = onOff(wordKid(rpr, 'cs')) === true || onOff(wordKid(rpr, 'rtl')) === true;
     const b = (complex ? onOff(wordKid(rpr,'bCs')) : undefined) ?? onOff(wordKid(rpr, 'b')); if (b !== undefined) p.b = b;
     const i = (complex ? onOff(wordKid(rpr,'iCs')) : undefined) ?? onOff(wordKid(rpr, 'i')); if (i !== undefined) p.i = i;
-    const st = onOff(wordKid(rpr, 'strike')) ?? onOff(wordKid(rpr, 'dstrike')); if (st !== undefined) p.s = st;
+    const strike=onOff(wordKid(rpr,'strike')),doubleStrike=onOff(wordKid(rpr,'dstrike'));
+    if(strike!==undefined)p.s=strike;
+    if(doubleStrike!==undefined)p.doubleStrike=doubleStrike;
+    const caps=onOff(wordKid(rpr,'caps')),smallCaps=onOff(wordKid(rpr,'smallCaps'));
+    if(caps===true)p.caps='all';else if(smallCaps===true)p.caps='small';else if(caps!==undefined||smallCaps!==undefined)p.caps=undefined;
+    const spacing=wattr(wordKid(rpr,'spacing'),'val');
+    if(spacing!==null&&/^-?\d+$/.test(spacing))p.spacing=safeSpacing(Number(spacing)/20);
+    const scale=wattr(wordKid(rpr,'w'),'val');
+    if(scale!==null)p.scale=safeScale(scale.replace(/%$/,''));
+    const lang=wattr(wordKid(rpr,'lang'),'val');
+    if(lang!==null)p.language=safeLanguage(lang);
+    const emphasis=wattr(wordKid(rpr,'em'),'val');
+    if(emphasis!==null)p.emphasis=safeEmphasis(emphasis);
+    const kern=wattr(wordKid(rpr,'kern'),'val');
+    if(kern!==null){if(/^\d+$/.test(kern))p.kerning=safeKerning(Number(kern)/2);else if(/^\d+(?:\.\d+)?pt$/.test(kern))p.kerning=safeKerning(Number(kern.slice(0,-2)));}
     const va = wattr(wordKid(rpr, 'vertAlign'), 'val');
     if (va === 'superscript' || va === 'subscript' || va === 'baseline') {
       p.sup = va === 'superscript';
@@ -418,7 +433,11 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       if (Number.isFinite(pos)) { p.sup = pos > 0; p.sub = pos < 0; posSz = pos !== 0; }
     }
     const u = wordKid(rpr, 'u');
-    if (u) p.u = (wattr(u, 'val') ?? 'single') !== 'none';
+    if (u) {
+      const val=wattr(u,'val')??'single';p.u=val!=='none';
+      p.underlineKind=p.u?safeUnderline(val):undefined;
+      const color=wattr(u,'color');p.underlineColor=p.u&&color?safeUnderlineInk('#'+color):undefined;
+    }
     const c = wattr(wordKid(rpr, 'color'), 'val');
     if (c === 'auto') p.color = undefined;
     else if (c && /^[0-9a-f]{6}$/i.test(c)) p.color = '#' + c.toLowerCase();
@@ -669,7 +688,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       // Paker's link styling supplies the ordinary hyperlink color, but a
       // manually recolored hyperlink should retain that explicit run color.
       if (direct.color === undefined) delete props.color;
-      delete props.u;
+      if(!props.underlineColor&&(!props.underlineKind||props.underlineKind==='single'))delete props.u;
     }
     return props;
   }

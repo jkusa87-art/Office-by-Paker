@@ -242,7 +242,7 @@ export function stepFontSize(editor: Editor, dir: 1 | -1, current: number) {
 }
 
 // ---------- kopiowanie formatowania (pędzel)
-const FORMAT_MARKS = ['bold', 'italic', 'underline', 'strike', 'superscript', 'subscript', 'textStyle', 'highlight', 'code'];
+const FORMAT_MARKS = ['bold', 'italic', 'underline', 'strike', 'superscript', 'subscript', 'textStyle', 'highlight', 'characterFormat', 'code'];
 export function mountFormatPainter(editor: Editor, btn: HTMLElement, onState: (on: boolean) => void) {
   let saved: { marks: Mark[]; para: Record<string, unknown> } | null = null, sticky = false;
   const dom = editor.view.dom as HTMLElement;

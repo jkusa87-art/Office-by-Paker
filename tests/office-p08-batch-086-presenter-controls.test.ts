@@ -19,24 +19,43 @@ it('provides actual presenter navigation and exit controls reachable by keyboard
   const show=document.querySelector<HTMLElement>('.show.presenter')!;
   expect(show.getAttribute('aria-label')).toBe('Widok prowadzącego');
   expect(document.activeElement).toBe(show);
-  const prev=show.querySelector<HTMLButtonElement>('[data-show=prev]')!;
-  const next=show.querySelector<HTMLButtonElement>('[data-show=next]')!;
-  const close=show.querySelector<HTMLButtonElement>('[data-show=close]')!;
-  const pause=show.querySelector<HTMLButtonElement>('[data-show=clock-pause]')!;
-  const reset=show.querySelector<HTMLButtonElement>('[data-show=clock-reset]')!;
+  const control=(name:string)=>show.querySelector<HTMLElement>('[data-show="'+name+'"]')!;
+  const prev=control('prev'),next=control('next'),close=control('close');
   const tab=(el:HTMLElement,shiftKey=false)=>el.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',shiftKey,bubbles:true,cancelable:true}));
-  // The new clock controls are keyboard reachable without breaking the existing navigation or focus trap.
-  const order=[pause,reset,prev,next,close];
-  let focused:HTMLElement=show;
-  for(const control of order){tab(focused);expect(document.activeElement).toBe(control);focused=control;}
-  tab(close);expect(document.activeElement).toBe(pause);
-  tab(pause,true);expect(document.activeElement).toBe(close);
-  for(let i=order.length-1;i>0;i--){tab(order[i],true);expect(document.activeElement).toBe(order[i-1]);}
+  // Preserve the five historical stops in exactly their old order. The
+  // intentionally added P16 controls must follow them before wrapping; the
+  // old five-element-only assertion would make every new control unreachable.
+  const legacy=['clock-pause','clock-reset','prev','next','close'];
+  const tail=['slide-prev','slide-next','slide-first','slide-last','slide-number','jump','black','white','auto-pause','notes-toggle','notes-size'];
+  const all=[...legacy,...tail];
+  expect([...show.querySelectorAll<HTMLElement>('button[data-show],input[data-show]')].map(e=>e.dataset.show)).toEqual(all);
+  const verifyCycle=(excluded:string[])=>{
+    const order=all.filter(name=>!excluded.includes(name)).map(control);
+    expect(order.slice(0,5)).toEqual(legacy.map(control));
+    expect(excluded.every(name=>(control(name) as HTMLButtonElement|HTMLInputElement).disabled)).toBe(true);
+    expect(order.every(el=>!(el as HTMLButtonElement|HTMLInputElement).disabled)).toBe(true);
+    show.focus();
+    let focused:HTMLElement=show;
+    for(const el of order){expect(el).toBeTruthy();tab(focused);expect(document.activeElement).toBe(el);focused=el;}
+    tab(order.at(-1)!);expect(document.activeElement).toBe(order[0]);
+    tab(order[0],true);expect(document.activeElement).toBe(order.at(-1));
+    for(let i=order.length-1;i>0;i--){tab(order[i],true);expect(document.activeElement).toBe(order[i-1]);}
+  };
   expect(show.querySelector('.pv-count')?.textContent).toContain('1 z 2');
+  verifyCycle(['slide-first']);
+  // Concealing notes must remove the unavailable font slider from the trap;
+  // every other control remains reachable and the wrap follows the last one.
+  control('notes-toggle').click();
+  verifyCycle(['slide-first','notes-size']);
+  control('notes-toggle').click();
+  verifyCycle(['slide-first']);
+  // At the last visible slide, first becomes available and last is disabled.
   next.click();
   expect(show.querySelector('.pv-count')?.textContent).toContain('2 z 2');
+  verifyCycle(['slide-last']);
   prev.click();
   expect(show.querySelector('.pv-count')?.textContent).toContain('1 z 2');
+  verifyCycle(['slide-first']);
   close.click();
   expect(document.querySelector('.show')).toBeNull();
   expect(document.activeElement).toBe(trigger);

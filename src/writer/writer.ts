@@ -9,6 +9,8 @@ import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
 import { createExtensions } from './extensions';
+import { editCharacterFormat } from './characterFormat';
+import { selectTablePart, operateTable, convertTableToText, convertTextToTable } from './tableOperations';
 import { listChanges, resolveChanges, keepSelectionAsDeleted } from './track';
 import { esc, sizeToPt, tasksFromHtml } from '../io/util';
 import { toast, dialog, download, readAsDataUrl } from '../ui';
@@ -726,7 +728,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   on('hr', () => editor.chain().setHorizontalRule().run());
   on('clear', () => {
     const chain = editor.chain();
-    for (const mark of ['bold','italic','underline','strike','superscript','subscript','highlight','textStyle','code']) {
+    for (const mark of ['bold','italic','underline','strike','superscript','subscript','highlight','textStyle','characterFormat','code']) {
       if (editor.schema.marks[mark]) chain.unsetMark(mark);
     }
     chain.run();
@@ -987,7 +989,8 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     ]],
     ['Format', [
       item('Pogrubienie', press('bold'), 'Ctrl+B', mark('bold')), item('Pochylenie', press('italic'), 'Ctrl+I', mark('italic')), item('Podkreślenie', press('underline'), 'Ctrl+U', mark('underline')),
-      item('Przekreślenie', press('strike'), 'Ctrl+Shift+S', mark('strike')), item('Indeks górny', press('sup'), 'Ctrl+.', mark('superscript')), item('Indeks dolny', press('sub'), 'Ctrl+,', mark('subscript')), '-',
+      item('Przekreślenie', press('strike'), 'Ctrl+Shift+S', mark('strike')), item('Indeks górny', press('sup'), 'Ctrl+.', mark('superscript')), item('Indeks dolny', press('sub'), 'Ctrl+,', mark('subscript')),
+      item('Dodatkowy format znaków…', () => void editCharacterFormat(editor,root,pasteTarget())), '-',
       item('Zwiększ rozmiar czcionki', press('fsup'), 'Ctrl+Shift+.'), item('Zmniejsz rozmiar czcionki', press('fsdown'), 'Ctrl+Shift+,'),
       item('Kopiuj formatowanie (pędzel)', () => painter.toggle(), '', { checked: () => painter.active() }),
       item('Bez zakreślenia', chain((c) => c.unsetHighlight())), item('Kolor tekstu: automatyczny', chain((c) => c.unsetColor())), '-',
@@ -1013,7 +1016,15 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       '-', item('Cytat', press('quote'), '', mark('blockquote')), item('Tekst wstępnie sformatowany', chain((c) => c.toggleCodeBlock()), '', mark('codeBlock')),
     ]],
     ['Tabela', [
-      item('Wstaw tabelę…', press('table')), '-',
+      item('Wstaw tabelę…', press('table')), item('Zamień zaznaczony tekst tabulatorowy na tabelę', () => convertTextToTable(editor,root)), '-',
+      item('Zaznacz wiersz', () => selectTablePart(editor,'row'), '', inTable), item('Zaznacz kolumnę', () => selectTablePart(editor,'column'), '', inTable), item('Zaznacz całą tabelę', () => selectTablePart(editor,'all'), '', inTable), '-',
+      item('Sortuj wiersze rosnąco według bieżącej kolumny', () => operateTable(editor,root,'sort-asc'), '', inTable), item('Sortuj wiersze malejąco według bieżącej kolumny', () => operateTable(editor,root,'sort-desc'), '', inTable),
+      item('Wyrównaj szerokości kolumn', () => operateTable(editor,root,'equal-width'), '', inTable), item('Wyrównaj minimalne wysokości wierszy', () => operateTable(editor,root,'equal-height'), '', inTable), '-',
+      item('Powiel bieżący wiersz', () => operateTable(editor,root,'duplicate-row'), '', inTable), item('Powiel bieżącą kolumnę', () => operateTable(editor,root,'duplicate-column'), '', inTable),
+      item('Przenieś wiersz w górę', () => operateTable(editor,root,'row-up'), '', inTable), item('Przenieś wiersz w dół', () => operateTable(editor,root,'row-down'), '', inTable),
+      item('Przenieś kolumnę w lewo', () => operateTable(editor,root,'column-left'), '', inTable), item('Przenieś kolumnę w prawo', () => operateTable(editor,root,'column-right'), '', inTable),
+      item('Zamień tabelę na tekst z tabulatorami (bez stylu komórek)', () => convertTableToText(editor,root), '', inTable), '-',
+
       item('Wiersz powyżej', chain((c) => c.addRowBefore()), '', inTable), item('Wiersz poniżej', press('t-row'), '', inTable),
       item('Kolumna z lewej', chain((c) => c.addColumnBefore()), '', inTable), item('Kolumna z prawej', press('t-col'), '', inTable), '-',
       item('Usuń wiersz', press('t-delrow'), '', inTable), item('Usuń kolumnę', press('t-delcol'), '', inTable), item('Usuń tabelę', press('t-del'), '', inTable), '-',

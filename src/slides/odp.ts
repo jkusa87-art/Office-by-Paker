@@ -1,7 +1,7 @@
 import { parseOfficeXml } from '../io/office-xml';
 // Import i eksport ODP (OpenDocument Presentation, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, TextInsets, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, NumberFormat, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, safeFontFamily, validTransitionSpeed, validTransitionDirection, validAdvanceAfter, validAnimationDuration, validAnimationDirection, TransitionSpeed, TransitionDirection, LineCap, LineJoin, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
+import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, TextInsets, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, NumberFormat, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, COVER_ODP, WHEEL_ODP, validAdvanceAfter, validAnimationDuration, validAnimationDirection, TransitionSpeed, TransitionDirection, LineCap, LineJoin, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName, imageSize } from '../io/util';
 
 const NS = {
@@ -183,11 +183,20 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       return `<draw:custom-shape draw:style-name="${gs}" ${pos}>${body}<draw:enhanced-geometry draw:type="${geo}" svg:viewBox="0 0 21600 21600"${isPolygon(el.type)&&el.fh?' draw:mirror-horizontal="true"':''}${isPolygon(el.type)&&el.fv?' draw:mirror-vertical="true"':''}/>${description}</draw:custom-shape>`;
     }
   };
-  const pageStyle=(bg?:string,transition?:Slide['transition'],hide?:boolean,hidden?:boolean,speed?:TransitionSpeed,direction?:TransitionDirection,zoom?:Slide['zoomDirection'],advance?:number):string=>{
+  const pageStyle=(bg?:string,transition?:Slide['transition'],hide?:boolean,hidden?:boolean,speed?:TransitionSpeed,direction?:TransitionDirection,zoom?:Slide['zoomDirection'],advance?:number,splitOrientation?:Slide['splitOrientation'],splitDirection?:Slide['splitDirection'],patternOrientation?:Slide['patternOrientation'],wheelSpokes?:Slide['wheelSpokes'],coverDirection?:Slide['coverDirection']):string=>{
     const d=validTransitionDirection(direction)?direction:'left';
     const bar=d==='up'||d==='down'?'topToBottom':'leftToRight';
     const reverse=d==='up'||d==='left'?' smil:direction="reverse"':'';
-    const effect=transition==='fade'?'smil:type="fade" smil:subtype="crossfade"':transition==='push'?`smil:type="pushWipe" smil:subtype="${d==='left'?'fromRight':d==='right'?'fromLeft':d==='up'?'fromBottom':'fromTop'}"`:transition==='wipe'?`smil:type="barWipe" smil:subtype="${bar}"${reverse}`:transition==='zoom'?`smil:type="irisWipe" smil:subtype="rectangle"${zoom==='out'?' smil:direction="reverse"':''}`:transition==='split'?'smil:type="barnDoorWipe" smil:subtype="vertical"':'';
+    const effect=transition==='fade'?'smil:type="fade" smil:subtype="crossfade"':transition==='push'?`smil:type="pushWipe" smil:subtype="${d==='left'?'fromRight':d==='right'?'fromLeft':d==='up'?'fromBottom':'fromTop'}"`:transition==='wipe'?`smil:type="barWipe" smil:subtype="${bar}"${reverse}`:transition==='zoom'?`smil:type="irisWipe" smil:subtype="rectangle"${zoom==='out'?' smil:direction="reverse"':''}`:transition==='split'?`smil:type="barnDoorWipe" smil:subtype="${splitOrientation==='horizontal'?'horizontal':'vertical'}"${splitDirection==='in'?' smil:direction="reverse"':''}`:
+      transition==='circle'?'smil:type="ellipseWipe" smil:subtype="circle"':
+      transition==='diamond'?'smil:type="irisWipe" smil:subtype="diamond"':
+      transition==='plus'?'smil:type="fourBoxWipe" smil:subtype="cornersOut"':
+      transition==='blinds'||transition==='randomBar'?`smil:type="${transition==='blinds'?'blindsWipe':'randomBarWipe'}" smil:subtype="${patternOrientation==='vertical'?'vertical':'horizontal'}"`:
+      transition==='checker'?`smil:type="checkerBoardWipe" smil:subtype="${patternOrientation==='vertical'?'down':'across'}"`:
+      transition==='dissolve'?'smil:type="dissolve" smil:subtype="default"':
+      transition==='wedge'?'smil:type="fanWipe" smil:subtype="centerTop"':
+      transition==='wheel'?`smil:type="pinWheelWipe" smil:subtype="${WHEEL_ODP[validWheelSpokes(wheelSpokes)?wheelSpokes:4]}"`:
+      transition==='cover'?`smil:type="slideWipe" smil:subtype="${COVER_ODP[validCoverDirection(coverDirection)?coverDirection:'left']}"`:'';
     const timing=validAdvanceAfter(advance)?` presentation:transition-type="automatic" presentation:duration="PT${advance}S"`:effect?' presentation:transition-type="manual"':'';
     const speedAttr=effect?` presentation:transition-speed="${speed==='fast'?'fast':speed==='slow'?'slow':'medium'}" ${effect}`:'';
     if(!bg&&!effect&&!timing&&!hide&&!hidden)return'';
@@ -208,7 +217,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
   const masterXml = mst.elsXml(deck.master?.els ?? []);
   const masterStyle = mst.pageStyle(deck.master?.bg);
   const pages = deck.slides.map((slide, si) => {
-    const ds = main.pageStyle(slide.bg,slide.transition,slide.hideMaster,slide.hidden,slide.transitionSpeed,slide.transitionDirection,slide.zoomDirection,slide.advanceAfter);
+    const ds = main.pageStyle(slide.bg,slide.transition,slide.hideMaster,slide.hidden,slide.transitionSpeed,slide.transitionDirection,slide.zoomDirection,slide.advanceAfter,slide.splitOrientation,slide.splitDirection,slide.patternOrientation,slide.wheelSpokes,slide.coverDirection);
     const sec = slide.section ? ` obp:section="${esc(slide.section.name)}" obp:section-id="${esc(slide.section.id)}"` : '';
     const els = main.elsXml(slide.els);
     const PRESET: Record<string, string> = {
@@ -270,7 +279,7 @@ const toPt = (v: string | null): number | null => {
   return Number.isFinite(points) ? points : null;
 };
 
-interface St { family: string; parent?: string; run: Partial<Run>; align?: string; dir?: 'rtl'|'ltr'; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; mirror?: string; arrow?: boolean; startArrow?: boolean; arrowStyle?:ArrowStyle; arrowStartStyle?:ArrowStyle; verticalText?:boolean; anchor?: string; insets?:Partial<TextInsets>; noWrap?:boolean; opacity?:number; fillOpacity?:number; lineOpacity?:number; lineCap?:LineCap; lineJoin?:LineJoin; dash?:'dash'|'dot'|'solid'; lineSpacing?:number; lineSpacingPt?:number; indentLeft?:number; indentRight?:number; firstLineIndent?:number; spaceBefore?:number; spaceAfter?:number; bg?: string; trans?:Slide['transition']; transitionSpeed?:TransitionSpeed; transitionDirection?:TransitionDirection; zoomDirection?:Slide['zoomDirection']; advanceAfter?:number; hide?: boolean; hidden?:boolean; rowh?: string; colw?: string }
+interface St { family: string; parent?: string; run: Partial<Run>; align?: string; dir?: 'rtl'|'ltr'; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; mirror?: string; arrow?: boolean; startArrow?: boolean; arrowStyle?:ArrowStyle; arrowStartStyle?:ArrowStyle; verticalText?:boolean; anchor?: string; insets?:Partial<TextInsets>; noWrap?:boolean; opacity?:number; fillOpacity?:number; lineOpacity?:number; lineCap?:LineCap; lineJoin?:LineJoin; dash?:'dash'|'dot'|'solid'; lineSpacing?:number; lineSpacingPt?:number; indentLeft?:number; indentRight?:number; firstLineIndent?:number; spaceBefore?:number; spaceAfter?:number; bg?: string; trans?:Slide['transition']; transitionSpeed?:TransitionSpeed; transitionDirection?:TransitionDirection; zoomDirection?:Slide['zoomDirection']; splitOrientation?:Slide['splitOrientation']; splitDirection?:Slide['splitDirection']; patternOrientation?:Slide['patternOrientation']; wheelSpokes?:Slide['wheelSpokes']; coverDirection?:Slide['coverDirection']; advanceAfter?:number; hide?: boolean; hidden?:boolean; rowh?: string; colw?: string }
 
 export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
@@ -454,8 +463,23 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         if(/^fade$/i.test(sm)||/fade/.test(ts))s.trans='fade';
         else if(sm==='barWipe'){
           s.trans='wipe';s.transitionDirection=sub==='topToBottom'?(reverse?'up':'down'):(reverse?'left':'right');
-        }else if(sm==='barnDoorWipe')s.trans='split';
-        else if(/push|slide/i.test(sm)||/move|uncover|roll|stripes|wipe/.test(ts)){
+        }else if(sm==='barnDoorWipe'){s.trans='split';s.splitOrientation=sub==='horizontal'?'horizontal':'vertical';s.splitDirection=reverse?'in':'out';}
+        else if(sm==='ellipseWipe'&&sub==='circle'&&!reverse)s.trans='circle';
+        else if(sm==='irisWipe'&&sub==='diamond'&&!reverse)s.trans='diamond';
+        else if(sm==='fourBoxWipe'&&sub==='cornersOut'&&!reverse)s.trans='plus';
+        else if(sm==='blindsWipe'||sm==='randomBarWipe'){
+          s.trans=sm==='blindsWipe'?'blinds':'randomBar';s.patternOrientation=sub==='vertical'?'vertical':'horizontal';
+        }else if(sm==='checkerBoardWipe'){s.trans='checker';s.patternOrientation=sub==='down'?'vertical':'horizontal';}
+        else if(sm==='dissolve')s.trans='dissolve';
+        else if(sm==='fanWipe'&&sub==='centerTop'&&!reverse)s.trans='wedge';
+        else if(sm==='pinWheelWipe'&&!reverse){
+          const n=Object.entries(WHEEL_ODP).find(([,v])=>v===sub)?.[0],spokes=Number(n);
+          if(validWheelSpokes(spokes)){s.trans='wheel';s.wheelSpokes=spokes;}
+        }else if(sm==='slideWipe'&&!reverse){
+          const d=Object.entries(COVER_ODP).find(([,v])=>v===sub)?.[0];
+          if(validCoverDirection(d)){s.trans='cover';s.coverDirection=d;}
+          else s.trans='push';
+        }else if(/push|slide/i.test(sm)||/move|uncover|roll|stripes|wipe/.test(ts)){
           s.trans='push';
           s.transitionDirection=sub==='fromLeft'?'right':sub==='fromBottom'?'up':sub==='fromTop'?'down':'left';
         }else if(/iris|zoom|clock|star|heart|fan|ellipse/i.test(sm)||/open|close|zoom|dissolve/.test(ts)){
@@ -487,7 +511,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   };
   const merged = (name: string | null, family: string): St => {
     const r: St = { family: '', run: {} };
-    for (const s of chain(name, family)) { Object.assign(r.run, s.run); if(s.insets)r.insets={...r.insets,...s.insets}; if(s.lineSpacing!==undefined)r.lineSpacingPt=undefined;if(s.lineSpacingPt!==undefined)r.lineSpacing=undefined; for (const k of ['align', 'dir', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'mirror', 'arrow', 'startArrow', 'arrowStyle','arrowStartStyle','verticalText','anchor', 'bg', 'trans', 'transitionSpeed','transitionDirection','zoomDirection','advanceAfter','hide', 'hidden', 'rowh', 'colw','noWrap','opacity','fillOpacity','lineOpacity','lineCap','lineJoin','dash','lineSpacing','lineSpacingPt','indentLeft','indentRight','firstLineIndent','spaceBefore','spaceAfter'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
+    for (const s of chain(name, family)) { Object.assign(r.run, s.run); if(s.insets)r.insets={...r.insets,...s.insets}; if(s.lineSpacing!==undefined)r.lineSpacingPt=undefined;if(s.lineSpacingPt!==undefined)r.lineSpacing=undefined; for (const k of ['align', 'dir', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'mirror', 'arrow', 'startArrow', 'arrowStyle','arrowStartStyle','verticalText','anchor', 'bg', 'trans', 'transitionSpeed','transitionDirection','zoomDirection','splitOrientation','splitDirection','patternOrientation','wheelSpokes','coverDirection','advanceAfter','hide', 'hidden', 'rowh', 'colw','noWrap','opacity','fillOpacity','lineOpacity','lineCap','lineJoin','dash','lineSpacing','lineSpacingPt','indentLeft','indentRight','firstLineIndent','spaceBefore','spaceAfter'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
     return r;
   };
 
@@ -931,6 +955,13 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     if(validTransitionSpeed(ps.transitionSpeed)&&ps.transitionSpeed!=='med')slide.transitionSpeed=ps.transitionSpeed;
     if(validTransitionDirection(ps.transitionDirection)&&ps.transitionDirection!=='left')slide.transitionDirection=ps.transitionDirection;
     if(ps.zoomDirection==='out')slide.zoomDirection='out';
+    if(ps.trans==='split'){
+      if(validSplitOrientation(ps.splitOrientation)&&ps.splitOrientation!=='vertical')slide.splitOrientation=ps.splitOrientation;
+      if(validSplitDirection(ps.splitDirection)&&ps.splitDirection!=='out')slide.splitDirection=ps.splitDirection;
+    }
+    if(isPatternTransition(ps.trans)&&validPatternOrientation(ps.patternOrientation)&&ps.patternOrientation!=='horizontal')slide.patternOrientation=ps.patternOrientation;
+    if(ps.trans==='wheel'&&validWheelSpokes(ps.wheelSpokes)&&ps.wheelSpokes!==4)slide.wheelSpokes=ps.wheelSpokes;
+    if(ps.trans==='cover'&&validCoverDirection(ps.coverDirection)&&ps.coverDirection!=='left')slide.coverDirection=ps.coverDirection;
     if(validAdvanceAfter(ps.advanceAfter))slide.advanceAfter=ps.advanceAfter;
     const nt = kids(page).find((k) => k.namespaceURI === NS.presentation && k.localName === 'notes');
     if (nt) {

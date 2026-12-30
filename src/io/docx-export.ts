@@ -1,3 +1,4 @@
+import { characterProps, safeUnderline, safeUnderlineInk } from './writer-run';
 import { CELL_SIDES, cellVAlign, cellDirection, DOCX_CELL_PADDING, normalPadding, normalBorders, rowHeight } from './table-format';
 import { fitImage, printableArea } from './page';
 import { prepareDocxImages, rasterFallback } from './raster-image';
@@ -46,8 +47,21 @@ function runOpts(node: PMNode, extra: Record<string, any> = {}) {
     switch (m.type) {
       case 'bold': o.bold = true; break;
       case 'italic': o.italics = true; break;
-      case 'underline': o.underline = { type: UnderlineType.SINGLE }; break;
-      case 'strike': o.strike = true; break;
+      case 'underline': {
+        const color=safeUnderlineInk(m.attrs?.ink);
+        o.underline={type:safeUnderline(m.attrs?.kind)??UnderlineType.SINGLE,...(color?{color:color.slice(1)}:{})};break;
+      }
+      case 'strike': if(m.attrs?.double===true)o.doubleStrike=true;else o.strike=true;break;
+      case 'characterFormat': {
+        const p=characterProps(m.attrs??{});
+        if(p.caps==='all')o.allCaps=true;else if(p.caps==='small')o.smallCaps=true;
+        if(p.spacing!==undefined)o.characterSpacing=Math.round(p.spacing*20);
+        if(p.language)o.language={value:p.language};
+        if(p.emphasis)o.emphasisMark={type:p.emphasis};
+        if(p.scale!==undefined)o.scale=Math.round(p.scale);
+        if(typeof p.kerning==='number')o.kern=p.kerning===0?'0pt':Math.round(p.kerning*2);
+        break;
+      }
       case 'superscript': o.superScript = true; break;
       case 'subscript': o.subScript = true; break;
       case 'code': o.font = 'Courier New'; break;
@@ -137,6 +151,14 @@ function omml(x: Eq): any[] {
     case 't': return x.s ? [new MathRun(x.s)] : [];
     case 'f': return [new MathFraction({ numerator: omml(x.n), denominator: omml(x.d) })];
     case 'fracstyle': return [new OmmlNode('m:f',[new OmmlNode('m:fPr',[ommlValue('m:type',x.style==='nobar'?'noBar':'skw')]),new OmmlNode('m:num',x.n.flatMap(omml)),new OmmlNode('m:den',x.d.flatMap(omml))])];
+    case 'limpair':{
+      let inner=x.base.flatMap(omml);
+      if(x.lower.length)inner=[new MathLimitLower({children:inner,limit:x.lower.flatMap(omml)})];
+      if(x.upper.length)inner=[new MathLimitUpper({children:inner,limit:x.upper.flatMap(omml)})];
+      return inner;
+    }
+    case 'box':return [new OmmlNode('m:borderBox',[new OmmlNode('m:e',x.base.flatMap(omml))])];
+    case 'brace':return [new OmmlNode('m:groupChr',[new OmmlNode('m:groupChrPr',[ommlValue('m:chr',x.bottom?'⏟':'⏞'),ommlValue('m:pos',x.bottom?'bot':'top'),ommlValue('m:vertJc',x.bottom?'top':'bot')]),new OmmlNode('m:e',x.base.flatMap(omml))])];
     case 'sup': return x.b.k==='sub'
       ? [new MathSubSuperScript({children:omml(x.b.b),subScript:omml(x.b.e),superScript:omml(x.e)})]
       : limitOperator(x.b)

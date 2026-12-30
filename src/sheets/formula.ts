@@ -2,6 +2,11 @@
 // (jak w XLSX/ODS); polskie nazwy funkcji są tłumaczone przy wpisywaniu.
 import { Workbook, colIndex, colName, getCell, calendarInput } from './model';
 import { formatValue } from './format';
+import { fitRegression } from './regression';
+import { bessel } from './bessel';
+import { convertUnit, euroRate } from './unitConvert';
+import { bahtText } from './bahtText';
+import { fmtSections } from './formatTokens';
 
 export class Err { constructor(public code: string) {} toString() { return this.code; } }
 export type Val = number | string | boolean | null | Err;
@@ -312,6 +317,38 @@ function couponPeriod(settlement:number,maturity:number,frequency:number,basis:n
   const remaining=basis===0?days(previous,next)-elapsed:days(settlement,next);
   return {previous,next,count,frequency,elapsed,length,remaining};
 }
+// Sum accrued fractions of quasi-coupons anchored to a known interest date.
+function quasiCouponUnits(start:number,end:number,anchor:number,frequency:number,basis:number):number|Err {
+  if(start>end||![1,2,4].includes(frequency)||basis<0||basis>4)return new Err('#LICZBA!');
+  if(start===end)return 0;
+  const date=(v:number)=>new Date((v-25569)*86400000);
+  const root=date(anchor),first=date(start),step=12/frequency;
+  const rootMonth=root.getUTCFullYear()*12+root.getUTCMonth(),day=root.getUTCDate();
+  const lastDay=(y:number,m:number)=>new Date(Date.UTC(y,m+1,0)).getUTCDate();
+  const eom=day===lastDay(root.getUTCFullYear(),root.getUTCMonth());
+  const at=(k:number)=>{
+    const target=rootMonth+k*step,y=Math.floor(target/12),m=target-y*12,days=lastDay(y,m);
+    return Math.round(Date.UTC(y,m,eom?days:Math.min(day,days))/86400000+25569);
+  };
+  const measure=(a:number,b:number)=>{
+    if(basis!==0&&basis!==4)return b-a;
+    const p=date(a),q=date(b),py=p.getUTCFullYear(),pm=p.getUTCMonth(),qy=q.getUTCFullYear(),qm=q.getUTCMonth();
+    const d=(v:Date,y:number,m:number)=>basis===0&&m===1&&v.getUTCDate()===lastDay(y,m)?30:Math.min(v.getUTCDate(),30);
+    return (qy-py)*360+(qm-pm)*30+d(q,qy,qm)-d(p,py,pm);
+  };
+  let k=Math.floor((first.getUTCFullYear()*12+first.getUTCMonth()-rootMonth)/step);
+  if(at(k)>start)k--;
+  const fractions:number[]=[];
+  for(let i=0;i<40000;i++,k++){
+    const lo=at(k),hi=at(k+1);
+    if(hi<=lo||lo>start&&i===0)return new Err('#LICZBA!');
+    const portionStart=Math.max(lo,start),portionEnd=Math.min(hi,end);
+    const length=basis===1?hi-lo:(basis===3?365:360)/frequency;
+    if(portionEnd>portionStart)fractions.push(measure(portionStart,portionEnd)/length);
+    if(hi>=end)return finiteResult(stableSum(fractions));
+  }
+  return new Err('#LICZBA!');
+}
 // Discounted geometric coupon stream in log coordinates, preserving tiny
 // yields and preventing long-dated bonds from overflowing during YIELD.
 function couponLogSum(x:number,count:number):number {
@@ -430,6 +467,9 @@ function complexText(re:number,im:number,suffix:'i'|'j'):string|Err {
 }
 
 const PL: Record<string, string> = {
+  'WYSZUKAJ':'LOOKUP', 'PROCENT':'PERCENTOF', 'KOMÓRKA':'CELL', 'BAT.TEKST':'BAHTTEXT',
+  'REGLINP':'LINEST', 'REGEXPP':'LOGEST', 'REGLINW':'TREND', 'REGEXPW':'GROWTH', 'WZROST':'GROWTH',
+  'BESSEL.J':'BESSELJ', 'BESSEL.I':'BESSELI', 'BESSEL.K':'BESSELK', 'BESSEL.Y':'BESSELY', 'KONWERTUJ':'CONVERT', '_XLL.EUROCONVERT':'EUROCONVERT',
   'ROZKŁAD.LIN.GAMMA':'GAMMALN',
   'DATA.WARTOŚĆ':'DATEVALUE', 'CZAS.WARTOŚĆ':'TIMEVALUE',
   'KWOTA': 'DOLLAR', 'ADRES': 'ADDRESS', 'ADR.POŚR': 'INDIRECT', 'PRZESUNIĘCIE': 'OFFSET', 'RZYMSKIE': 'ROMAN', 'ARABSKIE': 'ARABIC', 'ZAOKR.DO.TEKSTU': 'FIXED',
@@ -612,7 +652,7 @@ export function parseFormula(src: string): Node {
           else {
             for (;;) {
               // Functions with supported optional arguments may use explicit empty slots.
-              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,RANDARRAY:0,TREND:1,GROWTH:1,DCOUNT:1,DCOUNTA:1,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,COUPDAYBS:3,COUPDAYS:3,COUPDAYSNC:3,COUPNCD:3,COUPPCD:3,COUPNUM:3,PRICE:6,YIELD:6,DURATION:5,MDURATION:5,PRICEMAT:5,YIELDMAT:5,AMORLINC:6,DOLLAR:1,PMT:3,PV:3,FV:3,ATAN2:0,LOG:0,TRIMMEAN:0,RANK:0,'RANK.AVG':0,NUMBERVALUE:1,ADDRESS:2,PERCENTRANK:2,'PERCENTRANK.INC':2,'PERCENTRANK.EXC':2,FIXED:1,UNIQUE:1,DISC:4,INTRATE:4,RECEIVED:4,PRICEDISC:4,YIELDDISC:4,ACCRINTM:3,VDB:5,DB:4,RATE:3};
+              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,RANDARRAY:0,TREND:1,GROWTH:1,LINEST:1,LOGEST:1,EUROCONVERT:3,DCOUNT:1,DCOUNTA:1,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,COUPDAYBS:3,COUPDAYS:3,COUPDAYSNC:3,COUPNCD:3,COUPPCD:3,COUPNUM:3,PRICE:6,YIELD:6,DURATION:5,MDURATION:5,PRICEMAT:5,YIELDMAT:5,AMORLINC:6,DOLLAR:1,PMT:3,PV:3,FV:3,ATAN2:0,LOG:0,TRIMMEAN:0,RANK:0,'RANK.AVG':0,NUMBERVALUE:1,ADDRESS:2,PERCENTRANK:2,'PERCENTRANK.INC':2,'PERCENTRANK.EXC':2,FIXED:1,UNIQUE:1,DISC:4,INTRATE:4,RECEIVED:4,PRICEDISC:4,YIELDDISC:4,ACCRINTM:3,ACCRINT:4,ODDLPRICE:7,ODDLYIELD:7,VDB:5,DB:4,RATE:3};
               const firstOptional=omitAt[PL[up]??up];
               if (firstOptional!==undefined && args.length>=firstOptional && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
               else args.push(expr(1));
@@ -664,7 +704,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(?:\{|(?:IF|IFERROR|IFNA|JEŻELI|JEŻELI\.BŁĄD|JEŻELI\.ND|XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|RANDARRAY|TREND|GROWTH|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|INDEX|INDEKS|INDIRECT|ADR\.POŚR|OFFSET|PRZESUNIĘCIE|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\()/i;
+export const ARRAY_FN = /^\s*(?:\{|(?:IF|IFERROR|IFNA|JEŻELI|JEŻELI\.BŁĄD|JEŻELI\.ND|XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|RANDARRAY|TREND|GROWTH|LINEST|LOGEST|REGLINP|REGEXPP|REGLINW|REGEXPW|WZROST|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|INDEX|INDEKS|INDIRECT|ADR\.POŚR|OFFSET|PRZESUNIĘCIE|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\()/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -1182,6 +1222,14 @@ export class Evaluator {
         } finally { this.scope.pop(); }
       }
       case 'SUM': { const x = nums(); return firstErr(x) ?? stableSum(x as number[]); }
+      case 'PERCENTOF': {
+        if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const subset=this.call('SUM',[args[0]],si),all=this.call('SUM',[args[1]],si);
+        if(isErr(subset))return subset;if(isErr(all))return all;
+        if(typeof subset!=='number'||typeof all!=='number')return new Err('#ARG!');
+        if(!Number.isFinite(subset)||!Number.isFinite(all))return new Err('#LICZBA!');
+        return all===0?new Err('#DZIEL/0!'):finiteResult(subset/all);
+      }
       case 'AVERAGE': {
         const x = nums(), error=firstErr(x); if(error)return error;
         if(!x.length)return new Err('#DZIEL/0!');
@@ -1326,15 +1374,39 @@ export class Evaluator {
             sumRng = this.cells({t:'range',sheet:b.sheet,r1,c1,r2,c2},si);
           } else sumRng = this.cells(b,si);
         }
-        let s = 0, k = 0;
+        let k = 0;const matched:number[]=[];
         for (let i = 0; i < rng.length; i++) {
           if (!test(rng[i])) continue;
           if (name === 'COUNTIF') { k++; continue; }
           const x = sumRng[i];
           if (isErr(x)) return x;
-          if (typeof x === 'number') { s += x; k++; }
+          if (typeof x === 'number') { matched.push(x); k++; }
         }
-        return name === 'COUNTIF' ? k : name === 'SUMIF' ? s : k ? s / k : new Err('#DZIEL/0!');
+        return name==='COUNTIF'?k:name==='SUMIF'?finiteResult(stableSum(matched)):
+          k?finiteResult(stableSum(matched,k)):new Err('#DZIEL/0!');
+      }
+      case 'LOOKUP': {
+        if(args.length<2||args.length>3||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const wanted=arg(0),table=this.ev(args[1],si);
+        if(isErr(wanted))return wanted;if(isErr(table))return table;
+        const grid=Array.isArray(table)?table:[[table]];
+        if(!grid.length||!grid[0]?.length)return new Err('#N/D!');
+        let keys:Val[],results:Val[];
+        if(args.length===3){
+          const raw=this.ev(args[2],si);if(isErr(raw))return raw;
+          const values=Array.isArray(raw)?raw:[[raw]];
+          if((grid.length>1&&grid[0].length>1)||(values.length>1&&values[0].length>1))return new Err('#N/D!');
+          keys=grid.flat();results=values.flat();
+          if(keys.length!==results.length)return new Err('#N/D!');
+        }else if(grid[0].length>grid.length){keys=grid[0];results=grid[grid.length-1];}
+        else {keys=grid.map(row=>row[0]);results=grid.map(row=>row[row.length-1]);}
+        let best=-1;
+        for(let i=0;i<keys.length;i++){
+          const v=keys[i];
+          if(v===null||isErr(v)||typeof v!==typeof wanted)continue;
+          if(compare(v,wanted,'<=')&&(best<0||compare(v,keys[best],'>=')))best=i;
+        }
+        return best<0?new Err('#N/D!'):results[best]??0;
       }
       case 'VLOOKUP': case 'HLOOKUP': {
         if (args.length < 3 || args.length > 4) return new Err('#ARG!');
@@ -1949,21 +2021,36 @@ export class Evaluator {
           const middle=values.sort((a,b)=>a-b).slice(trim,count-trim);
           return NUM(stableSum(middle,middle.length));
         }
-        const avg = mean(values);
-        const ss = values.reduce((s,x)=>s+(x-avg)**2,0);
-        if (name === 'DEVSQ') return NUM(ss);
-        if (!ss || count < (name === 'SKEW' ? 3 : 4)) return new Err('#DZIEL/0!');
-        const sd = Math.sqrt(ss/(count-1));
-        const moment = values.reduce((s,x)=>s+((x-avg)/sd)**(name === 'SKEW' ? 3 : 4),0);
-        if (name === 'SKEW') return NUM(count*moment/((count-1)*(count-2)));
+        // Center before scaling where subtraction is representable, retaining
+        // close differences at large offsets. If a subtraction overflows,
+        // scale the original values first. Dimensionless moments must not
+        // depend on the physical magnitudes of otherwise identical data.
+        const first=values[0],diffs=values.map(v=>v-first);
+        const overflow=diffs.some(v=>!Number.isFinite(v));
+        const chosen=overflow?values:diffs;
+        const scale=chosen.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+        if(!scale)return name==='DEVSQ'?0:new Err('#DZIEL/0!');
+        const normalized=chosen.map(v=>v/scale);
+        const avg=stableSum(normalized,count),centered=normalized.map(v=>v-avg);
+        const ss=stableSum(centered.map(v=>v*v));
+        if(name==='DEVSQ')return NUM(stableProduct([ss,scale,scale]));
+        if(!ss||count<(name==='SKEW'?3:4))return new Err('#DZIEL/0!');
+        const sd=Math.sqrt(ss/(count-1));
+        const moment=stableSum(centered.map(v=>(v/sd)**(name==='SKEW'?3:4)));
+        if(name==='SKEW')return NUM(count*moment/((count-1)*(count-2)));
         return NUM((count*(count+1)*moment/(count-1)-3*(count-1)**2)/((count-2)*(count-3)));
       }
       case 'STANDARDIZE': {
+        if(args.length!==3||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
         const value=n(0), average=n(1), sd=n(2);
         if (isErr(value)) return value;
         if (isErr(average)) return average;
         if (isErr(sd)) return sd;
-        return sd <= 0 ? new Err('#LICZBA!') : NUM((value-average)/sd);
+        if(sd<=0)return new Err('#LICZBA!');
+        const difference=value-average;
+        // An opposite-sign subtraction may overflow even though its quotient
+        // is finite. For close same-sign inputs, subtract first for precision.
+        return NUM(Number.isFinite(difference)?difference/sd:value/sd-average/sd);
       }
       case 'ERF': case 'ERF.PRECISE': {
         if(args.length<1||args.length>(name==='ERF'?2:1))return new Err('#ARG!');
@@ -2492,6 +2579,43 @@ export class Evaluator {
         if(alpha<=0||alpha>=1||sd<=0||size<1||alpha/2===0)return new Err('#LICZBA!');
         return NUM(sd/Math.sqrt(Math.trunc(size))*(-normalQuantile(alpha/2)));
       }
+      case 'BAHTTEXT': {
+        if(args.length!==1)return new Err('#ARG!');
+        const amount=n(0);if(isErr(amount))return amount;
+        const rounded=roundDecimal(amount,2,'ROUND');if(isErr(rounded))return rounded;
+        return bahtText(rounded)??new Err('#LICZBA!');
+      }
+      case 'BESSELJ': case 'BESSELI': case 'BESSELK': case 'BESSELY': {
+        if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const x=n(0),order=n(1);if(isErr(x))return x;if(isErr(order))return order;
+        return NUM(bessel(name,x,order));
+      }
+      case 'CONVERT': {
+        if(args.length!==3||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const value=n(0),from=arg(1),to=arg(2);
+        if(isErr(value))return value;if(isErr(from))return from;if(isErr(to))return to;
+        if(typeof from!=='string'||typeof to!=='string')return new Err('#ARG!');
+        const converted=convertUnit(value,from,to);
+        return converted===undefined?new Err('#N/D!'):NUM(converted);
+      }
+      case 'EUROCONVERT': {
+        if(args.length<3||args.length>5||args.slice(0,3).some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const value=n(0),from=arg(1),to=arg(2);
+        if(isErr(value))return value;if(isErr(from))return from;if(isErr(to))return to;
+        if(typeof from!=='string'||typeof to!=='string')return new Err('#ARG!');
+        const a=euroRate(from),b=euroRate(to);if(!a||!b)return new Err('#ARG!');
+        const full=args[3]&&args[3].t!=='omitted'?arg(3):false;
+        if(isErr(full))return full;
+        if(typeof full==='string'&&!/^(true|false|prawda|fałsz)$/i.test(full))return new Err('#ARG!');
+        const precision=args[4]&&args[4].t!=='omitted'?n(4):undefined;
+        if(isErr(precision))return precision;
+        if(precision!==undefined&&(!Number.isInteger(precision)||precision<3))return new Err('#ARG!');
+        if(from.toUpperCase()===to.toUpperCase())return value;
+        let euros=value/a[0];
+        if(a[0]!==1&&precision!==undefined&&precision<=15)euros=Number(euros.toPrecision(precision));
+        const converted=precision===undefined?value*(b[0]/a[0]):euros*b[0];
+        return Number.isFinite(converted)?this.truthy(full)?converted:roundDecimal(converted,b[1],'ROUND'):new Err('#LICZBA!');
+      }
       case 'FISHER': case 'FISHERINV': case 'PHI': case 'GAUSS': {
         const x=n(0); if (isErr(x)) return x;
         if (name==='FISHER') return NUM(Math.atanh(x));
@@ -2507,13 +2631,49 @@ export class Evaluator {
         }
         return sum*density;
       }
-      case 'TREND': case 'GROWTH': {
+      case 'LINEST': case 'LOGEST': case 'TREND': case 'GROWTH': {
         if(args.length<1||args.length>4||args[0].t==='omitted')return new Err('#ARG!');
+        const estimates=name==='LINEST'||name==='LOGEST', exponential=name==='LOGEST'||name==='GROWTH';
         const yGrid=rng(0),ys=yGrid.flat(),known=args[1]&&args[1].t!=='omitted'?rng(1):yGrid.map((row,r)=>row.map((_,c)=>r*row.length+c+1));
-        const xs=known.flat(),newX=args[2]&&args[2].t!=='omitted'?rng(2):known;
-        if(xs.length!==ys.length||!xs.length)return new Err('#N/D!');
-        // Support a single explanatory variable (row or column), not a multivariate fit.
-        if((yGrid.length>1&&yGrid[0].length>1)||(known.length>1&&known[0].length>1))return new Err('#ARG!');
+        const xs=known.flat();
+        if(!xs.length||!ys.length)return new Err('#N/D!');
+        if(yGrid.length>1&&yGrid[0].length>1)return new Err('#ARG!');
+        const single=xs.length===ys.length&&(known.length===1||known[0].length===1);
+        // Keep the established single-predictor TREND/GROWTH behavior.
+        const newX=!estimates&&args[2]&&args[2].t!=='omitted'?rng(2):known;
+        if(estimates||!single){
+          const error=xs.find(isErr)??ys.find(isErr);if(error)return error;
+          if(xs.some(x=>typeof x!=='number')||ys.some(y=>typeof y!=='number'))return new Err('#ARG!');
+          if(exponential&&(ys as number[]).some(y=>y<=0))return new Err('#LICZBA!');
+          const vertical=yGrid.length>1||yGrid[0].length===1;
+          const rows=single?xs.map(x=>[x]):vertical?known:transpose(known);
+          if(rows.length!==ys.length||!rows[0]?.length)return new Err('#N/D!');
+          const intArg=estimates?2:3;
+          const intercept=args[intArg]&&args[intArg].t!=='omitted'?arg(intArg):true;if(isErr(intercept))return intercept;
+          const fitIntercept=this.truthy(intercept),yy=exponential?(ys as number[]).map(Math.log):ys as number[];
+          const fit=fitRegression(rows as number[][],yy,fitIntercept);
+          if(!fit)return new Err('#LICZBA!');
+          const result=(v:number)=>NUM(exponential?Math.exp(v):v);
+          if(estimates){
+            const coefficients=[...fit.coefficients].reverse().map(result);
+            const first=[...coefficients,result(fit.intercept)];
+            const extra=args[3]&&args[3].t!=='omitted'?arg(3):false;if(isErr(extra))return extra;
+            if(!this.truthy(extra))return [first];
+            const stat=(v:number)=>Number.isNaN(v)?new Err('#DZIEL/0!'):NUM(v);
+            const pad=(a:Val,b:Val):Val[]=>[a,b,...Array.from({length:coefficients.length-1},()=>new Err('#N/D!'))];
+            return [first,[...fit.standardErrors].reverse().map(stat).concat([fitIntercept?stat(fit.interceptError):new Err('#N/D!')]),
+              pad(stat(fit.r2),stat(fit.standardError)),pad(stat(fit.f),fit.df),pad(stat(fit.ssreg),stat(fit.ssres))];
+          }
+          const predict=(row:Val[]):Val=>{
+            const err=row.find(isErr);if(err)return err;
+            if(row.length!==rows[0].length||row.some(v=>typeof v!=='number'))return new Err('#ARG!');
+            return result(fit.predict(row as number[]));
+          };
+          const newRows=vertical?newX:transpose(newX);
+          if(newRows.some(row=>row.length!==rows[0].length))return new Err('#N/D!');
+          const predictions=newRows.map(row=>[predict(row)]);
+          return vertical?predictions:transpose(predictions);
+        }
         const err=xs.find(isErr)??ys.find(isErr);if(err)return err;
         if(xs.some(x=>typeof x!=='number')||ys.some(y=>typeof y!=='number'))return new Err('#ARG!');
         const growth=name==='GROWTH',xx=xs as number[],rawY=ys as number[];
@@ -2572,11 +2732,6 @@ export class Evaluator {
           const r=Math.max(-1,Math.min(1,xy/Math.sqrt(xx)/Math.sqrt(yy)));
           return NUM(name==='RSQ'?r*r:r);
         }
-        if (name==='COVAR'||name==='COVARIANCE.S') {
-          const mx=mean(xs),my=mean(ys);let sxy=0;
-          xs.forEach((x,i)=>{sxy+=(x-mx)*(ys[i]-my);});
-          return name==='COVAR'?NUM(sxy/xs.length):xs.length<2?new Err('#DZIEL/0!'):NUM(sxy/(xs.length-1));
-        }
         // Fit on independently centered and scaled axes. Avoid squaring
         // raw values (overflow/underflow) and preserve small differences at
         // large offsets by subtracting the first observation before scaling.
@@ -2589,6 +2744,12 @@ export class Evaluator {
           return {origin,scale,center,relative,centered:deltas.map(v=>v-center)};
         };
         const x=axis(xs),y=axis(ys);
+        if(name==='COVAR'||name==='COVARIANCE.S'){
+          const divisor=xs.length-(name==='COVARIANCE.S'?1:0);
+          if(divisor<1)return new Err('#DZIEL/0!');
+          const covariance=stableSum(x.centered.map((v,i)=>v*y.centered[i]),divisor);
+          return NUM(stableProduct([covariance,x.scale,y.scale]));
+        }
         const xx=stableSum(x.centered.map(v=>v*v));if(!xx)return new Err('#DZIEL/0!');
         const slope=stableSum(x.centered.map((v,i)=>v*y.centered[i]))/xx;
         if(name==='STEYX'){
@@ -2666,8 +2827,8 @@ export class Evaluator {
         const error = matches.find(isErr);
         if (error) return error;
         const xs = matches.filter((v): v is number => typeof v === 'number');
-        if (name === 'SUMIFS') return xs.reduce((a, b) => a + b, 0);
-        if (name === 'AVERAGEIFS') return xs.length ? mean(xs) : new Err('#DZIEL/0!');
+        if (name === 'SUMIFS') return NUM(stableSum(xs));
+        if (name === 'AVERAGEIFS') return xs.length ? NUM(stableSum(xs,xs.length)) : new Err('#DZIEL/0!');
         return xs.length ? (name === 'MAXIFS' ? xs.reduce((a,b) => Math.max(a,b)) : xs.reduce((a,b) => Math.min(a,b))) : 0;
       }
       // ---- logika i informacja
@@ -2704,6 +2865,34 @@ export class Evaluator {
         const a = this.metadataRef(args[0],si);
         if (a.t === 'ref') { const index = this.sheetIdx(a.sheet,si); if (index < 0) return false; const cell = getCell(this.wb.sheets[index],a.r,a.c); if (cell?.f !== undefined || cell?.v !== undefined) return false; if (this.spillOf(index).has(`${a.r},${a.c}`)) return false; }
         return arg(0) === null;
+      }
+      case 'CELL': {
+        // Unlike a desktop active-cell global, an explicit reference is
+        // deterministic in saved workbooks and during recalculation.
+        if(args.length!==2)return new Err('#ARG!');
+        const info=arg(0);if(isErr(info))return info;if(typeof info!=='string')return new Err('#ARG!');
+        const a=this.metadataRef(args[1],si);
+        if(a.t!=='ref'&&a.t!=='range')return new Err('#ADR!');
+        const index=this.sheetIdx(a.sheet,si);if(index<0)return new Err('#ADR!');
+        const r=a.t==='ref'?a.r:a.r1,c=a.t==='ref'?a.c:a.c1;
+        const sh=this.wb.sheets[index],cell=getCell(sh,r,c);
+        const kind=info.toLowerCase(),fmt=cell?.s?.fmt??'';
+        if(kind==='row'||kind==='wiersz')return r+1;
+        if(kind==='col'||kind==='kolumna')return c+1;
+        if(kind==='address'||kind==='adres')return (index===si?'':sheetPrefix(sh.name))+'$'+colName(c)+'$'+(r+1);
+        if(kind==='contents'||kind==='zawartość')return this.value(index,r,c)??0;
+        if(kind==='type'||kind==='typ')return cell?.f!==undefined||cell?.error?'v':typeof cell?.v==='string'?'l':
+          cell?.v!==undefined||this.spillOf(index).has(r+','+c)?'v':'b';
+        if(kind==='color'||kind==='kolor')return /\[(?:black|blue|cyan|green|magenta|red|white|yellow|color\s*\d+)\]/i.test(fmtSections(fmt)[1]??'')?1:0;
+        if(kind==='parentheses')return /\([^)]*[0#?][^)]*\)/.test(fmt)?1:0;
+        if(kind==='protect')return 1;
+        if(kind==='prefix'){
+          if(typeof cell?.v!=='string'||cell.f!==undefined)return '';
+          return cell.s?.align==='right'?'"':cell.s?.align==='center'?'^':"'";
+        }
+        // File paths, active cell, font-relative widths and complete Excel
+        // format-code metadata are not represented by the workbook model.
+        return new Err('#ARG!');
       }
       case 'FORMULATEXT': {
         if(args.length!==1)return new Err('#ARG!');
@@ -4083,6 +4272,39 @@ export class Evaluator {
         if(isErr(d))return d;
         return name==='MDURATION'?NUM(d/(1+amount/period.frequency)):d;
       }
+      case 'ACCRINT': {
+        if(args.length<6||args.length>8||args.slice(0,4).some(a=>a.t==='omitted')||args[5].t==='omitted')return new Err('#ARG!');
+        const issue=calendarDay(arg(0)),first=calendarDay(arg(1)),settlement=calendarDay(arg(2));
+        const rate=n(3),par=args[4].t==='omitted'?1000:n(4),f=n(5),b=args[6]?.t==='omitted'?0:n(6,0);
+        const method=args[7]&&args[7].t!=='omitted'?arg(7):true;
+        if(isErr(issue))return issue;if(isErr(first))return first;if(isErr(settlement))return settlement;
+        if(isErr(rate))return rate;if(isErr(par))return par;if(isErr(f))return f;if(isErr(b))return b;if(isErr(method))return method;
+        const frequency=Math.trunc(f),basis=Math.trunc(b);
+        if(issue>=settlement||issue>=first||rate<=0||par<=0)return new Err('#LICZBA!');
+        const start=!this.truthy(method)&&settlement>first?first:issue;
+        const units=quasiCouponUnits(start,settlement,first,frequency,basis);
+        return isErr(units)?units:NUM(stableProduct([par,rate,units/frequency]));
+      }
+      case 'ODDLPRICE': case 'ODDLYIELD': {
+        if(args.length<7||args.length>8||args.slice(0,7).some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const settlement=calendarDay(arg(0)),maturity=calendarDay(arg(1)),last=calendarDay(arg(2));
+        const rate=n(3),amount=n(4),redemption=n(5),f=n(6),b=args[7]?.t==='omitted'?0:n(7,0);
+        if(isErr(settlement))return settlement;if(isErr(maturity))return maturity;if(isErr(last))return last;
+        if(isErr(rate))return rate;if(isErr(amount))return amount;if(isErr(redemption))return redemption;
+        if(isErr(f))return f;if(isErr(b))return b;
+        const frequency=Math.trunc(f),basis=Math.trunc(b);
+        if(last>=settlement||settlement>=maturity||rate<0||redemption<=0||
+           (name==='ODDLPRICE'?amount<0:amount<=0))return new Err('#LICZBA!');
+        const elapsed=quasiCouponUnits(last,settlement,last,frequency,basis);
+        const remaining=quasiCouponUnits(settlement,maturity,last,frequency,basis);
+        const total=quasiCouponUnits(last,maturity,last,frequency,basis);
+        if(isErr(elapsed))return elapsed;if(isErr(remaining))return remaining;if(isErr(total))return total;
+        if(remaining<=0)return new Err('#LICZBA!');
+        const coupon=rate*(100/frequency),accrued=coupon*elapsed,payment=redemption+coupon*total;
+        if(!Number.isFinite(payment)||!Number.isFinite(accrued))return new Err('#LICZBA!');
+        if(name==='ODDLPRICE')return NUM(payment/(1+amount/frequency*remaining)-accrued);
+        return NUM((payment/(amount+accrued)-1)*frequency/remaining);
+      }
       case 'DISC': case 'INTRATE': case 'RECEIVED': case 'PRICEDISC': case 'YIELDDISC': case 'ACCRINTM': {
         const accrued=name==='ACCRINTM';
         if(args.length<(accrued?3:4)||args.length>5||args.slice(0,accrued?3:4).some(a=>a.t==='omitted'))
@@ -4219,7 +4441,18 @@ export class Evaluator {
         }
         const [a,b,c,d,e,f]=v;
         const invalid = new Err('#LICZBA!');
-        if (name==='RRI') return a<=0 || b===0 || c/b<0 ? invalid : NUM((c/b)**(1/a)-1);
+        if(name==='RRI'){
+          if(a<=0||b===0)return invalid;
+          if(c===0)return -1;
+          if(Math.sign(b)!==Math.sign(c))return invalid;
+          const present=Math.abs(b),future=Math.abs(c),change=(future-present)/present;
+          // Use log1p for nearby positive amounts and log difference for
+          // extreme ratios. Neither the quotient nor 1+rate needs to exist
+          // as an intermediate double.
+          const logRatio=change> -0.5&&change<0.5?Math.log1p(change):
+            Math.log(future)-Math.log(present);
+          return NUM(Math.expm1(logRatio/a));
+        }
         if (name==='PDURATION') return a<=0 || b<=0 || c<=0 ? invalid : NUM((Math.log(c)-Math.log(b))/Math.log1p(a));
         if (name==='ISPMT') return c===0 ? new Err('#DZIEL/0!') : NUM(-d*a*(1-b/c));
         if (name==='DDB') {
@@ -4345,7 +4578,25 @@ export class Evaluator {
         const values=this.flat(args.slice(1),si,true);
         const error=values.find(isErr);if(error)return error;
         const vs=values as number[];
-        return NUM(vs.reduce((sum,v,i)=>sum+v/Math.pow(1+r,i+1),0));
+        // Evaluate discount powers in logarithmic coordinates. log1p keeps
+        // rates below the spacing around 1, and negative discount bases
+        // retain their alternating sign. Near zero, retain the undiscounted
+        // term and its small adjustment separately to preserve cancellation.
+        const negative=r< -1,logBase=negative?Math.log1p(-r-2):Math.log1p(r);
+        const terms:number[]=[];
+        for(let i=0;i<vs.length;i++){
+          const v=vs[i],period=i+1;if(!v)continue;
+          const signed=negative&&period%2?-v:v,discount=-period*logBase;
+          if(Math.abs(discount)<=0.5){terms.push(signed,signed*Math.expm1(discount));continue;}
+          const factor=Math.exp(discount),direct=signed*factor;
+          // A subnormal factor may have already lost most significant bits
+          // although the discounted amount itself is normal.
+          if(factor>=2**-1022&&Number.isFinite(direct)&&direct!==0){terms.push(direct);continue;}
+          const restored=Math.sign(signed)*Math.exp(Math.log(Math.abs(signed))+discount);
+          if(!Number.isFinite(restored))return new Err('#LICZBA!');
+          terms.push(restored);
+        }
+        return NUM(stableSum(terms));
       }
       default: return new Err('#NAZWA?');
     }

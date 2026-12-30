@@ -4,7 +4,10 @@ export type Eq =
   | { k: 'f'; n: Eq; d: Eq } | { k: 'sup'; b: Eq; e: Eq } | { k: 'sub'; b: Eq; e: Eq } | { k: 'rad'; c: Eq[]; degree?: Eq[] }
   | { k:'pre'; sub:Eq[]; sup:Eq[]; base:Eq[] }
   | { k:'acc'; mark:string; base:Eq[] } | { k:'bar'; bottom:boolean; base:Eq[] }
-  | { k:'fracstyle'; style:'nobar'|'skew'; n:Eq[]; d:Eq[] };
+  | { k:'fracstyle'; style:'nobar'|'skew'; n:Eq[]; d:Eq[] }
+  | { k:'limpair'; base:Eq[]; lower:Eq[]; upper:Eq[] }
+  | { k:'box'; base:Eq[] }
+  | { k:'brace'; bottom:boolean; base:Eq[] };
 
 const SYM: Record<string, string> = {
   alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', theta: 'θ', lambda: 'λ', mu: 'μ', pi: 'π', rho: 'ρ', sigma: 'σ', tau: 'τ', phi: 'φ', omega: 'ω',
@@ -105,6 +108,32 @@ export function parseEq(src: string): Eq {
     for (const [a, b] of OPS) if (src.startsWith(a, i)) { i += a.length; return { k: 't', s: b }; }
     if (/[A-Za-z]/.test(ch)) {
       let w = ''; while (i < src.length && /[A-Za-z]/.test(src[i])) w += src[i++];
+      if(w==='limpair'){
+        const end=i;skipWs();
+        if(peek()==='('){
+          const begin=i;i++;
+          const base=seq(true,true),first=peek()===';';if(first)i++;
+          const lower=first?seq(true,true):[],second=peek()===';';if(second)i++;
+          const upper=second?seq(true,true):[];
+          if(first&&second&&base.length&&(lower.length||upper.length)&&peek()===')'){
+            i++;return {k:'limpair',base,lower,upper};
+          }
+          if(peek()===')')i++;
+          return {k:'t',s:w+src.slice(begin,i)};
+        }
+        i=end;
+      }
+      if(w==='box'||w==='overbrace'||w==='underbrace'){
+        const end=i;skipWs();
+        if(peek()==='('){
+          const begin=i;i++;
+          const base=seq(true);
+          if(base.length&&peek()===')'){i++;return w==='box'?{k:'box',base}:{k:'brace',bottom:w==='underbrace',base};}
+          if(peek()===')')i++;
+          return {k:'t',s:w+src.slice(begin,i)};
+        }
+        i=end;
+      }
       if(w==='binom'||w==='slash'){
         const end=i;skipWs();
         if(peek()==='('){
@@ -211,6 +240,16 @@ export function eqHtml(x: Eq): string {
     case 'fracstyle': return x.style==='nobar'
       ? `<span class="eq-f eq-nobar"><span class="eq-n" style="border-bottom:none">${x.n.map(eqHtml).join('')}</span><span class="eq-d">${x.d.map(eqHtml).join('')}</span></span>`
       : `<span class="eq-skew"><sup>${x.n.map(eqHtml).join('')}</sup>/<sub>${x.d.map(eqHtml).join('')}</sub></span>`;
+    case 'limpair': return '<span class="eq-limpair" style="display:inline-grid;vertical-align:middle;line-height:1;text-align:center">'+
+      (x.upper.length?'<span class="eq-limit-upper" style="font-size:.7em">'+x.upper.map(eqHtml).join('')+'</span>':'')+
+      '<span class="eq-limit-base">'+x.base.map(eqHtml).join('')+'</span>'+
+      (x.lower.length?'<span class="eq-limit-lower" style="font-size:.7em">'+x.lower.map(eqHtml).join('')+'</span>':'')+'</span>';
+    case 'box':return '<span class="eq-box" style="display:inline-block;border:1px solid currentColor;padding:.1em">'+x.base.map(eqHtml).join('')+'</span>';
+    case 'brace':{
+      const base='<span>'+x.base.map(eqHtml).join('')+'</span>';
+      const brace='<span class="eq-brace-mark" style="font-size:1.2em;line-height:.7">'+(x.bottom?'⏟':'⏞')+'</span>';
+      return '<span class="eq-brace" style="display:inline-grid;vertical-align:middle;text-align:center;line-height:1">'+(x.bottom?base+brace:brace+base)+'</span>';
+    }
     case 'sup': return eqHtml(x.b) + `<sup>${eqHtml(x.e)}</sup>`;
     case 'sub': return eqHtml(x.b) + `<sub>${eqHtml(x.e)}</sub>`;
     case 'pre': return `<span class="eq-prescripts" style="display:inline-grid;vertical-align:middle;line-height:1;font-size:.7em;text-align:right"><span>${x.sup.map(eqHtml).join('') || '&#160;'}</span><span>${x.sub.map(eqHtml).join('') || '&#160;'}</span></span>` + x.base.map(eqHtml).join('');
@@ -251,6 +290,9 @@ export function eqPlain(src: string): string {
       case 'fracstyle': return (x.style==='nobar'?'binom':'slash')+'('+x.n.map(p).join('')+';'+x.d.map(p).join('')+')';
       case 'sup': return `${p(x.b)}^${operand(x.e, true)}`;
       case 'sub': return `${p(x.b)}_${operand(x.e, true)}`;
+      case 'limpair':return 'limpair('+[x.base,x.lower,x.upper].map(c=>c.map(p).join('')).join(';')+')';
+      case 'box':return 'box('+x.base.map(p).join('')+')';
+      case 'brace':return (x.bottom?'underbrace':'overbrace')+'('+x.base.map(p).join('')+')';
       case 'pre': return 'pre('+[x.sub,x.sup,x.base].map(c=>c.map(p).join('')).join(';')+')';
       case 'acc': return 'acc('+accentCode(x.mark)+';'+x.base.map(p).join('')+')';
       case 'bar': return (x.bottom?'underbar':'bar')+'('+x.base.map(p).join('')+')';
@@ -334,7 +376,30 @@ export function ommlToLinear(el: Element): string {
         // variable sequence s i n x and loses the recognized operator.
         return name && argument ? name + ' ' + argument : name || argument;
       }
+      case 'borderBox': {
+        const props=kid(n,'borderBoxPr');
+        // A simple four-sided box is representable without hiding edges or
+        // adding diagonal/strike annotations.
+        if(props&&Array.from(props.children).some(c=>/^(?:hide|strike|strk)/.test(c.localName)&&
+            !/^(?:0|false|off)$/i.test(c.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/math','val')??c.getAttribute('m:val')??'true')))return lin(kid(n,'e'));
+        const base=lin(kid(n,'e'));return base?'box('+base+')':'';
+      }
+      case 'groupChr':{
+        const props=kid(n,'groupChrPr'),chr=props&&kid(props,'chr'),pos=props&&kid(props,'pos');
+        const attr=(e:Element|undefined|null)=>e?.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/math','val')??e?.getAttribute('m:val');
+        const mark=attr(chr),position=attr(pos),base=lin(kid(n,'e'));
+        if((!mark||mark==='⏞'||mark==='⏟')&&base)return (position==='top'||mark==='⏞'?'overbrace':'underbrace')+'('+base+')';
+        return base;
+      }
       case 'limLow': case 'limUpp': {
+        const expr=kid(n,'e'),parts=expr?Array.from(expr.children):[];
+        const other=n.localName==='limLow'?'limUpp':'limLow';
+        const nested=parts.length===1&&parts[0].localName===other?parts[0]:null;
+        if(nested){
+          const base=lin(kid(nested,'e')),inner=lin(kid(nested,'lim')),outer=lin(kid(n,'lim'));
+          const part=(x:string)=>x.includes(';')?'('+x+')':x;
+          if(base&&inner&&outer)return 'limpair('+[base,n.localName==='limLow'?outer:inner,n.localName==='limLow'?inner:outer].map(part).join(';')+')';
+        }
         const base = lin(kid(n, 'e')), limit = lin(kid(n, 'lim'));
         // Keep the bound attached to its base rather than making it an
         // ordinary trailing variable. Known upright operators remain intact.

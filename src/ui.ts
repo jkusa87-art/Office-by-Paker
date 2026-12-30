@@ -43,7 +43,7 @@ export function dialog(root: HTMLElement, title: string, fields: { label: string
     wrap.addEventListener('compositionstart',()=>{composing=true;});
     wrap.addEventListener('compositionend',()=>{composing=false;});
     wrap.addEventListener('keydown',e=>{
-      if(e.isComposing || e.keyCode===229){e.stopPropagation();return;}
+      if(composing || e.isComposing || e.keyCode===229){e.stopPropagation();return;}
       if(e.key==='Escape'){e.preventDefault();e.stopPropagation();done(null);return;}
       if(e.key==='Tab'){
         const items=controls();if(!items.length)return;
