@@ -2033,7 +2033,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const count=axis==='row'?(e.cells?.length??0):(e.cells??[]).reduce((max,row)=>Math.max(max,row.length),0);
     return [{label:'Z pozycji (1–'+count+')',value:first},{label:'Na pozycję (1–'+count+')',value:String(count)}];
   },(e,values)=>{
-    if(values.some(v=>!/^\\d+$/.test(v.trim())))return;
+    if(values.some(v=>!/^\d+$/.test(v.trim())))return;
     return tableReorder(e,axis,Number(values[0])-1,Number(values[1])-1);
   },'Nieprawidłowe pozycje lub chroniony wiersz nagłówka.');
   const imageOptions={disabled:()=>!oneSelected(imageObject)};
