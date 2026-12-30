@@ -31,7 +31,7 @@ function replacement(hit: Hit, value: string, limit=MAX_REPLACEMENT_TEXT) {
     if (token.startsWith('<')) return m.groups ? capture(m.groups[token.slice(1,-1)]) : original;
     const k = Number(token);
     if (k > 0 && k < m.length) return capture(m[k]);
-    if (k >= 10 && Number(token[0]) < m.length) return capture(m[Number(token[0])]) + token[1];
+    if (token.length === 2 && Number(token[0]) > 0 && Number(token[0]) < m.length) return capture(m[Number(token[0])]) + token[1];
     return original;
   };
   let used=0,last=0;

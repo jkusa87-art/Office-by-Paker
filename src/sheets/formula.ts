@@ -1634,7 +1634,27 @@ export class Evaluator {
         const deviation=scale*Math.sqrt(variance);
         return NUM(name.startsWith('STDEV')?deviation:deviation*deviation);
       }
-      case 'MODE': { const values = args.flatMap((_, i) => rng(i).flat()); const error = values.find(isErr); if (error) return error; const x = values.filter((v): v is number => typeof v === 'number'); const c = new Map<number, number>(); for (const v of x) c.set(v, (c.get(v) ?? 0) + 1); let best: number | null = null, bc = 1; for (const [v, k] of c) if (k > bc) { best = v; bc = k; } return best ?? new Err('#N/D!'); }
+      case 'MODE': {
+        if(!args.length||args.length>255)return new Err('#ARG!');
+        const values:number[]=[];
+        for(const node of args){
+          const ref=this.conditionalRef(node),value=this.ev(node,si);
+          if(isErr(value))return value;
+          if(Array.isArray(value)||ref.t==='ref'||ref.t==='range'){
+            for(const v of Array.isArray(value)?value.flat():[value]){
+              if(isErr(v))return v;
+              if(typeof v==='number')values.push(v);
+            }
+          }else if(value!==null&&value!==''){
+            const number=this.num(value);if(isErr(number))return number;values.push(number);
+          }
+        }
+        const counts=new Map<number,number>();
+        for(const v of values)counts.set(v,(counts.get(v)??0)+1);
+        let best:number|null=null,bc=1;
+        for(const [v,k] of counts)if(k>bc){best=v;bc=k;}
+        return best??new Err('#N/D!');
+      }
       case 'MODE.MULT': {
         if(!args.length||args.length>254)return new Err('#ARG!');
         const counts=new Map<number,number>();let max=1;

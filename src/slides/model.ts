@@ -327,7 +327,12 @@ export function moveSection(deck: Deck, id: string, dir: 1 | -1): number {
 export function groupSlideElements(slide: Slide, selected: El[]): string | undefined {
   const members = new Set(selected);
   const old = slide.els;
-  const grouped = old.filter(el => members.has(el));
+  // A group is a single stacking unit. A stale/partial selection must
+  // not tear an existing group apart when combined with other objects.
+  const pickedGroups = new Set(old.filter(el => members.has(el) && el.grp).map(el => el.grp!));
+  const grouped = old.filter(el => members.has(el) || (el.grp !== undefined && pickedGroups.has(el.grp)));
+  for (const el of grouped) members.add(el);
+  if (grouped.length && grouped[0].grp && grouped.every(el => el.grp === grouped[0].grp)) return undefined;
   if (grouped.length < 2) return undefined;
   const front = old.lastIndexOf(grouped[grouped.length - 1]);
   const group = 'g' + newId();
