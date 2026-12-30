@@ -6,10 +6,22 @@ import { mapRefs, parseFormula, sheetPrefix, type Node } from './formula';
  * them at the destination's unrelated names or external workbook. */
 export function copyWorkbookSheets(source:Workbook,target:Workbook,selected?:readonly number[]):Sheet[]{
   const fail=()=>{throw new Error('Nieobsługiwane zależności w kopiowanym skoroszycie.');};
-  if(!source.sheets.length||source.names?.length||source.chartNames?.length)return fail();
+  if(!source.sheets.length||source.chartNames?.length||(selected===undefined&&source.names?.length))return fail();
   if(selected!==undefined&&(!selected.length||new Set(selected).size!==selected.length||
     selected.some(i=>!Number.isSafeInteger(i)||i<0||i>=source.sheets.length)))return fail();
   const chosen=selected===undefined?source.sheets:source.sheets.filter((_,i)=>selected.includes(i));
+  // A selected-tab copy does not copy workbook-level names. Permit simple
+  // explicit names on unselected tabs only; names on selected tabs, implicit
+  // names and computed definitions still require actual name migration.
+  if(source.names?.length){
+    const unselected=new Set(source.sheets.filter(sh=>!chosen.includes(sh)).map(sh=>sh.name.toLowerCase()));
+    for(const name of source.names){
+      try{
+        const node=parseFormula(name.ref);
+        if((node.t!=='ref'&&node.t!=='range')||node.sheet===undefined||!unselected.has(node.sheet.toLowerCase()))return fail();
+      }catch{return fail();}
+    }
+  }
   // An explicit hidden-only selection is safe if a visible destination tab
   // remains. Keep the existing whole-workbook rejection for malformed inputs.
   if((!chosen.some(s=>!s.visibility)&&(selected===undefined||!target.sheets.some(s=>!s.visibility)))||
