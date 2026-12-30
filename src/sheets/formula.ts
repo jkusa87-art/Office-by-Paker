@@ -1011,8 +1011,13 @@ export class Evaluator {
         const M = (a: Node): Val[][] => { const v = this.ev(a, si); return Array.isArray(v) ? v : [[v]]; };
         const sc = (v: Val | Val[][]): Val => this.scalar(v);
         if (name === 'MAP') {
-          const arrs = args.slice(0, -1).map(M); if (!arrs.length) return new Err('#ARG!');
-          return arrs[0].map((row, i) => row.map((_, j) => sc(this.invoke(lam, arrs.map((m) => m[i]?.[j] ?? null), si))));
+          const arrs = args.slice(0, -1).map(M);
+          if (!arrs.length || lam.params.length!==arrs.length) return new Err('#ARG!');
+          const rows=arrs[0].length,cols=arrs[0][0]?.length??0;
+          // Until unequal-array padding is supported, report mismatches rather
+          // than drop excess rows/columns or turn missing arguments into zero.
+          if(!rows||!cols||arrs.some(m=>m.length!==rows||m.some(row=>row.length!==cols)))return new Err('#ARG!');
+          return arrs[0].map((row, i) => row.map((_, j) => sc(this.invoke(lam, arrs.map((m) => m[i][j]), si))));
         }
         if (name === 'BYROW') return M(args[0]).map((row) => [sc(this.invoke(lam, [[row]], si))]);
         if (name === 'BYCOL') { const m = M(args[0]); return [m[0].map((_, j) => sc(this.invoke(lam, [m.map((r) => [r[j]])], si)))]; }
@@ -1133,7 +1138,12 @@ export class Evaluator {
       }
       case 'PI': return Math.PI;
       case 'TODAY': { const d = new Date(); return Math.floor((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000) + 25569); }
-      case 'NOW': return Date.now() / 86400000 + 25569;
+      case 'NOW': {
+        if(args.length)return new Err('#ARG!');
+        const now=new Date();
+        // Spreadsheet serials store local wall-clock dates, not UTC instants.
+        return (now.getTime()-now.getTimezoneOffset()*60000)/86400000+25569;
+      }
       case 'LEN': case 'UPPER': case 'LOWER': case 'TRIM':
       case 'LEFT': case 'RIGHT': case 'MID': {
         const allowed = name==='MID' ? [3] : name==='LEFT'||name==='RIGHT' ? [1,2] : [1];

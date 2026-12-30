@@ -27,7 +27,9 @@ export function selectionStats(sh:Sheet,ev:Evaluator,si:number,box:Merge) {
     const keys=new Set([...Object.keys(sh.cells),...ev.spillOf(si).keys()]);
     for(const k of keys){
       const [r,c]=k.split(',').map(Number);
-      if(r>=box.r1&&r<=box.r2&&c>=box.c1&&c<=box.c2)visit(r,c);
+      // Match the canonical cell lookup used by the dense path; malformed
+      // aliases in a recovered draft must not count the same cell twice.
+      if(Number.isSafeInteger(r)&&Number.isSafeInteger(c)&&k===r+','+c&&r>=box.r1&&r<=box.r2&&c>=box.c1&&c<=box.c2)visit(r,c);
     }
   }
   const normalized=total+correction;
