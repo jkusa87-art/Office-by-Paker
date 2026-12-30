@@ -38,5 +38,6 @@ test('DOCX character style can be overridden by direct run properties', async ()
     </w:p></w:body></w:document>`);
   const { html } = await importDocx(await zip.generateAsync({type:'uint8array'}));
   expect(html).toContain('color:#ff0000');
-  expect(html).toContain('<sup>A</sup></span></mark>plain<sub>B</sub><s>C</s><sub>D</sub>');
+  // Direct double-strike now has its own native/editor representation (P16-003).
+  expect(html).toContain('<sup>A</sup></span></mark>plain<sub>B</sub><s data-paker-double-strike="1" style="text-decoration-style:double">C</s><sub>D</sub>');
 });
