@@ -37,7 +37,7 @@ it('P11-045: explicit CSS on a legacy FONT in a pasted table wins over presentat
  expect(spans.every(s=>s.style.fontSize==='12pt'&&s.style.fontFamily==='Calibri')).toBe(true);
 });
 it('P11-046: a selected blank table cell serializes as an explicit empty TSV field',()=>{
- const schema=new Schema({nodes:{doc:{content:'block+'},paragraph:{group:'block',content:'text*'},text:{group:'inline'},...tableNodes({tableGroup:'block',cellContent:'paragraph+'})}});
+ const schema=new Schema({nodes:{doc:{content:'block+'},paragraph:{group:'block',content:'text*'},text:{group:'inline'},...tableNodes({tableGroup:'block',cellContent:'paragraph+',cellAttributes:{}})}});
  const row=schema.nodes.table_row.create(null,[schema.nodes.table_cell.create(null,[schema.nodes.paragraph.create()])]);
  const table=schema.nodes.table.create(null,[row]);
  const text=tableClipboardText(new Slice(Fragment.from(table),0,0));
