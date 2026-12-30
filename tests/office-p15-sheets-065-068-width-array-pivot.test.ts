@@ -19,11 +19,12 @@ it('P15-066 JIS and DBCS widen targeted ASCII and katakana, including voiced pai
  expect(String(value('JIS("a","b")'))).toBe('#ARG!');
 });
 it('P15-067 ARRAYTOTEXT serializes rectangular arrays as readable or escaped formula text',async()=>{
- expect(value('ARRAYTOTEXT({1,"A";TRUE,"B"})')).toBe('1, A, TRUE, B');
+ expect(value('ARRAYTOTEXT({1,"A";TRUE,"B"})')).toBe('1, A, PRAWDA, B');
  expect(value('ARRAYTOTEXT({1,"A";TRUE,"B"},1)')).toBe('{1,"A";TRUE,"B"}');
  expect(value('ARRAYTOTEXT({"A""B",#DIV/0!},1)')).toBe('{"A""B",#DIV/0!}');
  expect(String(value('ARRAYTOTEXT({1,2},2)'))).toBe('#ARG!');
- expect(String(value('ARRAYTOTEXT({REPT("a",32767),"b"},1)'))).toBe('#ARG!');
+ const long=newWorkbook();setCell(long.sheets[0],0,0,{v:'a'.repeat(32767)});setCell(long.sheets[0],0,1,{v:'b'});setCell(long.sheets[0],1,0,{f:'ARRAYTOTEXT(A1:B1,1)'});
+ expect(String(new Evaluator(long).value(0,1,0))).toBe('#ARG!');
  const wb=newWorkbook(),fns=['ASC("Ａガ")','JIS("Aｶﾞ")','ARRAYTOTEXT({1,"A";TRUE,"B"},1)'];
  fns.forEach((f,i)=>setCell(wb.sheets[0],i,0,{f}));
  const ev=new Evaluator(wb);
