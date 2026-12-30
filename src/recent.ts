@@ -3,6 +3,8 @@ export interface RecentItem { id: string; name: string; target: string; ts: numb
 const DB = 'obp-recent', STORE = 'files', MAX_ITEMS = 12, MAX_BYTES = 25 * 1024 * 1024;
 // A pending read of an old opened file must not reinsert it after Clear all.
 let clearEpoch = 0;
+// Track only outstanding adds; removing one item must not cancel unrelated reads.
+const pendingAdds=new Set<{id:string;cancelled:boolean}>();
 
 const open = (): Promise<IDBDatabase> => new Promise((res, rej) => {
   const rq = indexedDB.open(DB, 1);
@@ -15,26 +17,29 @@ const all = (db: IDBDatabase) => new Promise<(RecentItem & { data: Blob })[]>((r
 export async function addRecent(file: File, target: string): Promise<void> {
   let db: IDBDatabase | undefined;
   const epoch = clearEpoch;
+  const id = `${target}:${file.name}`;
+  const pending={id,cancelled:false};
+  pendingAdds.add(pending);
   try {
     if (!('indexedDB' in globalThis) || file.size > MAX_BYTES) return;
     const buf = await file.arrayBuffer();
-    if (epoch !== clearEpoch) return;
+    if (pending.cancelled || epoch !== clearEpoch) return;
     db = await open();
-    if (epoch !== clearEpoch) return;
-    const id = `${target}:${file.name}`;
+    if (pending.cancelled || epoch !== clearEpoch) return;
     const tx = db.transaction(STORE, 'readwrite'); const st = tx.objectStore(STORE);
     const complete = done(tx);
     // Keep reading, inserting and trimming in a single serialized transaction:
     // two simultaneous opens must not both trim an obsolete snapshot.
     const request = st.getAll();
     request.onsuccess = () => {
+      if(pending.cancelled || epoch !== clearEpoch)return;
       const items = request.result as (RecentItem & {data: Blob})[];
       st.put({ id, name: file.name, target, ts: Date.now(), size: file.size, data: new Blob([buf]) });
       items.filter((i) => i.id !== id).sort((a, b) => b.ts - a.ts).slice(MAX_ITEMS - 1).forEach((i) => st.delete(i.id));
     };
     await complete;
   } catch { /* tryb prywatny / brak miejsca – to tylko wygoda */ }
-  finally { db?.close(); }
+  finally { pendingAdds.delete(pending); db?.close(); }
 }
 export async function listRecent(): Promise<RecentItem[]> {
   let db: IDBDatabase | undefined;
@@ -54,6 +59,7 @@ export async function getRecent(id: string): Promise<File | null> {
 }
 export async function removeRecent(id?: string): Promise<boolean> {
   if (!id) ++clearEpoch;
+  else for(const pending of pendingAdds)if(pending.id===id)pending.cancelled=true;
   let db: IDBDatabase | undefined;
   try { db = await open(); const tx = db.transaction(STORE, 'readwrite'); id ? tx.objectStore(STORE).delete(id) : tx.objectStore(STORE).clear(); await done(tx); return true; } catch { return false; } finally { db?.close(); }
 }

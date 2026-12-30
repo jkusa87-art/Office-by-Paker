@@ -1,4 +1,4 @@
-import { fmtSections, parseFmt } from './format';
+import { fmtSections, parseFmt, textFormatParts } from './format';
 
 export const NUMBER_FORMATS:[string,string][]=[
   ['', 'Ogólny'], ['0', 'Liczba 0'], ['0.00', 'Liczba 0,00'], ['0.000', 'Liczba 0,000'],
@@ -24,16 +24,16 @@ export function isEditableNumberFormat(code:string):boolean{
     if(/@/.test(plain))return false;
     return !part||(!/[\p{L}\d0#%\[\]]/u.test(plain))||editableSection(part);
   });
-  return editableSection(code);
+  return !!textFormatParts(code)||editableSection(code);
 }
 function editableSection(code:string):boolean{
   if(/^general$/i.test(code)||code==='@'||/^0(?:\.(0{1,15}))?E[+-]0{1,8}$/i.test(code))return true;
   const plain=code.replace(/"[^"]*"|\\./g,'');
   // Conditional sections and unsupported bracket tokens remain unsupported.
-  if(/[";\\]/.test(plain)||/\[(?!hh?\]|mm?\]|ss?\])/i.test(plain))return false;
+  if(/[";\\@]/.test(plain)||/\[(?!hh?\]|mm?\]|ss?\])/i.test(plain))return false;
   const f=parseFmt(code);
   if(f.kind==='num')return f.dec<=100&&(f.minInt??0)<=100;
-  if(f.kind!=='date')return false;
-  const rest=plain.replace(/\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,4}|d{1,4}|am\/pm|a\/p|hh?|ss?(?:[.,]0{1,3})?/gi,'');
+  if(f.kind!=='date'||/m{6,}/i.test(plain))return false;
+  const rest=plain.replace(/\[(?:hh?|mm?|ss?)\](?:[.,]0{1,3})?|yyyy|yy|m{1,5}|d{1,4}|am\/pm|a\/p|hh?|ss?(?:[.,]0{1,3})?/gi,'');
   return !/[\p{L}\d]/u.test(rest);
 }

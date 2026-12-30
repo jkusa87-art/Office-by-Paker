@@ -12,7 +12,7 @@ import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
-import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
+import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
 import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -31,7 +31,7 @@ let sharedClip: ObjectClip | null = null;
 function selectionText(els: El[], page: number) {
   const quote = (s:string) => /["\t\r\n]/.test(s) ? '"' + s.replace(/"/g,'""') + '"' : s;
   return els.map(el => {
-    if (el.cells) return el.cells.map(row => row.map(quote).join('\t')).join('\n');
+    if (el.cells) return el.cells.map(row => row.length===1 && row[0]==='' ? '""' : row.map(quote).join('\t')).join('\n');
     if (el.ch) return el.ch.title;
     return el.paras?.map(p => p.runs.map(r => r.t).join('')).join('\n').split(NUM_FIELD).join(String(page)) || el.alt || '';
   }).filter(Boolean).join('\n');
@@ -60,7 +60,7 @@ const toHex = (c: string) => {
 
 /** Rysuje slajd (w jednostkach 960x540) do kontenera. */
 let markerSequence = 0;
-export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: string) {
+export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: string,interactiveLinks=false) {
   box.innerHTML = '';
   box.style.width = deck.w + 'px';
   box.style.height = deck.h + 'px';
@@ -128,7 +128,7 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       const t = document.createElement('div');
       t.className = 'txt';
       t.dataset.anchor = el.anchor ?? 'top';
-      t.innerHTML = parasToHtml(el.paras ?? []);
+      t.innerHTML = parasToHtml(el.paras ?? [],interactiveLinks);
       if (num) t.innerHTML = t.innerHTML.split(NUM_FIELD).join(String(num));
       d.appendChild(t);
     }
@@ -255,7 +255,7 @@ export const chartToText = (c: NonNullable<El['ch']>) => {
     .map(row => row.map(quote).join(';')).join('\n');
 };
 
-export function parasToHtml(paras: Para[]): string {
+export function parasToHtml(paras: Para[],interactiveLinks=false): string {
   return paras.map((p) => {
     const inner = p.runs.map((r) => {
       const st = [
@@ -264,9 +264,13 @@ export function parasToHtml(paras: Para[]): string {
         r.script ? 'vertical-align:'+r.script : '',
         r.color ? `color:${r.color}` : '', `font-size:${r.size ?? 18}px`, r.font ? `font-family:${cssFamily(r.font)}` : '',
       ].filter(Boolean).join(';');
-      return `<span style="${esc(st)}"${r.t === '' ? ' data-paker-empty-run="1"' : ''}>${esc(r.t) || '&#8203;'}</span>`;
+      const href=safeSlideHref(r.href);
+      const empty=r.t===''?' data-paker-empty-run="1"':'';
+      const text=esc(r.t)||'&#8203;';
+      if(href&&interactiveLinks)return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" style="${esc(st)}"${empty}>${text}</a>`;
+      return `<span style="${esc(st+(href?';cursor:default':''))}"${href?` data-paker-link="${esc(href)}"`:''}${empty}>${text}</span>`;
     }).join('');
-    return `<p class="${p.bullet ? 'bul' : ''}" style="text-align:${esc(String(p.align ?? 'left'))}">${inner || '<span data-paker-empty-run="1">&#8203;</span>'}</p>`;
+    return `<p class="${p.bullet ? 'bul' : ''}"${p.dir?` dir="${p.dir}"`:''} style="text-align:${esc(String(p.align ?? 'left'))}">${inner || '<span data-paker-empty-run="1">&#8203;</span>'}</p>`;
   }).join('');
 }
 
@@ -312,6 +316,10 @@ export function htmlToParas(root: HTMLElement): Para[] {
             else if(shift==='sub'||styleEl.tagName==='SUB')r.script='sub';
           }
         }
+        for(let link:Element|null=el;link&&b.contains(link);link=link.parentElement){
+          const href=safeSlideHref(link.getAttribute('data-paker-link')??(link.tagName==='A'?link.getAttribute('href'):null));
+          if(href){r.href=href;break;}
+        }
         if (cs.color) r.color = toHex(cs.color);
         const fs = parseFloat(cs.fontSize);
         if (fs) r.size = Math.round(fs * 10) / 10;
@@ -336,6 +344,9 @@ export function htmlToParas(root: HTMLElement): Para[] {
     if (!runs.length) append('', b.querySelector('[data-paker-empty-run]') ?? b, true);
     const p: Para = { runs: runs.length ? runs : [{ t: '', size: 18 }] };
     if (al === 'center' || al === 'right' || al === 'justify') p.align = al;
+    const dir=b.getAttribute('dir')??root.getAttribute('dir');
+    if(dir==='rtl'||dir==='ltr')p.dir=dir;
+    else if(getComputedStyle(b).direction==='rtl')p.dir='rtl';
     if (b.classList.contains('bul')) p.bullet = true;
     paras.push(p);
   }
@@ -380,11 +391,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       <button class="tb txt" id="add-img" title="Wstaw obraz">🖼 obraz</button><span class="sep"></span>
       <select id="font" title="Czcionka">${FONTS.map((f) => `<option>${f}</option>`).join('')}</select>
       <select id="size" title="Rozmiar (pt)">${SIZES.map((s) => `<option ${s === 18 ? 'selected' : ''}>${s}</option>`).join('')}</select>
-      <button class="tb" id="bold" title="Pogrubienie (Ctrl+B)"><b>B</b></button><button class="tb" id="italic" title="Pochylenie (Ctrl+I)"><i>I</i></button><button class="tb" id="underline" title="Podkreślenie (Ctrl+U)"><u>U</u></button><button class="tb" id="strike" title="Przekreślenie"><s>S</s></button><button class="tb" id="super" title="Indeks górny">x²</button><button class="tb" id="sub" title="Indeks dolny">x₂</button>
+      <button class="tb" id="bold" title="Pogrubienie (Ctrl+B)"><b>B</b></button><button class="tb" id="italic" title="Pochylenie (Ctrl+I)"><i>I</i></button><button class="tb" id="underline" title="Podkreślenie (Ctrl+U)"><u>U</u></button><button class="tb" id="strike" title="Przekreślenie"><s>S</s></button><button class="tb" id="super" title="Indeks górny">x²</button><button class="tb" id="sub" title="Indeks dolny">x₂</button><button class="tb" id="link" title="Hiperłącze">🔗</button>
       <label class="tb colorbtn" title="Kolor tekstu">A<input type="color" id="color" value="#000000"></label>
       <label class="tb colorbtn hl" title="Wypełnienie obiektu">▇<input type="color" id="fill" value="#dd6b20"></label>
       <label class="tb colorbtn" title="Obrys obiektu">□<input type="color" id="line" value="#333333"></label><span class="sep"></span>
-      <button class="tb" id="al-left" title="Do lewej">≡</button><button class="tb" id="al-center" title="Wyśrodkuj">☰</button><button class="tb" id="al-right" title="Do prawej">≣</button><button class="tb" id="al-justify" title="Wyjustuj">☷</button>
+      <select id="line-width" title="Grubość obrysu (pt)"><option value="">Grubość obrysu</option><option value="0">Brak obrysu</option>${[0.5,1,1.5,2,3,4,6,8,12,16].map(width=>`<option value="${width}">${width} pt</option>`).join('')}</select>
+      <button class="tb" id="al-left" title="Do lewej">≡</button><button class="tb" id="al-center" title="Wyśrodkuj">☰</button><button class="tb" id="al-right" title="Do prawej">≣</button><button class="tb" id="al-justify" title="Wyjustuj">☷</button><button class="tb" id="dir-ltr" title="Kierunek tekstu od lewej do prawej">¶→</button><button class="tb" id="dir-rtl" title="Kierunek tekstu od prawej do lewej">←¶</button>
       <button class="tb" id="bullet" title="Punktory">•≡</button><span class="sep"></span>
       <button class="tb" id="al-l" title="Wyrównaj obiekty do lewej (Shift+klik zaznacza kilka)">⇤</button><button class="tb" id="al-c" title="Wyśrodkuj poziomo">⇹</button><button class="tb" id="al-r" title="Wyrównaj do prawej">⇥</button><button class="tb" id="al-t" title="Wyrównaj do góry">⤒</button><button class="tb" id="al-m" title="Wyśrodkuj pionowo">⇕</button><button class="tb" id="al-b" title="Wyrównaj do dołu">⤓</button><button class="tb txt" id="dist-h" title="Rozmieść poziomo (min. 3 obiekty)">↔ rozmieść</button><button class="tb txt" id="dist-v" title="Rozmieść pionowo (min. 3 obiekty)">↕ rozmieść</button><button class="tb txt" id="grp" title="Grupuj zaznaczone obiekty">grupuj</button><button class="tb txt" id="ungrp" title="Rozgrupuj">rozgrupuj</button><span class="sep"></span>
       <button class="tb txt" id="front" title="Na wierzch">▲ wierzch</button><button class="tb txt" id="back" title="Na spód">▼ spód</button>
@@ -468,6 +480,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     toast(root, 'Nie udało się zapisać szkicu. Zapisz plik ręcznie.');
   });
   stage.addEventListener('input', () => { if (editing) drafts.schedule(); });
+  stage.addEventListener('click',e=>{if(e.target instanceof Element&&e.target.closest('.txt.editing a[href]'))e.preventDefault();});
+  stage.addEventListener('auxclick',e=>{if(e.target instanceof Element&&e.target.closest('.txt.editing a[href]'))e.preventDefault();});
   const draftSave = () => { drafts.schedule(); drafts.flush(); };
   /** Zatwierdza zmianę do historii; wywołuj po każdej zmianie modelu. */
   function commit(before: Snapshot) {
@@ -507,7 +521,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       else if (el.type !== 'table') {
         const ed = document.createElement('div');
         ed.className = 'txt editing'; ed.contentEditable = 'true'; ed.dataset.anchor = el.anchor ?? 'top';
-        ed.innerHTML = parasToHtml(el.paras ?? []);
+        ed.innerHTML = parasToHtml(el.paras ?? [],true);
         d.appendChild(ed);
         setTimeout(() => {
           if (disposed || !ed.isConnected || editing !== id || slide() !== owner) return;
@@ -621,6 +635,20 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         if(!live())return;
         if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();if(!e.repeat)activate(true);return;}
         if(e.key==='F2'){e.preventDefault();e.stopPropagation();if(!e.repeat){activate(true);void renameSlideDialog();}return;}
+        if(!e.altKey&&(e.key==='Delete'||((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='d'))){
+          e.preventDefault();e.stopPropagation();
+          if(!e.repeat){
+            activate(true);
+            if(!disposed&&!masterMode&&deck===owner&&owner.slides[i]===s&&cur===i){
+              $(e.key==='Delete'?'sl-del':'sl-dup').click();
+              const visible=Array.from(thumbs.querySelectorAll<HTMLElement>('.thumb[data-i]'));
+              const target=visible.find(node=>Number(node.dataset.i)===cur)??visible.reduce<HTMLElement|undefined>((best,node)=>
+                !best||Math.abs(Number(node.dataset.i)-cur)<Math.abs(Number(best.dataset.i)-cur)?node:best,undefined);
+              target?.focus({preventScroll:true});
+            }
+          }
+          return;
+        }
         if(e.key==='ContextMenu'||(e.key==='F10'&&e.shiftKey)){
           e.preventDefault();e.stopPropagation();
           if(!e.repeat){const rect=w.getBoundingClientRect();openThumbMenu(rect.left,rect.bottom,true);}
@@ -732,6 +760,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       on(mode,all);$(mode).setAttribute('aria-pressed',all?'true':any?'mixed':'false');
     }
     on('al-left', !e?.paras?.[0]?.align || e.paras[0].align === 'left'); on('al-center', e?.paras?.[0]?.align === 'center'); on('al-right', e?.paras?.[0]?.align === 'right'); on('al-justify',e?.paras?.[0]?.align==='justify');
+    const paragraphs=selEls().flatMap(e=>e.paras??[]);
+    for(const dir of ['ltr','rtl'] as const){
+      const onAll=paragraphs.length>0&&paragraphs.every(p=>(p.dir??'ltr')===dir);
+      const any=paragraphs.some(p=>(p.dir??'ltr')===dir);
+      on('dir-'+dir,onAll);$('dir-'+dir).setAttribute('aria-pressed',onAll?'true':any?'mixed':'false');
+    }
     on('bullet', !!e?.paras?.[0]?.bullet);
     const font = $<HTMLSelectElement>('font');
     font.querySelector('[data-imported-font]')?.remove();
@@ -747,6 +781,14 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     $<HTMLInputElement>('bg').value = slideBg(deck, slide());
     if (e?.fill) $<HTMLInputElement>('fill').value = e.fill;
     if (e?.line) $<HTMLInputElement>('line').value = e.line;
+    const width=$<HTMLSelectElement>('line-width'),outlines=selEls().filter(el=>el.type!=='chart');
+    width.querySelector('[data-imported-width]')?.remove();
+    const widths=outlines.map(el=>isLine(el.type)?el.lineW??3:el.type==='table'?el.lineW??1:el.line?el.lineW??1:0);
+    const val=widths.length&&widths.every(v=>Number.isFinite(v)&&v===widths[0])?String(widths[0]):'';
+    if(val&&!Array.from(width.options).some(option=>option.value===val)){
+      const custom=document.createElement('option');custom.value=val;custom.textContent=val+' pt';custom.dataset.importedWidth='1';width.append(custom);
+    }
+    width.value=val;width.disabled=!outlines.length;
   }
 
   // ---------- edycja tekstu ----------
@@ -806,6 +848,32 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   }
   tool('bold', () => fmtToggle('bold', 'b')); tool('italic', () => fmtToggle('italic', 'i')); tool('underline', () => fmtToggle('underline', 'u'));
   tool('strike',()=>fmtToggle('strikeThrough','strike'));
+  tool('link',async()=>{
+    const owner=deck,target=slide(),mode=masterMode,id=editing;
+    const ed=id?stage.querySelector<HTMLElement>('.txt.editing'):null;
+    const selected=selEls();
+    const runs=selected.flatMap(e=>(e.paras??[]).flatMap(p=>p.runs));
+    const selection=getSelection();
+    const range=ed&&selection?.rangeCount?selection.getRangeAt(0).cloneRange():null;
+    if(id&&(!ed||!range||range.collapsed||!ed.contains(range.commonAncestorContainer))){
+      toast(root,'Zaznacz tekst, aby dodać hiperłącze.');return;
+    }
+    if(!id&&!runs.length)return;
+    const node=range?.startContainer;
+    const initial=ed?(node?.nodeType===1?node as Element:node?.parentElement)?.closest('a[href]')?.getAttribute('href')??'':runs[0]?.href??'';
+    const result=await dialog(root,'Hiperłącze',[{label:'Adres URL (pusty usuwa hiperłącze)',value:initial}]);
+    if(!result||disposed||!root.isConnected||deck!==owner||masterMode!==mode||slide()!==target||editing!==id)return;
+    const value=result[0].trim(),href=safeSlideHref(value);
+    if(value&&!href){toast(root,'Niepoprawny lub niedozwolony adres hiperłącza.');return;}
+    if(ed&&range){
+      if(!root.contains(ed)||!ed.contains(range.commonAncestorContainer))return;
+      ed.focus();const sel=getSelection();sel?.removeAllRanges();sel?.addRange(range);
+      try{document.execCommand(href?'createLink':'unlink',false,href);}catch{/* unsupported browser */}
+      drafts.schedule();return;
+    }
+    const now=selEls();if(now.length!==selected.length||selected.some(e=>!now.includes(e)))return;
+    styleAll(r=>{r.href=href;});
+  });
   const toggleScript=(mode:'super'|'sub')=>{
     if(editing){document.execCommand(mode==='super'?'superscript':'subscript');return;}
     const runs=selEls().flatMap(e=>(e.paras??[]).flatMap(p=>p.runs));
@@ -845,6 +913,20 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     styleAll(() => undefined, (p) => { p.align = a === 'left' ? undefined : a; });
   };
   tool('al-left', () => align('left')); tool('al-center', () => align('center')); tool('al-right', () => align('right'));tool('al-justify',()=>align('justify'));
+  const setDirection=(dir:'ltr'|'rtl')=>{
+    if(editing){
+      const ed=stage.querySelector<HTMLElement>('.txt.editing');
+      if(!ed)return;
+      const selection=getSelection();
+      if(!selection?.rangeCount||!ed.contains(selection.getRangeAt(0).commonAncestorContainer))return;
+      const range=selection.getRangeAt(0);
+      const selected=Array.from(ed.querySelectorAll<HTMLElement>('p,div')).filter(p=>range.intersectsNode(p));
+      for(const p of selected.length?selected:[ed])p.dir=dir;
+      drafts.schedule();return;
+    }
+    styleAll(()=>undefined,p=>{p.dir=dir;});
+  };
+  tool('dir-ltr',()=>setDirection('ltr'));tool('dir-rtl',()=>setDirection('rtl'));
   tool('bullet', () => {
     if (editing) {
       const d = stage.querySelector<HTMLElement>('.editing')!;
@@ -861,6 +943,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   });
   $<HTMLInputElement>('fill').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected)e.fill=value;}); });
   $<HTMLInputElement>('line').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected){e.line=value;if (!(e.lineW!==undefined&&e.lineW>0))e.lineW=isLine(e.type)?3:2;}}); });
+  $<HTMLSelectElement>('line-width').addEventListener('change',ev=>{
+    const value=(ev.target as HTMLSelectElement).value,w=Number(value);
+    if(!value||!Number.isFinite(w)||w<0)return;
+    const targets=selEls().filter(el=>el.type!=='chart');
+    if(targets.length)act(()=>{for(const el of targets){el.lineW=w;if(w>0&&!el.line)el.line=el.type==='table'?'#999999':'#333333';}});
+  });
   $<HTMLInputElement>('bg').addEventListener('input', (ev) => act(() => {
     // Only slides without an explicit background inherit the master.
     slide().bg = (ev.target as HTMLInputElement).value;
@@ -1055,6 +1143,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   }
   function duplicate(els: El[], media: Deck['media']) {
     const copies = clone(els);
+    // The animation timeline can differ from stacking order. Preserve the
+    // original relative click sequence, but append duplicated effects after
+    // the destination slide's existing effects instead of interleaving them.
+    const existingAnimations=animationElements(slide().els);
+    const copiedAnimations=animationElements(copies);
     const groups = new Map<string,string>(), images = new Map<string,string>();
     // Offset the whole selection together. If it fits, keep all copied
     // elements within the destination slide, even after repeated pastes.
@@ -1079,6 +1172,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         }
         slide().els.push(c);
       }
+      recordAnimationOrder(slide().els,[...existingAnimations,...copiedAnimations]);
       sel = copies[copies.length - 1].id;
       multi = new Set(copies.map(c => c.id));
     });
@@ -1473,7 +1567,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         const k = Math.min(innerWidth / deck.w, innerHeight / deck.h);
         box.style.transform = `translate(-50%,-50%) scale(${k})`;
       }
-      paintSlide(box, deck, deck.slides[i]);
+      paintSlide(box, deck, deck.slides[i],undefined,true);
       const tr = deck.slides[i].transition;
       box.classList.remove('tr-fade', 'tr-push', 'tr-zoom'); void box.offsetWidth;
       if (tr && !first && !resizing) box.classList.add('tr-' + tr);
@@ -1499,12 +1593,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (returnFocus?.isConnected) returnFocus.focus();
     };
     const next = () => {
-      if (step < animEls().length) { step++; paintSlide(box, deck, deck.slides[i]); applyAnim(true); return; }
+      if (step < animEls().length) { step++; paintSlide(box, deck, deck.slides[i],undefined,true); applyAnim(true); return; }
       const following=visible(i+1,1);
       if(following>=0){i=following;draw();}else close();
     };
     const prev = () => {
-      if (step > 0 && animEls().length) { step--; paintSlide(box, deck, deck.slides[i]); applyAnim(false); return; }
+      if (step > 0 && animEls().length) { step--; paintSlide(box, deck, deck.slides[i],undefined,true); applyAnim(false); return; }
       const previous=visible(i-1,-1);
       if(previous>=0){i=previous;draw(true);}
     };
@@ -1514,19 +1608,20 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       const area = mainEl ?? show!;
       area.style.backgroundColor = color;
       box.style.visibility = color ? 'hidden' : '';
+      if(color)overlay.focus();
     };
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
       if (e.key==='Tab') {
         e.preventDefault(); e.stopPropagation();
-        const buttons=Array.from(overlay.querySelectorAll<HTMLButtonElement>('button[data-show]'));
+        const buttons=[...Array.from(overlay.querySelectorAll<HTMLElement>('button[data-show]')),...(blank?[]:Array.from(box.querySelectorAll<HTMLElement>('a[href]')).filter(a=>a.closest<HTMLElement>('.sel-el')?.style.visibility!=='hidden'))];
         if (!buttons.length) return;
-        const index=buttons.indexOf(document.activeElement as HTMLButtonElement);
+        const index=buttons.indexOf(document.activeElement as HTMLElement);
         const nextIndex=index<0?(e.shiftKey?buttons.length-1:0):(index+(e.shiftKey?-1:1)+buttons.length)%buttons.length;
         buttons[nextIndex].focus();
         return;
       }
-      if (['Enter',' '].includes(e.key) && e.target instanceof Element && e.target.closest('button[data-show]')) return;
+      if (['Enter',' '].includes(e.key) && e.target instanceof Element && e.target.closest('button[data-show],a[href]')) return;
       if (!/^[bw0-9]$/i.test(e.key) && !['Escape','Home','End','ArrowRight','ArrowDown','PageDown',' ','Enter','ArrowLeft','ArrowUp','PageUp','Backspace'].includes(e.key)) return;
       e.preventDefault(); e.stopPropagation();
       if (e.key === 'Escape') { close(); return; }
@@ -1571,7 +1666,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (blank) screen(''); else if (dx < 0) next(); else prev();
     });
     surface.addEventListener('click', e => {
-      if (Date.now() < suppressClick) return;
+      if(Date.now()<suppressClick){e.preventDefault();return;}
+      if(e.target instanceof Element&&e.target.closest('a[href]'))return;
       if (blank) { screen(''); return; }
       const rect = surface.getBoundingClientRect();
       if (e.clientX < rect.left + rect.width / 4) prev(); else next();
@@ -1745,7 +1841,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Usuń sekcję', () => { const s = curSection(); if (s) act(() => removeSection(deck, s.id)); }, '', { disabled: () => !curSection() }),
     ]],
     ['Format', [
-      item('Pogrubienie', press('bold'), 'Ctrl+B', picked), item('Pochylenie', press('italic'), 'Ctrl+I', picked), item('Podkreślenie', press('underline'), 'Ctrl+U', picked), item('Przekreślenie',press('strike'),'',picked),item('Indeks górny',press('super'),'',picked),item('Indeks dolny',press('sub'),'',picked), item('Wyjustuj',press('al-justify'),'',picked), item('Punktory', press('bullet'), '', picked), '-',
+      item('Pogrubienie', press('bold'), 'Ctrl+B', picked), item('Pochylenie', press('italic'), 'Ctrl+I', picked), item('Podkreślenie', press('underline'), 'Ctrl+U', picked), item('Przekreślenie',press('strike'),'',picked),item('Indeks górny',press('super'),'',picked),item('Indeks dolny',press('sub'),'',picked),item('Hiperłącze',press('link'),'',picked), item('Wyjustuj',press('al-justify'),'',picked), item('Kierunek tekstu od lewej do prawej',press('dir-ltr'),'',picked),item('Kierunek tekstu od prawej do lewej',press('dir-rtl'),'',picked), item('Punktory', press('bullet'), '', picked), '-',
       item('Na wierzch', press('front'), '', picked), item('Na spód', press('back'), '', picked), item('Odwróć w pionie', press('flip'), '', {disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}),item('Odwróć w poziomie',press('flip-h'),'',{disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}), '-',
       item('Rozłóż równomiernie kolumny tabeli', press('tb-even-cols'), '', { disabled: () => selEl()?.type !== 'table' }),
       item('Rozłóż równomiernie wiersze tabeli', press('tb-even-rows'), '', { disabled: () => selEl()?.type !== 'table' }),
@@ -1768,7 +1864,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ]],
   ]);
 
-  compactToolbar(root, ['undo', 'redo', 'layout', 'theme', 'bg', 'trans', 'add-text', 'add-img', 'add-rect', 'add-ellipse', 'add-arrow', 'font', 'size', 'bold', 'italic', 'underline', 'color', 'fill', 'line', 'al-left', 'al-center', 'al-right', 'bullet'], ['new', 'open', 'presenter']);
+  compactToolbar(root, ['undo', 'redo', 'layout', 'theme', 'bg', 'trans', 'add-text', 'add-img', 'add-rect', 'add-ellipse', 'add-arrow', 'font', 'size', 'bold', 'italic', 'underline', 'color', 'fill', 'line', 'line-width', 'al-left', 'al-center', 'al-right', 'bullet'], ['new', 'open', 'presenter']);
 
   const fileInput = $<HTMLInputElement>('fileinput');
   $('open').addEventListener('click', () => fileInput.click());
@@ -1939,6 +2035,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },
   });
 }
+
 
 
 

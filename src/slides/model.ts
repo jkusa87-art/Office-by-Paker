@@ -2,8 +2,21 @@ import { T } from '../i18n';
 import { colorToHex } from '../io/util';
 
 // Model prezentacji. Współrzędne w punktach (1 pt = 12700 EMU); slajd 16:9 to 960 x 540.
-export interface Run { t: string; b?: boolean; i?: boolean; u?: boolean; strike?: boolean; script?: 'super' | 'sub'; color?: string; size?: number; font?: string }
-export interface Para { runs: Run[]; align?: 'left' | 'center' | 'right' | 'justify'; bullet?: boolean }
+export interface Run { t: string; b?: boolean; i?: boolean; u?: boolean; strike?: boolean; script?: 'super' | 'sub'; color?: string; size?: number; font?: string; href?: string }
+export interface Para { runs: Run[]; dir?: 'rtl' | 'ltr'; align?: 'left' | 'center' | 'right' | 'justify'; bullet?: boolean }
+/** Only deliberate external web/mail links, never script/file or relative
+ * targets. Retain the supplied URL text after validating its protocol. */
+export function safeSlideHref(value:unknown):string|undefined {
+  if(typeof value!=='string')return;
+  const href=value.trim();
+  if(!href||href.length>8192||/[\u0000-\u001f\u007f]/.test(value))return;
+  try{
+    const url=new URL(href);
+    if((url.protocol==='http:'||url.protocol==='https:')&&/^https?:\/\//i.test(href)&&url.hostname&&!url.username&&!url.password)return href;
+    if(url.protocol==='mailto:'&&url.pathname)return href;
+  }catch{/* malformed URL */}
+  return;
+}
 export type ElType = 'text' | 'rect' | 'ellipse' | 'roundRect' | 'image' | 'triangle' | 'diamond' | 'rightArrow' | 'downArrow' | 'line' | 'arrow' | 'table' | 'chart';
 export const isLine = (t: ElType) => t === 'line' || t === 'arrow';
 export const isPolygon = (t:ElType) => t==='triangle'||t==='diamond'||t==='rightArrow'||t==='downArrow';
@@ -69,10 +82,14 @@ export function distributeTable(el: El, axis: 'rows' | 'columns') {
   if (el.type !== 'table' || !el.cells?.length) return;
   const rows = el.cells.length, cols = el.cells.reduce((max,row)=>Math.max(max,row.length),0);
   if (!cols || rows > 4096 || cols > 4096 || rows * cols > 1000000) return;
+  const size=axis==='rows'?el.h:el.w,count=axis==='rows'?rows:cols;
+  if(!Number.isFinite(size)||size<=0||size/count<=0)return false;
+  const shares=tableShares(undefined,count);
   // Preserve all existing cells in old, uneven drafts and make every column visible.
+  // Validate absolute geometry before padding any row or changing shares.
   for (const row of el.cells) while (row.length < cols) row.push('');
-  if (axis === 'rows') el.rowH = tableShares(undefined, rows);
-  else el.colW = tableShares(undefined, cols);
+  if (axis === 'rows') el.rowH = shares;
+  else el.colW = shares;
 }
 
 export const MAX_NEW_TABLE_ROWS = 20, MAX_NEW_TABLE_COLS = 10;
@@ -119,33 +136,42 @@ export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol',
     const nextRows = rows + (rowOp ? 1 : 0), nextCols = cols + (rowOp ? 0 : 1);
     if (nextRows > 4096 || nextCols > 4096 || nextRows * nextCols > 1000000) return false;
   }
+  // Plan row dimensions before touching cells; multiplication can underflow
+  // even when a recovered table and all its relative shares are positive.
+  let rowPlan:{height:number;shares:number[]}|undefined;
+  if(rowOp){
+    const heights=tableShares(el.rowH,rows).map(v=>el.h*v);
+    if(op==='addRow')heights.splice(index,0,el.h/rows);
+    else heights.splice(index,1);
+    const height=heights.reduce((a,b)=>a+b,0),shares=heights.map(v=>v/height);
+    if(!Number.isFinite(height)||height<=0||shares.some(v=>!Number.isFinite(v)||v<=0))return false;
+    rowPlan={height,shares};
+  }
+  // Column edits must not turn a positive column into a zero-width one.
+  // Compute normalized shares before modifying or padding any cell.
+  let colPlan:number[]|undefined;
+  if(!rowOp){
+    const widths=tableShares(el.colW,cols);
+    if(adding)widths.splice(index,0,1/cols);
+    else widths.splice(index,1);
+    const sum=widths.reduce((a,b)=>a+b,0);
+    const shares=widths.map(v=>v/sum);
+    if(shares.some(v=>!Number.isFinite(v)||v<=0||el.w*v<=0||!Number.isFinite(el.w*v)))return false;
+    colPlan=shares;
+  }
   if (c.some(row=>row.length!==cols)) {
     if (rows>4096 || cols>4096 || rows*cols>1000000) return false;
     for (const row of c) while(row.length<cols) row.push('');
   }
-  if (rowOp) {
-    const heights = tableShares(el.rowH, rows).map(v => el.h * v);
-    if (op === 'addRow') {
-      c.splice(at ?? rows, 0, Array(cols).fill(''));
-      heights.splice(at ?? rows, 0, el.h / Math.max(rows, 1));
-    } else if (rows > 1) {
-      c.splice(at ?? rows - 1, 1);
-      heights.splice(at ?? rows - 1, 1);
-    }
-    el.h = heights.reduce((a,b) => a+b, 0);
-    if (el.h > 0) el.rowH = heights.map(h => h / el.h);
+  if (rowPlan) {
+    if (op === 'addRow') c.splice(index, 0, Array(cols).fill(''));
+    else c.splice(index, 1);
+    el.h=rowPlan.height;el.rowH=rowPlan.shares;
     return;
   }
-  const widths = tableShares(el.colW, cols);
-  if (op === 'addCol') {
-    c.forEach(row => row.splice(at ?? cols, 0, ''));
-    widths.splice(at ?? cols, 0, 1 / Math.max(1, cols));
-  } else if (cols > 1) {
-    c.forEach(row => row.splice(at ?? cols - 1, 1));
-    widths.splice(at ?? cols - 1, 1);
-  }
-  const sum = widths.reduce((a,b) => a+b, 0);
-  el.colW = widths.map(w => sum > 0 ? w / sum : 1 / widths.length);
+  if (op === 'addCol') c.forEach(row => row.splice(index, 0, ''));
+  else c.forEach(row => row.splice(index, 1));
+  el.colW=colPlan!;
 }
 /** Imported animation sequences are independent of stacking order. New
  * effects without an explicit order follow all imported effects. */
@@ -219,8 +245,16 @@ export function resizeDeckCanvas(deck: Deck, w: number, h: number): boolean {
   const scale=Math.min(w/deck.w,h/deck.h);
   const x=(w-deck.w*scale)/2,y=(h-deck.h*scale)/2;
   const els=[...deck.slides,...(deck.master?[deck.master]:[])].flatMap(sl=>sl.els);
-  if (!Number.isFinite(scale) || scale<=0 || els.some(el=>
-    ![el.x*scale+x,el.y*scale+y,el.w*scale,el.h*scale].every(Number.isFinite))) return false;
+  // Preflight every transformed property, including text and outlines, before
+  // any mutation. A finite box alone does not guarantee finite styles.
+  const positive=(n:number)=>Number.isFinite(n)&&n>0;
+  if (!Number.isFinite(scale) || scale<=0 || els.some(el=>{
+    const nx=el.x*scale+x,ny=el.y*scale+y,nw=el.w*scale,nh=el.h*scale;
+    return ![nx,ny,nw,nh,nx+nw,ny+nh].every(Number.isFinite)||nw<0||nh<0||
+      (el.lineW!==undefined&&(!Number.isFinite(el.lineW*scale)||el.lineW<0))||
+      (el.fs!==undefined&&!positive(el.fs*scale))||
+      (el.paras??[]).some(p=>p.runs.some(run=>!positive((run.size??DEF_SIZE)*scale)));
+  })) return false;
   for(const el of els){
     el.x=el.x*scale+x;el.y=el.y*scale+y;el.w*=scale;el.h*=scale;
     if(el.lineW!==undefined)el.lineW*=scale;
@@ -234,6 +268,7 @@ export function resizeDeckCanvas(deck: Deck, w: number, h: number): boolean {
 export function resizeImageBox(original:{x:number;y:number;w:number;h:number}, handle:string, dx:number, dy:number) {
   const {x,y,w,h}=original;
   if (![x,y,w,h,dx,dy].every(Number.isFinite)||w<=0||h<=0) return null;
+  if(!/^(?:n|ne|e|se|s|sw|w|nw)$/.test(handle))return null;
   const horizontal=handle.includes('e')||handle.includes('w'),vertical=handle.includes('n')||handle.includes('s');
   if(!horizontal&&!vertical)return null;
   const sx=horizontal?1+(handle.includes('w')?-dx:dx)/w:1;
@@ -241,8 +276,10 @@ export function resizeImageBox(original:{x:number;y:number;w:number;h:number}, h
   const desired=horizontal&&vertical?(Math.abs(sx-1)>=Math.abs(sy-1)?sx:sy):horizontal?sx:sy;
   const scale=Math.max(20/w,20/h,desired);
   const nw=w*scale,nh=h*scale;
-  return {x:handle.includes('w')?x+w-nw:!horizontal?x+(w-nw)/2:x,
+  const result={x:handle.includes('w')?x+w-nw:!horizontal?x+(w-nw)/2:x,
     y:handle.includes('n')?y+h-nh:!vertical?y+(h-nh)/2:y,w:nw,h:nh};
+  if(![result.x,result.y,nw,nh,result.x+nw,result.y+nh].every(Number.isFinite)||nw<=0||nh<=0)return null;
+  return result;
 }
 
 export const slideBg = (deck: Deck, s: Slide): string => s.bg || deck.master?.bg || '#ffffff';
@@ -290,7 +327,12 @@ export function moveSection(deck: Deck, id: string, dir: 1 | -1): number {
 export function groupSlideElements(slide: Slide, selected: El[]): string | undefined {
   const members = new Set(selected);
   const old = slide.els;
-  const grouped = old.filter(el => members.has(el));
+  // A group is a single stacking unit. A stale/partial selection must
+  // not tear an existing group apart when combined with other objects.
+  const pickedGroups = new Set(old.filter(el => members.has(el) && el.grp).map(el => el.grp!));
+  const grouped = old.filter(el => members.has(el) || (el.grp !== undefined && pickedGroups.has(el.grp)));
+  for (const el of grouped) members.add(el);
+  if (grouped.length && grouped[0].grp && grouped.every(el => el.grp === grouped[0].grp)) return undefined;
   if (grouped.length < 2) return undefined;
   const front = old.lastIndexOf(grouped[grouped.length - 1]);
   const group = 'g' + newId();
@@ -446,6 +488,7 @@ export function applyTheme(deck: Deck, t: Theme) {
     });
   }
 }
+
 
 
 

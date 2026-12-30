@@ -127,9 +127,13 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
     if(typeof href!=='string'||!href.startsWith('#')||href.length<2)return null;
     try{return decodeURIComponent(href.slice(1));}catch{return href.slice(1);}
   };
-  const stack=[doc];
+  // Bound the source traversal itself, before the recursive expansion.
+  // A cyclic or excessively deep recovered document must fail explicitly.
+  const stack:{node:J;depth:number}[]=[{node:doc,depth:0}];
+  let scanned=0;
   while(stack.length){
-    const n=stack.pop()!;
+    const {node:n,depth}=stack.pop()!;
+    if(++scanned>MAX_NODES||depth>256)throw new Error('Dokument seryjny jest za duży. Podziel rekordy na mniejsze partie.');
     for(const m of n.marks??[]){
       if(m.type==='bookmark'&&typeof m.attrs?.name==='string'){
         sourceNames.add(m.attrs.name);reserved.add(m.attrs.name);
@@ -138,7 +142,7 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
       }
     }
     if(n.type==='xref'&&typeof n.attrs?.target==='string')reserved.add(n.attrs.target);
-    for(const child of n.content??[])stack.push(child);
+    for(const child of n.content??[])stack.push({node:child,depth:depth+1});
   }
   let serial=0;
   let names=new Map<string,string>();

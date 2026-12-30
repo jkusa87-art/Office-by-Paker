@@ -1,8 +1,8 @@
 import { parseOfficeXml } from '../io/office-xml';
 // Import i eksport ODP (OpenDocument Presentation, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
-import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
+import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
+import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName, imageSize } from '../io/util';
 
 const NS = {
   office: 'urn:oasis:names:tc:opendocument:xmlns:office:1.0',
@@ -53,15 +53,18 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     .replace(/\n/g, '<text:line-break/>').replace(/\t/g, '<text:tab/>');
   const paragraphs = (text: string) => text.split(/\r\n?|\n/).map(line => `<text:p>${spaces(line)}</text:p>`).join('');
   const parasXml = (paras?: Para[]): string => (paras ?? []).map((p) => {
-    const al = p.align === 'center' ? 'center' : p.align === 'right' ? 'end' : p.align === 'justify' ? 'justify' : 'start';
-    const ps = reg(paraStyles, 'P', al, (n) => `<style:style style:name="${n}" style:family="paragraph"><style:paragraph-properties fo:text-align="${al}"/></style:style>`);
+    const al=p.align==='center'?'center':p.align==='justify'?'justify':p.align==='right'?(p.dir==='rtl'?'start':'end'):(p.dir==='rtl'?'end':'start');
+    const direction=p.dir?` style:writing-mode="${p.dir==='rtl'?'rl-tb':'lr-tb'}"`:'';
+    const ps = reg(paraStyles, 'P', al+'|'+(p.dir??''), (n) => `<style:style style:name="${n}" style:family="paragraph"><style:paragraph-properties fo:text-align="${al}"${direction}/></style:style>`);
     const spans = p.runs.map((r) => {
       const props = [r.size ? `fo:font-size="${r.size}pt"` : '', r.b ? 'fo:font-weight="bold"' : '', r.i ? 'fo:font-style="italic"' : '',
         r.u ? 'style:text-underline-style="solid" style:text-underline-width="auto" style:text-underline-color="font-color"' : '',
         r.strike ? 'style:text-line-through-style="solid" style:text-line-through-type="single"' : '',
         r.script ? `style:text-position="${r.script} 58%"` : '',
         r.color ? `fo:color="${hexc(r.color)}"` : '', r.font ? `fo:font-family="${esc(r.font)}"` : ''].filter(Boolean).join(' ');
-      const body = r.t.split(NUM_FIELD).map(spaces).join('<text:page-number>1</text:page-number>');
+      const value=r.t.split(NUM_FIELD).map(spaces).join('<text:page-number>1</text:page-number>');
+      const href=safeSlideHref(r.href);
+      const body=href?`<text:a xlink:type="simple" xlink:href="${esc(href)}">${value}</text:a>`:value;
       if (!props) return body;
       const tn = reg(textStyles, 'T', props, (n) => `<style:style style:name="${n}" style:family="text"><style:text-properties ${props}/></style:style>`);
       return `<text:span text:style-name="${tn}">${body}</text:span>`;
@@ -203,7 +206,7 @@ const toPt = (v: string | null): number | null => {
   return Number.isFinite(points) ? points : null;
 };
 
-interface St { family: string; parent?: string; run: Partial<Run>; align?: string; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; mirror?: string; arrow?: boolean; startArrow?: boolean; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; hidden?:boolean; rowh?: string; colw?: string }
+interface St { family: string; parent?: string; run: Partial<Run>; align?: string; dir?: 'rtl'|'ltr'; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; mirror?: string; arrow?: boolean; startArrow?: boolean; anchor?: string; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; hidden?:boolean; rowh?: string; colw?: string }
 
 export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
@@ -274,6 +277,9 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const ff = A(p, NS.fo, 'font-family') ?? (alias && (fontNames.get(alias) ?? alias)); if (ff) s.run.font = ff.replace(/['"]/g, '').split(',')[0].trim();
       } else if (p.localName === 'paragraph-properties') {
         const al = A(p, NS.fo, 'text-align'); if (al) s.align = al;
+        const mode=A(p,NS.style,'writing-mode');
+        if(mode==='rl-tb'||mode==='rl')s.dir='rtl';
+        else if(mode==='lr-tb'||mode==='lr')s.dir='ltr';
       } else if (p.localName === 'graphic-properties') {
         const f = A(p, NS.draw, 'fill'); if (f) s.fillOn = f !== 'none';
         const fc = A(p, NS.draw, 'fill-color'); if (fc && /^#[0-9a-f]{6}$/i.test(fc)) s.fill = fc.toLowerCase();
@@ -324,7 +330,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   };
   const merged = (name: string | null, family: string): St => {
     const r: St = { family: '', run: {} };
-    for (const s of chain(name, family)) { Object.assign(r.run, s.run); for (const k of ['align', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'mirror', 'arrow', 'startArrow', 'anchor', 'bg', 'trans', 'hide', 'hidden', 'rowh', 'colw'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
+    for (const s of chain(name, family)) { Object.assign(r.run, s.run); for (const k of ['align', 'dir', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'mirror', 'arrow', 'startArrow', 'anchor', 'bg', 'trans', 'hide', 'hidden', 'rowh', 'colw'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
     return r;
   };
 
@@ -364,6 +370,28 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     return id;
   };
 
+  // Flat XML presentations (and some ODP producers) provide the picture
+  // as base64 binary data instead of a Pictures/ relationship. Recognize
+  // only supported raster signatures; never execute or fetch a payload.
+  const addInlineMedia = (image: Element): string | null => {
+    const binary = kids(image).find(c => c.namespaceURI === NS.office && c.localName === 'binary-data');
+    if (!binary) return null;
+    const encoded = (binary.textContent ?? '').replace(/[\t\r\n ]/g,'');
+    if (!encoded || encoded.length > 64*1024*1024 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) return null;
+    let decoded: string;
+    try { decoded = atob(encoded); } catch { return null; }
+    const bytes = Uint8Array.from(decoded, c => c.charCodeAt(0));
+    if (!imageSize(bytes)) return null;
+    const signature = (a:number[], offset=0) => a.every((v,i)=>bytes[i+offset]===v);
+    const mime = signature([137,80,78,71,13,10,26,10]) ? 'image/png' :
+      signature([255,216]) ? 'image/jpeg' : signature([71,73,70]) ? 'image/gif' :
+      signature([66,77]) ? 'image/bmp' : signature([82,73,70,70]) && signature([87,69,66,80],8) ? 'image/webp' : null;
+    if (!mime) return null;
+    const id = `m${Object.keys(deck.media).length + 1}`;
+    deck.media[id] = bytesToDataUri(bytes,mime);
+    return id;
+  };
+
   const parasOf = (box: Element, base: Partial<Run>, bulletDefault: boolean, pageNumber = NUM_FIELD): Para[] => {
     const out: Para[] = [];
     const flatText = (n: Node, props: Partial<Run>, runs: Run[]) => {
@@ -386,6 +414,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           else if (e.localName === 'line-break') runs.push({ t: '\n', ...props });
           else if (e.localName === 'page-number') runs.push({ t: pageNumber, ...props });
           else if (e.localName === 'span') flatText(e, { ...props, ...merged(A(e, NS.text, 'style-name'), 'text').run }, runs);
+          else if(e.localName==='a')flatText(e,{...props,...merged(A(e,NS.text,'style-name'),'text').run,href:safeSlideHref(A(e,NS.xlink,'href'))},runs);
           else flatText(e, props, runs);
         }
       }
@@ -403,7 +432,8 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         if(Object.keys(effective).length||Object.keys(inherited).length)runs.push({...effective,...inherited,t:''});
       }
       const al = ms.align ?? defaultParagraph?.align;
-      out.push({ runs, align: al === 'center' ? 'center' : al === 'end' || al === 'right' ? 'right' : al === 'justify' ? 'justify' : undefined, bullet: bullet || undefined });
+      const dir=ms.dir??defaultParagraph?.dir;
+      out.push({ runs,...(dir?{dir}:{}), align: al==='center'?'center':al==='justify'?'justify':al==='right'||(al==='end'&&dir!=='rtl')||((al==='start'||!al)&&dir==='rtl')?'right':undefined, bullet: bullet || undefined });
     };
     const walk = (el: Element, bullet: boolean) => {
       for (const c of kids(el)) {
@@ -418,6 +448,21 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     return out;
   };
 
+  // A native draw:z-index takes precedence over serialization order. Sort
+  // sibling drawing nodes only; an entire group remains one stacking unit.
+  const drawingOrder = (parent: Element): Element[] => {
+    const nodes=kids(parent).filter(node=>node.namespaceURI===NS.draw);
+    const rank=(node:Element) => {
+      const raw=A(node,NS.draw,'z-index'), value=Number(raw);
+      return raw!==null&&/^\d+$/.test(raw)&&Number.isSafeInteger(value)?value:null;
+    };
+    // Unranked nodes retain their serialization slots, including legacy OBP
+    // groups with global child indices but no index on the group itself.
+    const indexed=nodes.filter(node=>rank(node)!==null).sort((a,b)=>rank(a)!-rank(b)!);
+    let i=0;
+    return nodes.map(node=>rank(node)===null?node:indexed[i++]);
+  };
+
   const handle = async (node: Element, els: El[], remember?: (node:Element, el:El)=>void, dx = 0, dy = 0) => {
       const ln = node.localName;
       if (node.namespaceURI !== NS.draw) return;
@@ -427,7 +472,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       // Impress writes a double reflection as a half-turn around the local origin.
       const rotation = /^rotate\s*\(\s*([+-]?[\d.]+)\s*\)\s*(?=translate)/.exec(transform);
       const halfTurn = rotation && Math.abs(Math.abs(Number(rotation[1])) - Math.PI) < 1e-6 &&
-        !['g','a','line','connector'].includes(ln);
+        !['g','a'].includes(ln);
       const offset = /^translate\s*\(\s*([^,\s)]+)(?:[,\s]+([^,\s)]+))?\s*\)$/.exec(halfTurn ? transform.slice(rotation[0].length) : transform);
       let reversed = false;
       if (offset) {
@@ -445,7 +490,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       }
       if (ln === 'g' || ln === 'a') {
         const start = els.length;
-        for (const c of kids(node)) {
+        for (const c of drawingOrder(node)) {
           const index = els.length;
           await handle(c, els, remember, dx, dy);
           if (els.length > index) remember?.(c, els[els.length - 1]);
@@ -458,10 +503,11 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       }
       if (ln === 'line' || ln === 'connector') {
         const raw = ['x1','y1','x2','y2'].map(key=>A(node,NS.svg,key));
-        const [x1,y1,x2,y2] = raw.map(v=>v?.trim()==='0'?0:toPt(v));
+        let [x1,y1,x2,y2] = raw.map(v=>v?.trim()==='0'?0:toPt(v));
         if (raw.some((v,i)=>v!==null && [x1,y1,x2,y2][i]===null))
           throw new Error('Niepoprawna geometria linii ODP.');
         if (x1 === null || y1 === null || x2 === null || y2 === null) return;
+        if(reversed){x1=-x1;y1=-y1;x2=-x2;y2=-y2;}
         if (![dx+Math.min(x1,x2),dy+Math.min(y1,y2),Math.abs(x2-x1),Math.abs(y2-y1)].every(Number.isFinite))
           throw new Error('Niepoprawna geometria linii ODP.');
         const named = merged(A(node, NS.draw, 'style-name'), 'graphic');
@@ -496,7 +542,10 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       const pst = merged(A(node, NS.presentation, 'style-name'), 'presentation');
       const graphic = merged(A(node, NS.draw, 'style-name'), 'graphic');
       const def = defaults.get('graphic');
-       const gst = { ...def, ...pst, ...graphic, run: { ...pst.run, ...graphic.run } };
+      // Graphic-family defaults supply the inherited typeface and size of
+      // drawing text. A paragraph-family default and then explicit shape
+      // styles can override them; do not throw the graphic defaults away.
+      const gst = { ...def, ...pst, ...graphic, run: { ...def?.run, ...defaults.get('paragraph')?.run, ...pst.run, ...graphic.run } };
       const base: Partial<Run> = gst.run;
       const anchor = (gst.anchor ?? pst.anchor) as El['anchor'] | undefined;
       const pos = { x: dx + (x ?? 0) - (reversed ? w : 0), y: dy + (y ?? 0) - (reversed ? h : 0), w, h };
@@ -513,7 +562,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         let emptyEmbeddedImage=false;
         for (const img of hasTable || hasText ? [] : images) {
           const href = A(img, NS.xlink, 'href');
-          const id = href && !href.startsWith('http') ? await addMedia(href) : null;
+          const id = (href && !href.startsWith('http') ? await addMedia(href) : null) ?? addInlineMedia(img);
           if (!id) {
             if(href && !href.startsWith('http')){
               let path=href.replace(/^\.\//,'');
@@ -623,7 +672,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     const master: Slide = { els: [] };
     const ms = merged(A(mp, NS.draw, 'style-name'), 'drawing-page');
     if (ms.bg && !/^#f{6}$/i.test(ms.bg)) master.bg = ms.bg;
-    for (const c of kids(mp)) if (!c.getAttributeNS(NS.presentation, 'class')) await handle(c, master.els);
+    for (const c of drawingOrder(mp)) if (!c.getAttributeNS(NS.presentation, 'class')) await handle(c, master.els);
     if (master.els.length || master.bg) deck.master = master;
   }
   for (const page of pages) {
@@ -646,7 +695,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
        const ms = merged(A(pageMaster, NS.draw, 'style-name'), 'drawing-page');
        slide.bg = ps.bg ?? ms.bg ?? '#ffffff';
        if (!slide.hideMaster) {
-         for (const c of kids(pageMaster)) if (!c.getAttributeNS(NS.presentation, 'class')) await handle(c, slide.els);
+         for (const c of drawingOrder(pageMaster)) if (!c.getAttributeNS(NS.presentation, 'class')) await handle(c, slide.els);
        }
        slide.hideMaster = true;
      } else if (ps.bg && (!/^#f{6}$/i.test(ps.bg) || deck.master?.bg)) slide.bg = ps.bg;
@@ -678,7 +727,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         byId.set(xid,el);
       }
     };
-    for (const c of kids(page)) {
+    for (const c of drawingOrder(page)) {
       const n0 = slide.els.length; await handle(c, slide.els, remember);
       if (slide.els.length > n0) remember(c, slide.els[slide.els.length - 1]);
     }
@@ -698,6 +747,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   if (!deck.slides.length) deck.slides.push({ els: [] });
   return deck;
 }
+
 
 
 

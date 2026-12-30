@@ -63,6 +63,10 @@ export function tableClipboardText(slice: Slice): string {
     }
     rows.push(values.join('\t'));
   }
+  // A trailing line break alone is only a record terminator in TSV.
+  // Emit the last blank row explicitly, including a covered vertical merge.
+  // Multi-column blank rows already carry their tab delimiters.
+  if(map.width===1&&rows.length&&rows[rows.length-1]==='')rows[rows.length-1]='""';
   return rows.join('\n');
 }
 
@@ -74,11 +78,13 @@ export function calcHtml(html: string): string {
   const legacySizes = [0,10,13,16,18,24,32,48];
   for (const font of template.content.querySelectorAll<HTMLElement>('td font,th font')) {
     const span = document.createElement('span');
-    span.style.color = font.getAttribute('color') ?? '';
+    // Inline CSS takes precedence over obsolete HTML presentational attributes.
+    span.style.color = font.style.color || font.getAttribute('color') || '';
     // Assign through CSSOM rather than concatenate untrusted clipboard CSS.
-    span.style.fontFamily = font.getAttribute('face') ?? '';
+    span.style.fontFamily = font.style.fontFamily || font.getAttribute('face') || '';
     const size = font.getAttribute('size')?.trim() ?? '';
-    if (/^[1-7]$/.test(size)) span.style.fontSize = legacySizes[Number(size)] + 'px';
+    if (font.style.fontSize) span.style.fontSize=font.style.fontSize;
+    else if (/^[1-7]$/.test(size)) span.style.fontSize = legacySizes[Number(size)] + 'px';
     else if (/^[+-]\d+$/.test(size)) {
       // HTML's legacy relative font size is relative to the default size 3.
       // Clamp to the seven legal sizes before indexing the conversion table.
@@ -103,10 +109,20 @@ export function calcHtml(html: string): string {
       }
       return current;
     };
-    const base=values(cell,{});
-    if(props.some(p=>base[p])) {
+    // Table, row group and row can define inherited text properties too.
+    // Stop at the containing table so a nested table is handled independently.
+    const ancestors:HTMLElement[]=[];
+    for(let parent=cell.parentElement;parent;parent=parent.parentElement){
+      ancestors.unshift(parent);
+      if(parent.tagName==='TABLE')break;
+    }
+    const base=values(cell,ancestors.reduce<TextStyle>((style,el)=>values(el,style),{}));
+    {
+      // Paragraphs and descendants may carry all the styling even when the
+      // TD itself has none. Traverse them and only wrap styled text.
       const apply=(n:globalThis.Node, inherited:TextStyle)=>{
         if(n.nodeType===3 && n.nodeValue) {
+          if(!props.some(p=>inherited[p]))return;
           const span=document.createElement('span');
           for(const p of props) if(inherited[p]) span.style[p]=inherited[p]!;
           if(!span.getAttribute('style')) return;
@@ -119,8 +135,13 @@ export function calcHtml(html: string): string {
       };
       for(const n of Array.from(cell.childNodes))apply(n,base);
     }
-    const align = cell.style.textAlign || cell.getAttribute('align')?.toLowerCase();
-    const inherited = align && ['left','right','center','justify'].includes(align) ? align : undefined;
+    // Calc/HTML may align the whole table, a row group or one row.
+    // Nearest supported declaration wins; never inherit from an outer table.
+    const alignment = (el:HTMLElement) => {
+      const raw=(el.style.textAlign || el.getAttribute('align') || '').toLowerCase();
+      return ['left','right','center','justify'].includes(raw)?raw:undefined;
+    };
+    const inherited = alignment(cell) ?? ancestors.reduce<string|undefined>((current,el)=>alignment(el)??current,undefined);
     if (inherited && !cell.querySelector('p,div,table,ul,ol,h1,h2,h3,h4,h5,h6') && cell.firstChild) {
       const p = document.createElement('p');
       while (cell.firstChild) p.appendChild(cell.firstChild);

@@ -1,3 +1,4 @@
+import { textFormatParts } from './formatTokens';
 // Model danych arkusza i pomocnicze funkcje adresowania komórek.
 export const MAX_ROWS = 100000, MAX_COLS = 200;
 export interface Style {
@@ -9,7 +10,7 @@ export interface Style {
   va?: 'top' | 'middle' | 'bottom'; wrap?: boolean;
 }
 export interface SheetImage { src: string; r: number; c: number; dx: number; dy: number; w: number; h: number }
-export interface Cell { v?: number | string | boolean; f?: string; s?: Style; note?: string }
+export interface Cell { v?: number | string | boolean; f?: string; s?: Style; note?: string; error?: true }
 export interface Merge { r1: number; c1: number; r2: number; c2: number }
 export interface Sheet {
   visibility?: 'hidden' | 'veryHidden';
@@ -109,7 +110,7 @@ export function calendarInput(t: string, style?: Style): Cell | undefined {
   // A calendar date edited after applying a custom date format should not
   // reset to the automatically inferred Polish date notation.
   const oldDate=(style?.fmt??'').replace(/"[^"]*"|\\./g,'');
-  if((match[1]||match[4])&&(!match[7]||/[hs]/i.test(oldDate))&&/[dy]/i.test(oldDate)&&!/[0#]/.test(oldDate.replace(/ss?[.,]0{1,3}(?!0)/gi,'ss')))fmt=style!.fmt!;
+  if((match[1]||match[4])&&(!match[7]||/[hs]/i.test(oldDate))&&(/[dy]/i.test(oldDate)||/^m{1,5}$/i.test(oldDate.trim()))&&!/[0#]/.test(oldDate.replace(/ss?[.,]0{1,3}(?!0)/gi,'ss')))fmt=style!.fmt!;
   return { v, s: { ...style, fmt } };
 }
 
@@ -118,9 +119,14 @@ export function parseInput(text: string, prev?: Cell): Cell | undefined {
   const s = prev?.s;
   if (text === '') return s ? { s } : undefined;
   if (text.startsWith("'")) return { v: text.slice(1), s };
-  if (s?.fmt === '@') return { v: text, s };
+  if (s?.fmt && textFormatParts(s.fmt)) return { v: text, s };
   if (text.startsWith('=') && text.length > 1) return { f: text.slice(1), s };
-  const t = text.trim();
+  const trimmed = text.trim();
+  // Polish grouped numerals use ordinary, nonbreaking or narrow NB spaces.
+  // Require complete three-digit groups; never coerce arbitrary text/IDs.
+  const grouped = /^[+-]?[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+(?:[,.]\d+)?(?:\s*%)?$/.test(trimmed);
+  const compact = grouped ? trimmed.replace(/[ \u00a0\u202f]/g,'') : trimmed;
+  const t = grouped && /^[+-]?\d{16,}$/.test(compact) ? trimmed : compact;
   if (/^[+-]?(\d+([.,]\d*)?|[.,]\d+)(e[+-]?\d+)?$/i.test(t)) {
     const value = Number(t.replace(',', '.'));
     return { v: Number.isFinite(value) ? value : text, s };

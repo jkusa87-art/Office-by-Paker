@@ -254,7 +254,17 @@ export function insertCaption(editor: Editor, label: string) {
   let tableDepth=0;
   if(above)for(let depth=$from.depth;depth>0;depth--)
     if($from.node(depth).type.name==='table'){tableDepth=depth;break;}
-  const pos = above && tableDepth ? $from.before(tableDepth) : $to.depth ? $to.after(1) : $to.pos;
+  // Keep a figure caption next to its paragraph inside a cell, quote or list
+  // item when that container accepts paragraphs. Fall back to an outer
+  // block only when the nearer parent cannot hold another paragraph.
+  let pos = $to.pos;
+  if(above && tableDepth) pos=$from.before(tableDepth);
+  else for(let depth=$to.depth;depth>0;depth--){
+    const parent=$to.node(depth-1),index=$to.indexAfter(depth-1);
+    if(parent.canReplaceWith(index,index,editor.schema.nodes.paragraph)){
+      pos=$to.after(depth);break;
+    }
+  }
   const marks = [{ type: 'italic' }];
   editor.chain().focus().insertContentAt(pos, { type: 'paragraph', attrs: { textAlign: 'center' }, content: [
     { type: 'text', text: `${label} `, marks }, { type: 'seqField', attrs: { label }, marks }, { type: 'text', text: ': ', marks },

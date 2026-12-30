@@ -24,7 +24,7 @@ export function mountImageResize(editor: Editor, maxW: () => number) {
     const el = imgEl();
     if (!el || !el.isConnected) { box.hidden = true; return; }
     const r = el.getBoundingClientRect();
-    if (r.width < 2 || r.bottom < 0 || r.top > innerHeight) { box.hidden = true; return; }
+    if (r.width < 2 || r.height < 2 || r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= innerWidth) { box.hidden = true; return; }
     box.hidden = false;
     Object.assign(box.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
   };

@@ -32,7 +32,7 @@ export function sparkSvg(vals: (number | null)[], type: 'line' | 'column', color
   let body = '';
   if (type === 'column') {
     const bw = W / n; const y0 = y(0);
-    vals.forEach((v, i) => { if (!finite(v)) return; const yy = y(v); const top = Math.min(+yy, +y0), h = Math.max(1, Math.abs(+yy - +y0)); body += `<rect x="${(i * bw + bw * 0.15).toFixed(1)}" y="${top}" width="${(bw * 0.7).toFixed(1)}" height="${h}" fill="${color}"/>`; });
+    vals.forEach((v, i) => { if (!finite(v)) return; const yy = y(v); const top = Math.min(+yy, +y0), h = Math.max(1, Math.abs(+yy - +y0)); body += `<rect x="${(i * bw + bw * 0.15).toFixed(6)}" y="${top}" width="${(bw * 0.7).toFixed(6)}" height="${h}" fill="${color}"/>`; });
   } else {
     // Empty samples are gaps, not interpolated measurements. Isolated
     // samples (including those separated by gaps) still get a visible dot.

@@ -1,4 +1,5 @@
 import { literalEditText } from './model';
+import { copyWorkbookSheets } from './copyWorkbook';
 import { T } from '../i18n';
 import { selectionStats, dataRowSet } from './selectionStats';
 import { planFill, planDragFill, planCellWrites, planSparseWrites, planSingleCellWrite } from './fill';
@@ -68,6 +69,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       </div>
       <input type="file" id="mergeinput" hidden multiple accept=".xlsx,.xlsm,.ods,.csv,.tsv,.txt">
       <input type="file" id="fileinput" hidden accept=".xlsx,.xlsm,.xltx,.ods,.csv,.tsv,.txt">
+      <input type="file" id="copybookinput" hidden accept=".xlsx,.ods">
     </div>
     <div class="toolbar">
       <button class="tb" id="undo" title="Cofnij (Ctrl+Z)">↶</button><button class="tb" id="redo" title="Ponów (Ctrl+Y)">↷</button><span class="sep"></span>
@@ -96,6 +98,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
 
   let wb: Workbook = newWorkbook();
   let si = 0;
+  // Explicit tab selection for group commands only; cell editing remains on the active sheet.
+  const selectedTabs = new Set<Sheet>();
   let sel: Sel = { ar: 0, ac: 0, fr: 0, fc: 0 };
   let ev = new Evaluator(wb);
   let editing: { r: number; c: number; orig: string } | null = null;
@@ -1921,15 +1925,37 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     $('tabs').querySelectorAll<HTMLButtonElement>('.tab[data-i]').forEach(b=>{
       const active=Number(b.dataset.i)===si;
       b.classList.toggle('on',active); if(active)b.setAttribute('aria-current','true');else b.removeAttribute('aria-current');
+      const grouped=active||selectedTabs.has(wb.sheets[Number(b.dataset.i)]);
+      b.setAttribute('aria-pressed',String(grouped));
+      b.classList.toggle('group-selected',grouped&&!active);
     });
   }
   function activateSheet(owner:Sheet) {
     const next=wb.sheets.indexOf(owner);
-    if(next<0||owner.visibility||next===si)return;
+    if(next<0||owner.visibility)return;
+    selectedTabs.clear();
+    if(next===si){updateActiveTab();return;}
     if(editing)commitEdit('none');
     views.set(sheet(),currentView()); si=next; restoreView();
     // Keep the tab DOM alive across the first click of a double click.
     updateActiveTab(); render(); persistSoon();
+  }
+  function selectTab(owner:Sheet,e:MouseEvent) {
+    if(owner.visibility||!wb.sheets.includes(owner))return;
+    if(!e.ctrlKey&&!e.metaKey&&!e.shiftKey){activateSheet(owner);return;}
+    if(editing)commitEdit('none');
+    if(e.shiftKey){
+      selectedTabs.clear();
+      const a=wb.sheets.indexOf(owner),lo=Math.min(si,a),hi=Math.max(si,a);
+      for(let i=lo;i<=hi;i++)if(!wb.sheets[i].visibility&&i!==si)selectedTabs.add(wb.sheets[i]);
+    }else if(owner!==sheet()){
+      if(selectedTabs.has(owner))selectedTabs.delete(owner);else selectedTabs.add(owner);
+    }
+    updateActiveTab();
+  }
+  function selectedGroup(owner:Sheet):Sheet[] {
+    const group=visibleSheets().filter(s=>s===sheet()||selectedTabs.has(s));
+    return group.includes(owner)?group:[owner];
   }
   const sheetAlive=(owner:Sheet,book:Workbook)=>!leftWorkbook&&root.isConnected&&wb===book&&wb.sheets.includes(owner);
   function uniqueSheetName(base:string) {
@@ -2071,8 +2097,54 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   function tabMenu(owner:Sheet,x:number,y:number) {
     const book=wb,run=(fn:()=>unknown)=>()=>{if(sheetAlive(owner,book))return fn();};
     const visible=visibleSheets(),i=visible.indexOf(owner);
+    const group=selectedGroup(owner);
+    // Guard delayed commands against a changed workbook or selection.
+    const groupRun=(fn:()=>void)=>run(()=>{
+      const now=selectedGroup(owner);
+      if(now.length!==group.length||now.some((s,j)=>s!==group[j]))return;
+      if(editing)commitEdit('none');
+      fn();
+    });
+    const sameGroup=()=>sheetAlive(owner,book)&&selectedGroup(owner).length===group.length&&selectedGroup(owner).every((s,j)=>s===group[j]);
+    const suffix=' ('+group.length+')';
     const items:([string,()=>unknown]|'-')[]=[
+      ...(group.length>1?[
+        ...(group.length<visible.length&&!group.some(s=>s.protect)? [[T('Ukryj arkusz')+suffix,groupRun(()=>{
+          if(group.some(s=>s.protect||s.visibility)||group.length>=visibleSheets().length)return;
+          change(()=>{
+            const active=sheet();views.set(active,currentView());
+            group.forEach(s=>s.visibility='hidden');
+            if(group.includes(active)){si=visibleIndex(si);restoreView();}
+          },true);renderTabs();
+        })] as [string,()=>unknown]]:[]),
+        [T(owner.showGridLines===false?'Pokaż linie siatki':'Ukryj linie siatki')+suffix,groupRun(()=>{
+          const show=owner.showGridLines===false;
+          if(group.every(s=>show?s.showGridLines!==false:s.showGridLines===false))return;
+          change(()=>group.forEach(s=>{if(show)delete s.showGridLines;else s.showGridLines=false;}),true);
+        })] as [string,()=>unknown],
+        ...(!group.some(s=>s.protect)? [[T('Kolor zakładki…')+suffix,groupRun(()=>{void (async()=>{
+          if(group.some(s=>s.protect))return;
+          const previous=group.map(s=>s.tabColor);
+          const r=await dialog(root,'Kolor zakładki…',[{label:'Kolor (#RRGGBB)',type:'color',value:validTabColor(owner.tabColor)?owner.tabColor:'#287C65'}]);
+          if(!r||!sameGroup()||group.some((s,j)=>s.protect||s.tabColor!==previous[j]))return;
+          const color=r[0].trim();
+          if(!validTabColor(color)){toast(root,'Nieprawidłowy kolor zakładki.');return;}
+          if(group.every(s=>s.tabColor?.toUpperCase()===color.toUpperCase()))return;
+          if(editing)commitEdit('none');
+          change(()=>group.forEach(s=>s.tabColor=color.toUpperCase()),true);renderTabs();
+        })();})] as [string,()=>unknown]]:[]),
+        ...(!group.some(s=>s.protect)&&group.some(s=>s.tabColor)? [[T('Usuń kolor zakładki')+suffix,groupRun(()=>{
+          if(group.some(s=>s.protect)||!group.some(s=>s.tabColor))return;
+          change(()=>group.forEach(s=>{delete s.tabColor;}),true);renderTabs();
+        })] as [string,()=>unknown]]:[]),
+        [T(group.every(s=>s.protect)?'Odblokuj arkusz':'Chroń arkusz')+suffix,groupRun(()=>{
+          const protect=!group.every(s=>s.protect);
+          change(()=>group.forEach(s=>{if(protect)s.protect=true;else delete s.protect;}),true);renderTabs();
+        })] as [string,()=>unknown],
+        '-' as const
+      ]:[]),
       ['Nowy arkusz',run(()=>insertTab(owner))],
+      ['Kopiuj arkusze z pliku…',run(()=>$<HTMLInputElement>('copybookinput').click())],
       ...(!owner.protect? [['Zmień nazwę',run(()=>renameTab(owner))] as [string,()=>unknown]]:[]),
       ...(!owner.protect? [['Kolor zakładki…',run(()=>colorTab(owner))] as [string,()=>unknown]]:[]),
       ...(!owner.protect&&owner.tabColor? [['Usuń kolor zakładki',run(()=>clearTabColor(owner))] as [string,()=>unknown]]:[]),
@@ -2090,16 +2162,18 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   }
   function renderTabs() {
     const t=$('tabs');
+    // Structural updates or workbook replacement invalidate the transient group.
+    selectedTabs.clear();
     // Keep at least one usable tab for malformed all-hidden imports, without changing file metadata.
     const visible=visibleSheets();
-    t.innerHTML=wb.sheets.map((s,i)=>s.visibility&&visible.length?'':'<button '+(i===si?'aria-current="true" ':'')+'aria-haspopup="menu" class="tab'+(i===si?' on':'')+'" data-i="'+i+'"'+(validTabColor(s.tabColor)?' style="box-shadow:inset 0 -3px 0 '+s.tabColor+'"':'')+' title="Dwukrotne kliknięcie: zmień nazwę">'+esc(s.name)+'</button>').join('')+
+    t.innerHTML=wb.sheets.map((s,i)=>s.visibility&&visible.length?'':'<button '+(i===si?'aria-current="true" ':'')+'aria-pressed="'+(i===si)+'" aria-haspopup="menu" class="tab'+(i===si?' on':'')+'" data-i="'+i+'"'+(validTabColor(s.tabColor)?' style="box-shadow:inset 0 -3px 0 '+s.tabColor+'"':'')+' title="Dwukrotne kliknięcie: zmień nazwę">'+esc(s.name)+'</button>').join('')+
       '<button class="tab add" id="addsheet" title="Nowy arkusz">＋</button>'+
       (visible.length>1?'<button class="tab add" id="delsheet" title="Usuń bieżący arkusz">🗑</button>':'')+
       '<button class="tab add" id="sheetmenu" aria-haspopup="menu" title="Opcje arkusza" aria-label="Opcje arkusza">⋯</button>';
     t.querySelectorAll<HTMLButtonElement>('.tab[data-i]').forEach(b=>{
       const owner=wb.sheets[Number(b.dataset.i)];
-      b.addEventListener('click',()=>activateSheet(owner));
-      b.addEventListener('dblclick',()=>void renameTab(owner));
+      b.addEventListener('click',e=>selectTab(owner,e));
+      b.addEventListener('dblclick',e=>{if(!e.ctrlKey&&!e.metaKey&&!e.shiftKey)void renameTab(owner);});
       b.addEventListener('contextmenu',e=>{e.preventDefault();e.stopPropagation();b.focus();tabMenu(owner,e.clientX,e.clientY);});
       b.addEventListener('keydown',e=>{
         if(e.key==='ContextMenu'||(e.key==='F10'&&e.shiftKey)){
@@ -2142,6 +2216,25 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       void addRecent(file, 'tabele');
       toast(root, `Otwarto: ${file.name}`);
     } catch (e) { if (current()) toast(root, `Nie udało się otworzyć pliku: ${(e as Error).message}`); }
+  }
+  async function copyBook(file:File) {
+    if(editing)commitEdit('none');
+    const current=fileOpens.begin();
+    const ext=file.name.split('.').pop()?.toLowerCase();
+    if(ext!=='xlsx'&&ext!=='ods'){toast(root,'Nieobsługiwany format.');return;}
+    try{
+      const data=await readMaybeEncrypted(root,file,current);
+      if(!data||!current())return;
+      const source=ext==='xlsx'?await (await import('./xlsx')).importXlsx(data):await (await import('./ods')).importOds(data);
+      if(!current())return;
+      const copies=copyWorkbookSheets(source,wb);
+      if(!current())return;
+      change(()=>{
+        views.set(sheet(),currentView());
+        const start=wb.sheets.length;wb.sheets.push(...copies);
+        si=start+copies.findIndex(s=>!s.visibility);restoreView();
+      },true);renderTabs();
+    }catch(e){if(current())toast(root,T((e as Error).message));}
   }
   async function mergeFiles(files: File[]) {
     commitEdit();
@@ -2261,6 +2354,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const mergeInput = $<HTMLInputElement>('mergeinput');
   $('mergefiles').addEventListener('click', () => mergeInput.click());
   mergeInput.addEventListener('change', () => { const fs = [...(mergeInput.files ?? [])]; mergeInput.value = ''; if (fs.length) void mergeFiles(fs); });
+  const copyBookInput=$<HTMLInputElement>('copybookinput');
+  copyBookInput.addEventListener('change',()=>{const file=copyBookInput.files?.[0];copyBookInput.value='';if(file)void copyBook(file);});
   const fileInput = $<HTMLInputElement>('fileinput');
   $('open').addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', () => { const f = fileInput.files?.[0]; if (f) void openFile(f); fileInput.value = ''; });

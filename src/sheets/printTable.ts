@@ -2,7 +2,16 @@ import { key, usedRange, type Sheet, type Merge } from './model';
 import type { Val } from './formula';
 import { formatValue } from './format';
 import { condFor, inRect, scaleColor, sparkSvg, sparkValues, type ColorScale } from './rules';
-import { esc } from '../io/util';
+import { esc, colorToHex, dataUriToBytes, bytesToDataUri } from '../io/util';
+
+// Keep supported spreadsheet colors but never interpret arbitrary CSS declarations.
+const printColor=(v:unknown):string|undefined=>typeof v==='string'&&colorToHex(v)?v.trim():undefined;
+function printImageSource(src:string):string|undefined {
+  if(/^data:image\/(png|jpe?g|gif|webp|bmp|svg\+xml);base64,/i.test(src))return src;
+  if(!/^data:image\/(png|jpe?g|gif|webp|bmp|svg\+xml)(?:;charset=utf-8)?(?:;base64)?,/i.test(src))return;
+  const data=dataUriToBytes(src);
+  return data?.bytes.length?bytesToDataUri(data.bytes,data.mime==='image/jpg'?'image/jpeg':data.mime):undefined;
+}
 
 export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spill?: ReadonlyMap<string, Val>): string {
   if (sh.visibility) return '';
@@ -34,8 +43,9 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
     u.rows = Math.max(u.rows, sp.r1 + 1);
     u.cols = Math.max(u.cols, sp.c1 + 1);
   }
-  const images = (sh.images ?? []).filter(im =>
-    /^data:image\/(png|jpe?g|gif|webp|bmp|svg\+xml);base64,/i.test(im.src) &&
+  const images = (sh.images ?? []).flatMap(im=>{
+    const src=printImageSource(im.src);return src?[{...im,src}]:[];
+  }).filter(im =>
     [im.r, im.c].every(n => Number.isInteger(n) && n >= 0) &&
     [im.dx, im.dy, im.w, im.h].every(Number.isFinite) && im.w > 0 && im.h > 0 &&
     !sh.hidden?.[im.r] && !sh.hiddenCols?.[im.c]);
@@ -124,9 +134,9 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
         const v = read(sr,sc), s = sh.cells[key(sr,sc)]?.s;
         const rule = sh.cf?.length ? condFor(sh,sr,sc,v) : undefined;
         const scaleRule = typeof v === 'number' && sh.scales?.find(g => inRect(g,sr,sc));
-        const bg = rule?.bg ?? s?.bg ?? (scaleRule && typeof v === 'number' && scaleFill(scaleRule,v));
-        const color = rule?.color ?? s?.color;
-        const align = s?.align ?? (typeof v === 'number' ? 'right' : typeof v === 'boolean' ? 'center' : 'left');
+        const bg = printColor(rule?.bg) ?? printColor(s?.bg) ?? (scaleRule && typeof v === 'number' && printColor(scaleFill(scaleRule,v)));
+        const color = printColor(rule?.color) ?? printColor(s?.color);
+        const align = s?.align && ['left','center','right'].includes(s.align) ? s.align : (typeof v === 'number' ? 'right' : typeof v === 'boolean' ? 'center' : 'left');
         const st = [`text-align:${align}`];
         if (s?.b || rule?.b) st.push('font-weight:700'); if (s?.i) st.push('font-style:italic'); if (s?.u) st.push('text-decoration:underline');
         if (color) st.push('color:' + color);
@@ -135,7 +145,7 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
         if (s?.bd) {
           const width = s.bw === 'thick' ? 3 : s.bw === 'medium' ? 2 : 1;
           for (const side of ['top','bottom','left','right']) {
-            if (s.bd.includes(side[0])) st.push('border-' + side + ':' + width + 'px solid ' + (s.bc ?? '#111'));
+            if (s.bd.includes(side[0])) st.push('border-' + side + ':' + width + 'px solid ' + (printColor(s.bc) ?? '#111'));
           }
         }
         const spark = sparks.get(k);
@@ -147,8 +157,8 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
             'background-repeat:no-repeat','background-size:calc(100% - 6px) 70%','background-position:center');
         }
         if (s?.wrap) st.push('white-space:pre-wrap', 'overflow-wrap:anywhere');
-        if (s?.va) st.push('vertical-align:' + s.va);
-        if (s?.size) st.push('font-size:' + s.size + 'pt');
+        if (s?.va && ['top','middle','bottom'].includes(s.va)) st.push('vertical-align:' + s.va);
+        if (typeof s?.size==='number' && Number.isFinite(s.size) && s.size>0) st.push('font-size:' + s.size + 'pt');
         if (overlays.has(k)) st.push('position:relative');
         h += `<td style="${esc(st.join(';'))}"${sp ? ` colspan="${sp.cs}" rowspan="${sp.rs}"` : ''}>${esc(formatValue(v, s?.fmt))}${overlays.get(k) ?? ''}</td>`;
       }

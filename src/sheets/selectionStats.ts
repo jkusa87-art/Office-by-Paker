@@ -1,4 +1,4 @@
-import { MAX_ROWS, type Sheet, type Merge } from './model';
+import { MAX_ROWS, MAX_COLS, type Sheet, type Merge } from './model';
 import type { Evaluator } from './formula';
 
 // Walk occupied cells rather than truncating the selection or scanning its entire area.
@@ -27,7 +27,9 @@ export function selectionStats(sh:Sheet,ev:Evaluator,si:number,box:Merge) {
     const keys=new Set([...Object.keys(sh.cells),...ev.spillOf(si).keys()]);
     for(const k of keys){
       const [r,c]=k.split(',').map(Number);
-      if(r>=box.r1&&r<=box.r2&&c>=box.c1&&c<=box.c2)visit(r,c);
+      // Match the canonical cell lookup used by the dense path; malformed
+      // aliases in a recovered draft must not count the same cell twice.
+      if(Number.isSafeInteger(r)&&Number.isSafeInteger(c)&&k===r+','+c&&r>=box.r1&&r<=box.r2&&c>=box.c1&&c<=box.c2)visit(r,c);
     }
   }
   const normalized=total+correction;
@@ -38,16 +40,19 @@ export function selectionStats(sh:Sheet,ev:Evaluator,si:number,box:Merge) {
 // every occupied cell again for each neighboring row.
 export function dataRowSet(sh:Sheet,ev:Evaluator,si:number) {
   const rows=new Set<number>();
+  const add=(k:string)=>{
+    const [r,c]=k.split(',').map(Number);
+    if(Number.isSafeInteger(r)&&Number.isSafeInteger(c)&&k===r+','+c&&
+       r>=0&&r<MAX_ROWS&&c>=0&&c<MAX_COLS) rows.add(r);
+  };
   for(const [k,cell] of Object.entries(sh.cells)){
     // A literal empty string is a blank row, but a formula still occupies its cell.
     if((cell.v===undefined||cell.v==='')&&cell.f===undefined)continue;
-    const r=Number(k.split(',')[0]);
-    if(r>=0&&r<MAX_ROWS)rows.add(r);
+    add(k);
   }
   for(const [k,v] of ev.spillOf(si)){
     if(v===null||v==='')continue;
-    const r=Number(k.split(',')[0]);
-    if(r>=0&&r<MAX_ROWS)rows.add(r);
+    add(k);
   }
   return rows;
 }

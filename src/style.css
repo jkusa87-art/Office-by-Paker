@@ -92,6 +92,7 @@ td.c.hasnote { position:relative; } td.c.hasnote::after { content:''; position:a
 .cell-editor { position:absolute; z-index:5; box-sizing:border-box; border:2px solid #2f855a; padding:0 4px; font:13px Calibri, Carlito, "Segoe UI", Arial, sans-serif; outline:none; background:#fff; }
 .tabs { display:flex; gap:2px; padding:4px 10px 0; background:#e8ecf1; border-top:1px solid var(--line); overflow-x:auto; }
 .tab { border:1px solid var(--line); border-bottom:0; background:#f7fafc; padding:5px 14px; border-radius:8px 8px 0 0; font-size:13px; white-space:nowrap; }
+.tab.group-selected { outline:2px solid currentColor; outline-offset:-3px; }
 .tab.on { background:#fff; font-weight:600; color:#276749; } .tab.add { padding:5px 10px; background:transparent; border-color:transparent; }
 
 /* Prezentacje */

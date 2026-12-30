@@ -3,7 +3,7 @@ import { Err, Val, isErr, roundDecimal } from './formula';
 
 export interface Fmt {
   kind: 'general' | 'num' | 'date';
-  dec: number; minInt?: number; minDec?: number; thousands: boolean; pct: boolean; pctCount?: number; prefix: string; suffix: string; displayPrefix?: string; displaySuffix?: string; date: string;
+  dec: number; minInt?: number; minDec?: number; thousands: boolean; pct: boolean; pctCount?: number; scaleCommas?: number; prefix: string; suffix: string; displayPrefix?: string; displaySuffix?: string; date: string;
 }
 
 export function parseFmt(code: string | undefined): Fmt {
@@ -14,21 +14,31 @@ export function parseFmt(code: string | undefined): Fmt {
   if (/\[(?:hh?|mm?|ss?)\]/i.test(plain) || /[dmyhs]/i.test(plain.replace(/\u0001/g, '')) && !/[0#]/.test(plain.replace(/ss?[.,]0{1,3}(?!0)/gi, 'ss'))) {
     return { ...base, kind: 'date', date: code.replace(/"[^"]*"|\\.|\[[^\]]*\]/g, token => token[0]!=='[' || /^\[(?:hh?|mm?|ss?)\]$/i.test(token) ? token : '') };
   }
-  const m = /^([^0#]*)([0#][0#,]*)(?:\.([0#]+))?([^0#]*)$/.exec(plain);
+  // A format such as .00 has no integer placeholders, not a literal
+  // dot prefix followed by two integer zeros.
+  const fractional = /^([^0#]*?)\.([0#]+)([^0#]*)$/.exec(plain);
+  const decimalOnly = fractional && !fractional[1].endsWith('.');
+  const m = decimalOnly ? [fractional[0],fractional[1],'',fractional[2],fractional[3]]
+    : /^([^0#]*)([0#][0#,]*)(?:\.([0#]+))?([^0#]*)$/.exec(plain);
   if (!m) return base;
   // Quoted/escaped digits and percent signs are literal text, not placeholders.
   const placeholders = [...code.matchAll(/"[^"]*"|\\.|\[[^\]]*\]|[0#]/g)].filter(t => t[0] === '0' || t[0] === '#');
-  const first = placeholders[0].index!;
+  const first = placeholders[0].index! - (decimalOnly ? 1 : 0);
   const lastNum = placeholders[placeholders.length - 1].index!;
   const strip = (s: string) => s.replace(/"([^"]*)"|\\(.)|\[[^\]]*\]|%/g, (_match, quoted: string | undefined, escaped: string | undefined) => quoted ?? escaped ?? '');
   // A percent token has a position, unlike a quoted or escaped literal percent.
   // Keep the unscaled prefix/suffix fields for format metadata consumers.
   const display = (s: string) => s.replace(/"([^"]*)"|\\(.)|\[[^\]]*\]/g, (_match, quoted: string | undefined, escaped: string | undefined) => quoted ?? escaped ?? '');
   const pctCount = (plain.match(/%/g) ?? []).length;
+  // Commas after the integer/fraction placeholders scale by thousands.
+  // Quoted and escaped commas remain literal text.
+  const scaleCommas = (m[2].match(/,+$/)?.[0].length ?? 0) + (m[3] ? (m[4].match(/^,+/)?.[0].length ?? 0) : 0);
+  if(scaleCommas>102)return base;
+  const suffixRaw=code.slice(lastNum+1).replace(/^,+/,'');
   return {
-    kind: 'num', dec: (m[3] ?? '').length, minInt: (m[2].match(/0/g) ?? []).length, minDec: (m[3] ?? '').lastIndexOf('0') + 1, thousands: m[2].includes(','), pct: pctCount > 0, ...(pctCount > 1 ? {pctCount} : {}),
-    prefix: strip(code.slice(0, first)), suffix: strip(code.slice(lastNum + 1)),
-    ...(pctCount > 0 ? {displayPrefix: display(code.slice(0, first)), displaySuffix: display(code.slice(lastNum + 1))} : {}), date: '',
+    kind: 'num', dec: (m[3] ?? '').length, minInt: (m[2].match(/0/g) ?? []).length, minDec: (m[3] ?? '').lastIndexOf('0') + 1, thousands: m[2].replace(/,+$/,'').includes(','), pct: pctCount > 0, ...(pctCount > 1 ? {pctCount} : {}), ...(scaleCommas ? {scaleCommas} : {}),
+    prefix: strip(code.slice(0, first)), suffix: strip(suffixRaw),
+    ...(pctCount > 0 ? {displayPrefix: display(code.slice(0, first)), displaySuffix: display(suffixRaw)} : {}), date: '',
   };
 }
 
@@ -111,20 +121,8 @@ function general(n: number): string {
   return String(parseFloat(n.toPrecision(10))).replace('.', ',');
 }
 
-// Semicolons in quoted/escaped text or bracket tokens do not delimit sections.
-export function fmtSections(code:string):string[] {
-  const sections:string[]=[];let start=0,quote=false,bracket=false;
-  for(let i=0;i<code.length;i++){
-    const ch=code[i];
-    if(ch==='\\'&&!quote){i++;continue;}
-    if(ch==='"'&&!bracket)quote=!quote;
-    else if(!quote){
-      if(ch==='[')bracket=true;else if(ch===']')bracket=false;
-      else if(ch===';'&&!bracket){sections.push(code.slice(start,i));start=i+1;}
-    }
-  }
-  sections.push(code.slice(start));return sections;
-}
+import { fmtSections } from './formatTokens';
+export { fmtSections, textFormatParts } from './formatTokens';
 function literalFmt(code:string,value:string):string {
   return code.replace(/"([^"]*)"|\\(.)|\[[^\]]*\]|@/g,(_match,quoted:string|undefined,escaped:string|undefined)=>quoted??escaped??(_match==='@'?value:''));
 }
@@ -170,9 +168,9 @@ export function formatValue(v: Val, code?: string): string {
   if (f.dec > 100 || (f.minInt ?? 0) > 100) return general(v);
   const prefix = f.displayPrefix ?? f.prefix;
   const suffix = f.displaySuffix ?? ((f.pct ? '%' : '') + f.suffix);
-  const pctShift = 2 * (f.pctCount ?? 1);
+  const pctShift = (f.pct ? 2 * (f.pctCount ?? 1) : 0) - 3*(f.scaleCommas ?? 0);
   let x = f.pct ? v * 100 : v;
-  if (f.pctCount && f.pctCount > 1) {
+  if (f.scaleCommas || (f.pctCount && f.pctCount > 1)) {
     // Scale each unquoted percent token without overflowing an intermediate factor.
     const [mantissa, exponent] = v.toExponential().split('e');
     x = Number(mantissa + 'e' + (Number(exponent) + pctShift));

@@ -9,6 +9,10 @@ const errorNames:Readonly<Record<string,string>>={
   '#NULL!':'#ZERO!', '#DIV/0!':'#DZIEL/0!', '#VALUE!':'#ARG!', '#REF!':'#ADR!',
   '#NAME?':'#NAZWA?', '#NUM!':'#LICZBA!', '#N/A':'#N/D!', '#SPILL!':'#ROZLANIE!'
 };
+export function internalErrorCode(code:string):string|undefined {
+  const upper=code.trim().toUpperCase();
+  return errorNames[upper]??(Object.values(errorNames).includes(upper)?upper:undefined);
+}
 export function externalErrorCode(code:string):string {
   const standard=Object.keys(errorNames).find(k=>errorNames[k]===code);
   return standard??(code==='#WARTOŚĆ!'||code==='#BŁĄD!'?'#VALUE!':code);
@@ -18,7 +22,7 @@ export function externalErrorCode(code:string):string {
 // missing required arguments. Leave optional arguments of other functions
 // (including ROUND compatibility) to their own implementations.
 const exactArity: Readonly<Record<string, number>> = {
-  IFERROR:2, IFNA:2,
+  IFERROR:2, IFNA:2, NOT:1, FACT:1,
   ISNUMBER:1, ISTEXT:1, ISNONTEXT:1, ISERROR:1, ISERR:1, ISNA:1, ISLOGICAL:1, ISEVEN:1, ISODD:1,
   PI:0, TODAY:0, NOW:0, RAND:0, TRUE:0, FALSE:0, NA:0, RANDBETWEEN:2,
   ABS:1, INT:1, SQRT:1, QUOTIENT:2, MOD:2,
@@ -251,6 +255,18 @@ function stableSum(xs:number[],divisor=1):number {
   if(Number.isFinite(direct))return direct;
   const scale=xs.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
   return scale?compensated(scale)*scale:0;
+}
+function stableProduct(values:number[]):number {
+  let mantissa=1,exponent=0,sign=1;
+  for(const v of values){
+    if(!v)return 0;
+    if(v<0)sign=-sign;
+    const abs=Math.abs(v),power=Math.min(1023,Math.floor(Math.log2(abs)));
+    mantissa*=abs/2**power;exponent+=power;
+    if(mantissa>=2){mantissa/=2;exponent++;}
+  }
+  const absolute=exponent< -1022?mantissa*2**(exponent+1074)*Number.MIN_VALUE:mantissa*2**exponent;
+  return sign*absolute;
 }
 // Apply percentage scaling to the decimal exponent before converting to
 // double. Otherwise a finite result may overflow/underflow in an intermediate
@@ -688,7 +704,7 @@ export class Evaluator {
       // nieobsługiwana funkcja z pliku: pokaż wartość zapisaną w pliku (cache)
       if (isErr(v) && v.code === '#NAZWA?' && cell.v !== undefined) v = cell.v;
       this.stack.delete(k);
-    } else v = cell.v ?? null;
+    } else v = cell.error&&typeof cell.v==='string'?new Err(internalErrorCode(cell.v)??'#ARG!'):cell.v??null;
     if (typeof v === 'number') v = finiteResult(v);
     // Values evaluated while a spill map is incomplete are provisional.
     if(!this.building.size)this.memo.set(k, v);
@@ -995,8 +1011,13 @@ export class Evaluator {
         const M = (a: Node): Val[][] => { const v = this.ev(a, si); return Array.isArray(v) ? v : [[v]]; };
         const sc = (v: Val | Val[][]): Val => this.scalar(v);
         if (name === 'MAP') {
-          const arrs = args.slice(0, -1).map(M); if (!arrs.length) return new Err('#ARG!');
-          return arrs[0].map((row, i) => row.map((_, j) => sc(this.invoke(lam, arrs.map((m) => m[i]?.[j] ?? null), si))));
+          const arrs = args.slice(0, -1).map(M);
+          if (!arrs.length || lam.params.length!==arrs.length) return new Err('#ARG!');
+          const rows=arrs[0].length,cols=arrs[0][0]?.length??0;
+          // Until unequal-array padding is supported, report mismatches rather
+          // than drop excess rows/columns or turn missing arguments into zero.
+          if(!rows||!cols||arrs.some(m=>m.length!==rows||m.some(row=>row.length!==cols)))return new Err('#ARG!');
+          return arrs[0].map((row, i) => row.map((_, j) => sc(this.invoke(lam, arrs.map((m) => m[i][j]), si))));
         }
         if (name === 'BYROW') return M(args[0]).map((row) => [sc(this.invoke(lam, [[row]], si))]);
         if (name === 'BYCOL') { const m = M(args[0]); return [m[0].map((_, j) => sc(this.invoke(lam, [m.map((r) => [r[j]])], si)))]; }
@@ -1096,9 +1117,9 @@ export class Evaluator {
         if (isErr(x)) return x; if (isErr(d)) return d;
         return roundDecimal(x, d, name);
       }
-      case 'ABS': { const x = n(0); return isErr(x) ? x : Math.abs(x); }
-      case 'INT': { const x = n(0); return isErr(x) ? x : Math.floor(x); }
-      case 'SQRT': { const x = n(0); return isErr(x) ? x : x < 0 ? new Err('#LICZBA!') : Math.sqrt(x); }
+      case 'ABS': { if (args.length !== 1) return new Err('#ARG!'); const x = n(0); return isErr(x) ? x : Math.abs(x); }
+      case 'INT': { if (args.length !== 1) return new Err('#ARG!'); const x = n(0); return isErr(x) ? x : Math.floor(x); }
+      case 'SQRT': { if (args.length !== 1) return new Err('#ARG!'); const x = n(0); return isErr(x) ? x : x < 0 ? new Err('#LICZBA!') : Math.sqrt(x); }
       case 'POWER': { if (args.length !== 2) return new Err('#ARG!'); const x = n(0), y = n(1); return isErr(x) ? x : isErr(y) ? y : finiteResult(Math.pow(x, y)); }
       case 'QUOTIENT': {
         const x = n(0), y = n(1);
@@ -1117,7 +1138,12 @@ export class Evaluator {
       }
       case 'PI': return Math.PI;
       case 'TODAY': { const d = new Date(); return Math.floor((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000) + 25569); }
-      case 'NOW': return Date.now() / 86400000 + 25569;
+      case 'NOW': {
+        if(args.length)return new Err('#ARG!');
+        const now=new Date();
+        // Spreadsheet serials store local wall-clock dates, not UTC instants.
+        return (now.getTime()-now.getTimezoneOffset()*60000)/86400000+25569;
+      }
       case 'LEN': case 'UPPER': case 'LOWER': case 'TRIM':
       case 'LEFT': case 'RIGHT': case 'MID': {
         const allowed = name==='MID' ? [3] : name==='LEFT'||name==='RIGHT' ? [1,2] : [1];
@@ -1359,7 +1385,7 @@ export class Evaluator {
         return NUM(f[name](x));
       }
       case 'ATAN2': { const x = n(0), y = n(1); if (isErr(x)) return x; if (isErr(y)) return y; return x === 0 && y === 0 ? new Err('#DZIEL/0!') : Math.atan2(y, x); }
-      case 'SIGN': { const x = n(0); return isErr(x) ? x : Math.sign(x); }
+      case 'SIGN': { if (args.length !== 1) return new Err('#ARG!'); const x = n(0); return isErr(x) ? x : Math.sign(x); }
       case 'TRUNC': { const x = n(0), d = n(1, 0); if (bad(x, d)) return bad(x, d)!; return roundDecimal(x as number, d as number, name); }
       case 'CEILING.MATH': case 'FLOOR.MATH': case 'CEILING.PRECISE': case 'ISO.CEILING': case 'FLOOR.PRECISE': {
         const mathVariant = name.endsWith('.MATH');
@@ -1394,12 +1420,32 @@ export class Evaluator {
         return NUM(Math.round(quotient)*multiple);
       }
       case 'CEILING': case 'FLOOR': {
-        const x = n(0), sg = n(1, 1); if (bad(x, sg)) return bad(x, sg)!; if (sg === 0) return 0;
-        const q = (x as number) / (sg as number);
-        return (name === 'CEILING' ? Math.ceil(q - 1e-12) : Math.floor(q + 1e-12)) * (sg as number);
+        if (args.length < 1 || args.length > 2) return new Err('#ARG!');
+        const x = n(0), sg = n(1, 1);
+        if (isErr(x)) return x;
+        if (isErr(sg)) return sg;
+        if (x === 0 || sg === 0) return 0;
+        if (x > 0 && sg < 0) return new Err('#LICZBA!');
+        const q = x / sg, up = name === 'CEILING';
+        // Never erase a small but nonzero ratio with a fixed epsilon.
+        if (!Number.isFinite(q) || Math.abs(q) >= 2**53) return x;
+        if (q === 0) {
+          const positive = Math.sign(x) === Math.sign(sg);
+          return up ? (positive ? sg : 0) : (positive ? 0 : -sg);
+        }
+        const nearest = Math.round(q);
+        const ratio = nearest !== 0 && Math.abs(q-nearest) <= Math.min(0.125,2*Number.EPSILON*Math.abs(q)) ? nearest : q;
+        return NUM((up ? Math.ceil(ratio) : Math.floor(ratio))*sg || 0);
       }
       case 'EVEN': case 'ODD': { const x = n(0); if (isErr(x)) return x; const a = Math.ceil(Math.abs(x)); const r = name === 'EVEN' ? (a % 2 ? a + 1 : a) : (a % 2 ? a : a + 1); return Math.sign(x) * r || (name === 'EVEN' ? 0 : 1); }
-      case 'FACT': { const x = n(0); if (isErr(x)) return x; if (x < 0 || x > 170) return new Err('#LICZBA!'); let r = 1; for (let i = 2; i <= Math.floor(x); i++) r *= i; return r; }
+      case 'FACT': {
+        const x = n(0); if (isErr(x)) return x;
+        const whole = Math.trunc(x);
+        if (x < 0 || whole > 170) return new Err('#LICZBA!');
+        let r = 1;
+        for (let i = 2; i <= whole; i++) r *= i;
+        return r;
+      }
       case 'PERMUT': case 'PERMUTATIONA': {
         if (args.length !== 2) return new Err('#ARG!');
         const a = n(0), b = n(1);
@@ -1501,16 +1547,7 @@ export class Evaluator {
       }
       case 'PRODUCT': {
         const values=this.flat(args,si,true),error=values.find(isErr);if(error)return error;
-        let mantissa=1,exponent=0,sign=1;
-        for(const v of values as number[]){
-          if(!v)return 0;
-          if(v<0)sign=-sign;
-          const abs=Math.abs(v),power=Math.min(1023,Math.floor(Math.log2(abs)));
-          mantissa*=abs/2**power;exponent+=power;
-          if(mantissa>=2){mantissa/=2;exponent++;}
-        }
-        const absolute=exponent< -1022?mantissa*2**(exponent+1074)*Number.MIN_VALUE:mantissa*2**exponent;
-        return NUM(sign*absolute);
+        return NUM(stableProduct(values as number[]));
       }
       case 'GEOMEAN': case 'HARMEAN': case 'AVEDEV': {
         const raw = this.flat(args, si, true);
@@ -1548,7 +1585,13 @@ export class Evaluator {
         const grids = args.map((_, i) => rng(i));
         if (!grids.length || grids.some(g => g.length !== grids[0].length || g[0]?.length !== grids[0][0]?.length)) return new Err('#ARG!');
         const arrs = grids.map(g => g.flat()); const len = arrs[0].length;
-        let s = 0; for (let i = 0; i < len; i++) { let p = 1; for (const a of arrs) { const v = a[i]; if (isErr(v)) return v; p *= typeof v === 'number' ? v : 0; } s += p; } return s;
+        const products:number[]=[];
+        for(let i=0;i<len;i++){
+          const factors:number[]=[];
+          for(const a of arrs){const v=a[i];if(isErr(v))return v;factors.push(typeof v==='number'?v:0);}
+          const product=stableProduct(factors);if(!Number.isFinite(product))return new Err('#LICZBA!');products.push(product);
+        }
+        return NUM(stableSum(products));
       }
       case 'RANDARRAY': {
         if(args.length>5)return new Err('#ARG!');
@@ -1566,7 +1609,7 @@ export class Evaluator {
         }));
       }
       case 'RAND': return Math.random();
-      case 'RANDBETWEEN': { const a = n(0), b = n(1); if (isErr(a)) return a; if (isErr(b)) return b; const lo = Math.ceil(a), hi = Math.floor(b); if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || lo > hi || !Number.isSafeInteger(hi - lo + 1)) return new Err('#LICZBA!'); return lo + Math.floor(Math.random() * (hi - lo + 1)); }
+      case 'RANDBETWEEN': { if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!'); const a = n(0), b = n(1); if (isErr(a)) return a; if (isErr(b)) return b; const lo = Math.ceil(a), hi = Math.floor(b); if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || lo > hi || !Number.isSafeInteger(hi - lo + 1)) return new Err('#LICZBA!'); return lo + Math.floor(Math.random() * (hi - lo + 1)); }
       // ---- statystyka
       case 'FREQUENCY': {
         if(args.length!==2)return new Err('#ARG!');
@@ -1611,7 +1654,27 @@ export class Evaluator {
         const deviation=scale*Math.sqrt(variance);
         return NUM(name.startsWith('STDEV')?deviation:deviation*deviation);
       }
-      case 'MODE': { const values = args.flatMap((_, i) => rng(i).flat()); const error = values.find(isErr); if (error) return error; const x = values.filter((v): v is number => typeof v === 'number'); const c = new Map<number, number>(); for (const v of x) c.set(v, (c.get(v) ?? 0) + 1); let best: number | null = null, bc = 1; for (const [v, k] of c) if (k > bc) { best = v; bc = k; } return best ?? new Err('#N/D!'); }
+      case 'MODE': {
+        if(!args.length||args.length>255)return new Err('#ARG!');
+        const values:number[]=[];
+        for(const node of args){
+          const ref=this.conditionalRef(node),value=this.ev(node,si);
+          if(isErr(value))return value;
+          if(Array.isArray(value)||ref.t==='ref'||ref.t==='range'){
+            for(const v of Array.isArray(value)?value.flat():[value]){
+              if(isErr(v))return v;
+              if(typeof v==='number')values.push(v);
+            }
+          }else if(value!==null&&value!==''){
+            const number=this.num(value);if(isErr(number))return number;values.push(number);
+          }
+        }
+        const counts=new Map<number,number>();
+        for(const v of values)counts.set(v,(counts.get(v)??0)+1);
+        let best:number|null=null,bc=1;
+        for(const [v,k] of counts)if(k>bc){best=v;bc=k;}
+        return best??new Err('#N/D!');
+      }
       case 'MODE.MULT': {
         if(!args.length||args.length>254)return new Err('#ARG!');
         const counts=new Map<number,number>();let max=1;
@@ -2381,6 +2444,16 @@ export class Evaluator {
       case 'TRUE': return true;
       case 'FALSE': return false;
       case 'NA': return new Err('#N/D!');
+      case 'N': {
+        if(args.length!==1)return new Err('#ARG!');
+        const value=arg(0);
+        return isErr(value)||typeof value==='number'?value:typeof value==='boolean'?Number(value):0;
+      }
+      case 'T': {
+        if(args.length!==1)return new Err('#ARG!');
+        const value=arg(0);
+        return isErr(value)||typeof value==='string'?value:'';
+      }
       case 'ISNUMBER': return typeof arg(0) === 'number';
       case 'ISTEXT': return typeof arg(0) === 'string';
       case 'ISBLANK': {
@@ -3479,7 +3552,7 @@ export class Evaluator {
           value=String(h%12+(meridian[3].toUpperCase()==='PM'?12:0))+(meridian[2]??':00');
         }
         const parsed=calendarInput(value),fmt=parsed?.s?.fmt??'';
-        if(typeof parsed?.v!=='number'||!fmt.includes('hh')||fmt.includes('[hh]'))return new Err('#ARG!');
+        if(typeof parsed?.v!=='number'||!/(?:^| )h{1,2}:mm/.test(fmt)||fmt.includes('[hh]'))return new Err('#ARG!');
         const v=parsed.v;
         return Math.round((v-Math.floor(v))*86400000)/86400000;
       }

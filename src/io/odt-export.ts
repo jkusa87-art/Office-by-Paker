@@ -4,7 +4,7 @@ import { tableWidths } from './util';
 import { eqPlain } from '../writer/equation';
 import JSZip from 'jszip';
 import { parseLine } from './para';
-import { bookmarkEdges, expandToc, PMNode, PMMark, colorToHex, dataUriToBytes, esc, extFromMime, imageSize, sizeToPt } from './util';
+import { bookmarkEdges, commentEdges, expandToc, PMNode, PMMark, colorToHex, dataUriToBytes, esc, extFromMime, imageSize, sizeToPt } from './util';
 import { PageSetup, defaultPage, contentCm, pageW, pageH } from './page';
 
 const NS = [
@@ -49,6 +49,7 @@ class Ctx {
   frameN = 0;
   regions: string[] = [];
   bm: ReturnType<typeof bookmarkEdges> = { start: new Map(), end: new Map() };
+  cm: ReturnType<typeof commentEdges> = { start: new Map(), end: new Map(), ranges: [] };
   sequences = new Set<string>();
   sectionIndex = 0;
   secStyles = new Set<string>();
@@ -148,18 +149,51 @@ function frame(n: PMNode, ctx: Ctx): string {
 let FN_N = 0;
 let EN_N = 0;
 
+function renderLeaf(n: PMNode, ctx: Ctx, start=true, end=true, deleted=false): string {
+  if (n.type === 'seqField' || n.type === 'xref') {
+    const { style } = ctx.textStyle(n.marks ?? []);
+    let seg: string;
+    if (n.type === 'seqField') {
+      const label = String(n.attrs?.label ?? 'Rysunek'), v = Number(n.attrs?.n) || 1;
+      ctx.sequences.add(label);
+      seg = `<text:sequence text:ref-name="ref${esc(label)}${v - 1}" text:name="${esc(label)}" text:formula="ooow:${esc(label)}+1" style:num-format="1">${v}</text:sequence>`;
+    } else seg = `<text:bookmark-ref text:reference-format="text" text:ref-name="${esc(String(n.attrs?.target))}">${spaces(String(n.attrs?.text ?? ''))}</text:bookmark-ref>`;
+    return style ? `<text:span text:style-name="${style}">${seg}</text:span>` : seg;
+  }
+  if (n.type === 'mergeField') {
+    const { style } = ctx.textStyle(n.marks ?? []);
+    const f = esc(String(n.attrs?.name ?? ''));
+    const seg = `<text:database-display text:database-name="" text:table-name="dane" text:table-type="table" text:column-name="${f}">«${f}»</text:database-display>`;
+    return style ? `<text:span text:style-name="${style}">${seg}</text:span>` : seg;
+  }
+  if (n.type === 'text' || (deleted && n.type === 'hardBreak')) {
+    const { style, link } = ctx.textStyle(n.marks ?? []);
+    let seg = n.type === 'hardBreak' ? '<text:line-break/>' : spaces(n.text ?? '',start,end);
+    if (style) seg = `<text:span text:style-name="${style}">${seg}</text:span>`;
+    if (link) seg = `<text:a xlink:type="simple" xlink:href="${esc(link)}">${seg}</text:a>`;
+    return seg;
+  }
+  if (n.type === 'hardBreak') return '<text:line-break/>';
+  if (n.type === 'image') {
+    const image=frame(n,ctx),href=n.marks?.find(m=>m.type==='link')?.attrs?.href;
+    return typeof href==='string'&&href&&image.startsWith('<draw:frame')
+      ? `<draw:a xlink:type="simple" xlink:href="${esc(href)}">${image}</draw:a>` : image;
+  }
+  if (n.type === 'equation') return spaces(eqPlain(String(n.attrs?.src ?? '')));
+  if (n.type === 'footnote' && n.attrs?.kind === 'end') { const id = ++EN_N; return `<text:note text:id="edn${id}" text:note-class="endnote"><text:note-citation>${id}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
+  if (n.type === 'footnote') { const id = ++FN_N; return `<text:note text:id="ftn${id}" text:note-class="footnote"><text:note-citation>${id}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
+  return '';
+}
+
 function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
-  let out = '';
-  let i = 0;
+  let out = '', i = 0;
   const list = nodes ?? [];
-  let cur: string | null = null;
   let curIns: string | null = null;
   const chgDate = (m: PMMark) => esc(String(m.attrs?.date || new Date().toISOString()).replace(/Z$/, '').replace(/\.\d+$/, ''));
   const region = (m: PMMark, kind: 'insertion' | 'deletion', deletedBody = '') => {
     const key = `${kind}:${String(m.attrs?.id || '')}`;
-    // A deletion marker represents the body of this particular removed
-    // span. Reusing an earlier region with the same revision id would
-    // silently substitute the earlier text for this one on reopening.
+    // Deletion markers represent their own historical bodies; reusing one
+    // for distinct segments would substitute other text or atoms on import.
     let id = kind === 'insertion' ? ctx.chgIds.get(key) : undefined;
     if (!id) {
       id = `ct${++ctx.chgN}`;
@@ -169,72 +203,47 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
     return id;
   };
   const closeIns = () => { if (curIns !== null) { out += `<text:change-end text:change-id="${curIns}"/>`; curIns = null; } };
-  const closeCm = () => { if (cur !== null) { out += `<office:annotation-end office:name="${esc(cur)}"/>`; cur = null; } };
+  const begin = (n:PMNode) => {
+    for (const range of ctx.cm.start.get(n) ?? []) {
+      const cm=range.mark;
+      out+=`<office:annotation office:name="pakerComment${range.id}"><dc:creator>${esc(String(cm.attrs?.author || 'Autor'))}</dc:creator><dc:date>${chgDate(cm)}</dc:date>${noteParagraphs(cm.attrs?.text)}</office:annotation>`;
+    }
+    for (const name of ctx.bm.start.get(n) ?? []) out+=`<text:bookmark-start text:name="${esc(name)}"/>`;
+  };
+  const finish = (n:PMNode) => {
+    for (const name of ctx.bm.end.get(n) ?? []) out+=`<text:bookmark-end text:name="${esc(name)}"/>`;
+    for (const range of ctx.cm.end.get(n) ?? []) out+=`<office:annotation-end office:name="pakerComment${range.id}"/>`;
+  };
+  const edgeStart = (n:PMNode) => ctx.bm.start.has(n) || ctx.cm.start.has(n);
+  const edgeEnd = (n:PMNode) => ctx.bm.end.has(n) || ctx.cm.end.has(n);
+  const textLeaf=(n:PMNode|undefined)=>n?.type==='text'||n?.type==='hardBreak';
   while (i < list.length) {
     const n = list[i];
-    const cm = n.type === 'text' ? n.marks?.find((m) => m.type === 'comment') : undefined;
-    const cid = cm ? String(cm.attrs?.id || 'c') : null;
-    if (cid !== cur) {
-      closeCm();
-      if (cm && cid) {
-        out += `<office:annotation office:name="${esc(cid)}"><dc:creator>${esc(String(cm.attrs?.author || 'Autor'))}</dc:creator><dc:date>${esc(String(cm.attrs?.date || new Date().toISOString()).replace(/Z$/, '').replace(/\.\d+$/, ''))}</dc:date>${noteParagraphs(cm.attrs?.text)}</office:annotation>`;
-        cur = cid;
-      }
-    }
-    const delM = n.type === 'text' || n.type === 'hardBreak' ? n.marks?.find((m) => m.type === 'deletion') : undefined;
+    const delM = n.marks?.find(m=>m.type==='deletion');
     if (delM) {
-      closeIns();
-      let body = ''; const did = String(delM.attrs?.id || ''), first=i;
-      const same = (node:PMNode|undefined) => !!node && (node.type==='text' || node.type==='hardBreak') && node.marks?.some(m=>m.type==='deletion' && String(m.attrs?.id || '')===did);
-      while (i < list.length && same(list[i])) {
-        const deleted=list[i];
-        const {style,link}=ctx.textStyle(deleted.marks??[]);
-        let seg=deleted.type==='hardBreak'?'<text:line-break/>':spaces(deleted.text??'',i===first,!same(list[i+1]));
-        if(style)seg=`<text:span text:style-name="${style}">${seg}</text:span>`;
-        if(link)seg=`<text:a xlink:type="simple" xlink:href="${esc(link)}">${seg}</text:a>`;
-        body+=seg; i++;
-      }
-      out += `<text:change text:change-id="${region(delM, 'deletion', body)}"/>`;
+      closeIns(); begin(n);
+      const first=i;
+      let body='', last=n;
+      // A bookmark/comment boundary in a deleted run is also a native
+      // deletion-marker boundary, so restored text keeps its exact range.
+      const matches=(node:PMNode|undefined)=>!!node&&textLeaf(node)&&node.marks?.some(m=>m.type==='deletion'&&String(m.attrs?.id||'')===String(delM.attrs?.id||'')&&m.attrs?.author===delM.attrs?.author&&m.attrs?.date===delM.attrs?.date);
+      do {
+        last=list[i]; const next=list[i+1];
+        const join=textLeaf(last)&&!!next&&matches(next)&&!edgeEnd(last)&&!edgeStart(next);
+        body+=renderLeaf(last,ctx,i===first,!join,true); i++;
+        if(!join)break;
+      } while(i<list.length);
+      if(body)out+=`<text:change text:change-id="${region(delM,'deletion',body)}"/>`;
+      finish(last);
       continue;
     }
-    const insM = n.type === 'text' || n.type === 'hardBreak' ? n.marks?.find((m) => m.type === 'insertion') : undefined;
-    const iid = insM ? region(insM, 'insertion') : null;
-    if (iid !== curIns) { closeIns(); if (iid) { out += `<text:change-start text:change-id="${iid}"/>`; curIns = iid; } }
-    for (const name of ctx.bm.start.get(n) ?? []) out += `<text:bookmark-start text:name="${esc(name)}"/>`;
-    if (n.type === 'seqField' || n.type === 'xref') {
-      const { style } = ctx.textStyle(n.marks ?? []);
-      let seg: string;
-      if (n.type === 'seqField') {
-        const label = String(n.attrs?.label ?? 'Rysunek'), v = Number(n.attrs?.n) || 1;
-        ctx.sequences.add(label);
-        seg = `<text:sequence text:ref-name="ref${esc(label)}${v - 1}" text:name="${esc(label)}" text:formula="ooow:${esc(label)}+1" style:num-format="1">${v}</text:sequence>`;
-      } else seg = `<text:bookmark-ref text:reference-format="text" text:ref-name="${esc(String(n.attrs?.target))}">${spaces(String(n.attrs?.text ?? ''))}</text:bookmark-ref>`;
-      out += style ? `<text:span text:style-name="${style}">${seg}</text:span>` : seg;
-    } else if (n.type === 'mergeField') {
-      const { style } = ctx.textStyle(n.marks ?? []);
-      const f = esc(String(n.attrs?.name ?? ''));
-      const seg = `<text:database-display text:database-name="" text:table-name="dane" text:table-type="table" text:column-name="${f}">«${f}»</text:database-display>`;
-      out += style ? `<text:span text:style-name="${style}">${seg}</text:span>` : seg;
-    } else if (n.type === 'text') {
-      const { style, link } = ctx.textStyle(n.marks ?? []);
-      let seg = spaces(n.text ?? '', i === 0 || list[i-1].type === 'hardBreak', i === list.length-1 || list[i+1].type === 'hardBreak');
-      if (style) seg = `<text:span text:style-name="${style}">${seg}</text:span>`;
-      if (link) seg = `<text:a xlink:type="simple" xlink:href="${esc(link)}">${seg}</text:a>`;
-      out += seg;
-    } else if (n.type === 'hardBreak') out += '<text:line-break/>';
-    else if (n.type === 'image') {
-      const image=frame(n,ctx),href=n.marks?.find(m=>m.type==='link')?.attrs?.href;
-      out += typeof href==='string'&&href&&image.startsWith('<draw:frame')
-        ? `<draw:a xlink:type="simple" xlink:href="${esc(href)}">${image}</draw:a>` : image;
-    }
-    else if (n.type === 'equation') out += spaces(eqPlain(String(n.attrs?.src ?? '')));
-    else if (n.type === 'footnote' && n.attrs?.kind === 'end') { const id = ++EN_N; out += `<text:note text:id="edn${id}" text:note-class="endnote"><text:note-citation>${id}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
-    else if (n.type === 'footnote') { const id = ++FN_N; out += `<text:note text:id="ftn${id}" text:note-class="footnote"><text:note-citation>${id}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
-    for (const name of ctx.bm.end.get(n) ?? []) out += `<text:bookmark-end text:name="${esc(name)}"/>`;
-    i++;
+    const insM=n.marks?.find(m=>m.type==='insertion'), iid=insM?region(insM,'insertion'):null;
+    if(iid!==curIns){closeIns();if(iid){out+=`<text:change-start text:change-id="${iid}"/>`;curIns=iid;}}
+    begin(n);
+    out+=renderLeaf(n,ctx,i===0||list[i-1].type==='hardBreak',i===list.length-1||list[i+1].type==='hardBreak');
+    finish(n); i++;
   }
   closeIns();
-  closeCm();
   return out;
 }
 
@@ -249,7 +258,7 @@ function paraProps(a: Record<string, any> | undefined, withIndent: boolean): str
   if (a?.spaceBefore != null) out.push(`fo:margin-top="${pt(a.spaceBefore)}"`);
   if (a?.spaceAfter != null) out.push(`fo:margin-bottom="${pt(a.spaceAfter)}"`);
   const l = a?.lineHeight ? parseLine(String(a.lineHeight)) : null;
-  if (l) out.push(l.mode === 'auto' ? `fo:line-height="${Math.round(l.n * 100)}%"` : l.mode === 'exact' ? `fo:line-height="${pt(l.n)}"` : `style:line-height-at-least="${pt(l.n)}"`);
+  if (l) out.push(l.mode === 'auto' ? `fo:line-height="${Number((l.n * 100).toPrecision(12))}%"` : l.mode === 'exact' ? `fo:line-height="${pt(l.n)}"` : `style:line-height-at-least="${pt(l.n)}"`);
   if (withIndent) {
     if (a?.indentLeft != null) out.push(`fo:margin-left="${a.indentLeft}cm"`);
     if (a?.indentRight != null) out.push(`fo:margin-right="${a.indentRight}cm"`);
@@ -470,6 +479,7 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
   FN_N = 0; EN_N = 0; json = expandToc(json);
   const ctx = new Ctx(page);
   ctx.bm = bookmarkEdges(json);
+  ctx.cm = commentEdges(json);
   // strona tytułowa przy kilku kolumnach: kolumny dostaje tylko sekcja z treścią, nie cała strona
   const all = json.content ?? [];
   const cut = page.cols > 1 ? all.findIndex((n) => n.type === 'pageBreak' && n.attrs?.title) : -1;
@@ -540,4 +550,6 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
   for (const p of ctx.pictures) zip.file(p.name, p.bytes);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', mimeType: 'application/vnd.oasis.opendocument.text' });
 }
+
+
 

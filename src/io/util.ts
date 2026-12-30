@@ -61,11 +61,13 @@ export function bytesToDataUri(bytes: Uint8Array, mime: string): string {
 }
 
 export function dataUriToBytes(uri: string): { bytes: Uint8Array; mime: string } | null {
-  const m = /^data:([^;,]+)(;base64)?,([\s\S]*)$/i.exec(uri);
+  const m = /^data:([^;,]+)(?:;charset=utf-8)?(;base64)?,([\s\S]*)$/i.exec(uri);
   if (!m) return null;
   try {
     if (m[2]) {
-      const bin = atob(m[3]);
+      // Data URL payloads may percent-escape base64 characters (e.g. +, /, =).
+      // Decode exactly once; malformed percent escapes still fail closed.
+      const bin = atob(m[3].includes('%') ? decodeURIComponent(m[3]) : m[3]);
       const b = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
       return { bytes: b, mime: m[1].toLowerCase() };
@@ -130,6 +132,10 @@ export function imageSize(b: Uint8Array): { w: number; h: number } | null {
       if (len < 2 || i + len > b.length) return null;
       if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
         if (len < 8) return null;
+        // SOF contains Nf three-byte component descriptors. A truncated or
+        // zero-component frame is not a valid source of image dimensions.
+        const components = b[i + 7];
+        if (!components || len !== 8 + 3 * components) return null;
         const h = (b[i + 3] << 8) | b[i + 4], w = (b[i + 5] << 8) | b[i + 6];
         return w > 0 && h > 0 ? {w,h} : null;
       }
@@ -174,11 +180,15 @@ export function colorToHex(c: string | undefined | null): string | null {
 /** Rozmiar czcionki CSS ('14px', '12pt') -> punkty. */
 export function sizeToPt(s: string | undefined | null): number | null {
   if (!s) return null;
-  const m = /^(\d+(?:\.\d*)?|\.\d+)\s*(px|pt)?$/i.exec(s.trim());
+  const m = /^(\d+(?:\.\d*)?|\.\d+)\s*(px|pt|cm|mm|in|pc|q)?$/i.exec(s.trim());
   if (!m) return null;
   const v = Number(m[1]);
   if (!Number.isFinite(v) || v <= 0) return null;
-  return m[2]?.toLowerCase() === 'px' ? (v <= Number.MAX_VALUE / 75 ? Math.round(v * 75) / 100 : v * 0.75) : v;
+  const unit=m[2]?.toLowerCase()??'pt';
+  if(unit==='px')return v <= Number.MAX_VALUE / 75 ? Math.round(v * 75) / 100 : v * 0.75;
+  const factor:Record<string,number>={pt:1,cm:72/2.54,mm:72/25.4,in:72,pc:12,q:72/101.6};
+  const points=v*factor[unit];
+  return Number.isFinite(points)&&points>0?points:null;
 }
 
 // Minimalne typy dla JSON-a ProseMirror
@@ -287,6 +297,39 @@ export function bookmarkEdges(json: PMNode): { start: Map<PMNode, string[]>; end
   return { start: by(first), end: by(last) };
 }
 
+export interface CommentRange { id: number; mark: PMMark }
+/** Native DOCX/ODT comment markers describe one range per ID. Split a
+ * genuinely disjoint range, but keep continuous and crossing ranges intact. */
+export function commentEdges(json: PMNode): { start: Map<PMNode,CommentRange[]>; end: Map<PMNode,CommentRange[]>; ranges: CommentRange[] } {
+  const start = new Map<PMNode,CommentRange[]>(), end = new Map<PMNode,CommentRange[]>(), ranges:CommentRange[]=[];
+  const active = new Map<string,{range:CommentRange;last:PMNode}>();
+  const push=(map:Map<PMNode,CommentRange[]>,node:PMNode,range:CommentRange)=>{
+    const found=map.get(node);if(found)found.push(range);else map.set(node,[range]);
+  };
+  const close=(key:string,state:{range:CommentRange;last:PMNode})=>{push(end,state.last,state.range);active.delete(key);};
+  const supported = new Set(['text','hardBreak','image','footnote','equation','seqField','xref','mergeField']);
+  const walk=(n:PMNode)=>{
+    if(supported.has(n.type)){
+      const current=new Map<string,PMMark>();
+      for(const mark of n.marks??[])if(mark.type==='comment'){
+        const a=mark.attrs??{};
+        current.set(JSON.stringify([a.id,a.text,a.author,a.date]),mark);
+      }
+      for(const [key,state] of active)if(!current.has(key))close(key,state);
+      for(const [key,mark] of current){
+        const state=active.get(key);
+        if(state)state.last=n;
+        else{const range={id:ranges.length,mark};ranges.push(range);push(start,n,range);active.set(key,{range,last:n});}
+      }
+    }else{
+      if(n.type==='pageBreak')for(const [key,state] of active)close(key,state);
+      for(const child of n.content??[])walk(child);
+    }
+  };
+  walk(json);for(const [key,state] of active)close(key,state);
+  return {start,end,ranges};
+}
+
 export function tableWidths(first: PMNode[], available: number): number[] {
   const area = Number.isFinite(available) && available > 0 ? available : 1;
   const widths: number[] = [];
@@ -316,3 +359,4 @@ export function widthAttr(grid: number[], start: number, span: number): string {
   const widths = grid.slice(start, start + span).map(Math.round);
   return widths.length === span && widths.every(w => Number.isSafeInteger(w) && w > 0) ? ' colwidth="' + widths.join(',') + '"' : '';
 }
+
