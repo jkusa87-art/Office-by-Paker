@@ -120,7 +120,24 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     }
     return Object.assign({}, ...chain.reverse()) as { wrap?: string; pos?: string };
   };
-  const columnStyles = new Map<string, { width?: number; parent?: string }>();
+  const columnStyles = new Map<string, { width?: number; relative?:number; parent?: string }>();
+  const tableStyles = new Map<string,{width?:number;parent?:string}>();
+  const tableWidth = (name:string):number=>{
+    const seen=new Set<string>();
+    while(name&&!seen.has(name)){
+      seen.add(name);const st=tableStyles.get(name);if(!st)break;
+      if(st.width!==undefined)return st.width;name=st.parent??'';
+    }
+    return 0;
+  };
+  const relativeColumnWidth=(name:string):number=>{
+    const seen=new Set<string>();
+    while(name&&!seen.has(name)){
+      seen.add(name);const st=columnStyles.get(name);if(!st)break;
+      if(st.relative!==undefined)return st.relative;name=st.parent??'';
+    }
+    return 0;
+  };
   const columnWidth = (name: string): number => {
     const seen=new Set<string>();
     while(name&&!seen.has(name)){
@@ -130,7 +147,9 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     }
     return 0;
   };
-  type CellStyle = { bg?: string | null; bd?: boolean; parent?: string };
+  const borderSides=['top','right','bottom','left'] as const;
+  type BorderSide=typeof borderSides[number];
+  type CellStyle = { bg?: string | null; bd?: boolean; edges?:Partial<Record<BorderSide,boolean>>; parent?: string };
   const cellStyles = new Map<string, CellStyle>();
   const resolveCell = (name: string): CellStyle => {
     const chain: CellStyle[] = [], seen = new Set<string>();
@@ -140,7 +159,11 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       if (!item) break;
       chain.push(item); name = item.parent ?? '';
     }
-    return Object.assign({}, ...chain.reverse());
+    const inherited=chain.reverse();
+    const result:CellStyle=Object.assign({},...inherited);
+    const edges:Partial<Record<BorderSide,boolean>>=Object.assign({},...inherited.map(st=>st.edges));
+    result.bd=borderSides.every(side=>edges[side]===true);
+    return result;
   };
   const listLevels = new Map<string,Map<number,Element>>();
   const listEnds = new Map<string,{next:number; style:string}>();
@@ -178,7 +201,15 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       if(st.getAttributeNS(NS_STYLE,'family')==='table-column'){
         const column=kids(st).find(c=>is(c,NS_STYLE,'table-column-properties'));
         const width=toPx(column?.getAttributeNS(NS_STYLE,'column-width')??null);
-        columnStyles.set(name,{parent:st.getAttributeNS(NS_STYLE,'parent-style-name')??undefined,...(width!=null&&width>0?{width}:{})});
+        const ratio=/^([0-9]+(?:\.[0-9]+)?)\*$/.exec(column?.getAttributeNS(NS_STYLE,'rel-column-width')?.trim()??'');
+        const relative=ratio?Number(ratio[1]):0;
+        columnStyles.set(name,{parent:st.getAttributeNS(NS_STYLE,'parent-style-name')??undefined,...(width!=null&&width>0?{width}:{}),
+          ...(Number.isFinite(relative)&&relative>0?{relative}:{})});
+      }
+      if(st.getAttributeNS(NS_STYLE,'family')==='table'){
+        const tp=kids(st).find(c=>is(c,NS_STYLE,'table-properties'));
+        const width=toPx(tp?.getAttributeNS(NS_STYLE,'width')??null);
+        tableStyles.set(name,{parent:st.getAttributeNS(NS_STYLE,'parent-style-name')??undefined,...(width!=null&&width>0?{width}:{})});
       }
       if (st.getAttributeNS(NS_STYLE, 'family') === 'table-cell') {
         const cp = kids(st).find((c) => is(c, NS_STYLE, 'table-cell-properties'));
@@ -187,7 +218,13 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         const item: CellStyle = { parent: st.getAttributeNS(NS_STYLE, 'parent-style-name') ?? undefined };
         if (b === 'transparent') item.bg = null;
         else if (b && /^#[0-9a-f]{6}$/i.test(b)) item.bg = b.toLowerCase();
-        if (border) item.bd = border === 'none';
+        const edges:Partial<Record<BorderSide,boolean>>={};
+        if(border)for(const side of borderSides)edges[side]=border==='none';
+        for(const side of borderSides){
+          const value=cp?.getAttributeNS(NS_FO,'border-'+side);
+          if(value)edges[side]=value==='none';
+        }
+        item.edges=edges;
         cellStyles.set(name, item);
       }
       const run: RunProps = {};
@@ -364,6 +401,30 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     return false;
   };
 
+  const codeStyle = (name:string|null):boolean => {
+    const seen=new Set<string>();
+    while(name&&!seen.has(name)){
+      seen.add(name);
+      const st=styles.get(name);
+      if(name==='Preformatted_20_Text'||st?.display==='Preformatted Text')return true;
+      name=st?.parent??null;
+    }
+    return false;
+  };
+  const codeText=(p:Element):string|null=>{
+    let text='';
+    for(const node of Array.from(p.childNodes)){
+      if(node.nodeType===3){text+=(node.nodeValue??'').replace(/[ \t\r\n]+/g,' ');continue;}
+      if(node.nodeType!==1)continue;
+      const el=node as Element;
+      if(el.namespaceURI!==NS_TEXT)return null;
+      if(el.localName==='s')text+=' '.repeat(spaceCount(el));
+      else if(el.localName==='tab')text+='\t';
+      else if(el.localName==='line-break')text+='\n';
+      else return null;
+    }
+    return text;
+  };
   const horizontalLine = (name: string | null): boolean => {
     const seen=new Set<string>();
     while(name && !seen.has(name)){
@@ -513,7 +574,17 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           case 'database-display': { const f = el.getAttributeNS(NS_TEXT, 'column-name') ?? ''; if (f) out += marked(`<span data-merge="${esc(f)}">«${esc(f)}»</span>`); break; }
           case 'reference-mark-start': case 'bookmark-start': { const n = el.getAttributeNS(NS_TEXT, 'name'); if (n) openBm.add(n); break; }
           case 'reference-mark-end': case 'bookmark-end': openBm.delete(el.getAttributeNS(NS_TEXT, 'name') ?? ''); break;
-          case 'sequence': out += marked(`<span data-seq="${esc(el.getAttributeNS(NS_TEXT, 'name') ?? 'Rysunek')}">${parseInt(el.textContent ?? '', 10) || 1}</span>`); break;
+          case 'sequence': {
+            const label=el.getAttributeNS(NS_TEXT,'name')??'Rysunek';
+            const format=el.getAttributeNS(NS_STYLE,'num-format');
+            const formula=el.getAttributeNS(NS_TEXT,'formula')?.replace(/^[A-Za-z_][\w.-]*:/,'').trim();
+            const cached=(el.textContent??'').trim();
+            const increment=formula===undefined || formula.replace(/\s*\+\s*1$/,'')===label && /\+\s*1$/.test(formula);
+            if((format && format!=='1')||!increment||!/^\d+$/.test(cached)||Number(cached)<1||!Number.isSafeInteger(Number(cached)))
+              out+=await inline(el,base,deletedRegion);
+            else out+=marked(`<span data-seq="${esc(label)}">${cached}</span>`);
+            break;
+          }
           case 'reference-ref': case 'bookmark-ref': {
             const format=el.getAttributeNS(NS_TEXT,'reference-format');
             const target=el.getAttributeNS(NS_TEXT,'ref-name');
@@ -584,6 +655,15 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           }
           case 'p': {
             const sn = el.getAttributeNS(NS_TEXT, 'style-name');
+            if(!inItem&&codeStyle(sn)&&!openBm.size&&!openIns.size&&!rangeComments.size){
+              const code=codeText(el);
+              if(code!==null){
+                if(hasBreak(sn,'breakBefore'))out+='<div data-page-break></div>';
+                out+='<pre><code>'+esc(code)+'</code></pre>';
+                if(hasBreak(sn,'breakAfter'))out+='<div data-page-break></div>';
+                break;
+              }
+            }
             const named = namedStyle(sn);
             const pr = resolveRun(sn);
             if (named) { delete pr.b; delete pr.size; delete pr.color; }
@@ -688,7 +768,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   }
 
   async function table(tbl: Element): Promise<string> {
-    const grid: number[] = [], defaults: string[] = [];
+    const grid: number[] = [], defaults: string[] = [], weights:number[]=[];
     const count = (el: Element, attr: string, limit: number) => {
       const raw = el.getAttributeNS(NS_TABLE, attr) ?? '1';
       const n = Number(raw);
@@ -705,12 +785,23 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         }
         if (column.localName !== 'table-column') continue;
         const copies = count(column, 'number-columns-repeated', 16384 - grid.length);
-        const width = columnWidth(column.getAttributeNS(NS_TABLE,'style-name')??'');
+        const colStyle=column.getAttributeNS(NS_TABLE,'style-name')??'';
+        const width=columnWidth(colStyle),weight=relativeColumnWidth(colStyle);
         const style = column.getAttributeNS(NS_TABLE,'default-cell-style-name') ?? '';
-        for (let i = 0; i < copies; i++) { grid.push(width); defaults.push(style); }
+        for (let i = 0; i < copies; i++) { grid.push(width); weights.push(weight); defaults.push(style); }
       }
     }
     columns(tbl);
+    const width=tableWidth(tbl.getAttributeNS(NS_TABLE,'style-name')??'');
+    const fixedWidth=grid.reduce((sum,n)=>sum+n,0),left=width-fixedWidth;
+    const missing=grid.map((w,i)=>w?0:weights[i]);
+    if(left>0&&grid.every((w,i)=>w>0||missing[i]>0)){
+      const max=Math.max(0,...missing);
+      if(max>0){
+        const sum=missing.reduce((total,x)=>total+x/max,0);
+        for(let i=0;i<grid.length;i++)if(!grid[i])grid[i]=Math.max(1,left*(missing[i]/max)/sum);
+      }
+    }
     let remaining = 100000, rowsLeft = 100000, bytesLeft = 32 * 1024 * 1024;
     let rowsHtml = '';
     const rowsOf = async (container: Element, header: boolean): Promise<string> => {

@@ -385,13 +385,11 @@ function block(node: PMNode, ctx: Ctx): Block[] {
     }
     case 'codeBlock': {
       const text = (node.content ?? []).map((c) => c.text ?? '').join('');
-      return text.split('\n').map(
-        (line) =>
-          new Paragraph({
-            children: [new TextRun({ text: line, font: 'Courier New', size: 20 })],
-            shading: { type: ShadingType.CLEAR, fill: 'F2F2F2', color: 'auto' },
-          }),
-      );
+      return [new Paragraph({
+        style:'PakerCodeBlock',
+        children:text.split(/\r\n?|\n/).map((line,i)=>new TextRun(tabbed({text:line,font:'Courier New',size:20,...(i?{break:1}:{})}) as any)),
+        shading:{type:ShadingType.CLEAR,fill:'F2F2F2',color:'auto'}
+      })];
     }
     case 'pageBreak': return [new Paragraph({ children: [new PageBreak()] })];
     case 'horizontalRule':
@@ -482,6 +480,8 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
           run: { color: '0563C1', underline: { type: UnderlineType.SINGLE } } },
       ],
       paragraphStyles: [
+        { id:'PakerCodeBlock', name:'Paker Code Block', basedOn:'Normal', next:'Normal', run:{font:'Courier New',size:20},
+          paragraph:{spacing:{after:0}} },
         { id: 'Subtitle', name: 'Subtitle', basedOn: 'Normal', next: 'Normal', quickFormat: true, run: { size: 28, color: '555555' }, paragraph: { spacing: { after: 200 } } },
         { id: 'Quote', name: 'Quote', basedOn: 'Normal', next: 'Normal', quickFormat: true,
           paragraph: { indent: { left: 720 }, border: { left: { style: BorderStyle.SINGLE, size: 12, color: 'AAAAAA', space: 8 } } } },

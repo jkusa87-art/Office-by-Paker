@@ -358,7 +358,9 @@ function block(n: PMNode, ctx: Ctx, parent = 'Standard'): string {
     case 'blockquote': return (n.content ?? []).map((c) => (c.type === 'paragraph' ? para(c, ctx, 'Quotations') : block(c, ctx, 'Quotations'))).join('');
     case 'codeBlock': {
       const text = (n.content ?? []).map((c) => c.text ?? '').join('');
-      return text.split('\n').map((l) => `<text:p text:style-name="Preformatted_20_Text">${spaces(l)}</text:p>`).join('');
+      // A single native preformatted paragraph with explicit line breaks
+      // preserves the boundaries of adjacent code blocks on reimport.
+      return `<text:p text:style-name="Preformatted_20_Text">${spaces(text)}</text:p>`;
     }
     case 'columns': {
       const count = Math.min(3, Math.max(1, Number(n.attrs?.count) || 2)), gap = Number(n.attrs?.gap ?? 1.25);
@@ -550,6 +552,7 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
   for (const p of ctx.pictures) zip.file(p.name, p.bytes);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', mimeType: 'application/vnd.oasis.opendocument.text' });
 }
+
 
 
 

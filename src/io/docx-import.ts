@@ -424,7 +424,13 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     if(!m)return false;
     // REF can display a relative position, footnote or list number rather
     // than bookmark text. Keep its Word-calculated result for those switches.
-    return m[1].toUpperCase()!=='REF' || !/\\(?:p|n|r|w|f|t)(?=\s|$)/i.test(instr.slice(m[0].length));
+    const kind=m[1].toUpperCase(), switches=instr.slice(m[0].length);
+    if(kind==='REF')return !/\\(?:p|n|r|w|f|t)(?=\s|$)/i.test(switches);
+    if(kind==='SEQ'){
+      if(/\\(?:c|r|s|h|#)(?=\s|$)/i.test(switches))return false;
+      for(const f of switches.matchAll(/\\\*\s+(\w+)/g))if(!/^(?:ARABIC|MERGEFORMAT|CHARFORMAT)$/i.test(f[1]))return false;
+    }
+    return true;
   };
   const fieldHtml = (instr: string, result: string): string => {
     const m = fieldCode.exec(instr)!;
@@ -551,6 +557,10 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     closeRendered(); return out;
   }
 
+  const textBoxText = (root:Element):string => Array.from(root.getElementsByTagNameNS(W,'txbxContent'))
+    .filter(box=>{for(let a=box.parentElement;a&&a!==root;a=a.parentElement)if(a.namespaceURI===W&&a.localName==='txbxContent')return false; return true;})
+    .map(box=>noteText(box)).filter(Boolean).map(text=>text.split('\n').map(esc).join('<br>')).join('<br>');
+
   async function runToHtml(r: Element, base: RunProps, headLevel: number, _link: string | null): Promise<string> {
     const direct = parseRPr(wordKid(r, 'rPr'));
     const rstyle = wattr(wordKid(wordKid(r, 'rPr'), 'rStyle'), 'val') ?? undefined;
@@ -625,6 +635,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
             const alt=shape?.getAttribute('alt')||title;
             out+=`<img src="${src}" alt="${esc(alt)}"${title?` title="${esc(title)}"`:''}${w?` width="${w}"`:''}${h?` height="${h}"`:''}>`;
           }
+          out+=textBoxText(c);
           break;
         }
         case 'drawing': {
@@ -651,6 +662,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
             }
             out += `<img src="${src}" alt="${esc(alt)}"${title ? ` title="${esc(title)}"` : ""}${wh}${wrapA ? ` data-wrap="${wrapA}"` : ''}>`;
           }
+          out+=textBoxText(c);
           break;
         }
         default: break;
@@ -752,6 +764,28 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     return out;
   }
 
+  const codeParagraph = (p:Element):string|null => {
+    const pPr=wordKid(p,'pPr');
+    if(wattr(wordKid(pPr,'pStyle'),'val')!=='PakerCodeBlock')return null;
+    let text='';
+    for(const run of Array.from(p.children)){
+      if(run===pPr)continue;
+      if(run.namespaceURI!==W || run.localName!=='r')return null;
+      for(const part of Array.from(run.children)){
+        if(part.namespaceURI!==W)return null;
+        switch(part.localName){
+          case 'rPr': break;
+          case 't': text+=part.textContent??''; break;
+          case 'tab': case 'ptab': text+='\t'; break;
+          case 'cr': text+='\n'; break;
+          case 'br': if(![null,'textWrapping'].includes(wattr(part,'type')))return null; text+='\n'; break;
+          default:return null;
+        }
+      }
+    }
+    return text;
+  };
+
   async function blocks(container: Element): Promise<string> {
     let out = '';
     const stack: { level: number; tag: string; numId: string }[] = [];
@@ -767,6 +801,10 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         const sect = container.localName === 'body' ? kid(kid(el, 'pPr'), 'sectPr') : null;
         if (sect && sect !== titleSect) pendingSect = sect;
         const info = paraInfo(el, stack.map(t => t.level));
+        if(!sect && !info.numId && !info.breakBefore && !openBm.size && !openComments.size && !openFields.length){
+          const code=codeParagraph(el);
+          if(code!==null){closeAll();out+='<pre><code>'+esc(code)+'</code></pre>';continue;}
+        }
         let inner = await parHtml(el, info.base, info.heading || (info.pstyle ? 1 : 0));
         const ps = info.pstyle ? ` data-pstyle="${info.pstyle}"` : '';
         if (info.breakBefore && container.localName !== 'tc') {
@@ -943,7 +981,9 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       for (const c of row) {
         const tag = c.header ? 'th' : 'td';
         const tcp = kid(c.el, 'tcPr');
-        const fillV = wattr(kid(tcp, 'shd'), 'fill');
+        const cellShade=wordKid(tcp,'shd'), tableShade=wordKid(wordKid(tbl,'tblPr'),'shd');
+        const shade=cellShade??tableShade;
+        const fillV = wattr(shade,'val')==='nil' ? null : wattr(shade,'fill');
         const bdr = kid(tcp, 'tcBorders');
         const noBd = !!bdr && ['top', 'left', 'bottom', 'right'].every((k) => ['nil', 'none'].includes(wattr(kid(bdr, k) ?? (k === 'left' ? kid(bdr,'start') : k === 'right' ? kid(bdr,'end') : null), 'val') ?? ''));
         const attrs = widthAttr(grid, c.col, c.span) + (c.span > 1 ? ` colspan="${c.span}"` : '') + (c.rowspan > 1 ? ` rowspan="${c.rowspan}"` : '')
