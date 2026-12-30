@@ -69,5 +69,12 @@ it('P15-082 sets exact outline width on multiple shapes, retaining colors and in
  const deck=deckOf([shape('a',{lineW:2}),shape('b',{lineW:5,line:'#123456'})]);const app=await launch(deck);
  app.selectAll();app.menu('Dokładna grubość obrysu');await app.submit('');expect(app.elements().map(e=>e.lineW)).toEqual([2,5]);
  app.menu('Dokładna grubość obrysu');await app.submit('6');expect(app.elements().map(e=>e.lineW)).toEqual([6,6]);
- expect(app.elements().map(e=>e.line)).toEqual(['#112233','#123456']);await reopens(deck,app.elements(),'lineW',6);app.undo();expect(app.elements().map(e=>e.lineW)).toEqual([2,5]);
+ expect(app.elements().map(e=>e.line)).toEqual(['#112233','#123456']);
+ deck.slides[0].els=app.elements();
+ const ppt=await importPptx(await exportPptx(deck)),odp=await importOdp(await exportOdp(deck));
+ expect(ppt.slides[0].els.map(e=>e.lineW)).toEqual([6,6]);
+ // ODP serializes widths to 0.001 cm; the maximum nearest-unit error is 0.01418 pt.
+ for(const e of odp.slides[0].els)expect(Math.abs(e.lineW!-6)).toBeLessThanOrEqual(.01418);
+ for(const d of [ppt,odp]){expect(d.slides[0].els.map(e=>e.line)).toEqual(['#112233','#123456']);expect(d.slides[0].els.map(e=>e.fill)).toEqual(['#446688','#446688']);}
+ app.undo();expect(app.elements().map(e=>e.lineW)).toEqual([2,5]);
 });

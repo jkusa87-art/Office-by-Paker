@@ -36,7 +36,12 @@ it('P15-085 crops multiple images independently, preserves mixed unspecified sid
  const app=await launch(deck);app.selectAll();app.menu('Kadruj obraz');await app.submit(['70','','','']);
  expect(app.elements().map(e=>e.crop?.left)).toEqual([.1,.2]);
  app.menu('Kadruj obraz');await app.submit(['30','','','']);expect(app.elements().map(e=>e.crop?.left)).toEqual([.3,.3]);expect(app.elements().map(e=>e.crop?.right)).toEqual([.2,.4]);
- deck.slides[0].els=app.elements();for(const d of [await importPptx(await exportPptx(deck)),await importOdp(await exportOdp(deck))]){expect(d.slides[0].els[0].crop?.left).toBeCloseTo(.3);expect(d.slides[0].els[1].crop?.right).toBeCloseTo(.4);}
+ deck.slides[0].els=app.elements();
+ const d=await importPptx(await exportPptx(deck));
+ expect(d.slides[0].els.map(e=>e.crop)).toEqual([{left:.3,top:0,right:.2,bottom:0},{left:.3,top:0,right:.4,bottom:0}]);
+ // Existing ODP exporter deliberately rejects unsupported source-rectangle cropping instead of losing it.
+ await expect(exportOdp(deck)).rejects.toThrow(/kadrowania obrazu w ODP/);
+ expect(app.elements().map(e=>e.crop?.right)).toEqual([.2,.4]);
  app.undo();expect(app.elements().map(e=>e.crop?.left)).toEqual([.1,.2]);
 });
 it('P15-086 edits common text margins without changing unspecified sides or exceeding any selected field',async()=>{
@@ -59,9 +64,15 @@ async function runReopen(deck:Deck,els:El[],key:string,value:unknown){
  }
 }
 it('P15-087 sets language for multiple text objects preserving the text and run formatting',async()=>{
- const deck=runDeck('lang','en-US','de-DE');const app=await launch(deck);app.selectAll();app.menu('Język tekstu obiektu');await app.submit('pl-PL');
- const runs=()=>app.elements().map(e=>e.paras?.[0].runs[0]);expect(runs().map(r=>r?.lang)).toEqual(['pl-PL','pl-PL']);expect(runs()[0]?.b).toBe(true);
- await runReopen(deck,app.elements(),'lang','pl-PL');app.undo();expect(runs().map(r=>r?.lang)).toEqual(['en-US','de-DE']);
+ const deck=runDeck('lang','en-US','de-DE');const app=await launch(deck);app.selectAll();app.menu('Język tekstu obiektu');await app.submit('fr-FR');
+ const runs=()=>app.elements().map(e=>e.paras?.[0].runs[0]);expect(runs().map(r=>r?.lang)).toEqual(['fr-FR','fr-FR']);expect(runs()[0]?.b).toBe(true);expect(runs()[1]?.i).toBe(true);
+ await runReopen(deck,app.elements(),'lang','fr-FR');app.undo();expect(runs().map(r=>r?.lang)).toEqual(['en-US','de-DE']);
+ app.menu('Język tekstu obiektu');await app.submit('pl-PL');expect(runs().map(r=>r?.lang)).toEqual(['pl-PL','pl-PL']);
+ deck.slides[0].els=app.elements();
+ // PPTX normalizes the default pl-PL to an omitted model property; native ODP retains explicit tags.
+ const ppt=await importPptx(await exportPptx(deck)),odp=await importOdp(await exportOdp(deck));
+ expect(ppt.slides[0].els.map(e=>e.paras?.[0].runs[0].lang??'pl-PL')).toEqual(['pl-PL','pl-PL']);
+ expect(odp.slides[0].els.map(e=>e.paras?.[0].runs[0].lang)).toEqual(['pl-PL','pl-PL']);
 });
 it('P15-088 sets common character tracking on multiple text objects with mixed no-change',async()=>{
  const deck=runDeck('tracking',1,2);const app=await launch(deck);app.selectAll();app.menu('Odstępy między znakami');await app.submit('');
