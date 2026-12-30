@@ -68,7 +68,7 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
   const top = def.title ? 32 : 12, bottom = 28 + legendH;
   let body = '';
   if (def.type === 'pie') {
-    const raw = cats.map((_,i)=>Number.isFinite(series[0].vals[i])?Math.max(0,series[0].vals[i]):0);
+    const raw = cats.map((_,i)=>series[0].missing[i]?0:Math.max(0,series[0].vals[i]));
     const largest=raw.reduce((max,v)=>Math.max(max,v),0);
     if(!largest)return head + title + '<text x="50%" y="50%" text-anchor="middle" fill="#718096">Brak dodatnich danych</text></svg>';
     const vals=raw.map(v=>v/largest),sum=vals.reduce((a,b)=>a+b,0);
@@ -84,7 +84,7 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
     });
     const lx = w * 0.36 + rad + 20; let ly = top + 10;
     cats.slice(0, 12).forEach((c, i) => {
-      body += `<rect x="${lx}" y="${ly - 9}" width="10" height="10" fill="${PALETTE[i % PALETTE.length]}"/><text x="${lx + 15}" y="${ly}" font-size="11" fill="#2d3748">${esc(shortLabel(c,18))} (${Math.round((vals[i] / sum) * 100)}%)</text>`; ly += 16;
+      body += `<rect x="${lx}" y="${ly - 9}" width="10" height="10" fill="${PALETTE[i % PALETTE.length]}"/><text x="${lx + 15}" y="${ly}" font-size="11" fill="#2d3748">${esc(shortLabel(c,18))} (${series[0].missing[i] ? "—" : Math.round((vals[i] / sum) * 100)+"%"})</text>`; ly += 16;
     });
     return head + title + body + '</svg>';
   }
@@ -124,7 +124,12 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
       body += `<rect x="${x.toFixed(1)}" y="${Math.min(y0, y1).toFixed(1)}" width="${Math.max(1, bw - 1).toFixed(1)}" height="${Math.abs(y0 - y1).toFixed(1)}" fill="${PALETTE[k % PALETTE.length]}"><title>${esc(s.name)}: ${esc(cats[i])} = ${v}</title></rect>`;
     }));
   } else if (def.type === 'scatter') {
-    const xs = cats.map(c => c.trim()==='' ? NaN : Number(c.replace(',', '.')));
+    const xs = cats.map(c => {
+      const t=c.trim();
+      // Labels representing identifiers such as 0x10 are not decimal X values.
+      return /^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?$/i.test(t)
+        ? Number(t.replace(',', '.')) : NaN;
+    });
     const numX = xs.some(Number.isFinite);
     const xv = numX ? xs : cats.map((_, i) => i + 1);
     // Mixed numerical/invalid X values must not silently replace the whole X

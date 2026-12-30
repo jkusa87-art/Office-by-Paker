@@ -132,21 +132,25 @@ export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol',
     const nextRows = rows + (rowOp ? 1 : 0), nextCols = cols + (rowOp ? 0 : 1);
     if (nextRows > 4096 || nextCols > 4096 || nextRows * nextCols > 1000000) return false;
   }
+  // Plan row dimensions before touching cells; multiplication can underflow
+  // even when a recovered table and all its relative shares are positive.
+  let rowPlan:{height:number;shares:number[]}|undefined;
+  if(rowOp){
+    const heights=tableShares(el.rowH,rows).map(v=>el.h*v);
+    if(op==='addRow')heights.splice(index,0,el.h/rows);
+    else heights.splice(index,1);
+    const height=heights.reduce((a,b)=>a+b,0),shares=heights.map(v=>v/height);
+    if(!Number.isFinite(height)||height<=0||shares.some(v=>!Number.isFinite(v)||v<=0))return false;
+    rowPlan={height,shares};
+  }
   if (c.some(row=>row.length!==cols)) {
     if (rows>4096 || cols>4096 || rows*cols>1000000) return false;
     for (const row of c) while(row.length<cols) row.push('');
   }
-  if (rowOp) {
-    const heights = tableShares(el.rowH, rows).map(v => el.h * v);
-    if (op === 'addRow') {
-      c.splice(at ?? rows, 0, Array(cols).fill(''));
-      heights.splice(at ?? rows, 0, el.h / Math.max(rows, 1));
-    } else if (rows > 1) {
-      c.splice(at ?? rows - 1, 1);
-      heights.splice(at ?? rows - 1, 1);
-    }
-    el.h = heights.reduce((a,b) => a+b, 0);
-    if (el.h > 0) el.rowH = heights.map(h => h / el.h);
+  if (rowPlan) {
+    if (op === 'addRow') c.splice(index, 0, Array(cols).fill(''));
+    else c.splice(index, 1);
+    el.h=rowPlan.height;el.rowH=rowPlan.shares;
     return;
   }
   const widths = tableShares(el.colW, cols);
