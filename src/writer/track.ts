@@ -5,6 +5,7 @@ import { Fragment, Slice, type Node as PMNode, type MarkType } from '@tiptap/pm/
 import { NodeSelection } from '@tiptap/pm/state';
 import { CellSelection, TableMap, isInTable, selectedRect } from '@tiptap/pm/tables';
 import { dropPoint } from '@tiptap/pm/transform';
+import { isHistoryTransaction } from '@tiptap/pm/history';
 import type { EditorView } from '@tiptap/pm/view';
 
 const attrs = () => ({ id: { default: '' }, author: { default: '' }, date: { default: '' } });
@@ -80,6 +81,7 @@ function freshFragment(f: Fragment): Fragment {
 
 /** Dla wstawek spoza schowka tekstowego (np. obraz): zachowuje zaznaczony tekst jako usunięty. */
 export function keepSelectionAsDeleted(editor: Editor) {
+  if (editor.isDestroyed || !editor.isEditable) return;
   const st = (editor.storage as unknown as { trackChanges: TrackStorage }).trackChanges;
   if (!st.enabled) return;
   const tr = editor.state.tr; retireSelection(tr, st);
@@ -199,7 +201,7 @@ export const TrackChanges = Extension.create<object, TrackStorage>({
         if (!st.enabled) return null;
         const ranges: [number, number][] = [];
         for (const tr of trs) {
-          if (!tr.docChanged || tr.getMeta(SKIP)) continue;
+          if (!tr.docChanged || tr.getMeta(SKIP) || isHistoryTransaction(tr)) continue;
           tr.steps.forEach((step, i) => {
             const slice = (step as any).slice; if (!slice || !slice.size) return;
             tr.mapping.maps[i].forEach((_a: number, _b: number, ns: number, ne: number) => {

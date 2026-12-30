@@ -244,7 +244,12 @@ export const ImageWrap = Extension.create({
       attributes: {
         wrap: {
           default: null,
-          parseHTML: (el: HTMLElement) => el.getAttribute('data-wrap') || null,
+          parseHTML: (el: HTMLElement) => {
+            const raw = el.hasAttribute('data-wrap') ? el.getAttribute('data-wrap') :
+              el.style.cssFloat || el.getAttribute('align');
+            const side = raw?.trim().toLowerCase();
+            return side === 'left' || side === 'right' ? side : null;
+          },
           renderHTML: (a: Record<string, any>) => (a.wrap === 'left' || a.wrap === 'right'
             ? { 'data-wrap': a.wrap, style: `float:${a.wrap};margin:${a.wrap === 'left' ? '4px 14px 4px 0' : '4px 0 4px 14px'}` } : {}),
         },

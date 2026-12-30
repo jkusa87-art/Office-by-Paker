@@ -23,11 +23,12 @@ export function parseEq(src: string): Eq {
   }
   let i = 0;
   const peek = () => src[i];
-  const skipWs = () => { while (i < src.length && src[i] === ' ') i++; };
+  const space = (c: string | undefined) => c !== undefined && /\s/u.test(c);
+  const skipWs = () => { while (i < src.length && space(src[i])) i++; };
   const seq = (nested = false): Eq[] => {
     const out: Eq[] = [];
     while (i < src.length && (!nested || peek() !== ')')) {
-      if (peek() === ' ') { i++; continue; }
+      if (space(peek())) { i++; continue; }
       out.push(frac());
     }
     return out;
@@ -62,10 +63,17 @@ export function parseEq(src: string): Eq {
     for (const [a, b] of OPS) if (src.startsWith(a, i)) { i += a.length; return { k: 't', s: b }; }
     if (/[A-Za-z]/.test(ch)) {
       let w = ''; while (i < src.length && /[A-Za-z]/.test(src[i])) w += src[i++];
-      if (w === 'sqrt' && peek() === '(') {
-        i++; const c = seq(true);
-        if (peek() !== ')') return { k: 'seq', c: [{ k: 't', s: 'sqrt(' }, ...c] };
-        i++; return { k: 'rad', c };
+      if (w === 'sqrt') {
+        // Do not turn a pasted space between the function and its
+        // parentheses into four ordinary variable letters.
+        const end = i;
+        skipWs();
+        if (peek() === '(') {
+          i++; const c = seq(true);
+          if (peek() !== ')') return { k: 'seq', c: [{ k: 't', s: 'sqrt(' }, ...c] };
+          i++; return { k: 'rad', c };
+        }
+        i = end;
       }
       if (Object.prototype.hasOwnProperty.call(SYM, w)) return { k: 't', s: SYM[w] };
       // słowo = funkcja (sin, log…) zostaje w całości, pojedyncze litery to zmienne
@@ -142,7 +150,17 @@ export function ommlToLinear(el: Element): string {
       case 'sSub': return `${g(lin(kid(n, 'e')))}_${g(lin(kid(n, 'sub')))}`;
       case 'sSubSup': return `${g(lin(kid(n, 'e')))}_${g(lin(kid(n, 'sub')))}^${g(lin(kid(n, 'sup')))}`;
       case 'rad': return `sqrt(${lin(kid(n, 'e'))})`;
-      case 'd': return '(' + Array.from(n.children).filter((c) => c.localName === 'e').map(lin).join(',') + ')';
+      case 'd': {
+        const pr = kid(n, 'dPr');
+        const attr = (name: string, fallback: string) => {
+          const el = pr && kid(pr, name);
+          // Empty strings explicitly suppress a delimiter.
+          return el ? (el.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/math', 'val') ?? el.getAttribute('m:val') ?? '') : fallback;
+        };
+        return attr('begChr', '(') +
+          Array.from(n.children).filter(c => c.localName === 'e').map(lin).join(attr('sepChr', '|')) +
+          attr('endChr', ')');
+      }
       case 'e': case 'num': case 'den': case 'sup': case 'sub': case 'oMath': return lin(n);
       case 'nary': {
         const pr = kid(n, 'naryPr');
