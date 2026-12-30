@@ -35,7 +35,7 @@ const NS_DRAW = 'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0';
 const NS_SVG = 'urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0';
 const NS_XLINK = 'http://www.w3.org/1999/xlink';
 
-interface StyleDef { para: ParaFmt & Flow; breakBefore?: boolean; breakAfter?: boolean; name: string; family: string; display?: string; auto?: boolean; parent?: string; align?: string; run: RunProps; sizePercent?: number }
+interface StyleDef { para: ParaFmt & Flow; breakBefore?: boolean; breakAfter?: boolean; name: string; family: string; display?: string; auto?: boolean; parent?: string; align?: string; rtl?: boolean; run: RunProps; sizePercent?: number }
 
 function kids(el: Element): Element[] {
   const out: Element[] = [];
@@ -108,6 +108,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   const styles = new Map<string, StyleDef>();
   let defaultRun: RunProps = {};
   let defaultAlign: string | undefined;
+  let defaultRtl=false;
   const textStyles = new Map<string, StyleDef>();
   const masterNames = new Map<string,string>();
   const sectionStyles = new Map<string, Element>();
@@ -269,6 +270,8 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       }
       const pp = kids(st).find((c) => is(c, NS_STYLE, 'paragraph-properties'));
       const align = pp?.getAttributeNS(NS_FO, 'text-align') ?? undefined;
+      const mode=pp?.getAttributeNS(NS_STYLE,'writing-mode');
+      const rtl=mode==='rl-tb'||mode==='rl'?true:mode==='lr-tb'||mode==='lr'?false:undefined;
       if (paragraphDefault) {
         if (sizePercent !== undefined) {
           const resolved = relativeFontSize(defaultRun.size,sizePercent);
@@ -277,7 +280,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         // The native Writer normal typography is represented without explicit marks.
         if (run.font === 'Calibri') run.font = undefined;
         if (run.size === '11pt') run.size = undefined;
-        defaultRun = { ...defaultRun, ...run }; if (align) defaultAlign = align; continue;
+        defaultRun = { ...defaultRun, ...run }; if (align) defaultAlign = align; if(rtl!==undefined) defaultRtl=rtl; continue;
       }
       const family = st.getAttributeNS(NS_STYLE, 'family') ?? '';
       if (family && family !== 'paragraph' && family !== 'text') continue;
@@ -291,7 +294,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       target.set(name, {
         para: odtPara(pp),
         name, display: st.getAttributeNS(NS_STYLE, 'display-name') ?? undefined, auto: (st.parentNode as Element | null)?.localName === 'automatic-styles', family: st.getAttributeNS(NS_STYLE, 'family') ?? '',
-        parent: st.getAttributeNS(NS_STYLE, 'parent-style-name') ?? undefined, align, run, sizePercent,
+        parent: st.getAttributeNS(NS_STYLE, 'parent-style-name') ?? undefined, align, rtl, run, sizePercent,
         breakAfter: pageBreak('break-after'),
         breakBefore: pageBreak('break-before'),
       });
@@ -380,16 +383,19 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     if (!/^PakerNamed\d+$/.test(sd.name) && /^(standard|default|text body|body text|list paragraph|list contents|table contents|preformatted|heading|title|subtitle|quotations|header|footer|caption|index|contents|footnote|endnote|bibliography|table heading|horizontal line|first line indent|text body indent)/i.test(dn)) return '';
     return ` data-sname="${esc(dn)}"`;
   };
-  const alignValue = (align: string | undefined): string | null => align === 'center' ? 'center' : align === 'end' || align === 'right' ? 'right' : align === 'justify' ? 'justify' : align === 'left' || align === 'start' ? 'left' : null;
+  const alignValue = (align: string | undefined,rtl:boolean): string | null =>
+    align==='start'?(rtl?'right':'left'):align==='end'?(rtl?'left':'right'):
+    align==='center'||align==='right'||align==='left'||align==='justify'?align:rtl?'right':null;
   const resolveAlign = (name: string | null): string | null => {
     const seen = new Set<string>();
+    let align:string|undefined, rtl:boolean|undefined;
     while (name && styles.has(name) && !seen.has(name)) {
       seen.add(name);
       const s = styles.get(name)!;
-      if (s.align) return alignValue(s.align);
+      align??=s.align; rtl??=s.rtl;
       name = s.parent ?? null;
     }
-    return alignValue(defaultAlign);
+    return alignValue(align??defaultAlign,rtl??defaultRtl);
   };
 
   const isQuote = (name: string | null): boolean => {

@@ -17,6 +17,21 @@ export function isEditableNumberFormat(code:string):boolean{
   if(!code||code.length>160||/[\u0000-\u001f]/.test(code))return false;
   const sections=fmtSections(code);
   if(sections.length>4)return false;
+  // The format engine supports two comparison sections followed by an
+  // optional numeric fallback and a fourth text template. Allow entering
+  // this supported subset without accepting arbitrary bracket syntax.
+  const comparisons=sections.map(part=>/^\[(<=|>=|<>|<|>|=)([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\]/i.exec(part));
+  const conditioned=comparisons.some(Boolean);
+  if(conditioned){
+    if(!comparisons[0]||comparisons.slice(2).some(Boolean)||(sections.length>2&&!comparisons[1]))return false;
+    return sections.every((part,index)=>{
+      if(index===3)return part===''||!!textFormatParts(part)||!!textFormatParts(part,false);
+      const match=comparisons[index];
+      if(match&&!Number.isFinite(Number(match[2])))return false;
+      const body=match?part.slice(match[0].length):part;
+      return !body||(!/@/.test(body.replace(/"[^"]*"|\\./g,''))&&(!!textFormatParts(body,false)||editableSection(body)));
+    });
+  }
   if(sections.length>1)return sections.every((part,index)=>{
     const plain=part.replace(/"[^"]*"|\\./g,'');
     if(/["\\;*?_]/.test(plain)||/\[(?!hh?\]|mm?\]|ss?\])/i.test(plain))return false;
@@ -24,7 +39,7 @@ export function isEditableNumberFormat(code:string):boolean{
     if(/@/.test(plain))return false;
     return !part||(!/[\p{L}\d0#%\[\]]/u.test(plain))||editableSection(part);
   });
-  return !!textFormatParts(code)||editableSection(code);
+  return !!textFormatParts(code)||(/["\\]/.test(code)&&!!textFormatParts(code,false))||editableSection(code);
 }
 function editableSection(code:string):boolean{
   if(/^general$/i.test(code)||code==='@'||/^0(?:\.(0{1,15}))?E[+-]0{1,8}$/i.test(code))return true;

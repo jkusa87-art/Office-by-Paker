@@ -130,12 +130,12 @@ function readHeaderFooter(d: Document) {
 interface StyleDef {
   ppr: RawPara; isDefault: boolean;
   id: string; name: string; basedOn?: string; type: string;
-  jc?: string; numId?: string; ilvl?: string; outline?: number; rpr: RunProps;
+  jc?: string; bidi?: boolean; numId?: string; ilvl?: string; outline?: number; rpr: RunProps;
 }
 interface LevelDef { fmt: string; text?: string; start: number }
 
 /** Surowe wartości w:spacing i w:ind (twipy), łączone po kolei: domyślne → style → akapit. */
-interface RawPara extends Flow { breakBefore?: boolean; before?: number; after?: number; line?: number; lineRule?: string; left?: number; right?: number; first?: number }
+interface RawPara extends Flow { breakBefore?: boolean; before?: number; after?: number; line?: number; lineRule?: string; left?: number; right?: number; start?: number; end?: number; first?: number }
 
 function rawPara(pPr: Element | null): RawPara {
   const r: RawPara = {};
@@ -150,10 +150,21 @@ function rawPara(pPr: Element | null): RawPara {
   set('keepLines', onOff(kid(pPr, 'keepLines')));
   set('before', num(sp, 'before')); set('after', num(sp, 'after')); set('line', num(sp, 'line'));
   set('lineRule', wattr(sp, 'lineRule') ?? undefined);
-  set('left', num(ind, 'left', 'start')); set('right', num(ind, 'right', 'end'));
+  set('left', num(ind, 'left')); set('right', num(ind, 'right'));
+  set('start', num(ind, 'start')); set('end', num(ind, 'end'));
   const hanging = num(ind, 'hanging');
   set('first', hanging !== undefined ? -hanging : num(ind, 'firstLine'));
   return r;
+}
+
+/** Normalize logical indentation in each precedence layer, so a direct
+ * physical margin can override a logical margin inherited from a style. */
+function physicalPara(r:RawPara, rtl:boolean):RawPara {
+  const {start,end,...out}=r;
+  const left=rtl?end:start, right=rtl?start:end;
+  if(left!==undefined)out.left=left;
+  if(right!==undefined)out.right=right;
+  return out;
 }
 
 /** `full` = wartości skuteczne (braki to zera Worda); inaczej tylko to, co zapisane wprost. */
@@ -259,7 +270,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         id, type: wattr(s, 'type') ?? 'paragraph',
         name: wattr(kid(s, 'name'), 'val') ?? id,
         basedOn: wattr(kid(s, 'basedOn'), 'val') ?? undefined,
-        jc: wattr(kid(pPr, 'jc'), 'val') ?? undefined,
+        jc: wattr(kid(pPr, 'jc'), 'val') ?? undefined, bidi: onOff(wordKid(pPr,'bidi')),
         numId: wattr(kid(numPr, 'numId'), 'val') ?? undefined,
         ilvl: wattr(kid(numPr, 'ilvl'), 'val') ?? undefined,
         outline: kid(pPr, 'outlineLvl') ? parseInt(wattr(kid(pPr, 'outlineLvl'), 'val') ?? '9', 10) : undefined,
@@ -281,6 +292,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const docParaDefaults = wordChildren(paragraphDefaults[0] ?? null, 'pPr')[0] ?? null;
   const paraBase: RawPara = rawPara(docParaDefaults);
   const defaultJc = wattr(wordKid(docParaDefaults, 'jc'), 'val');
+  const defaultBidi=onOff(wordKid(docParaDefaults,'bidi'))??false;
   const defaultStyle = Array.from(styles.values()).find((s) => s.type === 'paragraph' && s.isDefault)?.id;
   const chain = (id: string | undefined): StyleDef[] => {
     const out: StyleDef[] = [];
@@ -441,6 +453,32 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       : `<span data-xref="${esc(arg)}">${esc(result)}</span>`;
   };
 
+  /** Some Word documents use a field instruction instead of w:hyperlink.
+   * Keep the cached, formatted field result as a link without executing the
+   * field or following its destination. Unsupported schemes stay plain text. */
+  const hyperlinkField=(instr:string):string|null=>{
+    const prefix=/^\s*HYPERLINK(?=\s|$)/i.exec(instr);
+    if(!prefix)return null;
+    const tokens=Array.from(instr.slice(prefix[0].length).matchAll(/"((?:[^"\\]|\\.)*)"|([^\s"]+)/g),
+      m=>({value:m[1]!==undefined?m[1].replace(/\\(["\\])/g,'$1'):m[2],quoted:m[1]!==undefined}));
+    let target='',anchor='';
+    for(let i=0;i<tokens.length;i++){
+      const {value,quoted}=tokens[i];
+      if(!quoted&&/^\\[a-z]$/i.test(value)){
+        const key=value.toLowerCase();
+        if(key==='\\l')anchor=tokens[++i]?.value??'';
+        else if(key==='\\o'||key==='\\t')i++;
+      }else if(!target)target=value;
+    }
+    const clean=(v:string)=>!/[\x00-\x1f\x7f]/.test(v);
+    if(!clean(target)||!clean(anchor))return null;
+    target=target.trim();
+    if(!target)return anchor?'#'+anchor:null;
+    const scheme=/^([a-z][a-z0-9+.-]*):/i.exec(target);
+    if((scheme&&!/^(https?|mailto|tel|ftp)$/i.test(scheme[1]))||target.includes('\\')||target.startsWith('//'))return null;
+    return target+(anchor&&!target.includes('#')?'#'+encodeURIComponent(anchor):'');
+  };
+
   // ---------- konwersja
   const parHtml = async (p: Element, base: RunProps, headLevel: number): Promise<string> => {
     return inlineChildren(p, base, headLevel, null);
@@ -506,7 +544,9 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           }
           const own = openFields.find((f) => ownField(f.instr));
           if (own) { if (own.separated) own.result += kids(c, 't').map((t) => t.textContent ?? '').join(''); break; }
-          content(await runToHtml(c, base, headLevel, link));
+          const fieldLink=[...openFields].reverse().map(f=>f.separated?hyperlinkField(f.instr):null).find(Boolean);
+          const rendered=await runToHtml(c,base,headLevel,fieldLink??link);
+          content(fieldLink && !link && rendered ? `<a href="${esc(fieldLink)}">${rendered}</a>` : rendered);
           break;
         }
         case 'bookmarkStart': case 'bookmarkEnd': bookmark(c); break;
@@ -545,6 +585,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         case 'fldSimple': {
           const instr = wattr(c, 'instr') ?? '';
           if (ownField(instr)) { content(fieldHtml(instr, Array.from(c.getElementsByTagNameNS(W, 't')).map((t) => t.textContent ?? '').join(''))); break; }
+          const href=hyperlinkField(instr);
+          if(href&&!link){const inner=await nested(c,href); out+=inner?`<a href="${esc(href)}">${inner}</a>`:''; break;}
           closeRendered(); out += await inlineChildren(c, base, headLevel, link); break;
         }
         case 'AlternateContent': {
@@ -648,14 +690,28 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           const rid = blip ? wattr(blip, 'embed', R) : null;
           const src = rid ? await imageFor(rid) : null;
           if (src) {
-            const ext = c.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing', 'extent')[0];
-            const cx = ext ? parseInt(ext.getAttribute('cx') ?? '0', 10) : 0;
-            const cy = ext ? parseInt(ext.getAttribute('cy') ?? '0', 10) : 0;
-            const dp = c.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing', 'docPr')[0];
-            const title = dp?.getAttribute('title') ?? '';
-            const alt = dp?.getAttribute('descr') || title;
-            const wh = (cx > 0 ? ` width="${Math.max(1, Math.round(cx / 9525))}"` : "") + (cy > 0 ? ` height="${Math.max(1, Math.round(cy / 9525))}"` : "");
             const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
+            const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+            const PIC = 'http://schemas.openxmlformats.org/drawingml/2006/picture';
+            const ext = c.getElementsByTagNameNS(WP, 'extent')[0];
+            const pic = c.getElementsByTagNameNS(PIC,'pic')[0];
+            const spPr=pic?.getElementsByTagNameNS(PIC,'spPr')[0];
+            const xfrm=spPr?.getElementsByTagNameNS(A,'xfrm')[0];
+            const shapeExtent=xfrm?.getElementsByTagNameNS(A,'ext')[0];
+            const dimension=(e:Element|undefined,name:string)=>{
+              const raw=e?.getAttribute(name)??'';
+              const n=Number(raw);
+              return /^\d+$/.test(raw)&&Number.isSafeInteger(n)&&n>0?n:0;
+            };
+            // The drawing container takes priority. Some producers omit it
+            // but still include the picture's native DrawingML shape extent.
+            const cx=dimension(ext,'cx')||dimension(shapeExtent,'cx');
+            const cy=dimension(ext,'cy')||dimension(shapeExtent,'cy');
+            const dp = c.getElementsByTagNameNS(WP, 'docPr')[0];
+            const picProps=pic?.getElementsByTagNameNS(PIC,'cNvPr')[0];
+            const title = dp?.getAttribute('title') || picProps?.getAttribute('title') || '';
+            const alt = dp?.getAttribute('descr') || picProps?.getAttribute('descr') || title;
+            const wh = (cx > 0 ? ` width="${Math.max(1, Math.round(cx / 9525))}"` : "") + (cy > 0 ? ` height="${Math.max(1, Math.round(cy / 9525))}"` : "");
             const anc = c.getElementsByTagNameNS(WP, 'anchor')[0];
             let wrapA = '';
             if (anc && /^(wrapSquare|wrapTight|wrapThrough)$/.test(Array.from(anc.children).map((x) => x.localName).find((n) => n.startsWith('wrap')) ?? '')) {
@@ -681,11 +737,13 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     const sid = wattr(kid(pPr, 'pStyle'), 'val') ?? undefined;
     const ch = chain(sid ?? defaultStyle);
     let jc = wattr(kid(pPr, 'jc'), 'val');
+    let bidi=onOff(wordKid(pPr,'bidi'));
     let numId = wattr(kid(kid(pPr, 'numPr'), 'numId'), 'val');
     let ilvl = wattr(kid(kid(pPr, 'numPr'), 'ilvl'), 'val');
     let outline: number | undefined = kid(pPr, 'outlineLvl') ? parseInt(wattr(kid(pPr, 'outlineLvl'), 'val') ?? '9', 10) : undefined;
     for (const s of ch) {
       if (jc == null && s.jc) jc = s.jc;
+      if(bidi===undefined && s.bidi!==undefined) bidi=s.bidi;
       if (numId == null && s.numId) numId = s.numId;
       if (ilvl == null && s.ilvl) ilvl = s.ilvl;
       if (outline == null && s.outline != null) outline = s.outline;
@@ -704,12 +762,13 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     const continuation = continued && !heading && !pstyle && (!numId || numId === '0') &&
       openLevels.includes(Number(continued[1] || 1) - 1) ? Number(continued[1] || 1) - 1 : null;
     const isList = continuation !== null || !!numId && numId !== '0' && !heading;
-    const direct = rawPara(pPr);
+    const rtl=bidi??defaultBidi;
+    const direct = physicalPara(rawPara(pPr),rtl);
     // w listach bierzemy tylko odstępy zapisane wprost (układ list daje edytor)
     let raw: RawPara = { ...direct, left: undefined, right: undefined, first: undefined };
     if (!isList) {
-      raw = { ...paraBase };
-      for (const s of (sid ? [...ch] : chain(defaultStyle)).reverse()) raw = { ...raw, ...s.ppr };
+      raw = physicalPara(paraBase,rtl);
+      for (const s of (sid ? [...ch] : chain(defaultStyle)).reverse()) raw = { ...raw, ...physicalPara(s.ppr,rtl) };
       raw = { ...raw, ...direct };
     }
     const quoteStyle = ch.some((s) => /^(quote|quotations|block text|block quotation|intense quote)$/i.test(s.name));
@@ -722,7 +781,11 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     let base: RunProps = { ...defaults };
     for (const s of [...ch].reverse()) base = { ...base, ...s.rpr };
     jc ??= defaultJc;
-    const align = jc === 'center' ? 'center' : jc === 'right' || jc === 'end' ? 'right' : jc === 'both' || jc === 'distribute' ? 'justify' : jc === 'left' || jc === 'start' ? 'left' : null;
+    // The editor stores physical alignment. Map the source's logical
+    // start/end using inherited w:bidi rather than assuming LTR.
+    const align=jc==='start'?(rtl?'right':'left'):jc==='end'?(rtl?'left':'right'):
+      jc==='center'?'center':jc==='right'?'right':jc==='left'?'left':
+      jc==='both'||jc==='distribute'?'justify':rtl?'right':null;
     return {
       continuation, breakBefore:raw.breakBefore, heading: Math.min(heading, 6), pstyle, align, base, quote: quoteStyle, fmt,
       numId: numId && numId !== '0' ? numId : null, ilvl: parseInt(ilvl ?? '0', 10) || 0,

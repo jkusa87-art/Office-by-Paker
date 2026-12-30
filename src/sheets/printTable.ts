@@ -1,7 +1,7 @@
 import { key, usedRange, type Sheet, type Merge } from './model';
 import type { Val } from './formula';
 import { formatValue } from './format';
-import { condFor, inRect, scaleColor, sparkSvg, sparkValues, type ColorScale } from './rules';
+import { condFor, inRect, scaleColor, sparseScaleBounds, sparkSvg, sparkValues, type ColorScale } from './rules';
 import { esc, colorToHex, dataUriToBytes, bytesToDataUri } from '../io/util';
 
 // Keep supported spreadsheet colors but never interpret arbitrary CSS declarations.
@@ -58,20 +58,10 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
     const k = key(r,c), cell = sh.cells[k];
     return cell?.v !== undefined || cell?.f !== undefined ? value(r,c) : spill?.get(k) ?? null;
   };
-  const bounds = new Map<ColorScale, [number, number]>();
-  const occupied = new Set([...Object.keys(sh.cells), ...(spill?.keys() ?? [])]);
+  const bounds = new Map<ColorScale, [number, number, number?]>();
   function scaleFill(g: ColorScale, v: number) {
-    if (!bounds.has(g)) {
-      let lo = Infinity, hi = -Infinity;
-      for (const address of occupied) {
-        const [r,c] = address.split(',').map(Number);
-        if (!Number.isInteger(r) || !Number.isInteger(c) || r<0 || c<0 || r>=u.rows || c>=u.cols || !inRect(g,r,c)) continue;
-        const n = read(r,c);
-        if (typeof n === 'number' && Number.isFinite(n)) { lo = Math.min(lo,n); hi = Math.max(hi,n); }
-      }
-      bounds.set(g,[lo,hi]);
-    }
-    return scaleColor(g.colors, v, ...bounds.get(g)!);
+    if (!bounds.has(g)) bounds.set(g,sparseScaleBounds(sh,g,read,spill?.keys()));
+    return scaleColor(g.colors,v,...bounds.get(g)!);
   }
   const visibleRange = (start: number, end: number, hidden?: Record<number, boolean>) =>
     Array.from({length: end - start + 1}, (_, i) => start + i).filter(i => !hidden?.[i]);

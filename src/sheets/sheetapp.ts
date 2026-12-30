@@ -1,7 +1,7 @@
 import { literalEditText } from './model';
 import { copyWorkbookSheets } from './copyWorkbook';
 import { T } from '../i18n';
-import { selectionStats, dataRowSet } from './selectionStats';
+import { selectionStats, dataRowSet, duplicateCellKeys } from './selectionStats';
 import { planFill, planDragFill, planCellWrites, planSparseWrites, planSingleCellWrite, copyShiftedCell } from './fill';
 import { validNamedRange, validRangeName } from './namedRanges';
 import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
@@ -27,7 +27,7 @@ import { showCtxMenu, closeCtxMenu as closeCtx } from '../ctxpopup';
 import { openTableWizard, tableValue, type TableSpec } from './wizard';
 import { createVoice, toNum } from '../voicecmd';
 import { PIVOT_LABEL, PivotFn, buildPivot } from './pivot';
-import { Sparkline, sparkSvg, sparkValues, ColorScale, scaleColor, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt, replaceValidation } from './rules';
+import { Sparkline, sparkSvg, sparkValues, ColorScale, scaleColor, sparseScaleBounds, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt, replaceValidation } from './rules';
 import { dialog, download, toast } from '../ui';
 import { printJob, type PrintJob } from '../printing';
 import { mountShare } from '../share';
@@ -254,7 +254,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         const cr = sheet().cf?.length ? condFor(sheet(), r, c, v) : undefined;
         const sc = typeof v === 'number' ? sheet().scales?.find((g) => inRect(g, r, c)) : undefined;
         let scaledBg:string|undefined;
-        if (sc) { const [lo, hi] = scaleRange(sc); scaledBg=scaleColor(sc.colors, v as number, lo, hi); }
+        if (sc) { scaledBg=scaleColor(sc.colors,v as number,...scaleRange(sc)); }
         if (s?.b || cr?.b) st.push('font-weight:700'); if (s?.i) st.push('font-style:italic'); if (s?.u) st.push('text-decoration:underline');
         if (cr?.color || s?.color) st.push(`color:${cr?.color ?? s?.color}`);
         const bg=cr?.bg || scaledBg || s?.bg;
@@ -303,12 +303,11 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     else if (x + colW(c) > wrap.scrollLeft + wrap.clientWidth) wrap.scrollLeft = x + colW(c) - wrap.clientWidth + 20;
   }
 
-  const scaleCache = new Map<ColorScale, [number, number]>();
-  const scaleRange = (g: ColorScale): [number, number] => {
+  const scaleCache = new Map<ColorScale, [number, number, number?]>();
+  const scaleRange = (g: ColorScale): [number, number, number?] => {
     let x = scaleCache.get(g); if (x) return x;
-    let lo = Infinity, hi = -Infinity;
-    for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) { const v = ev.value(si, r, c); if (typeof v === 'number') { if (v < lo) lo = v; if (v > hi) hi = v; } }
-    x = [lo, hi]; scaleCache.set(g, x); return x;
+    x=sparseScaleBounds(sheet(),g,(r,c)=>ev.value(si,r,c),ev.spillOf(si).keys());
+    scaleCache.set(g,x);return x;
   };
   const rawOf = (r: number, c: number): string => {
     const cell = getCell(sheet(), r, c);
@@ -766,11 +765,12 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   }
   function highlightDuplicates() {
     if (!selectionFits() || sheet().protect) { if (sheet().protect) toast(root,'Arkusz jest chroniony.'); return; }
-    const { r1, r2, c1, c2 } = range(); const count = new Map<string, number>();
-    forEachSel((r, c) => { const v = String(rawOf(r, c)).trim().toLowerCase(); if (v) count.set(v, (count.get(v) ?? 0) + 1); });
-    let n = 0;
-    change(() => forEachSel((r, c) => { const v = String(rawOf(r, c)).trim().toLowerCase(); if (v && (count.get(v) ?? 0) > 1) { const cell = getCell(sheet(), r, c) ?? {}; setCell(sheet(), r, c, { ...cell, s: { ...cell.s, bg: '#fed7d7' } }); n++; } }));
-    void r1; void r2; void c1; void c2; toast(root, n ? `Podświetlono powtórzone komórki: ${n}.` : 'Brak powtórzeń.');
+    const keys=duplicateCellKeys(range(),(r,c)=>ev.value(si,r,c));
+    if(!keys.length){toast(root,'Brak powtórzeń.');return;}
+    change(()=>keys.forEach(k=>{
+      const cell=sheet().cells[k]??{};sheet().cells[k]={...cell,s:{...cell.s,bg:'#fed7d7'}};
+    }));
+    toast(root,`Podświetlono powtórzone komórki: ${keys.length}.`);
   }
   function insertExtractedTable(rows: string[][], startRow: number, startCol: number) {
     const sh = sheet();
