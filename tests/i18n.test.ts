@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { Editor } from '@tiptap/core';
+import { createExtensions } from '../src/writer/extensions';
 import { openTableWizard, type TableSpec } from '../src/sheets/wizard';
 import { openSlideWizard } from '../src/slides/wizard';
 import { openWizard } from '../src/writer/wizard';
@@ -15,6 +17,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
 type W = { T: (k: string, ...a: string[]) => string; PakerI18n?: unknown };
 const w = () => window as unknown as W;
 let observers: MutationObserver[] = [];
+const editors: Editor[] = [];
 const Native = MutationObserver;
 
 async function use(lang: string) {
@@ -27,7 +30,7 @@ beforeEach(() => {
   observers = [];
   vi.stubGlobal('MutationObserver', class extends Native { constructor(cb: MutationCallback) { super(cb); observers.push(this); } });
 });
-afterEach(() => { observers.forEach((o) => o.disconnect()); vi.unstubAllGlobals(); delete w().PakerI18n; localStorage.clear(); });
+afterEach(() => { editors.splice(0).forEach(ed=>ed.destroy()); observers.forEach((o) => o.disconnect()); vi.unstubAllGlobals(); delete w().PakerI18n; localStorage.clear(); });
 
 it('każdy wiersz słownika ma 14 języków, bez powtórek i z tymi samymi polami', () => {
   const keys = new Set<string>();
@@ -53,7 +56,8 @@ function texts(root: Element) {
   return out;
 }
 const same = new Set(['Mono', '(krok 1 z 4)', '(krok 1 z 3)'].concat(rows.flatMap((r) => r.slice(1).filter((t) => t === r[0]))));
-const editor = () => ({ isDestroyed: false, once() {}, off() {}, commands: { focus() {} } }) as never;
+// Use a real document state: the wizard now checks that its source document has not changed.
+const editor = () => { const ed=new Editor({extensions:createExtensions(),content:'<p>Document</p>'}); editors.push(ed); return ed; };
 
 for (const lang of LANGS) it(`kreatory są przetłumaczone: ${lang}`, async () => {
   for (const open of [

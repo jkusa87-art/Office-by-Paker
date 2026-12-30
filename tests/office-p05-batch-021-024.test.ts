@@ -36,7 +36,13 @@ it('P05-022 legacy absolute font size in clipboard tables becomes editable size 
   const size=String(style(ed).fontSize);
   expect(size==='24px'||size==='18pt').toBe(true);
  });
- expect(calcHtml('<table><tr><td><font size="+2">Sample</font></td></tr></table>')).not.toContain('font-size');
+ // P09-042 supports valid relative sizes as editable formatting, not arbitrary CSS.
+ await roundtrip('<table><tr><td><font size="+2">Sample</font></td></tr></table>',ed=>{
+  const size=String(style(ed).fontSize);expect(size==='24px'||size==='18pt').toBe(true);
+ });
+ for(const invalid of ['+2px','+1.5','garbage','0','8']) {
+  expect(calcHtml('<table><tr><td><font size="'+invalid+'">Sample</font></td></tr></table>')).not.toContain('font-size');
+ }
 });
 it('P05-023 cell alignment is inherited by direct headings without overriding explicit alignment',()=>{
  const html=calcHtml('<table><tr><td align="right"><h2>Sample</h2><h3 style="text-align:center">Other</h3></td></tr></table>');
