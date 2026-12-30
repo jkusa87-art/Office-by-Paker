@@ -67,6 +67,30 @@ export function scatterXValues(cats:readonly string[]) {
   return {numeric,values:numeric?xs:cats.map((_,i)=>i+1)};
 }
 
+/** Fit the legend to its real width, preserving full labels in tooltips. */
+function seriesLegend(series:ChartData['series'],left:number,width:number,y:number):string {
+  const end=width-10;
+  let x=left,out='';
+  for(let i=0;i<series.length;i++){
+    const name=series[i].name;
+    const remaining=series.length-i-1;
+    const countLabel=remaining?'+'+remaining:'';
+    const reserve=remaining?16+countLabel.length*7:0;
+    const maxChars=Math.min(16,Math.floor((end-x-24-reserve)/6.2));
+    if(maxChars<1){
+      const omitted=series.length-i;
+      const label='+'+omitted;
+      if(x+label.length*7<=end)out+=`<text x="${x}" y="${y}" font-size="11" fill="#4a5568"><title>${esc(series.slice(i).map(s=>s.name).join(', '))}</title>${label}</text>`;
+      break;
+    }
+    const length=Array.from(name).length;
+    const label=length>maxChars?shortLabel(name,Math.max(0,maxChars-1))+'…':name;
+    out+=`<rect x="${x}" y="${y-9}" width="10" height="10" fill="${PALETTE[i%PALETTE.length]}"/><text x="${x+14}" y="${y}" font-size="11" fill="#2d3748"><title>${esc(name)}</title>${esc(label)}</text>`;
+    x+=24+Array.from(label).length*6.2;
+  }
+  return out;
+}
+
 export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData, w: number, h: number): string {
   // A tiny imported or resized chart still needs positive plot dimensions.
   // Keep the requested output size and draw in a minimum logical viewport.
@@ -112,16 +136,14 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
     for (const tick of axis.ticks) { const v=tick.value,x=l2+tick.ratio*pw2; body += `<line y1="${top}" y2="${top + ph2}" x1="${x}" x2="${x}" stroke="#e2e8f0"/><text y="${top + ph2 + 14}" x="${x}" text-anchor="middle" font-size="10" fill="#718096">${fmt(v)}</text>`; }
     body += `<line y1="${top}" y2="${top + ph2}" x1="${xv(0)}" x2="${xv(0)}" stroke="#a0aec0"/>`;
     const n2 = cats.length, band2 = ph2 / n2, gh = band2 * 0.76, bh = gh / series.length;
-    cats.forEach((c, i) => { body += `<text x="${l2 - 6}" y="${top + band2 * (i + 0.5) + 4}" text-anchor="end" font-size="10" fill="#4a5568">${esc(shortLabel(c,14))}</text>`; });
+    const every=Math.max(1,Math.ceil(14/band2));
+    cats.forEach((c, i) => { if(i%every===0)body += `<text x="${l2 - 6}" y="${top + band2 * (i + 0.5) + 4}" text-anchor="end" font-size="10" fill="#4a5568"><title>${esc(c)}</title>${esc(shortLabel(c,14))}</text>`; });
     series.forEach((s, k) => s.vals.forEach((v, i) => {
       if(s.missing[i])return;
       const y0 = top + band2 * i + (band2 - gh) / 2 + bh * k, xa = xv(0), xb = xv(v);
       body += `<rect y="${y0.toFixed(1)}" x="${Math.min(xa, xb).toFixed(1)}" height="${Math.max(1, bh - 1).toFixed(1)}" width="${Math.abs(xa - xb).toFixed(1)}" fill="${PALETTE[k % PALETTE.length]}"><title>${esc(s.name)}: ${esc(cats[i])} = ${v}</title></rect>`;
     }));
-    if (series.length > 1) {
-      let lx = l2; const ly = h - 12;
-      series.forEach((s, k) => { body += `<rect x="${lx}" y="${ly - 9}" width="10" height="10" fill="${PALETTE[k % PALETTE.length]}"/><text x="${lx + 14}" y="${ly}" font-size="11" fill="#2d3748">${esc(shortLabel(s.name,16))}</text>`; lx += 24 + Math.min(16, s.name.length) * 6.2; });
-    }
+    if (series.length > 1) body+=seriesLegend(series,l2,w,h-12);
     return head + title + body + '</svg>';
   }
   const left = 46, right = 12, pw = w - left - right, ph = h - top - bottom;
@@ -182,9 +204,6 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
       s.vals.forEach((_,i)=>{if(s.missing[i])flush();else segment.push(i);});flush();
     });
   }
-  if (series.length > 1) {
-    let lx = left; const ly = h - 12;
-    series.forEach((s, k) => { body += `<rect x="${lx}" y="${ly - 9}" width="10" height="10" fill="${PALETTE[k % PALETTE.length]}"/><text x="${lx + 14}" y="${ly}" font-size="11" fill="#2d3748">${esc(shortLabel(s.name,16))}</text>`; lx += 24 + Math.min(16, s.name.length) * 6.2; });
-  }
+  if (series.length > 1) body+=seriesLegend(series,left,w,h-12);
   return head + title + body + '</svg>';
 }

@@ -17,9 +17,9 @@ export function safeSlideHref(value:unknown):string|undefined {
   }catch{/* malformed URL */}
   return;
 }
-export type ElType = 'text' | 'rect' | 'ellipse' | 'roundRect' | 'image' | 'triangle' | 'rightTriangle' | 'hexagon' | 'parallelogram' | 'diamond' | 'rightArrow' | 'downArrow' | 'line' | 'arrow' | 'table' | 'chart';
+export type ElType = 'text' | 'rect' | 'ellipse' | 'roundRect' | 'image' | 'triangle' | 'rightTriangle' | 'hexagon' | 'pentagon' | 'trapezoid' | 'star5' | 'octagon' | 'chevron' | 'parallelogram' | 'diamond' | 'rightArrow' | 'downArrow' | 'line' | 'arrow' | 'table' | 'chart';
 export const isLine = (t: ElType) => t === 'line' || t === 'arrow';
-export const isPolygon = (t:ElType) => t==='triangle'||t==='rightTriangle'||t==='hexagon'||t==='parallelogram'||t==='diamond'||t==='rightArrow'||t==='downArrow';
+export const isPolygon = (t:ElType) => t==='triangle'||t==='rightTriangle'||t==='hexagon'||t==='pentagon'||t==='trapezoid'||t==='star5'||t==='octagon'||t==='chevron'||t==='parallelogram'||t==='diamond'||t==='rightArrow'||t==='downArrow';
 export const canFlip = (t:ElType) => t==='image'||isLine(t)||isPolygon(t);
 /** Reflect a selection as a unit, preserving readable text while mirroring
  * geometric shapes and pictures relative to the selection's bounding box. */
@@ -97,10 +97,18 @@ export const validImageCrop = (crop:ImageCrop):boolean => {
   const values=[crop.left,crop.top,crop.right,crop.bottom];
   return values.every(n=>Number.isFinite(n)&&n>=0&&n<1)&&crop.left+crop.right<1&&crop.top+crop.bottom<1;
 };
+export type LineCap='flat'|'round'|'square';
+export type LineJoin='miter'|'round'|'bevel';
+export const validLineCap=(value:unknown):value is LineCap=>value==='flat'||value==='round'||value==='square';
+export const validLineJoin=(value:unknown):value is LineJoin=>value==='miter'||value==='round'||value==='bevel';
+export function safeObjectName(value:unknown):string|undefined{
+  if(typeof value!=='string')return;
+  const name=value.trim();if(name&&name.length<=1024&&!/[\u0000-\u001f\u007f]/.test(name))return name;
+}
 export interface El {
   id: string; type: ElType; x: number; y: number; w: number; h: number;
   paras?: Para[]; insets?: TextInsets; noWrap?:boolean; fill?: string; line?: string; lineW?: number; anchor?: 'top' | 'middle' | 'bottom';
-  href?:string; img?: string; crop?: ImageCrop; opacity?:number; dash?:'dash'|'dot'; alt?: string; fh?: boolean; fv?: boolean; doubleArrow?: boolean;
+  href?:string; name?:string; fillOpacity?:number; lineOpacity?:number; lineCap?:LineCap; lineJoin?:LineJoin; img?: string; crop?: ImageCrop; opacity?:number; dash?:'dash'|'dot'; alt?: string; fh?: boolean; fv?: boolean; doubleArrow?: boolean;
   /** tabela: tekst komórek, względne szerokości kolumn (suma 1), rozmiar czcionki, wiersz nagłówka */
   cells?: string[][]; colW?: number[]; rowH?: number[]; fs?: number; hdr?: boolean;
   /** identyfikator grupy – obiekty o tym samym `grp` zaznaczają się i przesuwają razem */

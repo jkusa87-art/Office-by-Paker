@@ -337,6 +337,7 @@ const PL: Record<string, string> = {
   'ARCSIN': 'ASIN', 'ARCCOS': 'ACOS', 'ARCTG': 'ATAN', 'TG': 'TAN', 'PRAWDA': 'TRUE', 'FAŁSZ': 'FALSE', 'XLOOKUP': 'XLOOKUP', 'WYSZUKAJ.X': 'XLOOKUP', 'MAKS.WARUNKÓW': 'MAXIFS', 'MIN.WARUNKÓW': 'MINIFS',
   'MIN': 'MIN', 'MAX': 'MAX', 'ZAOKR.W.GÓRĘ.DO.WIELOKR': 'CEILING', 'ZAOKR.W.DÓŁ.DO.WIELOKR': 'FLOOR', 'STDEV.S': 'STDEV', 'STDEV.P': 'STDEVP', 'VAR.S': 'VAR', 'VAR.P': 'VARP',
   'RANK.EQ': 'RANK', 'MODE.SNGL': 'MODE', 'PERCENTILE.INC': 'PERCENTILE', 'QUARTILE.INC': 'QUARTILE', 'COVARIANCE.P': 'COVAR', 'FORECAST.LINEAR': 'FORECAST',
+  'STOPA.DYSK': 'DISC', 'CENA.DYSK': 'PRICEDISC', 'RENT.DYSK': 'YIELDDISC',
   'CAŁKOWITA': 'INT', 'POTĘGA': 'POWER', 'ILE.PUSTYCH': 'COUNTBLANK', 'ZMIENNA': 'LET', 'MAPUJ': 'MAP', 'REDUKUJ': 'REDUCE', 'SKANUJ': 'SCAN', 'PRZEZWIERSZ': 'BYROW', 'PRZEZKOL': 'BYCOL', 'TWÓRZTABLICĘ': 'MAKEARRAY',
 };
 
@@ -487,7 +488,7 @@ export function parseFormula(src: string): Node {
           else {
             for (;;) {
               // Functions with supported optional arguments may use explicit empty slots.
-              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,RANDARRAY:0,TREND:1,GROWTH:1,DCOUNT:1,DCOUNTA:1,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,DOLLAR:1,PMT:3,PV:3,FV:3,ATAN2:0,LOG:0,TRIMMEAN:0,RANK:0,'RANK.AVG':0,NUMBERVALUE:1,ADDRESS:2,PERCENTRANK:2,'PERCENTRANK.INC':2,'PERCENTRANK.EXC':2,FIXED:1,UNIQUE:1};
+              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,RANDARRAY:0,TREND:1,GROWTH:1,DCOUNT:1,DCOUNTA:1,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,DOLLAR:1,PMT:3,PV:3,FV:3,ATAN2:0,LOG:0,TRIMMEAN:0,RANK:0,'RANK.AVG':0,NUMBERVALUE:1,ADDRESS:2,PERCENTRANK:2,'PERCENTRANK.INC':2,'PERCENTRANK.EXC':2,FIXED:1,UNIQUE:1,DISC:4,INTRATE:4,RECEIVED:4,PRICEDISC:4,YIELDDISC:4,ACCRINTM:3};
               const firstOptional=omitAt[PL[up]??up];
               if (firstOptional!==undefined && args.length>=firstOptional && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
               else args.push(expr(1));
@@ -3823,6 +3824,45 @@ export class Evaluator {
           total+=term;if(!Number.isFinite(total))return new Err('#LICZBA!');
         }
         return total;
+      }
+      case 'DISC': case 'INTRATE': case 'RECEIVED': case 'PRICEDISC': case 'YIELDDISC': case 'ACCRINTM': {
+        const accrued=name==='ACCRINTM';
+        if(args.length<(accrued?3:4)||args.length>5||args.slice(0,accrued?3:4).some(a=>a.t==='omitted'))
+          return new Err('#ARG!');
+        const start=calendarDay(arg(0)),end=calendarDay(arg(1));
+        const first=n(2),second=accrued&&(!args[3]||args[3].t==='omitted')?1000:n(3);
+        const basis=args[4]?.t==='omitted'?0:n(4,0);
+        if(isErr(start))return start;if(isErr(end))return end;
+        if(isErr(first))return first;if(isErr(second))return second;if(isErr(basis))return basis;
+        const mode=Math.trunc(basis);
+        if(start>=end||first<=0||second<=0||mode<0||mode>4)return new Err('#LICZBA!');
+        // Use the existing calendar day-count engine, including both 30/360
+        // conventions and leap-year/actual-day counting, with evaluated dates.
+        const fraction=this.call2('YEARFRAC',[{t:'num',v:start},{t:'num',v:end},{t:'num',v:mode}],si);
+        if(typeof fraction!=='number')return isErr(fraction)?fraction:new Err('#ARG!');
+        if(name==='ACCRINTM')return NUM(stableProduct([first,second,fraction]));
+        if(name==='PRICEDISC')return NUM(second*(1-first*fraction));
+        if(name==='RECEIVED'){
+          const remainder=1-second*fraction;
+          return remainder<=0?new Err('#LICZBA!'):NUM(first/remainder);
+        }
+        if(fraction<=0)return new Err('#DZIEL/0!');
+        const change=second-first;
+        return NUM((change/(name==='DISC'?second:first))/fraction);
+      }
+      // P14-017/018: T-bill price and yield use actual days / 360 and a
+      // maximum term of one calendar year, not a hard-coded 365-day year.
+      case 'TBILLPRICE': case 'TBILLYIELD': {
+        if(args.length!==3)return new Err('#ARG!');
+        const start=calendarDay(arg(0)),end=calendarDay(arg(1)),amount=n(2);
+        if(isErr(start))return start;if(isErr(end))return end;if(isErr(amount))return amount;
+        if(start>end||amount<=0||(start===end&&name==='TBILLYIELD'))return new Err('#LICZBA!');
+        const d=serialDate(start),year=d.getUTCFullYear()+1,month=d.getUTCMonth();
+        const anniversary=toSerial(year,month+1,Math.min(d.getUTCDate(),new Date(Date.UTC(year,month+1,0)).getUTCDate()));
+        if(end>anniversary)return new Err('#LICZBA!');
+        const days=end-start;
+        if(name==='TBILLPRICE')return NUM(100*(1-amount*days/360));
+        return NUM(((100-amount)/amount)/(days/360));
       }
       case 'DOLLARDE': case 'DOLLARFR': {
         if(args.length!==2)return new Err('#ARG!');

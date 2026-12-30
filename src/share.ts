@@ -24,7 +24,7 @@ export function mountShare(root: HTMLElement, job: () => PrintJob, prepare: Shar
 function openShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport) {
   const d = desktop(), native = isNative();
   const formats = Array.from(root.querySelectorAll<HTMLButtonElement>('#savemenu button'))
-    .filter((x) => !x.disabled && !!x.dataset.fmt && !/^(print|pdf)$/.test(x.dataset.fmt)).map((x) => [x.dataset.fmt!, x.textContent!]);
+    .filter((x) => !x.disabled && !x.hidden && !!x.dataset.fmt && !/^(print|pdf)$/.test(x.dataset.fmt)).map((x) => [x.dataset.fmt!, x.textContent!]);
   if (d) formats.splice(1, 0, ['pdf', 'PDF (.pdf)']);
   dismissShare?.();
   const previous = document.activeElement;
@@ -58,7 +58,7 @@ function openShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport)
     if(e.isComposing || e.keyCode===229){e.stopPropagation();return;}
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
     else if (e.key === 'Tab') {
-      const controls = Array.from(bg.querySelectorAll<HTMLElement>('button:not(:disabled), select:not(:disabled)'));
+      const controls = Array.from(bg.querySelectorAll<HTMLElement>('button:not(:disabled):not([hidden]), select:not(:disabled):not([hidden]), a[href]:not([hidden])'));
       if (!controls.length) return;
       const i = controls.indexOf(document.activeElement as HTMLElement);
       e.preventDefault(); e.stopPropagation();
@@ -71,7 +71,7 @@ function openShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport)
     const fmt = sel.value;
     if (fmt === 'pdf' && d) { const j = job(); return { name: /\.pdf$/i.test(j.name) ? j.name : `${j.name}.pdf`, blob: new Blob([(await pdfOf(j)) as BlobPart], { type: 'application/pdf' }) }; }
     const source=Array.from(root.querySelectorAll<HTMLButtonElement>('#savemenu button')).find(b=>b.dataset.fmt===fmt);
-    if(!fmt || !source || source.disabled)throw Error('Wybrany format nie jest obecnie dostępny.');
+    if(!fmt || !source || source.disabled || source.hidden)throw Error('Wybrany format nie jest obecnie dostępny.');
     return captureDownload(async deliver => { await prepare(fmt, deliver); });
   };
   let busy = false;
