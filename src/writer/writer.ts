@@ -1,4 +1,5 @@
 import { T } from '../i18n';
+import { normalizeNoteSettings, safeNoteStart, type NoteKind } from '../io/note-format';
 import { Selection as PMSelection } from '@tiptap/pm/state';
 import { calcHtml, calcTable, parseClipboardText, tableClipboardText } from './clipboard';
 import { documentSaves } from '../ui';
@@ -38,7 +39,7 @@ import { TEMPLATES } from './templates';
 import { toggleAutoCorrect } from './autocorrect';
 import { writerFindAdapter } from './find';
 import { CaseMode, EMOJI, changeCase, marksShown, mountFormatPainter, mountOutline, mountRuler, moveBlock, stepFontSize, toggleFormattingMarks } from './everyday';
-import { PageSetup, PAPERS, defaultPage, normalizePage, printableArea, paperName, pageW, pageH, cmToPx, PAGE_NUMS, safePageNum, safePageStart, safePageFormat, pageNumPosition, formatPageNumber, customPaper } from '../io/page';
+import { PageSetup, PAPERS, defaultPage, normalizePage, printableArea, paperName, pageW, pageH, cmToPx, PAGE_NUMS, safePageNum, safePageStart, safePageFormat, pageNumPosition, formatPageNumber, customPaper, noteLabel } from '../io/page';
 
 type Fmt = 'docx' | 'odt' | 'html' | 'txt';
 const DRAFT_KEY = 'obp.writer.draft.v1';
@@ -129,6 +130,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const saves = documentSaves();
   let lastFmt: Fmt = 'docx';
   let page: PageSetup = defaultPage();
+  let refreshNotes=()=>{};
   let ruler: ReturnType<typeof mountRuler> | null = null;
   const pageStyle = document.createElement('style'); pageStyle.id = 'obp-page-style'; document.head.appendChild(pageStyle);
   const hfHtml = (t: string, position:'left'|'center'|'right'|null) => {
@@ -155,7 +157,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${pw}" height="${ph}"><text x="50%" y="50%" text-anchor="middle" dominant-baseline="middle" transform="rotate(-45 ${pw / 2} ${ph / 2})" font-family="Calibri,Arial,sans-serif" font-size="${size}" fill="#808080" fill-opacity="0.22">${esc(wm)}</text></svg>`;
     s.backgroundImage = wm ? `url("data:image/svg+xml,${encodeURIComponent(svg)}")` : '';
     s.backgroundRepeat = 'repeat-y'; s.backgroundSize = `${pw}px ${ph}px`;
-    scheduleMarks(); ruler?.layout();
+    scheduleMarks(); ruler?.layout(); refreshNotes();
     const wmPrint = wm ? ` #sheet { background-image:none !important; } body::after { content:"${wm.replace(/[\\"]/g, '\\$&')}"; position:fixed; left:0; right:0; top:45%; text-align:center; transform:rotate(-45deg); font:${size}px Calibri,Arial,sans-serif; color:rgba(128,128,128,.25); pointer-events:none; white-space:nowrap; }` : '';
     const numberingCss={decimal:'decimal',upperRoman:'upper-roman',lowerRoman:'lower-roman',upperLetter:'upper-alpha',lowerLetter:'lower-alpha'}[safePageFormat(page.numFormat)];
     pageStyle.textContent = `@media print {${wmPrint} @page { size:${pageW(page)}cm ${pageH(page)}cm; margin:${page.mt}cm ${page.mr}cm ${page.mb}cm ${page.ml}cm; } .pg-hd,.pg-ft { position:fixed !important; left:0 !important; right:0 !important; } .pg-hd { top:0 !important; } .pg-ft { bottom:0 !important; } .pgn::after { content:counter(page, ${numberingCss}); } .pgtotal::after { content:counter(pages); } .pgn,.pgtotal { font-size:0; } .pgn::after,.pgtotal::after { font-size:9pt; } }`;
@@ -997,7 +999,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     ['Wstaw', [
       item('Podział strony', () => { insertPageBreak(editor); }, 'Ctrl+Enter', { disabled: () => editor.isActive('table') }), '-',
       item('Obraz…', press('image')), item('Tabela…', press('table')), item('Łącze…', press('link')), item('Linia pozioma', press('hr')), '-',
-      item('Komentarz', press('cmt'), 'Ctrl+Alt+M'), item('Równanie…', press('eq')), item('Przypis dolny…', press('fn')), item('Przypis końcowy…', press('en')), item('Podpis…', press('cap')), item('Zakładki…', press('bm')), item('Odsyłacz…', press('xref')), '-',
+      item('Komentarz', press('cmt'), 'Ctrl+Alt+M'), item('Równanie…', press('eq')), item('Przypis dolny…', press('fn')), item('Przypis końcowy…', press('en')), item('Ustawienia przypisów dolnych…', ()=>void editNoteSettings('foot')), item('Ustawienia przypisów końcowych…', ()=>void editNoteSettings('end')), item('Podpis…', press('cap')), item('Zakładki…', press('bm')), item('Odsyłacz…', press('xref')), '-',
       item('Strona tytułowa…', press('titlepage')), item('Spis treści', press('toc')), item('Spis ilustracji', press('lof')), item('Bibliografia', press('bib')), '-',
       item('Tabulator', insText('\t'), 'Tab'), item('Podział wiersza (w tym samym akapicie)', chain((c) => c.setHardBreak()), 'Shift+Enter'), item('Spacja nierozdzielająca', insText('\u00a0'), 'Ctrl+Shift+Spacja'),
       item('Lista zadań (pola wyboru)', press('task'), 'Ctrl+Shift+9'),
@@ -1128,12 +1130,46 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     html = html.replace(/<div data-lof="[^"]*" class="toc"><\/div>/g, `<p><strong>Spis ilustracji</strong></p>${caps.join('')}`);
     return html.replace(/<div data-toc="[^"]*" class="toc"><\/div>/g, `<p><strong>Spis treści</strong></p>${items.join('')}`);
   }
+  async function editNoteSettings(kind:NoteKind) {
+    if(!editor.isEditable)return;
+    const current=pasteTarget(), original=page, key=kind==='foot'?'footnoteSettings':'endnoteSettings';
+    const old=page[key];
+    const formats:Record<string,string>={decimal:'1, 2, 3',upperRoman:'I, II, III',lowerRoman:'i, ii, iii',upperLetter:'A, B, C',lowerLetter:'a, b, c'};
+    const restarts:Record<string,string>={continuous:'Ciągła',section:'Od sekcji (DOCX)',chapter:'Od rozdziału (ODT)',...(kind==='foot'?{page:'Od strony'}:{})};
+    const locations:Record<string,string>=kind==='foot'?{pageBottom:'Na dole strony',beneathText:'Pod tekstem strony',sectEnd:'Na końcu sekcji',docEnd:'Na końcu dokumentu (ODT)'}:{sectEnd:'Na końcu sekcji (DOCX)',docEnd:'Na końcu dokumentu'};
+    const choices=(label:string,values:Record<string,string>,oldValue?:string)=>({label,value:values[oldValue??'']??'Domyślnie',options:['Domyślnie',...Object.values(values)]});
+    const keyOf=(values:Record<string,string>,label:string)=>Object.keys(values).find(k=>values[k]===label);
+    const r=await dialog(root,(kind==='foot'?'Przypisy dolne':'Przypisy końcowe')+' — podgląd numeracji ciągłej',[
+      choices('Format numeracji',formats,old?.format),
+      {label:'Numer początkowy (puste = domyślny)',value:old?.start===undefined?'':String(old.start)},
+      choices('Restart numeracji w pliku',restarts,old?.restart),
+      choices('Położenie w pliku',locations,old?.position),
+      {label:'Prefiks numeru (ODT)',value:old?.prefix??''},
+      {label:'Sufiks numeru (ODT)',value:old?.suffix??''},
+    ]);
+    if(!r||!current()||page!==original)return;
+    const start=r[1].trim()===''?undefined:safeNoteStart(r[1].trim());
+    if(r[1].trim()!==''&&start===undefined){toast(root,'Numer początkowy musi być liczbą całkowitą od 0 do 999999.');return;}
+    const settings=normalizeNoteSettings({format:keyOf(formats,r[0]),start,restart:keyOf(restarts,r[2]),position:keyOf(locations,r[3]),prefix:r[4]||undefined,suffix:r[5]||undefined},kind);
+    if(JSON.stringify(old)===JSON.stringify(settings))return;
+    page=normalizePage({...page,[key]:settings});applyPage();dirty=true;persistDraft();
+  }
   const renderFootnotes = () => {
-    const list: string[] = [], ends: string[] = [];
-    editor.state.doc.descendants((n) => { if (n.type.name === 'footnote') (n.attrs.kind === 'end' ? ends : list).push(String(n.attrs.text)); });
-    $('fnlist').innerHTML = (list.length ? '<hr>' + list.map((t, i) => `<div class="fni"><sup>${i + 1}</sup> ${esc(t)}</div>`).join('') : '')
-      + (ends.length ? '<hr><div class="fni"><b>Przypisy końcowe</b></div>' + ends.map((t, i) => `<div class="fni"><sup>${i + 1}</sup> ${esc(t)}</div>`).join('') : '');
+    const list:{text:string;label:string}[]=[], ends:{text:string;label:string}[]=[];
+    editor.state.doc.descendants((n,pos) => {
+      if(n.type.name!=='footnote')return;
+      const end=n.attrs.kind==='end',target=end?ends:list;
+      const label=noteLabel(end?page.endnoteSettings:page.footnoteSettings,target.length);
+      target.push({text:String(n.attrs.text),label});
+      // Decoration only: never mutate document content/undo history when updating labels.
+      const dom=editor.view.nodeDOM(pos);
+      if(dom instanceof HTMLElement&&dom.dataset.noteLabel!==label)dom.dataset.noteLabel=label;
+    });
+    const row=(n:{text:string;label:string})=>`<div class="fni"><sup>${esc(n.label)}</sup> ${esc(n.text)}</div>`;
+    $('fnlist').innerHTML = (list.length ? '<hr>' + list.map(row).join('') : '')
+      + (ends.length ? '<hr><div class="fni"><b>Przypisy końcowe</b></div>' + ends.map(row).join('') : '');
   };
+  refreshNotes=renderFootnotes;
   editor.on('update', renderFootnotes); renderFootnotes();
   $('sheet').addEventListener('click', (e) => {
     const el = (e.target as HTMLElement).closest('.fn'); if (!el) return;
@@ -1207,7 +1243,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     const close = () => { wrap.remove(); editor.view.focus(); };
     wrap.querySelector('[data-x=cancel]')!.addEventListener('click', close);
     wrap.addEventListener('mousedown', (e) => { if (e.target === wrap) close(); });
-    wrap.querySelector('[data-x=reset]')!.addEventListener('click', () => { page = defaultPage(); applyPage(); dirty = true; persistDraft(); close(); });
+    wrap.querySelector('[data-x=reset]')!.addEventListener('click', () => { page = normalizePage({...defaultPage(),footnoteSettings:page.footnoteSettings,endnoteSettings:page.endnoteSettings}); applyPage(); dirty = true; persistDraft(); close(); });
     wrap.querySelector('form')!.addEventListener('submit', (e) => {
       e.preventDefault();
       const paper = g<HTMLSelectElement>('pg-paper').value;
@@ -1216,7 +1252,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       const dist=(id:string)=>g<HTMLInputElement>(id).value===''?undefined:g<HTMLInputElement>(id).valueAsNumber;
       const v = (id: string) => Math.min(10, Math.max(0, parseFloat(g<HTMLInputElement>(id).value.replace(',', '.')) || 0));
       page = normalizePage({
-        w: dims.w, h: dims.h, landscape: g<HTMLSelectElement>('pg-orient').value === 'l',
+        ...page, w: dims.w, h: dims.h, landscape: g<HTMLSelectElement>('pg-orient').value === 'l',
         mt: v('pg-mt'), mb: v('pg-mb'), ml: v('pg-ml'), mr: v('pg-mr'),
         header: g<HTMLTextAreaElement>('pg-hd').value.trim(), footer: g<HTMLTextAreaElement>('pg-ft').value.trim(),
         num: safePageNum(g<HTMLSelectElement>('pg-num').value),

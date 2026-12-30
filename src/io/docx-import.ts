@@ -1,3 +1,4 @@
+import { normalizeNoteSettings, noteRestartFromWord, type NoteKind } from './note-format';
 import { tableAlign, tableWidthValue, tablePreferredPercent, tableTwips, tableLayoutHtml, type TableLayout } from './table-layout';
 import { CELL_SIDES, cellVAlign, paddingValue, paddingData, DOCX_CELL_PADDING, normalBorder, customBorders, bordersData, rowHeight, type CellPadding, type CellBorders } from './table-format';
 import { parseOfficeXml, officeRelationships, internalPartPath } from './office-xml';
@@ -1300,6 +1301,21 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       }
     }
   } catch { /* strona domyślna */ }
+  // Global note conventions may also be overridden in the initial section.
+  // Read each property independently; a later section is not the first one.
+  try{
+    const xml=await read('word/settings.xml');
+    const root=xml?parse(xml).documentElement:null;
+    const settings=root?.namespaceURI===W&&root.localName==='settings'?root:null;
+    const readNotes=(kind:NoteKind)=>{
+      const tag=(kind==='foot'?'footnote':'endnote')+'Pr';
+      const global=wordKid(settings,tag),local=wordKid(allSects[0],tag);
+      const val=(name:string)=>wattr(wordKid(local,name)??wordKid(global,name),'val');
+      return normalizeNoteSettings({format:val('numFmt'),start:val('numStart'),restart:noteRestartFromWord(val('numRestart')),position:val('pos')},kind);
+    };
+    const footnoteSettings=readNotes('foot'),endnoteSettings=readNotes('end');
+    if(footnoteSettings||endnoteSettings)page=normalizePage({...(page??defaultPage()),footnoteSettings,endnoteSettings});
+  }catch{ /* Invalid optional note settings do not discard body content. */ }
   return { html, page };
 }
 

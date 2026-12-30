@@ -1,3 +1,4 @@
+import { normalizeNoteSettings, safeNoteStart, noteAffix, type NoteSettings } from './note-format';
 // Ustawienia strony dokumentu (wspólne dla edytora, DOCX i ODT). Wymiary w centymetrach.
 export type PageNum = 'none' | 'footer-left' | 'footer-center' | 'footer-right' | 'header-left' | 'header-center' | 'header-right';
 export type PageNumFormat='decimal'|'upperRoman'|'lowerRoman'|'upperLetter'|'lowerLetter';
@@ -49,6 +50,7 @@ export interface PageSetup {
   num: PageNum;
   numStart?:number; numFormat?:PageNumFormat; numFirst?:PageNum; numEven?:PageNum; numTotal?:boolean;
   headerDist?:number; footerDist?:number; // physical edge distance, cm
+  footnoteSettings?:NoteSettings; endnoteSettings?:NoteSettings;
   cols: number; colGap: number;   // kolumny tekstu (1–3) i odstęp między nimi (cm)
   watermark: string;               // napis znaku wodnego (pusty = brak)
 }
@@ -104,6 +106,9 @@ export function normalizePage(p: Partial<PageSetup> & { w: number; h: number }):
     diffFirst: p.diffFirst === true, headerFirst: str(p.headerFirst), footerFirst: str(p.footerFirst),
     cols: Math.min(3, Math.max(1, Math.round(cols))), colGap: m(p.colGap, d.colGap), watermark: str(p.watermark).trim().slice(0, 60).replace(/[\uD800-\uDBFF]$/,''),
   };
+  const foot=normalizeNoteSettings(p.footnoteSettings,'foot'),end=normalizeNoteSettings(p.endnoteSettings,'end');
+  if(foot)out.footnoteSettings=foot;else delete out.footnoteSettings;
+  if(end)out.endnoteSettings=end;else delete out.endnoteSettings;
   const margins = (length:number,a:number,b:number):[number,number] => {
     const available=Math.max(0,length-Math.min(2,length/2));
     return a+b>available ? [a*available/(a+b),b*available/(a+b)] : [a,b];
@@ -138,4 +143,11 @@ export function fitImage(natural: {w:number; h:number}, width: unknown, height: 
   const scale = Math.min(1, maxW / w, maxH / h);
   return { w: Math.max(1, Math.min(Math.floor(maxW), Math.round(w * scale))),
     h: Math.max(1, Math.min(Math.floor(maxH), Math.round(h * scale))) };
+}
+
+/** Continuous note label for the non-paginated editor and native ODT cache. */
+export function noteLabel(settings:NoteSettings|undefined,index:number):string{
+ const value=(safeNoteStart(settings?.start)??1)+Math.max(0,Math.floor(index));
+ const number=value===0?'0':formatPageNumber(value,safePageFormat(settings?.format));
+ return (noteAffix(settings?.prefix)??'')+number+(noteAffix(settings?.suffix)??'');
 }

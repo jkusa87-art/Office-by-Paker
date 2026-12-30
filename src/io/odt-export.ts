@@ -1,3 +1,4 @@
+import { odfNoteXml } from './note-format';
 import { tableLayout, tableAvailableWidth, layoutColumnWidths } from './table-layout';
 import { characterProps, safeUnderline, safeUnderlineInk } from './writer-run';
 import { CELL_SIDES, cellVAlign, cellDirection, ODT_CELL_PADDING, normalPadding, normalBorders, borderCss, rowHeight } from './table-format';
@@ -10,7 +11,7 @@ import { rasterFallback } from './raster-image';
 import JSZip from 'jszip';
 import { parseLine } from './para';
 import { bookmarkEdges, commentEdges, expandToc, PMNode, PMMark, colorToHex, dataUriToBytes, esc, extFromMime, firstFontFamily, quoteFontFamily, imageSize, sizeToPt } from './util';
-import { PageSetup, defaultPage, contentCm, pageW, pageH, pageVariant, pageNumPosition, safePageStart, safePageFormat, odfPageFormat, formatPageNumber } from './page';
+import { PageSetup, defaultPage, contentCm, pageW, pageH, pageVariant, pageNumPosition, safePageStart, safePageFormat, odfPageFormat, formatPageNumber, noteLabel } from './page';
 
 const NS = [
   'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"',
@@ -221,8 +222,8 @@ function renderLeaf(n: PMNode, ctx: Ctx, start=true, end=true): string {
     const href=n.marks?.find(m=>m.type==='link')?.attrs?.href;
     return typeof href==='string'&&href?`<draw:a xlink:type="simple" xlink:href="${esc(href)}">${formula}</draw:a>`:formula;
   }
-  if (n.type === 'footnote' && n.attrs?.kind === 'end') { const id = ++EN_N; return `<text:note text:id="edn${id}" text:note-class="endnote"><text:note-citation>${id}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
-  if (n.type === 'footnote') { const id = ++FN_N; return `<text:note text:id="ftn${id}" text:note-class="footnote"><text:note-citation>${id}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
+  if (n.type === 'footnote' && n.attrs?.kind === 'end') { const id = ++EN_N; return `<text:note text:id="edn${id}" text:note-class="endnote"><text:note-citation>${esc(noteLabel(ctx.page.endnoteSettings,id-1))}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
+  if (n.type === 'footnote') { const id = ++FN_N; return `<text:note text:id="ftn${id}" text:note-class="footnote"><text:note-citation>${esc(noteLabel(ctx.page.footnoteSettings,id-1))}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
   return '';
 }
 
@@ -535,7 +536,7 @@ const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
     `<style:style style:name="Preformatted_20_Text" style:display-name="Preformatted Text" style:family="paragraph" style:parent-style-name="Standard" style:class="html"><style:paragraph-properties fo:margin-bottom="0cm" fo:background-color="#f2f2f2"/><style:text-properties fo:font-family="'Courier New'" fo:font-size="10pt"/></style:style>` +
     `<style:style style:name="Horizontal_20_Line" style:display-name="Horizontal Line" style:family="paragraph" style:parent-style-name="Standard" style:class="html"><style:paragraph-properties fo:margin-top="0cm" fo:margin-bottom="0.2cm" fo:border-bottom="0.5pt solid #999999" fo:padding="0cm"/></style:style>` +
     `<style:style style:name="Table_20_Heading" style:display-name="Table Heading" style:family="paragraph" style:parent-style-name="Standard" style:class="extra"><style:text-properties fo:font-weight="bold"/></style:style>` +
-    named.join('') + `</office:styles>` +
+    named.join('') + odfNoteXml(pg.footnoteSettings,'foot') + odfNoteXml(pg.endnoteSettings,'end') + `</office:styles>` +
     `<office:automatic-styles>` +
     (pg.watermark ? `<style:style style:name="obpWM" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="solid" draw:fill-color="#c0c0c0" draw:opacity="50%" draw:auto-grow-height="false" draw:auto-grow-width="false" fo:min-width="16cm" fo:min-height="4cm" style:wrap="run-through" style:run-through="background" style:number-wrapped-paragraphs="no-limit" style:vertical-pos="middle" style:vertical-rel="page-content" style:horizontal-pos="center" style:horizontal-rel="page-content"/></style:style>` : '') +
     `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="${pageW(pg)}cm" fo:page-height="${pageH(pg)}cm" style:num-format="${odfPageFormat(pg.numFormat)}" style:print-orientation="${pg.landscape ? 'landscape' : 'portrait'}" fo:margin-top="${header.margin}cm" fo:margin-bottom="${footer.margin}cm" fo:margin-left="${pg.ml}cm" fo:margin-right="${pg.mr}cm">${pg.cols > 1 ? `<style:columns fo:column-count="${pg.cols}" fo:column-gap="${pg.colGap}cm"/>` : ''}</style:page-layout-properties>` +

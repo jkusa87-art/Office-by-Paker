@@ -219,7 +219,7 @@ td.c.hasnote { position:relative; } td.c.hasnote::after { content:''; position:a
 .modal .row .spacer { flex:1; }
 
 /* Przypisy, spis treści, liczniki */
-.doc { counter-reset:fn; } .fn { counter-increment:fn; color:#2b6cb0; cursor:pointer; font-size:.75em; vertical-align:super; } .fn::before { content:counter(fn); }
+.doc { counter-reset:fn en; } .fn { counter-increment:fn; color:#2b6cb0; cursor:pointer; font-size:.75em; vertical-align:super; } .fn::before { content:counter(fn); } .fn.en { counter-increment:en; } .fn.en::before { content:counter(en); } .fn[data-note-label]::before { content:attr(data-note-label); }
 .fnlist { margin-top:24px; font-size:9pt; color:#4a5568; } .fnlist hr { width:35%; margin:0 0 6px; border:0; border-top:1px solid #a0aec0; } .fni { margin-bottom:2px; }
 .toc { border:1px dashed #cbd5e0; border-radius:6px; padding:8px 12px; margin:0 0 10pt; background:#f7fafc; user-select:none; } .toc.ProseMirror-selectednode { outline:2px solid #4299e1; }
 .toc-t { font-weight:700; margin-bottom:4px; } .toc-i { padding:1px 0; } .toc-i.l2 { padding-left:18px; } .toc-i.l3 { padding-left:36px; } .toc-i.l4,.toc-i.l5,.toc-i.l6 { padding-left:54px; } .toc-e { color:#a0aec0; font-style:italic; }

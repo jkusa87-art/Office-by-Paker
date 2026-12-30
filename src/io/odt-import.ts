@@ -1,3 +1,4 @@
+import { normalizeNoteSettings, noteFormatFromOdf, noteRestartFromOdf, notePositionFromOdf, type NoteKind } from './note-format';
 import { tableAlign, tableWidthValue, tablePreferredPercent, tableTwips, tableLayoutHtml, type TableLayout } from './table-layout';
 import { CELL_SIDES, cellVAlign, cellDirection, ODT_CELL_PADDING, paddingValue, paddingData, normalBorder, customBorders, bordersData, rowHeight, type CellPadding, type CellBorders, type CellBorder } from './table-format';
 import { parseOfficeXml, internalPartPath } from './office-xml';
@@ -76,7 +77,7 @@ function toPx(v: string | null): number | null {
   return n != null && n >= 0 ? Math.round(n * 96 / 2.54) : null;
 }
 
-import { PageSetup, normalizePage, safePageNum, safePageStart, pageFormatFromOdf, type PageNumFormat } from './page';
+import { PageSetup, defaultPage, normalizePage, safePageNum, safePageStart, pageFormatFromOdf, type PageNumFormat } from './page';
 
 /** Odstępy (pt), interlinia i wcięcia (cm) zapisane w style:paragraph-properties. */
 function odtPara(pp: Element | undefined): ParaFmt & Flow & {pbg?:string|null} {
@@ -1137,6 +1138,19 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     page = normalizePage({ ...page, cols: titleCols.count, colGap: titleCols.gap });
     out = out.replace('<div data-page-break></div>', '<div data-page-break data-title></div>');
   }
+  // Notes configuration is document-level under office:styles, not a
+  // similarly named element embedded in body content or a section.
+  const globalStyles=[shared?.documentElement,root].flatMap(e=>e?kids(e).filter(c=>is(c,officeNS,'styles')):[]);
+  const readNotes=(kind:NoteKind)=>{
+    const name=kind==='foot'?'footnote':'endnote';
+    const configs=globalStyles.flatMap(el=>kids(el).filter(c=>is(c,NS_TEXT,'notes-configuration')&&c.getAttributeNS(NS_TEXT,'note-class')===name));
+    const el=configs[0];if(!el)return undefined;
+    const a=(ns:string,p:string)=>el.getAttributeNS(ns,p);
+    return normalizeNoteSettings({format:noteFormatFromOdf(a(NS_STYLE,'num-format')),start:a(NS_TEXT,'start-value'),restart:noteRestartFromOdf(a(NS_TEXT,'start-numbering-at')),
+      position:kind==='foot'?notePositionFromOdf(a(NS_TEXT,'footnotes-position')):undefined,prefix:a(NS_STYLE,'num-prefix'),suffix:a(NS_STYLE,'num-suffix')},kind);
+  };
+  const footnoteSettings=readNotes('foot'),endnoteSettings=readNotes('end');
+  if(footnoteSettings||endnoteSettings)page=normalizePage({...(page??defaultPage()),footnoteSettings,endnoteSettings});
   return { html: out, page };
 }
 
