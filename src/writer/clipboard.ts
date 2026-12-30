@@ -135,8 +135,13 @@ export function calcHtml(html: string): string {
       };
       for(const n of Array.from(cell.childNodes))apply(n,base);
     }
-    const align = cell.style.textAlign || cell.getAttribute('align')?.toLowerCase();
-    const inherited = align && ['left','right','center','justify'].includes(align) ? align : undefined;
+    // Calc/HTML may align the whole table, a row group or one row.
+    // Nearest supported declaration wins; never inherit from an outer table.
+    const alignment = (el:HTMLElement) => {
+      const raw=(el.style.textAlign || el.getAttribute('align') || '').toLowerCase();
+      return ['left','right','center','justify'].includes(raw)?raw:undefined;
+    };
+    const inherited = alignment(cell) ?? ancestors.reduce<string|undefined>((current,el)=>alignment(el)??current,undefined);
     if (inherited && !cell.querySelector('p,div,table,ul,ol,h1,h2,h3,h4,h5,h6') && cell.firstChild) {
       const p = document.createElement('p');
       while (cell.firstChild) p.appendChild(cell.firstChild);

@@ -71,7 +71,7 @@ export function mergeSheets(parts: MergePart[], name = 'Scalone'): Sheet {
         // Keep formulas literal: references would point at unrelated cells after reordering.
         const copy: Cell = { ...cell };
         if (cell.s) copy.s = { ...cell.s };
-        if (cell.f !== undefined) { copy.v = '=' + cell.f; delete copy.f; }
+        if (cell.f !== undefined) { copy.v = '=' + cell.f; delete copy.f; delete copy.error; }
         setCell(out, targetRow, c, copy);
       }
     }

@@ -20,15 +20,18 @@ function countBreaks(text:string,limit=MAX_REPLACEMENT_BREAKS):number {
 function replacement(hit: Hit, value: string, limit=MAX_REPLACEMENT_TEXT) {
   const m = hit.match;
   if (!m) {if(value.length>limit)throw new FindReplacementLimitError();return value;}
+  // Lookaround captures can contain a synthetic non-text boundary even when
+  // the full match does not. Never insert this sentinel into the document.
+  const capture=(s:string|undefined)=> (s??'').replace(/\u0001/g,'');
   const expand=(original:string,token:string):string=> {
     if (token === '$') return '$';
     if (token === '&') return m[0];
     if (token === '`') return m.input.slice(0,m.index).replace(/\u0001/g,'');
     if (token === "'") return m.input.slice(m.index+m[0].length).replace(/\u0001/g,'');
-    if (token.startsWith('<')) return m.groups ? m.groups[token.slice(1,-1)] ?? '' : original;
+    if (token.startsWith('<')) return m.groups ? capture(m.groups[token.slice(1,-1)]) : original;
     const k = Number(token);
-    if (k > 0 && k < m.length) return m[k] ?? '';
-    if (k >= 10 && Number(token[0]) < m.length) return (m[Number(token[0])] ?? '') + token[1];
+    if (k > 0 && k < m.length) return capture(m[k]);
+    if (k >= 10 && Number(token[0]) < m.length) return capture(m[Number(token[0])]) + token[1];
     return original;
   };
   let used=0,last=0;
