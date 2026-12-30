@@ -7,7 +7,8 @@ import { widthAttr } from './util';
 // Import ODT (OpenDocument Text) -> HTML dla edytora.
 import JSZip from 'jszip';
 import { Flow, flowData, ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
-import { esc, firstFontFamily, runHtml, styledRunHtml, RunProps } from './util';
+import { esc, firstFontFamily } from './util';
+import { runHtml, styledRunHtml, type RunProps, safeUnderline, safeUnderlineInk, safeSpacing, safeScale, safeLanguage, safeEmphasis } from './writer-run';
 
 const NS_TEXT = 'urn:oasis:names:tc:opendocument:xmlns:text:1.0';
 function spaceCount(el: Element): number {
@@ -298,9 +299,21 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         const slant = a('font-style');
         if (slant && /^(italic|oblique|normal)$/.test(slant)) run.i = slant !== 'normal';
         const us = a('text-underline-style', NS_STYLE);
-        if (us) run.u = us !== 'none';
-        const ls = a('text-line-through-style', NS_STYLE);
-        if (ls) run.s = ls !== 'none';
+        const ut=a('text-underline-type',NS_STYLE);
+        if(us||ut){run.u=us!=='none'&&ut!=='none';run.underlineKind=run.u?safeUnderline(ut==='double'?'double':us==='solid'?'single':us):undefined;}
+        const ui=a('text-underline-color',NS_STYLE);if(ui!==null)run.underlineColor=safeUnderlineInk(ui);
+        const ls = a('text-line-through-style', NS_STYLE),lt=a('text-line-through-type',NS_STYLE);
+        if(ls||lt){run.s=ls!=='none'&&lt!=='none';run.doubleStrike=run.s&&lt==='double';}
+        const cap=a('text-transform'),variant=a('font-variant');
+        if(cap==='uppercase')run.caps='all';else if(variant==='small-caps')run.caps='small';else if(cap!==null||variant!==null)run.caps=undefined;
+        const spacing=a('letter-spacing');
+        if(spacing!==null){const value=spacing==='normal'?0:cm(spacing);if(value!==null)run.spacing=safeSpacing(Number((value*72/2.54).toPrecision(12)));}
+        const tag=a('rfc-language-tag',NS_STYLE),lang=a('language'),country=a('country');
+        if(tag!==null||lang!==null)run.language=safeLanguage(tag??(lang&&lang!=='none'?lang+(country&&country!=='none'?'-'+country:''):''));
+        const scale=a('text-scale',NS_STYLE);if(scale!==null&&/^\d+(?:\.\d+)?%$/.test(scale))run.scale=safeScale(scale.slice(0,-1));
+        const em=a('text-emphasize',NS_STYLE);
+        if(em!==null){const [kind,position]=em.trim().split(/\s+/);run.emphasis=safeEmphasis(kind==='accent'?'comma':kind==='dot'&&position==='below'?'underDot':kind);}
+        const kern=a('letter-kerning',NS_STYLE);if(kern==='true'||kern==='false')run.kerning=kern==='true'?0:'off';
         const tpos = a('text-position', NS_STYLE);
         if (tpos) {
           const n = tpos.startsWith('super') ? 1 : tpos.startsWith('sub') ? -1 : parseFloat(tpos);

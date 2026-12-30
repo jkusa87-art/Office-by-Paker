@@ -41,7 +41,7 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
       own.addEventListener('input', () => { const src = el<HTMLInputElement>(it.color); if (!src || src.disabled || src.hidden) return; src.value = own.value; src.dispatchEvent(new Event('input')); l.style.borderBottomColor = own.value; });
       updaters.push(() => {
         const src = el<HTMLInputElement>(it.color);
-        l.hidden=!!src?.hidden;own.disabled = !src || src.disabled || src.hidden;
+        l.hidden=!!src?.hidden;own.disabled = !src || src.disabled || !!src.hidden;
         if (src) { own.value = src.value; l.style.borderBottomColor = src.value; }
       });
       return l;
@@ -62,7 +62,7 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
         if(!src){s.disabled=true;return;}
         if (s.innerHTML !== src.innerHTML) s.replaceChildren(...Array.from(src.childNodes, node=>node.cloneNode(true)));
         s.value = src.value;
-        s.hidden=src.hidden;s.disabled = src.disabled||src.hidden;
+        s.hidden=!!src.hidden;s.disabled = src.disabled||!!src.hidden;
       });
       return s;
     }
@@ -81,7 +81,7 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
         if (i < 0) return;
         s.selectedIndex = i; s.dispatchEvent(new Event('change'));
       });
-      updaters.push(() => { const s = el<HTMLSelectElement>(it.step); b.hidden=!!s?.hidden;b.disabled = !s || s.disabled || s.hidden || next(s) < 0; });
+      updaters.push(() => { const s = el<HTMLSelectElement>(it.step); b.hidden=!!s?.hidden;b.disabled = !s || s.disabled || !!s.hidden || next(s) < 0; });
       return b;
     }
     const b = 'id' in it ? button(it.label, it.title, () => click(it.id)) : button(it.label, it.title, it.run);

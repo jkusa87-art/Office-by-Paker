@@ -1,3 +1,4 @@
+import { characterProps, safeUnderline, safeUnderlineInk } from './writer-run';
 import { CELL_SIDES, cellVAlign, cellDirection, ODT_CELL_PADDING, normalPadding, normalBorders, borderCss, rowHeight } from './table-format';
 import { fitImage, printableArea } from './page';
 import { tableWidths } from './util';
@@ -68,8 +69,21 @@ class Ctx {
       switch (m.type) {
         case 'bold': props.push('fo:font-weight="bold"'); break;
         case 'italic': props.push('fo:font-style="italic"'); break;
-        case 'underline': props.push('style:text-underline-style="solid" style:text-underline-width="auto" style:text-underline-color="font-color"'); break;
-        case 'strike': props.push('style:text-line-through-style="solid"'); break;
+        case 'underline': {
+          const kind=safeUnderline(m.attrs?.kind),ink=safeUnderlineInk(m.attrs?.ink);
+          props.push(`style:text-underline-style="${kind==='dotted'||kind==='dash'||kind==='wave'?kind:'solid'}"${kind==='double'?' style:text-underline-type="double"':''} style:text-underline-width="auto" style:text-underline-color="${ink??'font-color'}"`);break;
+        }
+        case 'strike': props.push('style:text-line-through-style="solid"'+(m.attrs?.double===true?' style:text-line-through-type="double"':''));break;
+        case 'characterFormat': {
+          const p=characterProps(m.attrs??{});
+          if(p.caps==='all')props.push('fo:text-transform="uppercase"');else if(p.caps==='small')props.push('fo:font-variant="small-caps"');
+          if(p.spacing!==undefined)props.push(`fo:letter-spacing="${p.spacing}pt"`);
+          if(p.language){const region=p.language.split('-').find((v,i)=>i>0&&/^[A-Z]{2}$/.test(v));props.push(`fo:language="${p.language.split('-')[0]}"${region?` fo:country="${region}"`:''} style:rfc-language-tag="${p.language}"`);}
+          if(p.emphasis)props.push(`style:text-emphasize="${p.emphasis==='underDot'?'dot below':p.emphasis==='comma'?'accent above':p.emphasis+' above'}"`);
+          if(p.scale!==undefined)props.push(`style:text-scale="${p.scale}%"`);
+          if(p.kerning!==undefined){const fontSize=sizeToPt(marks.find(m=>m.type==='textStyle')?.attrs?.fontSize)??11;props.push(`style:letter-kerning="${p.kerning!=='off'&&fontSize>=p.kerning?'true':'false'}"`);}
+          break;
+        }
         case 'superscript': props.push('style:text-position="super 58%"'); break;
         case 'subscript': props.push('style:text-position="sub 58%"'); break;
         case 'code': props.push('fo:font-family="\'Courier New\'"'); break;

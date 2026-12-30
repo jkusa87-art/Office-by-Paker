@@ -9,6 +9,7 @@ import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
 import { createExtensions } from './extensions';
+import { editCharacterFormat } from './characterFormat';
 import { listChanges, resolveChanges, keepSelectionAsDeleted } from './track';
 import { esc, sizeToPt, tasksFromHtml } from '../io/util';
 import { toast, dialog, download, readAsDataUrl } from '../ui';
@@ -726,7 +727,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   on('hr', () => editor.chain().setHorizontalRule().run());
   on('clear', () => {
     const chain = editor.chain();
-    for (const mark of ['bold','italic','underline','strike','superscript','subscript','highlight','textStyle','code']) {
+    for (const mark of ['bold','italic','underline','strike','superscript','subscript','highlight','textStyle','characterFormat','code']) {
       if (editor.schema.marks[mark]) chain.unsetMark(mark);
     }
     chain.run();
@@ -987,7 +988,8 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     ]],
     ['Format', [
       item('Pogrubienie', press('bold'), 'Ctrl+B', mark('bold')), item('Pochylenie', press('italic'), 'Ctrl+I', mark('italic')), item('Podkreślenie', press('underline'), 'Ctrl+U', mark('underline')),
-      item('Przekreślenie', press('strike'), 'Ctrl+Shift+S', mark('strike')), item('Indeks górny', press('sup'), 'Ctrl+.', mark('superscript')), item('Indeks dolny', press('sub'), 'Ctrl+,', mark('subscript')), '-',
+      item('Przekreślenie', press('strike'), 'Ctrl+Shift+S', mark('strike')), item('Indeks górny', press('sup'), 'Ctrl+.', mark('superscript')), item('Indeks dolny', press('sub'), 'Ctrl+,', mark('subscript')),
+      item('Dodatkowy format znaków…', () => void editCharacterFormat(editor,root,pasteTarget())), '-',
       item('Zwiększ rozmiar czcionki', press('fsup'), 'Ctrl+Shift+.'), item('Zmniejsz rozmiar czcionki', press('fsdown'), 'Ctrl+Shift+,'),
       item('Kopiuj formatowanie (pędzel)', () => painter.toggle(), '', { checked: () => painter.active() }),
       item('Bez zakreślenia', chain((c) => c.unsetHighlight())), item('Kolor tekstu: automatyczny', chain((c) => c.unsetColor())), '-',

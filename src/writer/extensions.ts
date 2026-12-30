@@ -16,11 +16,14 @@ import { FormFields } from './formfields';
 import { Deletion, Insertion, TrackChanges } from './track';
 import { TaskList, TaskItem } from '@tiptap/extension-list';
 import { AlignKeys, Everyday } from './everyday';
+import { CharacterFormat, DecorationVariants } from './characterFormat';
 
 export function createExtensions() {
   return [
     StarterKit.configure({ link: { openOnClick: false, autolink: true } }),
     TextStyleKit,
+    DecorationVariants,
+    CharacterFormat,
     TextAlign.configure({ types: ['heading', 'paragraph'] }),
     Highlight.configure({ multicolor: true }),
     Image.configure({ inline: true, allowBase64: true }),
