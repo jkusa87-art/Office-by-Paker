@@ -1,7 +1,7 @@
 import { literalEditText } from './model';
 import { copyWorkbookSheets } from './copyWorkbook';
 import { T } from '../i18n';
-import { selectionStats, dataRowSet, duplicateCellKeys } from './selectionStats';
+import { selectionStats, dataRowSet, duplicateCellKeys, searchCellCoordinates } from './selectionStats';
 import { planFill, planDragFill, planRemoveDuplicateRows, planCellWrites, planSparseWrites, planSingleCellWrite, copyShiftedCell } from './fill';
 import { validNamedRange, validRangeName } from './namedRanges';
 import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
@@ -27,7 +27,7 @@ import { showCtxMenu, closeCtxMenu as closeCtx } from '../ctxpopup';
 import { openTableWizard, tableValue, type TableSpec } from './wizard';
 import { createVoice, toNum } from '../voicecmd';
 import { PIVOT_LABEL, PivotFn, buildPivot } from './pivot';
-import { Sparkline, sparkSvg, sparkValues, ColorScale, scaleColor, sparseScaleBounds, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt, replaceValidation } from './rules';
+import { Sparkline, sparkSvg, sparkValues, ColorScale, scaleColor, sparseScaleBounds, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt, replaceValidation, validationBoundKind, validationBounds, conditionalColor } from './rules';
 import { dialog, download, toast } from '../ui';
 import { printJob, type PrintJob } from '../printing';
 import { mountShare } from '../share';
@@ -256,8 +256,9 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         let scaledBg:string|undefined;
         if (sc) { scaledBg=scaleColor(sc.colors,v as number,...scaleRange(sc)); }
         if (s?.b || cr?.b) st.push('font-weight:700'); if (s?.i) st.push('font-style:italic'); if (s?.u) st.push('text-decoration:underline');
-        if (cr?.color || s?.color) st.push(`color:${cr?.color ?? s?.color}`);
-        const bg=cr?.bg || scaledBg || s?.bg;
+        const fg=conditionalColor(cr?.color)??s?.color;
+        if(fg)st.push(`color:${fg}`);
+        const bg=conditionalColor(cr?.bg)??scaledBg??s?.bg;
         if(bg)st.push(`background:${bg}`);
         if (s?.font) st.push(`font-family:'${s.font.replace(/'/g, '')}',Calibri,Carlito,Arial,sans-serif`);
         if (s?.size) st.push(`font-size:${s.size}pt`);
@@ -1462,8 +1463,9 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     });
   }
   function condDialog() {
+    const owner=sheet(),current=selectionOwner();
     const { r1, r2, c1, c2 } = range();
-    const render2 = () => (sheet().cf ?? []).map((g, i) => `<div class="rule-i"><span class="sw" style="background:${g.bg ?? '#fff'};color:${g.color ?? '#000'};font-weight:${g.b ? 700 : 400}">Aa</span> ${esc(rangeLabel(g))}: ${esc(OP_LABEL[g.op])}${['empty', 'notempty'].includes(g.op) ? '' : ' ' + esc(g.v1 ?? '')}${g.op === 'between' ? ' i ' + esc(g.v2 ?? '') : ''}<button type="button" class="btn" data-del="${i}">Usuń</button></div>`).join('') || '<div class="cmt-e">Brak reguł w tym arkuszu.</div>';
+    const render2 = () => (owner.cf ?? []).map((g, i) => `<div class="rule-i"><span class="sw" style="background:${conditionalColor(g.bg) ?? '#fff'};color:${conditionalColor(g.color) ?? '#000'};font-weight:${g.b ? 700 : 400}">Aa</span> ${esc(rangeLabel(g))}: ${esc(OP_LABEL[g.op])}${['empty', 'notempty'].includes(g.op) ? '' : ' ' + esc(g.v1 ?? '')}${g.op === 'between' ? ' i ' + esc(g.v2 ?? '') : ''}<button type="button" class="btn" data-del="${i}">Usuń</button></div>`).join('') || '<div class="cmt-e">Brak reguł w tym arkuszu.</div>';
     const m = modal(`<h3>Formatowanie warunkowe</h3><div id="cf-list" class="rule-list">${render2()}</div>
       <div class="lbl2">Nowa reguła dla zaznaczenia ${esc(rangeLabel({ r1, c1, r2, c2 }))}</div>
       <div class="grid2"><label>Gdy wartość jest<select id="cf-op">${(Object.keys(OP_LABEL) as CondOp[]).map((o) => `<option value="${o}">${OP_LABEL[o]}</option>`).join('')}</select></label>
@@ -1473,12 +1475,25 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       <div class="row"><span class="spacer"></span><button type="button" class="btn" data-x="cancel">Zamknij</button><button class="btn primary">Dodaj regułę</button></div>`);
     const upd = () => { const o = m.g<HTMLSelectElement>('cf-op').value; m.g('cf-v1').hidden = ['empty', 'notempty'].includes(o); m.g('cf-v2l').hidden = o !== 'between'; };
     m.g('cf-op').addEventListener('change', upd); upd();
-    m.bg.addEventListener('click', (e) => { const d = (e.target as HTMLElement).dataset.del; if (d == null) return; change(() => { sheet().cf!.splice(+d, 1); if (!sheet().cf!.length) delete sheet().cf; }); m.g('cf-list').innerHTML = render2(); });
+    const live=()=>{
+      if(!current()){m.close();return false;}
+      if(owner.protect){toast(root,'Arkusz jest chroniony.');return false;}
+      return true;
+    };
+    m.bg.addEventListener('click', (e) => {
+      const d=(e.target as HTMLElement).dataset.del;
+      if(d==null||!live())return;
+      const i=Number(d);
+      if(!Number.isSafeInteger(i)||i<0||i>=(owner.cf?.length??0))return;
+      change(()=>{owner.cf!.splice(i,1);if(!owner.cf!.length)delete owner.cf;});
+      m.g('cf-list').innerHTML=render2();
+    });
     m.bg.querySelector('form')!.addEventListener('submit', (e) => {
       e.preventDefault();
+      if(!live())return;
       const op = m.g<HTMLSelectElement>('cf-op').value as CondOp;
       const rule: CondRule = { r1, c1, r2, c2, op, v1: m.g<HTMLInputElement>('cf-v1').value, v2: m.g<HTMLInputElement>('cf-v2').value, color: m.g<HTMLInputElement>('cf-color').value, bg: m.g<HTMLInputElement>('cf-bg').value, b: m.g<HTMLInputElement>('cf-b').checked || undefined };
-      change(() => { (sheet().cf ??= []).push(rule); });
+      change(() => { (owner.cf ??= []).push(rule); });
       m.g('cf-list').innerHTML = render2();
     });
   }
@@ -1486,18 +1501,26 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const target=range(),{r1,r2,c1,c2}=target,owner=sheet();
     const cur=validationAt(owner,r1,c1);
     const m = modal(`<h3>Poprawność danych — ${esc(rangeLabel({ r1, c1, r2, c2 }))}</h3>
-      <label>Zezwalaj na<select id="dv-kind"><option value="none">Dowolną wartość</option><option value="list" ${cur?.kind === 'list' ? 'selected' : ''}>Listę (rozwijana)</option><option value="whole" ${cur?.kind === 'whole' ? 'selected' : ''}>Liczbę całkowitą</option><option value="decimal" ${cur?.kind === 'decimal' ? 'selected' : ''}>Liczbę dziesiętną</option></select></label>
+      <label>Zezwalaj na<select id="dv-kind"><option value="none">Dowolną wartość</option><option value="list" ${cur?.kind === 'list' ? 'selected' : ''}>Listę (rozwijana)</option><option value="whole" ${cur?.kind === 'whole' ? 'selected' : ''}>Liczbę całkowitą</option><option value="decimal" ${cur?.kind === 'decimal' ? 'selected' : ''}>Liczbę dziesiętną</option><option value="textLength" ${cur?.kind==='textLength'?'selected':''}>Długość tekstu</option><option value="date" ${cur?.kind==='date'?'selected':''}>Datę</option><option value="time" ${cur?.kind==='time'?'selected':''}>Godzinę</option></select></label>
       <label id="dv-il">Elementy listy (po przecinku)<input id="dv-items" type="text" value="${esc((cur?.items ?? []).join(', '))}" placeholder="np. Tak, Nie, Może"></label>
-      <div class="grid2" id="dv-nl"><label>Minimum<input id="dv-min" type="text" value="${cur?.min ?? ''}"></label><label>Maksimum<input id="dv-max" type="text" value="${cur?.max ?? ''}"></label></div>
+      <div id="dv-nl"><label>Warunek<select id="dv-mode"><option value="">Dozwolony zakres</option><option value="equal" ${cur?.exclude==='equal'?'selected':''}>Różne od wartości</option><option value="between" ${cur?.exclude==='between'?'selected':''}>Poza zakresem</option></select></label>
+      <div class="grid2"><label><span id="dv-min-label">Minimum</span><input id="dv-min" type="text" value="${esc(String(cur?.min ?? ''))}"></label><label id="dv-max-label">Maksimum<input id="dv-max" type="text" value="${esc(String(cur?.max ?? ''))}"></label></div>
+      <div id="dv-strict" class="grid2"><label class="chk"><input id="dv-min-strict" type="checkbox" ${cur?.minExclusive?'checked':''}> Powyżej minimum</label><label class="chk"><input id="dv-max-strict" type="checkbox" ${cur?.maxExclusive?'checked':''}> Poniżej maksimum</label></div>
+      <div class="lbl2" id="dv-hint"></div></div>
       <div class="row"><span class="spacer"></span><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">OK</button></div>`);
-    const upd = () => { const k = m.g<HTMLSelectElement>('dv-kind').value; m.g('dv-il').hidden = k !== 'list'; m.g('dv-nl').hidden = k !== 'whole' && k !== 'decimal'; };
-    m.g('dv-kind').addEventListener('change', upd); upd();
+    const upd = () => {
+      const k=m.g<HTMLSelectElement>('dv-kind').value,mode=m.g<HTMLSelectElement>('dv-mode').value;
+      m.g('dv-il').hidden=k!=='list';m.g('dv-nl').hidden=!validationBoundKind(k);
+      m.g('dv-max-label').hidden=mode==='equal';m.g('dv-strict').hidden=mode!=='';
+      m.g('dv-min-label').textContent=mode==='equal'?'Wartość':'Minimum';
+      m.g('dv-hint').textContent=k==='date'?'Wpisz datę (np. 31.12.2026) lub numer seryjny.':k==='time'?'Wpisz godzinę (np. 14:30) lub ułamek doby.':k==='textLength'?'Wpisz liczbę znaków.':'';
+    };
+    m.g('dv-kind').addEventListener('change',upd);m.g('dv-mode').addEventListener('change',upd);upd();
     m.bg.querySelector('form')!.addEventListener('submit', (e) => {
       e.preventDefault();
       if (leftWorkbook || !root.isConnected || sheet()!==owner) { m.close(); return; }
       if (owner.protect) { toast(root,'Arkusz jest chroniony.'); return; }
       const k=m.g<HTMLSelectElement>('dv-kind').value;
-      const n=(id:string)=>{const t=m.g<HTMLInputElement>(id).value.trim().replace(',','.');return t===''?undefined:Number(t);};
       let rule:Validation|undefined;
       if(k==='list'){
         const raw=m.g<HTMLInputElement>('dv-items').value;
@@ -1505,12 +1528,13 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
           ? [...(cur.items??[])] : raw.split(',').map(x=>x.trim()).filter(Boolean);
         if(!items.length){toast(root,'Podaj co najmniej jedną dozwoloną wartość.');return;}
         rule={...target,kind:k,items};
-      }else if(k==='whole'||k==='decimal'){
-        const min=n('dv-min'),max=n('dv-max');
-        if([min,max].some(v=>v!==undefined&&!Number.isFinite(v))||(min!==undefined&&max!==undefined&&min>max)){
-          toast(root,'Podaj poprawne granice: minimum nie może być większe od maksimum.');return;
-        }
-        rule={...target,kind:k,min,max};
+      }else if(validationBoundKind(k)){
+        const mode=m.g<HTMLSelectElement>('dv-mode').value;
+        const bounds=validationBounds(k,m.g<HTMLInputElement>('dv-min').value,m.g<HTMLInputElement>('dv-max').value,
+          mode==='equal'||mode==='between'?mode:undefined,
+          m.g<HTMLInputElement>('dv-min-strict').checked,m.g<HTMLInputElement>('dv-max-strict').checked);
+        if(!bounds){toast(root,'Podaj poprawne granice i wymagane wartości warunku.');return;}
+        rule={...target,...bounds};
       }
       const rest=replaceValidation(owner.dv??[],target,rule);
       if(JSON.stringify(rest)!==JSON.stringify(owner.dv??[]))change(()=>{
@@ -2443,7 +2467,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   const fscan = () => {
     const re = makeRegex(fq, fo); fhits = [];
     if (!re) return;
-    const keys = Object.keys(sheet().cells).map((k) => k.split(',').map(Number) as [number, number]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const keys = searchCellCoordinates(sheet());
     for (const [r, c] of keys) { re.lastIndex = 0; if (re.test(rawOf(r, c))) fhits.push([r, c]); }
   };
   const fgo = (i: number) => { if (fhits.length) { fcur = i; select(fhits[i][0], fhits[i][1]); } };

@@ -32,7 +32,7 @@ const tick=()=>new Promise<void>(r=>setImmediate(r));
 it('P14-091 queues all supported startup and second-instance paths in order',async()=>{
  const root=temp(),files=['one.docx','two.xlsx','three.pptx','four.odt'].map(n=>path.join(root,n));for(const p of files)fs.writeFileSync(p,'data');
  const f=fixture(root,files.slice(0,2));await f.ready();f.app.emit('second-instance',{},['office',...files.slice(2)]);
- expect((await f.call('initial-file')).name).toBe('one.docx');await tick();expect(f.wc.send.mock.calls.map(c=>c[1].name)).toEqual(['two.xlsx','three.pptx','four.odt']);expect(await f.call('initial-file')).toBeNull();
+ expect((await f.call('initial-file')).name).toBe('one.docx');await tick();expect(f.wc.send.mock.calls.map((c:[string,{name:string}])=>c[1].name)).toEqual(['two.xlsx','three.pptx','four.odt']);expect(await f.call('initial-file')).toBeNull();
 });
 it('P14-092 checks queued file is still regular before reading it',async()=>{
  const root=temp(),file=path.join(root,'swap.docx');fs.writeFileSync(file,'data');const read=vi.fn(fs.readFileSync),f=fixture(root,[file],'linux',{...fs,readFileSync:read});await f.ready();fs.unlinkSync(file);fs.mkdirSync(file);
