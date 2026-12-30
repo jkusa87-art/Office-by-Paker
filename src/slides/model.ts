@@ -275,6 +275,38 @@ export function tableReorder(el:El,axis:'row'|'col',from:number,to:number):Parti
     {cells:normalized.map(row=>order.map(i=>row[i])),colW:order.map(i=>shares[i])};
 }
 
+/** P15-051–054: edit a single physical table track, preserving other
+ * tracks' absolute sizes. Copying a track also copies its data, never aliases
+ * the source and never silently promotes or duplicates the header row. */
+export function tableTrackChange(el:El,axis:'row'|'col',index:number,change:{size:number}|{duplicate:true}):Partial<El>|undefined {
+  const cells=el.cells;
+  if(el.type!=='table'||!cells?.length||!Number.isFinite(el.w)||!Number.isFinite(el.h)||el.w<=0||el.h<=0)return;
+  const rows=cells.length,cols=cells.reduce((max,row)=>Math.max(max,row.length),0);
+  if(!cols||rows>4096||cols>4096||rows*cols>1000000)return;
+  const count=axis==='row'?rows:cols,total=axis==='row'?el.h:el.w;
+  if(!Number.isInteger(index)||index<0||index>=count)return;
+  const sizes=tableShares(axis==='row'?el.rowH:el.colW,count).map(v=>v*total);
+  if(sizes.some(v=>!Number.isFinite(v)||v<=0))return;
+  const duplicate='duplicate' in change;
+  if(duplicate){
+    if(axis==='row'&&el.hdr&&index===0)return;
+    const r=rows+(axis==='row'?1:0),c=cols+(axis==='col'?1:0);
+    if(r>4096||c>4096||r*c>1000000)return;
+    sizes.splice(index+1,0,sizes[index]);
+  }else{
+    if(!Number.isFinite(change.size)||change.size<1||change.size>100000||Math.abs(sizes[index]-change.size)<1e-8)return;
+    sizes[index]=change.size;
+  }
+  const next=sizes.reduce((a,b)=>a+b,0),shares=sizes.map(v=>v/next);
+  if(!Number.isFinite(next)||next<=0||next>100000||shares.some(v=>!Number.isFinite(v)||v<=0))return;
+  const copy=cells.map(row=>Array.from({length:cols},(_,i)=>row[i]??''));
+  if(duplicate){
+    if(axis==='row')copy.splice(index+1,0,[...copy[index]]);
+    else copy.forEach(row=>row.splice(index+1,0,row[index]));
+  }
+  return axis==='row'?{cells:copy,h:next,rowH:shares}:{cells:copy,w:next,colW:shares};
+}
+
 /** Imported animation sequences are independent of stacking order. New
  * effects without an explicit order follow all imported effects. */
 export function animationElements(els:El[]):El[]{
