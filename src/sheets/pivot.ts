@@ -9,7 +9,7 @@ const label = (v: unknown) => (v === null || v === undefined || v === '' ? '(pus
 // A literal value equal to the empty-category caption must remain a separate group.
 const groupKey = (v: unknown) => v === null || v === undefined || v === '' ? '' :
   (typeof v==='number'?'n:':typeof v==='boolean'?'b:':isErr(v)?'e:':'s:') + String(v);
-const groupLabels = (keys: ReadonlyMap<string,Group>): Map<string,string> => {
+const groupLabels = (keys: ReadonlyMap<string,unknown>): Map<string,string> => {
   const base=(k:string)=>k?k.slice(2):'(puste)';
   const counts=new Map<string,number>(),used=new Set<string>();
   for(const k of keys.keys()){const t=base(k);counts.set(t,(counts.get(t)??0)+1);used.add(t);}
@@ -77,6 +77,40 @@ function add(group: Group, x: number, fn: PivotFn) {
   group.n++;
 }
 
+function groupResult(fn:PivotFn,g?:Group):number|null {
+  if (fn === 'count' || fn==='countNums') return g?.n ?? 0;
+  if (!g?.n) return null;
+  if(fn==='product'){
+    if(g.productZero)return 0;
+    const m=g.productMantissa??1,e=g.productExponent??0;
+    const value=e < -1022 ? m*2**(e+1022)*2**-1022 : m*2**e;
+    if(!Number.isFinite(value))throw new RangeError('Wynik tabeli przestawnej przekracza zakres liczbowy.');
+    return value||0;
+  }
+  if(dispersion(fn)){
+    const sample=fn==='var'||fn==='stdev';
+    if(sample&&g.n<2)return null; // undefined statistic, not zero
+    const sd=Math.sqrt(Math.max(0,(g.m2??0)/(g.n-(sample?1:0))))*(g.scale??0);
+    const value=fn==='var'||fn==='varp'?sd*sd:sd;
+    if(!Number.isFinite(value))throw new RangeError('Wynik tabeli przestawnej przekracza zakres liczbowy.');
+    return value;
+  }
+  const divisor=fn==='avg'?g.n:1;
+  const direct=g.overflow?NaN:((g.direct??0)+(g.directCorrection??0))/divisor;
+  const value=fn==='sum'||fn==='avg'?(Number.isFinite(direct)?direct:((g.sum??0)+(g.correction??0))/divisor*(g.scale??0)):g.value;
+  if(!Number.isFinite(value))throw new RangeError('Wynik tabeli przestawnej przekracza zakres liczbowy.');
+  return value;
+}
+const pivotNumber = (v: unknown): number | null => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v !== 'string') return null;
+  const t = v.trim();
+  // Use the decimal syntax accepted by sheet editing, not JS-specific 0x/0b/0o literals.
+  if (!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?$/i.test(t)) return null;
+  const n = Number(t.replace(',', '.'));
+  return Number.isFinite(n) ? n : null;
+};
+
 /** rows: dane z nagłówkiem w rows[0]. Wynik: macierz komórek (z wierszem/kolumną sum). */
 export function buildPivot(rows: unknown[][], spec: PivotSpec): (string | number | null)[][] {
   const head = rows[0] ?? [];
@@ -91,39 +125,7 @@ export function buildPivot(rows: unknown[][], spec: PivotSpec): (string | number
     if (!g) { g = { n:0, value:0 }; map.set(key,g); }
     return g;
   }
-  function result(g?: Group) {
-    if (spec.fn === 'count' || spec.fn==='countNums') return g?.n ?? 0;
-    if (!g?.n) return null;
-    if(spec.fn==='product'){
-      if(g.productZero)return 0;
-      const m=g.productMantissa??1,e=g.productExponent??0;
-      const value=e < -1022 ? m*2**(e+1022)*2**-1022 : m*2**e;
-      if(!Number.isFinite(value))throw new RangeError('Wynik tabeli przestawnej przekracza zakres liczbowy.');
-      return value||0;
-    }
-    if(dispersion(spec.fn)){
-      const sample=spec.fn==='var'||spec.fn==='stdev';
-      if(sample&&g.n<2)return null; // undefined statistic, not zero
-      const sd=Math.sqrt(Math.max(0,(g.m2??0)/(g.n-(sample?1:0))))*(g.scale??0);
-      const value=spec.fn==='var'||spec.fn==='varp'?sd*sd:sd;
-      if(!Number.isFinite(value))throw new RangeError('Wynik tabeli przestawnej przekracza zakres liczbowy.');
-      return value;
-    }
-    const divisor=spec.fn==='avg'?g.n:1;
-    const direct=g.overflow?NaN:((g.direct??0)+(g.directCorrection??0))/divisor;
-    const value=spec.fn==='sum'||spec.fn==='avg'?(Number.isFinite(direct)?direct:((g.sum??0)+(g.correction??0))/divisor*(g.scale??0)):g.value;
-    if(!Number.isFinite(value))throw new RangeError('Wynik tabeli przestawnej przekracza zakres liczbowy.');
-    return value;
-  }
-  const num = (v: unknown): number | null => {
-    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
-    if (typeof v !== 'string') return null;
-    const t = v.trim();
-    // Use the decimal syntax accepted by sheet editing, not JS-specific 0x/0b/0o literals.
-    if (!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?$/i.test(t)) return null;
-    const n = Number(t.replace(',', '.'));
-    return Number.isFinite(n) ? n : null;
-  };
+  const result=(g?:Group)=>groupResult(spec.fn,g);
   for (let i=1; i<rows.length; i++) {
     const r = rows[i];
     const a = groupKey(r[spec.rowField]); const b = spec.colField === null ? '' : groupKey(r[spec.colField]);
@@ -134,7 +136,7 @@ export function buildPivot(rows: unknown[][], spec: PivotSpec): (string | number
     const raw = r[spec.valField];
     if (spec.fn !== 'count' && spec.fn !== 'countNums' && isErr(raw)) throw new Error('Błąd wartości w danych tabeli przestawnej (wiersz '+(i+1)+'): '+raw.code);
     const x = spec.fn === 'count' ? (raw === null || raw === undefined || raw === '' ? null : 1)
-      : spec.fn==='countNums'||spec.fn==='product'||dispersion(spec.fn) ? (typeof raw==='number'&&Number.isFinite(raw)?raw:null) : num(raw);
+      : spec.fn==='countNums'||spec.fn==='product'||dispersion(spec.fn) ? (typeof raw==='number'&&Number.isFinite(raw)?raw:null) : pivotNumber(raw);
     if (x === null) continue;
     add(row,x,spec.fn);
     add(all,x,spec.fn);
@@ -161,4 +163,216 @@ export function buildPivot(rows: unknown[][], spec: PivotSpec): (string | number
     out.push(['Razem', ...ck.map((b) => result(colAll.get(b))), result(all)]);
   }
   return out;
+}
+
+// Advanced static pivot layout. The legacy buildPivot remains available for
+// existing callers. Every displayed subtotal is aggregated from its original
+// observations, not from already computed child statistics.
+export type PivotOrder='asc'|'desc'|'source';
+export type PivotDisplay='value'|'rowPercent'|'columnPercent'|'grandPercent';
+export interface PivotDimension {field:number; order?:PivotOrder; subtotal?:boolean}
+export interface PivotMeasure {field:number; fn:PivotFn; caption?:string; display?:PivotDisplay}
+export interface PivotFilter {field:number; include:string[]}
+export interface PivotTableSpec {
+  rows:PivotDimension[];
+  columns:PivotDimension[];
+  measures:PivotMeasure[];
+  filters?:PivotFilter[];
+  bottomTotal?:boolean;
+  rightTotal?:boolean;
+  numericText?:boolean;
+}
+type PivotKind='detail'|'subtotal'|'grand';
+export type PivotValue=string|number|null;
+export interface PivotTableResult {
+  matrix:PivotValue[][];
+  headerRows:number;
+  labelColumns:number;
+  rowKinds:PivotKind[];
+  columnKinds:PivotKind[];
+  percentageColumns:boolean[];
+  includedRows:number;
+}
+export const PIVOT_MAX_DIMENSIONS=8, PIVOT_MAX_MEASURES=8;
+const PIVOT_MAX_OUTPUT=1_000_000, PIVOT_MAX_STATES=1_000_000, PIVOT_MAX_WORK=16_000_000;
+const pivotCompare=new Intl.Collator('pl',{numeric:true}).compare;
+export const pivotCategoryKey=groupKey;
+
+/** Values are keyed by both type and literal, not their displayed caption. */
+export function pivotCategories(rows:unknown[][],field:number,limit=5000):{key:string;label:string}[] {
+  if(!Number.isInteger(field)||field<0||field>=(rows[0]?.length??0))throw new RangeError('Niepoprawne pole filtru.');
+  const keys=new Map<string,unknown>();
+  for(let i=1;i<rows.length;i++){
+    const v=rows[i][field],k=groupKey(v);
+    keys.set(k,v);
+    if(keys.size>limit)throw new RangeError('Za dużo różnych wartości w polu filtru (limit '+limit+'). Wybierz inne pole.');
+  }
+  const labels=groupLabels(keys);
+  return [...labels].map(([key,label])=>({key,label})).sort((a,b)=>pivotCompare(a.label,b.label));
+}
+export function pivotFieldTitles(head:unknown[]):string[] {
+  const values=head.map((v,i)=>v===null||v===undefined||v===''?'Pole '+(i+1):String(v));
+  const counts=new Map<string,number>(),used=new Set<string>();
+  for(const name of values)counts.set(name,(counts.get(name)??0)+1);
+  return values.map((value,i)=>{
+    let name=(counts.get(value)??0)>1?value+' (pole '+(i+1)+')':value;
+    while(used.has(name))name+=' (pole '+(i+1)+')';
+    used.add(name);return name;
+  });
+}
+interface AxisNode { id:number; key:string; depth:number; children:Map<string,AxisNode> }
+interface Axis { root:AxisNode; next:number; dimensions:PivotDimension[] }
+interface AxisEntry {node:AxisNode; labels:string[]; kind:PivotKind}
+const newAxis=(dimensions:PivotDimension[]):Axis=>({
+  root:{id:0,key:'',depth:0,children:new Map()},next:1,dimensions
+});
+function axisPath(axis:Axis,row:unknown[],create:boolean):AxisNode[] {
+  let node=axis.root;const path=[node];
+  for(const field of axis.dimensions){
+    const key=groupKey(row[field.field]);
+    let child=node.children.get(key);
+    if(!child){
+      if(!create)throw new Error('Dane tabeli zmieniły się podczas obliczania.');
+      if(axis.next>=PIVOT_MAX_OUTPUT)throw new RangeError('Za dużo kategorii tabeli przestawnej.');
+      child={id:axis.next++,key,depth:node.depth+1,children:new Map()};
+      node.children.set(key,child);
+    }
+    node=child;path.push(node);
+  }
+  return path;
+}
+function axisEntries(axis:Axis,showGrand:boolean):AxisEntry[] {
+  if(!axis.dimensions.length)return [{node:axis.root,labels:[],kind:'detail'}];
+  const out:AxisEntry[]=[];
+  function walk(node:AxisNode,labels:string[]){
+    if(node.depth===axis.dimensions.length){out.push({node,labels,kind:'detail'});return;}
+    const titles=groupLabels(node.children);
+    const children=[...node.children.values()];
+    const order=axis.dimensions[node.depth].order??'asc';
+    if(order!=='source')children.sort((a,b)=>(order==='desc'?-1:1)*pivotCompare(titles.get(a.key)!,titles.get(b.key)!));
+    for(const child of children){
+      const path=[...labels,titles.get(child.key)!];
+      walk(child,path);
+      if(child.depth<axis.dimensions.length&&axis.dimensions[child.depth-1].subtotal)
+        out.push({node:child,labels:[...path,'Razem'],kind:'subtotal'});
+    }
+  }
+  walk(axis.root,[]);
+  if(showGrand)out.push({node:axis.root,labels:['Razem'],kind:'grand'});
+  return out;
+}
+function selectedPath(axis:Axis,row:unknown[]):AxisNode[] {
+  const path=axisPath(axis,row,false);
+  return path.filter((_,i)=>i===0||i===path.length-1||axis.dimensions[i-1].subtotal);
+}
+function measureValue(raw:unknown,fn:PivotFn,numericText:boolean,sourceRow:number):number|null {
+  if(fn==='count')return raw===null||raw===undefined||raw===''?null:1;
+  if(fn!=='countNums'&&isErr(raw))
+    throw new Error('Błąd wartości w danych tabeli przestawnej (wiersz '+sourceRow+'): '+raw.code);
+  if(typeof raw==='number'&&Number.isFinite(raw))return raw;
+  if(numericText&&(fn==='sum'||fn==='avg'||fn==='min'||fn==='max'))return pivotNumber(raw);
+  return null;
+}
+export function buildPivotTable(source:unknown[][],spec:PivotTableSpec):PivotTableResult {
+  const head=source[0]??[];
+  const validField=(field:number)=>Number.isInteger(field)&&field>=0&&field<head.length;
+  const validOrder=(o:PivotOrder|undefined)=>o===undefined||o==='asc'||o==='desc'||o==='source';
+  const validDisplay=(d:PivotDisplay|undefined)=>d===undefined||d==='value'||d==='rowPercent'||d==='columnPercent'||d==='grandPercent';
+  if(!head.length||head.length>MAX_COLS||source.length>MAX_ROWS||source.length*head.length>PIVOT_MAX_OUTPUT)
+    throw new RangeError('Źródło tabeli przestawnej przekracza granice edytora lub limit miliona pól.');
+  if(!Array.isArray(spec.rows)||!Array.isArray(spec.columns)||!Array.isArray(spec.measures)||
+    spec.rows.length+spec.columns.length>PIVOT_MAX_DIMENSIONS||
+    spec.measures.length<1||spec.measures.length>PIVOT_MAX_MEASURES)
+    throw new RangeError('Wybierz od jednej do ośmiu wartości i maksymalnie osiem pól grupowania.');
+  const dimensions=[...spec.rows,...spec.columns];
+  if(dimensions.some(d=>!validField(d.field)||!validOrder(d.order))||
+    new Set(dimensions.map(d=>d.field)).size!==dimensions.length)
+    throw new RangeError('Pola wierszy i kolumn muszą być różne i poprawne.');
+  if(spec.measures.some(m=>!validField(m.field)||!Object.prototype.hasOwnProperty.call(PIVOT_LABEL,m.fn)||
+    !validDisplay(m.display)||m.caption!==undefined&&(typeof m.caption!=='string'||m.caption.length>120)))
+    throw new RangeError('Niepoprawna wartość, podpis lub funkcja tabeli przestawnej.');
+  const rawFilters=spec.filters??[];
+  if(!Array.isArray(rawFilters)||rawFilters.length>PIVOT_MAX_DIMENSIONS||rawFilters.some(f=>
+    !validField(f.field)||!Array.isArray(f.include)||f.include.length>5000||f.include.some(k=>typeof k!=='string'))||
+    new Set(rawFilters.map(f=>f.field)).size!==rawFilters.length)
+    throw new RangeError('Niepoprawne lub powtórzone pola filtrów tabeli przestawnej.');
+  const filters=rawFilters.map(f=>({field:f.field,include:new Set(f.include)}));
+  const accepted=(row:unknown[])=>filters.every(f=>f.include.has(groupKey(row[f.field])));
+  const rowAxis=newAxis(spec.rows),colAxis=newAxis(spec.columns);
+  let includedRows=0;
+  // Build axes before allocating the aggregate grid. The materialized output
+  // is checked before performing the potentially much more expensive pass.
+  for(let i=1;i<source.length;i++){
+    const row=source[i];if(!accepted(row))continue;
+    includedRows++;axisPath(rowAxis,row,true);axisPath(colAxis,row,true);
+  }
+  if(!includedRows)throw new RangeError('Żaden wiersz nie spełnia filtrów tabeli przestawnej.');
+  const rowEntries=axisEntries(rowAxis,spec.bottomTotal!==false);
+  const colEntries=axisEntries(colAxis,spec.rightTotal!==false);
+  const measureCount=spec.measures.length;
+  const labelColumns=Math.max(1,spec.rows.length),headerRows=Math.max(1,spec.columns.length+1);
+  const height=headerRows+rowEntries.length,width=labelColumns+colEntries.length*measureCount;
+  if(height>MAX_ROWS||width>MAX_COLS||height*width>PIVOT_MAX_OUTPUT)
+    throw new RangeError('Tabela przestawna przekracza granice edytora (liczba kategorii lub limit miliona pól).');
+  const paths=(axis:Axis)=>axis.dimensions.length===0?1:2+axis.dimensions.slice(0,-1).filter(d=>d.subtotal).length;
+  if(includedRows*paths(rowAxis)*paths(colAxis)*measureCount>PIVOT_MAX_WORK)
+    throw new RangeError('Tabela przestawna wymaga zbyt wielu obliczeń. Użyj mniejszej liczby pól, sum częściowych lub filtrów.');
+  const groups=new Map<string,Group>();
+  const address=(row:AxisNode,col:AxisNode,m:number)=>row.id+','+col.id+','+m;
+  for(let i=1;i<source.length;i++){
+    const row=source[i];if(!accepted(row))continue;
+    const rp=selectedPath(rowAxis,row),cp=selectedPath(colAxis,row);
+    const values=spec.measures.map(m=>measureValue(row[m.field],m.fn,spec.numericText===true,i+1));
+    for(const a of rp)for(const b of cp)for(let m=0;m<measureCount;m++){
+      const value=values[m];if(value===null)continue;
+      const key=address(a,b,m);
+      let group=groups.get(key);
+      if(!group){
+        if(groups.size>=PIVOT_MAX_STATES)throw new RangeError('Za dużo agregatów tabeli przestawnej.');
+        group={n:0,value:0};groups.set(key,group);
+      }
+      add(group,value,spec.measures[m].fn);
+    }
+  }
+  const get=(r:AxisNode,c:AxisNode,m:number)=>groupResult(spec.measures[m].fn,groups.get(address(r,c,m)));
+  const display=(r:AxisNode,c:AxisNode,m:number):number|null=>{
+    const value=get(r,c,m),mode=spec.measures[m].display??'value';
+    if(value===null||mode==='value')return value;
+    const denominator=mode==='rowPercent'?get(r,colAxis.root,m):
+      mode==='columnPercent'?get(rowAxis.root,c,m):get(rowAxis.root,colAxis.root,m);
+    if(denominator===null||denominator===0)return null;
+    const percent=value/denominator;
+    if(!Number.isFinite(percent))throw new RangeError('Wynik procentowy tabeli przestawnej przekracza zakres liczbowy.');
+    return percent;
+  };
+  const names=pivotFieldTitles(head),captionUsed=new Set<string>();
+  const captions=spec.measures.map(m=>{
+    const base=m.caption?.trim()||PIVOT_LABEL[m.fn]+': '+names[m.field];
+    let caption=base,n=1;while(captionUsed.has(caption))caption=base+' ('+(++n)+')';
+    captionUsed.add(caption);return caption;
+  });
+  const matrix:PivotValue[][]=Array.from({length:headerRows},()=>Array<PivotValue>(width).fill(null));
+  for(let i=0;i<spec.rows.length;i++)matrix[headerRows-1][i]=names[spec.rows[i].field];
+  if(!spec.rows.length)matrix[headerRows-1][0]='Wszystkie dane';
+  for(let i=0;i<spec.columns.length;i++)matrix[i][0]=names[spec.columns[i].field];
+  const columnKinds:PivotKind[]=Array<PivotKind>(labelColumns).fill('detail');
+  const percentageColumns:boolean[]=Array<boolean>(labelColumns).fill(false);
+  colEntries.forEach((entry,c)=>spec.measures.forEach((m,j)=>{
+    const col=labelColumns+c*measureCount+j;
+    for(let i=0;i<spec.columns.length;i++)matrix[i][col]=entry.labels[i]??null;
+    matrix[headerRows-1][col]=captions[j];
+    columnKinds.push(entry.kind);
+    percentageColumns.push(!!m.display&&m.display!=='value');
+  }));
+  const rowKinds:PivotKind[]=Array<PivotKind>(headerRows).fill('detail');
+  for(const row of rowEntries){
+    const out:PivotValue[]=Array<PivotValue>(width).fill(null);
+    if(!spec.rows.length)out[0]='Wszystkie dane';
+    else for(let i=0;i<labelColumns;i++)out[i]=row.labels[i]??null;
+    colEntries.forEach((col,c)=>spec.measures.forEach((_,m)=>{
+      out[labelColumns+c*measureCount+m]=display(row.node,col.node,m);
+    }));
+    matrix.push(out);rowKinds.push(row.kind);
+  }
+  return {matrix,headerRows,labelColumns,rowKinds,columnKinds,percentageColumns,includedRows};
 }

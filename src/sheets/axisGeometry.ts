@@ -1,50 +1,65 @@
+/**
+ * Sparse geometry for sheet rows/columns.
+ * Store only exceptions to the normal pitch. Positions and hit tests do not
+ * allocate an array proportional to the whole virtual canvas.
+ */
 import type { Sheet } from './model';
 
-function axis(size:number, limit:number, custom:Record<number,number> = {}, hidden:Record<number,boolean> = {}) {
-  const valid = (i:number) => Number.isInteger(i) && i >= 0 && i < limit;
-  // Sparse object keys must be canonical decimal indices. Otherwise aliases
-  // like "0256" can count the same custom/hidden cell twice in the fast path.
-  const validKey=(k:string)=>valid(Number(k))&&String(Number(k))===k;
-  const dimension = (i:number) => {
-    const n = custom[i];
-    return Number.isFinite(n) && n > 0 && n <= 1000000 ? n : size;
-  };
-  const width = (i:number) => hidden[i] ? 0 : dimension(i);
-  // Skip uniform stretches, including cells far beyond the visible editor grid.
-  function offset(index:number) {
-    const end = Number.isFinite(index) ? Math.min(limit, Math.max(0,Math.floor(index))) : 0;
-    if (end < 256) {
-      let sum = 0;
-      for (let i=0; i<end; i++) sum+=width(i);
-      return sum;
-    }
-    let pos = end * size;
-    for (const k of Object.keys(custom)) if (validKey(k) && +k < end && !hidden[+k]) pos += dimension(+k) - size;
-    for (const k of Object.keys(hidden)) if (validKey(k) && +k < end && hidden[+k]) pos -= size;
-    return pos;
+type Sizes = Record<number, number> | undefined;
+type Hidden = Record<number, boolean> | undefined;
+type Preview = { index: number; size: number } | undefined;
+
+export function sparseAxis(defaultSize:number, limit:number, sizes:Sizes, hidden:Hidden, preview:Preview=undefined) {
+  if(!Number.isFinite(defaultSize)||defaultSize<=0||!Number.isSafeInteger(limit)||limit<1)throw new RangeError('Nieprawidłowa geometria osi.');
+  const validIndex=(i:number)=>Number.isSafeInteger(i)&&i>=0&&i<limit;
+  const entries = new Map<number,number>();
+  for(const [key,value] of Object.entries(sizes??{})){
+    const index=Number(key);
+    if(validIndex(index)&&key===String(index)&&Number.isFinite(value)&&value>0&&value<=1000000&&value!==defaultSize)entries.set(index,value);
   }
-  function locate(px:number) {
-    const target = Number.isFinite(px) ? Math.max(0,px) : 0;
-    const total = offset(limit);
-    if (target >= total) {
-      let last = limit - 1;
-      while (last >= 0 && hidden[last]) last--;
-      return last < 0 ? {index:0,delta:0} : {index:last,delta:width(last)};
-    }
-    let i=0, pos=0;
-    const changes = new Set([...Object.keys(custom), ...Object.keys(hidden)].filter(validKey));
-    for (const k of Array.from(changes, Number).sort((a,b)=>a-b)) {
-      if (k >= limit || k < i || !Number.isInteger(k)) continue;
-      const start = pos + (k-i)*size;
-      if (target < start) break;
-      const end = start + width(k);
-      if (target < end) return {index:k,delta:target-start};
-      i=k+1; pos=end;
-    }
-    const index=Math.max(0,Math.min(limit-1,i+Math.floor((target-pos)/size)));
-    return {index,delta:Math.max(0,target-pos-(index-i)*size)};
+  if(preview&&validIndex(preview.index)&&Number.isFinite(preview.size)&&preview.size>0&&preview.size<=1000000){
+    if(preview.size===defaultSize)entries.delete(preview.index);else entries.set(preview.index,preview.size);
   }
-  return {offset,locate};
+  for(const [key,value] of Object.entries(hidden??{})){
+    const index=Number(key);
+    if(validIndex(index)&&key===String(index)&&value)entries.set(index,0);
+  }
+  const indices=Array.from(entries.keys()).sort((a,b)=>a-b);
+  const deviations=new Array<number>(indices.length+1);deviations[0]=0;
+  for(let i=0;i<indices.length;i++)deviations[i+1]=deviations[i]+entries.get(indices[i])!-defaultSize;
+  function offset(index:number):number{
+    index=Number.isFinite(index)?Math.max(0,Math.min(limit,Math.trunc(index))):0;
+    let lo=0,hi=indices.length;
+    while(lo<hi){const mid=Math.floor((lo+hi)/2);if(indices[mid]<index)lo=mid+1;else hi=mid;}
+    return index*defaultSize+deviations[lo];
+  }
+  function size(index:number):number{
+    return validIndex(index)?entries.get(index)??defaultSize:0;
+  }
+  function at(position:number):number{
+    // At a shared boundary choose the first visible cell beyond a hidden run.
+    if(!Number.isFinite(position)||position<0)position=0;
+    if(position>=offset(limit))return limit;
+    let lo=0,hi=limit;
+    while(lo<hi){const mid=Math.floor((lo+hi+1)/2);if(offset(mid)<=position)lo=mid;else hi=mid-1;}
+    return lo;
+  }
+  function locate(position:number):{index:number;delta:number}{
+    const target=Number.isFinite(position)?Math.max(0,position):0;
+    const total=offset(limit);
+    if(total<=0)return {index:0,delta:0};
+    if(target>=total){
+      // First boundary at the total extent, so trailing hidden cells are skipped.
+      let lo=1,hi=limit;
+      while(lo<hi){const mid=Math.floor((lo+hi)/2);if(offset(mid)>=total)hi=mid;else lo=mid+1;}
+      const index=lo-1;return {index,delta:size(index)};
+    }
+    const index=at(target);
+    return {index,delta:Math.max(0,target-offset(index))};
+  }
+  const signature=JSON.stringify(indices.map(index=>[index,entries.get(index)]));
+  return {offset,size,at,locate,limit,signature,exceptionCount:indices.length};
 }
-export const columns = (sh:Sheet) => axis(96,16384,sh.colW,sh.hiddenCols);
-export const rows = (sh:Sheet) => axis(24,1048576,sh.rowH,sh.hidden);
+
+export const columns=(sh:Sheet)=>sparseAxis(96,16384,sh.colW,sh.hiddenCols);
+export const rows=(sh:Sheet)=>sparseAxis(24,1048576,sh.rowH,sh.hidden);
