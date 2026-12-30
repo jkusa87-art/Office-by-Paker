@@ -1,3 +1,4 @@
+import { parseCsv, parseSeparated } from '../io/delimited';
 import { T } from '../i18n';
 import { colorToHex } from '../io/util';
 
@@ -263,6 +264,37 @@ export function tableRangeTsv(el:El,range:TableRange):string|undefined{
     rows.push(row.join('\t'));
   }
   return rows.join('\n');
+}
+/** Paste a bounded, explicitly delimited data rectangle. Unlike normal cell
+ * paste, a single-column record list can span rows. No partial edits on errors. */
+export function pasteTableData(el:El,row:number,col:number,text:string,format:'csv'|'tsv',transpose=false):Partial<El>|undefined{
+  const shape=tableShape(el);if(!shape||!Number.isInteger(row)||!Number.isInteger(col)||row<0||col<0||typeof text!=='string'||text.length>2000000||!['csv','tsv'].includes(format))return;
+  let input:string[][];try{input=format==='csv'?parseCsv(text,1000000,4096,4096):parseSeparated(text.replace(/^\uFEFF/,''),'\t',1000000,4096,4096);}catch{return;}
+  const rows=input.length,cols=input.reduce((n,r)=>Math.max(n,r.length),0);
+  if(!rows||!cols||rows*cols>1000000||!validTableRange(el,{r1:row,c1:col,r2:row+(transpose?cols:rows)-1,c2:col+(transpose?rows:cols)-1}))return;
+  const cells=el.cells!.map(r=>[...r]);
+  for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
+    const ri=row+(transpose?c:r),ci=col+(transpose?r:c);
+    while(cells[ri].length<=ci)cells[ri].push('');
+    cells[ri][ci]=input[r][c]??'';
+  }
+  return {cells};
+}
+/** Copy or move actual cells and their effective appearance. Source data is
+ * read exclusively from the pre-edit table so overlapping moves are safe. */
+export function transferTableRange(el:El,range:TableRange,row:number,col:number,move=false):Partial<El>|undefined{
+  if(!validTableRange(el,range)||!Number.isInteger(row)||!Number.isInteger(col))return;
+  const rows=range.r2-range.r1+1,cols=range.c2-range.c1+1;
+  if(!validTableRange(el,{r1:row,c1:col,r2:row+rows-1,c2:col+cols-1}))return;
+  const cells=el.cells!.map(r=>[...r]),styles={...el.cellStyles};
+  const set=(r:number,c:number,value:string)=>{while(cells[r].length<=c)cells[r].push('');cells[r][c]=value;};
+  if(move)for(let r=range.r1;r<=range.r2;r++)for(let c=range.c1;c<=range.c2;c++){set(r,c,'');delete styles[r+':'+c];}
+  for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
+    set(row+r,col+c,el.cells![range.r1+r][range.c1+c]??'');
+    const key=(row+r)+':'+(col+c),style=compactTableCellStyle(el,row+r,tableCellStyle(el,range.r1+r,range.c1+c));
+    if(style)styles[key]=style;else delete styles[key];
+  }
+  return {cells,cellStyles:Object.keys(styles).length?styles:undefined};
 }
 /** Swap the table axes but keep the absolute outer box. A former header row
  * becomes a normally formatted first column with its appearance preserved. */

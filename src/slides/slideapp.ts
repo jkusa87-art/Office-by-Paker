@@ -12,7 +12,7 @@ import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
-import { tl, makeTable, tableEdit, tableReorder, tableTrackChange, tableShares, tableCellStyle, tableCellEdge, TABLE_SIDES, validTableRange, formatTableRange, copyTableCellFormat, clearTableRangeFormat, fillTableRange, tableRangeTsv, transposeSlideTable, sortSlideTable, TableRange, TableCellStyle, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, splitClipFrames, isMaskTransition, isPatternTransition, validPatternOrientation, validWheelSpokes, validCoverDirection, coverOffset, maskTransitionFrames, CoverDirection, validAnimationDirection, validAdvanceAfter, validAnimationDuration, transitionDurationMs, moveAnimationStep, TransitionSpeed, TransitionDirection, AnimationDirection, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
+import { tl, makeTable, tableEdit, tableReorder, tableTrackChange, tableShares, tableCellStyle, tableCellEdge, TABLE_SIDES, validTableRange, formatTableRange, copyTableCellFormat, clearTableRangeFormat, fillTableRange, tableRangeTsv, pasteTableData, transferTableRange, transposeSlideTable, sortSlideTable, TableRange, TableCellStyle, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, splitClipFrames, isMaskTransition, isPatternTransition, validPatternOrientation, validWheelSpokes, validCoverDirection, coverOffset, maskTransitionFrames, CoverDirection, validAnimationDirection, validAdvanceAfter, validAnimationDuration, transitionDurationMs, moveAnimationStep, TransitionSpeed, TransitionDirection, AnimationDirection, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
 import { esc, colorToHex } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -2465,6 +2465,35 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(!patch){toast(root,'Nieprawidłowy lub zbyt duży zakres. Nic nie zmieniono.');return;}
     act(()=>Object.assign(target,patch));
   }
+  async function pasteTableDataDialog(transpose=false,at?:{r:number;c:number}){
+    const session=selectedTableSession();if(!session)return;const {target,current,rows,cols}=session;at??=session.at;
+    const kinds=['TSV (tabulatory)','CSV (przecinki lub średniki)'];
+    const values=await dialog(root,transpose?'Wklej dane z transpozycją':'Wklej dane CSV/TSV do tabeli',[
+      {label:'Wiersz początkowy (1–'+rows+')',value:String((at?.r??0)+1)},
+      {label:'Kolumna początkowa (1–'+cols+')',value:String((at?.c??0)+1)},
+      {label:'Format danych',value:kinds[0],options:kinds},
+      {label:'Wklej dane z arkusza lub pliku tekstowego',value:'',type:'textarea'}
+    ]);
+    if(!values||!current())return;
+    if(values.slice(0,2).some(v=>!/^\d+$/.test(v.trim()))||!kinds.includes(values[2])){toast(root,'Nieprawidłowa komórka początkowa lub format.');return;}
+    const patch=pasteTableData(target,Number(values[0])-1,Number(values[1])-1,values[3],values[2]===kinds[0]?'tsv':'csv',transpose);
+    if(!patch){toast(root,'Dane są uszkodzone, zbyt duże lub nie mieszczą się w tabeli. Nic nie zmieniono.');return;}
+    act(()=>Object.assign(target,patch));
+  }
+  async function transferTableRangeDialog(move=false,at?:{r:number;c:number}){
+    const session=selectedTableSession();if(!session)return;const {target,current,rows,cols}=session;at??=session.at;
+    const values=await dialog(root,move?'Przenieś komórki tabeli':'Kopiuj komórki tabeli wraz z formatem',[
+      ...rangeFields(session,at),
+      {label:'Wiersz docelowy (1–'+rows+')',value:String((at?.r??0)+1)},
+      {label:'Kolumna docelowa (1–'+cols+')',value:String((at?.c??0)+1)}
+    ]);
+    if(!values||!current())return;
+    const range=readTableRange(target,values);
+    if(!range||values.slice(4,6).some(v=>!/^\d+$/.test(v.trim()))){toast(root,'Nieprawidłowy zakres lub komórka docelowa.');return;}
+    const patch=transferTableRange(target,range,Number(values[4])-1,Number(values[5])-1,move);
+    if(!patch){toast(root,'Zakres nie mieści się w tabeli. Nic nie zmieniono.');return;}
+    act(()=>Object.assign(target,patch));
+  }
   const transposeTable=()=>objectSettings(e=>e.type==='table','Transponuj tabelę (zamień wiersze z kolumnami)',()=>[],e=>transposeSlideTable(e),'Nie można transponować tej tabeli.');
   const sortTable=()=>objectSettings(e=>e.type==='table','Sortuj wiersze tabeli',e=>{
     const cols=(e.cells??[]).reduce((max,row)=>Math.max(max,row.length),0);
@@ -2792,6 +2821,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(e.type==='table'&&selEls().length===1){const cell=target.closest<HTMLElement>('td[data-r][data-c]'),at=cell?{r:Number(cell.dataset.r),c:Number(cell.dataset.c)}:undefined;
       items.push(['Formatuj komórkę…',()=>void cellFormatDialog(at)],['Formatuj zakres komórek…',()=>void cellFormatDialog(at,true)],['Krawędzie i marginesy komórek…',()=>void cellGeometryDialog(at)],
         ['Kopiuj format komórki na zakres…',()=>void tableRangeAction('copy-style',at)],['Wyczyść formatowanie zakresu…',()=>void tableRangeAction('clear-style',at)],
+        ['Wklej dane CSV/TSV…',()=>void pasteTableDataDialog(false,at)],['Wklej dane z transpozycją…',()=>void pasteTableDataDialog(true,at)],
+        ['Kopiuj komórki z formatem…',()=>void transferTableRangeDialog(false,at)],['Przenieś komórki…',()=>void transferTableRangeDialog(true,at)],
         ['Wyczyść zawartość zakresu…',()=>void tableRangeAction('clear-content',at)],['Wypełnij zakres tekstem…',()=>void tableRangeAction('fill',at)],['Kopiuj zakres jako TSV…',()=>void tableRangeAction('tsv',at)],['Sortuj wiersze tabeli…',sortTable],['Transponuj tabelę…',transposeTable]);}
 
     if(e.type==='table'&&selEls().length===1)items.push(['Przenieś wiersz tabeli…',()=>reorderTable('row')],['Przenieś kolumnę tabeli…',()=>reorderTable('col')],['Wysokość wiersza tabeli…',()=>trackChange('row',false)],['Szerokość kolumny tabeli…',()=>trackChange('col',false)],['Powiel wiersz tabeli…',()=>trackChange('row',true)],['Powiel kolumnę tabeli…',()=>trackChange('col',true)]);
@@ -2842,6 +2873,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Krawędzie i marginesy komórek…',()=>void cellGeometryDialog(),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
       item('Kopiuj format komórki na zakres…',()=>void tableRangeAction('copy-style'),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
       item('Wyczyść formatowanie zakresu…',()=>void tableRangeAction('clear-style'),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
+      item('Wklej dane CSV/TSV…',()=>void pasteTableDataDialog(),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
+      item('Wklej dane z transpozycją…',()=>void pasteTableDataDialog(true),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
+      item('Kopiuj komórki z formatem…',()=>void transferTableRangeDialog(),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
+      item('Przenieś komórki…',()=>void transferTableRangeDialog(true),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
       item('Wyczyść zawartość zakresu…',()=>void tableRangeAction('clear-content'),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
       item('Wypełnij zakres tekstem…',()=>void tableRangeAction('fill'),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
       item('Kopiuj zakres jako TSV…',()=>void tableRangeAction('tsv'),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
