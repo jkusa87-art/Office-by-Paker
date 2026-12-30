@@ -79,6 +79,6 @@ async function start() {
     });
   }
   await route();
-  await initNativeOpen((file, target) => { void navigate('#/' + target, file); });
+  await initNativeOpen((file, target) => navigate('#/' + target, file));
 }
 void start();

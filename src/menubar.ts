@@ -122,8 +122,10 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
     document.addEventListener('mousedown', away, true);
   };
   q.addEventListener('mousedown', (e) => { e.stopPropagation(); if (document.activeElement !== q) focusBack = document.activeElement; });
-  q.addEventListener('input', showHits);
+  q.addEventListener('input', e=>{if(!(e as InputEvent).isComposing)showHits();});
+  q.addEventListener('compositionend',showHits);
   q.addEventListener('keydown', (e) => {
+    if(e.isComposing || e.keyCode===229){e.stopPropagation();return;}
     const n = hits.length;
     if (e.key === 'Enter') { e.preventDefault(); runHit(hi); }
     else if (e.key === 'Escape') { q.value = ''; closeSearch(); (focusBack as HTMLElement | null)?.focus?.(); }
@@ -135,7 +137,7 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
   });
   const slash = (e: KeyboardEvent) => {
     if (!bar.isConnected) { document.removeEventListener('keydown', slash); return; }
-    if (e.altKey && !e.ctrlKey && (e.key === '/' || e.code === 'Slash')) { e.preventDefault(); focusBack = document.activeElement; q.focus(); q.select(); }
+    if (!e.isComposing && e.keyCode!==229 && e.altKey && !e.ctrlKey && (e.key === '/' || e.code === 'Slash')) { e.preventDefault(); focusBack = document.activeElement; q.focus(); q.select(); }
   };
   document.addEventListener('keydown', slash);
   window.addEventListener('paker:leave', () => {

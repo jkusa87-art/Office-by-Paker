@@ -1,4 +1,5 @@
 import { getRecent, listRecent, removeRecent } from './recent';
+import { resolveNativeFile } from './native';
 // Ekran startowy pakietu: wybór edytora albo otwarcie pliku (edytor dobierany po rozszerzeniu).
 const APPS = [
   { id: 'dokumenty', name: 'Dokumenty', tag: 'pisz i formatuj', color: '#2b6cb0', icon: 'writer', ready: true, exts: ['docx', 'docm', 'dotx', 'dotm', 'odt', 'txt', 'html', 'htm', 'md'], desc: 'Edytor tekstu: DOCX, ODT, TXT, HTML' },
@@ -54,18 +55,34 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
   (window as unknown as { PakerI18n?: { initSelect: (e: Element | null) => void } }).PakerI18n?.initSelect(root.querySelector('#lang'));
   const msg = root.querySelector<HTMLElement>('#msg')!;
   const input = root.querySelector<HTMLInputElement>('#fileinput')!;
-  let active=true;
+  let active=true, requested=0, recentEpoch=0;
   window.addEventListener('paker:leave',()=>{active=false;},{once:true});
   const handle = (file: File) => {
     if(!active)return;
-    const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+    const ask=++requested;
+    const dot=file.name.lastIndexOf('.');
+    const ext = dot>0 ? file.name.slice(dot+1).toLowerCase() : '';
     const app = APPS.find((a) => a.exts.includes(ext));
-    if (!app) { msg.textContent = `Nieobsługiwany format: .${ext}`; return; }
+    if (!app) {
+      // A downloaded archive can have a temporary/missing extension. Detect
+      // the package using the same read-only resolver as native opens.
+      void (async()=>{
+        try {
+          const resolved=await resolveNativeFile(file.name,await file.arrayBuffer());
+          if (!active || ask!==requested) return;
+          if (resolved) {open(resolved.file,resolved.target);return;}
+        } catch { if(!active || ask!==requested)return; }
+        msg.textContent=ext?`Nieobsługiwany format: .${ext}`:'Nie rozpoznano formatu pliku.';
+      })();
+      return;
+    }
     if (!app.ready) { msg.textContent = `${app.name} będą dostępne wkrótce – plik .${ext} otworzy się tam.`; return; }
     open(file, app.id);
   };
   root.querySelectorAll<HTMLButtonElement>('.tile').forEach((t) =>
     t.addEventListener('click', () => {
+      if(!active)return;
+      ++requested;
       const app = APPS.find((a) => a.id === t.dataset.app)!;
       if (!app.ready) { msg.textContent = `${app.name} będą dostępne wkrótce.`; return; }
       open(null, app.id);
@@ -86,15 +103,20 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
   const fmtDate = (t: number) => new Date(t).toLocaleString('pl-PL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   const esc = (x: string) => x.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
   void listRecent().then((items) => {
-    if (!active || !items.length) return;
+    if (!active || recentEpoch !== 0 || !items.length) return;
     sec.hidden = false;
     list.innerHTML = items.map((i) => `<button class="ritem" data-id="${esc(i.id)}" title="${esc(i.name)}"><img src="icons/office_${ICON[i.target] ?? 'writer'}_64x64.png" alt="" width="32" height="32"><span><strong>${esc(i.name)}</strong><small>${fmtDate(i.ts)} · ${Math.max(1, Math.round(i.size / 1024))} KB</small></span></button>`).join('');
   });
   list.addEventListener('click', async (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('.ritem'); if (!b) return;
+    const epoch=recentEpoch, ask=++requested;
     const f = await getRecent(b.dataset.id!);
-    if (!active) return;
+    if (!active || epoch!==recentEpoch || ask!==requested) return;
     if (f) handle(f); else msg.textContent = 'Nie udało się odczytać pliku z listy.';
   });
-  sec.querySelector('#rclear')!.addEventListener('click', async () => { await removeRecent(); sec.hidden = true; });
+  sec.querySelector('#rclear')!.addEventListener('click', async () => {
+    if(!active)return;
+    ++recentEpoch; ++requested; sec.hidden = true; list.replaceChildren();
+    await removeRecent();
+  });
 }

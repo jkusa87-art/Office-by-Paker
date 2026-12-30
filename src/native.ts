@@ -57,17 +57,20 @@ export async function nativeDataBuffer(data:string|Blob):Promise<ArrayBuffer> {
   return buf.buffer;
 }
 
-export async function initNativeOpen(open: (file: File, target: Target) => void) {
+export async function initNativeOpen(open: (file: File, target: Target) => void | Promise<void>) {
   const accept = async (name: string, data: ArrayBuffer) => {
     const resolved=await resolveNativeFile(name,data);
-    if(resolved)open(resolved.file,resolved.target);
+    if(resolved)await open(resolved.file,resolved.target);
   };
   const w = window as unknown as { paker?: { initialFile(): Promise<{ name: string; data: Uint8Array } | null>; onOpen(cb: (f: { name: string; data: Uint8Array }) => void): void }; Capacitor?: Cap };
   if (w.paker) {
     const toBuf = (u: Uint8Array) => u.buffer.slice(u.byteOffset, u.byteOffset + u.byteLength) as ArrayBuffer;
-    const f = await w.paker.initialFile();
-    if (f) await accept(f.name, toBuf(f.data));
-    w.paker.onOpen((x) => { void accept(x.name, toBuf(x.data)); });
+    // Register the listener before waiting for initialization; otherwise a
+    // second OS open can disappear. Serialize with the navigation guard.
+    const initial = Promise.resolve().then(()=>w.paker!.initialFile());
+    let pending = initial.then(f=>f ? accept(f.name,toBuf(f.data)) : undefined).catch(e=>{console.error('Nie udało się otworzyć pliku z systemu',e);});
+    w.paker.onOpen(x=>{pending=pending.then(()=>accept(x.name,toBuf(x.data))).catch(e=>{console.error('Nie udało się otworzyć pliku z systemu',e);});});
+    await pending;
   }
   if (w.Capacitor?.isNativePlatform?.()) {
     const [{ App }, { Filesystem }] = await Promise.all([import('@capacitor/app'), import('@capacitor/filesystem')]);
@@ -81,8 +84,9 @@ export async function initNativeOpen(open: (file: File, target: Target) => void)
         await accept(name,buf);
       } catch (e) { console.error('Nie udało się otworzyć pliku z systemu', e); }
     };
-    const launch = await App.getLaunchUrl();
-    if (launch?.url) await handle(launch.url);
-    void App.addListener('appUrlOpen', (e) => { void handle(e.url); });
+    const initial=App.getLaunchUrl().then(launch=>launch?.url ? handle(launch.url) : undefined).catch(e=>{console.error('Nie udało się odczytać adresu startowego',e);});
+    let pending=initial;
+    await App.addListener('appUrlOpen',e=>{pending=pending.then(()=>handle(e.url));});
+    await pending;
   }
 }
