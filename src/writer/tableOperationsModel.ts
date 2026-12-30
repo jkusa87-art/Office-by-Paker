@@ -37,9 +37,24 @@ export function transformTable(table:PMNode,where:TableLocation,operation:TableO
    // Natural string ordering is useful for mixed labels but puts 1.10
    // after 1.2. For a wholly numerical column use decimal values, including
    // Polish decimal commas; leave identifiers/mixed text in natural order.
-   const decimal=(v:string)=>/^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(v)&&Number.isFinite(Number(v.replace(',','.')));
+   const decimal=(v:string)=>/^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(v);
    const numeric=records.every(x=>!x.value||decimal(x.value));
-   const compare=(a:string,b:string)=>numeric?Number(a.replace(',','.'))-Number(b.replace(',','.')):collator.compare(a,b);
+   const parts=(v:string)=>{
+    const [whole='',fraction='']=v.replace(/^[+-]/,'').split(/[.,]/);
+    const int=whole.replace(/^0+/,'')||'0',frac=fraction.replace(/0+$/,'');
+    return {int,frac,negative:v.startsWith('-')&&(int!=='0'||frac!=='')};
+   };
+   const lexical=(a:string,b:string)=>a===b?0:a<b?-1:1;
+   const compare=(a:string,b:string)=>{
+    if(!numeric)return collator.compare(a,b);
+    // Compare normalized decimal strings exactly, not floating-point
+    // numbers: a long account number or a very small amount may not fit
+    // in the IEEE-754 representation. A fractional suffix has no trailing
+    // zeros, so lexical ordering also gives its decimal ordering.
+    const x=parts(a),y=parts(b);
+    if(x.negative!==y.negative)return x.negative?-1:1;
+    return (x.negative?-1:1)*(x.int.length-y.int.length||lexical(x.int,y.int)||lexical(x.frac,y.frac));
+   };
    const ordered=records.sort((a,b)=>
     // Empty values always last and ties remain in their original order.
     (!a.value&&!!b.value?1:a.value&&!b.value?-1:direction*compare(a.value,b.value))||a.index-b.index).map(x=>x.r);

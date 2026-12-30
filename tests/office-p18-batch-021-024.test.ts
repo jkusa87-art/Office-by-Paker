@@ -29,6 +29,9 @@ it('P18-023: numeric Writer table sorting compares signed decimal values, not th
  expect(read(transformTable(table,{row:0,column:0},'sort-asc')!.table)).toEqual(['-1,2','-1,10','1.10','1,10','1.2','']);
  expect(read(transformTable(table,{row:0,column:0},'sort-desc')!.table)).toEqual(['1.2','1.10','1,10','-1,10','-1,2','']);
  expect(read(table)).toEqual(values);
+ const precise=['9007199254740993','9007199254740992','0.00000000000000000002','0.00000000000000000001','-0','0'];
+ const exact:PMNode={type:'table',content:precise.map(row)};
+ expect(read(transformTable(exact,{row:0,column:0},'sort-asc')!.table)).toEqual(['-0','0','0.00000000000000000001','0.00000000000000000002','9007199254740992','9007199254740993']);
 });
 it('P18-024: presentation replace rejects ill-formed Unicode atomically and still accepts supplementary characters',()=>{
  const d=newDeck();const el:El={id:'unicode',type:'text',x:10,y:15,w:160,h:70,paras:[{runs:[{t:'Alpha Alpha'}]}]};d.slides[0].els=[el];
