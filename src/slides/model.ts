@@ -255,6 +255,26 @@ export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol',
   else c.forEach(row => row.splice(index, 1));
   el.colW=colPlan!;
 }
+/** Plan a table reorder without modifying the source. Keep cell contents and
+ * corresponding physical sizes together; the first row remains the header. */
+export function tableReorder(el:El,axis:'row'|'col',from:number,to:number):Partial<El>|undefined {
+  const cells=el.cells;
+  if(el.type!=='table'||!cells?.length||!Number.isFinite(el.w)||!Number.isFinite(el.h)||el.w<=0||el.h<=0)return;
+  const rows=cells.length,cols=cells.reduce((max,row)=>Math.max(max,row.length),0);
+  if(!cols||rows>4096||cols>4096||rows*cols>1000000)return;
+  const n=axis==='row'?rows:cols;
+  if(!Number.isInteger(from)||!Number.isInteger(to)||from<0||to<0||from>=n||to>=n||from===to)return;
+  // Do not silently turn a heading into a body row or vice versa.
+  if(axis==='row'&&el.hdr&&(from===0||to===0))return;
+  const order=Array.from({length:n},(_,i)=>i);
+  order.splice(to,0,order.splice(from,1)[0]);
+  const shares=tableShares(axis==='row'?el.rowH:el.colW,n),size=axis==='row'?el.h:el.w;
+  if(shares.some(s=>!Number.isFinite(s*size)||s*size<=0))return;
+  const normalized=cells.map(row=>Array.from({length:cols},(_,i)=>row[i]??''));
+  return axis==='row'?{cells:order.map(i=>normalized[i]),rowH:order.map(i=>shares[i])}:
+    {cells:normalized.map(row=>order.map(i=>row[i])),colW:order.map(i=>shares[i])};
+}
+
 /** Imported animation sequences are independent of stacking order. New
  * effects without an explicit order follow all imported effects. */
 export function animationElements(els:El[]):El[]{
