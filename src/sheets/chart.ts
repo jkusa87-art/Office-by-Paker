@@ -4,7 +4,9 @@ export interface ChartDef { sourceDeleted?: boolean; id: string; type: ChartType
 export interface ChartData { cats: string[]; series: { name: string; vals: number[]; col?: number; missing?: boolean[] }[]; meta?: { catCol: number | null; headerRow: boolean; firstData: number } }
 
 export const PALETTE = ['#2b6cb0', '#dd6b20', '#2f855a', '#b83280', '#805ad5', '#d69e2e', '#319795', '#e53e3e'];
-const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+import { escapeXml as esc } from '../io/util';
+// A label budget is in Unicode code points, not UTF-16 halves.
+const shortLabel=(s:string,n:number)=>Array.from(s).slice(0,n).join('');
 
 /** Z zakresu wyciąga kategorie (pierwsza kolumna tekstowa) i serie (kolumny liczbowe; nagłówek, jeśli tekst). */
 export function readChartData(get: (r: number, c: number) => unknown, d: Pick<ChartDef, 'r1' | 'c1' | 'r2' | 'c2'> & { type?: ChartType; sourceDeleted?: boolean }): ChartData {
@@ -82,7 +84,7 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
     });
     const lx = w * 0.36 + rad + 20; let ly = top + 10;
     cats.slice(0, 12).forEach((c, i) => {
-      body += `<rect x="${lx}" y="${ly - 9}" width="10" height="10" fill="${PALETTE[i % PALETTE.length]}"/><text x="${lx + 15}" y="${ly}" font-size="11" fill="#2d3748">${esc(c.slice(0, 18))} (${Math.round((vals[i] / sum) * 100)}%)</text>`; ly += 16;
+      body += `<rect x="${lx}" y="${ly - 9}" width="10" height="10" fill="${PALETTE[i % PALETTE.length]}"/><text x="${lx + 15}" y="${ly}" font-size="11" fill="#2d3748">${esc(shortLabel(c,18))} (${Math.round((vals[i] / sum) * 100)}%)</text>`; ly += 16;
     });
     return head + title + body + '</svg>';
   }
@@ -94,14 +96,15 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
     for (const tick of axis.ticks) { const v=tick.value,x=l2+tick.ratio*pw2; body += `<line y1="${top}" y2="${top + ph2}" x1="${x}" x2="${x}" stroke="#e2e8f0"/><text y="${top + ph2 + 14}" x="${x}" text-anchor="middle" font-size="10" fill="#718096">${fmt(v)}</text>`; }
     body += `<line y1="${top}" y2="${top + ph2}" x1="${xv(0)}" x2="${xv(0)}" stroke="#a0aec0"/>`;
     const n2 = cats.length, band2 = ph2 / n2, gh = band2 * 0.76, bh = gh / series.length;
-    cats.forEach((c, i) => { body += `<text x="${l2 - 6}" y="${top + band2 * (i + 0.5) + 4}" text-anchor="end" font-size="10" fill="#4a5568">${esc(c.slice(0, 14))}</text>`; });
+    cats.forEach((c, i) => { body += `<text x="${l2 - 6}" y="${top + band2 * (i + 0.5) + 4}" text-anchor="end" font-size="10" fill="#4a5568">${esc(shortLabel(c,14))}</text>`; });
     series.forEach((s, k) => s.vals.forEach((v, i) => {
+      if(s.missing[i])return;
       const y0 = top + band2 * i + (band2 - gh) / 2 + bh * k, xa = xv(0), xb = xv(v);
       body += `<rect y="${y0.toFixed(1)}" x="${Math.min(xa, xb).toFixed(1)}" height="${Math.max(1, bh - 1).toFixed(1)}" width="${Math.abs(xa - xb).toFixed(1)}" fill="${PALETTE[k % PALETTE.length]}"><title>${esc(s.name)}: ${esc(cats[i])} = ${v}</title></rect>`;
     }));
     if (series.length > 1) {
       let lx = l2; const ly = h - 12;
-      series.forEach((s, k) => { body += `<rect x="${lx}" y="${ly - 9}" width="10" height="10" fill="${PALETTE[k % PALETTE.length]}"/><text x="${lx + 14}" y="${ly}" font-size="11" fill="#2d3748">${esc(s.name.slice(0, 16))}</text>`; lx += 24 + Math.min(16, s.name.length) * 6.2; });
+      series.forEach((s, k) => { body += `<rect x="${lx}" y="${ly - 9}" width="10" height="10" fill="${PALETTE[k % PALETTE.length]}"/><text x="${lx + 14}" y="${ly}" font-size="11" fill="#2d3748">${esc(shortLabel(s.name,16))}</text>`; lx += 24 + Math.min(16, s.name.length) * 6.2; });
     }
     return head + title + body + '</svg>';
   }
@@ -112,10 +115,11 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
   body += `<line x1="${left}" x2="${w - right}" y1="${y(0)}" y2="${y(0)}" stroke="#a0aec0"/>`;
   const n = cats.length, band = pw / n;
   const every = Math.ceil(n / Math.max(1, Math.floor(pw / 46)));
-  if (def.type !== 'scatter') cats.forEach((c, i) => { if (i % every === 0) body += `<text x="${left + band * (i + 0.5)}" y="${top + ph + 14}" text-anchor="middle" font-size="10" fill="#4a5568">${esc(c.slice(0, 12))}</text>`; });
+  if (def.type !== 'scatter') cats.forEach((c, i) => { if (i % every === 0) body += `<text x="${left + band * (i + 0.5)}" y="${top + ph + 14}" text-anchor="middle" font-size="10" fill="#4a5568">${esc(shortLabel(c,12))}</text>`; });
   if (def.type === 'column') {
     const gw = band * 0.76, bw = gw / series.length;
     series.forEach((s, k) => s.vals.forEach((v, i) => {
+      if(s.missing[i])return;
       const x = left + band * i + (band - gw) / 2 + bw * k, y0 = y(0), y1 = y(v);
       body += `<rect x="${x.toFixed(1)}" y="${Math.min(y0, y1).toFixed(1)}" width="${Math.max(1, bw - 1).toFixed(1)}" height="${Math.abs(y0 - y1).toFixed(1)}" fill="${PALETTE[k % PALETTE.length]}"><title>${esc(s.name)}: ${esc(cats[i])} = ${v}</title></rect>`;
     }));
@@ -163,7 +167,7 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
   }
   if (series.length > 1) {
     let lx = left; const ly = h - 12;
-    series.forEach((s, k) => { body += `<rect x="${lx}" y="${ly - 9}" width="10" height="10" fill="${PALETTE[k % PALETTE.length]}"/><text x="${lx + 14}" y="${ly}" font-size="11" fill="#2d3748">${esc(s.name.slice(0, 16))}</text>`; lx += 24 + Math.min(16, s.name.length) * 6.2; });
+    series.forEach((s, k) => { body += `<rect x="${lx}" y="${ly - 9}" width="10" height="10" fill="${PALETTE[k % PALETTE.length]}"/><text x="${lx + 14}" y="${ly}" font-size="11" fill="#2d3748">${esc(shortLabel(s.name,16))}</text>`; lx += 24 + Math.min(16, s.name.length) * 6.2; });
   }
   return head + title + body + '</svg>';
 }

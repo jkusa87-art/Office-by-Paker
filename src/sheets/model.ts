@@ -1,3 +1,4 @@
+import { textFormatParts } from './formatTokens';
 // Model danych arkusza i pomocnicze funkcje adresowania komórek.
 export const MAX_ROWS = 100000, MAX_COLS = 200;
 export interface Style {
@@ -118,7 +119,7 @@ export function parseInput(text: string, prev?: Cell): Cell | undefined {
   const s = prev?.s;
   if (text === '') return s ? { s } : undefined;
   if (text.startsWith("'")) return { v: text.slice(1), s };
-  if (s?.fmt === '@') return { v: text, s };
+  if (s?.fmt && textFormatParts(s.fmt)) return { v: text, s };
   if (text.startsWith('=') && text.length > 1) return { f: text.slice(1), s };
   const t = text.trim();
   if (/^[+-]?(\d+([.,]\d*)?|[.,]\d+)(e[+-]?\d+)?$/i.test(t)) {
