@@ -60,6 +60,7 @@ it('TREND fits one explanatory variable and spills predictions preserving row or
   const vals=grid('TREND({3,5,7},{1,2,3},{4,5})',1,2)[0];
   expect(Number(vals[0])).toBeCloseTo(9,9);
   expect(Number(vals[1])).toBeCloseTo(11,9);
+  expect(grid('TREND({3,5,7})',1,3)[0].map(Number)).toEqual([3,5,7]);
   expect(Number(calc('TREND({2;4;6},,{5},FALSE)'))).toBeCloseTo(10,9);
 });
 it('GROWTH fits an exponential positive dataset with explicit and optional intercept',()=>{

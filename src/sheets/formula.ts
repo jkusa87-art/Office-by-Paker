@@ -2218,7 +2218,7 @@ export class Evaluator {
       }
       case 'TREND': case 'GROWTH': {
         if(args.length<1||args.length>4||args[0].t==='omitted')return new Err('#ARG!');
-        const yGrid=rng(0),ys=yGrid.flat(),known=args[1]&&args[1].t!=='omitted'?rng(1):ys.map((_,i)=>[i+1]);
+        const yGrid=rng(0),ys=yGrid.flat(),known=args[1]&&args[1].t!=='omitted'?rng(1):yGrid.map((row,r)=>row.map((_,c)=>r*row.length+c+1));
         const xs=known.flat(),newX=args[2]&&args[2].t!=='omitted'?rng(2):known;
         if(xs.length!==ys.length||!xs.length)return new Err('#N/D!');
         // Support a single explanatory variable (row or column), not a multivariate fit.
