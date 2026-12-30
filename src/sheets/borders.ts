@@ -33,7 +33,7 @@ function existing(sh:Sheet, box:Merge) {
   } else {
     for(const key of Object.keys(sh.cells)){
       const [r,c]=key.split(',').map(Number);
-      if(r>=r1 && r<=r2 && c>=c1 && c<=c2) visit(r,c);
+      if(Number.isSafeInteger(r)&&Number.isSafeInteger(c)&&key===r+','+c&&r>=r1 && r<=r2 && c>=c1 && c<=c2) visit(r,c);
     }
   }
   return {total,count};
