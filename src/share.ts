@@ -37,6 +37,13 @@ function openShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport)
     <div class="row"><button type="button" class="btn" data-t="close">Zamknij</button></div></div>`;
   document.body.appendChild(bg);
   const sel = bg.querySelector('select')!, note = bg.querySelector<HTMLElement>('.share-note')!;
+  const sendButtons=Array.from(bg.querySelectorAll<HTMLButtonElement>('.share-to button'));
+  const closeButton=bg.querySelector<HTMLButtonElement>('[data-t=close]')!;
+  if(!formats.length){
+    sel.disabled=true;
+    sendButtons.forEach(button=>button.disabled=true);
+    note.textContent='Brak dostępnego formatu do udostępnienia.';
+  }
   const close = (restore = true) => {
     if (dismissShare !== close) return;
     dismissShare = undefined;
@@ -48,6 +55,7 @@ function openShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport)
   dismissShare = close;
   window.addEventListener('paker:leave', leave);
   bg.addEventListener('keydown', e => {
+    if(e.isComposing || e.keyCode===229){e.stopPropagation();return;}
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
     else if (e.key === 'Tab') {
       const controls = Array.from(bg.querySelectorAll<HTMLElement>('button:not(:disabled), select:not(:disabled)'));
@@ -57,7 +65,7 @@ function openShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport)
       controls[(i < 0 ? (e.shiftKey ? controls.length - 1 : 0) : (i + (e.shiftKey ? -1 : 1) + controls.length) % controls.length)].focus();
     }
   });
-  sel.focus();
+  (formats.length?sel:closeButton).focus();
 
   const file = async (): Promise<{ name: string; blob: Blob }> => {
     const fmt = sel.value;
@@ -70,7 +78,7 @@ function openShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport)
   bg.addEventListener('click', async (e) => {
     const t = (e.target as HTMLElement).closest<HTMLElement>('[data-t]')?.dataset.t;
     if (e.target === bg || t === 'close') { close(); return; }
-    if (!t || busy || !bg.isConnected) return;
+    if (!t || busy || !bg.isConnected || !formats.length) return;
     busy = true;
     sel.disabled = true;
     note.textContent = 'Przygotowuję plik…';
@@ -88,7 +96,11 @@ function openShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport)
         return;
       }
       const f = new File([blob], name, { type: blob.type });
-      if (navigator.canShare?.({ files: [f] })) { await navigator.share({ files: [f], title: name }); close(); return; }
+      let nativeWebShare=false;
+      if(typeof navigator.share==='function' && typeof navigator.canShare==='function'){
+        try { nativeWebShare=navigator.canShare({files:[f]}); } catch { /* use explicit download fallback */ }
+      }
+      if(nativeWebShare){await navigator.share({ files: [f], title: name });close();return;}
       if (!await download(name, blob, blob.type) || !bg.isConnected) return;
       window.open(TARGETS.find((x) => x[0] === t)![2], '_blank', 'noopener');
       note.textContent = `Pobrałem „${name}”. Dołącz go w otwartym oknie (przeciągnij z folderu Pobrane).`;

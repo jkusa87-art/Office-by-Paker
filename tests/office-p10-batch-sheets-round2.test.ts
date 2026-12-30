@@ -36,14 +36,17 @@ it('editing an explicitly formatted calendar value preserves the customized date
   expect(formatValue(cell.v!,cell.s?.fmt)).toBe('2026-12-30');
   expect(parseInput('2026-12-30',{s:{fmt:'hh:mm'}})?.s?.fmt).toBe('dd.mm.yyyy');
 });
-it('custom number-format editor accepts renderable semicolon sections without accepting unsupported conditions',()=>{
+it('custom number-format editor accepts renderable semicolon sections and simple conditions, but rejects unsupported syntax',()=>{
   const code='0.00;(0.00);"zero";"text: "@';
   expect(isEditableNumberFormat(code)).toBe(true);
   expect(formatValue(-12.5,code)).toBe('(12,50)');
   expect(formatValue(0,code)).toBe('zero');
   expect(formatValue('value',code)).toBe('text: value');
   expect(isEditableNumberFormat('0";x";-0;;@')).toBe(true);
-  for(const bad of ['[>10]0;0','0;[Red]0','0;0;0;0;@','0;"unterminated','0;0;0;0.00']) expect(isEditableNumberFormat(bad)).toBe(false);
+  expect(isEditableNumberFormat('[>10]0;0.00')).toBe(true);
+  expect(formatValue(12.5,'[>10]0;0.00')).toBe('13');
+  expect(formatValue(5,'[>10]0;0.00')).toBe('5,00');
+  for(const bad of ['[>10][Unsupported]0;0','0;[Red]0','0;0;0;0;@','0;"unterminated','0;0;0;0.00']) expect(isEditableNumberFormat(bad)).toBe(false);
 });
 it('TEXTSPLIT uses multiple literal delimiters in a row or column array',()=>{
   expect(grid('TEXTSPLIT("a.b+c",{".","+"})',1,3)).toEqual([['a','b','c']]);

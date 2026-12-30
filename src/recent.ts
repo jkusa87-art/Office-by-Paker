@@ -22,6 +22,9 @@ export async function addRecent(file: File, target: string): Promise<void> {
   pendingAdds.add(pending);
   try {
     if (!('indexedDB' in globalThis) || file.size > MAX_BYTES) return;
+    // A previous opening of the same recent-list identity may have a slower
+    // pending read. It must not overwrite the newer copy after it completes.
+    for(const older of pendingAdds)if(older!==pending && older.id===id)older.cancelled=true;
     const buf = await file.arrayBuffer();
     if (pending.cancelled || epoch !== clearEpoch) return;
     db = await open();

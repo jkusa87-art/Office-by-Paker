@@ -15,6 +15,31 @@ export interface RunProps {
   color?: string; bg?: string; size?: string; font?: string;
 }
 
+/** Read one CSS/ODF family without splitting a quoted comma or deleting
+ * apostrophes from a real font name. A fallback list is intentionally reduced
+ * to its first family because the document editor uses a single font. */
+export function firstFontFamily(list: string): string {
+  const value=list.trim(), quote=value[0];
+  if(quote==='"' || quote==="'"){
+    let out='';
+    for(let i=1;i<value.length;i++){
+      const c=value[i];
+      if(c===quote && /^\s*(?:,|$)/.test(value.slice(i+1))) return out;
+      if(c==='\\' && i+1<value.length){
+        // CSS permits a backslash-escaped quote/backslash within a family.
+        if([quote,'\\'].includes(value[i+1])) {out+=value[++i]; continue;}
+      }
+      out+=c;
+    }
+  }
+  return value.split(',')[0].trim();
+}
+
+/** Quote a single literal font name safely as a CSS string. */
+export function quoteFontFamily(font: string): string {
+  return '"' + font.replace(/["\\]/g,'\\$&').replace(/[\r\n\f]/g,' ') + '"';
+}
+
 export function runHtml(text: string, p: RunProps): string {
   let h = esc(text);
   if (p.b) h = `<strong>${h}</strong>`;
@@ -26,7 +51,7 @@ export function runHtml(text: string, p: RunProps): string {
   const css: string[] = [];
   if (p.color) css.push(`color:${p.color}`);
   if (p.size) css.push(`font-size:${p.size}`);
-  if (p.font) css.push(`font-family:"${p.font.replace(/"/g, '')}"`);
+  if (p.font) css.push(`font-family:${quoteFontFamily(p.font)}`);
   if (css.length) h = `<span style="${esc(css.join(';'))}">${h}</span>`;
   if (p.bg) h = `<mark data-color="${esc(p.bg)}" style="background-color:${esc(p.bg)}">${h}</mark>`;
   return h;
@@ -359,4 +384,5 @@ export function widthAttr(grid: number[], start: number, span: number): string {
   const widths = grid.slice(start, start + span).map(Math.round);
   return widths.length === span && widths.every(w => Number.isSafeInteger(w) && w > 0) ? ' colwidth="' + widths.join(',') + '"' : '';
 }
+
 

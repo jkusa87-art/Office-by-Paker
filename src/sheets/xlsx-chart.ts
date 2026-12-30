@@ -1,7 +1,7 @@
 import { columns, rows } from './axisGeometry';
 // Wykresy w pliku XLSX (DrawingML): zapis i odczyt kolumnowych, liniowych i kołowych.
 import type JSZip from 'jszip';
-import { ChartData, ChartDef, ChartType, PALETTE, readChartData } from './chart';
+import { ChartData, ChartDef, ChartType, PALETTE, readChartData, scatterXValues } from './chart';
 import { Sheet, addr, colName, parseAddr } from './model';
 import { captureAnchor, chartLabel, readRels, writeForeign, type ForeignCounter } from './xlsx-foreign';
 import { bytesToDataUri, dataUriToBytes, mimeFromName } from '../io/util';
@@ -26,6 +26,15 @@ function chartXml(d: ChartDef, data: ChartData, sheetName: string): string {
   const first = meta.firstData, last = d.r2;
   const catRef = meta.catCol !== null ? `${sn}!${abs(first, meta.catCol)}:${abs(last, meta.catCol)}` : null;
   const strCache = (vals: string[]) => `<c:strCache><c:ptCount val="${vals.length}"/>${vals.map((v, i) => `<c:pt idx="${i}"><c:v>${esc(v)}</c:v></c:pt>`).join('')}</c:strCache>`;
+  const x=d.type==='scatter'?scatterXValues(data.cats):undefined;
+  const xCache=(type:'numCache'|'numLit')=>`<c:${type}><c:formatCode>General</c:formatCode><c:ptCount val="${x!.values.length}"/>${x!.values.map((v,k)=>Number.isFinite(v)?`<c:pt idx="${k}"><c:v>${v}</c:v></c:pt>`:'').join('')}</c:${type}>`;
+  const xVal=!x?'':catRef
+    ? (x.numeric
+      ? `<c:xVal><c:numRef><c:f>${catRef}</c:f>${xCache('numCache')}</c:numRef></c:xVal>`
+      // An entirely text-based range has ordinal X positions. Retain the
+      // source labels rather than claiming that the text cells are numeric.
+      : `<c:xVal><c:strRef><c:f>${catRef}</c:f>${strCache(data.cats)}</c:strRef></c:xVal>`)
+    : `<c:xVal>${xCache('numLit')}</c:xVal>`;
   const ser = data.series.map((s, i) => {
     const col = s.col ?? d.c1 + i;
     const tx = meta.headerRow ? `<c:tx><c:strRef><c:f>${sn}!${abs(first - 1, col)}</c:f>${strCache([s.name])}</c:strRef></c:tx>` : `<c:tx><c:v>${esc(s.name)}</c:v></c:tx>`;
@@ -33,8 +42,8 @@ function chartXml(d: ChartDef, data: ChartData, sheetName: string): string {
     const sp = d.type === 'scatter' ? `<c:spPr><a:ln w="19050"><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val="circle"/><c:size val="7"/><c:spPr><a:solidFill><a:srgbClr val="${color}"/></a:solidFill></c:spPr></c:marker>` : d.type === 'line' ? `<c:spPr><a:ln w="28575"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill></a:ln></c:spPr><c:marker><c:symbol val="circle"/><c:size val="5"/></c:marker>` : d.type === 'pie' ? '' : `<c:spPr><a:solidFill><a:srgbClr val="${color}"/></a:solidFill></c:spPr>${d.type === 'area' ? '' : '<c:invertIfNegative val="0"/>'}`;
     const dpt = d.type === 'pie' ? data.cats.map((_, k) => `<c:dPt><c:idx val="${k}"/><c:bubble3D val="0"/><c:spPr><a:solidFill><a:srgbClr val="${PALETTE[k % PALETTE.length].slice(1).toUpperCase()}"/></a:solidFill></c:spPr></c:dPt>`).join('') : '';
     const cat = catRef ? `<c:cat><c:strRef><c:f>${catRef}</c:f>${strCache(data.cats)}</c:strRef></c:cat>` : `<c:cat><c:strLit><c:ptCount val="${data.cats.length}"/>${data.cats.map((v, k) => `<c:pt idx="${k}"><c:v>${esc(v)}</c:v></c:pt>`).join('')}</c:strLit></c:cat>`;
-    const val = `<c:val><c:numRef><c:f>${sn}!${abs(first, col)}:${abs(last, col)}</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="${s.vals.length}"/>${s.vals.map((v, k) => (d.type==='line'||d.type==='area'||d.type==='scatter')&&s.missing?.[k]?'':`<c:pt idx="${k}"><c:v>${v}</c:v></c:pt>`).join('')}</c:numCache></c:numRef></c:val>`;
-    if (d.type === 'scatter') return `<c:ser><c:idx val="${i}"/><c:order val="${i}"/>${tx}${sp}${cat.replace(/c:cat>/g, 'c:xVal>').replace('<c:strLit>', '<c:strLit>')}${val.replace(/c:val>/g, 'c:yVal>')}<c:smooth val="0"/></c:ser>`;
+    const val = `<c:val><c:numRef><c:f>${sn}!${abs(first, col)}:${abs(last, col)}</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="${s.vals.length}"/>${s.vals.map((v, k) => ((d.type==='line'||d.type==='area'||d.type==='scatter')&&s.missing?.[k])||(x&&!Number.isFinite(x.values[k]))?'':`<c:pt idx="${k}"><c:v>${v}</c:v></c:pt>`).join('')}</c:numCache></c:numRef></c:val>`;
+    if (d.type === 'scatter') return `<c:ser><c:idx val="${i}"/><c:order val="${i}"/>${tx}${sp}${xVal}${val.replace(/c:val>/g, 'c:yVal>')}<c:smooth val="0"/></c:ser>`;
     return `<c:ser><c:idx val="${i}"/><c:order val="${i}"/>${tx}${sp}${dpt}${cat}${val}${d.type === 'line' ? '<c:smooth val="0"/>' : ''}</c:ser>`;
   }).join('');
   const valAx2 = (id: string, cross: string, pos: string) => `<c:valAx><c:axId val="${id}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="${pos}"/><c:majorGridlines/><c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="out"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="${cross}"/><c:crosses val="autoZero"/><c:crossBetween val="midCat"/></c:valAx>`;
@@ -152,9 +161,13 @@ export async function readSheetCharts(zip: JSZip, sheetPath: string, sheetDoc: D
     if (!type || !hasRefs) { await keep(chartLabel(cd)); continue; }
     const p = boxOf(), {w,h} = p;
     const sers = byLocal(cd, 'ser');
-    const valRefs = sers.map((s) => refOf(byLocal(byLocal(s, 'val')[0] ?? s, 'f')[0]?.textContent)).filter((x) => !!x) as NonNullable<ReturnType<typeof refOf>>[];
+    const dataRef=(ser:Element,name:string)=>{
+      const container=byLocal(ser,name)[0];
+      return container?refOf(byLocal(container,'f')[0]?.textContent):null;
+    };
+    const valRefs = sers.map(s=>dataRef(s,type==='scatter'?'yVal':'val')).filter((x) => !!x) as NonNullable<ReturnType<typeof refOf>>[];
     if (!valRefs.length) continue;
-    const catRef = refOf(byLocal(byLocal(sers[0], 'cat')[0] ?? sers[0], 'f')[0]?.textContent);
+    const catRef = dataRef(sers[0],type==='scatter'?'xVal':'cat');
     const hasTx = !!byLocal(sers[0], 'tx')[0] && !!refOf(byLocal(byLocal(sers[0], 'tx')[0], 'f')[0]?.textContent);
     const cols = valRefs.map((v) => v.c1);
     const c1 = catRef ? Math.min(catRef.c1, ...cols) : Math.min(...cols), c2 = Math.max(...cols);

@@ -54,6 +54,17 @@ export function parseEq(src: string): Eq {
     // JavaScript positions are UTF-16 offsets; a mathematical symbol can
     // occupy two code units. Keep the whole code point as a single atom.
     const ch = String.fromCodePoint(src.codePointAt(i)!);
+    if (ch === '√') {
+      // eqPlain/ODT and copied math often use the Unicode spelling rather
+      // than "sqrt". Preserve a grouped root as a structural rad node.
+      i++; const after=i; skipWs();
+      if(peek()==='('){
+        i++; const c=seq(true);
+        if(peek()!==')') return {k:'seq',c:[{k:'t',s:'√('},...c]};
+        i++; return {k:'rad',c};
+      }
+      i=after; return {k:'t',s:'√'};
+    }
     if (ch === '(') {
       i++; const c = seq(true);
       if (peek() !== ')') return { k: 'seq', c: [{ k: 't', s: '(' }, ...c] };
@@ -138,7 +149,7 @@ export function eqPlain(src: string): string {
     const juxtaposed = !script && x.c.length>0 && x.c.every(c=>c.k==='t' && /^[\p{L}\p{M}\p{N}.,]+$/u.test(c.s));
     // An unfinished opening parenthesis (or sqrt() call) is already a
     // literal part of the parsed sequence. Never invent its closing one.
-    const first=x.c[0], unfinished=first?.k==='t' && (first.s==='(' || first.s==='sqrt(');
+    const first=x.c[0], unfinished=first?.k==='t' && (first.s==='(' || first.s==='sqrt(' || first.s==='√(');
     return simple || juxtaposed || unfinished ? p(x) : `(${p(x)})`;
   };
   const p = (x: Eq): string => {
@@ -188,6 +199,18 @@ export function ommlToLinear(el: Element): string {
           Array.from(n.children).filter(c => c.localName === 'e').map(lin).join(attr('sepChr', '|')) +
           attr('endChr', ')');
       }
+      case 'm': {
+        // The linear editor cannot lay out native OMML matrices yet.
+        // Preserve the actual row/column boundaries instead of fusing
+        // neighboring numbers into an unrelated value (e.g. 1 2 -> 12).
+        const rows=Array.from(n.children).filter(c=>c.localName==='mr')
+          .map(row=>Array.from(row.children).filter(c=>c.localName==='e').map(lin).join(' | '));
+        return '['+rows.join('; ')+']';
+      }
+      case 'eqArr': {
+        // Preserve distinct equations as an editable linear sequence.
+        return Array.from(n.children).filter(c=>c.localName==='e').map(lin).join('; ');
+      }
       case 'func': {
         const name = lin(kid(n, 'fName')), argument = lin(kid(n, 'e'));
         // Juxtaposition without a separator turns "sin" + "x" into the
@@ -218,3 +241,4 @@ export function ommlToLinear(el: Element): string {
   };
   return lin(el);
 }
+

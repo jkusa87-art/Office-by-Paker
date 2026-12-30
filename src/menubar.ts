@@ -23,7 +23,7 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
   const close = () => { bar.children[open]?.setAttribute('aria-expanded', 'false'); pop?.remove(); pop = null; open = -1; bar.querySelectorAll('.on').forEach((b) => b.classList.remove('on')); document.removeEventListener('mousedown', away, true); document.removeEventListener('keydown', esck, true); };
   const away = (e: Event) => { const t = e.target as Node; if (!pop?.contains(t) && !bar.contains(t)) close(); };
   const esck = (e: KeyboardEvent) => {
-    if (!pop) return;
+    if (!pop || e.isComposing || e.keyCode===229) return;
     const trigger = bar.children[open] as HTMLElement;
     const inMenu = pop.contains(e.target as Node);
     if (e.key === 'Escape' || e.key === 'Tab') {
@@ -61,6 +61,9 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
       e.stopPropagation();
       const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button'); if (!b || b.disabled) return;
       const it = items[Number(b.dataset.i)]!;
+      // A command may become unavailable while the popup is open (e.g.
+      // after a protection or selection change). Re-check at activation.
+      if(it!=='-' && it.disabled?.()){b.disabled=true;return;}
       const restore = pop?.contains(document.activeElement);
       close(); if (restore) btn.focus();
       if (it !== '-') it.run();
@@ -74,7 +77,7 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
   };
   bar.addEventListener('keydown', e => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('[data-m]');
-    if (!b || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (!b || e.isComposing || e.keyCode===229 || e.altKey || e.ctrlKey || e.metaKey) return;
     const i = Number(b.dataset.m);
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       show(i);
@@ -188,9 +191,11 @@ export function compactToolbar(root: HTMLElement, keep: string[], top: string[])
 
 /** Pozycja menu „Widok”: przywraca wszystkie przyciski na pasku (wybór zapamiętany). */
 export const allToolsItem = (root: HTMLElement): MenuItem => item('Wszystkie przyciski na pasku', () => {
-  const on = !readAll();
+  const app=root.querySelector('.writer')!;
+  // The actual visible state remains authoritative even if storage is blocked.
+  const on = !app.classList.contains('all-tools');
   try { localStorage.setItem(ALL_KEY, on ? '1' : '0'); } catch { /* bez zapamiętania */ }
-  root.querySelector('.writer')!.classList.toggle('all-tools', on);
+  app.classList.toggle('all-tools', on);
   window.dispatchEvent(new Event('resize'));
 }, '', { checked: () => !!root.querySelector('.writer.all-tools') });
 
@@ -222,7 +227,7 @@ export function mountSaveMenu(trigger: HTMLElement, menu: HTMLElement) {
     if (e.relatedTarget instanceof Node && !box.contains(e.relatedTarget)) close();
   });
   box.addEventListener('keydown', e => {
-    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.isComposing || e.keyCode===229 || e.altKey || e.ctrlKey || e.metaKey) return;
     const shown = menu.classList.contains('open');
     if (!shown && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Escape'].includes(e.key)) return;

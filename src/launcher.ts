@@ -63,21 +63,26 @@ export function mountLauncher(root: HTMLElement, open: (file: File | null, targe
     const dot=file.name.lastIndexOf('.');
     const ext = dot>0 ? file.name.slice(dot+1).toLowerCase() : '';
     const app = APPS.find((a) => a.exts.includes(ext));
-    if (!app) {
-      // A downloaded archive can have a temporary/missing extension. Detect
-      // the package using the same read-only resolver as native opens.
-      void (async()=>{
-        try {
+    // Examine only the signature for a known suffix; an ordinary text/CSV
+    // file need not be copied into memory. For ZIP packages use the same
+    // resolver as OS opens, including incorrectly labeled office files.
+    void (async()=>{
+      try {
+        const prefix=app ? await file.slice(0,4).arrayBuffer() : null;
+        const zipped=prefix!==null && prefix.byteLength===4 && new DataView(prefix).getUint32(0)===0x504b0304;
+        if(!active || ask!==requested)return;
+        if(!app || zipped){
           const resolved=await resolveNativeFile(file.name,await file.arrayBuffer());
-          if (!active || ask!==requested) return;
-          if (resolved) {open(resolved.file,resolved.target);return;}
-        } catch { if(!active || ask!==requested)return; }
-        msg.textContent=ext?`Nieobsługiwany format: .${ext}`:'Nie rozpoznano formatu pliku.';
-      })();
-      return;
-    }
-    if (!app.ready) { msg.textContent = `${app.name} będą dostępne wkrótce – plik .${ext} otworzy się tam.`; return; }
-    open(file, app.id);
+          if(!active || ask!==requested)return;
+          if(resolved){open(resolved.file.name===file.name?file:resolved.file,resolved.target);return;}
+        }
+        if(!app){msg.textContent=ext?`Nieobsługiwany format: .${ext}`:'Nie rozpoznano formatu pliku.';return;}
+        if(!app.ready){msg.textContent=`${app.name} będą dostępne wkrótce – plik .${ext} otworzy się tam.`;return;}
+        open(file,app.id);
+      } catch {
+        if(active && ask===requested)msg.textContent='Nie udało się odczytać pliku.';
+      }
+    })();
   };
   root.querySelectorAll<HTMLButtonElement>('.tile').forEach((t) =>
     t.addEventListener('click', () => {

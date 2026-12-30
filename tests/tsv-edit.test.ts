@@ -10,7 +10,7 @@ afterEach(() => {
   vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 
-it('opens TSV files from the package launcher instead of rejecting them', () => {
+it('opens TSV files from the package launcher instead of rejecting them', async () => {
   const root=document.body.appendChild(document.createElement('main'));
   const open=vi.fn();
   mountLauncher(root,open);
@@ -19,7 +19,8 @@ it('opens TSV files from the package launcher instead of rejecting them', () => 
   const file=new File(['A\tB'],'dane.tsv');
   Object.defineProperty(input,'files',{value:[file]});
   input.dispatchEvent(new Event('change'));
-  expect(open).toHaveBeenCalledWith(file,'tabele');
+  await vi.waitFor(()=>expect(open).toHaveBeenCalledWith(file,'tabele'));
+  expect(open).toHaveBeenCalledTimes(1);
 });
 
 it('edits TSV and saves it with tabs and its original extension through the desktop bridge', async () => {

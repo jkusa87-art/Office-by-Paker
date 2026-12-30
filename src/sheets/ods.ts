@@ -500,13 +500,18 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
             }
             // Cached values are derived from the matrix anchor, not independent input.
             // Retain explicit cell formatting and annotations without making a spill collision.
-            const style=cellStyles.get(A(ce,NS.table,'style-name') ?? '');
+            const styleName=A(ce,NS.table,'style-name')||rowStyle;
+            const style=cellStyles.get(styleName ?? '');
             const ann=kids(ce).find(z=>z.namespaceURI===NS.office && z.localName==='annotation');
             const note=ann ? textOf(ann) : '';
-            if ((style && Object.keys(style).length) || note) {
+            const columnDefault=!styleName&&rowRep===1&&rep===1?cellStyles.get(columnStyle[c]):undefined;
+            if ((style && Object.keys(style).length) || note || (columnDefault&&Object.keys(columnDefault).length)) {
               remainingCells-=rowRep*rep;
               if (remainingCells<0) throw new Error('Zbyt duża liczba komórek w arkuszu ODS.');
-              for(let i=0;i<rep;i++) cells.push({c:c+i,cell:{s:style ? {...style}:undefined,note:note||undefined},rs:1,cs:1});
+              for(let i=0;i<rep;i++){
+                const inherited=style??(!styleName?cellStyles.get(columnStyle[c+i]):undefined);
+                cells.push({c:c+i,cell:{s:inherited ? {...inherited}:undefined,note:note||undefined},rs:1,cs:1});
+              }
             }
             queueFrames(ce,r,c);
             c+=rep;
@@ -536,6 +541,10 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
             if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw) && Number.isFinite(Number(raw))) {
               cell.v = Number(raw);
               if (vt === 'percentage') cell.s = { ...cell.s, fmt: cell.s?.fmt ?? '0%' };
+              if (vt === 'currency' && !cell.s?.fmt) {
+                const unit=A(ce,NS.office,'currency')??'';
+                if(/^[A-Z]{3}$/.test(unit))cell.s={...cell.s,fmt:'#,##0.00 "'+unit+'"'};
+              }
             }
           } else if (vt === 'boolean') {
             if (/^(true|false|1|0)$/.test(raw)) cell.v = raw === 'true' || raw === '1';
@@ -566,6 +575,13 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
           if (formula) cell.f = odfToExcel(formula,sh.name);
           const ann = kids(ce).find((z) => z.namespaceURI === NS.office && z.localName === 'annotation');
           if (ann) { const nt = textOf(ann); if (nt) cell.note = nt; }
+          // A single explicitly serialized blank may still be a formatted
+          // input cell via its column default. Do not materialize massive
+          // repeated trailing empties just because the column is styled.
+          if(!styleName && rowRep===1 && rep===1 && !cell.s){
+            const inherited=cellStyles.get(columnStyle[c]);
+            if(inherited&&Object.keys(inherited).length)cell.s={...inherited};
+          }
           const has = cell.v !== undefined || cell.f !== undefined || cell.s || cell.note;
           const rawCs=A(ce,NS.table,'number-columns-spanned') ?? '1';
           const rawRs=A(ce,NS.table,'number-rows-spanned') ?? '1';
@@ -950,7 +966,14 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       const flushGap = () => { if (gap) { x += `<table:table-cell${gap > 1 ? ` table:number-columns-repeated="${gap}"` : ''}/>`; gap = 0; } };
       for (let c = 0; c <= lastCol.get(r)!; c++) {
         const k = key(r, c);
-        if (covered.has(k)) { flushGap(); x += '<table:covered-table-cell/>'; continue; }
+        if (covered.has(k)) {
+          flushGap();
+          const ce=sh.cells[k],st=cellStyle(ce?.s),dvn=dvName.get(k);
+          const attrs=(st?` table:style-name="${st}"`:'')+(dvn?` table:content-validation-name="${dvn}"`:'');
+          const ann=ce?.note?`<office:annotation><dc:creator>Paker</dc:creator>${paragraphs(ce.note)}</office:annotation>`:'';
+          x+=ann?`<table:covered-table-cell${attrs}>${ann}</table:covered-table-cell>`:`<table:covered-table-cell${attrs}/>`;
+          continue;
+        }
         const cell = sh.cells[k] ?? (master.has(k) ? {} : undefined);
         const fr = frames.get(k)?.join('') ?? '';
         const dvn = dvName.get(k); const dva = dvn ? ` table:content-validation-name="${dvn}"` : '';

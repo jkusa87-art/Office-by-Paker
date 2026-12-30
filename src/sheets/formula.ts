@@ -1078,7 +1078,17 @@ export class Evaluator {
         return count;
       }
       case 'COUNTA': { let k = 0; for (const a of args) for (const v of this.cells(a, si)) if (v !== null) k++; return k; }
-      case 'COUNTBLANK': { let k = 0; for (const a of args) for (const v of this.cells(a, si)) if (v === null || v === '') k++; return k; }
+      case 'COUNTBLANK': {
+        if(args.length!==1||args[0].t==='omitted')return new Err('#ARG!');
+        const a=this.referenceNode(args[0],si);
+        if(isErr(a))return a;
+        if(a.t==='badref'||this.invalidConditionalRef(a,si))return new Err('#ADR!');
+        const reference=a.t==='ref'||a.t==='range';
+        const raw=this.ev(reference?a:args[0],si);
+        if(!reference&&!Array.isArray(raw))return isErr(raw)?raw:new Err('#ARG!');
+        const values=Array.isArray(raw)?raw.flat():[raw];
+        return values.reduce<number>((count,v)=>count+(v===null||v===''?1:0),0);
+      }
       case 'IF': {
         const raw=this.ev(args[0],si);
         if(!Array.isArray(raw)){
@@ -1559,9 +1569,26 @@ export class Evaluator {
           return NUM(mean(values.map(v => Math.abs(v-avg))));
         }
         if (values.some(v => v <= 0)) return new Err('#LICZBA!');
-        return NUM(name === 'GEOMEAN' ? Math.exp(mean(values.map(Math.log))) : 1/mean(values.map(v => 1/v)));
+        if(name==='GEOMEAN')return NUM(Math.exp(mean(values.map(Math.log))));
+        // The harmonic mean is bounded by the smallest and largest
+        // input. Scaling reciprocals by the minimum avoids overflow
+        // (e.g. reciprocal of a positive subnormal).
+        const min=values.reduce((m,v)=>Math.min(m,v),Infinity);
+        const max=values.reduce((m,v)=>Math.max(m,v),0);
+        const normalized=stableSum(values.map(v=>min/v));
+        return NUM(Math.min(max,Math.max(min,min*(values.length/normalized))));
       }
-      case 'SUMSQ': { const x = this.flat(args, si, true); return x.find(isErr) ?? (x as number[]).reduce((a, b) => a + b * b, 0); }
+      case 'SUMSQ': {
+        const raw=this.flat(args,si,true),error=raw.find(isErr);if(error)return error;
+        const values=raw as number[];
+        const squares=values.map(v=>v*v);
+        if(!squares.some((v,i)=>values[i]!==0&&v<2**-1022))return NUM(stableSum(squares));
+        // Normalize before squaring: individual subnormal squares may
+        // round to zero even when their sum is representable.
+        const scale=values.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+        const normalized=stableSum(values.map(v=>(v/scale)**2));
+        return NUM((normalized*scale)*scale);
+      }
       case 'SERIESSUM': {
         if (args.length !== 4) return new Err('#ARG!');
         const x = arg(0), initial = arg(1), step = arg(2);

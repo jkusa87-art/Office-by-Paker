@@ -12,7 +12,7 @@ import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
-import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
+import { tl, makeTable, tableEdit, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validParagraphSpace, validImageOpacity, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
 import { esc } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -60,6 +60,13 @@ const toHex = (c: string) => {
 
 /** Rysuje slajd (w jednostkach 960x540) do kontenera. */
 let markerSequence = 0;
+function applyTextInsets(node:HTMLElement,el:El){
+  if(el.noWrap){node.style.whiteSpace='pre';for(const p of Array.from(node.querySelectorAll<HTMLElement>('p')))p.style.whiteSpace='pre';}
+  if(el.insets&&validTextInsets(el.insets)){
+    const {top,right,bottom,left}=el.insets;
+    node.style.padding=`${top}px ${right}px ${bottom}px ${left}px`;
+  }
+}
 export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: string,interactiveLinks=false) {
   box.innerHTML = '';
   box.style.width = deck.w + 'px';
@@ -91,30 +98,40 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
         const markerId = 'slide-arrow-' + (++markerSequence);
         const x1 = el.fh ? W : 0, x2 = el.fh ? 0 : W, y1 = el.fv ? H : 0, y2 = el.fv ? 0 : H;
         if (el.type === 'arrow') svg.innerHTML = `<defs><marker id="${markerId}" markerWidth="4" markerHeight="4" refX="3.2" refY="2" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0,0 L4,2 L0,4 z" fill="${esc(String(col))}"/></marker></defs>`;
-        svg.innerHTML += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"${el.type === 'arrow' ? ` marker-end="url(#${markerId})"${el.doubleArrow ? ` marker-start="url(#${markerId})"` : ''}` : ''}/>`;
+        svg.innerHTML += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"${el.dash?` stroke-dasharray="${el.dash==='dot'?`${sw},${sw*2}`:`${sw*4},${sw*2}`}"`:''}${el.type === 'arrow' ? ` marker-end="url(#${markerId})"${el.doubleArrow ? ` marker-start="url(#${markerId})"` : ''}` : ''}/>`;
         d.style.minHeight = '12px'; d.style.minWidth = '12px';
       } else {
-        const pts = el.type === 'triangle' ? [[W / 2, 0], [W, H], [0, H]] : el.type === 'diamond' ? [[W / 2, 0], [W, H / 2], [W / 2, H], [0, H / 2]] : el.type==='downArrow' ? [[W*.25,0],[W*.75,0],[W*.75,H*.6],[W,H*.6],[W/2,H],[0,H*.6],[W*.25,H*.6]] : [[0, H * 0.25], [W * 0.6, H * 0.25], [W * 0.6, 0], [W, H / 2], [W * 0.6, H], [W * 0.6, H * 0.75], [0, H * 0.75]];
-        svg.innerHTML = `<polygon points="${pts.map(([x,y])=>[el.fh?W-x:x,el.fv?H-y:y].join(',')).join(' ')}" fill="${esc(String(el.fill || 'none'))}" ${col ? `stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"` : ''}/>`;
+        const pts = el.type==='parallelogram'?[[W*.25,0],[W,0],[W*.75,H],[0,H]]:el.type==='rightTriangle'?[[0,0],[W,H],[0,H]]:el.type==='hexagon'?[[W*.25,0],[W*.75,0],[W,H*.5],[W*.75,H],[W*.25,H],[0,H*.5]]:el.type === 'triangle' ? [[W / 2, 0], [W, H], [0, H]] : el.type === 'diamond' ? [[W / 2, 0], [W, H / 2], [W / 2, H], [0, H / 2]] : el.type==='downArrow' ? [[W*.25,0],[W*.75,0],[W*.75,H*.6],[W,H*.6],[W/2,H],[0,H*.6],[W*.25,H*.6]] : [[0, H * 0.25], [W * 0.6, H * 0.25], [W * 0.6, 0], [W, H / 2], [W * 0.6, H], [W * 0.6, H * 0.75], [0, H * 0.75]];
+        svg.innerHTML = `<polygon points="${pts.map(([x,y])=>[el.fh?W-x:x,el.fv?H-y:y].join(',')).join(' ')}" fill="${esc(String(el.fill || 'none'))}" ${col ? `stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"${el.dash?` stroke-dasharray="${el.dash==='dot'?`${sw},${sw*2}`:`${sw*4},${sw*2}`}"`:''}` : ''}/>`;
       }
       d.appendChild(svg);
     } else if (el.type !== 'text' && el.type !== 'image') {
       d.style.background = el.fill || 'transparent';
-      if (el.line) d.style.border = `${el.lineW ?? 1}px solid ${el.line}`;
+      if (el.line) d.style.border = `${el.lineW ?? 1}px ${el.dash==='dot'?'dotted':el.dash?'dashed':'solid'} ${el.line}`;
       if (el.type === 'ellipse') d.style.borderRadius = '50%';
       if (el.type === 'roundRect') d.style.borderRadius = Math.min(el.w, el.h) * 0.16 + 'px';
     } else if (el.type === 'text') {
       if (el.fill) d.style.background = el.fill;
-      if (el.line) d.style.border = `${el.lineW ?? 1}px solid ${el.line}`;
+      if (el.line) d.style.border = `${el.lineW ?? 1}px ${el.dash==='dot'?'dotted':el.dash?'dashed':'solid'} ${el.line}`;
     }
     if (el.type === 'image') {
-      if(el.line && (el.lineW??1)>0)d.style.border=`${el.lineW??1}px solid ${el.line}`;
+      if(el.line && (el.lineW??1)>0)d.style.border=`${el.lineW??1}px ${el.dash==='dot'?'dotted':el.dash?'dashed':'solid'} ${el.line}`;
       const img = document.createElement('img');
       img.src = (el.img && deck.media[el.img]) || '';
       img.alt = el.alt ?? '';
       img.draggable = false;
-      if(el.fh||el.fv)img.style.transform=`scale(${el.fh?-1:1},${el.fv?-1:1})`;
-      d.appendChild(img);
+      if(validImageOpacity(el.opacity))img.style.opacity=String(el.opacity);
+      if(el.crop&&validImageCrop(el.crop)){
+        const crop=el.crop, rw=1-crop.left-crop.right,rh=1-crop.top-crop.bottom;
+        const viewport=document.createElement('div');viewport.className='image-crop';
+        viewport.style.cssText='position:absolute;inset:0;overflow:hidden';
+        Object.assign(img.style,{position:'absolute',left:`${-100*crop.left/rw}%`,top:`${-100*crop.top/rh}%`,width:`${100/rw}%`,height:`${100/rh}%`,objectFit:'fill',maxWidth:'none',maxHeight:'none'});
+        if(el.fh||el.fv)viewport.style.transform=`scale(${el.fh?-1:1},${el.fv?-1:1})`;
+        viewport.appendChild(img);d.appendChild(viewport);
+      }else{
+        if(el.fh||el.fv)img.style.transform=`scale(${el.fh?-1:1},${el.fv?-1:1})`;
+        d.appendChild(img);
+      }
     } else if (el.type === 'chart' && el.ch) {
       d.innerHTML = chartSvg({ type: el.ch.type, title: el.ch.title }, { cats: el.ch.cats, series: el.ch.series }, el.w, el.h).replace('<svg ', '<svg preserveAspectRatio="none" style="width:100%;height:100%;display:block" ');
       const graphic = d.querySelector('svg');
@@ -128,8 +145,14 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       const t = document.createElement('div');
       t.className = 'txt';
       t.dataset.anchor = el.anchor ?? 'top';
-      t.innerHTML = parasToHtml(el.paras ?? [],interactiveLinks);
-      if (num) t.innerHTML = t.innerHTML.split(NUM_FIELD).join(String(num));
+      t.innerHTML = parasToHtml(el.paras ?? [],interactiveLinks);applyTextInsets(t,el);
+      if(num){
+        // Replace the field in visible text only, not in hyperlink targets,
+        // data attributes or font names in serialized HTML.
+        const walker=document.createTreeWalker(t,NodeFilter.SHOW_TEXT);
+        for(let node=walker.nextNode();node;node=walker.nextNode())if(node.nodeValue?.includes(NUM_FIELD))
+          node.nodeValue=node.nodeValue.split(NUM_FIELD).join(String(num));
+      }
       d.appendChild(t);
     }
     box.appendChild(d);
@@ -231,7 +254,9 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
 
 /** Parsuje dane wykresu: 1. wiersz – nagłówki (Kategoria; Seria 1; …), kolejne – etykieta; wartości. */
 export function parseChartData(text: string): { cats: string[]; series: { name: string; vals: number[]; missing?: boolean[] }[] } {
-  const rows = parseCsv(text).filter(r => r.some(x => x.trim()));
+  // A separator-only row is a real empty category with missing values.
+  // Ignore only a completely blank physical line, not a structured record.
+  const rows = parseCsv(text).filter(r => r.length>1 || r.some(x => x.trim()));
   const head = rows.shift() ?? [];
   const n = rows.reduce((max,row)=>Math.max(max,row.length-1),Math.max(1,head.length-1));
   if (n>256 || n*rows.length>100000) throw new Error('Zbyt wiele danych wykresu.');
@@ -262,15 +287,18 @@ export function parasToHtml(paras: Para[],interactiveLinks=false): string {
         r.b ? 'font-weight:700' : '', r.i ? 'font-style:italic' : '',
         r.u||r.strike ? 'text-decoration:'+([r.u?'underline':'',r.strike?'line-through':''].filter(Boolean).join(' ')) : '',
         r.script ? 'vertical-align:'+r.script : '',
+        validTracking(r.tracking)?'letter-spacing:'+r.tracking+'px':'',
         r.color ? `color:${r.color}` : '', `font-size:${r.size ?? 18}px`, r.font ? `font-family:${cssFamily(r.font)}` : '',
       ].filter(Boolean).join(';');
       const href=safeSlideHref(r.href);
+      const lang=safeTextLanguage(r.lang);const langAttr=lang?` lang="${esc(lang)}"`:'';
       const empty=r.t===''?' data-paker-empty-run="1"':'';
       const text=esc(r.t)||'&#8203;';
-      if(href&&interactiveLinks)return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" style="${esc(st)}"${empty}>${text}</a>`;
-      return `<span style="${esc(st+(href?';cursor:default':''))}"${href?` data-paker-link="${esc(href)}"`:''}${empty}>${text}</span>`;
+      if(href&&interactiveLinks)return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" style="${esc(st)}"${langAttr}${empty}>${text}</a>`;
+      return `<span style="${esc(st+(href?';cursor:default':''))}"${href?` data-paker-link="${esc(href)}"`:''}${langAttr}${empty}>${text}</span>`;
     }).join('');
-    return `<p class="${p.bullet ? 'bul' : ''}"${p.dir?` dir="${p.dir}"`:''} style="text-align:${esc(String(p.align ?? 'left'))}">${inner || '<span data-paker-empty-run="1">&#8203;</span>'}</p>`;
+    const spacing=(validFixedLineSpacing(p.lineSpacingPt)?';line-height:'+p.lineSpacingPt+'px':validLineSpacing(p.lineSpacing)?';line-height:'+p.lineSpacing:'')+(validParagraphSpace(p.spaceBefore)?';margin-top:'+p.spaceBefore+'px':'')+(validParagraphSpace(p.spaceAfter)?';margin-bottom:'+p.spaceAfter+'px':'');
+    return `<p class="${p.bullet ? 'bul' : ''}"${p.dir?` dir="${p.dir}"`:''} style="text-align:${esc(String(p.align ?? 'left'))}${spacing}">${inner || '<span data-paker-empty-run="1">&#8203;</span>'}</p>`;
   }).join('');
 }
 
@@ -301,6 +329,11 @@ export function htmlToParas(root: HTMLElement): Para[] {
         if (!t && !keepEmpty) return;
         const cs = getComputedStyle(el);
         const r: Run = { t };
+        for(let ancestor:Element|null=el;ancestor&&b.contains(ancestor);ancestor=ancestor.parentElement){
+          const lang=safeTextLanguage(ancestor.getAttribute('lang'));if(lang){r.lang=lang;break;}
+        }
+        const tracking=cs.letterSpacing;
+        if(tracking?.endsWith('px')&&validTracking(parseFloat(tracking)))r.tracking=parseFloat(tracking);
         if (parseInt(cs.fontWeight, 10) >= 600 || cs.fontWeight === 'bold') r.b = true;
         if (cs.fontStyle === 'italic') r.i = true;
         // Inline decoration and baseline shifts can belong to a parent
@@ -348,6 +381,12 @@ export function htmlToParas(root: HTMLElement): Para[] {
     if(dir==='rtl'||dir==='ltr')p.dir=dir;
     else if(getComputedStyle(b).direction==='rtl')p.dir='rtl';
     if (b.classList.contains('bul')) p.bullet = true;
+    const line=Number(b.style.lineHeight),fixed=parseFloat(b.style.lineHeight);
+    if(b.style.lineHeight.endsWith('px')&&validFixedLineSpacing(fixed))p.lineSpacingPt=fixed;else if(b.style.lineHeight&&validLineSpacing(line))p.lineSpacing=line;
+    for(const [key,css] of [['spaceBefore','marginTop'],['spaceAfter','marginBottom']] as const){
+      const raw=b.style[css],value=parseFloat(raw);
+      if(raw.endsWith('px')&&validParagraphSpace(value))p[key]=value;
+    }
     paras.push(p);
   }
   return paras.length ? paras : [{ runs: [{ t: '', size: 18 }] }];
@@ -521,7 +560,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       else if (el.type !== 'table') {
         const ed = document.createElement('div');
         ed.className = 'txt editing'; ed.contentEditable = 'true'; ed.dataset.anchor = el.anchor ?? 'top';
-        ed.innerHTML = parasToHtml(el.paras ?? [],true);
+        ed.innerHTML = parasToHtml(el.paras ?? [],true);applyTextInsets(ed,el);
         d.appendChild(ed);
         setTimeout(() => {
           if (disposed || !ed.isConnected || editing !== id || slide() !== owner) return;
@@ -1552,6 +1591,21 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         if (animate && k === step - 1 && e.anim !== 'appear') { d.classList.add('an-' + e.anim); }
       });
     };
+    // Animations and resizing rebuild the slide DOM. Retain the same visible
+    // focused hyperlink on this slide, or restore focus to the show shell on
+    // a navigation/hidden target rather than dropping it to the document.
+    const repaint=(animate:boolean, preserveLink:boolean)=>{
+      const active=document.activeElement;
+      const focused=active instanceof HTMLElement&&box.contains(active);
+      const links=Array.from(box.querySelectorAll<HTMLAnchorElement>('a[href]'));
+      const index=links.indexOf(active as HTMLAnchorElement),href=index>=0?links[index].getAttribute('href'):null;
+      paintSlide(box,deck,deck.slides[i],undefined,true);applyAnim(animate);
+      if(focused){
+        const candidate=preserveLink&&index>=0?box.querySelectorAll<HTMLAnchorElement>('a[href]')[index]:undefined;
+        if(candidate&&candidate.getAttribute('href')===href&&candidate.closest<HTMLElement>('.sel-el')?.style.visibility!=='hidden')candidate.focus({preventScroll:true});
+        else overlay.focus({preventScroll:true});
+      }
+    };
     const draw = (fromPrev = false, resizing = false) => {
       if (!resizing) step = fromPrev ? animEls().length : 0;
       if (presenter && mainEl) {
@@ -1567,12 +1621,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         const k = Math.min(innerWidth / deck.w, innerHeight / deck.h);
         box.style.transform = `translate(-50%,-50%) scale(${k})`;
       }
-      paintSlide(box, deck, deck.slides[i],undefined,true);
+      repaint(false,resizing);
       const tr = deck.slides[i].transition;
       box.classList.remove('tr-fade', 'tr-push', 'tr-zoom'); void box.offsetWidth;
       if (tr && !first && !resizing) box.classList.add('tr-' + tr);
       first = false;
-      applyAnim(false);
     };
     let enteredFullscreen=false;
     const fullscreenChanged = () => {
@@ -1593,12 +1646,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (returnFocus?.isConnected) returnFocus.focus();
     };
     const next = () => {
-      if (step < animEls().length) { step++; paintSlide(box, deck, deck.slides[i],undefined,true); applyAnim(true); return; }
+      if (step < animEls().length) { step++; repaint(true,true); return; }
       const following=visible(i+1,1);
       if(following>=0){i=following;draw();}else close();
     };
     const prev = () => {
-      if (step > 0 && animEls().length) { step--; paintSlide(box, deck, deck.slides[i],undefined,true); applyAnim(false); return; }
+      if (step > 0 && animEls().length) { step--; repaint(false,true); return; }
       const previous=visible(i-1,-1);
       if(previous>=0){i=previous;draw(true);}
     };
@@ -1807,6 +1860,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       ['Animacja: zanik', () => act(() => { for (const x of selEls()) x.anim = 'fade'; })], ['Animacja: wycieranie', () => act(() => { for (const x of selEls()) x.anim = 'wipe'; })], '-',
     );
     items.push(['Tekst alternatywny…', async () => { const owner=slide(), old=e.alt; if (!owner.els.includes(e)) return; const r = await dialog(root, 'Tekst alternatywny', [{ label: 'Opis dla czytników ekranu', value: old ?? '' }]); if (r && !disposed && root.isConnected && slide()===owner && owner.els.includes(e) && e.alt===old) act(() => { e.alt = r[0].trim() || undefined; }); }]);
+    if(e.type==='image'&&e.crop)items.push(['Przywróć pełny obraz',()=>act(()=>{delete e.crop;})]);
     if (e.type === 'table') items.push(['Dodaj wiersz', () => $('tb-rowp').click()], ['Usuń wiersz', () => $('tb-rowm').click()], ['Dodaj kolumnę', () => $('tb-colp').click()], ['Usuń kolumnę', () => $('tb-colm').click()], ['Rozłóż równomiernie kolumny', () => $('tb-even-cols').click()], ['Rozłóż równomiernie wiersze', () => $('tb-even-rows').click()], [e.hdr ? 'Wyłącz nagłówek tabeli' : 'Włącz nagłówek tabeli', () => $('tb-header').click()], '-');
     items.push(['Usuń', delEl]);
     scopedSlideMenu(ev.clientX, ev.clientY, items,true);
@@ -1824,7 +1878,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ['Widok', [allToolsItem(root)]],
     ['Wstaw', [
       item('Pole tekstowe', press('add-text')), item('Obraz…', press('add-img')), item('Tabela…', press('add-table')), item('Wykres…', press('add-chart')), '-',
-      item('Prostokąt', press('add-rect')), item('Zaokrąglony prostokąt', press('add-round')), item('Elipsa', press('add-ellipse')), item('Trójkąt', press('add-tri')), item('Romb', press('add-dia')),
+      item('Prostokąt', press('add-rect')), item('Zaokrąglony prostokąt', press('add-round')), item('Elipsa', press('add-ellipse')), item('Trójkąt', press('add-tri')), item('Trójkąt prostokątny',()=>addEl('rightTriangle')),item('Sześciokąt',()=>addEl('hexagon')),item('Równoległobok',()=>addEl('parallelogram')), item('Romb', press('add-dia')),
       item('Strzałka blokowa', press('add-rarr')), item('Strzałka blokowa w dół',press('add-darr')),item('Strzałka blokowa w górę',press('add-uarr')), item('Linia', press('add-line')), item('Strzałka', press('add-arrow')), '-',
       item('Numer slajdu', () => void insertNum()),
     ]],

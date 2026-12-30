@@ -105,14 +105,50 @@ function valueFraction(v:number,lo:number,hi:number):number{
   const magnitude=Math.max(Math.abs(lo),Math.abs(hi));
   return (v/magnitude-lo/magnitude)/(hi/magnitude-lo/magnitude);
 }
+/** Bounds for the existing percentile-50 three-color XLSX/ODS rule.
+ * Do not substitute the arithmetic range midpoint for the actual median. */
+export function scaleBounds(values:readonly number[],three:boolean):[number,number,number?]{
+  const nums=values.filter(Number.isFinite);
+  let min=Infinity,max=-Infinity;
+  for(const v of nums){min=Math.min(min,v);max=Math.max(max,v);}
+  if(!three||!nums.length)return [min,max];
+  nums.sort((a,b)=>a-b);
+  const mid=nums.length>>1;
+  const a=nums[mid-1],b=nums[mid];
+  const median=nums.length%2?b:Number.isFinite(a+b)?(a+b)/2:a/2+b/2;
+  return [min,max,median];
+}
+/** Read occupied cells (including array results) only, rather than evaluating
+ * every blank in an imported full-column/worksheet conditional range. */
+export function sparseScaleBounds(sh:Sheet,g:ColorScale,read:(r:number,c:number)=>unknown,spill?:Iterable<string>):[number,number,number?] {
+  const values:number[]=[];
+  const visit=(r:number,c:number)=>{
+    const n=read(r,c);if(typeof n==='number'&&Number.isFinite(n))values.push(n);
+  };
+  if([g.r1,g.r2,g.c1,g.c2].every(Number.isSafeInteger)&&g.r1>=0&&g.c1>=0&&g.r2<1048576&&g.c2<16384&&
+     g.r2>=g.r1&&g.c2>=g.c1&&(g.r2-g.r1+1)*(g.c2-g.c1+1)<=1024){
+    for(let r=g.r1;r<=g.r2;r++)for(let c=g.c1;c<=g.c2;c++)visit(r,c);
+    return scaleBounds(values,g.colors.length===3);
+  }
+  for(const k of new Set([...Object.keys(sh.cells),...(spill??[])])){
+    const [r,c]=k.split(',').map(Number);
+    if(!Number.isSafeInteger(r)||!Number.isSafeInteger(c)||k!==r+','+c||r<0||c<0||r>=1048576||c>=16384||!inRect(g,r,c))continue;
+    visit(r,c);
+  }
+  return scaleBounds(values,g.colors.length===3);
+}
 /** Kolor skali dla wartości v z zakresu [lo, hi]. */
-export function scaleColor(colors: string[], v: number, lo: number, hi: number): string {
+export function scaleColor(colors: string[], v: number, lo: number, hi: number, midpoint?:number): string {
   const valid = colors.map(colorToHex).filter((color): color is string => color !== null).map(color => '#' + color.toLowerCase());
   if (!valid.length) return '#2b6cb0';
   if (valid.length === 1) return valid[0];
   colors = valid;
   const t=valueFraction(v,lo,hi);
-  const seg = colors.length === 3 ? (t < 0.5 ? [colors[0], colors[1], t * 2] : [colors[1], colors[2], (t - 0.5) * 2]) : [colors[0], colors[colors.length - 1], t];
+  const middle=typeof midpoint==='number'&&Number.isFinite(midpoint)&&hi>lo&&midpoint>=lo&&midpoint<=hi?midpoint:undefined;
+  const seg = colors.length === 3 ? (middle!==undefined
+    ? (v<middle?[colors[0],colors[1],valueFraction(v,lo,middle)]:[colors[1],colors[2],valueFraction(v,middle,hi)])
+    : (t < 0.5 ? [colors[0], colors[1], t * 2] : [colors[1], colors[2], (t - 0.5) * 2]))
+    : [colors[0], colors[colors.length - 1], t];
   const a = hex(seg[0] as string), b = hex(seg[1] as string), k = seg[2] as number;
   return '#' + a.map((x, i) => Math.round(x + (b[i] - x) * k).toString(16).padStart(2, '0')).join('');
 }
@@ -138,8 +174,11 @@ export function replaceValidation(rules: readonly Validation[], target: Rect, ru
 /** Zwraca komunikat błędu, jeśli wpis narusza regułę; null, gdy poprawny. */
 export function validateInput(g: Validation, text: string, allowFormula = true): string | null {
   const t = text.trim();
-  if (t === '' || (allowFormula && t.startsWith('=') && t.length > 1)) return null;
-  if (g.kind === 'list') return (g.items ?? []).some((x) => x.toLowerCase() === t.toLowerCase()) ? null : `Dozwolone wartości: ${(g.items ?? []).join(', ')}`;
+  if (text === '' || (allowFormula && text.startsWith('=') && text.length > 1)) return null;
+  // List items are exact cell strings, including their leading/trailing
+  // spaces. Match case-insensitively without trimming either side.
+  if (g.kind === 'list') return (g.items ?? []).some((x) => x.toLowerCase() === text.toLowerCase()) ? null : `Dozwolone wartości: ${(g.items ?? []).join(', ')}`;
+  if (t === '') return null;
   const n = num(t);
   if (n === null) return 'Wpisz liczbę.';
   if (g.kind === 'whole' && !Number.isInteger(n)) return 'Wpisz liczbę całkowitą.';
@@ -281,7 +320,7 @@ export function readRules(sheetDoc: Document, stylesDoc: Document | null, sh: Sh
     const ranges = rectsOf(d.getAttribute('sqref') ?? ''); if (!ranges.length) continue;
     for (const g of ranges) {
     const type = d.getAttribute('type'); const f1 = kidsOf(d, 'formula1')[0]?.textContent ?? '', f2 = kidsOf(d, 'formula2')[0]?.textContent ?? '';
-    if (type === 'list' && /^".*"$/.test(f1.trim())) (sh.dv ??= []).push({ ...g, kind: 'list', items: unlit(f1).split(',').map((x) => x.trim()).filter(Boolean) });
+    if (type === 'list' && /^".*"$/.test(f1.trim())) (sh.dv ??= []).push({ ...g, kind: 'list', items: unlit(f1).split(',').filter(x=>x!=='') });
     else if (type === 'whole' || type === 'decimal') {
       const op = d.getAttribute('operator') ?? 'between'; const a = num(f1) ?? undefined, b = num(f2) ?? undefined;
       const min = ['between','greaterThanOrEqual','greaterThan','equal'].includes(op) ? a : undefined;
@@ -359,18 +398,31 @@ export function dvFromOds(cond: string): Omit<Validation, 'r1' | 'c1' | 'r2' | '
   m = /less-than\(([^)]+)\)/.exec(cond); if (m) { const n=num(m[1]); if(n!==null){out.max=n;out.maxExclusive=true;} }
   return out;
 }
-/** Zbiór komórek → prostokąty (cały obszar, jeśli jest pełny, inaczej pojedyncze komórki). */
+/** Compact disjoint cells into exact row runs, extending equal runs over
+ * neighboring rows. No hole may receive a new validation rule. */
 export function cellsToRects(cells: [number, number][]): Rect[] {
-  if (!cells.length) return [];
-  let [r1,c1] = cells[0], r2 = r1, c2 = c1;
-  const unique = new Map<string,[number,number]>();
-  for (const [r,c] of cells) {
-    r1 = Math.min(r1,r); r2 = Math.max(r2,r);
-    c1 = Math.min(c1,c); c2 = Math.max(c2,c);
-    unique.set(r + ',' + c,[r,c]);
+  const rows=new Map<number,Set<number>>();
+  for(const [r,c] of cells){
+    if(!Number.isSafeInteger(r)||!Number.isSafeInteger(c)||r<0||c<0||r>=1048576||c>=16384)continue;
+    let cols=rows.get(r);if(!cols){cols=new Set();rows.set(r,cols);}cols.add(c);
   }
-  if ((r2 - r1 + 1) * (c2 - c1 + 1) === unique.size) return [{ r1, c1, r2, c2 }];
-  return [...unique.values()].map(([r, c]) => ({ r1: r, c1: c, r2: r, c2: c }));
+  const rects:Rect[]=[];
+  let active=new Map<string,Rect>(),previous=-2;
+  for(const r of [...rows.keys()].sort((a,b)=>a-b)){
+    if(r!==previous+1)active.clear();
+    const next=new Map<string,Rect>(),cols=[...rows.get(r)!].sort((a,b)=>a-b);
+    for(let i=0;i<cols.length;){
+      const c1=cols[i];let c2=c1;i++;
+      while(i<cols.length&&cols[i]===c2+1)c2=cols[i++];
+      const k=c1+','+c2;
+      let rect=active.get(k);
+      if(rect)rect.r2=r;
+      else {rect={r1:r,c1,r2:r,c2};rects.push(rect);}
+      next.set(k,rect);
+    }
+    active=next;previous=r;
+  }
+  return rects;
 }
 export const parseOdsRange = (s: string): Rect | null => {
   const m = /^(?:\$?(?:'(?:[^']|'')+'|[^.\s]+))?\.(\$?[A-Za-z]+\$?\d+)(?::(?:\$?(?:'(?:[^']|'')+'|[^.\s]+)?)?\.?(\$?[A-Za-z]+\$?\d+))?$/.exec(s);

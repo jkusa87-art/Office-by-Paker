@@ -1,8 +1,8 @@
 import { literalEditText } from './model';
 import { copyWorkbookSheets } from './copyWorkbook';
 import { T } from '../i18n';
-import { selectionStats, dataRowSet } from './selectionStats';
-import { planFill, planDragFill, planCellWrites, planSparseWrites, planSingleCellWrite } from './fill';
+import { selectionStats, dataRowSet, duplicateCellKeys } from './selectionStats';
+import { planFill, planDragFill, planCellWrites, planSparseWrites, planSingleCellWrite, copyShiftedCell } from './fill';
 import { validNamedRange, validRangeName } from './namedRanges';
 import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
 import { pxToCell } from './xlsx-chart';
@@ -18,7 +18,7 @@ import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
 import { MAX_ROWS, MAX_COLS, Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange, validTabColor } from './model';
-import { Evaluator, adjustFormula, invalidateSheet, renameReferences, isErr, normalizeFormula, shiftFormula } from './formula';
+import { Evaluator, adjustFormula, invalidateSheet, renameReferences, isErr, normalizeFormula } from './formula';
 import { formatValue, parseFmt } from './format';
 import { adjacentVisibleSheetIndex, nearestVisibleSheetIndex } from './sheetTabs';
 import { NUMBER_FORMATS as FORMATS, isEditableNumberFormat } from './numberFormats';
@@ -27,7 +27,7 @@ import { showCtxMenu, closeCtxMenu as closeCtx } from '../ctxpopup';
 import { openTableWizard, tableValue, type TableSpec } from './wizard';
 import { createVoice, toNum } from '../voicecmd';
 import { PIVOT_LABEL, PivotFn, buildPivot } from './pivot';
-import { Sparkline, sparkSvg, sparkValues, ColorScale, scaleColor, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt, replaceValidation } from './rules';
+import { Sparkline, sparkSvg, sparkValues, ColorScale, scaleColor, sparseScaleBounds, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt, replaceValidation } from './rules';
 import { dialog, download, toast } from '../ui';
 import { printJob, type PrintJob } from '../printing';
 import { mountShare } from '../share';
@@ -36,7 +36,7 @@ import { ChartDef, ChartType, chartSvg, readChartData } from './chart';
 import { mountFindBar, makeRegex, boundedReplace, type FindOpts } from '../findbar';
 import { extractFormula, extractTable, askVision, loadAiSettings } from '../ai/core';
 
-import { parseSeparated } from './csv';
+import { clipboardCells, encodeClipboardField, parseClipboardTsv } from './clipboard';
 type Fmt = 'xlsx' | 'ods' | 'csv' | 'tsv' | 'pdf';
 const DRAFT_KEY = 'obp.sheets.draft.v1';
 const ROW_H = 24, HEAD_H = 24, ROWHEAD_W = 48, DEF_COL_W = 96;
@@ -253,9 +253,12 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         }
         const cr = sheet().cf?.length ? condFor(sheet(), r, c, v) : undefined;
         const sc = typeof v === 'number' ? sheet().scales?.find((g) => inRect(g, r, c)) : undefined;
-        if (sc) { const [lo, hi] = scaleRange(sc); st.push(`background:${scaleColor(sc.colors, v as number, lo, hi)}`); }
+        let scaledBg:string|undefined;
+        if (sc) { scaledBg=scaleColor(sc.colors,v as number,...scaleRange(sc)); }
         if (s?.b || cr?.b) st.push('font-weight:700'); if (s?.i) st.push('font-style:italic'); if (s?.u) st.push('text-decoration:underline');
-        if (cr?.color || s?.color) st.push(`color:${cr?.color ?? s?.color}`); if (cr?.bg || s?.bg) st.push(`background:${cr?.bg ?? s?.bg}`);
+        if (cr?.color || s?.color) st.push(`color:${cr?.color ?? s?.color}`);
+        const bg=cr?.bg || scaledBg || s?.bg;
+        if(bg)st.push(`background:${bg}`);
         if (s?.font) st.push(`font-family:'${s.font.replace(/'/g, '')}',Calibri,Carlito,Arial,sans-serif`);
         if (s?.size) st.push(`font-size:${s.size}pt`);
         if (s?.bd) for (const [ch, side] of [['t', 'top'], ['b', 'bottom'], ['l', 'left'], ['r', 'right']] as const) if (s.bd.includes(ch)) st.push(`border-${side}:${s.bw === 'thick' ? 3 : s.bw === 'medium' ? 2 : 1}px solid ${s.bc ?? '#111'}`);
@@ -300,12 +303,11 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     else if (x + colW(c) > wrap.scrollLeft + wrap.clientWidth) wrap.scrollLeft = x + colW(c) - wrap.clientWidth + 20;
   }
 
-  const scaleCache = new Map<ColorScale, [number, number]>();
-  const scaleRange = (g: ColorScale): [number, number] => {
+  const scaleCache = new Map<ColorScale, [number, number, number?]>();
+  const scaleRange = (g: ColorScale): [number, number, number?] => {
     let x = scaleCache.get(g); if (x) return x;
-    let lo = Infinity, hi = -Infinity;
-    for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) { const v = ev.value(si, r, c); if (typeof v === 'number') { if (v < lo) lo = v; if (v > hi) hi = v; } }
-    x = [lo, hi]; scaleCache.set(g, x); return x;
+    x=sparseScaleBounds(sheet(),g,(r,c)=>ev.value(si,r,c),ev.spillOf(si).keys());
+    scaleCache.set(g,x);return x;
   };
   const rawOf = (r: number, c: number): string => {
     const cell = getCell(sheet(), r, c);
@@ -763,11 +765,12 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   }
   function highlightDuplicates() {
     if (!selectionFits() || sheet().protect) { if (sheet().protect) toast(root,'Arkusz jest chroniony.'); return; }
-    const { r1, r2, c1, c2 } = range(); const count = new Map<string, number>();
-    forEachSel((r, c) => { const v = String(rawOf(r, c)).trim().toLowerCase(); if (v) count.set(v, (count.get(v) ?? 0) + 1); });
-    let n = 0;
-    change(() => forEachSel((r, c) => { const v = String(rawOf(r, c)).trim().toLowerCase(); if (v && (count.get(v) ?? 0) > 1) { const cell = getCell(sheet(), r, c) ?? {}; setCell(sheet(), r, c, { ...cell, s: { ...cell.s, bg: '#fed7d7' } }); n++; } }));
-    void r1; void r2; void c1; void c2; toast(root, n ? `Podświetlono powtórzone komórki: ${n}.` : 'Brak powtórzeń.');
+    const keys=duplicateCellKeys(range(),(r,c)=>ev.value(si,r,c));
+    if(!keys.length){toast(root,'Brak powtórzeń.');return;}
+    change(()=>keys.forEach(k=>{
+      const cell=sheet().cells[k]??{};sheet().cells[k]={...cell,s:{...cell.s,bg:'#fed7d7'}};
+    }));
+    toast(root,`Podświetlono powtórzone komórki: ${keys.length}.`);
   }
   function insertExtractedTable(rows: string[][], startRow: number, startCol: number) {
     const sh = sheet();
@@ -1160,21 +1163,23 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if (!plan.writes.length) return;
     change(() => plan.writes.forEach(({r,c,cell}) => setCell(sheet(), r, c, cell)));
   }
-  const cloneShift = (cell: Cell, dr: number, dc: number): Cell => ({ ...cell, s: cell.s ? { ...cell.s } : undefined, f: cell.f !== undefined ? shiftFormula(cell.f, dr, dc) : undefined });
 
   // ---------- schowek
   const toTsv = () => {
     const { r1, r2, c1, c2 } = range();
-    const rows: string[] = [], cells: (Cell | undefined)[][] = [];
+    const rows: string[] = [],cells=clipboardCells(sheet(),ev,si,{r1,r2,c1,c2});
     let length=0;
     for (let r = r1; r <= r2; r++) {
-      const line: string[] = [], cl: (Cell | undefined)[] = [];
-      for (let c = c1; c <= c2; c++) { const cell = getCell(sheet(), r, c); cl.push(cell ? { ...cell } : undefined); const value = formatValue(ev.value(si, r, c), cell?.s?.fmt);
-        const field=/["\t\n\r]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value;
+      const line: string[] = [];
+      for (let c = c1; c <= c2; c++) {
+        const cell = getCell(sheet(), r, c);
+        const value = formatValue(ev.value(si, r, c), cell?.s?.fmt);
+        const field=encodeClipboardField(value,c1===c2);
         length+=field.length+1;
         if(length>10000000)return null;
-        line.push(field); }
-      rows.push(line.join('\t')); cells.push(cl);
+        line.push(field);
+      }
+      rows.push(line.join('\t'));
     }
     return { text: rows.join('\n'), cells, r: r1, c: c1 };
   };
@@ -1222,7 +1227,9 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if(!text)return;
     if(text.length>10000000){toast(root,'Tekst schowka jest zbyt duży.');return;}
     const {r1,c1}=range();
-    const lines=parseSeparated(text.replace(/\r\n?/g,'\n'),'\t');
+    let lines:string[][];
+    try {lines=parseClipboardTsv(text);}
+    catch(error){toast(root,error instanceof Error?error.message:'Nieprawidłowe dane schowka.');return;}
     const height=lines.length,width=lines.reduce((w,line)=>Math.max(w,line.length),0);
     if(!pasteSize(height,width,r1,c1))return;
     const writes:{r:number;c:number;cell:Cell|undefined}[]=[];
@@ -1246,7 +1253,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if(!pasteSize(height,width,r1,c1))return;
     const dr=local.cut?0:r1-local.r,dc=local.cut?0:c1-local.c;
     const writes:{r:number;c:number;cell:Cell|undefined}[]=[];
-    local.cells.forEach((row,i)=>row.forEach((cell,j)=>writes.push({r:r1+i,c:c1+j,cell:cell?cloneShift(cell,dr,dc):undefined})));
+    local.cells.forEach((row,i)=>row.forEach((cell,j)=>writes.push({r:r1+i,c:c1+j,cell:copyShiftedCell(cell,dr,dc)})));
     applyPaste(r1,c1,height,width,writes,()=>{if(local.cut){local.cut=false;local.r=r1;local.c=c1;}});
   });
   // ---------- pasek narzędzi
@@ -1509,7 +1516,9 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       const n=(id:string)=>{const t=m.g<HTMLInputElement>(id).value.trim().replace(',','.');return t===''?undefined:Number(t);};
       let rule:Validation|undefined;
       if(k==='list'){
-        const items=m.g<HTMLInputElement>('dv-items').value.split(',').map(x=>x.trim()).filter(Boolean);
+        const raw=m.g<HTMLInputElement>('dv-items').value;
+        const items=cur?.kind==='list'&&raw===(cur.items??[]).join(', ')
+          ? [...(cur.items??[])] : raw.split(',').map(x=>x.trim()).filter(Boolean);
         if(!items.length){toast(root,'Podaj co najmniej jedną dozwoloną wartość.');return;}
         rule={...target,kind:k,items};
       }else if(k==='whole'||k==='decimal'){

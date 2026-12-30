@@ -1,15 +1,23 @@
-import { MAX_ROWS, MAX_COLS, type Sheet, type Merge } from './model';
-import type { Evaluator } from './formula';
+import { MAX_ROWS, MAX_COLS, key, type Sheet, type Merge } from './model';
+import { isErr, type Evaluator } from './formula';
 
 // Walk occupied cells rather than truncating the selection or scanning its entire area.
 export function selectionStats(sh:Sheet,ev:Evaluator,si:number,box:Merge) {
   let n=0,scale=0,total=0,correction=0,count=0;
+  let direct=0,adjust=0,directOverflow=false;
   const visit=(r:number,c:number)=>{
     const v=ev.value(si,r,c);
     // COUNT(A) semantics: a formula returning an empty string is still a value.
     if(v!==null)count++;
     if(typeof v==='number'&&Number.isFinite(v)){
       n++;
+      // A compensated unscaled sum can retain a small residual even when
+      // scaling it by a huge canceled magnitude would underflow.
+      if(!directOverflow){
+        const next=direct+v;
+        if(!Number.isFinite(next))directOverflow=true;
+        else {adjust+=Math.abs(direct)>=Math.abs(v)?(direct-next)+v:(v-next)+direct;direct=next;}
+      }
       const abs=Math.abs(v);
       if(abs>scale){
         const factor=scale/abs;total*=factor;correction*=factor;scale=abs;
@@ -33,7 +41,9 @@ export function selectionStats(sh:Sheet,ev:Evaluator,si:number,box:Merge) {
     }
   }
   const normalized=total+correction;
-  return {n,sum:normalized*scale,mean:n?normalized/n*scale:0,count};
+  const exact=directOverflow?NaN:direct+adjust;
+  return {n,sum:Number.isFinite(exact)?exact:normalized*scale,
+    mean:n?(Number.isFinite(exact)?exact/n:normalized/n*scale):0,count};
 }
 
 // Build the row index once, including displayed array results without scanning
@@ -55,4 +65,20 @@ export function dataRowSet(sh:Sheet,ev:Evaluator,si:number) {
     add(k);
   }
   return rows;
+}
+
+/** Match the displayed cell values, not the source expressions of formulas.
+ * Retain the existing case-insensitive, trimmed text matching convention. */
+export function duplicateCellKeys(box:Merge,read:(r:number,c:number)=>unknown):string[]{
+  const groups=new Map<string,string[]>(),output:string[]=[];
+  for(let r=box.r1;r<=box.r2;r++)for(let c=box.c1;c<=box.c2;c++){
+    const v=read(r,c);
+    if(v===null||v===undefined||isErr(v))continue;
+    const normalized=String(v).trim().toLowerCase();
+    if(!normalized)continue;
+    const k=key(r,c),group=groups.get(normalized);
+    if(group)group.push(k);else groups.set(normalized,[k]);
+  }
+  for(const group of groups.values())if(group.length>1)for(const k of group)output.push(k);
+  return output;
 }

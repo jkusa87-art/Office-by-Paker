@@ -121,7 +121,7 @@ function general(n: number): string {
   return String(parseFloat(n.toPrecision(10))).replace('.', ',');
 }
 
-import { fmtSections } from './formatTokens';
+import { fmtSections, textFormatParts } from './formatTokens';
 export { fmtSections, textFormatParts } from './formatTokens';
 function literalFmt(code:string,value:string):string {
   return code.replace(/"([^"]*)"|\\(.)|\[[^\]]*\]|@/g,(_match,quoted:string|undefined,escaped:string|undefined)=>quoted??escaped??(_match==='@'?value:''));
@@ -132,10 +132,33 @@ export function formatValue(v: Val, code?: string): string {
   if (typeof v === 'boolean') return v ? 'PRAWDA' : 'FAŁSZ';
   if(code){
     const sections=fmtSections(code);
-    // Explicit conditions require different selection rules; do not pretend
-    // they are positive/negative/zero sections.
+    const conditions=sections.map(part=>{
+      const token=/\[([<>=]{1,2})([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\]/i.exec(part.replace(/"[^"]*"|\\./g,''));
+      if(!token||!['<','<=','>','>=','=','<>'].includes(token[1])||!Number.isFinite(Number(token[2])))return null;
+      return {op:token[1],limit:Number(token[2])};
+    });
     const conditioned=sections.some(part=>/\[(?:[<>=])/.test(part.replace(/"[^"]*"|\\./g,'')));
-    if(!conditioned&&sections.length>1&&sections.length<=4){
+    if(conditioned){
+      if(typeof v==='string')return sections.length===4?literalFmt(sections[3],v):v;
+      if(sections.length>4 || conditions.slice(2).some(Boolean) ||
+         sections.some((part,i)=>/\[(?:[<>=])/.test(part.replace(/"[^"]*"|\\./g,''))&&!conditions[i]))return general(v);
+      const number=v;
+      const matches=(q:NonNullable<typeof conditions[number]>)=>{
+        switch(q.op){case '<':return number<q.limit;case '<=':return number<=q.limit;
+          case '>':return number>q.limit;case '>=':return number>=q.limit;
+          case '=':return number===q.limit;case '<>':return number!==q.limit;default:return false;}
+      };
+      // The first matching condition wins; the first unconditioned numeric
+      // section is the fallback when no explicit test matches.
+      const idx=conditions.slice(0,3).findIndex(q=>q!==null&&matches(q));
+      const fallback=conditions.slice(0,3).findIndex(q=>q===null);
+      const selected=idx>=0?idx:fallback;
+      if(selected<0)return '########';
+      code=sections[selected].replace(/"[^"]*"|\\.|\[[^\]]*\]/g,t=>/^\[(?:[<>=])/.test(t)?'':t);
+      if(!code)return '';
+      const plain=code.replace(/"[^"]*"|\\.|\[[^\]]*\]/g,'');
+      if(!/[0#?dmyhs@]/i.test(plain)&&!/^general$/i.test(plain))return literalFmt(code,'');
+    }else if(sections.length>1&&sections.length<=4){
       if(typeof v==='string')return sections.length===4?literalFmt(sections[3],v):v;
       const negative=v<0;
       code=negative?sections[1]:v===0&&sections.length>=3?sections[2]:sections[0];
@@ -147,6 +170,8 @@ export function formatValue(v: Val, code?: string): string {
       if(!/[0#?dmyhs@]/i.test(plain)&&!/^general$/i.test(plain))return literalFmt(code,'');
     }else if(typeof v==='string'&&sections.length===1&&/@/.test(code.replace(/"[^"]*"|\\./g,''))){
       return literalFmt(code,v);
+    }else if(typeof v==='number'&&sections.length===1&&/["\\]/.test(code)&&textFormatParts(code,false)){
+      return literalFmt(code,'');
     }
   }
   if (typeof v === 'string') return v;

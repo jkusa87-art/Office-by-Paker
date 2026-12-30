@@ -1,7 +1,7 @@
 import { key, usedRange, type Sheet, type Merge } from './model';
 import type { Val } from './formula';
 import { formatValue } from './format';
-import { condFor, inRect, scaleColor, sparkSvg, sparkValues, type ColorScale } from './rules';
+import { condFor, inRect, scaleColor, sparseScaleBounds, sparkSvg, sparkValues, type ColorScale } from './rules';
 import { esc, colorToHex, dataUriToBytes, bytesToDataUri } from '../io/util';
 
 // Keep supported spreadsheet colors but never interpret arbitrary CSS declarations.
@@ -28,8 +28,16 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
       if (count > 1000000) throw new Error(tooLarge);
     }
   }
+  // usedRange deliberately ignores invalid sparse aliases for safe grid
+  // navigation. Printing must instead fail before silently omitting data.
+  const validAddress=(address:string)=>{
+    const [r,c]=address.split(',').map(Number);
+    return Number.isSafeInteger(r)&&Number.isSafeInteger(c)&&address===key(r,c)&&r>=0&&c>=0&&r<1048576&&c<16384;
+  };
+  if(Object.keys(sh.cells).some(address=>!validAddress(address)))throw new Error(tooLarge);
   const u = usedRange(sh);
   for (const address of spill?.keys() ?? []) {
+    if(!validAddress(address))throw new Error(tooLarge);
     const [r,c] = address.split(',').map(Number);
     u.rows = Math.max(u.rows, r+1);
     u.cols = Math.max(u.cols, c+1);
@@ -58,20 +66,10 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
     const k = key(r,c), cell = sh.cells[k];
     return cell?.v !== undefined || cell?.f !== undefined ? value(r,c) : spill?.get(k) ?? null;
   };
-  const bounds = new Map<ColorScale, [number, number]>();
-  const occupied = new Set([...Object.keys(sh.cells), ...(spill?.keys() ?? [])]);
+  const bounds = new Map<ColorScale, [number, number, number?]>();
   function scaleFill(g: ColorScale, v: number) {
-    if (!bounds.has(g)) {
-      let lo = Infinity, hi = -Infinity;
-      for (const address of occupied) {
-        const [r,c] = address.split(',').map(Number);
-        if (!Number.isInteger(r) || !Number.isInteger(c) || r<0 || c<0 || r>=u.rows || c>=u.cols || !inRect(g,r,c)) continue;
-        const n = read(r,c);
-        if (typeof n === 'number' && Number.isFinite(n)) { lo = Math.min(lo,n); hi = Math.max(hi,n); }
-      }
-      bounds.set(g,[lo,hi]);
-    }
-    return scaleColor(g.colors, v, ...bounds.get(g)!);
+    if (!bounds.has(g)) bounds.set(g,sparseScaleBounds(sh,g,read,spill?.keys()));
+    return scaleColor(g.colors,v,...bounds.get(g)!);
   }
   const visibleRange = (start: number, end: number, hidden?: Record<number, boolean>) =>
     Array.from({length: end - start + 1}, (_, i) => start + i).filter(i => !hidden?.[i]);
@@ -134,7 +132,7 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
         const v = read(sr,sc), s = sh.cells[key(sr,sc)]?.s;
         const rule = sh.cf?.length ? condFor(sh,sr,sc,v) : undefined;
         const scaleRule = typeof v === 'number' && sh.scales?.find(g => inRect(g,sr,sc));
-        const bg = printColor(rule?.bg) ?? printColor(s?.bg) ?? (scaleRule && typeof v === 'number' && printColor(scaleFill(scaleRule,v)));
+        const bg = printColor(rule?.bg) ?? (scaleRule && typeof v === 'number' ? printColor(scaleFill(scaleRule,v)) : undefined) ?? printColor(s?.bg);
         const color = printColor(rule?.color) ?? printColor(s?.color);
         const align = s?.align && ['left','center','right'].includes(s.align) ? s.align : (typeof v === 'number' ? 'right' : typeof v === 'boolean' ? 'center' : 'left');
         const st = [`text-align:${align}`];
