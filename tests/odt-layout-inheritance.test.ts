@@ -34,7 +34,7 @@ test('ODT page dimensions, margin overrides, columns, fields and header whitespa
       <style:footer><text:p>Tom 11 · <text:page-number>42</text:page-number></text:p></style:footer>
       <style:footer-left><text:p><text:page-number>2</text:page-number> Wersja 1</text:p></style:footer-left>
     </style:master-page></office:master-styles>`);
-  expect(page).toMatchObject({header:'Raport 2026 Dział A B',footer:'Tom 11',footerEven:'Wersja 1',num:'footer-center',cols:2});
+  expect(page).toMatchObject({header:'Raport 2026 Dział\nA B',footer:'Tom 11',footerEven:'Wersja 1',num:'footer-center',cols:2});
   expect(page?.w).toBeCloseTo(20.32);
   expect(page?.h).toBeCloseTo(27.94);
   expect(page?.mt).toBeCloseTo(2.54);
