@@ -515,6 +515,7 @@ function complexText(re:number,im:number,suffix:'i'|'j'):string|Err {
 }
 
 const PL: Record<string, string> = {
+  'SUMY.CZĘŚCIOWE':'SUBTOTAL', 'AGREGUJ':'AGGREGATE',
   'WYSZUKAJ':'LOOKUP', 'PROCENT':'PERCENTOF', 'KOMÓRKA':'CELL', 'BAT.TEKST':'BAHTTEXT',
   'REGLINP':'LINEST', 'REGEXPP':'LOGEST', 'REGLINW':'TREND', 'REGEXPW':'GROWTH', 'WZROST':'GROWTH',
   'BESSEL.J':'BESSELJ', 'BESSEL.I':'BESSELI', 'BESSEL.K':'BESSELK', 'BESSEL.Y':'BESSELY', 'KONWERTUJ':'CONVERT', '_XLL.EUROCONVERT':'EUROCONVERT',
@@ -1175,6 +1176,51 @@ export class Evaluator {
     }
     return result.length?result:new Err('#ARG!');
   }
+  private aggregateValues(nodes:Node[],si:number,opts:{refsOnly:boolean;filtered:boolean;hidden:boolean;errors:boolean;nested:boolean;aggregate:boolean}):Val[]|Err {
+    const values:Val[]=[];
+    let visited=0;
+    const add=(v:Val)=>{if(!opts.errors||!isErr(v))values.push(v);};
+    for(const node of nodes){
+      const ref=this.referenceNode(node,si);if(isErr(ref))return ref;
+      if(ref.t==='badref')return new Err('#ADR!');
+      if(ref.t!=='ref'&&ref.t!=='range'){
+        if(opts.refsOnly||node.t==='omitted')return new Err('#ARG!');
+        const v=this.ev(node,si),raw=Array.isArray(v)?v.flat():[v];
+        visited+=raw.length;if(visited>2097152)return new Err('#LICZBA!');
+        for(const x of raw)add(x);
+        continue;
+      }
+      const index=this.sheetIdx(ref.sheet,si);if(index<0)return new Err('#ADR!');
+      const sh=this.wb.sheets[index];
+      const r1=ref.t==='ref'?ref.r:ref.r1,r2=ref.t==='ref'?ref.r:ref.r2,c1=ref.t==='ref'?ref.c:ref.c1,c2=ref.t==='ref'?ref.c:ref.c2;
+      visited+=(r2-r1+1)*(c2-c1+1);if(visited>2097152)return new Err('#LICZBA!');
+      for(let r=r1;r<=r2;r++){
+        if((opts.filtered&&sh.filterHidden?.[r])||(opts.hidden&&(sh.hidden?.[r]||sh.filterHidden?.[r])))continue;
+        for(let c=c1;c<=c2;c++){
+          const cell=getCell(sh,r,c);
+          if(opts.nested&&cell?.f&&this.nestedAggregate(cell.f,opts.aggregate))continue;
+          add(this.value(index,r,c));
+        }
+      }
+    }
+    return values;
+  }
+  private nestedAggregate(source:string,aggregate:boolean):boolean {
+    if(!/\b(?:SUBTOTAL|AGGREGATE|AGREGUJ)\s*\(|SUMY\.CZĘŚCIOWE\s*\(/i.test(source))return false;
+    let ast=this.asts.get(source);
+    if(!ast){try{ast=parseFormula(source);}catch{return false;}this.asts.set(source,ast);}
+    if(isErr(ast))return false;
+    const pending:Node[]=[ast];
+    while(pending.length){
+      const n=pending.pop()!;
+      if(n.t==='fn'){
+        if(n.name==='SUBTOTAL'||(aggregate&&n.name==='AGGREGATE'))return true;
+        for(const a of n.args)pending.push(a);
+      }else if(n.t==='bin')pending.push(n.a,n.b);
+      else if(n.t==='un'||n.t==='pct')pending.push(n.a);
+    }
+    return false;
+  }
   private cells(a: Node, si: number): Val[] {
     const v = this.ev(a, si);
     return Array.isArray(v) ? v.flat() : [v];
@@ -1218,6 +1264,28 @@ export class Evaluator {
       return Array.from({length:height},(_,r)=>Array.from({length:width},(_,c)=>fn(r,c)));
     };
     switch (name) {
+      case 'SUBTOTAL': case 'AGGREGATE': {
+        const aggregate=name==='AGGREGATE',first=aggregate?2:1;
+        if(args.length<=first||args.length>255+first||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
+        const op=n(0);if(isErr(op))return op;
+        const code=!aggregate&&op>=101?op-100:op;
+        const table=['','AVERAGE','COUNT','COUNTA','MAX','MIN','PRODUCT','STDEV','STDEVP','SUM','VAR','VARP','MEDIAN','MODE','LARGE','SMALL','PERCENTILE','QUARTILE','PERCENTILE.EXC','QUARTILE.EXC'];
+        if(!Number.isInteger(op)||code<1||code>(aggregate?19:11)||(!aggregate&&op>11&&op<101))return new Err('#ARG!');
+        const option=aggregate?n(1):0;if(isErr(option))return option;
+        if(!Number.isInteger(option)||option<0||option>7)return new Err('#ARG!');
+        const arrayForm=aggregate&&code>=14;
+        if(arrayForm&&args.length!==4)return new Err('#ARG!');
+        const values=this.aggregateValues(arrayForm?[args[2]]:args.slice(first),si,{
+          refsOnly:!aggregate,filtered:true,hidden:aggregate?[1,3,5,7].includes(option):op>=101,
+          errors:aggregate&&[2,3,6,7].includes(option),nested:!aggregate||option<4,aggregate
+        });
+        if(isErr(values))return values;
+        // A referenced empty numeric set has zero product in spreadsheets.
+        if(code===6&&!values.some(v=>typeof v==='number'||isErr(v)))return 0;
+        const inputs:Node[]=[{t:'array',rows:[values]}];
+        if(arrayForm)inputs.push(args[3]);
+        return this.call(table[code],inputs,si);
+      }
       case 'ISOMITTED': {
         if(args.length!==1||args[0].t!=='name')return new Err('#ARG!');
         const value=this.lookup(args[0].name.toLowerCase());
@@ -4955,9 +5023,9 @@ export function normalizeFormula(src: string): string {
 }
 
 /** Dla Excela: LET/LAMBDA -> _xlfn.* i parametry z prefiksem _xlpm. */
-const XL_FN = /^(RRI|PDURATION|PHI|GAUSS|XLOOKUP|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY|ISOMITTED)$/i;
+const XL_FN = /^(RRI|PDURATION|PHI|GAUSS|XLOOKUP|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY|ISOMITTED|AGGREGATE)$/i;
 export function xlLet(f: string): string {
-  if (!/\b(RRI|PDURATION|PHI|GAUSS|XLOOKUP|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY|ISOMITTED)\s*\(/i.test(f)) return f;
+  if (!/\b(RRI|PDURATION|PHI|GAUSS|XLOOKUP|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY|ISOMITTED|AGGREGATE)\s*\(/i.test(f)) return f;
   let toks: Tok[];
   try { toks = tokenize(f); } catch { return f; }
   const names = new Set<string>();

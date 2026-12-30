@@ -1,4 +1,4 @@
-import { key, usedRange, type Sheet, type Merge } from './model';
+import { key, usedRange, rowHidden, rowHiddenMap, type Sheet, type Merge } from './model';
 import type { Val } from './formula';
 import { formatValue } from './format';
 import { condFor, inRect, scaleColor, sparseScaleBounds, sparkSvg, sparkValues, type ColorScale } from './rules';
@@ -56,7 +56,7 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
   }).filter(im =>
     [im.r, im.c].every(n => Number.isInteger(n) && n >= 0) &&
     [im.dx, im.dy, im.w, im.h].every(Number.isFinite) && im.w > 0 && im.h > 0 &&
-    !sh.hidden?.[im.r] && !sh.hiddenCols?.[im.c]);
+    !rowHidden(sh,im.r) && !sh.hiddenCols?.[im.c]);
   for (const im of images) {
     u.rows = Math.max(u.rows, im.r + 1);
     u.cols = Math.max(u.cols, im.c + 1);
@@ -77,12 +77,12 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
   return sh.printAreas.map(printRegion).filter(Boolean).join('<div style="break-before:page"></div>');
 
   function printRegion(area?: Merge): string {
-    const rows = visibleRange(area?.r1 ?? 0, area?.r2 ?? u.rows - 1, sh.hidden), cols = visibleRange(area?.c1 ?? 0, area?.c2 ?? u.cols - 1, sh.hiddenCols);
+    const rows = visibleRange(area?.r1 ?? 0, area?.r2 ?? u.rows - 1, rowHiddenMap(sh)), cols = visibleRange(area?.c1 ?? 0, area?.c2 ?? u.cols - 1, sh.hiddenCols);
     if (!rows.length || !cols.length) return '';
     if (rows.length * cols.length > 1000000) throw new Error(tooLarge);
     const covered = new Set<string>(), spans = new Map<string, {cs: number; rs: number; sourceR: number; sourceC: number}>();
     for (const m of sh.merges) {
-      const rr = visibleRange(Math.max(m.r1,rows[0]), Math.min(m.r2,rows[rows.length-1]), sh.hidden);
+      const rr = visibleRange(Math.max(m.r1,rows[0]), Math.min(m.r2,rows[rows.length-1]), rowHiddenMap(sh));
       const cc = visibleRange(Math.max(m.c1,cols[0]), Math.min(m.c2,cols[cols.length-1]), sh.hiddenCols);
       if (!rr.length || !cc.length) continue;
       const anchorInside = !area || inRect(area,m.r1,m.c1);

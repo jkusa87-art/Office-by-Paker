@@ -3,7 +3,7 @@
  * Store only exceptions to the normal pitch. Positions and hit tests do not
  * allocate an array proportional to the whole virtual canvas.
  */
-import type { Sheet } from './model';
+import {rowHiddenMap,type Sheet} from './model';
 
 type Sizes = Record<number, number> | undefined;
 type Hidden = Record<number, boolean> | undefined;
@@ -62,4 +62,4 @@ export function sparseAxis(defaultSize:number, limit:number, sizes:Sizes, hidden
 }
 
 export const columns=(sh:Sheet)=>sparseAxis(96,16384,sh.colW,sh.hiddenCols);
-export const rows=(sh:Sheet)=>sparseAxis(24,1048576,sh.rowH,sh.hidden);
+export const rows=(sh:Sheet)=>sparseAxis(24,1048576,sh.rowH,rowHiddenMap(sh));

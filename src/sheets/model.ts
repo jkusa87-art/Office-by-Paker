@@ -26,7 +26,9 @@ export interface Sheet {
   charts?: import('./chart').ChartDef[];
   freeze?: { rows: number; cols: number };
   rowH?: Record<number, number>;   // wysokości wierszy w px (domyślnie 24)
-  hidden?: Record<number, true>;   // ukryte wiersze (np. po filtrowaniu)
+  hidden?: Record<number, true>;   // ręcznie ukryte wiersze
+  filterHidden?: Record<number,true>; // wiersze odrzucone przez filtr
+  filter?: {r1:number;r2:number;c:number;value:string}; // prosty filtr, pierwszy wiersz = nagłówek
   hiddenCols?: Record<number, true>; // ukryte kolumny
   cf?: import('./rules').CondRule[];      // formatowanie warunkowe
   scales?: import('./rules').ColorScale[]; // skale kolorów (formatowanie warunkowe)
@@ -39,6 +41,11 @@ export interface Workbook { sheets: Sheet[]; chartNames?: { name: string; ref: s
 
 export const key = (r: number, c: number) => `${r},${c}`;
 export const validTabColor = (value: unknown): value is string => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
+/** Both kinds of row visibility affect rendering, but SUBTOTAL can distinguish them. */
+export const rowHidden=(sh:Sheet,r:number):boolean=>!!(sh.hidden?.[r]||sh.filterHidden?.[r]);
+export const filterValue=(v:unknown):string=>v==null?'':typeof v==='boolean'?(v?'TRUE':'FALSE'):String(v);
+export const rowHiddenMap=(sh:Sheet):Record<number,true>|undefined=>
+  !sh.filterHidden?sh.hidden:!sh.hidden?sh.filterHidden:{...sh.hidden,...sh.filterHidden};
 export const newSheet = (name: string): Sheet => ({ name, cells: {}, colW: {}, merges: [] });
 export const newWorkbook = (): Workbook => ({ sheets: [newSheet('Arkusz1')] });
 

@@ -17,7 +17,7 @@ import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet 
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
-import { MAX_ROWS, MAX_COLS, Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange, validTabColor } from './model';
+import { MAX_ROWS, MAX_COLS, Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange, validTabColor, rowHiddenMap, filterValue } from './model';
 import { Evaluator, adjustFormula, invalidateSheet, renameReferences, isErr, normalizeFormula } from './formula';
 import { formatValue, parseFmt } from './format';
 import { adjacentVisibleSheetIndex, nearestVisibleSheetIndex } from './sheetTabs';
@@ -130,7 +130,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     const sh=sheet();
     if(geometryOwner!==sh || !rowGeometry || !colGeometry){
       const preview=resizePreview?.owner===sh?resizePreview:undefined;
-      rowGeometry=sparseAxis(ROW_H,MAX_ROWS,sh.rowH,sh.hidden,preview?.axis==='row'?preview:undefined);
+      rowGeometry=sparseAxis(ROW_H,MAX_ROWS,sh.rowH,rowHiddenMap(sh),preview?.axis==='row'?preview:undefined);
       colGeometry=sparseAxis(DEF_COL_W,MAX_COLS,sh.colW,sh.hiddenCols,preview?.axis==='col'?preview:undefined);
       geometryOwner=sh;
     }
@@ -829,7 +829,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       !current.dv?.length && !current.cf?.length && !current.scales?.length && !current.foreign?.length &&
       current.printAreas===undefined && !current.visibility && !current.freeze?.rows && !current.freeze?.cols &&
       !Object.keys(current.colW).length && !Object.keys(current.rowH??{}).length &&
-      !Object.keys(current.hidden??{}).length && !Object.keys(current.hiddenCols??{}).length;
+      !Object.keys(rowHiddenMap(current)??{}).length && !current.filter && !Object.keys(current.hiddenCols??{}).length;
     change(() => {
       if (!empty) {
         const cutName=(name:string,limit:number)=>name.slice(0,limit).replace(/[\uD800-\uDBFF]$/,'').replace(/^'+|'+$/g,'');
@@ -1605,10 +1605,11 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     while (top > 0 && occupied.has(top - 1)) top--;
     while (bottom + 1 < MAX_ROWS && occupied.has(bottom + 1)) bottom++;
     if (sel.ar === top) { toast(root, 'Zaznacz komórkę pod nagłówkiem (w wierszu z danymi), po której filtrować.'); return; }
-    const txt = (r: number) => formatValue(ev.value(si, r, sel.ac), getCell(sh, r, sel.ac)?.s?.fmt);
-    const want = txt(sel.ar);
-    change(() => { sh.hidden ??= {}; for (let r = top + 1; r <= bottom; r++) { if (txt(r) === want) delete sh.hidden[r]; else sh.hidden[r] = true; } if (!Object.keys(sh.hidden).length) delete sh.hidden; });
-    toast(root, `Filtr: tylko „${want || '(puste)'}”. Wiersze ukryte: ${Object.keys(sheet().hidden ?? {}).length}.`);
+    const txt = (r:number)=>filterValue(ev.value(si,r,sel.ac));
+    const want=txt(sel.ar),matches=want.toLowerCase(),filtered:Record<number,true>={};
+    for(let r=top+1;r<=bottom;r++)if(txt(r).toLowerCase()!==matches)filtered[r]=true;
+    change(() => { sh.filterHidden=filtered;sh.filter={r1:top,r2:bottom,c:sel.ac,value:want}; });
+    toast(root, `Filtr: tylko „${want || '(puste)'}”. Wiersze odfiltrowane: ${Object.keys(filtered).length}.`);
   }
   const selRange = () => ({ r1: Math.min(sel.ar, sel.fr), r2: Math.max(sel.ar, sel.fr), c1: Math.min(sel.ac, sel.fc), c2: Math.max(sel.ac, sel.fc) });
   const hideCols = () => { const g = selRange(); change(() => { const sh = sheet(); sh.hiddenCols ??= {}; for (let c = g.c1; c <= g.c2; c++) sh.hiddenCols[c] = true; }); toast(root, 'Ukryto kolumny. Odkryjesz je: Widok → Pokaż wszystkie kolumny.'); };
@@ -1639,7 +1640,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     change(() => { wb.names = [...cur.filter((n) => n.name.toLowerCase() !== name.toLowerCase()), { name, ref: z }]; });
     toast(root, `Zapisano nazwę „${name}”. Użyj jej w formułach, np. =SUMA(${name}).`);
   }
-  const clearFilter = () => { if (!Object.keys(sheet().hidden ?? {}).length) return; change(() => { delete sheet().hidden; }); toast(root, 'Pokazano wszystkie wiersze.'); };
+  const clearDataFilter = () => { const sh=sheet();if(!sh.filter&&!sh.filterHidden)return;change(()=>{delete sh.filter;delete sh.filterHidden;});toast(root,'Usunięto filtr; ręcznie ukryte wiersze pozostają ukryte.'); };
+  const clearFilter = () => { const sh=sheet();if(!Object.keys(rowHiddenMap(sh)??{}).length&&!sh.filter)return;change(()=>{delete sh.hidden;delete sh.filterHidden;delete sh.filter;});toast(root,'Pokazano wszystkie wiersze.'); };
 
   // ---------- menu prawego przycisku
   async function readClip(valuesOnly=false){
@@ -1755,7 +1757,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       if(keys.length)change(()=>{keys.forEach(n=>delete hidden[n]);if(!Object.keys(hidden).length)delete owner[hiddenKey];});
     };
     const hide=()=>{
-      const hidden=owner[hiddenKey]??{};
+      const hidden=(row?rowHiddenMap(owner):owner[hiddenKey])??{};
       const missing=count-Object.keys(hidden).map(Number).filter(n=>n>=first&&n<=last).length;
       if(!missing)return;
       if(Object.keys(hidden).length+missing>=limit){toast(root,'Nie można ukryć całego arkusza.');return;}
@@ -1820,9 +1822,10 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       ['Sortuj A → Z', () => sortSel(false)],
       ['Sortuj Z → A', () => sortSel(true)],
       ['Filtruj wg wartości tej komórki', filterByCell],
+      ...(sheet().filter||sheet().filterHidden?[['Wyczyść filtr',clearDataFilter] as [string,()=>void]]:[]),
       ['Ukryj kolumny', hideCols],
       ...(Object.keys(sheet().hiddenCols ?? {}).length ? ([['Pokaż wszystkie kolumny', showCols]] as [string, () => void][]) : []),
-      ...(Object.keys(sheet().hidden ?? {}).length ? ([['Pokaż wszystkie wiersze', clearFilter]] as [string, () => void][]) : []),
+      ...(Object.keys(rowHiddenMap(sheet()) ?? {}).length ? ([['Pokaż wszystkie wiersze', clearFilter]] as [string, () => void][]) : []),
     ];
     showCtxMenu(e.clientX, e.clientY, items);
   });
@@ -1860,7 +1863,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       sh.rowH = w;
     }
     const visibility = axis === 'row' ? 'hidden' : 'hiddenCols';
-    const hidden = sh[visibility];
+    for(const hiddenKey of (axis==='row'?['hidden','filterHidden'] as const:[visibility])){
+    const hidden = sh[hiddenKey];
     if (hidden) {
       const updated: Record<number,true> = {};
       for (const k of Object.keys(hidden)) {
@@ -1868,7 +1872,12 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         if (delta < 0 && v >= index && v < index-delta) continue;
         updated[shifted(v)] = true;
       }
-      sh[visibility] = updated;
+      sh[hiddenKey] = updated;
+    }}
+    if(sh.filter){
+      const f=sh.filter,rect=shiftRect({r1:f.r1,r2:f.r2,c1:f.c,c2:f.c},axis,index,delta);
+      if(rect&&rect.r2>rect.r1){sh.filter={...f,r1:rect.r1,r2:rect.r2,c:rect.c1};}
+      else{delete sh.filter;delete sh.filterHidden;}
     }
     for (const image of sh.images ?? []) image[dimension] = shifted(image[dimension]);
     if (sh.charts && anchors) {
@@ -1914,7 +1923,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if(index<0||count<1||index+count>limit||
       Object.keys(sh.cells).some(k=>overflow(Number(k.split(',')[row?0:1])))||
       Object.keys((row?sh.rowH:sh.colW)??{}).some(k=>overflow(+k))||
-      Object.keys((row?sh.hidden:sh.hiddenCols)??{}).some(k=>overflow(+k))||
+      Object.keys((row?rowHiddenMap(sh):sh.hiddenCols)??{}).some(k=>overflow(+k))||
+      (sh.filter&&overflow(row?sh.filter.r2:sh.filter.c))||
       [sh.merges,sh.printAreas??[],sh.cf??[],sh.scales??[],sh.dv??[],sh.spark??[]].some(list=>list.some(rectOverflow))||
       sh.spark?.some(s=>rectOverflow(s.src))||
       sh.images?.some(im=>overflow(row?im.r:im.c))||
@@ -2371,7 +2381,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       item('Usuń wiersz', press('delrow')), item('Usuń kolumnę', press('delcol')), item('Opcje arkusza', press('sheetmenu')), item('Usuń arkusz', press('delsheet'), '', { disabled: () => !canDeleteTab(sheet()) }),
     ]],
     ['Dane', [
-      item('Sortuj A → Z', press('sortasc')), item('Sortuj Z → A', press('sortdesc')), item('Filtruj wg wartości komórki', () => filterByCell()), item('Poprawność danych…', () => dvDialog()), item('Chroń / odblokuj arkusz', () => { change(() => { sheet().protect = !sheet().protect; }, true); toast(root, sheet().protect ? 'Arkusz chroniony przed edycją.' : 'Ochrona zdjęta.'); }), item('Nazwane zakresy…', () => void namesDialog()), '-', item('Usuń duplikaty (zaznaczenie)', removeDuplicates), item('Podświetl powtórzenia', highlightDuplicates), item('Oczyść tekst…', () => void cleanText()), item('Tabela ze zdjęcia (AI)…', photoToSheet),
+      item('Sortuj A → Z', press('sortasc')), item('Sortuj Z → A', press('sortdesc')), item('Filtruj wg wartości komórki', () => filterByCell()), item('Wyczyść filtr',clearDataFilter), item('Poprawność danych…', () => dvDialog()), item('Chroń / odblokuj arkusz', () => { change(() => { sheet().protect = !sheet().protect; }, true); toast(root, sheet().protect ? 'Arkusz chroniony przed edycją.' : 'Ochrona zdjęta.'); }), item('Nazwane zakresy…', () => void namesDialog()), '-', item('Usuń duplikaty (zaznaczenie)', removeDuplicates), item('Podświetl powtórzenia', highlightDuplicates), item('Oczyść tekst…', () => void cleanText()), item('Tabela ze zdjęcia (AI)…', photoToSheet),
     ]],
     ['Pomoc', [
       item('Asystent AI…', press('ai')),
