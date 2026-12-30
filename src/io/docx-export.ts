@@ -3,7 +3,7 @@ import { firstFontFamily, tableWidths } from './util';
 // Eksport JSON-a ProseMirror -> DOCX (biblioteka `docx`, licencja MIT).
 import { parseEq, type Eq } from '../writer/equation';
 import { PageBreak,
-  AlignmentType, BorderStyle, CommentRangeEnd, CommentRangeStart, CommentReference, DeletedTextRun, InsertedTextRun, Document, InternalHyperlink, ExternalHyperlink, FootnoteReferenceRun, EndnoteReferenceRun, Footer, Header, HeadingLevel, HorizontalPositionAlign, HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType, TextWrappingSide, ImageRun, Math as DMath, MathRun, MathFraction, MathSuperScript, MathSubScript, MathSubSuperScript, MathPreSubSuperScript, MathRadical, LevelFormat,
+  AlignmentType, BorderStyle, CommentRangeEnd, CommentRangeStart, CommentReference, DeletedTextRun, InsertedTextRun, Document, InternalHyperlink, ExternalHyperlink, FootnoteReferenceRun, EndnoteReferenceRun, Footer, Header, HeadingLevel, HorizontalPositionAlign, HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType, TextWrappingSide, ImageRun, Math as DMath, MathRun, MathFraction, MathSuperScript, MathSubScript, MathSubSuperScript, MathPreSubSuperScript, MathLimitLower, MathLimitUpper, MathRadical, XmlComponent, XmlAttributeComponent, LevelFormat,
   PageNumber, PageOrientation, Packer, Paragraph, Tab, TabStopType, ShadingType, Table, TableCell, TableRow, TableLayoutType, TextRun, UnderlineType, WidthType,
 } from 'docx';
 import { PageSetup, defaultPage, contentCm, cmToTwip } from './page';
@@ -117,6 +117,17 @@ function fillMarks(xml: string, marks: Mark[], exportId: number): string {
   return out.replace(/<w:del [^>]*>[\s\S]*?<\/w:del>/g, (seg) => seg.replace(/<(\/?)w:t([ >])/g, '<$1w:delText$2').replace(/<(\/?)w:instrText([ >])/g, '<$1w:delInstrText$2'));
 }
 
+// docx does not expose a high-level accent/bar class. Build these two
+// native OMML containers with the same XML component API as its math nodes.
+class OmmlNode extends XmlComponent {
+  constructor(name:string,children:any[]=[]){super(name);this.root.push(...children);}
+}
+class OmmlVal extends XmlAttributeComponent<{val:string}> {
+  protected readonly xmlKeys={val:'m:val'};
+}
+const ommlValue=(name:string,val:string)=>new OmmlNode(name,[new OmmlVal({val})]);
+const limitOperator=(x:Eq)=>x.k==='t'&&/^(lim|max|min)$/.test(x.s);
+
 function omml(x: Eq): any[] {
   switch (x.k) {
     case 'seq': return x.c.flatMap(omml);
@@ -125,11 +136,17 @@ function omml(x: Eq): any[] {
     case 'f': return [new MathFraction({ numerator: omml(x.n), denominator: omml(x.d) })];
     case 'sup': return x.b.k==='sub'
       ? [new MathSubSuperScript({children:omml(x.b.b),subScript:omml(x.b.e),superScript:omml(x.e)})]
-      : [new MathSuperScript({ children: omml(x.b), superScript: omml(x.e) })];
+      : limitOperator(x.b)
+        ? [new MathLimitUpper({children:omml(x.b),limit:omml(x.e)})]
+        : [new MathSuperScript({ children: omml(x.b), superScript: omml(x.e) })];
     case 'sub': return x.b.k==='sup'
       ? [new MathSubSuperScript({children:omml(x.b.b),subScript:omml(x.e),superScript:omml(x.b.e)})]
-      : [new MathSubScript({ children: omml(x.b), subScript: omml(x.e) })];
+      : limitOperator(x.b)
+        ? [new MathLimitLower({children:omml(x.b),limit:omml(x.e)})]
+        : [new MathSubScript({ children: omml(x.b), subScript: omml(x.e) })];
     case 'pre': return [new MathPreSubSuperScript({children:x.base.flatMap(omml),subScript:x.sub.flatMap(omml),superScript:x.sup.flatMap(omml)})];
+    case 'acc': return [new OmmlNode('m:acc',[new OmmlNode('m:accPr',[ommlValue('m:chr',x.mark)]),new OmmlNode('m:e',x.base.flatMap(omml))])];
+    case 'bar': return [new OmmlNode('m:bar',[new OmmlNode('m:barPr',[ommlValue('m:pos',x.bottom?'bot':'top')]),new OmmlNode('m:e',x.base.flatMap(omml))])];
     case 'rad': return [new MathRadical({ children: x.c.flatMap(omml), ...(x.degree ? { degree: x.degree.flatMap(omml) } : {}) })];
   }
 }
@@ -196,7 +213,12 @@ function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | InternalHyper
       FN[id] = { children: noteParagraphs(n.attrs?.text, 20) };
       out.push(new FootnoteReferenceRun(id));
     } else if (n.type === 'equation') {
-      out.push(new DMath({ children: omml(parseEq(String(n.attrs?.src ?? ''))) }) as any);
+      const math=new DMath({ children: omml(parseEq(String(n.attrs?.src ?? ''))) });
+      const href=n.marks?.find(m=>m.type==='link')?.attrs?.href;
+      if(typeof href==='string'&&href)out.push(href.startsWith('#')&&href.length>1
+        ? new InternalHyperlink({anchor:bookmarkAnchor(href),children:[math]})
+        : new ExternalHyperlink({link:href,children:[math]}));
+      else out.push(math as any);
     } else if (n.type === 'hardBreak') {
       out.push(new TextRun({ break: 1 }));
     } else if (n.type === 'image') {

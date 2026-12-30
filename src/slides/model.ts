@@ -2,8 +2,8 @@ import { T } from '../i18n';
 import { colorToHex } from '../io/util';
 
 // Model prezentacji. Współrzędne w punktach (1 pt = 12700 EMU); slajd 16:9 to 960 x 540.
-export interface Run { t: string; b?: boolean; i?: boolean; u?: boolean; strike?: boolean; script?: 'super' | 'sub'; color?: string; size?: number; font?: string; href?: string; lang?:string; tracking?:number }
-export interface Para { runs: Run[]; dir?: 'rtl' | 'ltr'; align?: 'left' | 'center' | 'right' | 'justify'; bullet?: boolean; lineSpacing?:number; lineSpacingPt?:number; spaceBefore?:number; spaceAfter?:number }
+export interface Run { t: string; b?: boolean; i?: boolean; u?: boolean; underlineStyle?:'double'|'wave'; strike?: boolean; strikeStyle?:'double'; script?: 'super' | 'sub'; color?: string; size?: number; font?: string; href?: string; lang?:string; tracking?:number; caps?:'all'|'small'; highlight?:string }
+export interface Para { runs: Run[]; dir?: 'rtl' | 'ltr'; align?: 'left' | 'center' | 'right' | 'justify'; bullet?: boolean; bulletLevel?:number; bulletChar?:string; indentLeft?:number; indentRight?:number; firstLineIndent?:number; lineSpacing?:number; lineSpacingPt?:number; spaceBefore?:number; spaceAfter?:number }
 /** Only deliberate external web/mail links, never script/file or relative
  * targets. Retain the supplied URL text after validating its protocol. */
 export function safeSlideHref(value:unknown):string|undefined {
@@ -52,6 +52,12 @@ export function safeTextLanguage(value:unknown):string|undefined{
   if(typeof value!=='string'||value.length>63||! /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8}){0,7}$/.test(value))return;
   try{return Intl.getCanonicalLocales(value)[0];}catch{return;}
 }
+export const validBulletLevel=(n:unknown):n is number=>typeof n==='number'&&Number.isInteger(n)&&n>=0&&n<=8;
+export function safeBulletChar(value:unknown):string|undefined{
+  if(typeof value!=='string'||Array.from(value).length!==1||/[\s\u0000-\u001f\u007f]/u.test(value))return;
+  return value;
+}
+export const validIndent=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&Math.abs(n)<=100000;
 export const validParagraphSpace=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=100000;
 export const validImageOpacity=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=1;
 export const validTextInsets=(value:TextInsets):boolean=>([value.left,value.top,value.right,value.bottom]).every(n=>Number.isFinite(n)&&n>=0&&n<=2147483647/12700);
@@ -66,7 +72,7 @@ export const validImageCrop = (crop:ImageCrop):boolean => {
 export interface El {
   id: string; type: ElType; x: number; y: number; w: number; h: number;
   paras?: Para[]; insets?: TextInsets; noWrap?:boolean; fill?: string; line?: string; lineW?: number; anchor?: 'top' | 'middle' | 'bottom';
-  img?: string; crop?: ImageCrop; opacity?:number; dash?:'dash'|'dot'; alt?: string; fh?: boolean; fv?: boolean; doubleArrow?: boolean;
+  href?:string; img?: string; crop?: ImageCrop; opacity?:number; dash?:'dash'|'dot'; alt?: string; fh?: boolean; fv?: boolean; doubleArrow?: boolean;
   /** tabela: tekst komórek, względne szerokości kolumn (suma 1), rozmiar czcionki, wiersz nagłówka */
   cells?: string[][]; colW?: number[]; rowH?: number[]; fs?: number; hdr?: boolean;
   /** identyfikator grupy – obiekty o tym samym `grp` zaznaczają się i przesuwają razem */
@@ -258,6 +264,7 @@ export function fitSlideTemplate(slide: Slide, w: number, h: number): Slide {
     if (e.lineW !== undefined) e.lineW *= scale;
     if(e.insets)e.insets={left:e.insets.left*scale,top:e.insets.top*scale,right:e.insets.right*scale,bottom:e.insets.bottom*scale};
     for (const para of e.paras??[]){
+      for(const key of ['indentLeft','indentRight','firstLineIndent'] as const)if(para[key]!==undefined)para[key]!*=scale;
       if(para.lineSpacingPt!==undefined)para.lineSpacingPt*=scale;
       if(para.spaceBefore!==undefined)para.spaceBefore*=scale;
       if(para.spaceAfter!==undefined)para.spaceAfter*=scale;
@@ -282,14 +289,14 @@ export function resizeDeckCanvas(deck: Deck, w: number, h: number): boolean {
       (el.lineW!==undefined&&(!Number.isFinite(el.lineW*scale)||el.lineW<0))||
       (el.fs!==undefined&&!positive(el.fs*scale))||
       (el.insets!==undefined&&!validTextInsets({left:el.insets.left*scale,top:el.insets.top*scale,right:el.insets.right*scale,bottom:el.insets.bottom*scale}))||
-      (el.paras??[]).some(p=>p.runs.some(run=>!positive((run.size??DEF_SIZE)*scale)||(run.tracking!==undefined&&!validTracking(run.tracking*scale)))||(p.lineSpacingPt!==undefined&&!validFixedLineSpacing(p.lineSpacingPt*scale))||(p.spaceBefore!==undefined&&!validParagraphSpace(p.spaceBefore*scale))||(p.spaceAfter!==undefined&&!validParagraphSpace(p.spaceAfter*scale)));
+      (el.paras??[]).some(p=>p.runs.some(run=>!positive((run.size??DEF_SIZE)*scale)||(run.tracking!==undefined&&!validTracking(run.tracking*scale)))||(['indentLeft','indentRight','firstLineIndent'] as const).some(k=>p[k]!==undefined&&!validIndent(p[k]!*scale))||(p.lineSpacingPt!==undefined&&!validFixedLineSpacing(p.lineSpacingPt*scale))||(p.spaceBefore!==undefined&&!validParagraphSpace(p.spaceBefore*scale))||(p.spaceAfter!==undefined&&!validParagraphSpace(p.spaceAfter*scale)));
   })) return false;
   for(const el of els){
     el.x=el.x*scale+x;el.y=el.y*scale+y;el.w*=scale;el.h*=scale;
     if(el.lineW!==undefined)el.lineW*=scale;
     if(el.fs!==undefined)el.fs*=scale;
     if(el.insets)el.insets={left:el.insets.left*scale,top:el.insets.top*scale,right:el.insets.right*scale,bottom:el.insets.bottom*scale};
-    for(const para of el.paras??[]){if(para.lineSpacingPt!==undefined)para.lineSpacingPt*=scale;if(para.spaceBefore!==undefined)para.spaceBefore*=scale;if(para.spaceAfter!==undefined)para.spaceAfter*=scale;for(const run of para.runs){run.size=(run.size??DEF_SIZE)*scale;if(run.tracking!==undefined)run.tracking*=scale;}}
+    for(const para of el.paras??[]){for(const key of ['indentLeft','indentRight','firstLineIndent'] as const)if(para[key]!==undefined)para[key]!*=scale;if(para.lineSpacingPt!==undefined)para.lineSpacingPt*=scale;if(para.spaceBefore!==undefined)para.spaceBefore*=scale;if(para.spaceAfter!==undefined)para.spaceAfter*=scale;for(const run of para.runs){run.size=(run.size??DEF_SIZE)*scale;if(run.tracking!==undefined)run.tracking*=scale;}}
   }
   deck.w=w;deck.h=h;return true;
 }

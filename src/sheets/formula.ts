@@ -27,6 +27,9 @@ const exactArity: Readonly<Record<string, number>> = {
   PI:0, TODAY:0, NOW:0, RAND:0, TRUE:0, FALSE:0, NA:0, RANDBETWEEN:2,
   ABS:1, INT:1, SQRT:1, QUOTIENT:2, MOD:2,
   YEAR:1, MONTH:1, DAY:1, HOUR:1, MINUTE:1, SECOND:1, EDATE:2, EOMONTH:2,
+  EXP:1, LN:1, LOG10:1, SIN:1, COS:1, TAN:1, ASIN:1, ACOS:1, ATAN:1, ATAN2:2,
+  DEGREES:1, RADIANS:1, SINH:1, COSH:1, TANH:1, ASINH:1, ACOSH:1, ATANH:1,
+  COT:1, SEC:1, CSC:1, ACOT:1, SQRTPI:1, EVEN:1, ODD:1,
 };
 
 // Correct binary noise at the scale of the value, without adding a fixed
@@ -484,7 +487,7 @@ export function parseFormula(src: string): Node {
           else {
             for (;;) {
               // Functions with supported optional arguments may use explicit empty slots.
-              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,RANDARRAY:0,TREND:1,GROWTH:1,DCOUNT:1,DCOUNTA:1,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,DOLLAR:1,PMT:3,PV:3,FV:3};
+              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:3,INDEX:1,OFFSET:3,TEXTBEFORE:2,TEXTAFTER:2,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,RANDARRAY:0,TREND:1,GROWTH:1,DCOUNT:1,DCOUNTA:1,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,DOLLAR:1,PMT:3,PV:3,FV:3,ATAN2:0,LOG:0,TRIMMEAN:0,RANK:0,'RANK.AVG':0};
               const firstOptional=omitAt[PL[up]??up];
               if (firstOptional!==undefined && args.length>=firstOptional && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
               else args.push(expr(1));
@@ -789,7 +792,10 @@ export class Evaluator {
         const a = this.scalar(ra), b = this.scalar(rb);
         if (isErr(a)) return a;
         if (isErr(b)) return b;
-        if (n.op === '&') return this.str(a) + this.str(b);
+        if (n.op === '&') {
+          const left=this.str(a),right=this.str(b);
+          return left.length+right.length>32767?new Err('#ARG!'):left+right;
+        }
         if (['=', '<>', '<', '>', '<=', '>='].includes(n.op)) return compare(a, b, n.op);
         const x = this.num(a), y = this.num(b);
         if (isErr(x)) return x;
@@ -971,6 +977,7 @@ export class Evaluator {
       if (lam instanceof Lambda) return this.invoke(lam, args.map((a) => this.ev(a, si)), si);
     }
     if (Object.prototype.hasOwnProperty.call(exactArity,name) && args.length!==exactArity[name]) return new Err('#ARG!');
+    if(/^(?:EXP|LN|LOG10|SIN|COS|TAN|ASIN|ACOS|ATAN|ATAN2|DEGREES|RADIANS|SINH|COSH|TANH|ASINH|ACOSH|ATANH|COT|SEC|CSC|ACOT|SQRTPI|EVEN|ODD)$/.test(name)&&args.some(a=>a.t==='omitted'))return new Err('#ARG!');
     if (name==='IF' && (args.length<2 || args.length>3)) return new Err('#ARG!');
     if (name==='WEEKDAY' && (args.length<1 || args.length>2)) return new Err('#ARG!');
     // Broadcast singleton dimensions, retaining #N/D! at uncovered positions.
@@ -1275,7 +1282,7 @@ export class Evaluator {
       // ---- matematyczne
       case 'EXP': { const x = n(0); return isErr(x) ? x : NUM(Math.exp(x)); }
       case 'LN': { const x = n(0); return isErr(x) ? x : x <= 0 ? new Err('#LICZBA!') : Math.log(x); }
-      case 'LOG': { const x = n(0), b = n(1, 10); return bad(x, b) ?? ((x as number) <= 0 || (b as number) <= 0 || b === 1 ? new Err('#LICZBA!') : Math.log(x as number) / Math.log(b as number)); }
+      case 'LOG': { if(args.length<1||args.length>2||args[0].t==='omitted')return new Err('#ARG!'); const x = n(0), b = args[1]?.t==='omitted'?10:n(1, 10); return bad(x, b) ?? ((x as number) <= 0 || (b as number) <= 0 || b === 1 ? new Err('#LICZBA!') : Math.log(x as number) / Math.log(b as number)); }
       case 'LOG10': { const x = n(0); return isErr(x) ? x : x <= 0 ? new Err('#LICZBA!') : Math.log10(x); }
       case 'SINH': case 'COSH': case 'TANH': case 'ASINH': case 'ACOSH': case 'ATANH': case 'COT': case 'SEC': case 'CSC': case 'ACOT': case 'SQRTPI': {
         const x = n(0); if (isErr(x)) return x;
@@ -1565,8 +1572,15 @@ export class Evaluator {
         const values = raw as number[];
         if (!values.length) return new Err('#DZIEL/0!');
         if (name === 'AVEDEV') {
-          const avg = mean(values);
-          return NUM(mean(values.map(v => Math.abs(v-avg))));
+          const avg=stableSum(values,values.length);
+          const differences=values.map(v=>Math.abs(v-avg));
+          if(differences.every(Number.isFinite))return NUM(stableSum(differences,differences.length));
+          // Normalize before subtraction if opposite-sign values produce a
+          // magnitude larger than the maximum finite double.
+          const scale=values.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+          if(!scale)return 0;
+          const normalized=values.map(v=>v/scale),center=stableSum(normalized,normalized.length);
+          return NUM(stableSum(normalized.map(v=>Math.abs(v-center)),normalized.length)*scale);
         }
         if (values.some(v => v <= 0)) return new Err('#LICZBA!');
         if(name==='GEOMEAN')return NUM(Math.exp(mean(values.map(Math.log))));
@@ -1655,16 +1669,15 @@ export class Evaluator {
         return counts.map(v=>[v]);
       }
       case 'LARGE': case 'SMALL': { const rank = n(1); if (isErr(rank)) return rank; const x = sorted(0); if (isErr(x)) return x; const k = Math.trunc(rank); if (k < 1 || k > x.length) return new Err('#LICZBA!'); return name === 'LARGE' ? x[x.length - k] : x[k - 1]; }
-      case 'RANK.AVG': {
-        if(args.length<2||args.length>3)return new Err('#ARG!');
+      case 'RANK.AVG': case 'RANK': {
+        if(args.length<2||args.length>3||args[0].t==='omitted'||args[1].t==='omitted')return new Err('#ARG!');
         const v=n(0);if(isErr(v))return v;
         const x=sorted(1);if(isErr(x))return x;
-        const order=n(2,0);if(isErr(order))return order;
+        const order=args[2]?.t==='omitted'?0:n(2,0);if(isErr(order))return order;
         const ties=x.filter(y=>y===v).length;if(!ties)return new Err('#N/D!');
         const ahead=x.filter(y=>order!==0?y<v:y>v).length;
-        return ahead+(ties+1)/2;
+        return ahead+(name==='RANK.AVG'?(ties+1)/2:1);
       }
-      case 'RANK': { const v = n(0); if (isErr(v)) return v; const x = sorted(1); if (isErr(x)) return x; const order = args[2] ? arg(2) : false; if (isErr(order)) return order; const asc = this.truthy(order); if (!x.includes(v)) return new Err('#N/D!'); return (asc ? x.filter((y) => y < v) : x.filter((y) => y > v)).length + 1; }
       case 'STDEV': case 'STDEVP': case 'VAR': case 'VARP': {
         const x = this.flat(args, si, true); const error = x.find(isErr); if (error) return error; const xs = x as number[];
         const pop = name.endsWith('P'); if (xs.length < (pop ? 1 : 2)) return new Err('#DZIEL/0!');
@@ -1763,6 +1776,7 @@ export class Evaluator {
       case 'PERCENTILE': { const p = n(1); if (isErr(p)) return p; const x = sorted(0); return isErr(x) ? x : percentile(x, p); }
       case 'QUARTILE': { const q = n(1); if (isErr(q)) return q; const x = sorted(0); return isErr(x) ? x : q < 0 || q > 4 ? new Err('#LICZBA!') : percentile(x, Math.floor(q) / 4); }
       case 'DEVSQ': case 'SKEW': case 'KURT': case 'TRIMMEAN': {
+        if(name==='TRIMMEAN'&&(args.length!==2||args.some(a=>a.t==='omitted')))return new Err('#ARG!');
         const raw = this.flat(name === 'TRIMMEAN' ? args.slice(0,1) : args,si,true);
         const err = raw.find(isErr); if (err) return err;
         const values = raw as number[], count = values.length;
@@ -1771,7 +1785,8 @@ export class Evaluator {
           const fraction = n(1); if (isErr(fraction)) return fraction;
           if (fraction < 0 || fraction >= 1) return new Err('#LICZBA!');
           const trim = Math.floor(count*fraction/2);
-          return mean(values.sort((a,b)=>a-b).slice(trim,count-trim));
+          const middle=values.sort((a,b)=>a-b).slice(trim,count-trim);
+          return NUM(stableSum(middle,middle.length));
         }
         const avg = mean(values);
         const ss = values.reduce((s,x)=>s+(x-avg)**2,0);
@@ -2375,16 +2390,32 @@ export class Evaluator {
           return s + (name==='SUMXMY2' ? (y-x)**2 : name==='SUMX2MY2' ? y*y-x*x : y*y+x*x);
         },0));
         if (!xs.length) return new Err('#DZIEL/0!');
-        const mx = mean(xs), my = mean(ys); let sxy = 0, sxx = 0, syy = 0;
-        xs.forEach((x,i)=>{ sxy+=(x-mx)*(ys[i]-my);sxx+=(x-mx)**2;syy+=(ys[i]-my)**2; });
+        if(name==='CORREL'||name==='PEARSON'||name==='RSQ'){
+          // Center each axis before scaling to retain close distinctions at
+          // large magnitudes; scale first only when subtraction overflows.
+          const normalize=(values:number[])=>{
+            const first=values[0],diffs=values.map(v=>v-first);
+            const overflow=diffs.some(v=>!Number.isFinite(v));
+            const chosen=overflow?values:diffs;
+            const scale=chosen.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+            if(!scale)return;
+            const deltas=overflow?values.map(v=>v/scale-first/scale):diffs.map(v=>v/scale);
+            const avg=stableSum(deltas,deltas.length);
+            return deltas.map(v=>v-avg);
+          };
+          const x=normalize(xs),y=normalize(ys);
+          if(!x||!y)return new Err('#DZIEL/0!');
+          const xx=stableSum(x.map(v=>v*v)),yy=stableSum(y.map(v=>v*v));
+          if(!xx||!yy)return new Err('#DZIEL/0!');
+          const xy=stableSum(x.map((v,i)=>v*y[i]));
+          const r=Math.max(-1,Math.min(1,xy/Math.sqrt(xx)/Math.sqrt(yy)));
+          return NUM(name==='RSQ'?r*r:r);
+        }
+        const mx = mean(xs), my = mean(ys); let sxy = 0, sxx = 0;
+        xs.forEach((x,i)=>{ sxy+=(x-mx)*(ys[i]-my);sxx+=(x-mx)**2; });
         if (name==='COVAR') return NUM(sxy/xs.length);
         if (name==='COVARIANCE.S') return xs.length<2 ? new Err('#DZIEL/0!') : NUM(sxy/(xs.length-1));
         if (!sxx) return new Err('#DZIEL/0!');
-        if (name==='CORREL'||name==='PEARSON'||name==='RSQ') {
-          if (!syy) return new Err('#DZIEL/0!');
-          const r=sxy/Math.sqrt(sxx)/Math.sqrt(syy);
-          return NUM(name==='RSQ' ? r*r : r);
-        }
         const slope=sxy/sxx;
         if (name==='FORECAST') {
           const x=n(0); return isErr(x) ? x : NUM(my+slope*(x-mx));

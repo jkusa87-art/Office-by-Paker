@@ -79,6 +79,9 @@ export function usedRange(sh: Sheet): { rows: number; cols: number } {
 
 /** Daty kalendarzowe i czas w arkuszu są liczbami dni od 30.12.1899. */
 export function calendarInput(t: string, style?: Style): Cell | undefined {
+  // Explicit AM/PM disambiguates a bare hour from a number or text label.
+  const shortClock=/^(\d{1,2})\s*(AM|PM)$/i.exec(t);
+  if(shortClock)t=shortClock[1]+':00 '+shortClock[2];
   const slashDate=/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?=$|[ T])/.exec(t);
   if(slashDate)t=slashDate[1]+'.'+slashDate[2]+'.'+slashDate[3]+t.slice(slashDate[0].length);
   const match = /^(?:(?:(\d{1,2})\.(\d{1,2})\.(\d{4})|(\d{4})-(\d{2})-(\d{2}))(?:[ T](?=\d))?)?(-?\d{1,6}:\d{2}(?::\d{2}(?:[.,]\d{1,3})?)?)?(?:\s*(AM|PM))?$/i.exec(t);
@@ -141,7 +144,7 @@ export function parseInput(text: string, prev?: Cell): Cell | undefined {
     const value = Number(t.replace(',', '.'));
     return { v: Number.isFinite(value) ? value : text, s, ...(Number.isFinite(value)&&prev?.currency?{currency:prev.currency}:{}) };
   }
-  if (/[:.\/-]/.test(t)) { const date = calendarInput(t, s); if (date) return date; }
+  if (/[:.\/-]/.test(t)||/^\d{1,2}\s*(?:AM|PM)$/i.test(t)) { const date = calendarInput(t, s); if (date) return date; }
   const pct = /^([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+))(?:e([+-]?\d+))?\s*%$/i.exec(t);
   if (pct) {
     // Scale before conversion when the unscaled percentage exceeds Number.MAX_VALUE.

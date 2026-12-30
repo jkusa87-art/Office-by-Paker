@@ -182,7 +182,11 @@ function renderLeaf(n: PMNode, ctx: Ctx, start=true, end=true, deleted=false): s
     return typeof href==='string'&&href&&image.startsWith('<draw:frame')
       ? `<draw:a xlink:type="simple" xlink:href="${esc(href)}">${image}</draw:a>` : image;
   }
-  if (n.type === 'equation') return spaces(eqPlain(String(n.attrs?.src ?? '')));
+  if (n.type === 'equation') {
+    const formula=spaces(eqPlain(String(n.attrs?.src??'')));
+    const href=n.marks?.find(m=>m.type==='link')?.attrs?.href;
+    return typeof href==='string'&&href?`<text:a xlink:type="simple" xlink:href="${esc(href)}">${formula}</text:a>`:formula;
+  }
   if (n.type === 'footnote' && n.attrs?.kind === 'end') { const id = ++EN_N; return `<text:note text:id="edn${id}" text:note-class="endnote"><text:note-citation>${id}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
   if (n.type === 'footnote') { const id = ++FN_N; return `<text:note text:id="ftn${id}" text:note-class="footnote"><text:note-citation>${id}</text:note-citation><text:note-body>${noteParagraphs(n.attrs?.text, true)}</text:note-body></text:note>`; }
   return '';
@@ -261,7 +265,7 @@ function paraProps(a: Record<string, any> | undefined, withIndent: boolean): str
   if (a?.spaceBefore != null) out.push(`fo:margin-top="${pt(a.spaceBefore)}"`);
   if (a?.spaceAfter != null) out.push(`fo:margin-bottom="${pt(a.spaceAfter)}"`);
   const l = a?.lineHeight ? parseLine(String(a.lineHeight)) : null;
-  if (l) out.push(l.mode === 'auto' ? `fo:line-height="${Number((l.n * 100).toPrecision(12))}%"` : l.mode === 'exact' ? `fo:line-height="${pt(l.n)}"` : `style:line-height-at-least="${pt(l.n)}"`);
+  if (l) out.push(l.mode === 'auto' ? `fo:line-height="${Number((l.n * 100).toPrecision(12))}%"` : l.mode === 'exact' ? `fo:line-height="${l.n}pt"` : `style:line-height-at-least="${l.n}pt"`);
   if (withIndent) {
     if (a?.indentLeft != null) out.push(`fo:margin-left="${a.indentLeft}cm"`);
     if (a?.indentRight != null) out.push(`fo:margin-right="${a.indentRight}cm"`);

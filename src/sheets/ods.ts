@@ -6,7 +6,7 @@ import { Cell, Sheet, Style, Workbook, addr, key, newSheet, parseAddr, MAX_ROWS,
 import { ChartDef, ChartType, readChartData } from './chart';
 import { CondRule, cellsToRects, condFromOds, condToOds, dvFromOds, dvToOds, parseOdsRange } from './rules';
 import { Err, Evaluator, isErr, externalErrorCode, internalErrorCode, mapRefs, xlLet } from './formula';
-import { parseFmt, dateToSerial, serialToDate, formatValue, fmtSections, textFormatParts } from './format';
+import { parseFmt, dateToSerial, serialToDate, formatValue, fmtSections, textFormatParts, fractionFormat } from './format';
 import { dataUriToBytes, esc, extFromMime, imageSize } from '../io/util';
 import { packageImage } from '../io/package-image';
 // XML normalizuje surowe znaki odstępu w atrybutach. Calc czyta też treść akapitów.
@@ -175,6 +175,26 @@ function dataStyleToFmt(el: Element): string {
         // Only factors representable by native Excel scaling commas.
         if(scale<0||scale>102||factor!==Number('1e'+(scale*3)))return 'General';
         parts.push(integer+(dec?'.'+'0'.repeat(minDec)+'#'.repeat(dec-minDec):'')+','.repeat(scale));
+        break;
+      }
+      case 'fraction': {
+        const integer=A(c,NS.number,'min-integer-digits');
+        const fixed=A(c,NS.number,'denominator-value');
+        const minDen=A(c,NS.number,'min-denominator-digits');
+        const maxDen=A(c,NS.number,'max-denominator-value');
+        // Keep only the fraction patterns the editor can display faithfully.
+        // Missing min-integer-digits means an improper fraction in ODF;
+        // zero means a mixed fraction with an optional integer portion.
+        if(integer!==null&&!/^[01]$/.test(integer)||['true','1'].includes(A(c,NS.number,'grouping')??''))return 'General';
+        const minDigits=minDen===null?1:Number(minDen);
+        const max=fixed===null?(maxDen===null?10**minDigits-1:Number(maxDen)):Number(fixed);
+        const numer=intAttr(c,'min-numerator-digits',1,1,3);
+        if(!Number.isSafeInteger(max)||max<1||max>999||!Number.isSafeInteger(minDigits)||minDigits<1||minDigits>3)return 'General';
+        const digits=String(max).length;
+        if(fixed===null&&max!==10**digits-1)return 'General';
+        const prefix=integer===null?'':integer==='1'?'0 ':'# ';
+        const denominator=fixed===null?'?'.repeat(digits):String(max);
+        parts.push(prefix+'?'.repeat(fixed===null?Math.max(numer,digits):numer)+'/'+denominator);
         break;
       }
       case 'scientific-number': {
@@ -829,6 +849,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       fmt=positive;
     }
     const f = parseFmt(fmt);
+    const fraction=fractionFormat(fmt);
     const sci=/^(#{0,2})0(?:\.(0{1,15}))?E([+-])(0{1,8})$/i.exec(fmt);
     const textParts=textFormatParts(fmt);
     const fixedText=!textParts&&f.kind==='general'?textFormatParts(fmt,false):undefined;
@@ -836,6 +857,13 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       dataStyleXml.push(`<number:text-style style:name="${id}">${textParts.map(p=>'placeholder' in p?'<number:text-content/>':`<number:text>${esc(p.text)}</number:text>`).join('')}</number:text-style>`);
     }else if(fixedText){
       dataStyleXml.push(`<number:number-style style:name="${id}"><number:text>${esc(fixedText.map(p=>'text' in p?p.text:'').join(''))}</number:text>${maps}</number:number-style>`);
+    } else if(fraction){
+      const attrs=[
+        fraction.mixed?`number:min-integer-digits="${fraction.requiredInteger?1:0}"`:'',
+        'number:min-numerator-digits="1"','number:min-denominator-digits="1"',
+        fraction.fixed===undefined?`number:max-denominator-value="${10**fraction.denominatorDigits-1}"`:`number:denominator-value="${fraction.fixed}"`
+      ].filter(Boolean).join(' ');
+      dataStyleXml.push(`<number:number-style style:name="${id}"><number:fraction ${attrs}/>${maps}</number:number-style>`);
     } else if (sci) {
       dataStyleXml.push(`<number:number-style style:name="${id}"><number:scientific-number number:decimal-places="${sci[2]?.length ?? 0}" number:min-integer-digits="1" number:min-exponent-digits="${sci[4].length}" number:forced-exponent-sign="${sci[3]==='+'}" number:exponent-interval="${sci[1].length+1}"/>${maps}</number:number-style>`);
     } else if (f.kind === 'date') {

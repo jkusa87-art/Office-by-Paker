@@ -27,6 +27,7 @@ function noteText(root: Element): string {
           case 'ptab': case 'tab': return '\t';
           case 'noBreakHyphen': return '\u2011';
           case 'softHyphen': return '\u00ad';
+          case 'sym': return symbolText(node);
           default: return '';
         }
       }).join('')).join('')).join('\n');
@@ -61,6 +62,13 @@ function wattr(el: Element | null | undefined, name: string, ns = W): string | n
   if (!el) return null;
   return el.getAttributeNS(ns, name) ?? el.getAttribute((ns === W ? 'w:' : 'r:') + name);
 }
+function symbolText(el:Element):string {
+  const raw=wattr(el,'char')??'';
+  const cp=/^[0-9a-f]{4,6}$/i.test(raw)?parseInt(raw,16):0;
+  return cp>=0x20&&cp<=0x10ffff&&!(cp>=0xd800&&cp<=0xdfff)&&cp!==0xfffe&&cp!==0xffff
+    ? String.fromCodePoint(cp) : '';
+}
+
 function onOff(el: Element | null): boolean | undefined {
   if (!el) return undefined;
   const v = wattr(el, 'val');
@@ -119,6 +127,7 @@ function readHeaderFooter(d: Document) {
         case 'br': case 'cr': if (!hidden) text += ' '; continue;
         case 'noBreakHyphen': if (!hidden) text += '‑'; continue;
         case 'softHyphen': if (!hidden) text += '\u00ad'; continue;
+        case 'sym': if(!hidden) text+=symbolText(el); continue;
       }
     }
     for (let child = el.lastElementChild; child; child = child.previousElementSibling) pending.push(child);
@@ -135,7 +144,7 @@ interface StyleDef {
 interface LevelDef { fmt: string; text?: string; start: number }
 
 /** Surowe wartości w:spacing i w:ind (twipy), łączone po kolei: domyślne → style → akapit. */
-interface RawPara extends Flow { breakBefore?: boolean; before?: number; after?: number; line?: number; lineRule?: string; left?: number; right?: number; start?: number; end?: number; first?: number }
+interface RawPara extends Flow { breakBefore?: boolean; before?: number; after?: number; beforeLines?: number; afterLines?: number; line?: number; lineRule?: string; left?: number; right?: number; start?: number; end?: number; first?: number }
 
 function rawPara(pPr: Element | null): RawPara {
   const r: RawPara = {};
@@ -148,7 +157,15 @@ function rawPara(pPr: Element | null): RawPara {
   set('breakBefore', onOff(kid(pPr, 'pageBreakBefore')));
   set('keepNext', onOff(kid(pPr, 'keepNext')));
   set('keepLines', onOff(kid(pPr, 'keepLines')));
-  set('before', num(sp, 'before')); set('after', num(sp, 'after')); set('line', num(sp, 'line'));
+  for(const side of ['before','after'] as const){
+    const relative=side==='before'?'beforeLines':'afterLines';
+    const value=num(sp,side), lineValue=num(sp,relative);
+    set(side,value);
+    // A concrete direct spacing value resets an inherited relative value.
+    if(lineValue!==undefined&&lineValue>=0)r[relative]=lineValue;
+    else if(value!==undefined)r[relative]=undefined;
+  }
+  set('line', num(sp, 'line'));
   set('lineRule', wattr(sp, 'lineRule') ?? undefined);
   set('left', num(ind, 'left')); set('right', num(ind, 'right'));
   set('start', num(ind, 'start')); set('end', num(ind, 'end'));
@@ -173,7 +190,15 @@ function paraFmtOf(r: RawPara, full: boolean): ParaFmt {
   const cm = (v: number | undefined) => (v === undefined ? (full ? 0 : null) : twipToCm(v));
   const line = r.line === undefined ? (full ? '1' : null)
     : r.lineRule === 'exact' ? `${r.line / 20}pt` : r.lineRule === 'atLeast' ? `min${r.line / 20}pt` : String(Number((r.line / 240).toPrecision(12)));
-  return { spaceBefore: pt(r.before), spaceAfter: pt(r.after), lineHeight: line, indentLeft: cm(r.left), indentRight: cm(r.right), indentFirst: cm(r.first) };
+  // beforeLines/afterLines are hundredths of a line. When the source
+  // specifies an exact line height, the editor can recover the exact points.
+  // An automatic height depends on font metrics, so keep native twips there.
+  const space=(side:'before'|'after')=>{
+    const rel=r[side==='before'?'beforeLines':'afterLines'];
+    return rel!==undefined&&r.lineRule==='exact'&&r.line!==undefined&&r.line>0
+      ? pt(r.line*rel/100) : pt(r[side]);
+  };
+  return { spaceBefore: space('before'), spaceAfter: space('after'), lineHeight: line, indentLeft: cm(r.left), indentRight: cm(r.right), indentFirst: cm(r.first) };
 }
 
 export interface DocxImportResult { html: string; page?: PageSetup; }
@@ -647,10 +672,9 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         case 'noBreakHyphen': buf += '‑'; break;
         case 'softHyphen': buf += '\u00ad'; break;
         case 'sym': {
-          const raw=wattr(c,'char')??'';
-          const cp=/^[0-9a-f]{4,6}$/i.test(raw)?parseInt(raw,16):0;
-          if(cp>=0x20&&cp<=0x10ffff&&!(cp>=0xd800&&cp<=0xdfff)&&cp!==0xfffe&&cp!==0xffff){
-            flush(); out+=runHtml(String.fromCodePoint(cp),{...props,font:wattr(c,'font')??props.font});
+          const symbol=symbolText(c);
+          if(symbol){
+            flush(); out+=runHtml(symbol,{...props,font:wattr(c,'font')??props.font});
           }
           break;
         }

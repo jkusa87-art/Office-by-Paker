@@ -1,7 +1,7 @@
 import { parseOfficeXml } from '../io/office-xml';
 // Import i eksport ODP (OpenDocument Presentation, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, TextInsets, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validParagraphSpace, validImageOpacity, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
+import { tableShares, tableHeaderText, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, TextInsets, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validParagraphSpace, validImageOpacity, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName, imageSize } from '../io/util';
 
 const NS = {
@@ -44,6 +44,8 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
   const renderer = (prefix: string) => {
   const paraStyles = new Map<string, string>(), textStyles = new Map<string, string>(), gStyles = new Map<string, string>(), pageStyles = new Map<string, string>();
   const auto: string[] = [];
+  const listChars=new Map<string,string>([['•',prefix+'L1']]);
+  const listStyle=(char:string)=>{let name=listChars.get(char);if(!name){name=prefix+'L'+(listChars.size+1);listChars.set(char,name);}return name;};
   const reg = (map: Map<string, string>, kind: string, k: string, xml: (n: string) => string): string => {
     let n = map.get(k);
     if (!n) { n = `${prefix}${kind}${map.size + 1}`; map.set(k, n); auto.push(xml(n)); }
@@ -58,7 +60,9 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     const direction=p.dir?` style:writing-mode="${p.dir==='rtl'?'rl-tb':'lr-tb'}"`:'';
     if(p.lineSpacing!==undefined&&!validLineSpacing(p.lineSpacing)||p.spaceBefore!==undefined&&!validParagraphSpace(p.spaceBefore)||p.spaceAfter!==undefined&&!validParagraphSpace(p.spaceAfter))throw new Error('Niepoprawne odstępy akapitu ODP.');
     if(p.lineSpacingPt!==undefined&&!validFixedLineSpacing(p.lineSpacingPt))throw new Error('Niepoprawna interlinia stała ODP.');
-    const spacing=(p.lineSpacingPt!==undefined?` fo:line-height="${p.lineSpacingPt}pt"`:p.lineSpacing!==undefined?` fo:line-height="${p.lineSpacing*100}%"`:'')+(p.spaceBefore!==undefined?` fo:margin-top="${p.spaceBefore}pt"`:'')+(p.spaceAfter!==undefined?` fo:margin-bottom="${p.spaceAfter}pt"`:'');
+    for(const key of ['indentLeft','indentRight','firstLineIndent'] as const)if(p[key]!==undefined&&!validIndent(p[key]))throw new Error('Niepoprawne wcięcie akapitu ODP.');
+    const indentation=(p.indentLeft!==undefined?` fo:margin-left="${p.indentLeft}pt"`:'')+(p.indentRight!==undefined?` fo:margin-right="${p.indentRight}pt"`:'')+(p.firstLineIndent!==undefined?` fo:text-indent="${p.firstLineIndent}pt"`:'');
+    const spacing=indentation+(p.lineSpacingPt!==undefined?` fo:line-height="${p.lineSpacingPt}pt"`:p.lineSpacing!==undefined?` fo:line-height="${p.lineSpacing*100}%"`:'')+(p.spaceBefore!==undefined?` fo:margin-top="${p.spaceBefore}pt"`:'')+(p.spaceAfter!==undefined?` fo:margin-bottom="${p.spaceAfter}pt"`:'');
     const ps = reg(paraStyles, 'P', al+'|'+(p.dir??'')+'|'+spacing, (n) => `<style:style style:name="${n}" style:family="paragraph"><style:paragraph-properties fo:text-align="${al}"${direction}${spacing}/></style:style>`);
     const spans = p.runs.map((r) => {
       if(r.tracking!==undefined&&!validTracking(r.tracking))throw new Error('Niepoprawny odstęp znaków ODP.');
@@ -66,8 +70,9 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       const region=lang?.split('-').find((v,i)=>i>0&&/^[A-Z]{2}$/.test(v));
       const language=lang?`fo:language="${lang.split('-')[0]}"${region?` fo:country="${region}"`:''} style:rfc-language-tag="${lang}"`:'';
       const props = [language,r.tracking!==undefined?`fo:letter-spacing="${r.tracking}pt"`:'', r.size ? `fo:font-size="${r.size}pt"` : '', r.b ? 'fo:font-weight="bold"' : '', r.i ? 'fo:font-style="italic"' : '',
-        r.u ? 'style:text-underline-style="solid" style:text-underline-width="auto" style:text-underline-color="font-color"' : '',
-        r.strike ? 'style:text-line-through-style="solid" style:text-line-through-type="single"' : '',
+        r.u ? `style:text-underline-style="${r.underlineStyle==='wave'?'wave':'solid'}"${r.underlineStyle==='double'?' style:text-underline-type="double"':''} style:text-underline-width="auto" style:text-underline-color="font-color"` : '',
+        r.strike ? `style:text-line-through-style="solid" style:text-line-through-type="${r.strikeStyle==='double'?'double':'single'}"` : '',
+        r.caps==='all'?'fo:text-transform="uppercase"':r.caps==='small'?'fo:font-variant="small-caps"':'',r.highlight?`fo:background-color="${hexc(r.highlight)}"`:'',
         r.script ? `style:text-position="${r.script} 58%"` : '',
         r.color ? `fo:color="${hexc(r.color)}"` : '', r.font ? `fo:font-family="${esc(r.font)}"` : ''].filter(Boolean).join(' ');
       const value=r.t.split(NUM_FIELD).map(spaces).join('<text:page-number>1</text:page-number>');
@@ -78,14 +83,20 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       return `<text:span text:style-name="${tn}">${body}</text:span>`;
     }).join('');
     const para = `<text:p text:style-name="${ps}">${spans}</text:p>`;
-    return p.bullet ? `<text:list text:style-name="${prefix}L1"><text:list-item>${para}</text:list-item></text:list>` : para;
+    if(!p.bullet)return para;
+    const level=validBulletLevel(p.bulletLevel)?p.bulletLevel:0;
+    const name=listStyle(safeBulletChar(p.bulletChar)??'•');
+    const start=`<text:list text:style-name="${name}"><text:list-item>`;
+    return start.repeat(level+1)+para+'</text:list-item></text:list>'.repeat(level+1);
   }).join('');
 
   const elsXml = (els: El[]) => {
     let z = 0;
     return els.map((el, i) => {
       const s = one(el);
-      const body = el.anim && s ? s.replace(/^<(draw:[a-z-]+)/, `<$1 xml:id="${animId(el)}" draw:id="${animId(el)}"`) : s;
+      const nativeBody = el.anim && s ? s.replace(/^<(draw:[a-z-]+)/, `<$1 xml:id="${animId(el)}" draw:id="${animId(el)}"`) : s;
+      const href=safeSlideHref(el.href);
+      const body=href&&nativeBody?`<draw:a xlink:type="simple" xlink:href="${esc(href)}" xlink:show="new">${nativeBody}</draw:a>`:nativeBody;
       if (!el.grp) return body;
       const start = els[i-1]?.grp !== el.grp, end = els[i+1]?.grp !== el.grp;
       if (start && end) return body;
@@ -155,8 +166,8 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     const TR = { fade: 'smil:type="fade" smil:subtype="crossfade"', push: 'smil:type="pushWipe" smil:subtype="fromRight"', zoom: 'smil:type="irisWipe" smil:subtype="rectangle"' } as const;
     return pk === '|' ? '' : ` draw:style-name="${reg(pageStyles, 'dp', pk, (n) => `<style:style style:name="${n}" style:family="drawing-page"><style:drawing-page-properties${bg ? ` draw:background-size="border" draw:fill="solid" draw:fill-color="${hexc(bg)}"` : ''}${transition ? ` presentation:transition-type="manual" presentation:transition-speed="medium" ${TR[transition]}` : ''}${hide ? ' presentation:background-objects-visible="false"' : ''}${hidden?' presentation:visibility="hidden"':''}/></style:style>`)}"`;
   };
-  const bullets = Array.from({ length: 10 }, (_, i) => `<text:list-level-style-bullet text:level="${i + 1}" text:bullet-char="•" text:bullet-relative-size="100%"><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="${(0.9 * (i + 1)).toFixed(2)}cm" fo:text-indent="-0.6cm" fo:margin-left="${(0.9 * (i + 1)).toFixed(2)}cm"/></style:list-level-properties><style:text-properties fo:font-family="Arial"/></text:list-level-style-bullet>`).join('');
-  return { elsXml, pageStyle, paragraphs, auto: () => `${auto.join('')}<text:list-style style:name="${prefix}L1">${bullets}</text:list-style>` };
+  const bullets = (char:string)=>Array.from({ length: 10 }, (_, i) => `<text:list-level-style-bullet text:level="${i + 1}" text:bullet-char="${esc(char)}" text:bullet-relative-size="100%"><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="${(0.9 * (i + 1)).toFixed(2)}cm" fo:text-indent="-0.6cm" fo:margin-left="${(0.9 * (i + 1)).toFixed(2)}cm"/></style:list-level-properties><style:text-properties fo:font-family="Arial"/></text:list-level-style-bullet>`).join('');
+  return { elsXml, pageStyle, paragraphs, auto: () => auto.join('')+Array.from(listChars,([char,name])=>`<text:list-style style:name="${name}">${bullets(char)}</text:list-style>`).join('') };
   };
 
   const main = renderer(''), mst = renderer('M');
@@ -223,7 +234,7 @@ const toPt = (v: string | null): number | null => {
   return Number.isFinite(points) ? points : null;
 };
 
-interface St { family: string; parent?: string; run: Partial<Run>; align?: string; dir?: 'rtl'|'ltr'; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; mirror?: string; arrow?: boolean; startArrow?: boolean; anchor?: string; insets?:Partial<TextInsets>; noWrap?:boolean; opacity?:number; dash?:'dash'|'dot'|'solid'; lineSpacing?:number; lineSpacingPt?:number; spaceBefore?:number; spaceAfter?:number; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; hidden?:boolean; rowh?: string; colw?: string }
+interface St { family: string; parent?: string; run: Partial<Run>; align?: string; dir?: 'rtl'|'ltr'; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; mirror?: string; arrow?: boolean; startArrow?: boolean; anchor?: string; insets?:Partial<TextInsets>; noWrap?:boolean; opacity?:number; dash?:'dash'|'dot'|'solid'; lineSpacing?:number; lineSpacingPt?:number; indentLeft?:number; indentRight?:number; firstLineIndent?:number; spaceBefore?:number; spaceAfter?:number; bg?: string; trans?: 'fade' | 'push' | 'zoom'; hide?: boolean; hidden?:boolean; rowh?: string; colw?: string }
 
 export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
@@ -300,8 +311,17 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         if (weight && /^(bold|normal|[1-9]00)$/.test(weight)) s.run.b = weight === 'bold' || Number(weight) >= 600;
         const slant = A(p, NS.fo, 'font-style');
         if (slant) s.run.i = slant === 'italic' || slant === 'oblique';
-        const u = A(p, NS.style, 'text-underline-style'); if (u) s.run.u = u !== 'none';
-        const strike=A(p,NS.style,'text-line-through-style'); if(strike)s.run.strike=strike!=='none';
+        const u = A(p, NS.style, 'text-underline-style'),ut=A(p,NS.style,'text-underline-type');
+        if(u){s.run.u=u!=='none';s.run.underlineStyle=u==='wave'?'wave':ut==='double'?'double':undefined;}
+        else if(ut)s.run.underlineStyle=ut==='double'?'double':undefined;
+        const strike=A(p,NS.style,'text-line-through-style'),st=A(p,NS.style,'text-line-through-type');
+        if(strike){s.run.strike=strike!=='none';s.run.strikeStyle=st==='double'?'double':undefined;}
+        else if(st)s.run.strikeStyle=st==='double'?'double':undefined;
+        const transform=A(p,NS.fo,'text-transform'),variant=A(p,NS.fo,'font-variant');
+        if(transform!==null||variant!==null)s.run.caps=transform==='uppercase'?'all':variant==='small-caps'?'small':undefined;
+        const highlight=A(p,NS.fo,'background-color');
+        if(highlight==='transparent')s.run.highlight=undefined;
+        else if(highlight&&/^#[0-9a-f]{6}$/i.test(highlight))s.run.highlight=highlight.toLowerCase();
         const shift=A(p,NS.style,'text-position')?.trim().split(/\s+/)[0];
         if(shift){
           const n=/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)%$/.test(shift)?parseFloat(shift):0;
@@ -318,6 +338,10 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         for(const [key,attr] of [['spaceBefore','margin-top'],['spaceAfter','margin-bottom']] as const){
           const raw=A(p,NS.fo,attr),n=raw==='0'?0:toPt(raw);
           if(validParagraphSpace(n))s[key]=n;
+        }
+        for(const [key,attr] of [['indentLeft','margin-left'],['indentRight','margin-right'],['firstLineIndent','text-indent']] as const){
+          const raw=A(p,NS.fo,attr),value=raw==='0'?0:toPt(raw);
+          if(validIndent(value))s[key]=value;
         }
         const mode=A(p,NS.style,'writing-mode');
         if(mode==='rl-tb'||mode==='rl')s.dir='rtl';
@@ -392,7 +416,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   };
   const merged = (name: string | null, family: string): St => {
     const r: St = { family: '', run: {} };
-    for (const s of chain(name, family)) { Object.assign(r.run, s.run); if(s.insets)r.insets={...r.insets,...s.insets}; if(s.lineSpacing!==undefined)r.lineSpacingPt=undefined;if(s.lineSpacingPt!==undefined)r.lineSpacing=undefined; for (const k of ['align', 'dir', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'mirror', 'arrow', 'startArrow', 'anchor', 'bg', 'trans', 'hide', 'hidden', 'rowh', 'colw','noWrap','opacity','dash','lineSpacing','lineSpacingPt','spaceBefore','spaceAfter'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
+    for (const s of chain(name, family)) { Object.assign(r.run, s.run); if(s.insets)r.insets={...r.insets,...s.insets}; if(s.lineSpacing!==undefined)r.lineSpacingPt=undefined;if(s.lineSpacingPt!==undefined)r.lineSpacing=undefined; for (const k of ['align', 'dir', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'mirror', 'arrow', 'startArrow', 'anchor', 'bg', 'trans', 'hide', 'hidden', 'rowh', 'colw','noWrap','opacity','dash','lineSpacing','lineSpacingPt','indentLeft','indentRight','firstLineIndent','spaceBefore','spaceAfter'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
     return r;
   };
 
@@ -498,7 +522,18 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         }
       }
     };
-    const para = (p: Element, bullet: boolean) => {
+    const charAt=(name:string|null,level:number)=>{
+      if(!name)return;
+      const source=inMasterStyles?[stylesDoc,content]:[content,stylesDoc];
+      for(const doc of source){
+        if(!doc)continue;
+        const style=Array.from(doc.getElementsByTagNameNS(NS.text,'list-style')).find(el=>A(el,NS.style,'name')===name);
+        if(!style)continue;
+        const lvl=kids(style).find(el=>el.namespaceURI===NS.text&&el.localName==='list-level-style-bullet'&&Number(A(el,NS.text,'level'))===level+1);
+        return lvl?safeBulletChar(A(lvl,NS.text,'bullet-char')):undefined;
+      }
+    };
+    const para = (p: Element, bullet: boolean,level:number,style:string|null) => {
       const sn = A(p, NS.text, 'style-name');
       const ms = merged(sn, 'paragraph');
       const runs: Run[] = [];
@@ -513,15 +548,20 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       const al = ms.align ?? defaultParagraph?.align;
       const dir=ms.dir??defaultParagraph?.dir;
       const lineSpacing=ms.lineSpacing??(ms.lineSpacingPt===undefined?defaultParagraph?.lineSpacing:undefined),lineSpacingPt=ms.lineSpacingPt??(ms.lineSpacing===undefined?defaultParagraph?.lineSpacingPt:undefined),before=ms.spaceBefore??defaultParagraph?.spaceBefore,after=ms.spaceAfter??defaultParagraph?.spaceAfter;
-      out.push({ runs,...(dir?{dir}:{}),...(validFixedLineSpacing(lineSpacingPt)?{lineSpacingPt}:validLineSpacing(lineSpacing)?{lineSpacing}:{}),...(validParagraphSpace(before)?{spaceBefore:before}:{}),...(validParagraphSpace(after)?{spaceAfter:after}:{}), align: al==='center'?'center':al==='justify'?'justify':al==='right'||(al==='end'&&dir!=='rtl')||((al==='start'||!al)&&dir==='rtl')?'right':undefined, bullet: bullet || undefined });
+      const bulletChar=bullet?charAt(style,level):undefined;
+      const left=ms.indentLeft??defaultParagraph?.indentLeft,right=ms.indentRight??defaultParagraph?.indentRight,first=ms.firstLineIndent??defaultParagraph?.firstLineIndent;
+      out.push({ runs,...(dir?{dir}:{}),...(bullet&&validBulletLevel(level)&&level>0?{bulletLevel:level}:{}),...(bulletChar&&bulletChar!=='•'?{bulletChar}:{}),...(validIndent(left)?{indentLeft:left}:{}),...(validIndent(right)?{indentRight:right}:{}),...(validIndent(first)?{firstLineIndent:first}:{}),...(validFixedLineSpacing(lineSpacingPt)?{lineSpacingPt}:validLineSpacing(lineSpacing)?{lineSpacing}:{}),...(validParagraphSpace(before)?{spaceBefore:before}:{}),...(validParagraphSpace(after)?{spaceAfter:after}:{}), align: al==='center'?'center':al==='justify'?'justify':al==='right'||(al==='end'&&dir!=='rtl')||((al==='start'||!al)&&dir==='rtl')?'right':undefined, bullet: bullet || undefined });
     };
-    const walk = (el: Element, bullet: boolean) => {
+    const walk = (el: Element, bullet: boolean,level=-1,style:string|null=null) => {
       for (const c of kids(el)) {
         if (c.namespaceURI !== NS.text) continue;
-        if (c.localName === 'p' || c.localName === 'h') para(c, bullet);
-        else if (c.localName === 'list') for (const li of kids(c)) walk(li, li.localName !== 'list-header');
-        else if (c.localName === 'section') walk(c, bullet);
-        else if (c.localName === 'list-item' || c.localName === 'list-header') walk(c, bullet);
+        if (c.localName === 'p' || c.localName === 'h') para(c, bullet,level,style);
+        else if (c.localName === 'list'){
+          const list=A(c,NS.text,'style-name')??style;
+          const depth=Math.min(8,level+1);
+          for(const li of kids(c))if(li.namespaceURI===NS.text&&(li.localName==='list-item'||li.localName==='list-header'))walk(li,li.localName!=='list-header',depth,list);
+        }else if(c.localName==='section')walk(c,bullet,level,style);
+        else if(c.localName==='list-item'||c.localName==='list-header')walk(c,bullet,level,style);
       }
     };
     walk(box, bulletDefault);
@@ -533,7 +573,9 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const drawingOrder = (parent: Element): Element[] => {
     const nodes=kids(parent).filter(node=>node.namespaceURI===NS.draw);
     const rank=(node:Element) => {
-      const raw=A(node,NS.draw,'z-index'), value=Number(raw);
+      const direct=A(node,NS.draw,'z-index');
+      const linked=direct===null&&node.localName==='a'?kids(node).filter(c=>c.namespaceURI===NS.draw):[];
+      const raw=direct??(linked.length===1?A(linked[0],NS.draw,'z-index'):null), value=Number(raw);
       return raw!==null&&/^\d+$/.test(raw)&&Number.isSafeInteger(value)?value:null;
     };
     // Unranked nodes retain their serialization slots, including legacy OBP
@@ -575,6 +617,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           await handle(c, els, remember, dx, dy);
           if (els.length > index) remember?.(c, els[els.length - 1]);
         }
+        if(ln==='a'){const href=safeSlideHref(A(node,NS.xlink,'href'));if(href)for(const child of els.slice(start))child.href??=href;}
         if (ln === 'g' && els.length > start + 1) {
           const group = newId();
           for (const child of els.slice(start)) child.grp = group;

@@ -10,6 +10,31 @@ export const targetForExt = (ext: string): Target | null => {
   return Object.prototype.hasOwnProperty.call(MAP,key) ? MAP[key] : null;
 };
 
+// ODF's mimetype is a short ASCII token. Consume only a bounded stream,
+// rather than accumulating arbitrary decompressed metadata. JSZip 3.10.x
+// exposes this stream helper at runtime but omits it from JSZipObject typings.
+interface MimeStream {
+  on(event:'data',handler:(chunk:Uint8Array)=>void):MimeStream;
+  on(event:'end',handler:()=>void):MimeStream;
+  on(event:'error',handler:()=>void):MimeStream;
+  pause():MimeStream;
+  resume():MimeStream;
+}
+function smallMime(entry:unknown):Promise<string|null>{
+  const source=entry as {internalStream?:(kind:'uint8array')=>MimeStream}|null;
+  if(!source?.internalStream)return Promise.resolve(null);
+  return new Promise(resolve=>{
+    let stream:MimeStream;try{stream=source.internalStream!('uint8array');}catch{resolve(null);return;}
+    const bytes=new Uint8Array(256);let used=0,finished=false;
+    const finish=(v:string|null)=>{if(finished)return;finished=true;resolve(v);};
+    stream.on('data',chunk=>{
+      if(finished)return;
+      if(used+chunk.length>bytes.length){stream.pause();finish(null);return;}
+      bytes.set(chunk,used);used+=chunk.length;
+    }).on('end',()=>finish(new TextDecoder().decode(bytes.subarray(0,used)))).on('error',()=>finish(null)).resume();
+  });
+}
+
 /** Rozpoznaje typ po zawartości, gdy system nie podał nazwy pliku (np. content:// na Androidzie). */
 export async function sniffExt(data: ArrayBuffer): Promise<string | null> {
   try {
@@ -18,7 +43,7 @@ export async function sniffExt(data: ArrayBuffer): Promise<string | null> {
     if (z.file('word/document.xml')) return 'docx';
     if (z.file('xl/workbook.xml')) return 'xlsx';
     if (z.file('ppt/presentation.xml')) return 'pptx';
-    const m = await z.file('mimetype')?.async('string');
+    const m = await smallMime(z.file('mimetype'));
     const kind = /^application\/vnd\.oasis\.opendocument\.(text|spreadsheet|presentation)(?:-template)?$/.exec(m?.trim() ?? '')?.[1];
     if (kind === 'text') return 'odt';
     if (kind === 'spreadsheet') return 'ods';

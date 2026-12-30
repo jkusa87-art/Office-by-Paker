@@ -7,7 +7,7 @@ import { mountLauncher } from './launcher';
 import { initNativeOpen, tellVersion } from './native';
 import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
-import { closeSdkSettings, exclusive, type LeaveGuard } from './navigation';
+import { closeSdkSettings, closeEditorPopup, exclusive, type LeaveGuard } from './navigation';
 tellVersion();
 
 let app = document.getElementById('app')!;
@@ -72,6 +72,7 @@ async function start() {
         if (cancel) cancel.click(); else { overlay.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); overlay.click(); }
         return;
       }
+      if (closeEditorPopup(document)) return;
       if (document.querySelector('.show')) { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return; }
       if (document.fullscreenElement) { void document.exitFullscreen(); return; }
       if (guard) void navigate('#/', null, true);

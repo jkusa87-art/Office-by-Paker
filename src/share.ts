@@ -33,7 +33,7 @@ function openShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport)
     <label>Wyślij jako<select>${formats.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select></label>
     <div class="share-to">${native ? '<button type="button" class="btn primary" data-t="system">Wybierz aplikację (WhatsApp, Messenger, e-mail…)</button>'
       : TARGETS.map(([id, l]) => `<button type="button" class="btn" data-t="${id}">${l}</button>`).join('') + (d ? '<button type="button" class="btn" data-t="folder">📁 Pokaż plik w folderze</button>' : '')}</div>
-    <p class="share-note">${native ? 'PDF: wybierz „Drukuj”, a w oknie systemowym „Zapisz jako PDF”.' : ''}</p>
+    <p class="share-note" role="status" aria-live="polite" aria-atomic="true">${native ? 'PDF: wybierz „Drukuj”, a w oknie systemowym „Zapisz jako PDF”.' : ''}</p>
     <div class="row"><button type="button" class="btn" data-t="close">Zamknij</button></div></div>`;
   document.body.appendChild(bg);
   const sel = bg.querySelector('select')!, note = bg.querySelector<HTMLElement>('.share-note')!;
@@ -80,7 +80,10 @@ function openShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport)
     if (e.target === bg || t === 'close') { close(); return; }
     if (!t || busy || !bg.isConnected || !formats.length) return;
     busy = true;
+    const initiating = sendButtons.find(button=>button.contains(e.target as Node));
     sel.disabled = true;
+    sendButtons.forEach(button=>button.disabled=true);
+    if(initiating && document.activeElement===initiating)closeButton.focus({preventScroll:true});
     note.textContent = 'Przygotowuję plik…';
     try {
       const { name, blob } = await file();
@@ -102,11 +105,18 @@ function openShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport)
       }
       if(nativeWebShare){await navigator.share({ files: [f], title: name });close();return;}
       if (!await download(name, blob, blob.type) || !bg.isConnected) return;
-      window.open(TARGETS.find((x) => x[0] === t)![2], '_blank', 'noopener');
-      note.textContent = `Pobrałem „${name}”. Dołącz go w otwartym oknie (przeciągnij z folderu Pobrane).`;
+      const destination=TARGETS.find(x=>x[0]===t);
+      if(!destination)return;
+      try{window.open(destination[2], '_blank', 'noopener');}catch{/* explicit fallback link below */}
+      note.textContent=`Pobrałem „${name}”. Dołącz plik z folderu Pobrane. Jeśli okno się nie otworzyło: `;
+      const link=document.createElement('a');link.href=destination[2];link.target='_blank';link.rel='noopener noreferrer';
+      link.textContent=destination[1];note.append(link);
     } catch (err) {
       if ((err as Error).name === 'AbortError') note.textContent = '';
       else note.textContent = `Nie udało się udostępnić: ${(err as Error).message}`;
-    } finally { busy = false; sel.disabled = false; }
+    } finally {
+      busy=false;sel.disabled=false;sendButtons.forEach(button=>button.disabled=false);
+      if(bg.isConnected && initiating?.isConnected && document.activeElement===closeButton)initiating.focus({preventScroll:true});
+    }
   });
 }

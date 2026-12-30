@@ -93,8 +93,8 @@ function odtPara(pp: Element | undefined): ParaFmt & Flow {
   const percent = /^([0-9]+(?:\.[0-9]*)?|\.[0-9]+)%$/.exec(lh?.trim() ?? '');
   if (percent && Number.isFinite(Number(percent[1])) && Number(percent[1]) > 0) f.lineHeight = String(Number((Number(percent[1])/100).toPrecision(12)));
   else if (lh === 'normal') f.lineHeight = '1';
-  else if (cm(lh ?? null) != null) f.lineHeight = `${pt(cm(lh)!)}pt`;
-  else if (atLeast != null) f.lineHeight = `min${pt(atLeast)}pt`;
+  else if (cm(lh ?? null) != null) f.lineHeight = `${Number((cm(lh)!/2.54*72).toPrecision(12))}pt`;
+  else if (atLeast != null) f.lineHeight = `min${Number((atLeast/2.54*72).toPrecision(12))}pt`;
   return f;
 }
 
@@ -359,7 +359,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     }
     return p;
   };
-  const defPara = [content, ...(shared ? [shared] : [])]
+  const defPara = [...(shared ? [shared] : []), content]
     .flatMap((d) => Array.from(d.getElementsByTagNameNS(NS_STYLE, 'default-style')))
     .filter((s) => s.getAttributeNS(NS_STYLE, 'family') === 'paragraph')
     .map((s) => odtPara(kids(s).find((c) => is(c, NS_STYLE, 'paragraph-properties'))))

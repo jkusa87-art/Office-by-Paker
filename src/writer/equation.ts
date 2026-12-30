@@ -2,13 +2,24 @@
 export type Eq =
   | { k: 'seq'; c: Eq[] } | { k: 't'; s: string } | { k: 'grp'; c: Eq[] }
   | { k: 'f'; n: Eq; d: Eq } | { k: 'sup'; b: Eq; e: Eq } | { k: 'sub'; b: Eq; e: Eq } | { k: 'rad'; c: Eq[]; degree?: Eq[] }
-  | { k:'pre'; sub:Eq[]; sup:Eq[]; base:Eq[] };
+  | { k:'pre'; sub:Eq[]; sup:Eq[]; base:Eq[] }
+  | { k:'acc'; mark:string; base:Eq[] } | { k:'bar'; bottom:boolean; base:Eq[] };
 
 const SYM: Record<string, string> = {
   alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', theta: 'θ', lambda: 'λ', mu: 'μ', pi: 'π', rho: 'ρ', sigma: 'σ', tau: 'τ', phi: 'φ', omega: 'ω',
   Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Pi: 'Π', Sigma: 'Σ', Phi: 'Φ', Omega: 'Ω',
   inf: '∞', infty: '∞', sum: '∑', int: '∫', prod: '∏', times: '×', cdot: '·', approx: '≈', deg: '°', partial: '∂', nabla: '∇',
 };
+// A native mathematical accent can be a combining character. Render a
+// spacing equivalent above its base where available; retain the exact code
+// point for the editable source and Word export.
+const ACCENT_DISPLAY: Record<string,string> = {
+  '\u0300':'`','\u0301':'´','\u0302':'ˆ','\u0303':'˜','\u0304':'¯','\u0306':'˘','\u0307':'˙','\u0308':'¨','\u030a':'˚','\u030c':'ˇ',
+  '\u20d7':'→','\u20d6':'←','\u20e1':'↔',
+};
+const accentMark=(cp:number):string|null=>Number.isSafeInteger(cp)&&cp>=0x20&&cp<=0x10ffff&&!(cp>=0xd800&&cp<=0xdfff)&&cp!==0xfffe&&cp!==0xffff
+  ? String.fromCodePoint(cp) : null;
+const accentCode=(mark:string)=>mark.codePointAt(0)!.toString(16).toUpperCase().padStart(4,'0');
 const OPS: [string, string][] = [['<=', '≤'], ['>=', '≥'], ['!=', '≠'], ['+-', '±'], ['->', '→'], ['=>', '⇒']];
 
 export function parseEq(src: string): Eq {
@@ -93,6 +104,26 @@ export function parseEq(src: string): Eq {
     for (const [a, b] of OPS) if (src.startsWith(a, i)) { i += a.length; return { k: 't', s: b }; }
     if (/[A-Za-z]/.test(ch)) {
       let w = ''; while (i < src.length && /[A-Za-z]/.test(src[i])) w += src[i++];
+      if(w==='acc'||w==='bar'||w==='underbar'){
+        const end=i;skipWs();
+        if(peek()==='('){
+          const begin=i;
+          i++;
+          let mark:string|null=null;
+          if(w==='acc'){
+            const code=/^([0-9a-f]{4,6})\s*;/i.exec(src.slice(i));
+            if(code){mark=accentMark(parseInt(code[1],16));i+=code[0].length;}
+          }
+          const base=seq(true);
+          if(base.length&&peek()===')'&&(w!=='acc'||mark)){
+            i++;
+            return w==='acc'?{k:'acc',mark:mark!,base}:{k:'bar',bottom:w==='underbar',base};
+          }
+          const closed=peek()===')';if(closed)i++;
+          return {k:'t',s:w+src.slice(begin,i)};
+        }
+        i=end;
+      }
       if(w==='pre'){
         const end=i;skipWs();
         if(peek()==='('){
@@ -164,6 +195,8 @@ export function eqHtml(x: Eq): string {
     case 'sup': return eqHtml(x.b) + `<sup>${eqHtml(x.e)}</sup>`;
     case 'sub': return eqHtml(x.b) + `<sub>${eqHtml(x.e)}</sub>`;
     case 'pre': return `<span class="eq-prescripts" style="display:inline-grid;vertical-align:middle;line-height:1;font-size:.7em;text-align:right"><span>${x.sup.map(eqHtml).join('') || '&#160;'}</span><span>${x.sub.map(eqHtml).join('') || '&#160;'}</span></span>` + x.base.map(eqHtml).join('');
+    case 'acc': return `<span class="eq-accent" style="display:inline-grid;vertical-align:middle;text-align:center;line-height:1"><span style="font-size:.8em">${e(ACCENT_DISPLAY[x.mark]??x.mark)}</span><span>${x.base.map(eqHtml).join('')}</span></span>`;
+    case 'bar': return `<span class="eq-bar" style="text-decoration:${x.bottom?'underline':'overline'}">${x.base.map(eqHtml).join('')}</span>`;
     case 'rad': return `<span class="eq-r">${x.degree ? `<sup class="eq-degree">${x.degree.map(eqHtml).join('')}</sup>` : ''}√<span class="eq-rc">${x.c.map(eqHtml).join('')}</span></span>`;
   }
 }
@@ -199,6 +232,8 @@ export function eqPlain(src: string): string {
       case 'sup': return `${p(x.b)}^${operand(x.e, true)}`;
       case 'sub': return `${p(x.b)}_${operand(x.e, true)}`;
       case 'pre': return 'pre('+[x.sub,x.sup,x.base].map(c=>c.map(p).join('')).join(';')+')';
+      case 'acc': return 'acc('+accentCode(x.mark)+';'+x.base.map(p).join('')+')';
+      case 'bar': return (x.bottom?'underbar':'bar')+'('+x.base.map(p).join('')+')';
       case 'rad': return x.degree ? 'root(' + x.degree.map(p).join('') + ';' + x.c.map(p).join('') + ')' : '√(' + x.c.map(p).join('') + ')';
     }
   };
@@ -221,6 +256,18 @@ export function ommlToLinear(el: Element): string {
       case 'sPre': {
         const part=(name:string)=>{const s=lin(kid(n,name));return s.includes(';')?'('+s+')':s;};
         return 'pre('+[part('sub'),part('sup'),part('e')].join(';')+')';
+      }
+      case 'acc': {
+        const prop=kid(n,'accPr'),chr=prop&&kid(prop,'chr');
+        const raw=chr?.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/math','val')??chr?.getAttribute('m:val');
+        const cp=raw?raw.codePointAt(0)!:0x0302;
+        const mark=accentMark(cp)??'\u0302';
+        return 'acc('+accentCode(mark)+';'+lin(kid(n,'e'))+')';
+      }
+      case 'bar': {
+        const prop=kid(n,'barPr'),pos=prop&&kid(prop,'pos');
+        const value=pos?.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/math','val')??pos?.getAttribute('m:val');
+        return (value==='bot'?'underbar':'bar')+'('+lin(kid(n,'e'))+')';
       }
       case 'rad': {
         const body = lin(kid(n, 'e'));
