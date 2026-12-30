@@ -24,6 +24,7 @@ import { isPhone, mountMobile } from '../mobile';
 import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { mountContextMenu } from './ctxmenu';
 import { editCellPadding, editCellBorders, editCellDirection, editTableRowHeight, editTableRowSplit } from './tableCommands';
+import { editParagraphDirection, editParagraphBackground, editParagraphWidows, editParagraphContextSpacing } from './paragraphCommands';
 import { mountImageResize } from './imgresize';
 import { insertPageBreak, setColumns } from './nodes';
 import { mergeDocument, previewMeta, readData, type MergeData } from './mailmerge';
@@ -993,6 +994,10 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       item('WIELKIE LITERY', caseTo('upper')), item('małe litery', caseTo('lower')), item('Każde Słowo Wielką', caseTo('title')), item('Jak w zdaniu', caseTo('sentence')), item('zAMIEŃ wIELKOŚĆ lITER', caseTo('toggle')), '-',
       item('Wyrównaj do lewej', press('al-left'), 'Ctrl+L'), item('Wyśrodkuj', press('al-center'), 'Ctrl+E'), item('Wyrównaj do prawej', press('al-right'), 'Ctrl+R'), item('Wyjustuj', press('al-justify'), 'Ctrl+J'), '-',
       item('Akapit…', press('para')),
+      item('Kierunek akapitu…', () => void editParagraphDirection(editor,root)),
+      item('Tło akapitu…', () => void editParagraphBackground(editor,root)),
+      item('Kontrola wdów i sierot…', () => void editParagraphWidows(editor,root)),
+      item('Odstępy akapitów tego samego stylu…', () => void editParagraphContextSpacing(editor,root)),
       item('Odstęp przed akapitem', spaceToggle('spaceBefore', 12), '', { checked: () => currentPara(editor).spaceBefore > 0 }),
       item('Odstęp po akapicie', spaceToggle('spaceAfter', 8), '', { checked: () => currentPara(editor).spaceAfter > 0 }), item('Zwiększ wcięcie', press('indent'), 'Ctrl+]'), item('Zmniejsz wcięcie', press('outdent'), 'Ctrl+['), '-',
       item('Lista punktowana', press('ul'), 'Ctrl+Shift+8', mark('bulletList')), item('Lista numerowana', press('ol'), 'Ctrl+Shift+7', mark('orderedList')), item('Lista zadań', press('task'), 'Ctrl+Shift+9', mark('taskList')),
