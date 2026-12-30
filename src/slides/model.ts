@@ -322,6 +322,24 @@ export type Transition = 'fade' | 'push' | 'zoom' | 'wipe' | 'split';
 export type TransitionSpeed='fast'|'med'|'slow';
 export type TransitionDirection='left'|'right'|'up'|'down';
 export type AnimationDirection='left'|'right'|'top'|'bottom';
+export type SplitOrientation='vertical'|'horizontal';
+export type SplitDirection='out'|'in';
+export const validSplitOrientation=(value:unknown):value is SplitOrientation=>value==='vertical'||value==='horizontal';
+export const validSplitDirection=(value:unknown):value is SplitDirection=>value==='out'||value==='in';
+/** The doors can move along either axis, revealing the new slide from the
+ * centre (out) or both outside edges (in). Same point counts in the reverse
+ * polygons let browsers interpolate rather than jump between masks. */
+export function splitClipFrames(orientation:SplitOrientation='vertical',direction:SplitDirection='out'):[string,string] {
+  if(direction==='out')return [orientation==='horizontal'?'inset(50% 0 50% 0)':'inset(0 50% 0 50%)','inset(0)'];
+  if(orientation==='horizontal')return [
+    'polygon(0 0,100% 0,100% 0,0 0,0 100%,100% 100%,100% 100%,0 100%)',
+    'polygon(0 0,100% 0,100% 50%,0 50%,0 50%,100% 50%,100% 100%,0 100%)',
+  ];
+  return [
+    'polygon(0 0,0 100%,0 100%,0 0,100% 0,100% 100%,100% 100%,100% 0)',
+    'polygon(0 0,0 100%,50% 100%,50% 0,50% 0,50% 100%,100% 100%,100% 0)',
+  ];
+}
 export const validTransitionSpeed=(value:unknown):value is TransitionSpeed=>value==='fast'||value==='med'||value==='slow';
 export const validTransitionDirection=(value:unknown):value is TransitionDirection=>value==='left'||value==='right'||value==='up'||value==='down';
 export const validAnimationDirection=(value:unknown):value is AnimationDirection=>value==='left'||value==='right'||value==='top'||value==='bottom';
@@ -337,7 +355,7 @@ export function moveAnimationStep(els:El[],target:El,index:number):boolean{
 }
 /** Sekcja: kolejne slajdy z tym samym `id`. */
 export interface Section { id: string; name: string }
-export interface Slide { name?: string; bg?: string; els: El[]; notes?: string; transition?: Transition; transitionSpeed?:TransitionSpeed; transitionDirection?:TransitionDirection; zoomDirection?:'in'|'out'; advanceAfter?:number; section?: Section; hideMaster?: boolean; hidden?: boolean }
+export interface Slide { name?: string; bg?: string; els: El[]; notes?: string; transition?: Transition; transitionSpeed?:TransitionSpeed; transitionDirection?:TransitionDirection; zoomDirection?:'in'|'out'; splitOrientation?:SplitOrientation; splitDirection?:SplitDirection; advanceAfter?:number; section?: Section; hideMaster?: boolean; hidden?: boolean }
 /** `master` – slajd wzorcowy: tło i obiekty widoczne na wszystkich slajdach. */
 export interface Deck { w: number; h: number; slides: Slide[]; media: Record<string, string>; master?: Slide }
 

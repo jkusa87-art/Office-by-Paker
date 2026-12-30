@@ -12,7 +12,7 @@ import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
-import { tl, makeTable, tableEdit, tableReorder, tableTrackChange, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, validTransitionSpeed, validTransitionDirection, validAnimationDirection, validAdvanceAfter, validAnimationDuration, transitionDurationMs, moveAnimationStep, TransitionSpeed, TransitionDirection, AnimationDirection, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
+import { tl, makeTable, tableEdit, tableReorder, tableTrackChange, tableShares, tableHeaderText, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, splitClipFrames, validAnimationDirection, validAdvanceAfter, validAnimationDuration, transitionDurationMs, moveAnimationStep, TransitionSpeed, TransitionDirection, AnimationDirection, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
 import { esc, colorToHex } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -798,8 +798,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
           ...(s.transition?[['Szybkość przejścia…',transitionSpeedDialog] as CtxEntry]:[]),
           ...(s.transition==='push'||s.transition==='wipe'?[['Kierunek przejścia…',transitionDirectionDialog] as CtxEntry]:[]),
           ...(s.transition==='zoom'?[['Kierunek powiększenia…',zoomDirectionDialog] as CtxEntry]:[]),
+          ...(s.transition==='split'?[['Oś rozsunięcia…',splitOrientationDialog] as CtxEntry,['Kierunek rozsunięcia…',splitDirectionDialog] as CtxEntry]:[]),
           ['Automatyczne przejście…',advanceDialog],
           ['Rozpocznij pokaz od tego slajdu', () => $('play').click()],
+          ['Pokaz w oknie od tego slajdu', () => play(cur,false,false)],
         ]);
         if(keyboard)document.querySelector<HTMLElement>('.ctxmenu [role="menuitem"]')?.focus({preventScroll:true});
       };
@@ -1663,6 +1665,14 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     return validTransitionDirection(d)?{transitionDirection:d==='left'?undefined:d}:undefined;
   },'Wybierz prawidłowy kierunek przejścia.');
   const zoomDirectionDialog=()=>slideSetting(s=>s.transition==='zoom','Kierunek powiększenia',s=>[{label:'Kierunek',value:s.zoomDirection==='out'?'Pomniejszenie':'Powiększenie',options:['Powiększenie','Pomniejszenie']}],(_s,[mode])=>mode==='Powiększenie'?{zoomDirection:undefined}:mode==='Pomniejszenie'?{zoomDirection:'out'}:undefined,'Wybierz prawidłowy kierunek.');
+  const splitOrientationDialog=()=>slideSetting(s=>s.transition==='split','Oś rozsunięcia',s=>[{label:'Oś',value:s.splitOrientation==='horizontal'?'Pozioma (góra i dół)':'Pionowa (lewo i prawo)',options:['Pionowa (lewo i prawo)','Pozioma (góra i dół)']}],(_s,[axis])=>{
+    const v=axis==='Pozioma (góra i dół)'?'horizontal':axis==='Pionowa (lewo i prawo)'?'vertical':undefined;
+    return validSplitOrientation(v)?{splitOrientation:v==='vertical'?undefined:v}:undefined;
+  },'Wybierz prawidłową oś rozsunięcia.');
+  const splitDirectionDialog=()=>slideSetting(s=>s.transition==='split','Kierunek rozsunięcia',s=>[{label:'Kierunek',value:s.splitDirection==='in'?'Od krawędzi do środka':'Od środka do krawędzi',options:['Od środka do krawędzi','Od krawędzi do środka']}],(_s,[mode])=>{
+    const v=mode==='Od krawędzi do środka'?'in':mode==='Od środka do krawędzi'?'out':undefined;
+    return validSplitDirection(v)?{splitDirection:v==='out'?undefined:v}:undefined;
+  },'Wybierz prawidłowy kierunek rozsunięcia.');
   const advanceDialog=()=>slideSetting(()=>true,'Automatyczne przejście do następnego slajdu',s=>[{label:'Sekundy (od 0,1 do 3600; 0 = ręcznie)',value:String(s.advanceAfter??0)}],(_s,[raw])=>{
     const seconds=decimal(raw);if(seconds===0)return {advanceAfter:undefined};if(!validAdvanceAfter(seconds))return;
     return {advanceAfter:Math.round(seconds*1000)/1000};
@@ -1671,16 +1681,17 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     s.transition=v;
     if(v!=='push'&&v!=='wipe')delete s.transitionDirection;
     if(v!=='zoom')delete s.zoomDirection;
+    if(v!=='split'){delete s.splitOrientation;delete s.splitDirection;}
     if(!v)delete s.transitionSpeed;
   };
   transEl.addEventListener('change', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; act(() => applyTransition(slide(),v)); });
   $('anim').addEventListener('change', () => { const v = ($('anim') as HTMLSelectElement).value as El['anim'] || undefined; act(() => { for (const e of selEls()) { if(v){e.anim=v;if(v!=='wipe')delete e.animDirection;if(v==='appear')delete e.animDuration;}else{delete e.anim;delete e.animOrder;delete e.animDuration;delete e.animDirection;} } }); });
-  $('trans-all').addEventListener('click', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; const source=slide(),speed=source.transitionSpeed,direction=source.transitionDirection,zoom=source.zoomDirection;act(()=>{deck.slides.forEach(s=>{applyTransition(s,v);if(v)s.transitionSpeed=speed;if(v==='push'||v==='wipe')s.transitionDirection=direction;if(v==='zoom')s.zoomDirection=zoom;});}); toast(root, v ? 'Przejście zastosowane do wszystkich slajdów' : 'Usunięto przejścia ze wszystkich slajdów'); });
+  $('trans-all').addEventListener('click', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; const source=slide(),speed=source.transitionSpeed,direction=source.transitionDirection,zoom=source.zoomDirection,axis=source.splitOrientation,split=source.splitDirection;act(()=>{deck.slides.forEach(s=>{applyTransition(s,v);if(v)s.transitionSpeed=speed;if(v==='push'||v==='wipe')s.transitionDirection=direction;if(v==='zoom')s.zoomDirection=zoom;if(v==='split'){s.splitOrientation=axis;s.splitDirection=split;}});}); toast(root, v ? 'Przejście zastosowane do wszystkich slajdów' : 'Usunięto przejścia ze wszystkich slajdów'); });
   syncMetaFn = syncMeta; syncMeta();
 
   // ---------- pokaz slajdów ----------
   let show: HTMLElement | null = null;
-  function play(from = cur, presenter = false) {
+  function play(from = cur, presenter = false, fullscreen = true) {
     if (show || disposed || !root.isConnected || !deck.slides.length) return;
     finishEdit(); setMaster(false);
     let i = Number.isInteger(from) ? Math.max(0,Math.min(deck.slides.length-1,from)) : cur;
@@ -1703,11 +1714,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const updateClock=()=>{if(timerEl){const seconds=Math.floor((clockElapsed+(clockRunning?Date.now()-clockStarted:0))/1000);timerEl.textContent=`${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`;}};
     let transitionAnimation:Animation|undefined;
     if (presenter) {
-      show.innerHTML = '<div class="pv-main"></div><aside class="pv-side"><div class="pv-label">Następny slajd</div><div class="pv-next"><div class="stage pv-nstage"></div></div><div class="pv-info"><span class="pv-count"></span><span class="pv-timer" aria-label="Czas prezentacji">00:00</span></div><div class="row"><button type="button" class="btn" data-show="clock-pause">Wstrzymaj zegar</button><button type="button" class="btn" data-show="clock-reset">Wyzeruj zegar</button></div><div class="row"><button type="button" class="btn" data-show="prev">Wstecz</button><button type="button" class="btn" data-show="next">Dalej</button><button type="button" class="btn" data-show="close">Zakończ pokaz</button></div><div class="pv-label">Notatki</div><div class="pv-notes"></div><div class="pv-help">← → zmiana slajdu · Esc koniec</div></aside>';
+      show.innerHTML = '<div class="pv-main"></div><aside class="pv-side"><div class="pv-label">Następny slajd</div><div class="pv-next"><div class="stage pv-nstage"></div></div><div class="pv-info"><span class="pv-count"></span><span class="pv-timer" aria-label="Czas prezentacji">00:00</span></div><div class="row"><button type="button" class="btn" data-show="clock-pause">Wstrzymaj zegar</button><button type="button" class="btn" data-show="clock-reset">Wyzeruj zegar</button></div><div class="row"><button type="button" class="btn" data-show="prev">Wstecz</button><button type="button" class="btn" data-show="next">Dalej</button><button type="button" class="btn" data-show="close">Zakończ pokaz</button></div><div class="row"><button type="button" class="btn" data-show="slide-prev">Poprzedni slajd</button><button type="button" class="btn" data-show="slide-next">Następny slajd</button></div><form class="row" data-role="show-jump"><label for="show-slide-number">Numer slajdu</label><input id="show-slide-number" data-show="slide-number" type="number" min="1" step="1" required style="width:5em"><button type="submit" class="btn" data-show="jump">Przejdź</button></form><div data-role="show-jump-status" role="status"></div><div class="row"><button type="button" class="btn" data-show="black" aria-pressed="false">Czarny ekran</button><button type="button" class="btn" data-show="white" aria-pressed="false">Biały ekran</button></div><div class="row"><button type="button" class="btn" data-show="auto-pause" aria-pressed="false">Wstrzymaj auto-przejścia</button><span data-role="auto-remaining" aria-label="Czas do następnego slajdu"></span></div><div class="pv-label">Notatki</div><div class="pv-notes"></div><div class="pv-help">← → zmiana slajdu · Esc koniec</div></aside>';
       mainEl = show.querySelector('.pv-main'); mainEl!.append(box);
       nextBox = show.querySelector('.pv-nstage'); nextWrap = show.querySelector('.pv-next'); notesBox = show.querySelector('.pv-notes'); countEl = show.querySelector('.pv-count'); timerEl = show.querySelector('.pv-timer');
       clockStarted=Date.now();
-      timer=window.setInterval(updateClock,1000);
+      timer=window.setInterval(()=>{updateClock();updateAdvanceInfo();},250);
       const pause=overlay.querySelector<HTMLButtonElement>('[data-show=clock-pause]')!;
       pause.addEventListener('click',()=>{if(clockRunning){clockElapsed+=Date.now()-clockStarted;clockRunning=false;pause.textContent='Wznów zegar';}else{clockStarted=Date.now();clockRunning=true;pause.textContent='Wstrzymaj zegar';}updateClock();});
       overlay.querySelector('[data-show=clock-reset]')?.addEventListener('click',()=>{clockElapsed=0;clockStarted=Date.now();updateClock();});
@@ -1718,15 +1729,58 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const animEls = () => animationElements(deck.slides[i].els);
     const reduced=()=>typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches;
     const clipFrom=(direction:AnimationDirection)=>direction==='right'?'inset(0 0 0 100%)':direction==='top'?'inset(0 0 100% 0)':direction==='bottom'?'inset(100% 0 0 0)':'inset(0 100% 0 0)';
-    let advanceTimer=0,advanceDeadline=0,advanceRemaining:number|undefined;
-    const clearAdvance=()=>{if(advanceTimer)window.clearTimeout(advanceTimer);advanceTimer=0;};
-    const pauseAdvance=()=>{if(advanceTimer){advanceRemaining=Math.max(0,advanceDeadline-Date.now());clearAdvance();}};
-    const resumeAdvance=()=>{
-      if(advanceTimer||advanceRemaining===undefined||step<animEls().length||blank||show!==overlay)return;
-      advanceDeadline=Date.now()+advanceRemaining;
-      advanceTimer=window.setTimeout(()=>{advanceTimer=0;advanceRemaining=undefined;if(show===overlay&&!blank)next();},advanceRemaining);
+    let advanceTimer=0,advanceDeadline=0,advanceRemaining:number|undefined,transitionDeadline=0;
+    let manualPause=false,visibilityPause=false;
+    const autoInfo=overlay.querySelector<HTMLElement>('[data-role=auto-remaining]');
+    const autoPause=overlay.querySelector<HTMLButtonElement>('[data-show=auto-pause]');
+    const jumpInput=overlay.querySelector<HTMLInputElement>('[data-show=slide-number]');
+    const jumpStatus=overlay.querySelector<HTMLElement>('[data-role=show-jump-status]');
+    if(jumpInput)jumpInput.max=String(deck.slides.length);
+    const updateAdvanceInfo=()=>{
+      if(!autoInfo)return;
+      if(!validAdvanceAfter(deck.slides[i].advanceAfter)){
+        autoInfo.textContent='Ręczne przejście';return;
+      }
+      if(step<animEls().length){autoInfo.textContent='Oczekuje na animacje';return;}
+      const remaining=advanceTimer?Math.max(0,advanceDeadline-Date.now()):advanceRemaining;
+      if(remaining===undefined){autoInfo.textContent='Ręczne przejście';return;}
+      const secs=Math.ceil(remaining/1000);
+      autoInfo.textContent=(manualPause||visibilityPause||blank?'Wstrzymano: ':'Za ')+String(Math.floor(secs/60)).padStart(2,'0')+':'+String(secs%60).padStart(2,'0');
     };
-    const resetAdvance=(effectDelay=0)=>{clearAdvance();const seconds=deck.slides[i].advanceAfter;advanceRemaining=validAdvanceAfter(seconds)?Math.round(seconds*1000)+effectDelay:undefined;resumeAdvance();};
+    const splitStyle=document.createElement('style');
+    splitStyle.textContent=(['vertical','horizontal'] as const).flatMap(axis=>(['out','in'] as const).map(direction=>{
+      const [from,to]=splitClipFrames(axis,direction);
+      return `@keyframes paker-split-${axis}-${direction}{from{clip-path:${from}}to{clip-path:${to}}}`;
+    })).join('');
+    overlay.append(splitStyle);
+    const clearAdvance=()=>{if(advanceTimer)window.clearTimeout(advanceTimer);advanceTimer=0;};
+    const pauseAdvance=()=>{if(advanceTimer){advanceRemaining=Math.max(0,advanceDeadline-Date.now());clearAdvance();}updateAdvanceInfo();};
+    const resumeAdvance=()=>{
+      if(advanceTimer||advanceRemaining===undefined||step<animEls().length||blank||manualPause||visibilityPause||show!==overlay){updateAdvanceInfo();return;}
+      advanceDeadline=Date.now()+advanceRemaining;
+      advanceTimer=window.setTimeout(()=>{
+        advanceTimer=0;
+        if(show!==overlay)return;
+        if(blank||manualPause||visibilityPause){advanceRemaining=0;updateAdvanceInfo();return;}
+        advanceRemaining=undefined;next();
+      },advanceRemaining);
+      updateAdvanceInfo();
+    };
+    const resetAdvance=(effectDelay=0)=>{
+      clearAdvance();const seconds=deck.slides[i].advanceAfter;
+      const delay=Math.max(effectDelay, Math.max(0,transitionDeadline-Date.now()));
+      advanceRemaining=validAdvanceAfter(seconds)?Math.round(seconds*1000)+delay:undefined;resumeAdvance();
+    };
+    const visibilityChanged=()=>{
+      if(show!==overlay)return;
+      visibilityPause=document.visibilityState==='hidden';
+      if(visibilityPause)pauseAdvance();else resumeAdvance();
+    };
+    if(autoPause)autoPause.addEventListener('click',()=>{
+      manualPause=!manualPause;autoPause.setAttribute('aria-pressed',String(manualPause));
+      autoPause.textContent=manualPause?'Wznów auto-przejścia':'Wstrzymaj auto-przejścia';
+      if(manualPause)pauseAdvance();else resumeAdvance();
+    });
     const applyAnim = (animate: boolean) => {
       animEls().forEach((e, k) => {
         const d = Array.from(box.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node => node.dataset.id === e.id); if (!d) return;
@@ -1771,6 +1825,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         if (following >= 0) paintSlide(nextBox!, deck, deck.slides[following]); else nextBox!.innerHTML = '<div class="pv-end">Koniec pokazu</div>';
         notesBox!.textContent = deck.slides[i].notes?.trim() || '(brak notatek do tego slajdu)';
         countEl!.textContent = `Slajd ${i + 1} z ${deck.slides.length}`;
+        if(jumpInput&&!resizing){jumpInput.value=String(i+1);if(jumpStatus)jumpStatus.textContent='';}
       } else {
         const k = Math.min(innerWidth / deck.w, innerHeight / deck.h);
         box.style.transform = `translate(-50%,-50%) scale(${k})`;
@@ -1780,8 +1835,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if(!resizing){
         transitionAnimation?.cancel();transitionAnimation=undefined;
         box.classList.remove('tr-fade','tr-push','tr-zoom','tr-wipe','tr-split');
-        box.style.animation='';box.style.animationDuration='';
+        box.style.animation='';box.style.animationDuration='';box.style.animationName='';
+        transitionDeadline=0;
         delete box.dataset.transitionDirection;delete box.dataset.transitionSpeed;delete box.dataset.zoomDirection;
+        delete box.dataset.splitOrientation;delete box.dataset.splitDirection;
         void box.offsetWidth;
         if(tr&&!first){
           box.classList.add('tr-'+tr);
@@ -1790,12 +1847,18 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
           box.dataset.transitionSpeed=speed;box.style.animationDuration=duration+'ms';
           if(tr==='push'||tr==='wipe')box.dataset.transitionDirection=direction;
           if(tr==='zoom')box.dataset.zoomDirection=source.zoomDirection??'in';
+          const axis=validSplitOrientation(source.splitOrientation)?source.splitOrientation:'vertical',split=validSplitDirection(source.splitDirection)?source.splitDirection:'out';
+          if(tr==='split'){
+            box.dataset.splitOrientation=axis;box.dataset.splitDirection=split;
+            box.style.animationName=`paker-split-${axis}-${split}`;
+          }
+          if(!reduced())transitionDeadline=Date.now()+duration;
           if(reduced())box.style.animation='none';
           else if(typeof box.animate==='function'){
             const base=box.style.transform;
             const offset=direction==='left'?'translateX(100%)':direction==='right'?'translateX(-100%)':direction==='up'?'translateY(100%)':'translateY(-100%)';
             const fromDir:AnimationDirection=direction==='left'?'right':direction==='right'?'left':direction==='up'?'bottom':'top';
-            const frames:Keyframe[]=tr==='fade'?[{opacity:0},{opacity:1}]:tr==='push'?[{transform:base+' '+offset},{transform:base}]:tr==='zoom'?[{transform:base+` scale(${source.zoomDirection==='out'?1.3:.7})`,opacity:0},{transform:base,opacity:1}]:tr==='wipe'?[{clipPath:clipFrom(fromDir)},{clipPath:'inset(0)'}]:[{clipPath:'inset(0 50% 0 50%)'},{clipPath:'inset(0)'}];
+            const frames:Keyframe[]=tr==='fade'?[{opacity:0},{opacity:1}]:tr==='push'?[{transform:base+' '+offset},{transform:base}]:tr==='zoom'?[{transform:base+` scale(${source.zoomDirection==='out'?1.3:.7})`,opacity:0},{transform:base,opacity:1}]:tr==='wipe'?[{clipPath:clipFrom(fromDir)},{clipPath:'inset(0)'}]:splitClipFrames(axis,split).map(clipPath=>({clipPath}));
             box.style.animation='none';transitionAnimation=box.animate(frames,{duration,easing:'ease-out'});
           }
         }
@@ -1813,6 +1876,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       window.removeEventListener('paker:leave', close); clearInterval(timer);clearAdvance();transitionAnimation?.cancel();
       document.removeEventListener('keydown', key, true); window.removeEventListener('resize', resizeH);
       document.removeEventListener('fullscreenchange', fullscreenChanged);
+      document.removeEventListener('visibilitychange',visibilityChanged);
       show = null;
       if (document.fullscreenElement===overlay) document.exitFullscreen?.().catch(() => 0);
       overlay.remove();
@@ -1827,13 +1891,19 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         if(step>=animEls().length)resetAdvance(effect.anim==='appear'||reduced()?0:validAnimationDuration(effect.animDuration)?effect.animDuration:500);
         return;
       }
+      nextSlide();
+    };
+    const nextSlide=()=>{
       const following=visible(i+1,1);
       if(following>=0){i=following;draw();}else close();
     };
-    const prev = () => {
-      if (step > 0 && animEls().length) { step--; clearAdvance();advanceRemaining=undefined;repaint(false,true);return; }
+    const previousSlide=()=>{
       const previous=visible(i-1,-1);
       if(previous>=0){i=previous;draw(true);}
+    };
+    const prev = () => {
+      if (step > 0 && animEls().length) { step--; clearAdvance();advanceRemaining=undefined;repaint(false,true);updateAdvanceInfo();return; }
+      previousSlide();
     };
     let digits = '', lastDigit = 0, blank = '';
     const screen = (color: string) => {
@@ -1842,18 +1912,21 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       area.style.backgroundColor = color;
       box.style.visibility = color ? 'hidden' : '';
       if(color){pauseAdvance();overlay.focus();}else resumeAdvance();
+      overlay.querySelector('[data-show=black]')?.setAttribute('aria-pressed',String(color==='black'));
+      overlay.querySelector('[data-show=white]')?.setAttribute('aria-pressed',String(color==='white'));
     };
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
       if (e.key==='Tab') {
         e.preventDefault(); e.stopPropagation();
-        const buttons=[...Array.from(overlay.querySelectorAll<HTMLElement>('button[data-show]')),...(blank?[]:Array.from(box.querySelectorAll<HTMLElement>('a[href]')).filter(a=>a.closest<HTMLElement>('.sel-el')?.style.visibility!=='hidden'))];
+        const buttons=[...Array.from(overlay.querySelectorAll<HTMLElement>('button[data-show],input[data-show]')),...(blank?[]:Array.from(box.querySelectorAll<HTMLElement>('a[href]')).filter(a=>a.closest<HTMLElement>('.sel-el')?.style.visibility!=='hidden'))];
         if (!buttons.length) return;
         const index=buttons.indexOf(document.activeElement as HTMLElement);
         const nextIndex=index<0?(e.shiftKey?buttons.length-1:0):(index+(e.shiftKey?-1:1)+buttons.length)%buttons.length;
         buttons[nextIndex].focus();
         return;
       }
+      if(e.key!=='Escape'&&e.target instanceof Element&&e.target.closest('[data-role=show-jump] input')){e.stopPropagation();return;}
       if (['Enter',' '].includes(e.key) && e.target instanceof Element && e.target.closest('button[data-show],a[href]')) return;
       if (!/^[bw0-9]$/i.test(e.key) && !['Escape','Home','End','ArrowRight','ArrowDown','PageDown',' ','Enter','ArrowLeft','ArrowUp','PageUp','Backspace'].includes(e.key)) return;
       e.preventDefault(); e.stopPropagation();
@@ -1881,9 +1954,23 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     overlay.querySelector('[data-show=prev]')?.addEventListener('click',()=>{if(blank)screen('');else prev();});
     overlay.querySelector('[data-show=next]')?.addEventListener('click',()=>{if(blank)screen('');else next();});
     overlay.querySelector('[data-show=close]')?.addEventListener('click',close);
+    overlay.querySelector('[data-show=slide-prev]')?.addEventListener('click',()=>{if(blank)screen('');previousSlide();});
+    overlay.querySelector('[data-show=slide-next]')?.addEventListener('click',()=>{if(blank)screen('');nextSlide();});
+    overlay.querySelector('[data-show=black]')?.addEventListener('click',()=>screen(blank==='black'?'':'black'));
+    overlay.querySelector('[data-show=white]')?.addEventListener('click',()=>screen(blank==='white'?'':'white'));
+    overlay.querySelector('[data-role=show-jump]')?.addEventListener('submit',e=>{
+      e.preventDefault();if(!jumpInput)return;
+      const n=jumpInput.valueAsNumber,index=n-1;
+      if(!Number.isSafeInteger(n)||!deck.slides[index]||deck.slides[index].hidden){
+        if(jumpStatus)jumpStatus.textContent='Wpisz numer widocznego slajdu.';return;
+      }
+      if(blank)screen('');
+      digits='';i=index;draw();overlay.focus({preventScroll:true});
+    });
     window.addEventListener('paker:leave', close, { once: true });
     document.addEventListener('keydown', key, true);
     document.addEventListener('fullscreenchange', fullscreenChanged);
+    document.addEventListener('visibilitychange',visibilityChanged);
     const resizeH = () => draw(false, true);
     window.addEventListener('resize', resizeH);
     const surface = mainEl ?? show;
@@ -1905,7 +1992,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       const rect = surface.getBoundingClientRect();
       if (e.clientX < rect.left + rect.width / 4) prev(); else next();
     });
-    if (!document.fullscreenElement) overlay.requestFullscreen?.().then(()=>{
+    if (fullscreen&&!document.fullscreenElement) overlay.requestFullscreen?.().then(()=>{
       if (document.fullscreenElement!==overlay) return;
       if (show===overlay) enteredFullscreen=true;
       else document.exitFullscreen?.().catch(()=>0);
@@ -2446,11 +2533,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Animacja: brak', choose('anim', ''), '', picked), item('Animacja: pojawienie', choose('anim', 'appear'), '', picked), item('Animacja: zanikanie', choose('anim', 'fade'), '', picked), item('Animacja: wsuwanie z lewej', choose('anim', 'wipe'), '', picked), '-',
       item('Kolejność animacji…',animOrderDialog,'',{disabled:()=>!oneSelected(animObject)}),item('Czas trwania animacji…',animDurationDialog,'',{disabled:()=>!allSelected(timedAnim).length}),item('Kierunek animacji…',animDirectionDialog,'',{disabled:()=>!allSelected(e=>e.anim==='wipe').length}),
       item('Przejście: odsłanianie',choose('trans','wipe'),'',inMaster),item('Przejście: rozsunięcie od środka',choose('trans','split'),'',inMaster),
-      item('Szybkość przejścia…',transitionSpeedDialog,'',{disabled:()=>masterMode||!slide().transition}),item('Kierunek przejścia…',transitionDirectionDialog,'',{disabled:()=>masterMode||!directional(slide())}),item('Kierunek powiększenia…',zoomDirectionDialog,'',{disabled:()=>masterMode||slide().transition!=='zoom'}),item('Automatyczne przejście…',advanceDialog,'',inMaster),
+      item('Szybkość przejścia…',transitionSpeedDialog,'',{disabled:()=>masterMode||!slide().transition}),item('Kierunek przejścia…',transitionDirectionDialog,'',{disabled:()=>masterMode||!directional(slide())}),item('Kierunek powiększenia…',zoomDirectionDialog,'',{disabled:()=>masterMode||slide().transition!=='zoom'}),item('Oś rozsunięcia…',splitOrientationDialog,'',{disabled:()=>masterMode||slide().transition!=='split'}),item('Kierunek rozsunięcia…',splitDirectionDialog,'',{disabled:()=>masterMode||slide().transition!=='split'}),item('Automatyczne przejście…',advanceDialog,'',inMaster),
       item('Przejście tego slajdu do wszystkich', press('trans-all')),
     ]],
     ['Pokaz', [
-      item('Rozpocznij od bieżącego slajdu', press('play'), 'Shift+F5'), item('Rozpocznij od początku', () => play(0), 'F5'), item('Widok prowadzącego', press('presenter')),
+      item('Rozpocznij od bieżącego slajdu', press('play'), 'Shift+F5'), item('Rozpocznij od początku', () => play(0), 'F5'), item('Widok prowadzącego', press('presenter')),item('Pokaz w oknie',()=>play(cur,false,false)),
     ]],
     ['Pomoc', [
       item('Skróty klawiszowe', () => sheet(root, 'Skróty klawiszowe', shortcutsTable([['F5', 'Pokaz od początku'], ['Shift+F5', 'Pokaz od bieżącego slajdu'], ['Ctrl+M', 'Nowy slajd'], ['B / W', 'Czarny lub biały ekran'], ['Numer + Enter', 'Przejdź do slajdu'], ['Ctrl+D', 'Duplikuj obiekt'], ['Del', 'Usuń obiekt'], ['Enter', 'Edytuj tekst'], ['Strzałki', 'Przesuń obiekt (z Shift szybciej)']]))),
