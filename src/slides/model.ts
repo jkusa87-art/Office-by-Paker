@@ -759,6 +759,7 @@ export function tableRemoveDuplicateRows(el:El,column:number,first:number,last:n
 export function tableTrackChange(el:El,axis:'row'|'col',index:number,change:{size:number}|{duplicate:true}):Partial<El>|undefined {
   const cells=el.cells;
   if(el.type!=='table'||!cells?.length||!Number.isFinite(el.w)||!Number.isFinite(el.h)||el.w<=0||el.h<=0)return;
+  if(axis!=='row'&&axis!=='col'||!change||typeof change!=='object'||('duplicate' in change&&change.duplicate!==true))return;
   const rows=cells.length,cols=cells.reduce((max,row)=>Math.max(max,row.length),0);
   if(!cols||rows>4096||cols>4096||rows*cols>1000000)return;
   const count=axis==='row'?rows:cols,total=axis==='row'?el.h:el.w;
@@ -1080,6 +1081,7 @@ export function slideLayoutUnits(els:El[]):El[][] {
  * Legacy drafts with separated group members use their frontmost member's layer
  * when moved, matching the layer assigned when a group is created. */
 export function moveSlideLayer(slide: Slide, selectedIds: readonly string[], dir: -1 | 1): boolean {
+  if(dir!==-1&&dir!==1)return false;
   const selected = new Set(selectedIds);
   if (!selected.size) return false;
   const order = new Map(slide.els.map((el, i) => [el, i]));
@@ -1159,7 +1161,7 @@ export function distributeSlideElements(units:El[][], axis:'h'|'v') {
 
 /** Treat a selected group as one object when aligning, preserving its internal offsets. */
 export function alignSlideElements(els: El[], mode:'l'|'c'|'r'|'t'|'m'|'b', sw:number, sh:number) {
-  if(!els.length)return;
+  if(!els.length||new Set(els).size!==els.length||!['l','c','r','t','m','b'].includes(mode))return;
   const allBounds=new Map<El,NonNullable<ReturnType<typeof slideVisualBounds>>>();
   for(const e of els){const b=slideVisualBounds(e);if(!b)return;allBounds.set(e,b);}
   const units=slideLayoutUnits(els);

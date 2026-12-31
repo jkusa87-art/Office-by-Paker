@@ -3,7 +3,7 @@ export function fmtSections(code:string):string[] {
   const sections:string[]=[];let start=0,quote=false,bracket=false;
   for(let i=0;i<code.length;i++){
     const ch=code[i];
-    if(ch==='\\'&&!quote){i++;continue;}
+    if(!quote&&(ch==='\\'||!bracket&&(ch==='_'||ch==='*'))){i++;continue;}
     if(ch==='"'&&!bracket)quote=!quote;
     else if(!quote){
       if(ch==='[')bracket=true;else if(ch===']')bracket=false;
