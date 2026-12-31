@@ -47,6 +47,8 @@
   RAW += "\nCały arkusz na jednej stronie|Whole sheet on one page|Ganzes Blatt auf einer Seite|Feuille entière sur une page|Toda la hoja en una página|Tutto il foglio in una pagina|Folha inteira numa página|Hele blad op één pagina|Celý list na jednu stránku|Celý hárok na jednu stranu|Весь аркуш на одній сторінці|Весь лист на одной странице|Tüm sayfa tek sayfada|整个工作表放在一页";
   RAW += "\nDrukuj linie siatki|Print gridlines|Gitternetzlinien drucken|Imprimer le quadrillage|Imprimir líneas de cuadrícula|Stampa griglia|Imprimir linhas de grelha|Rasterlijnen afdrukken|Tisknout mřížku|Tlačiť mriežku|Друкувати сітку|Печатать сетку|Kılavuz çizgilerini yazdır|打印网格线";
   RAW += "\nUsuń łącze|Remove link|Link entfernen|Supprimer le lien|Quitar vínculo|Rimuovi collegamento|Remover ligação|Koppeling verwijderen|Odebrat odkaz|Odstrániť odkaz|Видалити посилання|Удалить ссылку|Bağlantıyı kaldır|删除链接";
+  RAW += "\nWięcej kształtów…|More shapes…|Weitere Formen…|Plus de formes…|Más formas…|Altre forme…|Mais formas…|Meer vormen…|Další tvary…|Ďalšie tvary…|Більше фігур…|Другие фигуры…|Daha fazla şekil…|更多形状…";
+  RAW += "\nKształty|Shapes|Formen|Formes|Formas|Forme|Formas|Vormen|Tvary|Tvary|Фігури|Фигуры|Şekiller|形状";
   var exact = {}, pats = [], own = Object.prototype.hasOwnProperty;
   RAW.split('\n').forEach(function (line) {
     var f = line.split('|'); if (f.length < 14) return;

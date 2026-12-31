@@ -60,11 +60,12 @@ function chartXml(d: ChartDef, data: ChartData, sheetName: string): string {
 }
 
 /** Wykres prezentacji (dane własne) -> XML wykresu z odwołaniami do osadzonego arkusza „Sheet1”. */
-export function slideChartXml(ch: { type: ChartDef['type']; title: string; cats: string[]; series: { name: string; vals: number[] }[] }): string {
+export function slideChartXml(ch: { type: ChartDef['type']; title: string; hole?: boolean; cats: string[]; series: { name: string; vals: number[] }[] }): string {
   const n = ch.cats.length;
   const d = { id: 'x', type: ch.type, title: ch.title, r1: 0, c1: 0, r2: n, c2: ch.series.length, x: 0, y: 0, w: 0, h: 0 } as ChartDef;
   const data: ChartData = { cats: ch.cats, series: ch.series.map((s, i) => ({ ...s, col: i + 1 })), meta: { catCol: 0, headerRow: true, firstData: 1 } };
-  return chartXml(d, data, 'Sheet1').replace('</c:chartSpace>', '<c:externalData r:id="rId1"><c:autoUpdate val="0"/></c:externalData></c:chartSpace>');
+  const xml = chartXml(d, data, 'Sheet1');
+  return (ch.hole && ch.type === 'pie' ? xml.replace('<c:pieChart>', '<c:doughnutChart>').replace('</c:pieChart>', '<c:holeSize val="50"/></c:doughnutChart>') : xml).replace('</c:chartSpace>', '<c:externalData r:id="rId1"><c:autoUpdate val="0"/></c:externalData></c:chartSpace>');
 }
 
 function anchorOf(sh: Sheet, d: ChartDef, i: number, rid: string): string {

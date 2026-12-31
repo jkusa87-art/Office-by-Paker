@@ -9,6 +9,7 @@ import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet,
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
+import { EXTRA_SHAPES, shapePath } from './shapes';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
@@ -99,7 +100,15 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
     }
     if(canRotate(el.type)&&validRotation(el.rotation)){d.style.transform=`rotate(${el.rotation}deg)`;d.style.transformOrigin='center center';}
     Object.assign(d.style, { left: el.x + 'px', top: el.y + 'px', width: el.w + 'px', height: el.h + 'px' });
-    if (isLine(el.type) || isPolygon(el.type)) {
+    const extraPath = el.type === 'rect' && el.geom ? shapePath(el.geom) : undefined;
+    if (extraPath) {
+      const W = Math.max(1, el.w), H = Math.max(1, el.h), svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), sw = el.lineW ?? 1;
+      svg.setAttribute('width', String(W)); svg.setAttribute('height', String(H)); svg.setAttribute('viewBox', '0 0 100 100'); svg.setAttribute('preserveAspectRatio', 'none');
+      d.style.isolation = 'isolate'; // kształt pod tekstem
+      svg.style.cssText = `position:absolute;left:0;top:0;z-index:-1;overflow:visible;pointer-events:none${el.fh || el.fv ? `;transform:scale(${el.fh ? -1 : 1},${el.fv ? -1 : 1})` : ''}`;
+      svg.innerHTML = `<path d="${extraPath}" fill-rule="nonzero" fill="${esc(String(el.fill || 'none'))}"${validImageOpacity(el.fillOpacity) ? ` fill-opacity="${el.fillOpacity}"` : ''}${el.line && sw > 0 ? ` stroke="${esc(String(el.line))}" stroke-width="${esc(String(sw))}" vector-effect="non-scaling-stroke" stroke-linejoin="round"${validImageOpacity(el.lineOpacity) ? ` stroke-opacity="${el.lineOpacity}"` : ''}${el.dash ? ` stroke-dasharray="${el.dash === 'dot' ? `${sw},${sw * 2}` : `${sw * 4},${sw * 2}`}"` : ''}` : ''}/>`;
+      d.appendChild(svg);
+    } else if (isLine(el.type) || isPolygon(el.type)) {
       const W = el.w, H = el.h, ns = 'http://www.w3.org/2000/svg';
       const vw = Math.max(1,W), vh = Math.max(1,H);
       const svg = document.createElementNS(ns, 'svg');
@@ -158,7 +167,7 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
         d.appendChild(img);
       }
     } else if (el.type === 'chart' && el.ch) {
-      d.innerHTML = chartSvg({ type: el.ch.type, title: el.ch.title }, { cats: el.ch.cats, series: el.ch.series }, el.w, el.h).replace('<svg ', '<svg preserveAspectRatio="none" style="width:100%;height:100%;display:block" ');
+      d.innerHTML = chartSvg({ type: el.ch.type, title: el.ch.title, hole: el.ch.hole }, { cats: el.ch.cats, series: el.ch.series }, el.w, el.h).replace('<svg ', '<svg preserveAspectRatio="none" style="width:100%;height:100%;display:block" ');
       const graphic = d.querySelector('svg');
       if (graphic) {
         graphic.setAttribute('role','img');
@@ -2946,6 +2955,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ['Wstaw', [
       item('Pole tekstowe', press('add-text')), item('Obraz…', press('add-img')), item('Tabela…', press('add-table')), item('Wykres…', press('add-chart')), '-',
       item('Prostokąt', press('add-rect')), item('Zaokrąglony prostokąt', press('add-round')), item('Elipsa', press('add-ellipse')), item('Trójkąt', press('add-tri')), item('Trójkąt prostokątny',()=>addEl('rightTriangle')),item('Sześciokąt',()=>addEl('hexagon')),item('Pięciokąt',()=>addEl('pentagon')),item('Trapez',()=>addEl('trapezoid')),item('Gwiazda pięcioramienna',()=>addEl('star5')),item('Ośmiokąt',()=>addEl('octagon')),item('Szewron',()=>addEl('chevron')),item('Równoległobok',()=>addEl('parallelogram')), item('Romb', press('add-dia')),
+      item('Więcej kształtów…', () => sheet(root, 'Kształty', `<div class="shape-pick">${EXTRA_SHAPES.map(([k, l]) => `<button type="button" data-v="${k}" title="${esc(l)}" aria-label="${esc(l)}"><svg viewBox="-6 -6 112 118" width="38" height="38" aria-hidden="true"><path d="${shapePath({ prst: k })}"/></svg></button>`).join('')}</div>`, (k) => addEl('rect', { geom: { prst: k }, ...(/^(cloud|heart|sun|donut|smiley|star|irregular|moon|plus|teardrop|cube|math)/.test(k) && !/Callout$/.test(k) ? { w: 190, h: 190 } : {}) }))),
       item('Strzałka blokowa', press('add-rarr')), item('Strzałka blokowa w dół',press('add-darr')),item('Strzałka blokowa w górę',press('add-uarr')), item('Linia', press('add-line')), item('Strzałka', press('add-arrow')), '-',
       item('Numer slajdu', () => void insertNum()),
     ]],
