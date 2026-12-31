@@ -300,6 +300,8 @@ function stableProduct(values:number[],divisors:number[]=[]):number {
     const abs=Math.abs(v),power=Math.min(1023,Math.floor(Math.log2(abs)));
     mantissa*=abs/2**power;exponent+=power;
     if(mantissa>=2){mantissa/=2;exponent++;}
+    // log2 can round up immediately below a power of two.
+    if(mantissa<1){mantissa*=2;exponent--;}
   }
   for(const v of divisors){
     if(v===0)return NaN;
@@ -307,6 +309,7 @@ function stableProduct(values:number[],divisors:number[]=[]):number {
     const abs=Math.abs(v),power=Math.min(1023,Math.floor(Math.log2(abs)));
     mantissa/=abs/2**power;exponent-=power;
     if(mantissa<1){mantissa*=2;exponent--;}
+    if(mantissa>=2){mantissa/=2;exponent++;}
   }
   const absolute=exponent< -1022?mantissa*2**(exponent+1074)*Number.MIN_VALUE:mantissa*2**exponent;
   return sign*absolute;

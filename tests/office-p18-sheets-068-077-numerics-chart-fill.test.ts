@@ -39,6 +39,9 @@ it('P18-071 DPRODUCT balances intermediate overflow or underflow',()=>{
   relative(calc('DPRODUCT({"N";1e-200;1e-200;1e200},"N",{"N";">0"})'),1e-200);
   expect(calc('DPRODUCT({"N";1e200;0;1e200},"N",{"N";">=0"})')).toBe(0);
   expect(calc('DPRODUCT({"N";1;2},"N",{"N";">2"})')).toBe(0);
+  // The exponent estimate can round to the next power of two.
+  expect(calc('DPRODUCT({"N";1.0715086071862672e301;16777216},"N",{"N";">0"})')).toBe(Number.MAX_VALUE);
+  expect(calc('PRODUCT(1.0715086071862672e301,16777216)')).toBe(Number.MAX_VALUE);
 });
 
 it('P18-072 determinant recovers from overflowing elimination intermediates',()=>{

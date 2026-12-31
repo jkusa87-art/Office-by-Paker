@@ -1,4 +1,4 @@
-import { DOMParser as ModelParser, Fragment, Slice, type ResolvedPos } from '@tiptap/pm/model';
+import { DOMParser as ModelParser, Fragment, Slice, type ResolvedPos, type Node as PMNode } from '@tiptap/pm/model';
 import { TableMap } from '@tiptap/pm/tables';
 import { parseSeparated } from '../io/delimited';
 import { esc } from '../io/util';
@@ -32,6 +32,18 @@ export function parseClipboardText(text: string, context: ResolvedPos, plain: bo
     schema.nodes.paragraph.create(null,line ? schema.text(line,marks) : undefined))));
 }
 
+/** Copy a live-content view for plain TSV, retaining revisions in the
+ * rich HTML/source document. Empty paragraphs and table structure survive. */
+function liveClipboardNode(node:PMNode):PMNode{
+  const children:PMNode[]=[];let changed=false;
+  node.forEach(child=>{
+    if(child.isInline&&child.marks.some(mark=>mark.type.name==='deletion')){changed=true;return;}
+    const live=child.childCount?liveClipboardNode(child):child;
+    children.push(live);if(live!==child)changed=true;
+  });
+  return changed?node.copy(Fragment.fromArray(children)):node;
+}
+
 export function tableClipboardText(slice: Slice): string {
   const first = slice.content.firstChild;
   if (!first) return '';
@@ -48,7 +60,8 @@ export function tableClipboardText(slice: Slice): string {
       if ((c && map.map[index-1] === pos) || (r && map.map[index-map.width] === pos)) {
         values.push(''); continue;
       }
-      const cell = table.nodeAt(pos);
+      const raw = table.nodeAt(pos);
+      const cell = raw?liveClipboardNode(raw):null;
       const text = cell?.textBetween(0,cell.content.size,'\n',node => {
         switch (node.type.name) {
           case 'hardBreak': return '\n';
@@ -168,3 +181,4 @@ export function calcHtml(html: string): string {
   }
   return template.innerHTML;
 }
+
