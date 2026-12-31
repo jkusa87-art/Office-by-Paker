@@ -17,13 +17,13 @@ export async function packageImage(zip: JSZip, target: string, base = ''): Promi
   }
   const raw = parts.join('/');
   let decoded = raw;
-  try {
-    const names = parts.map(decodeURIComponent);
-    // Do not fall back to a raw ambiguous path when decoding exposes
-    // separators, traversal or control characters.
-    if (!names.every(n => !/[\\/\x00-\x1f]/.test(n) && n !== '.' && n !== '..')) return null;
-    decoded = names.join('/');
-  } catch { /* literal percent sign in a package entry */ }
+  const names = parts.map(part => {
+    try { return decodeURIComponent(part); } catch { return part; }
+  });
+  // A malformed percent sign in another segment must not prevent validation
+  // of encoded separators, traversal or control characters in this segment.
+  if (!names.every(n => !/[\\/\x00-\x1f]/.test(n) && n !== '.' && n !== '..')) return null;
+  decoded = names.join('/');
   for (const name of new Set([raw, decoded])) {
     const file = zip.file(name);
     const mime = mimeFromName(name);

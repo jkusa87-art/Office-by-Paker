@@ -52,9 +52,9 @@ it('P18-036: malformed packed Writer borders cannot be interpreted as valid hidd
 });
 it('P18-037: ambiguous encoded archive image paths are refused even if a literal matching ZIP entry exists',async()=>{
  const zip=new JSZip();
- for(const path of ['%2e%2e/image.png','dir%2fimage.png','bad%00.png','good%20name.png','good name.png'])
+ for(const path of ['%2e%2e/image.png','dir%2fimage.png','bad%00.png','%2e%2e/bad%ZZ.png','good%20name.png','good name.png'])
   zip.file(path,'image bytes');
- for(const path of ['%2e%2e/image.png','dir%2fimage.png','bad%00.png','dir\\image.png'])
+ for(const path of ['%2e%2e/image.png','dir%2fimage.png','bad%00.png','%2e%2e/bad%ZZ.png','dir\\image.png'])
   expect(await packageImage(zip,path)).toBeNull();
  expect(await packageImage(zip,'good%20name.png')).toMatch(/^data:image\/png;base64,/);
 });
