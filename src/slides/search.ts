@@ -145,6 +145,9 @@ export function replaceSlideMatches(deck:Deck,hits:SlideSearchHit[],replacement:
     if(!isWritableSlideHit(h,editableLabels)||!liveSlides.has(h.slide)||h.element&&!h.slide.els.includes(h.element))return null;
     if((h.kind==='name'||h.kind==='notes')&&(h.element||h.slide===deck.master))return null;
     if((h.kind==='text'||h.kind==='table'||h.kind==='metadata'||h.kind==='chart')&&!h.element)return null;
+    // Scalar labels have no index. Reject forged aliases before grouping:
+    // two groups must never prepare conflicting patches for the same field.
+    if((h.kind==='metadata'||h.kind==='chart'&&h.field==='title')&&h.fieldIndex!==undefined)return null;
     const owner=h.element??h.slide,key=h.kind==='text'?'text:'+h.paragraph:h.kind==='table'?'table:'+h.row+':'+h.col:h.kind==='metadata'||h.kind==='chart'?h.kind+':'+h.field+':'+(h.fieldIndex??''):h.kind;
     let group=groups.get(owner);if(!group){group=new Map();groups.set(owner,group);}
     const list=group.get(key)??[];list.push(h);group.set(key,list);

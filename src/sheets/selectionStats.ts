@@ -57,7 +57,7 @@ export function dataRowSet(sh:Sheet,ev:Evaluator,si:number) {
   };
   for(const [k,cell] of Object.entries(sh.cells)){
     // A literal empty string is a blank row, but a formula still occupies its cell.
-    if((cell.v===undefined||cell.v==='')&&cell.f===undefined)continue;
+    if(!cell||(cell.v===undefined||cell.v==='')&&cell.f===undefined)continue;
     add(k);
   }
   for(const [k,v] of ev.spillOf(si)){

@@ -26,8 +26,18 @@ export function firstFontFamily(list: string): string {
       const c=value[i];
       if(c===quote && /^\s*(?:,|$)/.test(value.slice(i+1))) return out;
       if(c==='\\' && i+1<value.length){
-        // CSS permits a backslash-escaped quote/backslash within a family.
-        if([quote,'\\'].includes(value[i+1])) {out+=value[++i]; continue;}
+        // A CSS string also permits hexadecimal escapes with one optional
+        // terminating whitespace character, and escaped line continuations.
+        const tail=value.slice(i+1);
+        const hex=/^[0-9a-f]{1,6}(?:\r\n|[ \t\r\n\f])?/i.exec(tail);
+        if(hex){
+          const cp=parseInt(hex[0].trim(),16);
+          out+=String.fromCodePoint(cp===0||cp>0x10ffff||cp>=0xd800&&cp<=0xdfff?0xfffd:cp);
+          i+=hex[0].length;continue;
+        }
+        const continuation=/^(?:\r\n|[\r\n\f])/.exec(tail);
+        if(continuation){i+=continuation[0].length;continue;}
+        out+=value[++i];continue;
       }
       out+=c;
     }
@@ -184,7 +194,7 @@ export function imageSize(b: Uint8Array): { w: number; h: number } | null {
         const doc=new DOMParser().parseFromString(xml,'application/xml'),root=doc.documentElement;
         if(root.localName!=='svg'||root.namespaceURI!=='http://www.w3.org/2000/svg'||doc.getElementsByTagNameNS('*','parsererror').length)return null;
         const dim=(v:string|null)=>{
-          const m=/^([+]?(?:\d+(?:\.\d*)?|\.\d+))(px|pt|pc|mm|cm|in)?$/i.exec(v?.trim()??'');
+          const m=/^([+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(px|pt|pc|mm|cm|in)?$/i.exec(v?.trim()??'');
           if(!m)return 0;
           const scales:Record<string,number>={px:1,pt:96/72,pc:16,mm:96/25.4,cm:96/2.54,in:96};
           const n=Number(m[1])*scales[(m[2]??'px').toLowerCase()];
