@@ -3317,14 +3317,14 @@ export class Evaluator {
         return isErr(other) ? other : this.str(value) === this.str(other);
       }
       case 'TEXTJOIN': {
-        if (args.length < 3) return new Err('#ARG!');
+        if (args.length < 3 || args.length > 254 || args.slice(0,3).some(a=>a.t==='omitted')) return new Err('#ARG!');
         const separator = arg(0), skip = arg(1);
         if (isErr(separator)) return separator;
         if (isErr(skip)) return skip;
         return this.joinText(args.slice(2),si,this.str(separator),this.truthy(skip));
       }
       case 'COMPLEX': {
-        if(args.length<2||args.length>3)return new Err('#ARG!');
+        if(args.length<2||args.length>3||args.slice(0,2).some(a=>a.t==='omitted'))return new Err('#ARG!');
         const re=n(0),im=n(1);if(isErr(re))return re;if(isErr(im))return im;
         const suffix=args[2]?arg(2):'i';
         if(isErr(suffix))return suffix;
@@ -3955,7 +3955,7 @@ export class Evaluator {
           return NUM(roundProductInteger(total));
         }));
       }
-      case 'TRANSPOSE': return args.length ? transpose(rng(0)) : new Err('#ARG!');
+      case 'TRANSPOSE': return args.length===1 && args[0].t!=='omitted' ? transpose(rng(0)) : new Err('#ARG!');
       case 'TOCOL': case 'TOROW': {
         if(args.length<1||args.length>3)return new Err('#ARG!');
         const raw=this.ev(args[0],si),matrix=Array.isArray(raw)?raw:[[raw]];

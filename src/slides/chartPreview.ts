@@ -1,5 +1,6 @@
 import { chartSvg } from '../sheets/chart';
 import { dataUriToBytes, extFromMime } from '../io/util';
+import { rasterFallback } from '../io/raster-image';
 import { newId, type Deck, type El } from './model';
 
 /** Renderuje SVG wykresu do PNG (data URI) na potrzeby eksportu PPTX/ODP. */
@@ -55,7 +56,7 @@ export async function ensureChartPreviews(deck:Deck, render = rasterizeChart):Pr
     const batch=pending.slice(i,i+2);
     const previews=await Promise.all(batch.map(el=>render(el)));
     for(let j=0;j<batch.length;j++){
-      const png=previews[j];if(!png||!validPreview(png))continue;
+      const png=previews[j];if(!png||rasterFallback(png)?.type!=='png')continue;
       let id='m'+newId();
       while(deck.media[id])id='m'+newId();
       deck.media[id]=png;
