@@ -66,7 +66,7 @@ describe('P19-011–020 table productivity in presentations',()=>{
   it('P19-020 splits existing delimited cell text into columns atomically while preserving resident styling',()=>{
     const t=table(),range={r1:1,c1:0,r2:2,c2:0};t.cells![1][0]='A;"B; C";D';t.cells![2][0]='E;F;G;H';
     const before=JSON.stringify(t);expect(tableTextToColumns(t,range,';')).toBeUndefined();expect(JSON.stringify(t)).toBe(before);
-    t.cells![2][0]='E;F;G';Object.assign(t,tableTextToColumns(t,range,';'));expect(t.cells?.slice(1,3)).toEqual([['A','B; C','D'],['E','F','G']]);
+    t.cells![2][0]='E;F;G';Object.assign(t,tableTextToColumns(t,range,';',true));expect(t.cells?.slice(1,3)).toEqual([['A','B; C','D'],['E','F','G']]);
     expect(t.cellStyles!['1:0'].fill).toBe('#f7c064');expect(t.cells?.[3]).toEqual(['G','H','I']);
   });
   it('fills an exact arithmetic series through the context menu and undoes it',async()=>{

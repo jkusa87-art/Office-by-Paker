@@ -3,7 +3,8 @@ import { MAX_ROWS, MAX_COLS, Cell, Sheet, getCell, newSheet, setCell } from './m
 export interface MergePart { name: string; sheet: Sheet }
 
 const headerKey = (text: string) => text.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
-const hasData = (cell: Cell) => cell.f !== undefined || (cell.v !== undefined && cell.v !== '') || !!cell.note;
+const hasData = (cell: Cell | null | undefined) => !!cell && (cell.f !== undefined || (cell.v !== undefined && cell.v !== '') || !!cell.note);
+const validDimension = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= 1000000;
 
 /** Append sparse rows in source order. The nth occurrence of a heading matches
  * the nth occurrence in each file, even when other columns have moved. */
@@ -53,11 +54,12 @@ export function mergeSheets(parts: MergePart[], name = 'Scalone'): Sheet {
       }
       mapping[c] = target;
       const width = sheet.colW[c];
-      if (width) out.colW[target] = Math.max(out.colW[target] ?? 0, width);
+      if (validDimension(width)) out.colW[target] = Math.max(out.colW[target] ?? 0, width);
     }
 
     const rows = new Map<number, [number, Cell][]>();
     for (const [address, cell] of Object.entries(sheet.cells)) {
+      if (!cell) continue; // recovered sparse empty slot, not an actual cell
       const [r, c] = address.split(',').map(Number);
       if (!Number.isInteger(r) || !Number.isInteger(c) || r <= 0 || c < 0 ||
           r >= 1048576 || c >= 16384 || address !== `${r},${c}` || mapping[c] === undefined) continue;
@@ -70,7 +72,8 @@ export function mergeSheets(parts: MergePart[], name = 'Scalone'): Sheet {
       if (!cells.some(([, cell]) => hasData(cell))) continue;
       if (++targetRow >= MAX_ROWS) throw new Error(`Scalony arkusz przekracza limit ${MAX_ROWS} wierszy edytora.`);
       setCell(out, targetRow, 0, { v: source });
-      if (sheet.rowH?.[r]) (out.rowH ??= {})[targetRow] = sheet.rowH[r];
+      const height = sheet.rowH?.[r];
+      if (validDimension(height)) (out.rowH ??= {})[targetRow] = height;
       for (const [c, cell] of cells) {
         // Keep formulas literal: references would point at unrelated cells after reordering.
         const copy: Cell = { ...cell };

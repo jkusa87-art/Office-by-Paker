@@ -2478,11 +2478,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   }
   async function extraTableRange(kind:'series'|'edge'|'borders'|'trim'|'transpose'|'split',at?:{r:number;c:number}){
     const session=selectedTableSession();if(!session)return;const {target,current}=session;at??=session.at;
-    const caption=kind==='series'?'Wypełnij serią liczbową':kind==='edge'?'Powiel pierwszy wiersz lub kolumnę':kind==='borders'?'Ustaw układ obramowania':kind==='transpose'?'Transponuj kwadratowy zakres':kind==='split'?'Rozdziel tekst na sąsiednie kolumny (zastąpi istniejące wartości)':'Usuń zbędne spacje z zakresu';
+    const caption=kind==='series'?'Wypełnij serią liczbową':kind==='edge'?'Powiel pierwszy wiersz lub kolumnę':kind==='borders'?'Ustaw układ obramowania':kind==='transpose'?'Transponuj kwadratowy zakres':kind==='split'?'Rozdziel tekst na sąsiednie kolumny':'Usuń zbędne spacje z zakresu';
     const fields=rangeFields(session,at),directions=['Wierszami','Kolumnami'],edges=['Pierwszy wiersz','Pierwsza kolumna'],presets=['Tylko zewnętrzne','Tylko wewnętrzne','Wszystkie','Bez obramowania'],delimiters=['Przecinek','Średnik','Tabulator'];
     if(kind==='series')fields.push({label:'Początek (liczba dziesiętna)',value:'1'},{label:'Krok',value:'1'},{label:'Kolejność',value:directions[0],options:directions});
     if(kind==='edge')fields.push({label:'Źródło danych i formatowania',value:edges[0],options:edges});
-    if(kind==='split')fields.push({label:'Separator',value:delimiters[0],options:delimiters});
+    if(kind==='split')fields.push({label:'Separator',value:delimiters[0],options:delimiters},{label:'Istniejące wartości',value:'Chroń dane',options:['Chroń dane','Zastąp istniejące wartości']});
     if(kind==='borders')fields.push({label:'Układ',value:presets[0],options:presets},{label:'Szerokość',value:'1'},{label:'Kolor (#RRGGBB)',value:'#999999'});
     const values=await dialog(root,caption,fields);if(!values||!current())return;
     const range=readTableRange(target,values);if(!range){toast(root,'Nieprawidłowy zakres.');return;}
@@ -2493,7 +2493,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       const width=decimal(values[5]);if(width!==undefined)patch=tableRangeBorderPreset(target,range,(['outside','inside','all','none'] as const)[presets.indexOf(values[4])],width,values[6].trim());
     }else if(kind==='trim')patch=tableTrimRange(target,range);
     else if(kind==='transpose')patch=tableTransposeSquare(target,range);
-    else if(kind==='split'&&delimiters.includes(values[4]))patch=tableTextToColumns(target,range,([',',';','\t'] as const)[delimiters.indexOf(values[4])]);
+    else if(kind==='split'&&delimiters.includes(values[4])&&['Chroń dane','Zastąp istniejące wartości'].includes(values[5]))patch=tableTextToColumns(target,range,([',',';','\t'] as const)[delimiters.indexOf(values[4])],values[5]==='Zastąp istniejące wartości');
     if(!patch){toast(root,'Nieprawidłowe dane lub zbyt duży zakres. Nic nie zmieniono.');return;}
     if(Object.keys(patch).length)act(()=>Object.assign(target,patch));
   }

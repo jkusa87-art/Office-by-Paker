@@ -405,7 +405,7 @@ export function tableTransposeSquare(el:El,range:TableRange):Partial<El>|undefin
 }
 /** Split one existing table column into adjoining fields, using an explicit
  * delimiter and quoted-field parser. If any row overflows, reject the whole edit. */
-export function tableTextToColumns(el:El,range:TableRange,delimiter:','|';'|'\t'):Partial<El>|undefined{
+export function tableTextToColumns(el:El,range:TableRange,delimiter:','|';'|'\t',overwrite=false):Partial<El>|undefined{
   if(!validTableRange(el,range)||range.c1!==range.c2||![',',';','\t'].includes(delimiter))return;
   const shape=tableShape(el)!,cells=el.cells!.map(r=>[...r]);let units=0,changed=false;
   for(let r=range.r1;r<=range.r2;r++){
@@ -414,7 +414,9 @@ export function tableTextToColumns(el:El,range:TableRange,delimiter:','|';'|'\t'
     try{const parsed=parseSeparated(value,delimiter,shape.cols-range.c1,1,shape.cols-range.c1);if(parsed.length!==1)return;fields=parsed[0];}catch{return;}
     if(fields.length===1&&fields[0]===value)continue;
     for(let i=0;i<fields.length;i++){
-      const c=range.c1+i;while(cells[r].length<=c)cells[r].push('');cells[r][c]=fields[i];
+      const c=range.c1+i,existing=el.cells![r][c]??'';
+      if(i>0&&!overwrite&&existing!==''&&existing!==fields[i])return;
+      while(cells[r].length<=c)cells[r].push('');cells[r][c]=fields[i];
     }changed=true;
   }
   return changed?{cells}:{};
