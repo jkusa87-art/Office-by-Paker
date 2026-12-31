@@ -241,7 +241,10 @@ export function sizeToPt(s: string | undefined | null): number | null {
   const v = Number(m[1]);
   if (!Number.isFinite(v) || v <= 0) return null;
   const unit=m[2]?.toLowerCase()??'pt';
-  if(unit==='px')return v <= Number.MAX_VALUE / 75 ? Math.round(v * 75) / 100 : v * 0.75;
+  if(unit==='px'){
+    const points=v <= Number.MAX_VALUE / 75 ? Math.round(v * 75) / 100 : v * 0.75;
+    return points>0?points:null;
+  }
   const factor:Record<string,number>={pt:1,cm:72/2.54,mm:72/25.4,in:72,pc:12,q:72/101.6};
   const points=v*factor[unit];
   return Number.isFinite(points)&&points>0?points:null;

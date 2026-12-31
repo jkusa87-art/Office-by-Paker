@@ -3275,7 +3275,8 @@ export class Evaluator {
           if (prefix.length + suffix.length + inserted.length > 32767) return new Err('#ARG!');
           return prefix + inserted + suffix;
         }
-        const source = arg(1), replacement = arg(2), which = n(3,1);
+        const occurrenceSpecified=!!args[3]&&args[3].t!=='omitted';
+        const source = arg(1), replacement = arg(2), which = occurrenceSpecified?n(3,1):1;
         if (isErr(source)) return source;
         if (isErr(replacement)) return replacement;
         if (isErr(which)) return which;
@@ -3286,11 +3287,11 @@ export class Evaluator {
         for (;;) {
           const index = text.indexOf(a, offset);
           if (index < 0) break;
-          const replace = !args[3] || ++occurrence === Math.trunc(which);
+          const replace = !occurrenceSpecified || ++occurrence === Math.trunc(which);
           output += text.slice(offset,index) + (replace ? b : a);
           if (output.length > 32767) return new Err('#ARG!');
           offset = index + a.length;
-          if (replace && args[3]) break;
+          if (replace && occurrenceSpecified) break;
         }
         return output.length + text.length - offset > 32767 ? new Err('#ARG!') : output + text.slice(offset);
       }
@@ -3738,7 +3739,7 @@ export class Evaluator {
         return result.length>32767?new Err('#ARG!'):result;
       }
       case 'TEXTBEFORE': case 'TEXTAFTER': {
-        if(args.length<2||args.length>6)return new Err('#ARG!');
+        if(args.length<2||args.length>6||args.slice(0,2).some(a=>a.t==='omitted'))return new Err('#ARG!');
         const value=arg(0),delimiter=arg(1);
         if(isErr(value))return value;if(isErr(delimiter))return delimiter;
         const optional=(i:number,d:number)=>args[i]?.t==='omitted'?d:n(i,d);
@@ -4176,7 +4177,7 @@ export class Evaluator {
         return horizontal ? transpose(result) : result;
       }
       case 'XLOOKUP': {
-        if (args.length < 3 || args.length > 6) return new Err('#ARG!');
+        if (args.length < 3 || args.length > 6 || args.slice(0,3).some(a=>a.t==='omitted')) return new Err('#ARG!');
         const key = arg(0), mode = args[4]?.t === 'omitted' ? 0 : n(4), search = args[5]?.t === 'omitted' ? 1 : n(5, 1);
         if (isErr(key)) return key;
         if (isErr(mode)) return mode;
