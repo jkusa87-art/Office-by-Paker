@@ -153,9 +153,10 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
         const color = printColor(rule?.color) ?? printColor(s?.color);
         const align = s?.align && ['left','center','right'].includes(s.align) ? s.align : (typeof v === 'number' ? 'right' : typeof v === 'boolean' ? 'center' : 'left');
         const st = [`text-align:${align}`];
-        if (s?.b || rule?.b) st.push('font-weight:700'); if (s?.i) st.push('font-style:italic'); st.push(...extraCss(s, dec));
+        if (s?.b || rule?.b) st.push('font-weight:700'); if (s?.i) st.push('font-style:italic');
         if (color) st.push('color:' + color);
         if (bg) st.push('background:' + bg);
+        st.push(...extraCss(s, dec));
         if (s?.font) st.push("font-family:'" + s.font.replace(/['\\]/g,'') + "',Calibri,Carlito,Arial,sans-serif");
         if (s?.bd) {
           const width = s.bw === 'thick' ? 3 : s.bw === 'medium' ? 2 : 1;
