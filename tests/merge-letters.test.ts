@@ -7,7 +7,7 @@ import {importOdt} from '../src/io/odt-import';
 import {newWorkbook} from '../src/sheets/model';
 import {exportOds} from '../src/sheets/ods';
 
-const file=(name:string,bytes:Uint8Array)=>({name,arrayBuffer:async()=>bytes.buffer}) as File;
+const file=(name:string,bytes:Uint8Array)=>({name,size:bytes.byteLength,arrayBuffer:async()=>Uint8Array.from(bytes).buffer}) as File;
 const doc={type:'doc',content:[{type:'paragraph',content:[{type:'mergeField',attrs:{name:'Adres'}}]}]};
 it('keeps duplicate headers distinct and ignores data outside named fields',()=>{
   const data=tableToData([[''],['  '],['Adres','Adres','','Adres (2)'],['A','B','x','C'],['','','x','']]);

@@ -4,7 +4,7 @@ import {calcHtml} from '../src/writer/clipboard';
 it('P19-058 rejects partial mail merge data reads before parsing',async()=>{
  const bytes=new TextEncoder().encode('Name\nAda');
  const file=new File([bytes],'names.csv');
- vi.spyOn(file,'arrayBuffer').mockResolvedValue(bytes.slice(0,4).buffer);
+ Object.defineProperty(file,'arrayBuffer',{value:vi.fn(async()=>bytes.slice(0,4).buffer)});
  await expect(readData(file)).rejects.toThrow(/Niekompletny odczyt/);
  const good=new File([bytes],'names.csv');
  vi.spyOn(good,'arrayBuffer').mockResolvedValue(bytes.buffer);

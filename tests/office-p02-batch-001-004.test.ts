@@ -1,7 +1,7 @@
 import {it,expect,vi} from 'vitest';
 import {mergeDocument,readData} from '../src/writer/mailmerge';
 
-const file=(name:string,bytes:number[])=>({name,arrayBuffer:async()=>Uint8Array.from(bytes).buffer}) as File;
+const file=(name:string,bytes:number[])=>({name,size:bytes.length,arrayBuffer:async()=>Uint8Array.from(bytes).buffer}) as File;
 const doc={type:'doc',content:[{type:'paragraph',content:[{type:'mergeField',attrs:{name:'A'}}]}]};
 
 it('P02-001 rejects corrupt BOM-declared Unicode rather than reinterpreting bytes',async()=>{

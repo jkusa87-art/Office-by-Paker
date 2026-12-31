@@ -209,7 +209,7 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
     account(1, n.text?.length ?? 0);
     const out: J = { ...n, ...(n.attrs?{attrs:structuredClone(n.attrs)}:{}) };
     if(n.type==='xref'&&typeof n.attrs?.target==='string')
-      out.attrs={...n.attrs,target:recordName(n.attrs.target,first)};
+      out.attrs={...out.attrs,target:recordName(n.attrs.target,first)};
     if (marks) out.marks = marks;
     if (n.content) out.content = n.content.flatMap((c) => fill(c, row, first));
     return [out];
