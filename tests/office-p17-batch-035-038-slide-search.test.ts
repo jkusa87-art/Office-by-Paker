@@ -45,8 +45,9 @@ it('P17-038 chart label replacement keeps numbers, missing masks and geometry; i
  expect(replaceSlideMatches(d,hits,'Nowy',true)).toBe(4);
  expect(c.ch).toEqual({type:'column',title:'Nowy tytuł',cats:['Nowy A','Nowy B'],series:[{name:'Nowy seria',vals:[1,0],missing:[false,true]}]});
  expect(c.img).toBeUndefined();expect(c.w).toBe(300);expect(c.h).toBe(200);
- await ensureChartPreviews(d,async el=>{expect(el.ch!.title).toBe('Nowy tytuł');return 'data:image/png;base64,NEW';});
- expect(d.media[c.img!]).toBe('data:image/png;base64,NEW');
+ const fresh='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+ await ensureChartPreviews(d,async el=>{expect(el.ch!.title).toBe('Nowy tytuł');return fresh;});
+ expect(d.media[c.img!]).toBe(fresh);
  expect(d.media.old).toBe('data:image/png;base64,OLD');
 });
 
