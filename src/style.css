@@ -708,3 +708,5 @@ html.paker-bar body>header,html.paker-bar body>div>header,html.paker-bar #app>he
  .doc table[data-table-keep-next="1"],table[data-table-keep-next="1"] { break-after:avoid; }
  .doc table[data-table-keep-together="1"],table[data-table-keep-together="1"] { break-inside:avoid; }
 }
+
+.shape-pick { display:grid; grid-template-columns:repeat(auto-fill,minmax(52px,1fr)); gap:6px; max-height:55vh; overflow:auto; } .shape-pick button { padding:6px; border:1px solid var(--line); border-radius:8px; background:transparent; cursor:pointer; } .shape-pick path { fill:#dd6b20; }

@@ -3,6 +3,7 @@ import { parseOfficeXml, officeRelationships, internalPartPath } from '../io/off
 import JSZip from 'jszip';
 import { tableShares, tableHeaderText, tableCellStyle, compactTableCellStyle, tableCellEdge, TABLE_SIDES, scaleTableCellStyles, TableCellStyle, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, ImageCrop, TextInsets, DEFAULT_TEXT_INSETS, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, safeFontFamily, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, isMaskTransition, COVER_DIRECTIONS, validAnimationDirection, validAdvanceAfter, validAnimationDuration, LineCap, LineJoin, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
+import { customPath, pathToCustom, type Geom } from './shapes';
 import { slideChartXml } from '../sheets/xlsx-chart';
 import { exportXlsx } from '../sheets/xlsx';
 import { newWorkbook, setCell } from '../sheets/model';
@@ -121,7 +122,7 @@ function parseChartXml(doc: Document): NonNullable<El['ch']> | null {
   const title = rich
     ? Array.from(rich.getElementsByTagNameNS(A,'p')).map(para=>Array.from(para.getElementsByTagNameNS(A,'t')).map(t=>t.textContent ?? '').join('')).join('\n').trim()
     : ref ? (pts(first(ref,'strCache'))[0] ?? '').trim() : '';
-  return { type, title, cats, series:normalized };
+  return { type, title, ...(nm === 'doughnut' ? { hole: true } : {}), cats, series:normalized };
 }
 
 /** Animacje wejścia (po kliknięciu) w kolejności obiektów; identyfikator kształtu = indeks + 2. */
@@ -339,13 +340,13 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
           `<p:spPr>${xf2}<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="${emu(el.lineW ?? 3)}"${capXml(el)}>${el.lineW === 0 ? '<a:noFill/>' : fillXml(el.line ?? '#333333',el.lineOpacity)}${el.dash?`<a:prstDash val="${el.dash==='dot'?'sysDot':'dash'}"/>`:''}${el.type === 'arrow' && el.doubleArrow ? `<a:headEnd type="${arrowNative(el.arrowStartStyle??el.arrowStyle)}"/>` : ''}${el.type === 'arrow' ? `<a:tailEnd type="${arrowNative(el.arrowStyle)}"/>` : ''}</a:ln></p:spPr></p:cxnSp>`;
         return;
       }
-      const prst = el.type==='parallelogram'?'parallelogram':el.type === 'rightTriangle'?'rtTriangle':el.type==='hexagon'?'hexagon':el.type==='pentagon'?'pentagon':el.type==='trapezoid'?'trapezoid':el.type==='star5'?'star5':el.type==='octagon'?'octagon':el.type==='chevron'?'chevron':el.type === 'triangle' ? 'triangle' : el.type === 'diamond' ? 'diamond' : el.type === 'rightArrow' ? 'rightArrow' : el.type==='downArrow'?'downArrow': el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'roundRect' : 'rect';
+      const prst = el.geom?.prst ? esc(el.geom.prst) : el.type==='parallelogram'?'parallelogram':el.type === 'rightTriangle'?'rtTriangle':el.type==='hexagon'?'hexagon':el.type==='pentagon'?'pentagon':el.type==='trapezoid'?'trapezoid':el.type==='star5'?'star5':el.type==='octagon'?'octagon':el.type==='chevron'?'chevron':el.type === 'triangle' ? 'triangle' : el.type === 'diamond' ? 'diamond' : el.type === 'rightArrow' ? 'rightArrow' : el.type==='downArrow'?'downArrow': el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'roundRect' : 'rect';
       const ln = el.line && (el.lineW ?? 1) > 0 ? `<a:ln w="${emu(el.lineW ?? 1)}">${fillXml(el.line,el.lineOpacity)}${dashXml(el)}${joinXml(el)}</a:ln>` : '<a:ln><a:noFill/></a:ln>';
       const anchor = el.anchor === 'middle' ? 'ctr' : el.anchor === 'bottom' ? 'b' : 't';
       const inset=el.insets??DEFAULT_TEXT_INSETS;
       if(!validTextInsets(inset))throw new Error('Niepoprawne marginesy pola tekstowego PPTX.');
       shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??(el.type==='text'?'Pole tekstowe':'Kształt')+' '+id)}" descr="${altAttr(el.alt)}"${linkTail}<p:cNvSpPr${el.type === 'text' ? ' txBox="1"' : ''}/><p:nvPr/></p:nvSpPr>` +
-        `<p:spPr>${isPolygon(el.type)?xfrm.replace('<a:xfrm',`<a:xfrm${el.fh?' flipH="1"':''}${el.fv?' flipV="1"':''}`):xfrm}<a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>${fillXml(el.fill,el.fillOpacity)}${ln}</p:spPr>` +
+        `<p:spPr>${isPolygon(el.type)||el.geom?xfrm.replace('<a:xfrm',`<a:xfrm${el.fh?' flipH="1"':''}${el.fv?' flipV="1"':''}`):xfrm}${el.geom?.cust ?? (el.geom?.path && !el.geom.prst ? pathToCustom(el.geom.path) : undefined) ?? `<a:prstGeom prst="${prst}">${el.geom?.av ?? '<a:avLst/>'}</a:prstGeom>`}${fillXml(el.fill,el.fillOpacity)}${ln}</p:spPr>` +
         `<p:txBody><a:bodyPr${el.verticalText?' vert="vert"':''} wrap="${el.noWrap?'none':'square'}" lIns="${emu(inset.left)}" tIns="${emu(inset.top)}" rIns="${emu(inset.right)}" bIns="${emu(inset.bottom)}" rtlCol="0" anchor="${anchor}"><a:noAutofit/></a:bodyPr><a:lstStyle/>${parasXml(el.paras, num,linkOf)}</p:txBody></p:sp>`;
     });
     return groupEnd === els.length ? shapes + '</p:grpSp>' : shapes;
@@ -1188,7 +1189,10 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const fillEl = kid(spPr, 'noFill') ? undefined : colorOf(spPr) ?? refColor('fillRef');
         const geom = kid(spPr, 'prstGeom')?.getAttribute('prst');
         const isTxBox = /^(1|true)$/.test(kid(nv, 'cNvSpPr')?.getAttribute('txBox') ?? '');
-        const type: ElType = geom==='parallelogram'?'parallelogram':geom==='rtTriangle'?'rightTriangle':geom==='hexagon'?'hexagon':geom==='pentagon'?'pentagon':geom==='trapezoid'?'trapezoid':geom==='star5'?'star5':geom==='octagon'?'octagon':geom==='chevron'?'chevron':geom === 'triangle' ? 'triangle' : geom === 'diamond' ? 'diamond' : (geom === 'rightArrow'||geom==='leftArrow') ? 'rightArrow' : (geom==='downArrow'||geom==='upArrow')?'downArrow': geom === 'ellipse' ? 'ellipse' : geom === 'roundRect' ? 'roundRect' : isTxBox || ph || !geom ? 'text' : 'rect';
+        const type: ElType = geom==='parallelogram'?'parallelogram':geom==='rtTriangle'?'rightTriangle':geom==='hexagon'?'hexagon':geom==='pentagon'?'pentagon':geom==='trapezoid'?'trapezoid':geom==='star5'?'star5':geom==='octagon'?'octagon':geom==='chevron'?'chevron':geom === 'triangle' ? 'triangle' : geom === 'diamond' ? 'diamond' : (geom === 'rightArrow'||geom==='leftArrow') ? 'rightArrow' : (geom==='downArrow'||geom==='upArrow')?'downArrow': geom === 'ellipse' ? 'ellipse' : geom === 'roundRect' ? 'roundRect' : isTxBox || ph || (!geom && !kid(spPr,'custGeom')) ? 'text' : 'rect';
+        const cust = kid(spPr, 'custGeom'), av = kid(kid(spPr, 'prstGeom'), 'avLst'), geomExtra: Geom = {};
+        if (type === 'rect' && cust) { geomExtra.cust = new XMLSerializer().serializeToString(cust); const path = customPath(cust); if (path) geomExtra.path = path; }
+        else if (type === 'rect' && geom && geom !== 'rect') { geomExtra.prst = geom; if (av?.children.length) geomExtra.av = new XMLSerializer().serializeToString(av); }
         const body = kid(node, 'txBody');
         const kind: 'title' | 'body' | 'other' = phType === 'title' || phType === 'ctrTitle' ? 'title' : phType === 'body' || (ph && !phType && phIdx !== null && phIdx !== '0') ? 'body' : 'other';
         const defSize = ph ? styleSize(kind) : styleSize('other') ?? 18;
@@ -1223,7 +1227,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const hasText = paras.some((p) => p.runs.some((r) => r.t.trim()));
         if (type === 'text' && !hasText && !fillEl && !line && !alt && !objectLink(nv).href && (ph || !isTxBox)) continue;
         els.push(scaleNew({
-          id: newId(), type, ...pos, ...(rotation!==undefined?{rotation}:{}), ...(verticalText?{verticalText:true}:{}), ...objectLink(nv), paras, ...(insets?{insets}:{}), ...(noWrap?{noWrap}:{}), alt, ...(isPolygon(type)?{fh:(xf.fh!==(geom==='leftArrow'))||undefined,fv:(xf.fv!==(geom==='upArrow'))||undefined}:{}), fill: fillEl, ...(fillEl?{fillOpacity:colorOpacity(spPr)}:{}), line, ...strokeProps(lnEl), ...(dash?{dash}:{}), lineW: lnEl?.getAttribute('w') ? parseInt(lnEl.getAttribute('w')!, 10) / EMU : 1,
+          id: newId(), type, ...pos, ...(rotation!==undefined?{rotation}:{}), ...(verticalText?{verticalText:true}:{}), ...objectLink(nv), paras, ...(insets?{insets}:{}), ...(noWrap?{noWrap}:{}), alt, ...(type==='rect'&&(geomExtra.prst||geomExtra.cust)?{geom:geomExtra,...(xf.fh?{fh:true}:{}),...(xf.fv?{fv:true}:{})}:{}), ...(isPolygon(type)?{fh:(xf.fh!==(geom==='leftArrow'))||undefined,fv:(xf.fv!==(geom==='upArrow'))||undefined}:{}), fill: fillEl, ...(fillEl?{fillOpacity:colorOpacity(spPr)}:{}), line, ...strokeProps(lnEl), ...(dash?{dash}:{}), lineW: lnEl?.getAttribute('w') ? parseInt(lnEl.getAttribute('w')!, 10) / EMU : 1,
           anchor: anc === 'ctr' ? 'middle' : anc === 'b' ? 'bottom' : anc === 't' ? 'top' : kind === 'title' ? 'middle' : type === 'text' ? 'top' : 'middle',
         }));
       }

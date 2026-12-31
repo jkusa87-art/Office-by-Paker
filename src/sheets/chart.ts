@@ -95,7 +95,7 @@ function seriesLegend(series:ChartData['series'],left:number,width:number,y:numb
   return out;
 }
 
-export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData, w: number, h: number): string {
+export function chartSvg(def: Pick<ChartDef, 'type' | 'title'> & { hole?: boolean }, data: ChartData, w: number, h: number): string {
   // A tiny imported or resized chart still needs positive plot dimensions.
   // Keep the requested output size and draw in a minimum logical viewport.
   const width=Number.isFinite(w)&&w>0?w:1,height=Number.isFinite(h)&&h>0?h:1;
@@ -126,6 +126,7 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
       else if (v > 0) body += `<path d="M${cx},${cy} L${p[0]},${p[1]} A${rad},${rad} 0 ${large} 1 ${p[2]},${p[3]} Z" fill="${PALETTE[i % PALETTE.length]}" stroke="#fff" stroke-width="1.5"/>`;
       a0 = a1;
     });
+    if (def.hole) body += `<circle cx="${cx}" cy="${cy}" r="${rad * 0.5}" fill="#fff"/>`;
     const lx = w * 0.36 + rad + 20; let ly = top + 10;
     const slots=Math.max(1,Math.floor((h-8-ly)/16)+1);
     const visible=cats.length>slots?Math.max(0,slots-1):cats.length;

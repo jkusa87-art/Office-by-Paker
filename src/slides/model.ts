@@ -135,6 +135,7 @@ export interface TableCellStyle {
   borders?:Partial<Record<TableSide,TableCellEdge>>; padding?:Partial<TextInsets>;
 }
 export interface El {
+  geom?: import('./shapes').Geom; // dodatkowy kształt (typ rect) – patrz shapes.ts
   id: string; type: ElType; x: number; y: number; w: number; h: number;
   paras?: Para[]; insets?: TextInsets; noWrap?:boolean; verticalText?:boolean; rotation?:number; fill?: string; line?: string; lineW?: number; anchor?: 'top' | 'middle' | 'bottom';
   href?:string; name?:string; fillOpacity?:number; lineOpacity?:number; lineCap?:LineCap; lineJoin?:LineJoin; img?: string; crop?: ImageCrop; opacity?:number; dash?:'dash'|'dot'; alt?: string; fh?: boolean; fv?: boolean; doubleArrow?: boolean; arrowStyle?:ArrowStyle; arrowStartStyle?:ArrowStyle;
@@ -147,7 +148,7 @@ export interface El {
   animDuration?:number; animDirection?:AnimationDirection;
   animOrder?: number;
   /** wykres: dane i typ (obraz PNG w `img` służy do eksportu) */
-  ch?: { type: 'column' | 'line' | 'pie' | 'bar' | 'area' | 'scatter'; title: string; cats: string[]; series: { name: string; vals: number[]; missing?: boolean[] }[] };
+  ch?: { type: 'column' | 'line' | 'pie' | 'bar' | 'area' | 'scatter'; title: string; hole?: boolean; cats: string[]; series: { name: string; vals: number[]; missing?: boolean[] }[] };
 }
 
 /** Choose the higher contrast of black and white for the actual header fill. */
