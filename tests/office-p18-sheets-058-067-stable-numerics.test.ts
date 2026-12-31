@@ -14,6 +14,8 @@ it('P18-058 Z.TEST centers observations before rescaling and retains an explicit
   relative(calc('Z.TEST({1e16,10000000000000002,10000000000000004},1e16)'),0.0416322583317752);
   relative(calc('Z.TEST({1e16,10000000000000002,10000000000000004},1e16,2)'),0.0416322583317752);
   expect(calc('ZTEST({1,2,3},2)')).toBe(0.5);
+  relative(calc('Z.TEST({0;0},5e-324,5e-324)'),0.9213503964748574);
+  relative(calc('Z.TEST({5e-324;5e-324},0,5e-324)'),0.0786496035251426);
   expect(String(calc('Z.TEST({2,2},1)'))).toBe('#DZIEL/0!');
 });
 it('P18-059 paired T.TEST scales actual pair differences independently of observations',()=>{

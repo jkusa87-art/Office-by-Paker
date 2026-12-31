@@ -2323,11 +2323,13 @@ export class Evaluator {
         // relative to the first value, not to the hypothesized mean (which
         // may be far away and erase the small variations).
         const origin=values[0],diffs=values.map(v=>v-origin);
-        const overflow=diffs.some(v=>!Number.isFinite(v));
-        const scale=sampleScale(overflow?values:diffs);
+        const overflow=diffs.some(v=>!Number.isFinite(v)),delta=origin-target;
+        // A constant sample with a known subnormal sigma must not be
+        // normalized against an arbitrary unit scale.
+        const magnitude=(overflow?values:diffs).reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+        const scale=magnitude||Math.max(Number.isFinite(delta)?Math.abs(delta):Math.max(Math.abs(origin),Math.abs(target)),sigma??0)||1;
         const shifted=overflow?values.map(v=>v/scale-origin/scale):diffs.map(v=>v/scale);
         const avg=stableSum(shifted,values.length);
-        const delta=origin-target;
         const centerScale=Math.max(scale,Number.isFinite(delta)?Math.abs(delta):Math.max(Math.abs(origin),Math.abs(target)));
         const center=stableSum([
           Number.isFinite(delta)?delta/centerScale:origin/centerScale-target/centerScale,

@@ -68,7 +68,7 @@ export function paginate(blocks: PageBlock[], height: number) {
       if (required - b.top <= height) groupEnd = required + shift;
     }
     if (top > end - height + 0.5 && groupEnd > end + 0.5 &&
-        (last > i || b.keepNext || b.keepLines || top >= end)) advance(top, i);
+        (last > i || b.keepNext || (b.keepLines&&b.bottom-b.top<=height) || top >= end)) advance(top, i);
     if (b.bottom + shift <= end + 0.5) continue;
     const starts = b.starts?.(height) ?? [];
     const protectWidows=!b.rows&&b.widowControl!==false;
@@ -102,6 +102,40 @@ const tableOrBlockFlag=(el:Element,table:HTMLTableElement|null,attr:string,table
  const value=table?.getAttribute(tableAttr);return value==null?fallback:value==='1';
 };
 
+/** When a row explicitly permits splitting, find horizontal boundaries
+ * that do not cut text or images in any of its cells. Conservative: when
+ * geometry is unavailable, the ordinary whole-row boundary remains. */
+function rowContentStarts(row:HTMLTableRowElement,coordinate:(v:number)=>number):number[]{
+  const bounds=row.getBoundingClientRect(),boxes:{top:number;bottom:number}[]=[];
+  const add=(r:DOMRect)=>{
+    if(r.height>0&&Number.isFinite(r.top)&&Number.isFinite(r.bottom))boxes.push({top:r.top,bottom:r.bottom});
+  };
+  for(const cell of Array.from(row.cells)){
+    // Nested tables require their own layout; don't advertise an unsafe cut
+    // through one of those structures.
+    if(cell.querySelector('table'))return [];
+    const walker=document.createTreeWalker(cell,NodeFilter.SHOW_TEXT);
+    const range=document.createRange();
+    for(let text=walker.nextNode();text;text=walker.nextNode()){
+      if(!text.nodeValue?.trim())continue;
+      range.selectNodeContents(text);
+      if(typeof range.getClientRects!=='function')return [];
+      for(const rect of Array.from(range.getClientRects()))add(rect);
+    }
+    for(const obj of Array.from(cell.querySelectorAll('img,svg,video,[contenteditable="false"]')))add(obj.getBoundingClientRect());
+  }
+  boxes.sort((a,b)=>a.top-b.top||b.bottom-a.bottom);
+  let covered=-Infinity,previous=-Infinity;
+  const starts:number[]=[];
+  for(const box of boxes){
+    if(covered!==-Infinity&&box.top>bounds.top+1&&box.top<bounds.bottom-1&&box.top>=covered-0.5&&box.top>previous+1){
+      starts.push(coordinate(box.top));previous=box.top;
+    }
+    covered=Math.max(covered,box.bottom);
+  }
+  return starts;
+}
+
 export function measureBlocks(doc: HTMLElement, sheet: HTMLElement): PageBlock[] {
   const origin = sheet.getBoundingClientRect();
   const zoom = origin.width / sheet.offsetWidth || 1;
@@ -126,10 +160,14 @@ export function measureBlocks(doc: HTMLElement, sheet: HTMLElement): PageBlock[]
           const body = records.findIndex(r => r.parentElement?.tagName !== 'THEAD' &&
             Array.from(r.cells).some(cell => cell.tagName === 'TD'));
           // Keep the header with the first record when the pair fits on a page.
-          if (body > 0 && (starts[body + 1] ?? y(rect.bottom)) - y(rect.top) <= height) {
-            starts.splice(1, body);
+          const keepHeader=body>0&&(starts[body+1]??y(rect.bottom))-y(rect.top)<=height;
+          const boundaries:number[]=[];
+          for(const [i,row] of records.entries()){
+            if(!keepHeader||i===0||i>body)boundaries.push(starts[i]);
+            if((!keepHeader||i>body)&&row.getAttribute('data-row-split')==='1')
+              boundaries.push(...rowContentStarts(row,y));
           }
-          return starts;
+          return [...new Set(boundaries)].sort((a,b)=>a-b);
         }
         const range = document.createRange();
         range.selectNodeContents(el);
@@ -164,7 +202,8 @@ export function layoutColumns(doc: HTMLElement, style: HTMLStyleElement, height:
     scope + ' > .cols-sec{column-span:all}',
     scope + ' :is(h1,h2,h3,h4,h5,h6,[data-keep-next="1"],table[data-table-keep-next="1"]):not([data-keep-next="0"]){break-after:avoid}',
     scope + ' .tableWrapper:has(> table[data-table-keep-next="1"]){break-after:avoid}',
-    scope + ' :is(tr,[data-keep-lines="1"],table[data-table-keep-together="1"]){break-inside:avoid}',
+    scope + ' :is(tr:not([data-row-split="1"]),[data-keep-lines="1"],table[data-table-keep-together="1"]){break-inside:avoid}',
+    scope + ' tr[data-row-split="1"]{break-inside:auto}',
     scope + ' .tableWrapper:has(> table[data-table-keep-together="1"]){break-inside:avoid}',
     scope + ' p{widows:2;orphans:2}',
     scope + ' [data-widow-control="0"]{widows:1;orphans:1}',
@@ -320,3 +359,4 @@ export function pageMarker(sheet:HTMLElement,marks:HTMLElement,index:number,coun
   if(!Number.isSafeInteger(index)||index<1||index>count)return null;
   return index===1?sheet:marks.querySelector<HTMLElement>('[data-page="'+index+'"]');
 }
+

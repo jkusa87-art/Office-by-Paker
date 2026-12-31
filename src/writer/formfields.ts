@@ -473,7 +473,7 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
   const note = bg.querySelector<HTMLElement>('.wiz-note')!;
   const hint = note.textContent! + (speechInSupported() ? ' Alt+M uruchamia lub zatrzymuje dyktowanie pól.' : '');
   note.textContent = hint;
-  let index = 0, session = 0, listening = false, correcting = false;
+  let index = 0, session = 0, listening = false, correcting = false, composing = false;
   const describeField = (field: HTMLInputElement, n: number) =>
     'Pole ' + (n + 1) + '. ' + (field.dataset.prompt || field.dataset.label) + '. ' + (field.value.trim() || 'Puste.');
   async function checkNumber(field: HTMLInputElement, n: number) {
@@ -487,11 +487,15 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
     session++; listening = false;
     stopListening(); stopSpeaking(); note.textContent = hint;
   }
-  const close = () => {
-    stop(); editor.off('destroy', close); bg.remove();
-    if (!editor.isDestroyed) editor.commands.focus();
+  let closed=false;
+  const close = (restore=true) => {
+    if(closed)return;closed=true;
+    stop(); editor.off('destroy', destroy); window.removeEventListener('paker:leave',leave); bg.remove();
+    if (restore&&!editor.isDestroyed) editor.commands.focus();
   };
-  editor.once('destroy', close);
+  const destroy=()=>close(false),leave=()=>close(false);
+  editor.once('destroy', destroy);
+  window.addEventListener('paker:leave',leave,{once:true});
   const history: { field: HTMLInputElement; before: string; after: string }[] = [];
   function updateField(field: HTMLInputElement, after: string) {
     if (field.value === after) return;
@@ -618,7 +622,12 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
     } catch (e) { if (alive()) toast(root, (e as Error).message); }
     finally { if (token === session) stop(); }
   }
+  bg.addEventListener('compositionstart',()=>{composing=true;stop();});
+  bg.addEventListener('compositionend',()=>{composing=false;});
   bg.addEventListener('keydown', e => {
+    // Enter/Escape and navigation keys during IME composition belong to
+    // the input method, not to the document/dialog shortcut handlers.
+    if(composing||e.isComposing||e.keyCode===229){e.stopPropagation();return;}
     if (e.altKey && e.code === 'KeyM') {
       e.preventDefault(); e.stopPropagation();
       if (e.repeat) return;
@@ -650,8 +659,9 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
   bg.addEventListener('focusin', event => { if (!listening) selectField(event); });
   bg.addEventListener('click', selectField);
   bg.addEventListener('pointerdown', stop);
-  bg.querySelector('[data-x=cancel]')!.addEventListener('click', close);
+  bg.querySelector('[data-x=cancel]')!.addEventListener('click', ()=>close());
   function submit() {
+    if(composing)return;
     stop();
     if (editor.isDestroyed || !bg.isConnected) return;
     if (!editor.isEditable) {
