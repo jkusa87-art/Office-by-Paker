@@ -3,8 +3,11 @@ import { WrongPassword, decryptOoxml, isCfb } from './crypto';
 
 /** Zwraca zawartość pliku; jeśli jest zaszyfrowany hasłem (Office 2010+), pyta o hasło. null = anulowano. */
 export async function readMaybeEncrypted(root: HTMLElement, file: File, current = () => true): Promise<ArrayBuffer | null> {
+  if (!current()) return null;
   const buf = await file.arrayBuffer();
   if (!current()) return null;
+  // Refuse a partial binary read before format detection or decryption.
+  if(buf.byteLength!==file.size)throw new Error('Niekompletny odczyt pliku.');
   if (!isCfb(buf)) return buf;
   for (let tries = 0; ; tries++) {
     if (!current()) return null;

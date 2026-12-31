@@ -1511,7 +1511,7 @@ export class Evaluator {
         const bs=this.logicalArguments(args,si);
         return isErr(bs)?bs:name==='AND'?bs.every(Boolean):bs.some(Boolean);
       }
-      case 'NOT': { const v = arg(0); return isErr(v) ? v : !this.truthy(v); }
+      case 'NOT': { if(args.length!==1||args[0].t==='omitted')return new Err('#ARG!'); const v = arg(0); return isErr(v) ? v : !this.truthy(v); }
       case 'ROUND': case 'ROUNDUP': case 'ROUNDDOWN': {
         // Keep Calc-compatible omitted precision, but never silently ignore extras.
         if(!args.length||args.length>2||args[0].t==='omitted')return new Err('#ARG!');
@@ -1538,8 +1538,8 @@ export class Evaluator {
         const rem = x % y;
         return finiteResult(rem === 0 ? 0 : (rem < 0) !== (y < 0) ? rem + y : rem);
       }
-      case 'PI': return Math.PI;
-      case 'TODAY': { const d = new Date(); return Math.floor((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000) + 25569); }
+      case 'PI': return args.length ? new Err('#ARG!') : Math.PI;
+      case 'TODAY': { if(args.length)return new Err('#ARG!'); const d = new Date(); return Math.floor((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000) + 25569); }
       case 'NOW': {
         if(args.length)return new Err('#ARG!');
         const now=new Date();
@@ -1828,8 +1828,8 @@ export class Evaluator {
         if (period <= 0 || period > life) return new Err('#LICZBA!');
         return NUM((cost - residual) * 2 * (life - period + 1) / (life * (life + 1)));
       }
-      case 'ISERR': { const v = arg(0); return isErr(v) && !isNa(v); }
-      case 'ISNONTEXT': return typeof arg(0) !== 'string';
+      case 'ISERR': { if(args.length!==1||args[0].t==='omitted')return new Err('#ARG!'); const v = arg(0); return isErr(v) && !isNa(v); }
+      case 'ISNONTEXT': return args.length!==1||args[0].t==='omitted'?new Err('#ARG!'):typeof arg(0) !== 'string';
       case 'SIN': case 'COS': case 'TAN': case 'ASIN': case 'ACOS': case 'ATAN': case 'DEGREES': case 'RADIANS': {
         const x = n(0); if (isErr(x)) return x;
         const f: Record<string, (v: number) => number> = { SIN: Math.sin, COS: Math.cos, TAN: Math.tan, ASIN: Math.asin, ACOS: Math.acos, ATAN: Math.atan, DEGREES: (v) => v * (180 / Math.PI), RADIANS: (v) => v * (Math.PI / 180) };
@@ -2117,7 +2117,7 @@ export class Evaluator {
           return Number.isFinite(span)?min+t*span:min*(1-t)+max*t;
         }));
       }
-      case 'RAND': return Math.random();
+      case 'RAND': return args.length ? new Err('#ARG!') : Math.random();
       case 'RANDBETWEEN': { if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!'); const a = n(0), b = n(1); if (isErr(a)) return a; if (isErr(b)) return b; const lo = Math.ceil(a), hi = Math.floor(b); if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || lo > hi || !Number.isSafeInteger(hi - lo + 1)) return new Err('#LICZBA!'); return lo + Math.floor(Math.random() * (hi - lo + 1)); }
       // ---- statystyka
       case 'FREQUENCY': {
@@ -3131,9 +3131,9 @@ export class Evaluator {
         return i < args.length ? arg(i) : new Err('#N/D!');
       }
       case 'XOR': { const bs=this.logicalArguments(args,si);return isErr(bs)?bs:bs.filter(Boolean).length%2===1; }
-      case 'TRUE': return true;
-      case 'FALSE': return false;
-      case 'NA': return new Err('#N/D!');
+      case 'TRUE': return args.length ? new Err('#ARG!') : true;
+      case 'FALSE': return args.length ? new Err('#ARG!') : false;
+      case 'NA': return new Err(args.length ? '#ARG!' : '#N/D!');
       case 'N': {
         if(args.length!==1)return new Err('#ARG!');
         const value=arg(0);
@@ -3144,8 +3144,8 @@ export class Evaluator {
         const value=arg(0);
         return isErr(value)||typeof value==='string'?value:'';
       }
-      case 'ISNUMBER': return typeof arg(0) === 'number';
-      case 'ISTEXT': return typeof arg(0) === 'string';
+      case 'ISNUMBER': return args.length!==1||args[0].t==='omitted'?new Err('#ARG!'):typeof arg(0) === 'number';
+      case 'ISTEXT': return args.length!==1||args[0].t==='omitted'?new Err('#ARG!'):typeof arg(0) === 'string';
       case 'ISBLANK': {
         if (args.length !== 1) return new Err('#ARG!');
         const a = this.metadataRef(args[0],si);
@@ -3234,9 +3234,9 @@ export class Evaluator {
         if (name === 'T') return typeof v === 'string' ? v : '';
         return typeof v === 'number' ? v : typeof v === 'boolean' ? Number(v) : 0;
       }
-      case 'ISERROR': return isErr(arg(0));
-      case 'ISNA': return isNa(arg(0));
-      case 'ISLOGICAL': return typeof arg(0) === 'boolean';
+      case 'ISERROR': return args.length!==1||args[0].t==='omitted'?new Err('#ARG!'):isErr(arg(0));
+      case 'ISNA': return args.length!==1||args[0].t==='omitted'?new Err('#ARG!'):isNa(arg(0));
+      case 'ISLOGICAL': return args.length!==1||args[0].t==='omitted'?new Err('#ARG!'):typeof arg(0) === 'boolean';
       case 'ISEVEN': case 'ISODD': { const x = n(0); return isErr(x) ? x : (Math.floor(Math.abs(x)) % 2 === 0) === (name === 'ISEVEN'); }
       // ---- tekst
       case 'FIND': case 'SEARCH': {
