@@ -328,8 +328,8 @@ export function tableRangeCsv(el:El,range:TableRange):string|undefined{
 export function tableNumberSeries(el:El,range:TableRange,start:string,step:string,axis:'row'|'col'):Partial<El>|undefined{
   if(!validTableRange(el,range)||!['row','col'].includes(axis))return;
   const parse=(v:string)=>{
-    if(v.length>48)return;const m=/^([+-]?)(\d{1,32})(?:[.,](\d{1,12}))?$/.exec(v.trim());if(!m)return;
-    const frac=m[3]??'';return {number:BigInt(m[1]+m[2]+frac),scale:frac.length};
+    if(v.length>48)return;const m=/^([+-]?)(?:(\d{1,32})(?:[.,](\d{0,12}))?|[.,](\d{1,12}))$/.exec(v.trim());if(!m)return;
+    const frac=m[3]??m[4]??'';return {number:BigInt(m[1]+(m[2]??'0')+frac),scale:frac.length};
   };
   const a=parse(start),b=parse(step);if(!a||!b)return;
   const scale=Math.max(a.scale,b.scale),ten=10n**BigInt(scale),first=a.number*10n**BigInt(scale-a.scale),delta=b.number*10n**BigInt(scale-b.scale);
@@ -436,10 +436,19 @@ export function pasteTableData(el:El,row:number,col:number,text:string,format:'c
 }
 /** Copy or move actual cells and their effective appearance. Source data is
  * read exclusively from the pre-edit table so overlapping moves are safe. */
+function transferableTableText(el:El,range:TableRange):boolean{
+  let units=0;
+  for(let r=range.r1;r<=range.r2;r++)for(let c=range.c1;c<=range.c2;c++){
+    const value=el.cells![r][c]??'';
+    if(!validSlideText(value))return false;
+    units+=value.length;if(units>2000000)return false;
+  }
+  return true;
+}
 export function transferTableRange(el:El,range:TableRange,row:number,col:number,move=false):Partial<El>|undefined{
   if(!validTableRange(el,range)||!Number.isInteger(row)||!Number.isInteger(col))return;
   const rows=range.r2-range.r1+1,cols=range.c2-range.c1+1;
-  if(!validTableRange(el,{r1:row,c1:col,r2:row+rows-1,c2:col+cols-1}))return;
+  if(!validTableRange(el,{r1:row,c1:col,r2:row+rows-1,c2:col+cols-1})||!transferableTableText(el,range))return;
   const cells=el.cells!.map(r=>[...r]),styles={...el.cellStyles};
   const set=(r:number,c:number,value:string)=>{while(cells[r].length<=c)cells[r].push('');cells[r][c]=value;};
   if(move)for(let r=range.r1;r<=range.r2;r++)for(let c=range.c1;c<=range.c2;c++){set(r,c,'');delete styles[r+':'+c];}
@@ -455,7 +464,7 @@ export function transferTableRange(el:El,range:TableRange,row:number,col:number,
 export function transferBetweenSlideTables(source:El,dest:El,range:TableRange,row:number,col:number,move=false):{source:Partial<El>;dest:Partial<El>}|undefined{
   if(source===dest||!validTableRange(source,range)||!Number.isInteger(row)||!Number.isInteger(col))return;
   const rows=range.r2-range.r1+1,cols=range.c2-range.c1+1;
-  if(!validTableRange(dest,{r1:row,c1:col,r2:row+rows-1,c2:col+cols-1}))return;
+  if(!validTableRange(dest,{r1:row,c1:col,r2:row+rows-1,c2:col+cols-1})||!transferableTableText(source,range))return;
   const cells=dest.cells!.map(r=>[...r]),styles={...dest.cellStyles};
   for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
     const sr=range.r1+r,sc=range.c1+c,tr=row+r,tc=col+c,value=source.cells![sr][sc]??'';
@@ -475,7 +484,10 @@ export function transferBetweenSlideTables(source:El,dest:El,range:TableRange,ro
  * becomes a normally formatted first column with its appearance preserved. */
 export function transposeSlideTable(el:El):Partial<El>|undefined{
   const shape=tableShape(el);if(!shape)return;
-  const {rows,cols}=shape,cells=Array.from({length:cols},(_,c)=>Array.from({length:rows},(_,r)=>el.cells![r][c]??''));
+  const {rows,cols}=shape;
+  // Refuse a corrupt recovered table before changing the layout or header.
+  for(const row of el.cells!)for(const value of row)if(!validSlideText(value))return;
+  const cells=Array.from({length:cols},(_,c)=>Array.from({length:rows},(_,r)=>el.cells![r][c]??''));
   const target:El={...el,cells,hdr:false};const styles:Record<string,TableCellStyle>={};
   for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
     if(!el.cellStyles?.[`${r}:${c}`]&&!(el.hdr&&r===0))continue;
