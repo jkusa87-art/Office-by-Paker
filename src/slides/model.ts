@@ -554,9 +554,9 @@ export function scaleTableCellStyles(el:El,scale:number):Record<string,TableCell
 }
 /** Dodatnie udziały szerokości/wysokości o sumie 1; uszkodzone proporcje zastępuje równymi. */
 export function tableShares(values: number[] | undefined, count: number): number[] {
-  if (count <= 0) return [];
+  if (!Number.isSafeInteger(count)||count<=0||count>4096) return [];
   const equal = () => Array<number>(count).fill(1 / count);
-  if (!values || values.length !== count || values.some(v => !Number.isFinite(v) || v <= 0)) return equal();
+  if (!Array.isArray(values) || values.length !== count || Array.from(values).some(v => !Number.isFinite(v) || v <= 0)) return equal();
   const max = values.reduce((a,b) => Math.max(a,b), 0);
   const scaled = values.map(v => v / max);
   if (scaled.some(v => v === 0)) return equal();
@@ -739,6 +739,8 @@ export function tableReverseTracks(el:El,axis:'row'|'col',a:number,b:number):Par
 export function tableRemoveDuplicateRows(el:El,column:number,first:number,last:number):Partial<El>|undefined{
   const shape=tableShape(el);if(!shape||!Number.isFinite(el.h)||el.h<=0)return;const {rows,cols}=shape;
   if(![column,first,last].every(Number.isInteger)||column<0||column>=cols||first<(el.hdr?1:0)||last>=rows||first>last)return;
+  // A damaged recovered table must not lose rows based on malformed values.
+  if(el.cells!.some(row=>row.some(value=>!validSlideText(value))))return;
   const seen=new Set<string>(),keep:number[]=[];
   for(let i=0;i<rows;i++){
     const key=el.cells![i][column]??'';
@@ -791,9 +793,9 @@ export function animationElements(els:El[]):El[]{
   return els.filter(el=>el.anim).sort((a,b)=>rank(a)-rank(b));
 }
 export function recordAnimationOrder(els:El[],ordered:El[]){
-  const normal=els.filter(el=>el.anim);
-  if(ordered.length===normal.length&&ordered.some((el,i)=>el!==normal[i]))
-    ordered.forEach((el,i)=>el.animOrder=i);
+  const normal=animationElements(els), members=new Set(normal);
+  if(ordered.length!==normal.length||new Set(ordered).size!==ordered.length||ordered.some(el=>!members.has(el)))return;
+  if(ordered.some((el,i)=>el!==normal[i]))ordered.forEach((el,i)=>el.animOrder=i);
 }
 export type MaskTransition='circle'|'diamond'|'plus'|'blinds'|'checker'|'randomBar'|'dissolve'|'wedge'|'wheel';
 export type Transition = 'fade' | 'push' | 'zoom' | 'wipe' | 'split' | 'cover' | MaskTransition;

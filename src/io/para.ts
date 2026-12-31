@@ -50,7 +50,8 @@ export const paraData = (f: ParaFmt): string => PARA_KEYS.map(k => {
   return ` ${DATA[k]}="${v}"`;
 }).join('');
 
-export function parseLine(v: string): { mode: 'auto' | 'exact' | 'atLeast'; n: number } | null {
+export function parseLine(v: unknown): { mode: 'auto' | 'exact' | 'atLeast'; n: number } | null {
+  if(typeof v!=='string')return null;
   const m = /^(min)?\s*(\d+(?:\.\d*)?|\.\d+)\s*(pt)?$/.exec(v.trim().replace(',', '.'));
   if (!m) return null;
   const n = parseFloat(m[2]);
@@ -66,8 +67,10 @@ export function paraCss(k: (typeof PARA_KEYS)[number], v: number | string): stri
     if (!l) return '';
     return l.mode === 'auto' ? `line-height:${round(l.n * 1.2)}` : l.mode === 'exact' ? `line-height:${l.n}pt` : `line-height:max(1.2em, ${l.n}pt)`;
   }
+  // A corrupt restored attribute must not become a zero or hex CSS length.
+  if(typeof v!=='number' && !(typeof v==='string'&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(v.trim())))return '';
   const n = Number(v);
-  if (!isFinite(n)) return '';
+  if (!Number.isFinite(n)) return '';
   const prop = { spaceBefore: 'margin-top', spaceAfter: 'margin-bottom', indentLeft: 'margin-left', indentRight: 'margin-right', indentFirst: 'text-indent' }[k];
   return `${prop}:${n}${k.startsWith('space') ? 'pt' : 'cm'}`;
 }

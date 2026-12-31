@@ -10,7 +10,7 @@ const sides = ['t','b','l','r'] as const;
 
 export function cellBorder(changes:Changes, box:Merge, r:number, c:number, old='') {
   const edges:Edge[] = [r===box.r1?'t':'h', r===box.r2?'b':'h', c===box.c1?'l':'v', c===box.c2?'r':'v'];
-  return sides.filter((side,i)=>changes[edges[i]] ?? old.includes(side)).join('');
+  return sides.filter((side,i)=>changes[edges[i]] ?? (typeof old==='string'&&old.includes(side))).join('');
 }
 
 // Count each shared boundary once, even if the file draws it on both cells.
@@ -19,7 +19,7 @@ function existing(sh:Sheet, box:Merge) {
   const rows=r2-r1+1, cols=c2-c1+1;
   const total={t:cols,b:cols,l:rows,r:rows,h:(rows-1)*cols,v:(cols-1)*rows};
   const count={t:0,b:0,l:0,r:0,h:0,v:0};
-  const at=(r:number,c:number)=>sh.cells[r+','+c]?.s?.bd ?? '';
+  const at=(r:number,c:number)=>{const bd=sh.cells[r+','+c]?.s?.bd;return typeof bd==='string'?bd:'';};
   function visit(r:number,c:number){
     const bd=at(r,c);
     if (!bd) return;
