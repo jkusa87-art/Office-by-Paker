@@ -22,7 +22,7 @@ export function sparseAxis(defaultSize:number, limit:number, sizes:Sizes, hidden
   }
   for(const [key,value] of Object.entries(hidden??{})){
     const index=Number(key);
-    if(validIndex(index)&&key===String(index)&&value)entries.set(index,0);
+    if(validIndex(index)&&key===String(index)&&value===true)entries.set(index,0);
   }
   const indices=Array.from(entries.keys()).sort((a,b)=>a-b);
   const deviations=new Array<number>(indices.length+1);deviations[0]=0;

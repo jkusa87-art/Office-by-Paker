@@ -43,6 +43,10 @@ export function readAreas(text:string, sheetName?:string): Merge[] {
 }
 
 export function writeAreas(name:string, areas:Merge[], ods:boolean) {
+  // Match the native address limits and the reader's area count limit.
+  // A malformed recovered range must not become an invalid or broader print definition.
+  if(areas.length>1024||areas.some(a=>!a||![a.r1,a.r2,a.c1,a.c2].every(Number.isSafeInteger)||a.r1<0||a.c1<0||a.r2>=1048576||a.c2>=16384||a.r1>a.r2||a.c1>a.c2))
+    throw new RangeError('Nieprawidłowy zakres wydruku.');
   const prefix="'"+name.replace(/'/g,"''")+"'"+(ods?'.':'!');
   const cell=(r:number,c:number)=>'$'+colName(c)+'$'+(r+1);
   return areas.map(a=>prefix+cell(a.r1,a.c1)+':'+(ods?prefix:'')+cell(a.r2,a.c2)).join(ods?' ':',');

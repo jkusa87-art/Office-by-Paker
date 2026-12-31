@@ -1238,7 +1238,7 @@ export class Evaluator {
       const r1=ref.t==='ref'?ref.r:ref.r1,r2=ref.t==='ref'?ref.r:ref.r2,c1=ref.t==='ref'?ref.c:ref.c1,c2=ref.t==='ref'?ref.c:ref.c2;
       visited+=(r2-r1+1)*(c2-c1+1);if(visited>2097152)return new Err('#LICZBA!');
       for(let r=r1;r<=r2;r++){
-        if((opts.filtered&&sh.filterHidden?.[r])||(opts.hidden&&(sh.hidden?.[r]||sh.filterHidden?.[r])))continue;
+        if((opts.filtered&&sh.filterHidden?.[r]===true)||(opts.hidden&&(sh.hidden?.[r]===true||sh.filterHidden?.[r]===true)))continue;
         for(let c=c1;c<=c2;c++){
           const cell=getCell(sh,r,c);
           if(opts.nested&&cell?.f&&this.nestedAggregate(cell.f,opts.aggregate))continue;

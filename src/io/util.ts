@@ -228,6 +228,28 @@ export function colorToHex(c: string | undefined | null): string | null {
   if (m) return m[1].toUpperCase();
   m = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(c);
   if (m) return (m[1] + m[1] + m[2] + m[2] + m[3] + m[3]).toUpperCase();
+  // Absolute CSS HSL colors, without evaluating relative colors or CSS expressions.
+  const hsl=/^hsla?\(([^()]*)\)$/i.exec(c);
+  if(hsl){
+    const body=hsl[1].trim(),legacy=body.includes(','),split=body.split('/');
+    const parts=legacy?body.split(',').map(s=>s.trim()):split[0].trim().split(/\s+/);
+    const alpha=legacy?parts[3]:split[1]?.trim();
+    if(legacy?(parts.length!==3&&parts.length!==4)||split.length!==1:parts.length!==3||split.length>2)return null;
+    const hue=/^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(deg|rad|grad|turn)?$/i.exec(parts[0]);
+    const percentage=/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?%?$/i;
+    if(!hue||parts.slice(1,3).some(s=>!percentage.test(s)||legacy&&!s.endsWith('%')))return null;
+    if(alpha!==undefined&&(!percentage.test(alpha)||!Number.isFinite(parseFloat(alpha))))return null;
+    let angle=Number(hue[1]);const unit=hue[2]?.toLowerCase();
+    if(!Number.isFinite(angle))return null;
+    const turn=unit==='turn'?1:unit==='rad'?2*Math.PI:unit==='grad'?400:360;
+    angle=((angle%turn)+turn)%turn/turn*6;
+    const sat=parseFloat(parts[1]),light=parseFloat(parts[2]);
+    if(!Number.isFinite(sat)||!Number.isFinite(light))return null;
+    const S=Math.max(0,Math.min(100,sat))/100,L=Math.max(0,Math.min(100,light))/100;
+    const chroma=(1-Math.abs(2*L-1))*S,x=chroma*(1-Math.abs(angle%2-1)),offset=L-chroma/2;
+    const channels=angle<1?[chroma,x,0]:angle<2?[x,chroma,0]:angle<3?[0,chroma,x]:angle<4?[0,x,chroma]:angle<5?[x,0,chroma]:[chroma,0,x];
+    return channels.map(v=>Math.round(Math.max(0,Math.min(1,v+offset))*255).toString(16).padStart(2,'0')).join('').toUpperCase();
+  }
   m = /^rgba?\(([^()]*)\)$/i.exec(c);
   if (m) {
     const body = m[1].trim();

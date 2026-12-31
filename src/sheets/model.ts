@@ -42,10 +42,17 @@ export interface Workbook { sheets: Sheet[]; chartNames?: { name: string; ref: s
 export const key = (r: number, c: number) => `${r},${c}`;
 export const validTabColor = (value: unknown): value is string => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
 /** Both kinds of row visibility affect rendering, but SUBTOTAL can distinguish them. */
-export const rowHidden=(sh:Sheet,r:number):boolean=>!!(sh.hidden?.[r]||sh.filterHidden?.[r]);
+export const rowHidden=(sh:Sheet,r:number):boolean=>sh.hidden?.[r]===true||sh.filterHidden?.[r]===true;
 export const filterValue=(v:unknown):string=>v==null?'':typeof v==='boolean'?(v?'TRUE':'FALSE'):String(v);
-export const rowHiddenMap=(sh:Sheet):Record<number,true>|undefined=>
-  !sh.filterHidden?sh.hidden:!sh.hidden?sh.filterHidden:{...sh.hidden,...sh.filterHidden};
+export const rowHiddenMap=(sh:Sheet):Record<number,true>|undefined=>{
+  if(!sh.hidden&&!sh.filterHidden)return undefined;
+  const result:Record<number,true>={};
+  for(const flags of [sh.hidden,sh.filterHidden])for(const [k,v] of Object.entries(flags??{})){
+    const index=Number(k);
+    if(v===true&&Number.isSafeInteger(index)&&index>=0&&index<1048576&&k===String(index))result[index]=true;
+  }
+  return result;
+};
 export const newSheet = (name: string): Sheet => ({ name, cells: {}, colW: {}, merges: [] });
 export const newWorkbook = (): Workbook => ({ sheets: [newSheet('Arkusz1')] });
 

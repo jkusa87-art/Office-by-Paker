@@ -5,12 +5,12 @@ import { colorToHex } from '../io/util';
 export function opaqueCssColor(raw:string|null|undefined):string|null{
  if(!raw)return null;
  const color=raw.trim();
- const m=/^rgba?\(([^()]*)\)$/i.exec(color);
+ const m=/^(?:rgba?|hsla?)\(([^()]*)\)$/i.exec(color);
  if(m){
   const body=m[1].trim();
   const alpha=body.includes(',')?body.split(',')[3]?.trim():body.split('/')[1]?.trim();
   if(alpha!==undefined){
-   if(!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)%?$/.test(alpha))return null;
+   if(!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?%?$/i.test(alpha))return null;
    const n=parseFloat(alpha);if(!Number.isFinite(n)||(alpha.endsWith('%')?n<100:n<1))return null;
   }
  }
