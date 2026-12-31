@@ -165,6 +165,9 @@ jobs:
           Pop-Location
           Copy-Item "desktop\installer\Office-Setup-$v.exe" Office-Windows.exe
           Copy-Item "desktop\installer\Office-Setup-$v.exe" "Office-Setup-$v.exe"   # nazwa z wersją – dla Menedżera Paker
+      - name: Aktualizacja otwartego programu
+        shell: pwsh
+        run: ./tests/wznowienie.ps1 -Setup Office-Windows.exe -Exe "$env:ProgramFiles\Office by Paker\Office by Paker.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer
