@@ -183,13 +183,15 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
     if(!finiteX.length)return head+title+'<text x="50%" y="50%" text-anchor="middle" fill="#718096">Brak par danych liczbowych</text></svg>';
     const xmin = finiteX.reduce((a,b) => Math.min(a,b), Infinity), xmax = finiteX.reduce((a,b) => Math.max(a,b), -Infinity);
     // Scale before subtracting: opposite large finite values may have an infinite difference.
+    const rawSpan=xmax-xmin, useRaw=Number.isFinite(rawSpan);
     const magnitude = Math.max(Math.abs(xmin), Math.abs(xmax)) || 1;
-    const lo = xmin / magnitude, hi = xmax / magnitude, span = hi - lo;
+    const lo = xmin / magnitude, hi = xmax / magnitude, span = useRaw?rawSpan:hi-lo;
     const at = (fraction: number) => left + 10 + fraction * (pw - 20);
-    const px = (v: number) => at(span ? (v / magnitude - lo) / span : 0.5);
+    // Subtract before scaling for tightly spaced nonzero coordinates.
+    const px = (v: number) => at(span ? (useRaw?v-xmin:v/magnitude-lo)/span : 0.5);
     for (let t = 0; t <= (span ? 4 : 0); t++) {
       const fraction = span ? t / 4 : 0.5;
-      const v = span ? (lo * (1-fraction) + hi * fraction) * magnitude : xmin;
+      const v = span ? (useRaw?xmin+rawSpan*fraction:(lo * (1-fraction) + hi * fraction) * magnitude) : xmin;
       const x = at(fraction);
       body += `<line x1="${x}" x2="${x}" y1="${top}" y2="${top + ph}" stroke="#f0f4f8"/><text x="${x}" y="${top + ph + 14}" text-anchor="middle" font-size="10" fill="#4a5568">${fmt(v)}</text>`;
     }

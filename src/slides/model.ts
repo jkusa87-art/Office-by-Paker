@@ -29,12 +29,14 @@ export function flipSlideElements(els:El[],axis:'fh'|'fv'):boolean {
   const coord=axis==='fh'?'x':'y',size=axis==='fh'?'w':'h';
   let lo=Infinity,hi=-Infinity;
   for(const el of els){
-    const from=el[coord],length=el[size],to=from+length;
-    if(![from,length,to].every(Number.isFinite)||length<0)return false;
+    const b=slideVisualBounds(el);if(!b)return false;
+    const from=coord==='x'?b.x1:b.y1,to=coord==='x'?b.x2:b.y2;
     lo=Math.min(lo,from);hi=Math.max(hi,to);
   }
+  // Mirror the box centre around the visual selection centre, not the
+  // unrotated rectangle's bounding box. Keep the whole reflected selection.
   const positions=els.map(el=>hi-(el[coord]-lo)-el[size]);
-  if(positions.some(position=>!Number.isFinite(position)))return false;
+  if(positions.some((position,i)=>!Number.isFinite(position)||!slideVisualBounds({...els[i],[coord]:position,rotation:normalizeRotation(-(els[i].rotation??0))})))return false;
   for(const [i,el] of els.entries()){
     if(els.length>1){el[coord]=positions[i];if(validRotation(el.rotation))el.rotation=normalizeRotation(-el.rotation);}
     if(canFlip(el.type))el[axis]=!el[axis]||undefined;
@@ -83,7 +85,7 @@ export function numberingLabel(format:NumberFormat,n:number):string{
 }
 export const validBulletLevel=(n:unknown):n is number=>typeof n==='number'&&Number.isInteger(n)&&n>=0&&n<=8;
 export function safeBulletChar(value:unknown):string|undefined{
-  if(typeof value!=='string'||Array.from(value).length!==1||/[\s\u0000-\u001f\u007f]/u.test(value))return;
+  if(!validSlideText(value)||Array.from(value).length!==1||/[\s\u0000-\u001f\u007f]/u.test(value))return;
   return value;
 }
 export const validIndent=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&Math.abs(n)<=100000;
@@ -120,7 +122,7 @@ export const validFontSize=(n:unknown):n is number=>typeof n==='number'&&Number.
 export function safeFontFamily(value:unknown):string|undefined{
   if(typeof value!=='string')return;
   const family=value.trim();
-  return family&&family.length<=256&&!/[\u0000-\u001f\u007f]/.test(family)?family:undefined;
+  return family&&family.length<=256&&validSlideText(family)&&!/[\u0000-\u001f\u007f]/.test(family)?family:undefined;
 }
 /** Uniform cell formatting. Sparse overrides use row:column (zero based). */
 export const TABLE_SIDES=['left','top','right','bottom'] as const;
@@ -334,6 +336,27 @@ export function transferTableRange(el:El,range:TableRange,row:number,col:number,
   }
   return {cells,cellStyles:Object.keys(styles).length?styles:undefined};
 }
+/** Transfer a source rectangle to a separate table, materializing inherited
+ * header and border defaults before compacting against the destination. */
+export function transferBetweenSlideTables(source:El,dest:El,range:TableRange,row:number,col:number,move=false):{source:Partial<El>;dest:Partial<El>}|undefined{
+  if(source===dest||!validTableRange(source,range)||!Number.isInteger(row)||!Number.isInteger(col))return;
+  const rows=range.r2-range.r1+1,cols=range.c2-range.c1+1;
+  if(!validTableRange(dest,{r1:row,c1:col,r2:row+rows-1,c2:col+cols-1}))return;
+  const cells=dest.cells!.map(r=>[...r]),styles={...dest.cellStyles};
+  for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
+    const sr=range.r1+r,sc=range.c1+c,tr=row+r,tc=col+c,value=source.cells![sr][sc]??'';
+    if(!validSlideText(value))return;
+    while(cells[tr].length<=tc)cells[tr].push('');
+    cells[tr][tc]=value;
+    const current=tableCellStyle(source,sr,sc),borders:NonNullable<TableCellStyle['borders']>={};
+    for(const side of TABLE_SIDES)borders[side]=tableCellEdge(source,current,side);
+    current.borders=borders;
+    const next=compactTableCellStyle(dest,tr,current),key=tr+':'+tc;
+    if(next)styles[key]=next;else delete styles[key];
+  }
+  const from=move?{...fillTableRange(source,range,''),...clearTableRangeFormat(source,range)}:{};
+  return {source:from,dest:{cells,cellStyles:Object.keys(styles).length?styles:undefined}};
+}
 /** Swap the table axes but keep the absolute outer box. A former header row
  * becomes a normally formatted first column with its appearance preserved. */
 export function transposeSlideTable(el:El):Partial<El>|undefined{
@@ -354,9 +377,11 @@ export function transposeSlideTable(el:El):Partial<El>|undefined{
 }
 /** Stable sorting of actual rows, dimensions and style records. A heading
  * never moves; empty values follow populated values for either direction. */
-export function sortSlideTable(el:El,column:number,direction:'asc'|'desc',kind:'text'|'number'):Partial<El>|undefined{
+export function sortSlideTable(el:El,column:number,direction:'asc'|'desc',kind:'text'|'number',from?:number,to?:number):Partial<El>|undefined{
   const shape=tableShape(el);if(!shape||!Number.isInteger(column)||column<0||column>=shape.cols||!['asc','desc'].includes(direction)||!['text','number'].includes(kind))return;
-  const {rows,cols}=shape,start=el.hdr?1:0,cells=el.cells!,collator=new Intl.Collator(undefined,{sensitivity:'base'});
+  const {rows,cols}=shape,first=el.hdr?1:0,cells=el.cells!,collator=new Intl.Collator(undefined,{sensitivity:'base'});
+  const start=from??first,end=to??rows-1;
+  if(!Number.isInteger(start)||!Number.isInteger(end)||start<first||end>=rows||end<start)return;
   // Compare exact decimal significands rather than rounded binary64 values
   // (e.g. 9007199254740993 vs 9007199254740992, or 1e-400 vs 0).
   type Decimal={sign:number;digits:string;order:number};
@@ -376,12 +401,13 @@ export function sortSlideTable(el:El,column:number,direction:'asc'|'desc',kind:'
     for(let i=0;i<n;i++){const x=a.digits.charCodeAt(i)||48,y=b.digits.charCodeAt(i)||48;if(x!==y)return a.sign*(x-y);}
     return 0;
   };
-  const order=Array.from({length:rows-start},(_,i)=>i+start);
+  const order=Array.from({length:end-start+1},(_,i)=>i+start);
   const keys=cells.map(row=>{const value=(row[column]??'').trim();return {value,num:kind==='number'?numberOf(value):undefined};});
   order.sort((a,b)=>{const x=keys[a].value,y=keys[b].value;if(!x||!y)return !x&&!y?a-b:!x?1:-1;
     let cmp=0;if(kind==='number'){const nx=keys[a].num,ny=keys[b].num;if(nx===undefined||ny===undefined){if(nx!==ny)return nx===undefined?1:-1;cmp=collator.compare(x,y);}else cmp=compare(nx,ny);}else cmp=collator.compare(x,y);
     return cmp===0?a-b:direction==='asc'?cmp:-cmp;});
-  if(start)order.unshift(0);
+  order.unshift(...Array.from({length:start},(_,i)=>i));
+  order.push(...Array.from({length:rows-end-1},(_,i)=>end+i+1));
   const shares=tableShares(el.rowH,rows),positions=new Map(order.map((old,index)=>[old,index]));
   return {cells:order.map(r=>Array.from({length:cols},(_,c)=>cells[r][c]??'')),rowH:order.map(r=>shares[r]),...(el.cellStyles?{cellStyles:remapTableCellStyles(el,'row',r=>[positions.get(r)!])}:{})};
 }
@@ -516,6 +542,26 @@ export function editTableAtCell(el:El,row:number,col:number,op:'addRow'|'delRow'
   const at=op==='addRow'?row+(before?0:1):op==='addCol'?col+(before?0:1):op==='delRow'?row:col;
   tableEdit(el,op,at);
   return el.cells!.length!==rows||el.cells!.reduce((n,r)=>Math.max(n,r.length),0)!==cols;
+}
+/** Atomically insert or delete a contiguous number of tracks from a table.
+ * Row insertions keep existing absolute row heights; column operations keep
+ * the outer width and redistribute proportions, just as single-track edits. */
+export function tableEditTracks(el:El,axis:'row'|'col',start:number,count:number,add:boolean):Partial<El>|undefined{
+  const shape=tableShape(el);if(!shape||!['row','col'].includes(axis)||!Number.isInteger(start)||!Number.isInteger(count)||count<=0)return;
+  const {rows,cols}=shape,n=axis==='row'?rows:cols,total=axis==='row'?el.h:el.w;
+  if(!Number.isFinite(total)||total<=0||start<0||start>=(add?n+1:n)||(!add&&(start+count>n||count>=n))||(axis==='row'&&el.hdr&&start===0))return;
+  const nextRows=rows+(axis==='row'?(add?count:-count):0),nextCols=cols+(axis==='col'?(add?count:-count):0);
+  if(nextRows<1||nextCols<1||nextRows>4096||nextCols>4096||nextRows*nextCols>1000000)return;
+  const widths=tableShares(axis==='row'?el.rowH:el.colW,n).map(s=>s*(axis==='row'?total:1));
+  if(add)widths.splice(start,0,...Array(count).fill((axis==='row'?total:1)/n));else widths.splice(start,count);
+  const sum=widths.reduce((a,b)=>a+b,0),shares=widths.map(v=>v/sum),extent=axis==='row'?sum:total;
+  if(!Number.isFinite(sum)||sum<=0||shares.some(v=>!Number.isFinite(v)||v<=0||v*extent<=0||!Number.isFinite(v*extent)))return;
+  const cells=el.cells!.map(r=>Array.from({length:cols},(_,i)=>r[i]??''));
+  if(axis==='row'){
+    if(add)cells.splice(start,0,...Array.from({length:count},()=>Array(cols).fill('')));else cells.splice(start,count);
+  }else for(const r of cells){if(add)r.splice(start,0,...Array(count).fill(''));else r.splice(start,count);}
+  const cellStyles=remapTableCellStyles(el,axis,i=>add?[i>=start?i+count:i]:i>=start&&i<start+count?[]:[i>=start+count?i-count:i]);
+  return axis==='row'?{cells,h:sum,rowH:shares,cellStyles}:{cells,colW:shares,cellStyles};
 }
 /** Plan a table reorder without modifying the source. Keep cell contents and
  * corresponding physical sizes together; the first row remains the header. */
@@ -892,6 +938,19 @@ export function slideVisualBounds(el:El):{x1:number;y1:number;x2:number;y2:numbe
   const dx=w/2*c+h/2*q,dy=w/2*q+h/2*c,cx=x+w/2,cy=y+h/2;
   const box={x1:cx-dx,y1:cy-dy,x2:cx+dx,y2:cy+dy};
   return Object.values(box).every(Number.isFinite)?box:undefined;
+}
+/** Keep a copied rotated selection inside a destination canvas whenever all
+ * members fit, using a common offset so relative positions never change. */
+export function slideDuplicateOffset(els:El[],width:number,height:number):{dx:number;dy:number}|undefined{
+  if(!els.length||![width,height].every(n=>Number.isFinite(n)&&n>0))return;
+  const bounds=els.map(slideVisualBounds);if(bounds.some(b=>!b))return;
+  const b=bounds as NonNullable<ReturnType<typeof slideVisualBounds>>[];
+  let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+  for(const a of b){minX=Math.min(minX,a.x1);minY=Math.min(minY,a.y1);maxX=Math.max(maxX,a.x2);maxY=Math.max(maxY,a.y2);}
+  const delta=(lo:number,hi:number,extent:number)=>hi-lo<=extent?Math.max(-lo,Math.min(20,extent-hi)):20;
+  const dx=delta(minX,maxX,width),dy=delta(minY,maxY,height);
+  if(!Number.isFinite(dx)||!Number.isFinite(dy)||els.some(e=>!slideVisualBounds({...e,x:e.x+dx,y:e.y+dy})))return;
+  return {dx,dy};
 }
 /** Distribute group bounding boxes, not the individual shapes inside them. */
 export function distributeSlideElements(units:El[][], axis:'h'|'v') {

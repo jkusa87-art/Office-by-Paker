@@ -1,7 +1,7 @@
 import { parseOfficeXml, officeRelationships, internalPartPath } from '../io/office-xml';
 // Import i eksport PPTX (PresentationML) – własna implementacja na JSZip.
 import JSZip from 'jszip';
-import { tableShares, tableHeaderText, tableCellStyle, compactTableCellStyle, tableCellEdge, TABLE_SIDES, scaleTableCellStyles, TableCellStyle, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, ImageCrop, TextInsets, DEFAULT_TEXT_INSETS, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, isMaskTransition, COVER_DIRECTIONS, validAnimationDirection, validAdvanceAfter, validAnimationDuration, LineCap, LineJoin, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
+import { tableShares, tableHeaderText, tableCellStyle, compactTableCellStyle, tableCellEdge, TABLE_SIDES, scaleTableCellStyles, TableCellStyle, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, ImageCrop, TextInsets, DEFAULT_TEXT_INSETS, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, safeFontFamily, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, isMaskTransition, COVER_DIRECTIONS, validAnimationDirection, validAdvanceAfter, validAnimationDuration, LineCap, LineJoin, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
 import { slideChartXml } from '../sheets/xlsx-chart';
 import { exportXlsx } from '../sheets/xlsx';
@@ -13,6 +13,9 @@ const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const C = 'http://schemas.openxmlformats.org/drawingml/2006/chart';
 const NSD = `xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"`;
 const emu = (v: number) => Math.round(v * EMU);
+// XML normalizes literal line breaks and tabs inside attributes. Use
+// character references so multi-line descriptions survive PPTX round trips.
+const altAttr=(value?:string)=>esc(value??'').replace(/\r/g,'&#13;').replace(/\n/g,'&#10;').replace(/\t/g,'&#9;');
 
 // ======================= eksport =======================
 const THEME = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><a:theme xmlns:a="${A}" name="Office"><a:themeElements>` +
@@ -193,14 +196,14 @@ function parasXml(paras: Para[] | undefined, num: number, linkOf:(url:string)=>s
       if(r.tracking!==undefined&&!validTracking(r.tracking))throw new Error('Niepoprawny odstęp znaków PPTX.');
       const attrs = `lang="${safeTextLanguage(r.lang)??'pl-PL'}"${r.tracking!==undefined?` spc="${Math.round(r.tracking*100)}"`:''}${r.size ? ` sz="${Math.round(r.size * 100)}"` : ''}${r.b ? ' b="1"' : ''}${r.i ? ' i="1"' : ''}${r.u ? ` u="${r.underlineStyle==='double'?'dbl':r.underlineStyle==='wave'?'wavy':'sng'}"` : ''}${r.strike ? ` strike="${r.strikeStyle==='double'?'dblStrike':'sngStrike'}"` : ''}${r.caps?` cap="${r.caps==='all'?'all':'small'}"`:''}${scriptXml(r)} dirty="0"`;
       const href=safeSlideHref(r.href);
-      const inner = (r.color ? fillXml(r.color) : '') + (r.highlight?`<a:highlight><a:srgbClr val="${hex(r.highlight)??'000000'}"/></a:highlight>`:'')+underlineInk(r) + (r.font ? `<a:latin typeface="${esc(r.font)}"/>` : '')+(href?`<a:hlinkClick r:id="${linkOf(href)}"/>`:'');
+      const inner = (r.color ? fillXml(r.color) : '') + (r.highlight?`<a:highlight><a:srgbClr val="${hex(r.highlight)??'000000'}"/></a:highlight>`:'')+underlineInk(r) + (safeFontFamily(r.font) ? `<a:latin typeface="${esc(safeFontFamily(r.font)!)}"/>` : '')+(href?`<a:hlinkClick r:id="${linkOf(href)}"/>`:'');
       const rPr = `<a:rPr ${attrs}>${inner}</a:rPr>`;
       return r.t.split(NUM_FIELD).map(t => t.split(/\r\n?|\n/).map(line => line ? `<a:r>${rPr}<a:t>${esc(line)}</a:t></a:r>` : '').join(`<a:br>${rPr}</a:br>`)).join(`<a:fld id="${SLDNUM}" type="slidenum">${rPr}<a:t>${num}</a:t></a:fld>`);
     }).join('');
     const blank=p.runs.every(run=>!run.t);
     const endRun=p.runs[0];
     const endAttrs=`lang="${safeTextLanguage(endRun?.lang)??'pl-PL'}"${blank&&validTracking(endRun?.tracking)?` spc="${Math.round(endRun!.tracking!*100)}"`:''}${endRun?.size ? ` sz="${Math.round(endRun.size * 100)}"` : ''}${blank&&endRun?.b?' b="1"':''}${blank&&endRun?.i?' i="1"':''}${blank&&endRun?.u?` u="${endRun.underlineStyle==='double'?'dbl':endRun.underlineStyle==='wave'?'wavy':'sng'}"`:''}${blank&&endRun?.strike?` strike="${endRun.strikeStyle==='double'?'dblStrike':'sngStrike'}"`:''}${blank&&endRun?.caps?` cap="${endRun.caps==='all'?'all':'small'}"`:''}${blank?scriptXml(endRun):''} dirty="0"`;
-    const endInner=blank&&endRun?((endRun.color?fillXml(endRun.color):'')+(endRun.highlight?`<a:highlight><a:srgbClr val="${hex(endRun.highlight)??'000000'}"/></a:highlight>`:'')+underlineInk(endRun)+(endRun.font?`<a:latin typeface="${esc(endRun.font)}"/>`:'')):'';
+    const endInner=blank&&endRun?((endRun.color?fillXml(endRun.color):'')+(endRun.highlight?`<a:highlight><a:srgbClr val="${hex(endRun.highlight)??'000000'}"/></a:highlight>`:'')+underlineInk(endRun)+(safeFontFamily(endRun.font)?`<a:latin typeface="${esc(safeFontFamily(endRun.font)!)}"/>`:'')):'';
     const end=endInner?`<a:endParaRPr ${endAttrs}>${endInner}</a:endParaRPr>`:`<a:endParaRPr ${endAttrs}/>`;
     return `<a:p>${ppr}${runs}${end}</a:p>`;
   }).join('');
@@ -276,7 +279,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
         zip.file(`ppt/embeddings/Microsoft_Excel_Sheet${k}.xlsx`, chartBin.get(el)!);
         zip.file(`ppt/charts/_rels/chart${k}.xml.rels`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/package" Target="../embeddings/Microsoft_Excel_Sheet${k}.xlsx"/></Relationships>`);
         const rid = `rId${n++}`; rels.push(`<Relationship Id="${rid}" Type="${R}/chart" Target="../charts/chart${k}.xml"/>`);
-        shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??'Wykres '+id)}" descr="${esc(el.alt ?? '')}"${linkTail}<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="${rid}"/></a:graphicData></a:graphic></p:graphicFrame>`;
+        shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??'Wykres '+id)}" descr="${altAttr(el.alt)}"${linkTail}<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="${rid}"/></a:graphicData></a:graphic></p:graphicFrame>`;
         return;
       }
       if (el.type === 'chart' && !el.img) throw new Error('Nie można zapisać wykresu w PPTX: brak danych lub obrazu podglądu.');
@@ -296,7 +299,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
           if(units[0]+units[2]>=100000||units[1]+units[3]>=100000)throw new Error('Zbyt mały obszar obrazu PPTX po kadrowaniu.');
           if(units.some(Boolean))cropXml=`<a:srcRect l="${units[0]}" t="${units[1]}" r="${units[2]}" b="${units[3]}"/>`;
         }
-        shapes += `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??'Obraz '+id)}" descr="${esc(el.alt ?? '')}"${linkTail}<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>` +
+        shapes += `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??'Obraz '+id)}" descr="${altAttr(el.alt)}"${linkTail}<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>` +
           `<p:blipFill>${blipXml}${cropXml}<a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrm.replace('<a:xfrm',`<a:xfrm${el.fh?' flipH="1"':''}${el.fv?' flipV="1"':''}`)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${el.line&&(el.lineW??1)>0?`<a:ln w="${emu(el.lineW??1)}">${fillXml(el.line,el.lineOpacity)}${dashXml(el)}</a:ln>`:'<a:ln><a:noFill/></a:ln>'}</p:spPr></p:pic>`;
         return;
       }
@@ -323,7 +326,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
             return `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${paras}</a:txBody><a:tcPr anchor="${anchor}"${padding}>${border}${st.fill==='transparent'?'<a:noFill/>':fillXml(st.fill)}</a:tcPr></a:tc>`;
           }).join('') + '</a:tr>';
         }).join('');
-        shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??'Tabela '+id)}" descr="${esc(el.alt ?? '')}"${linkTail}<p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>` +
+        shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??'Tabela '+id)}" descr="${altAttr(el.alt)}"${linkTail}<p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>` +
           `<p:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></p:xfrm>` +
           `<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr${el.hdr ? ' firstRow="1"' : ''}/><a:tblGrid>${grid}</a:tblGrid>${trs}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
         void rows;
@@ -332,7 +335,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
       if (isLine(el.type)) {
         const fl = `${el.fh ? ' flipH="1"' : ''}${el.fv ? ' flipV="1"' : ''}`;
         const xf2 = `<a:xfrm${fl}><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></a:xfrm>`;
-        shapes += `<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??(el.type==='arrow'?'Strzałka':'Linia')+' '+id)}" descr="${esc(el.alt ?? '')}"${linkTail}<p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>` +
+        shapes += `<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??(el.type==='arrow'?'Strzałka':'Linia')+' '+id)}" descr="${altAttr(el.alt)}"${linkTail}<p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>` +
           `<p:spPr>${xf2}<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="${emu(el.lineW ?? 3)}"${capXml(el)}>${el.lineW === 0 ? '<a:noFill/>' : fillXml(el.line ?? '#333333',el.lineOpacity)}${el.dash?`<a:prstDash val="${el.dash==='dot'?'sysDot':'dash'}"/>`:''}${el.type === 'arrow' && el.doubleArrow ? `<a:headEnd type="${arrowNative(el.arrowStartStyle??el.arrowStyle)}"/>` : ''}${el.type === 'arrow' ? `<a:tailEnd type="${arrowNative(el.arrowStyle)}"/>` : ''}</a:ln></p:spPr></p:cxnSp>`;
         return;
       }
@@ -341,7 +344,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
       const anchor = el.anchor === 'middle' ? 'ctr' : el.anchor === 'bottom' ? 'b' : 't';
       const inset=el.insets??DEFAULT_TEXT_INSETS;
       if(!validTextInsets(inset))throw new Error('Niepoprawne marginesy pola tekstowego PPTX.');
-      shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??(el.type==='text'?'Pole tekstowe':'Kształt')+' '+id)}" descr="${esc(el.alt ?? '')}"${linkTail}<p:cNvSpPr${el.type === 'text' ? ' txBox="1"' : ''}/><p:nvPr/></p:nvSpPr>` +
+      shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??(el.type==='text'?'Pole tekstowe':'Kształt')+' '+id)}" descr="${altAttr(el.alt)}"${linkTail}<p:cNvSpPr${el.type === 'text' ? ' txBox="1"' : ''}/><p:nvPr/></p:nvSpPr>` +
         `<p:spPr>${isPolygon(el.type)?xfrm.replace('<a:xfrm',`<a:xfrm${el.fh?' flipH="1"':''}${el.fv?' flipV="1"':''}`):xfrm}<a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>${fillXml(el.fill,el.fillOpacity)}${ln}</p:spPr>` +
         `<p:txBody><a:bodyPr${el.verticalText?' vert="vert"':''} wrap="${el.noWrap?'none':'square'}" lIns="${emu(inset.left)}" tIns="${emu(inset.top)}" rIns="${emu(inset.right)}" bIns="${emu(inset.bottom)}" rtlCol="0" anchor="${anchor}"><a:noAutofit/></a:bodyPr><a:lstStyle/>${parasXml(el.paras, num,linkOf)}</p:txBody></p:sp>`;
     });
@@ -360,10 +363,10 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
     const trans=effect||advance?`<p:transition spd="${speed}"${advance}>${effect}</p:transition>`:'';
     const timing = timingXml(slide.els);
     zip.file(`ppt/slides/slide${si + 1}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ${NSD}${slide.hidden ? ' show="0"' : ''}${slide.hideMaster ? ' showMasterSp="0"' : ''}><p:cSld${slide.name ? ` name="${esc(slide.name)}"` : ''}>${bg}${EMPTY_TREE}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>${trans}${timing}</p:sld>`);
-    if (slide.notes?.trim()) {
+    if (slide.notes?.length) {
       const nn = ++notesCount;
       rels.push(`<Relationship Id="rIdN1" Type="${R}/notesSlide" Target="../notesSlides/notesSlide${nn}.xml"/>`);
-      zip.file(`ppt/notesSlides/notesSlide${nn}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:notes ${NSD}><p:cSld>${EMPTY_TREE}<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>${slide.notes.split(/\r\n?|\n/).map((l) => `<a:p><a:r><a:rPr lang="pl-PL" dirty="0"/><a:t>${esc(l)}</a:t></a:r></a:p>`).join('')}</p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>`);
+      zip.file(`ppt/notesSlides/notesSlide${nn}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:notes ${NSD}><p:cSld>${EMPTY_TREE}<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>${slide.notes.split(/\r\n?|\n/).map((l) => `<a:p><a:r><a:rPr lang="pl-PL" dirty="0"/><a:t xml:space="preserve">${esc(l)}</a:t></a:r></a:p>`).join('')}</p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>`);
       zip.file(`ppt/notesSlides/_rels/notesSlide${nn}.xml.rels`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/notesMaster" Target="../notesMasters/notesMaster1.xml"/><Relationship Id="rId2" Type="${R}/slide" Target="../slides/slide${si + 1}.xml"/></Relationships>`);
       notesIdx.push(nn);
     }
@@ -796,7 +799,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
             return marker ? '  '.repeat(level) + marker + ' ' + text : text;
           });
           const txt = lines.join('\n');
-          if (txt.trim()) slide.notes = slide.notes ? slide.notes + '\n' + txt : txt;
+          if (txt.length) slide.notes = slide.notes!==undefined ? slide.notes + '\n' + txt : txt;
         }
       }
     }
@@ -915,7 +918,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const c = colorOf(rPr) ?? colorOf(para) ?? colorOf(dflt) ?? colorOf(generalRun) ?? dfc; if (c) r.color = c;
           const f = (kid(rPr,'latin') ?? kid(para,'latin') ?? kid(dflt,'latin') ?? kid(generalRun,'latin'))?.getAttribute('typeface');
           const resolved=f?(f.startsWith('+')?fonts.get(f):f):undefined;
-          if(resolved??defFont)r.font=resolved??defFont;
+          const family=safeFontFamily(resolved)??safeFontFamily(defFont);if(family)r.font=family;
           const link=drawingKid(rPr,'hlinkClick')?.getAttributeNS(R,'id');
           const rel=link?rels?.get(link):undefined;
           if(rel?.external&&rel.type===R+'/hyperlink')r.href=safeSlideHref(rel.target);

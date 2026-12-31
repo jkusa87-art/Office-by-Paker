@@ -12,7 +12,7 @@ import { fileImportGate } from '../io/importGate';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
-import { tl, makeTable, tableEdit, editTableAtCell, validSlideText, tableReorder, tableTrackChange, tableShares, tableCellStyle, tableCellEdge, TABLE_SIDES, validTableRange, formatTableRange, formatTableGeometryRange, TableGeometryUpdate, copyTableCellFormat, clearTableRangeFormat, fillTableRange, tableRangeTsv, pasteTableData, transferTableRange, transposeSlideTable, sortSlideTable, TableRange, TableCellStyle, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, splitClipFrames, isMaskTransition, isPatternTransition, validPatternOrientation, validWheelSpokes, validCoverDirection, coverOffset, maskTransitionFrames, CoverDirection, validAnimationDirection, validAdvanceAfter, validAnimationDuration, transitionDurationMs, moveAnimationStep, TransitionSpeed, TransitionDirection, AnimationDirection, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox } from './model';
+import { tl, makeTable, tableEdit, editTableAtCell, tableEditTracks, validSlideText, tableReorder, tableTrackChange, tableShares, tableCellStyle, tableCellEdge, TABLE_SIDES, validTableRange, formatTableRange, formatTableGeometryRange, TableGeometryUpdate, copyTableCellFormat, clearTableRangeFormat, fillTableRange, tableRangeTsv, pasteTableData, transferTableRange, transferBetweenSlideTables, transposeSlideTable, sortSlideTable, TableRange, TableCellStyle, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, splitClipFrames, isMaskTransition, isPatternTransition, validPatternOrientation, validWheelSpokes, validCoverDirection, coverOffset, maskTransitionFrames, CoverDirection, validAnimationDirection, validAdvanceAfter, validAnimationDuration, transitionDurationMs, moveAnimationStep, TransitionSpeed, TransitionDirection, AnimationDirection, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox, slideDuplicateOffset } from './model';
 import { esc, colorToHex } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -1299,12 +1299,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const groups = new Map<string,string>(), images = new Map<string,string>();
     // Offset the whole selection together. If it fits, keep all copied
     // elements within the destination slide, even after repeated pastes.
-    const delta=(axis:'x'|'y',size:'w'|'h',extent:number)=>{
-      let lo=Infinity,hi=-Infinity;
-      for(const c of copies){lo=Math.min(lo,c[axis]);hi=Math.max(hi,c[axis]+c[size]);}
-      return hi-lo<=extent?Math.max(-lo,Math.min(20,extent-hi)):20;
-    };
-    const dx=delta('x','w',deck.w),dy=delta('y','h',deck.h);
+    const offset=slideDuplicateOffset(copies,deck.w,deck.h);
+    if(!offset){toast(root,'Nieprawidłowe wymiary kopiowanych obiektów.');return [];}
+    const {dx,dy}=offset;
     act(() => {
       for (const c of copies) {
         c.id = newId(); c.x += dx; c.y += dy;delete c.animOrder;
@@ -1329,7 +1326,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const paste = () => {
     if (!clip) return;
     const els = duplicate(clip.els,clip.media);
-    clip = { ...clip, els: clone(els), media: mediaOf(els) };
+    if(els.length)clip = { ...clip, els: clone(els), media: mediaOf(els) };
   };
   const dupEl = () => {
     const els = selEls();
@@ -1770,6 +1767,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   notesEl.addEventListener('focus', finishEdit);
   notesEl.addEventListener('input', () => {
     if(masterMode||disposed||!root.isConnected)return;
+    if(!validSlideText(notesEl.value)){notesEl.value=slide().notes??'';toast(root,'Notatki zawierają znaki niedozwolone w pliku prezentacji.');return;}
     if (!notesBefore) notesBefore = snap();
     slide().notes = notesEl.value || undefined;
     drafts.schedule();
@@ -1995,7 +1993,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         nextBox!.style.width = deck.w + 'px'; nextBox!.style.height = deck.h + 'px';
         const following=visible(i+1,1);
         if (following >= 0) paintSlide(nextBox!, deck, deck.slides[following]); else nextBox!.innerHTML = '<div class="pv-end">Koniec pokazu</div>';
-        notesBox!.textContent = deck.slides[i].notes?.trim() || '(brak notatek do tego slajdu)';
+        notesBox!.textContent = deck.slides[i].notes || '(brak notatek do tego slajdu)';
         countEl!.textContent = `Slajd ${i + 1} z ${deck.slides.length}`;
         const shown=deck.slides.filter(s=>!s.hidden).length,position=deck.slides.slice(0,i+1).filter(s=>!s.hidden).length;
         const progress=overlay.querySelector<HTMLProgressElement>('[data-role=visible-progress]'),progressCount=overlay.querySelector<HTMLElement>('[data-role=visible-progress-count]');
@@ -2507,6 +2505,43 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(!patch){toast(root,'Zakres nie mieści się w tabeli. Nic nie zmieniono.');return;}
     act(()=>Object.assign(target,patch));
   }
+  async function crossTableDialog(at?:{r:number;c:number}){
+    const session=selectedTableSession();if(!session)return;const {target,current}=session;at??=session.at;
+    const owner=slide(),choices=owner.els.filter(e=>e.type==='table'&&e!==target);
+    if(!choices.length)return;
+    const snapshots=choices.map(e=>JSON.stringify(e));
+    const labels=choices.map((e,i)=>(i+1)+'. '+(safeObjectName(e.name)??'Tabela')+' ('+(e.cells?.length??0)+'×'+(e.cells??[]).reduce((n,r)=>Math.max(n,r.length),0)+')');
+    const operations=['Kopiuj z formatem','Przenieś z formatem'];
+    const values=await dialog(root,'Przenieś lub kopiuj komórki do innej tabeli',[
+      ...rangeFields(session,at),
+      {label:'Tabela docelowa',value:labels[0],options:labels},
+      {label:'Wiersz docelowy',value:'1'},{label:'Kolumna docelowa',value:'1'},
+      {label:'Operacja',value:operations[0],options:operations}
+    ]);
+    if(!values||!current())return;
+    const range=readTableRange(target,values),index=labels.indexOf(values[4]),dest=choices[index];
+    if(!range||!dest||!owner.els.includes(dest)||JSON.stringify(dest)!==snapshots[index]||values.slice(5,7).some(v=>!/^\d+$/.test(v.trim()))||!operations.includes(values[7])){toast(root,'Nieprawidłowy zakres lub tabela docelowa.');return;}
+    const result=transferBetweenSlideTables(target,dest,range,Number(values[5])-1,Number(values[6])-1,values[7]===operations[1]);
+    if(!result){toast(root,'Zakres nie mieści się w tabeli docelowej. Nic nie zmieniono.');return;}
+    act(()=>{Object.assign(target,result.source);Object.assign(dest,result.dest);});
+  }
+  const bulkTrackDialog=(add:boolean,at?:{r:number;c:number})=>objectSettings(e=>e.type==='table',
+    add?'Wstaw wiele wierszy lub kolumn':'Usuń wiele wierszy lub kolumn',e=>{
+    return [{label:'Rodzaj',value:'Wiersze',options:['Wiersze','Kolumny']},
+      {label:add?'Wstaw przed pozycją (od 1)':'Pierwsza pozycja (od 1)',value:String(Math.max(e.hdr?2:1,(at?.r??0)+1))},
+      {label:'Liczba pozycji',value:'1'}];
+  },(e,[axis,index,count])=>{
+    if(!['Wiersze','Kolumny'].includes(axis)||!/^\d+$/.test(index.trim())||!/^\d+$/.test(count.trim()))return;
+    return tableEditTracks(e,axis==='Wiersze'?'row':'col',Number(index)-1,Number(count),add);
+  },'Nieprawidłowy zakres lub chroniony nagłówek tabeli.');
+  const sortRangeTable=(at?:{r:number;c:number})=>objectSettings(e=>e.type==='table','Sortuj wybrane wiersze tabeli',e=>{
+    const rows=e.cells?.length??0,cols=(e.cells??[]).reduce((max,row)=>Math.max(max,row.length),0);
+    return [{label:'Pierwszy wiersz (od 1)',value:String(Math.max(e.hdr?2:1,(at?.r??0)+1))},{label:'Ostatni wiersz (od 1)',value:String(rows)},{label:'Kolumna (1–'+cols+')',value:String((at?.c??0)+1)},
+      {label:'Kolejność',value:'Rosnąco',options:['Rosnąco','Malejąco']},{label:'Porównanie',value:'Tekst',options:['Tekst','Liczby']}];
+  },(e,[first,last,col,order,kind])=>{
+    if([first,last,col].some(v=>!/^\d+$/.test(v.trim()))||!['Rosnąco','Malejąco'].includes(order)||!['Tekst','Liczby'].includes(kind))return;
+    return sortSlideTable(e,Number(col)-1,order==='Rosnąco'?'asc':'desc',kind==='Liczby'?'number':'text',Number(first)-1,Number(last)-1);
+  },'Nieprawidłowy zakres sortowania lub chroniony nagłówek.');
   const transposeTable=()=>objectSettings(e=>e.type==='table','Transponuj tabelę (zamień wiersze z kolumnami)',()=>[],e=>transposeSlideTable(e),'Nie można transponować tej tabeli.');
   const sortTable=(at?:{r:number;c:number})=>objectSettings(e=>e.type==='table','Sortuj wiersze tabeli',e=>{
     const cols=(e.cells??[]).reduce((max,row)=>Math.max(max,row.length),0);
@@ -2516,6 +2551,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const imageOptions={disabled:()=>!oneSelected(imageObject)};
   const textOptions={disabled:()=>!oneSelected(textObject)};
   const outlineOptions={disabled:()=>!allSelected(outlineObject).length};
+  const altText=()=>objectSettings(()=>true,'Tekst alternatywny',e=>[{label:'Opis dla czytników ekranu',value:e.alt??'',type:'textarea'}],(_e,[value])=>{
+    if(!validSlideText(value)||value.length>32767)return;
+    return {alt:value.trim()||undefined};
+  },'Nieprawidłowy lub zbyt długi opis.');
   const linkObject=()=>objectSettings(()=>true,'Odnośnik obiektu',e=>[{label:'Adres https:// lub mailto: (puste = usuń)',value:e.href??''}],(_e,[value])=>{
     if(!value.trim())return {href:undefined};
     const href=safeSlideHref(value);return href?{href}:undefined;
@@ -2805,7 +2844,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       ['Animacja: brak', () => act(() => { for (const x of selEls()){delete x.anim;delete x.animOrder;} })], ['Animacja: pojawienie się', () => act(() => { for (const x of selEls()) x.anim = 'appear'; })],
       ['Animacja: zanik', () => act(() => { for (const x of selEls()) x.anim = 'fade'; })], ['Animacja: wycieranie', () => act(() => { for (const x of selEls()) x.anim = 'wipe'; })], '-',
     );
-    items.push(['Tekst alternatywny…', async () => { const owner=slide(), old=e.alt; if (!owner.els.includes(e)) return; const r = await dialog(root, 'Tekst alternatywny', [{ label: 'Opis dla czytników ekranu', value: old ?? '' }]); if (r && !disposed && root.isConnected && slide()===owner && owner.els.includes(e) && e.alt===old) act(() => { e.alt = r[0].trim() || undefined; }); }]);
+    if(selEls().length===1)items.push(['Tekst alternatywny…',altText]);
     if(allSelected(imageObject).length)items.push(['Kadruj obraz…',cropImage]);
     if(oneSelected(imageObject)){
       if(e.crop)items.push(['Przywróć pełny obraz',()=>act(()=>{delete e.crop;})]);
@@ -2838,7 +2877,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         ['Kopiuj format komórki na zakres…',()=>void tableRangeAction('copy-style',at)],['Wyczyść formatowanie zakresu…',()=>void tableRangeAction('clear-style',at)],
         ['Wklej dane CSV/TSV…',()=>void pasteTableDataDialog(false,at)],['Wklej dane z transpozycją…',()=>void pasteTableDataDialog(true,at)],
         ['Kopiuj komórki z formatem…',()=>void transferTableRangeDialog(false,at)],['Przenieś komórki…',()=>void transferTableRangeDialog(true,at)],
-        ['Wyczyść zawartość zakresu…',()=>void tableRangeAction('clear-content',at)],['Wypełnij zakres tekstem…',()=>void tableRangeAction('fill',at)],['Kopiuj zakres jako TSV…',()=>void tableRangeAction('tsv',at)],['Sortuj wiersze tabeli…',()=>sortTable(at)],['Transponuj tabelę…',transposeTable]);}
+        ['Wyczyść zawartość zakresu…',()=>void tableRangeAction('clear-content',at)],['Wypełnij zakres tekstem…',()=>void tableRangeAction('fill',at)],['Kopiuj zakres jako TSV…',()=>void tableRangeAction('tsv',at)],['Sortuj wiersze tabeli…',()=>sortTable(at)],['Sortuj wybrane wiersze…',()=>sortRangeTable(at)],['Transponuj tabelę…',transposeTable],
+        ['Wstaw wiele wierszy/kolumn…',()=>bulkTrackDialog(true,at)],['Usuń wiele wierszy/kolumn…',()=>bulkTrackDialog(false,at)]);
+      if(slide().els.some(other=>other!==e&&other.type==='table'))items.push(['Kopiuj lub przenieś do innej tabeli…',()=>void crossTableDialog(at)]);}
 
     if(e.type==='table'&&selEls().length===1)items.push(['Przenieś wiersz tabeli…',()=>reorderTable('row',at)],['Przenieś kolumnę tabeli…',()=>reorderTable('col',at)],['Wysokość wiersza tabeli…',()=>trackChange('row',false,at)],['Szerokość kolumny tabeli…',()=>trackChange('col',false,at)],['Powiel wiersz tabeli…',()=>trackChange('row',true,at)],['Powiel kolumnę tabeli…',()=>trackChange('col',true,at)]);
     const atCell=(op:'addRow'|'delRow'|'addCol'|'delCol',before=false)=>at
@@ -2883,7 +2924,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Pogrubienie', press('bold'), 'Ctrl+B', picked), item('Pochylenie', press('italic'), 'Ctrl+I', picked), item('Podkreślenie', press('underline'), 'Ctrl+U', picked), item('Przekreślenie',press('strike'),'',picked),item('Indeks górny',press('super'),'',picked),item('Indeks dolny',press('sub'),'',picked),item('Hiperłącze',press('link'),'',picked), item('Wyjustuj',press('al-justify'),'',picked), item('Kierunek tekstu od lewej do prawej',press('dir-ltr'),'',picked),item('Kierunek tekstu od prawej do lewej',press('dir-rtl'),'',picked), item('Punktory', press('bullet'), '', picked), '-',
       item('Marginesy pola…',textMargins,'',{disabled:()=>!allSelected(textObject).length}),item('Zawijanie tekstu',toggleWrapping,'',{...textOptions,checked:()=>{const e=oneSelected(textObject);return !!e&&!e.noWrap;}}),
       item('Język tekstu obiektu…',textLanguage,'',{disabled:()=>!allSelected(textObject).length}),item('Odstępy akapitów…',paragraphSpacing,'',textOptions),item('Odstępy między znakami…',characterTracking,'',{disabled:()=>!allSelected(textObject).length}),'-',
-      item('Kadruj obraz…',cropImage,'',{disabled:()=>!allSelected(imageObject).length}),item('Krycie obrazu…',opacityImage,'',{disabled:()=>!allSelected(imageObject).length}),item('Rodzaj obrysu…',outlinePattern,'',outlineOptions),item('Krycie obrysu…',outlineOpacity,'',outlineOptions),item('Krycie wypełnienia…',fillOpacity,'',{disabled:()=>!allSelected(fillObject).length}),item('Zakończenia linii…',lineCap,'',{disabled:()=>!allSelected(lineObject).length}),item('Połączenia narożników…',lineJoin,'',{disabled:()=>!allSelected(polygonOutline).length}),item('Nazwa obiektu…',objectName,'',objectOptions),item('Wyrównanie pionowe tekstu…',textAnchor,'',{disabled:()=>!allSelected(textObject).length}),item('Tekst pionowy',verticalText,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.verticalText}),item('Dokładny rozmiar czcionki…',exactFontSize,'',{disabled:()=>!allSelected(fontSizeObject).length}),item('Własna czcionka…',customFont,'',textOptions),item('Dokładna grubość obrysu…',preciseOutline,'',{disabled:()=>!allSelected(e=>e.type!=='chart').length}),item('Wypełnienie obiektu',toggleFill,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.fill}),item('Kolor podkreślenia…',underlineColor,'',{disabled:()=>!allSelected(textObject).length}),item('Groty strzałki…',arrowHeads,'',{disabled:()=>!oneSelected(arrowObject)}),item('Przesunięcie linii bazowej…',baselineShift,'',{disabled:()=>!allSelected(textObject).length}),item('Odnośnik obiektu…',linkObject,'',{disabled:()=>selEls().length!==1}),'-',
+      item('Kadruj obraz…',cropImage,'',{disabled:()=>!allSelected(imageObject).length}),item('Krycie obrazu…',opacityImage,'',{disabled:()=>!allSelected(imageObject).length}),item('Rodzaj obrysu…',outlinePattern,'',outlineOptions),item('Krycie obrysu…',outlineOpacity,'',outlineOptions),item('Krycie wypełnienia…',fillOpacity,'',{disabled:()=>!allSelected(fillObject).length}),item('Zakończenia linii…',lineCap,'',{disabled:()=>!allSelected(lineObject).length}),item('Połączenia narożników…',lineJoin,'',{disabled:()=>!allSelected(polygonOutline).length}),item('Nazwa obiektu…',objectName,'',objectOptions),item('Tekst alternatywny…',altText,'',objectOptions),item('Wyrównanie pionowe tekstu…',textAnchor,'',{disabled:()=>!allSelected(textObject).length}),item('Tekst pionowy',verticalText,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.verticalText}),item('Dokładny rozmiar czcionki…',exactFontSize,'',{disabled:()=>!allSelected(fontSizeObject).length}),item('Własna czcionka…',customFont,'',textOptions),item('Dokładna grubość obrysu…',preciseOutline,'',{disabled:()=>!allSelected(e=>e.type!=='chart').length}),item('Wypełnienie obiektu',toggleFill,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.fill}),item('Kolor podkreślenia…',underlineColor,'',{disabled:()=>!allSelected(textObject).length}),item('Groty strzałki…',arrowHeads,'',{disabled:()=>!oneSelected(arrowObject)}),item('Przesunięcie linii bazowej…',baselineShift,'',{disabled:()=>!allSelected(textObject).length}),item('Odnośnik obiektu…',linkObject,'',{disabled:()=>selEls().length!==1}),'-',
       item('Poziom punktorów…',bulletDepth,'',bulletOptions),item('Znak punktora…',bulletSymbol,'',bulletOptions),item('Numerowanie akapitów…',numberedList,'',{disabled:()=>!allSelected(textObject).length}),item('Wcięcia akapitów…',paragraphIndent,'',{disabled:()=>!allSelected(textObject).length}),
       item('Wielkość liter…',capitalStyle,'',{disabled:()=>!allSelected(textObject).length}),item('Wyróżnienie tekstu…',textHighlight,'',{disabled:()=>!allSelected(textObject).length}),item('Rodzaj podkreślenia…',underlineVariant,'',{disabled:()=>!allSelected(textObject).length}),item('Rodzaj przekreślenia…',strikeVariant,'',{disabled:()=>!allSelected(textObject).length}),'-',
       item('Na wierzch', press('front'), '', picked), item('Na spód', press('back'), '', picked), item('Odwróć w pionie', press('flip'), '', {disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}),item('Odwróć w poziomie',press('flip-h'),'',{disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}), '-',
@@ -2896,6 +2937,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Wklej dane z transpozycją…',()=>void pasteTableDataDialog(true),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
       item('Kopiuj komórki z formatem…',()=>void transferTableRangeDialog(),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
       item('Przenieś komórki…',()=>void transferTableRangeDialog(true),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
+      item('Kopiuj lub przenieś do innej tabeli…',()=>void crossTableDialog(),'',{disabled:()=>!oneSelected(e=>e.type==='table')||!slide().els.some(e=>e.type==='table'&&e!==selEl())}),
+      item('Wstaw wiele wierszy/kolumn…',()=>bulkTrackDialog(true),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
+      item('Usuń wiele wierszy/kolumn…',()=>bulkTrackDialog(false),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
+      item('Sortuj wybrane wiersze…',()=>sortRangeTable(),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
       item('Wyczyść zawartość zakresu…',()=>void tableRangeAction('clear-content'),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
       item('Wypełnij zakres tekstem…',()=>void tableRangeAction('fill'),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
       item('Kopiuj zakres jako TSV…',()=>void tableRangeAction('tsv'),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),

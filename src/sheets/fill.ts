@@ -172,11 +172,14 @@ export function planDragFill(wb:Workbook,si:number,src:Merge,tr:number,tc:number
     const labels=cells.map(cell=>cell?.f===undefined&&typeof cell?.v==='string'
       ? /^(.*?)(\d+)$/.exec(cell.v):null);
     const m0=labels[0];
-    const suffixes=labels.map(m=>m?Number(m[2]):NaN);
-    const labelStep=n===1?1:suffixes[1]-suffixes[0];
+    // Identifiers are strings, not binary64 numbers. Bound integer parsing
+    // and expansion so excessive text cannot turn fill into unbounded work.
+    const maxSuffixDigits=128;
+    const suffixes=labels.map(m=>m&&m[2].length<=maxSuffixDigits?BigInt(m[2]):null);
+    if(n===1&&m0&&suffixes[0]===null)return fail('Numer serii jest zbyt długi.');
+    const labelStep=n===1?1n:suffixes[0]!==null&&suffixes[1]!==null?suffixes[1]-suffixes[0]:0n;
     const textSeries=!!m0&&(n===1||(labels.every(m=>m&&m[1]===m0[1])&&
-      suffixes.every(Number.isSafeInteger)&&Number.isSafeInteger(labelStep)&&
-      suffixes.every((v,i)=>i===0||v-suffixes[i-1]===labelStep)));
+      suffixes.every((v,i)=>v!==null&&(i===0||suffixes[i-1]!==null&&v-(suffixes[i-1] as bigint)===labelStep))));
     const padWidth=m0&&labels.some(m=>m&&/^0\d/.test(m[2]))?
       labels.reduce((max,m)=>Math.max(max,m?.[2].length??0),0):0;
     for(let k=1;k<=total;k++){
@@ -196,9 +199,10 @@ export function planDragFill(wb:Workbook,si:number,src:Merge,tr:number,tc:number
         if(!Number.isFinite(value))return fail(addr(r,c)+': wynik serii nie jest skończoną liczbą.');
         cell.v=value;
       }else if(cell&&m0&&textSeries){
-        const value=suffixes[n-1]+labelStep*k;
-        if(!Number.isSafeInteger(value)||value<0)return fail(addr(r,c)+': numer serii przekracza bezpieczny zakres.');
-        cell.v=m0[1]+String(value).padStart(padWidth,'0');
+        const value=suffixes[n-1]!+labelStep*BigInt(k);
+        const digits=String(value);
+        if(value<0n||digits.length>maxSuffixDigits)return fail(addr(r,c)+': numer serii przekracza bezpieczny zakres.');
+        cell.v=m0[1]+digits.padStart(padWidth,'0');
       }
       writes.push({r,c,cell});
     }
