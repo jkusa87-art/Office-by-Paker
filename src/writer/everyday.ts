@@ -249,8 +249,25 @@ export function mountFormatPainter(editor: Editor, btn: HTMLElement, onState: (o
   const off = () => { saved = null; sticky = false; btn.classList.remove('active'); dom.classList.remove('painting'); onState(false); };
   const start = (keep: boolean) => {
     if (!editor.isEditable || editor.isDestroyed) { off(); return; }
-    const { $from } = editor.state.selection;
-    const marks = (editor.state.storedMarks ?? ($from.parentOffset > 0 || $from.parent.content.size === 0 ? $from.marks() : $from.nodeAfter?.marks ?? $from.marks())).filter((m) => FORMAT_MARKS.includes(m.type.name));
+    const selection=editor.state.selection;
+    let {$from}=selection;
+    // CellSelection/AllSelection starts at a structural parent. Resolve the
+    // first actual selected text block in document order instead of copying
+    // blank attributes from a table row or root node.
+    if(!$from.parent.isTextblock){
+      let source:number|undefined;
+      const ranges=[...selection.ranges].sort((a,b)=>a.$from.pos-b.$from.pos);
+      for(const range of ranges){
+        editor.state.doc.nodesBetween(range.$from.pos,range.$to.pos,(n,pos)=>{
+          if(source!==undefined)return false;
+          if(n.isTextblock){source=pos+1;return false;}
+          return true;
+        });if(source!==undefined)break;
+      }
+      if(source===undefined){off();return;}
+      $from=editor.state.doc.resolve(source);
+    }
+    const marks = (selection.empty&&editor.state.storedMarks ? editor.state.storedMarks : ($from.parentOffset > 0 || $from.parent.content.size === 0 ? $from.marks() : $from.nodeAfter?.marks ?? $from.marks())).filter((m) => FORMAT_MARKS.includes(m.type.name));
     const para: Record<string, unknown> = { textAlign: $from.parent.attrs.textAlign ?? null };
     // Copy visual paragraph formatting, including flow constraints, but not
     // semantic heading level, named style, or bookmark identity.
@@ -401,7 +418,7 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
     $('.r-right').style.left = p.width - p.mr - c.indentRight * p.cm + 'px';
   };
   editor.on('selectionUpdate', sync); editor.on('update', sync);
-  let drag: { kind: 'left' | 'first' | 'right'; pointer:number; doc:PMNode; selection:EditorState['selection']; geometry:string } | null = null;
+  let drag: { kind: 'left' | 'first' | 'right'; pointer:number; doc:PMNode; selection:EditorState['selection']; geometry:string; preview?:number; usable?:number; contentCm?:number } | null = null;
   const geometry=(p:RulerPage)=>JSON.stringify([p.width,p.ml,p.mr,p.mt,p.cm]);
   const tip = $('.r-tip');
   const cmAt = (clientX: number) => {
@@ -421,7 +438,7 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
     if (!drag||e.pointerId!==drag.pointer) return;
     const p = page();
     if(editor.isDestroyed||!editor.isEditable||drag.doc!==editor.state.doc||!drag.selection.eq(editor.state.selection)||drag.geometry!==geometry(p)||!validPage(p)){
-      drag=null;tip.hidden=true;return;
+      drag=null;tip.hidden=true;if(!editor.isDestroyed)sync();return;
     }
     const contentCm = (p.width - p.ml - p.mr) / p.cm;
     const usable=Math.max(0,contentCm-1);
@@ -430,22 +447,40 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
     const positive=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)?Math.max(0,v):0;
     const clamp=(v:number,upper:number)=>Math.max(0,Math.min(v,Math.max(0,upper)));
     const kind=drag.kind;
-    setPara(editor,a=>{
-      const left=positive(a.indentLeft),right=positive(a.indentRight),first=positive(a.indentFirst);
-      if(kind==='left')return {indentLeft:clamp(x,usable-right-first)||null};
-      if(kind==='right')return {indentRight:clamp(snap(contentCm-x),usable-left-first)||null};
-      return {indentFirst:Math.max(-left,Math.min(x-left,Math.max(0,usable-right-left)))||null};
-    });
     const current=currentPara(editor);
-    const value=kind==='left'?current.indentLeft:kind==='right'?current.indentRight:current.indentFirst;
+    const left=positive(current.indentLeft),right=positive(current.indentRight),first=positive(current.indentFirst);
+    const value=kind==='left'?clamp(x,usable-right-first):kind==='right'?clamp(snap(contentCm-x),usable-left-first):Math.max(-left,Math.min(x-left,Math.max(0,usable-right-left)));
+    drag.preview=x;drag.usable=usable;drag.contentCm=contentCm;
+    if(kind==='left'){
+      $('.r-left').style.left=p.ml+value*p.cm+'px';
+      $('.r-first').style.left=p.ml+(value+current.indentFirst)*p.cm+'px';
+    }else if(kind==='right')$('.r-right').style.left=p.width-p.mr-value*p.cm+'px';
+    else $('.r-first').style.left=p.ml+(left+value)*p.cm+'px';
     const name=kind==='left'?'Z lewej':kind==='right'?'Z prawej':'Pierwszy wiersz';
     const label= name+': '+value.toFixed(2).replace('.', ',')+' cm';
-    if(drag){drag.doc=editor.state.doc;drag.selection=editor.state.selection;}
     tip.hidden = false; tip.textContent = label;
     tip.style.left = (r.getBoundingClientRect().width ? (e.clientX - r.getBoundingClientRect().left) / (r.getBoundingClientRect().width / p.width) : 0) + 'px';
-    sync();
   });
-  const end = (e:PointerEvent) => { if (drag&&e.pointerId===drag.pointer) { drag = null; tip.hidden = true; if(!editor.isDestroyed)editor.view.focus(); } };
+  const end = (e:PointerEvent) => {
+    if(!drag||e.pointerId!==drag.pointer)return;
+    const current=drag;drag=null;tip.hidden=true;
+    const p=page();
+    // A drag is one edit. Cancel/lost capture or a changed document,
+    // selection, or page geometry restores markers without touching data.
+    if(e.type==='pointerup'&&current.preview!==undefined&&current.usable!==undefined&&current.contentCm!==undefined&&
+       !editor.isDestroyed&&editor.isEditable&&current.doc===editor.state.doc&&current.selection.eq(editor.state.selection)&&current.geometry===geometry(p)&&validPage(p)){
+      const positive=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)?Math.max(0,v):0;
+      const clamp=(v:number,upper:number)=>Math.max(0,Math.min(v,Math.max(0,upper)));
+      const x=current.preview,usable=current.usable,contentCm=current.contentCm,kind=current.kind;
+      setPara(editor,a=>{
+        const left=positive(a.indentLeft),right=positive(a.indentRight),first=positive(a.indentFirst);
+        if(kind==='left')return {indentLeft:clamp(x,usable-right-first)||null};
+        if(kind==='right')return {indentRight:clamp(snap(contentCm-x),usable-left-first)||null};
+        return {indentFirst:Math.max(-left,Math.min(x-left,Math.max(0,usable-right-left)))||null};
+      });
+    }
+    if(!editor.isDestroyed){sync();if(e.type==='pointerup')editor.view.focus();}
+  };
   r.addEventListener('pointerup', end); r.addEventListener('pointercancel', end);r.addEventListener('lostpointercapture',end);
   editor.on('destroy',()=>{drag=null;r.remove();});
   r.addEventListener('dblclick', (e) => { if (!(e.target as HTMLElement).closest('.r-mk')) (sheet.closest('.writer')?.querySelector('#para') as HTMLElement | null)?.click(); });

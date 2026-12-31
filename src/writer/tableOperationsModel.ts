@@ -1,4 +1,5 @@
 import type {PMNode} from '../io/util';
+import {eqPlain} from './equation';
 export type TableOperation='sort-asc'|'sort-desc'|'equal-width'|'equal-height'|'duplicate-row'|'duplicate-column'|'row-up'|'row-down'|'column-left'|'column-right';
 export interface TableLocation {row:number;column:number}
 export interface TableResult extends TableLocation {table:PMNode}
@@ -13,7 +14,13 @@ export function simpleGrid(table:PMNode):PMNode[][]|null{
  return rows;
 }
 const isHeader=(r:PMNode[])=>r.every(c=>c.type==='tableHeader');
-const contentText=(n:PMNode):string=>n.text??(n.type==='hardBreak'?'\n':n.type==='seqField'?String(n.attrs?.n??''):n.type==='xref'?String(n.attrs?.text??''):(n.content??[]).map(contentText).join(n.type==='tableCell'||n.type==='tableHeader'?'\n':''));
+// Sort by the current visible text, without destroying tracked revisions or inline atoms.
+const contentText=(n:PMNode):string=>n.marks?.some(m=>m.type==='deletion')?'':n.text??(
+ n.type==='hardBreak'?'\n':n.type==='seqField'?String(n.attrs?.n??''):
+ n.type==='xref'?String(n.attrs?.text??''):n.type==='mergeField'?`«${n.attrs?.name??''}»`:
+ n.type==='equation'?eqPlain(String(n.attrs?.src??'')):
+ (n.content??[]).map(contentText).join(n.type==='tableCell'||n.type==='tableHeader'?'\n':'')
+);
 const identity=(n:PMNode):boolean=>['footnote','seqField','xref','formField','mergeField','checkboxField','textField','dropDownField'].includes(n.type)||
   !!n.marks?.some(m=>['bookmark','comment','insertion','deletion'].includes(m.type))||!!n.content?.some(identity);
 const swap=<T>(a:T[],i:number,j:number)=>{[a[i],a[j]]=[a[j],a[i]];};

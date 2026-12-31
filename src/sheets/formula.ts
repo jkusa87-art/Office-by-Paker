@@ -279,6 +279,20 @@ function stableSum(xs:number[],divisor=1):number {
   };
   const direct=compensated(1);
   if(Number.isFinite(direct))return direct;
+  // A normalizing scale can erase the entire remaining result after large
+  // opposite-signed terms cancel. Use exact binary64 units on overflow only.
+  if(Number.isSafeInteger(divisor)&&divisor>0&&xs.every(Number.isFinite)){
+    const view=new DataView(new ArrayBuffer(8));let total=0n;
+    for(const x of xs)total+=binary64Integer(x,view);
+    if(!total)return 0;
+    const negative=total<0,absolute=negative?-total:total,d=BigInt(divisor);
+    const length=(absolute/d).toString(2).length,shift=Math.max(0,length-53);
+    const unit=d<<BigInt(shift),rem=absolute%unit;
+    let leading=absolute/unit;
+    if(rem*2n>unit||(rem*2n===unit&&(leading&1n)!==0n))leading++;
+    const value=Number(leading)*2**(shift-1074);
+    return negative?-value:value;
+  }
   const scale=xs.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
   return scale?compensated(scale)*scale:0;
 }
@@ -1516,7 +1530,7 @@ export class Evaluator {
         const value = arg(0);
         if (isErr(value)) return value;
         const text = this.str(value);
-        if (name === 'LEN') return text.length;
+        if (name === 'LEN') return Array.from(text).length;
         if (name === 'UPPER') return text.toUpperCase();
         if (name === 'LOWER') return text.toLowerCase();
         if (name === 'TRIM') return text.replace(/ +/g, ' ').replace(/^ | $/g, '');
@@ -1524,10 +1538,12 @@ export class Evaluator {
         if (isErr(start)) return start;
         if (isErr(count)) return count;
         if (start < 1 || count < 0) return new Err('#ARG!');
-        const size = Math.trunc(count);
-        if (name === 'RIGHT') return size ? text.slice(-size) : '';
+        // Modern spreadsheets count Unicode scalar values rather than
+        // UTF-16 surrogate halves; combining/variation signs stay distinct.
+        const chars=Array.from(text),size=Math.trunc(count);
+        if (name === 'RIGHT') return size ? chars.slice(-size).join('') : '';
         const offset = Math.trunc(start) - 1;
-        return text.slice(offset, offset + size);
+        return chars.slice(offset, offset + size).join('');
       }
       case 'CONCAT': case 'CONCATENATE': return this.joinText(args, si);
       case 'SUMIF': case 'COUNTIF': case 'AVERAGEIF': {
@@ -2043,11 +2059,23 @@ export class Evaluator {
         const grids = args.map((_, i) => rng(i));
         if (!grids.length || grids.some(g => g.length !== grids[0].length || g[0]?.length !== grids[0][0]?.length)) return new Err('#ARG!');
         const arrs = grids.map(g => g.flat()); const len = arrs[0].length;
-        const products:number[]=[];
+        const products:number[]=[];let exceptional=false;
+        const exactEligible=arrs.length===2&&len<=200000;
         for(let i=0;i<len;i++){
           const factors:number[]=[];
           for(const a of arrs){const v=a[i];if(isErr(v))return v;factors.push(typeof v==='number'?v:0);}
-          const product=stableProduct(factors);if(!Number.isFinite(product))return new Err('#LICZBA!');products.push(product);
+          const product=stableProduct(factors);
+          if(!Number.isFinite(product)&&!exactEligible)return new Err('#LICZBA!');
+          if(!Number.isFinite(product)||(factors.every(v=>v!==0)&&Math.abs(product)<2**-1022))exceptional=true;
+          products.push(product);
+        }
+        if(exceptional&&exactEligible){
+          const view=new DataView(new ArrayBuffer(8));let total=0n;
+          for(let i=0;i<len;i++){
+            const x=arrs[0][i],y=arrs[1][i];
+            if(typeof x==='number'&&typeof y==='number')total+=binary64Integer(x,view)*binary64Integer(y,view);
+          }
+          return NUM(roundProductInteger(total));
         }
         return NUM(stableSum(products));
       }
@@ -2546,9 +2574,14 @@ export class Evaluator {
         if(inverse){
           const z=betaQuantile(a,b,x);if(isErr(z))return z;
           if(z===Infinity)return U;
-          const q=Math.exp(-softplus(-z)),tail=Math.exp(-softplus(z));
+          const logQ=-softplus(-z),logTail=-softplus(z),q=Math.exp(logQ),tail=Math.exp(logTail);
           // A finite pair of bounds need not have a representable width.
-          return finiteResult(Number.isFinite(width)?(z<0?L+width*q:U-width*tail):L*tail+U*q);
+          if(!Number.isFinite(width))return finiteResult(L*tail+U*q);
+          // Multiplying a tiny unit quantile by a large output interval can
+          // yield a normal result even when the unit quantile underflows.
+          const fraction=z<0?q:tail;
+          const offset=fraction>=2**-1022?width*fraction:Math.exp(logWidth+(z<0?logQ:logTail));
+          return finiteResult(z<0?L+offset:U-offset);
         }
         if(x<L||x>U)return new Err('#LICZBA!');
         const cumulative=legacy?true:arg(3);if(isErr(cumulative))return cumulative;
@@ -3189,11 +3222,14 @@ export class Evaluator {
         if (isErr(needle)) return needle;
         if (isErr(value)) return value;
         if (isErr(from)) return from;
-        const f = this.str(needle), t = this.str(value), start = Math.trunc(from) - 1;
-        if (start < 0 || start > t.length) return new Err('#ARG!');
-        const index = name === 'FIND' ? t.indexOf(f,start) : searchWildcard(f,t,start);
-        if (isErr(index)) return index;
-        return index < 0 ? new Err('#ARG!') : index + 1;
+        const f = this.str(needle),t=this.str(value),chars=Array.from(t),start=Math.trunc(from)-1;
+        if(start<0||start>chars.length)return new Err('#ARG!');
+        // Both internal search paths return UTF-16 offsets; convert the
+        // requested position and final answer to Unicode character indices.
+        const offset=chars.slice(0,start).join('').length;
+        const index=name==='FIND'?t.indexOf(f,offset):searchWildcard(f,t,offset);
+        if(isErr(index))return index;
+        return index<0?new Err('#ARG!'):Array.from(t.slice(0,index)).length+1;
       }
       case 'SUBSTITUTE': case 'REPLACE': {
         if (args.length < (name === 'REPLACE' ? 4 : 3) || args.length > 4) return new Err('#ARG!');
@@ -3206,8 +3242,8 @@ export class Evaluator {
           if (isErr(count)) return count;
           if (isErr(replacement)) return replacement;
           if (start < 1 || count < 0) return new Err('#ARG!');
-          const offset = Math.trunc(start) - 1;
-          const prefix = text.slice(0,offset), suffix = text.slice(offset + Math.trunc(count)), inserted = this.str(replacement);
+          const offset=Math.trunc(start)-1,chars=Array.from(text);
+          const prefix=chars.slice(0,offset).join(''),suffix=chars.slice(offset+Math.trunc(count)).join(''),inserted=this.str(replacement);
           if (prefix.length + suffix.length + inserted.length > 32767) return new Err('#ARG!');
           return prefix + inserted + suffix;
         }
@@ -3248,7 +3284,7 @@ export class Evaluator {
         if (args.length !== (name==='EXACT'?2:1)) return new Err('#ARG!');
         const value = arg(0);
         if (isErr(value)) return value;
-        if (name === 'PROPER') return this.str(value).toLowerCase().replace(/(^|[^\p{L}])(\p{L})/gu, (_, a, b) => a + b.toUpperCase());
+        if (name === 'PROPER') return this.str(value).toLowerCase().replace(/(^|[^\p{L}\p{M}])(\p{L})/gu, (_, a, b) => a + b.toUpperCase());
         const other = arg(1);
         return isErr(other) ? other : this.str(value) === this.str(other);
       }
@@ -4078,7 +4114,15 @@ export class Evaluator {
           if(a===null||b===null)return a===b?0:a===null?1:-1;
           return compare(a,b,'=')?0:compare(a,b,'<')?-1:1;
         };
-        indices.sort((a,b)=>{for(const k of keys){const c=cmp(k.values[a],k.values[b]);if(c)return c*k.order;}return a-b;});
+        indices.sort((a,b)=>{
+          for(const k of keys){
+            const x=k.values[a],y=k.values[b];
+            // Blank cells remain at the end in both directions, as in SORT.
+            if(x===null||y===null){if(x!==y)return x===null?1:-1;continue;}
+            const c=cmp(x,y);if(c)return c*k.order;
+          }
+          return a-b;
+        });
         return horizontal?data.map(row=>indices.map(i=>row[i])):indices.map(i=>data[i]);
       }
       case 'SORT': {
@@ -4888,7 +4932,14 @@ export class Evaluator {
         const r=n(0),np=n(1),a=n(2),b=n(3,0),ty=n(4,0);
         if(isErr(r))return r;if(isErr(np))return np;if(isErr(a))return a;if(isErr(b))return b;if(isErr(ty))return ty;
         const R=r,N=np,A=a,B=b,T=ty;
-        if(R===0)return name==='PMT'?N===0?new Err('#DZIEL/0!'):NUM(-(B+A)/N):NUM(-(B+A*N));
+        if(R===0){
+          if(name==='PMT')return N===0?new Err('#DZIEL/0!'):NUM(-stableSum([A,B],N));
+          const payment=A*N;
+          // If the product alone overflows, halve both terms before adding
+          // the opposite-signed amount, then restore the common scale.
+          const total=Number.isFinite(payment)?stableSum([B,payment]):(B/2+A*(N/2))*2;
+          return NUM(-total);
+        }
         // For large positive growth, use discounted terms instead of dividing
         // Infinity by Infinity. Preserve the small-rate expm1 calculation.
         const log=R>-1?N*Math.log1p(R):NaN;
@@ -4993,7 +5044,7 @@ function searchWildcard(key:string,text:string,start:number):number|Err {
   if (!/[*?]|~~/.test(key)) {
     // A lowercased character can expand (e.g. İ becomes i + combining dot).
     // Map the folded match to its original UTF-16 position, like FIND and the
-    // wildcard path, and honor the starting position in the original text.
+    // wildcard path. The caller converts it to a Unicode character position.
     const source=text.slice(start);
     let pos=source.toLowerCase().indexOf(key.toLowerCase());
     if(pos<0)return -1;

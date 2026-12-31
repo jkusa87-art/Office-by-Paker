@@ -305,6 +305,115 @@ export function tableRangeTsv(el:El,range:TableRange):string|undefined{
   }
   return rows.join('\n');
 }
+/** Export a standards-compatible CSV selection without changing resident data. */
+export function tableRangeCsv(el:El,range:TableRange):string|undefined{
+  if(!validTableRange(el,range))return;
+  const rows:string[]=[];let length=0;
+  for(let r=range.r1;r<=range.r2;r++){
+    const row:string[]=[];for(let c=range.c1;c<=range.c2;c++){
+      const value=el.cells![r][c]??'';
+      if(!validSlideText(value))return;
+      const quoted=/[",\r\n;\t]/.test(value)||/^sep=./i.test(value)||(!value&&range.c1===range.c2)?'"'+value.replace(/"/g,'""')+'"':value;
+      length+=quoted.length+2;if(length>2000000)return;row.push(quoted);
+    }rows.push(row.join(','));
+  }
+  return rows.join('\r\n');
+}
+/** Fill a row- or column-major rectangle with exact fixed-decimal numbers. */
+export function tableNumberSeries(el:El,range:TableRange,start:string,step:string,axis:'row'|'col'):Partial<El>|undefined{
+  if(!validTableRange(el,range)||!['row','col'].includes(axis))return;
+  const parse=(v:string)=>{
+    if(v.length>48)return;const m=/^([+-]?)(\d{1,32})(?:[.,](\d{1,12}))?$/.exec(v.trim());if(!m)return;
+    const frac=m[3]??'';return {number:BigInt(m[1]+m[2]+frac),scale:frac.length};
+  };
+  const a=parse(start),b=parse(step);if(!a||!b)return;
+  const scale=Math.max(a.scale,b.scale),ten=10n**BigInt(scale),first=a.number*10n**BigInt(scale-a.scale),delta=b.number*10n**BigInt(scale-b.scale);
+  const rows=range.r2-range.r1+1,cols=range.c2-range.c1+1;
+  const format=(n:bigint)=>{const neg=n<0n?'-':'',v=n<0n?-n:n;return neg+(scale?String(v/ten)+'.'+String(v%ten).padStart(scale,'0'):String(v));};
+  const cells=el.cells!.map(r=>[...r]);let units=0;
+  for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
+    const value=format(first+delta*BigInt(axis==='row'?r*cols+c:c*rows+r));units+=value.length;
+    if(units>2000000)return;
+    const ri=range.r1+r,ci=range.c1+c;
+    while(cells[ri].length<=ci)cells[ri].push('');cells[ri][ci]=value;
+  }
+  return {cells};
+}
+/** Repeat the leading row or column across a selection with independent
+ * effective cell styles, reading exclusively from the pre-edit table. */
+export function tableFillFromEdge(el:El,range:TableRange,axis:'row'|'col'):Partial<El>|undefined{
+  if(!validTableRange(el,range)||!['row','col'].includes(axis))return;
+  const cells=el.cells!.map(r=>[...r]),styles={...el.cellStyles};let size=0;
+  for(let r=range.r1;r<=range.r2;r++)for(let c=range.c1;c<=range.c2;c++){
+    const sr=axis==='row'?range.r1:r,sc=axis==='col'?range.c1:c;
+    if(sr===r&&sc===c)continue;
+    const value=el.cells![sr][sc]??'';if(!validSlideText(value))return;
+    size+=value.length;if(size>2000000)return;
+    while(cells[r].length<=c)cells[r].push('');cells[r][c]=value;
+    const style=compactTableCellStyle(el,r,tableCellStyle(el,sr,sc)),key=r+':'+c;
+    if(style)styles[key]=style;else delete styles[key];
+  }
+  return {cells,cellStyles:Object.keys(styles).length?styles:undefined};
+}
+/** Set a border pattern over a rectangle instead of repeating all four edges
+ * of every cell. Shared internal edges are explicitly identical on both sides. */
+export function tableRangeBorderPreset(el:El,range:TableRange,preset:'outside'|'inside'|'all'|'none',width:number,color:string):Partial<El>|undefined{
+  if(!validTableRange(el,range)||!['outside','inside','all','none'].includes(preset)||!Number.isFinite(width)||width<0||width>1584||!cellHex(color))return;
+  const styles={...el.cellStyles};
+  for(let r=range.r1;r<=range.r2;r++)for(let c=range.c1;c<=range.c2;c++){
+    const key=r+':'+c,style=cleanTableCellStyle(styles[key]);
+    style.borders={};
+    for(const side of TABLE_SIDES){
+      const outside=side==='left'?c===range.c1:side==='right'?c===range.c2:side==='top'?r===range.r1:r===range.r2;
+      const enabled=preset==='all'||(preset==='outside'&&outside)||(preset==='inside'&&!outside);
+      style.borders[side]=enabled?{width,color}:{width:0};
+    }
+    const next=compactTableCellStyle(el,r,style);if(next)styles[key]=next;else delete styles[key];
+  }
+  return {cellStyles:Object.keys(styles).length?styles:undefined};
+}
+/** Trim leading/trailing whitespace only, retaining internal lines and cell style. */
+export function tableTrimRange(el:El,range:TableRange):Partial<El>|undefined{
+  if(!validTableRange(el,range))return;
+  const cells=el.cells!.map(r=>[...r]);let changed=false;
+  for(let r=range.r1;r<=range.r2;r++)for(let c=range.c1;c<=range.c2;c++){
+    const value=cells[r][c];if(value===undefined)continue;
+    if(!validSlideText(value))return;const trim=value.trim();if(trim!==value){cells[r][c]=trim;changed=true;}
+  }
+  return changed?{cells}:{};
+}
+/** Transpose an existing square selection in-place, preserving the rest
+ * of the table and remapping directional cell geometry. */
+export function tableTransposeSquare(el:El,range:TableRange):Partial<El>|undefined{
+  if(!validTableRange(el,range)||range.r2-range.r1!==range.c2-range.c1)return;
+  const cells=el.cells!.map(r=>[...r]),styles={...el.cellStyles},n=range.r2-range.r1+1;
+  const sides:Record<TableSide,TableSide>={left:'top',top:'left',right:'bottom',bottom:'right'};
+  for(let r=0;r<n;r++)for(let c=0;c<n;c++){
+    const sr=range.r1+r,sc=range.c1+c,tr=range.r1+c,tc=range.c1+r,value=el.cells![sr][sc]??'';
+    if(!validSlideText(value))return;while(cells[tr].length<=tc)cells[tr].push('');cells[tr][tc]=value;
+    const style=tableCellStyle(el,sr,sc),old=cleanTableCellStyle(style);
+    if(old.borders){style.borders={};for(const side of TABLE_SIDES){const v=old.borders[side];if(v)style.borders[sides[side]]={...v};}}
+    if(old.padding){style.padding={};for(const side of TABLE_SIDES){const v=old.padding[side];if(v!==undefined)style.padding[sides[side]]=v;}}
+    const next=compactTableCellStyle(el,tr,style),key=tr+':'+tc;if(next)styles[key]=next;else delete styles[key];
+  }
+  return {cells,cellStyles:Object.keys(styles).length?styles:undefined};
+}
+/** Split one existing table column into adjoining fields, using an explicit
+ * delimiter and quoted-field parser. If any row overflows, reject the whole edit. */
+export function tableTextToColumns(el:El,range:TableRange,delimiter:','|';'|'\t'):Partial<El>|undefined{
+  if(!validTableRange(el,range)||range.c1!==range.c2||![',',';','\t'].includes(delimiter))return;
+  const shape=tableShape(el)!,cells=el.cells!.map(r=>[...r]);let units=0,changed=false;
+  for(let r=range.r1;r<=range.r2;r++){
+    const value=el.cells![r][range.c1]??'';if(!validSlideText(value))return;units+=value.length;if(units>2000000)return;
+    if(!value)continue;let fields:string[];
+    try{const parsed=parseSeparated(value,delimiter,shape.cols-range.c1,1,shape.cols-range.c1);if(parsed.length!==1)return;fields=parsed[0];}catch{return;}
+    if(fields.length===1&&fields[0]===value)continue;
+    for(let i=0;i<fields.length;i++){
+      const c=range.c1+i;while(cells[r].length<=c)cells[r].push('');cells[r][c]=fields[i];
+    }changed=true;
+  }
+  return changed?{cells}:{};
+}
 /** Paste a bounded, explicitly delimited data rectangle. Unlike normal cell
  * paste, a single-column record list can span rows. No partial edits on errors. */
 export function pasteTableData(el:El,row:number,col:number,text:string,format:'csv'|'tsv',transpose=false):Partial<El>|undefined{
@@ -582,6 +691,45 @@ export function tableReorder(el:El,axis:'row'|'col',from:number,to:number):Parti
   const stylePatch=el.cellStyles?{cellStyles:remapTableCellStyles(el,axis,i=>[order.indexOf(i)])}:{};
   return axis==='row'?{cells:order.map(i=>normalized[i]),rowH:order.map(i=>shares[i]),...stylePatch}:
     {cells:normalized.map(row=>order.map(i=>row[i])),colW:order.map(i=>shares[i]),...stylePatch};
+}
+
+/** Apply a validated track permutation, preserving physical sizes and styles. */
+function tablePermute(el:El,axis:'row'|'col',order:number[]):Partial<El>|undefined{
+  const shape=tableShape(el);if(!shape||!['row','col'].includes(axis)||!Number.isFinite(el.w)||!Number.isFinite(el.h)||el.w<=0||el.h<=0)return;
+  const {rows,cols}=shape,n=axis==='row'?rows:cols;if(order.length!==n||new Set(order).size!==n||order.some(i=>!Number.isInteger(i)||i<0||i>=n)||(axis==='row'&&el.hdr&&order[0]!==0))return;
+  const share=tableShares(axis==='row'?el.rowH:el.colW,n),size=axis==='row'?el.h:el.w;
+  if(share.some(v=>!Number.isFinite(v*size)||v*size<=0))return;
+  const cells=el.cells!.map(r=>Array.from({length:cols},(_,i)=>r[i]??'')),places=new Map(order.map((i,j)=>[i,j]));
+  const cellStyles=remapTableCellStyles(el,axis,i=>[places.get(i)!]);
+  return axis==='row'?{cells:order.map(i=>cells[i]),rowH:order.map(i=>share[i]),cellStyles}:{cells:cells.map(r=>order.map(i=>r[i])),colW:order.map(i=>share[i]),cellStyles};
+}
+/** Exchange two tracks without moving any tracks in between. */
+export function tableSwapTracks(el:El,axis:'row'|'col',a:number,b:number):Partial<El>|undefined{
+  const shape=tableShape(el);if(!shape)return;const n=axis==='row'?shape.rows:shape.cols;
+  if(!Number.isInteger(a)||!Number.isInteger(b)||a<0||b<0||a>=n||b>=n||a===b)return;
+  const order=Array.from({length:n},(_,i)=>i);[order[a],order[b]]=[order[b],order[a]];return tablePermute(el,axis,order);
+}
+/** Reverse a contiguous track range without sorting or touching other tracks. */
+export function tableReverseTracks(el:El,axis:'row'|'col',a:number,b:number):Partial<El>|undefined{
+  const shape=tableShape(el);if(!shape)return;const n=axis==='row'?shape.rows:shape.cols;
+  if(!Number.isInteger(a)||!Number.isInteger(b)||a<0||b>=n||a>=b)return;
+  const order=Array.from({length:n},(_,i)=>i>=a&&i<=b?a+b-i:i);return tablePermute(el,axis,order);
+}
+/** Remove duplicate keys in a chosen body-row interval, keep the first
+ * occurrence and preserve all retained row dimensions and cell styles. */
+export function tableRemoveDuplicateRows(el:El,column:number,first:number,last:number):Partial<El>|undefined{
+  const shape=tableShape(el);if(!shape||!Number.isFinite(el.h)||el.h<=0)return;const {rows,cols}=shape;
+  if(![column,first,last].every(Number.isInteger)||column<0||column>=cols||first<(el.hdr?1:0)||last>=rows||first>last)return;
+  const seen=new Set<string>(),keep:number[]=[];
+  for(let i=0;i<rows;i++){
+    const key=el.cells![i][column]??'';
+    if(i<first||i>last||!seen.has(key)){keep.push(i);if(i>=first&&i<=last)seen.add(key);}
+  }
+  if(keep.length===rows)return {};
+  const old=tableShares(el.rowH,rows),sizes=keep.map(i=>old[i]*el.h),h=sizes.reduce((a,b)=>a+b,0),rowH=sizes.map(v=>v/h);
+  if(!Number.isFinite(h)||h<=0||rowH.some(v=>!Number.isFinite(v)||v<=0))return;
+  const positions=new Map(keep.map((i,j)=>[i,j]));
+  return {h,rowH,cells:keep.map(i=>Array.from({length:cols},(_,c)=>el.cells![i][c]??'')),cellStyles:remapTableCellStyles(el,'row',i=>positions.has(i)?[positions.get(i)!]:[])};
 }
 
 /** P15-051–054: edit a single physical table track, preserving other

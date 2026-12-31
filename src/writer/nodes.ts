@@ -1,5 +1,5 @@
 import { Extension, Node, Mark, type Editor } from '@tiptap/core';
-import { TextSelection } from '@tiptap/pm/state';
+import { NodeSelection, TextSelection } from '@tiptap/pm/state';
 import { Fragment, type Node as PMNode } from '@tiptap/pm/model';
 import { opaqueCssColor } from './css-color';
 import { colorToHex, esc, sizeToPt } from '../io/util';
@@ -115,6 +115,18 @@ export const PageBreak = Node.create({
 /** Dzieli akapit w miejscu kursora i wstawia między części podział strony. */
 export function insertPageBreak(editor: Editor): boolean {
   if (!editor.isEditable || editor.isDestroyed) return false;
+  const selection=editor.state.selection;
+  // A selected block (TOC, page break, table, etc.) is not selected text:
+  // insert after it without deleting the original node or calling splitBlock
+  // on a non-text selection.
+  if(selection instanceof NodeSelection&&selection.node.isBlock){
+    const {schema,tr}=editor.state,position=selection.$from.depth?selection.$from.after(1):selection.to;
+    const atom=schema.nodes.pageBreak.create(),next=tr.doc.nodeAt(position);
+    tr.insert(position,next?.type.name==='paragraph'&&!next.content.size?atom:[atom,schema.nodes.paragraph.create()]);
+    tr.setSelection(TextSelection.create(tr.doc,position+atom.nodeSize+1)).scrollIntoView();
+    editor.view.dispatch(tr);return true;
+  }
+  if(!(selection instanceof TextSelection))return false;
   if (editor.isActive('table')) return true; // w komórce tabeli podział strony nie ma sensu
   const chain = editor.chain().focus();
   // Tiptap's deleteSelection() returns false for a collapsed selection;

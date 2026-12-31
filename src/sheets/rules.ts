@@ -218,7 +218,7 @@ export function validateInput(g: Validation, text: string, allowFormula = true):
   // spaces. Match case-insensitively without trimming either side.
   if (g.kind === 'list') return (g.items ?? []).some((x) => x.toLowerCase() === text.toLowerCase()) ? null : `Dozwolone wartości: ${(g.items ?? []).join(', ')}`;
   if (t === '' && g.kind !== 'textLength') return null;
-  const n = g.kind==='textLength' ? text.length : parseValidationBound(g.kind,t);
+  const n = g.kind==='textLength' ? Array.from(text).length : parseValidationBound(g.kind,t);
   if (n === null || n === undefined) return g.kind==='date'?'Wpisz poprawną datę.':g.kind==='time'?'Wpisz poprawną godzinę.':'Wpisz liczbę.';
   if (g.kind === 'whole' && !Number.isInteger(n)) return 'Wpisz liczbę całkowitą.';
   if(g.exclude==='equal')return g.min===undefined||n===g.min?'Wpisana wartość jest niedozwolona.':null;

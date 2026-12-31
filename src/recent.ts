@@ -9,7 +9,8 @@ let clearEpoch = 0;
 let openingOrder=0;
 // Date.now can be equal for several rapid opens; keep their true timestamp
 // but break ties by the sequence of opening, never completion.
-const newest=(a:RecentItem,b:RecentItem)=>b.ts-a.ts || (b.order??0)-(a.order??0);
+const finiteOrZero=(v:unknown)=>typeof v==='number' && Number.isFinite(v)?v:0;
+const newest=(a:RecentItem,b:RecentItem)=>finiteOrZero(b.ts)-finiteOrZero(a.ts) || finiteOrZero(b.order)-finiteOrZero(a.order);
 // Track only outstanding adds; removing one item must not cancel unrelated reads.
 const pendingAdds=new Set<{id:string;cancelled:boolean}>();
 
@@ -20,6 +21,21 @@ const open = (): Promise<IDBDatabase> => new Promise((res, rej) => {
 });
 const done = (tx: IDBTransaction) => new Promise<void>((res, rej) => { tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error); });
 const all = (db: IDBDatabase) => new Promise<(RecentItem & { data: Blob })[]>((res, rej) => { const r = db.transaction(STORE).objectStore(STORE).getAll(); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+// A different application window can finish caching a newer file while this
+// window is still reading an old one. Compare persisted opening timestamps
+// in the same transaction before replacing or invalidating an entry.
+const invalidateOlder=async(db:IDBDatabase,id:string,openedAt:number,isCurrent:()=>boolean)=>{
+  const tx=db.transaction(STORE,'readwrite'),st=tx.objectStore(STORE);
+  const complete=done(tx),request=st.getAll();
+  request.onsuccess=()=>{
+    if(!isCurrent())return;
+    const existing=(request.result as RecentItem[]).find(i=>i.id===id);
+    if(existing && finiteOrZero(existing.ts)>openedAt)return;
+    st.delete(id);
+  };
+  await complete;
+};
+
 
 export async function addRecent(file: File, target: string): Promise<void> {
   let db: IDBDatabase | undefined;
@@ -39,15 +55,15 @@ export async function addRecent(file: File, target: string): Promise<void> {
       // The transaction affects only the recent cache, never the saved file.
       db = await open();
       if (pending.cancelled || epoch !== clearEpoch) return;
-      const tx = db.transaction(STORE, 'readwrite');
-      const complete = done(tx);
-      tx.objectStore(STORE).delete(id);
-      await complete;
+      await invalidateOlder(db,id,openedAt,()=>!pending.cancelled && epoch===clearEpoch);
       return;
     }
     let buf: ArrayBuffer;
     try {
       buf = await file.arrayBuffer();
+      // A detached/truncated/corrupt read must invalidate the old copy, never
+      // write a record whose bytes disagree with the actual opened file size.
+      if(buf.byteLength!==file.size)throw new Error('incomplete recent read');
     } catch {
       // A newer opening whose bytes are unavailable must not leave the
       // previous file of the same identity looking like the current copy.
@@ -55,10 +71,7 @@ export async function addRecent(file: File, target: string): Promise<void> {
       if (pending.cancelled || epoch !== clearEpoch) return;
       db = await open();
       if (pending.cancelled || epoch !== clearEpoch) return;
-      const tx = db.transaction(STORE, 'readwrite');
-      const complete = done(tx);
-      tx.objectStore(STORE).delete(id);
-      await complete;
+      await invalidateOlder(db,id,openedAt,()=>!pending.cancelled && epoch===clearEpoch);
       return;
     }
     if (pending.cancelled || epoch !== clearEpoch) return;
@@ -72,6 +85,7 @@ export async function addRecent(file: File, target: string): Promise<void> {
     request.onsuccess = () => {
       if(pending.cancelled || epoch !== clearEpoch)return;
       const items = request.result as (RecentItem & {data: Blob})[];
+      if(items.some(i=>i.id===id && finiteOrZero(i.ts)>openedAt))return;
       const candidate = { id, name: file.name, target, ts: openedAt, order, size: file.size, mime: file.type, lastModified: file.lastModified, data: new Blob([buf],{type:file.type}) };
       // The newest items win even if an earlier read finishes very late.
       const ranked = [candidate, ...items.filter(i => i.id !== id)].sort(newest);
@@ -95,7 +109,7 @@ export async function addRecent(file: File, target: string): Promise<void> {
 }
 export async function listRecent(): Promise<RecentItem[]> {
   let db: IDBDatabase | undefined;
-  try { db = await open(); const l = await all(db); return l.map(({ data: _d, ...m }) => m).sort(newest); } catch { return []; } finally { db?.close(); }
+  try { db = await open(); const l = await all(db); return l.filter(i=>i && typeof i.id==='string' && typeof i.name==='string' && typeof i.target==='string' && typeof i.ts==='number' && Number.isFinite(i.ts)).map(({ data: _d, ...m }) => m).sort(newest); } catch { return []; } finally { db?.close(); }
 }
 export async function getRecent(id: string): Promise<File | null> {
   let db: IDBDatabase | undefined;

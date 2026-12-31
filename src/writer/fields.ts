@@ -232,7 +232,14 @@ export function insertRef(editor: Editor, t: RefTarget) {
   let name = t.name ?? bookmarks.find((b) => b.from === t.from && b.to === t.to)?.name;
   const at = editor.state.selection.to;
   const create = !name;
-  if (!name) name = '_Ref' + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36);
+  if (!name){
+    const used=new Set(bookmarks.map(b=>b.name));
+    const stem='_Ref'+Date.now().toString(36)+Math.floor(Math.random()*1e4).toString(36);
+    name=stem;
+    // Hidden destinations must stay unique even when time/random repeat;
+    // otherwise the new mark silently extends an older bookmark.
+    for(let i=1;used.has(name);i++)name=stem+'_'+i.toString(36);
+  }
   const target=name;
   if(create){
     const type=editor.schema.marks.bookmark;
