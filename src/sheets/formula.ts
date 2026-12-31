@@ -1335,7 +1335,7 @@ export class Evaluator {
         return value!==undefined?value===omittedParameter:new Err('#ARG!');
       }
       case 'LAMBDA': {
-        if (!args.length) return new Err('#ARG!');
+        if (!args.length || args.length>254 || args[args.length-1].t==='omitted') return new Err('#ARG!');
         const ps: string[] = [];
         for (const a of args.slice(0, -1)) {
           if (a.t !== 'name') return new Err('#ARG!');
@@ -2079,6 +2079,7 @@ export class Evaluator {
         return NUM(stableSum(terms));
       }
       case 'SUMPRODUCT': {
+        if(args.length<1||args.length>255||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
         const grids = args.map((_, i) => rng(i));
         if (!grids.length || grids.some(g => g.length !== grids[0].length || g[0]?.length !== grids[0][0]?.length)) return new Err('#ARG!');
         const arrs = grids.map(g => g.flat()); const len = arrs[0].length;
@@ -3796,7 +3797,7 @@ export class Evaluator {
         const pad=args[5]&&args[5].t!=='omitted'?arg(5):new Err('#N/D!');
         return rows.map(r=>Array.from({length:width},(_,i)=>i<r.length?r[i]:pad));
       }
-      case 'TEXT': { const v = arg(0); if (isErr(v)) return v; const fmt = arg(1); return isErr(fmt) ? fmt : formatValue(v, this.str(fmt)); }
+      case 'TEXT': { if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!'); const v = arg(0); if (isErr(v)) return v; const fmt = arg(1); return isErr(fmt) ? fmt : formatValue(v, this.str(fmt)); }
       // ---- wyszukiwanie
       case 'INDIRECT': case 'OFFSET': {
         const a=this.dynamicReference(name,args,si,0);

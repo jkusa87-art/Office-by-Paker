@@ -76,10 +76,12 @@ export function findSlideMatches(deck:Deck,input:string,scope:SlideSearchScope='
   return {hits,truncated:false};
 }
 
+// An offset between UTF-16 surrogate halves is not a character boundary.
+const splitsCodePoint=(text:string,at:number)=>at>0&&at<text.length&&text.charCodeAt(at-1)>=0xd800&&text.charCodeAt(at-1)<=0xdbff&&text.charCodeAt(at)>=0xdc00&&text.charCodeAt(at)<=0xdfff;
 const rangesValid=(text:string,hits:SlideSearchHit[])=>{
   let end=0;
   for(const h of hits){
-    if(h.text!==text||!Number.isInteger(h.offset)||!Number.isInteger(h.length)||h.length<1||h.offset<end||h.offset+h.length>text.length)return false;
+    if(h.text!==text||!Number.isInteger(h.offset)||!Number.isInteger(h.length)||h.length<1||h.offset<end||h.offset+h.length>text.length||splitsCodePoint(text,h.offset)||splitsCodePoint(text,h.offset+h.length))return false;
     end=h.offset+h.length;
   }
   return true;
