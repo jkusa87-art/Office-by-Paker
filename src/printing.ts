@@ -202,7 +202,7 @@ async function printDialog(job: PrintJob) {
   const f = <T extends HTMLElement = HTMLInputElement>(n: string) => form.querySelector<T>(`[name=${n}]`)!;
   const btn = (x: string) => bg.querySelector<HTMLButtonElement>(`[data-x=${x}]`);
   const count = bg.querySelector<HTMLElement>('.pd-count')!, box = bg.querySelector<HTMLElement>('.pd-pages')!;
-  let pages = 0, confirmedPages=0;
+  let confirmedPages=0;
   let busy = false, refreshing=false;
   const validPrinter=()=>printerList.some(p=>p.name===f('device').value);
   const syncPrinterControls=()=>{
@@ -230,7 +230,7 @@ async function printDialog(job: PrintJob) {
   const preview = () => {
     const request = ++revision;
     const active = () => bg.isConnected && request === revision;
-    pages=0;confirmedPages=0;box.replaceChildren();
+    confirmedPages=0;box.replaceChildren();
     say('Przygotowuję podgląd…');
     const task = previewTail.then(async () => {
       if (!active()) return;
@@ -239,8 +239,8 @@ async function printDialog(job: PrintJob) {
         if (!active()) return;
         const data = await d.pdf({ printBackground: f('bgr').checked });
         if (!active()) return;
-        pages = countPdfPages(data); say(pages ? `Stron: ${pages}` : '');
-        await drawPages(data, box, active, n => { pages = n; confirmedPages=n; say('Stron: ' + n); },n=>{
+        const estimatedPages = countPdfPages(data); say(estimatedPages ? `Szacunkowa liczba stron: ${estimatedPages}` : '');
+        await drawPages(data, box, active, n => { confirmedPages=n; say('Stron: ' + n); },n=>{
           if(busy||!bg.isConnected)return;
           f('what').value='range';f('range').value=String(n);f('parity').value='all';syncRange();
           f('range').focus({preventScroll:true});
@@ -334,8 +334,8 @@ async function printDialog(job: PrintJob) {
     if (refreshing||!validPrinter()) { say('Brak dostępnej drukarki. Odśwież listę albo zapisz jako PDF.'); return; }
     const copies=Number(f('copies').value);
     if(!Number.isInteger(copies)||copies<1||copies>99){say('Liczba kopii musi być liczbą całkowitą od 1 do 99.');f('copies').focus();return;}
-    let ranges = f('what').value === 'range' ? parseRanges(f('range').value, pages) : undefined;
-    if (ranges === null) { say(`Błędny zakres stron${pages ? ` (dokument ma ${pages})` : ''}. Wpisz np. 1-3, 5.`); f('range').setAttribute('aria-invalid','true');f('range').focus();return; }
+    let ranges = f('what').value === 'range' ? parseRanges(f('range').value, confirmedPages) : undefined;
+    if (ranges === null) { say(`Błędny zakres stron${confirmedPages ? ` (dokument ma ${confirmedPages})` : ''}. Wpisz np. 1-3, 5.`); f('range').setAttribute('aria-invalid','true');f('range').focus();return; }
     const parity=f('parity').value;
     if(parity==='odd'||parity==='even'){
       if(!confirmedPages){say('Aby drukować strony parzyste lub nieparzyste, wymagany jest poprawny podgląd liczby stron.');return;}
@@ -360,3 +360,4 @@ async function printDialog(job: PrintJob) {
   (f('device').disabled?btn('refresh')!:f('device')).focus();
   await preview();
 }
+
