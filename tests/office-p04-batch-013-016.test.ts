@@ -11,7 +11,8 @@ it('P04-009 follow-up: mail merge keeps a sep-like real ODS heading',async()=>{
   const wb=newWorkbook(),sh=wb.sheets[0];
   setCell(sh,0,0,{v:'sep=,'});setCell(sh,1,0,{v:'Alice'});
   const bytes=await exportOds(wb);
-  const data=await readData({name:'list.ods',arrayBuffer:async()=>bytes.buffer} as File);
+  const buffer=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength);
+  const data=await readData({name:'list.ods',size:buffer.byteLength,arrayBuffer:async()=>buffer} as File);
   expect(data.fields).toEqual(['sep=,']);
   expect(data.rows).toEqual([{'sep=,':'Alice'}]);
 });

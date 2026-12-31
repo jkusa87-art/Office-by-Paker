@@ -23,7 +23,7 @@ function fixture(root:string,initial:string[]=[],platform='linux',fsMock:unknown
  const shell={openExternal:vi.fn(),showItemInFolder:vi.fn()};
  const spawn=vi.fn();
  const electron={app,BrowserWindow:class {constructor(){return window;}},Menu:{setApplicationMenu:vi.fn()},shell,ipcMain,dialog};
- const require=(name:string)=>name==='electron'?electron:name==='./starsze.js'?{}:name==='fs'?fsMock:name==='child_process'?{execFile:vi.fn(),spawn}:realRequire(name);
+ const require=(name:string)=>name==='electron'?electron:name==='./starsze.js'?{}:name==='./wznowienie.js'?()=>{}:name==='fs'?fsMock:name==='child_process'?{execFile:vi.fn(),spawn}:realRequire(name);
  runInNewContext(code,{require,Buffer,Uint8Array,console,process:{argv:['office',...initial],platform,versions:{electron:'45'},env:{}},__dirname:root,setImmediate});
  const call=async(name:string,...args:any[])=>handlers.get(name)!({sender:wc},...args);
  return {app,wc,dialog,shell,spawn,call,handlers,ready:()=>Promise.resolve()};

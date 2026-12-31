@@ -11,6 +11,17 @@ export function exclusive<T extends unknown[]>(action: (...args: T) => Promise<v
   };
 }
 
+const KEPT_DRAFT = 'obp.przed-aktualizacja.v1';
+/** Po otwarciu dokumentu sprzed aktualizacji oddaj na miejsce szkic, który był tam wcześniej. */
+export function returnKeptDraft() {
+  try {
+    const kept = JSON.parse(localStorage.getItem(KEPT_DRAFT) ?? 'null');
+    if (!Array.isArray(kept)) return;
+    localStorage.setItem(kept[0], kept[1]);
+    localStorage.removeItem(KEPT_DRAFT);
+  } catch { /* zostaje na następny raz */ }
+}
+
 export function documentGuard(root: HTMLElement, options: {
   prepare?: () => void;
   dirty: () => boolean;
@@ -18,7 +29,22 @@ export function documentGuard(root: HTMLElement, options: {
   saveFile?: () => Promise<unknown>;
   saveDraft: () => void;
   discard: () => void;
+  draftKey?: string;
 }): LeaveGuard {
+  // Aktualizacja otwartego programu (desktop/wznowienie.js): zachowaj dokument, także niezmieniony, i powiedz, co potem otworzyć.
+  const host = window as Window & {pakerZapiszPrace?: () => string | null};
+  const keepWork = () => {
+    try {
+      options.prepare?.();
+      const key = options.draftKey, old = key ? localStorage.getItem(key) : null;
+      // Otwarty bez zmian plik nie może zastąpić na stałe wcześniejszego szkicu innego dokumentu.
+      if (key && old !== null && !options.dirty()) localStorage.setItem(KEPT_DRAFT, JSON.stringify([key, old]));
+      options.saveDraft();
+      return location.hash;
+    } catch { return null; }
+  };
+  host.pakerZapiszPrace = keepWork;
+  window.addEventListener('paker:leave', () => { if (host.pakerZapiszPrace === keepWork) delete host.pakerZapiszPrace; }, {once:true});
   const desktop = (window as Window & {paker?: {onSaveBeforeClose?(cb: ((discard?: boolean) => Promise<boolean>) | null): void}}).paker;
   if (desktop?.onSaveBeforeClose && options.saveFile) {
     let active = true, closing = false;

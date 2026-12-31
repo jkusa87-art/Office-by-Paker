@@ -1,12 +1,12 @@
 # P19: isolated, one-time release path; legacy release.yml remains unchanged.
 # Retain the workflow name for the existing stable Pages workflow_run trigger.
 name: Release
-run-name: P19 verified release v0.65.61
+run-name: P19 verified release v0.65.62
 on:
   push:
-    branches: ['release-approved-v0.65.61']
+    branches: ['release-approved-v0.65.62']
 concurrency:
-  group: office-release-p19-v0.65.61
+  group: office-release-p19-v0.65.62
   cancel-in-progress: false
 permissions:
   contents: write
@@ -25,20 +25,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          T=v0.65.61
-          [[ "$GITHUB_REF_NAME" == release-approved-v0.65.61 ]]
+          T=v0.65.62
+          [[ "$GITHUB_REF_NAME" == release-approved-v0.65.62 ]]
           [[ "$T" == "v$(node -p "require('./package.json').version")" ]]
           [[ "$T" == "v$(node -p "require('./desktop/package.json').version")" ]]
           node -e 'for (const dir of [".","./desktop"]) { const p=require(dir+"/package.json"), l=require(dir+"/package-lock.json"); if (p.version!==l.version || p.version!==l.packages[""].version) process.exit(1); }'
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&status=success" --jq '.workflow_runs[] | .head_sha + " " + .conclusion' | grep -Fx "$GITHUB_SHA success" >/dev/null
-          test -s release-notes/v0.65.61.md
-          [[ "$(grep -c '^- P19-[0-9][0-9][0-9]: ' release-notes/v0.65.61.md)" == 100 ]]
+          test -s release-notes/v0.65.62.md
+          [[ "$(grep -c '^- P19-[0-9][0-9][0-9]: ' release-notes/v0.65.62.md)" == 100 ]]
           for n in $(seq -w 001 100); do
-            [[ "$(grep -c "^- P19-$n: " release-notes/v0.65.61.md)" == 1 ]]
+            [[ "$(grep -c "^- P19-$n: " release-notes/v0.65.62.md)" == 1 ]]
           done
           previous=$(gh release view --json tagName --jq .tagName)
-          [[ "$previous" == v0.65.60 ]]
+          [[ "$previous" == v0.65.61 ]]
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
           echo "tag=$T" >> "$GITHUB_OUTPUT"
   checks:
@@ -101,7 +101,7 @@ jobs:
         run: |
           if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then cp android/app/build/outputs/apk/release/app-release.apk Office-Android.apk; else cp android/app/build/outputs/apk/debug/app-debug.apk Office-Android.apk; fi
       - name: Verify update compatibility
-        if: github.ref_name == 'release-approved-v0.65.61'
+        if: github.ref_name == 'release-approved-v0.65.62'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -226,7 +226,7 @@ jobs:
         with: { name: windows7, path: Office-Windows7.exe, if-no-files-found: error }
   smoke:
     needs: [version, android]
-    if: github.ref_name == 'release-approved-v0.65.61'
+    if: github.ref_name == 'release-approved-v0.65.62'
     permissions: { contents: read }
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -303,7 +303,7 @@ jobs:
           if-no-files-found: warn
   windows-update:
     needs: [version, desktop-windows]
-    if: github.ref_name == 'release-approved-v0.65.61'
+    if: github.ref_name == 'release-approved-v0.65.62'
     permissions: { contents: read }
     runs-on: windows-latest
     timeout-minutes: 20
@@ -352,7 +352,7 @@ jobs:
           Write-Host "PASS: Windows silent in-place update verified"
   publish:
     needs: [version, checks, android, desktop-linux, desktop-windows, smoke, windows-update, windows7]
-    if: github.ref_name == 'release-approved-v0.65.61'
+    if: github.ref_name == 'release-approved-v0.65.62'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -374,11 +374,11 @@ jobs:
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
           existing_tag=$(git -C ../source ls-remote --tags origin "refs/tags/$TAG")
           [[ -z "$existing_tag" ]]
-          gh release create "$TAG" --target "${{ github.sha }}" --draft --title "Office by Paker ${TAG#v}" --notes-file ../source/release-notes/v0.65.61.md Office-Android.apk Office-Windows.exe Office-Windows7.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" SHA256SUMS.txt
+          gh release create "$TAG" --target "${{ github.sha }}" --draft --title "Office by Paker ${TAG#v}" --notes-file ../source/release-notes/v0.65.62.md Office-Android.apk Office-Windows.exe Office-Windows7.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" SHA256SUMS.txt
           gh release download "$TAG" --dir ../verified
           for f in Office-Android.apk Office-Windows.exe Office-Windows7.exe Office-Linux.AppImage "Office-Setup-${TAG#v}.exe" SHA256SUMS.txt; do cmp "$f" "../verified/$f"; done
           (cd ../verified && sha256sum --check SHA256SUMS.txt)
           [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" == true ]]
-          [[ "$(gh release view "$TAG" --json body --jq .body)" == "$(cat ../source/release-notes/v0.65.61.md)" ]]
+          [[ "$(gh release view "$TAG" --json body --jq .body)" == "$(cat ../source/release-notes/v0.65.62.md)" ]]
           gh release edit "$TAG" --draft=false --latest
           gh release view "$TAG" --json isDraft,tagName,url

@@ -1401,6 +1401,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     discardFile: () => { dirty = false; baseline = state(); },
     saveFile: () => save(lastFmt === 'odt' ? 'odt' : 'docx', download, true),
     dirty: () => dirty || state() !== baseline,
+    draftKey: DRAFT_KEY,
     saveDraft: () => { localStorage.setItem(DRAFT_KEY, draftState()); drafts.cancel(); },
     discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },
   });

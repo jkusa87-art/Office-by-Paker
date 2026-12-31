@@ -10,7 +10,10 @@ it('SEARCH maps expanded case-folded characters to their original position', () 
     ['SEARCH("x","İxx",3)',3],
     ['SEARCH("x","İx",3)','#ARG!'],
     ['SEARCH("x","İİx")',3],
-    ['SEARCH("x","😀İx")',4],
+    // P19-002: Excel compatibility version 2 counts surrogate pairs as one character.
+    ['SEARCH("x","😀İx")',3],
+    ['SEARCH("x","😀İx",3)',3],
+    ['SEARCH("x","😀İx",4)','#ARG!'],
     ['SEARCH("x*","İx")',2],
     ['FIND("x","İx")',2],
     ['SEARCH("","İx",3)',3],
