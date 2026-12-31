@@ -5,7 +5,7 @@ const rasterTypes:Record<string,'png'|'jpg'|'gif'|'bmp'>={
 };
 export function rasterFallback(uri:unknown):{type:'png'|'jpg'|'gif'|'bmp';data:Uint8Array}|null {
   if(typeof uri!=='string'||uri.length>44*1024*1024)return null;
-  const decoded=dataUriToBytes(uri),type=decoded?rasterTypes[decoded.mime]:undefined;
+  const decoded=dataUriToBytes(uri),type=decoded&&Object.prototype.hasOwnProperty.call(rasterTypes,decoded.mime)?rasterTypes[decoded.mime]:undefined;
   if(!decoded||!type)return null;
   const b=decoded.bytes;
   const starts=(signature:number[])=>signature.every((v,i)=>b[i]===v);
@@ -65,12 +65,17 @@ export async function rasterizePng(bytes:Uint8Array,mime:string):Promise<Uint8Ar
       ctx.drawImage(image,0,0,w,h);
       png=await boundedRaster(new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,'image/png')));
     }else return null;
-    if(!png)return null;
-    const out=new Uint8Array(await png.arrayBuffer());
-    return imageSize(out)?out:null;
+    if(!png||png.size>32*1024*1024)return null;
+    const raw=await boundedRaster(png.arrayBuffer());
+    if(!raw||raw.byteLength!==png.size)return null;
+    const out=new Uint8Array(raw);
+    // Never label another image format or a mismatched native result as PNG.
+    if(![137,80,78,71,13,10,26,10].every((v,i)=>out[i]===v))return null;
+    const size=imageSize(out);
+    return size?.w===w&&size.h===h?out:null;
   }catch{return null;}finally{
-    if(image&&'close' in image)image.close();
-    if(url)URL.revokeObjectURL(url);
+    if(image&&'close' in image){try{image.close();}catch{/* cleanup must not mask the export result */}}
+    if(url){try{URL.revokeObjectURL(url);}catch{/* release was attempted */}}
   }
 }
 
