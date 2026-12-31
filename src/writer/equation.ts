@@ -37,7 +37,7 @@ export function parseEq(src: string): Eq {
     else if (ch === '/' || ch === '^' || ch === '_') operators++;
     if (depth > 64 || operators > 256) return { k: 't', s: src };
   }
-  let i = 0;
+  let i = 0, missingOperand=false;
   const peek = () => src[i];
   const space = (c: string | undefined) => c !== undefined && /\s/u.test(c);
   const skipWs = () => { while (i < src.length && space(src[i])) i++; };
@@ -68,15 +68,28 @@ export function parseEq(src: string): Eq {
     const operand=read();
     return {k:'seq',c:[...signs,operand]};
   };
+  // A dangling fraction/script operator is literal editable input, not a
+  // valid empty Office math structure. Allow signed operands and normal groups.
+  const hasOperand=()=>{
+    let p=i;
+    while(p<src.length){
+      if(/\s/u.test(src[p]))p++;
+      else if(src.startsWith('->',p))break;
+      else if(/[+\-−±∓]/u.test(src[p]))p++;
+      else break;
+    }
+    return p<src.length&&!/[)\/^_;]/.test(src[p]);
+  };
   const frac = (): Eq => {
     let l = script(); skipWs();
-    while (peek() === '/') { i++; skipWs(); const r = signed(script); l = { k: 'f', n: unwrap(l), d: unwrap(r) }; skipWs(); }
+    while (peek() === '/') { i++; skipWs(); if(!hasOperand()){missingOperand=true;break;}const r = signed(script); l = { k: 'f', n: unwrap(l), d: unwrap(r) }; skipWs(); }
     return l;
   };
   const script = (): Eq => {
     let b = atom(); skipWs();
     while (peek() === '^' || peek() === '_') {
       const op = src[i++]; skipWs();
+      if(!hasOperand()){missingOperand=true;break;}
       const a = unwrap(signed(atom));
       b = op === '^' ? { k: 'sup', b, e: a } : { k: 'sub', b, e: a };
       skipWs();
@@ -226,7 +239,7 @@ export function parseEq(src: string): Eq {
     if (/[0-9.,]/.test(ch)) { let w = ''; while (i < src.length && /[0-9.,]/.test(src[i])) w += src[i++]; return { k: 't', s: w }; }
     i+=ch.length; return { k: 't', s: ch };
   };
-  return { k: 'seq', c: seq() };
+  const c=seq();return missingOperand?{k:'t',s:src}:{k:'seq',c};
 }
 
 const e = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -423,4 +436,5 @@ export function ommlToLinear(el: Element): string {
   };
   return lin(el);
 }
+
 
