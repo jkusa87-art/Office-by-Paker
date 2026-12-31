@@ -44,7 +44,9 @@ export async function ensureChartPreviews(deck:Deck, render = rasterizeChart):Pr
   const validPreview=(uri:unknown)=>{
     if(typeof uri!=='string')return false;
     const parsed=dataUriToBytes(uri);
-    return !!(parsed?.bytes.length&&extFromMime(parsed.mime));
+    if(!parsed?.bytes.length||!extFromMime(parsed.mime))return false;
+    if(['image/png','image/jpeg','image/gif','image/bmp'].includes(parsed.mime))return !!rasterFallback(uri);
+    return true;
   };
   const pending:El[]=[];
   for(const slide of sources)for(const el of slide.els){
@@ -54,9 +56,14 @@ export async function ensureChartPreviews(deck:Deck, render = rasterizeChart):Pr
   // allocating one canvas per chart. Assign results in source order.
   for(let i=0;i<pending.length;i+=2){
     const batch=pending.slice(i,i+2);
-    const previews=await Promise.all(batch.map(el=>render(el)));
+    const fingerprint=(el:El)=>JSON.stringify([el.ch,el.w,el.h,el.img]);
+    const fingerprints=batch.map(fingerprint);
+    const previews=await Promise.all(batch.map(async el=>{try{return await render(el);}catch{return null;}}));
     for(let j=0;j<batch.length;j++){
-      const png=previews[j];if(!png||rasterFallback(png)?.type!=='png')continue;
+      const png=previews[j],el=batch[j];if(!png||rasterFallback(png)?.type!=='png')continue;
+      // An asynchronous renderer may complete after editing or removing its source.
+      if(el.type!=='chart'||!el.ch||fingerprint(el)!==fingerprints[j])continue;
+      if(!deck.slides.some(slide=>slide.els.includes(el))&&!deck.master?.els.includes(el))continue;
       let id='m'+newId();
       while(deck.media[id])id='m'+newId();
       deck.media[id]=png;

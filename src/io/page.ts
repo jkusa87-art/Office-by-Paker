@@ -33,7 +33,9 @@ export function formatPageNumber(index:number,format:PageNumFormat='decimal'):st
   return String(n);
 }
 export const odfPageFormat=(format:unknown):string=>({decimal:'1',upperRoman:'I',lowerRoman:'i',upperLetter:'A',lowerLetter:'a'}[safePageFormat(format)]);
-export const pageFormatFromOdf=(v:unknown):PageNumFormat=>({I:'upperRoman',i:'lowerRoman',A:'upperLetter',a:'lowerLetter'} as Record<string,PageNumFormat>)[String(v)]??'decimal';
+export function pageFormatFromOdf(v:unknown):PageNumFormat {
+  switch(v){case 'I':return 'upperRoman';case 'i':return 'lowerRoman';case 'A':return 'upperLetter';case 'a':return 'lowerLetter';default:return 'decimal';}
+}
 export function customPaper(w:unknown,h:unknown):{w:number;h:number}|null{
   const value=(x:unknown)=>typeof x==='number'||typeof x==='string'&&/^\d+(?:[.,]\d+)?$/.test(x.trim())?Number(String(x).replace(',','.')):NaN;
   const a=value(w),b=value(h);

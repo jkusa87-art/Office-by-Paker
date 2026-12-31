@@ -18,7 +18,7 @@ it('P19-035: chart preview rendering uses at most two concurrent jobs and retain
 it('P19-036: corrupt or unsupported cached chart previews are regenerated while valid previews remain',async()=>{
  const deck=newDeck(),a={...chart('A'),img:'bad'},b={...chart('B'),img:'unsupported'},c={...chart('C'),img:'valid'};
  deck.slides[0].els=[a,b,c];
- deck.media.bad='data:image/png;base64,';
+ deck.media.bad='data:image/png;base64,QUJD';
  deck.media.unsupported='data:text/plain;base64,YQ==';
  deck.media.valid=png;
  const render=vi.fn(async(_el:El)=>png);
