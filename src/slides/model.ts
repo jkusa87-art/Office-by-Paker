@@ -967,7 +967,7 @@ export function resizeDeckCanvas(deck: Deck, w: number, h: number): boolean {
     const nx=el.x*scale+x,ny=el.y*scale+y,nw=el.w*scale,nh=el.h*scale;
     return ![nx,ny,nw,nh,nx+nw,ny+nh].every(Number.isFinite)||nw<0||nh<0||
       (el.lineW!==undefined&&(!Number.isFinite(el.lineW*scale)||el.lineW<0))||
-      (el.fs!==undefined&&!validFontSize(el.fs*scale))||
+      ((el.fs!==undefined||el.type==='table')&&!validFontSize((el.fs??DEF_SIZE)*scale))||
       scaleTableCellStyles(el,scale)===null||
       (el.insets!==undefined&&!validTextInsets({left:el.insets.left*scale,top:el.insets.top*scale,right:el.insets.right*scale,bottom:el.insets.bottom*scale}))||
       (el.paras??[]).some(p=>p.runs.some(run=>!validFontSize((run.size??DEF_SIZE)*scale)||(run.tracking!==undefined&&!validTracking(run.tracking*scale)))||(['indentLeft','indentRight','firstLineIndent'] as const).some(k=>p[k]!==undefined&&!validIndent(p[k]!*scale))||(p.lineSpacingPt!==undefined&&!validFixedLineSpacing(p.lineSpacingPt*scale))||(p.spaceBefore!==undefined&&!validParagraphSpace(p.spaceBefore*scale))||(p.spaceAfter!==undefined&&!validParagraphSpace(p.spaceAfter*scale)));
@@ -975,7 +975,7 @@ export function resizeDeckCanvas(deck: Deck, w: number, h: number): boolean {
   for(const el of els){
     el.x=el.x*scale+x;el.y=el.y*scale+y;el.w*=scale;el.h*=scale;
     if(el.lineW!==undefined)el.lineW*=scale;
-    if(el.fs!==undefined)el.fs*=scale;
+    if(el.fs!==undefined||el.type==='table')el.fs=(el.fs??DEF_SIZE)*scale;
     if(el.cellStyles)el.cellStyles=scaleTableCellStyles(el,scale)??undefined;
     if(el.insets)el.insets={left:el.insets.left*scale,top:el.insets.top*scale,right:el.insets.right*scale,bottom:el.insets.bottom*scale};
     for(const para of el.paras??[]){for(const key of ['indentLeft','indentRight','firstLineIndent'] as const)if(para[key]!==undefined)para[key]!*=scale;if(para.lineSpacingPt!==undefined)para.lineSpacingPt*=scale;if(para.spaceBefore!==undefined)para.spaceBefore*=scale;if(para.spaceAfter!==undefined)para.spaceAfter*=scale;for(const run of para.runs){run.size=(run.size??DEF_SIZE)*scale;if(run.tracking!==undefined)run.tracking*=scale;}}

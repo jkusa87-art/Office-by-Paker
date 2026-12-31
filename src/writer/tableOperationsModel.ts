@@ -40,31 +40,39 @@ export function transformTable(table:PMNode,where:TableLocation,operation:TableO
    if(grid.slice(first).some(isHeader))return null;
    const picked=h();const collator=new Intl.Collator('pl',{numeric:true,sensitivity:'base'});
    const direction=operation==='sort-asc'?1:-1;
-   const records=rows.slice(first).map((r,index)=>({r,index,value:contentText(r.content[column]).trim()}));
-   // Natural string ordering is useful for mixed labels but puts 1.10
-   // after 1.2. For a wholly numerical column use decimal values, including
-   // Polish decimal commas; leave identifiers/mixed text in natural order.
-   const decimal=(v:string)=>/^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(v);
-   const numeric=records.every(x=>!x.value||decimal(x.value));
-   const parts=(v:string)=>{
-    const [whole='',fraction='']=v.replace(/^[+-]/,'').split(/[.,]/);
-    const int=whole.replace(/^0+/,'')||'0',frac=fraction.replace(/0+$/,'');
-    return {int,frac,negative:v.startsWith('-')&&(int!=='0'||frac!=='')};
+   type Decimal={sign:number,order:number,digits:string};
+   // Compare decimal and scientific notation exactly, without converting
+   // account-sized integers or tiny values to floating-point numbers.
+   const decimal=(v:string):Decimal|null=>{
+    const m=/^([+-]?)(\d*(?:[.,]\d*)?)(?:[eE]([+-]?\d+))?$/.exec(v);
+    if(!m||!/\d/.test(m[2]))return null;
+    const exponent=Number(m[3]??0);
+    if(!Number.isSafeInteger(exponent)||Math.abs(exponent)>1000000000)return null;
+    const [whole='',fraction='']=m[2].split(/[.,]/);
+    const digits=(whole+fraction).replace(/^0+/,'');
+    if(!digits)return {sign:0,order:0,digits:''};
+    return {sign:m[1]==='-'?-1:1,order:exponent+digits.length-fraction.length,digits:digits.replace(/0+$/,'')};
    };
-   const lexical=(a:string,b:string)=>a===b?0:a<b?-1:1;
-   const compare=(a:string,b:string)=>{
-    if(!numeric)return collator.compare(a,b);
-    // Compare normalized decimal strings exactly, not floating-point
-    // numbers: a long account number or a very small amount may not fit
-    // in the IEEE-754 representation. A fractional suffix has no trailing
-    // zeros, so lexical ordering also gives its decimal ordering.
-    const x=parts(a),y=parts(b);
-    if(x.negative!==y.negative)return x.negative?-1:1;
-    return (x.negative?-1:1)*(x.int.length-y.int.length||lexical(x.int,y.int)||lexical(x.frac,y.frac));
+   const records=rows.slice(first).map((r,index)=>{
+    const value=contentText(r.content[column]).trim();
+    return {r,index,value,decimal:decimal(value)};
+   });
+   const numeric=records.every(x=>!x.value||x.decimal!==null);
+   const compare=(x:Decimal,y:Decimal)=>{
+    if(x.sign!==y.sign)return x.sign-y.sign;
+    if(!x.sign)return 0;
+    if(x.order!==y.order)return x.sign*(x.order-y.order);
+    for(let i=0;i<Math.max(x.digits.length,y.digits.length);i++){
+     const d=(x.digits.charCodeAt(i)||48)-(y.digits.charCodeAt(i)||48);
+     if(d)return x.sign*d;
+    }
+    return 0;
    };
-   const ordered=records.sort((a,b)=>
+   const ordered=records.sort((a,b)=>{
     // Empty values always last and ties remain in their original order.
-    (!a.value&&!!b.value?1:a.value&&!b.value?-1:direction*compare(a.value,b.value))||a.index-b.index).map(x=>x.r);
+    if(!a.value||!b.value)return (!a.value&&!b.value?0:!a.value?1:-1)||a.index-b.index;
+    return direction*(numeric?compare(a.decimal!,b.decimal!):collator.compare(a.value,b.value))||a.index-b.index;
+   }).map(x=>x.r);
    rows.splice(first,ordered.length,...ordered);row=rows.indexOf(picked);break;
   }
   case 'equal-width':{
