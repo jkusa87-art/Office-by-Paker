@@ -1,4 +1,5 @@
 import { chartSvg } from '../sheets/chart';
+import { dataUriToBytes, extFromMime } from '../io/util';
 import { newId, type Deck, type El } from './model';
 
 /** Renderuje SVG wykresu do PNG (data URI) na potrzeby eksportu PPTX/ODP. */
@@ -39,13 +40,26 @@ export function rasterizeChart(el: El): Promise<string | null> {
  * in tests without attempting to run a browser canvas. */
 export async function ensureChartPreviews(deck:Deck, render = rasterizeChart):Promise<void> {
   const sources=[...deck.slides,...(deck.master?[deck.master]:[])];
-  for (const slide of sources) for (const el of slide.els) {
-    if (el.type!=='chart' || !el.ch || (el.img && deck.media[el.img])) continue;
-    const png=await render(el);
-    if (!png) continue;
-    let id='m'+newId();
-    while (deck.media[id]) id='m'+newId();
-    deck.media[id]=png;
-    el.img=id;
+  const validPreview=(uri:unknown)=>{
+    if(typeof uri!=='string')return false;
+    const parsed=dataUriToBytes(uri);
+    return !!(parsed?.bytes.length&&extFromMime(parsed.mime));
+  };
+  const pending:El[]=[];
+  for(const slide of sources)for(const el of slide.els){
+    if(el.type==='chart'&&el.ch&&!(el.img&&validPreview(deck.media[el.img])))pending.push(el);
+  }
+  // Two bounded independent canvas jobs reduce import/export latency without
+  // allocating one canvas per chart. Assign results in source order.
+  for(let i=0;i<pending.length;i+=2){
+    const batch=pending.slice(i,i+2);
+    const previews=await Promise.all(batch.map(el=>render(el)));
+    for(let j=0;j<batch.length;j++){
+      const png=previews[j];if(!png||!validPreview(png))continue;
+      let id='m'+newId();
+      while(deck.media[id])id='m'+newId();
+      deck.media[id]=png;
+      batch[j].img=id;
+    }
   }
 }
