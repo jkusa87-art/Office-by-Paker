@@ -282,8 +282,10 @@ export function clearTableRangeFormat(el:El,range:TableRange):Partial<El>|undefi
   }
   return {cellStyles:Object.keys(styles).length?styles:undefined};
 }
+/** Accept XML 1.0 text without silently replacing invalid pasted content. */
+export const validSlideText=(v:unknown):v is string=>typeof v==='string'&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\uD800-\uDFFF\uFFFE\uFFFF]/u.test(v);
 export function fillTableRange(el:El,range:TableRange,value:string):Partial<El>|undefined{
-  if(!validTableRange(el,range)||typeof value!=='string'||value.length*(range.r2-range.r1+1)*(range.c2-range.c1+1)>2000000)return;
+  if(!validTableRange(el,range)||!validSlideText(value)||value.length*(range.r2-range.r1+1)*(range.c2-range.c1+1)>2000000)return;
   const cells=el.cells!.map(row=>[...row]);
   for(let r=range.r1;r<=range.r2;r++){while(cells[r].length<=range.c2)cells[r].push('');for(let c=range.c1;c<=range.c2;c++)cells[r][c]=value;}
   return {cells};
@@ -304,7 +306,7 @@ export function tableRangeTsv(el:El,range:TableRange):string|undefined{
 /** Paste a bounded, explicitly delimited data rectangle. Unlike normal cell
  * paste, a single-column record list can span rows. No partial edits on errors. */
 export function pasteTableData(el:El,row:number,col:number,text:string,format:'csv'|'tsv',transpose=false):Partial<El>|undefined{
-  const shape=tableShape(el);if(!shape||!Number.isInteger(row)||!Number.isInteger(col)||row<0||col<0||typeof text!=='string'||text.length>2000000||!['csv','tsv'].includes(format))return;
+  const shape=tableShape(el);if(!shape||!Number.isInteger(row)||!Number.isInteger(col)||row<0||col<0||!validSlideText(text)||text.length>2000000||!['csv','tsv'].includes(format))return;
   let input:string[][];try{input=format==='csv'?parseCsv(text,1000000,4096,4096):parseSeparated(text.replace(/^\uFEFF/,''),'\t',1000000,4096,4096);}catch{return;}
   const rows=input.length,cols=input.reduce((n,r)=>Math.max(n,r.length),0);
   if(!rows||!cols||rows*cols>1000000||!validTableRange(el,{r1:row,c1:col,r2:row+(transpose?cols:rows)-1,c2:col+(transpose?rows:cols)-1}))return;
@@ -340,7 +342,13 @@ export function transposeSlideTable(el:El):Partial<El>|undefined{
   const target:El={...el,cells,hdr:false};const styles:Record<string,TableCellStyle>={};
   for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
     if(!el.cellStyles?.[`${r}:${c}`]&&!(el.hdr&&r===0))continue;
-    const style=compactTableCellStyle(target,c,tableCellStyle(el,r,c));if(style)styles[`${c}:${r}`]=style;
+    const old=tableCellStyle(el,r,c),style=cleanTableCellStyle(old);
+    // The top edge of the source cell becomes its left edge (and so on).
+    // Copy direction-dependent properties, preserving explicit zero values.
+    const transposed:Record<TableSide,TableSide>={left:'top',top:'left',right:'bottom',bottom:'right'};
+    if(old.borders){style.borders={};for(const side of TABLE_SIDES){const edge=old.borders[side];if(edge)style.borders[transposed[side]]={...edge};}}
+    if(old.padding){style.padding={};for(const side of TABLE_SIDES){const pad=old.padding[side];if(pad!==undefined)style.padding[transposed[side]]=pad;}}
+    const compact=compactTableCellStyle(target,c,style);if(compact)styles[`${c}:${r}`]=compact;
   }
   return {cells,hdr:false,rowH:tableShares(el.colW,cols),colW:tableShares(el.rowH,rows),cellStyles:Object.keys(styles).length?styles:undefined};
 }
@@ -349,10 +357,29 @@ export function transposeSlideTable(el:El):Partial<El>|undefined{
 export function sortSlideTable(el:El,column:number,direction:'asc'|'desc',kind:'text'|'number'):Partial<El>|undefined{
   const shape=tableShape(el);if(!shape||!Number.isInteger(column)||column<0||column>=shape.cols||!['asc','desc'].includes(direction)||!['text','number'].includes(kind))return;
   const {rows,cols}=shape,start=el.hdr?1:0,cells=el.cells!,collator=new Intl.Collator(undefined,{sensitivity:'base'});
-  const numberOf=(value:string)=>{const s=value.trim();if(!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?$/.test(s))return;const n=Number(s.replace(',','.'));return Number.isFinite(n)?n:undefined;};
+  // Compare exact decimal significands rather than rounded binary64 values
+  // (e.g. 9007199254740993 vs 9007199254740992, or 1e-400 vs 0).
+  type Decimal={sign:number;digits:string;order:number};
+  const numberOf=(s:string):Decimal|undefined=>{
+    if(s.length>32767)return;
+    const m=/^([+-]?)(\d*(?:[.,]\d*)?)(?:[eE]([+-]?\d+))?$/.exec(s);if(!m||!/[0-9]/.test(m[2]))return;
+    const exponent=Number(m[3]??0);if(!Number.isSafeInteger(exponent)||Math.abs(exponent)>1000000000)return;
+    const [whole,fraction='']=m[2].split(/[.,]/),raw=whole+fraction,digits=raw.replace(/^0+/,'');
+    if(!digits)return {sign:0,digits:'',order:0};
+    return {sign:m[1]==='-'?-1:1,order:exponent+digits.length-fraction.length,digits:digits.replace(/0+$/,'')};
+  };
+  const compare=(a:Decimal,b:Decimal)=>{
+    if(a.sign!==b.sign)return a.sign-b.sign;if(!a.sign)return 0;
+    if(a.order!==b.order)return a.sign*(a.order<b.order?-1:1);
+    // Missing decimal places are zero; no exponential-size allocation.
+    const n=Math.max(a.digits.length,b.digits.length);
+    for(let i=0;i<n;i++){const x=a.digits.charCodeAt(i)||48,y=b.digits.charCodeAt(i)||48;if(x!==y)return a.sign*(x-y);}
+    return 0;
+  };
   const order=Array.from({length:rows-start},(_,i)=>i+start);
-  order.sort((a,b)=>{const x=(cells[a][column]??'').trim(),y=(cells[b][column]??'').trim();if(!x||!y)return !x&&!y?a-b:!x?1:-1;
-    let cmp=0;if(kind==='number'){const nx=numberOf(x),ny=numberOf(y);if(nx===undefined||ny===undefined){if(nx!==ny)return nx===undefined?1:-1;cmp=collator.compare(x,y);}else cmp=nx<ny?-1:nx>ny?1:0;}else cmp=collator.compare(x,y);
+  const keys=cells.map(row=>{const value=(row[column]??'').trim();return {value,num:kind==='number'?numberOf(value):undefined};});
+  order.sort((a,b)=>{const x=keys[a].value,y=keys[b].value;if(!x||!y)return !x&&!y?a-b:!x?1:-1;
+    let cmp=0;if(kind==='number'){const nx=keys[a].num,ny=keys[b].num;if(nx===undefined||ny===undefined){if(nx!==ny)return nx===undefined?1:-1;cmp=collator.compare(x,y);}else cmp=compare(nx,ny);}else cmp=collator.compare(x,y);
     return cmp===0?a-b:direction==='asc'?cmp:-cmp;});
   if(start)order.unshift(0);
   const shares=tableShares(el.rowH,rows),positions=new Map(order.map((old,index)=>[old,index]));
@@ -480,6 +507,15 @@ export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol',
   if (op === 'addCol') c.forEach(row => row.splice(index, 0, ''));
   else c.forEach(row => row.splice(index, 1));
   el.colW=colPlan!;
+}
+/** Edit at the exact context-menu cell. Insertion before a heading is not
+ * offered because it would silently give the new row header semantics. */
+export function editTableAtCell(el:El,row:number,col:number,op:'addRow'|'delRow'|'addCol'|'delCol',before=false):boolean{
+  if(!validTableRange(el,{r1:row,r2:row,c1:col,c2:col})||(before&&op==='addRow'&&el.hdr&&row===0))return false;
+  const rows=el.cells!.length,cols=el.cells!.reduce((n,r)=>Math.max(n,r.length),0);
+  const at=op==='addRow'?row+(before?0:1):op==='addCol'?col+(before?0:1):op==='delRow'?row:col;
+  tableEdit(el,op,at);
+  return el.cells!.length!==rows||el.cells!.reduce((n,r)=>Math.max(n,r.length),0)!==cols;
 }
 /** Plan a table reorder without modifying the source. Keep cell contents and
  * corresponding physical sizes together; the first row remains the header. */
@@ -714,15 +750,14 @@ export function resizeDeckCanvas(deck: Deck, w: number, h: number): boolean {
   const els=[...deck.slides,...(deck.master?[deck.master]:[])].flatMap(sl=>sl.els);
   // Preflight every transformed property, including text and outlines, before
   // any mutation. A finite box alone does not guarantee finite styles.
-  const positive=(n:number)=>Number.isFinite(n)&&n>0;
   if (!Number.isFinite(scale) || scale<=0 || els.some(el=>{
     const nx=el.x*scale+x,ny=el.y*scale+y,nw=el.w*scale,nh=el.h*scale;
     return ![nx,ny,nw,nh,nx+nw,ny+nh].every(Number.isFinite)||nw<0||nh<0||
       (el.lineW!==undefined&&(!Number.isFinite(el.lineW*scale)||el.lineW<0))||
-      (el.fs!==undefined&&!positive(el.fs*scale))||
+      (el.fs!==undefined&&!validFontSize(el.fs*scale))||
       scaleTableCellStyles(el,scale)===null||
       (el.insets!==undefined&&!validTextInsets({left:el.insets.left*scale,top:el.insets.top*scale,right:el.insets.right*scale,bottom:el.insets.bottom*scale}))||
-      (el.paras??[]).some(p=>p.runs.some(run=>!positive((run.size??DEF_SIZE)*scale)||(run.tracking!==undefined&&!validTracking(run.tracking*scale)))||(['indentLeft','indentRight','firstLineIndent'] as const).some(k=>p[k]!==undefined&&!validIndent(p[k]!*scale))||(p.lineSpacingPt!==undefined&&!validFixedLineSpacing(p.lineSpacingPt*scale))||(p.spaceBefore!==undefined&&!validParagraphSpace(p.spaceBefore*scale))||(p.spaceAfter!==undefined&&!validParagraphSpace(p.spaceAfter*scale)));
+      (el.paras??[]).some(p=>p.runs.some(run=>!validFontSize((run.size??DEF_SIZE)*scale)||(run.tracking!==undefined&&!validTracking(run.tracking*scale)))||(['indentLeft','indentRight','firstLineIndent'] as const).some(k=>p[k]!==undefined&&!validIndent(p[k]!*scale))||(p.lineSpacingPt!==undefined&&!validFixedLineSpacing(p.lineSpacingPt*scale))||(p.spaceBefore!==undefined&&!validParagraphSpace(p.spaceBefore*scale))||(p.spaceAfter!==undefined&&!validParagraphSpace(p.spaceAfter*scale)));
   })) return false;
   for(const el of els){
     el.x=el.x*scale+x;el.y=el.y*scale+y;el.w*=scale;el.h*=scale;
@@ -805,10 +840,12 @@ export function groupSlideElements(slide: Slide, selected: El[]): string | undef
   for (const el of grouped) members.add(el);
   if (grouped.length && grouped[0].grp && grouped.every(el => el.grp === grouped[0].grp)) return undefined;
   if (grouped.length < 2) return undefined;
+  const sequence=animationElements(old);
   const front = old.lastIndexOf(grouped[grouped.length - 1]);
   const group = 'g' + newId();
   for (const el of grouped) el.grp = group;
   slide.els = [...old.slice(0, front).filter(el => !members.has(el)), ...grouped, ...old.slice(front+1)];
+  recordAnimationOrder(slide.els,sequence);
   return group;
 }
 
@@ -841,21 +878,35 @@ export function moveSlideLayer(slide: Slide, selectedIds: readonly string[], dir
       moved = true;
     }
   }
-  if (moved) slide.els = units.flatMap(unit => unit.els);
+  if (moved){const sequence=animationElements(slide.els);slide.els=units.flatMap(unit=>unit.els);recordAnimationOrder(slide.els,sequence);}
   return moved;
 }
 
+/** Axis-aligned extent of the rendered rotated box, using the same centre as
+ * the stage transform. Lines and tables/charts retain their ordinary boxes. */
+export function slideVisualBounds(el:El):{x1:number;y1:number;x2:number;y2:number}|undefined {
+  const {x,y,w,h}=el;
+  if(w<0||h<0||![x,y,w,h,x+w,y+h].every(Number.isFinite))return;
+  if(!canRotate(el.type)||!validRotation(el.rotation)||el.rotation===0)return {x1:x,y1:y,x2:x+w,y2:y+h};
+  const angle=el.rotation*Math.PI/180,c=Math.abs(Math.cos(angle)),q=Math.abs(Math.sin(angle));
+  const dx=w/2*c+h/2*q,dy=w/2*q+h/2*c,cx=x+w/2,cy=y+h/2;
+  const box={x1:cx-dx,y1:cy-dy,x2:cx+dx,y2:cy+dy};
+  return Object.values(box).every(Number.isFinite)?box:undefined;
+}
 /** Distribute group bounding boxes, not the individual shapes inside them. */
 export function distributeSlideElements(units:El[][], axis:'h'|'v') {
   if(units.length<3)return;
   const k=axis==='h'?'x':'y',sz=axis==='h'?'w':'h';
   // Reject malformed individual geometry even when another group member
   // would otherwise conceal it in the group's bounding box.
-  if(units.some(unit=>!unit.length||unit.some(e=>!Number.isFinite(e[k])||
-    !Number.isFinite(e[sz])||e[sz]<0||!Number.isFinite(e[k]+e[sz]))))return;
+  const allBounds=new Map<El,NonNullable<ReturnType<typeof slideVisualBounds>>>();
+  for(const unit of units){
+    if(!unit.length)return;
+    for(const e of unit){const b=slideVisualBounds(e);if(!b)return;allBounds.set(e,b);}
+  }
   const boxes=units.map(els=>{
     let lo=Infinity,hi=-Infinity;
-    for(const e of els){lo=Math.min(lo,e[k]);hi=Math.max(hi,e[k]+e[sz]);}
+    for(const e of els){const b=allBounds.get(e)!;lo=Math.min(lo,axis==='h'?b.x1:b.y1);hi=Math.max(hi,axis==='h'?b.x2:b.y2);}
     return {els,lo,hi};
   }).sort((a,b)=>a.lo-b.lo);
   if(boxes.some(b=>!Number.isFinite(b.lo)||!Number.isFinite(b.hi)||b.hi<b.lo))return;
@@ -874,17 +925,18 @@ export function distributeSlideElements(units:El[][], axis:'h'|'v') {
   // Refuse an impossible arrangement instead of moving a shape outside the selection.
   if(moves.some(({b,target})=>!Number.isFinite(target)||target<first-tolerance||target+b.hi-b.lo>last+tolerance))return;
   const changes=moves.flatMap(({b,target})=>b.els.map(e=>({e,value:e[k]+(target-b.lo)})));
-  if(changes.some(({e,value})=>!Number.isFinite(value)||!Number.isFinite(value+e[sz])))return;
+  if(changes.some(({e,value})=>!Number.isFinite(value)||!Number.isFinite(value+e[sz])||!slideVisualBounds({...e,[k]:value})))return;
   for(const {e,value} of changes)e[k]=value;
 }
 
 /** Treat a selected group as one object when aligning, preserving its internal offsets. */
 export function alignSlideElements(els: El[], mode:'l'|'c'|'r'|'t'|'m'|'b', sw:number, sh:number) {
   if(!els.length)return;
-  if(els.some(e=>e.w<0||e.h<0||![e.x,e.y,e.w,e.h,e.x+e.w,e.y+e.h].every(Number.isFinite)))return;
+  const allBounds=new Map<El,NonNullable<ReturnType<typeof slideVisualBounds>>>();
+  for(const e of els){const b=slideVisualBounds(e);if(!b)return;allBounds.set(e,b);}
   const units=slideLayoutUnits(els);
   if(units.length===1&&(!Number.isFinite(sw)||!Number.isFinite(sh)||sw<=0||sh<=0))return;
-  const bounds=(items:El[])=>items.reduce((b,e)=>({x1:Math.min(b.x1,e.x),y1:Math.min(b.y1,e.y),x2:Math.max(b.x2,e.x+e.w),y2:Math.max(b.y2,e.y+e.h)}),{x1:Infinity,y1:Infinity,x2:-Infinity,y2:-Infinity});
+  const bounds=(items:El[])=>items.reduce((b,e)=>{const a=allBounds.get(e)!;return {x1:Math.min(b.x1,a.x1),y1:Math.min(b.y1,a.y1),x2:Math.max(b.x2,a.x2),y2:Math.max(b.y2,a.y2)};},{x1:Infinity,y1:Infinity,x2:-Infinity,y2:-Infinity});
   const outer=units.length>1?bounds(els):{x1:0,y1:0,x2:sw,y2:sh};
   const moves=units.map(unit=>{
     const b=bounds(unit);let dx=0,dy=0;
@@ -899,7 +951,7 @@ export function alignSlideElements(els: El[], mode:'l'|'c'|'r'|'t'|'m'|'b', sw:n
   // Reject the whole operation before changing any object if alignment would
   // overflow (including an imported invalid object or canvas).
   if(moves.some(({unit,dx,dy})=>!Number.isFinite(dx)||!Number.isFinite(dy)||
-    unit.some(e=>![e.x+dx,e.y+dy,e.x+dx+e.w,e.y+dy+e.h].every(Number.isFinite))))return;
+    unit.some(e=>!slideVisualBounds({...e,x:e.x+dx,y:e.y+dy}))))return;
   for(const {unit,dx,dy} of moves)for(const e of unit){e.x+=dx;e.y+=dy;}
 }
 
