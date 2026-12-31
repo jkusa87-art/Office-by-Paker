@@ -17,6 +17,7 @@ import { FormFields } from './formfields';
 import { Deletion, Insertion, TrackChanges } from './track';
 import { TaskList, TaskItem } from '@tiptap/extension-list';
 import { AlignKeys, Everyday } from './everyday';
+import { Control, Controls, DocChart, DocObject, ParaFrames, WordShape } from './objects';
 import { CharacterFormat, DecorationVariants } from './characterFormat';
 
 export function createExtensions() {
@@ -59,5 +60,11 @@ export function createExtensions() {
     TaskItem.configure({ nested: true }),
     Everyday,
     AlignKeys,
+    WordShape,
+    DocChart,
+    DocObject,
+    Control,
+    Controls,
+    ParaFrames,
   ];
 }

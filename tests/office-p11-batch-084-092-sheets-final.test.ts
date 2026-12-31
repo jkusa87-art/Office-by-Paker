@@ -95,6 +95,6 @@ it('P11-092: filter row discovery ignores invalid coordinates rather than joinin
   setCell(sh,1,0,{v:1});setCell(sh,5,0,{f:'""'});
   sh.cells['02,0']={v:99};sh.cells['3,00']={v:99};
   sh.cells['4,0,0']={v:99};sh.cells['4,-1']={v:99};
-  sh.cells['6.5,0']={v:99};sh.cells['7,200']={v:99};
+  sh.cells['6.5,0']={v:99};sh.cells['7,16384']={v:99};
   expect([...dataRowSet(sh,new Evaluator(wb),0)].sort((a,b)=>a-b)).toEqual([1,5]);
 });

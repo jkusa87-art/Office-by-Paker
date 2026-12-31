@@ -8,6 +8,8 @@ import { packageImage } from './package-image';
 import { widthAttr } from './util';
 // Import ODT (OpenDocument Text) -> HTML dla edytora.
 import JSZip from 'jszip';
+import { chartFromOdf, controlFromOdt, odtLen, paraBorderFrom, shapeFromOdt } from './odt-objects';
+import type { ChartNode } from './word-objects';
 import { Flow, flowData, ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
 import { esc, firstFontFamily } from './util';
 import { runHtml, styledRunHtml, type RunProps, safeUnderline, safeUnderlineInk, safeSpacing, safeScale, safeLanguage, safeEmphasis } from './writer-run';
@@ -49,7 +51,7 @@ const NS_DRAW = 'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0';
 const NS_SVG = 'urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0';
 const NS_XLINK = 'http://www.w3.org/1999/xlink';
 
-interface StyleDef { para: ParaFmt & Flow & {pbg?:string|null}; breakBefore?: boolean; breakAfter?: boolean; name: string; family: string; display?: string; auto?: boolean; parent?: string; align?: string; rtl?: boolean; run: RunProps; sizePercent?: number }
+interface StyleDef { para: ParaFmt & Flow & {pbg?:string|null;pbd?:string|null}; breakBefore?: boolean; breakAfter?: boolean; name: string; family: string; display?: string; auto?: boolean; parent?: string; align?: string; rtl?: boolean; run: RunProps; sizePercent?: number }
 
 function kids(el: Element): Element[] {
   const out: Element[] = [];
@@ -80,8 +82,8 @@ function toPx(v: string | null): number | null {
 import { PageSetup, defaultPage, normalizePage, safePageNum, safePageStart, pageFormatFromOdf, type PageNumFormat } from './page';
 
 /** Odstępy (pt), interlinia i wcięcia (cm) zapisane w style:paragraph-properties. */
-function odtPara(pp: Element | undefined): ParaFmt & Flow & {pbg?:string|null} {
-  const f: ParaFmt & Flow & {pbg?:string|null} = {};
+function odtPara(pp: Element | undefined): ParaFmt & Flow & {pbg?:string|null;pbd?:string|null} {
+  const f: ParaFmt & Flow & {pbg?:string|null;pbd?:string|null} = {};
   if (!pp) return f;
   const next = pp.getAttributeNS(NS_FO, 'keep-with-next'), lines = pp.getAttributeNS(NS_FO, 'keep-together');
   if (next) f.keepNext = next === 'always';
@@ -92,6 +94,7 @@ function odtPara(pp: Element | undefined): ParaFmt & Flow & {pbg?:string|null} {
   if(contextual!=null)f.contextualSpacing=contextual==='true'||contextual==='1';
   const bg=pp.getAttributeNS(NS_FO,'background-color');
   if(bg==='transparent')f.pbg=null;else if(bg&&/^#[0-9a-f]{6}$/i.test(bg))f.pbg=bg.toLowerCase();
+  const border=paraBorderFrom(pp);if(border!==undefined)f.pbd=border;
   const pt = (v: number) => Math.round((v / 2.54) * 72 * 10) / 10;
   const side = (n: string) => cm(pp.getAttributeNS(NS_FO, `margin-${n}`) || pp.getAttributeNS(NS_FO, 'margin'));
   const top = side('top'), bottom = side('bottom'), left = side('left'), right = side('right'), first = cm(pp.getAttributeNS(NS_FO, 'text-indent'));
@@ -133,6 +136,21 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   const masterNames = new Map<string,string>();
   const pageStarts=new Map<string,number>();
   const sectionStyles = new Map<string, Element>();
+  const graphicEls = new Map<string, Element>();
+  /** Właściwość stylu graficznego (albo tekstu w nim) razem z dziedziczeniem. */
+  const graphicProp = (name: string | null, ns: string, attr: string, part = 'graphic-properties'): string | null => {
+    const seen = new Set<string>();
+    while (name && !seen.has(name)) { seen.add(name); const st = graphicEls.get(name); if (!st) return null; const v = kids(st).find((c) => is(c, NS_STYLE, part))?.getAttributeNS(ns, attr); if (v) return v; name = st.getAttributeNS(NS_STYLE, 'parent-style-name'); }
+    return null;
+  };
+  let boxes: { html: string; own: boolean }[] = [], controlN = 0;
+  /** Pole tekstowe lub kształt; akapity w środku zostają edytowalne. */
+  const shapeHtml = async (el: Element): Promise<boolean> => {
+    const st = el.getAttributeNS(NS_DRAW, 'style-name'), s = shapeFromOdt(el, (ns, n) => graphicProp(st, ns, n), graphicProp(st, NS_FO, 'color', 'text-properties')); if (!s) return false;
+    const outer = boxes; boxes = [];
+    const inner = await blocks(kids(el).find((c) => is(c, NS_DRAW, 'text-box')) ?? el), nested = boxes.map((b) => b.html).join(''); boxes = outer;
+    boxes.push({ own: s.wrap === 'none', html: `<div data-shape="${esc(JSON.stringify(s))}">${inner || '<p></p>'}</div>` + nested }); return true;
+  };
   const graphicStyles = new Map<string, { parent?: string; wrap?: string; pos?: string }>();
   const resolveGraphic = (name: string | null) => {
     const chain: { wrap?: string; pos?: string }[] = [], seen = new Set<string>();
@@ -248,6 +266,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       if(pageStart&&/^\d+$/.test(pageStart))pageStarts.set(name,safePageStart(pageStart));
       if (st.getAttributeNS(NS_STYLE, 'family') === 'section') sectionStyles.set(name, st);
       if (st.getAttributeNS(NS_STYLE, 'family') === 'graphic') {
+        graphicEls.set(name, st);
         const gp = kids(st).find(c => is(c, NS_STYLE, 'graphic-properties'));
         const wrap = gp?.getAttributeNS(NS_STYLE, 'wrap'), pos = gp?.getAttributeNS(NS_STYLE, 'horizontal-pos');
         graphicStyles.set(name, { parent: st.getAttributeNS(NS_STYLE, 'parent-style-name') ?? undefined, ...(wrap ? { wrap } : {}), ...(pos ? { pos } : {}) });
@@ -467,7 +486,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     .reduce((a, b) => ({ ...a, ...b }), {} as ParaFmt);
   /** Atrybuty data-* z formatowaniem akapitu; w listach liczy się tylko styl nadany wprost. */
   const paraAttr = (name: string | null, kind: ParaKind, inItem: boolean, quote = false): string => {
-    let f: ParaFmt & Flow & {pbg?:string|null} = {};
+    let f: ParaFmt & Flow & {pbg?:string|null;pbd?:string|null} = {};
     const seen = new Set<string>();
     let cur = name;
     while (cur && styles.has(cur) && !seen.has(cur)) {
@@ -480,7 +499,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     else f = { spaceBefore: 0, spaceAfter: 0, lineHeight: '1', indentLeft: 0, indentRight: 0, indentFirst: 0, ...defPara, ...f };
     const def = paraDefaults(kind);
     if (quote) def.indentLeft = 1;
-    return flowData(f) + paraData(diffPara(f, def))+(f.pbg?' data-p-bg="'+f.pbg+'"':'')+
+    return flowData(f) + paraData(diffPara(f, def))+(f.pbg?' data-p-bg="'+f.pbg+'"':'')+(f.pbd&&!quote?' data-pbd="'+esc(f.pbd)+'"':'')+
       (resolveDirection(name)==='rtl'?' dir="rtl"':resolveDirection(name)==='ltr'?' dir="ltr"':'');
   };
   const snameAttr = (name: string | null, named: unknown, inItem: boolean, quote: boolean): string => {
@@ -603,6 +622,9 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           const file=zip.file(name)??zip.file(decoded);
           try{
             const raw=await file?.async('string');
+            if (raw && raw.length <= 16 * 1024 * 1024 && raw.includes('chart:chart')) {
+              const ch = chartFromOdf(parse(raw)); if (ch) return `<span data-chart="${esc(JSON.stringify({ ch, w: Math.round(odtLen(el.getAttributeNS(NS_SVG, 'width')) ?? 480), h: Math.round(odtLen(el.getAttributeNS(NS_SVG, 'height')) ?? 290) } satisfies ChartNode))}"></span>`;
+            }
             if(raw&&raw.length<=4*1024*1024){
               const root=parse(raw).documentElement;
               math=root.namespaceURI===MATHML&&root.localName==='math'?root:root.getElementsByTagNameNS(MATHML,'math')[0];
@@ -772,6 +794,10 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           case 'note-body': case 'tracked-changes': break;
           default: out += await inline(el, base,deletedRegion); break; // date itp.
         }
+      } else if (el.localName === 'content-control' && el.namespaceURI === 'urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0') {
+        const inner = await inline(el, base, deletedRegion); out += inner ? `<span data-sdt="${esc(controlFromOdt(el))}" data-cid="o${++controlN}">${inner}</span>` : '';
+      } else if (!deletedRegion && el.namespaceURI === NS_DRAW && parent.localName !== 'a' && (/^(custom-shape|rect|ellipse|circle)$/.test(el.localName) || (el.localName === 'frame' && kids(el).some((c) => is(c, NS_DRAW, 'text-box')))) && await shapeHtml(el)) {
+        // kształt czeka w `boxes` na swój akapit
       } else if (is(el, NS_DRAW, 'frame')) {
         out += marked(await frameHtml(el,deletedRegion));
       } else if (is(el, NS_DRAW, 'a')) {
@@ -817,11 +843,17 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
                 break;
               }
             }
+            let after = '';
             const named = namedStyle(sn);
             const pr = resolveRun(sn);
             if (named) { delete pr.b; delete pr.size; delete pr.color; }
-            const body = await inline(el, pr);
+            const before = boxes; boxes = [];
+            const body = await inline(el, pr), mine = boxes; boxes = before;
             const quote = isQuote(sn) && !inItem;
+            if (mine.length) {
+              const al = resolveAlign(sn), html = mine.map((b) => (al === 'center' || al === 'right' ? b.html.replace('&quot;wrap&quot;:&quot;none&quot;', `&quot;wrap&quot;:&quot;none&quot;,&quot;align&quot;:&quot;${al}&quot;`) : b.html)).join('');
+              if (!inItem) { out += html; if (!body && mine.every((b) => b.own)) break; } else after = html;
+            }
             if(!body && !inItem && horizontalLine(sn)){
               if(hasBreak(sn,'breakBefore'))out += '<div data-page-break></div>';
               out += '<hr>';
@@ -830,7 +862,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             }
             const ph = `<p${named ? ` data-pstyle="${named}"` : ''}${snameAttr(sn, named, inItem, quote)}${alignAttr(resolveAlign(sn))}${paraAttr(sn, named ?? 'p', inItem, quote)}>${body}</p>`;
             if (!inItem && hasBreak(sn, 'breakBefore')) { out += '<div data-page-break></div>'; if (!body) break; }
-            out += quote ? `<blockquote>${ph}</blockquote>` : ph;
+            out += (quote ? `<blockquote>${ph}</blockquote>` : ph) + after;
             if (!inItem && hasBreak(sn, 'breakAfter')) out += '<div data-page-break></div>';
             break;
           }
@@ -840,9 +872,11 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             const run = resolveRun(sn);
             if (!inItem && hasBreak(sn, 'breakBefore')) out += '<div data-page-break></div>';
             delete run.b; delete run.size;
+            const before = boxes; boxes = [];
+            const text = await inline(el, inItem ? { ...run, b: true } : run), mine = boxes.map((b) => b.html).join(''); boxes = before;
             out += inItem
-              ? `<p${alignAttr(resolveAlign(sn))}${paraAttr(sn, 'p', true)}>${await inline(el, { ...run, b: true })}</p>`
-              : `<h${lvl}${alignAttr(resolveAlign(sn))}${paraAttr(sn, `h${lvl}` as ParaKind, false)}>${await inline(el, run)}</h${lvl}>`;
+              ? `<p${alignAttr(resolveAlign(sn))}${paraAttr(sn, 'p', true)}>${text}</p>${mine}`
+              : `${mine}<h${lvl}${alignAttr(resolveAlign(sn))}${paraAttr(sn, `h${lvl}` as ParaKind, false)}>${text}</h${lvl}>`;
             if (!inItem && hasBreak(sn, 'breakAfter')) out += '<div data-page-break></div>';
             break;
           }
@@ -918,6 +952,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         if(inner)out+=`<p>${href?`<a href="${esc(href)}">${inner}</a>`:inner}</p>`;
       } else if (is(el, NS_DRAW, 'frame')) {
         const box = kids(el).find(c => is(c, NS_DRAW, 'text-box'));
+        if (box && !inItem && await shapeHtml(el)) { out += boxes.splice(0).map((b) => b.html).join(''); continue; }
         if (box) { out += await blocks(box, listKind, inItem, parentStyle, depth); continue; }
         const f = await frameHtml(el);
         if (f) out += `<p>${f}</p>`;

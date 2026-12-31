@@ -6,6 +6,7 @@ import { NodeSelection, TextSelection } from '@tiptap/pm/state';
 import { Fragment, type Node as PMNode } from '@tiptap/pm/model';
 import { dataUriToBytes } from '../io/util';
 import { dialog, download, readAsDataUrl, toast } from '../ui';
+import { currentShape, shapeMenu } from './objects';
 import { editCellPadding, editCellBorders, editCellDirection, editTableRowHeight, editTableRowSplit } from './tableCommands';
 import { editParagraphDirection, editParagraphBackground, editParagraphWidows, editParagraphContextSpacing } from './paragraphCommands';
 
@@ -228,8 +229,12 @@ export function mountContextMenu(editor: Editor, h: CtxHelpers) {
     if (isPhone()) return; // długie przytrzymanie ma zaznaczać tekst
     e.preventDefault(); close();
     const target = e.target as HTMLElement;
-    const imgEl = target.closest('img');
-    const view = editor.view;
+    const imgEl = target.closest('.dobj') ? null : target.closest('img');
+    const view = editor.view, obj = target.closest<HTMLElement>('.dchart, .dobj');
+    if (obj) {
+      try { view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, view.posAtDOM(obj, 0)))); } catch { return; }
+      showCtxMenu(e.clientX, e.clientY, [...(obj.classList.contains('dchart') ? [['Edytuj wykres…', () => view.dom.dispatchEvent(new CustomEvent('paker:chart'))] as Entry] : []), ['Usuń', () => editor.commands.deleteSelection()]]); return;
+    }
     if (imgEl) {
       try { const pos = view.posAtDOM(imgEl, 0); view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, pos))); } catch { /* zostaw */ }
     } else {
@@ -239,7 +244,7 @@ export function mountContextMenu(editor: Editor, h: CtxHelpers) {
     }
     const items: Entry[] = selectedImage(editor)
       ? imageEntries()
-      : [...textEntries(!editor.state.selection.empty), ...(editor.isActive('table') ? tableEntries() : [])];
+      : [...textEntries(!editor.state.selection.empty), ...(editor.isActive('table') ? tableEntries() : []), ...(currentShape(editor) ? ['-' as const, ['Ustawienia kształtu…', () => shapeMenu(editor, e.clientX, e.clientY)] as Entry] : [])];
     showCtxMenu(e.clientX, e.clientY, items);
   });
   h.root.querySelector('#sheetwrap, .page-scroll, #scroller')?.addEventListener('scroll', close);

@@ -22,7 +22,7 @@ it('P12-041: a partial copy of a spilled array preserves displayed values while 
 it('P12-042: malformed or oversized clipboard text is rejected before writes and CRLF inside a quoted field is not normalized',()=>{
   expect(()=>parseClipboardTsv('"unterminated')).toThrow();
   expect(()=>parseClipboardTsv('"a"x')).toThrow();
-  expect(()=>parseClipboardTsv(Array(201).fill('x').join('\t'))).toThrow();
+  expect(()=>parseClipboardTsv(Array(16385).fill('x').join('\t'))).toThrow();
   expect(()=>parseClipboardTsv(Array(501).fill(Array(200).fill('x').join('\t')).join('\n'))).toThrow();
   expect(parseClipboardTsv('"a\r\nb"\t2\r\nc\t3')).toEqual([['a\r\nb','2'],['c','3']]);
 });

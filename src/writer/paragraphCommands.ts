@@ -3,8 +3,9 @@ import type {Node as PMNode} from '@tiptap/pm/model';
 import {Selection} from '@tiptap/pm/state';
 import {closeHistory} from '@tiptap/pm/history';
 import {dialog,toast} from '../ui';
+import {askParagraphBorder} from './objects';
 
-type Key='direction'|'pbg'|'widowControl'|'contextualSpacing';
+type Key='pbd'|'direction'|'pbg'|'widowControl'|'contextualSpacing';
 type Value=string|boolean|null;
 type Target={pos:number;node:PMNode};
 type Capture={doc:PMNode;selection:Selection;targets:Target[]};
@@ -42,6 +43,11 @@ async function choose(ed:Editor,root:HTMLElement,key:Key,title:string,choices:Re
  if(result[0]==='Bez zmian')return true;
  const chosen=choices.find(([label])=>label===result[0]);
  return chosen?apply(ed,root,c,key,chosen[1]):false;
+}
+export async function editParagraphFrame(ed:Editor,root:HTMLElement):Promise<boolean>{
+ const c=capture(ed,root);if(!c)return false;
+ const value=await askParagraphBorder(root,c.targets[0].node.attrs.pbd);
+ return value!==undefined&&apply(ed,root,c,'pbd',value);
 }
 export function editParagraphDirection(ed:Editor,root:HTMLElement){
  return choose(ed,root,'direction','Kierunek akapitu',[['Domyślny',null],['Od lewej do prawej','ltr'],['Od prawej do lewej','rtl']]);

@@ -14,6 +14,7 @@ import { PageBreak,
 import { PageSetup, defaultPage, contentCm, cmToTwip, pageVariant, pageNumPosition, safePageStart, safePageFormat } from './page';
 import { parseLine } from './para';
 import JSZip from 'jszip';
+import { chartRun, controlOpen, finishParts, frameXml, objectXml, safeParaBorder, shapeXml, type ChartNode, type KeptNode, type Parts, type ShapeData } from './word-objects';
 import { bookmarkEdges, commentEdges, esc, expandToc, PMNode, colorToHex, dataUriToBytes, imageSize, sizeToPt } from './util';
 
 type Block = Paragraph | Table;
@@ -111,6 +112,7 @@ let CM: { id: number; author: string; date: Date; children: Paragraph[] }[] = []
 let CM_EDGES: ReturnType<typeof commentEdges> = { start: new Map(), end: new Map(), ranges: [] };
 // Pola i zakładki: biblioteka wstawia znacznik, a po spakowaniu podmieniamy go na właściwy XML.
 type Mark = { kind: 'field'; instr: string; value: string } | { kind: 'bmStart'; name: string } | { kind: 'bmEnd'; name: string }
+  | { kind: 'xml'; xml: string } | { kind: 'sdt'; pr: string } | { kind: 'chart'; c: ChartNode; xml?: string } | { kind: 'object'; o: KeptNode; xml?: string } | { kind: 'boxStart'; s: ShapeData; text: boolean } | { kind: 'boxEnd' } | { kind: 'frame'; v: string }
   | { kind: 'chgStart'; tag: 'ins' | 'del'; id: number; author: string; date: string } | { kind: 'chgEnd'; tag: 'ins' | 'del' };
 let MARKS: Mark[] = [];
 let markerId = 0;
@@ -119,11 +121,18 @@ const holder = (m: Mark, opts: Record<string, any> = {}) => new TextRun({ ...opt
 
 function fillMarks(xml: string, marks: Mark[], exportId: number): string {
   const ids = new Map<string, number>();
+  const sdtIds = new Set<string>();
   const idOf = (name: string) => ids.get(name) ?? ids.set(name, ids.size + 1).get(name)!;
   const out = xml.replace(/<w:r>(<w:rPr\/>|<w:rPr>(?:(?!<\/w:rPr>)[\s\S])*<\/w:rPr>)?<w:t(?: [^>]*)?>\uE001(\d+):(\d+)\uE001<\/w:t><\/w:r>/g, (_all, rPr = '', id, i) => {
     const m = marks[Number(i)];
     if (!m || Number(id) !== exportId) return _all;
     if (m.kind === 'bmStart') return `<w:bookmarkStart w:id="${idOf(m.name)}" w:name="${esc(m.name)}"/>`;
+    if (m.kind === 'xml') return m.xml;
+    if (m.kind === 'chart' || m.kind === 'object') return m.xml ?? '';
+    if (m.kind === 'sdt') return controlOpen(m.pr, sdtIds);
+    if (m.kind === 'boxStart') return `\uE002S${i}\uE002`;
+    if (m.kind === 'boxEnd') return '\uE002E\uE002';
+    if (m.kind === 'frame') return `\uE003${i}\uE003`;
     if (m.kind === 'bmEnd') return `<w:bookmarkEnd w:id="${idOf(m.name)}"/>`;
     if (m.kind === 'chgStart') return `<w:${m.tag} w:id="${m.id}" w:author="${esc(m.author)}" w:date="${esc(m.date)}">`;
     if (m.kind === 'chgEnd') return `</w:${m.tag}>`;
@@ -133,6 +142,24 @@ function fillMarks(xml: string, marks: Mark[], exportId: number): string {
   });
   // w usuniętym fragmencie tekst i kod pola mają własne znaczniki
   return out.replace(/<w:del [^>]*>[\s\S]*?<\/w:del>/g, (seg) => seg.replace(/<(\/?)w:t([ >])/g, '<$1w:delText$2').replace(/<(\/?)w:instrText([ >])/g, '<$1w:delInstrText$2'));
+}
+
+const PPR = /^(<w:p(?:\s[^>]*)?>)(<w:pPr\/>|<w:pPr>[\s\S]*?<\/w:pPr>)?/;
+/** Akapity pola tekstowego powstają w treści dokumentu (listy i obrazy mają wspólną numerację), a tu trafiają do kształtu. */
+function placeBoxes(xml: string, marks: Mark[], id: () => number): string {
+  for (;;) {
+    const at = xml.lastIndexOf('\uE002S'); if (at < 0) break;
+    const from = xml.lastIndexOf('<w:p>', at), i = Number(/^\uE002S(\d+)\uE002/.exec(xml.slice(at, at + 16))![1]), open = xml.indexOf('</w:p>', at) + 6, end = xml.indexOf('\uE002E\uE002', open), close = xml.lastIndexOf('<w:p>', end), after = xml.indexOf('</w:p>', end) + 6;
+    const m = marks[i] as Extract<Mark, { kind: 'boxStart' }>, run = shapeXml(m.s, m.text ? xml.slice(open, close) : '', id()), rest = xml.slice(after);
+    const next = m.s.wrap !== 'none' && /^<w:p(?:\s[^>]*[^/])?>/.test(rest) && !rest.startsWith('<w:p>\uE002') ? PPR.exec(rest) : null;
+    const jc = m.s.wrap === 'none' && m.s.align ? `<w:pPr><w:jc w:val="${m.s.align}"/></w:pPr>` : '';
+    xml = xml.slice(0, from) + (next ? next[0] + run + rest.slice(next[0].length) : `<w:p>${jc}${run}</w:p>` + rest);
+  }
+  // Ramka akapitu ma stałe miejsce na liście właściwości: za stylem i zasadami podziału strony.
+  return xml.replace(/<w:p>(<w:pPr\/>|<w:pPr>(?:(?!<\/w:pPr>)[\s\S])*<\/w:pPr>)?((?:(?!<\/w:p>|<w:p[ >])[\s\S])*?)\uE003(\d+)\uE003/g, (_a, ppr = '', mid: string, i: string) => {
+    const f = frameXml((marks[Number(i)] as Extract<Mark, { kind: 'frame' }>).v), inner = ppr.replace(/^<w:pPr\/?>|<\/w:pPr>$/g, ''), head = /^(?:<w:(?:pStyle|keepNext|keepLines|pageBreakBefore)\b[^>]*\/>)*/.exec(inner)![0];
+    return `<w:p><w:pPr>${head}${f}${inner.slice(head.length)}</w:pPr>${mid}`;
+  });
 }
 
 // docx does not expose a high-level accent/bar class. Build these two
@@ -189,7 +216,12 @@ const bookmarkAnchor = (href: string): string => {
 
 function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | InternalHyperlink | ExternalHyperlink | ImageRun | FootnoteReferenceRun)[] {
   const out: (TextRun | InternalHyperlink | ExternalHyperlink | ImageRun | FootnoteReferenceRun | CommentRangeStart | CommentRangeEnd)[] = [];
-  for (const n of nodes ?? []) {
+  let control = '';
+  const list = nodes ?? [], cid = (n?: PMNode) => { const m = n?.marks?.find((x) => x.type === 'control'); return m ? String(m.attrs?.cid ?? '') + '\u0000' + String(m.attrs?.pr ?? '') : ''; };
+  for (const [index, n] of list.entries()) {
+    const own = cid(n);
+    if (own && own !== control) out.push(holder({ kind: 'sdt', pr: String(n.marks!.find((x) => x.type === 'control')!.attrs?.pr ?? '') }));
+    control = own;
     for (const range of CM_EDGES.start.get(n) ?? []) out.push(new CommentRangeStart(range.id));
     for (const name of BM.start.get(n) ?? []) out.push(holder({ kind: 'bmStart', name }));
     // zmiany śledzone na obrazach, polach i przypisach (tekst ma własne przebiegi w:ins/w:del)
@@ -255,7 +287,9 @@ function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | InternalHyper
         ? new InternalHyperlink({anchor:bookmarkAnchor(href),children:[br]})
         : new ExternalHyperlink({link:href,children:[br]}));
       else out.push(br);
-    } else if (n.type === 'image') {
+    } else if (n.type === 'docChart' && n.attrs?.c) out.push(holder({ kind: 'chart', c: n.attrs.c as ChartNode }));
+    else if (n.type === 'docObject' && n.attrs?.o) out.push(holder({ kind: 'object', o: n.attrs.o as KeptNode }));
+    else if (n.type === 'image') {
       const img = imageRun(n, ctx);
       if (img) {
         const href = n.marks?.find(m => m.type==='link')?.attrs?.href;
@@ -268,6 +302,7 @@ function inline(ctx: Ctx, nodes: PMNode[] | undefined): (TextRun | InternalHyper
     if (atomChg) out.push(holder({ kind: 'chgEnd', tag: chgTag }));
     for (const name of BM.end.get(n) ?? []) out.push(holder({ kind: 'bmEnd', name }));
     for (const range of CM_EDGES.end.get(n) ?? []) { out.push(new CommentRangeEnd(range.id)); out.push(new TextRun({ children: [new CommentReference(range.id)] })); }
+    if (own && cid(list[index + 1]) !== own) out.push(holder({ kind: 'xml', xml: '</w:sdtContent></w:sdt>' }));
   }
   return out as any;
 }
@@ -300,6 +335,9 @@ function paragraph(node: PMNode, ctx: Ctx, extra: Record<string, any> = {}): Par
   if(node.attrs?.widowControl!=null)base.widowControl=node.attrs.widowControl===true;
   if(node.attrs?.contextualSpacing!=null)base.contextualSpacing=node.attrs.contextualSpacing===true;
   if(typeof node.attrs?.pbg==='string'&&/^#[0-9a-f]{6}$/i.test(node.attrs.pbg))base.shading={type:ShadingType.CLEAR,fill:node.attrs.pbg.slice(1).toUpperCase(),color:'auto'};
+  const border = safeParaBorder(node.attrs?.pbd);
+  if (border) base.border = Object.fromEntries(Object.entries(border).map(([k, e]) => [k, { style: e!.style, size: e!.size, color: e!.color, space: e!.space }]));
+  if (typeof node.attrs?.pframe === 'string') base.children = [holder({ kind: 'frame', v: node.attrs.pframe }), ...base.children];
   if (node.attrs?.keepNext != null) base.keepNext = node.attrs.keepNext;
   if (node.attrs?.keepLines != null) base.keepLines = node.attrs.keepLines;
   if (ctx.inQuote && !base.style) base.style = 'Quote';
@@ -483,6 +521,14 @@ function block(node: PMNode, ctx: Ctx): Block[] {
     case 'horizontalRule':
       return [new Paragraph({ border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: '999999', space: 1 } } })];
     case 'table': return [tableBlock(node, ctx)];
+    case 'wordShape': {
+      const s = node.attrs?.s as ShapeData, outer = ctx.area, kids = node.content ?? [], quote = ctx.inQuote;
+      ctx.area = { ...outer, w: Math.max(1, Math.min(outer.w, Math.floor(s.w - (s.pad?.[1] ?? 9.6) - (s.pad?.[3] ?? 9.6)))) }; ctx.inQuote = false;
+      let inner: Block[]; try { inner = spaceTables(kids.flatMap((c) => block(c, ctx))); } finally { ctx.area = outer; ctx.inQuote = quote; }
+      // Kształt bez tekstu zapisujemy bez pustego pola tekstowego.
+      const text = !!s.box || kids.length > 1 || !!kids[0]?.content?.length;
+      return [new Paragraph({ children: [holder({ kind: 'boxStart', s, text })] }), ...inner, new Paragraph({ children: [holder({ kind: 'boxEnd' })] })];
+    }
     case 'image': return [new Paragraph({ children: inline(ctx, [node]), alignment: alignOf(node.attrs) })];
     default:
       return (node.content ?? []).flatMap((c) => block(c, ctx));
@@ -645,7 +691,12 @@ export async function exportDocx(json: PMNode, title?: string, page?: PageSetup)
   const notes=[wordNoteXml(page?.footnoteSettings,'foot'),wordNoteXml(page?.endnoteSettings,'end')].join('');
   if (!marks.length && !page?.watermark && !notes) return new Uint8Array(buf);
   const zip = await JSZip.loadAsync(buf);
-  if (marks.length) zip.file('word/document.xml', fillMarks(await zip.file('word/document.xml')!.async('string'), marks, exportId));
+  if (marks.length) {
+    const parts: Parts = { zip, rels: [], ct: [], ns: {}, count: { n: 0 }, charts: 0, id: 5000 };
+    for (const m of marks) if (m.kind === 'chart') m.xml = await chartRun(m.c, parts); else if (m.kind === 'object') m.xml = objectXml(m.o, parts);
+    const body = placeBoxes(fillMarks(await zip.file('word/document.xml')!.async('string'), marks, exportId), marks, () => ++parts.id);
+    zip.file('word/document.xml', await finishParts(parts, body));
+  }
   if (page?.watermark) await addWatermark(zip, page.watermark);
   if(notes){
     const part=zip.file('word/settings.xml');if(!part)throw new Error('Brak części ustawień DOCX.');

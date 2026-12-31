@@ -135,7 +135,7 @@ function writerCommand(editor: Editor, n: string, h: WriterHooks): boolean {
   if (/^(pochyl|pochylenie|kursywa|pochylony)$/.test(n)) { c.toggleItalic().run(); return true; }
   if (/^(podkresl|podkreslenie)$/.test(n)) { c.toggleUnderline().run(); return true; }
   if (/^(przekresl|przekreslenie)$/.test(n)) { c.toggleStrike().run(); return true; }
-  if ((m = /^(?:naglowek|tytul) ?(1|2|3|jeden|dwa|trzy)?$/.exec(n))) { const lv = toNum(m[1] ?? '1') ?? 1; c.toggleHeading({ level: Math.min(3, Math.max(1, lv)) as 1 | 2 | 3 }).run(); return true; }
+  if ((m = /^(?:naglowek|tytul) ?(1|2|3|4|5|6|jeden|dwa|trzy|cztery|piec|szesc)?$/.exec(n))) { const lv = toNum(m[1] ?? '1') ?? 1; c.toggleHeading({ level: Math.min(6, Math.max(1, lv)) as 1 | 2 | 3 | 4 | 5 | 6 }).run(); return true; }
   if (/^(zwykly tekst|akapit|normalny tekst)$/.test(n)) { c.setParagraph().run(); return true; }
   if (/^(wysrodkuj|do srodka|srodek)$/.test(n)) { c.setTextAlign('center').run(); return true; }
   if (/^(do lewej|wyrownaj do lewej)$/.test(n)) { c.setTextAlign('left').run(); return true; }

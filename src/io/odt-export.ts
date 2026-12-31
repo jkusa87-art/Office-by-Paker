@@ -9,6 +9,8 @@ import { eqPlain } from '../writer/equation';
 import { mathmlDocument } from './mathml';
 import { rasterFallback } from './raster-image';
 import JSZip from 'jszip';
+import { odfChart, odtControlOpen, odtParaBorder, odtShape } from './odt-objects';
+import type { ChartNode, KeptNode, ShapeData } from './word-objects';
 import { parseLine } from './para';
 import { bookmarkEdges, commentEdges, expandToc, PMNode, PMMark, colorToHex, dataUriToBytes, esc, extFromMime, firstFontFamily, quoteFontFamily, imageSize, sizeToPt } from './util';
 import { PageSetup, defaultPage, contentCm, pageW, pageH, pageVariant, pageNumPosition, safePageStart, safePageFormat, odfPageFormat, formatPageNumber, noteLabel } from './page';
@@ -61,6 +63,12 @@ class Ctx {
   sequences = new Set<string>();
   sectionIndex = 0;
   secStyles = new Set<string>();
+  charts: { name: string; xml: string }[] = [];
+  shapeN = 0;
+  /** kształty czekające na akapit, do którego są zakotwiczone */
+  floating = '';
+  takeFloating() { const x = this.floating; this.floating = ''; return x; }
+  restFloating() { const x = this.takeFloating(); return x ? `<text:p text:style-name="Standard">${x}</text:p>` : ''; }
   chgN = 0;
   chgIds = new Map<string, string>();
 
@@ -211,6 +219,11 @@ function renderLeaf(n: PMNode, ctx: Ctx, start=true, end=true): string {
     return typeof href==='string'&&href&&image.startsWith('<draw:frame')
       ? `<draw:a xlink:type="simple" xlink:href="${esc(href)}">${image}</draw:a>` : image;
   }
+  if (n.type === 'docChart' && n.attrs?.c) {
+    const c = n.attrs.c as ChartNode, name = 'Wykres ' + (ctx.charts.length + 1), k = Math.min(1, ctx.area.w / c.w); ctx.charts.push({ name, xml: odfChart(c) });
+    return `<draw:frame draw:style-name="fr1" draw:name="Wykres${ctx.charts.length}" text:anchor-type="as-char" svg:width="${cm(c.w * k)}" svg:height="${cm(c.h * k)}"><draw:object xlink:href="./${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>`;
+  }
+  if (n.type === 'docObject' && n.attrs?.o) { const o = n.attrs.o as KeptNode; return o.img ? frame({ type: 'image', attrs: { src: o.img, alt: o.label, width: o.w, height: o.h } }, ctx) : esc(`[${o.label}]`); }
   if (n.type === 'equation') {
     const source=String(n.attrs?.src??''),plain=eqPlain(source);
     if(!source.trim())return '';
@@ -259,8 +272,16 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
   const edgeStart = (n:PMNode) => ctx.bm.start.has(n) || ctx.cm.start.has(n);
   const edgeEnd = (n:PMNode) => ctx.bm.end.has(n) || ctx.cm.end.has(n);
   const textLeaf=(n:PMNode|undefined)=>n?.type==='text'||n?.type==='hardBreak';
+  const cid = (x?: PMNode) => { const m = x?.marks?.find((k) => k.type === 'control'); return m ? String(m.attrs?.cid ?? '') + '\u0000' + String(m.attrs?.pr ?? '') : ''; };
+  let control = '';
+  const sync = (x?: PMNode) => {
+    const next = cid(x); if (next === control) return;
+    if (control) { closeIns(); out += '</loext:content-control>'; }
+    if (next) { closeIns(); let text = ''; for (let k = i; k < list.length && cid(list[k]) === next; k++) text += list[k].text ?? ''; out += odtControlOpen(String(x!.marks!.find((k) => k.type === 'control')!.attrs?.pr ?? ''), text); }
+    control = next;
+  };
   while (i < list.length) {
-    const n = list[i];
+    const n = list[i]; sync(n);
     const delM = n.marks?.find(m=>m.type==='deletion');
     if (delM) {
       closeIns(); begin(n);
@@ -271,7 +292,7 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
       const matches=(node:PMNode|undefined)=>!!node&&textLeaf(node)&&node.marks?.some(m=>m.type==='deletion'&&String(m.attrs?.id||'')===String(delM.attrs?.id||'')&&m.attrs?.author===delM.attrs?.author&&m.attrs?.date===delM.attrs?.date);
       do {
         last=list[i]; const next=list[i+1];
-        const join=textLeaf(last)&&!!next&&matches(next)&&!edgeEnd(last)&&!edgeStart(next);
+        const join=textLeaf(last)&&!!next&&matches(next)&&cid(next)===cid(last)&&!edgeEnd(last)&&!edgeStart(next);
         body+=renderLeaf(last,ctx,i===first,!join); i++;
         if(!join)break;
       } while(i<list.length);
@@ -285,7 +306,7 @@ function inline(nodes: PMNode[] | undefined, ctx: Ctx): string {
     out+=renderLeaf(n,ctx,i===0||list[i-1].type==='hardBreak',i===list.length-1||list[i+1].type==='hardBreak');
     finish(n); i++;
   }
-  closeIns();
+  sync(); closeIns();
   return out;
 }
 
@@ -299,6 +320,7 @@ function paraProps(a: Record<string, any> | undefined, withIndent: boolean): str
   if(a?.widowControl!=null)out.push('fo:widows="'+(a.widowControl?2:1)+'" fo:orphans="'+(a.widowControl?2:1)+'"');
   if(a?.contextualSpacing!=null)out.push('loext:contextual-spacing="'+(a.contextualSpacing?'true':'false')+'"');
   if(typeof a?.pbg==='string'&&/^#[0-9a-f]{6}$/i.test(a.pbg))out.push('fo:background-color="'+a.pbg+'"');
+  const border = odtParaBorder(a?.pbd); if (border) out.push(border);
   if (a?.keepNext != null) out.push('fo:keep-with-next="' + (a.keepNext ? 'always' : 'auto') + '"');
   if (a?.keepLines != null) out.push('fo:keep-together="' + (a.keepLines ? 'always' : 'auto') + '"');
   if (a?.spaceBefore != null) out.push(`fo:margin-top="${pt(a.spaceBefore)}"`);
@@ -317,7 +339,7 @@ function para(n: PMNode, ctx: Ctx, parent: string, inList = false): string {
   let named = n.attrs?.pstyle === 'title' ? 'Title' : n.attrs?.pstyle === 'subtitle' ? 'Subtitle' : parent;
   if (typeof n.attrs?.sname === 'string' && n.attrs.sname && named === parent && parent === 'Standard' && !inList) named = ctx.namedStyle(n.attrs.sname, paraProps(n.attrs, true));
   const style = ctx.paraStyle(named, n.attrs?.textAlign, paraProps(n.attrs, !inList));
-  return `<text:p text:style-name="${style}">${inline(n.content, ctx)}</text:p>`;
+  return `<text:p text:style-name="${style}">${ctx.takeFloating()}${inline(n.content, ctx)}</text:p>`;
 }
 
 function inheritLs(n: PMNode, ls: string) {
@@ -400,6 +422,7 @@ function table(n: PMNode, ctx: Ctx): string {
       ctx.area={...outer,w:Math.max(1,Math.min(outer.w,Math.floor((cellWidth-(padding.left+padding.right)*2.54/1440)/PX_TO_CM)))};
       try{for (const c of tc.content ?? []) inner += block(c, ctx, tc.type === 'tableHeader' ? 'Table_20_Heading' : 'Standard');}
       finally{ctx.area=outer;}
+      inner += ctx.restFloating();
       if (!inner) inner = '<text:p text:style-name="Standard"/>';
       h += `<table:table-cell table:style-name="${cstyle}" office:value-type="string"${attrs}>${inner}</table:table-cell>`;
       for (let k = 0; k < cs; k++) { if (rs > 1) occupied[col + k] = rs - 1; }
@@ -419,7 +442,7 @@ function block(n: PMNode, ctx: Ctx, parent = 'Standard'): string {
     case 'heading': {
       const lvl = Math.min(Math.max(Number(n.attrs?.level) || 1, 1), 6);
       const style = ctx.paraStyle(`Heading_20_${lvl}`, n.attrs?.textAlign, paraProps(n.attrs, true));
-      return `<text:h text:style-name="${style}" text:outline-level="${lvl}">${inline(n.content, ctx)}</text:h>`;
+      return `<text:h text:style-name="${style}" text:outline-level="${lvl}">${ctx.takeFloating()}${inline(n.content, ctx)}</text:h>`;
     }
     case 'bulletList': case 'orderedList': return list(n, ctx);
     case 'blockquote': return (n.content ?? []).map((c) => (c.type === 'paragraph' ? para(c, ctx, 'Quotations') : block(c, ctx, 'Quotations'))).join('');
@@ -435,13 +458,21 @@ function block(n: PMNode, ctx: Ctx, parent = 'Standard'): string {
       ctx.secStyles.add(`<style:style style:name="${name}" style:family="section"><style:section-properties><style:columns fo:column-count="${count}" fo:column-gap="${gap}cm"/></style:section-properties></style:style>`);
       const outer = ctx.area;
       ctx.area = printableArea(ctx.page, count, gap);
-      const section = `<text:section text:style-name="${name}" text:name="Kolumny${++ctx.sectionIndex}">${(n.content ?? []).map((c) => block(c, ctx, parent)).join('')}</text:section>`;
+      const section = `<text:section text:style-name="${name}" text:name="Kolumny${++ctx.sectionIndex}">${(n.content ?? []).map((c) => block(c, ctx, parent)).join('')}${ctx.restFloating()}</text:section>`;
       ctx.area = outer;
       return section;
     }
     case 'pageBreak': return `<text:p text:style-name="${ctx.paraStyle('Standard', null, 'fo:break-before="page"')}"/>`;
     case 'horizontalRule': return '<text:p text:style-name="Horizontal_20_Line"/>';
     case 'table': return table(n, ctx);
+    case 'wordShape': {
+      const s = n.attrs?.s as ShapeData, outer = ctx.area, waiting = ctx.takeFloating(), kids = n.content ?? [], rich = kids.some((c) => !/^(paragraph|heading|bulletList|orderedList)$/.test(c.type));
+      ctx.area = { ...outer, w: Math.max(1, Math.min(outer.w, Math.floor(s.w - (s.pad?.[1] ?? 9.6) - (s.pad?.[3] ?? 9.6)))) };
+      let inner: string; try { inner = kids.map((c) => block(c, ctx)).join('') + ctx.restFloating(); } finally { ctx.area = outer; ctx.floating = waiting; }
+      const out = odtShape(s, inner, String(++ctx.shapeN), rich); ctx.secStyles.add(out.style);
+      if (s.wrap === 'none') return `<text:p text:style-name="${ctx.paraStyle('Standard', s.align, '')}">${ctx.takeFloating()}${out.xml}</text:p>`;
+      ctx.floating += out.xml; return '';
+    }
     case 'image': return `<text:p text:style-name="Standard">${frame(n, ctx)}</text:p>`;
     default: return (n.content ?? []).map((c) => block(c, ctx, parent)).join('');
   }
@@ -528,6 +559,7 @@ const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
     `<style:style style:name="HFRight" style:family="paragraph"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="${contentCm(pg).toFixed(2)}cm" style:type="right"/></style:tab-stops></style:paragraph-properties><style:text-properties fo:font-size="10pt" fo:color="#555555"/></style:style>` +
     `<style:default-style style:family="paragraph"><style:paragraph-properties fo:margin-bottom="0.212cm" fo:widows="2" fo:orphans="2" fo:line-height="115%"/><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="11pt" fo:language="pl" fo:country="PL"/></style:default-style>` +
     `<style:style style:name="Standard" style:family="paragraph" style:class="text"/>` +
+    `<style:style style:name="Frame" style:family="graphic"/>` +
     `<style:style style:name="Heading" style:family="paragraph" style:parent-style-name="Standard" style:next-style-name="Standard" style:class="text"><style:paragraph-properties fo:margin-top="0.423cm" fo:margin-bottom="0.212cm" fo:keep-with-next="always"/></style:style>` +
     head(1, 20) + head(2, 16) + head(3, 14) + head(4, 12) + head(5, 11) + head(6, 11) +
  `<style:style style:name="Title" style:family="paragraph" style:parent-style-name="Standard" style:class="chapter"><style:paragraph-properties fo:margin-bottom="0.282cm"/><style:text-properties fo:font-size="26pt" fo:font-weight="bold"/></style:style>` +
@@ -567,7 +599,7 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
         i++;
       } else result += block(current, ctx);
     }
-    return result;
+    return result + ctx.restFloating();
   };
   const cover = all.slice(0, cut + 1);
   const last = cover[cut - 1];
@@ -620,6 +652,7 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
     `<manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>` +
     `<manifest:file-entry manifest:full-path="meta.xml" manifest:media-type="text/xml"/>` +
     ctx.pictures.map((p) => `<manifest:file-entry manifest:full-path="${p.name}" manifest:media-type="${p.mime}"/>`).join('') +
+    ctx.charts.map((f) => `<manifest:file-entry manifest:full-path="${f.name}/" manifest:media-type="application/vnd.oasis.opendocument.chart" manifest:version="1.3"/><manifest:file-entry manifest:full-path="${f.name}/content.xml" manifest:media-type="text/xml"/>`).join('') +
     ctx.formulas.map(f=>`<manifest:file-entry manifest:full-path="${f.name}/" manifest:media-type="application/vnd.oasis.opendocument.formula" manifest:version="1.3"/><manifest:file-entry manifest:full-path="${f.name}/content.xml" manifest:media-type="text/xml"/>`).join('')+
     `</manifest:manifest>`;
 
@@ -636,6 +669,7 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
   zip.file('styles.xml', STYLES_XML(cut > 0 ? { ...page, cols: 1 } : page, [...ctx.namedStyles.values()]));
   zip.file('meta.xml', meta);
   for (const p of ctx.pictures) zip.file(p.name, p.bytes);
+  for (const f of ctx.charts) zip.file(f.name + '/content.xml', f.xml);
   for(const f of ctx.formulas)zip.file(f.name+'/content.xml',f.xml);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', mimeType: 'application/vnd.oasis.opendocument.text' });
 }

@@ -27,7 +27,9 @@ import { isPhone, mountMobile } from '../mobile';
 import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { mountContextMenu } from './ctxmenu';
 import { editCellPadding, editCellBorders, editCellDirection, editTableRowHeight, editTableRowSplit, editTableLayout } from './tableCommands';
-import { editParagraphDirection, editParagraphBackground, editParagraphWidows, editParagraphContextSpacing } from './paragraphCommands';
+import { SHAPE_LIST, editDocChart, insertControl, insertShape, insertTextBox } from './objects';
+import { shapeSvg } from '../io/word-objects';
+import { editParagraphFrame, editParagraphDirection, editParagraphBackground, editParagraphWidows, editParagraphContextSpacing } from './paragraphCommands';
 import { mountImageResize } from './imgresize';
 import { insertPageBreak, setColumns } from './nodes';
 import { mergeDocument, previewMeta, readData, type MergeData } from './mailmerge';
@@ -80,7 +82,7 @@ export async function mountWriter(root: HTMLElement, initial: File | null) {
     <div class="toolbar" id="toolbar">
       ${btn('undo', '↶', 'Cofnij (Ctrl+Z)')}${btn('redo', '↷', 'Ponów (Ctrl+Y)')}${btn('printbtn', '🖨', 'Drukuj (Ctrl+P)')}${btn('paint', '🖌', 'Kopiuj formatowanie: kliknij, potem zaznacz tekst (dwukrotne kliknięcie – wiele razy, Esc kończy)')}
       <span class="sep"></span>
-      <select id="style" title="Styl akapitu"><option value="p">Tekst</option><option value="title">Tytuł</option><option value="subtitle">Podtytuł</option><option value="1">Nagłówek 1</option><option value="2">Nagłówek 2</option><option value="3">Nagłówek 3</option></select><select id="mystyle" title="Moje style akapitów (Style → Zapisz styl z zaznaczenia…)"><option value="">Moje style…</option></select>
+      <select id="style" title="Styl akapitu"><option value="p">Tekst</option><option value="title">Tytuł</option><option value="subtitle">Podtytuł</option><option value="1">Nagłówek 1</option><option value="2">Nagłówek 2</option><option value="3">Nagłówek 3</option><option value="4">Nagłówek 4</option><option value="5">Nagłówek 5</option><option value="6">Nagłówek 6</option></select><select id="mystyle" title="Moje style akapitów (Style → Zapisz styl z zaznaczenia…)"><option value="">Moje style…</option></select>
       <select id="font" title="Czcionka"><option value="">Domyślna</option>${FONTS.map((f) => `<option value="${f}">${f}</option>`).join('')}</select>
 ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="size" class="narrow" title="Rozmiar (pt)">${SIZES.map((s) => `<option value="${s}">${s}</option>`).join('')}</select>${btn('fsup', 'A+', 'Zwiększ czcionkę (Ctrl+Shift+.)', 'txt')}
       <span class="sep"></span>
@@ -94,7 +96,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       <span class="sep"></span>
       ${btn('task', '☑', 'Lista zadań z polami wyboru (Ctrl+Shift+9)')}${btn('ul', '• —', 'Lista punktowana (Ctrl+Shift+8)')}${btn('ol', '1. —', 'Lista numerowana (Ctrl+Shift+7)')}${btn('quote', '❝', 'Cytat')}
       <span class="sep"></span>
-      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('cap', 'Podpis', 'Wstaw numerowany podpis (Rysunek, Tabela, Ilustracja)', 'txt')}${btn('lof', 'Spis ilustr.', 'Wstaw spis ilustracji z podpisów', 'txt')}${btn('bm', 'Zakładki', 'Dodaj zakładkę lub przejdź do niej', 'txt')}${btn('xref', 'Odsyłacz', 'Wstaw odsyłacz do nagłówka, podpisu lub zakładki', 'txt')}${btn('bib', 'Bibliografia', 'Wstaw sekcję bibliografii', 'txt')}${btn('secCols', 'Kolumny', 'Ustaw kolumny dla zaznaczonych akapitów', 'txt')}${btn('titlepage', 'Tytułowa', 'Wstaw stronę tytułową', 'txt')}${btn('merge', 'Seryjna', 'Korespondencja seryjna', 'txt')}${btn('eq', 'Równanie', 'Wstaw równanie (np. a/b, x^2, sqrt(x), alpha)', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('en', 'Przyp. końc.', 'Wstaw przypis końcowy (na końcu dokumentu)', 'txt')}${btn('cmt', '💬', 'Dodaj komentarz do zaznaczenia (Ctrl+Alt+M)')}${btn('cmtpanel', 'Komentarze', 'Pokaż/ukryj panel komentarzy i zmian', 'txt')}${btn('author', '👤', 'Ustaw imię autora (komentarze i zmiany)')}${btn('track', 'Śledź zmiany', 'Rejestruj wstawienia i usunięcia (Ctrl+Shift+E)', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
+      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('shape', '⬟', 'Wstaw kształt')}${btn('tbox', '🅰', 'Wstaw pole tekstowe')}${btn('chart', '📊', 'Wstaw wykres')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('cap', 'Podpis', 'Wstaw numerowany podpis (Rysunek, Tabela, Ilustracja)', 'txt')}${btn('lof', 'Spis ilustr.', 'Wstaw spis ilustracji z podpisów', 'txt')}${btn('bm', 'Zakładki', 'Dodaj zakładkę lub przejdź do niej', 'txt')}${btn('xref', 'Odsyłacz', 'Wstaw odsyłacz do nagłówka, podpisu lub zakładki', 'txt')}${btn('bib', 'Bibliografia', 'Wstaw sekcję bibliografii', 'txt')}${btn('secCols', 'Kolumny', 'Ustaw kolumny dla zaznaczonych akapitów', 'txt')}${btn('titlepage', 'Tytułowa', 'Wstaw stronę tytułową', 'txt')}${btn('merge', 'Seryjna', 'Korespondencja seryjna', 'txt')}${btn('eq', 'Równanie', 'Wstaw równanie (np. a/b, x^2, sqrt(x), alpha)', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('en', 'Przyp. końc.', 'Wstaw przypis końcowy (na końcu dokumentu)', 'txt')}${btn('cmt', '💬', 'Dodaj komentarz do zaznaczenia (Ctrl+Alt+M)')}${btn('cmtpanel', 'Komentarze', 'Pokaż/ukryj panel komentarzy i zmian', 'txt')}${btn('author', '👤', 'Ustaw imię autora (komentarze i zmiany)')}${btn('track', 'Śledź zmiany', 'Rejestruj wstawienia i usunięcia (Ctrl+Shift+E)', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
       <span class="tablegroup" id="imggroup" hidden>
         <span class="sep"></span><span class="lbl">Obraz:</span>
         ${btn('i-s', '25%', 'Szerokość 25% strony', 'txt')}${btn('i-m', '50%', 'Szerokość 50% strony', 'txt')}${btn('i-l', '100%', 'Pełna szerokość', 'txt')}${btn('i-inl', 'w tekście', 'Obraz w linii tekstu', 'txt')}${btn('i-left', '◧ obtocz', 'Obraz po lewej, tekst opływa', 'txt')}${btn('i-right', 'obtocz ◨', 'Obraz po prawej, tekst opływa', 'txt')}
@@ -589,6 +591,10 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       editor.view.dispatch(tr);
     });
   };
+  const pickShape = () => sheet(root, 'Kształty', `<div class="shape-pick">${SHAPE_LIST.map(([k, l]) => `<button type="button" data-v="${k}" title="${esc(T(l))}" aria-label="${esc(T(l))}"><svg viewBox="-6 -6 112 112" width="38" height="38" aria-hidden="true">${k === 'line' ? '<path d="M0 50L100 50" stroke="#dd6b20" stroke-width="6"/>' : k === 'ellipse' ? '<ellipse cx="50" cy="50" rx="50" ry="38"/>' : k === 'rect' || k === 'roundRect' ? `<rect y="14" width="100" height="72" rx="${k === 'rect' ? 0 : 16}"/>` : `<path d="${shapeSvg({ prst: k, w: 100, h: 100, wrap: 'none' })}"/>`}</svg></button>`).join('')}</div>`, (k) => insertShape(editor, k));
+  const chartDialog = () => void editDocChart(editor, root, Math.floor(printableArea(page).w));
+  on('shape', pickShape); on('tbox', () => insertTextBox(editor)); on('chart', chartDialog);
+  editor.view.dom.addEventListener('paker:chart', chartDialog);
   on('eq', () => {
     const sel = editor.state.selection as any;
     if (sel.node?.type.name === 'equation') editEq(sel.from, String(sel.node.attrs.src));
@@ -900,7 +906,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   $<HTMLSelectElement>('style').addEventListener('change', (e) => {
     const v = (e.target as HTMLSelectElement).value;
     const c = editor.chain().focus();
-    if (v === 'p' || v === 'title' || v === 'subtitle') c.setParagraph().updateAttributes('paragraph', { pstyle: v === 'p' ? null : v }).run(); else c.setHeading({ level: Number(v) as 1 | 2 | 3 }).run();
+    if (v === 'p' || v === 'title' || v === 'subtitle') c.setParagraph().updateAttributes('paragraph', { pstyle: v === 'p' ? null : v }).run(); else c.setHeading({ level: Number(v) as 1 | 2 | 3 | 4 | 5 | 6 }).run();
   });
   $<HTMLSelectElement>('font').addEventListener('change', (e) => {
     const v = (e.target as HTMLSelectElement).value;
@@ -998,11 +1004,12 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     ]],
     ['Wstaw', [
       item('Podział strony', () => { insertPageBreak(editor); }, 'Ctrl+Enter', { disabled: () => editor.isActive('table') }), '-',
-      item('Obraz…', press('image')), item('Tabela…', press('table')), item('Łącze…', press('link')), item('Linia pozioma', press('hr')), '-',
+      item('Obraz…', press('image')), item('Tabela…', press('table')), item('Wykres…', chartDialog), item('Kształt…', pickShape), item('Pole tekstowe', () => { insertTextBox(editor); }), item('Łącze…', press('link')), item('Linia pozioma', press('hr')), '-',
       item('Komentarz', press('cmt'), 'Ctrl+Alt+M'), item('Równanie…', press('eq')), item('Przypis dolny…', press('fn')), item('Przypis końcowy…', press('en')), item('Ustawienia przypisów dolnych…', ()=>void editNoteSettings('foot')), item('Ustawienia przypisów końcowych…', ()=>void editNoteSettings('end')), item('Podpis…', press('cap')), item('Zakładki…', press('bm')), item('Odsyłacz…', press('xref')), '-',
       item('Strona tytułowa…', press('titlepage')), item('Spis treści', press('toc')), item('Spis ilustracji', press('lof')), item('Bibliografia', press('bib')), '-',
       item('Tabulator', insText('\t'), 'Tab'), item('Podział wiersza (w tym samym akapicie)', chain((c) => c.setHardBreak()), 'Shift+Enter'), item('Spacja nierozdzielająca', insText('\u00a0'), 'Ctrl+Shift+Spacja'),
       item('Lista zadań (pola wyboru)', press('task'), 'Ctrl+Shift+9'),
+      item('Formularz: lista wyboru…', () => void insertControl(editor, root, 'dropdown')), item('Formularz: pole wyboru', () => void insertControl(editor, root, 'checkbox')), item('Formularz: data', () => void insertControl(editor, root, 'date')), item('Formularz: pole do wpisania', () => void insertControl(editor, root, 'text')),
       item('Emoji…', () => pickCharacter(true)),
       item('Znak specjalny…', () => pickCharacter(false)),
       item('Dzisiejsza data', () => { editor.chain().focus().insertContent({ type: 'text', text: new Date().toLocaleDateString('pl-PL') }).run(); }),
@@ -1020,6 +1027,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       item('Akapit…', press('para')),
       item('Kierunek akapitu…', () => void editParagraphDirection(editor,root)),
       item('Tło akapitu…', () => void editParagraphBackground(editor,root)),
+      item('Obramowanie akapitu…', () => void editParagraphFrame(editor,root)),
       item('Kontrola wdów i sierot…', () => void editParagraphWidows(editor,root)),
       item('Odstępy akapitów tego samego stylu…', () => void editParagraphContextSpacing(editor,root)),
       item('Odstęp przed akapitem', spaceToggle('spaceBefore', 12), '', { checked: () => currentPara(editor).spaceBefore > 0 }),
@@ -1032,7 +1040,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       item('Tekst', chain((c) => c.setParagraph().updateAttributes('paragraph', { pstyle: null })), '', { checked: () => editor.isActive('paragraph') && !editor.getAttributes('paragraph').pstyle }),
       item('Tytuł', chain((c) => c.setParagraph().updateAttributes('paragraph', { pstyle: 'title' })), '', mark('paragraph', { pstyle: 'title' })),
       item('Podtytuł', chain((c) => c.setParagraph().updateAttributes('paragraph', { pstyle: 'subtitle' })), '', mark('paragraph', { pstyle: 'subtitle' })),
-      ...[1, 2, 3].map((level) => item(`Nagłówek ${level}`, chain((c) => c.setHeading({ level: level as 1 | 2 | 3 })), `Ctrl+Alt+${level}`, mark('heading', { level }))),
+      ...([1, 2, 3, 4, 5, 6] as const).map((level) => item(`Nagłówek ${level}`, chain((c) => c.setHeading({ level })), `Ctrl+Alt+${level}`, mark('heading', { level }))),
       '-', item('Zapisz styl z zaznaczenia…', () => void saveMyStyle()), item('Usuń własny styl…', () => void deleteMyStyle()),
       '-', item('Cytat', press('quote'), '', mark('blockquote')), item('Tekst wstępnie sformatowany', chain((c) => c.toggleCodeBlock()), '', mark('codeBlock')),
     ]],
@@ -1303,7 +1311,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     active('ul', editor.isActive('bulletList')); active('ol', editor.isActive('orderedList')); active('task', editor.isActive('taskList'));
     active('quote', editor.isActive('blockquote')); active('link', editor.isActive('link'));
     for (const a of ['left', 'center', 'right', 'justify']) active(`al-${a}`, editor.isActive({ textAlign: a }));
-    const lvl = [1, 2, 3].find((l) => editor.isActive('heading', { level: l }));
+    const lvl = [1, 2, 3, 4, 5, 6].find((l) => editor.isActive('heading', { level: l }));
     $<HTMLSelectElement>('style').value = lvl ? String(lvl) : (editor.getAttributes('paragraph').pstyle ?? 'p');
     const ts = editor.getAttributes('textStyle');
     $<HTMLSelectElement>('font').value = FONTS.includes((ts.fontFamily ?? '').replace(/["']/g, '')) ? (ts.fontFamily as string).replace(/["']/g, '') : '';
@@ -1388,7 +1396,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       { id: 't-delrow', label: '−w', title: 'Usuń wiersz', when: mInTable }, { id: 't-delcol', label: '−k', title: 'Usuń kolumnę', when: mInTable },
     ],
     extra: [{ id: 'voice', label: '🎤', title: 'Pisanie głosowe' }],
-    insert: [['Wstaw', null], ['🖼 Obraz', mpress('image')], ['▦ Tabela', mpress('table')], ['🔗 Link', mpress('link')], ['— Linia pozioma', mpress('hr')], ['💬 Komentarz', mpress('cmt')], ['📑 Spis treści', mpress('toc')], ['🔖 Zakładka', mpress('bm')], ['¹ Przypis', mpress('fn')], ['π Równanie', mpress('eq')], ['😀 Emoji', () => pickCharacter(true)]],
+    insert: [['Wstaw', null], ['🖼 Obraz', mpress('image')], ['▦ Tabela', mpress('table')], ['📊 Wykres', mpress('chart')], ['⬟ Kształt', mpress('shape')], ['🅰 Pole tekstowe', mpress('tbox')], ['🔽 Lista wyboru', () => void insertControl(editor, root, 'dropdown')], ['🔗 Link', mpress('link')], ['— Linia pozioma', mpress('hr')], ['💬 Komentarz', mpress('cmt')], ['📑 Spis treści', mpress('toc')], ['🔖 Zakładka', mpress('bm')], ['¹ Przypis', mpress('fn')], ['π Równanie', mpress('eq')], ['😀 Emoji', () => pickCharacter(true)]],
     more: [
       ['Plik', null], ['📄 Nowy dokument', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['📐 Ustawienia strony', mpress('pagesetup')],
       ['Edycja', null], ['Zaznacz wszystko', () => editor.chain().focus().selectAll().run()], ['🔍 Znajdź i zamień', mpress('find')],

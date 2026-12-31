@@ -7,6 +7,9 @@ import { widthAttr } from './util';
 // Własny import DOCX -> HTML (dla edytora). Zachowuje wyrównanie, kolory, rozmiary, listy,
 // tabele (z scalaniem komórek), hiperłącza i obrazy.
 import JSZip from 'jszip';
+import { parseChartXml } from '../sheets/chart-read';
+import { captureAnchor, readRels } from '../sheets/xlsx-foreign';
+import { cleanControl, newControl, readFrame, readParaBorder, readShape, readVml, shapeSvg, themeColors, colorIn, type ChartNode, type KeptNode, type ShapeData } from './word-objects';
 import { ommlToLinear } from '../writer/equation';
 import { Flow, flowData, ParaFmt, ParaKind, paraDefaults, diffPara, paraData } from './para';
 import { esc } from './util';
@@ -143,7 +146,7 @@ interface StyleDef {
 interface LevelDef { fmt: string; text?: string; start: number }
 
 /** Surowe wartości w:spacing i w:ind (twipy), łączone po kolei: domyślne → style → akapit. */
-interface RawPara extends Flow { breakBefore?: boolean; pbg?:string|null; before?: number; after?: number; beforeLines?: number; afterLines?: number; line?: number; lineRule?: string; left?: number; right?: number; start?: number; end?: number; first?: number }
+interface RawPara extends Flow { pbd?: string | null; breakBefore?: boolean; pbg?:string|null; before?: number; after?: number; beforeLines?: number; afterLines?: number; line?: number; lineRule?: string; left?: number; right?: number; start?: number; end?: number; first?: number }
 
 function rawPara(pPr: Element | null): RawPara {
   const r: RawPara = {};
@@ -158,6 +161,7 @@ function rawPara(pPr: Element | null): RawPara {
   set('keepLines', onOff(kid(pPr, 'keepLines')));
   set('widowControl',onOff(kid(pPr,'widowControl')));
   set('contextualSpacing',onOff(kid(pPr,'contextualSpacing')));
+  const pbd=readParaBorder(kid(pPr,'pBdr'));if(pbd!==undefined)r.pbd=pbd?JSON.stringify(pbd):null;
   const shade=kid(pPr,'shd'),fill=wattr(shade,'fill');
   if(shade&&(wattr(shade,'val')==='nil'||fill==='auto'))r.pbg=null;
   else if(fill&&/^[0-9a-f]{6}$/i.test(fill))r.pbg='#'+fill.toLowerCase();
@@ -462,6 +466,74 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     return packageImage(zip, rel.target, 'word/');
   }
 
+  // ---------- kształty, wykresy, formanty i obiekty zachowywane w całości
+  const theme = themeColors(await read('word/theme/theme1.xml')), docRels = await readRels(zip, 'word/document.xml');
+  let boxes: { html: string; own: boolean }[] = [], controlN = 0;
+  let blockSdt: string | null = null;
+  const cellSdt = new Map<Element, string>();
+  const sdtHtml = (pr: string, inner: string) => `<span data-sdt="${esc(pr)}" data-cid="k${++controlN}">${inner}</span>`;
+  const sdtPrOf = (el: Element): string | null => { const pr = wordKid(el, 'sdtPr'); return pr && !kid(pr, 'docPartObj') && !kid(pr, 'docPartList') ? cleanControl(pr) : null; };
+  const json = (v: unknown) => esc(JSON.stringify(v));
+  const addShape = async (found: { data: ShapeData; content: Element | null }) => {
+    const outer = boxes; boxes = [];
+    const inner = found.content ? await blocks(found.content) : '';
+    const nested = boxes.map((b) => b.html).join(''); boxes = outer;
+    boxes.push({ own: found.data.wrap === 'none', html: `<div data-shape="${json(found.data)}">${inner || '<p></p>'}</div>` + nested });
+  };
+  const sizeOf = (el: Element) => { const e = Array.from(el.getElementsByTagName('*')).find((x) => x.localName === 'extent'); return { w: Math.max(16, Math.round((Number(e?.getAttribute('cx')) || 1905000) / 9525)), h: Math.max(16, Math.round((Number(e?.getAttribute('cy')) || 952500) / 9525)) }; };
+  /** Przybliżony podgląd grupy kształtów; w pliku zostaje oryginał. */
+  const groupPreview = async (drawing: Element, w: number, h: number): Promise<string | undefined> => {
+    const A = 'http://schemas.openxmlformats.org/drawingml/2006/main', top = Array.from(drawing.getElementsByTagName('*')).find((e) => /^(wgp|wpc)$/.test(e.localName)); if (!top) return undefined;
+    const n = (e: Element | null, a: string) => Number(e?.getAttribute(a)) || 0; let out = '';
+    const draw = async (g: Element, tf: (x: number, y: number) => [number, number], sx: number, sy: number): Promise<void> => {
+      for (const e of Array.from(g.children)) {
+        const xf = kid(kid(e, 'spPr') ?? kid(e, 'grpSpPr'), 'xfrm'), off = kid(xf, 'off'), ext = kid(xf, 'ext'); if (!off || !ext) continue;
+        const [x, y] = tf(n(off, 'x'), n(off, 'y')), ew = n(ext, 'cx') * sx, eh = n(ext, 'cy') * sy;
+        if (e.localName === 'grpSp') { const co = kid(xf, 'chOff'), ce = kid(xf, 'chExt'), kx = ew / (n(ce, 'cx') || 1), ky = eh / (n(ce, 'cy') || 1); await draw(e, (a, b) => [x + (a - n(co, 'x')) * kx, y + (b - n(co, 'y')) * ky], kx, ky); continue; }
+        const rid = e.localName === 'pic' ? e.getElementsByTagNameNS(A, 'blip')[0]?.getAttributeNS(R, 'embed') : null, pic = rid ? await imageFor(rid) : null;
+        if (pic) { out += `<image href="${esc(pic)}" x="${x}" y="${y}" width="${ew}" height="${eh}" preserveAspectRatio="none"/>`; continue; }
+        const sp = kid(e, 'spPr'), ref = (k: string) => { const q = kid(kid(e, 'style'), k); return q && Number(q.getAttribute('idx')) > 0 ? colorIn(q, theme) : undefined; }, ln = kid(sp, 'ln');
+        const fill = kid(sp, 'noFill') ? 'none' : colorIn(kid(sp, 'solidFill'), theme) ?? ref('fillRef') ?? 'none', line = kid(ln, 'noFill') ? 'none' : colorIn(kid(ln, 'solidFill'), theme) ?? ref('lnRef') ?? 'none';
+        const prst = kid(sp, 'prstGeom')?.getAttribute('prst') ?? 'rect', path = shapeSvg({ prst } as ShapeData), style = `fill="${fill}" stroke="${line}" stroke-width="1" vector-effect="non-scaling-stroke"`;
+        out += path ? `<path transform="translate(${x} ${y}) scale(${ew / 100} ${eh / 100})" d="${path}" ${style}/>` : prst === 'ellipse' ? `<ellipse cx="${x + ew / 2}" cy="${y + eh / 2}" rx="${ew / 2}" ry="${eh / 2}" ${style}/>` : `<rect x="${x}" y="${y}" width="${ew}" height="${eh}" ${style}/>`;
+        const text = kid(e, 'txbx') ? noteText(kid(e, 'txbx')!).split('\n').filter(Boolean) : [];
+        text.slice(0, 6).forEach((t, i) => { out += `<text x="${x + ew / 2}" y="${y + eh / 2 + (i - (text.length - 1) / 2) * 15 + 4}" font-size="12" text-anchor="middle" fill="${ref('fontRef') ?? '#000000'}">${esc(t.slice(0, 80))}</text>`; });
+      }
+    };
+    const xf = kid(kid(top, 'grpSpPr'), 'xfrm'), co = kid(xf, 'chOff'), ce = kid(xf, 'chExt'), kx = w / (n(ce, 'cx') || w * 9525), ky = h / (n(ce, 'cy') || h * 9525);
+    await draw(top, (a, b) => [(a - n(co, 'x')) * kx, (b - n(co, 'y')) * ky], kx, ky);
+    if (!out) return undefined;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" font-family="Calibri,Arial,sans-serif">${out}</svg>`;
+    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  };
+  const keptHtml = async (node: Element, label: string, img?: string): Promise<string> => {
+    const size = sizeOf(node), o: KeptNode = { keep: await captureAnchor(zip, node, docRels, label, { x: 0, y: 0, ...size }), label, ...size, ...(img ? { img } : {}) };
+    return `<span data-object="${json(o)}"></span>`;
+  };
+  /** Rysunek inny niż zwykły obraz: `node` to całość do zachowania, `drawing` – jego w:drawing. */
+  const drawingHtml = async (node: Element, drawing: Element): Promise<string> => {
+    const shape = readShape(drawing, theme); if (shape) { await addShape(shape); return ''; }
+    const uri = drawing.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/main', 'graphicData')[0]?.getAttribute('uri') ?? '', size = sizeOf(drawing);
+    if (/drawingml\/2006\/chart$/.test(uri)) {
+      const rid = drawing.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/chart', 'chart')[0]?.getAttributeNS(R, 'id'), part = docRels.find((x) => x.id === rid && !x.external), raw = part && await read(part.target);
+      let ch: ChartNode['ch'] | null = null; try { ch = raw ? parseChartXml(parse(raw)) : null; } catch { /* zostaje oryginał */ }
+      if (ch) return `<span data-chart="${json({ ch, ...size, keep: await captureAnchor(zip, node, docRels, 'Wykres', { x: 0, y: 0, ...size }), key: JSON.stringify(ch) } satisfies ChartNode)}"></span>`;
+    }
+    const label = /chart/i.test(uri) ? 'Wykres' : /diagram$/.test(uri) ? 'Schemat SmartArt' : /Group$/i.test(uri) ? 'Grupa kształtów' : /Canvas$/i.test(uri) ? 'Kanwa z rysunkiem' : /ink/i.test(uri) ? 'Rysunek odręczny' : 'Obiekt z Worda';
+    return keptHtml(node, label, await groupPreview(drawing, size.w, size.h));
+  };
+  /** Pole formularza ze starszego Worda -> formant z tą samą listą. */
+  const formHtml = (ff: Element, instr: string, result: string): string => {
+    const name = wattr(kid(ff, 'name'), 'val') ?? '', list = kid(ff, 'ddList'), box = kid(ff, 'checkBox');
+    if (/DROPDOWN/i.test(instr) && list) {
+      const items = kids(list, 'listEntry').map((e) => wattr(e, 'val') ?? '').filter(Boolean), at = Number(wattr(kid(list, 'result'), 'val') ?? wattr(kid(list, 'default'), 'val') ?? 0);
+      return sdtHtml(newControl('dropdown', name, items), esc(items[at] ?? items[0] ?? '\u2002\u2002\u2002'));
+    }
+    if (/CHECKBOX/i.test(instr) && box) { const on = onOff(kid(box, 'checked')) ?? onOff(kid(box, 'default')) ?? false; return sdtHtml(newControl('checkbox', name).replace('w14:checked w14:val="0"', `w14:checked w14:val="${on ? 1 : 0}"`), on ? '☒' : '☐'); }
+    return sdtHtml(newControl('text', name), esc(result) || '\u2002\u2002\u2002');
+  };
+  const isForm = (f: { instr: string; ff?: Element }) => !!f.ff && /^\s*FORM(TEXT|CHECKBOX|DROPDOWN)\b/i.test(f.instr);
+
   // zakładki i pola mogą zaczynać się w jednym akapicie, a kończyć w innym
   const openBm = new Map<string, string>();
   const openComments = new Set<string>();
@@ -469,7 +541,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     const cm=comments.get(id)!;
     return `<span data-comment-id="c${esc(id)}" data-comment="${esc(cm.text)}" data-author="${esc(cm.author)}" data-date="${esc(cm.date)}">`;
   };
-  const openFields: { instr: string; result: string; separated: boolean; format?:RunProps }[] = [];
+  const openFields: { ff?: Element; instr: string; result: string; separated: boolean; format?:RunProps }[] = [];
   const bookmark = (c: Element) => {
     const id = wattr(c, 'id') ?? '';
     if (c.localName === 'bookmarkEnd') openBm.delete(id);
@@ -580,16 +652,17 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         case 'r': {
           const fc = wattr(kid(c, 'fldChar'), 'fldCharType');
           const it = kid(c, 'instrText');
-          if (fc === 'begin') { openFields.push({ instr: '', result: '', separated: false }); break; }
+          if (fc === 'begin') { openFields.push({ instr: '', result: '', separated: false, ff: kid(kid(c, 'fldChar'), 'ffData') ?? undefined }); break; }
           const top = openFields[openFields.length - 1];
           if (it && top && !top.separated) { top.instr += it.textContent ?? ''; break; }
           if (fc === 'separate') { if (top) top.separated = true; break; }
           if (fc === 'end') {
             const f = openFields.pop();
+            if (f && isForm(f)) { content(styledRunHtml(formHtml(f.ff!, f.instr, f.result), f.format ?? {})); break; }
             if (f && ownField(f.instr) && !openFields.some(parent => ownField(parent.instr))) content(styledRunHtml(fieldHtml(f.instr,f.result),f.format??{}));
             break;
           }
-          const own = openFields.find((f) => ownField(f.instr));
+          const own = openFields.find((f) => isForm(f) || ownField(f.instr));
           if (own) {
             if(own.separated){
               const value=kids(c,'t').map(t=>t.textContent??'').join('');
@@ -654,7 +727,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         }
         case 'smartTag': case 'sdtContent': case 'customXml':
           closeRendered(); out += await inlineChildren(c, base, headLevel, link); break;
-        case 'sdt': { const sc = kid(c, 'sdtContent'); if (sc) { closeRendered(); out += await inlineChildren(sc, base, headLevel, link); } break; }
+        case 'sdt': { const sc = kid(c, 'sdtContent'); if (sc) { closeRendered(); const pr = sdtPrOf(c), inner = await inlineChildren(sc, base, headLevel, link); out += pr && !inner.includes(PB) && !inner.includes('data-sdt=') ? sdtHtml(pr, inner || '\u2002\u2002\u2002') : inner; } break; }
         default: break; // proofErr, pPr itd. pomijamy
       }
     }
@@ -698,11 +771,14 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     const flat: Element[] = [];
     for (const c of kids(r)) {
       if (c.localName === 'AlternateContent') {
-        const choice = kid(c, 'Fallback') ?? kid(c, 'Choice');
-        if (choice) flat.push(...kids(choice));
+        const choice = kid(c, 'Fallback') ?? kid(c, 'Choice'), drawn = kid(kid(c, 'Choice'), 'drawing');
+        // Nowszy zapis (Choice) ma pełny kształt; Fallback to tylko jego uproszczona kopia.
+        if (drawn) flat.push(drawn.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/picture', 'pic').length && !readShape(drawn, theme) && /picture$/.test(drawn.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/main', 'graphicData')[0]?.getAttribute('uri') ?? '') ? drawn : c);
+        else if (choice) flat.push(...kids(choice));
       } else flat.push(c);
     }
     for (const c of flat) {
+      if (c.localName === 'AlternateContent') { flush(); out += await drawingHtml(c, kid(kid(c, 'Choice'), 'drawing')!); continue; }
       if (c.namespaceURI !== W) continue;
       switch (c.localName) {
         case 't': case 'delText': buf += c.textContent ?? ''; break;
@@ -725,8 +801,15 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           // Keep the visible separation instead of joining adjacent text.
           flush(); out += '<br>'; break;
         }
+        case 'object': {
+          flush(); const rid = Array.from(c.getElementsByTagNameNS('urn:schemas-microsoft-com:vml', 'imagedata'))[0]?.getAttributeNS(R, 'id'), img = rid ? await imageFor(rid) : null;
+          const css = /width:([\d.]+)pt;height:([\d.]+)pt/.exec(c.getElementsByTagNameNS('urn:schemas-microsoft-com:vml', 'shape')[0]?.getAttribute('style') ?? ''), html = await keptHtml(c, 'Osadzony obiekt', img ?? undefined);
+          out += css ? html.replace(/&quot;w&quot;:\d+,&quot;h&quot;:\d+/g, `&quot;w&quot;:${Math.round(Number(css[1]) * 96 / 72)},&quot;h&quot;:${Math.round(Number(css[2]) * 96 / 72)}`) : html; break;
+        }
         case 'pict': {
           flush();
+          const vml = readVml(c); if (vml) { await addShape(vml); break; }
+          if (!c.getElementsByTagNameNS('urn:schemas-microsoft-com:vml', 'imagedata').length && !c.getElementsByTagNameNS(W, 'txbxContent').length && c.getElementsByTagNameNS('urn:schemas-microsoft-com:vml', '*').length) { out += await keptHtml(c, 'Rysunek z Worda'); break; }
           const VML='urn:schemas-microsoft-com:vml', OFFICE='urn:schemas-microsoft-com:office:office';
           const px=(value:string|null|undefined):number|null=>{
             const m=/^([+]?(?:\d+(?:\.\d+)?|\.\d+))(px|pt|in|cm|mm|pc)?$/i.exec(value?.trim()??'');
@@ -749,6 +832,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         }
         case 'drawing': {
           flush();
+          if (!/picture$/.test(c.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/main', 'graphicData')[0]?.getAttribute('uri') ?? 'picture') && !c.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/picture', 'pic').length || readShape(c, theme) || /Group$|Canvas$/.test(c.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/main', 'graphicData')[0]?.getAttribute('uri') ?? '')) { out += await drawingHtml(c, c); break; }
           const blip = c.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/main', 'blip')[0];
           const rid = blip ? wattr(blip, 'embed', R) : null;
           const svg=blip?.getElementsByTagNameNS('http://schemas.microsoft.com/office/drawing/2016/SVG/main','svgBlip')[0];
@@ -845,6 +929,9 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     if (quoteStyle) def.indentLeft = 1.27;
     let fmt = flowData(raw) + paraData(diffPara(paraFmtOf(raw, !isList), def))+
       (rtl?' dir="rtl"':bidi===false?' dir="ltr"':'')+(raw.pbg?' data-p-bg="'+raw.pbg+'"':'');
+    const border=quoteStyle?direct.pbd:raw.pbd,frame=readFrame(wordKid(pPr,'framePr'));
+    if(border)fmt+=` data-pbd="${esc(border)}"`;
+    if(frame)fmt+=` data-frame="${esc(frame)}"`;
     const own = sid ? ch[0] : undefined;
     if (continuation === null && own && !heading && !pstyle && !quoteStyle && own.name && !/^(normal|default paragraph font|list paragraph|body text|standardowy|akapit z listą)$/i.test(own.name)) fmt += ` data-sname="${esc(own.name)}"`;
     let base: RunProps = { ...defaults };
@@ -953,7 +1040,16 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           const code=codeParagraph(el);
           if(code!==null){closeAll();out+='<pre><code>'+esc(code)+'</code></pre>';continue;}
         }
+        const outerBoxes = boxes; boxes = [];
         let inner = await parHtml(el, info.base, info.heading || (info.pstyle ? 1 : 0));
+        const mine = boxes; boxes = outerBoxes;
+        if (blockSdt && inner && !inner.includes(PB) && !inner.includes('data-sdt=')) inner = sdtHtml(blockSdt, inner);
+        if (mine.length && !info.numId && info.continuation === null) {
+          closeAll();
+          for (const b of mine) out += info.align === 'center' || info.align === 'right' ? b.html.replace('&quot;wrap&quot;:&quot;none&quot;', `&quot;wrap&quot;:&quot;none&quot;,&quot;align&quot;:&quot;${info.align}&quot;`) : b.html;
+          // Akapit, który tylko trzymał kształt w swoim wierszu, nie zostawia pustej linii.
+          if (!inner && !sect && !info.breakBefore && mine.every((b) => b.own)) continue;
+        }
         const ps = info.pstyle ? ` data-pstyle="${info.pstyle}"` : '';
         if (info.breakBefore && container.localName !== 'tc') {
           if (info.numId) { closeAll(); out += '<div data-page-break></div>'; }
@@ -996,7 +1092,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         }
         if (info.continuation !== null) {
           while (stack[stack.length - 1].level > info.continuation) closeTop();
-          out += '<p' + alignAttr(info.align) + info.fmt + '>' + inner + '</p>';
+          out += '<p' + alignAttr(info.align) + info.fmt + '>' + inner + '</p>' + mine.map((b) => b.html).join('');
           continue;
         }
         const L = info.ilvl;
@@ -1029,7 +1125,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           } else {
             out += '</li>';
           }
-          out += `<li><p${alignAttr(info.align)}${info.fmt}>${inner}</p>`;
+          out += `<li><p${alignAttr(info.align)}${info.fmt}>${inner}</p>${mine.map((b) => b.html).join('')}`;
           continue;
         }
         closeAll();
@@ -1047,8 +1143,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         if (content) out += await blocks(content);
       } else if (name === 'sdt') {
         closeAll();
-        const sc = kid(el, 'sdtContent');
-        if (sc) out += await blocks(sc);
+        const sc = kid(el, 'sdtContent'), pr = sdtPrOf(el), only = sc ? kids(sc) : [];
+        if (sc) { const before = blockSdt; blockSdt = pr && only.length === 1 && only[0].localName === 'p' ? pr : null; out += await blocks(sc); blockSdt = before; }
       } else if (name === 'sdtContent' || name === 'ins' || name === 'moveTo' || name === 'customXml') {
         closeAll();
         out += await blocks(el);
@@ -1083,6 +1179,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       const result: Element[] = [];
       for (const child of kids(parent)) {
         if (child.namespaceURI !== W) continue;
+        if (child.localName === 'sdt' && target === 'tc') { const pr = sdtPrOf(child), cell = kid(kid(child, 'sdtContent'), 'tc'); if (pr && cell) cellSdt.set(cell, pr); }
         if (child.localName === target) result.push(child);
         else if (['sdt','sdtContent','customXml','ins','moveTo'].includes(child.localName))
           result.push(...structural(child,target));
@@ -1210,7 +1307,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           (CELL_SIDES.some(k=>cpad[k]!=null&&cpad[k]!==DOCX_CELL_PADDING[k])?' data-cpad="'+paddingData(cpad)+'"':'')+(custom?' data-cborder="'+bordersData(custom)+'"':'');
         const attrs = widthAttr(grid, c.col, c.span) + (c.span > 1 ? ` colspan="${c.span}"` : '') + (c.rowspan > 1 ? ` rowspan="${c.rowspan}"` : '')
           + (fillV && /^[0-9a-f]{6}$/i.test(fillV) && !(c.header && fillV.toUpperCase() === 'EEEEEE') ? ` data-bg="#${fillV.toLowerCase()}"` : '') + (noBd ? ' data-bd="none"' : '')+extra;
-        let inner = c.el ? await blocks(c.el) : '';
+        const before = blockSdt; blockSdt = c.el && kids(c.el, 'p').length === 1 ? cellSdt.get(c.el) ?? null : null;
+        let inner = c.el ? await blocks(c.el) : ''; blockSdt = before;
         if (!inner) inner = '<p></p>';
         h += `<${tag}${attrs}>${inner}</${tag}>`;
       }

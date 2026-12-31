@@ -104,7 +104,7 @@ it('P17-020 optionally coerces decimal text for value aggregations without chang
   expect(buildPivotTable(input,{...base,numericText:true}).matrix[1]).toEqual(['A',5.5,1]);
   expect(()=>buildPivotTable(input,{...base,columns:[{field:0}]})).toThrow();
   expect(()=>buildPivotTable([['G','V'],['A',new Err('#N/D!')]],base)).toThrow();
-  const wide=[['R','C','V'],...Array.from({length:201},(_,i)=>['A',i,1])];
+  const wide=[['R','C','V'],...Array.from({length:16385},(_,i)=>['A',i,1])];
   expect(()=>buildPivotTable(wide,{rows:[{field:0}],columns:[{field:1}],measures:[{field:2,fn:'sum'}]})).toThrow();
   expect(buildPivot(input,{rowField:0,colField:null,valField:1,fn:'sum'})[1]).toEqual(['A',5.5]);
 });
