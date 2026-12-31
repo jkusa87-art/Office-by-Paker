@@ -1,6 +1,8 @@
 // Wykresy arkusza: dane z zakresu komórek → SVG (kolumnowy, liniowy, kołowy).
 export type ChartType = 'column' | 'line' | 'pie' | 'bar' | 'area' | 'scatter';
-export interface ChartDef { sourceDeleted?: boolean; id: string; type: ChartType; title: string; r1: number; c1: number; r2: number; c2: number; x: number; y: number; w: number; h: number }
+export interface ChartDef { src?: import('./xlsx-foreign').ForeignObj; srcKey?: string; sourceDeleted?: boolean; id: string; type: ChartType; title: string; r1: number; c1: number; r2: number; c2: number; x: number; y: number; w: number; h: number }
+/** Wykres z pliku zachowuje pełny wygląd, dopóki nie zmieni się jego rodzaj, tytuł ani zakres danych. */
+export const chartKey = (d: ChartDef) => JSON.stringify([d.type, d.title, d.r1, d.c1, d.r2, d.c2, !!d.sourceDeleted]);
 export interface ChartData { cats: string[]; series: { name: string; vals: number[]; col?: number; missing?: boolean[] }[]; meta?: { catCol: number | null; headerRow: boolean; firstData: number } }
 
 export const PALETTE = ['#2b6cb0', '#dd6b20', '#2f855a', '#b83280', '#805ad5', '#d69e2e', '#319795', '#e53e3e'];

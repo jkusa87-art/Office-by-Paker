@@ -708,3 +708,14 @@ html.paker-bar body>header,html.paker-bar body>div>header,html.paker-bar #app>he
  .doc table[data-table-keep-next="1"],table[data-table-keep-next="1"] { break-after:avoid; }
  .doc table[data-table-keep-together="1"],table[data-table-keep-together="1"] { break-inside:avoid; }
 }
+
+/* Tabele: filtr w nagłówku, ikony reguł, łącza */
+.grid td.af { padding-right:20px; position:relative; } .grid td.af.frz { position:sticky; }
+.af-b { position:absolute; right:1px; top:50%; transform:translateY(-50%); width:17px; height:17px; padding:0; border:1px solid #b9c3cf; border-radius:3px; background:#fff; color:#4a5568; font-size:10px; line-height:14px; cursor:pointer; }
+.af-b.on { background:#2f855a; border-color:#2f855a; color:#fff; } .cf-ic { font-style:normal; margin-right:4px; float:left; }
+.af-pop { position:fixed; z-index:60; width:270px; max-width:calc(100vw - 8px); background:#fff; border:1px solid var(--line); border-radius:10px; box-shadow:0 10px 30px rgba(0,0,0,.18); padding:10px; font-size:13px; display:flex; flex-direction:column; gap:8px; }
+.af-pop .af-sort { display:flex; gap:6px; } .af-pop .af-sort button { flex:1; padding:6px; border:1px solid var(--line); border-radius:6px; background:transparent; color:inherit; cursor:pointer; }
+.af-pop .af-cond { display:grid; grid-template-columns:1fr 1fr; gap:6px; } .af-pop input[type=text],.af-pop input[type=search],.af-pop select { min-width:0; width:100%; box-sizing:border-box; padding:5px 7px; border:1px solid var(--line); border-radius:6px; background:#fff; color:inherit; }
+.af-pop .af-list { max-height:min(230px,35vh); overflow:auto; border:1px solid var(--line); border-radius:6px; padding:4px 6px; } .af-pop .af-list label { display:flex; gap:6px; align-items:center; padding:2px 0; } .af-pop .af-list label[hidden] { display:none; }
+.af-pop .row { display:flex; gap:6px; align-items:center; margin:0; } #csize { width:58px; } #cfont { width:112px; }
+.modal .grid3 > label, .modal .grid4 > label { min-width:0; } .modal .grid3 input[type=text], .modal .grid4 input[type=text], .modal .grid3 select { width:100%; min-width:0; box-sizing:border-box; }

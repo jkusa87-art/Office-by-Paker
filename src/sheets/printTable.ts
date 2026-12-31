@@ -1,6 +1,8 @@
 import { key, usedRange, rowHidden, rowHiddenMap, type Sheet, type Merge } from './model';
 import type { Val } from './formula';
 import { formatValue } from './format';
+import { decorator, extraCss, iconHtml } from './sheettools';
+import type { PageSetup } from './model';
 import { condFor, inRect, scaleColor, sparseScaleBounds, sparkSvg, sparkValues, type ColorScale } from './rules';
 import { esc, colorToHex, dataUriToBytes, bytesToDataUri } from '../io/util';
 
@@ -13,7 +15,17 @@ function printImageSource(src:string):string|undefined {
   return data?.bytes.length?bytesToDataUri(data.bytes,data.mime==='image/jpg'?'image/jpeg':data.mime):undefined;
 }
 
-export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spill?: ReadonlyMap<string, Val>): string {
+const PAPER: Record<number, [number, number, string]> = { 1: [216, 279, 'letter'], 5: [216, 356, 'legal'], 8: [297, 420, 'A3'], 9: [210, 297, 'A4'], 11: [148, 210, 'A5'] };
+/** Kartka, orientacja, marginesy oraz nagłówek i stopka wydruku według układu strony arkusza. */
+export function pagePrint(sh: Sheet): { paper: { width: number; height: number }; landscape: boolean; css: string } {
+  const p = sh.page, [width, height, name] = PAPER[p?.paper ?? 9] ?? PAPER[9], landscape = p?.landscape ?? true, m = p?.margins;
+  const mm = (v: number) => (v * 25.4).toFixed(1) + 'mm', now = new Date();
+  const text = (s: string) => s.replace(/&"[^"]*"|&K(?:[0-9A-Fa-f]{6}|\d\d[+-]\d{3})|&[BIUSEXYG]|&\d+/g, '').split(/(&[PNDTAFZ&])/).filter(Boolean).map((x) => x === '&P' ? 'counter(page)' : x === '&N' ? 'counter(pages)' :
+    JSON.stringify(x === '&D' ? now.toLocaleDateString('pl-PL') : x === '&T' ? now.toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' }) : x === '&A' ? sh.name : x === '&&' ? '&' : /^&[FZ]$/.test(x) ? '' : x).replace(/</g, '\\3c ').replace(/\\n/g, '\\a ')).join(' ');
+  const boxes = (s: string | undefined, at: 'top' | 'bottom') => { const o: Record<string, string> = {}; let k = 'C'; for (const x of (s ?? '').split(/(&[LCR])/)) { if (/^&[LCR]$/.test(x)) k = x[1]; else if (x) o[k] = (o[k] ?? '') + x; } return Object.entries(o).map(([z, v]) => `@${at}-${{ L: 'left', C: 'center', R: 'right' }[z]}{content:${text(v)};font:9pt Calibri,Carlito,Arial,sans-serif;white-space:pre}`).join(''); };
+  return { paper: { width, height }, landscape, css: `size:${name}${landscape ? ' landscape' : ''}; margin:${m ? [m.top, m.right, m.bottom, m.left].map(mm).join(' ') : '12mm'};${boxes(p?.header, 'top')}${boxes(p?.footer, 'bottom')}` };
+}
+export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spill?: ReadonlyMap<string, Val>, opt: { deco?: ReturnType<typeof decorator>; page?: PageSetup } = {}): string {
   if (sh.visibility) return '';
   const tooLarge = 'Za du\u017cy zakres wydruku. Zmniejsz obszar arkusza.';
   const dimension = (n: number | undefined, fallback:number) =>
@@ -92,8 +104,10 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
     const widths = cols.map(c => dimension(sh.colW[c],96));
     const total = widths.reduce((a,b) => a+b, 0);
     // A4 landscape, 12 mm margins on each side.
-    const pageWidth = (297 - 24) * 96 / 25.4;
-    const scale = Math.min(1, pageWidth / total);
+    const job = pagePrint({ ...sh, page: opt.page }), mg = opt.page?.margins, side = mg ? (mg.left + mg.right) * 25.4 : 24;
+    const pageWidth = Math.max(40, (job.landscape ? job.paper.height : job.paper.width) - side) * 96 / 25.4;
+    const fixed = sh.page && sh.page.fitW === undefined ? (sh.page.scale ?? 100) / 100 : 1;
+    const scale = Math.min(fixed, pageWidth / total);
     const overlays = new Map<string,string>();
     if (images.length) {
       const x = new Map<number,number>(), y = new Map<number,number>();
@@ -121,8 +135,11 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
     }
     const group = widths.map(w => '<col style="width:' + w * scale + 'px">').join('');
     let h = '<h2 class="pt-title">' + esc(sh.name) + '</h2><table class="pt" style="table-layout:fixed;width:' +
-      total * scale + 'px"><colgroup>' + group + '</colgroup><tbody>';
-    for (const r of rows) {
+      total * scale + 'px"><colgroup>' + group + '</colgroup>';
+    const tr = sh.page?.titleRows, titles = tr ? rows.filter((r) => r >= tr[0] && r <= tr[1]) : [];
+    if (titles.length && titles.length < rows.length && !sh.merges.some((m) => m.r1 <= tr![1] && m.r2 > tr![1])) { h += '<thead>'; titles.forEach(line); h += '</thead>'; } else titles.length = 0;
+    h += '<tbody>'; rows.filter((r) => !titles.includes(r)).forEach(line);
+    function line(r: number) {
       h += '<tr style="height:' + dimension(sh.rowH?.[r],24) + 'px">';
       for (const c of cols) {
         const k = key(r,c);
@@ -130,13 +147,13 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
         const sp = spans.get(k);
         const sr = sp?.sourceR ?? r, sc = sp?.sourceC ?? c;
         const v = read(sr,sc), s = sh.cells[key(sr,sc)]?.s;
-        const rule = sh.cf?.length ? condFor(sh,sr,sc,v) : undefined;
+        const base = sh.cf?.length ? condFor(sh,sr,sc,v) : undefined, dec = opt.deco?.(sr,sc,v,base), rule = dec ? dec.look : base;
         const scaleRule = typeof v === 'number' && sh.scales?.find(g => inRect(g,sr,sc));
         const bg = printColor(rule?.bg) ?? (scaleRule && typeof v === 'number' ? printColor(scaleFill(scaleRule,v)) : undefined) ?? printColor(s?.bg);
         const color = printColor(rule?.color) ?? printColor(s?.color);
         const align = s?.align && ['left','center','right'].includes(s.align) ? s.align : (typeof v === 'number' ? 'right' : typeof v === 'boolean' ? 'center' : 'left');
         const st = [`text-align:${align}`];
-        if (s?.b || rule?.b) st.push('font-weight:700'); if (s?.i) st.push('font-style:italic'); if (s?.u) st.push('text-decoration:underline');
+        if (s?.b || rule?.b) st.push('font-weight:700'); if (s?.i) st.push('font-style:italic'); st.push(...extraCss(s, dec));
         if (color) st.push('color:' + color);
         if (bg) st.push('background:' + bg);
         if (s?.font) st.push("font-family:'" + s.font.replace(/['\\]/g,'') + "',Calibri,Carlito,Arial,sans-serif");
@@ -146,6 +163,7 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
             if (s.bd.includes(side[0])) st.push('border-' + side + ':' + width + 'px solid ' + (printColor(s.bc) ?? '#111'));
           }
         }
+        if (sh.page?.grid && !s?.bd) st.push('border:1px solid #bbb');
         const spark = sparks.get(k);
         if (spark) {
           const {src, type, color} = spark;
@@ -158,7 +176,7 @@ export function printTable(sh: Sheet, value: (r: number, c: number) => Val, spil
         if (s?.va && ['top','middle','bottom'].includes(s.va)) st.push('vertical-align:' + s.va);
         if (typeof s?.size==='number' && Number.isFinite(s.size) && s.size>0) st.push('font-size:' + s.size + 'pt');
         if (overlays.has(k)) st.push('position:relative');
-        h += `<td style="${esc(st.join(';'))}"${sp ? ` colspan="${sp.cs}" rowspan="${sp.rs}"` : ''}>${esc(formatValue(v, s?.fmt))}${overlays.get(k) ?? ''}</td>`;
+        h += `<td style="${esc(st.join(';'))}"${sp ? ` colspan="${sp.cs}" rowspan="${sp.rs}"` : ''}>${iconHtml(dec)}${dec?.look.hide ? '' : esc(formatValue(v, s?.fmt))}${overlays.get(k) ?? ''}</td>`;
       }
       h += '</tr>';
     }

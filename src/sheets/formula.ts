@@ -1,5 +1,6 @@
 // Silnik formuł: tokenizer -> parser -> ewaluator. Przechowujemy formuły w angielskich nazwach
 // (jak w XLSX/ODS); polskie nazwy funkcji są tłumaczone przy wpisywaniu.
+import { resolveStruct } from './tables';
 import { Workbook, colIndex, colName, getCell, calendarInput } from './model';
 import { formatValue } from './format';
 import { fitRegression } from './regression';
@@ -580,7 +581,7 @@ const PL: Record<string, string> = {
   'WYSZUKAJ.POZIOMO': 'HLOOKUP', 'INDEKS': 'INDEX', 'PODAJ.POZYCJĘ': 'MATCH', 'WYBIERZ': 'CHOOSE', 'WARUNKI': 'IFS', 'PRZEŁĄCZ': 'SWITCH', 'JEŻELI.ND': 'IFNA',
   'TEKST': 'TEXT', 'WARTOŚĆ': 'VALUE', 'ZNAJDŹ': 'FIND', 'SZUKAJ.TEKSTU': 'SEARCH', 'PODSTAW': 'SUBSTITUTE', 'ZASTĄP': 'REPLACE', 'POWT': 'REPT',
   'Z.WIELKIEJ.LITERY': 'PROPER', 'PORÓWNAJ': 'EXACT', 'POŁĄCZ.TEKSTY': 'TEXTJOIN', 'ZNAK': 'CHAR', 'KOD': 'CODE', 'ZŁĄCZ.TEKST': 'CONCAT',
-  'CZY.LICZBA': 'ISNUMBER', 'CZY.TEKST': 'ISTEXT', 'CZY.PUSTA': 'ISBLANK', 'FORMUŁA.TEKST': 'FORMULATEXT', 'CZĘSTOŚĆ': 'FREQUENCY', 'CZY.BŁĄD': 'ISERROR', 'CZY.BRAK': 'ISNA', 'CZY.LOGICZNA': 'ISLOGICAL', 'CZY.PARZYSTE': 'ISEVEN', 'CZY.NIEPARZYSTE': 'ISODD',
+  'CZY.LICZBA': 'ISNUMBER', 'CZY.TEKST': 'ISTEXT', 'CZY.PUSTA': 'ISBLANK', 'FORMUŁA.TEKST': 'FORMULATEXT', 'HIPERŁĄCZE': 'HYPERLINK', 'CZĘSTOŚĆ': 'FREQUENCY', 'CZY.BŁĄD': 'ISERROR', 'CZY.BRAK': 'ISNA', 'CZY.LOGICZNA': 'ISLOGICAL', 'CZY.PARZYSTE': 'ISEVEN', 'CZY.NIEPARZYSTE': 'ISODD',
   'NAJWIĘKSZY': 'LARGE', 'NAJMNIEJSZY': 'SMALL', 'POZYCJA': 'RANK', 'ODCH.STANDARD': 'STDEV', 'ODCH.STANDARDOWE': 'STDEV', 'WARIANCJA': 'VAR', 'ILOCZYN': 'PRODUCT', 'SUMA.KWADRATÓW': 'SUMSQ',
   'WYST.NAJCZĘŚCIEJ': 'MODE', 'PERCENTYL': 'PERCENTILE', 'KWARTYL': 'QUARTILE', 'WSP.KORELACJI': 'CORREL', 'NACHYLENIE': 'SLOPE', 'ODCIĘTA': 'INTERCEPT',
   'LOS': 'RAND', 'LOS.ZAKR': 'RANDBETWEEN', 'DATA': 'DATE', 'ROK': 'YEAR', 'MIESIĄC': 'MONTH', 'DZIEŃ': 'DAY', 'DZIEŃ.TYG': 'WEEKDAY', 'NR.SER.DATY': 'EDATE', 'EOMONTH': 'EOMONTH', 'DNI': 'DAYS',
@@ -598,7 +599,11 @@ const PL: Record<string, string> = {
 };
 
 // ---------------- tokenizer ----------------
-type Tok = { t: 'badref' | 'error' | 'num' | 'str' | 'ref' | 'id' | 'op' | 'sep' | 'lp' | 'rp' | 'lb' | 'rb'; v: string };
+type Tok = { t: 'struct' | 'badref' | 'error' | 'num' | 'str' | 'ref' | 'id' | 'op' | 'sep' | 'lp' | 'rp' | 'lb' | 'rb'; v: string };
+// Odwołanie strukturalne do tabeli: Tab1[Razem], Tab1[[#This Row],[Ile]], [@Ile]. Obliczenia zamieniają je wcześniej na adresy.
+const GROUP = String.raw`\[(?:'.|[^\[\]']|\[(?:'.|[^\[\]'])*\])*\]`;
+const STRUCT = String.raw`(?:[\p{L}_\\][\p{L}\p{N}_.\\]*${GROUP}|(?!\[[^\[\]]*\][^,;()+*/&=<>]*!)${GROUP})`;
+const STRUCT_AT = new RegExp('^' + STRUCT, 'u');
 function tokenize(src: string): Tok[] {
   const out: Tok[] = [];
   let i = 0;
@@ -621,6 +626,8 @@ function tokenize(src: string): Tok[] {
     if(error){out.push({t:'error',v:error[0].toUpperCase()});i+=error[0].length;continue;}
     let m = /^(\d+([.]\d*)?|[.]\d+)([eE][+-]?\d+)?/.exec(rest);
     if (m) { out.push({ t: 'num', v: m[0] }); i += m[0].length; continue; }
+    m = STRUCT_AT.exec(rest);
+    if (m) { out.push({ t: 'struct', v: m[0] }); i += m[0].length; continue; }
     // referencja (opcjonalnie z arkuszem) lub zakres
     m = /^((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?(?![\p{L}\p{N}_.(])/u.exec(rest);
     if (m) { out.push({ t: 'ref', v: m[0] }); i += m[0].length; continue; }
@@ -697,6 +704,7 @@ export function parseFormula(src: string): Node {
       case 'num': return { t: 'num', v: parseFloat(tk.v) };
       case 'str': return { t: 'str', v: tk.v };
       case 'badref': return {t:'badref'};
+      case 'struct': throw new Err('#NAZWA?');
       case 'error':return {t:'error',code:errorNames[tk.v]??(tk.v==='#WARTOŚĆ!'?'#ARG!':tk.v)};
       case 'lb': {
         const rows:Val[][]=[[]];let count=0,width=0;
@@ -855,7 +863,7 @@ export class Evaluator {
           const cell=sh.cells[k],[r0,c0]=k.split(',').map(Number);
           try{
             const directRandom=/^\s*RANDARRAY\s*\(/i.test(cell.f!);
-            const ast=parseFormula(cell.f!);
+            const ast=parseFormula(resolveStruct(cell.f!,this.wb,si,r0,c0));
             // The same volatile direct anchor may be revisited while a forward
             // spill dependency settles. Preserve its draw within this evaluation.
             const direct=directRandom&&ast.t==='fn'&&ast.name==='RANDARRAY'&&ast.args.every(a=>a.t==='num'||a.t==='bool'||a.t==='omitted'||(a.t==='un'&&a.a.t==='num'));
@@ -961,8 +969,9 @@ export class Evaluator {
       this.stack.add(k);
       const savedScope = this.scope; this.scope = [];
       try {
-        let ast = this.asts.get(cell.f);
-        if (!ast) { try { ast = parseFormula(cell.f); } catch (e) { ast = e instanceof Err ? e : new Err('#BŁĄD!'); } this.asts.set(cell.f, ast); }
+        const text = cell.f.includes('[') ? resolveStruct(cell.f, this.wb, si, r, c) : cell.f;
+        let ast = this.asts.get(text);
+        if (!ast) { try { ast = parseFormula(text); } catch (e) { ast = e instanceof Err ? e : new Err('#BŁĄD!'); } this.asts.set(text, ast); }
         v = isErr(ast) ? ast : this.scalar(this.atOrigin(r,c,()=>this.ev(ast as Node,si)));
         if ((v as unknown) instanceof Lambda) v = new Err('#ARG!');
       } catch (e) { v = e instanceof Err ? e : new Err('#BŁĄD!'); }
@@ -975,6 +984,17 @@ export class Evaluator {
     // Values evaluated while a spill map is incomplete are provisional.
     if(!this.building.size)this.memo.set(k, v);
     return v;
+  }
+
+  /** Wynik formuły spoza komórki (reguły formatowania, źródła list) liczonej tak, jakby stała w komórce r,c. */
+  evaluate(src: string, si: number, r: number, c: number): Val | Val[][] {
+    const saved = this.scope; this.scope = [];
+    try {
+      const text = resolveStruct(src.replace(/^=/, ''), this.wb, si, r, c);
+      let ast = this.asts.get(text);
+      if (!ast) { try { ast = parseFormula(text); } catch (e) { ast = e instanceof Err ? e : new Err('#BŁĄD!'); } this.asts.set(text, ast); }
+      return isErr(ast) ? ast : this.atOrigin(r, c, () => this.ev(ast as Node, si));
+    } catch (e) { return e instanceof Err ? e : new Err('#BŁĄD!'); } finally { this.scope = saved; }
   }
 
   /** Rozmiar [wiersze, kolumny] wyniku tablicowego formuły w komórce (lub null). */
@@ -3185,6 +3205,11 @@ export class Evaluator {
         // format-code metadata are not represented by the workbook model.
         return new Err('#ARG!');
       }
+      case 'HYPERLINK': {
+        if (args.length < 1 || args.length > 2) return new Err('#ARG!');
+        return this.scalar(this.ev(args[args.length - 1], si));
+      }
+      case 'LINKTARGET__': return args.length ? this.scalar(this.ev(args[0], si)) : new Err('#ARG!'); // adres dla edytora, nie dla użytkownika
       case 'FORMULATEXT': {
         if(args.length!==1)return new Err('#ARG!');
         const a=this.metadataRef(args[0],si);
@@ -5147,6 +5172,16 @@ function criterion(c: Val): (v: Val) => boolean {
 // ---------------- narzędzia: przepisywanie referencji ----------------
 /** Zamienia referencje w formule funkcją f(sheet, r, c) -> tekst; reszta formuły bez zmian. */
 export function mapRefs(src: string, f: (sheet: string | undefined, c1: string, r1: string, c2: string | undefined, r2: string | undefined, raw: string) => string): string {
+  if (src.includes('[')) {
+    // Nazwy kolumn w odwołaniach do tabel (np. Tab1[Q1]) nie są adresami komórek.
+    let out = '', at = 0;
+    const cut = new RegExp('"(?:[^"]|"")*"|\'(?:[^\']|\'\')*\'!|' + STRUCT, 'gu');
+    for (const m of src.matchAll(cut)) {
+      if (m[0][0] === '"' || m[0].endsWith('!')) continue;
+      out += mapRefs(src.slice(at, m.index), f) + m[0]; at = m.index + m[0].length;
+    }
+    if (at) return out + (at < src.length ? mapRefs(src.slice(at), f) : '');
+  }
   const re = /("([^"]|"")*")|((?:'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?::(\$?)([A-Za-z]{1,3})(\$?)(\d+))?(?![\p{L}\p{N}_.(])/gu;
   return src.replace(re, (m, str, _a, sheetPart, d1, c1, d2, r1, d3, c2, d4, r2, offset) => {
     if (str || (offset && /[\p{L}\p{N}_.\]]/u.test(src[offset-1]))) return m;

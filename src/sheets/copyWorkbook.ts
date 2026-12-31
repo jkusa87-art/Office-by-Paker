@@ -25,7 +25,7 @@ export function copyWorkbookSheets(source:Workbook,target:Workbook,selected?:rea
   // An explicit hidden-only selection is safe if a visible destination tab
   // remains. Keep the existing whole-workbook rejection for malformed inputs.
   if((!chosen.some(s=>!s.visibility)&&(selected===undefined||!target.sheets.some(s=>!s.visibility)))||
-    chosen.some(s=>s.foreign?.length))return fail();
+    chosen.some(s=>s.foreign?.length||s.tables?.length))return fail();
   const names=new Map<string,string>(),reserved=new Set(target.sheets.map(s=>s.name.toLowerCase()));
   const sourceNames=new Set<string>();
   for(const s of source.sheets){
@@ -79,6 +79,9 @@ export function copyWorkbookSheets(source:Workbook,target:Workbook,selected?:rea
     const cloned:Sheet=JSON.parse(JSON.stringify(s));
     cloned.name=names.get(s.name.toLowerCase())!;
     delete cloned.origName;
+    // Zapis z pliku źródłowego odwołuje się do jego stylów, tabel i motywu – kopia zostaje przy zwykłych danych.
+    delete cloned.pivots;delete cloned.cf14;for(const ch of cloned.charts??[]){delete ch.src;delete ch.srcKey;}
+    for(const c of Object.values(cloned.cells))if(c.s)delete c.s.raw;
     for(const cell of Object.values(cloned.cells))if(cell.f!==undefined){
       try{check(parseFormula(cell.f));}catch{return fail();}
       cell.f=mapRefs(cell.f,(sheet,c,r,c2,r2,raw)=>{

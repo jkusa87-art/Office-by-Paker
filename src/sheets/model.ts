@@ -8,10 +8,32 @@ export interface Style {
   bd?: string;                             // obramowania: litery t, b, l, r
   bw?: 'medium' | 'thick'; bc?: string;    // grubość i kolor linii (brak = cienka, czarna)
   va?: 'top' | 'middle' | 'bottom'; wrap?: boolean;
+  strike?: boolean; indent?: number; rot?: number; // przekreślenie, wcięcie, obrót tekstu (stopnie jak w Excelu)
+  raw?: number; // numer w Workbook.raws: szczegóły XLSX, których nie edytujemy
 }
+export interface RawStyle { font?: string; border?: string; borderKey?: string; fill?: string; fillKey?: string; align?: Record<string, string>; prot?: string }
 export interface SheetImage { src: string; r: number; c: number; dx: number; dy: number; w: number; h: number }
-export interface Cell { v?: number | string | boolean; f?: string; s?: Style; note?: string; error?: true; currency?: string }
+export interface Cell { v?: number | string | boolean; f?: string; s?: Style; note?: string; error?: true; currency?: string; rich?: { t: string; x: string } }
 export interface Merge { r1: number; c1: number; r2: number; c2: number }
+export type FilterOp = 'eq' | 'ne' | 'gt' | 'ge' | 'lt' | 'le' | 'contains' | 'begins' | 'ends' | 'notcontains';
+/** Warunek filtra jednej kolumny: lista wartości, warunki albo nierozpoznany zapis z pliku. */
+export interface FilterCol { vals?: string[]; blank?: boolean; cond?: { op: FilterOp; v: string }[]; or?: boolean; xml?: string }
+/** Autofiltr z przyciskami w nagłówku; klucze `cols` liczone od pierwszej kolumny zakresu. */
+export interface FilterRange extends Merge { cols: Record<number, FilterCol> }
+export interface DataTable extends Merge {
+  name: string; cols: string[]; style?: string; stripes?: boolean; colStripes?: boolean; firstCol?: boolean; lastCol?: boolean;
+  noHeader?: boolean; totals?: boolean; filter?: Record<number, FilterCol>; colx?: Record<number, { attrs: Record<string, string>; xml: string }>;
+}
+export interface Link extends Merge { url?: string; loc?: string; tip?: string }
+/** Dodatkowa reguła formatowania warunkowego (paski danych, ikony, formuła, duplikaty…) z zapisem XLSX. */
+export interface ExtraRule { rects: Merge[]; o: { r: number; c: number }; p: number; type: string; xml: string; dxf?: string; st?: { color?: string; bg?: string; b?: boolean; i?: boolean; u?: boolean; strike?: boolean } }
+export interface PageSetup {
+  landscape?: boolean; paper?: number; scale?: number; fitW?: number; fitH?: number;
+  margins?: { left: number; right: number; top: number; bottom: number; header: number; footer: number }; // cale
+  header?: string; footer?: string; hf?: string; grid?: boolean; headings?: boolean; centerH?: boolean; centerV?: boolean;
+  titleRows?: [number, number]; titleCols?: [number, number]; rowBreaks?: number[]; colBreaks?: number[]; attrs?: Record<string, string>;
+}
+export interface PivotKeep { r1: number; c1: number; r2: number; c2: number; path: string; cache: string }
 export interface Sheet {
   visibility?: 'hidden' | 'veryHidden';
   tabColor?: string; // explicit #RRGGBB worksheet tab color
@@ -35,9 +57,22 @@ export interface Sheet {
   dv?: import('./rules').Validation[];    // sprawdzanie poprawności danych
   spark?: import('./rules').Sparkline[];  // minigrafy w komórkach
   protect?: boolean;               // ochrona arkusza (blokada edycji)
+  af?: FilterRange;                // autofiltr z przyciskami w nagłówku
+  tables?: DataTable[];            // tabele Excela
+  links?: Link[];                  // hiperłącza komórek
+  cfx?: ExtraRule[];               // dodatkowe reguły formatowania warunkowego
+  cf14?: { rects: Merge[]; xml: string }[]; // reguły z rozszerzenia Excela 2010+
+  dvx?: (Merge & { o: { r: number; c: number }; xml: string })[]; // poprawność danych, której nie edytujemy
+  page?: PageSetup;                // układ strony wydruku
+  protA?: Record<string, string>;  // szczegóły ochrony arkusza z pliku
+  rowO?: Record<number, number>; colO?: Record<number, number>; // poziomy grupowania
+  fmtA?: Record<string, string>;   // domyślne wymiary z pliku
+  pivots?: PivotKeep[];            // tabele przestawne z pliku
   images?: SheetImage[];           // obrazy zakotwiczone w komórce (px)
 }
-export interface Workbook { sheets: Sheet[]; chartNames?: { name: string; ref: string }[]; names?: { name: string; ref: string }[] }
+export interface Workbook { sheets: Sheet[]; chartNames?: { name: string; ref: string }[]; names?: { name: string; ref: string }[];
+  kept?: { name: string; ref: string; sheet?: string; hidden?: boolean }[]; // nazwy z pliku, których nie edytujemy
+  raws?: RawStyle[]; theme?: string; accents?: string[]; parts?: Record<string, import('./xlsx-foreign').ForeignPart>; caches?: { id: string; path: string }[]; lost?: string[] }
 
 export const key = (r: number, c: number) => `${r},${c}`;
 export const validTabColor = (value: unknown): value is string => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);

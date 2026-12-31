@@ -32,11 +32,12 @@ test('XLSX uses named base styles, theme luminance and palette overrides', async
   const wb = await fixture();
   const cells = wb.sheets[0].cells;
   const inherited = {b:true,color:'#112233',bg:'#40ff40',bd:'b',bw:'medium',bc:'#123456',align:'right',wrap:true,fmt:'0.00%'};
-  expect(cells['0,1'].s).toEqual(inherited);
-  expect(cells['0,2'].s).toEqual(inherited);
+  // `raw` wskazuje zachowany oryginalny zapis wypełnienia i ramki.
+  expect({...cells['0,1'].s,raw:undefined}).toEqual({...inherited,raw:undefined});
+  expect({...cells['0,2'].s,raw:undefined}).toEqual({...inherited,raw:undefined});
   expect(cells['0,3'].s).toEqual({color:'#ff0000',align:'left'});
   const back = await importXlsx(await exportXlsx(wb));
-  expect(back.sheets[0].cells['0,1'].s).toEqual(inherited);
+  expect({...back.sheets[0].cells['0,1'].s,raw:undefined}).toEqual({...inherited,raw:undefined});
 });
 
 test('XLSX built-in clock formats and elapsed time stay distinct', async () => {
