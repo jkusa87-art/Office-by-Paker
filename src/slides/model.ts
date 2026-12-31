@@ -144,11 +144,19 @@ export interface El {
   /** identyfikator grupy – obiekty o tym samym `grp` zaznaczają się i przesuwają razem */
   grp?: string;
   /** animacja wejścia w pokazie (kolejne kliknięcia, w kolejności obiektów na slajdzie) */
-  anim?: 'appear' | 'fade' | 'wipe';
+  anim?: 'appear' | 'fade' | 'wipe' | 'fly' | 'float' | 'zoom' | 'split' | 'circle' | 'turn' | 'pulse' | 'grow' | 'spin' | 'teeter' | 'xAppear' | 'xFade' | 'xWipe' | 'xFly' | 'xZoom';
+  /** kiedy rusza efekt (brak = po kliknięciu) i z jakim opóźnieniem (ms) */
+  animStart?: 'with' | 'after'; animDelay?: number;
+  /** film lub dźwięk (typ image): plik w `media` albo adres w sieci; `img` to klatka podglądu */
+  av?: { kind: 'video' | 'audio'; media?: string; url?: string; auto?: boolean; loop?: boolean; mute?: boolean };
+  /** symbol zastępczy układu z PowerPointa */
+  ph?: { type?: string; idx?: string; sz?: string; orient?: string };
+  /** obiekt pochodzący z układu (skrót wyglądu); sp – numer kształtu w pliku; raw – klucz obiektu zachowanego w Deck.keep */
+  lay?: string; sp?: string; raw?: string; rawKey?: string;
   animDuration?:number; animDirection?:AnimationDirection;
   animOrder?: number;
   /** wykres: dane i typ (obraz PNG w `img` służy do eksportu) */
-  ch?: { type: 'column' | 'line' | 'pie' | 'bar' | 'area' | 'scatter'; title: string; hole?: boolean; cats: string[]; series: { name: string; vals: number[]; missing?: boolean[] }[] };
+  ch?: { type: import('../sheets/chart').ChartType; title: string; hole?: boolean; cats: string[]; series: { name: string; vals: number[]; missing?: boolean[]; kind?: import('../sheets/chart').SeriesKind; sec?: boolean }[] };
 }
 
 /** Choose the higher contrast of black and white for the actual header fill. */
@@ -901,9 +909,10 @@ export function moveAnimationStep(els:El[],target:El,index:number):boolean{
 }
 /** Sekcja: kolejne slajdy z tym samym `id`. */
 export interface Section { id: string; name: string }
-export interface Slide { name?: string; bg?: string; els: El[]; notes?: string; transition?: Transition; transitionSpeed?:TransitionSpeed; transitionDirection?:TransitionDirection; zoomDirection?:'in'|'out'; splitOrientation?:SplitOrientation; splitDirection?:SplitDirection; patternOrientation?:PatternOrientation; wheelSpokes?:WheelSpokes; coverDirection?:CoverDirection; advanceAfter?:number; section?: Section; hideMaster?: boolean; hidden?: boolean }
+export interface Slide { layout?: string; src?: import('./template').SlideSource; bgImg?: string; /** oryginalna oś czasu i stan, przy którym nadal jest aktualna */ timing?: { xml: string; key: string; groups: Record<string, string> };
+  name?: string; bg?: string; els: El[]; notes?: string; transition?: Transition; transitionSpeed?:TransitionSpeed; transitionDirection?:TransitionDirection; zoomDirection?:'in'|'out'; splitOrientation?:SplitOrientation; splitDirection?:SplitDirection; patternOrientation?:PatternOrientation; wheelSpokes?:WheelSpokes; coverDirection?:CoverDirection; advanceAfter?:number; section?: Section; hideMaster?: boolean; hidden?: boolean }
 /** `master` – slajd wzorcowy: tło i obiekty widoczne na wszystkich slajdach. */
-export interface Deck { w: number; h: number; slides: Slide[]; media: Record<string, string>; master?: Slide }
+export interface Deck { w: number; h: number; slides: Slide[]; media: Record<string, string>; master?: Slide; tpl?: import('./template').Template; keep?: Record<string, import('../sheets/xlsx-foreign').ForeignObj> }
 
 /** Znacznik numeru slajdu w tekście. */
 export const NUM_FIELD = '‹#›';

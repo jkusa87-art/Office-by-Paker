@@ -94,7 +94,7 @@ describe('slides next improvements',()=>{
     expect(resizeImageBox(original,'nw',-100,-20)).toEqual({x:-90,y:-30,w:300,h:150});
     expect(resizeImageBox(original,'e',100,0)).toEqual({x:10,y:-5,w:300,h:150});
   });
-  it('rejects a combined native PPTX chart rather than silently discarding chart data',async()=>{
+  it('keeps a combined native PPTX chart instead of silently discarding chart data',async()=>{
     const deck=cleanDeck();deck.slides[0].els=[{id:'chart',type:'chart',x:20,y:20,w:250,h:200,ch:{type:'column',title:'chart',cats:['A'],series:[{name:'Series',vals:[1]}]}}];
     const bytes=await exportPptx(deck);
     expect((await importPptx(bytes)).slides[0].els[0].ch?.series).toHaveLength(1);
@@ -102,6 +102,9 @@ describe('slides next improvements',()=>{
     const path='ppt/charts/chart1.xml',xml=await zip.file(path)!.async('string');
     const series=xml.match(/<c:ser>[\s\S]*?<\/c:ser>/)?.[0];expect(series).toBeTruthy();
     zip.file(path,xml.replace('</c:plotArea>','<c:lineChart><c:grouping val="standard"/>'+series+'</c:lineChart></c:plotArea>'));
-    await expect(importPptx(await zip.generateAsync({type:'uint8array'}))).rejects.toThrow(/wykres kombinowany/);
+    const round=await importPptx(await zip.generateAsync({type:'uint8array'}));expect(round.slides[0].els[0].raw).toBeTruthy();
+    const out=await JSZip.loadAsync(await exportPptx(round)),chart=Object.keys(out.files).find(f=>/^ppt\/charts\/[^/]+\.xml$/.test(f))!;
+    expect(await out.file(chart)!.async('string')).toContain('<c:lineChart>');
+    expect(round.slides[0].els[0].ch).toMatchObject({type:'combo',series:[{kind:'column'},{kind:'line'}]});
   });
 });

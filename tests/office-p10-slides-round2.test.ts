@@ -36,13 +36,15 @@ describe('P10 slides second batch regressions',()=>{
       expect(result.slides[0].els.at(-1)?.paras?.[0].align).toBe('justify');
     }
   });
-  it('rejects native PPTX chart types that cannot be represented rather than creating a destructive placeholder',async()=>{
+  it('keeps native PPTX chart types that cannot be edited instead of a destructive placeholder',async()=>{
     const deck=cleanDeck();deck.slides[0].els=[{id:'ch',type:'chart',x:10,y:20,w:100,h:100,ch:{type:'column',title:'Test',cats:['a','b'],series:[{name:'a',vals:[1,2]}]}}];
     const zip=await JSZip.loadAsync(await exportPptx(deck));
     const path='ppt/charts/chart1.xml',xml=await zip.file(path)!.async('string');
     const changed=xml.replace(/c:barChart/g,'c:radarChart');expect(changed).not.toBe(xml);
     zip.file(path,changed);
-    await expect(importPptx(await zip.generateAsync({type:'uint8array'}))).rejects.toThrow(/typ wykresu/);
+    const round=await importPptx(await zip.generateAsync({type:'uint8array'}));expect(round.slides[0].els[0].raw).toBeTruthy();
+    const out=await JSZip.loadAsync(await exportPptx(round)),chart=Object.keys(out.files).find(f=>/^ppt\/charts\/[^/]+\.xml$/.test(f))!;
+    expect(await out.file(chart)!.async('string')).toContain('c:radarChart');
   });
   it('rejects duplicate PPTX shape identifiers rather than binding animation to the wrong shape',async()=>{
     const deck=cleanDeck();deck.slides[0].els=[shape('a'),shape('b')];

@@ -37,7 +37,10 @@ describe('slides P10 regressions',()=>{
     const changed=xml.replace(/<c:xVal>[\s\S]*?<\/c:xVal>/g,block=>++index===2?block.replace(/<c:v>1<\/c:v>/,'<c:v>99</c:v>'):block);
     expect(index).toBe(2);expect(changed).not.toBe(xml);
     zip.file(path,changed);
-    await expect(importPptx(await zip.generateAsync({type:'uint8array'}))).rejects.toThrow(/współrzędne X/);
+    const round=await importPptx(await zip.generateAsync({type:'uint8array'}));expect(round.slides[0].els[0].raw).toBeTruthy();
+    const out=await JSZip.loadAsync(await exportPptx(round)),chart=Object.keys(out.files).find(f=>/^ppt\/charts\/[^/]+\.xml$/.test(f))!;
+    expect(await out.file(chart)!.async('string')).toContain('<c:v>99</c:v>');
+    expect(round.slides[0].els[0].type).toBe('rect');
   });
   it('preserves explicit zero-width ODP strokes, including a zero overriding the default visible stroke',async()=>{
     const deck=cleanDeck();deck.slides[0].els=[{id:'a',type:'rect',x:10,y:20,w:200,h:100,fill:'#fff000',line:'#112233',lineW:2}];

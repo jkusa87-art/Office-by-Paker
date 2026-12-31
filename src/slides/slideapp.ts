@@ -13,6 +13,9 @@ import { EXTRA_SHAPES, shapePath } from './shapes';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
+import { ANIMS, CLASS_LABEL, animDef, animMs, animationSteps, isInstant, keyframes } from './anim';
+import { AV_ACCEPT, avSource, avType, MAX_AV, plate, videoPoster } from './av';
+import { applyLayout, slideFrom } from './template';
 import { tl, makeTable, tableEdit, editTableAtCell, tableEditTracks, validSlideText, tableReorder, tableTrackChange, tableShares, tableCellStyle, tableCellEdge, TABLE_SIDES, validTableRange, formatTableRange, formatTableGeometryRange, TableGeometryUpdate, copyTableCellFormat, clearTableRangeFormat, fillTableRange, tableRangeTsv, tableRangeCsv, tableNumberSeries, tableFillFromEdge, tableRangeBorderPreset, tableTrimRange, tableTransposeSquare, tableTextToColumns, tableSwapTracks, tableReverseTracks, tableRemoveDuplicateRows, pasteTableData, transferTableRange, transferBetweenSlideTables, transposeSlideTable, sortSlideTable, TableRange, TableCellStyle, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, splitClipFrames, isMaskTransition, isPatternTransition, validPatternOrientation, validWheelSpokes, validCoverDirection, coverOffset, maskTransitionFrames, CoverDirection, validAnimationDirection, validAdvanceAfter, validAnimationDuration, transitionDurationMs, moveAnimationStep, TransitionSpeed, TransitionDirection, AnimationDirection, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox, slideDuplicateOffset } from './model';
 import { esc, colorToHex } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
@@ -84,6 +87,9 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
   box.style.width = deck.w + 'px';
   box.style.height = deck.h + 'px';
   box.style.background = slideBg(deck, slide);
+  // Obraz w tle z pliku, dopóki ktoś nie zmieni koloru tła.
+  const backdrop = slide.bgImg && slide.bg === slide.src?.bg ? deck.media[slide.bgImg] : undefined;
+  if (backdrop) { box.style.backgroundImage = `url("${backdrop}")`; box.style.backgroundSize = '100% 100%'; }
   const num = deck.slides.indexOf(slide) + 1;
   const under = slide !== deck.master && !slide.hideMaster ? deck.master?.els ?? [] : [];
   for (const el of [...under, ...slide.els]) {
@@ -148,7 +154,18 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       if (el.fill) d.style.background = inkWithOpacity(el.fill,el.fillOpacity);
       if (el.line) d.style.border = `${el.lineW ?? 1}px ${el.dash==='dot'?'dotted':el.dash?'dashed':'solid'} ${inkWithOpacity(el.line,el.lineOpacity)}`;
     }
-    if (el.type === 'image') {
+    if (el.av && interactiveLinks) {
+      d.classList.add('av');
+      const m = document.createElement(el.av.kind), src = avSource(deck, el), poster = el.img && deck.media[el.img];
+      m.controls = true; m.preload = 'metadata'; m.loop = !!el.av.loop; m.muted = !!el.av.mute; m.dataset.auto = el.av.auto ? '1' : '';
+      if (m instanceof HTMLVideoElement) { m.playsInline = true; if (poster) m.poster = poster; }
+      else if (poster) { const pic = document.createElement('img'); pic.src = poster; pic.alt = el.alt ?? ''; d.appendChild(pic); }
+      m.setAttribute('aria-label', el.alt?.trim() || T(el.av.kind === 'video' ? 'Film' : 'Dźwięk')); m.src = src;
+      // Kliknięcie odtwarzacza nie przechodzi do następnego slajdu.
+      for (const ev of ['click', 'dblclick', 'pointerdown'] as const) m.addEventListener(ev, (e) => e.stopPropagation());
+      d.appendChild(m);
+    } else if (el.type === 'image') {
+      if (el.av) { d.classList.add('av'); d.dataset.av = el.av.kind; }
       if(el.line && (el.lineW??1)>0)d.style.border=`${el.lineW??1}px ${el.dash==='dot'?'dotted':el.dash?'dashed':'solid'} ${inkWithOpacity(el.line,el.lineOpacity)}`;
       const img = document.createElement('img');
       img.src = (el.img && deck.media[el.img]) || '';
@@ -511,7 +528,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         </div>
       </div>
       <input type="file" id="fileinput" hidden accept=".pptx,.pptm,.potx,.ppsx,.ppsm,.odp">
-      <input type="file" id="imginput" multiple hidden accept="image/*">
+      <input type="file" id="imginput" multiple hidden accept="image/*"><input type="file" id="avinput" hidden accept="${AV_ACCEPT}">
     </div>
     <div class="toolbar">
       <button class="tb" id="undo" title="Cofnij (Ctrl+Z)">↶</button><button class="tb" id="redo" title="Ponów (Ctrl+Y)">↷</button><span class="sep"></span>
@@ -521,10 +538,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       <button class="tb txt" id="sl-up" title="Przesuń slajd w górę">▲</button><button class="tb txt" id="sl-down" title="Przesuń slajd w dół">▼</button>
       <button class="tb txt" id="master" title="Slajd wzorcowy: tło i obiekty widoczne na wszystkich slajdach">▦ Wzorzec</button>
       <label class="tb colorbtn" title="Tło slajdu">▭<input type="color" id="bg" value="#ffffff"></label>
-      <select id="trans" title="Przejście do tego slajdu w pokazie"><option value="">Przejście: brak</option><option value="fade">Zanikanie</option><option value="push">Przesunięcie</option><option value="zoom">Powiększenie</option><option value="wipe">Odsłanianie</option><option value="split">Rozsunięcie</option><option value="circle">Okrąg</option><option value="diamond">Romb</option><option value="plus">Krzyż</option><option value="blinds">Żaluzje</option><option value="checker">Szachownica</option><option value="randomBar">Losowe pasy</option><option value="dissolve">Mozaikowe przenikanie</option><option value="wedge">Klin</option><option value="wheel">Koło sektorowe</option><option value="cover">Nasuwanie</option></select><button class="tb txt" id="trans-all" title="Zastosuj to przejście do wszystkich slajdów">wszystkie</button><select id="anim" title="Animacja wejścia zaznaczonego obiektu (pojawia się po kliknięciu w pokazie, w kolejności obiektów)"><option value="">Animacja: brak</option><option value="appear">Pojawienie</option><option value="fade">Zanikanie</option><option value="wipe">Wsuwanie z lewej</option></select><span class="sep"></span>
+      <select id="trans" title="Przejście do tego slajdu w pokazie"><option value="">Przejście: brak</option><option value="fade">Zanikanie</option><option value="push">Przesunięcie</option><option value="zoom">Powiększenie</option><option value="wipe">Odsłanianie</option><option value="split">Rozsunięcie</option><option value="circle">Okrąg</option><option value="diamond">Romb</option><option value="plus">Krzyż</option><option value="blinds">Żaluzje</option><option value="checker">Szachownica</option><option value="randomBar">Losowe pasy</option><option value="dissolve">Mozaikowe przenikanie</option><option value="wedge">Klin</option><option value="wheel">Koło sektorowe</option><option value="cover">Nasuwanie</option></select><button class="tb txt" id="trans-all" title="Zastosuj to przejście do wszystkich slajdów">wszystkie</button><select id="anim" title="Animacja zaznaczonego obiektu w pokazie: wejście, wyróżnienie albo wyjście"><option value="">Animacja: brak</option>${(Object.keys(CLASS_LABEL) as (keyof typeof CLASS_LABEL)[]).map(c=>`<optgroup label="${T(CLASS_LABEL[c])}">${ANIMS.filter(a=>a.cls===c).map(a=>`<option value="${a.id}">${T(a.label)}</option>`).join('')}</optgroup>`).join('')}</select><span class="sep"></span>
       <button class="tb txt" id="add-text" title="Pole tekstowe">T pole</button>
       <button class="tb" id="add-rect" title="Prostokąt">▭</button><button class="tb" id="add-round" title="Zaokrąglony prostokąt">▢</button><button class="tb" id="add-ellipse" title="Elipsa">◯</button><button class="tb" id="add-tri" title="Trójkąt">△</button><button class="tb" id="add-dia" title="Romb">◇</button><button class="tb" id="add-rarr" title="Strzałka blokowa">⇨</button><button class="tb" id="add-darr" title="Strzałka blokowa w dół">⇩</button><button class="tb" id="add-uarr" title="Strzałka blokowa w górę">⇧</button><button class="tb" id="add-line" title="Linia">╱</button><button class="tb" id="add-arrow" title="Strzałka">↗</button><button class="tb txt" id="flip" title="Odwróć w pionie">⇅</button><button class="tb txt" id="flip-h" title="Odwróć w poziomie">⇄</button>
-      <button class="tb txt" id="add-img" title="Wstaw obraz">🖼 obraz</button><span class="sep"></span>
+      <button class="tb txt" id="add-img" title="Wstaw obraz">🖼 obraz</button><button class="tb txt" id="add-av" title="Wstaw film lub dźwięk">🎬 film</button><span class="sep"></span>
       <select id="font" title="Czcionka">${FONTS.map((f) => `<option>${f}</option>`).join('')}</select>
       <select id="size" title="Rozmiar (pt)">${SIZES.map((s) => `<option ${s === 18 ? 'selected' : ''}>${s}</option>`).join('')}</select>
       <button class="tb" id="bold" title="Pogrubienie (Ctrl+B)"><b>B</b></button><button class="tb" id="italic" title="Pochylenie (Ctrl+I)"><i>I</i></button><button class="tb" id="underline" title="Podkreślenie (Ctrl+U)"><u>U</u></button><button class="tb" id="strike" title="Przekreślenie"><s>S</s></button><button class="tb" id="super" title="Indeks górny">x²</button><button class="tb" id="sub" title="Indeks dolny">x₂</button><button class="tb" id="link" title="Hiperłącze">🔗</button>
@@ -572,11 +589,15 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const collapsed = new Set<string>();
   function mediaOf(elements: El[]) {
     const media: Deck['media'] = {};
-    for (const e of elements) if (e.img && deck.media[e.img]) media[e.img] = deck.media[e.img];
+    for (const e of elements) for (const k of [e.img, e.av?.media]) if (k && deck.media[k]) media[k] = deck.media[k];
     return media;
   }
   // History shares immutable image strings instead of serializing them per edit.
-  const usedMedia = () => mediaOf(deck.slides.flatMap(sl => sl.els).concat(deck.master?.els ?? []));
+  const usedMedia = () => {
+    const media = mediaOf([...deck.slides, ...(deck.tpl?.layouts.flatMap(l => l.slide ?? []) ?? [])].flatMap(sl => sl.els).concat(deck.master?.els ?? []));
+    for (const sl of [...deck.slides, ...(deck.tpl?.layouts.flatMap(l => l.slide ?? []) ?? [])]) if (sl.bgImg && deck.media[sl.bgImg]) media[sl.bgImg] = deck.media[sl.bgImg];
+    return media;
+  };
   const snap = (): Snapshot => ({
     json: JSON.stringify({ w:deck.w,h:deck.h,slides: deck.slides, master: deck.master, cur, masterMode }),
     media: usedMedia()
@@ -609,7 +630,15 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     return patch ? JSON.stringify(saved, (_, value) => value === current ? {...current, ...patch} : value) : JSON.stringify(saved);
   }
   const drafts = draftQueue(() => {
-    localStorage.setItem(DRAFT_KEY, draftState());
+    const full = draftState();
+    try { localStorage.setItem(DRAFT_KEY, full); }
+    catch (e) {
+      // Szablon z pliku i filmy bywają większe niż miejsce na szkic – wtedy zapisujemy sam układ i treść slajdów.
+      const heavy = new Set(deck.slides.flatMap(sl => sl.els).flatMap(x => x.av?.media ?? []));
+      if (!deck.tpl && !deck.keep && !heavy.size) throw e;
+      const d = JSON.parse(full); delete d.deck.tpl; delete d.deck.keep; for (const k of heavy) delete d.deck.media[k];
+      localStorage.setItem(DRAFT_KEY, JSON.stringify(d));
+    }
     $('saved').textContent = 'Zapisano roboczo';
   }, 600, () => {
     $('saved').textContent = 'Błąd zapisu szkicu';
@@ -1115,6 +1144,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   $<HTMLSelectElement>('layout').addEventListener('change', (ev) => {
     const s = ev.target as HTMLSelectElement; const v = s.value; s.value = '';
     if (!v || masterMode) return;
+    if (v.startsWith('tpl:')) { const l = deck.tpl?.layouts[Number(v.slice(4))]; if (l) act(() => { const ns = slideFrom(l); ns.section = deck.slides[cur].section; deck.slides.splice(cur + 1, 0, ns); cur++; sel = null; }); return; }
     act(() => { const ns = v === 'title' ? titleSlide() : v === 'blank' ? blankSlide() : v === 'two' ? twoColSlide() : v === 'picture' ? pictureSlide() : v === 'section' ? sectionSlide() : contentSlide(); const bg = slideBg(deck, deck.slides[cur]); const th = THEMES.find((t) => t.bg === bg && (bg !== '#ffffff' || !!deck.slides[cur].bg)); ns.section = deck.slides[cur].section; deck.slides.splice(cur + 1, 0, ns); if (th) applyTheme({ ...deck, slides: [ns], master: undefined }, th); fitSlideTemplate(ns, deck.w, deck.h); cur++; sel = null; });
   });
   $<HTMLSelectElement>('theme').addEventListener('change', (ev) => {
@@ -1226,6 +1256,47 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   };
   tool('flip',()=>flip('fv'));tool('flip-h',()=>flip('fh'));
   tool('add-img', () => $('imginput').click());
+  tool('add-av', () => $('avinput').click());
+  $<HTMLInputElement>('avinput').addEventListener('change', async (ev) => {
+    const input = ev.target as HTMLInputElement, file = input.files?.[0]; input.value = ''; if (!file) return;
+    const type = avType(file.name, file.type), owner = deck, target = slide(), mode = masterMode;
+    if (!type) { toast(root, 'Wybierz plik filmu albo dźwięku (np. MP4, WebM, MP3, WAV).'); return; }
+    if (file.size > MAX_AV) { toast(root, 'Plik jest za duży. Wybierz film lub dźwięk do 80 MB.'); return; }
+    try {
+      const uri = (await readAsDataUrl(file)).replace(/^data:[^,]*,/, `data:${type.mime};base64,`);
+      const pic = type.kind === 'video' ? await videoPoster(file) : { w: 320, h: 180, png: plate('audio', 320, 180) };
+      if (disposed || !root.isConnected || deck !== owner || masterMode !== mode || slide() !== target) return;
+      const k = type.kind === 'video' ? Math.min(deck.w * 0.6 / pic.w, deck.h * 0.6 / pic.h) : Math.min(1, deck.w * 0.25 / pic.w), w = pic.w * k, h = pic.h * k;
+      act(() => {
+        const media = 'm' + newId(), img = 'm' + newId(), el: El = { id: newId(), type: 'image', x: (deck.w - w) / 2, y: (deck.h - h) / 2, w, h, img, name: file.name.slice(0, 200), av: { kind: type.kind, media } };
+        deck.media[media] = uri; deck.media[img] = pic.png; target.els.push(el); multi.clear(); sel = el.id;
+      });
+      if (typeof document.createElement(type.kind).canPlayType === 'function' && !document.createElement(type.kind).canPlayType(type.mime)) toast(root, 'Dodano. Ten program nie odtworzy tego formatu w pokazie, ale PowerPoint może go obsłużyć. Najpewniejsze są MP4 i MP3.');
+    } catch { if (!disposed && root.isConnected) toast(root, 'Nie udało się odczytać pliku.'); }
+  });
+  const YES = () => [T('Nie'), T('Tak')];
+  async function avSettings() {
+    const el = selEl(), owner = slide(); if (!el?.av) return;
+    const yes = YES(), v = (b?: boolean) => yes[b ? 1 : 0];
+    const res = await dialog(root, el.av.kind === 'video' ? 'Odtwarzanie filmu' : 'Odtwarzanie dźwięku', [{ label: 'Zacznij razem ze slajdem', value: v(el.av.auto), options: yes }, { label: 'Powtarzaj w kółko', value: v(el.av.loop), options: yes }, { label: 'Wycisz', value: v(el.av.mute), options: yes }]);
+    if (!res || disposed || slide() !== owner || !owner.els.includes(el)) return;
+    act(() => { const on = (i: number) => (res[i] === yes[1] ? true : undefined); el.av = { ...el.av!, auto: on(0), loop: on(1), mute: on(2) }; });
+  }
+  /** Układy z otwartego pliku PowerPointa na liście „Nowy slajd”. */
+  let layoutsOf: unknown;
+  function syncLayouts() {
+    if (layoutsOf === deck.tpl) return; layoutsOf = deck.tpl;
+    const box = $<HTMLSelectElement>('layout'); box.querySelector('optgroup')?.remove(); if (!deck.tpl) return;
+    const g = document.createElement('optgroup'); g.label = T('Układy z pliku');
+    deck.tpl.layouts.forEach((l, i) => { const o = document.createElement('option'); o.value = 'tpl:' + i; o.textContent = l.name; g.appendChild(o); }); box.appendChild(g);
+  }
+  async function changeLayout() {
+    const tpl = deck.tpl, target = slide(); if (!tpl || masterMode) return;
+    const names = tpl.layouts.map((l, i) => (tpl.layouts.findIndex((x) => x.name === l.name) === i ? l.name : `${l.name} (${i + 1})`));
+    const res = await dialog(root, 'Układ slajdu', [{ label: 'Układ', value: names[tpl.layouts.findIndex((l) => l.path === target.layout)] ?? names[0], options: names }]);
+    const l = res && tpl.layouts[names.indexOf(res[0])]; if (!l || disposed || deck.tpl !== tpl || slide() !== target) return;
+    act(() => applyLayout(target, l));
+  }
   let disposed = false;
   async function addImages(files: readonly Blob[]) {
     if(!files.length)return;
@@ -1837,9 +1908,16 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(!v)delete s.transitionSpeed;
   };
   transEl.addEventListener('change', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; act(() => applyTransition(slide(),v)); });
-  $('anim').addEventListener('change', () => { const v = ($('anim') as HTMLSelectElement).value as El['anim'] || undefined; act(() => { for (const e of selEls()) { if(v){e.anim=v;if(v!=='wipe')delete e.animDirection;if(v==='appear')delete e.animDuration;}else{delete e.anim;delete e.animOrder;delete e.animDuration;delete e.animDirection;} } }); });
+  const setAnim = (e: El, v: El['anim']) => {
+    if (v) {
+      const def = animDef(v); e.anim = v;
+      if (!def?.dir) delete e.animDirection;
+      if (isInstant(v)) delete e.animDuration; else if (def?.ms) e.animDuration ??= def.ms;
+    } else { delete e.anim; delete e.animOrder; delete e.animDuration; delete e.animDirection; delete e.animStart; delete e.animDelay; }
+  };
+  $('anim').addEventListener('change', () => { const v = ($('anim') as HTMLSelectElement).value as El['anim'] || undefined; act(() => { for (const e of selEls()) setAnim(e, v); }); });
   $('trans-all').addEventListener('click', () => { if(masterMode||disposed||!root.isConnected)return; const v = (transEl.value || undefined) as Slide['transition']; const source=slide(),speed=source.transitionSpeed,direction=source.transitionDirection,zoom=source.zoomDirection,axis=source.splitOrientation,split=source.splitDirection,pattern=source.patternOrientation,spokes=source.wheelSpokes,cover=source.coverDirection;act(()=>{deck.slides.forEach(s=>{applyTransition(s,v);if(v)s.transitionSpeed=speed;if(v==='push'||v==='wipe')s.transitionDirection=direction;if(v==='zoom')s.zoomDirection=zoom;if(v==='split'){s.splitOrientation=axis;s.splitDirection=split;}if(isPatternTransition(v))s.patternOrientation=pattern;if(v==='wheel')s.wheelSpokes=spokes;if(v==='cover')s.coverDirection=cover;});}); toast(root, v ? 'Przejście zastosowane do wszystkich slajdów' : 'Usunięto przejścia ze wszystkich slajdów'); });
-  syncMetaFn = syncMeta; syncMeta();
+  syncMetaFn = () => { syncMeta(); syncLayouts(); }; syncMetaFn();
 
   // ---------- pokaz slajdów ----------
   let show: HTMLElement | null = null;
@@ -1892,7 +1970,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     overlay.append(effectStyle);document.body.appendChild(show);
     let first = true;
     let step = 0; // ile animowanych obiektów już się pojawiło na bieżącym slajdzie
-    const animEls = () => animationElements(deck.slides[i].els);
+    const animEls = () => animationSteps(deck.slides[i].els);
+    const autoFirst = () => (animEls()[0]?.auto ? 1 : 0);
     const reduced=()=>typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches;
     const clipFrom=(direction:AnimationDirection)=>direction==='right'?'inset(0 0 0 100%)':direction==='top'?'inset(0 0 100% 0)':direction==='bottom'?'inset(100% 0 0 0)':'inset(0 100% 0 0)';
     let advanceTimer=0,advanceDeadline=0,advanceRemaining:number|undefined,transitionDeadline=0;
@@ -1948,23 +2027,29 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if(manualPause)pauseAdvance();else resumeAdvance();
     });
     const applyAnim = (animate: boolean) => {
-      animEls().forEach((e, k) => {
-        const d = Array.from(box.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node => node.dataset.id === e.id); if (!d) return;
-        if (k >= step) { d.style.visibility = 'hidden'; return; }
-        if(animate&&k===step-1&&e.anim!=='appear'){
-          d.classList.add('an-'+e.anim);
-          const duration=validAnimationDuration(e.animDuration)?e.animDuration:500;
-          const direction=validAnimationDirection(e.animDirection)?e.animDirection:'left';
-          d.style.animationDuration=duration+'ms';
-          if(e.anim==='wipe')d.dataset.animDirection=direction;
-          if(reduced())d.style.animation='none';
-          else if(typeof d.animate==='function'){
-            d.style.animation='none';
-            d.animate(e.anim==='fade'?[{opacity:0},{opacity:1}]:[{clipPath:clipFrom(direction)},{clipPath:'inset(0)'}],{duration,easing:'ease-out'});
-          }
+      const nodes = Array.from(box.querySelectorAll<HTMLElement>('.sel-el:not(.mst)'));
+      animEls().forEach((group, k) => group.items.forEach(({ el: e, at }) => {
+        const d = nodes.find(node => node.dataset.id === e.id), cls = animDef(e.anim)?.cls; if (!d) return;
+        if (k >= step) { if (cls === 'entr') d.style.visibility = 'hidden'; return; }
+        const playing = animate && k === step - 1 && !reduced(), base = d.style.transform;
+        if (!playing) { if (cls === 'exit') d.style.visibility = 'hidden'; else if (e.anim === 'grow') d.style.transform = `scale(1.5) ${base}`.trim(); if (!animate || k !== step - 1) return; }
+        if (isInstant(e.anim)) {
+          if (playing && at) { d.style.visibility = cls === 'entr' ? 'hidden' : ''; window.setTimeout(() => { if (d.isConnected) d.style.visibility = cls === 'entr' ? '' : 'hidden'; }, at); }
+          else if (cls === 'exit') d.style.visibility = 'hidden';
+          return;
         }
-      });
+        d.classList.add('an-' + e.anim);
+        const duration = animMs(e);
+        d.style.animationDuration = duration + 'ms';
+        if (e.anim === 'wipe') d.dataset.animDirection = validAnimationDirection(e.animDirection) ? e.animDirection : 'left';
+        if (!playing) d.style.animation = 'none';
+        else if (typeof d.animate === 'function') {
+          d.style.animation = 'none';
+          d.animate(keyframes(e, deck, base), { duration, ...(at ? { delay: at } : {}), easing: cls === 'emph' ? 'ease-in-out' : 'ease-out', ...(cls === 'exit' || e.anim === 'grow' ? { fill: 'both' as const } : at ? { fill: 'backwards' as const } : {}) });
+        } else if (cls === 'exit') d.style.visibility = 'hidden';
+      }));
     };
+    const autoplay = () => { if (typeof HTMLMediaElement !== 'undefined') for (const m of Array.from(box.querySelectorAll<HTMLMediaElement>('[data-auto="1"]'))) void Promise.resolve(m.play?.()).catch(() => 0); };
     // Animations and resizing rebuild the slide DOM. Retain the same visible
     // focused hyperlink on this slide, or restore focus to the show shell on
     // a navigation/hidden target rather than dropping it to the document.
@@ -1973,7 +2058,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       const focused=active instanceof HTMLElement&&box.contains(active);
       const links=Array.from(box.querySelectorAll<HTMLAnchorElement>('a[href]'));
       const index=links.indexOf(active as HTMLAnchorElement),href=index>=0?links[index].getAttribute('href'):null;
+      // Odtwarzany film lub dźwięk gra dalej, gdy kolejny krok animacji przerysowuje slajd.
+      const live=preserveLink?Array.from(box.querySelectorAll<HTMLMediaElement>('.sel-el>video,.sel-el>audio')).map(m=>({id:m.closest<HTMLElement>('.sel-el')!.dataset.id,m,run:!m.paused})):[];
       paintSlide(box,deck,deck.slides[i],undefined,true);applyAnim(animate);
+      for(const {id,m,run} of live){const slot=Array.from(box.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(n=>n.dataset.id===id)?.querySelector('video,audio');if(slot){slot.replaceWith(m);if(run)void Promise.resolve(m.play?.()).catch(()=>0);}}
       if(focused){
         const candidate=preserveLink&&index>=0?box.querySelectorAll<HTMLAnchorElement>('a[href]')[index]:undefined;
         if(candidate&&candidate.getAttribute('href')===href&&candidate.closest<HTMLElement>('.sel-el')?.style.visibility!=='hidden')candidate.focus({preventScroll:true});
@@ -1993,7 +2081,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
           for(const node of underlay.querySelectorAll<HTMLElement>('.an-appear,.an-fade,.an-wipe'))node.style.animation='none';
           box.before(underlay);
         }
-        step = fromPrev ? animEls().length : 0;
+        step = fromPrev ? animEls().length : autoFirst();
       }
       if (presenter && mainEl) {
         const k = Math.min(mainEl.clientWidth / deck.w, mainEl.clientHeight / deck.h) * 0.96;
@@ -2017,8 +2105,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         box.style.transform = `translate(-50%,-50%) scale(${k})`;
       }
       if(underlay)underlay.style.transform=box.style.transform;
-      repaint(false,resizing);
+      repaint(!resizing&&!fromPrev&&step===1&&autoFirst()===1,resizing);
       if(!resizing){
+        autoplay();
         transitionAnimation?.cancel();transitionAnimation=undefined;
         for(const c of Array.from(box.classList))if(c.startsWith('tr-'))box.classList.remove(c);
         box.style.animation='';box.style.animationDuration='';box.style.animationName='';box.style.animationTimingFunction='';
@@ -2089,7 +2178,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const next = () => {
       if(step<animEls().length){
         const effect=animEls()[step];step++;repaint(true,true);
-        if(step>=animEls().length)resetAdvance(effect.anim==='appear'||reduced()?0:validAnimationDuration(effect.animDuration)?effect.animDuration:500);
+        if(step>=animEls().length)resetAdvance(reduced()?0:effect.ms);
         return;
       }
       nextSlide();
@@ -2103,7 +2192,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if(previous>=0){i=previous;draw(true);}
     };
     const prev = () => {
-      if (step > 0 && animEls().length) { step--; clearAdvance();advanceRemaining=undefined;repaint(false,true);updateAdvanceInfo();return; }
+      if (step > autoFirst() && animEls().length) { step--; clearAdvance();advanceRemaining=undefined;repaint(false,true);updateAdvanceInfo();return; }
       previousSlide();
     };
     let digits = '', lastDigit = 0, blank = '';
@@ -2269,7 +2358,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (fmt === 'pdf') { await printJob(slidesJob()); return; }
       const name = (title.value.trim() || 'Prezentacja').replace(/[\\/:*?"<>|]/g, '_');
       const snapshot: Deck = JSON.parse(savingState).deck;
-      if (fmt === 'odp') await ensureChartPreviews(snapshot);
+      if (fmt === 'odp') { await ensureChartPreviews(snapshot); if (snapshot.slides.some((sl) => sl.els.some((e) => e.raw && e.type !== 'chart'))) toast(root, 'Uwaga: schematy i inne zachowane obiekty z PowerPointa zapisują się tylko w PPTX.'); }
       const data = fmt === 'odp' ? await (await import('./odp')).exportOdp(snapshot) : await (await import('./pptx')).exportPptx(snapshot);
       if (!(await deliver(`${name}.${fmt}`, data as BlobPart, fmt === 'odp' ? 'application/vnd.oasis.opendocument.presentation' : 'application/vnd.openxmlformats-officedocument.presentationml.presentation'))) return;
       if (capturing) return;
@@ -2747,7 +2836,23 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     return {paras:editableParas(e).map(p=>({...p,runs:p.runs.map(r=>({...r,script,baseline:n||undefined}))}))};
   },'Podaj przesunięcie od −100% do 100%.');
   const animObject=(e:El)=>!!e.anim;
-  const timedAnim=(e:El)=>e.anim==='fade'||e.anim==='wipe';
+  const timedAnim=(e:El)=>!!e.anim&&!isInstant(e.anim);
+  const dirAnim=(e:El)=>!!animDef(e.anim)?.dir;
+  const START:Record<string,El['animStart']|'click'>={'Po kliknięciu':'click','Razem z poprzednim':'with','Po poprzednim':'after'};
+  const animSettings=()=>groupSettings(animObject,'Ustawienia animacji',els=>{
+    const pick=(f:(e:El)=>string)=>sameValue(els.map(f))??'Bez zmian',names=ANIMS.map(a=>`${T(CLASS_LABEL[a.cls])}: ${T(a.label)}`);
+    return [
+      {label:'Efekt',value:pick(e=>names[ANIMS.findIndex(a=>a.id===e.anim)]),options:['Bez zmian',...names]},
+      {label:'Początek',value:pick(e=>Object.keys(START).find(k=>START[k]===(e.animStart??'click'))!),options:['Bez zmian',...Object.keys(START)]},
+      {label:'Opóźnienie (s)',value:sameValue(els.map(e=>String((e.animDelay??0)/1000).replace('.',',')))??''},
+    ];
+  },(e,[effect,start,delay])=>{
+    const names=ANIMS.map(a=>`${T(CLASS_LABEL[a.cls])}: ${T(a.label)}`),k=names.indexOf(effect),next:El={...e};
+    if(k>=0&&ANIMS[k].id!==e.anim){delete next.animDuration;setAnim(next,ANIMS[k].id);}
+    if(Object.prototype.hasOwnProperty.call(START,start))next.animStart=START[start]==='click'?undefined:START[start] as El['animStart'];
+    if(delay.trim()){const s=Number(delay.replace(',','.'));if(!Number.isFinite(s)||s<0||s>60)return;next.animDelay=s?Math.round(s*1000):undefined;}
+    return {anim:next.anim,animStart:next.animStart,animDelay:next.animDelay,animDuration:next.animDuration,animDirection:next.animDirection};
+  },'Opóźnienie musi być liczbą od 0 do 60 sekund.');
   const animDurationDialog=()=>groupSettings(timedAnim,'Czas trwania animacji',els=>[{label:'Czas od 0,05 do 60 sekund (puste = bez zmian)',value:sameValue(els.map(e=>String((e.animDuration??500)/1000)))??''}],(_e,[raw])=>{
     if(!raw.trim())return {};
     const seconds=decimal(raw),ms=seconds===undefined?undefined:Math.round(seconds*1000);
@@ -2755,7 +2860,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     return {animDuration:ms===500?undefined:ms};
   },'Podaj czas od 0,05 do 60 sekund.');
   const animDirectionModes:Record<string,AnimationDirection>={'Od lewej':'left','Od prawej':'right','Od góry':'top','Od dołu':'bottom'};
-  const animDirectionDialog=()=>groupSettings(e=>e.anim==='wipe','Kierunek animacji wsuwania',els=>[{label:'Kierunek',value:sameValue(els.map(e=>Object.keys(animDirectionModes).find(k=>animDirectionModes[k]===(e.animDirection??'left'))??'Od lewej'))??'Bez zmian',options:['Bez zmian',...Object.keys(animDirectionModes)]}],(_e,[mode])=>{
+  const animDirectionDialog=()=>groupSettings(dirAnim,'Kierunek animacji',els=>[{label:'Kierunek',value:sameValue(els.map(e=>Object.keys(animDirectionModes).find(k=>animDirectionModes[k]===(e.animDirection??'left'))??'Od lewej'))??'Bez zmian',options:['Bez zmian',...Object.keys(animDirectionModes)]}],(_e,[mode])=>{
     if(mode==='Bez zmian')return {};
     const d=Object.prototype.hasOwnProperty.call(animDirectionModes,mode)?animDirectionModes[mode]:undefined;
     return validAnimationDirection(d)?{animDirection:d==='left'?undefined:d}:undefined;
@@ -2868,7 +2973,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (!e) {
       return scopedSlideMenu(ev.clientX, ev.clientY, [
         ['Wklej', paste], '-',
-        ['Pole tekstowe', () => $('add-text').click()], ['Obraz…', () => $('add-img').click()], ['Tabela…', () => $('add-table').click()], ['Wykres…', () => $('add-chart').click()], '-',
+        ['Pole tekstowe', () => $('add-text').click()], ['Obraz…', () => $('add-img').click()], ['Film lub dźwięk…', () => $('add-av').click()], ['Tabela…', () => $('add-table').click()], ['Wykres…', () => $('add-chart').click()], '-',
         ['Prostokąt', () => $('add-rect').click()], ['Elipsa', () => $('add-ellipse').click()], ['Strzałka', () => $('add-arrow').click()], '-',
         ['Tło slajdu…', () => $('bg').click()], ['Duplikuj slajd', () => $('sl-dup').click()], ['Usuń slajd', () => $('sl-del').click()],
       ]);
@@ -2887,8 +2992,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(e.type==='arrow')items.push([e.doubleArrow?'Jeden grot strzałki':'Groty na obu końcach',()=>act(()=>{e.doubleArrow=e.doubleArrow?undefined:true;})]);
     if(selEls().length>1||canFlip(e.type))items.push(['Odwróć w pionie', () => $('flip').click()],['Odwróć w poziomie',()=> $('flip-h').click()],'-');
     items.push(
-      ['Animacja: brak', () => act(() => { for (const x of selEls()){delete x.anim;delete x.animOrder;} })], ['Animacja: pojawienie się', () => act(() => { for (const x of selEls()) x.anim = 'appear'; })],
-      ['Animacja: zanik', () => act(() => { for (const x of selEls()) x.anim = 'fade'; })], ['Animacja: wycieranie', () => act(() => { for (const x of selEls()) x.anim = 'wipe'; })], '-',
+      ['Animacja: brak', () => act(() => { for (const x of selEls()) setAnim(x, undefined); })], ['Animacja: pojawienie się', () => act(() => { for (const x of selEls()) setAnim(x, 'appear'); })],
+      ['Animacja: zanik', () => act(() => { for (const x of selEls()) setAnim(x, 'fade'); })], ['Animacja: wycieranie', () => act(() => { for (const x of selEls()) setAnim(x, 'wipe'); })], '-',
     );
     if(selEls().length===1)items.push(['Tekst alternatywny…',altText]);
     if(allSelected(imageObject).length)items.push(['Kadruj obraz…',cropImage]);
@@ -2909,9 +3014,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(allSelected(fontSizeObject).length)items.push(['Dokładny rozmiar czcionki…',exactFontSize]);
     if(allSelected(e=>e.type!=='chart').length)items.push(['Dokładna grubość obrysu…',preciseOutline]);
     if(oneSelected(arrowObject))items.push(['Groty strzałki…',arrowHeads]);
+    if(oneSelected(e=>!!e.av))items.push(['Ustawienia odtwarzania…',avSettings]);
+    if(allSelected(animObject).length)items.push(['Ustawienia animacji…',animSettings]);
     if(oneSelected(animObject))items.push(['Kolejność animacji…',animOrderDialog]);
     if(allSelected(timedAnim).length)items.push(['Czas trwania animacji…',animDurationDialog]);
-    if(allSelected(e=>e.anim==='wipe').length)items.push(['Kierunek animacji…',animDirectionDialog]);
+    if(allSelected(dirAnim).length)items.push(['Kierunek animacji…',animDirectionDialog]);
     if(selEls().length===1)items.push(['Odnośnik obiektu…',linkObject]);
     if(allSelected(bulletObject).length)items.push(['Poziom punktorów…',bulletDepth],['Znak punktora…',bulletSymbol]);
     if(allSelected(textObject).length)items.push(['Numerowanie akapitów…',numberedList],['Wcięcia akapitów…',paragraphIndent],['Wielkość liter…',capitalStyle],['Wyróżnienie tekstu…',textHighlight],['Rodzaj podkreślenia…',underlineVariant],['Rodzaj przekreślenia…',strikeVariant]);
@@ -2953,7 +3060,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ]],
     ['Widok', [allToolsItem(root)]],
     ['Wstaw', [
-      item('Pole tekstowe', press('add-text')), item('Obraz…', press('add-img')), item('Tabela…', press('add-table')), item('Wykres…', press('add-chart')), '-',
+      item('Pole tekstowe', press('add-text')), item('Obraz…', press('add-img')), item('Film lub dźwięk…', press('add-av')), item('Tabela…', press('add-table')), item('Wykres…', press('add-chart')), '-',
       item('Prostokąt', press('add-rect')), item('Zaokrąglony prostokąt', press('add-round')), item('Elipsa', press('add-ellipse')), item('Trójkąt', press('add-tri')), item('Trójkąt prostokątny',()=>addEl('rightTriangle')),item('Sześciokąt',()=>addEl('hexagon')),item('Pięciokąt',()=>addEl('pentagon')),item('Trapez',()=>addEl('trapezoid')),item('Gwiazda pięcioramienna',()=>addEl('star5')),item('Ośmiokąt',()=>addEl('octagon')),item('Szewron',()=>addEl('chevron')),item('Równoległobok',()=>addEl('parallelogram')), item('Romb', press('add-dia')),
       item('Więcej kształtów…', () => sheet(root, 'Kształty', `<div class="shape-pick">${EXTRA_SHAPES.map(([k, l]) => `<button type="button" data-v="${k}" title="${esc(l)}" aria-label="${esc(l)}"><svg viewBox="-6 -6 112 118" width="38" height="38" aria-hidden="true"><path d="${shapePath({ prst: k })}"/></svg></button>`).join('')}</div>`, (k) => addEl('rect', { geom: { prst: k }, ...(/^(cloud|heart|sun|donut|smiley|star|irregular|moon|plus|teardrop|cube|math)/.test(k) && !/Callout$/.test(k) ? { w: 190, h: 190 } : {}) }))),
       item('Strzałka blokowa', press('add-rarr')), item('Strzałka blokowa w dół',press('add-darr')),item('Strzałka blokowa w górę',press('add-uarr')), item('Linia', press('add-line')), item('Strzałka', press('add-arrow')), '-',
@@ -2961,7 +3068,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ]],
     ['Slajd', [
       item('Nowy: tytuł i punkty', choose('layout', 'content')), item('Nowy: tytułowy', choose('layout', 'title')), item('Nowy: dwie kolumny', choose('layout', 'two')),
-      item('Nowy: obraz i opis', choose('layout', 'picture')), item('Nowy: nagłówek sekcji', choose('layout', 'section')), item('Nowy: pusty', choose('layout', 'blank')), '-',
+      item('Nowy: obraz i opis', choose('layout', 'picture')), item('Nowy: nagłówek sekcji', choose('layout', 'section')), item('Nowy: pusty', choose('layout', 'blank')), item('Zmień układ slajdu…', () => void changeLayout(), '', { disabled: () => !deck.tpl || masterMode }), '-',
       item('Duplikuj slajd', press('sl-dup')), item('Usuń slajd', press('sl-del')), item('Przesuń w górę', press('sl-up')), item('Przesuń w dół', press('sl-down')), '-',
       item('Rozmiar slajdów: 16:9',()=>changeCanvas(960,540)), item('Rozmiar slajdów: 4:3',()=>changeCanvas(720,540)), item('Rozmiar slajdów: pionowy',()=>changeCanvas(540,960)), item('Własny rozmiar slajdów…',customCanvas), '-',
       item('Slajd wzorcowy', press('master'), '', { checked: () => masterMode }),
@@ -3017,8 +3124,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Wyrównaj do lewej', press('al-l'), '', picked), item('Wyśrodkuj w poziomie', press('al-c'), '', picked), item('Wyrównaj do prawej', press('al-r'), '', picked),
       item('Wyrównaj do góry', press('al-t'), '', picked), item('Wyśrodkuj w pionie', press('al-m'), '', picked), item('Wyrównaj do dołu', press('al-b'), '', picked), '-',
       item('Rozmieść poziomo', press('dist-h'), '', picked), item('Rozmieść pionowo', press('dist-v'), '', picked), item('Grupuj', press('grp'), '', picked), item('Rozgrupuj', press('ungrp'), '', picked), '-',
-      item('Animacja: brak', choose('anim', ''), '', picked), item('Animacja: pojawienie', choose('anim', 'appear'), '', picked), item('Animacja: zanikanie', choose('anim', 'fade'), '', picked), item('Animacja: wsuwanie z lewej', choose('anim', 'wipe'), '', picked), '-',
-      item('Kolejność animacji…',animOrderDialog,'',{disabled:()=>!oneSelected(animObject)}),item('Czas trwania animacji…',animDurationDialog,'',{disabled:()=>!allSelected(timedAnim).length}),item('Kierunek animacji…',animDirectionDialog,'',{disabled:()=>!allSelected(e=>e.anim==='wipe').length}),
+      item('Animacja: brak', choose('anim', ''), '', picked), item('Animacja: pojawienie', choose('anim', 'appear'), '', picked), item('Animacja: zanikanie', choose('anim', 'fade'), '', picked), item('Animacja: wycieranie', choose('anim', 'wipe'), '', picked), item('Animacja: wlot', choose('anim', 'fly'), '', picked), item('Animacja: powiększenie', choose('anim', 'zoom'), '', picked), item('Animacja: puls', choose('anim', 'pulse'), '', picked), item('Animacja: wyjście (zanikanie)', choose('anim', 'xFade'), '', picked), '-',
+      item('Ustawienia animacji…',animSettings,'',{disabled:()=>!allSelected(animObject).length}),
+      item('Kolejność animacji…',animOrderDialog,'',{disabled:()=>!oneSelected(animObject)}),item('Czas trwania animacji…',animDurationDialog,'',{disabled:()=>!allSelected(timedAnim).length}),item('Kierunek animacji…',animDirectionDialog,'',{disabled:()=>!allSelected(dirAnim).length}),
       item('Przejście: odsłanianie',choose('trans','wipe'),'',inMaster),item('Przejście: rozsunięcie',choose('trans','split'),'',inMaster),
       item('Szybkość przejścia…',transitionSpeedDialog,'',{disabled:()=>masterMode||!slide().transition}),item('Kierunek przejścia…',transitionDirectionDialog,'',{disabled:()=>masterMode||!directional(slide())}),item('Kierunek powiększenia…',zoomDirectionDialog,'',{disabled:()=>masterMode||slide().transition!=='zoom'}),item('Oś rozsunięcia…',splitOrientationDialog,'',{disabled:()=>masterMode||slide().transition!=='split'}),item('Kierunek rozsunięcia…',splitDirectionDialog,'',{disabled:()=>masterMode||slide().transition!=='split'}),item('Orientacja wzoru…',patternOrientationDialog,'',{disabled:()=>masterMode||!isPatternTransition(slide().transition)}),item('Liczba sektorów…',wheelSpokesDialog,'',{disabled:()=>masterMode||slide().transition!=='wheel'}),item('Kierunek nasuwania…',coverDirectionDialog,'',{disabled:()=>masterMode||slide().transition!=='cover'}),item('Automatyczne przejście…',advanceDialog,'',inMaster),
       item('Przejście tego slajdu do wszystkich', press('trans-all')),

@@ -2,6 +2,8 @@ import { fromOdf, shapePath, toOdf } from './shapes';
 import { parseOfficeXml } from '../io/office-xml';
 // Import i eksport ODP (OpenDocument Presentation, ISO/IEC 26300).
 import JSZip from 'jszip';
+import { animationSteps, animDef, animMs, isInstant, odpAnim, odpEffect } from './anim';
+import { avType, avUri, MAX_AV, NO_POSTER, safeAvUrl } from './av';
 import { tableShares, tableCellStyle, compactTableCellStyle, tableCellEdge, TABLE_SIDES, TableCellStyle, TableCellEdge, TableSide, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, TextInsets, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, COVER_ODP, WHEEL_ODP, validAdvanceAfter, validAnimationDuration, validAnimationDirection, TransitionSpeed, TransitionDirection, LineCap, LineJoin, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName, imageSize } from '../io/util';
 
@@ -148,7 +150,16 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         if(el.opacity!==undefined&&!validImageOpacity(el.opacity))throw new Error('Niepoprawna przezroczystość obrazu ODP.');
         const opacity=el.opacity!==undefined&&el.opacity<1?` draw:image-opacity="${el.opacity*100}%"`:'';
         const gs = reg(gStyles, 'gr', JSON.stringify(['img',outline?el.line:null,outline?el.lineW??1:null,mirror,opacity,el.dash,el.lineOpacity,el.lineCap,el.lineJoin]), (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${outline?(el.dash?'dash':'solid'):'none'}"${outline&&el.dash?` draw:stroke-dash="${el.dash==='dot'?'OBPDot':'OBPDash'}"`:''}${outline?` svg:stroke-color="${hexc(el.line)}" svg:stroke-width="${cm(el.lineW??1)}"`:''} draw:fill="none" style:mirror="${mirror}"${opacity}${outline?strokeAttrs(el):''}/></style:style>`);
-        return `<draw:frame draw:style-name="${gs}" ${pos}><draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/>${el.alt&&/[\r\n\t]/.test(el.alt)?description:`<svg:title>${esc(el.alt??'')}</svg:title>`}</draw:frame>`;
+        // Film i dźwięk: wtyczka multimediów LibreOffice, a pod nią klatka podglądu.
+        let plugin = '';
+        if (el.av) {
+          const file = el.av.media ? dataUriToBytes(deck.media[el.av.media] ?? '') : null, t = file && avType('', file.mime), url = safeAvUrl(el.av.url);
+          if (!(file && t) && !url) throw new Error('Nie można zapisać filmu lub dźwięku w ODP: brak pliku.');
+          let path = url ?? '';
+          if (file && t) { path = picOf.get(el.av.media!) ?? ''; if (!path) { path = `Media/media${pics.length + 1}.${t.ext}`; picOf.set(el.av.media!, path); pics.push({ name: path, bytes: file.bytes, mime: t.mime }); } }
+          plugin = `<draw:plugin xlink:href="${esc(path)}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad" draw:mime-type="application/vnd.sun.star.media"><draw:param draw:name="Loop" draw:value="${!!el.av.loop}"/><draw:param draw:name="Mute" draw:value="${!!el.av.mute}"/><draw:param draw:name="VolumeDB" draw:value="0"/><draw:param draw:name="Zoom" draw:value="fit"/></draw:plugin>`;
+        }
+        return `<draw:frame draw:style-name="${gs}" ${pos}>${plugin}<draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/>${el.alt&&/[\r\n\t]/.test(el.alt)?description:`<svg:title>${esc(el.alt??'')}</svg:title>`}</draw:frame>`;
       }
       if (el.type === 'table') {
         if (!el.cells?.length) throw new RangeError('Niepoprawny rozmiar tabeli prezentacji: brak wierszy.');
@@ -231,29 +242,21 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
   const { paragraphs } = main;
   const masterXml = mst.elsXml(deck.master?.els ?? []);
   const masterStyle = mst.pageStyle(deck.master?.bg);
+  const id0 = (slide: Slide) => 'strona' + (deck.slides.indexOf(slide) + 1);
   const pages = deck.slides.map((slide, si) => {
     const ds = main.pageStyle(slide.bg,slide.transition,slide.hideMaster,slide.hidden,slide.transitionSpeed,slide.transitionDirection,slide.zoomDirection,slide.advanceAfter,slide.splitOrientation,slide.splitDirection,slide.patternOrientation,slide.wheelSpokes,slide.coverDirection);
     const sec = slide.section ? ` obp:section="${esc(slide.section.name)}" obp:section-id="${esc(slide.section.id)}"` : '';
     const els = main.elsXml(slide.els);
-    const PRESET: Record<string, string> = {
-      appear: 'presentation:preset-id="ooo-entrance-appear"',
-      fade: 'presentation:preset-id="ooo-entrance-fade-in"',
-      wipe: 'presentation:preset-id="ooo-entrance-wipe" presentation:preset-sub-type="from-left"',
-    };
-    const animFilter=(e:El,id:string)=>{
-      if(e.anim==='appear')return '';
-      const duration=(validAnimationDuration(e.animDuration)?e.animDuration:500)/1000;
-      const d=validAnimationDirection(e.animDirection)?e.animDirection:'left';
-      const attrs=e.anim==='fade'?'smil:type="fade" smil:subtype="crossfade"':`smil:type="barWipe" smil:subtype="${d==='top'||d==='bottom'?'topToBottom':'leftToRight'}"${d==='right'||d==='bottom'?' smil:direction="reverse"':''}`;
-      return `<anim:transitionFilter smil:dur="${duration}s" smil:targetElement="${id}" ${attrs}/>`;
-    };
-    const animEls=animationElements(slide.els).filter(e=>e.anim&&PRESET[e.anim]);
-    const timing = animEls.length ? `<anim:par smil:dur="indefinite" smil:restart="never" presentation:node-type="timing-root"><anim:seq smil:dur="indefinite" presentation:node-type="main-sequence">${animEls.map((e) => {
-      const id = animId(e);
-      return `<anim:par smil:begin="next" smil:fill="hold"><anim:par smil:begin="0s" smil:fill="hold"><anim:par smil:begin="0s" smil:fill="hold" presentation:node-type="on-click" presentation:preset-class="entrance" ${e.anim==='wipe'&&validAnimationDirection(e.animDirection)?PRESET.wipe.replace('from-left','from-'+e.animDirection):PRESET[e.anim!]}><anim:set smil:begin="0s" smil:dur="0.001s" smil:fill="hold" smil:targetElement="${id}" smil:attributeName="visibility" smil:to="visible"/>${animFilter(e,id)}</anim:par></anim:par></anim:par>`;
-    }).join('')}</anim:seq></anim:par>` : '';
+    const steps = animationSteps(slide.els);
+    const timing = steps.length ? `<anim:par smil:dur="indefinite" smil:restart="never" presentation:node-type="timing-root"><anim:seq smil:dur="indefinite" presentation:node-type="main-sequence">${steps.map((step) =>
+      `<anim:par smil:begin="${step.auto ? `${id0(slide)}.begin` : 'next'}" smil:fill="hold"><anim:par smil:begin="0s" smil:fill="hold">${step.items.map(({ el: e, at }) => {
+        const id = animId(e), def = animDef(e.anim)!, dir = def.dir ? ` presentation:preset-sub-type="from-${validAnimationDirection(e.animDirection) ? e.animDirection : 'left'}"` : '';
+        const show = (v: string, begin: string) => `<anim:set smil:begin="${begin}" smil:dur="0.001s" smil:fill="hold" smil:targetElement="${id}" smil:attributeName="visibility" smil:to="${v}"/>`;
+        const node = e.animStart === 'with' ? 'with-previous' : e.animStart === 'after' ? 'after-previous' : 'on-click';
+        return `<anim:par smil:begin="${at / 1000}s" smil:fill="hold" presentation:node-type="${node}" presentation:preset-class="${{ entr: 'entrance', emph: 'emphasis', exit: 'exit' }[def.cls]}" presentation:preset-id="${def.odp}"${dir}>${def.cls === 'entr' ? show('visible', '0s') : ''}${odpEffect(e, id)}${def.cls === 'exit' ? show('hidden', `${Math.max(0, animMs(e) - 1) / 1000}s`) : ''}</anim:par>`;
+      }).join('')}</anim:par></anim:par>`).join('')}</anim:seq></anim:par>` : '';
     const notes = slide.notes?.length ? `<presentation:notes><draw:page-thumbnail draw:layer="layout" svg:width="${thumbW.toFixed(3)}cm" svg:height="${thumbH.toFixed(3)}cm" svg:x="${((21-thumbW)/2).toFixed(3)}cm" svg:y="${(2.2+(8.3-thumbH)/2).toFixed(3)}cm" draw:page-number="${si + 1}" presentation:class="page"/><draw:frame presentation:class="notes" svg:width="16.8cm" svg:height="11.8cm" svg:x="2.1cm" svg:y="13.4cm"><draw:text-box>${paragraphs(slide.notes)}</draw:text-box></draw:frame></presentation:notes>` : '';
-    return `<draw:page draw:name="${esc(slide.name ?? `Slajd${si + 1}`)}"${slide.name?'':' obp:generated-name="true"'}${ds}${sec} draw:master-page-name="Default">${els}${timing}${notes}</draw:page>`;
+    return `<draw:page draw:name="${esc(slide.name ?? `Slajd${si + 1}`)}"${slide.name?'':' obp:generated-name="true"'}${ds}${sec}${steps[0]?.auto ? ` draw:id="${id0(slide)}"` : ''} draw:master-page-name="Default">${els}${timing}${notes}</draw:page>`;
   });
 
   const content = `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${DECL} office:version="1.3"><office:font-face-decls/>` +
@@ -839,6 +842,14 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         // instead of an image preview when the text box has real content.
         const textParas = tb ? parasOf(tb, base, A(node, NS.presentation, 'class') === 'outline') : undefined;
         const hasText = textParas?.some(p => p.runs.some(run => run.t.trim()));
+        const plug = kids(node).find((c) => c.namespaceURI === NS.draw && c.localName === 'plugin'), src = (plug && A(plug, NS.xlink, 'href') || '').replace(/^\.\//, '');
+        let av: El['av'];
+        if (plug && src) {
+          const t = avType(src), f = zip.file(src) ?? zip.file(src.replace(/^vnd\.sun\.star\.Package:/, '')), param = (n: string) => kids(plug).some((c) => c.localName === 'param' && A(c, NS.draw, 'name') === n && A(c, NS.draw, 'value') === 'true') || undefined;
+          const extra = { ...(param('Loop') ? { loop: true } : {}), ...(param('Mute') ? { mute: true } : {}) };
+          if (f && t) { const m = 'm' + newId(), data = await f.async('uint8array'); if (data.length <= MAX_AV) { deck.media[m] = avUri(data, t.mime); av = { kind: t.kind, media: m, ...extra }; } }
+          else if (safeAvUrl(src)) av = { kind: t?.kind ?? 'video', url: safeAvUrl(src), ...extra };
+        }
         let emptyEmbeddedImage=false;
         for (const img of hasTable || hasText ? [] : images) {
           const href = A(img, NS.xlink, 'href');
@@ -857,11 +868,12 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
           const mirror=gst.mirror?.trim().split(/\s+/)??[];
           const horizontal=mirror.includes('horizontal')||
             mirror.includes(deck.slides.length%2===0?'horizontal-on-odd':'horizontal-on-even');
-          els.push({ id: newId(), type: 'image', ...pos, ...rotationProps, ...namedObject, ...paintProps(gst), img: id, alt,...(gst.dash==='dash'||gst.dash==='dot'?{dash:gst.dash}:{}),...(validImageOpacity(gst.opacity)&&gst.opacity<1?{opacity:gst.opacity}:{}),
+          els.push({ id: newId(), type: 'image', ...pos, ...(av ? { av } : {}), ...rotationProps, ...namedObject, ...paintProps(gst), img: id, alt,...(gst.dash==='dash'||gst.dash==='dot'?{dash:gst.dash}:{}),...(validImageOpacity(gst.opacity)&&gst.opacity<1?{opacity:gst.opacity}:{}),
             fh:horizontal!==reversed||undefined,fv:mirror.includes('vertical')!==reversed||undefined,
             line:gst.strokeOn?gst.stroke??'#000000':undefined,lineW:gst.strokeOn?gst.strokeW??1:undefined });
           return;
         }
+        if (av) { const img = 'm' + newId(); deck.media[img] = NO_POSTER; els.push({ id: newId(), type: 'image', ...pos, av, ...namedObject, img }); return; }
         // A native embedded object without an image fallback cannot be represented
         // by the current slide model. Stop rather than silently drop it on save.
         const object = kids(node).find(c => c.namespaceURI === NS.draw && (c.localName === 'object' || c.localName === 'object-ole'));
@@ -1047,27 +1059,30 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     }
     const NS_ANIM = 'urn:oasis:names:tc:opendocument:xmlns:animation:1.0', NS_SMIL = 'urn:oasis:names:tc:opendocument:xmlns:smil-compatible:1.0';
     const animationOrder:El[]=[];
+    const secs = (raw: string | null | undefined) => { const m = /^(\d+(?:\.\d+)?)(ms|s)$/.exec(raw ?? ''); return m ? Math.round(Number(m[1]) * (m[2] === 's' ? 1000 : 1)) : NaN; };
     for (const pr of Array.from(page.getElementsByTagNameNS(NS_ANIM, 'par'))) {
-      if (A(pr, NS.presentation, 'preset-class') !== 'entrance') continue;
-      const pid = A(pr, NS.presentation, 'preset-id') ?? '';
-      const kind = /appear$/.test(pid) ? 'appear' : /fade-in$/.test(pid) ? 'fade' : /wipe$/.test(pid) ? 'wipe' : null;
-      const tgt = pr.getElementsByTagNameNS(NS_ANIM, 'set')[0]?.getAttributeNS(NS_SMIL, 'targetElement');
+      if (!/^(entrance|emphasis|exit)$/.test(A(pr, NS.presentation, 'preset-class') ?? '')) continue;
+      const def = odpAnim(A(pr, NS.presentation, 'preset-id') ?? '');
+      const effects = Array.from(pr.getElementsByTagName('*')).filter((e) => e.namespaceURI === NS_ANIM);
+      const tgt = [pr, ...effects].map((e) => e.getAttributeNS(NS_SMIL, 'targetElement')).find(Boolean);
       const el = tgt ? byId.get(tgt) : undefined;
-      if(kind&&el&&!el.anim){
-        el.anim=kind;
-        const filter=pr.getElementsByTagNameNS(NS_ANIM,'transitionFilter')[0];
-        if(kind!=='appear'&&filter){
-          const raw=filter.getAttributeNS(NS_SMIL,'dur')??'';
-          const value=/^\d+(?:\.\d+)?ms$/.test(raw)?Number(raw.slice(0,-2)):/^\d+(?:\.\d+)?s$/.test(raw)?Number(raw.slice(0,-1))*1000:NaN;
-          const duration=Math.round(value);if(validAnimationDuration(duration)&&duration!==500)el.animDuration=duration;
-          if(kind==='wipe'){
-            const sub=filter.getAttributeNS(NS_SMIL,'subtype'),reverse=filter.getAttributeNS(NS_SMIL,'direction')==='reverse';
-            const direction=sub==='topToBottom'?(reverse?'bottom':'top'):(reverse?'right':'left');
-            if(validAnimationDirection(direction)&&direction!=='left')el.animDirection=direction;
-          }
+      if (!def || !el || el.anim) continue;
+      el.anim = def.id;
+      const node = A(pr, NS.presentation, 'node-type'), wait = secs(pr.getAttributeNS(NS_SMIL, 'begin'));
+      if (node === 'with-previous') el.animStart = 'with'; else if (node === 'after-previous') el.animStart = 'after';
+      if (node !== 'after-previous' && wait > 0 && wait <= 60000) el.animDelay = wait;
+      if (!isInstant(def.id)) {
+        const filter = effects.find((e) => e.localName === 'transitionFilter');
+        const all = effects.filter((e) => e.localName !== 'set').map((e) => (secs(e.getAttributeNS(NS_SMIL, 'begin')) || 0) + secs(e.getAttributeNS(NS_SMIL, 'dur')) * (e.getAttributeNS(NS_SMIL, 'autoReverse') === 'true' ? 2 : 1)).filter(Number.isFinite);
+        const duration = filter ? secs(filter.getAttributeNS(NS_SMIL, 'dur')) : Math.max(0, ...all);
+        if (validAnimationDuration(duration) && duration !== 500) el.animDuration = duration;
+        if (def.dir) {
+          const sub = filter?.getAttributeNS(NS_SMIL, 'subtype'), reverse = filter?.getAttributeNS(NS_SMIL, 'direction') === 'reverse', named = /^from-(left|right|top|bottom)$/.exec(A(pr, NS.presentation, 'preset-sub-type') ?? '')?.[1];
+          const direction = filter && /barWipe/.test(filter.getAttributeNS(NS_SMIL, 'type') ?? '') ? (sub === 'topToBottom' ? (reverse ? 'bottom' : 'top') : (reverse ? 'right' : 'left')) : named;
+          if (validAnimationDirection(direction) && direction !== 'left') el.animDirection = direction;
         }
-        animationOrder.push(el);
       }
+      animationOrder.push(el);
     }
     recordAnimationOrder(slide.els,animationOrder);
     deck.slides.push(slide);

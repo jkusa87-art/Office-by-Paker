@@ -10,7 +10,7 @@ it('chmura, serce i wykres pierścieniowy przetrwają zapis PPTX', async () => {
   const deck = await load(); expect(deck.slides[0].els.filter((e) => e.geom).map((e) => e.geom!.prst)).toEqual(['cloud', 'heart']);
   const z = await JSZip.loadAsync(await exportPptx(deck)), xml = await z.file('ppt/slides/slide1.xml')!.async('string');
   expect(xml).toContain('prst="cloud"'); expect(xml).toContain('prst="heart"'); expect(xml).toContain('CHMURKA');
-  expect(await z.file('ppt/charts/chart1.xml')!.async('string')).toContain('<c:doughnutChart>');
+  expect(await z.file(Object.keys(z.files).find(f=>/^ppt\/charts\/[^/]+\.xml$/.test(f))!)!.async('string')).toContain('<c:doughnutChart>');
 });
 it('kształty wracają z ODP jako ta sama ścieżka', async () => {
   const src = await load(); src.slides[0].els = src.slides[0].els.filter((e) => e.type !== 'chart'); // podgląd wykresu powstaje dopiero w przeglądarce

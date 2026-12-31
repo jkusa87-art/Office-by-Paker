@@ -1,13 +1,18 @@
 import { parseOfficeXml, officeRelationships, internalPartPath } from '../io/office-xml';
 // Import i eksport PPTX (PresentationML) – własna implementacja na JSZip.
 import JSZip from 'jszip';
-import { tableShares, tableHeaderText, tableCellStyle, compactTableCellStyle, tableCellEdge, TABLE_SIDES, scaleTableCellStyles, TableCellStyle, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, ImageCrop, TextInsets, DEFAULT_TEXT_INSETS, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, safeFontFamily, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, isMaskTransition, COVER_DIRECTIONS, validAnimationDirection, validAdvanceAfter, validAnimationDuration, LineCap, LineJoin, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
+import { tableShares, tableHeaderText, tableCellStyle, compactTableCellStyle, tableCellEdge, TABLE_SIDES, scaleTableCellStyles, TableCellStyle, isLine, isPolygon, animationElements, recordAnimationOrder, tl, safeSlideHref, validImageCrop, ImageCrop, TextInsets, DEFAULT_TEXT_INSETS, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, safeFontFamily, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, isMaskTransition, COVER_DIRECTIONS, validAnimationDirection, validAdvanceAfter, validAnimationDuration, LineCap, LineJoin, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
 import { customPath, pathToCustom, type Geom } from './shapes';
 import { slideChartXml } from '../sheets/xlsx-chart';
 import { exportXlsx } from '../sheets/xlsx';
 import { newWorkbook, setCell } from '../sheets/model';
 
+import type { SeriesKind } from '../sheets/chart';
+import { timingXml, animFromPreset, animationSteps } from './anim';
+import { avType, avUri, MAX_AV, NO_POSTER, safeAvUrl } from './av';
+import { elKey, masterKey, probeXml, readTemplate, writeTemplate, type TemplateOut } from './template';
+import { captureAnchor, readRels, writeForeign, type ForeignCounter } from '../sheets/xlsx-foreign';
 const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
 const P = 'http://schemas.openxmlformats.org/presentationml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -33,11 +38,18 @@ function parseChartXml(doc: Document): NonNullable<El['ch']> | null {
    const plot = doc.getElementsByTagNameNS(C, 'plotArea')[0]; if (!plot) return null;
   const chartKinds=Array.from(plot.children).filter(c=>c.namespaceURI===C&&/Chart$/.test(c.localName));
   const supported=chartKinds.filter(c=>/^(bar|line|pie|doughnut|area|scatter)Chart$/.test(c.localName));
-  if(chartKinds.length>1)throw new Error('Nieobsługiwany wykres kombinowany PPTX: nie można bezpiecznie zachować wszystkich serii.');
+  const comboKind=(e:Element):SeriesKind|null=>{
+    const v=(n:string)=>Array.from(e.children).find(c=>c.localName===n)?.getAttribute('val')??'';
+    if(!['','clustered','standard'].includes(v('grouping')))return null;
+    return e.localName==='barChart'?(v('barDir')==='bar'?null:'column'):e.localName==='lineChart'?'line':e.localName==='areaChart'?'area':null;
+  };
+  if(chartKinds.length>1&&!chartKinds.every(comboKind))throw new Error('Nieobsługiwany wykres kombinowany PPTX.');
+  const combo=chartKinds.length>1;
+  const rightAxes=new Set(Array.from(plot.getElementsByTagNameNS(C,'valAx')).filter(x=>Array.from(x.children).some(c=>(c.localName==='axPos'&&c.getAttribute('val')==='r')||(c.localName==='crosses'&&c.getAttribute('val')==='max'))).map(x=>Array.from(x.children).find(c=>c.localName==='axId')?.getAttribute('val')));
   const kind=supported[0];
   if (!kind) return null;
   const nm = kind.localName.replace(/Chart$/, '');
-  const type: NonNullable<El['ch']>['type'] = nm === 'bar' ? (Array.from(kind.children).find((e) => e.localName === 'barDir')?.getAttribute('val') === 'bar' ? 'bar' : 'column') : nm === 'doughnut' ? 'pie' : (nm as 'line' | 'pie' | 'area' | 'scatter');
+  const type: NonNullable<El['ch']>['type'] = combo ? 'combo' : nm === 'bar' ? (Array.from(kind.children).find((e) => e.localName === 'barDir')?.getAttribute('val') === 'bar' ? 'bar' : 'column') : nm === 'doughnut' ? 'pie' : (nm as 'line' | 'pie' | 'area' | 'scatter');
   const pts = (el: Element | undefined): string[] => {
     if (!el) return [];
     const out: string[] = [];
@@ -60,7 +72,7 @@ function parseChartXml(doc: Document): NonNullable<El['ch']> | null {
     return Array.from(out, (v) => v ?? '');
   };
   const first = (el: Element, n: string) => Array.from(el.children).find((e) => e.localName === n);
-  const sers = Array.from(kind.children).filter((e) => e.localName === 'ser');
+  const sers = chartKinds.flatMap(k => Array.from(k.children).filter((e) => e.localName === 'ser'));
   if (!sers.length) return null;
   if (sers.length > 256) throw new Error('Zbyt wiele serii wykresu PPTX.');
   const category = first(sers[0], nm === 'scatter' ? 'xVal' : 'cat');
@@ -107,12 +119,13 @@ function parseChartXml(doc: Document): NonNullable<El['ch']> | null {
       return n;
     });
     const missing=values.map(v=>!v.trim());
-    return { name, vals, missing };
+    const own=sr.parentElement!,sec=combo&&Array.from(own.children).some(c=>c.localName==='axId'&&rightAxes.has(c.getAttribute('val')));
+    return { name, vals, missing, ...(combo?{kind:comboKind(own)!}:{}), ...(sec?{sec}:{}) };
   });
   const n = Math.max(cats.length, ...series.map((x) => x.vals.length));
   for (let i = 0; i < n; i++) if (cats[i] === undefined) cats[i] = String(i + 1);
   for(const s of series)while(s.vals.length<n){s.vals.push(0);s.missing.push(true);}
-  const normalized=series.map(({name,vals,missing})=>({name,vals,...(missing.some(Boolean)?{missing}:{})}));
+  const normalized=series.map(({name,vals,missing,...look})=>({name,vals,...(missing.some(Boolean)?{missing}:{}),...look}));
   const titleEl = Array.from(doc.getElementsByTagNameNS(C, 'chart')[0]?.children ?? []).find((e) => e.localName === 'title');
   const tx = titleEl && first(titleEl,'tx');
   const rich = tx && first(tx,'rich');
@@ -125,27 +138,6 @@ function parseChartXml(doc: Document): NonNullable<El['ch']> | null {
   return { type, title, ...(nm === 'doughnut' ? { hole: true } : {}), cats, series:normalized };
 }
 
-/** Animacje wejścia (po kliknięciu) w kolejności obiektów; identyfikator kształtu = indeks + 2. */
-function timingXml(els: El[]): string {
-  let id = 2; const nid = () => ++id;
-  const ids=new Map(els.map((el,i)=>[el,i+2]));
-  const steps=animationElements(els).map(el=>{
-    const spid=ids.get(el)!;
-    const a = el.anim!;
-    const tgt = `<p:tgtEl><p:spTgt spid="${spid}"/></p:tgtEl>`;
-    const preset = a === 'appear' ? 1 : a === 'fade' ? 10 : 22;
-    const direction=validAnimationDirection(el.animDirection)?el.animDirection:'left';
-    const wipeDir=direction==='top'?'up':direction==='bottom'?'down':direction;
-    const sub=a==='wipe'?({left:8,right:2,top:4,bottom:1}[direction]):0;
-    const duration=validAnimationDuration(el.animDuration)?el.animDuration:500;
-    const i1 = nid(), i2 = nid(), i3 = nid(), i4 = nid(), i5 = nid();
-    const set = `<p:set><p:cBhvr><p:cTn id="${i4}" dur="1" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst></p:cTn>${tgt}<p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="visible"/></p:to></p:set>`;
-    const eff = a === 'appear' ? '' : `<p:animEffect transition="in" filter="${a === 'fade' ? 'fade' : `wipe(${wipeDir})`}"><p:cBhvr><p:cTn id="${i5}" dur="${duration}"/>${tgt}</p:cBhvr></p:animEffect>`;
-    return `<p:par><p:cTn id="${i1}" fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="${i2}" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="${i3}" presetID="${preset}" presetClass="entr" presetSubtype="${sub}" fill="hold" grpId="0" nodeType="clickEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>${set}${eff}</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>`;
-  });
-  if (!steps.length) return '';
-  return `<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst><p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst>${steps.join('')}</p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst><p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>`;
-}
 const EMPTY_TREE = `<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>`;
 
 const MASTER = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldMaster ${NSD}><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg>${EMPTY_TREE}</p:spTree></p:cSld>` +
@@ -225,6 +217,15 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
     mediaFiles.set(id, f);
     return f;
   };
+  // Filmy i dźwięki: pliki osadzone w ppt/media.
+  const avFiles = new Map<string, { name: string; bytes: Uint8Array; ext: string; mime: string }>();
+  const avOf = (id: string) => {
+    const hit = avFiles.get(id); if (hit) return hit;
+    const d = deck.media[id] ? dataUriToBytes(deck.media[id]) : null, t = d && avType('', d.mime); if (!d || !t) return null;
+    const f = { name: `media${avFiles.size + 1}.${t.ext}`, bytes: d.bytes, ext: t.ext, mime: t.mime }; avFiles.set(id, f); return f;
+  };
+  const keepCt: string[] = [], keepCount: ForeignCounter = { n: 0 };
+  let rootNs: Record<string, string> = {}, groupIds = new Map<string, number>();
   let notesCount = 0; const notesIdx: number[] = [];
   // wykresy z danymi: osadzony skoroszyt + część wykresu (edytowalne w PowerPoincie)
   const chartBin = new Map<El, Uint8Array>();
@@ -250,6 +251,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
     };
     let shapes = '';
     let groupEnd = -1;
+    groupIds = new Map();
     els.forEach((el, i) => {
       if (i === groupEnd) shapes += '</p:grpSp>';
       if (el.grp && i >= groupEnd && els[i+1]?.grp === el.grp) {
@@ -260,12 +262,24 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
         const w = Math.max(1,Math.max(...members.map(e=>e.x+e.w))-x);
         const h = Math.max(1,Math.max(...members.map(e=>e.y+e.h))-y);
         const off = `x="${emu(x)}" y="${emu(y)}"`, ext = `cx="${emu(w)}" cy="${emu(h)}"`;
+        groupIds.set(el.grp, els.length+i+2);
         shapes += `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="${els.length+i+2}" name="Grupa ${i+1}"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off ${off}/><a:ext ${ext}/><a:chOff ${off}/><a:chExt ${ext}/></a:xfrm></p:grpSpPr>`;
       }
       const id = i + 2;
       const href=safeSlideHref(el.href);
       const linkTail=href?`><a:hlinkClick r:id="${linkOf(href)}"/></p:cNvPr>`:'/>';
       const rot=canRotate(el.type)&&validRotation(el.rotation)?` rot="${Math.round(el.rotation*60000)}"`:'';
+      const nvPr = (inner = '') => {
+        const ph = deck.tpl && el.ph ? `<p:ph${(['type', 'orient', 'sz', 'idx'] as const).map((k) => (el.ph![k] ? ` ${k}="${esc(el.ph![k]!)}"` : '')).join('')}/>` : '';
+        return ph || inner ? `<p:nvPr>${ph}${inner}</p:nvPr>` : '<p:nvPr/>';
+      };
+      const kept = el.raw && deck.keep?.[el.raw];
+      if (kept && (el.type !== 'chart' || el.rawKey === JSON.stringify(el.ch))) {
+        const w = writeForeign(zip, [kept], keepCount, keepCt, new Map());
+        rels.push(...w.rels); Object.assign(rootNs, w.ns); n += w.rels.length;
+        shapes += placeKept(w.anchors[0], el, id);
+        return;
+      }
       const xfrm = `<a:xfrm${rot}><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></a:xfrm>`;
       if (el.type === 'chart' && chartBin.has(el)) {
         const k = ++chartN; chartParts.push(k);
@@ -280,15 +294,30 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
         zip.file(`ppt/embeddings/Microsoft_Excel_Sheet${k}.xlsx`, chartBin.get(el)!);
         zip.file(`ppt/charts/_rels/chart${k}.xml.rels`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/package" Target="../embeddings/Microsoft_Excel_Sheet${k}.xlsx"/></Relationships>`);
         const rid = `rId${n++}`; rels.push(`<Relationship Id="${rid}" Type="${R}/chart" Target="../charts/chart${k}.xml"/>`);
-        shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??'Wykres '+id)}" descr="${altAttr(el.alt)}"${linkTail}<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="${rid}"/></a:graphicData></a:graphic></p:graphicFrame>`;
+        shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??'Wykres '+id)}" descr="${altAttr(el.alt)}"${linkTail}<p:cNvGraphicFramePr/>${nvPr()}</p:nvGraphicFramePr><p:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="${rid}"/></a:graphicData></a:graphic></p:graphicFrame>`;
         return;
       }
       if (el.type === 'chart' && !el.img) throw new Error('Nie można zapisać wykresu w PPTX: brak danych lub obrazu podglądu.');
       if (el.type === 'image' || (el.type === 'chart' && el.img)) {
-        const m = el.img ? mediaOf(el.img) : null;
+        const poster = el.av && !(el.img && mediaOf(el.img));
+        if (poster) deck = { ...deck, media: { ...deck.media, 'brak-podgladu': NO_POSTER } };
+        const src = poster ? 'brak-podgladu' : el.img;
+        const m = src ? mediaOf(src) : null;
         if (!m) throw new Error('Nie można zapisać obrazu w PPTX: brak obsługiwanych danych obrazu.');
-        let rid = relOfMedia.get(el.img!);
-        if (!rid) { rid = `rId${n++}`; relOfMedia.set(el.img!, rid); rels.push(`<Relationship Id="${rid}" Type="${R}/image" Target="../media/${m.name}"/>`); }
+        let rid = relOfMedia.get(src!);
+        if (!rid) { rid = `rId${n++}`; relOfMedia.set(src!, rid); rels.push(`<Relationship Id="${rid}" Type="${R}/image" Target="../media/${m.name}"/>`); }
+        let avXml = '';
+        if (el.av) {
+          const file = el.av.media ? avOf(el.av.media) : null, url = safeAvUrl(el.av.url);
+          if (!file && !url) throw new Error('Nie można zapisać filmu lub dźwięku w PPTX: brak pliku.');
+          const link = `rId${n++}`; rels.push(`<Relationship Id="${link}" Type="${R}/${el.av.kind}" Target="${file ? '../media/' + file.name : esc(url!)}"${file ? '' : ' TargetMode="External"'}/>`);
+          avXml = `<a:${el.av.kind}File r:link="${link}"/>`;
+          if (file) {
+            const embed = `rId${n++}`; rels.push(`<Relationship Id="${embed}" Type="http://schemas.microsoft.com/office/2007/relationships/media" Target="../media/${file.name}"/>`);
+            avXml += `<p:extLst><p:ext uri="{DAA4B4D4-6D71-4841-9C94-3DE7FCFB9230}"><p14:media xmlns:p14="${P14}" r:embed="${embed}"/></p:ext></p:extLst>`;
+          }
+        }
+        const avLink = el.av && !href ? '><a:hlinkClick r:id="" action="ppaction://media"/></p:cNvPr>' : linkTail;
         const opacity=el.opacity;
         if(opacity!==undefined&&!validImageOpacity(opacity))throw new Error('Niepoprawna przezroczystość obrazu PPTX.');
         const blipXml=opacity!==undefined&&opacity<1?`<a:blip r:embed="${rid}"><a:alphaModFix amt="${Math.round(opacity*100000)}"/></a:blip>`:`<a:blip r:embed="${rid}"/>`;
@@ -300,7 +329,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
           if(units[0]+units[2]>=100000||units[1]+units[3]>=100000)throw new Error('Zbyt mały obszar obrazu PPTX po kadrowaniu.');
           if(units.some(Boolean))cropXml=`<a:srcRect l="${units[0]}" t="${units[1]}" r="${units[2]}" b="${units[3]}"/>`;
         }
-        shapes += `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??'Obraz '+id)}" descr="${altAttr(el.alt)}"${linkTail}<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>` +
+        shapes += `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??'Obraz '+id)}" descr="${altAttr(el.alt)}"${avLink}<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>${nvPr(avXml)}</p:nvPicPr>` +
           `<p:blipFill>${blipXml}${cropXml}<a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrm.replace('<a:xfrm',`<a:xfrm${el.fh?' flipH="1"':''}${el.fv?' flipV="1"':''}`)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${el.line&&(el.lineW??1)>0?`<a:ln w="${emu(el.lineW??1)}">${fillXml(el.line,el.lineOpacity)}${dashXml(el)}</a:ln>`:'<a:ln><a:noFill/></a:ln>'}</p:spPr></p:pic>`;
         return;
       }
@@ -327,7 +356,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
             return `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${paras}</a:txBody><a:tcPr anchor="${anchor}"${padding}>${border}${st.fill==='transparent'?'<a:noFill/>':fillXml(st.fill)}</a:tcPr></a:tc>`;
           }).join('') + '</a:tr>';
         }).join('');
-        shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??'Tabela '+id)}" descr="${altAttr(el.alt)}"${linkTail}<p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>` +
+        shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??'Tabela '+id)}" descr="${altAttr(el.alt)}"${linkTail}<p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr>${nvPr()}</p:nvGraphicFramePr>` +
           `<p:xfrm><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></p:xfrm>` +
           `<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr${el.hdr ? ' firstRow="1"' : ''}/><a:tblGrid>${grid}</a:tblGrid>${trs}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
         void rows;
@@ -345,7 +374,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
       const anchor = el.anchor === 'middle' ? 'ctr' : el.anchor === 'bottom' ? 'b' : 't';
       const inset=el.insets??DEFAULT_TEXT_INSETS;
       if(!validTextInsets(inset))throw new Error('Niepoprawne marginesy pola tekstowego PPTX.');
-      shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??(el.type==='text'?'Pole tekstowe':'Kształt')+' '+id)}" descr="${altAttr(el.alt)}"${linkTail}<p:cNvSpPr${el.type === 'text' ? ' txBox="1"' : ''}/><p:nvPr/></p:nvSpPr>` +
+      shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??(el.type==='text'?'Pole tekstowe':'Kształt')+' '+id)}" descr="${altAttr(el.alt)}"${linkTail}${deck.tpl && el.ph ? '<p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>' : `<p:cNvSpPr${el.type === 'text' ? ' txBox="1"' : ''}/>`}${nvPr()}</p:nvSpPr>` +
         `<p:spPr>${isPolygon(el.type)||el.geom?xfrm.replace('<a:xfrm',`<a:xfrm${el.fh?' flipH="1"':''}${el.fv?' flipV="1"':''}`):xfrm}${el.geom?.cust ?? (el.geom?.path && !el.geom.prst ? pathToCustom(el.geom.path) : undefined) ?? `<a:prstGeom prst="${prst}">${el.geom?.av ?? '<a:avLst/>'}</a:prstGeom>`}${fillXml(el.fill,el.fillOpacity)}${ln}</p:spPr>` +
         `<p:txBody><a:bodyPr${el.verticalText?' vert="vert"':''} wrap="${el.noWrap?'none':'square'}" lIns="${emu(inset.left)}" tIns="${emu(inset.top)}" rIns="${emu(inset.right)}" bIns="${emu(inset.bottom)}" rtlCol="0" anchor="${anchor}"><a:noAutofit/></a:bodyPr><a:lstStyle/>${parasXml(el.paras, num,linkOf)}</p:txBody></p:sp>`;
     });
@@ -353,17 +382,36 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
   };
   const bgXml = (c?: string) => (c ? `<p:bg><p:bgPr>${fillXml(c)}<a:effectLst/></p:bgPr></p:bg>` : '');
 
+  let tplOut: TemplateOut | undefined;
+  if (deck.tpl) tplOut = writeTemplate(zip, deck, (rels) => {
+    // Relacje wzorca mają własne numery, więc nowe dostają osobny przedrostek.
+    const shapes = deck.master ? shapesOf(deck.master.els, rels, 1).replace(/r:(embed|id|link)="rId(\d+)"/g, 'r:$1="rIdW$2"') : '';
+    rels.forEach((x, i) => { rels[i] = x.replace(/ Id="rId(\d+)"/, ' Id="rIdW$1"'); });
+    return { shapes, bg: bgXml(deck.master?.bg) ?? '' };
+  });
+  /** Obiekt z deck.keep (tło) dopisany do relacji slajdu. */
+  const keptXml = (key: string | undefined, rels: string[]) => { const o = key && deck.keep?.[key]; if (!o) return undefined; const w = writeForeign(zip, [o], keepCount, keepCt, new Map()); rels.push(...w.rels); Object.assign(rootNs, w.ns); return w.anchors[0]; };
   deck.slides.forEach((slide, si) => {
-    const rels: string[] = [`<Relationship Id="rId1" Type="${R}/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>`];
-    const shapes = shapesOf(slide.els, rels, si + 1);
-    const bg = bgXml(slide.bg);
+    const layout = tplOut?.layoutOf(slide);
+    const rels: string[] = [`<Relationship Id="rId1" Type="${R}/slideLayout" Target="${layout ? '/' + layout : '../slideLayouts/slideLayout1.xml'}"/>`];
+    rootNs = {};
+    // Ozdoby układu są w samym układzie; gdy ktoś je zmienił na slajdzie, slajd dostaje własną kopię i chowa oryginał.
+    const laid = slide.els.filter((e) => e.lay), from = slide.src;
+    const onLayout = !!layout && layout === slide.layout && laid.length === (from?.laid ?? 0) && laid.every((e, i) => slide.els[i] === e && elKey(e) === e.lay);
+    const detached = !!tplOut && !!slide.layout && !onLayout;
+    const els = tplOut && onLayout ? slide.els.filter((e) => !e.lay) : detached && !slide.hideMaster ? [...(deck.master?.els ?? []), ...slide.els] : slide.els;
+    const hideMaster = !tplOut ? !!slide.hideMaster : detached ? true : from && slide.hideMaster === from.hide ? !!from.hideXml : !!slide.hideMaster;
+    const shapes = shapesOf(els, rels, si + 1);
+    const bg = tplOut && from && slide.bg === from.bg ? keptXml(from.bgXml, rels) ?? '' : bgXml(slide.bg) ?? (tplOut && from?.bg ? bgXml('#ffffff')! : '');
     const direction=validTransitionDirection(slide.transitionDirection)?({left:'l',right:'r',up:'u',down:'d'}[slide.transitionDirection]):'l';
     const speed=validTransitionSpeed(slide.transitionSpeed)?slide.transitionSpeed:'med';
     const advance=validAdvanceAfter(slide.advanceAfter)?` advTm="${Math.round(slide.advanceAfter*1000)}"`:'';
     const effect=slide.transition==='fade'?'<p:fade/>':slide.transition==='push'||slide.transition==='wipe'?`<p:${slide.transition} dir="${direction}"/>`:slide.transition==='zoom'?`<p:zoom dir="${slide.zoomDirection==='out'?'out':'in'}"/>`:slide.transition==='split'?`<p:split orient="${slide.splitOrientation==='horizontal'?'horz':'vert'}" dir="${slide.splitDirection==='in'?'in':'out'}"/>`:slide.transition==='cover'?`<p:cover dir="${COVER_DIRECTIONS[validCoverDirection(slide.coverDirection)?slide.coverDirection:'left']}"/>`:isPatternTransition(slide.transition)?`<p:${slide.transition} dir="${slide.patternOrientation==='vertical'?'vert':'horz'}"/>`:slide.transition==='wheel'?`<p:wheel spokes="${validWheelSpokes(slide.wheelSpokes)?slide.wheelSpokes:4}"/>`:isMaskTransition(slide.transition)?`<p:${slide.transition}/>`:'';
     const trans=effect||advance?`<p:transition spd="${speed}"${advance}>${effect}</p:transition>`:'';
-    const timing = timingXml(slide.els);
-    zip.file(`ppt/slides/slide${si + 1}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ${NSD}${slide.hidden ? ' show="0"' : ''}${slide.hideMaster ? ' showMasterSp="0"' : ''}><p:cSld${slide.name ? ` name="${esc(slide.name)}"` : ''}>${bg}${EMPTY_TREE}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>${trans}${timing}</p:sld>`);
+    const idOf = (e: El) => els.indexOf(e) + 2;
+    const timing = keptTiming(slide, idOf, els, groupIds) ?? timingXml(els, idOf);
+    const extraNs = Object.entries(rootNs).filter(([k]) => !['xmlns:a', 'xmlns:r', 'xmlns:p'].includes(k)).map(([k, v]) => ` ${k}="${esc(v)}"`).join('');
+    zip.file(`ppt/slides/slide${si + 1}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ${NSD}${extraNs}${slide.hidden ? ' show="0"' : ''}${hideMaster ? ' showMasterSp="0"' : ''}><p:cSld${slide.name ? ` name="${esc(slide.name)}"` : ''}>${bg}${EMPTY_TREE}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>${trans}${timing}</p:sld>`);
     if (slide.notes?.length) {
       const nn = ++notesCount;
       rels.push(`<Relationship Id="rIdN1" Type="${R}/notesSlide" Target="../notesSlides/notesSlide${nn}.xml"/>`);
@@ -379,37 +427,40 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
     `<Relationship Id="rId2" Type="${R}/theme" Target="../theme/theme1.xml"/>`,
   ];
   let master = MASTER;
-  if (deck.master) {
+  if (deck.master && !tplOut) {
     const tree = shapesOf(deck.master.els, masterRels, 1);
     if (tree) master = master.replace(`${EMPTY_TREE}</p:spTree>`, () => `${EMPTY_TREE}${tree}</p:spTree>`);
     const bg = bgXml(deck.master.bg);
     if (bg) master = master.replace(/<p:bg>.*?<\/p:bg>/, () => bg);
   }
-  for (const f of mediaFiles.values()) zip.file(`ppt/media/${f.name}`, f.bytes);
+  for (const f of [...mediaFiles.values(), ...avFiles.values()]) zip.file(`ppt/media/${f.name}`, f.bytes);
+  const notesTheme = tplOut ? 'motywNotatek' : 'theme2';
 
   const exts = new Set([...mediaFiles.values()].map((f) => f.ext));
   const mimeOf: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp' };
   zip.file('[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>` +
-    [...exts].map((e) => `<Default Extension="${e}" ContentType="${mimeOf[e]}"/>`).join('') + (chartParts.length ? '<Default Extension="xlsx" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/>' + chartParts.map((k) => `<Override PartName="/ppt/charts/chart${k}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`).join('') : '') +
+    [...exts].map((e) => `<Default Extension="${e}" ContentType="${mimeOf[e]}"/>`).join('') + [...new Map([...avFiles.values()].map((f) => [f.ext, f.mime]))].map(([e, m]) => `<Default Extension="${e}" ContentType="${m}"/>`).join('') + (chartParts.length ? '<Default Extension="xlsx" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/>' + chartParts.map((k) => `<Override PartName="/ppt/charts/chart${k}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`).join('') : '') +
     `<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>` +
-    `<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>` +
+    (tplOut ? tplOut.ct.join('') : `<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>` +
     `<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>` +
-    `<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>` +
+    `<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>`) + keepCt.join('') +
     deck.slides.map((_, i) => `<Override PartName="/ppt/slides/slide${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`).join('') +
-    (notesIdx.length ? `<Override PartName="/ppt/notesMasters/notesMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml"/><Override PartName="/ppt/theme/theme2.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>` + notesIdx.map((n) => `<Override PartName="/ppt/notesSlides/notesSlide${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>`).join('') : '') + `</Types>`);
+    (notesIdx.length ? `<Override PartName="/ppt/notesMasters/notesMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml"/><Override PartName="/ppt/theme/${notesTheme}.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>` + notesIdx.map((n) => `<Override PartName="/ppt/notesSlides/notesSlide${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>`).join('') : '') + `</Types>`);
   zip.file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/officeDocument" Target="ppt/presentation.xml"/></Relationships>`);
-  zip.file('ppt/presentation.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentation ${NSD}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>${notesIdx.length ? `<p:notesMasterIdLst><p:notesMasterId r:id="rIdNM"/></p:notesMasterIdLst>` : ''}` +
+  zip.file('ppt/presentation.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentation ${NSD}><p:sldMasterIdLst>${tplOut ? tplOut.masterIds : '<p:sldMasterId id="2147483648" r:id="rId1"/>'}</p:sldMasterIdLst>${notesIdx.length ? `<p:notesMasterIdLst><p:notesMasterId r:id="rIdNM"/></p:notesMasterIdLst>` : ''}` +
     `<p:sldIdLst>${deck.slides.map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${i + 2}"/>`).join('')}</p:sldIdLst><p:sldSz cx="${emu(deck.w)}" cy="${emu(deck.h)}"/><p:notesSz cx="6858000" cy="9144000"/>${sectionsXml(deck)}</p:presentation>`);
-  zip.file('ppt/_rels/presentation.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/slideMaster" Target="slideMasters/slideMaster1.xml"/>` +
-    deck.slides.map((_, i) => `<Relationship Id="rId${i + 2}" Type="${R}/slide" Target="slides/slide${i + 1}.xml"/>`).join('') + `<Relationship Id="rId${slideCount + 2}" Type="${R}/theme" Target="theme/theme1.xml"/>${notesIdx.length ? `<Relationship Id="rIdNM" Type="${R}/notesMaster" Target="notesMasters/notesMaster1.xml"/>` : ''}</Relationships>`);
+  zip.file('ppt/_rels/presentation.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${tplOut ? tplOut.masterRels.map((m) => `<Relationship Id="${m.id}" Type="${R}/slideMaster" Target="${m.target}"/>`).join('') : `<Relationship Id="rId1" Type="${R}/slideMaster" Target="slideMasters/slideMaster1.xml"/>`}` +
+    deck.slides.map((_, i) => `<Relationship Id="rId${i + 2}" Type="${R}/slide" Target="slides/slide${i + 1}.xml"/>`).join('') + `<Relationship Id="rId${slideCount + 2}" Type="${R}/theme" Target="${tplOut ? '/' + (deck.tpl!.parts.find((p) => p.path === deck.tpl!.main)?.rels.find((r) => r.type.endsWith('/theme'))?.target ?? 'ppt/theme/theme1.xml') : 'theme/theme1.xml'}"/>${notesIdx.length ? `<Relationship Id="rIdNM" Type="${R}/notesMaster" Target="notesMasters/notesMaster1.xml"/>` : ''}</Relationships>`);
+  if (!tplOut) {
   zip.file('ppt/slideMasters/slideMaster1.xml', master);
   zip.file('ppt/slideMasters/_rels/slideMaster1.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${masterRels.join('')}</Relationships>`);
   zip.file('ppt/slideLayouts/slideLayout1.xml', LAYOUT);
   zip.file('ppt/slideLayouts/_rels/slideLayout1.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>`);
   zip.file('ppt/theme/theme1.xml', THEME);
+  }
   if (notesIdx.length) {
-    zip.file('ppt/theme/theme2.xml', THEME);
-    zip.file('ppt/notesMasters/_rels/notesMaster1.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/theme" Target="../theme/theme2.xml"/></Relationships>`);
+    zip.file(`ppt/theme/${notesTheme}.xml`, THEME);
+    zip.file('ppt/notesMasters/_rels/notesMaster1.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/theme" Target="../theme/${notesTheme}.xml"/></Relationships>`);
     zip.file('ppt/notesMasters/notesMaster1.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:notesMaster ${NSD}><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg>${EMPTY_TREE}` +
       `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg" idx="2"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="685800" y="1143000"/><a:ext cx="5486400" cy="3086100"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln w="12700"><a:solidFill><a:prstClr val="black"/></a:solidFill></a:ln></p:spPr></p:sp>` +
       `<p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" sz="quarter" idx="3"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="685800" y="4400550"/><a:ext cx="5486400" cy="3600450"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr vert="horz" lIns="91440" tIns="45720" rIns="91440" bIns="45720" rtlCol="0"/><a:lstStyle/><a:p><a:pPr lvl="0"/><a:r><a:rPr lang="pl-PL"/><a:t>Notatki</a:t></a:r></a:p></p:txBody></p:sp>` +
@@ -417,6 +468,30 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
       `<p:notesStyle><a:lvl1pPr marL="0" algn="l" defTabSz="914400" rtl="0" eaLnBrk="1" latinLnBrk="0" hangingPunct="1"><a:defRPr sz="1200" kern="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/><a:ea typeface="+mn-ea"/><a:cs typeface="+mn-cs"/></a:defRPr></a:lvl1pPr></p:notesStyle></p:notesMaster>`);
   }
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+}
+
+/** Zachowany obiekt na bieżącym miejscu slajdu i z numerem kształtu, do którego odwołują się animacje. */
+function placeKept(xml: string, el: El, id: number): string {
+  const doc = new DOMParser().parseFromString(xml, 'application/xml'), root = doc.documentElement;
+  const tops = root.localName === 'AlternateContent' ? Array.from(root.children).flatMap((b) => Array.from(b.children)) : [root];
+  for (const top of tops) {
+    const pr = Array.from(top.children).find((e) => /^(spPr|grpSpPr)$/.test(e.localName)) ?? top, xf = Array.from(pr.children).find((e) => e.localName === 'xfrm');
+    const part = (n: string) => xf && Array.from(xf.children).find((e) => e.localName === n), off = part('off'), ext = part('ext');
+    if (off && ext) for (const [e, k, v] of [[off, 'x', el.x], [off, 'y', el.y], [ext, 'cx', el.w], [ext, 'cy', el.h]] as [Element, string, number][]) if (Math.abs(Number(e.getAttribute(k)) - emu(v)) > 1) e.setAttribute(k, String(emu(v)));
+    const nv = Array.from(top.children).find((e) => /^nv/.test(e.localName)); nv && Array.from(nv.children).find((e) => e.localName === 'cNvPr')?.setAttribute('id', String(id));
+  }
+  return new XMLSerializer().serializeToString(root);
+}
+/** Stan animacji: dopóki się nie zmieni, zapisujemy oryginalną oś czasu z pliku (także efekty, których nie edytujemy). */
+const timingKey = (els: El[]) => JSON.stringify([animationSteps(els).map((st) => st.items.map(({ el }) => [el.sp, el.anim, el.animStart, el.animDelay, el.animDuration, el.animDirection])), els.filter((e) => e.av).map((e) => [e.sp, e.av!.auto, e.av!.loop, e.av!.mute])]);
+function keptTiming(slide: Slide, idOf: (e: El) => number, els: El[], groups: Map<string, number>): string | undefined {
+  const t = slide.timing; if (!t || t.key !== timingKey(slide.els)) return undefined;
+  let ok = true;
+  const xml = t.xml.replace(/(<p:(?:spTgt|bldP|bldGraphic|bldOleChart|bldDgm)\b[^>]*?\sspid=")([^"]+)"/g, (_m, head: string, sp: string) => {
+    const el = els.find((e) => e.sp === sp && !e.lay), id = el ? idOf(el) : groups.get(t.groups[sp] ?? '');
+    if (!id) ok = false; return `${head}${id}"`;
+  });
+  return ok ? xml : undefined;
 }
 
 /** Sekcje w formacie PowerPointa 2010+; muszą obejmować wszystkie slajdy. */
@@ -534,7 +609,8 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       if (!v) continue;
       const amount = v.endsWith('%') ? Number(v.slice(0,-1))/100 : Number(v)/100000;
       if (!Number.isFinite(amount)) continue;
-      if (op.localName === 'tint') channels = channels.map(c => clamp(1 - (1-c)*amount));
+      // PowerPoint rozjaśnia w liniowej skali światła (75% czerni to #898989, nie #404040).
+      if (op.localName === 'tint') channels = channels.map(c => { const l = c <= 0.04045 ? c/12.92 : ((c+0.055)/1.055)**2.4, t = 1 - (1-l)*amount; return clamp(t <= 0.0031308 ? t*12.92 : 1.055*t**(1/2.4) - 0.055); });
       if (op.localName === 'shade') channels = channels.map(c => clamp(c*amount));
       if (op.localName === 'lumMod' || op.localName === 'lumOff') {
         const light = (Math.min(...channels) + Math.max(...channels))/2;
@@ -607,7 +683,8 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
   }
   let deckMasterPath: string | undefined;
   const seenSlideParts = new Set<string>();
-  for (const sid of sldIds) {
+  let nativeEls = true;
+  const readSlide = async (sid: Element) => {
     const rel = presRels.get(sid.getAttributeNS(R, 'id') ?? sid.getAttribute('r:id') ?? '');
     if (!rel || !rel.type.endsWith('/slide')) throw new Error('Uszkodzony plik PPTX (brak relacji slajdu).');
     if (seenSlideParts.has(rel.target)) throw new Error('Uszkodzony plik PPTX (powielony plik slajdu).');
@@ -661,6 +738,9 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       if(type!==null)return (ph.getAttribute('type')??'obj')===type;
       return (ph.getAttribute('idx')??'0')==='0';
     };
+    // Wzorzec ma po jednym polu każdego rodzaju, a numery idx dotyczą tylko układów (2 to w nim data, nie druga kolumna).
+    const inheritsFrom = (doc:Document|null,ph:Element,type:string|null,idx:string|null):boolean => doc!==masterDoc||!doc ? matchesPlaceholder(ph,type,idx)
+      : (ph.getAttribute('type')??'body')===(type==='title'||type==='ctrTitle'?'title':type==='dt'||type==='ftr'||type==='sldNum'?type:'body');
     // pozycje placeholderów z layoutu / wzorca
     const phXf = (doc: Document | null, type: string | null, idx: string | null): Xf | null => {
       if (!doc) return null;
@@ -698,6 +778,17 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     };
 
     const slide: Slide = { els: [] };
+    const partOf = (rels: unknown) => (rels === srels ? rel.target : rels === lrels ? layoutPath! : masterPath!);
+    const keepObj = async (node: Element, rels: unknown, label: string) => {
+      const key = 'k' + newId(); (deck.keep ??= {})[key] = await captureAnchor(zip, node, await readRels(zip, partOf(rels)), label, { x: 0, y: 0, w: 0, h: 0 }); return key;
+    };
+    /** Obiekt, którego nie edytujemy: na slajdzie tabliczka albo obraz zastępczy, w pliku oryginał. */
+    const keptEl = async (node: Element, rels: Map<string, { target: string; type: string; external?: boolean }>, label: string, pos: { x: number; y: number; w: number; h: number }, preview?: Element): Promise<El> => {
+      const raw = await keepObj(node, rels, label), rid = preview?.getElementsByTagNameNS(A, 'blip')[0]?.getAttributeNS(R, 'embed'), pic = rid ? rels.get(rid) : undefined;
+      const img = pic && !pic.external && pic.type === R + '/image' ? await addMedia(pic.target) : null;
+      return img ? { id: newId(), type: 'image', ...pos, img, raw, name: label }
+        : { id: newId(), type: 'rect', ...pos, raw, fill: '#f1f1f1', line: '#bbbbbb', anchor: 'middle', paras: [{ runs: [{ t: `[${label}]`, size: 14, color: '#777777' }], align: 'center' }] };
+    };
     const name = kid(slideRoot,'cSld')?.getAttribute('name');
     if(name?.trim()) slide.name=name;
     if (/^(0|false)$/.test(slideRoot.getAttribute('show')??''))slide.hidden=true;
@@ -810,6 +901,16 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     const ownMaster = !!deckMasterPath && masterPath === deckMasterPath;
     const differentMaster=!!deckMasterPath&&!!masterPath&&!!masterDoc&&!ownMaster;
     const masterBg = bgOf(masterDoc);
+    // Własne tło slajdu zostaje w oryginale; obraz w tle pokazujemy także w edytorze.
+    const bgEl = (doc: Document | null) => kid(kid(doc?.documentElement ?? null, 'cSld'), 'bg');
+    const ownBg = bgEl(sdoc);
+    slide.src = { hideXml: /^(0|false)$/.test(slideRoot.getAttribute('showMasterSp') ?? ''), ...(ownBg ? { bgXml: await keepObj(ownBg, srels, 'tło') } : {}) };
+    for (const [doc, rels] of [[sdoc, srels], [layoutDoc, lrels], [masterDoc, masterRels]] as [Document | null, Map<string, { target: string; type: string; external?: boolean }>][]) {
+      const b = bgEl(doc); if (!b) continue;
+      const rid = kid(kid(kid(b, 'bgPr'), 'blipFill'), 'blip')?.getAttributeNS(R, 'embed'), pic = rid ? rels.get(rid) : undefined;
+      const img = pic && !pic.external ? await addMedia(pic.target).catch(() => null) : null; if (img) slide.bgImg = img;
+      break;
+    }
     slide.bg = bgOf(sdoc) ?? bgOf(layoutDoc) ?? (ownMaster ? undefined : masterBg);
     // The local model has one shared master. A different master's white
     // background must stay explicit rather than inherit the first master's.
@@ -822,7 +923,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         if (!doc) continue;
         for (const sp of Array.from(doc.getElementsByTagNameNS(P, 'sp'))) {
           const ph = sp.getElementsByTagNameNS(P, 'ph')[0]; if (!ph) continue;
-          if (matchesPlaceholder(ph,type,idx)) {
+          if (inheritsFrom(doc,ph,type,idx)) {
             const al = kid(kid(kid(kid(sp, 'txBody'), 'lstStyle'), 'lvl1pPr'), 'x')?.getAttribute('algn') ?? kid(kid(kid(sp, 'txBody'), 'lstStyle'), 'lvl1pPr')?.getAttribute('algn');
             if (al) return al;
           }
@@ -836,7 +937,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       for(const doc of [layoutDoc,masterDoc]){
         if(!doc)continue;
         for(const sp of Array.from(doc.getElementsByTagNameNS(P,'sp'))){
-          const ph=sp.getElementsByTagNameNS(P,'ph')[0];if(!ph||!matchesPlaceholder(ph,type,idx))continue;
+          const ph=sp.getElementsByTagNameNS(P,'ph')[0];if(!ph||!inheritsFrom(doc,ph,type,idx))continue;
           const anchor=kid(kid(sp,'txBody'),'bodyPr')?.getAttribute('anchor');
           if(anchor&&['t','ctr','b'].includes(anchor))return anchor;
         }
@@ -851,7 +952,22 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     const fontRefColor = (node: Element): string | undefined => {
       return resolveColor(kid(kid(node, 'style'), 'fontRef'), mapping);
     };
-    const parasOf = (tx: Element | null, defSize: number | undefined, bulletDefault: boolean, bold: boolean, dAl: string | null = null, dfc?: string, rels?:Map<string,{target:string;type:string;external?:boolean}>, defFont?:string): Para[] => {
+    /** Czcionka pola z układu, wzorca i stylów tekstu wzorca – dla każdego poziomu osobno. */
+    const inherited = (type: string | null, idx: string | null, kind: 'title' | 'body' | 'other') => {
+      const lists: Element[] = [];
+      for (const [doc, i] of [[layoutDoc, idx], [masterDoc, null]] as [Document | null, string | null][]) for (const sp of Array.from(doc?.getElementsByTagNameNS(P, 'sp') ?? [])) {
+        const ph = sp.getElementsByTagNameNS(P, 'ph')[0]; if (!ph) continue;
+        const same = doc === layoutDoc ? matchesPlaceholder(ph, type, i) : (ph.getAttribute('type') ?? 'body') === (kind === 'title' ? 'title' : kind === 'body' || type === 'subTitle' || type === 'obj' || type === null ? 'body' : type);
+        if (same) { const l = kid(kid(sp, 'txBody'), 'lstStyle'); if (l) lists.push(l); break; }
+      }
+      const st = masterDoc?.getElementsByTagNameNS(P, kind === 'title' ? 'titleStyle' : kind === 'body' || type === 'subTitle' ? 'bodyStyle' : 'otherStyle')[0]; if (st) lists.push(st);
+      return (level: number): { size?: number; color?: string; font?: string; b?: boolean } => {
+        const defs = lists.flatMap((l) => kid(kid(l, `lvl${level}pPr`), 'defRPr') ?? []), of = (n: string) => defs.map((d) => d.getAttribute(n)).find((v) => v !== null);
+        const sz = Number(of('sz')), color = defs.map((d) => colorOf(d)).find(Boolean), f = defs.map((d) => kid(d, 'latin')?.getAttribute('typeface')).find(Boolean), b = of('b');
+        return { ...(sz > 0 ? { size: sz / 100 } : {}), ...(color && !/^#0{6}$/.test(color) ? { color } : {}), ...(f ? { font: f.startsWith('+') ? fonts.get(f) : f } : {}), ...(b === '1' || b === 'true' ? { b: true } : {}) };
+      };
+    };
+    const parasOf = (tx: Element | null, defSize: number | undefined, bulletDefault: boolean, bold: boolean, dAl: string | null = null, dfc?: string, rels?:Map<string,{target:string;type:string;external?:boolean}>, defFont?:string, inh?:ReturnType<typeof inherited>): Para[] => {
       const out: Para[] = [];
       const drawingKid = (el: Element | null | undefined, name: string) =>
         el ? kids(el, name).find(e => e.namespaceURI === A) ?? null : null;
@@ -899,9 +1015,10 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const sp=prop('spc'),tracking=sp!==null&&sp!==undefined&&/^[+-]?\d+$/.test(sp)?Number(sp)/100:undefined;
           if(validTracking(tracking))r.tracking=tracking;
           const szv = prop('sz');
-          const size = szv ? parseInt(szv, 10) / 100 : defSize;
+          const from=inh?.(level);
+          const size = szv ? parseInt(szv, 10) / 100 : from?.size ?? defSize;
           if (size) r.size = size;
-          const b = prop('b'); if (b === '1' || b === 'true' || (b == null && bold)) r.b = true;
+          const b = prop('b'); if (b === '1' || b === 'true' || (b == null && (bold || from?.b))) r.b = true;
           const i = prop('i'); if (i === '1' || i === 'true') r.i = true;
           const u = prop('u'); if (u && u !== 'none'){r.u=true;if(u==='dbl')r.underlineStyle='double';else if(u==='wavy'||u==='wavyDbl'||u==='wavyHeavy')r.underlineStyle='wave';
             const ink=[rPr,para,dflt,generalRun].find(prop=>drawingKid(prop,'uFill')||drawingKid(prop,'uFillTx'));
@@ -916,10 +1033,10 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
             r.script=baseline>0?'super':'sub';
             if(validScriptBaseline(baseline/1000)&&baseline!==(baseline>0?30000:-25000))r.baseline=baseline/1000;
           }
-          const c = colorOf(rPr) ?? colorOf(para) ?? colorOf(dflt) ?? colorOf(generalRun) ?? dfc; if (c) r.color = c;
+          const c = colorOf(rPr) ?? colorOf(para) ?? colorOf(dflt) ?? colorOf(generalRun) ?? dfc ?? from?.color; if (c) r.color = c;
           const f = (kid(rPr,'latin') ?? kid(para,'latin') ?? kid(dflt,'latin') ?? kid(generalRun,'latin'))?.getAttribute('typeface');
           const resolved=f?(f.startsWith('+')?fonts.get(f):f):undefined;
-          const family=safeFontFamily(resolved)??safeFontFamily(defFont);if(family)r.font=family;
+          const family=safeFontFamily(resolved)??safeFontFamily(defFont)??safeFontFamily(from?.font);if(family)r.font=family;
           const link=drawingKid(rPr,'hlinkClick')?.getAttributeNS(R,'id');
           const rel=link?rels?.get(link):undefined;
           if(rel?.external&&rel.type===R+'/hyperlink')r.href=safeSlideHref(rel.target);
@@ -943,6 +1060,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     type Tf = { ox: number; oy: number; sx: number; sy: number };
     /** `master` – czytamy wzorzec: bez symboli zastępczych. */
     let curSpid = '';
+    const groupOf: Record<string, string> = {};
     const walk = async (tree: Element, tf: Tf, els: El[], rels: Map<string, { target: string; type: string; external?:boolean }>, master = false) => {
       const objectLink=(nv:Element|null)=>{
         const id=kid(kid(nv,'cNvPr'),'hlinkClick')?.getAttributeNS(R,'id');
@@ -970,6 +1088,13 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         return el;
       };
       for (const node of kids(tree)) {
+        if (node.namespaceURI === 'http://schemas.openxmlformats.org/markup-compatibility/2006' && node.localName === 'AlternateContent') {
+          const pick = (n: string) => kids(kid(node, n) ?? node).find((e) => e.namespaceURI === P), shown = pick('Fallback') ?? pick('Choice'); if (!shown) continue;
+          const box = xfOf(kid(kid(shown, 'spPr') ?? kid(shown, 'grpSpPr') ?? shown, 'xfrm')) ?? xfOf(kid(kid(pick('Choice') ?? shown, 'spPr') ?? pick('Choice') ?? shown, 'xfrm')); if (!box) continue;
+          curSpid = shown.getElementsByTagNameNS(P, 'cNvPr')[0]?.getAttribute('id') ?? '';
+          els.push(await keptEl(node, rels, 'Obiekt z PowerPointa', { x: tf.ox + box.x * tf.sx, y: tf.oy + box.y * tf.sy, w: box.w * tf.sx, h: box.h * tf.sy }, shown));
+          continue;
+        }
         if (node.namespaceURI !== P) continue;
         const name = node.localName;
         if (name === 'grpSp') {
@@ -1004,6 +1129,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           if (els.length > first + 1) {
             const group = newId();
             for (const child of els.slice(first)) child.grp = group;
+            const gid = kid(kid(node, 'nvGrpSpPr'), 'cNvPr')?.getAttribute('id'); if (gid) groupOf[gid] = group;
           }
           continue;
         }
@@ -1038,6 +1164,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         curSpid = kid(nv, 'cNvPr')?.getAttribute('id') ?? '';
         const alt = attrOf(kid(nv,'cNvPr'),'descr')?.trim() || attrOf(kid(nv,'cNvPr'),'title') || '';
         const ph = kid(kid(nv, 'nvPr'), 'ph');
+        const phInfo = ph && !master ? { ph: Object.fromEntries(['type', 'idx', 'sz', 'orient'].filter((k) => ph.hasAttribute(k)).map((k) => [k, ph.getAttribute(k)!])) } : {};
         const phType = ph?.getAttribute('type') ?? null, phIdx = ph?.getAttribute('idx') ?? null;
         const spPr = name === 'graphicFrame' ? null : kid(node, 'spPr');
         if (master && ph) continue;
@@ -1050,7 +1177,19 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         if (name === 'pic') {
           const rid = kid(kid(node, 'blipFill'), 'blip')?.getAttributeNS(R, 'embed');
           const relation=rid?rels.get(rid):undefined;
-          const id = relation&&!relation.external&&relation.type===R+'/image' ? await addMedia(relation.target) : null;
+          let id = relation&&!relation.external&&relation.type===R+'/image' ? await addMedia(relation.target) : null;
+          const native = kid(nv, 'nvPr'), avEl = native && kids(native).find((e) => e.namespaceURI === A && /^(video|audio|quickTime|wavAudio)File$/.test(e.localName));
+          let av: El['av'];
+          if (avEl) {
+            const all = await readRels(zip, partOf(rels)), of = (v: string | null | undefined) => (v ? all.find((x) => x.id === v) : undefined);
+            const link = of(avEl.getAttributeNS(R, 'link') ?? avEl.getAttributeNS(R, 'embed')), embed = of(native!.getElementsByTagNameNS(P14, 'media')[0]?.getAttributeNS(R, 'embed'));
+            const file = [embed, link].find((x) => x && !x.external && zip.file(x.target)), kind = avType(file?.target ?? '')?.kind ?? (/^(video|quickTime)/.test(avEl.localName) ? 'video' : 'audio');
+            const data = file && await zip.file(file.target)!.async('uint8array'), t = file && avType(file.target);
+            if (data && t && data.length <= MAX_AV) { let m = mediaCache.get(file.target); if (!m) { m = 'm' + newId(); deck.media[m] = avUri(data, t.mime); mediaCache.set(file.target, m); } av = { kind, media: m }; }
+            else if (link?.external && safeAvUrl(link.target)) av = { kind, url: safeAvUrl(link.target) };
+            else { els.push(await keptEl(node, rels, kind === 'video' ? 'Film' : 'Dźwięk', pos, node)); continue; }
+            if (!id) { id = 'm' + newId(); deck.media[id] = NO_POSTER; }
+          }
           if (!id) throw new Error('Nie można odczytać obrazu PPTX: brak obsługiwanego osadzonego pliku.');
           const alpha=kid(kid(kid(node,'blipFill'),'blip'),'alphaModFix');
           const rawAlpha=alpha?.getAttribute('amt');
@@ -1072,7 +1211,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const pictureDash=kid(ln,'prstDash')?.getAttribute('val');
           const dash=pictureDash==='dot'||pictureDash==='sysDot'?'dot':pictureDash==='dash'||pictureDash==='sysDash'||pictureDash==='lgDash'?'dash':undefined;
           const width=ln?.hasAttribute('w')?Number(ln.getAttribute('w'))/EMU:1;
-          els.push(scaleNew({ id: newId(), type: 'image', ...pos, ...(rotation!==undefined?{rotation}:{}), ...objectLink(nv), img: id, ...(crop?{crop}:{}), ...(opacity!==undefined&&opacity<1?{opacity}:{}), alt, fh:xf.fh||undefined, fv:xf.fv||undefined,
+          els.push(scaleNew({ id: newId(), type: 'image', ...pos, ...phInfo, ...(av?{av}:{}), ...(rotation!==undefined?{rotation}:{}), ...objectLink(nv), img: id, ...(crop?{crop}:{}), ...(opacity!==undefined&&opacity<1?{opacity}:{}), alt, fh:xf.fh||undefined, fv:xf.fv||undefined,
             line, ...strokeProps(ln), ...(dash?{dash}:{}), lineW:line&&Number.isFinite(width)&&width>=0?width:undefined }));
           continue;
         }
@@ -1085,11 +1224,12 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
             const ct=relation&&!relation.external&&relation.type===R+'/chart'?relation.target:null;
             const cx = ct ? await read(ct) : null;
             if (chart && !cx) throw new Error('Uszkodzony wykres PPTX: brak osadzonego pliku wykresu.');
-            const ch = cx ? parseChartXml(parse(cx)) : null;
-            if (ch) { els.push({ id: newId(), type: 'chart', ...pos, ...objectLink(nv), ch, alt }); continue; }
-            if(chart)throw new Error('Nieobsługiwany typ wykresu PPTX: nie można bezpiecznie zachować danych.');
+            let ch: ReturnType<typeof parseChartXml> = null;
+            try { ch = cx ? parseChartXml(parse(cx)) : null; } catch (e) { if (!(e instanceof Error) || !e.message.startsWith('Nieobsługiwan')) throw e; }
+            // Wykres z pliku zachowuje pełny wygląd, dopóki nie zmienią się jego dane.
+            if (ch) { els.push({ id: newId(), type: 'chart', ...pos, ...phInfo, ...objectLink(nv), ch, alt, raw: await keepObj(node, rels, 'Wykres'), rawKey: JSON.stringify(ch) }); continue; }
+            els.push(await keptEl(node, rels, chart ? 'Wykres' : /diagram$/.test(node.getElementsByTagNameNS(A, 'graphicData')[0]?.getAttribute('uri') ?? '') ? 'Schemat SmartArt' : 'Obiekt z PowerPointa', pos, node.getElementsByTagNameNS(P, 'pic')[0])); continue;
           }
-          if (!tbl) { els.push({ id: newId(), type: 'rect', ...pos, fill: '#f1f1f1', line: '#bbbbbb', anchor: 'middle', paras: [{ runs: [{ t: '[Wykres lub obiekt – nieobsługiwany]', size: 14, color: '#777777' }], align: 'center' }] }); continue; }
           const tableExtent = (el: Element, attr: string, scale: number) => {
             const raw = el.getAttribute(attr) ?? '';
             const n = Number(raw);
@@ -1172,7 +1312,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           };
           const rowH = complete(heights,pos.h);
           if (!heights.every(h=>h>0)) hgt = pos.h;
-          const table:El={ id: newId(), type: 'table', ...pos, ...objectLink(nv), h: hgt || pos.h, cells, alt, rowH, colW: complete(cols,pos.w), fs: fs0 || 18, hdr, fill: firstFill ?? '#2b6cb0', line: lineC ?? '#999999', lineW: borderWidth ?? 1 };
+          const table:El={ id: newId(), type: 'table', ...pos, ...phInfo, ...objectLink(nv), h: hgt || pos.h, cells, alt, rowH, colW: complete(cols,pos.w), fs: fs0 || 18, hdr, fill: firstFill ?? '#2b6cb0', line: lineC ?? '#999999', lineW: borderWidth ?? 1 };
           for(const [key,value] of Object.entries(rawStyles)){
             const ri=Number(key.split(':')[0]);const style=compactTableCellStyle(table,ri,value);
             if(style)(table.cellStyles??={})[key]=style;
@@ -1205,7 +1345,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
             if(!doc)continue;
             for(const sp of Array.from(doc.getElementsByTagNameNS(P,'sp'))){
               const p=sp.getElementsByTagNameNS(P,'ph')[0];
-              if(p&&matchesPlaceholder(p,phType,phIdx)){const props=kid(kid(sp,'txBody'),'bodyPr');if(props)inherited.push(props);break;}
+              if(p&&inheritsFrom(doc,p,phType,phIdx)){const props=kid(kid(sp,'txBody'),'bodyPr');if(props)inherited.push(props);break;}
             }
           }
           verticalText=(bodyPr?.getAttribute('vert')??inherited.find(props=>props.hasAttribute('vert'))?.getAttribute('vert'))==='vert';
@@ -1219,7 +1359,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           }
           insets=customTextInsets(partial);
         }
-        const paras = parasOf(body, defSize, kind === 'body' && phType !== 'subTitle', false, ph ? phAlgn(phType, phIdx, kind) : null, fontRefColor(node),rels,fontRefName(node));
+        const paras = parasOf(body, defSize, kind === 'body' && phType !== 'subTitle', false, ph ? phAlgn(phType, phIdx, kind) : null, fontRefColor(node),rels,fontRefName(node),ph?inherited(phType,phIdx,kind):undefined);
         const lnEl = kid(spPr, 'ln');
         const outlineDash=kid(lnEl,'prstDash')?.getAttribute('val');
         const dash=outlineDash==='dot'||outlineDash==='sysDot'?'dot':outlineDash==='dash'||outlineDash==='sysDash'||outlineDash==='lgDash'?'dash':undefined;
@@ -1227,7 +1367,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const hasText = paras.some((p) => p.runs.some((r) => r.t.trim()));
         if (type === 'text' && !hasText && !fillEl && !line && !alt && !objectLink(nv).href && (ph || !isTxBox)) continue;
         els.push(scaleNew({
-          id: newId(), type, ...pos, ...(rotation!==undefined?{rotation}:{}), ...(verticalText?{verticalText:true}:{}), ...objectLink(nv), paras, ...(insets?{insets}:{}), ...(noWrap?{noWrap}:{}), alt, ...(type==='rect'&&(geomExtra.prst||geomExtra.cust)?{geom:geomExtra,...(xf.fh?{fh:true}:{}),...(xf.fv?{fv:true}:{})}:{}), ...(isPolygon(type)?{fh:(xf.fh!==(geom==='leftArrow'))||undefined,fv:(xf.fv!==(geom==='upArrow'))||undefined}:{}), fill: fillEl, ...(fillEl?{fillOpacity:colorOpacity(spPr)}:{}), line, ...strokeProps(lnEl), ...(dash?{dash}:{}), lineW: lnEl?.getAttribute('w') ? parseInt(lnEl.getAttribute('w')!, 10) / EMU : 1,
+          id: newId(), type, ...pos, ...phInfo, ...(rotation!==undefined?{rotation}:{}), ...(verticalText?{verticalText:true}:{}), ...objectLink(nv), paras, ...(insets?{insets}:{}), ...(noWrap?{noWrap}:{}), alt, ...(type==='rect'&&(geomExtra.prst||geomExtra.cust)?{geom:geomExtra,...(xf.fh?{fh:true}:{}),...(xf.fv?{fv:true}:{})}:{}), ...(isPolygon(type)?{fh:(xf.fh!==(geom==='leftArrow'))||undefined,fv:(xf.fv!==(geom==='upArrow'))||undefined}:{}), fill: fillEl, ...(fillEl?{fillOpacity:colorOpacity(spPr)}:{}), line, ...strokeProps(lnEl), ...(dash?{dash}:{}), lineW: lnEl?.getAttribute('w') ? parseInt(lnEl.getAttribute('w')!, 10) / EMU : 1,
           anchor: anc === 'ctr' ? 'middle' : anc === 'b' ? 'bottom' : anc === 't' ? 'top' : kind === 'title' ? 'middle' : type === 'text' ? 'top' : 'middle',
         }));
       }
@@ -1257,32 +1397,43 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       }
     };
     if(tree)registerShapeIds(tree);
-    const spOf = new Map<string, El>();
+    const spOf = new Map<string, El>(), timingEl = kid(slideRoot, 'timing');
+    const spRefs = new Set(timingEl ? Array.from(timingEl.getElementsByTagName('*')).flatMap((e) => e.getAttribute('spid') ?? []) : []);
     const push0 = slide.els.push.bind(slide.els);
-    slide.els.push = (...x: El[]) => { for (const e of x) if (curSpid && !spOf.has(curSpid)) spOf.set(curSpid, e); return push0(...x); };
+    slide.els.push = (...x: El[]) => { for (const e of x) if (curSpid && !spOf.has(curSpid)) { spOf.set(curSpid, e); if (nativeEls && spRefs.has(curSpid)) e.sp = curSpid; } return push0(...x); };
     if (tree) await walk(tree, { ox: 0, oy: 0, sx: 1, sy: 1 }, slide.els, srels);
     slide.els.push = push0;
     const animationOrder:El[]=[];
     for (const ctn of Array.from(sdoc.getElementsByTagNameNS(P, 'cTn'))) {
-      if (ctn.getAttribute('presetClass') !== 'entr') continue;
+      const cls = ctn.getAttribute('presetClass'); if (!cls) continue;
       const spid = ctn.getElementsByTagNameNS(P, 'spTgt')[0]?.getAttribute('spid');
-      const el = spid ? spOf.get(spid) : undefined; if (!el||el.anim) continue;
-      const pid = ctn.getAttribute('presetID');
-      el.anim = pid === '1' ? 'appear' : pid === '22' ? 'wipe' : 'fade';
-      const effect=ctn.getElementsByTagNameNS(P,'animEffect')[0];
-      if(el.anim!=='appear'&&effect){
-        const raw=effect.getElementsByTagNameNS(P,'cTn')[0]?.getAttribute('dur');
-        const duration=raw&&/^\d+$/.test(raw)?Number(raw):undefined;
-        if(validAnimationDuration(duration)&&duration!==500)el.animDuration=duration;
-        if(el.anim==='wipe'){
-          const dir=/^wipe\((left|right|up|down)\)$/.exec(effect.getAttribute('filter')??'')?.[1];
-          const mapped=dir==='up'?'top':dir==='down'?'bottom':dir;
-          if(validAnimationDirection(mapped)&&mapped!=='left')el.animDirection=mapped;
-        }
+      const el = spid ? spOf.get(spid) : undefined; if (!el) continue;
+      if (cls === 'mediacall' && el.av && /^playFrom/.test(ctn.getElementsByTagNameNS(P, 'cmd')[0]?.getAttribute('cmd') ?? '')) { if (ctn.getAttribute('nodeType') !== 'clickEffect') el.av.auto = true; continue; }
+      if (el.anim) continue;
+      const found = animFromPreset(cls, Number(ctn.getAttribute('presetID') ?? 0), Number(ctn.getAttribute('presetSubtype') ?? 0)); if (!found) continue;
+      el.anim = found.anim;
+      const node = ctn.getAttribute('nodeType');
+      if (node === 'withEffect') el.animStart = 'with'; else if (node === 'afterEffect') el.animStart = 'after';
+      const wait = kid(kid(ctn, 'stCondLst'), 'cond')?.getAttribute('delay'); if (wait && /^\d+$/.test(wait) && Number(wait) > 0) el.animDelay = Math.min(60000, Number(wait));
+      if (el.anim !== 'appear' && el.anim !== 'xAppear') {
+        const inner = Array.from(ctn.getElementsByTagNameNS(P, 'cTn')).map((c) => (Number(kid(kid(c, 'stCondLst'), 'cond')?.getAttribute('delay')) || 0) + (/^\d+$/.test(c.getAttribute('dur') ?? '') ? Number(c.getAttribute('dur')) * (c.getAttribute('autoRev') === '1' ? 2 : 1) : 0));
+        const effect = ctn.getElementsByTagNameNS(P, 'animEffect')[0]?.getElementsByTagNameNS(P, 'cTn')[0]?.getAttribute('dur');
+        const duration = effect && /^\d+$/.test(effect) ? Number(effect) : Math.max(0, ...inner);
+        if (validAnimationDuration(duration) && duration !== 500) el.animDuration = duration;
+        const dir = /^wipe\((left|right|up|down)\)$/.exec(ctn.getElementsByTagNameNS(P, 'animEffect')[0]?.getAttribute('filter') ?? '')?.[1];
+        const mapped = dir === 'up' ? 'top' : dir === 'down' ? 'bottom' : dir ?? found.dir;
+        if ((el.anim === 'wipe' || el.anim === 'xWipe' || found.dir) && validAnimationDirection(mapped) && mapped !== 'left') el.animDirection = mapped;
       }
       animationOrder.push(el);
     }
+    for (const node of Array.from(sdoc.getElementsByTagNameNS(P, 'cMediaNode'))) {
+      const el = spOf.get(node.getElementsByTagNameNS(P, 'spTgt')[0]?.getAttribute('spid') ?? ''); if (!el?.av) continue;
+      if (kid(node, 'cTn')?.getAttribute('repeatCount') === 'indefinite') el.av.loop = true;
+      if (/^(1|true)$/.test(node.getAttribute('mute') ?? '')) el.av.mute = true;
+    }
     recordAnimationOrder(slide.els,animationOrder);
+    if (timingEl && nativeEls && timingEl.getElementsByTagNameNS(P, 'cTn').length > 1 && !Array.from(timingEl.getElementsByTagName('*')).some((e) => Array.from(e.attributes).some((a) => a.namespaceURI === R)))
+      slide.timing = { xml: new XMLSerializer().serializeToString(timingEl), key: '', groups: groupOf };
     // Layouts may themselves contain decorations (e.g. a logo). The
     // slide editor has no editable layout layer; preserve those shapes as
     // local content beneath regular slide objects, above master decorations.
@@ -1291,6 +1442,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       if (layoutTree) {
         const under:El[] = [];
         await walk(layoutTree, {ox:0,oy:0,sx:1,sy:1}, under, lrels, true);
+        for (const e of under) e.lay = elKey(e);
         slide.els = [...under, ...slide.els];
       }
     }
@@ -1307,11 +1459,38 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const under:El[]=[];
         const mtree=masterDoc!.getElementsByTagNameNS(P,'spTree')[0];
         if(mtree)await walk(mtree,{ox:0,oy:0,sx:1,sy:1},under,await relsOf(masterPath!),true);
+        for(const e of under)e.lay=elKey(e);
         slide.els=[...under,...slide.els];
       }
       slide.hideMaster=true;
     }
+    if (slide.timing) slide.timing.key = timingKey(slide.els);
+    if (slide.src) slide.src = { ...slide.src, hide: slide.hideMaster, bg: slide.bg, laid: slide.els.filter((e) => e.lay).length };
+    if (layoutPath) slide.layout = layoutPath;
     deck.slides.push(slide);
+  };
+  for (const sid of sldIds) await readSlide(sid);
+  // Wszystkie wzorce i układy z pliku, także te, których żaden slajd nie używa.
+  const masterList = Array.from(pres.getElementsByTagNameNS(P, 'sldMasterId')).flatMap((m) => { const t = presRels.get(m.getAttributeNS(R, 'id') ?? ''); return t ? [{ path: t.target, id: m.getAttribute('id') ?? '' }] : []; });
+  const first = masterList.findIndex((m) => m.path === deckMasterPath);
+  if (first > 0) masterList.unshift(...masterList.splice(first, 1));
+  masterList.forEach((m, i) => { if (!/^\d+$/.test(m.id)) m.id = String(2147483000 + i); });
+  let tpl; try { tpl = await readTemplate(zip, masterList); } catch { /* bez wzorców slajdy i tak są kompletne */ }
+  if (tpl) {
+    deck.tpl = tpl; tpl.masterKey = masterKey(deck);
+    const real = deck.slides.length, label = (k: string) => (/title/i.test(k) && k !== 'subTitle' ? tl('Tytuł slajdu') : k === 'subTitle' ? tl('Podtytuł') : tl('Pierwszy punkt'));
+    nativeEls = false;
+    for (const [i, l] of tpl.layouts.slice(0, 80).entries()) {
+      try {
+        const path = `ppt/slides/uklad-probny${i}.xml`, sid = pres.createElementNS(P, 'p:sldId');
+        zip.file(path, probeXml(tpl, l, label));
+        zip.file(`ppt/slides/_rels/uklad-probny${i}.xml.rels`, `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/slideLayout" Target="/${l.path}"/></Relationships>`);
+        presRels.set('rIdProba' + i, { target: path, type: R + '/slide' }); sid.setAttributeNS(R, 'r:id', 'rIdProba' + i);
+        await readSlide(sid);
+        if (deck.slides.length > real) { l.slide = deck.slides[real]; delete l.slide.layout; for (const e of l.slide.els) delete e.sp; }
+      } catch { /* układ zostaje w pliku, tylko bez podglądu */ }
+      deck.slides.length = real;
+    }
   }
   if (!deck.slides.length) deck.slides.push({ els: [] });
   return deck;

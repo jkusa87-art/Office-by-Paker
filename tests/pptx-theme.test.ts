@@ -41,6 +41,6 @@ test('PPTX outlined empty boxes, tint, shade and mirrored connectors', async () 
     <p:spPr>${xf}<a:noFill/><a:ln><a:solidFill><a:srgbClr val="ff0000"><a:tint val="50000"/></a:srgbClr></a:solidFill></a:ln></p:spPr>
     <p:style><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef></p:style></p:sp>
     <p:cxnSp><p:spPr>${xf}<a:ln><a:solidFill><a:srgbClr val="ffffff"><a:shade val="20%"/></a:srgbClr></a:solidFill></a:ln></p:spPr></p:cxnSp>`);
-  expect([...result.els]).toMatchObject([{type:'text',line:'#ff8080'},{type:'line',fh:true,fv:true,line:'#333333'}]);
+  expect([...result.els]).toMatchObject([{type:'text',line:'#ffbcbc'},{type:'line',fh:true,fv:true,line:'#333333'}]);
   expect(result.els[0].fill).toBeUndefined();
 });

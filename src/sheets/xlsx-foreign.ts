@@ -33,15 +33,29 @@ export async function readRels(zip: JSZip, path: string): Promise<ForeignRel[]> 
   });
 }
 
+/** Typ zawartości części archiwum według [Content_Types].xml. */
+export async function partType(zip: JSZip): Promise<(p: string) => string> {
+  const ctXml = parse((await zip.file('[Content_Types].xml')?.async('string')) ?? '<Types/>');
+  const over = new Map(Array.from(ctXml.getElementsByTagName('Override')).map((o) => [o.getAttribute('PartName'), o.getAttribute('ContentType')]));
+  const def = new Map(Array.from(ctXml.getElementsByTagName('Default')).map((d) => [d.getAttribute('Extension')?.toLowerCase(), d.getAttribute('ContentType')]));
+  return (p) => over.get('/' + p) ?? def.get(p.split('.').pop()?.toLowerCase()) ?? 'application/octet-stream';
+}
+/** Zapisuje części archiwum pod podanymi nazwami razem z ich relacjami. */
+export function writeParts(zip: JSZip, parts: ForeignPart[], name: (p: string) => string, ctParts: string[], extra = new Map<string, string[]>()) {
+  const kept = new Map(parts.map((p) => [p.path, name(p.path)]));
+  for (const p of parts) {
+    const path = kept.get(p.path)!, more = extra.get(p.path) ?? [];
+    zip.file(path, fromB64(p.data));
+    if (p.rels.length || more.length) zip.file(relsPath(path), `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="${PR_NS}">${p.rels.map((r) => `<Relationship Id="${esc(r.id)}" Type="${esc(r.type)}" Target="${esc(r.external ? r.target : '/' + (kept.get(r.target) ?? r.target))}"${r.external ? ' TargetMode="External"' : ''}/>`).join('')}${more.join('')}</Relationships>`);
+    ctParts.push(`<Override PartName="/${esc(path)}" ContentType="${esc(p.type)}"/>`);
+  }
+}
+
 /** Zbiera kotwicę rysunku razem ze wszystkimi częściami archiwum, do których prowadzi. */
 export async function captureAnchor(zip: JSZip, anchor: Element, drawRels: ForeignRel[], label: string, box: { x: number; y: number; w: number; h: number }): Promise<ForeignObj> {
   const used = new Set(all(anchor).flatMap((e) => Array.from(e.attributes).filter((a) => a.namespaceURI === R_NS).map((a) => a.value)));
   const rels = drawRels.filter((r) => used.has(r.id));
-  const ctXml = parse((await zip.file('[Content_Types].xml')?.async('string')) ?? '<Types/>');
-  const typeOf = (p: string) =>
-    Array.from(ctXml.getElementsByTagName('Override')).find((o) => o.getAttribute('PartName') === '/' + p)?.getAttribute('ContentType')
-    ?? Array.from(ctXml.getElementsByTagName('Default')).find((d) => d.getAttribute('Extension')?.toLowerCase() === p.split('.').pop()?.toLowerCase())?.getAttribute('ContentType')
-    ?? 'application/octet-stream';
+  const typeOf = await partType(zip);
   const parts: ForeignPart[] = [], seen = new Set<string>();
   const queue = rels.filter((r) => !r.external).map((r) => r.target);
   while (queue.length) {
