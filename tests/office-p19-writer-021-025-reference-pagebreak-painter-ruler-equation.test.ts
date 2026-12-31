@@ -42,6 +42,11 @@ it('P19-023: format painter uses first selected cell text format rather than emp
 });
 const pointer=(type:string,x:number)=>{const event=new MouseEvent(type,{bubbles:true,cancelable:true,button:0,clientX:x});Object.defineProperty(event,'pointerId',{value:1});return event;};
 it('P19-024: a completed ruler drag is a single undoable change; cancel leaves the model untouched',()=>{
+ // jsdom has no layout engine. Supply only geometry; use actual ProseMirror undo.
+ const rect={width:1,height:16,left:0,right:1,top:0,bottom:16,x:0,y:0,toJSON:()=>({})} as DOMRect;
+ const oldRects=Object.getOwnPropertyDescriptor(Range.prototype,'getClientRects'),oldRect=Object.getOwnPropertyDescriptor(Range.prototype,'getBoundingClientRect');
+ Object.defineProperty(Range.prototype,'getClientRects',{configurable:true,value:()=>[rect]});Object.defineProperty(Range.prototype,'getBoundingClientRect',{configurable:true,value:()=>rect});
+ try {
  const {e,root}=open('<p>Text</p>');const sheet=root.appendChild(document.createElement('section'));
  const ruler=mountRuler(e,sheet,()=>({width:400,ml:20,mr:20,mt:20,cm:20})),r=sheet.querySelector<HTMLElement>('.ruler')!;
  Object.defineProperty(r,'offsetParent',{value:sheet});vi.spyOn(r,'getBoundingClientRect').mockReturnValue({width:400,left:0,right:400,height:20,top:0,bottom:20,x:0,y:0,toJSON:()=>({})} as DOMRect);ruler.layout();
@@ -50,6 +55,7 @@ it('P19-024: a completed ruler drag is a single undoable change; cancel leaves t
  expect(e.getJSON()).toEqual(before);r.dispatchEvent(pointer('pointercancel',100));expect(e.getJSON()).toEqual(before);
  marker.dispatchEvent(pointer('pointerdown',20));r.dispatchEvent(pointer('pointermove',60));r.dispatchEvent(pointer('pointermove',100));r.dispatchEvent(pointer('pointerup',100));
  expect(e.state.doc.firstChild!.attrs.indentLeft).toBe(4);expect(e.commands.undo()).toBe(true);expect(e.getJSON()).toEqual(before);
+ } finally {if(oldRects)Object.defineProperty(Range.prototype,'getClientRects',oldRects);else Reflect.deleteProperty(Range.prototype,'getClientRects');if(oldRect)Object.defineProperty(Range.prototype,'getBoundingClientRect',oldRect);else Reflect.deleteProperty(Range.prototype,'getBoundingClientRect');}
 });
 it('P19-025: incomplete fractions/scripts remain literal rather than producing invalid empty Office math nodes',()=>{
  for(const src of ['a/','x^','x_', 'a/-','(a/)', 'x^+ ', 'a//b']){expect(parseEq(src)).toEqual({k:'t',s:src});expect(eqHtml(parseEq(src))).toBe(src);}

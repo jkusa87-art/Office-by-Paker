@@ -12,7 +12,7 @@ function fakeDb(items: Record<string,unknown>[]=[]){
  vi.stubGlobal('indexedDB',{open:()=>{const req:{result:unknown;onsuccess?:()=>void}={result:db};queueMicrotask(()=>req.onsuccess?.());return req;}});
  return {put,del,items:()=>items};
 }
-function pendingFile(name:string){let finish!:(b:ArrayBuffer)=>void;const file=new File(['old'],name);Object.defineProperty(file,'arrayBuffer',{value:()=>new Promise<ArrayBuffer>(r=>finish=r)});return {file,finish:()=>finish(new Uint8Array([1]).buffer)};}
+function pendingFile(name:string){let finish!:(b:ArrayBuffer)=>void;const file=new File(['old'],name);Object.defineProperty(file,'arrayBuffer',{value:()=>new Promise<ArrayBuffer>(r=>finish=r)});return {file,finish:()=>finish(new Uint8Array(file.size).buffer)};}
 it('P13-025 stores the time of opening rather than completion across independently read documents',async()=>{
  const store=fakeDb();let now=100;vi.spyOn(Date,'now').mockImplementation(()=>now);
  const old=pendingFile('slow.docx'),p=addRecent(old.file,'dokumenty');

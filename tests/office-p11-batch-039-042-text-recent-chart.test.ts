@@ -34,8 +34,8 @@ it('P11-040: removing a single recent file cancels its pending read, without can
  vi.stubGlobal('indexedDB',{open:()=>{const req:{result:unknown;onsuccess?:()=>void}={result:{transaction:()=>tx,close:()=>{}}};queueMicrotask(()=>req.onsuccess?.());return req;}});
  const a=addRecent(old,'dokumenty'),b=addRecent(other,'dokumenty');
  expect(await removeRecent('dokumenty:old.docx')).toBe(true);
- finishOld(new Uint8Array([1]).buffer);await a;
- finishOther(new Uint8Array([2]).buffer);await b;
+ finishOld(new Uint8Array([1,1,1]).buffer);await a;
+ finishOther(new Uint8Array([2,2,2,2,2]).buffer);await b;
  expect(del).toHaveBeenCalledWith('dokumenty:old.docx');
  expect(put).toHaveBeenCalledOnce();expect(put.mock.calls[0][0].id).toBe('dokumenty:other.docx');
 });

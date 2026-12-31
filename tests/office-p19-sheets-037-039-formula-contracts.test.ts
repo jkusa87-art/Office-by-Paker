@@ -36,7 +36,8 @@ it('P19-039 ROUND family refuses additional or missing required arguments while 
  for(const fn of ['ROUND','ROUNDUP','ROUNDDOWN']){
   expect(String(calc(fn+'(2.54,1,99)'))).toBe('#ARG!');
   expect(String(calc(fn+'()'))).toBe('#ARG!');
-  expect(String(calc(fn+'(,2)'))).toBe('#ARG!');
+  // An omitted first token is a parser error, not a valid call with zero arguments.
+  expect(String(calc(fn+'(,2)'))).toBe('#BŁĄD!');
  }
  expect(calc('ROUND(2.54,1)')).toBe(2.5);expect(calc('ROUNDUP(2.54,1)')).toBe(2.6);
  expect(calc('ROUNDDOWN(2.54,1)')).toBe(2.5);expect(calc('ROUND(2.54)')).toBe(3);
