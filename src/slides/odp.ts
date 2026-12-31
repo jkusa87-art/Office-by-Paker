@@ -147,7 +147,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         if(el.opacity!==undefined&&!validImageOpacity(el.opacity))throw new Error('Niepoprawna przezroczystość obrazu ODP.');
         const opacity=el.opacity!==undefined&&el.opacity<1?` draw:image-opacity="${el.opacity*100}%"`:'';
         const gs = reg(gStyles, 'gr', JSON.stringify(['img',outline?el.line:null,outline?el.lineW??1:null,mirror,opacity,el.dash,el.lineOpacity,el.lineCap,el.lineJoin]), (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${outline?(el.dash?'dash':'solid'):'none'}"${outline&&el.dash?` draw:stroke-dash="${el.dash==='dot'?'OBPDot':'OBPDash'}"`:''}${outline?` svg:stroke-color="${hexc(el.line)}" svg:stroke-width="${cm(el.lineW??1)}"`:''} draw:fill="none" style:mirror="${mirror}"${opacity}${outline?strokeAttrs(el):''}/></style:style>`);
-        return `<draw:frame draw:style-name="${gs}" ${pos}><draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/>${description}</draw:frame>`;
+        return `<draw:frame draw:style-name="${gs}" ${pos}><draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/>${el.alt&&/[\r\n\t]/.test(el.alt)?description:`<svg:title>${esc(el.alt??'')}</svg:title>`}</draw:frame>`;
       }
       if (el.type === 'table') {
         if (!el.cells?.length) throw new RangeError('Niepoprawny rozmiar tabeli prezentacji: brak wierszy.');

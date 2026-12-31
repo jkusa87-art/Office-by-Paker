@@ -21,7 +21,19 @@ it('P06-001 extends consistent text-number seeds in both directions without muta
   const repeated=planDragFill(wb,0,{r1:0,c1:0,r2:0,c2:1},0,3);
   expect(repeated.ok&&repeated.writes.map(w=>w.cell?.v)).toEqual(['A1','B2']);
   sh.cells={'0,0':{v:'A9007199254740991'}};
-  expect(planDragFill(wb,0,{r1:0,c1:0,r2:0,c2:0},0,1).ok).toBe(false);
+  const exactBefore=JSON.stringify(wb);
+  const extended=planDragFill(wb,0,{r1:0,c1:0,r2:0,c2:0},0,1);
+  expect(extended.ok&&extended.writes.map(w=>w.cell?.v)).toEqual(['A9007199254740992']);
+  expect(JSON.stringify(wb)).toBe(exactBefore);
+  // P18-075 uses exact bounded integers instead of the binary64 safe-integer
+  // ceiling. A suffix beyond 128 digits, or one whose increment would exceed
+  // that bound, must still fail atomically without mutating the workbook.
+  for(const suffix of ['9'.repeat(128),'1'.repeat(129)]){
+    sh.cells={'0,0':{v:'A'+suffix},'0,1':{v:'unchanged'}};
+    const boundedBefore=JSON.stringify(wb);
+    expect(planDragFill(wb,0,{r1:0,c1:0,r2:0,c2:0},0,2).ok).toBe(false);
+    expect(JSON.stringify(wb)).toBe(boundedBefore);
+  }
 });
 it('P06-002 sentence casing recognizes opening quotation marks and retains formatting when casing expands',()=>{
   expect(convertCase('„ALA”. „KOT”','sentence')).toBe('„Ala”. „Kot”');

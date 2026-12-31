@@ -6,10 +6,14 @@ import {findFields,fillFieldsDialog,nextField} from '../src/writer/formfields';
 import {COMPLEX_REF,refreshDocumentFields} from '../src/writer/fields';
 import {tableClipboardText} from '../src/writer/clipboard';
 let editor:Editor|undefined;
-afterEach(()=>{editor?.destroy();editor=undefined;document.body.replaceChildren();});
+afterEach(()=>{editor?.destroy();editor=undefined;document.body.replaceChildren();vi.restoreAllMocks();});
 function open(content:any){
  const root=document.body.appendChild(document.createElement('main')),host=root.appendChild(document.createElement('div'));
- editor=new Editor({element:host,extensions:createExtensions(),content});return {e:editor,root};
+ editor=new Editor({element:host,extensions:createExtensions(),content});
+ // JSDOM cannot measure text ranges; real selection and command handling
+ // remain active while scrollIntoView receives deterministic coordinates.
+ vi.spyOn(editor.view,'coordsAtPos').mockReturnValue({left:0,right:0,top:0,bottom:0});
+ return {e:editor,root};
 }
 function submit(root:HTMLElement,values:string[]){
  const form=root.querySelector<HTMLFormElement>('form.fillfields')!;
@@ -31,9 +35,10 @@ it('P18-048: form replacements retain a whole placeholder bookmark/comment and r
 it('P18-049: Shift-F4 navigates to the previous placeholder and wraps back from the first to the last',()=>{
  const {e}=open('<p>[wpisz: A] / [wpisz: B] / [wpisz: C]</p>');
  const hits=findFields(e.state.doc);e.commands.setTextSelection(hits[1]);
- expect(e.commands.keyboardShortcut('Shift-F4')).toBe(true);
+ const previous=()=>e.view.dom.dispatchEvent(new KeyboardEvent('keydown',{key:'F4',code:'F4',shiftKey:true,bubbles:true,cancelable:true}));
+ expect(previous()).toBe(false); // actual key event is handled/prevented by the keymap
  expect([e.state.selection.from,e.state.selection.to]).toEqual([hits[0].from,hits[0].to]);
- e.commands.keyboardShortcut('Shift-F4');
+ previous();
  expect([e.state.selection.from,e.state.selection.to]).toEqual([hits[2].from,hits[2].to]);
 });
 it('P18-050: F4 and backward navigation select a placeholder containing the caret before moving to adjacent fields',()=>{

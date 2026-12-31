@@ -215,7 +215,7 @@ export function setColumns(editor: Editor, count: number, gap = 1.25): boolean {
   const flush=()=>{
     if(!pending.length)return;
     if(count===1)output.push(...pending);
-    else{output.push(cls.create({count,gap},Fragment.fromArray(pending)));changed=true;}
+    else{output.push(cls.create({count,gap},Fragment.fromArray([...pending])));changed=true;}
     pending.length=0;
   };
   for(const node of input){
