@@ -1740,12 +1740,14 @@ export class Evaluator {
         return NUM(2*t/(1+t*t));
       }
       case 'DELTA': case 'GESTEP': {
+        if(args.length<1||args.length>2||args[0].t==='omitted')return new Err('#ARG!');
         const x = n(0), y = n(1);
         if (isErr(x)) return x;
         if (isErr(y)) return y;
         return Number(name === 'DELTA' ? x === y : x >= y);
       }
       case 'EFFECT': case 'NOMINAL': {
+        if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
         const rate = n(0), periods = n(1);
         if (isErr(rate)) return rate;
         if (isErr(periods)) return periods;
@@ -1818,6 +1820,7 @@ export class Evaluator {
         return NUM(Math.sign(sine)*Math.exp(Math.log(Math.PI)-Math.log(Math.abs(sine))-logGamma(1-x)));
       }
       case 'SLN': case 'SYD': {
+        if(args.length!==(name==='SLN'?3:4)||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
         const cost = n(0), residual = n(1), life = n(2);
         if (isErr(cost)) return cost;
         if (isErr(residual)) return residual;

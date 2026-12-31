@@ -298,7 +298,9 @@ export function tableRangeTsv(el:El,range:TableRange):string|undefined{
   for(let r=range.r1;r<=range.r2;r++){
     const row:string[]=[];
     for(let c=range.c1;c<=range.c2;c++){
-      const value=el.cells![r][c]??'',quoted=/["\t\r\n]/.test(value)||(!value&&range.c1===range.c2)?'"'+value.replace(/"/g,'""')+'"':value;
+      const value=el.cells![r][c]??'';
+      if(!validSlideText(value))return;
+      const quoted=/["\t\r\n]/.test(value)||value.startsWith('\uFEFF')||(!value&&range.c1===range.c2)?'"'+value.replace(/"/g,'""')+'"':value;
       length+=quoted.length+1;if(length>2000000)return;row.push(quoted);
     }
     rows.push(row.join('\t'));
@@ -313,7 +315,7 @@ export function tableRangeCsv(el:El,range:TableRange):string|undefined{
     const row:string[]=[];for(let c=range.c1;c<=range.c2;c++){
       const value=el.cells![r][c]??'';
       if(!validSlideText(value))return;
-      const quoted=/[",\r\n;\t]/.test(value)||/^sep=./i.test(value)||(!value&&range.c1===range.c2)?'"'+value.replace(/"/g,'""')+'"':value;
+      const quoted=/[",\r\n;\t]/.test(value)||value.startsWith('\uFEFF')||/^sep=./i.test(value)||(!value&&range.c1===range.c2)?'"'+value.replace(/"/g,'""')+'"':value;
       length+=quoted.length+2;if(length>2000000)return;row.push(quoted);
     }rows.push(row.join(','));
   }

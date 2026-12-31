@@ -48,7 +48,7 @@ async function withCanvas(mime:string,run:()=>Promise<void>){
   vi.stubGlobal('OffscreenCanvas',class {
     constructor(w:number,h:number){expect([w,h]).toEqual([2,1]);}
     getContext(kind:string){expect(kind).toBe('2d');return {drawImage:draw};}
-    async convertToBlob(){return {arrayBuffer:async()=>Uint8Array.from(data).buffer};}
+    async convertToBlob(){return {size:data.byteLength,arrayBuffer:async()=>Uint8Array.from(data).buffer};}
   });
   try{await run();expect(decode).toHaveBeenCalledTimes(1);expect(draw).toHaveBeenCalledWith(decoded,0,0,2,1);expect(decoded.close).toHaveBeenCalledTimes(1);}
   finally{vi.unstubAllGlobals();}
