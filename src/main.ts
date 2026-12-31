@@ -8,7 +8,7 @@ import { toast } from './ui';
 import { initNativeOpen, tellVersion } from './native';
 import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
-import { closeSdkSettings, closeEditorPopup, exclusive, type LeaveGuard } from './navigation';
+import { closeSdkSettings, closeEditorPopup, exclusive, returnKeptDraft, type LeaveGuard } from './navigation';
 tellVersion();
 
 let app = document.getElementById('app')!;
@@ -36,6 +36,7 @@ async function route(file: File | null = null) {
       const { mountSlides } = await import('./slides/slideapp');
       guard = await mountSlides(app, file);
     } else {
+      (window as Window & {pakerZapiszPrace?: () => string}).pakerZapiszPrace = () => '#/';
       mountLauncher(app, (f, target) => { void navigate('#/' + target, f); });
     }
   } finally { mounting = false; }
@@ -81,6 +82,7 @@ async function start() {
     });
   }
   await route();
+  returnKeptDraft();
   await initNativeOpen((file, target) => navigate('#/' + target, file),message=>toast(app,message));
 }
 void start();

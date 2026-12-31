@@ -3138,6 +3138,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     saveFile: () => save(lastFmt, download, true),
     prepare: finishEdit,
     dirty: () => state() !== baseline,
+    draftKey: DRAFT_KEY,
     saveDraft: () => { localStorage.setItem(DRAFT_KEY, draftState()); drafts.cancel(); },
     discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },
   });

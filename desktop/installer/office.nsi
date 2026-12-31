@@ -36,6 +36,7 @@ VIAddVersionKey "CompanyName" "Paker"
 !include "x64.nsh"
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
+!include "wznowienie.nsh"
 !ifdef LEGACY
   !include "WinVer.nsh"
 !endif
@@ -250,6 +251,7 @@ Section "Program" SecMain
   SectionIn RO
   SetShellVarContext all
   ; zamknij działającą wersję (aktualizacja)
+  !insertmacro PakerZapiszPrace "Office by Paker"
   nsExec::Exec 'taskkill /im "${EXE}" /f'
   Sleep 400
   ; folder instalacji zawsze kończy się na „Office by Paker” – odinstalowanie nie usunie cudzych plików

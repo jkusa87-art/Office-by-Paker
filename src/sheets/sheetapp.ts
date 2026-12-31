@@ -2579,6 +2579,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     saveFile: () => save(lastFmt === 'ods' ? 'ods' : 'xlsx', download, true),
     prepare: () => commitEdit(),
     dirty: () => dirty || state() !== baseline,
+    draftKey: DRAFT_KEY,
     saveDraft: () => { localStorage.setItem(DRAFT_KEY, draftState()); drafts.cancel(); },
     discard: () => { localStorage.removeItem(DRAFT_KEY); draftOwners.delete(wb); drafts.cancel(); },
   });

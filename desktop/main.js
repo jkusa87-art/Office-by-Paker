@@ -60,6 +60,27 @@ function safeLeaf(name, fallback) {
   return process.platform === 'win32' && /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(clean) ? '_' + clean : clean;
 }
 
+/* Po aktualizacji: otwórz od razu ten sam moduł; treść czeka w szkicu (src/navigation.ts, pakerZapiszPrace). */
+const reopenFile = () => path.join(app.getPath('userData'), 'wznow.json');
+function reopenRoute() {
+  if (pendingOpen.length) return ''; // plik otwarty dwuklikiem ma pierwszeństwo, a zapamiętana praca czeka w szkicu
+  try {
+    const saved = JSON.parse(fs.readFileSync(reopenFile(), 'utf8')); fs.unlinkSync(reopenFile());
+    if (Date.now() - saved.at < 86400000 && /^\/(dokumenty|tabele|prezentacje)\b/.test(saved.route)) return saved.route;
+  } catch { /* zwykłe uruchomienie */ }
+  return '';
+}
+async function saveWork() {
+  if (!win || win.isDestroyed()) return true;
+  const route = await win.webContents.executeJavaScript('window.pakerZapiszPrace ? window.pakerZapiszPrace() : null');
+  if (typeof route !== 'string') return false;
+  win.webContents.session.flushStorageData();
+  await win.webContents.session.cookies.flushStore();
+  await new Promise((r) => setTimeout(r, 1000)); // Chromium zapisuje localStorage na dysk w osobnym procesie
+  fs.writeFileSync(reopenFile(), JSON.stringify({ route: route.replace(/^#/, ''), at: Date.now() }));
+  return true;
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1280, height: 820, minWidth: 800, minHeight: 560, backgroundColor: '#ffffff', // inny kolor okna trafia na marginesy wydruku i PDF
@@ -79,7 +100,7 @@ function createWindow() {
     else if (params.selectionText) items.push({ role: 'copy', label: t[3] });
     if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
   });
-  win.loadFile(path.join(__dirname, 'app', 'index.html'));
+  win.loadFile(path.join(__dirname, 'app', 'index.html'), { hash: reopenRoute() });
   // Strona ostrzega o niezapisanych zmianach (beforeunload); w Electronie bez tej obsługi okno w ogóle się nie zamyka.
   let savingOnClose = false;
   win.webContents.on('will-prevent-unload', (e) => {
@@ -250,6 +271,6 @@ else {
     const files = filesFromArgs(argv);
     if (files.length) { pendingOpen.push(...files); flushOpen(); }
   });
-  app.whenReady().then(createWindow);
+  app.whenReady().then(() => { createWindow(); require('./wznowienie.js')(app, saveWork); });
   app.on('window-all-closed', () => app.quit());
 }
