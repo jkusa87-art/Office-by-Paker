@@ -802,7 +802,7 @@ export function parseFormula(src: string): Node {
 }
 
 // ---------------- ewaluator ----------------
-export const ARRAY_FN = /^\s*(?:\{|(?:IF|IFERROR|IFNA|JEŻELI|JEŻELI\.BŁĄD|JEŻELI\.ND|XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|RANDARRAY|TREND|GROWTH|LINEST|LOGEST|REGLINP|REGEXPP|REGLINW|REGEXPW|WZROST|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|LET|REDUCE|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|INDEX|INDEKS|INDIRECT|ADR\.POŚR|OFFSET|PRZESUNIĘCIE|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\()/i;
+export const ARRAY_FN = /^\s*(?:\{|(?:IF|IFERROR|IFNA|JEŻELI|JEŻELI\.BŁĄD|JEŻELI\.ND|XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|RANDARRAY|TREND|GROWTH|LINEST|LOGEST|REGLINP|REGEXPP|REGLINW|REGEXPW|WZROST|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|LET|REDUCE|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSE|WYBIERZ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|INDEX|INDEKS|INDIRECT|ADR\.POŚR|OFFSET|PRZESUNIĘCIE|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\()/i;
 
 export class Evaluator {
   private memo = new Map<string, Val>();
@@ -1458,6 +1458,27 @@ export class Evaluator {
         const values=Array.isArray(raw)?raw.flat():[raw];
         return values.reduce<number>((count,v)=>count+(v===null||v===''?1:0),0);
       }
+      case 'CHOOSE': {
+        if(args.length<2||args.length>255||args[0].t==='omitted')return new Err('#ARG!');
+        const raw=this.ev(args[0],si);
+        const chooseIndex=(v:Val):number|Err=>{
+          const k=this.num(v);if(isErr(k))return k;
+          const index=Math.trunc(k);
+          return index>=1&&index<args.length?index:new Err('#ARG!');
+        };
+        // Scalar indices keep the unselected branches lazy, including range results.
+        if(!Array.isArray(raw)){
+          const index=chooseIndex(raw);
+          return isErr(index)?index:this.ev(args[index],si);
+        }
+        // Array indices select independently at each coordinate. Evaluate all
+        // candidates once, broadcasting singleton axes as in array IF.
+        const choices=args.slice(1).map(a=>matrix(this.ev(a,si)));
+        return broadcast([raw,...choices],(r,c)=>{
+          const index=chooseIndex(at(raw,r,c));
+          return isErr(index)?index:at(choices[index-1],r,c);
+        });
+      }
       case 'IF': {
         const raw=this.ev(args[0],si);
         if(!Array.isArray(raw)){
@@ -1492,6 +1513,8 @@ export class Evaluator {
       }
       case 'NOT': { const v = arg(0); return isErr(v) ? v : !this.truthy(v); }
       case 'ROUND': case 'ROUNDUP': case 'ROUNDDOWN': {
+        // Keep Calc-compatible omitted precision, but never silently ignore extras.
+        if(!args.length||args.length>2||args[0].t==='omitted')return new Err('#ARG!');
         const x = n(0), d = n(1, 0);
         if (isErr(x)) return x; if (isErr(d)) return d;
         return roundDecimal(x, d, name);
@@ -2113,7 +2136,7 @@ export class Evaluator {
         }
         return counts.map(v=>[v]);
       }
-      case 'LARGE': case 'SMALL': { const rank = n(1); if (isErr(rank)) return rank; const x = sorted(0); if (isErr(x)) return x; const k = Math.trunc(rank); if (k < 1 || k > x.length) return new Err('#LICZBA!'); return name === 'LARGE' ? x[x.length - k] : x[k - 1]; }
+      case 'LARGE': case 'SMALL': { if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!'); const rank = n(1); if (isErr(rank)) return rank; const x = sorted(0); if (isErr(x)) return x; const k = Math.trunc(rank); if (k < 1 || k > x.length) return new Err('#LICZBA!'); return name === 'LARGE' ? x[x.length - k] : x[k - 1]; }
       case 'RANK.AVG': case 'RANK': {
         if(args.length<2||args.length>3||args[0].t==='omitted'||args[1].t==='omitted')return new Err('#ARG!');
         const v=n(0);if(isErr(v))return v;
@@ -4178,11 +4201,6 @@ export class Evaluator {
         if (best < 0) return args[3] && args[3].t !== 'omitted' ? arg(3) : new Err('#N/D!');
         const result = horizontal ? ret.map(row => [row[best] ?? 0]) : [ret[best].map(v => v ?? 0)];
         return result.length === 1 && result[0].length === 1 ? result[0][0] : result;
-      }
-      case 'CHOOSE': {
-        const k = n(0); if (isErr(k)) return k;
-        const index = Math.trunc(k);
-        return index >= 1 && index <= 254 && args[index] ? this.ev(args[index], si) : new Err('#ARG!');
       }
       case 'ROW': case 'COLUMN': {
         if(!args.length)return this.origin ? (name==='ROW'?this.origin.r:this.origin.c)+1 : new Err('#ARG!');

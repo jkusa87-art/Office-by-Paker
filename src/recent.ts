@@ -129,7 +129,10 @@ export async function getRecent(id: string): Promise<File | null> {
   } catch { return null; } finally { db?.close(); }
 }
 export async function removeRecent(id?: string): Promise<boolean> {
-  if (!id) ++clearEpoch;
+  // Only an omitted ID requests Clear all. A malformed empty ID must
+  // never turn a single-entry deletion into a destructive cache clear.
+  if(id!==undefined&&(typeof id!=='string'||!id.trim()))return false;
+  if (id===undefined) ++clearEpoch;
   else for(const pending of pendingAdds)if(pending.id===id)pending.cancelled=true;
   let db: IDBDatabase | undefined;
   try { db = await open(); const tx = db.transaction(STORE, 'readwrite'); id ? tx.objectStore(STORE).delete(id) : tx.objectStore(STORE).clear(); await done(tx); return true; } catch { return false; } finally { db?.close(); }
