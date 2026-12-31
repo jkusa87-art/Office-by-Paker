@@ -127,6 +127,9 @@ export function paragraphsToTable(paragraphs:PMNode[],separator:TableSeparator='
   let width=1;
   for(const node of p.content??[]){
    if(node.type!=='text'||!node.text)continue;
+   // Removing a structural delimiter must not silently erase the only
+   // character carrying a comment, bookmark or revision identity.
+   if(node.text.includes(separator)&&node.marks?.some(m=>['bookmark','comment','insertion','deletion'].includes(m.type)))return null;
    let offset=0;
    while((offset=node.text.indexOf(separator,offset))!==-1){
     if(++width>100)return null;

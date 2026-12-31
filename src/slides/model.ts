@@ -104,7 +104,7 @@ export const validLineCap=(value:unknown):value is LineCap=>value==='flat'||valu
 export const validLineJoin=(value:unknown):value is LineJoin=>value==='miter'||value==='round'||value==='bevel';
 export function safeObjectName(value:unknown):string|undefined{
   if(typeof value!=='string')return;
-  const name=value.trim();if(name&&name.length<=1024&&!/[\u0000-\u001f\u007f]/.test(name))return name;
+  const name=value.trim();if(name&&name.length<=1024&&!/[\u0000-\u001f\u007f]/.test(name)&&!/[\uD800-\uDFFF\uFFFE\uFFFF]/u.test(name))return name;
 }
 export type ArrowStyle='triangle'|'stealth'|'diamond'|'oval'|'open';
 export const validArrowStyle=(value:unknown):value is ArrowStyle=>typeof value==='string'&&['triangle','stealth','diamond','oval','open'].includes(value);

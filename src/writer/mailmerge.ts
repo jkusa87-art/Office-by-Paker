@@ -171,6 +171,10 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
       const name = n.attrs?.name;
       if (!Object.prototype.hasOwnProperty.call(row,name)) throw new Error('Brak kolumny: ' + name);
       const value = row[name];
+      // There is no zero-width text node in the Writer schema. Do not
+      // silently erase a bookmarked/commented empty field and its identity.
+      if(!value&&marks?.some(m=>m.type==='bookmark'||m.type==='comment'))
+        throw new Error('Puste pole korespondencji zawiera zakładkę lub komentarz: '+name);
       // Count line boundaries without first allocating the complete split array.
       let lines = 1;
       for (let i=0; i<value.length; i++) {

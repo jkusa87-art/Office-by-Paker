@@ -26,6 +26,16 @@ function section(host:HTMLElement,title:string){
   const list=element('div');group.append(list);host.append(group);return {group,list};
 }
 interface Entry<T>{el:HTMLElement;read:()=>T}
+function removeEntry<T>(list:HTMLElement,items:Entry<T>[],entry:Entry<T>){
+  const index=items.indexOf(entry);if(index<0)return;
+  const restore=entry.el.contains(document.activeElement);
+  items.splice(index,1);entry.el.remove();
+  if(restore){
+    const target=items[Math.min(index,items.length-1)]?.el.querySelector<HTMLElement>('select,input,button')??
+      list.parentElement?.querySelector<HTMLElement>(':scope > button');
+    target?.focus({preventScroll:true});
+  }
+}
 function actions<T>(list:HTMLElement,items:Entry<T>[],entry:Entry<T>,name:string){
   const tools=element('div');tools.className='row';
   const move=(delta:number)=>{
@@ -36,7 +46,7 @@ function actions<T>(list:HTMLElement,items:Entry<T>[],entry:Entry<T>,name:string
   };
   tools.append(button('↑',()=>move(-1),'Przesuń pole '+name+' wyżej'),
     button('↓',()=>move(1),'Przesuń pole '+name+' niżej'),
-    button('Usuń',()=>{items.splice(items.indexOf(entry),1);entry.el.remove();},'Usuń pole '+name));
+    button('Usuń',()=>removeEntry(list,items,entry),'Usuń pole '+name));
   return tools;
 }
 /** Mount into the existing form modal. All source labels and values enter
@@ -108,7 +118,7 @@ export function mountPivotConfigurator(host:HTMLElement,source:unknown[][]):{get
     const controls=element('div');controls.className='row';
     controls.append(button('Zaznacz wszystkie',()=>Array.from(values.options).forEach(o=>o.selected=true)),
       button('Wyczyść wybór',()=>Array.from(values.options).forEach(o=>o.selected=false)),
-      button('Usuń filtr',()=>{filters.splice(filters.indexOf(entry),1);el.remove();}));
+      button('Usuń filtr',()=>removeEntry(filterSection.list,filters,entry)));
     el.append(field('Pole',selector),field('Wartości do uwzględnienia',values),status,controls);filterSection.list.append(el);
   };
   filterSection.group.append(button('Dodaj filtr',addFilter));

@@ -159,6 +159,10 @@ export function replaceSlideMatches(deck:Deck,hits:SlideSearchHit[],replacement:
       const different=list.filter(x=>current!.slice(x.offset,x.offset+x.length)!==replacement);
       if(!different.length)continue;
       const next=richReplacement(runs,different,replacement);
+      // A replacement may synthesize a field at a boundary even when the
+      // replacement itself contains no field marker (e.g. ‹x› -> ‹#›).
+      const fields=(s:string)=>s.split(NUM_FIELD).length-1;
+      if(fields(next.map(r=>r.t).join(''))!==fields(current))return null;
       patches.push(()=>{para.runs=next;});changed+=different.length;continue;
     }
     if(h.kind==='table'){
