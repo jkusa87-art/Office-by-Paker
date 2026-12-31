@@ -830,7 +830,7 @@ export class Evaluator {
     const existing = this.spills.get(si);
     if (existing) return existing;
     const sh = this.wb.sheets[si];
-    const keys = Object.keys(sh.cells).filter(k=>ARRAY_FN.test(sh.cells[k].f ?? ''));
+    const keys = Object.keys(sh.cells).filter(k=>ARRAY_FN.test(sh.cells[k]?.f ?? ''));
     keys.sort((a,b)=>{const [ar,ac]=a.split(',').map(Number),[br,bc]=b.split(',').map(Number);return ar-br||ac-bc;});
     const same=(a:Val,b:Val)=>a===b||(isErr(a)&&isErr(b)&&a.code===b.code);
     let m = new Map<string,Val>();
