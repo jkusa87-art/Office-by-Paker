@@ -143,7 +143,7 @@ export function documentGuard(root: HTMLElement, options: {
 }
 
 /** Save the latest pending edits even when typing never pauses or the tab is hidden. */
-export function draftQueue(write: () => void, delay: number, warn: () => void) {
+export function draftQueue(write: () => void, delay: number | (() => number), warn: () => void) {
   let timer: number | undefined, deadline: number | undefined;
   let queued = false, active = true, warned = false;
   let failures = 0;
@@ -172,7 +172,7 @@ export function draftQueue(write: () => void, delay: number, warn: () => void) {
     if (!active) return;
     queued = true;
     clearTimeout(timer);
-    timer = window.setTimeout(flush, delay);
+    timer = window.setTimeout(flush, typeof delay === 'number' ? delay : delay());
     deadline ??= window.setTimeout(flush, 10000);
   }
   const visibility = () => { if (document.hidden || warned) flush(); };

@@ -26,6 +26,7 @@ function rangeError(wb:Workbook,si:number,rect:Merge):string|undefined {
 
 function validatedPlan(wb:Workbook,si:number,writes:Write[]):FillPlan {
   const sh=wb.sheets[si];
+  if(!sh.dv?.length&&writes.length===1)return {ok:true,writes};
   const targets=new Set<string>();
   for(const {r,c} of writes){
     const target=key(r,c);
@@ -49,12 +50,12 @@ function validatedPlan(wb:Workbook,si:number,writes:Write[]):FillPlan {
 }
 
 /** Editing one cell may replace a merge or array's anchor, but never its covered cells. */
-export function planSingleCellWrite(wb:Workbook,si:number,r:number,c:number,cell:Cell|undefined):FillPlan {
+export function planSingleCellWrite(wb:Workbook,si:number,r:number,c:number,cell:Cell|undefined,ev?:Evaluator):FillPlan {
   const sh=wb.sheets[si];
   if(!sh||sh.protect)return fail('Arkusz jest chroniony.');
   if(!validRect({r1:r,r2:r,c1:c,c2:c}))return fail('Nieprawidłowa komórka docelowa.');
   if(sh.merges.some(m=>r>=m.r1&&r<=m.r2&&c>=m.c1&&c<=m.c2&&(r!==m.r1||c!==m.c1)))return fail('Edytuj pierwszą komórkę scalonego zakresu.');
-  if(new Evaluator(wb).spillOf(si).has(key(r,c)))return fail('Nie można zmienić wyniku formuły tablicowej. Edytuj jej źródło.');
+  if((ev??new Evaluator(wb)).spillOf(si).has(key(r,c)))return fail('Nie można zmienić wyniku formuły tablicowej. Edytuj jej źródło.');
   return validatedPlan(wb,si,[{r,c,cell}]);
 }
 

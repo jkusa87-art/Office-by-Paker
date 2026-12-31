@@ -52,7 +52,7 @@ it('keeps multiline clipboard records, notes and formula semantics',async()=>{
     paste('7');press('ArrowDown');press('Delete');sum();
     expect(read()['1,0']).toMatchObject({note:'kod',s:{b:true},f:'SUM(A1:A1)'});
     press('Home');press('ArrowRight');press('ArrowRight');
-    paste(Array(200).fill('X').join('\t'));
+    paste(Array(16384).fill('X').join('\t'));
     expect(read()['1,2'].v).toBe(4);
     grid.dispatchEvent(new Event('cut',{cancelable:true}));
     expect(read()['1,2'].v).toBe(4);

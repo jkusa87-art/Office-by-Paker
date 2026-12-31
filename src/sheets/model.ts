@@ -1,6 +1,6 @@
 import { textFormatParts } from './formatTokens';
 // Model danych arkusza i pomocnicze funkcje adresowania komórek.
-export const MAX_ROWS = 100000, MAX_COLS = 200;
+export const MAX_ROWS = 100000, MAX_COLS = 16384;
 export interface Style {
   b?: boolean; i?: boolean; u?: boolean;
   color?: string; bg?: string; align?: 'left' | 'center' | 'right'; fmt?: string;

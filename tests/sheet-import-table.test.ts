@@ -48,7 +48,7 @@ it('does not silently replace existing data',async()=>{
 });
 it('rejects a table too wide for the grid',async()=>{
   const {insert,cells}=await setup();
-  const row=Array(201).fill('X').join(';');
+  const row=Array(16385).fill('X').join(';');
   insert(row+'\n'+row);
   expect(Object.keys(cells()).length).toBe(0);
 });

@@ -1,9 +1,14 @@
 // Wykresy arkusza: dane z zakresu komórek → SVG (kolumnowy, liniowy, kołowy).
-export type ChartType = 'column' | 'line' | 'pie' | 'bar' | 'area' | 'scatter';
-export interface ChartDef { src?: import('./xlsx-foreign').ForeignObj; srcKey?: string; sourceDeleted?: boolean; id: string; type: ChartType; title: string; r1: number; c1: number; r2: number; c2: number; x: number; y: number; w: number; h: number }
+export type ChartType = 'column' | 'line' | 'pie' | 'bar' | 'area' | 'scatter' | 'combo';
+/** Rodzaj serii w wykresie złożonym i oś, do której należy (sec = pomocnicza, po prawej). */
+export type SeriesKind = 'column' | 'line' | 'area';
+export interface SeriesLook { kind: SeriesKind; sec?: boolean }
+export interface ChartDef { src?: import('./xlsx-foreign').ForeignObj; srcKey?: string; sourceDeleted?: boolean; /** wykres złożony: wygląd serii według kolumny liczonej od c1 */ look?: Record<number, SeriesLook>; id: string; type: ChartType; title: string; r1: number; c1: number; r2: number; c2: number; x: number; y: number; w: number; h: number }
 /** Wykres z pliku zachowuje pełny wygląd, dopóki nie zmieni się jego rodzaj, tytuł ani zakres danych. */
-export const chartKey = (d: ChartDef) => JSON.stringify([d.type, d.title, d.r1, d.c1, d.r2, d.c2, !!d.sourceDeleted]);
-export interface ChartData { cats: string[]; series: { name: string; vals: number[]; col?: number; missing?: boolean[] }[]; meta?: { catCol: number | null; headerRow: boolean; firstData: number } }
+export const chartKey = (d: ChartDef) => JSON.stringify([d.type, d.title, d.r1, d.c1, d.r2, d.c2, !!d.sourceDeleted, ...(d.type === 'combo' ? [d.look ?? null] : [])]);
+/** Domyślnie ostatnia seria jest linią, a pozostałe kolumnami. */
+export const lookOf = (s: { kind?: SeriesKind; sec?: boolean }, i: number, n: number): SeriesLook => ({ kind: s.kind ?? (n > 1 && i === n - 1 ? 'line' : 'column'), ...(s.sec ? { sec: true } : {}) });
+export interface ChartData { cats: string[]; series: { name: string; vals: number[]; col?: number; missing?: boolean[]; kind?: SeriesKind; sec?: boolean }[]; meta?: { catCol: number | null; headerRow: boolean; firstData: number } }
 
 export const PALETTE = ['#2b6cb0', '#dd6b20', '#2f855a', '#b83280', '#805ad5', '#d69e2e', '#319795', '#e53e3e'];
 import { escapeXml as esc } from '../io/util';
@@ -11,7 +16,7 @@ import { escapeXml as esc } from '../io/util';
 const shortLabel=(s:string,n:number)=>Array.from(s).slice(0,n).join('');
 
 /** Z zakresu wyciąga kategorie (pierwsza kolumna tekstowa) i serie (kolumny liczbowe; nagłówek, jeśli tekst). */
-export function readChartData(get: (r: number, c: number) => unknown, d: Pick<ChartDef, 'r1' | 'c1' | 'r2' | 'c2'> & { type?: ChartType; sourceDeleted?: boolean }): ChartData {
+export function readChartData(get: (r: number, c: number) => unknown, d: Pick<ChartDef, 'r1' | 'c1' | 'r2' | 'c2'> & { type?: ChartType; sourceDeleted?: boolean; look?: Record<number, SeriesLook> }): ChartData {
   if (d.sourceDeleted) return {cats:[],series:[]};
   const isNum = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
   const txt = (v: unknown) => (v === null || v === undefined ? '' : String(v));
@@ -37,6 +42,7 @@ export function readChartData(get: (r: number, c: number) => unknown, d: Pick<Ch
     if (any) series.push({ col: c, name: headerRow ? txt(get(r1, c)) || `Seria ${series.length + 1}` : `Seria ${series.length + 1}`, vals, ...(missing.some(Boolean)?{missing}:{}) });
   }
   void r1;
+  if (d.type === 'combo') series.forEach((s, i) => Object.assign(s, lookOf(d.look?.[s.col! - d.c1] ?? {}, i, series.length)));
   return { cats, series, meta: { catCol: catCol ? d.c1 : null, headerRow, firstData } };
 }
 
@@ -95,6 +101,38 @@ function seriesLegend(series:ChartData['series'],left:number,width:number,y:numb
     x+=24+Array.from(label).length*6.2;
   }
   return out;
+}
+
+/** Wykres złożony: warstwy, potem kolumny, na wierzchu linie; druga oś po prawej, gdy ktoś jej używa. */
+function comboBody(series: (ChartData['series'][number] & { missing: boolean[] })[], cats: string[], w: number, h: number, top: number, bottom: number): string {
+  const looks = series.map((s, i) => lookOf(s, i, series.length));
+  const second = looks.some((l) => l.sec), first = looks.some((l) => !l.sec);
+  const left = 46, right = second ? 46 : 12, pw = w - left - right, ph = h - top - bottom;
+  const main = chartAxis(series.filter((_, i) => !looks[i].sec)), aux = chartAxis(series.filter((_, i) => looks[i].sec));
+  const y = (v: number, sec?: boolean) => top + ph - (sec ? aux : main).ratio(v) * ph;
+  let out = '';
+  if (first) for (const t of main.ticks) { const py = top + ph - t.ratio * ph; out += `<line x1="${left}" x2="${w - right}" y1="${py}" y2="${py}" stroke="#e2e8f0"/><text x="${left - 6}" y="${py + 4}" text-anchor="end" font-size="10" fill="#718096">${fmt(t.value)}</text>`; }
+  if (second) for (const t of aux.ticks) out += `<text x="${w - right + 6}" y="${top + ph - t.ratio * ph + 4}" font-size="10" fill="#718096">${fmt(t.value)}</text>`;
+  const zero = y(0, !first);
+  out += `<line x1="${left}" x2="${w - right}" y1="${zero}" y2="${zero}" stroke="#a0aec0"/>`;
+  const band = pw / cats.length, every = Math.ceil(cats.length / Math.max(1, Math.floor(pw / 46)));
+  cats.forEach((c, i) => { if (i % every === 0) out += `<text x="${left + band * (i + 0.5)}" y="${top + ph + 14}" text-anchor="middle" font-size="10" fill="#4a5568">${esc(shortLabel(c, 12))}</text>`; });
+  const color = (k: number) => PALETTE[k % PALETTE.length], tip = (k: number, i: number) => `<title>${esc(series[k].name)}: ${esc(cats[i])} = ${series[k].vals[i]}</title>`;
+  const px = (i: number) => (left + band * (i + 0.5)).toFixed(1);
+  const runs = (k: number) => { const all: number[][] = []; let run: number[] = []; series[k].vals.forEach((_, i) => { if (series[k].missing[i]) { if (run.length) all.push(run); run = []; } else run.push(i); }); if (run.length) all.push(run); return all; };
+  const points = (k: number, run: number[]) => run.map((i) => px(i) + ',' + y(series[k].vals[i], looks[k].sec).toFixed(1));
+  looks.forEach((l, k) => { if (l.kind === 'area') for (const run of runs(k)) if (run.length > 1) out += `<polygon points="${px(run[0])},${y(0, l.sec).toFixed(1)} ${points(k, run).join(' ')} ${px(run[run.length - 1])},${y(0, l.sec).toFixed(1)}" fill="${color(k)}" fill-opacity=".4"/>`; });
+  const cols = looks.flatMap((l, k) => (l.kind === 'column' ? [k] : [])), gw = band * 0.76, bw = gw / Math.max(1, cols.length);
+  cols.forEach((k, n) => series[k].vals.forEach((v, i) => {
+    if (series[k].missing[i]) return;
+    const y0 = y(0, looks[k].sec), y1 = y(v, looks[k].sec);
+    out += `<rect x="${(left + band * i + (band - gw) / 2 + bw * n).toFixed(1)}" y="${Math.min(y0, y1).toFixed(1)}" width="${Math.max(1, bw - 1).toFixed(1)}" height="${Math.abs(y0 - y1).toFixed(1)}" fill="${color(k)}">${tip(k, i)}</rect>`;
+  }));
+  looks.forEach((l, k) => { if (l.kind === 'line') for (const run of runs(k)) {
+    if (run.length > 1) out += `<polyline points="${points(k, run).join(' ')}" fill="none" stroke="${color(k)}" stroke-width="2.2" stroke-linejoin="round"/>`;
+    for (const i of run) out += `<circle cx="${px(i)}" cy="${y(series[k].vals[i], l.sec).toFixed(1)}" r="3" fill="${color(k)}">${tip(k, i)}</circle>`;
+  } });
+  return out + (series.length > 1 ? seriesLegend(series, left, w, h - 12) : '');
 }
 
 export function chartSvg(def: Pick<ChartDef, 'type' | 'title'> & { hole?: boolean }, data: ChartData, w: number, h: number): string {
@@ -161,6 +199,7 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'> & { hole?: boolea
     if (series.length > 1) body+=seriesLegend(series,l2,w,h-12);
     return head + title + body + '</svg>';
   }
+  if (def.type === 'combo') return head + title + comboBody(series, cats, w, h, top, bottom) + '</svg>';
   const left = 46, right = 12, pw = w - left - right, ph = h - top - bottom;
   const scatterX=def.type==='scatter'?scatterXValues(cats).values:undefined;
   const paired=scatterX?series.map(s=>({...s,missing:s.missing.map((missing,i)=>missing||!Number.isFinite(scatterX[i]))})):series;

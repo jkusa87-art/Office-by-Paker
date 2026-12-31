@@ -3,7 +3,8 @@ import { readAreas, writeAreas } from './printAreas';
 // Import i eksport ODS (OpenDocument Spreadsheet, ISO/IEC 26300).
 import JSZip from 'jszip';
 import { Cell, Sheet, Style, Workbook, addr, key, newSheet, parseAddr, MAX_ROWS, MAX_COLS, validTabColor, rowHidden, rowHiddenMap } from './model';
-import { ChartDef, ChartType, readChartData } from './chart';
+import { ChartDef, ChartType, readChartData, lookOf, PALETTE, type SeriesLook } from './chart';
+import { linked, linkFrom, masterName, pageStyles, readPage } from './ods-page';
 import { CondRule, cellsToRects, condFromOds, condToOds, dvFromOds, dvToOds, parseOdsRange } from './rules';
 import { Err, Evaluator, isErr, externalErrorCode, internalErrorCode, mapRefs, xlLet } from './formula';
 import { parseFmt, dateToSerial, serialToDate, formatValue, fmtSections, textFormatParts, fractionFormat } from './format';
@@ -313,7 +314,8 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
   const colWidth = new Map<string, number>();
   const rowHeight = new Map<string, number>();
   const tableHidden = new Map<string, boolean>();
-  const tableColors = new Map<string,string>();
+  const tableColors = new Map<string,string>(), tablePages = new Map<string,string>();
+  const breaks = new Set<string>(); // style wierszy i kolumn zaczynających nową stronę
   // Styles can refer to parents defined later or in styles.xml. Resolve independently
   // for each family, cutting cycles without recursively traversing the call stack.
   const definitions = new Map<string, Element>();
@@ -340,7 +342,9 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
     const name = A(st, NS.style, 'name');
     if (!name) continue;
     const fam = A(st, NS.style, 'family');
+    if (fam === 'table-row' || fam === 'table-column') { const p = kids(st).find((k) => k.localName === fam + '-properties'), b = p && A(p, NS.fo, 'break-before'); if (b === 'page' || (!b && breaks.has(fam + parent))) breaks.add(fam + name); }
     if (fam === 'table') {
+      const mp = A(st, NS.style, 'master-page-name') || tablePages.get(parent); if (mp) tablePages.set(name, mp);
       const p=kids(st).find(k=>k.namespaceURI===NS.style && k.localName==='table-properties');
       const display=p ? A(p,NS.table,'display') : null;
       tableHidden.set(name, display==='false'||display==='0' ? true : display==='true'||display==='1' ? false : tableHidden.get(parent) ?? false);
@@ -437,6 +441,8 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
     if (tableHidden.get(tableStyle)) sh.visibility='hidden';
     const color=tableColors.get(tableStyle);
     if(color) sh.tabColor=color;
+    const masterPage = tablePages.get(tableStyle), pageOf = masterPage && readPage(docs, masterPage);
+    if (pageOf) sh.page = pageOf;
     const areas = A(t,NS.table,'print-ranges');
     if (/^(false|0)$/.test(A(t,NS.table,'print') ?? '')) sh.printAreas = [];
     else if (areas?.trim()) sh.printAreas = readAreas(areas,sh.name);
@@ -483,13 +489,14 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
           const rep = Math.min(repeat(c,'columns'),16384-col);
           const w = colWidth.get(A(c, NS.table, 'style-name') ?? '');
           const vis = A(c, NS.table, 'visibility');
+          if (col > 0 && breaks.has('table-column' + A(c, NS.table, 'style-name'))) for (let i = 0; i < Math.min(rep, 1024); i++) ((sh.page ??= {}).colBreaks ??= []).push(col + i);
           for (let i = 0; i < rep; i++) { columnStyle[col] = A(c,NS.table,'default-cell-style-name') ?? ''; if (w) sh.colW[col] = w; if (collapsed || vis === 'collapse' || vis === 'filter') (sh.hiddenCols ??= {})[col] = true; col++; }
-        } else if (c.localName === 'table-column-group' || c.localName === 'table-header-columns' || c.localName === 'table-columns') walkCols(c, collapsed);
+        } else if (c.localName === 'table-column-group' || c.localName === 'table-header-columns' || c.localName === 'table-columns') { const from = col; walkCols(c, collapsed); if (c.localName === 'table-header-columns' && col > from) (sh.page ??= {}).titleCols = [from, col - 1]; }
       }
     };
     walkCols(t);
 
-    const dvCells = new Map<string, [number, number][]>();
+    const dvCells = new Map<string, [number, number][]>(), linkCells = new Map<string, [number, number][]>();
     let r = 0;
     const pendingImgs: { r: number; c: number; fr: Element }[] = [];
     const queueFrames = (parent: Element, r: number, c: number) => {
@@ -503,12 +510,13 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       collapsed ||= /^(false|0)$/.test(A(parent, NS.table, 'display') ?? '');
       for (const row of kids(parent)) {
         if (row.namespaceURI !== NS.table) continue;
-        if (row.localName === 'table-row-group' || row.localName === 'table-header-rows' || row.localName === 'table-rows') { walkRows(row, collapsed); continue; }
+        if (row.localName === 'table-row-group' || row.localName === 'table-header-rows' || row.localName === 'table-rows') { const from = r; walkRows(row, collapsed); if (row.localName === 'table-header-rows' && r > from) (sh.page ??= {}).titleRows = [from, r - 1]; continue; }
         if (row.localName !== 'table-row') continue;
         const rowRep = repeat(row,'rows');
         if (rowRep > 1048576-r) throw new Error('Zbyt wiele wierszy w arkuszu ODS.');
         const rowStyle = A(row,NS.table,'default-cell-style-name');
         const rh = rowHeight.get(A(row, NS.table, 'style-name') ?? '');
+        if (r > 0 && breaks.has('table-row' + A(row, NS.table, 'style-name'))) for (let k = 0; k < Math.min(rowRep, 1024); k++) ((sh.page ??= {}).rowBreaks ??= []).push(r + k);
         const visibility=A(row,NS.table,'visibility');
         if (collapsed || visibility==='collapse') { sh.hidden ??= {}; for (let k = 0; k < rowRep; k++) sh.hidden[r + k] = true; }
         if (visibility==='filter') { sh.filterHidden ??= {}; for (let k=0;k<rowRep;k++)sh.filterHidden[r+k]=true; }
@@ -607,6 +615,8 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
             if (fallback) cell.v = fallback;
           }
           if (formula) cell.f = odfToExcel(formula,sh.name);
+          const lk = linkFrom(ce);
+          if (lk) for (let j = 0; j < Math.min(rowRep, 1000); j++) for (let i = 0; i < Math.min(rep, 1000); i++) { const id = JSON.stringify(lk); (linkCells.get(id) ?? linkCells.set(id, []).get(id)!).push([r + j, c + i]); }
           const ann = kids(ce).find((z) => z.namespaceURI === NS.office && z.localName === 'annotation');
           if (ann) { const nt = textOf(ann); if (nt) cell.note = nt; }
           // A single explicitly serialized blank may still be a formatted
@@ -649,6 +659,7 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
       }
     };
     walkRows(t);
+    for (const [id, at] of linkCells) for (const g of cellsToRects(at)) (sh.links ??= []).push({ ...g, ...JSON.parse(id) });
     for (const [nm, cells2] of dvCells) {
       const d = dvFromOds(dvCond.get(nm) ?? ''); if (!d) continue;
       for (const rc of cellsToRects(cells2)) (sh.dv ??= []).push({ ...rc, ...d });
@@ -679,7 +690,11 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
           const chart = cd.getElementsByTagNameNS(CH, 'chart')[0]; const plot = cd.getElementsByTagNameNS(CH, 'plot-area')[0]; if (!chart || !plot) break chartAttempt;
           const cls = chart.getAttributeNS(CH, 'class') ?? '';
           const vert = Array.from(cd.getElementsByTagNameNS(NS.style, 'chart-properties')).some((e) => e.getAttributeNS(CH, 'vertical') === 'true');
-          const type: ChartType = /circle|ring/.test(cls) ? 'pie' : /area/.test(cls) ? 'area' : /scatter/.test(cls) ? 'scatter' : /line/.test(cls) ? 'line' : vert ? 'bar' : 'column';
+          const serEls = Array.from(cd.getElementsByTagNameNS(CH, 'series')), kindOf = (e: Element): SeriesLook['kind'] => { const k = e.getAttributeNS(CH, 'class') || cls; return /line/.test(k) ? 'line' : /area/.test(k) ? 'area' : 'column'; };
+          const auxAxis = Array.from(cd.getElementsByTagNameNS(CH, 'axis')).filter((e) => e.getAttributeNS(CH, 'dimension') === 'y')[1]?.getAttributeNS(CH, 'name') || 'secondary-y';
+          const secOf = (e: Element) => e.getAttributeNS(CH, 'attached-axis') === auxAxis;
+          const combo = !vert && /bar|line|area/.test(cls) && serEls.length > 1 && (new Set(serEls.map(kindOf)).size > 1 || serEls.some(secOf));
+          const type: ChartType = combo ? 'combo' : /circle|ring/.test(cls) ? 'pie' : /area/.test(cls) ? 'area' : /scatter/.test(cls) ? 'scatter' : /line/.test(cls) ? 'line' : vert ? 'bar' : 'column';
           const addrs = [plot.getAttributeNS(NS.table, 'cell-range-address'), ...Array.from(cd.getElementsByTagNameNS(CH, 'series')).map((s) => s.getAttributeNS(CH, 'values-cell-range-address'))].filter(Boolean) as string[];
           let r1 = 1e9, c1 = 1e9, r2 = -1, c2 = -1;
           for (const a of addrs) for (const part of addressList(a)) { const g = parseOdsRange(part); if (g) { r1 = Math.min(r1, g.r1); c1 = Math.min(c1, g.c1); r2 = Math.max(r2, g.r2); c2 = Math.max(c2, g.c2); } }
@@ -695,7 +710,9 @@ export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workboo
             x += columnAxis(sh).offset(p.c);
             y += rowAxis(sh).offset(p.r);
           }
-          (sh.charts ??= []).push({ id: 'ch' + Math.random().toString(36).slice(2, 8), type, title, r1: Math.max(0, r1), c1, r2, c2, x, y, w: Math.max(200, px2('width')), h: Math.max(140, px2('height')) });
+          const look: Record<number, SeriesLook> = {};
+          if (combo) for (const e of serEls) { const g = parseOdsRange(addressList(e.getAttributeNS(CH, 'values-cell-range-address') ?? '')[0] ?? ''); if (g) look[g.c1 - c1] = { kind: kindOf(e), ...(secOf(e) ? { sec: true } : {}) }; }
+          (sh.charts ??= []).push({ ...(combo ? { look } : {}), id: 'ch' + Math.random().toString(36).slice(2, 8), type, title, r1: Math.max(0, r1), c1, r2, c2, x, y, w: Math.max(200, px2('width')), h: Math.max(140, px2('height')) });
           continue;
         } catch { /* Try the preview when a chart is unreadable. */ }
       }
@@ -900,31 +917,33 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     return id;
   };
   const rowIds = new Map<number, string>(); const rowStyleXml: string[] = [];
-  const rowStyle = (h: number): string => {
-    let id = rowIds.get(h);
+  const rowStyle = (h: number, brk = false): string => {
+    const rk = brk ? -h - 1 : h;
+    let id = rowIds.get(rk);
     if (id) return id;
-    id = `ro${rowIds.size + 1}`; rowIds.set(h, id);
-    rowStyleXml.push(`<style:style style:name="${id}" style:family="table-row"><style:table-row-properties style:row-height="${((h * 2.54) / 96).toFixed(3)}cm" fo:break-before="auto" style:use-optimal-row-height="false"/></style:style>`);
+    id = `ro${rowIds.size + 1}`; rowIds.set(rk, id);
+    rowStyleXml.push(`<style:style style:name="${id}" style:family="table-row"><style:table-row-properties${h ? ` style:row-height="${((h * 2.54) / 96).toFixed(3)}cm"` : ''} fo:break-before="${brk ? 'page' : 'auto'}" style:use-optimal-row-height="${h ? 'false' : 'true'}"/></style:style>`);
     return id;
   };
   const pictures: { name: string; bytes: Uint8Array; mime: string }[] = [];
   const cm2 = (px: number) => ((px * 2.54) / 96).toFixed(3) + 'cm';
-  const colStyle = (w: number): string => {
-    let id = colIds.get(w);
+  const colStyle = (w: number, brk = false): string => {
+    const ck = brk ? -w - 1 : w;
+    let id = colIds.get(ck);
     if (id) return id;
     id = `co${colIds.size + 1}`;
-    colIds.set(w, id);
-    colStyleXml.push(`<style:style style:name="${id}" style:family="table-column"><style:table-column-properties style:column-width="${((w * 2.54) / 96).toFixed(3)}cm" fo:break-before="auto"/></style:style>`);
+    colIds.set(ck, id);
+    colStyleXml.push(`<style:style style:name="${id}" style:family="table-column"><style:table-column-properties${w ? ` style:column-width="${((w * 2.54) / 96).toFixed(3)}cm"` : ''} fo:break-before="${brk ? 'page' : 'auto'}"/></style:style>`);
     return id;
   };
 
   const dvDefs: string[] = []; const condStyleXml: string[] = [];
   const tableStyleXml = '<style:style style:name="pakerHiddenSheet" style:family="table"><style:table-properties table:display="false"/></style:style>' +
-    wb.sheets.map((sh,si)=>validTabColor(sh.tabColor) ? '<style:style style:name="pakerTab'+si+'" style:family="table"><style:table-properties table:tab-color="'+sh.tabColor.toUpperCase()+'"'+(sh.visibility?' table:display="false"':'')+'/></style:style>' : '').join('');
+    wb.sheets.map((sh,si)=>validTabColor(sh.tabColor)||sh.page ? '<style:style style:name="pakerTab'+si+'" style:family="table"'+(sh.page?' style:master-page-name="'+masterName(si)+'"':'')+'><style:table-properties'+(validTabColor(sh.tabColor)?' table:tab-color="'+sh.tabColor.toUpperCase()+'"':'')+(sh.visibility?' table:display="false"':'')+'/></style:style>' : '').join('');
   const chartObjs: { name: string; xml: string }[] = [];
   const tables = wb.sheets.map((sh, si) => {
     let maxR = -1, maxC = -1;
-    for (const g of [...(sh.dv ?? [])]) { maxR = Math.max(maxR, Math.min(g.r2, 5000)); maxC = Math.max(maxC, Math.min(g.c2, 200)); }
+    for (const g of [...(sh.dv ?? [])]) { maxR = Math.max(maxR, Math.min(g.r2, 5000)); maxC = Math.max(maxC, Math.min(g.c2, MAX_COLS - 1)); }
     const sq = esc(/^[A-Za-z0-9_]+$/.test(sh.name) ? sh.name : `'${sh.name.replace(/'/g, "''")}'`);
     const dvName = new Map<string, string>();
     for (const g of sh.dv ?? []) {
@@ -950,6 +969,16 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     for (const r0 of Object.keys(sh.rowH ?? {})) maxR = Math.max(maxR, Number(r0));
     for (const im of sh.images ?? []) { maxR = Math.max(maxR, im.r); maxC = Math.max(maxC, im.c); }
     for (const r of Object.keys(rowHiddenMap(sh) ?? {})) maxR = Math.max(maxR, Number(r));
+    const titleRows = sh.page?.titleRows, titleCols = sh.page?.titleCols, rowBrk = new Set(sh.page?.rowBreaks), colBrk = new Set(sh.page?.colBreaks);
+    // Podziały za ostatnią zapisaną komórką też muszą mieć swój wiersz lub kolumnę.
+    for (const v of [...rowBrk, titleRows?.[1] ?? -1]) maxR = Math.max(maxR, Math.min(v, MAX_ROWS - 1));
+    for (const v of [...colBrk, titleCols?.[1] ?? -1]) maxC = Math.max(maxC, Math.min(v, MAX_COLS - 1));
+    const linkAt = new Map<string, NonNullable<Sheet['links']>[number]>();
+    for (const l of sh.links ?? []) {
+      const big = (l.r2 - l.r1 + 1) * (l.c2 - l.c1 + 1) > 1000;
+      for (let r = l.r1; r <= (big ? Math.min(l.r2, maxR) : l.r2); r++) for (let c = l.c1; c <= (big ? Math.min(l.c2, maxC) : l.c2); c++) if (!big || sh.cells[key(r, c)]) linkAt.set(key(r, c), l);
+    }
+    for (const k of linkAt.keys()) { const [r, c] = k.split(',').map(Number); maxR = Math.max(maxR, r); maxC = Math.max(maxC, c); }
     const frames = new Map<string, string[]>();
     for (const im of sh.images ?? []) {
       const d = dataUriToBytes(im.src); if (!d) continue;
@@ -974,47 +1003,61 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     }
     const print = sh.printAreas === undefined ? '' : sh.printAreas.length
       ? ' table:print-ranges="' + esc(writeAreas(sh.name,sh.printAreas,true)) + '"' : ' table:print="false"';
-    let x = `<table:table${print} table:name="${esc(sh.name)}"${validTabColor(sh.tabColor) ? ' table:style-name="pakerTab'+si+'"' : sh.visibility ? ' table:style-name="pakerHiddenSheet"' : ''}${sh.protect ? ' table:protected="true"' : ''}>`;
+    let x = `<table:table${print} table:name="${esc(sh.name)}"${validTabColor(sh.tabColor) || sh.page ? ' table:style-name="pakerTab'+si+'"' : sh.visibility ? ' table:style-name="pakerHiddenSheet"' : ''}${sh.protect ? ' table:protected="true"' : ''}>`;
     const shapes: string[] = [];
     for (const d of sh.charts ?? []) {
       const data = readChartData((r, c) => ev.value(si, r, c), d); if (!data.series.length) continue;
       const nm = `Object ${chartObjs.length + 1}`; const meta = data.meta!;
       const sref = (r: number, c: number) => `${sq}.${addr(r, c)}`;
+      const look = data.series.map((s, i) => lookOf(s, i, data.series.length)), aux = d.type === 'combo' && look.some((l) => l.sec);
       const cls = d.type === 'pie' ? 'chart:circle' : d.type === 'line' ? 'chart:line' : d.type === 'area' ? 'chart:area' : d.type === 'scatter' ? 'chart:scatter' : 'chart:bar';
-      const ser = data.series.map((s, i) => `<chart:series chart:values-cell-range-address="${sref(meta.firstData, s.col ?? d.c1 + i)}:${sref(d.r2, s.col ?? d.c1 + i)}"${meta.headerRow ? ` chart:label-cell-address="${sref(meta.firstData - 1, s.col ?? d.c1 + i)}"` : ''} chart:class="${cls}"/>`).join('');
+      const serKind = (i: number) => (d.type === 'combo' ? look[i].kind : d.type);
+      const serStyles = d.type === 'pie' ? '' : data.series.map((_, i) => { const col = PALETTE[i % PALETTE.length], k = serKind(i); return `<style:style style:name="chs${i}" style:family="chart"><style:chart-properties${k === 'line' || k === 'scatter' ? ' chart:symbol-type="automatic"' : ''}/><style:graphic-properties draw:fill="solid" draw:fill-color="${col}" ${k === 'line' ? `draw:stroke="solid" svg:stroke-width="0.08cm" svg:stroke-color="${col}"` : 'draw:stroke="none"'}/></style:style>`; }).join('');
+      const ser = data.series.map((s, i) => `<chart:series${d.type === 'pie' ? '' : ` chart:style-name="chs${i}"`} chart:values-cell-range-address="${sref(meta.firstData, s.col ?? d.c1 + i)}:${sref(d.r2, s.col ?? d.c1 + i)}"${meta.headerRow ? ` chart:label-cell-address="${sref(meta.firstData - 1, s.col ?? d.c1 + i)}"` : ''} chart:class="${d.type === 'combo' ? { column: 'chart:bar', line: 'chart:line', area: 'chart:area' }[look[i].kind] : cls}"${aux ? ` chart:attached-axis="${look[i].sec ? 'secondary-y' : 'primary-y'}"` : ''}/>`).join('');
       const cat = meta.catCol !== null ? `<chart:categories table:cell-range-address="${sref(meta.firstData, meta.catCol)}:${sref(d.r2, meta.catCol)}"/>` : '';
       const cells = (vals: string[]) => vals.map((v) => `<table:table-cell office:value-type="string"><text:p>${esc(v)}</text:p></table:table-cell>`).join('');
-      const rowsX = data.cats.map((cv, i) => `<table:table-row><table:table-cell office:value-type="string"><text:p>${esc(cv)}</text:p></table:table-cell>${data.series.map((s) => (d.type==='line'||d.type==='area'||d.type==='scatter')&&s.missing?.[i]?'<table:table-cell/>':`<table:table-cell office:value-type="float" office:value="${s.vals[i]}"><text:p>${s.vals[i]}</text:p></table:table-cell>`).join('')}</table:table-row>`).join('');
+      const rowsX = data.cats.map((cv, i) => `<table:table-row><table:table-cell office:value-type="string"><text:p>${esc(cv)}</text:p></table:table-cell>${data.series.map((s) => (d.type==='line'||d.type==='area'||d.type==='scatter'||d.type==='combo')&&s.missing?.[i]?'<table:table-cell/>':`<table:table-cell office:value-type="float" office:value="${s.vals[i]}"><text:p>${s.vals[i]}</text:p></table:table-cell>`).join('')}</table:table-row>`).join('');
       const w = cm2(d.w), h = cm2(d.h);
-      chartObjs.push({ name: nm, xml: `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${NS_DECL} office:version="1.3"><office:automatic-styles>${d.type === 'bar' ? '<style:style style:name="chv" style:family="chart"><style:chart-properties chart:vertical="true"/></style:style>' : ''}</office:automatic-styles><office:body><office:chart><chart:chart svg:width="${w}" svg:height="${h}" chart:class="${cls}">` +
+      chartObjs.push({ name: nm, xml: `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${NS_DECL} office:version="1.3"><office:automatic-styles>${d.type === 'bar' ? '<style:style style:name="chv" style:family="chart"><style:chart-properties chart:vertical="true"/></style:style>' : ''}${serStyles}</office:automatic-styles><office:body><office:chart><chart:chart svg:width="${w}" svg:height="${h}" chart:class="${cls}">` +
         `${d.title ? `<chart:title><text:p>${esc(d.title)}</text:p></chart:title>` : ''}${d.type === 'pie' || data.series.length > 1 ? '<chart:legend chart:legend-position="bottom"/>' : ''}` +
         `<chart:plot-area${d.type === 'bar' ? ' chart:style-name="chv"' : ''} chart:data-source-has-labels="${meta.headerRow && meta.catCol !== null ? 'both' : meta.headerRow ? 'row' : meta.catCol !== null ? 'column' : 'none'}" table:cell-range-address="${sref(d.r1, d.c1)}:${sref(d.r2, d.c2)}">` +
-        `<chart:axis chart:dimension="x" chart:name="primary-x">${cat}</chart:axis><chart:axis chart:dimension="y" chart:name="primary-y"/>${ser}</chart:plot-area>` +
+        `<chart:axis chart:dimension="x" chart:name="primary-x">${cat}</chart:axis><chart:axis chart:dimension="y" chart:name="primary-y"/>${aux ? '<chart:axis chart:dimension="y" chart:name="secondary-y"/>' : ''}${ser}</chart:plot-area>` +
         `<table:table table:name="local-table"><table:table-header-rows><table:table-row><table:table-cell/>${cells(data.series.map((s) => s.name))}</table:table-row></table:table-header-rows><table:table-rows>${rowsX}</table:table-rows></table:table></chart:chart></office:chart></office:body></office:document-content>` });
       shapes.push(`<draw:frame draw:style-name="gr1" draw:name="wykres${chartObjs.length}" svg:x="${cm2(d.x - 48)}" svg:y="${cm2(d.y - 24)}" svg:width="${w}" svg:height="${h}"><draw:object xlink:href="./${nm}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>`);
     }
     if (shapes.length) x += `<table:shapes>${shapes.join('')}</table:shapes>`;
-    for (let c = 0; c <= maxC; c++) x += `<table:table-column${widths[c] ? ` table:style-name="${colStyle(widths[c])}"` : ''}${sh.hiddenCols?.[c] ? ' table:visibility="collapse"' : ''}/>`;
+    for (let c = 0; c <= maxC; c++) {
+      if (c === titleCols?.[0]) x += '<table:table-header-columns>';
+      const attrs = `${widths[c] || colBrk.has(c) ? ` table:style-name="${colStyle(widths[c] ?? 0, colBrk.has(c))}"` : ''}${sh.hiddenCols?.[c] ? ' table:visibility="collapse"' : ''}`;
+      let n = 1;
+      // Długie ciągi jednakowych kolumn zapisujemy raz.
+      if (c !== titleCols?.[1]) while (c < maxC && maxC > 256 && !colBrk.has(c) && !colBrk.has(c + 1) && widths[c + 1] === widths[c] && !sh.hiddenCols?.[c + 1] === !sh.hiddenCols?.[c] && c + 1 !== titleCols?.[0] && c + 1 !== titleCols?.[1]) { c++; n++; }
+      x += `<table:table-column${attrs}${n > 1 ? ` table:number-columns-repeated="${n}"` : ''}/>`;
+      if (c === titleCols?.[1]) x += '</table:table-header-columns>';
+    }
     const spillV = ev.spillOf(si);
     const arrDims = new Map<string, [number, number]>();
     for (const [k, cell] of Object.entries(sh.cells)) { if (cell.f === undefined) continue; const [r0, c0] = k.split(',').map(Number); const d = ev.arrayDims(si, r0, c0); if (d) arrDims.set(k, d); }
     const lastCol = new Map<number,number>();
-    for (const addresses of [Object.keys(sh.cells),master.keys(),covered.keys(),spillV.keys(),dvName.keys(),frames.keys()]) {
+    for (const addresses of [Object.keys(sh.cells),master.keys(),covered.keys(),spillV.keys(),dvName.keys(),frames.keys(),linkAt.keys()]) {
       for (const address of addresses) {
         const [row,column] = address.split(',').map(Number);
         lastCol.set(row,Math.max(column,lastCol.get(row) ?? -1));
       }
     }
+    const cut = new Set([...rowBrk, ...(titleRows ? [titleRows[0], titleRows[1] + 1] : [])]);
     for (let r = 0; r <= maxR; r++) {
-      if (!lastCol.has(r) && !rowHidden(sh,r) && !sh.rowH?.[r]) {
+      if (r === titleRows?.[0]) x += '<table:table-header-rows>';
+      if (titleRows && r === titleRows[1] + 1) x += '</table:table-header-rows>';
+      if (!lastCol.has(r) && !rowHidden(sh,r) && !sh.rowH?.[r] && !rowBrk.has(r)) {
         const first = r;
-        while (r < maxR && !lastCol.has(r+1) && !rowHidden(sh,r+1) && !sh.rowH?.[r+1]) r++;
+        while (r < maxR && !cut.has(r+1) && !lastCol.has(r+1) && !rowHidden(sh,r+1) && !sh.rowH?.[r+1]) r++;
         x += `<table:table-row table:number-rows-repeated="${r-first+1}"><table:table-cell/></table:table-row>`;
         continue;
       }
       const both=sh.hidden?.[r]&&sh.filterHidden?.[r];
       if(both)x+='<table:table-row-group table:display="false">';
-      x += `<table:table-row${sh.filterHidden?.[r]?' table:visibility="filter"':sh.hidden?.[r] ? ' table:visibility="collapse"' : ''}${sh.rowH?.[r] ? ` table:style-name="${rowStyle(sh.rowH[r])}"` : ''}>`;
+      x += `<table:table-row${sh.filterHidden?.[r]?' table:visibility="filter"':sh.hidden?.[r] ? ' table:visibility="collapse"' : ''}${sh.rowH?.[r] || rowBrk.has(r) ? ` table:style-name="${rowStyle(sh.rowH?.[r] ?? 0, rowBrk.has(r))}"` : ''}>`;
       if (!lastCol.has(r)) {
         x += '<table:table-cell/></table:table-row>';if(both)x+='</table:table-row-group>';
         continue;
@@ -1047,8 +1090,9 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
           x += `<table:covered-table-cell${attrs}${valueAttrs}>${ann}${body}${fr}</table:covered-table-cell>`;
           continue;
         }
-        if (!cell && !fr && !dvn) { gap++; continue; }
-        if (!cell) { flushGap(); x += `<table:table-cell${dva}>${fr}</table:table-cell>`; continue; }
+        const lnk = linkAt.get(k);
+        if (!cell && !fr && !dvn && !lnk) { gap++; continue; }
+        if (!cell) { flushGap(); const e = `<table:table-cell${dva}>${fr}</table:table-cell>`; x += lnk ? linked(e, lnk) : e; continue; }
         flushGap();
         const st = cellStyle(cell.s);
         const sp = master.get(k);
@@ -1073,6 +1117,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
         }
         else if (typeof v === 'boolean') x += `<table:table-cell${attrs}${f} office:value-type="boolean" office:boolean-value="${v}"><text:p>${v ? 'TRUE' : 'FALSE'}</text:p>${fr}</table:table-cell>`;
         else x += `<table:table-cell${attrs}${f} office:value-type="string" office:string-value="${stringAttr(v)}">${paragraphs(v)}${fr}</table:table-cell>`;
+        if (lnk) x = x.slice(0, startLen) + linked(x.slice(startLen), lnk);
         if (cell.note) {
           const piece = x.slice(startLen); const ann = `<office:annotation><dc:creator>Paker</dc:creator>${paragraphs(cell.note)}</office:annotation>`;
           const i = piece.indexOf('>'); const head = piece.slice(0, i + 1);
@@ -1082,6 +1127,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
       flushGap();
       x += '</table:table-row>';if(both)x+='</table:table-row-group>';
     }
+    if (titleRows && titleRows[1] === maxR) x += '</table:table-header-rows>';
     if (sh.cf?.length || sh.scales?.length) {
       x += '<calcext:conditional-formats>';
       for (const g of sh.scales ?? []) {
@@ -1113,9 +1159,10 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
     `<office:body><office:spreadsheet>${dvDefs.length ? `<table:content-validations>${dvDefs.join('')}</table:content-validations>` : ''}${tables.join('')}${wb.names?.length ? `<table:named-expressions>${wb.names.map((d) => {
       if (d.ref==='#REF!') return '<table:named-expression table:name="'+esc(d.name)+'" table:base-cell-address="$'+esc("'"+wb.sheets[0].name.replace(/'/g,"''")+"'")+'.$A$1" table:expression="of:=#REF!"/>';
       const m = /^(?:'((?:[^']|'')+)'|([^!]+))!(.+)$/.exec(d.ref); const sn = m ? (m[1] ?? m[2]).replace(/''/g, "'") : wb.sheets[0].name; const rg = (m ? m[3] : d.ref).split(':').map((x) => "$'" + sn.replace(/'/g,"''") + "'." + x.replace(/\$/g, '').replace(/^([A-Za-z]+)(\d+)$/, '$$$1$$$2')); return `<table:named-range table:name="${esc(d.name)}" table:base-cell-address="${esc(rg[0])}" table:cell-range-address="${esc(rg.join(':'))}"/>`; }).join('')}</table:named-expressions>` : ''}</office:spreadsheet></office:body></office:document-content>`;
+  const pages = pageStyles(wb.sheets);
   const styles = `<?xml version="1.0" encoding="UTF-8"?><office:document-styles ${NS_DECL} office:version="1.3"><office:styles>` +
     `<style:default-style style:family="table-cell"><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="11pt"/></style:default-style>` +
-    `<style:style style:name="Default" style:family="table-cell"/></office:styles></office:document-styles>`;
+    `<style:style style:name="Default" style:family="table-cell"/></office:styles>${pages.layouts}${pages.masters}</office:document-styles>`;
   const manifest = `<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">` +
     `<manifest:file-entry manifest:full-path="/" manifest:version="1.3" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/>` +
     `<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>${pictures.map((p) => `<manifest:file-entry manifest:full-path="${p.name}" manifest:media-type="${p.mime}"/>`).join('')}${chartObjs.map((o) => `<manifest:file-entry manifest:full-path="${o.name}/" manifest:media-type="application/vnd.oasis.opendocument.chart"/><manifest:file-entry manifest:full-path="${o.name}/content.xml" manifest:media-type="text/xml"/>`).join('')}<manifest:file-entry manifest:full-path="settings.xml" manifest:media-type="text/xml"/></manifest:manifest>`;

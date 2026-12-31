@@ -1,7 +1,7 @@
 // Silnik formuł: tokenizer -> parser -> ewaluator. Przechowujemy formuły w angielskich nazwach
 // (jak w XLSX/ODS); polskie nazwy funkcji są tłumaczone przy wpisywaniu.
 import { resolveStruct } from './tables';
-import { Workbook, colIndex, colName, getCell, calendarInput } from './model';
+import { Workbook, type Cell, colIndex, colName, getCell, calendarInput } from './model';
 import { formatValue } from './format';
 import { fitRegression } from './regression';
 import { bessel } from './bessel';
@@ -812,6 +812,10 @@ export function parseFormula(src: string): Node {
 // ---------------- ewaluator ----------------
 export const ARRAY_FN = /^\s*(?:\{|(?:IF|IFERROR|IFNA|JEŻELI|JEŻELI\.BŁĄD|JEŻELI\.ND|XLOOKUP|WYSZUKAJ\.X|FILTER|SORT|UNIQUE|SEQUENCE|RANDARRAY|TREND|GROWTH|LINEST|LOGEST|REGLINP|REGEXPP|REGLINW|REGEXPW|WZROST|FILTRUJ|SORTUJ|UNIKATOWE|SEKWENCJA|LET|REDUCE|MAP|SCAN|BYROW|BYCOL|MAKEARRAY|TRANSPOSE|TRANSPONUJ|CHOOSE|WYBIERZ|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK|TAKE|DROP|EXPAND|WRAPROWS|WRAPCOLS|TOCOL|TOROW|MUNIT|MMULT|MINVERSE|INDEX|INDEKS|INDIRECT|ADR\.POŚR|OFFSET|PRZESUNIĘCIE|FREQUENCY|MODE\.MULT|CZĘSTOŚĆ|TEXTSPLIT|SORTBY|PODZIEL\.TEKST|SORTUJ\.WEDŁUG|WYBIERZ\.KOLUMNY|WYBIERZ\.WIERSZE)\s*\()/i;
 
+interface RangeDep { r1: number; r2: number; c1: number; c2: number }
+interface OwnDeps { points: string[]; buckets: string[] }
+/** Funkcje, których wynik nie wynika wprost z odwołań zapisanych w formule. */
+const LOOSE_FN = new Set(['INDIRECT', 'OFFSET', 'RAND', 'RANDBETWEEN', 'RANDARRAY', 'NOW', 'TODAY', 'CELL', 'INFO', 'FORMULATEXT', 'ISFORMULA', 'SHEET', 'SHEETS', 'SUBTOTAL', 'AGGREGATE', 'LET', 'LAMBDA']);
 export class Evaluator {
   private memo = new Map<string, Val>();
   private origin?: {r:number;c:number};
@@ -831,6 +835,86 @@ export class Evaluator {
   private scope: Map<string, Val | Val[][]>[] = [];
   private directRandomArrays=new Map<string,Val[][]>();
   constructor(private wb: Workbook) {}
+
+  // ---------- przeliczanie po zmianie jednej komórki
+  private graph?: { points: Map<string, Set<string>>; ranges: Map<string, Map<string, RangeDep[]>>; own: Map<string, OwnDeps>; loose: Set<string>; arrays: Set<string> };
+  private treeOf(si: number, r: number, c: number, f: string): Node | Err {
+    const text = f.includes('[') ? resolveStruct(f, this.wb, si, r, c) : f;
+    let ast = this.asts.get(text);
+    if (!ast) { try { ast = parseFormula(text); } catch (e) { ast = e instanceof Err ? e : new Err('#BŁĄD!'); } this.asts.set(text, ast); }
+    return ast;
+  }
+  private link(si: number, k: string, f: string) {
+    const g = this.graph!, id = `${si}:${k}`, [r, c] = k.split(',').map(Number);
+    if (ARRAY_FN.test(f)) g.arrays.add(id);
+    // Odwołania do tabel i nazw oraz funkcje o zmiennym źródle liczymy za każdym razem.
+    let loose = f.includes('[');
+    const points: string[] = [], buckets: string[] = [];
+    const walk = (n: Node) => {
+      if (n.t === 'ref') { const s = this.sheetIdx(n.sheet, si); if (s >= 0) points.push(`${s}:${n.r},${n.c}`); }
+      else if (n.t === 'range') {
+        const s = this.sheetIdx(n.sheet, si); if (s < 0) return;
+        const d: RangeDep = { r1: n.r1, r2: n.r2, c1: n.c1, c2: n.c2 };
+        // Koszyki po 16 kolumn; bardzo szerokie zakresy trafiają do wspólnego.
+        const wide = n.c2 - n.c1 > 256;
+        for (let b = wide ? -1 : n.c1 >> 4; b <= (wide ? -1 : n.c2 >> 4); b++) {
+          const key = `${s}:${b}`; buckets.push(key);
+          let m = g.ranges.get(key); if (!m) g.ranges.set(key, m = new Map());
+          const l = m.get(id); if (l) l.push(d); else m.set(id, [d]);
+        }
+      } else if (n.t === 'name') loose = true;
+      else if (n.t === 'bin') { walk(n.a); walk(n.b); }
+      else if (n.t === 'un' || n.t === 'pct') walk(n.a);
+      else if (n.t === 'fn') { if (LOOSE_FN.has(n.name)) loose = true; n.args.forEach(walk); }
+    };
+    const ast = this.treeOf(si, r, c, f);
+    if (!isErr(ast)) walk(ast);
+    for (const p of points) { let l = g.points.get(p); if (!l) g.points.set(p, l = new Set()); l.add(id); }
+    if (loose) g.loose.add(id);
+    g.own.set(id, { points, buckets });
+  }
+  private unlink(id: string) {
+    const g = this.graph!, own = g.own.get(id); g.arrays.delete(id); if (!own) return;
+    for (const p of own.points) g.points.get(p)?.delete(id);
+    for (const b of own.buckets) g.ranges.get(b)?.delete(id);
+    g.loose.delete(id); g.own.delete(id);
+  }
+  /** Komórka k już się zmieniła: zapomnij tylko wyniki, które od niej zależą. False = trzeba policzyć wszystko od nowa. */
+  touch(si: number, k: string, before: Cell | undefined): boolean {
+    const id = `${si}:${k}`, after = this.wb.sheets[si].cells[k];
+    if (!this.graph) {
+      this.graph = { points: new Map(), ranges: new Map(), own: new Map(), loose: new Set(), arrays: new Set() };
+      this.wb.sheets.forEach((sh, s) => { for (const [kk, cell] of Object.entries(sh.cells)) if (cell.f !== undefined) this.link(s, kk, cell.f); });
+    } else if (before?.f !== after?.f) {
+      this.unlink(id);
+      if (after?.f !== undefined) this.link(si, k, after.f);
+    }
+    const g = this.graph;
+    // Prawdziwe wyniki rozlane na sąsiednie komórki liczymy od nowa w całości.
+    for (const m of this.spills.values()) if (m.size) return false;
+    for (const m of this.arrayAnchors.values()) for (const a of m.values()) if (a.blocked) return false;
+    const seen = new Set<string>([id, ...g.loose]), queue = [...seen];
+    let work = 0;
+    for (let i = 0; i < queue.length; i++) {
+      const cur = queue[i]; this.memo.delete(cur);
+      const at = cur.indexOf(':'), comma = cur.indexOf(',', at), s = cur.slice(0, at), r = Number(cur.slice(at + 1, comma)), c = Number(cur.slice(comma + 1));
+      const add = (x: string) => { if (!seen.has(x)) { seen.add(x); queue.push(x); } };
+      g.points.get(cur)?.forEach(add);
+      for (const b of [c >> 4, -1]) for (const [owner, list] of g.ranges.get(`${s}:${b}`) ?? []) {
+        if (++work > 2000000) return false;
+        if (!seen.has(owner) && list.some((d) => r >= d.r1 && r <= d.r2 && c >= d.c1 && c <= d.c2)) add(owner);
+      }
+    }
+    const refresh = queue.filter((x) => g.arrays.has(x) || x === id).map((x) => { const at = x.indexOf(':'); return { s: Number(x.slice(0, at)), k: x.slice(at + 1) }; });
+    for (const x of refresh) this.arrayAnchors.get(x.s)?.delete(x.k);
+    // JEŻELI, INDEKS itp. zwykle dają jedną wartość; gdy zaczynają zwracać tablicę, potrzebne jest rozlanie.
+    for (const x of refresh) {
+      const f = this.wb.sheets[x.s].cells[x.k]?.f; if (f === undefined || !ARRAY_FN.test(f)) continue;
+      const [r, c] = x.k.split(',').map(Number), ast = this.treeOf(x.s, r, c, f); if (isErr(ast)) continue;
+      try { const out = this.atOrigin(r, c, () => this.ev(ast, x.s)); if (Array.isArray(out) && (out.length > 1 || (out[0]?.length ?? 0) > 1)) return false; } catch { /* błąd pokaże komórka */ }
+    }
+    return true;
+  }
 
   /** Wyniki tablicowe rozlewane atomowo; ponawiamy tylko odczyty zależne od
    * dzieci, których wynik nie był jeszcze dostępny w bieżącym przebiegu. */

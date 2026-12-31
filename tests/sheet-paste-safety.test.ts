@@ -43,7 +43,7 @@ it('context paste beyond the sheet boundary does not overwrite existing cells',a
  const wb=newWorkbook();wb.sheets[0].cells={'0,1':{v:'old'}};
  const {menu,read}=await mount(wb);
  const desc=Object.getOwnPropertyDescriptor(navigator,'clipboard');
- const readText=vi.fn(async()=>Array(200).fill('X').join('\t'));
+ const readText=vi.fn(async()=>Array(16384).fill('X').join('\t'));
  Object.defineProperty(navigator,'clipboard',{configurable:true,value:{readText}});
  try{
    menu(0,1,'Wklej');

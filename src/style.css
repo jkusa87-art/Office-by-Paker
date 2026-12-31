@@ -88,7 +88,7 @@ td.c.hasnote { position:relative; } td.c.hasnote::after { content:''; position:a
 .grid th .rz { position:absolute; right:-3px; top:0; width:7px; height:100%; cursor:col-resize; }
 .grid td { border-right:1px solid #e5e9ef; border-bottom:1px solid #e5e9ef; padding:0 5px; height:24px; overflow:hidden; white-space:nowrap; text-overflow:clip; user-select:none; cursor:cell; background:#fff; }
 .grid td.sel { background:#e6f0fb; } .grid td.act { outline:2px solid #2f855a; outline-offset:-2px; background:#fff; } .grid td.err { color:#c53030; }
-.grid tr.pad td { border:0; padding:0; background:transparent; height:0; line-height:0; font-size:0; }
+.grid .padc { border:0; padding:0; background:transparent; } .grid tr.pad td { border:0; padding:0; background:transparent; height:0; line-height:0; font-size:0; }
 .cell-editor { position:absolute; z-index:5; box-sizing:border-box; border:2px solid #2f855a; padding:0 4px; font:13px Calibri, Carlito, "Segoe UI", Arial, sans-serif; outline:none; background:#fff; }
 .tabs { display:flex; gap:2px; padding:4px 10px 0; background:#e8ecf1; border-top:1px solid var(--line); overflow-x:auto; }
 .tab { border:1px solid var(--line); border-bottom:0; background:#f7fafc; padding:5px 14px; border-radius:8px 8px 0 0; font-size:13px; white-space:nowrap; }

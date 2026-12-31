@@ -127,7 +127,7 @@ it('avoids sheet name collisions differing only in case',async()=>{
 it('keeps the form open if columns would be outside the editable grid',async()=>{
   const apply=vi.fn();
   openTableWizard(document.body,apply);
-  document.querySelector<HTMLTextAreaElement>('#t-cols')!.value=Array(201).fill('X').join(',');
+  document.querySelector<HTMLTextAreaElement>('#t-cols')!.value=Array(16385).fill('X').join(',');
   document.querySelector<HTMLButtonElement>('[data-x=go]')!.click();
   await new Promise(resolve=>setTimeout(resolve,0));
   expect(apply).not.toHaveBeenCalled();
