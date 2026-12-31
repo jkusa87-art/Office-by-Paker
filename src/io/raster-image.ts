@@ -16,6 +16,17 @@ export function rasterFallback(uri:unknown):{type:'png'|'jpg'|'gif'|'bmp';data:U
   return matches&&imageSize(b)?{type,data:b}:null;
 }
 
+/** Bound browser-native promises that may otherwise keep an export pending
+ * indefinitely. Close a decoder result arriving after the timeout. */
+function boundedRaster<T>(operation:Promise<T>,late?:(result:T)=>void):Promise<T|null>{
+  return new Promise(resolve=>{
+    let done=false;
+    const finish=(v:T|null)=>{if(done)return;done=true;clearTimeout(timer);resolve(v);};
+    const timer=setTimeout(()=>finish(null),10000);
+    operation.then(v=>{if(done){try{late?.(v);}catch{/* late cleanup */}}else finish(v);},()=>finish(null));
+  });
+}
+
 /** Decode the requested local SVG or WebP as an isolated image, never as
  * executable document markup. Cap fallback size and never fetch remote URLs. */
 export async function rasterizePng(bytes:Uint8Array,mime:string):Promise<Uint8Array|null>{
@@ -24,7 +35,7 @@ export async function rasterizePng(bytes:Uint8Array,mime:string):Promise<Uint8Ar
   try{
     const blob=new Blob([Uint8Array.from(bytes)],{type:mime});
     if(typeof createImageBitmap==='function'){
-      try{image=await createImageBitmap(blob);}catch{/* SVG may require an Image element */}
+      try{image=await boundedRaster(createImageBitmap(blob),late=>late.close());}catch{/* SVG may require an Image element */}
     }
     if(!image&&typeof Image!=='undefined'&&typeof URL.createObjectURL==='function'){
       const loaded=new Image();
@@ -47,12 +58,12 @@ export async function rasterizePng(bytes:Uint8Array,mime:string):Promise<Uint8Ar
       const canvas=new OffscreenCanvas(w,h),ctx=canvas.getContext('2d');
       if(!ctx)return null;
       ctx.drawImage(image,0,0,w,h);
-      png=await canvas.convertToBlob({type:'image/png'});
+      png=await boundedRaster(canvas.convertToBlob({type:'image/png'}));
     }else if(typeof document!=='undefined'){
       const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
       const ctx=canvas.getContext('2d');if(!ctx)return null;
       ctx.drawImage(image,0,0,w,h);
-      png=await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,'image/png'));
+      png=await boundedRaster(new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,'image/png')));
     }else return null;
     if(!png)return null;
     const out=new Uint8Array(await png.arrayBuffer());

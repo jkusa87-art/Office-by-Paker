@@ -5,7 +5,7 @@ const images = new WeakMap<JSZip.JSZipObject, Promise<string | null>>();
 
 /** Resolve an image within the document archive without following external links. */
 export async function packageImage(zip: JSZip, target: string, base = ''): Promise<string | null> {
-  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(target)) return null;
+  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(target) || /[\\\x00-\x1f]/.test(target)) return null;
   const path = target.split(/[?#]/, 1)[0];
   const parts: string[] = [];
   for (const part of (path.startsWith('/') ? path : base + path).split('/')) {
@@ -19,7 +19,10 @@ export async function packageImage(zip: JSZip, target: string, base = ''): Promi
   let decoded = raw;
   try {
     const names = parts.map(decodeURIComponent);
-    if (names.every(n => !/[\\/]/.test(n) && n !== '.' && n !== '..')) decoded = names.join('/');
+    // Do not fall back to a raw ambiguous path when decoding exposes
+    // separators, traversal or control characters.
+    if (!names.every(n => !/[\\/\x00-\x1f]/.test(n) && n !== '.' && n !== '..')) return null;
+    decoded = names.join('/');
   } catch { /* literal percent sign in a package entry */ }
   for (const name of new Set([raw, decoded])) {
     const file = zip.file(name);
