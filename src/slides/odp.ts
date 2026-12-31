@@ -1,7 +1,7 @@
 import { parseOfficeXml } from '../io/office-xml';
 // Import i eksport ODP (OpenDocument Presentation, ISO/IEC 26300).
 import JSZip from 'jszip';
-import { tableShares, tableCellStyle, compactTableCellStyle, tableCellEdge, TABLE_SIDES, TableCellStyle, TableCellEdge, TableSide, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, TextInsets, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, NumberFormat, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, COVER_ODP, WHEEL_ODP, validAdvanceAfter, validAnimationDuration, validAnimationDirection, TransitionSpeed, TransitionDirection, LineCap, LineJoin, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
+import { tableShares, tableCellStyle, compactTableCellStyle, tableCellEdge, TABLE_SIDES, TableCellStyle, TableCellEdge, TableSide, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, TextInsets, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, COVER_ODP, WHEEL_ODP, validAdvanceAfter, validAnimationDuration, validAnimationDirection, TransitionSpeed, TransitionDirection, LineCap, LineJoin, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName, imageSize } from '../io/util';
 
 const NS = {
@@ -83,7 +83,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         r.strike ? `style:text-line-through-style="solid" style:text-line-through-type="${r.strikeStyle==='double'?'double':'single'}"` : '',
         r.caps==='all'?'fo:text-transform="uppercase"':r.caps==='small'?'fo:font-variant="small-caps"':'',r.highlight?`fo:background-color="${hexc(r.highlight)}"`:'',
         validScriptBaseline(r.baseline)?`style:text-position="${r.baseline}% 100%"`:r.script ? `style:text-position="${r.script} 58%"` : '',
-        r.color ? `fo:color="${hexc(r.color)}"` : '', r.font ? `fo:font-family="${esc(r.font)}"` : ''].filter(Boolean).join(' ');
+        r.color ? `fo:color="${hexc(r.color)}"` : '', safeFontFamily(r.font) ? `fo:font-family="${esc(safeFontFamily(r.font)!)}"` : ''].filter(Boolean).join(' ');
       const value=r.t.split(NUM_FIELD).map(spaces).join('<text:page-number>1</text:page-number>');
       const href=safeSlideHref(r.href);
       const body=href?`<text:a xlink:type="simple" xlink:href="${esc(href)}">${value}</text:a>`:value;
@@ -147,7 +147,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         if(el.opacity!==undefined&&!validImageOpacity(el.opacity))throw new Error('Niepoprawna przezroczystość obrazu ODP.');
         const opacity=el.opacity!==undefined&&el.opacity<1?` draw:image-opacity="${el.opacity*100}%"`:'';
         const gs = reg(gStyles, 'gr', JSON.stringify(['img',outline?el.line:null,outline?el.lineW??1:null,mirror,opacity,el.dash,el.lineOpacity,el.lineCap,el.lineJoin]), (n) => `<style:style style:name="${n}" style:family="graphic"><style:graphic-properties draw:stroke="${outline?(el.dash?'dash':'solid'):'none'}"${outline&&el.dash?` draw:stroke-dash="${el.dash==='dot'?'OBPDot':'OBPDash'}"`:''}${outline?` svg:stroke-color="${hexc(el.line)}" svg:stroke-width="${cm(el.lineW??1)}"`:''} draw:fill="none" style:mirror="${mirror}"${opacity}${outline?strokeAttrs(el):''}/></style:style>`);
-        return `<draw:frame draw:style-name="${gs}" ${pos}><draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/><svg:title>${esc(el.alt ?? '')}</svg:title></draw:frame>`;
+        return `<draw:frame draw:style-name="${gs}" ${pos}><draw:image xlink:href="${name}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/>${el.alt&&/[\r\n\t]/.test(el.alt)?description:`<svg:title>${esc(el.alt??'')}</svg:title>`}</draw:frame>`;
       }
       if (el.type === 'table') {
         if (!el.cells?.length) throw new RangeError('Niepoprawny rozmiar tabeli prezentacji: brak wierszy.');
@@ -250,7 +250,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       const id = animId(e);
       return `<anim:par smil:begin="next" smil:fill="hold"><anim:par smil:begin="0s" smil:fill="hold"><anim:par smil:begin="0s" smil:fill="hold" presentation:node-type="on-click" presentation:preset-class="entrance" ${e.anim==='wipe'&&validAnimationDirection(e.animDirection)?PRESET.wipe.replace('from-left','from-'+e.animDirection):PRESET[e.anim!]}><anim:set smil:begin="0s" smil:dur="0.001s" smil:fill="hold" smil:targetElement="${id}" smil:attributeName="visibility" smil:to="visible"/>${animFilter(e,id)}</anim:par></anim:par></anim:par>`;
     }).join('')}</anim:seq></anim:par>` : '';
-    const notes = slide.notes?.trim() ? `<presentation:notes><draw:page-thumbnail draw:layer="layout" svg:width="${thumbW.toFixed(3)}cm" svg:height="${thumbH.toFixed(3)}cm" svg:x="${((21-thumbW)/2).toFixed(3)}cm" svg:y="${(2.2+(8.3-thumbH)/2).toFixed(3)}cm" draw:page-number="${si + 1}" presentation:class="page"/><draw:frame presentation:class="notes" svg:width="16.8cm" svg:height="11.8cm" svg:x="2.1cm" svg:y="13.4cm"><draw:text-box>${paragraphs(slide.notes)}</draw:text-box></draw:frame></presentation:notes>` : '';
+    const notes = slide.notes?.length ? `<presentation:notes><draw:page-thumbnail draw:layer="layout" svg:width="${thumbW.toFixed(3)}cm" svg:height="${thumbH.toFixed(3)}cm" svg:x="${((21-thumbW)/2).toFixed(3)}cm" svg:y="${(2.2+(8.3-thumbH)/2).toFixed(3)}cm" draw:page-number="${si + 1}" presentation:class="page"/><draw:frame presentation:class="notes" svg:width="16.8cm" svg:height="11.8cm" svg:x="2.1cm" svg:y="13.4cm"><draw:text-box>${paragraphs(slide.notes)}</draw:text-box></draw:frame></presentation:notes>` : '';
     return `<draw:page draw:name="${esc(slide.name ?? `Slajd${si + 1}`)}"${slide.name?'':' obp:generated-name="true"'}${ds}${sec} draw:master-page-name="Default">${els}${timing}${notes}</draw:page>`;
   });
 
@@ -1020,9 +1020,14 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       };
       collect(nt);
       const pageNumber = String(deck.slides.length + 1);
-      const txt = (boxes.length ? boxes : [nt]).flatMap(b => parasOf(b, {}, false, pageNumber))
-        .map(p => (p.bullet ? '• ' : '') + p.runs.map(r => r.t).join('')).join('\n');
-      if (txt.trim()) slide.notes = txt;
+      const txt = (boxes.length ? boxes : [nt]).map(b=>{
+        const paragraphs=parasOf(b,{},false,pageNumber),numbers=paragraphNumbers(paragraphs);
+        return paragraphs.map((p,i)=>{
+          const marker=p.bullet?(p.numberFormat&&numbers[i]!==undefined?numberingLabel(p.numberFormat,numbers[i]!):safeBulletChar(p.bulletChar)??'•'):'';
+          return (marker?'  '.repeat(p.bulletLevel??0)+marker+' ':'')+p.runs.map(r=>r.t).join('');
+        }).join('\n');
+      }).join('\n');
+      if (txt.length) slide.notes = txt;
     }
     const byId = new Map<string, El>();
     const remember = (c: Element, el: El) => {

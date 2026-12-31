@@ -6,7 +6,7 @@ import { AllSelection, Plugin, PluginKey, TextSelection, type EditorState } from
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { Fragment, type Mark, type Node as PMNode } from '@tiptap/pm/model';
 import { changeIndent, currentPara, setPara } from './paragraph';
-import { PARA_KEYS } from '../io/para';
+import { FLOW, PARA_KEYS } from '../io/para';
 import { esc } from '../io/util';
 import { fullText } from './fields';
 
@@ -252,7 +252,9 @@ export function mountFormatPainter(editor: Editor, btn: HTMLElement, onState: (o
     const { $from } = editor.state.selection;
     const marks = (editor.state.storedMarks ?? ($from.parentOffset > 0 || $from.parent.content.size === 0 ? $from.marks() : $from.nodeAfter?.marks ?? $from.marks())).filter((m) => FORMAT_MARKS.includes(m.type.name));
     const para: Record<string, unknown> = { textAlign: $from.parent.attrs.textAlign ?? null };
-    for (const k of PARA_KEYS) para[k] = $from.parent.attrs[k] ?? null;
+    // Copy visual paragraph formatting, including flow constraints, but not
+    // semantic heading level, named style, or bookmark identity.
+    for (const k of [...PARA_KEYS,'pbg','direction',...Object.keys(FLOW)]) para[k] = $from.parent.attrs[k] ?? null;
     saved = { marks: [...marks], para }; sticky = keep;
     btn.classList.add('active'); dom.classList.add('painting'); onState(true);
   };
@@ -452,5 +454,6 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
 
 // ---------- emoji (Wstaw → Emoji)
 export const EMOJI = '😀 😃 😄 😁 😆 😅 😂 🙂 😉 😊 😇 🥰 😍 😘 😋 😎 🤩 🤔 🤗 🤫 😐 😴 😢 😭 😡 😱 🥳 👍 👎 👏 🙌 🙏 💪 👋 ✌️ 🤝 👀 ❤️ 🧡 💛 💚 💙 💜 🖤 💔 ✅ ❌ ⚠️ ❗ ❓ 💡 🔥 ⭐ 🌟 ✨ 🎉 🎁 🎂 🎈 📌 📎 📅 📞 📧 ✉️ 🏠 🚗 ✈️ ⏰ ☀️ 🌧️ ❄️ 🌍 🍀 🌹 ☕ 🍕 🍎 💰 📈 📉 🔒 🔑 📝 📖 💻 📱 🖨️ 🎵'.split(' ');
+
 
 

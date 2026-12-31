@@ -3,7 +3,7 @@ import {Fragment, type Node as ModelNode} from '@tiptap/pm/model';
 import {CellSelection,TableMap} from '@tiptap/pm/tables';
 import {AllSelection,Selection,TextSelection} from '@tiptap/pm/state';
 import {toast} from '../ui';
-import {transformTable,tableToParagraphs,paragraphsToTable,type TableOperation} from './tableOperationsModel';
+import {transformTable,tableToParagraphs,paragraphsToTable,type TableOperation,type TableSeparator} from './tableOperationsModel';
 
 function context(editor:Editor){
  const {selection}=editor.state;
@@ -66,18 +66,18 @@ export function operateTable(editor:Editor,root:HTMLElement,op:TableOperation){
  if(!result){toast(root,'Nie można wykonać tej operacji w bieżącym układzie tabeli.');return false;}
  return replaceTable(editor,c,editor.schema.nodeFromJSON(result.table),result.row,result.column);
 }
-export function convertTableToText(editor:Editor,root:HTMLElement){
+export function convertTableToText(editor:Editor,root:HTMLElement,separator:TableSeparator='\t'){
  if(!changingAllowed(editor,root))return false;
  const c=context(editor);if(!c)return false;
- const source=tableToParagraphs(c.table.toJSON());
- if(!source){toast(root,'Do konwersji potrzebna jest prostokątna tabela bez scaleń, tabulatorów i wieloakapitowych komórek.');return false;}
+ const source=tableToParagraphs(c.table.toJSON(),separator);
+ if(!source){toast(root,'Do konwersji potrzebna jest prostokątna tabela bez scaleń, wybranego separatora w komórkach i wieloakapitowych komórek oraz ze zgodnym układem akapitów w każdym wierszu.');return false;}
  const nodes=Fragment.fromArray(source.map(n=>editor.schema.nodeFromJSON(n)));
  const parent=c.$from.node(c.depth-1),index=c.$from.index(c.depth-1);
  if(!parent.canReplace(index,index+1,nodes))return false;
  const tr=editor.state.tr.replaceWith(c.start-1,c.start-1+c.table.nodeSize,nodes);
  tr.setSelection(Selection.near(tr.doc.resolve(c.start),1)).scrollIntoView();editor.view.dispatch(tr);editor.view.focus();return true;
 }
-export function convertTextToTable(editor:Editor,root:HTMLElement){
+export function convertTextToTable(editor:Editor,root:HTMLElement,separator:TableSeparator='\t'){
  if(!changingAllowed(editor,root))return false;
  const {selection,doc}=editor.state;
  let first:number,last:number,from:number,to:number;
@@ -88,8 +88,8 @@ export function convertTextToTable(editor:Editor,root:HTMLElement){
   if($from.pos!==$from.start(1)||$to.pos!==$to.end(1)){toast(root,'Zaznacz pełne akapity do konwersji.');return false;}
   from=$from.before(1);to=$to.after(1);
  }
- const source=paragraphsToTable(Array.from({length:last-first+1},(_,i)=>doc.child(first+i).toJSON()));
- if(!source){toast(root,'Zaznacz pełne wiersze z jednakową liczbą kolumn rozdzielonych tabulatorami.');return false;}
+ const source=paragraphsToTable(Array.from({length:last-first+1},(_,i)=>doc.child(first+i).toJSON()),separator);
+ if(!source){toast(root,'Zaznacz pełne wiersze z jednakową liczbą kolumn rozdzielonych wybranym separatorem.');return false;}
  const table=editor.schema.nodeFromJSON(source);
  if(!doc.canReplace(first,last+1,Fragment.from(table)))return false;
  const tr=editor.state.tr.replaceWith(from,to,table);

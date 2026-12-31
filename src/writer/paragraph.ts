@@ -1,5 +1,5 @@
 import { Extension, type Editor } from '@tiptap/core';
-import { colorToHex } from '../io/util';
+import { opaqueCssColor } from './css-color';
 import { FLOW, PARA_DATA, PARA_KEYS, ParaFmt, ParaKind, paraCss, paraDefaults, parseLine } from '../io/para';
 
 const INDENT_STEP = 1.25; // cm
@@ -59,11 +59,13 @@ export const ParaFormat = Extension.create({
       };
     }
     attributes.direction={default:null,keepOnSplit:true,parseHTML:(el:HTMLElement)=>{
-      const v=el.getAttribute('dir')||el.style.direction;return v==='rtl'||v==='ltr'?v:null;
+      const attr=el.getAttribute('dir')?.trim().toLowerCase();
+      const css=el.style.direction.trim().toLowerCase();
+      return attr==='rtl'||attr==='ltr'?attr:css==='rtl'||css==='ltr'?css:null;
     },renderHTML:(a:Record<string,unknown>)=>a.direction==='rtl'||a.direction==='ltr'?{dir:a.direction}:{}};
     attributes.pbg={default:null,keepOnSplit:true,parseHTML:(el:HTMLElement)=>{
-      const v=el.getAttribute('data-p-bg')||el.style.backgroundColor;const color=v&&colorToHex(v);
-      return color&&v!=='transparent'?'#'+color:null;
+      const v=el.hasAttribute('data-p-bg')?el.getAttribute('data-p-bg'):el.style.backgroundColor;
+      const color=opaqueCssColor(v);return color?'#'+color:null;
     },renderHTML:(a:Record<string,unknown>)=>typeof a.pbg==='string'&&/^#[0-9a-f]{6}$/i.test(a.pbg)?{'data-p-bg':a.pbg,style:'background-color:'+a.pbg}:{}};
     for (const k of PARA_KEYS) {
       attributes[k] = {
@@ -151,3 +153,4 @@ export function changeIndent(editor: Editor, dir: 1 | -1): boolean {
     return { indentLeft: v || null };
   });
 }
+

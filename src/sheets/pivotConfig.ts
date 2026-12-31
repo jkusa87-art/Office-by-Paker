@@ -26,15 +26,27 @@ function section(host:HTMLElement,title:string){
   const list=element('div');group.append(list);host.append(group);return {group,list};
 }
 interface Entry<T>{el:HTMLElement;read:()=>T}
+function removeEntry<T>(list:HTMLElement,items:Entry<T>[],entry:Entry<T>){
+  const index=items.indexOf(entry);if(index<0)return;
+  const restore=entry.el.contains(document.activeElement);
+  items.splice(index,1);entry.el.remove();
+  if(restore){
+    const target=items[Math.min(index,items.length-1)]?.el.querySelector<HTMLElement>('select,input,button')??
+      list.parentElement?.querySelector<HTMLElement>(':scope > button');
+    target?.focus({preventScroll:true});
+  }
+}
 function actions<T>(list:HTMLElement,items:Entry<T>[],entry:Entry<T>,name:string){
   const tools=element('div');tools.className='row';
   const move=(delta:number)=>{
     const i=items.indexOf(entry),to=i+delta;if(to<0||to>=items.length)return;
+    const focus=document.activeElement;
     [items[i],items[to]]=[items[to],items[i]];list.append(...items.map(item=>item.el));
+    if(focus instanceof HTMLElement&&entry.el.contains(focus)&&focus.isConnected)focus.focus({preventScroll:true});
   };
   tools.append(button('↑',()=>move(-1),'Przesuń pole '+name+' wyżej'),
     button('↓',()=>move(1),'Przesuń pole '+name+' niżej'),
-    button('Usuń',()=>{items.splice(items.indexOf(entry),1);entry.el.remove();},'Usuń pole '+name));
+    button('Usuń',()=>removeEntry(list,items,entry),'Usuń pole '+name));
   return tools;
 }
 /** Mount into the existing form modal. All source labels and values enter
@@ -43,6 +55,8 @@ export function mountPivotConfigurator(host:HTMLElement,source:unknown[][]):{get
   const headings=pivotFieldTitles(source[0]??[]);
   if(!headings.length)throw new RangeError('Brak nagłówków tabeli przestawnej.');
   const fields:Array<[string,string]>=headings.map((title,i)=>[String(i),title]);
+  const dimensionReaders:(()=>PivotDimension[])[]=[];
+  const firstUnused=(used:readonly number[])=>headings.findIndex((_,i)=>!used.includes(i));
   const dimensions=(title:string,initial:number|null)=>{
     const {group,list}=section(host,title),items:Entry<PivotDimension>[]=[];
     const append=(initial:number)=>{
@@ -54,9 +68,12 @@ export function mountPivotConfigurator(host:HTMLElement,source:unknown[][]):{get
       const entry:Entry<PivotDimension>={el,read:()=>({field:Number(selector.value),order:order.value as PivotOrder,subtotal:subtotal.e.checked})};
       items.push(entry);el.append(field('Pole',selector),field('Sortowanie',order),subtotal.label,actions(list,items,entry,title));list.append(el);
     };
-    group.append(button('Dodaj pole',()=>append(items.length?Math.min(items.length,headings.length-1):0),'Dodaj pole '+title));
+    group.append(button('Dodaj pole',()=>{
+      const used=dimensionReaders.flatMap(read=>read().map(d=>d.field));
+      const next=firstUnused(used);if(next>=0&&used.length<PIVOT_MAX_DIMENSIONS)append(next);
+    },'Dodaj pole '+title));
     if(initial!==null)append(initial);
-    return ()=>items.map(item=>item.read());
+    const read=()=>items.map(item=>item.read());dimensionReaders.push(read);return read;
   };
   const rows=dimensions('Wiersze',0),columns=dimensions('Kolumny',null);
   const measureSection=section(host,'Wartości'),measures:Entry<PivotMeasure>[]=[];
@@ -77,8 +94,10 @@ export function mountPivotConfigurator(host:HTMLElement,source:unknown[][]):{get
   const filterSection=section(host,'Filtry'),filters:Entry<PivotFilter>[]=[];
   const addFilter=()=>{
     if(filters.length>=PIVOT_MAX_DIMENSIONS)return;
+    const initial=firstUnused(filters.map(item=>Number(item.el.querySelector<HTMLSelectElement>('select[aria-label="Pole filtru"]')?.value)));
+    if(initial<0)return;
     const el=element('div');el.className='pivot-filter';
-    const selector=select(fields,String(Math.min(filters.length,headings.length-1)),'Pole filtru');
+    const selector=select(fields,String(initial),'Pole filtru');
     const values=element('select');values.multiple=true;values.size=5;values.setAttribute('aria-label','Uwzględnione wartości filtru');
     const status=element('p');status.className='cmt-e';status.setAttribute('role','status');
     let failure='';
@@ -99,7 +118,7 @@ export function mountPivotConfigurator(host:HTMLElement,source:unknown[][]):{get
     const controls=element('div');controls.className='row';
     controls.append(button('Zaznacz wszystkie',()=>Array.from(values.options).forEach(o=>o.selected=true)),
       button('Wyczyść wybór',()=>Array.from(values.options).forEach(o=>o.selected=false)),
-      button('Usuń filtr',()=>{filters.splice(filters.indexOf(entry),1);el.remove();}));
+      button('Usuń filtr',()=>removeEntry(filterSection.list,filters,entry)));
     el.append(field('Pole',selector),field('Wartości do uwzględnienia',values),status,controls);filterSection.list.append(el);
   };
   filterSection.group.append(button('Dodaj filtr',addFilter));

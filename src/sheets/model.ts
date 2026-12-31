@@ -149,6 +149,11 @@ export function parseInput(text: string, prev?: Cell): Cell | undefined {
   const t = grouped && /^[+-]?\d{16,}$/.test(compact) ? trimmed : compact;
   if (/^[+-]?(\d+([.,]\d*)?|[.,]\d+)(e[+-]?\d+)?$/i.test(t)) {
     const value = Number(t.replace(',', '.'));
+    // A plain integer outside the exact safe range is often an identifier.
+    // Preserve all typed digits; explicit scientific notation remains numeric.
+    // Reopening an existing numeric value must not change its type.
+    if (/^[+-]?\d+$/.test(t) && !Number.isSafeInteger(value) &&
+        !(typeof prev?.v==='number' && Number.isFinite(value) && String(prev.v)===t)) return {v:text,s};
     return { v: Number.isFinite(value) ? value : text, s, ...(Number.isFinite(value)&&prev?.currency?{currency:prev.currency}:{}) };
   }
   if (/[:.\/-]/.test(t)||/^\d{1,2}\s*(?:AM|PM)$/i.test(t)) { const date = calendarInput(t, s); if (date) return date; }

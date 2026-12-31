@@ -5,7 +5,7 @@ import { Extension, type Editor } from '@tiptap/core';
 import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { TableMap } from '@tiptap/pm/tables';
-import type { Node as PMNode } from '@tiptap/pm/model';
+import type { Mark, Node as PMNode } from '@tiptap/pm/model';
 
 const fieldOrdinals = 'pierwsze drugie trzecie czwarte piate szoste siodme osme dziewiate dziesiate jedenaste dwunaste trzynaste czternaste pietnaste szesnaste siedemnaste osiemnaste dziewietnaste dwudzieste'.split(' ');
 const digitWords = ['zero', 'jeden', 'dwa', 'trzy', 'cztery', 'piec', 'szesc', 'siedem', 'osiem', 'dziewiec'];
@@ -384,7 +384,7 @@ export const FormFields = Extension.create({
       props: { decorations: state => pk.getState(state) },
     })];
   },
-  addKeyboardShortcuts() { return { F4: () => { nextField(this.editor); return true; } }; },
+  addKeyboardShortcuts() { return { F4: () => nextField(this.editor)>0, 'Shift-F4': () => nextField(this.editor,true)>0 }; },
 });
 
 /** Append at the document boundary, independently of any existing selection or unfinished form. */
@@ -405,14 +405,35 @@ function selectFieldRange(editor: Editor, h: Hit) {
 
 /** Zaznacza następne pole za kursorem (po ostatnim wraca do pierwszego). Zwraca liczbę pól w dokumencie. */
 export function nextField(editor: Editor, backwards = false): number {
+  if(editor.isDestroyed)return 0;
   const hits = findFields(editor.state.doc);
   if (!hits.length) return 0;
-  const pos = editor.state.selection.to;
-  const h = backwards
-    ? [...hits].reverse().find(x=>x.to<=editor.state.selection.from) ?? hits[hits.length-1]
-    : hits.find((x) => x.from >= pos) ?? hits[0];
+  const {from,to,empty}=editor.state.selection;
+  // A caret already within a placeholder should select that placeholder,
+  // not jump to the next/previous one as if it had already been selected.
+  const current=empty?hits.find(h=>h.from<from&&from<h.to):undefined;
+  const h = current ?? (backwards
+    ? [...hits].reverse().find(x=>x.to<=from) ?? hits[hits.length-1]
+    : hits.find((x) => x.from >= to) ?? hits[0]);
   selectFieldRange(editor, h);
   return hits.length;
+}
+
+/** Keep the first run's appearance and whole-field annotations; an
+ * annotation covering only a fragment of a placeholder has no automatic
+ * equivalent in the replacement and must not silently disappear. */
+export function fieldReplacementMarks(doc:PMNode,hit:Hit):readonly Mark[]|null {
+  const identity=(mark:Mark)=>['bookmark','comment','insertion'].includes(mark.type.name);
+  let first:readonly Mark[]|undefined, valid=true;
+  doc.nodesBetween(hit.from,hit.to,node=>{
+    if(!node.isInline)return true;
+    if(!node.isText||node.marks.some(m=>m.type.name==='deletion')){valid=false;return false;}
+    if(!first){first=node.marks;return false;}
+    const remembered=first.filter(identity),current=node.marks.filter(identity);
+    if(remembered.length!==current.length||remembered.some(m=>!current.some(c=>m.eq(c))))valid=false;
+    return false;
+  });
+  return valid&&first?first:null;
 }
 
 /** Okno „Wypełnij pola”: lista wszystkich pól z miejscem na wpisanie; zatwierdzenie podmienia je w dokumencie. */
@@ -452,7 +473,7 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
   const note = bg.querySelector<HTMLElement>('.wiz-note')!;
   const hint = note.textContent! + (speechInSupported() ? ' Alt+M uruchamia lub zatrzymuje dyktowanie pól.' : '');
   note.textContent = hint;
-  let index = 0, session = 0, listening = false, correcting = false;
+  let index = 0, session = 0, listening = false, correcting = false, composing = false;
   const describeField = (field: HTMLInputElement, n: number) =>
     'Pole ' + (n + 1) + '. ' + (field.dataset.prompt || field.dataset.label) + '. ' + (field.value.trim() || 'Puste.');
   async function checkNumber(field: HTMLInputElement, n: number) {
@@ -466,11 +487,15 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
     session++; listening = false;
     stopListening(); stopSpeaking(); note.textContent = hint;
   }
-  const close = () => {
-    stop(); editor.off('destroy', close); bg.remove();
-    if (!editor.isDestroyed) editor.commands.focus();
+  let closed=false;
+  const close = (restore=true) => {
+    if(closed)return;closed=true;
+    stop(); editor.off('destroy', destroy); window.removeEventListener('paker:leave',leave); bg.remove();
+    if (restore&&!editor.isDestroyed) editor.commands.focus();
   };
-  editor.once('destroy', close);
+  const destroy=()=>close(false),leave=()=>close(false);
+  editor.once('destroy', destroy);
+  window.addEventListener('paker:leave',leave,{once:true});
   const history: { field: HTMLInputElement; before: string; after: string }[] = [];
   function updateField(field: HTMLInputElement, after: string) {
     if (field.value === after) return;
@@ -597,7 +622,12 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
     } catch (e) { if (alive()) toast(root, (e as Error).message); }
     finally { if (token === session) stop(); }
   }
+  bg.addEventListener('compositionstart',()=>{composing=true;stop();});
+  bg.addEventListener('compositionend',()=>{composing=false;});
   bg.addEventListener('keydown', e => {
+    // Enter/Escape and navigation keys during IME composition belong to
+    // the input method, not to the document/dialog shortcut handlers.
+    if(composing||e.isComposing||e.keyCode===229){e.stopPropagation();return;}
     if (e.altKey && e.code === 'KeyM') {
       e.preventDefault(); e.stopPropagation();
       if (e.repeat) return;
@@ -629,8 +659,9 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
   bg.addEventListener('focusin', event => { if (!listening) selectField(event); });
   bg.addEventListener('click', selectField);
   bg.addEventListener('pointerdown', stop);
-  bg.querySelector('[data-x=cancel]')!.addEventListener('click', close);
+  bg.querySelector('[data-x=cancel]')!.addEventListener('click', ()=>close());
   function submit() {
+    if(composing)return;
     stop();
     if (editor.isDestroyed || !bg.isConnected) return;
     if (!editor.isEditable) {
@@ -642,13 +673,21 @@ export function fillFieldsDialog(root: HTMLElement, editor: Editor, toast: (r: H
       return;
     }
     const vals = [...bg.querySelectorAll<HTMLInputElement>('input')].map((x) => x.value.trim());
-    let tr = editor.state.tr;
-    for (let i = hits.length - 1; i >= 0; i--) if (vals[i]) tr = tr.insertText(vals[i], hits[i].from, hits[i].to);
-    editor.view.dispatch(tr); close();
+    const changes:{hit:Hit;value:string;marks:readonly Mark[]}[]=[];
+    for (let i=0;i<hits.length;i++) if(vals[i]){
+      const marks=fieldReplacementMarks(doc,hits[i]);
+      if(!marks){toast(root,'Pole zawiera częściową zakładkę, komentarz lub zmianę śledzoną. Nie wstawiono żadnego pola.');return;}
+      changes.push({hit:hits[i],value:vals[i],marks});
+    }
+    const tr=editor.state.tr;
+    for (const {hit,value,marks} of changes.reverse()) tr.replaceWith(hit.from,hit.to,editor.schema.text(value,marks));
+    if(tr.docChanged)editor.view.dispatch(tr);
+    close();
     toast(root, 'Pola wstawione.');
   }
   bg.querySelector('form')!.addEventListener('submit', e => { e.preventDefault(); submit(); });
   inputs[0].focus();
   if (voice) void dictateFields();
 }
+
 

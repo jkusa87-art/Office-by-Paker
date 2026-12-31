@@ -148,9 +148,8 @@ export function buildPivot(rows: unknown[][], spec: PivotSpec): (string | number
     }
   }
   const rk = Array.from(rowAll.keys()), ck = Array.from(colAll.keys());
-  const cmp = new Intl.Collator('pl', { numeric:true }).compare;
   const rl=groupLabels(rowAll),cl=groupLabels(colAll);
-  rk.sort((a,b)=>cmp(rl.get(a)!,rl.get(b)!)); ck.sort((a,b)=>cmp(cl.get(a)!,cl.get(b)!));
+  rk.sort((a,b)=>compareCategories(a,b,rl)); ck.sort((a,b)=>compareCategories(a,b,cl));
   const title = `${PIVOT_LABEL[spec.fn]}: ${label(head[spec.valField])}`;
   const out: (string | number | null)[][] = [];
   if (spec.colField === null) {
@@ -196,6 +195,15 @@ export interface PivotTableResult {
 export const PIVOT_MAX_DIMENSIONS=8, PIVOT_MAX_MEASURES=8;
 const PIVOT_MAX_OUTPUT=1_000_000, PIVOT_MAX_STATES=1_000_000, PIVOT_MAX_WORK=16_000_000;
 const pivotCompare=new Intl.Collator('pl',{numeric:true}).compare;
+// Compare typed numeric categories by actual value, not their displayed label.
+// A stable type ordering also avoids a non-transitive mixed comparator.
+const categoryNumber=(key:string)=>key.startsWith('n:')&&Number.isFinite(Number(key.slice(2)))?Number(key.slice(2)):undefined;
+function compareCategories(a:string,b:string,labels:ReadonlyMap<string,string>):number{
+  const x=categoryNumber(a),y=categoryNumber(b);
+  if(x!==undefined&&y!==undefined)return x<y?-1:x>y?1:0;
+  if(x!==undefined||y!==undefined)return x!==undefined?-1:1;
+  return pivotCompare(labels.get(a)!,labels.get(b)!);
+}
 export const pivotCategoryKey=groupKey;
 
 /** Values are keyed by both type and literal, not their displayed caption. */
@@ -208,7 +216,7 @@ export function pivotCategories(rows:unknown[][],field:number,limit=5000):{key:s
     if(keys.size>limit)throw new RangeError('Za dużo różnych wartości w polu filtru (limit '+limit+'). Wybierz inne pole.');
   }
   const labels=groupLabels(keys);
-  return [...labels].map(([key,label])=>({key,label})).sort((a,b)=>pivotCompare(a.label,b.label));
+  return [...labels].map(([key,label])=>({key,label})).sort((a,b)=>compareCategories(a.key,b.key,labels));
 }
 export function pivotFieldTitles(head:unknown[]):string[] {
   const values=head.map((v,i)=>v===null||v===undefined||v===''?'Pole '+(i+1):String(v));
@@ -249,7 +257,7 @@ function axisEntries(axis:Axis,showGrand:boolean):AxisEntry[] {
     const titles=groupLabels(node.children);
     const children=[...node.children.values()];
     const order=axis.dimensions[node.depth].order??'asc';
-    if(order!=='source')children.sort((a,b)=>(order==='desc'?-1:1)*pivotCompare(titles.get(a.key)!,titles.get(b.key)!));
+    if(order!=='source')children.sort((a,b)=>(order==='desc'?-1:1)*compareCategories(a.key,b.key,titles));
     for(const child of children){
       const path=[...labels,titles.get(child.key)!];
       walk(child,path);

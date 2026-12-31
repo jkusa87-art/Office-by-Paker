@@ -45,7 +45,22 @@ export async function addRecent(file: File, target: string): Promise<void> {
       await complete;
       return;
     }
-    const buf = await file.arrayBuffer();
+    let buf: ArrayBuffer;
+    try {
+      buf = await file.arrayBuffer();
+    } catch {
+      // A newer opening whose bytes are unavailable must not leave the
+      // previous file of the same identity looking like the current copy.
+      // Only remove that cache entry, and never race a later opening.
+      if (pending.cancelled || epoch !== clearEpoch) return;
+      db = await open();
+      if (pending.cancelled || epoch !== clearEpoch) return;
+      const tx = db.transaction(STORE, 'readwrite');
+      const complete = done(tx);
+      tx.objectStore(STORE).delete(id);
+      await complete;
+      return;
+    }
     if (pending.cancelled || epoch !== clearEpoch) return;
     db = await open();
     if (pending.cancelled || epoch !== clearEpoch) return;
@@ -91,7 +106,12 @@ export async function getRecent(id: string): Promise<File | null> {
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
-    return i ? new File([i.data], i.name,{type:i.mime ?? i.data.type,lastModified:i.lastModified ?? i.ts}) : null;
+    // Do not synthesize a file containing the string "undefined" or
+    // "[object Object]" when cached bytes are missing or damaged. Legacy
+    // records without size metadata still work; a known size must agree.
+    if (!i || !(i.data instanceof Blob) || typeof i.name !== 'string' ||
+      (i.size !== undefined && (!Number.isSafeInteger(i.size) || i.size < 0 || i.data.size !== i.size))) return null;
+    return new File([i.data], i.name,{type:i.mime ?? i.data.type,lastModified:i.lastModified ?? i.ts});
   } catch { return null; } finally { db?.close(); }
 }
 export async function removeRecent(id?: string): Promise<boolean> {
@@ -100,4 +120,5 @@ export async function removeRecent(id?: string): Promise<boolean> {
   let db: IDBDatabase | undefined;
   try { db = await open(); const tx = db.transaction(STORE, 'readwrite'); id ? tx.objectStore(STORE).delete(id) : tx.objectStore(STORE).clear(); await done(tx); return true; } catch { return false; } finally { db?.close(); }
 }
+
 

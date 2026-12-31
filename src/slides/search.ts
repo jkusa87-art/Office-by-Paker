@@ -26,7 +26,7 @@ export type SlideSearchOptions={slide?:Slide;visibleOnly?:boolean;editableLabels
  * protected. Search overlays show at most 200, atomic replacement may
  * preflight a larger but explicitly bounded set. */
 export function findSlideMatches(deck:Deck,input:string,scope:SlideSearchScope='all',matchCase=false,limit=200,wholeWord=false,writableOnly=false,options:SlideSearchOptions={}):{hits:SlideSearchHit[];truncated:boolean}{
-  const query=input.trim(),hits:SlideSearchHit[]=[];
+  const query=input,hits:SlideSearchHit[]=[];
   if(!query||query.length>256||!Number.isInteger(limit)||limit<1||limit>REPLACE_SLIDE_LIMIT)return {hits,truncated:false};
   const escaped=Array.from(query,c=>'\\^$.*+?()[]{}|'.includes(c)?'\\'+c:c).join('');
   const regex=new RegExp(escaped,matchCase?'gu':'giu');
@@ -136,7 +136,7 @@ function richReplacement(runs:Run[],hits:SlideSearchHit[],replacement:string):Ru
  * unsupported hits reject the entire batch. One caller transaction suffices
  * for undo. Returns changed occurrence count; null means rejected. */
 export function replaceSlideMatches(deck:Deck,hits:SlideSearchHit[],replacement:string,editableLabels=false):number|null{
-  if(typeof replacement!=='string'||replacement.length>1024||/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(replacement)||replacement.includes(NUM_FIELD)||
+  if(typeof replacement!=='string'||replacement.length>1024||/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(replacement)||replacement.includes(NUM_FIELD)||/[\uD800-\uDFFF\uFFFE\uFFFF]/u.test(replacement)||
       hits.length>REPLACE_SLIDE_LIMIT||hits.length*replacement.length>2000000)return null;
   const liveSlides=new Set(deck.slides.concat(deck.master?[deck.master]:[])),groups=new Map<Slide|El,Map<string,SlideSearchHit[]>>();
   for(const h of hits){
@@ -159,6 +159,10 @@ export function replaceSlideMatches(deck:Deck,hits:SlideSearchHit[],replacement:
       const different=list.filter(x=>current!.slice(x.offset,x.offset+x.length)!==replacement);
       if(!different.length)continue;
       const next=richReplacement(runs,different,replacement);
+      // A replacement may synthesize a field at a boundary even when the
+      // replacement itself contains no field marker (e.g. ‹x› -> ‹#›).
+      const fields=(s:string)=>s.split(NUM_FIELD).length-1;
+      if(fields(next.map(r=>r.t).join(''))!==fields(current))return null;
       patches.push(()=>{para.runs=next;});changed+=different.length;continue;
     }
     if(h.kind==='table'){

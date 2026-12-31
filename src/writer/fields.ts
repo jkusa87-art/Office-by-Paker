@@ -66,7 +66,7 @@ export function listBookmarks(doc: PMNode): BookmarkInfo[] {
 export const CYCLIC_REF = 'Błąd: cykliczny odsyłacz';
 export const COMPLEX_REF = 'Błąd: zbyt złożony odsyłacz';
 type RefPart = string | {target:string};
-type RefValue = {text:string; error?:true};
+type RefValue = {text:string; height:number; error?:true; depthLimited?:true};
 function bookmarkValues(doc: PMNode) {
   const sources = new Map<string,{to:number; parts:RefPart[]}>();
   doc.descendants((n,pos)=>{
@@ -84,25 +84,30 @@ function bookmarkValues(doc: PMNode) {
     return false;
   });
   const memo = new Map<string,RefValue>(), active = new Set<string>();
-  const error = (text:string):RefValue=>({text,error:true});
+  const error = (text:string,depthLimited=false):RefValue=>({text,error:true,height:0,...(depthLimited?{depthLimited:true as const}:{})});
   const resolve = (name:string):RefValue => {
-    const cached=memo.get(name);
-    if(cached) return cached;
     if(active.has(name)) return error(CYCLIC_REF);
-    if(active.size>=64) return error(COMPLEX_REF);
+    if(active.size>=64) return error(COMPLEX_REF,true);
+    const cached=memo.get(name);
+    // A cached shallow resolution is only usable if its complete dependency
+    // chain fits within the remaining depth budget of this caller.
+    if(cached) return active.size+cached.height<=64?cached:error(COMPLEX_REF,true);
     const source=sources.get(name);
-    if(!source) return {text:MISSING};
+    if(!source) return {text:MISSING,height:1};
     active.add(name);
-    let result:RefValue={text:''};
+    let result:RefValue={text:'',height:1};
     try {
       for(const part of source.parts){
-        const value:RefValue=typeof part==='string'?{text:part}:resolve(part.target);
+        const value:RefValue=typeof part==='string'?{text:part,height:0}:resolve(part.target);
         if(value.error){result=value;break;}
         if(result.text.length+value.text.length>1000000){result=error(COMPLEX_REF);break;}
         result.text+=value.text;
+        result.height=Math.max(result.height,value.height+1);
       }
     } finally {active.delete(name);}
-    memo.set(name,result);
+    // Do not poison a short, valid later reference with a temporary error
+    // caused only by a different caller's depth. Intrinsic errors are stable.
+    if(!result.depthLimited)memo.set(name,result);
     return result;
   };
   return (name:string)=>resolve(name).text;
@@ -273,3 +278,4 @@ export function insertCaption(editor: Editor, label: string) {
   const node = editor.state.doc.nodeAt(pos);
   if (node) editor.commands.setTextSelection(pos + node.nodeSize - 1);
 }
+

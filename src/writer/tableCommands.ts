@@ -4,7 +4,7 @@ import type {Node as PMNode} from '@tiptap/pm/model';
 import {Selection, type Transaction} from '@tiptap/pm/state';
 import {CellSelection} from '@tiptap/pm/tables';
 import {closeHistory} from '@tiptap/pm/history';
-import {CELL_SIDES,normalPadding,normalBorders,paddingValue,rowHeight,normalBorder,noCellBorder,type CellSide,type CellPadding,type CellBorders} from '../io/table-format';
+import {CELL_SIDES,normalPadding,normalBorders,paddingValue,rowHeight,normalBorder,noCellBorder,defaultCellBorder,type CellSide,type CellPadding,type CellBorders} from '../io/table-format';
 import {dialog,toast} from '../ui';
 
 type Target={pos:number;node:PMNode};
@@ -56,66 +56,100 @@ const pt=(value:string):number|null=>{
  const n=Number(t);return Number.isFinite(n)?n:null;
 };
 const names:Record<CellSide,string>={top:'Góra',right:'Prawa',bottom:'Dół',left:'Lewa'};
+const KEEP='Bez zmian';
+function shared<T>(targets:Target[],get:(node:PMNode)=>T):T|undefined{
+ const first=get(targets[0].node);
+ return targets.every(t=>Object.is(get(t.node),first))?first:undefined;
+}
+const kept=(s:string)=>s.trim()===KEEP;
 export async function editCellPadding(ed:Editor,root:HTMLElement):Promise<boolean>{
  const c=capture(ed);if(!c)return false;
- const old=normalPadding(c.cells[0].node.attrs.cellPadding);
- const result=await dialog(root,'Marginesy komórek',CELL_SIDES.map(side=>({label:names[side]+' (pt; puste = domyślne)',value:old?.[side]==null?'':String(old[side]!/20)})));
+ const result=await dialog(root,'Marginesy komórek',CELL_SIDES.map(side=>{
+  const old=shared(c.cells,node=>normalPadding(node.attrs.cellPadding)?.[side]??null);
+  return {label:names[side]+' (pt; puste = domyślne; Bez zmian = zachowaj)',value:old===undefined?KEEP:old===null?'':String(old/20)};
+ }));
  if(!result||!current(ed,root,c))return false;
- const padding:CellPadding={};
+ const changes:Partial<Record<CellSide,number|null>>={};
  for(let i=0;i<4;i++){
-  if(!result[i].trim())continue;
-  const n=pt(result[i]);const v=n===null?null:paddingValue(Math.round(n*20));
+  const raw=result[i].trim();if(kept(raw))continue;
+  if(!raw){changes[CELL_SIDES[i]]=null;continue;}
+  const n=pt(raw);const v=n===null?null:paddingValue(Math.round(n*20));
   if(v===null){toast(root,'Nieprawidłowy margines komórki.');return false;}
-  padding[CELL_SIDES[i]]=v;
+  changes[CELL_SIDES[i]]=v;
  }
- return apply(ed,root,c,c.cells,()=>({cellPadding:Object.keys(padding).length?padding:null}));
+ return apply(ed,root,c,c.cells,node=>{
+  const padding:CellPadding={...normalPadding(node.attrs.cellPadding)};
+  for(const side of CELL_SIDES){
+   if(!(side in changes))continue;
+   if(changes[side]===null)delete padding[side];else padding[side]=changes[side]!;
+  }
+  return {cellPadding:Object.keys(padding).length?padding:null};
+ });
 }
 export async function editCellBorders(ed:Editor,root:HTMLElement):Promise<boolean>{
  const c=capture(ed);if(!c)return false;
- const border=normalBorders(c.cells[0].node.attrs.cellBorders)?.top;
+ // A user can choose any side after opening the dialog. Do not initialize
+ // the other controls from the first cell's *top* side and overwrite an
+ // unrelated selected edge. Neutral controls apply only explicit edits.
  const result=await dialog(root,'Obramowanie krawędzi komórek',[
   {label:'Krawędź',value:'Góra',options:CELL_SIDES.map(s=>names[s])},
-  {label:'Styl',value:'Ciągły',options:['Domyślny','Brak','Ciągły','Podwójny','Przerywany','Kropkowany']},
-  {label:'Grubość (pt)',value:String(border?.size?border.size/8:0.5)},
-  {label:'Kolor (#RRGGBB lub auto)',value:border?.color&&border.color!=='auto'?'#'+border.color:'auto'}
+  {label:'Styl',value:KEEP,options:[KEEP,'Domyślny','Brak','Ciągły','Podwójny','Przerywany','Kropkowany']},
+  {label:'Grubość (pt; Bez zmian = zachowaj)',value:KEEP},
+  {label:'Kolor (#RRGGBB, auto; Bez zmian = zachowaj)',value:KEEP}
  ]);
  if(!result||!current(ed,root,c))return false;
  const side=CELL_SIDES.find(s=>names[s]===result[0]);
- const style=({Brak:'none',Ciągły:'single',Podwójny:'double',Przerywany:'dashed',Kropkowany:'dotted'} as Record<string,string>)[result[1]];
- const reset=result[1]==='Domyślny';
- const n=pt(result[2]);
- const color=result[3].trim().replace(/^#/,'');
- const value=style==='none'?normalBorder(noCellBorder):normalBorder({style,size:n===null?0:Math.round(n*8),color});
- if(!side||(!reset&&!value)){toast(root,'Nieprawidłowe obramowanie komórki.');return false;}
+ const style=({Ciągły:'single',Podwójny:'double',Przerywany:'dashed',Kropkowany:'dotted'} as const)[result[1] as 'Ciągły'|'Podwójny'|'Przerywany'|'Kropkowany'];
+ const keepStyle=result[1]===KEEP,reset=result[1]==='Domyślny',off=result[1]==='Brak';
+ const keepSize=kept(result[2]),keepColor=kept(result[3]);
+ const n=pt(result[2]),size=n===null?null:Math.round(n*8),color=result[3].trim().replace(/^#/,'');
+ if(!side||(!keepStyle&&!reset&&!off&&!style)||(!reset&&!off&&(!keepSize&&(size===null||size<1||size>96)||!keepColor&&!(/^[0-9a-f]{6}$/i.test(color)||color==='auto')))){
+  toast(root,'Nieprawidłowe obramowanie komórki.');return false;
+ }
+ if(keepStyle&&keepSize&&keepColor)return true;
  return apply(ed,root,c,c.cells,node=>{
   const edges:CellBorders=node.attrs.bd==='none'?Object.fromEntries(CELL_SIDES.map(s=>[s,{...noCellBorder}])):{...normalBorders(node.attrs.cellBorders)};
-  if(reset)delete edges[side];else edges[side]=value!;
+  if(reset)delete edges[side];else if(off)edges[side]={...noCellBorder};else {
+   const old=edges[side]??defaultCellBorder;
+   // Merely resizing/recoloring must not make a disabled border visible.
+   if(keepStyle&&old.style==='none')return {};
+   const base=old.style==='none'?defaultCellBorder:old;
+   edges[side]=normalBorder({style:keepStyle?base.style:style,size:keepSize?base.size:size,color:keepColor?base.color:color})!;
+  }
   return {bd:null,cellBorders:Object.keys(edges).length?edges:null};
  });
 }
 export async function editCellDirection(ed:Editor,root:HTMLElement):Promise<boolean>{
  const c=capture(ed);if(!c)return false;
- const result=await dialog(root,'Kierunek tekstu komórek',[{label:'Kierunek',value:c.cells[0].node.attrs.cellDirection==='vertical-rl'?'Pionowy':'Poziomy',options:['Poziomy','Pionowy']}]);
- if(!result||!['Poziomy','Pionowy'].includes(result[0]))return false;
- return apply(ed,root,c,c.cells,()=>({cellDirection:result[0]==='Pionowy'?'vertical-rl':'horizontal-tb'}));
+ const old=shared(c.cells,n=>n.attrs.cellDirection??null);
+ const result=await dialog(root,'Kierunek tekstu komórek',[{label:'Kierunek',value:old===undefined?KEEP:old==='vertical-rl'?'Pionowy':old==='horizontal-tb'?'Poziomy':'Domyślny',options:[KEEP,'Domyślny','Poziomy','Pionowy']}]);
+ if(!result||!current(ed,root,c)||![KEEP,'Domyślny','Poziomy','Pionowy'].includes(result[0]))return false;
+ if(result[0]===KEEP)return true;
+ return apply(ed,root,c,c.cells,()=>({cellDirection:result[0]==='Pionowy'?'vertical-rl':result[0]==='Poziomy'?'horizontal-tb':null}));
 }
 export async function editTableRowHeight(ed:Editor,root:HTMLElement):Promise<boolean>{
  const c=capture(ed);if(!c||!c.rows.length)return false;
- const old=c.rows[0].node.attrs;
+ const oldHeight=shared(c.rows,n=>rowHeight(n.attrs.rowHeight));
+ const oldMode=shared(c.rows,n=>n.attrs.rowHeightMode==='exact'?'Dokładna':'Minimalna');
  const result=await dialog(root,'Wysokość zaznaczonych wierszy',[
-  {label:'Wysokość (pt; puste = automatyczna)',value:old.rowHeight?String(old.rowHeight/20):''},
-  {label:'Tryb',value:old.rowHeightMode==='exact'?'Dokładna':'Minimalna',options:['Minimalna','Dokładna']}
+  {label:'Wysokość (pt; puste = automatyczna; Bez zmian = zachowaj)',value:oldHeight===undefined?KEEP:oldHeight===null?'':String(oldHeight/20)},
+  {label:'Tryb',value:oldMode??KEEP,options:[KEEP,'Minimalna','Dokładna']}
  ]);
  if(!result||!current(ed,root,c))return false;
- const automatic=!result[0].trim();
+ const keepHeight=kept(result[0]),automatic=!result[0].trim();
  const n=pt(result[0]),h=n===null?null:rowHeight(Math.round(n*20));
- if((!automatic&&h===null)||!['Minimalna','Dokładna'].includes(result[1])){toast(root,'Nieprawidłowa wysokość wiersza.');return false;}
- return apply(ed,root,c,c.rows,()=>({rowHeight:automatic?null:h,rowHeightMode:automatic?null:result[1]==='Dokładna'?'exact':'minimum'}));
+ if((!keepHeight&&!automatic&&h===null)||![KEEP,'Minimalna','Dokładna'].includes(result[1])){toast(root,'Nieprawidłowa wysokość wiersza.');return false;}
+ return apply(ed,root,c,c.rows,node=>{
+  const height=keepHeight?rowHeight(node.attrs.rowHeight):automatic?null:h;
+  return {rowHeight:height,rowHeightMode:height===null?null:result[1]===KEEP?node.attrs.rowHeightMode==='exact'?'exact':'minimum':result[1]==='Dokładna'?'exact':'minimum'};
+ });
 }
 export async function editTableRowSplit(ed:Editor,root:HTMLElement):Promise<boolean>{
  const c=capture(ed);if(!c||!c.rows.length)return false;
- const result=await dialog(root,'Podział wierszy między stronami',[{label:'Podział',value:c.rows.every(r=>r.node.attrs.rowSplit===true)?'Zezwalaj':'Nie zezwalaj',options:['Zezwalaj','Nie zezwalaj']}]);
- if(!result||!['Zezwalaj','Nie zezwalaj'].includes(result[0]))return false;
+ const old=shared(c.rows,n=>n.attrs.rowSplit===true);
+ const result=await dialog(root,'Podział wierszy między stronami',[{label:'Podział',value:old===undefined?KEEP:old?'Zezwalaj':'Nie zezwalaj',options:[KEEP,'Zezwalaj','Nie zezwalaj']}]);
+ if(!result||!current(ed,root,c)||![KEEP,'Zezwalaj','Nie zezwalaj'].includes(result[0]))return false;
+ if(result[0]===KEEP)return true;
  return apply(ed,root,c,c.rows,()=>({rowSplit:result[0]==='Zezwalaj'?true:null}));
 }
 
@@ -165,3 +199,4 @@ export async function editTableLayout(ed:Editor,root:HTMLElement):Promise<boolea
  ed.view.dispatch(closeHistory(tr));
  return true;
 }
+

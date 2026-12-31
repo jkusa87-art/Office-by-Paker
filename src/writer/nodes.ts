@@ -1,5 +1,7 @@
 import { Extension, Node, Mark, type Editor } from '@tiptap/core';
 import { TextSelection } from '@tiptap/pm/state';
+import { Fragment, type Node as PMNode } from '@tiptap/pm/model';
+import { opaqueCssColor } from './css-color';
 import { colorToHex, esc, sizeToPt } from '../io/util';
 import { CELL_SIDES, cellVAlign, cellDirection, parsePadding, normalPadding, paddingData, parseBorders, normalBorders, bordersData, borderCss, rowHeight, paddingValue, normalBorder, type CellPadding, type CellBorders } from '../io/table-format';
 import { fullText } from './fields';
@@ -176,29 +178,71 @@ export const Columns = Node.create({
 });
 
 /** Ustawia kolumny dla zaznaczonych bloków (1 = zdejmuje sekcję kolumnową). */
-export function setColumns(editor: Editor, count: number, gap = 1.25) {
+export function setColumns(editor: Editor, count: number, gap = 1.25): boolean {
   if (!editor.isEditable || editor.isDestroyed || !Number.isInteger(count) || count<1 || count>3 ||
-      (count>1 && (!Number.isFinite(gap) || gap<0 || gap>15))) return;
+      (count>1 && (!Number.isFinite(gap) || gap<0 || gap>15))) return false;
   const { state } = editor; const { $from, $to } = state.selection;
+  // When both endpoints are in the same section, edit that section directly.
+  // Do not mistake a cross-section selection for a selection of its first part.
   for (let d = $from.depth; d > 0; d--) {
     const n = $from.node(d);
     if (n.type.name !== 'columns') continue;
-    const pos = $from.before(d);
-    const tr = state.tr;
-    if (count <= 1) tr.replaceWith(pos, pos + n.nodeSize, n.content); else tr.setNodeMarkup(pos, undefined, { count, gap });
-    editor.view.dispatch(tr); return;
+    if($to.depth>=d&&$to.before(d)===$from.before(d)){
+      const pos = $from.before(d),tr=state.tr;
+      if (count <= 1) tr.replaceWith(pos, pos + n.nodeSize, n.content);
+      else if(n.attrs.count!==count||n.attrs.gap!==gap) tr.setNodeMarkup(pos, undefined, { ...n.attrs,count,gap });
+      if(tr.docChanged)editor.view.dispatch(tr);
+      return true;
+    }
+    // Crossing out of an imported nested section has no safe top-level
+    // interpretation; leave the document untouched instead of nesting it.
+    if(d>1)return false;
+    break;
   }
-  if (count <= 1) return;
   // Ctrl+A and top-level NodeSelection have depth 0. Their positions
   // already delimit the selected blocks, so calling before(1)/after(1)
   // would throw instead of formatting the selection.
   const from = $from.depth ? $from.before(1) : $from.pos;
   const endBeforeNext = $to.depth===1 && $to.parent.isTextblock && $to.parentOffset===0 && $to.before(1)>from;
   const to = $to.depth ? endBeforeNext ? $to.before(1) : $to.after(1) : $to.pos;
-  if (to<=from) return;
-  const slice = state.doc.slice(from, to);
-  if (slice.content.firstChild?.type.name === 'pageBreak') return;
-  editor.view.dispatch(state.tr.replaceWith(from, to, state.schema.nodes.columns!.create({ count, gap }, slice.content)));
+  if (to<=from) return false;
+  const slice=state.doc.slice(from,to);
+  const input:PMNode[]=[];slice.content.forEach(n=>input.push(n));
+  if(!input.length)return false;
+  const output:PMNode[]=[],pending:PMNode[]=[];
+  let changed=false,invalid=false;
+  const cls=state.schema.nodes.columns!;
+  const flush=()=>{
+    if(!pending.length)return;
+    if(count===1)output.push(...pending);
+    else{output.push(cls.create({count,gap},Fragment.fromArray([...pending])));changed=true;}
+    pending.length=0;
+  };
+  for(const node of input){
+    if(node.type.name==='pageBreak'){
+      // Manual page breaks remain at the outer document level: Word/ODT
+      // page breaks cannot be silently repurposed as column breaks.
+      flush();output.push(node);continue;
+    }
+    if(node.type.name==='columns'){
+      flush();
+      if(count===1){node.content.forEach(n=>output.push(n));changed=true;}
+      else if(node.attrs.count!==count||node.attrs.gap!==gap){output.push(node.type.create({...node.attrs,count,gap},node.content,node.marks));changed=true;}
+      else output.push(node);
+      continue;
+    }
+    if(count>1)node.descendants(n=>{
+      if(n.type.name==='columns'||n.type.name==='pageBreak'){invalid=true;return false;}
+      return true;
+    });
+    pending.push(node);
+  }
+  flush();
+  if(invalid||!changed)return false;
+  const replacement=Fragment.fromArray(output),start=state.doc.resolve(from).index(0),end=state.doc.resolve(to).index(0);
+  if(!state.doc.canReplace(start,end,replacement))return false;
+  editor.view.dispatch(state.tr.replaceWith(from,to,replacement));
+  return true;
 }
 
 
@@ -229,8 +273,7 @@ function cssCellBorders(el:HTMLElement):CellBorders|null{
     }
     const raw=el.style.getPropertyValue(prefix+'color').trim();
     // Native cell borders are opaque. Do not silently flatten a translucent CSS color.
-    if(/^(?:transparent|rgba\()/i.test(raw))continue;
-    const color=!raw||raw.toLowerCase()==='currentcolor'?'auto':colorToHex(raw);
+    const color=!raw||raw.toLowerCase()==='currentcolor'?'auto':opaqueCssColor(raw);
     if(points===null||color===null)continue;
     const edge=normalBorder({style:style==='solid'?'single':style,size:Math.max(1,Math.round(points*8)),color});
     if(edge)out[side]=edge;
@@ -262,11 +305,10 @@ export const CellFormat = Extension.create({
         bg: {
           default: null,
           parseHTML: (el: HTMLElement) => {
-            const raw = el.style.backgroundColor || el.getAttribute('bgcolor');
-            const color = raw && !/rgba.*[,/]\s*0\s*\)/i.test(raw) && colorToHex(raw);
-            return el.getAttribute('data-bg') || (color ? '#' + color : null);
+            const raw=el.hasAttribute('data-bg')?el.getAttribute('data-bg'):el.style.backgroundColor||el.getAttribute('bgcolor');
+            const color=opaqueCssColor(raw);return color?(el.hasAttribute('data-bg')&&/^#[0-9a-f]{6}$/i.test(raw!)?raw:'#'+color):null;
           },
-          renderHTML: (a: Record<string, any>) => (a.bg ? { 'data-bg': a.bg, style: `background-color:${a.bg}` } : {}),
+          renderHTML: (a: Record<string, any>) => { const color=typeof a.bg==='string'?opaqueCssColor(a.bg):null;const bg=color?(/^#[0-9a-f]{6}$/i.test(a.bg)?a.bg:'#'+color):null;return bg?{'data-bg':bg,style:'background-color:'+bg}:{}; },
         },
         bd: {
           default: null,
@@ -371,4 +413,5 @@ export const ListStyle = Extension.create({
     };
   },
 });
+
 

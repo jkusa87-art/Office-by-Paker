@@ -80,7 +80,7 @@ export function mathmlToLinear(math:Element):string|null {
       case 'msub':return g(one(0))+'_'+g(one(1));
       case 'msubsup':return g(one(0))+'_'+g(one(1))+'^'+g(one(2));
       case 'msqrt':return 'sqrt('+seq()+')';
-      case 'mroot':return 'root('+one(1)+';'+one(0)+')';
+      case 'mroot':return 'root('+part(one(1))+';'+one(0)+')';
       case 'munderover':{
         const base=one(0),lower=one(1),upper=one(2);
         return base&&(lower||upper)?'limpair('+[base,lower,upper].map(part).join(';')+')':base;

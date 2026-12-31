@@ -116,10 +116,10 @@ function gammaDensity(a:number,x:number,scale:number):number|Err {
   if(ratio===Infinity)return 0;
   return finiteResult(Math.exp((a-1)*logRatio-ratio-distributionLogGamma(a)-Math.log(scale)));
 }
-function gammaQuantile(a:number,p:number,rightTail=false):number|Err {
-  if(!gammaShapeOK(a)||p<0||p>1||(rightTail?p===0:p===1))return new Err('#LICZBA!');
+function gammaQuantile(a:number,p:number,rightTail=false,scale=1):number|Err {
+  if(!gammaShapeOK(a)||p<0||p>1||(rightTail?p===0:p===1)||scale<=0)return new Err('#LICZBA!');
   if(rightTail?p===1:p===0)return 0;
-  if(a===1)return rightTail?-Math.log(p):-Math.log1p(-p);
+  if(a===1)return finiteResult((rightTail?-Math.log(p):-Math.log1p(-p))*scale);
   // Keep the smaller probability directly, especially in the right tail.
   const upper=rightTail?p<=0.5:p>0.5,target=rightTail?(upper?p:1-p):(upper?1-p:p);
   let hi=Math.max(1,a);
@@ -128,15 +128,30 @@ function gammaQuantile(a:number,p:number,rightTail=false):number|Err {
     if(upper?v<=target:v>=target)break;
     hi*=2;if(i===63)return new Err('#N/D!');
   }
-  // Log-space bisection also resolves quantiles close to zero.
-  let loLog=Math.log(Number.MIN_VALUE),hiLog=Math.log(hi);
-  const min=gammaProbability(a,Number.MIN_VALUE,upper);if(isErr(min))return min;
-  if(upper?min<target:min>target)return new Err('#LICZBA!');
+  // Solve the unit-scale quantile in log coordinates, with a lower
+  // bracket large enough to include subnormal unit-scale values whose
+  // scaled result is representable. In the tiny-x range the leading
+  // series term gives the log probability without materializing x.
+  const logScale=Math.log(scale),logTarget=Math.log(target);
+  let loLog=Math.min(Math.log(Number.MIN_VALUE),Math.log(Number.MIN_VALUE)-logScale),hiLog=Math.log(hi);
+  const evaluate=(logX:number):number|Err=>{
+    if(logX < -690){
+      const logP=Math.min(0,a*logX-distributionLogGamma(a+1));
+      return upper?Math.log(-Math.expm1(logP)):logP;
+    }
+    const v=gammaProbability(a,Math.exp(logX),upper);
+    return isErr(v)?v:Math.log(v);
+  };
+  const min=evaluate(loLog);if(isErr(min))return min;
+  if(upper?min<logTarget:min>logTarget)return new Err('#LICZBA!');
   for(let i=0;i<100;i++){
-    const m=(loLog+hiLog)/2,v=gammaProbability(a,Math.exp(m),upper);
+    const m=(loLog+hiLog)/2,v=evaluate(m);
     if(isErr(v))return v;
-    if(Math.abs(v-target)<=target*1e-9)return Math.exp(m);
-    if(upper?v>target:v<target)loLog=m;else hiLog=m;
+    if(Math.abs(v-logTarget)<=1e-9){
+      const x=Math.exp(m);
+      return finiteResult(x>=2**-1022?x*scale:Math.exp(m+logScale));
+    }
+    if(upper?v>logTarget:v<logTarget)loLog=m;else hiLog=m;
   }
   return new Err('#N/D!');
 }
@@ -183,7 +198,7 @@ function betaQuantile(a:number,b:number,p:number):number|Err {
 }
 
 // Sample statistics on a shared scale; avoids overflow in squared deviations.
-function scaledSample(values:number[],scale:number):{mean:number;variance:number}{
+function scaledSample(values:number[],scale:number,origin=0):{mean:number;variance:number}{
   let mean=0,m2=0,n=0;
   // Work relative to the first value where possible, to retain small differences.
   const first=values[0];
@@ -191,7 +206,8 @@ function scaledSample(values:number[],scale:number):{mean:number;variance:number
     const diff=raw-first, v=Number.isFinite(diff)?diff/scale:raw/scale-first/scale;
     const d=v-mean;mean+=d/++n;m2+=d*(v-mean);
   }
-  return {mean:mean+first/scale,variance:Math.max(0,m2/(n-1))};
+  const offset=first-origin;
+  return {mean:mean+(Number.isFinite(offset)?offset/scale:first/scale-origin/scale),variance:Math.max(0,m2/(n-1))};
 }
 function sampleScale(values:number[]):number {
   return values.reduce((m,v)=>Math.max(m,Math.abs(v)),0)||1;
@@ -276,7 +292,7 @@ function scaledRatio(factor:number,numerator:number,denominator:number):number {
   while(m<1){m*=2;e--;}
   return Math.sign(factor)*(e< -1022?m*2**(e+1074)*Number.MIN_VALUE:m*2**e);
 }
-function stableProduct(values:number[]):number {
+function stableProduct(values:number[],divisors:number[]=[]):number {
   let mantissa=1,exponent=0,sign=1;
   for(const v of values){
     if(!v)return 0;
@@ -284,13 +300,41 @@ function stableProduct(values:number[]):number {
     const abs=Math.abs(v),power=Math.min(1023,Math.floor(Math.log2(abs)));
     mantissa*=abs/2**power;exponent+=power;
     if(mantissa>=2){mantissa/=2;exponent++;}
+    // log2 can round up immediately below a power of two.
+    if(mantissa<1){mantissa*=2;exponent--;}
+  }
+  for(const v of divisors){
+    if(v===0)return NaN;
+    if(v<0)sign=-sign;
+    const abs=Math.abs(v),power=Math.min(1023,Math.floor(Math.log2(abs)));
+    mantissa/=abs/2**power;exponent-=power;
+    if(mantissa<1){mantissa*=2;exponent--;}
+    if(mantissa>=2){mantissa/=2;exponent++;}
   }
   const absolute=exponent< -1022?mantissa*2**(exponent+1074)*Number.MIN_VALUE:mantissa*2**exponent;
   return sign*absolute;
 }
+// Exact integer representation in units of 2^-1074, for exceptional products.
+function binary64Integer(n:number,view:DataView):bigint {
+  view.setFloat64(0,n);
+  const bits=view.getBigUint64(0),exp=Number((bits>>52n)&2047n),fraction=bits&((1n<<52n)-1n);
+  const absolute=exp===0?fraction:((1n<<52n)|fraction)<<BigInt(exp-1);
+  return bits>>63n?-absolute:absolute;
+}
+function roundProductInteger(total:bigint):number {
+  if(!total)return 0;
+  const negative=total<0,absolute=negative?-total:total;
+  const length=absolute.toString(2).length;
+  // Products are in units of 2^-2148. Round to the binary64
+  // significand, retaining the subnormal grid and ties-to-even.
+  const shift=Math.max(1074,length-53),unit=1n<<BigInt(shift);
+  let leading=absolute>>BigInt(shift);const remainder=absolute%unit,half=unit>>1n;
+  if(remainder>half||(remainder===half&&(leading&1n)!==0n))leading++;
+  const result=Number(leading)*2**(shift-2148);
+  return negative?-result:result;
+}
 // Paired sums of squares must not discard a representable result when an
-// individual square overflows/underflows. Convert binary64 to exact units
-// of 2^-1074 only on the exceptional path; round the final integer once.
+// individual square overflows/underflows. Use exact units only on exception.
 function pairedSquareSum(xs:number[],ys:number[],name:string):number {
   const terms:number[]=[];let exceptional=false;
   for(let i=0;i<xs.length;i++){
@@ -302,27 +346,12 @@ function pairedSquareSum(xs:number[],ys:number[],name:string):number {
   }
   if(!exceptional)return stableSum(terms);
   const view=new DataView(new ArrayBuffer(8));
-  const integer=(n:number)=>{
-    view.setFloat64(0,n);
-    const bits=view.getBigUint64(0),exp=Number((bits>>52n)&2047n),fraction=bits&((1n<<52n)-1n);
-    const absolute=exp===0?fraction:((1n<<52n)|fraction)<<BigInt(exp-1);
-    return bits>>63n?-absolute:absolute;
-  };
   let total=0n;
   for(let i=0;i<xs.length;i++){
-    const x=integer(xs[i]),y=integer(ys[i]);
+    const x=binary64Integer(xs[i],view),y=binary64Integer(ys[i],view);
     total+=name==='SUMXMY2'?(y-x)*(y-x):name==='SUMX2MY2'?(y-x)*(y+x):y*y+x*x;
   }
-  if(!total)return 0;
-  const negative=total<0,absolute=negative?-total:total;
-  const length=absolute.toString(2).length;
-  // The squares are now in units of 2^-2148. Round to the binary64
-  // significand, retaining the subnormal grid and ties-to-even.
-  const shift=Math.max(1074,length-53),unit=1n<<BigInt(shift);
-  let leading=absolute>>BigInt(shift);const remainder=absolute%unit,half=unit>>1n;
-  if(remainder>half||(remainder===half&&(leading&1n)!==0n))leading++;
-  const result=Number(leading)*2**(shift-2148);
-  return negative?-result:result;
+  return roundProductInteger(total);
 }
 // Regular coupon schedule anchored to maturity. Compute the month offset
 // directly, so February cannot permanently change a later 29th/30th/31st.
@@ -1767,9 +1796,9 @@ export class Evaluator {
         const f: Record<string, (v: number) => number> = { SIN: Math.sin, COS: Math.cos, TAN: Math.tan, ASIN: Math.asin, ACOS: Math.acos, ATAN: Math.atan, DEGREES: (v) => v * (180 / Math.PI), RADIANS: (v) => v * (Math.PI / 180) };
         return NUM(f[name](x));
       }
-      case 'ATAN2': { const x = n(0), y = n(1); if (isErr(x)) return x; if (isErr(y)) return y; return x === 0 && y === 0 ? new Err('#DZIEL/0!') : Math.atan2(y, x); }
+      case 'ATAN2': { if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!'); const x = n(0), y = n(1); if (isErr(x)) return x; if (isErr(y)) return y; return x === 0 && y === 0 ? new Err('#DZIEL/0!') : Math.atan2(y, x); }
       case 'SIGN': { if (args.length !== 1) return new Err('#ARG!'); const x = n(0); return isErr(x) ? x : Math.sign(x); }
-      case 'TRUNC': { const x = n(0), d = n(1, 0); if (bad(x, d)) return bad(x, d)!; return roundDecimal(x as number, d as number, name); }
+      case 'TRUNC': { if(args.length<1||args.length>2||args[0].t==='omitted')return new Err('#ARG!'); const x = n(0), d = args[1]?.t==='omitted'?0:n(1, 0); if (bad(x, d)) return bad(x, d)!; return roundDecimal(x as number, d as number, name); }
       case 'CEILING.MATH': case 'FLOOR.MATH': case 'CEILING.PRECISE': case 'ISO.CEILING': case 'FLOOR.PRECISE': {
         const mathVariant = name.endsWith('.MATH');
         if (args.length < 1 || args.length > (mathVariant ? 3 : 2)) return new Err('#ARG!');
@@ -1951,14 +1980,13 @@ export class Evaluator {
         const values = raw as number[];
         if (!values.length) return new Err('#DZIEL/0!');
         if (name === 'AVEDEV') {
-          const avg=stableSum(values,values.length);
-          const differences=values.map(v=>Math.abs(v-avg));
-          if(differences.every(Number.isFinite))return NUM(stableSum(differences,differences.length));
-          // Normalize before subtraction if opposite-sign values produce a
-          // magnitude larger than the maximum finite double.
-          const scale=values.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+          // Translate before averaging to retain differences that are
+          // smaller than one unit in the last place of the mean.
+          const differences=values.map(v=>v-values[0]);
+          const usable=differences.every(Number.isFinite)?differences:values;
+          const scale=usable.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
           if(!scale)return 0;
-          const normalized=values.map(v=>v/scale),center=stableSum(normalized,normalized.length);
+          const normalized=usable.map(v=>v/scale),center=stableSum(normalized,normalized.length);
           return NUM(stableSum(normalized.map(v=>Math.abs(v-center)),normalized.length)*scale);
         }
         if (values.some(v => v <= 0)) return new Err('#LICZBA!');
@@ -2291,11 +2319,29 @@ export class Evaluator {
         if(isErr(sigma))return sigma;
         if(sigma!==null&&sigma<0)return new Err('#LICZBA!');
         if(sigma===0||(sigma===null&&values.length<2))return new Err('#DZIEL/0!');
-        const scale=values.reduce((m,v)=>Math.max(m,Math.abs(v)),Math.max(Math.abs(target),sigma??0))||1;
-        const scaled=values.map(v=>v/scale), avg=mean(scaled);
-        const sd=sigma===null?Math.sqrt(scaled.reduce((sum,v)=>sum+(v-avg)**2,0)/(values.length-1)):sigma/scale;
-        if(!sd)return new Err('#DZIEL/0!');
-        const z=(avg-target/scale)/sd*Math.sqrt(values.length);
+        // Preserve the spread of close observations before scaling. Work
+        // relative to the first value, not to the hypothesized mean (which
+        // may be far away and erase the small variations).
+        const origin=values[0],diffs=values.map(v=>v-origin);
+        const overflow=diffs.some(v=>!Number.isFinite(v)),delta=origin-target;
+        // A constant sample with a known subnormal sigma must not be
+        // normalized against an arbitrary unit scale.
+        const magnitude=(overflow?values:diffs).reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+        const scale=magnitude||Math.max(Number.isFinite(delta)?Math.abs(delta):Math.max(Math.abs(origin),Math.abs(target)),sigma??0)||1;
+        const shifted=overflow?values.map(v=>v/scale-origin/scale):diffs.map(v=>v/scale);
+        const avg=stableSum(shifted,values.length);
+        const centerScale=Math.max(scale,Number.isFinite(delta)?Math.abs(delta):Math.max(Math.abs(origin),Math.abs(target)));
+        const center=stableSum([
+          Number.isFinite(delta)?delta/centerScale:origin/centerScale-target/centerScale,
+          avg*(scale/centerScale)
+        ]);
+        let z:number;
+        if(sigma===null){
+          const sd=Math.sqrt(stableSum(shifted.map(v=>(v-avg)**2),values.length-1));
+          if(!sd)return new Err('#DZIEL/0!');
+          const factor=(center*Math.sqrt(values.length))/sd;
+          z=Number.isFinite(factor)?scaledRatio(factor,centerScale,scale):factor;
+        }else z=scaledRatio(center*Math.sqrt(values.length),centerScale,sigma);
         const tail=normalTail(Math.abs(z));
         return NUM(z<0?1-tail:tail);
       }
@@ -2465,7 +2511,9 @@ export class Evaluator {
           const z=(a-e)/Math.sqrt(e);
           statistic+=z*z;
         }
-        if(!Number.isFinite(statistic))return new Err('#LICZBA!');
+        // The right tail at a positive overflowing statistic is zero
+        // at binary64 resolution. The observations were already validated.
+        if(Number.isNaN(statistic))return new Err('#LICZBA!');
         return gammaProbability(df/2,statistic/2,true);
       }
       case 'CHISQ.INV': case 'CHISQ.INV.RT': case 'CHIINV': {
@@ -2473,16 +2521,14 @@ export class Evaluator {
         const p=n(0),df=n(1);
         if(isErr(p))return p;if(isErr(df))return df;
         if(df<1)return new Err('#LICZBA!');
-        const q=gammaQuantile(Math.trunc(df)/2,p,name!=='CHISQ.INV');
-        return isErr(q)?q:finiteResult(2*q);
+        return gammaQuantile(Math.trunc(df)/2,p,name!=='CHISQ.INV',2);
       }
       case 'GAMMA.INV': case 'GAMMAINV': {
         if(args.length!==3||args.some(a=>a.t==='omitted'))return new Err('#ARG!');
         const p=n(0),a=n(1),b=n(2);
         if(isErr(p))return p;if(isErr(a))return a;if(isErr(b))return b;
         if(b<=0)return new Err('#LICZBA!');
-        const q=gammaQuantile(a,p);
-        return isErr(q)?q:finiteResult(q*b);
+        return gammaQuantile(a,p,false,b);
       }
       case 'BETA.DIST': case 'BETADIST': case 'BETA.INV': case 'BETAINV': {
         const inverse=name==='BETA.INV'||name==='BETAINV',legacy=name==='BETADIST';
@@ -2491,22 +2537,29 @@ export class Evaluator {
         const x=n(0),a=n(1),b=n(2),L=args[required]?n(required):0,U=args[required+1]?n(required+1):1;
         if(isErr(x))return x;if(isErr(a))return a;if(isErr(b))return b;if(isErr(L))return L;if(isErr(U))return U;
         const width=U-L;
-        if(!gammaShapeOK(a)||!gammaShapeOK(b)||width<=0||!Number.isFinite(width))return new Err('#LICZBA!');
+        if(!gammaShapeOK(a)||!gammaShapeOK(b)||L>=U)return new Err('#LICZBA!');
+        const logDifference=(high:number,low:number)=>{
+          const delta=high-low;
+          return Number.isFinite(delta)?Math.log(delta):Math.log(high/2-low/2)+Math.LN2;
+        };
+        const logWidth=logDifference(U,L);
         if(inverse){
           const z=betaQuantile(a,b,x);if(isErr(z))return z;
           if(z===Infinity)return U;
           const q=Math.exp(-softplus(-z)),tail=Math.exp(-softplus(z));
-          return finiteResult(z<0?L+width*q:U-width*tail);
+          // A finite pair of bounds need not have a representable width.
+          return finiteResult(Number.isFinite(width)?(z<0?L+width*q:U-width*tail):L*tail+U*q);
         }
         if(x<L||x>U)return new Err('#LICZBA!');
         const cumulative=legacy?true:arg(3);if(isErr(cumulative))return cumulative;
         if(typeof cumulative!=='boolean'&&typeof cumulative!=='number'&&
            !(typeof cumulative==='string'&&/^(true|false|prawda|fałsz)$/i.test(cumulative)))return new Err('#ARG!');
-        const lx=Math.log(x-L)-Math.log(width),ly=Math.log(U-x)-Math.log(width);
+        const lx=logDifference(x,L)-logWidth,ly=logDifference(U,x)-logWidth;
         if(this.truthy(cumulative))return betaProbability(a,b,Math.min(0,lx),Math.min(0,ly));
-        if(x===L)return a<1?new Err('#LICZBA!'):a===1?finiteResult(b/width):0;
-        if(x===U)return b<1?new Err('#LICZBA!'):b===1?finiteResult(a/width):0;
-        return NUM(Math.exp((a-1)*lx+(b-1)*ly-betaLog(a,b)-Math.log(width)));
+        const boundaryDensity=(shape:number)=>Number.isFinite(width)?shape/width:Math.exp(Math.log(shape)-logWidth);
+        if(x===L)return a<1?new Err('#LICZBA!'):a===1?finiteResult(boundaryDensity(b)):0;
+        if(x===U)return b<1?new Err('#LICZBA!'):b===1?finiteResult(boundaryDensity(a)):0;
+        return NUM(Math.exp((a-1)*lx+(b-1)*ly-betaLog(a,b)-logWidth));
       }
       case 'T.DIST': case 'T.DIST.RT': case 'T.DIST.2T': case 'TDIST': {
         const legacy=name==='TDIST',central=name==='T.DIST';
@@ -2608,12 +2661,22 @@ export class Evaluator {
         let df:number,stat:number;
         const scale=Math.max(sa,sb);
         if(type===1){
-          const differences=A.map((a,i)=>{const d=a-B[i];return Number.isFinite(d)?d/scale:a/scale-B[i]/scale;});
+          const rawDifferences=A.map((a,i)=>a-B[i]);
+          // A large common observation must not underflow other, much
+          // smaller paired differences. Normalize the original inputs only
+          // when a subtraction really overflows.
+          const differences=rawDifferences.some(v=>!Number.isFinite(v))?
+            A.map((a,i)=>Number.isFinite(rawDifferences[i])?rawDifferences[i]/scale:a/scale-B[i]/scale):
+            rawDifferences;
           const ds=sampleScale(differences),s=scaledSample(differences,ds);
           if(!s.variance)return new Err('#DZIEL/0!');
           df=na-1;stat=Math.abs(s.mean)/Math.sqrt(s.variance/na);
         }else{
-          const a=scaledSample(A,scale),b=scaledSample(B,scale);
+          // A shared origin keeps the difference of the means significant
+          // even when a large translation would round both means.
+          const origin=A[0],offsets=[...A,...B].map(v=>v-origin);
+          const centeredScale=offsets.some(v=>!Number.isFinite(v))?scale:sampleScale(offsets);
+          const a=scaledSample(A,centeredScale,origin),b=scaledSample(B,centeredScale,origin);
           const va=a.variance/na,vb=b.variance/nb;
           let se:number;
           if(type===2){
@@ -2641,7 +2704,11 @@ export class Evaluator {
         if (isErr(rate)) return rate;
         if (isErr(cumulative)) return cumulative;
         if (x < 0 || rate <= 0) return new Err('#LICZBA!');
-        return this.truthy(cumulative) ? -Math.expm1(-rate*x) || 0 : rate*Math.exp(-rate*x);
+        if(this.truthy(cumulative))return -Math.expm1(-rate*x)||0;
+        const decay=Math.exp(-rate*x);
+        // Multiply in log space only for the exceptional case where the
+        // decay underflowed before multiplying by a possibly large rate.
+        return decay>=2**-1022?rate*decay:NUM(Math.exp(Math.log(rate)-rate*x));
       }
       case 'NORM.DIST': case 'NORMDIST': case 'NORM.S.DIST': case 'NORMSDIST': {
         const standard=name==='NORM.S.DIST'||name==='NORMSDIST';
@@ -2741,7 +2808,7 @@ export class Evaluator {
         if(isErr(sd))return sd;
         if(isErr(size))return size;
         if(alpha<=0||alpha>=1||sd<=0||size<1||alpha/2===0)return new Err('#LICZBA!');
-        return NUM(sd/Math.sqrt(Math.trunc(size))*(-normalQuantile(alpha/2)));
+        return NUM(scaledRatio(-normalQuantile(alpha/2),sd,Math.sqrt(Math.trunc(size))));
       }
       case 'BAHTTEXT': {
         if(args.length!==1)return new Err('#ARG!');
@@ -2969,14 +3036,16 @@ export class Evaluator {
         if(name==='DSUM')return stableSum(numbers);
         if(name==='DAVERAGE')return numbers.length?stableSum(numbers,numbers.length):new Err('#DZIEL/0!');
         if(name==='DMIN'||name==='DMAX')return numbers.length?numbers.reduce((a,b)=>name==='DMIN'?Math.min(a,b):Math.max(a,b)):0;
-        if(name==='DPRODUCT')return numbers.length?numbers.reduce((a,b)=>a*b,1):0;
+        if(name==='DPRODUCT')return numbers.length?NUM(stableProduct(numbers)):0;
         const population=name==='DVARP'||name==='DSTDEVP',divisor=numbers.length-(population?0:1);
         if(divisor<1)return new Err('#DZIEL/0!');
-        const scale=numbers.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+        const differences=numbers.map(v=>v-numbers[0]);
+        const usable=differences.every(Number.isFinite)?differences:numbers;
+        const scale=usable.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
         if(!scale)return 0;
-        const normalized=numbers.map(v=>v/scale),mean=stableSum(normalized,normalized.length);
-        const deviation=Math.sqrt(stableSum(normalized.map(v=>(v-mean)**2),divisor))*scale;
-        return NUM(name.startsWith('DSTDEV')?deviation:deviation*deviation);
+        const normalized=usable.map(v=>v/scale),mean=stableSum(normalized,normalized.length);
+        const variance=stableSum(normalized.map(v=>(v-mean)**2),divisor);
+        return NUM(name.startsWith('DSTDEV')?Math.sqrt(variance)*scale:stableProduct([variance,scale,scale]));
       }
       case 'COUNTIFS': { const ok = matchAll(0); return isErr(ok) ? ok : ok.length; }
       case 'SUMIFS': case 'AVERAGEIFS': case 'MAXIFS': case 'MINIFS': {
@@ -3276,13 +3345,25 @@ export class Evaluator {
           if(p===0)return '1';if(p===1)return complexText(a,b,suffix);
           if(!b&&a>0)return complexText(Math.pow(a,p),0,suffix);
           const m=Math.max(Math.abs(a),Math.abs(b));
-          const radius=Math.exp(p*(Math.log(m)+Math.log(Math.hypot(a/m,b/m)))), angle=p*Math.atan2(b,a);
-          return complexText(radius*Math.cos(angle),radius*Math.sin(angle),suffix);
+          const logRadius=p*(Math.log(m)+Math.log(Math.hypot(a/m,b/m))),angle=p*Math.atan2(b,a);
+          const radius=Math.exp(logRadius);
+          const component=(v:number)=>!v?0:Number.isFinite(radius)&&radius>=2**-1022?
+            radius*v:Math.sign(v)*Math.exp(logRadius+Math.log(Math.abs(v)));
+          if(!Number.isFinite(angle))return new Err('#LICZBA!');
+          return complexText(component(Math.cos(angle)),component(Math.sin(angle)),suffix);
         }
-        if(name==='IMSIN')return complexText(Math.sin(a)*Math.cosh(b),Math.cos(a)*Math.sinh(b),suffix);
-        if(name==='IMCOS')return complexText(Math.cos(a)*Math.cosh(b),-Math.sin(a)*Math.sinh(b),suffix);
-        if(name==='IMSINH')return complexText(Math.sinh(a)*Math.cos(b),Math.cosh(a)*Math.sin(b),suffix);
-        if(name==='IMCOSH')return complexText(Math.cosh(a)*Math.cos(b),Math.sinh(a)*Math.sin(b),suffix);
+        const hyperbolicProduct=(factor:number,x:number,sinh:boolean)=>{
+          if(!factor)return 0;
+          const h=sinh?Math.sinh(x):Math.cosh(x);
+          if(Number.isFinite(h))return factor*h;
+          // In the overflow region exp(-2*|x|) is negligible, so each
+          // component can be evaluated before their common magnitude.
+          return Math.sign(factor)*(sinh?Math.sign(x):1)*Math.exp(Math.abs(x)-Math.LN2+Math.log(Math.abs(factor)));
+        };
+        if(name==='IMSIN')return complexText(hyperbolicProduct(Math.sin(a),b,false),hyperbolicProduct(Math.cos(a),b,true),suffix);
+        if(name==='IMCOS')return complexText(hyperbolicProduct(Math.cos(a),b,false),hyperbolicProduct(-Math.sin(a),b,true),suffix);
+        if(name==='IMSINH')return complexText(hyperbolicProduct(Math.cos(b),a,true),hyperbolicProduct(Math.sin(b),a,false),suffix);
+        if(name==='IMCOSH')return complexText(hyperbolicProduct(Math.cos(b),a,false),hyperbolicProduct(Math.sin(b),a,true),suffix);
         if(!b)return complexText(Math.tan(a),0,suffix);
         // Divide numerator and denominator by exp(2|b|) to avoid cosh overflow.
         const t=Math.exp(-2*Math.abs(b)),delta=-Math.expm1(-2*Math.abs(b)),cos=Math.cos(a),sin=Math.sin(a);
@@ -3310,8 +3391,12 @@ export class Evaluator {
         const im=sine?(hyp?Math.sin(x)*sum:Math.cos(x)*diff):(hyp?1:-1)*Math.sin(x)*diff;
         const m=Math.max(Math.abs(re),Math.abs(im));
         if(!m)return new Err('#LICZBA!');
-        const r=re/m,i=im/m,k=(2*t/m)/(r*r+i*i);
-        return complexText(k*r,-k*i,suffix);
+        const r=re/m,i=im/m,den=r*r+i*i;
+        // The inverse of the common scale may overflow while both
+        // individual components remain finite. Divide only after their
+        // component factors and use a single rounded exp for 2*t.
+        const numerator=t>=2**-1022?2*t:Math.exp(Math.LN2-Math.abs(y));
+        return complexText(scaledRatio(r/den,numerator,m),scaledRatio(-i/den,numerator,m),suffix);
       }
       case 'DEC2BIN': case 'DEC2OCT': case 'DEC2HEX': {
         if(args.length<1||args.length>2)return new Err('#ARG!');
@@ -3733,28 +3818,42 @@ export class Evaluator {
           if(typeof v!=='number'||!Number.isFinite(v))return new Err('#ARG!');
         }
         const inverse=name==='MINVERSE',width=inverse?size*2:size;
-        const a=(raw as number[][]).map((row,r)=>inverse?[...row,...Array.from({length:size},(_,c)=>Number(r===c))]:[...row]);
-        const determinantFactors:number[]=[];
-        for(let i=0;i<size;i++){
-          let pivot=i;
-          for(let r=i+1;r<size;r++)if(Math.abs(a[r][i])>Math.abs(a[pivot][i]))pivot=r;
-          if(a[pivot][i]===0)return inverse?new Err('#LICZBA!'):0;
-          if(pivot!==i){[a[i],a[pivot]]=[a[pivot],a[i]];if(!inverse)determinantFactors.push(-1);}
-          const d=a[i][i];
-          if(!inverse)determinantFactors.push(d);
-          else for(let c=0;c<width;c++){a[i][c]/=d;if(!Number.isFinite(a[i][c]))return new Err('#LICZBA!');}
-          for(let r=inverse?0:i+1;r<size;r++){
-            if(r===i)continue;
-            const factor=inverse?a[r][i]:a[r][i]/d;
-            if(factor===0)continue;
-            for(let c=inverse?0:i+1;c<width;c++){
-              a[r][c]-=factor*a[i][c];
-              if(!Number.isFinite(a[r][c]))return new Err('#LICZBA!');
+        const eliminate=(normalized:boolean):number|number[][]|Err|undefined=>{
+          const determinantFactors:number[]=[];
+          let lost=false;
+          const a=(raw as number[][]).map((row,r)=>{
+            if(inverse)return [...row,...Array.from({length:size},(_,c)=>Number(r===c))];
+            if(!normalized)return [...row];
+            // Powers of two scale exactly except at the subnormal boundary.
+            const max=row.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+            const scale=max?2**Math.min(1023,Math.floor(Math.log2(max))):1;
+            determinantFactors.push(scale);
+            return row.map(v=>{const x=v/scale;if(x*scale!==v)lost=true;return x;});
+          });
+          if(lost)return undefined; // Never silently erase small coefficients.
+          for(let i=0;i<size;i++){
+            let pivot=i;
+            for(let r=i+1;r<size;r++)if(Math.abs(a[r][i])>Math.abs(a[pivot][i]))pivot=r;
+            if(a[pivot][i]===0)return inverse?new Err('#LICZBA!'):0;
+            if(pivot!==i){[a[i],a[pivot]]=[a[pivot],a[i]];if(!inverse)determinantFactors.push(-1);}
+            const d=a[i][i];
+            if(!inverse)determinantFactors.push(d);
+            else for(let c=0;c<width;c++){a[i][c]/=d;if(!Number.isFinite(a[i][c]))return new Err('#LICZBA!');}
+            for(let r=inverse?0:i+1;r<size;r++){
+              if(r===i)continue;
+              const factor=inverse?a[r][i]:a[r][i]/d;
+              if(factor===0)continue;
+              for(let c=inverse?0:i+1;c<width;c++){
+                a[r][c]-=factor*a[i][c];
+                if(!Number.isFinite(a[r][c]))return inverse?new Err('#LICZBA!'):undefined;
+              }
+              a[r][i]=0;
             }
-            a[r][i]=0;
           }
-        }
-        return inverse?a.map(row=>row.slice(size)):NUM(stableProduct(determinantFactors));
+          return inverse?a.map(row=>row.slice(size)):NUM(stableProduct(determinantFactors));
+        };
+        const result=eliminate(false)??eliminate(true);
+        return result??new Err('#LICZBA!');
       }
       case 'MUNIT': {
         if(args.length!==1)return new Err('#ARG!');
@@ -3775,10 +3874,21 @@ export class Evaluator {
           if(typeof v!=='number'||!Number.isFinite(v))return new Err('#ARG!');
         }
         const aa=a as number[][],bb=b as number[][];
+        let exactWork=0;
         return Array.from({length:h},(_,r)=>Array.from({length:w},(_,c)=>{
-          const terms:number[]=[];
-          for(let i=0;i<k;i++){const term=aa[r][i]*bb[i][c];if(!Number.isFinite(term))return new Err('#LICZBA!');terms.push(term);}
-          return NUM(stableSum(terms));
+          const terms:number[]=[];let exceptional=false;
+          for(let i=0;i<k;i++){
+            const x=aa[r][i],y=bb[i][c],term=x*y;
+            if(!Number.isFinite(term)||(x!==0&&y!==0&&Math.abs(term)<2**-1022))exceptional=true;
+            terms.push(term);
+          }
+          if(!exceptional)return NUM(stableSum(terms));
+          // Bound BigInt work across the array independently of the usual
+          // 10-million-product limit.
+          exactWork+=k;if(exactWork>200000)return new Err('#LICZBA!');
+          const view=new DataView(new ArrayBuffer(8));let total=0n;
+          for(let i=0;i<k;i++)total+=binary64Integer(aa[r][i],view)*binary64Integer(bb[i][c],view);
+          return NUM(roundProductInteger(total));
         }));
       }
       case 'TRANSPOSE': return args.length ? transpose(rng(0)) : new Err('#ARG!');
@@ -4308,6 +4418,7 @@ export class Evaluator {
         return new Err('#LICZBA!');
       }
       case 'HOUR': case 'MINUTE': case 'SECOND': {
+        if(args.length!==1||args[0].t==='omitted')return new Err('#ARG!');
         const x = n(0); if (isErr(x)) return x;
         // The editor and TIMEVALUE preserve milliseconds. Recover that
         // precision before rounding to the nearest whole second: IEEE day
@@ -4651,11 +4762,24 @@ export class Evaluator {
           const logRatio=change> -0.5&&change<0.5?Math.log1p(change):Math.log(c)-Math.log(b);
           return NUM(logRatio/Math.log1p(a));
         }
-        if (name==='ISPMT') return c===0 ? new Err('#DZIEL/0!') : NUM(-d*a*(1-b/c));
+        if(name==='ISPMT'){
+          if(c===0)return new Err('#DZIEL/0!');
+          const difference=c-b;
+          // Keep the remaining periods in the numerator rather than
+          // rounding b/c near one or overflowing the interest product.
+          return NUM(Number.isFinite(difference)?stableProduct([-d,a,difference],[c]):
+            stableProduct([-d,a,c/2-b/2,2],[c]));
+        }
         if (name==='DDB') {
           if (a<0 || b<0 || c<=0 || d<1 || d>c || e<=0) return invalid;
-          const rate=Math.min(1,e/c), opening=a*(1-rate)**(d-1);
-          return NUM(Math.max(0,Math.min(opening*rate,opening-b)));
+          const rate=Math.min(1,e/c);
+          if(!a)return 0;
+          const logDecay=d===1?0:rate===1?-Infinity:rate<2**-1022?
+            -scaledRatio(e,d-1,c):(d-1)*Math.log1p(-rate);
+          const decay=Math.exp(logDecay);
+          const opening=decay>=2**-1022?a*decay:Math.exp(Math.log(a)+logDecay);
+          const depreciation=rate<2**-1022?scaledRatio(opening,e,c):opening*rate;
+          return NUM(Math.max(0,Math.min(depreciation,opening-b)));
         }
         if (name==='NPER') {
           if (a<=-1) return invalid;

@@ -33,9 +33,31 @@ export function transformTable(table:PMNode,where:TableLocation,operation:TableO
    if(grid.slice(first).some(isHeader))return null;
    const picked=h();const collator=new Intl.Collator('pl',{numeric:true,sensitivity:'base'});
    const direction=operation==='sort-asc'?1:-1;
-   const ordered=rows.slice(first).map((r,index)=>({r,index,value:contentText(r.content[column]).trim()})).sort((a,b)=>
+   const records=rows.slice(first).map((r,index)=>({r,index,value:contentText(r.content[column]).trim()}));
+   // Natural string ordering is useful for mixed labels but puts 1.10
+   // after 1.2. For a wholly numerical column use decimal values, including
+   // Polish decimal commas; leave identifiers/mixed text in natural order.
+   const decimal=(v:string)=>/^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(v);
+   const numeric=records.every(x=>!x.value||decimal(x.value));
+   const parts=(v:string)=>{
+    const [whole='',fraction='']=v.replace(/^[+-]/,'').split(/[.,]/);
+    const int=whole.replace(/^0+/,'')||'0',frac=fraction.replace(/0+$/,'');
+    return {int,frac,negative:v.startsWith('-')&&(int!=='0'||frac!=='')};
+   };
+   const lexical=(a:string,b:string)=>a===b?0:a<b?-1:1;
+   const compare=(a:string,b:string)=>{
+    if(!numeric)return collator.compare(a,b);
+    // Compare normalized decimal strings exactly, not floating-point
+    // numbers: a long account number or a very small amount may not fit
+    // in the IEEE-754 representation. A fractional suffix has no trailing
+    // zeros, so lexical ordering also gives its decimal ordering.
+    const x=parts(a),y=parts(b);
+    if(x.negative!==y.negative)return x.negative?-1:1;
+    return (x.negative?-1:1)*(x.int.length-y.int.length||lexical(x.int,y.int)||lexical(x.frac,y.frac));
+   };
+   const ordered=records.sort((a,b)=>
     // Empty values always last and ties remain in their original order.
-    (!a.value&&!!b.value?1:a.value&&!b.value?-1:direction*collator.compare(a.value,b.value))||a.index-b.index).map(x=>x.r);
+    (!a.value&&!!b.value?1:a.value&&!b.value?-1:direction*compare(a.value,b.value))||a.index-b.index).map(x=>x.r);
    rows.splice(first,ordered.length,...ordered);row=rows.indexOf(picked);break;
   }
   case 'equal-width':{
@@ -73,22 +95,55 @@ export function transformTable(table:PMNode,where:TableLocation,operation:TableO
 // Conversion is intentionally limited to one paragraph per cell, without
 // embedded tabs. Cell formatting is removed, but all inline marks and atoms
 // are retained; complex tables are rejected instead of flattening silently.
-export function tableToParagraphs(table:PMNode):PMNode[]|null{
+export type TableSeparator='\t'|';'|',';
+const supportedSeparator=(s:TableSeparator)=>s==='\t'||s===';'||s===',';
+export function tableToParagraphs(table:PMNode,separator:TableSeparator='\t'):PMNode[]|null{
+ if(!supportedSeparator(separator))return null;
  const grid=simpleGrid(table);if(!grid)return null;
- if(grid.some(r=>r.some(c=>c.content?.length!==1||c.content![0].type!=='paragraph'||c.content![0].content?.some(n=>n.text?.includes('\t')))))return null;
+ if(grid.some(r=>r.some(c=>c.content?.length!==1||c.content![0].type!=='paragraph'||c.content![0].content?.some(n=>n.text?.includes(separator)))))return null;
+ // One output paragraph cannot carry two different paragraph layouts.
+ // Reject that conversion rather than silently apply the first cell's layout.
+ const layoutKey=(attrs:PMNode['attrs'])=>JSON.stringify(attrs??{},(_key,value:unknown)=>{
+  if(value&&typeof value==='object'&&!Array.isArray(value)){
+   const obj=value as Record<string,unknown>;
+   return Object.fromEntries(Object.keys(obj).sort().map(k=>[k,obj[k]]));
+  }
+  return value;
+ });
+ if(grid.some(row=>row.some(cell=>layoutKey(cell.content![0].attrs)!==layoutKey(row[0].content![0].attrs))))return null;
  return grid.map(row=>{
   const parts:PMNode[]=[];
-  row.forEach((c,i)=>{if(i)parts.push({type:'text',text:'\t'});parts.push(...(c.content![0].content??[]));});
+  row.forEach((c,i)=>{if(i)parts.push({type:'text',text:separator});parts.push(...(c.content![0].content??[]));});
   return {type:'paragraph',attrs:{...row[0].content![0].attrs},content:parts};
  });
 }
-export function paragraphsToTable(paragraphs:PMNode[]):PMNode|null{
+export function paragraphsToTable(paragraphs:PMNode[],separator:TableSeparator='\t'):PMNode|null{
+ if(!supportedSeparator(separator))return null;
  if(!paragraphs.length||paragraphs.length>500||paragraphs.some(p=>p.type!=='paragraph'))return null;
+ // Preflight the tab count and shape before splitting large text nodes or
+ // creating cell/paragraph objects. Stop at the existing supported limits.
+ let expectedWidth:number|undefined;
+ for(const p of paragraphs){
+  let width=1;
+  for(const node of p.content??[]){
+   if(node.type!=='text'||!node.text)continue;
+   // Removing a structural delimiter must not silently erase the only
+   // character carrying a comment, bookmark or revision identity.
+   if(node.text.includes(separator)&&node.marks?.some(m=>['bookmark','comment','insertion','deletion'].includes(m.type)))return null;
+   let offset=0;
+   while((offset=node.text.indexOf(separator,offset))!==-1){
+    if(++width>100)return null;
+    offset++;
+   }
+  }
+  if(width<2||width*paragraphs.length>10000||(expectedWidth!==undefined&&width!==expectedWidth))return null;
+  expectedWidth=width;
+ }
  const rows=paragraphs.map(p=>{
   const cells:PMNode[][]=[[]];
   for(const node of p.content??[]){
-   if(node.type!=='text'||!node.text?.includes('\t')){cells.at(-1)!.push(node);continue;}
-   const parts=node.text.split('\t');parts.forEach((part,i)=>{if(i)cells.push([]);if(part)cells.at(-1)!.push({...node,text:part});});
+   if(node.type!=='text'||!node.text?.includes(separator)){cells.at(-1)!.push(node);continue;}
+   const parts=node.text.split(separator);parts.forEach((part,i)=>{if(i)cells.push([]);if(part)cells.at(-1)!.push({...node,text:part});});
   }
   return cells.map(content=>({type:'tableCell',content:[{type:'paragraph',attrs:{...p.attrs},content}]}));
  });

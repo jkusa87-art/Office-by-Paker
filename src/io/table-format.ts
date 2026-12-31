@@ -51,7 +51,15 @@ export function bordersData(b:CellBorders):string{
 export function parseBorders(v:unknown):CellBorders|null{
   if(typeof v!=='string')return null;const p=v.split(',');if(p.length!==4)return null;
   const o:CellBorders={};
-  for(let i=0;i<4;i++){if(p[i]==='-')continue;const [style,size,color,...rest]=p[i].split(':');if(rest.length)return null;const b=normalBorder({style,size:Number(size),color});if(!b)return null;o[CELL_SIDES[i]]=b;}
+  for(let i=0;i<4;i++){
+    if(p[i]==='-')continue;
+    const fields=p[i].split(':');if(fields.length!==3)return null;
+    const [style,size,color]=fields;
+    // The packed HTML representation is decimal, not JavaScript number syntax.
+    // Even a disabled edge must have a complete and valid serialized record.
+    if(!/^\d+$/.test(size)||Number(size)>96||!(/^[0-9a-f]{6}$/i.test(color)||color==='auto'))return null;
+    const b=normalBorder({style,size:Number(size),color});if(!b)return null;o[CELL_SIDES[i]]=b;
+  }
   return Object.keys(o).length?o:null;
 }
 export function customBorders(b:CellBorders):CellBorders|null{

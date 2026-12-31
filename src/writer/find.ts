@@ -57,7 +57,7 @@ function replaceHit(tr: Transaction, hit: Hit, text: string): number {
   const marks = $from.marksAcross($to) ?? [];
   const nodes: PMNode[] = [];
   text.split(/\r\n?|\n/).forEach((part,i) => {
-    if (i) nodes.push(hardBreak.create());
+    if (i) nodes.push(hardBreak.create(null,null,marks));
     if (part) nodes.push(schema.text(part,marks));
   });
   tr.replaceWith(from,to,nodes);

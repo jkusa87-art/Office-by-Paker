@@ -57,13 +57,17 @@ const fmt = (n: number) => (Math.abs(n) >= 1e12 || (n !== 0 && Math.abs(n) < 0.0
 
 /** Use the same numeric/ordinal X coordinate policy in display and export. */
 export function scatterXValues(cats:readonly string[]) {
+  let numeric=false;
   const xs=cats.map(c=>{
     const t=c.trim();
     // Labels such as 0x10 are identifiers, not decimal X coordinates.
-    return /^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?$/i.test(t)
-      ? Number(t.replace(',','.')) : NaN;
+    if(!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?$/i.test(t))return NaN;
+    // An overflowing decimal is an invalid numerical coordinate, not a
+    // reason to invent ordinal coordinates for the entire numeric series.
+    numeric=true;
+    const value=Number(t.replace(',','.'));
+    return Number.isFinite(value)?value:NaN;
   });
-  const numeric=xs.some(Number.isFinite);
   return {numeric,values:numeric?xs:cats.map((_,i)=>i+1)};
 }
 
@@ -103,7 +107,7 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
     missing:cats.map((_,i)=>s.missing?.[i]===true||!Number.isFinite(s.vals[i]))}));
   const head = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${width}" height="${height}" font-family="Segoe UI, Arial, sans-serif"><rect width="${w}" height="${h}" fill="#fff"/>`;
   const title = def.title ? `<text x="${w / 2}" y="20" text-anchor="middle" font-size="14" font-weight="600" fill="#2d3748">${esc(def.title)}</text>` : '';
-  if (!series.length || !cats.length) return head + title + `<text x="${w / 2}" y="${h / 2}" text-anchor="middle" font-size="12" fill="#718096">Brak danych liczbowych w zakresie</text></svg>`;
+  if (!series.length || !cats.length || !series.some(s=>s.missing.some(m=>!m))) return head + title + `<text x="${w / 2}" y="${h / 2}" text-anchor="middle" font-size="12" fill="#718096">Brak danych liczbowych w zakresie</text></svg>`;
   const legendH = series.length > 1 || def.type === 'pie' ? 22 : 0;
   const top = def.title ? 32 : 12, bottom = 28 + legendH;
   let body = '';
@@ -179,13 +183,15 @@ export function chartSvg(def: Pick<ChartDef, 'type' | 'title'>, data: ChartData,
     if(!finiteX.length)return head+title+'<text x="50%" y="50%" text-anchor="middle" fill="#718096">Brak par danych liczbowych</text></svg>';
     const xmin = finiteX.reduce((a,b) => Math.min(a,b), Infinity), xmax = finiteX.reduce((a,b) => Math.max(a,b), -Infinity);
     // Scale before subtracting: opposite large finite values may have an infinite difference.
+    const rawSpan=xmax-xmin, useRaw=Number.isFinite(rawSpan);
     const magnitude = Math.max(Math.abs(xmin), Math.abs(xmax)) || 1;
-    const lo = xmin / magnitude, hi = xmax / magnitude, span = hi - lo;
+    const lo = xmin / magnitude, hi = xmax / magnitude, span = useRaw?rawSpan:hi-lo;
     const at = (fraction: number) => left + 10 + fraction * (pw - 20);
-    const px = (v: number) => at(span ? (v / magnitude - lo) / span : 0.5);
+    // Subtract before scaling for tightly spaced nonzero coordinates.
+    const px = (v: number) => at(span ? (useRaw?v-xmin:v/magnitude-lo)/span : 0.5);
     for (let t = 0; t <= (span ? 4 : 0); t++) {
       const fraction = span ? t / 4 : 0.5;
-      const v = span ? (lo * (1-fraction) + hi * fraction) * magnitude : xmin;
+      const v = span ? (useRaw?xmin+rawSpan*fraction:(lo * (1-fraction) + hi * fraction) * magnitude) : xmin;
       const x = at(fraction);
       body += `<line x1="${x}" x2="${x}" y1="${top}" y2="${top + ph}" stroke="#f0f4f8"/><text x="${x}" y="${top + ph + 14}" text-anchor="middle" font-size="10" fill="#4a5568">${fmt(v)}</text>`;
     }

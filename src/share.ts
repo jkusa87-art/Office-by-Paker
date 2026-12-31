@@ -103,7 +103,17 @@ function openShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport)
       if(typeof navigator.share==='function' && typeof navigator.canShare==='function'){
         try { nativeWebShare=navigator.canShare({files:[f]}); } catch { /* use explicit download fallback */ }
       }
-      if(nativeWebShare){await navigator.share({ files: [f], title: name });close();return;}
+      if(nativeWebShare){
+        try { await navigator.share({ files: [f], title: name });close();return; }
+        catch(error) {
+          // Generating a document may outlive transient browser activation.
+          // A denied/unavailable system share is not proof of a send. Offer
+          // the existing download-and-attach path instead, never after user
+          // cancellation or an ambiguous delivery error (possible duplicate).
+          if(!['NotAllowedError','NotSupportedError'].includes((error as Error)?.name))throw error;
+          if(!bg.isConnected)return;
+        }
+      }
       if (!await download(name, blob, blob.type) || !bg.isConnected) return;
       const destination=TARGETS.find(x=>x[0]===t);
       if(!destination)return;
@@ -120,3 +130,4 @@ function openShare(root: HTMLElement, job: () => PrintJob, prepare: ShareExport)
     }
   });
 }
+

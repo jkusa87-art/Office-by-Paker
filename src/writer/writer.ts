@@ -551,8 +551,8 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     const current=pasteTarget(), originalGap=page.colGap;
     return sheet(root, 'Kolumny zaznaczonych akapitów', `<div class="tpls">${[['1', 'Jedna', 'zdejmij kolumny z tego fragmentu'], ['2', 'Dwie', 'fragment w dwóch kolumnach'], ['3', 'Trzy', 'fragment w trzech kolumnach']].map(([v, n, d]) => `<button type="button" data-v="${v}"><b>${n}</b><span>${d}</span></button>`).join('')}</div>`, (v) => {
     if(!current()||!editor.isEditable||page.colGap!==originalGap||!['1','2','3'].includes(v))return;
-    setColumns(editor, Number(v), originalGap);
-    toast(root, Number(v) > 1 ? 'Zaznaczone akapity są teraz w kolumnach.' : 'Usunięto kolumny z fragmentu.');
+    if(setColumns(editor, Number(v), originalGap))toast(root, Number(v) > 1 ? 'Zaznaczone akapity są teraz w kolumnach.' : 'Usunięto kolumny z fragmentu.');
+    else toast(root,'Nie zmieniono układu kolumn w tym zaznaczeniu.');
     });
   });
   on('xref', () => pickRef());
@@ -1037,14 +1037,18 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       '-', item('Cytat', press('quote'), '', mark('blockquote')), item('Tekst wstępnie sformatowany', chain((c) => c.toggleCodeBlock()), '', mark('codeBlock')),
     ]],
     ['Tabela', [
-      item('Wstaw tabelę…', press('table')), item('Zamień zaznaczony tekst tabulatorowy na tabelę', () => convertTextToTable(editor,root)), '-',
+      item('Wstaw tabelę…', press('table')), item('Zamień zaznaczony tekst tabulatorowy na tabelę', () => convertTextToTable(editor,root)),
+      item('Zamień tekst rozdzielony średnikami na tabelę', () => convertTextToTable(editor,root,';')),
+      item('Zamień tekst rozdzielony przecinkami na tabelę', () => convertTextToTable(editor,root,',')), '-',
       item('Zaznacz wiersz', () => selectTablePart(editor,'row'), '', inTable), item('Zaznacz kolumnę', () => selectTablePart(editor,'column'), '', inTable), item('Zaznacz całą tabelę', () => selectTablePart(editor,'all'), '', inTable), '-',
       item('Sortuj wiersze rosnąco według bieżącej kolumny', () => operateTable(editor,root,'sort-asc'), '', inTable), item('Sortuj wiersze malejąco według bieżącej kolumny', () => operateTable(editor,root,'sort-desc'), '', inTable),
       item('Wyrównaj szerokości kolumn', () => operateTable(editor,root,'equal-width'), '', inTable), item('Wyrównaj minimalne wysokości wierszy', () => operateTable(editor,root,'equal-height'), '', inTable), '-',
       item('Powiel bieżący wiersz', () => operateTable(editor,root,'duplicate-row'), '', inTable), item('Powiel bieżącą kolumnę', () => operateTable(editor,root,'duplicate-column'), '', inTable),
       item('Przenieś wiersz w górę', () => operateTable(editor,root,'row-up'), '', inTable), item('Przenieś wiersz w dół', () => operateTable(editor,root,'row-down'), '', inTable),
       item('Przenieś kolumnę w lewo', () => operateTable(editor,root,'column-left'), '', inTable), item('Przenieś kolumnę w prawo', () => operateTable(editor,root,'column-right'), '', inTable),
-      item('Zamień tabelę na tekst z tabulatorami (bez stylu komórek)', () => convertTableToText(editor,root), '', inTable), '-',
+      item('Zamień tabelę na tekst z tabulatorami (bez stylu komórek)', () => convertTableToText(editor,root), '', inTable),
+      item('Zamień tabelę na tekst ze średnikami (bez stylu komórek)', () => convertTableToText(editor,root,';'), '', inTable),
+      item('Zamień tabelę na tekst z przecinkami (bez stylu komórek)', () => convertTableToText(editor,root,','), '', inTable), '-',
 
       item('Wiersz powyżej', chain((c) => c.addRowBefore()), '', inTable), item('Wiersz poniżej', press('t-row'), '', inTable),
       item('Kolumna z lewej', chain((c) => c.addColumnBefore()), '', inTable), item('Kolumna z prawej', press('t-col'), '', inTable), '-',
@@ -1060,11 +1064,11 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       item('Liczba słów…', press('stats'), 'Ctrl+Shift+C'),
       item('Sprawdzanie pisowni', () => { editor.view.dom.spellcheck = !editor.view.dom.spellcheck; }, '', { checked: () => editor.view.dom.spellcheck }),
       item('Autokorekta', () => toggleAutoCorrect(autoSt()), '', { checked: () => autoSt().enabled }),
-      item('Imię autora…', press('author')), item('Asystent AI…', press('ai')), '-', item('Kreator dokumentu…', () => openWizard(root, editor)), item('Dyktowanie głosem', () => void dictate(), 'Ctrl+Shift+D', { checked: () => isDictating() }), item('Wstaw podpis odręczny…', () => signatureDialog(root, editor)), item('Moje wzory…', () => openTemplates(root, editor)), item('Zapisz jako wzór…', () => void saveAsTemplate(root, editor)), item('Wypełnij pola…', () => fillFieldsDialog(root, editor, toast)), item('Następne pole do uzupełnienia', () => { if (!nextField(editor)) toast(root, 'Brak pól do uzupełnienia.'); }, 'F4'),
+      item('Imię autora…', press('author')), item('Asystent AI…', press('ai')), '-', item('Kreator dokumentu…', () => openWizard(root, editor)), item('Dyktowanie głosem', () => void dictate(), 'Ctrl+Shift+D', { checked: () => isDictating() }), item('Wstaw podpis odręczny…', () => signatureDialog(root, editor)), item('Moje wzory…', () => openTemplates(root, editor)), item('Zapisz jako wzór…', () => void saveAsTemplate(root, editor)), item('Wypełnij pola…', () => fillFieldsDialog(root, editor, toast)), item('Następne pole do uzupełnienia', () => { if (!nextField(editor)) toast(root, 'Brak pól do uzupełnienia.'); }, 'F4'), item('Poprzednie pole do uzupełnienia', () => { if (!nextField(editor,true)) toast(root, 'Brak pól do uzupełnienia.'); }, 'Shift+F4'),
     ]],
     ['Pomoc', [
       item('Szukaj w menu…', () => { root.querySelector<HTMLInputElement>('.menusearch')?.focus(); }, 'Alt+/'),
-      item('Skróty klawiszowe', () => sheet(root, 'Skróty klawiszowe', shortcutsTable([['Ctrl+S', 'Zapisz'], ['Ctrl+O', 'Otwórz'], ['Ctrl+P', 'Drukuj'], ['Alt+/', 'Szukaj w menu'], ['Tab / Shift+Tab', 'Tabulator; w liście – poziom; w tabeli – następna komórka'], ['Ctrl+] / Ctrl+[', 'Wcięcie większe / mniejsze'], ['Shift+Enter', 'Nowy wiersz w tym samym akapicie'], ['Ctrl+Enter', 'Podział strony'], ['Ctrl+Shift+Spacja', 'Spacja nierozdzielająca'], ['Ctrl+B / I / U', 'Pogrubienie / pochylenie / podkreślenie'], ['Ctrl+L / E / R / J', 'Do lewej / środek / do prawej / wyjustuj'], ['Ctrl+Shift+. / ,', 'Większa / mniejsza czcionka'], ['Ctrl+Shift+7 / 8 / 9', 'Lista numerowana / punktowana / zadań'], ['Ctrl+K', 'Łącze'], ['Ctrl+Alt+1–3', 'Nagłówki'], ['Alt+Shift+↑ / ↓', 'Przenieś akapit w górę / w dół'], ['Ctrl+F10', 'Znaki niedrukowane'], ['Ctrl+F / Ctrl+H', 'Znajdź / zamień'], ['Ctrl+Alt+M', 'Komentarz'], ['Ctrl+Shift+E', 'Śledź zmiany'], ['Ctrl+Shift+C', 'Liczba słów']]))),
+      item('Skróty klawiszowe', () => sheet(root, 'Skróty klawiszowe', shortcutsTable([['Ctrl+S', 'Zapisz'], ['Ctrl+O', 'Otwórz'], ['Ctrl+P', 'Drukuj'], ['Alt+/', 'Szukaj w menu'], ['Tab / Shift+Tab', 'Tabulator; w liście – poziom; w tabeli – następna komórka'], ['Ctrl+] / Ctrl+[', 'Wcięcie większe / mniejsze'], ['Shift+Enter', 'Nowy wiersz w tym samym akapicie'], ['Ctrl+Enter', 'Podział strony'], ['Ctrl+Shift+Spacja', 'Spacja nierozdzielająca'], ['Ctrl+B / I / U', 'Pogrubienie / pochylenie / podkreślenie'], ['Ctrl+L / E / R / J', 'Do lewej / środek / do prawej / wyjustuj'], ['Ctrl+Shift+. / ,', 'Większa / mniejsza czcionka'], ['Ctrl+Shift+7 / 8 / 9', 'Lista numerowana / punktowana / zadań'], ['Ctrl+K', 'Łącze'], ['Ctrl+Alt+1–3', 'Nagłówki'], ['Alt+Shift+↑ / ↓', 'Przenieś akapit w górę / w dół'], ['Ctrl+F10', 'Znaki niedrukowane'], ['Ctrl+F / Ctrl+H', 'Znajdź / zamień'], ['Ctrl+Alt+M', 'Komentarz'], ['Ctrl+Shift+E', 'Śledź zmiany'], ['Ctrl+Shift+C', 'Liczba słów'], ['F4 / Shift+F4', 'Następne / poprzednie pole do uzupełnienia']]))),
       item('Sprawdź nową wersję', openSite),
     ]],
   ]);
@@ -1401,3 +1405,4 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     discard: () => { localStorage.removeItem(DRAFT_KEY); drafts.cancel(); },
   });
 }
+
