@@ -88,9 +88,11 @@ export function tableClipboardText(slice: Slice): string {
 
 /** Calc still exports legacy font and alignment attributes in HTML. */
 export function calcHtml(html: string): string {
-  if (!/<table\b/i.test(html) || /data-pm-slice=/.test(html)) return html;
+  if (!/<table\b/i.test(html)) return html;
   const template = document.createElement('template');
   template.innerHTML = html;
+  // Only actual ProseMirror metadata suppresses spreadsheet normalization.
+  if(template.content.querySelector('[data-pm-slice]'))return html;
   const legacySizes = [0,10,13,16,18,24,32,48];
   for (const font of template.content.querySelectorAll<HTMLElement>('td font,th font')) {
     const span = document.createElement('span');

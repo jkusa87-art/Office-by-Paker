@@ -3242,7 +3242,7 @@ export class Evaluator {
       case 'ISERROR': return args.length!==1||args[0].t==='omitted'?new Err('#ARG!'):isErr(arg(0));
       case 'ISNA': return args.length!==1||args[0].t==='omitted'?new Err('#ARG!'):isNa(arg(0));
       case 'ISLOGICAL': return args.length!==1||args[0].t==='omitted'?new Err('#ARG!'):typeof arg(0) === 'boolean';
-      case 'ISEVEN': case 'ISODD': { if(args.length!==1||args[0].t==='omitted')return new Err('#ARG!'); const x = n(0); return isErr(x) ? x : (Math.floor(Math.abs(x)) % 2 === 0) === (name === 'ISEVEN'); }
+      case 'ISEVEN': case 'ISODD': { const x = n(0); return isErr(x) ? x : (Math.floor(Math.abs(x)) % 2 === 0) === (name === 'ISEVEN'); }
       // ---- tekst
       case 'FIND': case 'SEARCH': {
         if (args.length < 2 || args.length > 3) return new Err('#ARG!');
@@ -4951,7 +4951,7 @@ export class Evaluator {
         return new Err('#LICZBA!');
       }
       case 'PMT': case 'FV': case 'PV': {
-        if(args.length<3||args.length>5||args.slice(0,3).some(a=>a.t==='omitted'))return new Err('#ARG!');
+        if(args.length<3||args.length>5)return new Err('#ARG!');
         const r=n(0),np=n(1),a=n(2),b=n(3,0),ty=n(4,0);
         if(isErr(r))return r;if(isErr(np))return np;if(isErr(a))return a;if(isErr(b))return b;if(isErr(ty))return ty;
         const R=r,N=np,A=a,B=b,T=ty;
@@ -4979,7 +4979,7 @@ export class Evaluator {
         return f===0?new Err('#DZIEL/0!'):NUM(-(B+A*ann)/f);
       }
       case 'NPV': {
-        if(args.length < 2 || args.length > 255 || args[0].t==='omitted' || args[1].t==='omitted') return new Err('#ARG!');
+        if(args.length < 2 || args.length > 255) return new Err('#ARG!');
         const r = n(0); if (isErr(r)) return r;
         if(r === -1) return new Err('#DZIEL/0!');
         const values=this.flat(args.slice(1),si,true);

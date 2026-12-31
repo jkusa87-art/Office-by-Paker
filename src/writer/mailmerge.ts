@@ -43,6 +43,7 @@ export async function readData(file: File): Promise<MergeData> {
   async function boundedBuffer(){
     const buf=await file.arrayBuffer();
     if(buf.byteLength>MAX_MERGE_INPUT_BYTES)throw inputTooLarge();
+    if(buf.byteLength!==file.size)throw new Error('Niekompletny odczyt danych korespondencji seryjnej.');
     return buf;
   }
   if (ext === 'csv' || ext === 'tsv' || ext === 'txt') {
@@ -164,7 +165,8 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
   const fill = (n: J, row: Record<string, string>, first: boolean): J[] => {
     // Comments are still kept only in the first copy. Bookmark names are
     // rewritten together with their references, not discarded.
-    const marks = n.marks?.filter(m=>first||m.type!=='comment').map(m=>{
+    const marks = n.marks?.filter(m=>first||m.type!=='comment').map(original=>{
+      const m={...original,...(original.attrs?{attrs:structuredClone(original.attrs)}:{})};
       if(m.type==='bookmark'&&typeof m.attrs?.name==='string')
         return {...m,attrs:{...m.attrs,name:recordName(m.attrs.name,first)}};
       if(!first&&(m.type==='insertion'||m.type==='deletion')&&typeof m.attrs?.id==='string')
@@ -205,7 +207,7 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
       return parts;
     }
     account(1, n.text?.length ?? 0);
-    const out: J = { ...n };
+    const out: J = { ...n, ...(n.attrs?{attrs:structuredClone(n.attrs)}:{}) };
     if(n.type==='xref'&&typeof n.attrs?.target==='string')
       out.attrs={...n.attrs,target:recordName(n.attrs.target,first)};
     if (marks) out.marks = marks;
