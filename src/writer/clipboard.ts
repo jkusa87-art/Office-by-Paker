@@ -57,6 +57,9 @@ export function tableClipboardText(slice: Slice): string {
     const values: string[] = [];
     for (let c=0; c<map.width; c++) {
       const index = r*map.width+c, pos = map.map[index];
+      // TableMap uses zero for a missing slot in a ragged imported table.
+      // Position zero points to a row, not to a real cell.
+      if(!pos){values.push('');continue;}
       if ((c && map.map[index-1] === pos) || (r && map.map[index-map.width] === pos)) {
         values.push(''); continue;
       }

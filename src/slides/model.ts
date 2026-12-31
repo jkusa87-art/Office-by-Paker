@@ -319,7 +319,10 @@ export function tableRangeCsv(el:El,range:TableRange):string|undefined{
       length+=quoted.length+2;if(length>2000000)return;row.push(quoted);
     }rows.push(row.join(','));
   }
-  return rows.join('\r\n');
+  // An Excel-style separator directive is also valid literal cell data.
+  // Declare the actual comma delimiter first to keep that first record.
+  const directiveLike=/^(?:"sep=[,;|\t]"|sep=[,;|\t])$/i.test(rows[0]??'');
+  return (directiveLike?'sep=,\r\n':'')+rows.join('\r\n');
 }
 /** Fill a row- or column-major rectangle with exact fixed-decimal numbers. */
 export function tableNumberSeries(el:El,range:TableRange,start:string,step:string,axis:'row'|'col'):Partial<El>|undefined{

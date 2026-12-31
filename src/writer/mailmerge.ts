@@ -122,7 +122,7 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
   // Keep internal reference targets separate for each merged record.
   // Reserve existing bookmark and unresolved reference names, so a newly
   // generated name cannot accidentally turn a broken reference into a valid one.
-  const sourceNames=new Set<string>(),reserved=new Set<string>();
+  const sourceNames=new Set<string>(),reserved=new Set<string>(),reservedRevisions=new Set<string>();
   const localTarget=(href:unknown):string|null=>{
     if(typeof href!=='string'||!href.startsWith('#')||href.length<2)return null;
     try{return decodeURIComponent(href.slice(1));}catch{return href.slice(1);}
@@ -135,6 +135,7 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
     const {node:n,depth}=stack.pop()!;
     if(++scanned>MAX_NODES||depth>256)throw new Error('Dokument seryjny jest za duży. Podziel rekordy na mniejsze partie.');
     for(const m of n.marks??[]){
+      if((m.type==='insertion'||m.type==='deletion')&&typeof m.attrs?.id==='string')reservedRevisions.add(m.attrs.id);
       if(m.type==='bookmark'&&typeof m.attrs?.name==='string'){
         sourceNames.add(m.attrs.name);reserved.add(m.attrs.name);
       } else if(m.type==='link'){
@@ -144,8 +145,13 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
     if(n.type==='xref'&&typeof n.attrs?.target==='string')reserved.add(n.attrs.target);
     for(const child of n.content??[])stack.push({node:child,depth:depth+1});
   }
-  let serial=0;
-  let names=new Map<string,string>();
+  let serial=0,revisionSerial=0;
+  let names=new Map<string,string>(),revisions=new Map<string,string>();
+  const revisionId=(type:string,id:string)=>{
+    const key=type+':'+id;let next=revisions.get(key);
+    if(next===undefined){do{next='_PakerMergeRevision'+(++revisionSerial).toString(36);}while(reservedRevisions.has(next));reservedRevisions.add(next);revisions.set(key,next);}
+    return next;
+  };
   const recordName=(name:string,first:boolean)=>{
     if(first||!sourceNames.has(name))return name;
     let found=names.get(name);
@@ -161,6 +167,8 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
     const marks = n.marks?.filter(m=>first||m.type!=='comment').map(m=>{
       if(m.type==='bookmark'&&typeof m.attrs?.name==='string')
         return {...m,attrs:{...m.attrs,name:recordName(m.attrs.name,first)}};
+      if(!first&&(m.type==='insertion'||m.type==='deletion')&&typeof m.attrs?.id==='string')
+        return {...m,attrs:{...m.attrs,id:revisionId(m.type,m.attrs.id)}};
       if(m.type==='link'){
         const target=localTarget(m.attrs?.href);
         if(target!==null){const next=recordName(target,first);if(next!==target)return {...m,attrs:{...m.attrs,href:'#'+encodeURIComponent(next)}};}
@@ -171,6 +179,10 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
       const name = n.attrs?.name;
       if (!Object.prototype.hasOwnProperty.call(row,name)) throw new Error('Brak kolumny: ' + name);
       const value = row[name];
+      // Reject data that cannot survive a native XML document round-trip.
+      // Keep legal tabs, CR/LF and supplementary Unicode characters.
+      if(typeof value!=='string'||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\uD800-\uDFFF\uFFFE\uFFFF]/u.test(value))
+        throw new Error('Niepoprawne znaki w polu korespondencji: '+name);
       // There is no zero-width text node in the Writer schema. Do not
       // silently erase a bookmarked/commented empty field and its identity.
       if(!value&&marks?.some(m=>m.type==='bookmark'||m.type==='comment'))
@@ -202,7 +214,7 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
   };
   const content: J[] = [];
   rows.forEach((row, i) => {
-    names=new Map();
+    names=new Map();revisions=new Map();
     if (i && content[content.length-1]?.type !== 'pageBreak' && doc.content?.[0]?.type !== 'pageBreak') {
       account(1);
       content.push({ type: 'pageBreak' });
