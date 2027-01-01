@@ -18,7 +18,7 @@ describe('P13 slide compatibility improvements 029–036',()=>{
     const native=await cross(deck),p=native.slides[0].els[0].paras!;
     expect(p.map(v=>[v.runs.map(r=>r.t).join(''),v.bullet,v.bulletLevel])).toEqual([['First',true,undefined],['Nested',true,2],['Sub',true,1]]);
     const editor=document.createElement('div');editor.innerHTML=parasToHtml(p);
-    expect(editor.querySelector<HTMLElement>('[data-bullet-level="2"]')?.style.marginLeft).toBe('54px');
+    expect(editor.querySelector<HTMLElement>('[data-bullet-level="2"]')?.style.marginLeft).toBe('81px');
     expect(roundTripEditing(p).map(v=>v.bulletLevel)).toEqual([undefined,2,1]);
   });
   it('P13-030 keeps native custom bullet symbols independent of normal bullets and editable text',async()=>{

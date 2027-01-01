@@ -41,16 +41,14 @@ it('P04-073 new shapes and charts fit custom slide dimensions, PPTX stays editab
  click('#redo');fit(current());
  const pptx=await importPptx(await exportPptx(current()));
  fit(pptx);expect(pptx.slides[0].els.find(e=>e.type==='chart')?.ch?.series[0].vals).toEqual([2]);
- // ODP currently exports charts as images, not native chart objects.
- // Use a tiny synthetic raster fixture to test the real geometry round-trip,
- // independently of the mocked decoding error in this jsdom test.
+ // ODP zapisuje wykres jako obiekt z danymi; obrazek jest tylko podglądem.
  const copy:Deck=JSON.parse(JSON.stringify(current()));
  const chart=copy.slides[0].els.find(e=>e.type==='chart')!;
  chart.img='fixture';copy.media.fixture='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a+ZkAAAAASUVORK5CYII=';
  const odp=await importOdp(await exportOdp(copy));
  fit(odp);expect(odp.slides[0].els.some(e=>e.type==='rect')).toBe(true);
- const raster=odp.slides[0].els.find(e=>e.type==='image')!;
- expect(raster).toBeTruthy();
+ const raster=odp.slides[0].els.find(e=>e.type==='chart')!;
+ expect(raster.ch?.series[0].vals).toEqual([2]);
  for(const k of ['x','y','w','h'] as const)expect(raster[k]).toBeCloseTo(chart[k],1);
 });
 it('P04-074 keys focused on modal buttons do not delete or duplicate the selected slide object',async()=>{

@@ -39,8 +39,7 @@ it('P15-085 crops multiple images independently, preserves mixed unspecified sid
  deck.slides[0].els=app.elements();
  const d=await importPptx(await exportPptx(deck));
  expect(d.slides[0].els.map(e=>e.crop)).toEqual([{left:.3,top:0,right:.2,bottom:0},{left:.3,top:0,right:.4,bottom:0}]);
- // Existing ODP exporter deliberately rejects unsupported source-rectangle cropping instead of losing it.
- await expect(exportOdp(deck)).rejects.toThrow(/kadrowania obrazu w ODP/);
+ expect((await importOdp(await exportOdp(deck))).slides[0].els.map(e=>Math.round(e.crop!.right*1e4)/1e4)).toEqual([.2,.4]);
  expect(app.elements().map(e=>e.crop?.right)).toEqual([.2,.4]);
  app.undo();expect(app.elements().map(e=>e.crop?.left)).toEqual([.1,.2]);
 });

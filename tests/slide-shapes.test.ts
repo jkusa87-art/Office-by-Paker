@@ -12,10 +12,10 @@ it('chmura, serce i wykres pierścieniowy przetrwają zapis PPTX', async () => {
   expect(xml).toContain('prst="cloud"'); expect(xml).toContain('prst="heart"'); expect(xml).toContain('CHMURKA');
   expect(await z.file(Object.keys(z.files).find(f=>/^ppt\/charts\/[^/]+\.xml$/.test(f))!)!.async('string')).toContain('<c:doughnutChart>');
 });
-it('kształty wracają z ODP jako ta sama ścieżka', async () => {
+it('kształty wracają z ODP pod swoją nazwą', async () => {
   const src = await load(); src.slides[0].els = src.slides[0].els.filter((e) => e.type !== 'chart'); // podgląd wykresu powstaje dopiero w przeglądarce
   const back = await importOdp(await exportOdp(src)), shapes = back.slides[0].els.filter((e) => e.geom); expect(shapes).toHaveLength(2);
-  expect(shapes[0].geom!.path!.startsWith('M 20 88 C 6 88')).toBe(true);
+  expect(shapes.map((e) => e.geom!.prst)).toEqual(['cloud', 'heart']);
   expect((await JSZip.loadAsync(await exportPptx(back))).file('ppt/slides/slide1.xml')).toBeTruthy();
 });
 it('każdy kształt z menu ma poprawną ścieżkę i zapis własnej geometrii', () => {

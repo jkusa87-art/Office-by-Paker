@@ -48,7 +48,7 @@ describe('P12 slides changes 021–028',()=>{
     const result=await importPptx(await bytes(zip));
     expect(result.slides[0].els[0].paras?.[0].runs.map(r=>r.font)).toEqual(['Georgia','Courier New']);
   });
-  it('P12-025 retains native PPTX source cropping, displays the crop and rejects lossy ODP conversion',async()=>{
+  it('P12-025 retains native PPTX source cropping, displays the crop and keeps it in ODP',async()=>{
     const deck=imageDeck(),zip=await JSZip.loadAsync(await exportPptx(deck));
     await edit(zip,'ppt/slides/slide1.xml',s=>s.replace('<a:stretch>','<a:srcRect l="25000" t="10%" r="25000" b="40000"/><a:stretch>'));
     const imported=await importPptx(await bytes(zip));
@@ -61,7 +61,7 @@ describe('P12 slides changes 021–028',()=>{
     expect(img.style.width).toBe('200%');expect(img.style.left).toBe('-50%');expect(img.style.height).toBe('200%');
     const round=await importPptx(await exportPptx(imported));expect(round.slides[0].els[0].crop).toEqual(el.crop);
     expect(round.media[round.slides[0].els[0].img!]).toBe(deck.media.img);
-    await expect(exportOdp(imported)).rejects.toThrow(/kadrowania/);
+    const odp=(await importOdp(await exportOdp(imported))).slides[0].els[0].crop!;for(const k of ['left','top','right','bottom'] as const)expect(odp[k]).toBeCloseTo(el.crop![k],4);
     el.crop={left:.6,top:0,right:.4,bottom:0};await expect(exportPptx(imported)).rejects.toThrow(/kadrowanie/);
   });
   it('P12-026 imports extensionless OPC raster parts from an exact content-type override',async()=>{

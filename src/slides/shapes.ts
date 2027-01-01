@@ -37,8 +37,18 @@ const PATHS: Record<string, string | ((av?: string) => string)> = {
   ribbon2: poly([0, 17], [38, 17], [38, 0], [62, 0], [62, 17], [100, 17], [88, 58], [100, 100], [70, 100], [70, 83], [30, 83], [30, 100], [0, 100], [12, 58]), ribbon: poly([0, 0], [30, 0], [30, 17], [70, 17], [70, 0], [100, 0], [88, 42], [100, 83], [75, 83], [75, 100], [25, 100], [25, 83], [0, 83], [12, 42]),
   flowChartProcess: poly([0, 0], [100, 0], [100, 100], [0, 100]), flowChartDecision: poly([50, 0], [100, 50], [50, 100], [0, 50]), flowChartInputOutput: poly([20, 0], [100, 0], [80, 100], [0, 100]), flowChartTerminator: 'M16 0 L84 0 C105 0 105 100 84 100 L16 100 C-5 100 -5 0 16 0 Z', flowChartDocument: 'M0 0 L100 0 L100 80 C50 80 50 112 0 93 Z', flowChartConnector: oval(50, 50, 50, 50), flowChartPreparation: poly([20, 0], [80, 0], [100, 50], [80, 100], [20, 100], [0, 50]), flowChartManualInput: poly([0, 20], [100, 0], [100, 100], [0, 100]), flowChartManualOperation: poly([0, 0], [100, 0], [80, 100], [20, 100]), flowChartMagneticDisk: 'M0 16 C0 -5 100 -5 100 16 L100 84 C100 105 0 105 0 84 Z', flowChartOffpageConnector: poly([0, 0], [100, 0], [100, 80], [50, 100], [0, 80]), flowChartDelay: 'M0 0 L50 0 C116 0 116 100 50 100 L0 100 Z', flowChartExtract: poly([50, 0], [100, 100], [0, 100]), flowChartMerge: poly([0, 0], [100, 0], [50, 100]),
 };
+const adjust = (av: string | undefined, i: number) => { const m = [...(av ?? '').matchAll(/fmla="val (-?\d+)"/g)][i]; return m ? Number(m[1]) : undefined; };
 /** Ścieżka SVG w polu 100×100 albo undefined (rysujemy wtedy prostokąt). */
-export function shapePath(g: Geom): string | undefined { const p = g.prst ? PATHS[g.prst] : undefined; return g.path ?? (typeof p === 'function' ? p(g.av) : p); }
+export function shapePath(g: Geom, w = 100, h = 100): string | undefined {
+  // Groty strzałek zależą od krótszego boku, więc w szerokim kształcie nie są rozciągnięte.
+  const head = (side: number, i: number) => Math.min(50, Math.max(0, adjust(g.av, i) ?? 50000) / 1000 * Math.min(w, h) / side);
+  if (w > 0 && h > 0 && !g.path) {
+    if (g.prst === 'homePlate') { const x = 100 - Math.min(100, Math.max(0, adjust(g.av, 0) ?? 50000) / 1000 * Math.min(w, h) / w); return poly([0, 0], [x, 0], [100, 50], [x, 100], [0, 100]); }
+    const t = 50 - Math.min(50, Math.max(0, adjust(g.av, 0) ?? 50000) / 2000);
+    if (g.prst === 'leftRightArrow') { const x = head(w, 1); return poly([0, 50], [x, 0], [x, t], [100 - x, t], [100 - x, 0], [100, 50], [100 - x, 100], [100 - x, 100 - t], [x, 100 - t], [x, 100]); }
+    if (g.prst === 'upDownArrow') { const y = head(h, 1); return poly([50, 0], [100, y], [100 - t, y], [100 - t, 100 - y], [100, 100 - y], [50, 100], [0, 100 - y], [t, 100 - y], [t, y], [0, y]); }
+  }
+  const p = g.prst ? PATHS[g.prst] : undefined; return g.path ?? (typeof p === 'function' ? p(g.av) : p); }
 export const EXTRA_SHAPES: [string, string][] = [['cloud', 'Chmura'], ['heart', 'Serce'], ['wedgeRectCallout', 'Dymek prostokątny'], ['wedgeEllipseCallout', 'Dymek owalny'], ['cloudCallout', 'Dymek – myśl'], ['plus', 'Krzyż'], ['donut', 'Pierścień'], ['frame', 'Ramka'], ['sun', 'Słońce'], ['moon', 'Księżyc'], ['lightningBolt', 'Błyskawica'], ['smileyFace', 'Uśmiech'],
   ['star4', 'Gwiazda 4'], ['star6', 'Gwiazda 6'], ['star8', 'Gwiazda 8'], ['irregularSeal1', 'Wybuch'], ['ribbon2', 'Wstęga'], ['leftRightArrow', 'Strzałka w obie strony'], ['upDownArrow', 'Strzałka góra–dół'], ['quadArrow', 'Strzałka w cztery strony'], ['notchedRightArrow', 'Strzałka z wcięciem'], ['homePlate', 'Strzałka – pięciokąt'], ['bentUpArrow', 'Strzałka zagięta'],
   ['can', 'Walec'], ['cube', 'Sześcian'], ['teardrop', 'Kropla'], ['plaque', 'Tabliczka'], ['foldedCorner', 'Kartka'], ['corner', 'Narożnik'], ['mathMultiply', 'Znak ×'], ['mathMinus', 'Znak −'], ['mathEqual', 'Znak ='],
@@ -78,4 +88,101 @@ export function pathToCustom(path: string): string {
     else if (c === 'C') { i++; do { x += `<a:cubicBezTo>${pt(i)}${pt(i + 2)}${pt(i + 4)}</a:cubicBezTo>`; i += 6; } while (i < t.length && /^-?[\d.]/.test(t[i])); } else i++;
   }
   return `<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l="0" t="0" r="r" b="b"/><a:pathLst><a:path w="100000" h="100000">${x}</a:path></a:pathLst></a:custGeom>`;
+}
+
+/** Nazwy kształtów LibreOffice -> PowerPoint. */
+const ODF_NAMES: Record<string, string> = {
+  star4: 'star4', star8: 'star8', star12: 'star12', star24: 'star24', cloud: 'cloud', heart: 'heart', sun: 'sun', moon: 'moon', lightning: 'lightningBolt', smiley: 'smileyFace', cross: 'plus', ring: 'donut', can: 'can', cube: 'cube', frame: 'frame', paper: 'foldedCorner', bang: 'irregularSeal1', teardrop: 'teardrop', 'block-arc': 'blockArc', forbidden: 'noSmoking',
+  'left-right-arrow': 'leftRightArrow', 'up-down-arrow': 'upDownArrow', 'quad-arrow': 'quadArrow', 'notched-right-arrow': 'notchedRightArrow', 'striped-right-arrow': 'stripedRightArrow', 'pentagon-right': 'homePlate', 'rectangular-callout': 'wedgeRectCallout', 'round-rectangular-callout': 'wedgeRoundRectCallout', 'round-callout': 'wedgeEllipseCallout', 'cloud-callout': 'cloudCallout', 'vertical-scroll': 'verticalScroll', 'horizontal-scroll': 'horizontalScroll', 'quad-bevel': 'bevel',
+  'flowchart-process': 'flowChartProcess', 'flowchart-decision': 'flowChartDecision', 'flowchart-data': 'flowChartInputOutput', 'flowchart-terminator': 'flowChartTerminator', 'flowchart-document': 'flowChartDocument', 'flowchart-connector': 'flowChartConnector', 'flowchart-preparation': 'flowChartPreparation', 'flowchart-manual-input': 'flowChartManualInput', 'flowchart-manual-operation': 'flowChartManualOperation', 'flowchart-magnetic-disk': 'flowChartMagneticDisk', 'flowchart-off-page-connector': 'flowChartOffpageConnector', 'flowchart-delay': 'flowChartDelay', 'flowchart-extract': 'flowChartExtract', 'flowchart-merge': 'flowChartMerge',
+};
+/** Kształt z pliku ODF: nazwa PowerPointa i regulacje. Pliki z PowerPointa zapisane w LibreOffice mają nazwy „ooxml-…”. */
+export function odfPreset(type: string, modifiers: string | null): Geom | undefined {
+  const values = (modifiers ?? '').trim().split(/[\s,]+/).filter(Boolean).map(Number), ooxml = /^ooxml-([A-Za-z]\w*)$/.exec(type)?.[1];
+  const list = (v: number[]) => (v.length && v.every(Number.isFinite) ? `<a:avLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">${v.map((x, i) => `<a:gd name="adj${v.length > 1 ? i + 1 : ''}" fmla="val ${Math.round(x)}"/>`).join('')}</a:avLst>` : undefined);
+  if (ooxml) { const av = list(values); return { prst: ooxml, ...(av ? { av } : {}) }; }
+  const prst = ODF_NAMES[type]; if (!prst) return undefined;
+  const av = /Callout$/.test(prst) && values.length === 2 ? list(values.map((v) => (v / 21600 - 0.5) * 100000)) : undefined;
+  return { prst, ...(av ? { av } : {}) };
+}
+/** Ścieżka ODF z równaniami (draw:equation) -> ścieżka 100×100. Łuki eliptyczne poza ćwiartkami zostawiamy. */
+export function evaluateOdfPath(path: string, box: string, modifiers: string, equations: Map<string, string>, w: number, h: number): string | undefined {
+  const b = box.trim().split(/[\s,]+/).map(Number), auto = b.length !== 4 || !(b[2] > b[0]) || !(b[3] > b[1]), L = auto ? 0 : b[0], T = auto ? 0 : b[1], W = auto ? w : b[2] - b[0], H = auto ? h : b[3] - b[1];
+  const mods = modifiers.trim().split(/[\s,]+/).map(Number), vars: Record<string, number> = { left: L, top: T, right: L + W, bottom: T + H, width: W, height: H, logwidth: w, logheight: h, xstretch: 0, ystretch: 0, hasstroke: 1, hasfill: 1, pi: Math.PI };
+  const done = new Map<string, number>(); let steps = 0;
+  const calc = (src: string, depth: number): number => {
+    if (depth > 40 || ++steps > 20000) throw new Error('equation');
+    const t = src.match(/\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|\.\d+|\?\w+|\$\d+|[A-Za-z]\w*|[-+*/(),]/g) ?? []; let i = 0;
+    const atom = (): number => {
+      const x = t[i++];
+      if (x === '-') return -atom(); if (x === '+') return atom();
+      if (x === '(') { const v = sum(); if (t[i++] !== ')') throw new Error('equation'); return v; }
+      if (x === undefined) throw new Error('equation');
+      if (x[0] === '?') return ref(x.slice(1), depth + 1);
+      if (x[0] === '$') return mods[Number(x.slice(1))] ?? NaN;
+      if (/^[\d.]/.test(x)) return Number(x);
+      if (t[i] === '(') {
+        i++; const args = [sum()]; while (t[i] === ',') { i++; args.push(sum()); } if (t[i++] !== ')') throw new Error('equation');
+        const [p, q, r] = args;
+        switch (x) { case 'min': return Math.min(p, q); case 'max': return Math.max(p, q); case 'if': return p > 0 ? q : r; case 'abs': return Math.abs(p); case 'sqrt': return Math.sqrt(p); case 'sin': return Math.sin(p); case 'cos': return Math.cos(p); case 'tan': return Math.tan(p); case 'atan': return Math.atan(p); case 'atan2': return Math.atan2(p, q); default: throw new Error('equation'); }
+      }
+      if (!(x in vars)) throw new Error('equation');
+      return vars[x];
+    };
+    const product = (): number => { let v = atom(); while (t[i] === '*' || t[i] === '/') v = t[i++] === '*' ? v * atom() : v / atom(); return v; };
+    function sum(): number { let v = product(); while (t[i] === '+' || t[i] === '-') v = t[i++] === '+' ? v + product() : v - product(); return v; }
+    const v = sum(); if (i !== t.length) throw new Error('equation'); return v;
+  };
+  const ref = (name: string, depth: number): number => { const hit = done.get(name); if (hit !== undefined) return hit; const f = equations.get(name); if (f === undefined) throw new Error('equation'); const v = calc(f, depth); done.set(name, v); return v; };
+  try {
+    const t = path.match(/[A-Z]|[?$]?\w+(?:\.\d+)?|-(?:\d+(?:\.\d+)?|\.\d+)/g) ?? []; let out = '', cur: [number, number] = [0, 0], i = 0, cmd = '', turn = false;
+    const val = () => { const v = t[i++]; const x = v === undefined ? NaN : /^[?$A-Za-z]/.test(v) ? calc(v, 0) : Number(v); if (!Number.isFinite(x)) throw new Error('path'); return x; };
+    const pt = (): [number, number] => [(val() - L) / W * 100, (val() - T) / H * 100], s = (p: [number, number]) => p.map(n).join(' ');
+    while (i < t.length) {
+      if (/^[A-Z]$/.test(t[i])) { cmd = t[i++]; turn = cmd === 'Y'; if (cmd === 'Z') out += 'Z '; if (/^[ZNFS]$/.test(cmd)) continue; }
+      if (cmd === 'M' || cmd === 'L') { cur = pt(); out += `${cmd}${s(cur)} `; if (cmd === 'M') cmd = 'L'; }
+      else if (cmd === 'C') { const p = pt(), q = pt(); cur = pt(); out += `C${s(p)} ${s(q)} ${s(cur)} `; }
+      else if (cmd === 'X' || cmd === 'Y') {
+        const e = pt(), k = 0.5523, p: [number, number] = turn ? [cur[0], cur[1] + (e[1] - cur[1]) * k] : [cur[0] + (e[0] - cur[0]) * k, cur[1]], q: [number, number] = turn ? [e[0] - (e[0] - cur[0]) * k, e[1]] : [e[0], e[1] - (e[1] - cur[1]) * k];
+        out += `C${s(p)} ${s(q)} ${s(e)} `; cur = e; turn = !turn;
+      } else return undefined;
+    }
+    return /[LC]/.test(out) && out.length < 200000 ? out.trim() : undefined;
+  } catch { return undefined; }
+}
+/** Ścieżka SVG (draw:path, draw:polygon, draw:polyline) -> ścieżka 100×100. */
+export function fromSvgPath(d: string, box: string): string | undefined {
+  const b = box.trim().split(/[\s,]+/).map(Number); if (b.length !== 4 || !b.every(Number.isFinite) || d.length > 2000000) return undefined;
+  const t = d.match(/[A-Za-z]|[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g) ?? [], w = b[2] || 1, h = b[3] || 1; let i = 0, cmd = '', x = 0, y = 0, sx = 0, sy = 0, px = 0, py = 0, last = ''; const out: string[] = [];
+  const s = (...v: number[]) => v.map((q, k) => n(k % 2 ? (q - b[1]) / h * 100 : (q - b[0]) / w * 100)).join(' '), val = () => { const v = Number(t[i++]); if (!Number.isFinite(v)) throw new Error('path'); return v; };
+  try {
+    while (i < t.length) {
+      if (/^[A-Za-z]$/.test(t[i])) { cmd = t[i++]; if (/z/i.test(cmd)) { out.push('Z'); x = sx; y = sy; last = 'Z'; continue; } }
+      const C = cmd.toUpperCase(), r = cmd !== C, dx = r ? x : 0, dy = r ? y : 0;
+      if (C === 'M' || C === 'L') { x = val() + dx; y = val() + dy; out.push(`${C}${s(x, y)}`); if (C === 'M') { sx = x; sy = y; cmd = r ? 'l' : 'L'; } }
+      else if (C === 'H' || C === 'V') { if (C === 'H') x = val() + dx; else y = val() + dy; out.push(`L${s(x, y)}`); }
+      else if (C === 'C' || C === 'S') {
+        let a = x, e = y; if (C === 'C') { a = val() + dx; e = val() + dy; } else if (/[CS]/.test(last)) { a = 2 * x - px; e = 2 * y - py; }
+        px = val() + dx; py = val() + dy; x = val() + dx; y = val() + dy; out.push(`C${s(a, e, px, py, x, y)}`);
+      } else if (C === 'Q' || C === 'T') {
+        const ox = x, oy = y; if (C === 'Q') { px = val() + dx; py = val() + dy; } else if (/[QT]/.test(last)) { px = 2 * x - px; py = 2 * y - py; } else { px = x; py = y; }
+        x = val() + dx; y = val() + dy; out.push(`C${s(ox + 2 / 3 * (px - ox), oy + 2 / 3 * (py - oy), x + 2 / 3 * (px - x), y + 2 / 3 * (py - y), x, y)}`);
+      } else return undefined;
+      last = C;
+    }
+  } catch { return undefined; }
+  return out.length > 1 ? out.join(' ') : undefined;
+}
+
+/** Kształty z widocznymi ściankami: LibreOffice rysuje je dokładniej pod własną nazwą niż z naszej ścieżki. */
+export const ODF_NATIVE: Record<string, string> = { cube: 'cube' };
+
+/** Pole tekstu wewnątrz kształtu (lewo, góra, prawo, dół – ułamki), jak w PowerPoincie. */
+const TEXT_BOX: Record<string, [number, number, number, number]> = {
+  ellipse: [.146, .146, .146, .146], diamond: [.25, .25, .25, .25], triangle: [.25, .5, .25, 0], rightTriangle: [.083, .583, .417, .083], hexagon: [.125, .125, .125, .125], octagon: [.146, .146, .146, .146], pentagon: [.19, .2, .19, 0], star5: [.31, .38, .31, .24], chevron: [.3, 0, .3, 0], parallelogram: [.17, .1, .17, .1], trapezoid: [.17, .17, .17, 0], rightArrow: [0, .25, .15, .25], downArrow: [.25, 0, .25, .15],
+  cloud: [.15, .15, .15, .2], heart: [.17, .25, .17, .33], wedgeEllipseCallout: [.146, .146, .146, .146], cloudCallout: [.15, .15, .15, .2], donut: [.146, .146, .146, .146], can: [0, .2, 0, 0], cube: [0, .25, .25, 0], plus: [0, .25, 0, .25], homePlate: [0, 0, .15, 0], sun: [.28, .28, .28, .28], moon: [.3, .2, .1, .2], smileyFace: [.146, .146, .146, .146], flowChartDecision: [.25, .25, .25, .25], flowChartConnector: [.146, .146, .146, .146], flowChartInputOutput: [.2, 0, .2, 0], flowChartPreparation: [.2, 0, .2, 0], flowChartMagneticDisk: [0, .33, 0, .17], flowChartDocument: [0, 0, 0, .2], flowChartExtract: [.25, .5, .25, 0], flowChartMerge: [.25, 0, .25, .5], star4: [.36, .36, .36, .36], star6: [.25, .25, .25, .25], star8: [.2, .2, .2, .2], leftRightArrow: [.1, .25, .1, .25], upDownArrow: [.25, .1, .25, .1],
+};
+export function shapeTextBox(type: string, prst: string | undefined, fh?: boolean, fv?: boolean): [number, number, number, number] | undefined {
+  const b = TEXT_BOX[prst ?? type]; if (!b) return undefined;
+  return [fh ? b[2] : b[0], fv ? b[3] : b[1], fh ? b[0] : b[2], fv ? b[1] : b[3]];
 }

@@ -9,7 +9,8 @@ import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet,
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
-import { EXTRA_SHAPES, shapePath } from './shapes';
+import { EXTRA_SHAPES, shapePath, shapeTextBox } from './shapes';
+import { connectorOf, connectorPath, cornerShare, gradientCss, gradientOf, gradientSvg, shadowCss, shadowOf, shapeAdjust, shapeRatios } from './paint';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
 export { rasterizeChart } from './chartPreview';
@@ -17,7 +18,7 @@ import { ANIMS, CLASS_LABEL, animDef, animMs, animationSteps, isInstant, keyfram
 import { AV_ACCEPT, avSource, avType, MAX_AV, plate, videoPoster } from './av';
 import { applyLayout, slideFrom } from './template';
 import { parseChartData, chartToText } from '../sheets/chart-text';
-import { tl, makeTable, tableEdit, editTableAtCell, tableEditTracks, validSlideText, tableReorder, tableTrackChange, tableShares, tableCellStyle, tableCellEdge, TABLE_SIDES, validTableRange, formatTableRange, formatTableGeometryRange, TableGeometryUpdate, copyTableCellFormat, clearTableRangeFormat, fillTableRange, tableRangeTsv, tableRangeCsv, tableNumberSeries, tableFillFromEdge, tableRangeBorderPreset, tableTrimRange, tableTransposeSquare, tableTextToColumns, tableSwapTracks, tableReverseTracks, tableRemoveDuplicateRows, pasteTableData, transferTableRange, transferBetweenSlideTables, transposeSlideTable, sortSlideTable, TableRange, TableCellStyle, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, splitClipFrames, isMaskTransition, isPatternTransition, validPatternOrientation, validWheelSpokes, validCoverDirection, coverOffset, maskTransitionFrames, CoverDirection, validAnimationDirection, validAdvanceAfter, validAnimationDuration, transitionDurationMs, moveAnimationStep, TransitionSpeed, TransitionDirection, AnimationDirection, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox, slideDuplicateOffset } from './model';
+import { tl, tableSpans, makeTable, tableEdit, editTableAtCell, tableEditTracks, validSlideText, tableReorder, tableTrackChange, tableShares, tableCellStyle, tableCellEdge, TABLE_SIDES, validTableRange, formatTableRange, formatTableGeometryRange, TableGeometryUpdate, copyTableCellFormat, clearTableRangeFormat, fillTableRange, tableRangeTsv, tableRangeCsv, tableNumberSeries, tableFillFromEdge, tableRangeBorderPreset, tableTrimRange, tableTransposeSquare, tableTextToColumns, tableSwapTracks, tableReverseTracks, tableRemoveDuplicateRows, pasteTableData, transferTableRange, transferBetweenSlideTables, transposeSlideTable, sortSlideTable, TableRange, TableCellStyle, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, splitClipFrames, isMaskTransition, isPatternTransition, validPatternOrientation, validWheelSpokes, validCoverDirection, coverOffset, maskTransitionFrames, CoverDirection, validAnimationDirection, validAdvanceAfter, validAnimationDuration, transitionDurationMs, moveAnimationStep, TransitionSpeed, TransitionDirection, AnimationDirection, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox, slideDuplicateOffset } from './model';
 import { esc, colorToHex } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -82,6 +83,14 @@ function applyTextInsets(node:HTMLElement,el:El){
     const {top,right,bottom,left}=el.insets;
     node.style.padding=`${top}px ${right}px ${bottom}px ${left}px`;
   }
+  // Tekst stoi w polu wewnątrz kształtu (romb, trójkąt, strzałka), a nie przy jego rogu.
+  const inner=el.type==='text'||el.type==='roundRect'?undefined:shapeTextBox(el.type,el.type==='rect'?el.geom?.prst??'':undefined,el.fh,el.fv);
+  if(inner){const [l,t,r,b]=el.type==='chevron'?[1,0,1,0].map(v=>v*(1-(shapeRatios('chevron',el.w,el.h,el.geom?.av)?.[0]??.7))):inner;node.style.boxSizing='border-box';node.style.borderStyle='solid';node.style.borderColor='transparent';node.style.borderWidth=`${Math.round(t*el.h*10)/10}px ${Math.round(r*el.w*10)/10}px ${Math.round(b*el.h*10)/10}px ${Math.round(l*el.w*10)/10}px`;}
+}
+/** Wypełnienie SVG: kolor albo gradient z własną definicją. */
+function svgInk(el: El): { defs: string; fill: string } {
+  const g = gradientOf(el); if (!g) return { defs: '', fill: esc(String(el.fill || 'none')) };
+  const id = 'slide-grad-' + (++markerSequence); return { defs: `<defs>${gradientSvg(g, id)}</defs>`, fill: `url(#${id})` };
 }
 export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: string,interactiveLinks=false) {
   box.innerHTML = '';
@@ -107,13 +116,15 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
     }
     if(canRotate(el.type)&&validRotation(el.rotation)){d.style.transform=`rotate(${el.rotation}deg)`;d.style.transformOrigin='center center';}
     Object.assign(d.style, { left: el.x + 'px', top: el.y + 'px', width: el.w + 'px', height: el.h + 'px' });
-    const extraPath = el.type === 'rect' && el.geom ? shapePath(el.geom) : undefined;
+    const shade = shadowOf(el); if (shade) d.style.filter = shadowCss(shade, canRotate(el.type) && validRotation(el.rotation) ? el.rotation : 0);
+    const extraPath = el.type === 'rect' && el.geom ? shapePath(el.geom, el.w, el.h) : undefined;
     if (extraPath) {
       const W = Math.max(1, el.w), H = Math.max(1, el.h), svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), sw = el.lineW ?? 1;
       svg.setAttribute('width', String(W)); svg.setAttribute('height', String(H)); svg.setAttribute('viewBox', '0 0 100 100'); svg.setAttribute('preserveAspectRatio', 'none');
       d.style.isolation = 'isolate'; // kształt pod tekstem
       svg.style.cssText = `position:absolute;left:0;top:0;z-index:-1;overflow:visible;pointer-events:none${el.fh || el.fv ? `;transform:scale(${el.fh ? -1 : 1},${el.fv ? -1 : 1})` : ''}`;
-      svg.innerHTML = `<path d="${extraPath}" fill-rule="nonzero" fill="${esc(String(el.fill || 'none'))}"${validImageOpacity(el.fillOpacity) ? ` fill-opacity="${el.fillOpacity}"` : ''}${el.line && sw > 0 ? ` stroke="${esc(String(el.line))}" stroke-width="${esc(String(sw))}" vector-effect="non-scaling-stroke" stroke-linejoin="round"${validImageOpacity(el.lineOpacity) ? ` stroke-opacity="${el.lineOpacity}"` : ''}${el.dash ? ` stroke-dasharray="${el.dash === 'dot' ? `${sw},${sw * 2}` : `${sw * 4},${sw * 2}`}"` : ''}` : ''}/>`;
+      const ink = svgInk(el);
+      svg.innerHTML = `${ink.defs}<path d="${extraPath}" fill-rule="nonzero" fill="${ink.fill}"${validImageOpacity(el.fillOpacity) ? ` fill-opacity="${el.fillOpacity}"` : ''}${el.line && sw > 0 ? ` stroke="${esc(String(el.line))}" stroke-width="${esc(String(sw))}" vector-effect="non-scaling-stroke" stroke-linejoin="round"${validImageOpacity(el.lineOpacity) ? ` stroke-opacity="${el.lineOpacity}"` : ''}${el.dash ? ` stroke-dasharray="${el.dash === 'dot' ? `${sw},${sw * 2}` : `${sw * 4},${sw * 2}`}"` : ''}` : ''}/>`;
       d.appendChild(svg);
     } else if (isLine(el.type) || isPolygon(el.type)) {
       const W = el.w, H = el.h, ns = 'http://www.w3.org/2000/svg';
@@ -122,6 +133,7 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
       svg.setAttribute('width', String(vw)); svg.setAttribute('height', String(vh));
       svg.setAttribute('viewBox', '0 0 ' + vw + ' ' + vh);
       svg.style.cssText = 'position:absolute;left:0;top:0;overflow:visible;pointer-events:none';
+      if (!isLine(el.type)) { d.style.isolation = 'isolate'; svg.style.zIndex = '-1'; } // napis nad wypełnieniem
       const sw = el.lineW ?? (isLine(el.type) ? 3 : 1); const col = el.line ?? (isLine(el.type) ? '#333333' : undefined);
       if (isLine(el.type)) {
         const markerId = 'slide-arrow-' + (++markerSequence);
@@ -133,26 +145,29 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
         const separateStart=el.doubleArrow&&(el.arrowStartStyle??el.arrowStyle??'triangle')!==(el.arrowStyle??'triangle');
         const startMarkerId=separateStart?markerId+'-start':markerId;
         if(el.type==='arrow')svg.innerHTML=`<defs>${markerShape(markerId,el.arrowStyle)}${separateStart?markerShape(startMarkerId,el.arrowStartStyle??el.arrowStyle):''}</defs>`;
-        svg.innerHTML += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"${validImageOpacity(el.lineOpacity)?` stroke-opacity="${el.lineOpacity}"`:''}${validLineCap(el.lineCap)?` stroke-linecap="${el.lineCap==='flat'?'butt':el.lineCap}"`:''}${el.dash?` stroke-dasharray="${el.dash==='dot'?`${sw},${sw*2}`:`${sw*4},${sw*2}`}"`:''}${el.type === 'arrow' ? ` marker-end="url(#${markerId})"${el.doubleArrow ? ` marker-start="url(#${startMarkerId})"` : ''}` : ''}/>`;
+        const conn = connectorOf(el);
+        svg.innerHTML += `<${conn ? `path fill="none" d="${connectorPath(conn, W, H, el.fh, el.fv)}"` : `line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"`} stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"${validImageOpacity(el.lineOpacity)?` stroke-opacity="${el.lineOpacity}"`:''}${validLineCap(el.lineCap)?` stroke-linecap="${el.lineCap==='flat'?'butt':el.lineCap}"`:''}${el.dash?` stroke-dasharray="${el.dash==='dot'?`${sw},${sw*2}`:`${sw*4},${sw*2}`}"`:''}${el.type === 'arrow' ? ` marker-end="url(#${markerId})"${el.doubleArrow ? ` marker-start="url(#${startMarkerId})"` : ''}` : ''}/>`;
         d.style.minHeight = '12px'; d.style.minWidth = '12px';
       } else {
+        const q = shapeRatios(el.type, W, H, el.geom?.av) ?? [0.5, 0.25];
         const pts =
           el.type==='pentagon'?[[W*.5,0],[W,H*.38],[W*.81,H],[W*.19,H],[0,H*.38]]:
           el.type==='trapezoid'?[[W*.25,0],[W*.75,0],[W,H],[0,H]]:
           el.type==='star5'?[[W*.5,0],[W*.62,H*.35],[W,H*.38],[W*.70,H*.62],[W*.81,H],[W*.5,H*.77],[W*.19,H],[W*.3,H*.62],[0,H*.38],[W*.38,H*.35]]:
           el.type==='octagon'?[[W*.29,0],[W*.71,0],[W,H*.29],[W,H*.71],[W*.71,H],[W*.29,H],[0,H*.71],[0,H*.29]]:
-          el.type==='chevron'?[[0,0],[W*.6,0],[W,H*.5],[W*.6,H],[0,H],[W*.4,H*.5]]:
-          el.type==='parallelogram'?[[W*.25,0],[W,0],[W*.75,H],[0,H]]:el.type==='rightTriangle'?[[0,0],[W,H],[0,H]]:el.type==='hexagon'?[[W*.25,0],[W*.75,0],[W,H*.5],[W*.75,H],[W*.25,H],[0,H*.5]]:el.type === 'triangle' ? [[W / 2, 0], [W, H], [0, H]] : el.type === 'diamond' ? [[W / 2, 0], [W, H / 2], [W / 2, H], [0, H / 2]] : el.type==='downArrow' ? [[W*.25,0],[W*.75,0],[W*.75,H*.6],[W,H*.6],[W/2,H],[0,H*.6],[W*.25,H*.6]] : [[0, H * 0.25], [W * 0.6, H * 0.25], [W * 0.6, 0], [W, H / 2], [W * 0.6, H], [W * 0.6, H * 0.75], [0, H * 0.75]];
-        svg.innerHTML = `<polygon points="${pts.map(([x,y])=>[el.fh?W-x:x,el.fv?H-y:y].join(',')).join(' ')}" fill="${esc(String(el.fill || 'none'))}"${validImageOpacity(el.fillOpacity)?` fill-opacity="${el.fillOpacity}"`:''} ${col ? `stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"${validImageOpacity(el.lineOpacity)?` stroke-opacity="${el.lineOpacity}"`:''}${validLineJoin(el.lineJoin)?` stroke-linejoin="${el.lineJoin}"`:''}${el.dash?` stroke-dasharray="${el.dash==='dot'?`${sw},${sw*2}`:`${sw*4},${sw*2}`}"`:''}` : ''}/>`;
+          el.type==='chevron'?[[0,0],[W*q[0],0],[W,H*.5],[W*q[0],H],[0,H],[W*(1-q[0]),H*.5]]:
+          el.type==='parallelogram'?[[W*q[0],0],[W,0],[W*(1-q[0]),H],[0,H]]:el.type==='rightTriangle'?[[0,0],[W,H],[0,H]]:el.type==='hexagon'?[[W*q[0],0],[W*(1-q[0]),0],[W,H*.5],[W*(1-q[0]),H],[W*q[0],H],[0,H*.5]]:el.type === 'triangle' ? [[W * Math.min(1, Math.max(0, shapeAdjust(el.geom?.av, 0, 50000) / 100000)), 0], [W, H], [0, H]] : el.type === 'diamond' ? [[W / 2, 0], [W, H / 2], [W / 2, H], [0, H / 2]] : el.type==='downArrow' ? [[W*q[1],0],[W*(1-q[1]),0],[W*(1-q[1]),H*q[0]],[W,H*q[0]],[W/2,H],[0,H*q[0]],[W*q[1],H*q[0]]] : [[0, H * q[1]], [W * q[0], H * q[1]], [W * q[0], 0], [W, H / 2], [W * q[0], H], [W * q[0], H * (1 - q[1])], [0, H * (1 - q[1])]];
+        const ink = svgInk(el);
+        svg.innerHTML = `${ink.defs}<polygon points="${pts.map(([x,y])=>[el.fh?W-x:x,el.fv?H-y:y].join(',')).join(' ')}" fill="${ink.fill}"${validImageOpacity(el.fillOpacity)?` fill-opacity="${el.fillOpacity}"`:''} ${col ? `stroke="${esc(String(col))}" stroke-width="${esc(String(sw))}"${validImageOpacity(el.lineOpacity)?` stroke-opacity="${el.lineOpacity}"`:''}${validLineJoin(el.lineJoin)?` stroke-linejoin="${el.lineJoin}"`:''}${el.dash?` stroke-dasharray="${el.dash==='dot'?`${sw},${sw*2}`:`${sw*4},${sw*2}`}"`:''}` : ''}/>`;
       }
       d.appendChild(svg);
-    } else if (el.type !== 'text' && el.type !== 'image') {
-      d.style.background = inkWithOpacity(el.fill,el.fillOpacity);
+    } else if (el.type !== 'text' && el.type !== 'image' && el.type !== 'table') {
+      const g = gradientOf(el); d.style.background = g ? gradientCss(g, el.fillOpacity) : inkWithOpacity(el.fill,el.fillOpacity);
       if (el.line) d.style.border = `${el.lineW ?? 1}px ${el.dash==='dot'?'dotted':el.dash?'dashed':'solid'} ${inkWithOpacity(el.line,el.lineOpacity)}`;
       if (el.type === 'ellipse') d.style.borderRadius = '50%';
-      if (el.type === 'roundRect') d.style.borderRadius = Math.min(el.w, el.h) * 0.16 + 'px';
+      if (el.type === 'roundRect') d.style.borderRadius = Math.min(el.w, el.h) * cornerShare(el) + 'px';
     } else if (el.type === 'text') {
-      if (el.fill) d.style.background = inkWithOpacity(el.fill,el.fillOpacity);
+      const g = gradientOf(el); if (el.fill) d.style.background = g ? gradientCss(g, el.fillOpacity) : inkWithOpacity(el.fill,el.fillOpacity);
       if (el.line) d.style.border = `${el.lineW ?? 1}px ${el.dash==='dot'?'dotted':el.dash?'dashed':'solid'} ${inkWithOpacity(el.line,el.lineOpacity)}`;
     }
     if (el.av && interactiveLinks) {
@@ -236,12 +251,15 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
   const cg = document.createElement('colgroup');
   for (let i=0;i<cols;i++) { const c = document.createElement('col'); c.style.width = ((cw[i] ?? 1 / cols) * 100) + '%'; cg.appendChild(c); }
   t.appendChild(cg);
+  const spans = tableSpans(el);
   cells.forEach((row, ri) => {
     const tr = document.createElement('tr'); tr.style.height = (el.h * rh[ri]) + 'px';
     const visible = cols<=4096 && cells.length*cols<=1000000 ? cols : row.length;
     for (let ci=0;ci<visible;ci++) {
+      if (spans.hidden.has(`${ri}:${ci}`)) continue;
       const txt=row[ci] ?? '';
-      const td = document.createElement('td');
+      const td = document.createElement('td'), span = spans.of.get(`${ri}:${ci}`);
+      if (span) { td.rowSpan = span[0]; td.colSpan = span[1]; }
       td.dataset.r = String(ri); td.dataset.c = String(ci);
       td.textContent = txt;
       const style=tableCellStyle(el,ri,ci),head=el.hdr&&ri===0;
@@ -279,7 +297,7 @@ export function tableDom(el: El, editable: boolean): HTMLElement {
           if(!rows.length||rows.length>t.rows.length-ri||rows.reduce((n,r)=>n+r.length,0)>1000000)return false;
           const targets:{cell:HTMLTableCellElement;value:string}[]=[];
           for(const [dy,cells] of rows.entries())for(const [dx,value] of cells.entries()){
-            const cell=t.rows[ri+dy]?.cells[ci+dx];
+            const cell=t.querySelector<HTMLTableCellElement>(`td[data-r="${ri+dy}"][data-c="${ci+dx}"]`);
             if(!cell||cell.getAttribute('contenteditable')!=='true')return false;
             targets.push({cell,value});
           }
@@ -360,12 +378,14 @@ export function parasToHtml(paras: Para[],interactiveLinks=false): string {
     const numbered=validNumberFormat(p.numberFormat)&&numbers[index]!==undefined;
     const glyph=numbered?numberingLabel(p.numberFormat!,numbers[index]!):p.bullet?safeBulletChar(p.bulletChar):undefined,custom=glyph&&glyph!=='•';
     const explicitLeft=validIndent(p.indentLeft)?p.indentLeft:undefined,explicitRight=validIndent(p.indentRight)?p.indentRight:undefined,first=validIndent(p.firstLineIndent)?p.firstLineIndent:undefined;
-    const left=explicitLeft??(level&&p.dir!=='rtl'?level*27:undefined),right=explicitRight??(level&&p.dir==='rtl'?level*27:undefined);
+    const left=explicitLeft??(p.bullet&&p.dir!=='rtl'?(level+1)*27:undefined),right=explicitRight??(level&&p.dir==='rtl'?level*27:undefined);
     const physical=(left!==undefined?';margin-left:'+left+'px':'')+(right!==undefined?';margin-right:'+right+'px':'')+(first!==undefined?';text-indent:'+first+'px':'');
     const data=(level?` data-bullet-level="${level}"`:'')+(custom&&!numbered?` data-bullet-char="${esc(glyph)}"`:'')+(numbered?` data-number-format="${p.numberFormat}"`:'')+(numbered&&validNumberStart(p.numberStart)?` data-number-start="${p.numberStart}"`:'')+(explicitLeft!==undefined?` data-indent-left="${explicitLeft}"`:'')+(explicitRight!==undefined?` data-indent-right="${explicitRight}"`:'')+(first!==undefined?` data-first-line-indent="${first}"`:'');
-    const list=custom?';display:list-item;list-style-position:inside;list-style-type:'+JSON.stringify(glyph+' '):'';
+    // Wcięcie z pliku: znak stoi na początku wiersza, a tekst równo za nim.
+    const hang=p.bullet&&p.dir!=='rtl'&&(first??-27)<0?-(first??-27):undefined;
+    const lead=p.runs.find(r=>r.t)??p.runs[0],list=hang!==undefined?`;text-indent:${-hang}px;--hang:${hang}px;--mark:${lead?.size??18}px${lead?.color&&/^#[0-9a-f]{6}$/i.test(lead.color)?';--mark-ink:'+lead.color:''}`:custom?';display:list-item;list-style-position:inside;list-style-type:'+JSON.stringify(glyph+' '):'';
     const styles='text-align:'+String(p.align??'left')+spacing+physical+list;
-    return `<p class="${p.bullet?(custom?'bul-custom':'bul'):''}"${p.dir?` dir="${p.dir}"`:''}${data} style="${esc(styles)}">${inner || '<span data-paker-empty-run="1">&#8203;</span>'}</p>`;
+    return `<p class="${p.bullet?(custom?'bul-custom':'bul')+(hang!==undefined?' bul-hang':''):''}"${hang!==undefined?` data-mark="${esc(glyph??'•')}"`:''}${p.dir?` dir="${p.dir}"`:''}${data} style="${esc(styles)}">${inner || '<span data-paker-empty-run="1">&#8203;</span>'}</p>`;
   }).join('');
 }
 
@@ -588,7 +608,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if (el.type === 'table') {
       const rows = Array.from(node.querySelectorAll<HTMLTableRowElement>('table.editing tr'));
       if (rows.length) return { cells: rows.map((row,ri) => {
-        const values = Array.from(row.cells, td => td.childElementCount===0 ? (td.textContent ?? '') : (td.innerText ?? td.textContent ?? '').replace(/\n+$/, ''));
+        // Scalona tabela ma w wierszu mniej pól, więc kolumnę podaje samo pole.
+        const values:string[] = row.cells.length===(el.cells?.[ri]?.length ?? 0) ? [] : [...(el.cells?.[ri] ?? [])];
+        for(const [i,td] of Array.from(row.cells).entries()){const at=Number(td.dataset.c ?? i);while(values.length<at)values.push('');values[at]=cellText(td);}
+        function cellText(td:HTMLTableCellElement){return td.childElementCount===0 ? (td.textContent ?? '') : (td.innerText ?? td.textContent ?? '').replace(/\n+$/, '');}
         const originalLength = el.cells?.[ri]?.length ?? 0;
         while(values.length>originalLength && values[values.length-1]==='') values.pop();
         return values;
@@ -1089,7 +1112,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (!p || !d.contains(p)) p = d.querySelector('p');
       if(p){
         const was=p.classList.contains('bul')||p.classList.contains('bul-custom');
-        if(was){p.classList.remove('bul','bul-custom');delete p.dataset.bulletLevel;delete p.dataset.bulletChar;delete p.dataset.numberFormat;delete p.dataset.numberStart;
+        if(was){if(p.classList.contains('bul-hang')){delete p.dataset.indentLeft;delete p.dataset.firstLineIndent;p.style.removeProperty('text-indent');}p.classList.remove('bul','bul-custom','bul-hang');delete p.dataset.bulletLevel;delete p.dataset.bulletChar;delete p.dataset.numberFormat;delete p.dataset.numberStart;
           p.style.removeProperty('display');p.style.removeProperty('list-style-position');p.style.removeProperty('list-style-type');
           if(p.dataset.indentLeft===undefined)p.style.removeProperty('margin-left');
           if(p.dataset.indentRight===undefined)p.style.removeProperty('margin-right');
@@ -1100,7 +1123,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const paras=selEls().flatMap(e=>e.paras??[]);
     if(!paras.length)return;
     const on = paras.every(p=>!!p.bullet);
-    styleAll(() => undefined, (p) => { p.bullet = on ? undefined : true;if(on){delete p.bulletLevel;delete p.bulletChar;delete p.numberFormat;delete p.numberStart;} });
+    styleAll(() => undefined, (p) => { p.bullet = on ? undefined : true;if(on){if((p.firstLineIndent??-1)<0){delete p.indentLeft;delete p.firstLineIndent;}delete p.bulletLevel;delete p.bulletChar;delete p.numberFormat;delete p.numberStart;} });
   });
   $<HTMLInputElement>('fill').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected)e.fill=value;}); });
   $<HTMLInputElement>('line').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected){e.line=value;if (!(e.lineW!==undefined&&e.lineW>0))e.lineW=isLine(e.type)?3:2;}}); });

@@ -467,3 +467,19 @@ export function widthAttr(grid: number[], start: number, span: number): string {
 }
 
 
+
+/** Rozmiar obrazu na papierze w punktach: piksele i rozdzielczość z pliku (bez niej 96 na cal, jak w LibreOffice). */
+export function imagePoints(b: Uint8Array): { w: number; h: number } | null {
+  const size = imageSize(b); if (!size) return null;
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength); let x = 96, y = 96;
+  if (b[0] === 137) for (let p = 8; p + 12 <= b.length;) {
+    const len = dv.getUint32(p), type = String.fromCharCode(...b.subarray(p + 4, p + 8));
+    if (type === 'pHYs' && len === 9 && p + 21 <= b.length) { if (b[p + 16] === 1) { x = dv.getUint32(p + 8) * 0.0254; y = dv.getUint32(p + 12) * 0.0254; } break; }
+    if (type === 'IDAT' || type === 'IEND') break;
+    p += 12 + len;
+  } else if (b[0] === 255 && b[1] === 216 && b[2] === 255 && b[3] === 224 && b.length > 18 && b[6] === 74 && b[7] === 70) {
+    const u = b[13], dx = dv.getUint16(14), dy = dv.getUint16(16); if (u === 1 || u === 2) { x = dx * (u === 2 ? 2.54 : 1); y = dy * (u === 2 ? 2.54 : 1); }
+  }
+  if (!(x >= 1 && y >= 1 && x < 100000 && y < 100000)) x = y = 96;
+  return { w: size.w * 72 / x, h: size.h * 72 / y };
+}

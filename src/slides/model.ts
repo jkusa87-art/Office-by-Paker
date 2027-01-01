@@ -130,6 +130,8 @@ export const TABLE_SIDES=['left','top','right','bottom'] as const;
 export type TableSide=typeof TABLE_SIDES[number];
 export interface TableCellEdge {width:number;color?:string}
 export interface TableCellStyle {
+  /** scalona komórka: liczba wierszy i kolumn; działa tylko, gdy zasłonięte komórki są puste */
+  span?:[number,number];
   fill?:string; color?:string; size?:number; font?:string;
   b?:boolean; i?:boolean; u?:boolean; strike?:boolean;
   align?:'left'|'center'|'right'|'justify'; anchor?:'top'|'middle'|'bottom';
@@ -137,6 +139,12 @@ export interface TableCellStyle {
 }
 export interface El {
   geom?: import('./shapes').Geom; // dodatkowy kształt (typ rect) – patrz shapes.ts
+  /** gradient wypełnienia i cień – patrz paint.ts */
+  grad?: import('./paint').Gradient; shadow?: import('./paint').Shadow;
+  /** łącznik łamany lub zaokrąglony (typ line/arrow) */
+  conn?: import('./paint').Connector;
+  /** wysokość dopasowana do tekstu; przestaje obowiązywać, gdy ktoś zmieni rozmiar pola */
+  fitH?: number;
   id: string; type: ElType; x: number; y: number; w: number; h: number;
   paras?: Para[]; insets?: TextInsets; noWrap?:boolean; verticalText?:boolean; rotation?:number; fill?: string; line?: string; lineW?: number; anchor?: 'top' | 'middle' | 'bottom';
   href?:string; name?:string; fillOpacity?:number; lineOpacity?:number; lineCap?:LineCap; lineJoin?:LineJoin; img?: string; crop?: ImageCrop; opacity?:number; dash?:'dash'|'dot'; alt?: string; fh?: boolean; fv?: boolean; doubleArrow?: boolean; arrowStyle?:ArrowStyle; arrowStartStyle?:ArrowStyle;
@@ -153,7 +161,7 @@ export interface El {
   /** symbol zastępczy układu z PowerPointa */
   ph?: { type?: string; idx?: string; sz?: string; orient?: string };
   /** obiekt pochodzący z układu (skrót wyglądu); sp – numer kształtu w pliku; raw – klucz obiektu zachowanego w Deck.keep */
-  lay?: string; sp?: string; raw?: string; rawKey?: string;
+  lay?: string; sp?: string; raw?: string; rawKey?: string; odf?: string;
   animDuration?:number; animDirection?:AnimationDirection;
   animOrder?: number;
   /** wykres: dane i typ (obraz PNG w `img` służy do eksportu) */
@@ -181,6 +189,7 @@ export function cleanTableCellStyle(value:unknown):TableCellStyle {
   for(const k of ['b','i','u','strike'] as const)if(typeof s[k]==='boolean')out[k]=s[k];
   if(s.align==='left'||s.align==='center'||s.align==='right'||s.align==='justify')out.align=s.align;
   if(s.anchor==='top'||s.anchor==='middle'||s.anchor==='bottom')out.anchor=s.anchor;
+  if(Array.isArray(s.span)&&s.span.length===2&&s.span.every(n=>Number.isInteger(n)&&n>=1&&n<=4096)&&s.span[0]*s.span[1]>1)out.span=[s.span[0],s.span[1]];
   for(const side of TABLE_SIDES){
     const edge=s.borders?.[side];if(edge&&typeof edge.width==='number'&&Number.isFinite(edge.width)&&edge.width>=0&&edge.width<=1584)(out.borders??={})[side]={width:edge.width,...(cellHex(edge.color)?{color:cellHex(edge.color)}:{})};
     const pad=s.padding?.[side];if(typeof pad==='number'&&Number.isFinite(pad)&&pad>=0&&pad<=2147483647/12700)(out.padding??={})[side]=pad;
@@ -230,6 +239,31 @@ export function tableCellEdge(el:El,style:TableCellStyle,side:TableSide):Require
   const edge=style.borders?.[side];
   return {width:edge?.width??el.lineW??1,color:edge?.color??cellHex(el.line)??'#999999'};
 }
+/** Scalone komórki tabeli: `of` podaje rozmiar lewego górnego pola, `hidden` – komórki zasłonięte.
+ * Scalenie, które po zmianie tabeli nie mieści się, nakłada na inne albo zasłaniałoby tekst, jest pomijane. */
+export function tableSpans(el:El):{of:Map<string,[number,number]>;hidden:Map<string,string>}{
+  const of=new Map<string,[number,number]>(),hidden=new Map<string,string>(),cells=el.cells??[],rows=cells.length;
+  let cols=-1;
+  const found:[number,number,[number,number]][]=[];
+  for(const [key,value] of Object.entries(el.cellStyles??{})){
+    const span=value?.span&&cleanTableCellStyle(value).span,m=span&&/^(\d+):(\d+)$/.exec(key);if(!span||!m)continue;
+    if(cols<0)cols=cells.reduce((max,row)=>Math.max(max,row.length),0);
+    const r=Number(m[1]),c=Number(m[2]);if(r<rows&&c<cols)found.push([r,c,[Math.min(span[0],rows-r),Math.min(span[1],cols-c)]]);
+  }
+  found.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+  for(const [r,c,[rs,cs]] of found){
+    if(rs*cs<2||hidden.has(`${r}:${c}`))continue;
+    const under:string[]=[];let ok=true;
+    for(let y=r;y<r+rs&&ok;y++)for(let x=c;x<c+cs;x++){
+      if(y===r&&x===c)continue;
+      const k=`${y}:${x}`;if((cells[y][x]??'')!==''||hidden.has(k)||of.has(k)){ok=false;break;}
+      under.push(k);
+    }
+    if(!ok)continue;
+    of.set(`${r}:${c}`,[rs,cs]);for(const k of under)hidden.set(k,`${r}:${c}`);
+  }
+  return {of,hidden};
+}
 export interface TableRange {r1:number;c1:number;r2:number;c2:number}
 function tableShape(el:El):{rows:number;cols:number}|undefined{
   const cells=el.cells??[],rows=cells.length,cols=cells.reduce((max,row)=>Math.max(max,row.length),0);
@@ -243,7 +277,7 @@ export function formatTableRange(el:El,range:TableRange,style:TableCellStyle,mer
   if(!validTableRange(el,range))return;
   const styles={...el.cellStyles};
   for(let r=range.r1;r<=range.r2;r++)for(let c=range.c1;c<=range.c2;c++){
-    const key=`${r}:${c}`,effective=merge?{...cleanTableCellStyle(styles[key]),...style}:style;
+    const key=`${r}:${c}`,kept=cleanTableCellStyle(styles[key]),effective=merge?{...kept,...style}:{...style,span:style.span??kept.span};
     const next=compactTableCellStyle(el,r,effective);if(next)styles[key]=next;else delete styles[key];
   }
   return {cellStyles:Object.keys(styles).length?styles:undefined};
@@ -283,7 +317,8 @@ export function formatTableGeometryRange(el:El,range:TableRange,update:TableGeom
 }
 export function copyTableCellFormat(el:El,row:number,col:number,range:TableRange):Partial<El>|undefined{
   if(!validTableRange(el,{r1:row,r2:row,c1:col,c2:col}))return;
-  return formatTableRange(el,range,tableCellStyle(el,row,col),false);
+  const {span:_span,...format}=tableCellStyle(el,row,col);void _span;
+  return formatTableRange(el,range,format,false);
 }
 export function clearTableRangeFormat(el:El,range:TableRange):Partial<El>|undefined{
   if(!validTableRange(el,range))return;
@@ -365,7 +400,7 @@ export function tableFillFromEdge(el:El,range:TableRange,axis:'row'|'col'):Parti
     const value=el.cells![sr][sc]??'';if(!validSlideText(value))return;
     size+=value.length;if(size>2000000)return;
     while(cells[r].length<=c)cells[r].push('');cells[r][c]=value;
-    const style=compactTableCellStyle(el,r,tableCellStyle(el,sr,sc)),key=r+':'+c;
+    const style=compactTableCellStyle(el,r,{...tableCellStyle(el,sr,sc),span:undefined}),key=r+':'+c;
     if(style)styles[key]=style;else delete styles[key];
   }
   return {cells,cellStyles:Object.keys(styles).length?styles:undefined};
@@ -407,6 +442,7 @@ export function tableTransposeSquare(el:El,range:TableRange):Partial<El>|undefin
     const sr=range.r1+r,sc=range.c1+c,tr=range.r1+c,tc=range.c1+r,value=el.cells![sr][sc]??'';
     if(!validSlideText(value))return;while(cells[tr].length<=tc)cells[tr].push('');cells[tr][tc]=value;
     const style=tableCellStyle(el,sr,sc),old=cleanTableCellStyle(style);
+    if(old.span)style.span=[old.span[1],old.span[0]];
     if(old.borders){style.borders={};for(const side of TABLE_SIDES){const v=old.borders[side];if(v)style.borders[sides[side]]={...v};}}
     if(old.padding){style.padding={};for(const side of TABLE_SIDES){const v=old.padding[side];if(v!==undefined)style.padding[sides[side]]=v;}}
     const next=compactTableCellStyle(el,tr,style),key=tr+':'+tc;if(next)styles[key]=next;else delete styles[key];
@@ -507,6 +543,7 @@ export function transposeSlideTable(el:El):Partial<El>|undefined{
     // The top edge of the source cell becomes its left edge (and so on).
     // Copy direction-dependent properties, preserving explicit zero values.
     const transposed:Record<TableSide,TableSide>={left:'top',top:'left',right:'bottom',bottom:'right'};
+    if(old.span)style.span=[old.span[1],old.span[0]];
     if(old.borders){style.borders={};for(const side of TABLE_SIDES){const edge=old.borders[side];if(edge)style.borders[transposed[side]]={...edge};}}
     if(old.padding){style.padding={};for(const side of TABLE_SIDES){const pad=old.padding[side];if(pad!==undefined)style.padding[transposed[side]]=pad;}}
     const compact=compactTableCellStyle(target,c,style);if(compact)styles[`${c}:${r}`]=compact;
@@ -913,7 +950,7 @@ export interface Section { id: string; name: string }
 export interface Slide { layout?: string; src?: import('./template').SlideSource; bgImg?: string; /** oryginalna oś czasu i stan, przy którym nadal jest aktualna */ timing?: { xml: string; key: string; groups: Record<string, string> };
   name?: string; bg?: string; els: El[]; notes?: string; transition?: Transition; transitionSpeed?:TransitionSpeed; transitionDirection?:TransitionDirection; zoomDirection?:'in'|'out'; splitOrientation?:SplitOrientation; splitDirection?:SplitDirection; patternOrientation?:PatternOrientation; wheelSpokes?:WheelSpokes; coverDirection?:CoverDirection; advanceAfter?:number; section?: Section; hideMaster?: boolean; hidden?: boolean }
 /** `master` – slajd wzorcowy: tło i obiekty widoczne na wszystkich slajdach. */
-export interface Deck { w: number; h: number; slides: Slide[]; media: Record<string, string>; master?: Slide; tpl?: import('./template').Template; keep?: Record<string, import('../sheets/xlsx-foreign').ForeignObj> }
+export interface Deck { w: number; h: number; slides: Slide[]; media: Record<string, string>; master?: Slide; tpl?: import('./template').Template; keep?: Record<string, import('../sheets/xlsx-foreign').ForeignObj>; /** wykresy z pliku ODP w oryginale */ odf?: Record<string, import('./odp-chart').OdfObject> }
 
 /** Znacznik numeru slajdu w tekście. */
 export const NUM_FIELD = '‹#›';
@@ -989,6 +1026,8 @@ export function resizeDeckCanvas(deck: Deck, w: number, h: number): boolean {
   for(const el of els){
     el.x=el.x*scale+x;el.y=el.y*scale+y;el.w*=scale;el.h*=scale;
     if(el.lineW!==undefined)el.lineW*=scale;
+    if(el.fitH!==undefined)el.fitH*=scale;
+    if(el.shadow)el.shadow={...el.shadow,dx:el.shadow.dx*scale,dy:el.shadow.dy*scale,blur:el.shadow.blur*scale};
     if(el.fs!==undefined||el.type==='table')el.fs=(el.fs??DEF_SIZE)*scale;
     if(el.cellStyles)el.cellStyles=scaleTableCellStyles(el,scale)??undefined;
     if(el.insets)el.insets={left:el.insets.left*scale,top:el.insets.top*scale,right:el.insets.right*scale,bottom:el.insets.bottom*scale};

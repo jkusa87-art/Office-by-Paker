@@ -1,3 +1,4 @@
+import JSZip from 'jszip';
 import { expect,it,vi } from 'vitest';
 import { newDeck,type El } from '../src/slides/model';
 import { ensureChartPreviews } from '../src/slides/chartPreview';
@@ -22,6 +23,6 @@ it('generates the missing ODP image fallback for master charts as well as slide 
   expect(render).toHaveBeenCalledTimes(2);
   const back=await importOdp(await exportOdp(deck));
   const exported=back.master!.els[0];
-  expect(exported.type).toBe('image');
-  expect(back.media[exported.img!]).toBe(png);
+  expect(exported.ch?.series[0].vals).toEqual([10]);
+  expect(Object.keys((await JSZip.loadAsync(await exportOdp(deck))).files).some(f=>f.startsWith('Pictures/'))).toBe(true);
 });

@@ -1,9 +1,11 @@
 import { parseOfficeXml, officeRelationships, internalPartPath } from '../io/office-xml';
 // Import i eksport PPTX (PresentationML) – własna implementacja na JSZip.
 import JSZip from 'jszip';
-import { tableShares, tableHeaderText, tableCellStyle, compactTableCellStyle, tableCellEdge, TABLE_SIDES, scaleTableCellStyles, TableCellStyle, isLine, isPolygon, animationElements, recordAnimationOrder, tl, safeSlideHref, validImageCrop, ImageCrop, TextInsets, DEFAULT_TEXT_INSETS, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, safeFontFamily, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, isMaskTransition, COVER_DIRECTIONS, validAnimationDirection, validAdvanceAfter, validAnimationDuration, LineCap, LineJoin, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
+import { tableSpans, tableShares, tableHeaderText, tableCellStyle, compactTableCellStyle, tableCellEdge, TABLE_SIDES, scaleTableCellStyles, TableCellStyle, isLine, isPolygon, animationElements, recordAnimationOrder, tl, safeSlideHref, validImageCrop, ImageCrop, TextInsets, DEFAULT_TEXT_INSETS, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, safeFontFamily, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, isMaskTransition, COVER_DIRECTIONS, validAnimationDirection, validAdvanceAfter, validAnimationDuration, LineCap, LineJoin, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
 import { customPath, pathToCustom, type Geom } from './shapes';
+import { connectorOf, gradientOf, makeConnector, makeGradient, orientConnector, plainBullet, reverseConnector, shadowOf, type Connector, type Gradient, type Shadow } from './paint';
+import { builtInTableStyle, tableStyler, type TablePaint } from './table-style';
 import { slideChartXml } from '../sheets/xlsx-chart';
 import { exportXlsx } from '../sheets/xlsx';
 import { newWorkbook, setCell } from '../sheets/model';
@@ -33,6 +35,8 @@ const THEME = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><a:theme x
   `<a:effectStyleLst>${'<a:effectStyle><a:effectLst/></a:effectStyle>'.repeat(3)}</a:effectStyleLst><a:bgFillStyleLst>${'<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>'.repeat(3)}</a:bgFillStyleLst></a:fmtScheme>` +
   `</a:themeElements></a:theme>`;
 
+/** Domyślny tekst pól: czcionka z motywu pliku, a nie systemowa. */
+const DEFAULT_TEXT = `<p:defaultTextStyle>${Array.from({ length: 9 }, (_, i) => `<a:lvl${i + 1}pPr marL="${i * 457200}" algn="l"><a:defRPr sz="1800"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/></a:defRPr></a:lvl${i + 1}pPr>`).join('')}</p:defaultTextStyle>`;
 const EMPTY_TREE = `<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>`;
 
 const MASTER = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldMaster ${NSD}><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg>${EMPTY_TREE}</p:spTree></p:cSld>` +
@@ -49,6 +53,24 @@ const dashXml=(el:El)=>el.dash?`<a:prstDash val="${el.dash==='dot'?'sysDot':'das
 const fillXml = (c?: string,opacity?:number) => {
   if(opacity!==undefined&&!validImageOpacity(opacity))throw new Error('Niepoprawna przezroczystość koloru PPTX.');
   return c?(opacity!==undefined&&opacity<1?`<a:solidFill><a:srgbClr val="${hex(c)??'000000'}"><a:alpha val="${Math.round(opacity*100000)}"/></a:srgbClr></a:solidFill>`:`<a:solidFill><a:srgbClr val="${hex(c)??'000000'}"/></a:solidFill>`):'<a:noFill/>';
+};
+/** Wypełnienie obiektu: gradient, dopóki nikt nie zmienił koloru. */
+const paintXml=(el:El)=>{
+  const g=gradientOf(el);if(!g)return fillXml(el.fill,el.fillOpacity);
+  const stops=g.stops.map(s=>{const o=(s.opacity??1)*(el.fillOpacity??1);return `<a:gs pos="${Math.round(s.at*100000)}"><a:srgbClr val="${hex(s.color)}">${o<1?`<a:alpha val="${Math.round(o*100000)}"/>`:''}</a:srgbClr></a:gs>`;}).join('');
+  return `<a:gradFill rotWithShape="1"><a:gsLst>${stops}</a:gsLst>${g.kind==='radial'?'<a:path path="circle"><a:fillToRect l="50000" t="50000" r="50000" b="50000"/></a:path>':`<a:lin ang="${Math.round(g.angle*60000)%21600000}" scaled="0"/>`}</a:gradFill>`;
+};
+const shadowXml=(el:El)=>{
+  const s=shadowOf(el);if(!s)return '';
+  const dir=((Math.atan2(s.dy,s.dx)*180/Math.PI)+360)%360;
+  return `<a:effectLst><a:outerShdw blurRad="${emu(s.blur)}" dist="${emu(Math.hypot(s.dx,s.dy))}" dir="${Math.round(dir*60000)%21600000}" algn="ctr" rotWithShape="0"><a:srgbClr val="${hex(s.color)}"><a:alpha val="${Math.round(s.opacity*100000)}"/></a:srgbClr></a:outerShdw></a:effectLst>`;
+};
+/** Łącznik łamany: obrót o 90° zapisuje pionowy pierwszy odcinek. */
+const connectorXml=(el:El,c:Connector)=>{
+  const fh=c.vert?!!el.fv:!!el.fh,fv=c.vert?!el.fh:!!el.fv,w=c.vert?el.h:el.w,h=c.vert?el.w:el.h;
+  const x=el.x+(el.w-w)/2,y=el.y+(el.h-h)/2;
+  return `<a:xfrm${c.vert?' rot="5400000"':''}${fh?' flipH="1"':''}${fv?' flipV="1"':''}><a:off x="${emu(x)}" y="${emu(y)}"/><a:ext cx="${emu(w)}" cy="${emu(h)}"/></a:xfrm>`+
+    `<a:prstGeom prst="${c.curved?'curved':'bent'}Connector${c.n}"><a:avLst>${c.adj.map((v,i)=>`<a:gd name="adj${i+1}" fmla="val ${Math.round(v*100000)}"/>`).join('')}</a:avLst></a:prstGeom>`;
 };
 const capXml=(el:El)=>validLineCap(el.lineCap)?` cap="${el.lineCap==='round'?'rnd':el.lineCap==='square'?'sq':'flat'}"`:'';
 const arrowNative=(style:ArrowStyle|undefined)=>validArrowStyle(style)?style==='open'?'arrow':style:'triangle';
@@ -225,7 +247,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
           if(units.some(Boolean))cropXml=`<a:srcRect l="${units[0]}" t="${units[1]}" r="${units[2]}" b="${units[3]}"/>`;
         }
         shapes += `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??'Obraz '+id)}" descr="${altAttr(el.alt)}"${avLink}<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>${nvPr(avXml)}</p:nvPicPr>` +
-          `<p:blipFill>${blipXml}${cropXml}<a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrm.replace('<a:xfrm',`<a:xfrm${el.fh?' flipH="1"':''}${el.fv?' flipV="1"':''}`)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${el.line&&(el.lineW??1)>0?`<a:ln w="${emu(el.lineW??1)}">${fillXml(el.line,el.lineOpacity)}${dashXml(el)}</a:ln>`:'<a:ln><a:noFill/></a:ln>'}</p:spPr></p:pic>`;
+          `<p:blipFill>${blipXml}${cropXml}<a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrm.replace('<a:xfrm',`<a:xfrm${el.fh?' flipH="1"':''}${el.fv?' flipV="1"':''}`)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${el.line&&(el.lineW??1)>0?`<a:ln w="${emu(el.lineW??1)}">${fillXml(el.line,el.lineOpacity)}${dashXml(el)}</a:ln>`:'<a:ln><a:noFill/></a:ln>'}${shadowXml(el)}</p:spPr></p:pic>`;
         return;
       }
       if (el.type === 'table') {
@@ -236,6 +258,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
         const edges=['lnL','lnT','lnR','lnB'];
         const margins=['marL','marT','marR','marB'];
         const grid = cw.map((f) => `<a:gridCol w="${emu(el.w * f)}"/>`).join('');
+        const spans=tableSpans(el);
         const trs = el.cells.map((row, ri) => {
           return `<a:tr h="${emu(el.h * rh[ri])}">` + Array.from({length:cols},(_,ci)=>{
             const st=tableCellStyle(el,ri,ci),head=!!el.hdr&&ri===0,fs=Math.round((st.size??18)*100);
@@ -248,7 +271,9 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
             // and colors are native DrawingML, including hidden edges.
             const border=[0,2,1,3].map(i=>{const edge=tableCellEdge(el,st,TABLE_SIDES[i]),tag=edges[i];return edge.width===0?`<a:${tag}><a:noFill/></a:${tag}>`:`<a:${tag} w="${emu(edge.width)}">${fillXml(edge.color)}</a:${tag}>`;}).join('');
             const padding=TABLE_SIDES.map((side,i)=>st.padding?.[side]!==undefined?` ${margins[i]}="${emu(st.padding[side]!)}"`:'').join('');
-            return `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${paras}</a:txBody><a:tcPr anchor="${anchor}"${padding}>${border}${st.fill==='transparent'?'<a:noFill/>':fillXml(st.fill)}</a:tcPr></a:tc>`;
+            const span=spans.of.get(`${ri}:${ci}`),owner=spans.hidden.get(`${ri}:${ci}`)?.split(':').map(Number);
+            const merge=span?`${span[0]>1?` rowSpan="${span[0]}"`:''}${span[1]>1?` gridSpan="${span[1]}"`:''}`:owner?`${owner[1]!==ci?' hMerge="1"':''}${owner[0]!==ri?' vMerge="1"':''}`:'';
+            return `<a:tc${merge}><a:txBody><a:bodyPr/><a:lstStyle/>${paras}</a:txBody><a:tcPr anchor="${anchor}"${padding}>${border}${st.fill==='transparent'?'<a:noFill/>':fillXml(st.fill)}</a:tcPr></a:tc>`;
           }).join('') + '</a:tr>';
         }).join('');
         shapes += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??'Tabela '+id)}" descr="${altAttr(el.alt)}"${linkTail}<p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr>${nvPr()}</p:nvGraphicFramePr>` +
@@ -259,9 +284,10 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
       }
       if (isLine(el.type)) {
         const fl = `${el.fh ? ' flipH="1"' : ''}${el.fv ? ' flipV="1"' : ''}`;
+        const conn = connectorOf(el);
         const xf2 = `<a:xfrm${fl}><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></a:xfrm>`;
         shapes += `<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??(el.type==='arrow'?'Strzałka':'Linia')+' '+id)}" descr="${altAttr(el.alt)}"${linkTail}<p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>` +
-          `<p:spPr>${xf2}<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="${emu(el.lineW ?? 3)}"${capXml(el)}>${el.lineW === 0 ? '<a:noFill/>' : fillXml(el.line ?? '#333333',el.lineOpacity)}${el.dash?`<a:prstDash val="${el.dash==='dot'?'sysDot':'dash'}"/>`:''}${el.type === 'arrow' && el.doubleArrow ? `<a:headEnd type="${arrowNative(el.arrowStartStyle??el.arrowStyle)}"/>` : ''}${el.type === 'arrow' ? `<a:tailEnd type="${arrowNative(el.arrowStyle)}"/>` : ''}</a:ln></p:spPr></p:cxnSp>`;
+          `<p:spPr>${conn?connectorXml(el,conn):`${xf2}<a:prstGeom prst="line"><a:avLst/></a:prstGeom>`}<a:ln w="${emu(el.lineW ?? 3)}"${capXml(el)}>${el.lineW === 0 ? '<a:noFill/>' : fillXml(el.line ?? '#333333',el.lineOpacity)}${el.dash?`<a:prstDash val="${el.dash==='dot'?'sysDot':'dash'}"/>`:''}${el.type === 'arrow' && el.doubleArrow ? `<a:headEnd type="${arrowNative(el.arrowStartStyle??el.arrowStyle)}"/>` : ''}${el.type === 'arrow' ? `<a:tailEnd type="${arrowNative(el.arrowStyle)}"/>` : ''}</a:ln>${shadowXml(el)}</p:spPr></p:cxnSp>`;
         return;
       }
       const prst = el.geom?.prst ? esc(el.geom.prst) : el.type==='parallelogram'?'parallelogram':el.type === 'rightTriangle'?'rtTriangle':el.type==='hexagon'?'hexagon':el.type==='pentagon'?'pentagon':el.type==='trapezoid'?'trapezoid':el.type==='star5'?'star5':el.type==='octagon'?'octagon':el.type==='chevron'?'chevron':el.type === 'triangle' ? 'triangle' : el.type === 'diamond' ? 'diamond' : el.type === 'rightArrow' ? 'rightArrow' : el.type==='downArrow'?'downArrow': el.type === 'ellipse' ? 'ellipse' : el.type === 'roundRect' ? 'roundRect' : 'rect';
@@ -270,8 +296,8 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
       const inset=el.insets??DEFAULT_TEXT_INSETS;
       if(!validTextInsets(inset))throw new Error('Niepoprawne marginesy pola tekstowego PPTX.');
       shapes += `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??(el.type==='text'?'Pole tekstowe':'Kształt')+' '+id)}" descr="${altAttr(el.alt)}"${linkTail}${deck.tpl && el.ph ? '<p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>' : `<p:cNvSpPr${el.type === 'text' ? ' txBox="1"' : ''}/>`}${nvPr()}</p:nvSpPr>` +
-        `<p:spPr>${isPolygon(el.type)||el.geom?xfrm.replace('<a:xfrm',`<a:xfrm${el.fh?' flipH="1"':''}${el.fv?' flipV="1"':''}`):xfrm}${el.geom?.cust ?? (el.geom?.path && !el.geom.prst ? pathToCustom(el.geom.path) : undefined) ?? `<a:prstGeom prst="${prst}">${el.geom?.av ?? '<a:avLst/>'}</a:prstGeom>`}${fillXml(el.fill,el.fillOpacity)}${ln}</p:spPr>` +
-        `<p:txBody><a:bodyPr${el.verticalText?' vert="vert"':''} wrap="${el.noWrap?'none':'square'}" lIns="${emu(inset.left)}" tIns="${emu(inset.top)}" rIns="${emu(inset.right)}" bIns="${emu(inset.bottom)}" rtlCol="0" anchor="${anchor}"><a:noAutofit/></a:bodyPr><a:lstStyle/>${parasXml(el.paras, num,linkOf)}</p:txBody></p:sp>`;
+        `<p:spPr>${isPolygon(el.type)||el.geom?xfrm.replace('<a:xfrm',`<a:xfrm${el.fh?' flipH="1"':''}${el.fv?' flipV="1"':''}`):xfrm}${el.geom?.cust ?? (el.geom?.path && !el.geom.prst ? pathToCustom(el.geom.path) : undefined) ?? `<a:prstGeom prst="${prst}">${el.geom?.av ?? '<a:avLst/>'}</a:prstGeom>`}${paintXml(el)}${ln}${shadowXml(el)}</p:spPr>` +
+        `<p:txBody><a:bodyPr${el.verticalText?' vert="vert"':''} wrap="${el.noWrap?'none':'square'}" lIns="${emu(inset.left)}" tIns="${emu(inset.top)}" rIns="${emu(inset.right)}" bIns="${emu(inset.bottom)}" rtlCol="0" anchor="${anchor}">${el.fitH!==undefined&&Math.abs(el.fitH-el.h)<0.01?'<a:spAutoFit/>':'<a:noAutofit/>'}</a:bodyPr><a:lstStyle/>${parasXml(el.paras, num,linkOf)}</p:txBody></p:sp>`;
     });
     return groupEnd === els.length ? shapes + '</p:grpSp>' : shapes;
   };
@@ -343,7 +369,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
     (notesIdx.length ? `<Override PartName="/ppt/notesMasters/notesMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml"/><Override PartName="/ppt/theme/${notesTheme}.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>` + notesIdx.map((n) => `<Override PartName="/ppt/notesSlides/notesSlide${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>`).join('') : '') + `</Types>`);
   zip.file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/officeDocument" Target="ppt/presentation.xml"/></Relationships>`);
   zip.file('ppt/presentation.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentation ${NSD}><p:sldMasterIdLst>${tplOut ? tplOut.masterIds : '<p:sldMasterId id="2147483648" r:id="rId1"/>'}</p:sldMasterIdLst>${notesIdx.length ? `<p:notesMasterIdLst><p:notesMasterId r:id="rIdNM"/></p:notesMasterIdLst>` : ''}` +
-    `<p:sldIdLst>${deck.slides.map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${i + 2}"/>`).join('')}</p:sldIdLst><p:sldSz cx="${emu(deck.w)}" cy="${emu(deck.h)}"/><p:notesSz cx="6858000" cy="9144000"/>${sectionsXml(deck)}</p:presentation>`);
+    `<p:sldIdLst>${deck.slides.map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${i + 2}"/>`).join('')}</p:sldIdLst><p:sldSz cx="${emu(deck.w)}" cy="${emu(deck.h)}"/><p:notesSz cx="6858000" cy="9144000"/>${deck.tpl?DEFAULT_TEXT:''}${sectionsXml(deck)}</p:presentation>`);
   zip.file('ppt/_rels/presentation.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${tplOut ? tplOut.masterRels.map((m) => `<Relationship Id="${m.id}" Type="${R}/slideMaster" Target="${m.target}"/>`).join('') : `<Relationship Id="rId1" Type="${R}/slideMaster" Target="slideMasters/slideMaster1.xml"/>`}` +
     deck.slides.map((_, i) => `<Relationship Id="rId${i + 2}" Type="${R}/slide" Target="slides/slide${i + 1}.xml"/>`).join('') + `<Relationship Id="rId${slideCount + 2}" Type="${R}/theme" Target="${tplOut ? '/' + (deck.tpl!.parts.find((p) => p.path === deck.tpl!.main)?.rels.find((r) => r.type.endsWith('/theme'))?.target ?? 'ppt/theme/theme1.xml') : 'theme/theme1.xml'}"/>${notesIdx.length ? `<Relationship Id="rIdNM" Type="${R}/notesMaster" Target="notesMasters/notesMaster1.xml"/>` : ''}</Relationships>`);
   if (!tplOut) {
@@ -467,15 +493,17 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
   const themePath = [...presRels.values()].find((r) => r.type.endsWith('/theme'))?.target ?? 'ppt/theme/theme1.xml';
   // Every slide master can have its own theme. Cache parsed themes by part
   // rather than applying the presentation's first theme to all slides.
-  type ThemePalette = {scheme:Map<string,string>;fonts:Map<string,string>};
+  type ThemePalette = {scheme:Map<string,string>;fonts:Map<string,string>;fmt?:Element};
   const themes = new Map<string,ThemePalette>();
   const themeOf = async (path:string):Promise<ThemePalette> => {
     const cached=themes.get(path);if(cached)return cached;
     const themeXml = await read(path);
     const scheme = new Map<string, string>();
     const fonts = new Map<string, string>();
+    let fmt: Element | undefined;
     if (themeXml) {
       const theme = parse(themeXml);
+      fmt = theme.getElementsByTagNameNS(A, 'fmtScheme')[0];
       for (const [family, alias] of [['majorFont','+mj-lt'], ['minorFont','+mn-lt']]) {
         const font = kid(theme.getElementsByTagNameNS(A, family)[0], 'latin')?.getAttribute('typeface');
         if (font) fonts.set(alias, font);
@@ -486,17 +514,17 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         if (v) scheme.set(c.localName, '#' + v.toLowerCase());
       }
     }
-    const result={scheme,fonts};themes.set(path,result);return result;
+    const result={scheme,fonts,fmt};themes.set(path,result);return result;
   };
   const defaultTheme = await themeOf(themePath);
-  let {scheme,fonts}=defaultTheme;
+  let {scheme,fonts,fmt}=defaultTheme;
   const aliases: Record<string, string> = { tx1: 'dk1', bg1: 'lt1', tx2: 'dk2', bg2: 'lt2' };
-  const resolveColor = (holder: Element | null | undefined, mapping?: Element): string | undefined => {
+  const resolveColor = (holder: Element | null | undefined, mapping?: Element, own?: string): string | undefined => {
     if (!holder) return undefined;
     const node = kids(holder).find(c => ['srgbClr','schemeClr','sysClr'].includes(c.localName));
     if (!node) return undefined;
     const key = node.getAttribute('val') ?? '';
-    const raw = node.localName === 'schemeClr' ? scheme.get(mapping?.getAttribute(key) ?? aliases[key] ?? key)?.slice(1)
+    const raw = node.localName === 'schemeClr' && key === 'phClr' ? own?.slice(1) : node.localName === 'schemeClr' ? scheme.get(mapping?.getAttribute(key) ?? aliases[key] ?? key)?.slice(1)
       : node.localName === 'sysClr' ? node.getAttribute('lastClr') : key;
     if (!raw || !/^[0-9a-f]{6}$/i.test(raw)) return undefined;
     let channels = [0,2,4].map(i => parseInt(raw.slice(i,i+2),16) / 255);
@@ -509,6 +537,11 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       // PowerPoint rozjaśnia w liniowej skali światła (75% czerni to #898989, nie #404040).
       if (op.localName === 'tint') channels = channels.map(c => { const l = c <= 0.04045 ? c/12.92 : ((c+0.055)/1.055)**2.4, t = 1 - (1-l)*amount; return clamp(t <= 0.0031308 ? t*12.92 : 1.055*t**(1/2.4) - 0.055); });
       if (op.localName === 'shade') channels = channels.map(c => clamp(c*amount));
+      if (op.localName === 'satMod') {
+        const light = (Math.min(...channels) + Math.max(...channels))/2, room = Math.min(light,1-light), sat = room > 0 ? (Math.max(...channels)-light)/room : 0;
+        const scale = sat > 0 ? clamp(sat*amount)/sat : 1;
+        channels = channels.map(c => clamp(light + (c-light)*scale));
+      }
       if (op.localName === 'lumMod' || op.localName === 'lumOff') {
         const light = (Math.min(...channels) + Math.max(...channels))/2;
         const target = clamp(op.localName === 'lumMod' ? light*amount : light+amount);
@@ -536,6 +569,18 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       }
     }
   }
+  /** Styl tabeli z pliku albo wbudowany w PowerPointa. */
+  let tableStyles: Map<string, Element> | undefined;
+  const tableStyleOf = async (id: string): Promise<Element | undefined> => {
+    if (!tableStyles) {
+      tableStyles = new Map();
+      const path = [...presRels.values()].find((r) => r.type.endsWith('/tableStyles'))?.target ?? 'ppt/tableStyles.xml', xml = await read(path);
+      try { if (xml) for (const s of Array.from(parse(xml).getElementsByTagNameNS(A, 'tblStyle'))) tableStyles.set(s.getAttribute('styleId') ?? '', s); } catch { /* bez stylów tabela ma zwykłe formaty */ }
+    }
+    const own = tableStyles.get(id); if (own) return own;
+    const xml = builtInTableStyle(id); if (!xml) return undefined;
+    const el = parse(xml).documentElement; tableStyles.set(id, el); return el;
+  };
   const mediaCache = new Map<string, string>();
   const addMedia = async (path: string): Promise<string | null> => {
     if (mediaCache.has(path)) return mediaCache.get(path)!;
@@ -603,14 +648,15 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     const masterDoc = masterPath && (await read(masterPath)) ? parse((await read(masterPath))!) : null;
     const masterRels=masterPath?await relsOf(masterPath):new Map();
     const masterTheme=[...masterRels.values()].find(r=>r.type===R+'/theme')?.target;
-    ({scheme,fonts}=masterTheme&&zip.file(masterTheme)?await themeOf(masterTheme):defaultTheme);
+    ({scheme,fonts,fmt}=masterTheme&&zip.file(masterTheme)?await themeOf(masterTheme):defaultTheme);
 
     const mapping = sdoc.getElementsByTagNameNS(A,'overrideClrMapping')[0]
       ?? layoutDoc?.getElementsByTagNameNS(A,'overrideClrMapping')[0]
       ?? masterDoc?.getElementsByTagNameNS(P,'clrMap')[0];
     const colorOf = (holder: Element | null | undefined) => resolveColor(kid(holder, 'solidFill'), mapping);
-    const colorOpacity=(holder:Element|null|undefined):number|undefined=>{
-      const solid=kid(holder,'solidFill');if(!solid)return;
+    const colorOpacity=(holder:Element|null|undefined):number|undefined=>inkOpacity(kid(holder,'solidFill'));
+    const inkOpacity=(solid:Element|null|undefined):number|undefined=>{
+      if(!solid)return;
       const color=kids(solid).find(e=>e.namespaceURI===A&&['srgbClr','schemeClr','sysClr','prstClr','scrgbClr','hslClr'].includes(e.localName));
       let opacity=1;
       for(const effect of color?kids(color):[]){
@@ -621,6 +667,37 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         opacity=Math.max(0,Math.min(1,effect.localName==='alpha'?value:effect.localName==='alphaMod'?opacity*value:opacity+value));
       }
       return opacity<1?opacity:undefined;
+    };
+    /** Wpis ze stylów motywu (wypełnienie, linia, efekt), do którego odwołuje się kształt. */
+    const themed=(ref:Element|null|undefined,tag:'fillStyleLst'|'lnStyleLst'|'effectStyleLst'):{entry:Element|null;color?:string}|undefined=>{
+      const idx=Number(ref?.getAttribute('idx'));if(!ref||!(idx>0))return;
+      const list=idx>=1001&&tag==='fillStyleLst'?kids(kid(fmt,'bgFillStyleLst')??ref)[idx-1001]:kid(fmt,tag)&&kids(kid(fmt,tag)!)[idx-1];
+      return {entry:list??null,color:resolveColor(ref,mapping)};
+    };
+    const gradient=(g:Element|null|undefined,own?:string,turn=0):Gradient|undefined=>{
+      if(!g||g.localName!=='gradFill')return;
+      const stops=kids(kid(g,'gsLst')??g,'gs').flatMap(s=>{
+        const color=resolveColor(s,mapping,own),at=Number((s.getAttribute('pos')??'').replace('%','000'))/100000,opacity=inkOpacity(s);
+        return color&&at>=0&&at<=1?[{at,color,...(opacity!==undefined?{opacity}:{})}]:[];
+      });
+      const path=kid(g,'path'),lin=kid(g,'lin')?.getAttribute('ang'),angle=lin?Number(lin)/60000:turn;
+      return makeGradient(path?'radial':'linear',Number.isFinite(angle)?angle:0,stops);
+    };
+    /** Cień z obiektu albo z motywu; pusta lista efektów go wyłącza. */
+    const shadowIn=(pr:Element|null|undefined,ref:Element|null|undefined,rotation=0):Shadow|undefined=>{
+      const direct=kid(pr,'effectLst'),theme=direct||kid(pr,'effectDag')?undefined:themed(ref,'effectStyleLst');
+      const s=kid(direct??kid(theme?.entry,'effectLst'),'outerShdw');if(!s)return;
+      const n=(k:string)=>{const v=Number(s.getAttribute(k)??0);return Number.isFinite(v)?v:0;};
+      const turn=/^(0|false)$/.test(s.getAttribute('rotWithShape')??'')?0:rotation,dir=(n('dir')/60000+turn)*Math.PI/180,dist=n('dist')/EMU;
+      return shadowOf({shadow:{dx:dist*Math.cos(dir),dy:dist*Math.sin(dir),blur:Math.max(0,n('blurRad')/EMU),color:resolveColor(s,mapping,theme?.color)??'#000000',opacity:inkOpacity(s)??1}});
+    };
+    const lineWidth=(ln:Element|null|undefined,ref:Element|null|undefined):number=>{
+      for(const w of [ln?.getAttribute('w'),themed(ref,'lnStyleLst')?.entry?.getAttribute('w')])if(w&&/^\d+$/.test(w))return Number(w)/EMU;
+      return 1;
+    };
+    const lineColor=(ln:Element|null|undefined,ref:Element|null|undefined):string|undefined=>{
+      const own=colorOf(ln)??gradient(kid(ln,'gradFill'))?.base;if(own)return own;
+      const t=themed(ref,'lnStyleLst');return t&&(resolveColor(kid(t.entry,'solidFill'),mapping,t.color)??gradient(kid(t.entry,'gradFill'),t.color)?.base??t.color);
     };
     const strokeProps=(line:Element|null)=>{
       const lineOpacity=colorOpacity(line);
@@ -861,14 +938,16 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         if (same) { const l = kid(kid(sp, 'txBody'), 'lstStyle'); if (l) lists.push(l); break; }
       }
       const st = masterDoc?.getElementsByTagNameNS(P, kind === 'title' ? 'titleStyle' : kind === 'body' || type === 'subTitle' ? 'bodyStyle' : 'otherStyle')[0]; if (st) lists.push(st);
-      return (level: number): { size?: number; color?: string; font?: string; b?: boolean } => {
+      return Object.assign((level: number): { size?: number; color?: string; font?: string; b?: boolean } => {
         const defs = lists.flatMap((l) => kid(kid(l, `lvl${level}pPr`), 'defRPr') ?? []), of = (n: string) => defs.map((d) => d.getAttribute(n)).find((v) => v !== null);
         const sz = Number(of('sz')), color = defs.map((d) => colorOf(d)).find(Boolean), f = defs.map((d) => kid(d, 'latin')?.getAttribute('typeface')).find(Boolean), b = of('b');
         return { ...(sz > 0 ? { size: sz / 100 } : {}), ...(color && !/^#0{6}$/.test(color) ? { color } : {}), ...(f ? { font: f.startsWith('+') ? fonts.get(f) : f } : {}), ...(b === '1' || b === 'true' ? { b: true } : {}) };
-      };
+      }, { lists });
     };
-    const parasOf = (tx: Element | null, defSize: number | undefined, bulletDefault: boolean, bold: boolean, dAl: string | null = null, dfc?: string, rels?:Map<string,{target:string;type:string;external?:boolean}>, defFont?:string, inh?:ReturnType<typeof inherited>): Para[] => {
-      const out: Para[] = [];
+    const defaultText = kid(pres.documentElement, 'defaultTextStyle');
+    const defaultLatin = kid(kid(kid(defaultText,'lvl1pPr'),'defRPr'),'latin')?.getAttribute('typeface'), defaultFont = defaultLatin?.startsWith('+') ? fonts.get(defaultLatin) : defaultLatin;
+    const parasOf = (tx: Element | null, defSize: number | undefined, bulletDefault: boolean, bold: boolean, dAl: string | null = null, dfc?: string, rels?:Map<string,{target:string;type:string;external?:boolean}>, defFont?:string, inh?:ReturnType<typeof inherited>, fit?:{scale:number;less:number}): Para[] => {
+      const out: Para[] = [], above = inh?.lists ?? (defaultText ? [defaultText] : []);
       const drawingKid = (el: Element | null | undefined, name: string) =>
         el ? kids(el, name).find(e => e.namespaceURI === A) ?? null : null;
       for (const p of kids(tx ?? document.createElement('x'), 'p').filter(e => e.namespaceURI === A)) {
@@ -878,20 +957,23 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const inherited = kid(list, 'lvl' + level + 'pPr');
         const general = kid(list, 'defPPr');
         const generalRun = kid(general, 'defRPr');
-        const al = pPr?.getAttribute('algn') ?? inherited?.getAttribute('algn') ?? general?.getAttribute('algn') ?? dAl;
+        // Od akapitu przez pole i układ do wzorca: pierwszy, który coś ustawia, decyduje.
+        const chain = [pPr, inherited, general, ...above.map((l) => kid(l, 'lvl' + level + 'pPr'))];
+        const al = chain.map((q) => q?.getAttribute('algn')).find(Boolean) ?? dAl;
         const rtl=pPr?.getAttribute('rtl')??inherited?.getAttribute('rtl')??general?.getAttribute('rtl');
         const dir=rtl==='1'||rtl==='true'?'rtl':rtl==='0'||rtl==='false'?'ltr':undefined;
         const bullets = (el:Element|null) => kid(el,'buNone') ? false :
           kid(el,'buChar') || kid(el,'buAutoNum') || kid(el,'buBlip') ? true : undefined;
-        const bullet = bullets(pPr) ?? bullets(inherited) ?? bullets(general) ?? bulletDefault;
+        const bullet = chain.map(bullets).find((b) => b !== undefined) ?? bulletDefault;
         const bulletLevel=bullet&&validBulletLevel(level-1)&&level>1?level-1:undefined;
-        const bulletProperty=[pPr,inherited,general].find(q=>bullets(q)!==undefined);
-        const bulletChar=bullet?safeBulletChar(kid(bulletProperty,'buChar')?.getAttribute('char')):undefined;
-        const auto=bullet?kid(bulletProperty,'buAutoNum'):null,numberFormat=auto?.getAttribute('type');
+        const bulletProperty=chain.find(q=>bullets(q)!==undefined);
+        const bulletFont=chain.find(q=>kid(q,'buFont')||kid(q,'buFontTx'));
+        const bulletChar=bullet?safeBulletChar(plainBullet(kid(bulletProperty,'buChar')?.getAttribute('char'),kid(bulletFont,'buFont')?.getAttribute('typeface'))):undefined;
+        const auto=bullet?kid(bulletProperty,'buAutoNum'):null,numberFormat=auto?.getAttribute('type')?.replace(/ParenBoth$/,'ParenR').replace(/Plain$/,'Period');
         const startRaw=auto?.getAttribute('startAt');
         const numberStart=startRaw!==undefined&&startRaw!==null&&/^\d+$/.test(startRaw)?Number(startRaw):undefined;
         const indentOf=(attr:string,defaultValue:number)=>{
-          const raw=pPr?.getAttribute(attr)??inherited?.getAttribute(attr)??general?.getAttribute(attr);
+          const raw=chain.map(q=>q?.getAttribute(attr)).find(v=>v!==null&&v!==undefined);
           const val=raw!==null&&raw!==undefined&&/^[+-]?\d+$/.test(raw)?Number(raw)/EMU:undefined;
           return validIndent(val)&&val!==defaultValue?val:undefined;
         };
@@ -899,13 +981,13 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const indentRight=indentOf('marR',bullet&&dir==='rtl'?27*level:0);
         const firstLineIndent=indentOf('indent',bullet?-27:0);
         const spacingOf=(tag:string,kind:string,divisor:number)=>{
-          const property=[pPr,inherited,general].map(q=>drawingKid(q,tag)).find(q=>q!==null);
+          const property=chain.map(q=>drawingKid(q,tag)).find(q=>q!==null);
           const raw=drawingKid(property,kind)?.getAttribute('val');
           if(raw===undefined||raw===null)return undefined;
           return /^\d+$/.test(raw)?Number(raw)/divisor:kind==='spcPct'&&/^\d+(?:\.\d+)?%$/.test(raw)?Number(raw.slice(0,-1))/100:undefined;
         };
         const lineSpacing=spacingOf('lnSpc','spcPct',100000),lineSpacingPt=spacingOf('lnSpc','spcPts',100);
-        const before=spacingOf('spcBef','spcPts',100),after=spacingOf('spcAft','spcPts',100);
+        
         const dflt = kid(inherited,'defRPr'), para = kid(pPr,'defRPr');
         const runs: Run[] = [];
         const addRun = (rPr: Element | null, t: string) => {
@@ -917,7 +999,8 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const szv = prop('sz');
           const from=inh?.(level);
           const size = szv ? parseInt(szv, 10) / 100 : from?.size ?? defSize;
-          if (size) r.size = size;
+          if (size) r.size = fit ? Math.round(size*fit.scale*100)/100 : size;
+          else if (fit) r.size = 18*fit.scale;
           const b = prop('b'); if (b === '1' || b === 'true' || (b == null && (bold || from?.b))) r.b = true;
           const i = prop('i'); if (i === '1' || i === 'true') r.i = true;
           const u = prop('u'); if (u && u !== 'none'){r.u=true;if(u==='dbl')r.underlineStyle='double';else if(u==='wavy'||u==='wavyDbl'||u==='wavyHeavy')r.underlineStyle='wave';
@@ -936,7 +1019,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const c = colorOf(rPr) ?? colorOf(para) ?? colorOf(dflt) ?? colorOf(generalRun) ?? dfc ?? from?.color; if (c) r.color = c;
           const f = (kid(rPr,'latin') ?? kid(para,'latin') ?? kid(dflt,'latin') ?? kid(generalRun,'latin'))?.getAttribute('typeface');
           const resolved=f?(f.startsWith('+')?fonts.get(f):f):undefined;
-          const family=safeFontFamily(resolved)??safeFontFamily(defFont)??safeFontFamily(from?.font);if(family)r.font=family;
+          const family=safeFontFamily(resolved)??safeFontFamily(defFont)??safeFontFamily(from?.font)??(inh?undefined:safeFontFamily(defaultFont));if(family)r.font=family;
           const link=drawingKid(rPr,'hlinkClick')?.getAttributeNS(R,'id');
           const rel=link?rels?.get(link):undefined;
           if(rel?.external&&rel.type===R+'/hyperlink')r.href=safeSlideHref(rel.target);
@@ -952,7 +1035,10 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         // in endParaRPr rather than in a text run.
         const endProps=drawingKid(p,'endParaRPr');
         if(!runs.length&&endProps&&(['sz','b','i','u','strike','baseline','spc','cap'].some(k=>endProps.hasAttribute(k))||kid(endProps,'solidFill')||kid(endProps,'highlight')||kid(endProps,'uFill')||kid(endProps,'latin')||(safeTextLanguage(endProps.getAttribute('lang'))??'pl-PL')!=='pl-PL'))addRun(endProps,'');
-        out.push({ runs, ...(dir?{dir}:{}), ...(bulletLevel?{bulletLevel}:{}),...(bulletChar&&bulletChar!=='•'?{bulletChar}:{}),...(validNumberFormat(numberFormat)?{numberFormat,...(validNumberStart(numberStart)?{numberStart}:{})}:{}),...(indentLeft!==undefined?{indentLeft}:{}),...(indentRight!==undefined?{indentRight}:{}),...(firstLineIndent!==undefined?{firstLineIndent}:{}), ...(validFixedLineSpacing(lineSpacingPt)?{lineSpacingPt}:validLineSpacing(lineSpacing)?{lineSpacing}:{}),...(validParagraphSpace(before)?{spaceBefore:before}:{}),...(validParagraphSpace(after)?{spaceAfter:after}:{}), align: al === 'ctr' ? 'center' : al === 'r' ? 'right' : al === 'just' || al === 'justLow' || al === 'dist' ? 'justify' : undefined, bullet: bullet || undefined });
+        // Odstęp w procentach liczy się od rozmiaru tekstu.
+        const spaceOf=(tag:string)=>{const share=spacingOf(tag,'spcPct',100000);return spacingOf(tag,'spcPts',100)??(share!==undefined?Math.round(share*(runs[0]?.size??inh?.(level).size??defSize??18)*100)/100:undefined);};
+        const before=spaceOf('spcBef'),after=spaceOf('spcAft'),single=fit?.less?Math.max(0.1,(lineSpacing??1)-fit.less):lineSpacing;
+        out.push({ runs, ...(dir?{dir}:{}), ...(bulletLevel?{bulletLevel}:{}),...(bulletChar&&bulletChar!=='•'?{bulletChar}:{}),...(validNumberFormat(numberFormat)?{numberFormat,...(validNumberStart(numberStart)?{numberStart}:{})}:{}),...(indentLeft!==undefined?{indentLeft}:{}),...(indentRight!==undefined?{indentRight}:{}),...(firstLineIndent!==undefined?{firstLineIndent}:{}), ...(validFixedLineSpacing(lineSpacingPt)?{lineSpacingPt}:validLineSpacing(single)?{lineSpacing:single}:{}),...(validParagraphSpace(before)?{spaceBefore:before}:{}),...(validParagraphSpace(after)?{spaceAfter:after}:{}), align: al === 'ctr' ? 'center' : al === 'r' ? 'right' : al === 'just' || al === 'justLow' || al === 'dist' ? 'justify' : undefined, bullet: bullet || undefined });
       }
       return out;
     };
@@ -981,6 +1067,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           return result;
         };
         if(el.lineW!==undefined)el.lineW=scaled(el.lineW);
+        if(el.shadow)el.shadow={...el.shadow,dx:el.shadow.dx*visualScale,dy:el.shadow.dy*visualScale,blur:el.shadow.blur*visualScale};
         if(el.fs!==undefined)el.fs=scaled(el.fs);
         if(el.cellStyles){const styles=scaleTableCellStyles(el,visualScale);if(styles===null)throw new Error('Niepoprawna skala formatu komórki PPTX.');el.cellStyles=styles;}
         if(el.insets)el.insets={left:scaled(el.insets.left),top:scaled(el.insets.top),right:scaled(el.insets.right),bottom:scaled(el.insets.bottom)};
@@ -1043,7 +1130,20 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           curSpid = cnv?.getAttribute('id') ?? '';
           const alt = attrOf(cnv,'descr')?.trim() || attrOf(cnv,'title') || '';
           const spc = kid(node, 'spPr'); const xc = xfOf(kid(spc, 'xfrm')); if (!xc) continue;
-          const lnc = kid(spc, 'ln');
+          const lnc = kid(spc, 'ln'), styleC = kid(node, 'style'), lnRefC = kid(styleC, 'lnRef');
+          // Obrót linii: koniec i początek trafiają w nowe rogi, a łącznik łamany może zaczynać się pionowo.
+          const geomC = kid(spc, 'prstGeom'), quarter = Math.round((xc.rotation ?? 0) / 90) % 4, turned = orientConnector(quarter, !!xc.fh, !!xc.fv);
+          let conn = makeConnector(geomC?.getAttribute('prst') ?? '', kids(kid(geomC, 'avLst') ?? spc!, 'gd').map((g) => { const v = /^val (-?\d+)$/.exec(g.getAttribute('fmla') ?? ''); return v ? Number(v[1]) / 100000 : undefined; }));
+          if (conn && turned.vert) conn.vert = true;
+          if (xc.rotation !== undefined) {
+            const cx = xc.x + xc.w / 2, cy = xc.y + xc.h / 2;
+            if (conn || Math.abs(xc.rotation - quarter * 90) < 1e-6) { if (quarter % 2) [xc.w, xc.h] = [xc.h, xc.w]; xc.fh = turned.fh; xc.fv = turned.fv; }
+            else {
+              const a = xc.rotation * Math.PI / 180, ex = (xc.fh ? -xc.w : xc.w) / 2, ey = (xc.fv ? -xc.h : xc.h) / 2, dx = ex * Math.cos(a) - ey * Math.sin(a), dy = ex * Math.sin(a) + ey * Math.cos(a);
+              xc.w = 2 * Math.abs(dx); xc.h = 2 * Math.abs(dy); xc.fh = dx < 0; xc.fv = dy < 0;
+            }
+            xc.x = cx - xc.w / 2; xc.y = cy - xc.h / 2;
+          }
           const dashVal=kid(lnc,'prstDash')?.getAttribute('val');
           const dash=dashVal==='dot'||dashVal==='sysDot'?'dot':dashVal==='dash'||dashVal==='sysDash'||dashVal==='lgDash'?'dash':undefined;
           const marker = (end: string) => {
@@ -1056,7 +1156,9 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const reverse = marker('headEnd') && !marker('tailEnd');
           const arrowStyle=markerStyle(reverse?'headEnd':'tailEnd'),arrowStartStyle=markerStyle('headEnd');
           const arrow = reverse || marker('tailEnd');
-          els.push(scaleNew({ id: newId(), type: arrow ? 'arrow' : 'line', ...objectLink(nvLine), ...strokeProps(lnc), ...(dash?{dash}:{}), doubleArrow:marker('headEnd')&&marker('tailEnd')||undefined, ...(arrowStyle&&arrowStyle!=='triangle'?{arrowStyle}:{}), ...(marker('headEnd')&&marker('tailEnd')&&arrowStartStyle&&arrowStartStyle!==(arrowStyle??'triangle')?{arrowStartStyle}:{}), alt, x: tf.ox + xc.x * tf.sx, y: tf.oy + xc.y * tf.sy, w: xc.w * tf.sx, h: xc.h * tf.sy, line: colorOf(lnc) ?? '#333333', lineW: kid(lnc, 'noFill') ? 0 : lnc?.getAttribute('w') ? parseInt(lnc.getAttribute('w')!, 10) / EMU : 1, fh: (xc.fh !== reverse) || undefined, fv: (xc.fv !== reverse) || undefined }));
+          if (conn && reverse) conn = reverseConnector(conn);
+          const shadow = shadowIn(spc, kid(styleC, 'effectRef'));
+          els.push(scaleNew({ id: newId(), type: arrow ? 'arrow' : 'line', ...objectLink(nvLine), ...strokeProps(lnc), ...(dash?{dash}:{}), doubleArrow:marker('headEnd')&&marker('tailEnd')||undefined, ...(arrowStyle&&arrowStyle!=='triangle'?{arrowStyle}:{}), ...(marker('headEnd')&&marker('tailEnd')&&arrowStartStyle&&arrowStartStyle!==(arrowStyle??'triangle')?{arrowStartStyle}:{}), alt, x: tf.ox + xc.x * tf.sx, y: tf.oy + xc.y * tf.sy, w: xc.w * tf.sx, h: xc.h * tf.sy, ...(conn ? { conn } : {}), ...(shadow ? { shadow } : {}), line: lineColor(lnc, lnRefC) ?? '#333333', lineW: kid(lnc, 'noFill') ? 0 : lineWidth(lnc, lnRefC), fh: (xc.fh !== reverse) || undefined, fv: (xc.fv !== reverse) || undefined }));
           continue;
         }
         if (name !== 'sp' && name !== 'pic' && name !== 'graphicFrame') continue;
@@ -1119,7 +1221,8 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const pictureDash=kid(ln,'prstDash')?.getAttribute('val');
           const dash=pictureDash==='dot'||pictureDash==='sysDot'?'dot':pictureDash==='dash'||pictureDash==='sysDash'||pictureDash==='lgDash'?'dash':undefined;
           const width=ln?.hasAttribute('w')?Number(ln.getAttribute('w'))/EMU:1;
-          els.push(scaleNew({ id: newId(), type: 'image', ...pos, ...phInfo, ...(av?{av}:{}), ...(rotation!==undefined?{rotation}:{}), ...objectLink(nv), img: id, ...(crop?{crop}:{}), ...(opacity!==undefined&&opacity<1?{opacity}:{}), alt, fh:xf.fh||undefined, fv:xf.fv||undefined,
+          const shadow = shadowIn(spPr, kid(kid(node, 'style'), 'effectRef'), rotation);
+          els.push(scaleNew({ id: newId(), type: 'image', ...(shadow ? { shadow } : {}), ...pos, ...phInfo, ...(av?{av}:{}), ...(rotation!==undefined?{rotation}:{}), ...objectLink(nv), img: id, ...(crop?{crop}:{}), ...(opacity!==undefined&&opacity<1?{opacity}:{}), alt, fh:xf.fh||undefined, fv:xf.fv||undefined,
             line, ...strokeProps(ln), ...(dash?{dash}:{}), lineW:line&&Number.isFinite(width)&&width>=0?width:undefined }));
           continue;
         }
@@ -1149,6 +1252,9 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const rowsT = kids(tbl, 'tr').filter(e=>e.namespaceURI===A);
           const maxColumns = Math.min(4096, Math.floor(1000000 / Math.max(1, rowsT.length)));
           if (rowsT.length > 4096 || cols.length > maxColumns) throw new Error('Zbyt duża tabela na slajdzie.');
+          const styleId = (kid(tableKid(tbl, 'tblPr'), 'tableStyleId') ?? kid(tableKid(tbl, 'tblPr'), 'tableStyle'))?.textContent?.trim() ?? '', styleEl = styleId ? await tableStyleOf(styleId) : undefined;
+          const paint: TablePaint = { color: (h) => resolveColor(h, mapping), line: (ref) => ({ width: lineWidth(null, ref), color: lineColor(null, ref) }) };
+          const styleAt = styleEl ? tableStyler(styleEl, tableKid(tbl, 'tblPr'), rowsT.length, Math.max(cols.length, 1), paint) : undefined;
           let borderWidth: number | undefined, hiddenBorder = false;
           let styledHeader = true, contrastingBody = false;
           const cells: string[][] = [], rawStyles:Record<string,TableCellStyle>={}, sharedStyles=new Map<string,TableCellStyle>();
@@ -1165,14 +1271,16 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
               row.push(paras.map((p) => p.runs.map((r) => r.t).join('')).join('\n'));
               const r0 = paras[0]?.runs[0]; if (r0?.size && !fs0) fs0 = r0.size;
               const tcPr = kid(tc, 'tcPr');
-              const fill = colorOf(tcPr);
+              const themeCell = styleAt?.(ri, ci), noFill = !!tableKid(tcPr ?? tc, 'noFill');
+              const fill = noFill ? undefined : colorOf(tcPr) ?? gradient(kid(tcPr, 'gradFill'))?.base ?? (themeCell?.fill !== 'transparent' ? themeCell?.fill : undefined);
               const body=tableKid(tc,'txBody'),firstP=body&&tableKid(body,'p');
               const firstR=firstP&&(tableKid(firstP,'r')??tableKid(firstP,'fld')??tableKid(firstP,'br'));
               const rawBold=(firstR&&tableKid(firstR,'rPr'))?.getAttribute('b')??(firstP&&tableKid(tableKid(firstP,'pPr')??firstP,'defRPr'))?.getAttribute('b');
               const anchor=tcPr?.getAttribute('anchor');
-              const rawStyle:TableCellStyle={fill:tableKid(tcPr??tc,'noFill')?'transparent':fill,color:r0?.color,size:r0?.size,font:r0?.font,
-                b:r0?.b===true?true:rawBold==='0'||rawBold==='false'?false:undefined,i:r0?.i,u:r0?.u,strike:r0?.strike,align:paras[0]?.align,
-                anchor:anchor==='t'?'top':anchor==='b'?'bottom':anchor==='ctr'?'middle':undefined};
+              const gridSpan=Number(tc.getAttribute('gridSpan')??1),rowSpan=Number(tc.getAttribute('rowSpan')??1);
+              const rawStyle:TableCellStyle={...(gridSpan>1||rowSpan>1?{span:[rowSpan||1,gridSpan||1] as [number,number]}:{}),...(themeCell?.borders?{borders:{...themeCell.borders}}:{}),fill:noFill?'transparent':fill??themeCell?.fill,color:r0?.color??themeCell?.color,size:r0?.size,font:r0?.font,
+                b:r0?.b===true?true:rawBold==='0'||rawBold==='false'?false:themeCell?.b,i:r0?.i??themeCell?.i,u:r0?.u,strike:r0?.strike,align:paras[0]?.align,
+                anchor:anchor==='t'?'top':anchor==='b'?'bottom':anchor==='ctr'?'middle':'top'};
               for(const [side,lineTag,margin] of [['left','lnL','marL'],['top','lnT','marT'],['right','lnR','marR'],['bottom','lnB','marB']] as const){
                 const line=tableKid(tcPr??tc,lineTag),raw=line?.getAttribute('w'),width=raw&&/^\d+$/.test(raw)?Number(raw)/EMU:undefined;
                 if(line&&tableKid(line,'noFill'))(rawStyle.borders??={})[side]={width:0};
@@ -1234,13 +1342,17 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           const ref = kid(style,tag);
           return Number(ref?.getAttribute('idx')) > 0 ? resolveColor(ref, mapping) : undefined;
         };
-        const fillEl = kid(spPr, 'noFill') ? undefined : colorOf(spPr) ?? refColor('fillRef');
+        const fillRef = themed(kid(style, 'fillRef'), 'fillStyleLst'), plainFill = colorOf(spPr);
+        const grad = plainFill || kid(spPr, 'noFill') || kid(spPr, 'pattFill') || kid(spPr, 'blipFill') ? undefined : gradient(kid(spPr, 'gradFill'), undefined, gradient(fillRef?.entry, '#000000')?.angle) ?? gradient(fillRef?.entry, fillRef?.color);
+        const fillEl = kid(spPr, 'noFill') ? undefined : plainFill ?? grad?.base ?? (fillRef?.entry?.localName === 'solidFill' ? resolveColor(fillRef.entry, mapping, fillRef.color) : undefined) ?? refColor('fillRef');
+        const shadow = shadowIn(spPr, kid(style, 'effectRef'), rotation);
         const geom = kid(spPr, 'prstGeom')?.getAttribute('prst');
         const isTxBox = /^(1|true)$/.test(kid(nv, 'cNvSpPr')?.getAttribute('txBox') ?? '');
         const type: ElType = geom==='parallelogram'?'parallelogram':geom==='rtTriangle'?'rightTriangle':geom==='hexagon'?'hexagon':geom==='pentagon'?'pentagon':geom==='trapezoid'?'trapezoid':geom==='star5'?'star5':geom==='octagon'?'octagon':geom==='chevron'?'chevron':geom === 'triangle' ? 'triangle' : geom === 'diamond' ? 'diamond' : (geom === 'rightArrow'||geom==='leftArrow') ? 'rightArrow' : (geom==='downArrow'||geom==='upArrow')?'downArrow': geom === 'ellipse' ? 'ellipse' : geom === 'roundRect' ? 'roundRect' : isTxBox || ph || (!geom && !kid(spPr,'custGeom')) ? 'text' : 'rect';
         const cust = kid(spPr, 'custGeom'), av = kid(kid(spPr, 'prstGeom'), 'avLst'), geomExtra: Geom = {};
         if (type === 'rect' && cust) { geomExtra.cust = new XMLSerializer().serializeToString(cust); const path = customPath(cust); if (path) geomExtra.path = path; }
         else if (type === 'rect' && geom && geom !== 'rect') { geomExtra.prst = geom; if (av?.children.length) geomExtra.av = new XMLSerializer().serializeToString(av); }
+        else if (type !== 'rect' && type !== 'text' && av?.children.length) geomExtra.av = new XMLSerializer().serializeToString(av);
         const body = kid(node, 'txBody');
         const kind: 'title' | 'body' | 'other' = phType === 'title' || phType === 'ctrTitle' ? 'title' : phType === 'body' || (ph && !phType && phIdx !== null && phIdx !== '0') ? 'body' : 'other';
         const defSize = ph ? styleSize(kind) : styleSize('other') ?? 18;
@@ -1268,15 +1380,17 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           }
           insets=customTextInsets(partial);
         }
-        const paras = parasOf(body, defSize, kind === 'body' && phType !== 'subTitle', false, ph ? phAlgn(phType, phIdx, kind) : null, fontRefColor(node),rels,fontRefName(node),ph?inherited(phType,phIdx,kind):undefined);
+        const shrink = kid(bodyPr, 'normAutofit'), percent = (k: string) => { const raw = shrink?.getAttribute(k) ?? ''; return /^\d+$/.test(raw) ? Number(raw) / 100000 : /^\d+(?:\.\d+)?%$/.test(raw) ? parseFloat(raw) / 100 : undefined; };
+        const scaleText = percent('fontScale'), less = percent('lnSpcReduction') ?? 0, fit = (scaleText && scaleText >= 0.01 && scaleText < 1) || less > 0 && less < 1 ? { scale: scaleText && scaleText >= 0.01 ? scaleText : 1, less } : undefined;
+        const paras = parasOf(body, defSize, kind === 'body' && phType !== 'subTitle', false, ph ? phAlgn(phType, phIdx, kind) : null, fontRefColor(node),rels,fontRefName(node),ph?inherited(phType,phIdx,kind):undefined,fit);
         const lnEl = kid(spPr, 'ln');
         const outlineDash=kid(lnEl,'prstDash')?.getAttribute('val');
         const dash=outlineDash==='dot'||outlineDash==='sysDot'?'dot':outlineDash==='dash'||outlineDash==='sysDash'||outlineDash==='lgDash'?'dash':undefined;
-        const line = kid(lnEl, 'noFill') ? undefined : colorOf(lnEl) ?? refColor('lnRef');
+        const line = kid(lnEl, 'noFill') ? undefined : lineColor(lnEl, kid(style, 'lnRef'));
         const hasText = paras.some((p) => p.runs.some((r) => r.t.trim()));
         if (type === 'text' && !hasText && !fillEl && !line && !alt && !objectLink(nv).href && (ph || !isTxBox)) continue;
         els.push(scaleNew({
-          id: newId(), type, ...pos, ...phInfo, ...(rotation!==undefined?{rotation}:{}), ...(verticalText?{verticalText:true}:{}), ...objectLink(nv), paras, ...(insets?{insets}:{}), ...(noWrap?{noWrap}:{}), alt, ...(type==='rect'&&(geomExtra.prst||geomExtra.cust)?{geom:geomExtra,...(xf.fh?{fh:true}:{}),...(xf.fv?{fv:true}:{})}:{}), ...(isPolygon(type)?{fh:(xf.fh!==(geom==='leftArrow'))||undefined,fv:(xf.fv!==(geom==='upArrow'))||undefined}:{}), fill: fillEl, ...(fillEl?{fillOpacity:colorOpacity(spPr)}:{}), line, ...strokeProps(lnEl), ...(dash?{dash}:{}), lineW: lnEl?.getAttribute('w') ? parseInt(lnEl.getAttribute('w')!, 10) / EMU : 1,
+          id: newId(), type, ...pos, ...phInfo, ...(rotation!==undefined?{rotation}:{}), ...(verticalText?{verticalText:true}:{}), ...objectLink(nv), paras, ...(insets?{insets}:{}), ...(noWrap?{noWrap}:{}), alt, ...(type==='rect'&&(geomExtra.prst||geomExtra.cust)?{geom:geomExtra,...(xf.fh?{fh:true}:{}),...(xf.fv?{fv:true}:{})}:{}), ...(isPolygon(type)?{fh:(xf.fh!==(geom==='leftArrow'))||undefined,fv:(xf.fv!==(geom==='upArrow'))||undefined}:{}), fill: fillEl, ...(fillEl?{fillOpacity:colorOpacity(spPr)}:{}), line, ...strokeProps(lnEl), ...(dash?{dash}:{}), lineW: lineWidth(lnEl, kid(style, 'lnRef')), ...(grad && fillEl === grad.base ? { grad } : {}), ...(shadow ? { shadow } : {}), ...(kid(bodyPr, 'spAutoFit') ? { fitH: pos.h } : {}), ...(type !== 'rect' && geomExtra.av ? { geom: geomExtra } : {}),
           anchor: anc === 'ctr' ? 'middle' : anc === 'b' ? 'bottom' : anc === 't' ? 'top' : kind === 'title' ? 'middle' : type === 'text' ? 'top' : 'middle',
         }));
       }
