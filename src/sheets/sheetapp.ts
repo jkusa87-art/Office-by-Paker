@@ -55,7 +55,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   <div class="writer sheets">
     <div class="topbar">
       <a class="home" href="#/" title="Wróć do pakietu">Office <b>by Paker</b></a>
-      <span class="appname" style="background:#2f855a">Tabele</span>
+      <span class="appname">Tabele</span>
       <input id="title" class="doc-title" value="${T('Skoroszyt bez nazwy')}" spellcheck="false">
       <div class="spacer"></div>
       <button class="btn" id="find" title="Znajdź i zamień (Ctrl+F / Ctrl+H)">🔍 Znajdź</button>
@@ -64,7 +64,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       <button class="btn" id="open">Otwórz…</button>
       <button class="btn" id="mergefiles" title="Połącz wiele plików CSV/XLSX/ODS w jeden arkusz">Scal pliki…</button>
       <div class="dd">
-        <button class="btn primary" id="save" style="background:#2f855a;border-color:#2f855a">Zapisz jako ▾</button>
+        <button class="btn primary" id="save">Zapisz jako ▾</button>
         <div class="dd-menu" id="savemenu">
           <button data-fmt="xlsx">Skoroszyt Excel (.xlsx)</button>
           <button data-fmt="ods">Arkusz OpenDocument (.ods)</button>
