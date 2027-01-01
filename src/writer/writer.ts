@@ -122,7 +122,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       <button type="button" class="btn" id="mm-close" title="Zamknij">✕</button>
       <input type="file" id="mm-file" hidden accept=".csv,.tsv,.txt,.xlsx,.xlsm,.ods">
     </div>
-    <div class="canvas" id="canvas"><aside class="cmtpanel" id="cmtlist" hidden></aside><div class="sheet" id="sheet"><div class="pg-hd" id="pghd"></div><div class="pg-ft" id="pgft"></div><div class="fnlist" id="fnlist"></div></div></div>
+    <div class="canvas" id="canvas"><aside class="cmtpanel" id="cmtlist" hidden></aside><div class="sheet" id="sheet"><div class="pg-hd" id="pghd" data-notr></div><div class="pg-ft" id="pgft" data-notr></div><div class="fnlist" id="fnlist"></div></div></div>
     <div class="statusbar"><span id="stats" class="statlink" title="Liczba słów (Ctrl+Shift+C)"></span><button type="button" class="btn" id="goto-page" title="Przejdź do strony w układzie druku">Przejdź do strony…</button><span class="spacer"></span><span id="saved"></span>
       <label>Powiększenie <input type="range" id="zoom" min="50" max="200" step="10" value="100"> <span id="zoomv">100%</span></label></div>
   </div>`;
@@ -153,7 +153,14 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     return '<span class="'+(position==='left'?'left':'mid')+'">'+(position?(t?text+'  ·  ':'')+n:text)+'</span>';
   };
   const markSize = (text: string, width: number) => Math.min(96, (width * 1.1) / Math.max(4, text.length * 0.62));
-  const markImage = (text: string, w: number, h: number) => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><text x="50%" y="50%" text-anchor="middle" dominant-baseline="middle" transform="rotate(-45 ${w / 2} ${h / 2})" font-family="Calibri,Arial,sans-serif" font-size="${markSize(text, w)}" fill="#808080" fill-opacity="0.22">${esc(text)}</text></svg>`)}")`;
+  const markImage = (text: string, w: number, h: number) => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><text x="50%" y="50%" text-anchor="middle" dominant-baseline="middle" transform="rotate(-45 ${w / 2} ${h / 2})" font-family="Calibri,Arial,sans-serif" font-size="${markSize(text, Math.min(w, h))}" fill="#808080" fill-opacity="0.22">${esc(text)}</text></svg>`)}")`;
+  /** Znak wodny na wydruku stron o różnym ułożeniu: obraz wielkości kartki zaczepiony w jej rogu. Przeglądarka musi go mieć wczytany przed drukowaniem. */
+  const markPics = new Map<string, HTMLImageElement>();
+  const markBox = (p: PageSetup) => {
+    const w = cmToPx(pageW(p)), h = cmToPx(pageH(p)), css = markImage(page.watermark, w, h), src = css.slice(5, -2);
+    if (!markPics.has(src)) { const img = new Image(); img.src = src; markPics.set(src, img); }
+    return ` @top-left-corner { content:${css}; vertical-align:top; text-align:left; }`;
+  };
   const pageEdge = () => (page.border ? `${Math.max(1, page.border.size / 6)}px ${page.border.style === 'single' ? 'solid' : page.border.style} #${page.border.color}` : '');
   const edgeOffset = () => (page.border ? `-${page.border.space * 96 / 72 + page.border.size / 6}px` : '');
   /** Kartki o różnym ułożeniu: każda ma własne tło, a nagłówek i stopka stoją na pierwszej i ostatniej. */
@@ -165,6 +172,11 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       el.style.cssText = `left:${p.left}px;top:${p.top}px;width:${w}px;${p === last ? 'bottom:0' : `height:${p.bottom - p.top}px`}`;
       if (page.watermark) { el.style.backgroundImage = markImage(page.watermark, w, h); el.style.backgroundSize = `${w}px ${h}px`; }
       el.style.outline = pageEdge(); el.style.outlineOffset = edgeOffset();
+      // Linię między kolumnami rysuje kartka, żeby nie przechodziła przez strony o innym ułożeniu.
+      if (page.colLine) for (const [top, bottom] of p.lines) for (let i = 1; i < page.cols; i++) {
+        const line = el.appendChild(document.createElement('i')), gap = cmToPx(page.colGap), text = w - cmToPx(p.page.ml) - cmToPx(p.page.mr), one = (text - (page.cols - 1) * gap) / page.cols;
+        line.style.cssText = `position:absolute;border-left:${COLUMN_RULE};left:${cmToPx(p.page.ml) + i * (one + gap) - gap / 2}px;top:${top - p.top}px;height:${bottom - top}px`;
+      }
       return el;
     }));
     for (const [el, p] of [[$('pghd'), first], [$('pgft'), last]] as const) { el.style.left = p.left + cmToPx(p.page.ml) + 'px'; el.style.right = p.left + cmToPx(p.page.mr) + 'px'; }
@@ -185,7 +197,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     const doc = $('sheet').querySelector<HTMLElement>('.doc');
     if (doc) { doc.style.columnCount = page.cols > 1 ? String(page.cols) : ''; doc.style.columnGap = page.cols > 1 ? cmToPx(page.colGap) + 'px' : ''; doc.style.columnRule = page.cols > 1 && page.colLine ? COLUMN_RULE : ''; }
     const wm = page.watermark;
-    const pw = cmToPx(pageW(page)), ph = cmToPx(pageH(page)), size = markSize(wm, pw);
+    const pw = cmToPx(pageW(page)), ph = cmToPx(pageH(page)), size = markSize(wm, Math.min(pw, ph));
     s.backgroundImage = wm ? markImage(wm, pw, ph) : '';
     s.backgroundRepeat = 'repeat-y'; s.backgroundSize = `${pw}px ${ph}px`;
     scheduleMarks(); ruler?.layout(); refreshNotes();
@@ -199,6 +211,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const gapStyle = document.head.appendChild(document.createElement('style'));
   const sectionStyle = document.head.appendChild(document.createElement('style'));
   const pgPapers = document.createElement('div'); pgPapers.className = 'pgpapers'; $('sheet').prepend(pgPapers);
+  $('sheet').style.setProperty('--break-label', JSON.stringify(T('Podział strony')));
   let mixed = false;
   const pgMarks = $('sheet').appendChild(document.createElement('div')); pgMarks.className = 'pgmarks';
   let pgCount = 1;
@@ -209,8 +222,10 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     if (!doc || !doc.isConnected || C <= 0) return;
     gapStyle.textContent = '';
     const sections = sectionElements(doc);
-    sectionStyle.textContent = sections.length ? `@media print { ${sectionPrintCss(doc, page, (p) => marginCss(p, printsMarginBoxes()))} }` : '';
-    const papers = sections.length > 0 && page.cols === 1 && !doc.closest('.draft,.mobile');
+    const boxes = printsMarginBoxes(), marks = boxes && !!page.watermark;
+    if (!sections.length || !marks) markPics.clear();
+    sectionStyle.textContent = sections.length ? `@media print { ${marks ? `body::after { content:none !important; } html, body, #app, .writer, .canvas, #sheet, .doc, .writer .page-sect { background:transparent !important; } @page {${markBox(page)} }` : ''} ${sectionPrintCss(doc, page, (p) => marginCss(p, boxes) + (marks ? markBox(p) : ''))} }` : '';
+    const papers = sections.length > 0 && !doc.closest('.draft,.mobile');
     if (mixed && !papers) { mixed = false; pgPapers.replaceChildren(); sheetEl.classList.remove('mixed-pages'); applyPage(); return; }
     let cuts: number[], turns: boolean[] = [];
     if (papers) {

@@ -276,7 +276,7 @@ td.c.hasnote { position:relative; } td.c.hasnote::after { content:''; position:a
 .chargrid button { height:34px; border:1px solid var(--line); border-radius:6px; background:#fff; font-size:17px; cursor:pointer; }
 table.keys td { padding:3px 14px 3px 0; }
 .pagebreak { position:relative; height:22px; margin:8px 0; border-top:2px dashed #a0aec0; }
-.pagebreak::after { content:'Podział strony'; position:absolute; top:2px; left:50%; transform:translateX(-50%); font-size:11px; color:#718096; }
+.pagebreak::after { content:var(--break-label,'Podział strony'); position:absolute; top:2px; left:50%; transform:translateX(-50%); font-size:11px; color:#718096; }
 .pagebreak.ProseMirror-selectednode { border-top-color:#3182ce; }
 .writer.draft .pg-hd, .writer.draft .pg-ft { display:none !important; }
 .writer.draft .sheet { padding:16px 24px !important; box-shadow:none !important; min-height:0 !important; }
@@ -309,6 +309,7 @@ table.keys td { padding:3px 14px 3px 0; }
 .writer:not(.draft) .sheet.mixed-pages { isolation:isolate; background-color:transparent; box-shadow:none; }
 .doc > .page-sect { display:flow-root; margin-top:0; margin-bottom:0; column-span:all; }
 .sheet:not(.mixed-pages) .page-sect { background-color:#fff; }
+@media screen { .sheet.mixed-pages .doc { column-rule:none !important; } }
 .pgm.turn { border-top:0; }
 .writer.draft .pgpapers, .mobile .pgpapers { display:none; }
 .writer.draft .page-sect, .mobile .page-sect { border:1px dashed #cbd5e0; border-width:1px 0; padding:4px 0; overflow-x:auto; }

@@ -193,10 +193,23 @@ export function columnBreakHeight(y: number, height: number, previous: number) {
 // Keep layout out of the editable DOM and out of exported HTML. Browsers with
 // wrapped columns fragment text into rows, each one printable page high.
 export function layoutColumns(doc: HTMLElement, style: HTMLStyleElement, height: number): number[] {
-  const size = Math.floor(height * 64) / 64;
-  if (size < 1 || !Number.isFinite(size)) return [];
+  return columnCuts(doc, height, [], (rules) => { style.textContent = '@media screen {' + rules.join('') + '}'; }, [{from: 0, to: doc.children.length}])[0]!;
+}
+
+export const wrapsColumns = () => typeof CSS !== 'undefined' && CSS.supports('column-height:1px') && CSS.supports('column-wrap:wrap');
+export const columnSize = (height: number) => Math.floor(height * 64) / 64;
+/** Free space after `y` so that the next set of columns starts a full row: browsers count
+ * column rows from the top of the document, full-width blocks included. */
+export const rowSpace = (y: number, size: number) => (Math.ceil((y - 0.1) / size) * size - y + 0.1);
+
+/** Page cuts of each range of blocks set in the document columns, counted from
+ * the top of the range. Rules are added to `rules`. Ranges are separated by
+ * full-width blocks, so each one starts a new set of columns. */
+export function columnCuts(doc: HTMLElement, height: number, rules: string[], show: (rules: string[]) => void, ranges: {from:number; to:number}[]): number[][] {
+  const size = columnSize(height);
+  if (size < 1 || !Number.isFinite(size)) return ranges.map(() => []);
   const scope = '#sheet .doc';
-  const rules = [
+  rules.push(
     scope + '{column-height:' + size + 'px;column-wrap:wrap;row-gap:0;min-height:0}',
     scope + ' > .pagebreak{column-span:all;height:0;margin:0;border:0;overflow:visible}',
     scope + ' > :is(.cols-sec,.page-sect){column-span:all}',
@@ -207,18 +220,25 @@ export function layoutColumns(doc: HTMLElement, style: HTMLStyleElement, height:
     scope + ' .tableWrapper:has(> table[data-table-keep-together="1"]){break-inside:avoid}',
     scope + ' p{widows:2;orphans:2}',
     scope + ' [data-widow-control="0"]{widows:1;orphans:1}',
-  ];
-  const apply = () => { style.textContent = '@media screen {' + rules.join('') + '}'; };
-  const native = typeof CSS !== 'undefined' && CSS.supports('column-height:1px') && CSS.supports('column-wrap:wrap');
+  );
+  const apply = () => show(rules);
+  const native = wrapsColumns();
   const ends = native ? [] : legacyRules(doc, size, scope, rules, apply);
   apply();
-  const origin = doc.getBoundingClientRect();
   const zoom = paperScale(doc);
-  let previous = 0;
   const automatic = new Set(ends);
   const children = Array.from(doc.children);
-  for (const [i, child] of children.entries()) {
-    if (automatic.has(i-1)) {
+  return ranges.map(({from, to}) => {
+  if (native && children[from-1]?.hasAttribute('data-page-sect')) {
+    const y = (children[from-1]!.getBoundingClientRect().bottom - doc.getBoundingClientRect().top) / zoom;
+    rules.push(scope + ' > :nth-child(' + from + '){padding-bottom:' + rowSpace(y, size) + 'px}');
+    apply();
+  }
+  const origin = {top: from ? children[from-1]!.getBoundingClientRect().bottom : doc.getBoundingClientRect().top};
+  let previous = 0;
+  for (let i = from; i < to; i++) {
+    const child = children[i]!;
+    if (i > from && automatic.has(i-1)) {
       const start = (child.getBoundingClientRect().top - origin.top) / zoom;
       const gap = Math.max(0, previous + size - start);
       previous = start + gap;
@@ -231,13 +251,15 @@ export function layoutColumns(doc: HTMLElement, style: HTMLStyleElement, height:
     const top = (child.getBoundingClientRect().top - origin.top) / zoom;
     const space = columnBreakHeight(top, size, previous);
     previous = top + space;
-    rules.push(scope + ' > .pagebreak:nth-child(' + (i+1) + '){height:' + Math.max(0, space - 0.05) + 'px}');
+    // The break must fit in its row, and the text after it must begin past the row end:
+    // a sliver of a row left in between would squeeze the first lines together.
+    rules.push(scope + ' > .pagebreak:nth-child(' + (i+1) + '){height:' + Math.max(0, space - (from ? 0.15 : 0.05)) + 'px;margin-bottom:0.2px}');
     apply();
   }
   // Measure actual fragments, not the editor's minimum height. Older engines
   // still balance columns and honor full-width manual page breaks.
   let bottom = 0;
-  for (const child of children) {
+  for (const child of children.slice(from, to)) {
     for (const rect of child.getClientRects()) bottom = Math.max(bottom, (rect.bottom - origin.top) / zoom);
   }
   const pages = Math.max(Math.ceil((bottom - 0.5) / size), Math.round(previous / size) + 1);
@@ -245,6 +267,7 @@ export function layoutColumns(doc: HTMLElement, style: HTMLStyleElement, height:
   // and column layout intact if the browser reports pathological fragments.
   if (!Number.isSafeInteger(pages) || pages < 1 || pages > 10001) return [];
   return Array.from({length: pages - 1}, (_,i) => size * (i+1));
+  });
 }
 
 // Page breaks inside a CSS multicolumn context can turn into column breaks

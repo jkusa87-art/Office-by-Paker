@@ -3,7 +3,7 @@ import { Node, type Editor } from '@tiptap/core';
 import { Fragment, type Node as PMNode } from '@tiptap/pm/model';
 import { NodeSelection, TextSelection } from '@tiptap/pm/state';
 import { cmToPx, pageH, pageW, sectionPage, validDims, type PageSetup } from '../io/page';
-import { measureBlocks, paginate } from './pagination';
+import { columnCuts, columnSize, measureBlocks, paginate, paperScale, rowSpace, wrapsColumns } from './pagination';
 import { insertPageBreak } from './nodes';
 
 export const WriterDocument = Node.create({ name: 'doc', topNode: true, content: '(block | pageSection)+' });
@@ -105,7 +105,7 @@ export function sectionPrintCss(doc: HTMLElement, page: PageSetup, margins: (p: 
 }
 
 const GAP = 18; // odstęp między kartkami o różnym ułożeniu, w pikselach
-export interface Paper { page: PageSetup; top: number; bottom: number; left: number }
+export interface Paper { page: PageSetup; top: number; bottom: number; left: number; lines: [number, number][] }
 export interface SheetLayout { width: number; padding: [number, number, number, number]; height: number; cuts: { top: number; turn: boolean }[]; papers: Paper[]; rules: string[] }
 
 const sidePads = (width: number, p: PageSetup): [number, number] => {
@@ -133,19 +133,34 @@ export function layoutSections(doc: HTMLElement, sheet: HTMLElement, style: HTML
   sheet.style.padding = `${mt0}px ${base[1]}px ${cmToPx(lastPage.mb)}px ${base[0]}px`;
   const rules = runs.filter((r) => r.el).map((r) => { const own = sidePads(width, r.page); return `${scope} > :nth-child(${r.from + 1}){margin-left:${own[0] - base[0]}px;margin-right:${own[1] - base[1]}px}`; });
   const apply = (all: string[]) => { style.textContent = `@media screen { ${all.join('')} }`; };
+  // Ręczny podział tuż przy zmianie ułożenia nie tworzy pustej kartki.
+  const spans = runs.map((r, k) => {
+    let a = r.from, z = r.to;
+    if (r.el) return { from: a, to: z };
+    const manual = (i: number) => children[i]!.hasAttribute('data-page-break');
+    if (k) while (a < z - 1 && manual(a)) a++;
+    if (runs[k + 1]) while (z > a + 1 && manual(z - 1)) z--;
+    return { from: a, to: z };
+  });
+  // W dokumencie z kolumnami zwykłe strony układają się w kolumnach, a fragmenty z własnym ułożeniem stoją między nimi.
+  const columns = new Map<number, number[]>(); let rows = 0;
+  if (page.cols > 1) {
+    const plain = runs.flatMap((r, k) => (r.el ? [] : [k])), H = cmToPx(pageH(page)) - cmToPx(page.mt) - cmToPx(page.mb);
+    rows = wrapsColumns() ? columnSize(H) : 0;
+    columnCuts(doc, H, rules, apply, plain.map((k) => spans[k]!)).forEach((c, i) => columns.set(plain[i]!, c));
+  }
   apply(rules);
   const top = measureBlocks(doc, sheet), cuts: SheetLayout['cuts'] = [], papers: Paper[] = [], added: string[] = [];
-  let start = 0;
+  // `start`: gdzie treść ma stać na kartce, `flow0`: gdzie stoi w układzie przeglądarki; różnicę wyrównuje samo przesunięcie.
+  let start = 0, flow0 = 0;
+  const aligned: { rule: number; el: HTMLElement; child: number; space: number; shift: number }[] = [];
   runs.forEach((r, k) => {
     const mt = cmToPx(r.page.mt), mb = cmToPx(r.page.mb), H = Math.max(1, cmToPx(pageH(r.page)) - mt - mb), next = runs[k + 1];
     const flow = r.el ? top[r.from]!.top : k ? top[r.from - 1]!.bottom : 0;
     const all = r.el ? measureBlocks(r.el, sheet) : top.slice(r.from, r.to), offset = r.el ? 0 : r.from;
-    // Ręczny podział tuż przy zmianie ułożenia nie tworzy pustej kartki.
-    let a = 0, z = all.length;
-    if (k && !r.el) while (a < z - 1 && all[a]!.manual) a++;
-    if (next && !r.el) while (z > a + 1 && all[z - 1]!.manual) z--;
+    const a = r.el ? 0 : spans[k]!.from - offset, z = r.el ? all.length : spans[k]!.to - offset;
     const blocks = all.slice(a, z).map((b) => ({ ...b, top: b.top - flow, bottom: b.bottom - flow, starts: b.starts && ((h: number) => b.starts!(h).map((y) => y - flow)) }));
-    const got = paginate(blocks, H);
+    const inColumns = columns.get(k), got = inColumns ? { cuts: inColumns, gaps: [] } : paginate(blocks, H);
     for (const { index, size } of got.gaps) {
       const b = blocks[index]!, path = r.el ? `${scope} > :nth-child(${r.from + 1}) > :nth-child(${index + a + 1})` : `${scope} > :nth-child(${offset + index + a + 1})`;
       added.push(b.manual ? `${path}{height:${size + b.bottom - b.top}px}` : `${path}{padding-top:${size}px}`);
@@ -153,13 +168,25 @@ export function layoutSections(doc: HTMLElement, sheet: HTMLElement, style: HTML
     const grown = got.gaps.reduce((s, g) => s + g.size, 0), paperTop = start - mt, bottom = start + (got.cuts[got.cuts.length - 1] ?? 0) + H + mb;
     if (k) cuts.push({ top: mt0 + paperTop, turn: true });
     for (const c of got.cuts) cuts.push({ top: mt0 + start + c, turn: false });
-    papers.push({ page: r.page, top: mt0 + paperTop, bottom: mt0 + bottom, left: (width - cmToPx(pageW(r.page))) / 2 });
-    if (!next) return;
-    const begin = bottom + GAP + cmToPx(next.page.mt), end = start + grown + (r.el ? top[r.from]!.bottom : top[next.from]!.top) - flow;
-    const space = Math.max(0, begin - end);
+    const used = Math.max(0, ...blocks.map((b) => b.bottom));
+    const lines = inColumns ? [0, ...inColumns].map((c): [number, number] => [mt0 + start + c, mt0 + start + Math.min(c + H, Math.max(c, used))]) : [];
+    papers.push({ page: r.page, top: mt0 + paperTop, bottom: mt0 + bottom, left: (width - cmToPx(pageW(r.page))) / 2, lines });
+    const shift = start - flow0;
+    if (Math.abs(shift) > 0.01) added.push(`${scope} > :nth-child(n+${r.from + 1}):nth-child(-n+${r.to}){position:relative;top:${shift}px}`);
+    if (!next) { if (shift < 0) added.push(`${scope}{margin-bottom:${shift}px}`); return; }
+    const pad = r.el ? parseFloat(getComputedStyle(r.el).paddingBottom) || 0 : 0;
+    const begin = bottom + GAP + cmToPx(next.page.mt), end = start + grown + (r.el ? top[r.from]!.bottom - pad : top[next.from]!.top) - flow;
+    const flowEnd = end - shift, space = r.el && !next.el && rows ? rowSpace(flowEnd, rows) : Math.max(0, begin - end);
+    if (r.el && !next.el && rows) aligned.push({ rule: added.length, el: r.el, child: r.from + 1, space, shift });
     added.push(r.el ? `${scope} > :nth-child(${r.from + 1}){padding-bottom:${space}px}` : `${scope} > :nth-child(${next.from + 1}){padding-top:${space}px}`);
-    start = Math.max(begin, end);
+    start = Math.max(begin, end); flow0 = flowEnd + space;
   });
   apply([...rules, ...added]);
+  // Ułamki piksela w pomiarach potrafią zostawić przed kolumnami resztkę poprzedniego rzędu, więc odstęp poprawia rzeczywiste położenie.
+  for (const { rule, el, child, space, shift } of aligned) {
+    const y = (el.getBoundingClientRect().bottom - doc.getBoundingClientRect().top) / paperScale(doc) - shift, off = Math.round(y / rows) * rows + 0.1 - y;
+    if (Math.abs(off) < 0.02) continue;
+    added[rule] = `${scope} > :nth-child(${child}){padding-bottom:${Math.max(0, space + off)}px}`; apply([...rules, ...added]);
+  }
   return { width, padding: [mt0, base[1], cmToPx(lastPage.mb), base[0]], height: papers[papers.length - 1]!.bottom, cuts, papers, rules };
 }
