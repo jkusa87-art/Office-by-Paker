@@ -510,7 +510,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   <div class="writer slides">
     <div class="topbar">
       <a class="home" href="#/" title="Wróć do pakietu">Office <b>by Paker</b></a>
-      <span class="appname" style="background:${ACCENT}">Prezentacje</span>
+      <span class="appname">Prezentacje</span>
       <input id="title" class="doc-title" value="${T('Prezentacja bez nazwy')}" spellcheck="false">
       <div class="spacer"></div>
       <button class="btn" id="voice" title="Polecenia głosowe i dyktowanie punktów">🎙 Głos</button><button class="btn" id="slwiz" title="Kreator prezentacji: temat, liczba slajdów, styl">🎞 Kreator</button><button class="btn" id="ai" title="Asystent AI (własny klucz API)">✨ Asystent</button>
@@ -519,7 +519,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       <button class="btn" id="presenter" title="Widok prowadzącego: bieżący i następny slajd, notatki, zegar">🎤 Prowadzący</button>
       <button class="btn" id="play" title="Pokaz od bieżącego slajdu (Shift+F5)">▶ Pokaz</button>
       <div class="dd">
-        <button class="btn primary" id="save" style="background:${ACCENT};border-color:${ACCENT}">Zapisz jako ▾</button>
+        <button class="btn primary" id="save">Zapisz jako ▾</button>
         <div class="dd-menu" id="savemenu">
           <button data-fmt="pptx">Prezentacja PowerPoint (.pptx)</button>
           <button data-fmt="odp">Prezentacja OpenDocument (.odp)</button>
