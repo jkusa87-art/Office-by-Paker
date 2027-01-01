@@ -9,7 +9,7 @@ export type MobileItem =
   | { select: string; title: string } // kopia listy wyboru
   | { step: string; dir: 1 | -1; label: string; title: string } // większa / mniejsza pozycja listy (rozmiar czcionki)
   | { run: () => void; label: string; title: string; when?: () => boolean };
-export type MobileAction = [string, (() => void) | null]; // bez akcji = nagłówek działu
+export type MobileAction = [label: string, run: (() => void) | null, when?: () => boolean]; // bez akcji = nagłówek działu
 
 export interface MobileOpts { bar: MobileItem[]; insert: MobileAction[]; more: MobileAction[]; extra?: MobileItem[]; save: () => void }
 
@@ -116,6 +116,7 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
   };
   const openSheet = (items: MobileAction[], title: string) => {
     closeSheet(false);
+    items = items.filter((it) => !it[2] || it[2]());
     sheetPrevious=document.activeElement;
     const overlay=document.createElement('div');sheet=overlay;overlay.className = 'm-sheet-bg';
     const box = document.createElement('div'); box.className = 'm-sheet';

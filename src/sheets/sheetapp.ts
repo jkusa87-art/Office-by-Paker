@@ -2702,8 +2702,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       { select: 'numfmt', title: 'Format liczb' },
     ],
     extra: [{ id: 'voice', label: '🎤', title: 'Wpisywanie głosem' }],
-    insert: [['Wstaw', null], ['Wiersz', mpress('addrow')], ['Kolumnę', mpress('addcol')], ['📊 Wykres kolumnowy', chart('column')], ['🥧 Wykres kołowy', chart('pie')], ['📈 Wykres liniowy', chart('line')]],
-    more: [['Plik', null], ['📄 Nowy skoroszyt', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['Edycja', null], ['🔍 Znajdź i zamień', mpress('find')], ['Dane', null], ['A→Z Sortuj rosnąco', mpress('sortasc')], ['Z→A Sortuj malejąco', mpress('sortdesc')], ['Usuń wiersz', mpress('delrow')], ['Usuń kolumnę', mpress('delcol')], ['Narzędzia', null], ['📋 Kreator tabeli', mpress('tblwiz')], ['✨ Asystent AI', mpress('ai')]],
+    insert: [['Wstaw', null], ['Wiersz', mpress('addrow')], ['Kolumnę', mpress('addcol')], ['📊 Wykres kolumnowy', chart('column')], ['🥧 Wykres kołowy', chart('pie')], ['📈 Wykres liniowy', chart('line')], ['📊 Wykres złożony', chart('combo')], ['🔗 Łącze…', () => tools.linkDialog()]],
+    more: [['Plik', null], ['📄 Nowy skoroszyt', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['Edycja', null], ['🔍 Znajdź i zamień', mpress('find')], ['Dane', null], ['A→Z Sortuj rosnąco', mpress('sortasc')], ['Z→A Sortuj malejąco', mpress('sortdesc')], ['Usuń wiersz', mpress('delrow')], ['Usuń kolumnę', mpress('delcol')], ['Arkusz', null], ['📐 Układ strony…', () => tools.pageDialog()], ['Narzędzia', null], ['📋 Kreator tabeli', mpress('tblwiz')], ['✨ Asystent AI', mpress('ai')]],
   });
   window.addEventListener('paker:leave', () => window.removeEventListener('keydown', onFindKey), { once: true });
   return documentGuard(root, {

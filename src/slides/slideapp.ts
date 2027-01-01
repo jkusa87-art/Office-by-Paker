@@ -1782,8 +1782,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       { run: mpress('el-del'), label: '🗑', title: 'Usuń obiekt', when: () => !!selEl() },
     ],
     extra: [{ id: 'play', label: '▶', title: 'Pokaz slajdów' }],
-    insert: [['Wstaw', null], ['Slajd: tytuł i punkty', newSlide('content')], ['Slajd tytułowy', newSlide('title')], ['Pusty slajd', newSlide('blank')], ['T Pole tekstowe', mpress('add-text')], ['🖼 Obraz', mpress('add-img')], ['▦ Tabela', mpress('add-table')], ['📊 Wykres', mpress('add-chart')]],
-    more: [['Plik', null], ['📄 Nowa prezentacja', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['Slajd', null], ['Duplikuj slajd', mpress('sl-dup')], ['Usuń slajd', mpress('sl-del')], ['Notatki prelegenta', () => { root.querySelector('.writer')!.classList.toggle('m-notes'); window.dispatchEvent(new Event('resize')); }], ['Narzędzia', null], ['Znajdź w prezentacji…',()=>void searchSlides()],['Znajdź i zamień…',()=>void searchSlides(true)], ['🎙 Polecenia głosowe', mpress('voice')], ['🎞 Kreator prezentacji', mpress('slwiz')], ['✨ Asystent AI', mpress('ai')]],
+    insert: [['Wstaw', null], ['Slajd: tytuł i punkty', newSlide('content')], ['Slajd tytułowy', newSlide('title')], ['Pusty slajd', newSlide('blank')], ['T Pole tekstowe', mpress('add-text')], ['🖼 Obraz', mpress('add-img')], ['🎬 Film lub dźwięk', mpress('add-av')], ['⬟ Kształt', () => moreShapes()], ['▦ Tabela', mpress('add-table')], ['📊 Wykres', mpress('add-chart')]],
+    more: [['Plik', null], ['📄 Nowa prezentacja', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['Slajd', null], ['Duplikuj slajd', mpress('sl-dup')], ['Usuń slajd', mpress('sl-del')], ['▭ Zmień układ slajdu…', () => void changeLayout(), () => !!deck.tpl && !masterMode], ['Obiekt', null, () => !!selEls().length], ['💫 Ustawienia animacji…', () => void animSettings(), () => !!selEls().length], ['🎬 Ustawienia odtwarzania…', () => void avSettings(), () => !!oneSelected((e) => !!e.av)], ['Prezentacja', null], ['Notatki prelegenta', () => { root.querySelector('.writer')!.classList.toggle('m-notes'); window.dispatchEvent(new Event('resize')); }], ['Narzędzia', null], ['Znajdź w prezentacji…',()=>void searchSlides()],['Znajdź i zamień…',()=>void searchSlides(true)], ['🎙 Polecenia głosowe', mpress('voice')], ['🎞 Kreator prezentacji', mpress('slwiz')], ['✨ Asystent AI', mpress('ai')]],
   });
 
   // ---------- notatki i przejścia ----------
@@ -2814,15 +2814,17 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const timedAnim=(e:El)=>!!e.anim&&!isInstant(e.anim);
   const dirAnim=(e:El)=>!!animDef(e.anim)?.dir;
   const START:Record<string,El['animStart']|'click'>={'Po kliknięciu':'click','Razem z poprzednim':'with','Po poprzednim':'after'};
-  const animSettings=()=>groupSettings(animObject,'Ustawienia animacji',els=>{
+  const moreShapes = () => sheet(root, 'Kształty', `<div class="shape-pick">${EXTRA_SHAPES.map(([k, l]) => `<button type="button" data-v="${k}" title="${esc(l)}" aria-label="${esc(l)}"><svg viewBox="-6 -6 112 118" width="38" height="38" aria-hidden="true"><path d="${shapePath({ prst: k })}"/></svg></button>`).join('')}</div>`, (k) => addEl('rect', { geom: { prst: k }, ...(/^(cloud|heart|sun|donut|smiley|star|irregular|moon|plus|teardrop|cube|math)/.test(k) && !/Callout$/.test(k) ? { w: 190, h: 190 } : {}) }));
+  const animSettings=()=>groupSettings(()=>true,'Ustawienia animacji',els=>{
     const pick=(f:(e:El)=>string)=>sameValue(els.map(f))??'Bez zmian',names=ANIMS.map(a=>`${T(CLASS_LABEL[a.cls])}: ${T(a.label)}`);
     return [
-      {label:'Efekt',value:pick(e=>names[ANIMS.findIndex(a=>a.id===e.anim)]),options:['Bez zmian',...names]},
+      {label:'Efekt',value:pick(e=>names[ANIMS.findIndex(a=>a.id===e.anim)]??'Brak'),options:['Bez zmian','Brak',...names]},
       {label:'Początek',value:pick(e=>Object.keys(START).find(k=>START[k]===(e.animStart??'click'))!),options:['Bez zmian',...Object.keys(START)]},
       {label:'Opóźnienie (s)',value:sameValue(els.map(e=>String((e.animDelay??0)/1000).replace('.',',')))??''},
     ];
   },(e,[effect,start,delay])=>{
     const names=ANIMS.map(a=>`${T(CLASS_LABEL[a.cls])}: ${T(a.label)}`),k=names.indexOf(effect),next:El={...e};
+    if(effect==='Brak'||(k<0&&!e.anim))return {anim:undefined,animStart:undefined,animDelay:undefined,animDuration:undefined,animDirection:undefined};
     if(k>=0&&ANIMS[k].id!==e.anim){delete next.animDuration;setAnim(next,ANIMS[k].id);}
     if(Object.prototype.hasOwnProperty.call(START,start))next.animStart=START[start]==='click'?undefined:START[start] as El['animStart'];
     if(delay.trim()){const s=Number(delay.replace(',','.'));if(!Number.isFinite(s)||s<0||s>60)return;next.animDelay=s?Math.round(s*1000):undefined;}
@@ -3037,7 +3039,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ['Wstaw', [
       item('Pole tekstowe', press('add-text')), item('Obraz…', press('add-img')), item('Film lub dźwięk…', press('add-av')), item('Tabela…', press('add-table')), item('Wykres…', press('add-chart')), '-',
       item('Prostokąt', press('add-rect')), item('Zaokrąglony prostokąt', press('add-round')), item('Elipsa', press('add-ellipse')), item('Trójkąt', press('add-tri')), item('Trójkąt prostokątny',()=>addEl('rightTriangle')),item('Sześciokąt',()=>addEl('hexagon')),item('Pięciokąt',()=>addEl('pentagon')),item('Trapez',()=>addEl('trapezoid')),item('Gwiazda pięcioramienna',()=>addEl('star5')),item('Ośmiokąt',()=>addEl('octagon')),item('Szewron',()=>addEl('chevron')),item('Równoległobok',()=>addEl('parallelogram')), item('Romb', press('add-dia')),
-      item('Więcej kształtów…', () => sheet(root, 'Kształty', `<div class="shape-pick">${EXTRA_SHAPES.map(([k, l]) => `<button type="button" data-v="${k}" title="${esc(l)}" aria-label="${esc(l)}"><svg viewBox="-6 -6 112 118" width="38" height="38" aria-hidden="true"><path d="${shapePath({ prst: k })}"/></svg></button>`).join('')}</div>`, (k) => addEl('rect', { geom: { prst: k }, ...(/^(cloud|heart|sun|donut|smiley|star|irregular|moon|plus|teardrop|cube|math)/.test(k) && !/Callout$/.test(k) ? { w: 190, h: 190 } : {}) }))),
+      item('Więcej kształtów…', moreShapes),
       item('Strzałka blokowa', press('add-rarr')), item('Strzałka blokowa w dół',press('add-darr')),item('Strzałka blokowa w górę',press('add-uarr')), item('Linia', press('add-line')), item('Strzałka', press('add-arrow')), '-',
       item('Numer slajdu', () => void insertNum()),
     ]],

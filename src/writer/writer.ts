@@ -27,7 +27,7 @@ import { isPhone, mountMobile } from '../mobile';
 import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet, shortcutsTable, openSite } from '../menubar';
 import { mountContextMenu } from './ctxmenu';
 import { editCellPadding, editCellBorders, editCellDirection, editTableRowHeight, editTableRowSplit, editTableLayout } from './tableCommands';
-import { SHAPE_LIST, editDocChart, insertControl, insertShape, insertTextBox } from './objects';
+import { SHAPE_LIST, currentShape, shapeMenu, editDocChart, insertControl, insertShape, insertTextBox } from './objects';
 import { shapeSvg } from '../io/word-objects';
 import { editParagraphFrame, editParagraphDirection, editParagraphBackground, editParagraphWidows, editParagraphContextSpacing } from './paragraphCommands';
 import { mountImageResize } from './imgresize';
@@ -1396,11 +1396,11 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       { id: 't-delrow', label: '−w', title: 'Usuń wiersz', when: mInTable }, { id: 't-delcol', label: '−k', title: 'Usuń kolumnę', when: mInTable },
     ],
     extra: [{ id: 'voice', label: '🎤', title: 'Pisanie głosowe' }],
-    insert: [['Wstaw', null], ['🖼 Obraz', mpress('image')], ['▦ Tabela', mpress('table')], ['📊 Wykres', mpress('chart')], ['⬟ Kształt', mpress('shape')], ['🅰 Pole tekstowe', mpress('tbox')], ['🔽 Lista wyboru', () => void insertControl(editor, root, 'dropdown')], ['🔗 Link', mpress('link')], ['— Linia pozioma', mpress('hr')], ['💬 Komentarz', mpress('cmt')], ['📑 Spis treści', mpress('toc')], ['🔖 Zakładka', mpress('bm')], ['¹ Przypis', mpress('fn')], ['π Równanie', mpress('eq')], ['😀 Emoji', () => pickCharacter(true)]],
+    insert: [['Wstaw', null], ['🖼 Obraz', mpress('image')], ['▦ Tabela', mpress('table')], ['📊 Wykres', mpress('chart')], ['⬟ Kształt', mpress('shape')], ['🅰 Pole tekstowe', mpress('tbox')], ['🔗 Link', mpress('link')], ['— Linia pozioma', mpress('hr')], ['💬 Komentarz', mpress('cmt')], ['📑 Spis treści', mpress('toc')], ['🔖 Zakładka', mpress('bm')], ['¹ Przypis', mpress('fn')], ['π Równanie', mpress('eq')], ['😀 Emoji', () => pickCharacter(true)], ['Formularz', null], ['🔽 Lista wyboru', () => void insertControl(editor, root, 'dropdown')], ['☑ Pole wyboru', () => void insertControl(editor, root, 'checkbox')], ['📅 Data', () => void insertControl(editor, root, 'date')], ['✎ Pole do wpisania', () => void insertControl(editor, root, 'text')]],
     more: [
       ['Plik', null], ['📄 Nowy dokument', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['📐 Ustawienia strony', mpress('pagesetup')],
       ['Edycja', null], ['Zaznacz wszystko', () => editor.chain().focus().selectAll().run()], ['🔍 Znajdź i zamień', mpress('find')],
-      ['Formatuj', null], ['¶ Akapit: odstępy i wcięcia', mpress('para')], ['⇥ Zwiększ wcięcie', mpress('indent')], ['⇤ Zmniejsz wcięcie', mpress('outdent')], ['S̶ Przekreślenie', mpress('strike')], ['☑ Lista zadań', mpress('task')], ['AA Wielkie litery', caseTo('upper')], ['aa Małe litery', caseTo('lower')], ['Aa Jak w zdaniu', caseTo('sentence')], ['Tx Wyczyść formatowanie', mpress('clear')],
+      ['Formatuj', null], ['¶ Akapit: odstępy i wcięcia', mpress('para')], ['▣ Obramowanie akapitu', () => void editParagraphFrame(editor, root)], ['⬟ Ustawienia kształtu', () => shapeMenu(editor, 16, 80), () => !!currentShape(editor)], ['⇥ Zwiększ wcięcie', mpress('indent')], ['⇤ Zmniejsz wcięcie', mpress('outdent')], ['S̶ Przekreślenie', mpress('strike')], ['☑ Lista zadań', mpress('task')], ['AA Wielkie litery', caseTo('upper')], ['aa Małe litery', caseTo('lower')], ['Aa Jak w zdaniu', caseTo('sentence')], ['Tx Wyczyść formatowanie', mpress('clear')],
       ['Narzędzia', null], ['🔢 Liczba słów', mpress('stats')], ['🎤 Pisanie głosowe', mpress('voice')], ['📝 Kreator dokumentu', mpress('wizard')], ['✨ Asystent AI', mpress('ai')],
     ],
   });

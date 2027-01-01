@@ -738,3 +738,4 @@ html[data-theme="dark"] .af-pop { background:#1c2430; color:#e6ebf2; } html[data
 .dobj.plain { border:1px dashed #888; background:#f4f4f4; color:#555; display:inline-flex; align-items:center; justify-content:center; font-size:12px; text-align:center; overflow:hidden; }
 .ctl { border:1px solid #b5c7dd; border-radius:3px; background:#eef4fb; padding:0 2px; } .ctl[data-kind=dropdown], .ctl[data-kind=combo], .ctl[data-kind=date], .ctl[data-kind=checkbox] { cursor:pointer; } .ctl[data-kind=dropdown]::after, .ctl[data-kind=combo]::after { content:' ▾'; color:#2b6cb0; } 
 @media print { .ctl { border:0; background:none; padding:0; } .ctl::after { content:none !important; } .ws-tools, .ws-grip { display:none !important; } }
+@media (pointer: coarse) { .ws-tools { top:-40px; } .ws-tools button { width:38px; height:34px; font-size:16px; } .ws-grip { width:22px; height:22px; right:-11px; bottom:-11px; } }
