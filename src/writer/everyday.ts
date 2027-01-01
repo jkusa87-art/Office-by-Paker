@@ -383,7 +383,7 @@ export function mountOutline(editor: Editor, host: HTMLElement, onClose: () => v
 }
 
 // ---------- linijka z wcięciami (przeciąganie znaczników jak w LibreOffice i Dokumentach Google)
-export interface RulerPage { width: number; ml: number; mr: number; mt: number; cm: number }
+export interface RulerPage { width: number; ml: number; mr: number; mt: number; cm: number; pl?: number; pr?: number } // pl, pr: margines widoku, gdy kartka jest węższa od najszerszej
 export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => RulerPage) {
   const r = document.createElement('div');
   r.className = 'ruler'; r.setAttribute('aria-hidden', 'true');
@@ -397,7 +397,7 @@ export function mountRuler(editor: Editor, sheet: HTMLElement, page: () => Ruler
     const p = page();
     if(!validPage(p)){$('.r-ticks').replaceChildren();r.hidden=true;return;}
     r.hidden=!requested;
-    r.style.margin = `-${p.mt}px -${p.mr}px ${Math.max(0, p.mt - 22)}px -${p.ml}px`;
+    r.style.margin = `-${p.mt}px -${p.pr ?? p.mr}px ${Math.max(0, p.mt - 22)}px -${p.pl ?? p.ml}px`;
     const band = $('.r-band'); band.style.left = p.ml + 'px'; band.style.right = p.mr + 'px';
     let h = '';
     const n = Math.floor((p.width - p.ml) / p.cm);

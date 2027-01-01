@@ -217,7 +217,7 @@ export function mergeDocument(doc: J, rows: Record<string, string>[]): J {
   const content: J[] = [];
   rows.forEach((row, i) => {
     names=new Map();revisions=new Map();
-    if (i && content[content.length-1]?.type !== 'pageBreak' && doc.content?.[0]?.type !== 'pageBreak') {
+    if (i && !/^page(Break|Section)$/.test(content[content.length-1]?.type ?? '') && !/^page(Break|Section)$/.test(doc.content?.[0]?.type ?? '')) {
       account(1);
       content.push({ type: 'pageBreak' });
     }

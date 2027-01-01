@@ -81,7 +81,7 @@ function toPx(v: string | null): number | null {
 }
 
 import { bulletText, defaultLeft, hfRich, isDefaultLook, lookAttr, PAGE_TOKEN, safeLeader, safePageBorder, tabsData, TOTAL_TOKEN, type ListLook, type PageBorder, type TabStop } from './tabs-lists';
-import { PageSetup, defaultPage, normalizePage, safePageNum, safePageStart, pageFormatFromOdf, type PageNumFormat } from './page';
+import { sectionSetup, sectionTag, PageSetup, defaultPage, normalizePage, safePageNum, safePageStart, pageFormatFromOdf, type PageNumFormat } from './page';
 
 /** Odstępy (pt), interlinia i wcięcia (cm) zapisane w style:paragraph-properties. */
 function odtPara(pp: Element | undefined): OdtPara {
@@ -518,7 +518,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     return flowData(f) + paraData(diffPara(f, def))+(tabs.length?' data-tabs="'+tabsData(tabs)+'"':'')+(f.pbg?' data-p-bg="'+f.pbg+'"':'')+(f.pbd&&!quote?' data-pbd="'+esc(f.pbd)+'"':'')+
       (resolveDirection(name)==='rtl'?' dir="rtl"':resolveDirection(name)==='ltr'?' dir="ltr"':'');
   };
-  let inCell = false;
+  let inCell = false, inHead = false;
   /** Wygląd nagłówka inny niż nasz domyślny: rozmiar zostaje w tekście, a brak pogrubienia w akapicie. */
   const headLook = (name: string | null, run: RunProps, usual: string): string => {
     const look = resolveStyleRun(name);
@@ -843,7 +843,8 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
 
   const alignAttr = (a: string | null) => (a ? ` style="text-align:${a}"` : '');
 
-  const tc: { v: { count: number; gap: number } | null } = { v: null };
+  const separated = (columns: Element) => kids(columns).some((c) => is(c, NS_STYLE, 'column-sep') && c.getAttributeNS(NS_STYLE, 'style') !== 'none' && (cm(c.getAttributeNS(NS_STYLE, 'width')) ?? 0) > 0);
+  const tc: { v: { count: number; gap: number; line: boolean } | null } = { v: null };
 
   /** Wygląd poziomu listy (wzór numeru, punktor, wcięcie), jeśli różni się od naszego. */
   const lookOf = (level: Element, no: number, ordered: boolean, ls?: string): string => {
@@ -864,10 +865,30 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     return isDefaultLook(look, L, ordered, ls ?? null) ? '' : lookAttr(look);
   };
 
+  /** Pierwszy akapit, nagłówek albo tabela; od niego zależy, jaki wzorzec strony zaczyna fragment. */
+  const openingOf = (el: Element): Element | undefined => {
+    if (is(el, NS_TEXT, 'p') || is(el, NS_TEXT, 'h') || is(el, NS_TABLE, 'table')) return el;
+    if (['list', 'list-item', 'list-header', 'section'].some((n) => is(el, NS_TEXT, n))) for (const c of kids(el)) { const found = openingOf(c); if (found) return found; }
+    return undefined;
+  };
+  const masterAt = (el: Element): string | undefined => {
+    const first = openingOf(el); if (!first) return undefined;
+    const table = is(first, NS_TABLE, 'table'), seen = new Set<string>();
+    let name = first.getAttributeNS(table ? NS_TABLE : NS_TEXT, 'style-name') ?? undefined;
+    while (name && !seen.has(name)) {
+      seen.add(name);
+      const found = table ? tableStyles.get(name)?.master : masterNames.get(name); if (found) return found;
+      name = table ? tableStyles.get(name)?.parent : styles.get(name)?.parent;
+    }
+    return undefined;
+  };
+
   // ---------- bloki
   async function blocks(container: Element, listKind: 'ul' | 'ol' = 'ul', inItem = false, parentStyle = '', depth = 1): Promise<string> {
     let out = '';
     for (const el of kids(container)) {
+      const master = container === body ? masterAt(el) : undefined;
+      if (master) out += `\u0001${master}\u0001`;
       if (el.namespaceURI === NS_TEXT) {
         switch (el.localName) {
           case 'section': {
@@ -878,9 +899,10 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             const g = col?.getAttributeNS(NS_FO, 'column-gap') ?? '';
             const width = cm(g);
             const gap = width != null && width >= 0 ? width : 1.25;
+            const line = count > 1 && !!col && separated(col);
             const inner = await blocks(el, listKind, inItem, parentStyle, depth);
-            if (count > 1 && !sc?.getAttributeNS(NS_STYLE, 'name')?.startsWith('obpCols' + count + '_') && !el.nextElementSibling && out.endsWith('<div data-page-break></div>')) { tc.v = { count, gap }; out += inner; }
-            else out += col ? `<div data-columns data-count="${count}" data-gap="${gap}">${inner}</div>` : inner;
+            if (count > 1 && !sc?.getAttributeNS(NS_STYLE, 'name')?.startsWith('obpCols' + count + '_') && !el.nextElementSibling && out.replace(/\u0001[^\u0001]*\u0001$/, '').endsWith('<div data-page-break></div>')) { tc.v = { count, gap, line }; out += inner; }
+            else out += col ? `<div data-columns data-count="${count}" data-gap="${gap}"${line ? ' data-line="1"' : ''}>${inner}</div>` : inner;
             break;
           }
           case 'p': {
@@ -897,7 +919,8 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             }
             let after = '';
             const named = namedStyle(sn);
-            const pr = resolveRun(sn);
+            const pr = resolveRun(sn), headBold = !!pr.b;
+            if (inHead && !named) pr.b = false; // pogrubienie wiersza nagłówka daje edytor
             const nb = named ? headLook(sn, pr, named === 'title' ? '26pt' : '14pt') : '';
             if (named === 'subtitle' && pr.color === '#555555') delete pr.color;
             const before = boxes; boxes = [];
@@ -913,7 +936,9 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
               if(hasBreak(sn,'breakAfter'))out += '<div data-page-break></div>';
               break;
             }
-            const ph = `<p${named ? ` data-pstyle="${named}"` : ''}${named === 'title' ? nb : ''}${snameAttr(sn, named, inItem, quote)}${alignAttr(resolveAlign(sn))}${paraAttr(sn, named ?? 'p', inItem, quote)}>${body}</p>`;
+            // Wiersz nagłówka jest w edytorze pogrubiony; akapit bez pogrubienia w pliku dostaje znacznik.
+            const thin = inHead && !named && !inItem && body && !headBold && !/^<strong>(?:(?!<\/strong>)[\s\S])*<\/strong>$/.test(body) ? ' data-nb="1"' : '';
+            const ph = `<p${thin}${named ? ` data-pstyle="${named}"` : ''}${named === 'title' ? nb : ''}${snameAttr(sn, named, inItem, quote)}${alignAttr(resolveAlign(sn))}${paraAttr(sn, named ?? 'p', inItem, quote)}>${body}</p>`;
             if (!inItem && hasBreak(sn, 'breakBefore')) { out += '<div data-page-break></div>'; if (!body) break; }
             out += (quote ? `<blockquote>${ph}</blockquote>` : ph) + after;
             if (!inItem && hasBreak(sn, 'breakAfter')) out += '<div data-page-break></div>';
@@ -1078,8 +1103,8 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             const rs = count(cell, 'number-rows-spanned', 100000);
             const rep = count(cell, 'number-columns-repeated', Math.min(16384 - col, Math.floor(remaining / reps)));
             remaining -= reps * rep;
-            const wasCell = inCell; inCell = true;
-            let inner = await blocks(cell); inCell = wasCell;
+            const wasCell = inCell, wasHead = inHead; inCell = true; inHead = header;
+            let inner = await blocks(cell); inCell = wasCell; inHead = wasHead;
             if (!inner) {
               const office = 'urn:oasis:names:tc:opendocument:xmlns:office:1.0';
               const value = ['string-value','value','date-value','time-value','boolean-value']
@@ -1114,8 +1139,42 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     return `<table${tableLayoutHtml(resolveTableLayout(tbl.getAttributeNS(NS_TABLE,'style-name')??''))}><tbody>${rowsHtml}</tbody></table>`;
   }
 
-  const html = await blocks(body);
-  let page: PageSetup | undefined;
+  /** Kartka wzorca strony: wymiary i marginesy do tekstu w centymetrach. */
+  const masterGeometry = (name: string) => {
+    const named = (tag: string, want: string | null) => (shared && want ? Array.from(shared.getElementsByTagNameNS(NS_STYLE, tag)).find((e) => e.getAttributeNS(NS_STYLE, 'name') === want) : undefined);
+    const mp = named('master-page', name), pl = named('page-layout', mp?.getAttributeNS(NS_STYLE, 'page-layout-name') ?? null);
+    const pp = pl && kids(pl).find((c) => is(c, NS_STYLE, 'page-layout-properties')); if (!mp || !pp) return null;
+    const v = (e: Element, a: string) => cm(e.getAttributeNS(NS_FO, a)), w = v(pp, 'page-width'), h = v(pp, 'page-height'); if (!w || !h) return null;
+    const edge = (side: string) => (v(pp, 'margin-' + side) ?? v(pp, 'margin') ?? 0) + (v(pp, 'padding-' + side) ?? v(pp, 'padding') ?? 0);
+    const band = (kind: 'header' | 'footer') => {
+      if (!kids(mp).some((c) => is(c, NS_STYLE, kind) && !['false', '0'].includes(c.getAttributeNS(NS_STYLE, 'display') ?? ''))) return 0;
+      const style = kids(pl).find((c) => is(c, NS_STYLE, kind + '-style')), props = style && kids(style).find((c) => is(c, NS_STYLE, 'header-footer-properties'));
+      return props ? Math.max(0, cm(props.getAttributeNS(NS_SVG, 'height')) ?? v(props, 'min-height') ?? 0, v(props, kind === 'header' ? 'margin-bottom' : 'margin-top') ?? 0) : 0;
+    };
+    return { w, h, landscape: pp.getAttributeNS(NS_STYLE, 'print-orientation') === 'landscape' || w > h, mt: edge('top') + band('header'), mr: edge('right'), mb: edge('bottom') + band('footer'), ml: edge('left') };
+  };
+  /** Fragmenty na kartkach innych niż podstawowa; sama zmiana wzorca zaczyna stronę, więc podział obok jest zbędny. */
+  function turnPages(h: string, page: PageSetup, base: string): string {
+    if (!h.includes('\u0001')) return h;
+    const BREAK = '<div data-page-break></div>', parts = h.split('\u0001'), out: { tag: string; html: string }[] = [], usual = masterGeometry(base);
+    const tagOf = (name: string) => {
+      const g = name === base ? null : masterGeometry(name); if (!g || !usual) return '';
+      const size = (x: typeof g) => [x.w, x.h].sort((a, b) => a - b), other = size(g).some((v, i) => Math.abs(v - size(usual)[i]!) > 0.5);
+      return g.landscape !== usual.landscape || other ? sectionTag(sectionSetup(page, g)) : '';
+    };
+    for (let i = 0; i < parts.length; i += 2) {
+      const html = parts[i]!, tag = i ? tagOf(parts[i - 1]!) : '', last = out[out.length - 1];
+      if (last && last.tag === tag) last.html += html; else if (last || html) out.push({ tag, html: last ? html.replace(/^(<div data-columns[^>]*>)?<div data-page-break><\/div>/, '$1') : html });
+    }
+    return out.map((o, i) => {
+      let html = o.html; while (i < out.length - 1 && html.endsWith(BREAK)) html = html.slice(0, -BREAK.length);
+      if (o.tag && html.startsWith('<p></p><div data-columns')) html = html.slice(7);
+      return o.tag ? `${o.tag}${html || '<p></p>'}</div>` : html;
+    }).join('');
+  }
+
+  let html = await blocks(body);
+  let page: PageSetup | undefined, baseMaster = '';
   try {
     if (shared) {
       const sd = shared;
@@ -1149,6 +1208,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       }
       const mp = masters.find(m => active && m.getAttributeNS(NS_STYLE, 'name') === active) ??
         masters.find(m => m.getAttributeNS(NS_STYLE, 'name') === 'Standard') ?? masters[0];
+      baseMaster = mp?.getAttributeNS(NS_STYLE, 'name') ?? '';
       const lname = mp?.getAttributeNS(NS_STYLE, 'page-layout-name');
       const pl = Array.from(sd.getElementsByTagNameNS(NS_STYLE, 'page-layout')).find((l) => l.getAttributeNS(NS_STYLE, 'name') === lname);
       const pp = pl && Array.from(pl.children).find((c) => c.localName === 'page-layout-properties');
@@ -1224,6 +1284,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         if (w && h) page = normalizePage({
           cols: parseInt(colEl?.getAttributeNS(NS_FO, 'column-count') ?? '1', 10) || 1,
           colGap: cm(gap) ?? undefined,
+          ...(colEl && separated(colEl) ? { colLine: true } : {}),
           watermark: wmEl?.textContent ?? '',
           w, h, landscape: pp.getAttributeNS(NS_STYLE, 'print-orientation') === 'landscape',
           mt: plus(bodyMargin('header'),inset('top')), mb: plus(bodyMargin('footer'),inset('bottom')), ml: plus(len('margin-left'),inset('left')), mr: plus(len('margin-right'),inset('right')),
@@ -1241,11 +1302,12 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
       }
     }
   } catch { /* strona domyślna */ }
+  html = turnPages(html, page ?? defaultPage(), baseMaster);
   // sekcja z kolumnami po stronie tytułowej
   let out = html || '<p></p>';
   const titleCols = tc.v;
   if (titleCols && page && out.includes('<div data-page-break></div>')) {
-    page = normalizePage({ ...page, cols: titleCols.count, colGap: titleCols.gap });
+    page = normalizePage({ ...page, cols: titleCols.count, colGap: titleCols.gap, colLine: titleCols.line });
     out = out.replace('<div data-page-break></div>', '<div data-page-break data-title></div>');
   }
   // Notes configuration is document-level under office:styles, not a

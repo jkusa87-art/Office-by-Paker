@@ -55,6 +55,7 @@ export interface PageSetup {
   headerDist?:number; footerDist?:number; // physical edge distance, cm
   footnoteSettings?:NoteSettings; endnoteSettings?:NoteSettings;
   cols: number; colGap: number;   // kolumny tekstu (1–3) i odstęp między nimi (cm)
+  colLine?: boolean;               // linia między kolumnami
   watermark: string;               // napis znaku wodnego (pusty = brak)
   headerAlign?: 'left' | 'right'; footerAlign?: 'left' | 'right'; // położenie jednoczęściowego wiersza; brak = środek
   hfSize?: number; hfColor?: string; // czcionka nagłówka i stopki, gdy plik ma inną niż nasza (10 pt, szara)
@@ -115,6 +116,7 @@ export function normalizePage(p: Partial<PageSetup> & { w: number; h: number }):
   for(const k of ['headerAlign','footerAlign'] as const)if(out[k]!=='left'&&out[k]!=='right')delete out[k];
   if(typeof out.hfSize!=='number'||!(out.hfSize>=4&&out.hfSize<=72))delete out.hfSize;
   if(typeof out.hfColor!=='string'||!/^#[0-9a-f]{6}$/i.test(out.hfColor))delete out.hfColor;
+  if(p.colLine===true)out.colLine=true;else delete out.colLine;
   const border=safePageBorder(out.border);if(border)out.border=border;else delete out.border;
   const foot=normalizeNoteSettings(p.footnoteSettings,'foot'),end=normalizeNoteSettings(p.endnoteSettings,'end');
   if(foot)out.footnoteSettings=foot;else delete out.footnoteSettings;
@@ -130,6 +132,28 @@ export function normalizePage(p: Partial<PageSetup> & { w: number; h: number }):
   if(out.cols>1)out.colGap=Math.min(out.colGap,Math.max(0,(pageW(out)-out.ml-out.mr)/(2*(out.cols-1))));
   return out;
 }
+
+/** Fragment dokumentu na stronach pionowych lub poziomych. `dims` (cm: szerokość i wysokość w pionie, marginesy góra, prawy, dół, lewy) tylko wtedy, gdy różni się od reszty. */
+export interface SectionSetup { land: boolean; dims: string | null }
+const readDims = (v: unknown): number[] | null => {
+  const n = typeof v === 'string' && /^\d+(?:\.\d+)?(?: \d+(?:\.\d+)?){5}$/.test(v) ? v.split(' ').map(Number) : null;
+  return n && n[0]! >= 1 && n[1]! >= 1 && n[0]! <= 200 && n[1]! <= 200 && n.slice(2).every((x) => x <= 15) ? n : null;
+};
+export const validDims = (v: unknown): string | null => (readDims(v) ? v as string : null);
+export function sectionPage(page: PageSetup, s: { land?: unknown; dims?: unknown }): PageSetup {
+  const d = readDims(s.dims);
+  return normalizePage({ ...page, cols: 1, colLine: false, landscape: s.land !== false, ...(d ? { w: Math.min(d[0]!, d[1]!), h: Math.max(d[0]!, d[1]!), mt: d[2]!, mr: d[3]!, mb: d[4]!, ml: d[5]! } : {}) });
+}
+/** Ułożenie odczytane z pliku; wymiary i marginesy zapamiętujemy tylko wtedy, gdy są inne niż w reszcie dokumentu. */
+export function sectionSetup(page: PageSetup, g: { w: number; h: number; landscape: boolean; mt: number; mr: number; mb: number; ml: number }): SectionSetup {
+  const own = normalizePage({ ...defaultPage(), ...g }), usual = sectionPage(page, { land: own.landscape });
+  const keys = ['w', 'h', 'mt', 'mr', 'mb', 'ml'] as const;
+  return { land: own.landscape, dims: keys.some((k) => Math.abs(own[k] - usual[k]) > 0.03) ? keys.map((k) => String(Math.round(own[k] * 100) / 100)).join(' ') : null };
+}
+export const sectionTag = (s: SectionSetup) => `<div data-page-sect data-orient="${s.land ? 'landscape' : 'portrait'}"${s.dims ? ` data-dims="${s.dims}"` : ''}>`;
+/** Ręczny podział tuż obok zmiany ułożenia nie tworzy dodatkowej pustej strony. */
+export const dropEdgeBreaks = <T extends { type: string; attrs?: Record<string, any> }>(nodes: T[]): T[] =>
+  nodes.filter((n, i) => n.type !== 'pageBreak' || n.attrs?.title || !(nodes[i - 1]?.type === 'pageSection' || nodes[i + 1]?.type === 'pageSection'));
 
 export function printableArea(page: PageSetup, count = page.cols, gap = page.colGap) {
   const cols = Math.max(1, count);

@@ -243,7 +243,7 @@ function paraFmtOf(r: RawPara, full: boolean): ParaFmt {
 
 export interface DocxImportResult { html: string; page?: PageSetup; }
 
-import { PageSetup, normalizePage, twipToCm, defaultPage, safePageNum, safePageStart, safePageFormat } from './page';
+import { PageSetup, sectionSetup, sectionTag, normalizePage, twipToCm, defaultPage, safePageNum, safePageStart, safePageFormat } from './page';
 
 const PB = '\uE000PB\uE000'; // chwilowy znacznik podziału strony
 const SECT_BREAK = '<div data-page-break></div>';
@@ -380,6 +380,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const hasDefaults = !!docParaDefaults || paragraphDefaults.length > 0;
   /** Cechy ze stylu tabeli dla akapitów bieżącej komórki. */
   let inCell: { ppr: RawPara; rpr: RunProps } | null = null;
+  let inHead = false;
   const defaultJc = wattr(wordKid(docParaDefaults, 'jc'), 'val');
   const defaultBidi=onOff(wordKid(docParaDefaults,'bidi'))??false;
   const defaultStyle = Array.from(styles.values()).find((s) => s.type === 'paragraph' && s.isDefault)?.id;
@@ -995,7 +996,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     if(border)fmt+=` data-pbd="${esc(border)}"`;
     if(frame)fmt+=` data-frame="${esc(frame)}"`;
     const own = sid ? ch[0] : undefined;
-    if (continuation === null && own && !heading && !pstyle && !quoteStyle && own.name && !/^(normal|default paragraph font|list paragraph|body text|standardowy|akapit z listą)$/i.test(own.name)) fmt += ` data-sname="${esc(own.name)}"`;
+    if (continuation === null && own && !heading && !pstyle && !quoteStyle && own.name && !/^(normal|default paragraph font|list paragraph|body text|standardowy|akapit z listą|paker table heading)$/i.test(own.name)) fmt += ` data-sname="${esc(own.name)}"`;
     let base: RunProps = { ...defaults, ...(inCell?.rpr ?? {}) };
     for (const s of [...ch].reverse()) base = { ...base, ...s.rpr };
     if (heading || pstyle) {
@@ -1004,6 +1005,12 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       if (!look.size || look.size === usual) delete base.size;
       if (pstyle !== 'subtitle') { const own = Array.from(p.getElementsByTagNameNS(W, 'r')).filter((r) => wordKid(r, 't')).map((r) => onOff(wordKid(wordKid(r, 'rPr'), 'b')));
         if (look.b === true ? own.length > 0 && own.every((b) => b === false) : ch.some((s) => s.hasRun)) fmt += ' data-nb="1"'; delete base.b; }
+    }
+    if (inHead && !heading && !pstyle) {
+      // Wiersz nagłówka jest w edytorze pogrubiony; akapit bez pogrubienia w pliku dostaje znacznik.
+      const own = Array.from(p.getElementsByTagNameNS(W, 'r')).filter((r) => wordKid(r, 't')).map((r) => onOff(wordKid(wordKid(r, 'rPr'), 'b')));
+      if (own.length && (base.b === true ? own.every((b) => b === false) : !own.every((b) => b === true))) fmt += ' data-nb="1"';
+      delete base.b;
     }
     jc ??= defaultJc;
     // The editor stores physical alignment. Map the source's logical
@@ -1038,7 +1045,14 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     }
   }
   const lastSect = allSects[allSects.length - 1];
-  const titleSect = allSects.length >= 2 && colsOf(allSects[0]!) === 1 && colsOf(lastSect!) > 1 &&
+  const sizeBefore = (e: Element) => allSects.slice(0, allSects.indexOf(e) + 1).reverse().map((s) => kid(s, 'pgSz')).find((sz) => sz && wattr(sz, 'w') && wattr(sz, 'h'));
+  const orient = (e: Element | undefined) => {
+    const sz = e ? (kid(e, 'pgSz') ?? sizeBefore(e)) : null;
+    return wattr(sz, 'orient') === 'landscape' || Number(wattr(sz, 'w')) > Number(wattr(sz, 'h'));
+  };
+  // układ strony bierzemy z ostatniej sekcji, chyba że ma inną orientację niż pierwsza (np. pojedyncza strona pozioma na końcu) – wtedy z pierwszej
+  const baseSect = lastSect && orient(lastSect) !== orient(allSects[0]) ? allSects[0]! : lastSect;
+  const titleSect = allSects.length >= 2 && colsOf(allSects[0]!) === 1 && colsOf(lastSect!) > 1 && orient(allSects[0]) === orient(lastSect) &&
     allSects[0]!.parentElement?.localName === 'pPr' && wattr(kid(allSects[1]!, 'type'), 'val') !== 'continuous' ? allSects[0]! : null;
   const columnGap=(s:Element):number|undefined=>{
     const col=kid(s,'cols');
@@ -1048,26 +1062,44 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     const value=(unequal?first??explicit:explicit??first);
     return value!=null&&/^\d+$/.test(value)&&Number.isFinite(Number(value))?twipToCm(Number(value)):undefined;
   };
+  /** Kartka i marginesy sekcji w centymetrach; brakujące wartości przechodzą z poprzednich sekcji. */
+  const sectGeometry = (s: Element) => {
+    const d = defaultPage(), sz = kid(s, 'pgSz') ?? sizeBefore(s) ?? null;
+    const mar = allSects.slice(0, allSects.indexOf(s) + 1).reverse().map((x) => kid(x, 'pgMar')).find(Boolean) ?? null;
+    const n = (e: Element | null, a: string) => { const v = parseInt(wattr(e, a) ?? '', 10); return Number.isFinite(v) ? Math.abs(twipToCm(v)) : undefined; };
+    const edge = (a: 'top' | 'right' | 'bottom' | 'left', def: number) => (n(mar, a) ?? def) + (a === 'left' ? n(mar, 'gutter') ?? 0 : 0);
+    return { w: n(sz, 'w') || d.w, h: n(sz, 'h') || d.h, landscape: orient(s), mt: edge('top', d.mt), mr: edge('right', d.mr), mb: edge('bottom', d.mb), ml: edge('left', d.ml) };
+  };
   const gapOf = (s: Element) => Math.round((columnGap(s)??1.25)*1000)/1000;
-  const marker = (s: Element) => `\u0001${colsOf(s)}:${gapOf(s)}\u0001`;
+  const lineOf = (s: Element) => colsOf(s) > 1 && !/^(0|false|off)$/.test(wattr(kid(s, 'cols'), 'sep') ?? '0');
+  const marker = (s: Element) => `\u0001${allSects.indexOf(s)}\u0001`;
 
-  /** Sekcje o innej liczbie kolumn niż reszta dokumentu stają się węzłami „columns”. */
-  function wrapSections(h: string, pageCols: number): string {
+  /** Sekcje o innej liczbie kolumn niż reszta dokumentu stają się węzłami „columns”, a o innej orientacji – fragmentami „pageSection”. */
+  function wrapSections(h: string, page: PageSetup): string {
     if (!h.includes('\u0001')) return h;
     // podział strony między sekcjami stoi przed fragmentem z kolumnami, nie w nim
     const parts = h.split('\u0001'); // [html, marker, html, marker, ..., html]
-    let out = '';
+    const paper = (e: Element) => { const g = sectGeometry(e); return [g.w, g.h].sort((a, b) => a - b); };
+    const otherPaper = (e: Element) => !!baseSect && paper(e).some((v, k) => Math.abs(v - paper(baseSect)[k]!) > 0.5);
+    const pageCols = baseSect ? colsOf(baseSect) : 1, pageLand = orient(baseSect), out: { tag: string; html: string }[] = [];
     for (let i = 0; i < parts.length; i += 2) {
-      let seg = parts[i] ?? '';
-      if (i && seg.startsWith(SECT_BREAK)) { out += SECT_BREAK; seg = seg.slice(SECT_BREAK.length); }
-      const m = i + 1 < parts.length ? /^(\d+):([\d.]+)$/.exec(parts[i + 1]!) : null;
-      const cols = m ? Number(m[1]) : pageCols;
-      if (!m && seg === '<p></p>' && out.endsWith('</div>')) continue; // pusty akapit dodany przy zapisie
-      if (!seg.trim()) { out += seg; continue; }
-      const differentGap = m && cols > 1 && lastSect && Math.abs(Number(m[2]) - gapOf(lastSect)) > 0.002;
-      out += cols !== pageCols || differentGap ? `<div data-columns data-count="${Math.min(3, cols)}" data-gap="${m ? m[2] : 1.25}">${seg}</div>` : seg;
+      let seg = parts[i] ?? '', lead = '';
+      const marked = i + 1 < parts.length, sect = marked ? allSects[Number(parts[i + 1])] : lastSect;
+      const turned = !!sect && (orient(sect) !== pageLand || otherPaper(sect)), tag = turned ? sectionTag(sectionSetup(page, sectGeometry(sect!))) : '';
+      const last = out[out.length - 1];
+      if (i && seg.startsWith(SECT_BREAK)) { lead = SECT_BREAK; seg = seg.slice(SECT_BREAK.length); }
+      if (!marked && seg === '<p></p>' && last?.html.endsWith('</div>') && !turned && !last.tag) continue; // pusty akapit dodany przy zapisie
+      const cols = sect ? colsOf(sect) : 1, usual = turned ? 1 : pageCols;
+      const other = sect && cols > 1 && baseSect && (Math.abs(gapOf(sect) - gapOf(baseSect)) > 0.002 || lineOf(sect) !== lineOf(baseSect));
+      if (seg.trim() && (cols !== usual || other)) seg = `<div data-columns data-count="${Math.min(3, cols)}" data-gap="${sect ? gapOf(sect) : 1.25}"${sect && lineOf(sect) ? ' data-line="1"' : ''}>${seg}</div>`;
+      if (last && last.tag === tag) last.html += lead + seg; else out.push({ tag, html: seg });
     }
-    return out;
+    // Zmiana ułożenia sama zaczyna stronę; pusty akapit, który trzymał tylko ustawienia sekcji, nie zostaje na końcu kartki.
+    return out.map((o, i) => {
+      let html = o.html;
+      if (i < out.length - 1) { const less = html.replace(/<p(?: data-(?:sb|sa|lh|space|line)[^>]*)?><\/p>$/, ''); if (less) html = less; }
+      return o.tag ? `${o.tag}${html || '<p></p>'}</div>` : html;
+    }).join('');
   }
 
   const codeParagraph = (p:Element):string|null => {
@@ -1102,6 +1134,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     return esc(level.text!.replace(/%([1-9])/g, (_m, k) => { const i = Number(k) - 1, d = defs.get(i); return d ? numberText((levels.get(i) ?? d.start + 1) - 1, d.fmt) : ''; })) + (level.suffix === 'nothing' ? '' : ' ');
   }
 
+  // Nasze pliki sprzed 0.65.76 nie zapisywały pogrubienia wiersza nagłówka, choć na ekranie było widoczne.
+  const oldPaker = styles.has('PakerHyperlink') && !styles.has('PakerTableHeading');
   async function blocks(container: Element): Promise<string> {
     let out = '';
     const stack: { level: number; tag: string; numId: string; ls: string }[] = [];
@@ -1440,7 +1474,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         const before = blockSdt; blockSdt = c.el && kids(c.el, 'p').length === 1 ? cellSdt.get(c.el) ?? null : null;
         const outerCell=inCell;
         inCell={ppr:Object.assign({},...parts.map(p=>rawPara(kid(p.el,'pPr')))) as RawPara,rpr:Object.assign({},...parts.map(p=>parseRPr(kid(p.el,'rPr')))) as RunProps};
-        let inner = c.el ? await blocks(c.el) : ''; blockSdt = before; inCell=outerCell;
+        const outerHead = inHead; inHead = c.header && !oldPaker;
+        let inner = c.el ? await blocks(c.el) : ''; blockSdt = before; inCell=outerCell; inHead = outerHead;
         if (!inner) inner = '<p></p>';
         h += `<${tag}${attrs}>${inner}</${tag}>`;
       }
@@ -1450,8 +1485,6 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   }
 
   let html = await blocks(body);
-  html = wrapSections(html, lastSect ? colsOf(lastSect) : 1);
-  if (!html) html = '<p></p>';
   // --- ustawienia strony (ostatnia sekcja dokumentu)
   let page: PageSetup | undefined;
   try {
@@ -1466,15 +1499,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       const edge=wattr(all,'offsetFrom')==='page'?gap:Math.max(0,Number(wattr(kid(e,'pgMar'),'top')??1440)/20-gap);
       return safePageBorder({style,size:Number(wattr(first,'sz')??4),color:c&&/^[0-9a-f]{6}$/i.test(c)?c:'000000',space:edge});
     };
-    // sekcje bez własnych nagłówków dziedziczą je po poprzednich; układ strony bierzemy z ostatniej sekcji,
-    // chyba że ma inną orientację niż pierwsza (np. pojedyncza strona pozioma na końcu) – wtedy z pierwszej
-    const lastS = sects[sects.length - 1], firstS = sects[0];
-    const sizeBefore=(e:Element)=>sects.slice(0,sects.indexOf(e)+1).reverse().map(s=>kid(s,'pgSz')).find(sz=>sz&&wattr(sz,'w')&&wattr(sz,'h'));
-    const orient = (e: Element | undefined) => {
-      const sz=e?(kid(e,'pgSz')??sizeBefore(e)):null;
-      return wattr(sz,'orient')==='landscape'||Number(wattr(sz,'w'))>Number(wattr(sz,'h'));
-    };
-    const sp = lastS && firstS && orient(lastS) !== orient(firstS) ? firstS : lastS;
+    // sekcje bez własnych nagłówków dziedziczą je po poprzednich
+    const lastS = sects[sects.length - 1], firstS = sects[0], sp = baseSect;
     if (sp) {
       // A section may carry margins or header references without a page-size
       // element. Recover the previous known dimensions, or the document's
@@ -1505,7 +1531,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           return readHeaderFooter(parse(x));
         };
         const hd = await textOf('header'), ft = await textOf('footer');
-        const first = titleSect ?? sp;
+        const first = titleSect ?? firstS ?? sp; // pierwszą stronę dokumentu opisuje pierwsza sekcja
         const diffFirst = !!kid(first, 'titlePg') && onOff(kid(first, 'titlePg')) !== false;
         const setX = await read('word/settings.xml');
         const settings=setX?parse(setX).documentElement:null;
@@ -1537,7 +1563,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           headerDist:n(mar,'header'),footerDist:n(mar,'footer'),
           diffEven, headerEven: he.text, footerEven: fe.text,
           diffFirst, headerFirst: hf1.text, footerFirst: ff1.text,
-          cols:colsOf(sp),colGap:columnGap(sp),
+          cols:colsOf(sp),colGap:columnGap(sp),colLine:lineOf(sp),
           watermark: hd.wm,
           // Wiersz bez tabulatorów ma jedno położenie; „do środka” jest naszym domyślnym.
           ...(hd.text&&!/\t/.test(hd.text)&&!hd.num&&hd.align!=='center'?{headerAlign:hd.align}:{}),
@@ -1563,6 +1589,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     const footnoteSettings=readNotes('foot'),endnoteSettings=readNotes('end');
     if(footnoteSettings||endnoteSettings)page=normalizePage({...(page??defaultPage()),footnoteSettings,endnoteSettings});
   }catch{ /* Invalid optional note settings do not discard body content. */ }
+  html = wrapSections(html, page ?? defaultPage()) || '<p></p>';
   return { html, page };
 }
 

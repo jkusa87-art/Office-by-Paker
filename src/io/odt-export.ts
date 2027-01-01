@@ -14,7 +14,7 @@ import type { ChartNode, KeptNode, ShapeData } from './word-objects';
 import { parseLine } from './para';
 import { defaultLeft, hfParts, hfRich, parseLook, parseTabs, type ListLook } from './tabs-lists';
 import { bookmarkEdges, commentEdges, expandToc, PMNode, PMMark, colorToHex, dataUriToBytes, esc, extFromMime, firstFontFamily, quoteFontFamily, imageSize, sizeToPt } from './util';
-import { PageSetup, defaultPage, contentCm, pageW, pageH, pageVariant, pageNumPosition, safePageStart, safePageFormat, odfPageFormat, formatPageNumber, noteLabel } from './page';
+import { PageSetup, defaultPage, dropEdgeBreaks, sectionPage, contentCm, pageW, pageH, pageVariant, pageNumPosition, safePageStart, safePageFormat, odfPageFormat, formatPageNumber, noteLabel } from './page';
 
 const NS = [
   'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"',
@@ -40,12 +40,15 @@ function paraXml(extra: string): string {
   return `<style:paragraph-properties ${attrs!.trim()}${children ? `>${children}</style:paragraph-properties>` : '/>'}${text ? `<style:text-properties ${text}/>` : ''}`;
 }
 
+const columnsXml = (count: number, gap: number, line?: boolean) => `<style:columns fo:column-count="${count}" fo:column-gap="${gap}cm"${line ? '><style:column-sep style:width="0.018cm" style:color="#000000" style:height="100%" style:vertical-align="top" style:style="solid"/></style:columns>' : '/>'}`;
+
 class Ctx {
   listFormats = new Set<string>();
   listStyles = new Map<string, string>(); // definicja poziomów -> nazwa
   inCell = false;
   area: ReturnType<typeof printableArea>;
-  constructor(public page: PageSetup) { this.area = printableArea(page); }
+  own: PageSetup; // kartka bieżącego fragmentu (pionowa lub pozioma)
+  constructor(public page: PageSetup) { this.area = printableArea(page); this.own = page; }
   textStyles = new Map<string, string>(); // klucz -> nazwa
   textStyleXml: string[] = [];
   paraStyles = new Map<string, string>();
@@ -492,10 +495,10 @@ function block(n: PMNode, ctx: Ctx, parent = 'Standard'): string {
     }
     case 'columns': {
       const count = Math.min(3, Math.max(1, Number(n.attrs?.count) || 2)), gap = Number(n.attrs?.gap ?? 1.25);
-      const name = `obpCols${count}_${String(gap).replace('.', '_')}`;
-      ctx.secStyles.add(`<style:style style:name="${name}" style:family="section"><style:section-properties><style:columns fo:column-count="${count}" fo:column-gap="${gap}cm"/></style:section-properties></style:style>`);
+      const line = n.attrs?.line === true, name = `obpCols${count}_${String(gap).replace('.', '_')}${line ? '_l' : ''}`;
+      ctx.secStyles.add(`<style:style style:name="${name}" style:family="section"><style:section-properties>${columnsXml(count, gap, line)}</style:section-properties></style:style>`);
       const outer = ctx.area;
-      ctx.area = printableArea(ctx.page, count, gap);
+      ctx.area = printableArea(ctx.own, count, gap);
       const section = `<text:section text:style-name="${name}" text:name="Kolumny${++ctx.sectionIndex}">${(n.content ?? []).map((c) => block(c, ctx, parent)).join('')}${ctx.restFloating()}</text:section>`;
       ctx.area = outer;
       return section;
@@ -566,7 +569,8 @@ function odtHf(pg: PageSetup, kind: 'header' | 'footer', variant:'default'|'firs
   return '<style:'+tag+'><text:p text:style-name="'+style+'">'+inner+'</text:p></style:'+tag+'>';
 }
 
-const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
+const STYLES_XML = (pg: PageSetup, named: string[] = [], turns: PageSetup[] = []): string => {
+  const layoutXml = (pg: PageSetup, name: string): { layout: string; header: string; footer: string } => {
   // ODF reserves the header and footer inside the text area, unlike PageSetup.
   function makeBand(kind: 'header' | 'footer', margin: number) {
     const ordinary = odtHf(pg, kind);
@@ -591,11 +595,24 @@ const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
   }
   const header = makeBand('header', pg.mt), footer = makeBand('footer', pg.mb);
   const band = (b: { height: number; gap: number }) => Number((b.height + b.gap).toFixed(6)); // wysokość pasma zawiera odstęp od tekstu
-  const hfText=`fo:font-size="${pg.hfSize??10}pt" fo:color="${pg.hfColor??'#555555'}"`;
   // Ramka strony: margines sięga do ramki, a reszta dotychczasowego marginesu staje się odstępem od tekstu.
   const gapCm=pg.border?pg.border.space*2.54/72:0;
   const edge=(v:number)=>pg.border?Math.min(v,gapCm):v,pad=(v:number)=>Number(Math.max(0,v-edge(v)).toFixed(4));
   const borderXml=pg.border?` fo:border="${borderCss(pg.border)}" fo:padding-top="${pad(header.margin)}cm" fo:padding-bottom="${pad(footer.margin)}cm" fo:padding-left="${pad(pg.ml)}cm" fo:padding-right="${pad(pg.mr)}cm"`:'';
+  return {
+    header: header.xml, footer: footer.xml,
+    layout: `<style:page-layout style:name="${name}"><style:page-layout-properties fo:page-width="${pageW(pg)}cm" fo:page-height="${pageH(pg)}cm" style:num-format="${odfPageFormat(pg.numFormat)}" style:print-orientation="${pg.landscape ? 'landscape' : 'portrait'}" fo:margin-top="${edge(header.margin)}cm" fo:margin-bottom="${edge(footer.margin)}cm" fo:margin-left="${edge(pg.ml)}cm" fo:margin-right="${edge(pg.mr)}cm"${borderXml}>${pg.cols > 1 ? columnsXml(pg.cols, pg.colGap, pg.colLine) : ''}</style:page-layout-properties>` +
+    `<style:header-style><style:header-footer-properties fo:min-height="${band(header)}cm" fo:margin-bottom="${header.gap}cm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="${band(footer)}cm" fo:margin-top="${footer.gap}cm"/></style:footer-style></style:page-layout>`,
+  };
+  };
+  // Wzorce stron: podstawowy, ten sam bez osobnej pierwszej strony (powrót po zmianie ułożenia) i po jednym na każde ułożenie.
+  const main = layoutXml(pg, 'pm1'), hfText=`fo:font-size="${pg.hfSize??10}pt" fo:color="${pg.hfColor??'#555555'}"`;
+  const others = turns.map((t, i) => ({ name: turnName(i), ...layoutXml(t, 'pm' + (i + 2)) }));
+  // Tabulatory nagłówka zależą od szerokości kartki, więc inne ułożenie ma własne style.
+  const ownTabs = (xml: string, i: number) => xml.replace(/text:style-name="(HFRight|HFTabs)"/g, `text:style-name="$1${i + 2}"`);
+  const tabStyles = (p: PageSetup, no = '') =>
+    `<style:style style:name="HFRight${no}" style:family="paragraph"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="${contentCm(p).toFixed(2)}cm" style:type="right"/></style:tab-stops></style:paragraph-properties><style:text-properties ${hfText}/></style:style>` +
+    `<style:style style:name="HFTabs${no}" style:family="paragraph"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="${(contentCm(p)/2).toFixed(2)}cm" style:type="center"/><style:tab-stop style:position="${contentCm(p).toFixed(2)}cm" style:type="right"/></style:tab-stops></style:paragraph-properties><style:text-properties ${hfText}/></style:style>`;
   const head = (n: number, size: number) =>
     `<style:style style:name="Heading_20_${n}" style:display-name="Heading ${n}" style:family="paragraph" style:parent-style-name="Heading" style:next-style-name="Standard" style:default-outline-level="${n}" style:class="text">` +
     (n === 1 ? '<style:paragraph-properties fo:margin-top="0.635cm"/>' : '') +
@@ -607,9 +624,8 @@ const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
     `<style:style style:name="ListBold" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>` +
     `<style:style style:name="HFCenter" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/><style:text-properties ${hfText}/></style:style>` +
     `<style:style style:name="HFLeft" style:family="paragraph"><style:paragraph-properties fo:text-align="left"/><style:text-properties ${hfText}/></style:style>` +
-    `<style:style style:name="HFRight" style:family="paragraph"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="${contentCm(pg).toFixed(2)}cm" style:type="right"/></style:tab-stops></style:paragraph-properties><style:text-properties ${hfText}/></style:style>` +
+    tabStyles(pg) + turns.map((t, i) => tabStyles(t, String(i + 2))).join('') +
     `<style:style style:name="HFEnd" style:family="paragraph"><style:paragraph-properties fo:text-align="end"/><style:text-properties ${hfText}/></style:style>` +
-    `<style:style style:name="HFTabs" style:family="paragraph"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="${(contentCm(pg)/2).toFixed(2)}cm" style:type="center"/><style:tab-stop style:position="${contentCm(pg).toFixed(2)}cm" style:type="right"/></style:tab-stops></style:paragraph-properties><style:text-properties ${hfText}/></style:style>` +
     `<style:default-style style:family="paragraph"><style:paragraph-properties fo:margin-bottom="0.212cm" fo:widows="2" fo:orphans="2" fo:line-height="115%"/><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="11pt" fo:language="pl" fo:country="PL"/></style:default-style>` +
     `<style:style style:name="Standard" style:family="paragraph" style:class="text"/>` +
     `<style:style style:name="List" style:family="paragraph" style:parent-style-name="Standard" style:class="list"/>` +
@@ -625,12 +641,14 @@ const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
     named.join('') + odfNoteXml(pg.footnoteSettings,'foot') + odfNoteXml(pg.endnoteSettings,'end') + `</office:styles>` +
     `<office:automatic-styles>` +
     (pg.watermark ? `<style:style style:name="obpWM" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="solid" draw:fill-color="#c0c0c0" draw:opacity="50%" draw:auto-grow-height="false" draw:auto-grow-width="false" fo:min-width="16cm" fo:min-height="4cm" style:wrap="run-through" style:run-through="background" style:number-wrapped-paragraphs="no-limit" style:vertical-pos="middle" style:vertical-rel="page-content" style:horizontal-pos="center" style:horizontal-rel="page-content"/></style:style>` : '') +
-    `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="${pageW(pg)}cm" fo:page-height="${pageH(pg)}cm" style:num-format="${odfPageFormat(pg.numFormat)}" style:print-orientation="${pg.landscape ? 'landscape' : 'portrait'}" fo:margin-top="${edge(header.margin)}cm" fo:margin-bottom="${edge(footer.margin)}cm" fo:margin-left="${edge(pg.ml)}cm" fo:margin-right="${edge(pg.mr)}cm"${borderXml}>${pg.cols > 1 ? `<style:columns fo:column-count="${pg.cols}" fo:column-gap="${pg.colGap}cm"/>` : ''}</style:page-layout-properties>` +
-    `<style:header-style><style:header-footer-properties fo:min-height="${band(header)}cm" fo:margin-bottom="${header.gap}cm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="${band(footer)}cm" fo:margin-top="${footer.gap}cm"/></style:footer-style></style:page-layout></office:automatic-styles>` +
-    `<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1">${header.xml}${footer.xml}</style:master-page></office:master-styles>` +
+    main.layout + others.map((o) => o.layout).join('') + `</office:automatic-styles>` +
+    `<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1">${main.header}${main.footer}</style:master-page>` +
+    others.map((o, i) => `<style:master-page style:name="${o.name}" style:page-layout-name="pm${i + 2}">${ownTabs(o.header + o.footer, i)}</style:master-page>`).join('') + `</office:master-styles>` +
     `</office:document-styles>`
   );
 };
+
+const turnName = (i: number) => 'PakerTurn' + (i + 1);
 
 /** Odstęp między akapitami to większa z dwóch wartości, tak jak na ekranie i w Wordzie (LibreOffice domyślnie je dodaje). */
 const SETTINGS_XML = '<?xml version="1.0" encoding="UTF-8"?><office:document-settings xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0" xmlns:ooo="http://openoffice.org/2004/office" office:version="1.3"><office:settings><config:config-item-set config:name="ooo:configuration-settings">' +
@@ -645,8 +663,8 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
   // strona tytułowa przy kilku kolumnach: kolumny dostaje tylko sekcja z treścią, nie cała strona
   const all = json.content ?? [];
   const cut = page.cols > 1 ? all.findIndex((n) => n.type === 'pageBreak' && n.attrs?.title) : -1;
-  const xml = (list: PMNode[], count = page.cols) => {
-    ctx.area = printableArea(page, count);
+  const xml = (list: PMNode[], count = page.cols, own = page) => {
+    ctx.own = own; ctx.area = printableArea(own, count);
     // Attach a manual break to the next text block. A stand-alone empty
     // paragraph would occupy the first line (or column) of the new page.
     let result = '';
@@ -666,24 +684,53 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
     cover.pop();
     cover[cut - 1] = {...last, attrs:{...last.attrs, pageBreakAfter:true}};
   }
-  let bodyXml = (cut > 0 ? `${xml(cover, 1)}<text:section text:style-name="obpCols" text:name="Treść">${xml(all.slice(cut + 1)) || '<text:p text:style-name="Standard"/>'}</text:section>` : xml(all)) || '<text:p text:style-name="Standard"/>';
-  const firstPage=safePageStart(page.numStart);
-  if(firstPage!==1)bodyXml=bodyXml.replace(/<(text:p|text:h|table:table)\b[^>]*?\b(text|table):style-name="([^"]+)"[^>]*>/,(tag,element,ns,style)=>{
-    const table=element==='table:table',family=table?'table':'paragraph',property=family+'-properties';
-    const target=table?ctx.tableStyleXml:ctx.paraStyleXml;
+  /** Pierwszy akapit albo tabela fragmentu dostaje styl, który zaczyna stronę według podanego wzorca. */
+  let openings = 0;
+  const openWith = (body: string, master: string, number?: number) => body.replace(/<(text:p|text:h|table:table)\b[^>]*?\b(text|table):style-name="([^"]+)"[^>]*>/,(tag,element,ns,style)=>{
+    const table=element==='table:table',family=table?'table':'paragraph',property=family+'-properties', name = number === undefined ? 'PakerOpen' + (++openings) : 'PakerPageStart';
+    const target=table?ctx.tableStyleXml:ctx.paraStyleXml, numbered = number === undefined ? '' : ' style:page-number="'+number+'"';
     const original=target.find(x=>x.startsWith('<style:style style:name="'+style+'"'));
     if(original){
       // Automatic styles may only inherit common styles, not another
       // automatic style. Copy the original properties to the new style.
-      let clone=original.replace('style:name="'+style+'"','style:name="PakerPageStart" style:master-page-name="Standard"');
+      let clone=original.replace(/ style:master-page-name="[^"]*"/,'').replace('style:name="'+style+'"','style:name="'+name+'" style:master-page-name="'+(/ style:master-page-name="([^"]*)"/.exec(original)?.[1]??master)+'"');
       const marker='<style:'+property;
-      if(clone.includes(marker))clone=clone.replace(marker,marker+' style:page-number="'+firstPage+'"');
-      else clone=clone.replace('</style:style>',marker+' style:page-number="'+firstPage+'"/></style:style>');
+      if(numbered){
+        if(clone.includes(marker))clone=clone.replace(marker,marker+numbered);
+        else clone=clone.replace('</style:style>',marker+numbered+'/></style:style>');
+      }
       target.push(clone);
-    }else target.push('<style:style style:name="PakerPageStart" style:family="'+family+'" style:parent-style-name="'+style+'" style:master-page-name="Standard"><style:'+property+' style:page-number="'+firstPage+'"/></style:style>');
-    return tag.replace(ns+':style-name="'+style+'"',ns+':style-name="PakerPageStart"');
+    }else target.push('<style:style style:name="'+name+'" style:family="'+family+'" style:parent-style-name="'+style+'" style:master-page-name="'+master+'">'+(numbered?'<style:'+property+numbered+'/>':'')+'</style:style>');
+    return tag.replace(ns+':style-name="'+style+'"',ns+':style-name="'+name+'"');
   });
-  const colsStyle = cut > 0 ? `<style:style style:name="obpCols" style:family="section"><style:section-properties><style:columns fo:column-count="${page.cols}" fo:column-gap="${page.colGap}cm"/></style:section-properties></style:style>` : '';
+  const turns: PageSetup[] = [], turnKeys: string[] = [];
+  const masterOf = (own: PageSetup) => { const key = JSON.stringify(own); let i = turnKeys.indexOf(key); if (i < 0) { i = turnKeys.push(key) - 1; turns.push(own); } return turnName(i); };
+  const blank = '<text:p text:style-name="Standard"/>', main = dropEdgeBreaks(cut > 0 ? all.slice(cut + 1) : all);
+  let bodies = 0;
+  const plain = (list: PMNode[]) => cut > 0 ? `<text:section text:style-name="obpCols" text:name="Treść${++bodies > 1 ? bodies : ''}">${xml(list) || blank}</text:section>` : xml(list);
+  let bodyXml = cut > 0 ? xml(cover, 1) : '';
+  if (main.some((n) => n.type === 'pageSection')) {
+    let run: PMNode[] = [], turned = false;
+    const flush = () => {
+      if (!run.length) return;
+      // Powrót do ułożenia dokumentu: osobny wzorzec bez nagłówka pierwszej strony.
+      const made = plain(run); run = [];
+      bodyXml += turned ? openWith(made, page.diffFirst ? masterOf({ ...page, cols: cut > 0 ? 1 : page.cols, diffFirst: false, headerFirst: '', footerFirst: '' }) : 'Standard') : made;
+      turned = false;
+    };
+    for (const n of main) {
+      if (n.type !== 'pageSection') { run.push(n); continue; }
+      flush();
+      const own = { ...sectionPage(page, n.attrs ?? {}), ...(bodyXml ? { diffFirst: false, headerFirst: '', footerFirst: '' } : {}) }, list = n.content ?? [];
+      // Wzorca strony nie da się zmienić wewnątrz sekcji z kolumnami.
+      bodyXml += openWith((list[0]?.type === 'columns' ? blank : '') + (xml(list, 1, own) || blank), masterOf(own)); turned = true;
+    }
+    flush(); ctx.own = page;
+  } else bodyXml += plain(main);
+  bodyXml ||= blank;
+  const firstPage=safePageStart(page.numStart);
+  if(firstPage!==1)bodyXml=openWith(bodyXml,'Standard',firstPage);
+  const colsStyle = cut > 0 ? `<style:style style:name="obpCols" style:family="section"><style:section-properties>${columnsXml(page.cols, page.colGap, page.colLine)}</style:section-properties></style:style>` : '';
   const content =
     `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${NS} office:version="1.3">` +
     `<office:font-face-decls/>` +
@@ -727,7 +774,7 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
   zip.file('mimetype', 'application/vnd.oasis.opendocument.text', { compression: 'STORE' }); // musi być pierwszy i nieskompresowany
   zip.file('META-INF/manifest.xml', manifest);
   zip.file('content.xml', content);
-  zip.file('styles.xml', STYLES_XML(cut > 0 ? { ...page, cols: 1 } : page, [...ctx.namedStyles.values()]));
+  zip.file('styles.xml', STYLES_XML(cut > 0 ? { ...page, cols: 1 } : page, [...ctx.namedStyles.values()], turns));
   zip.file('meta.xml', meta);
   zip.file('settings.xml', SETTINGS_XML);
   for (const p of ctx.pictures) zip.file(p.name, p.bytes);

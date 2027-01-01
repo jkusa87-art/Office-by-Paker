@@ -303,6 +303,16 @@ table.keys td { padding:3px 14px 3px 0; }
 @media (max-width: 640px), (pointer: coarse) { .getapp img, .getapp .qrhint { display:none; } .getapp { text-align:center; } }
 .doc .cols-sec { border-left:2px dotted #cbd5e0; padding-left:4px; margin:4px 0; }
 @media print { .doc .cols-sec { border:none; padding:0; } }
+/* strony pionowe i poziome w jednym dokumencie */
+.pgpapers { position:absolute; inset:0; z-index:-1; pointer-events:none; }
+.pgpapers > div { position:absolute; background-color:#fff; background-repeat:repeat-y; box-shadow:0 2px 14px rgba(0,0,0,.15); }
+.writer:not(.draft) .sheet.mixed-pages { isolation:isolate; background-color:transparent; box-shadow:none; }
+.doc > .page-sect { display:flow-root; margin-top:0; margin-bottom:0; column-span:all; }
+.sheet:not(.mixed-pages) .page-sect { background-color:#fff; }
+.pgm.turn { border-top:0; }
+.writer.draft .pgpapers, .mobile .pgpapers { display:none; }
+.writer.draft .page-sect, .mobile .page-sect { border:1px dashed #cbd5e0; border-width:1px 0; padding:4px 0; overflow-x:auto; }
+@media print { .pgpapers { display:none !important; } .writer .page-sect { display:block; margin:0; padding:0; border:0; overflow:visible; } }
 
 .sl-table { width:100%; height:100%; border-collapse:collapse; table-layout:fixed; }
 .sl-table td { padding:4px 8px; vertical-align:middle; word-break:break-word; white-space:pre-wrap; outline:none; }
@@ -773,7 +783,7 @@ html[data-theme="dark"] .af-pop { background:#1c2430; color:#e6ebf2; } html[data
 .doc .tabx-dot { background:radial-gradient(circle, currentColor .55px, transparent .9px) 0 calc(100% - .32em) / 3.4px 2px repeat-x; }
 .doc .tabx-hyphen { background:linear-gradient(90deg, currentColor 55%, transparent 0) 0 62% / 6px 1px repeat-x; }
 .doc .tabx-underscore { background:linear-gradient(currentColor, currentColor) 0 calc(100% - .2em) / 100% 1px no-repeat; }
-.doc :is(h1,h2,h3,h4,h5,h6,p[data-pstyle=title])[data-nb="1"] { font-weight:400; }
+.doc :is(h1,h2,h3,h4,h5,h6,p[data-pstyle=title],th p)[data-nb="1"] { font-weight:400; }
 .doc :is(ol,ul)[data-lf] { list-style:none; padding-left:calc(var(--ll) - var(--pl, 0cm)); counter-reset:none; }
 .doc :is(ol,ul)[data-lf] > li { --pl:var(--ll); position:relative; }
 .doc :is(ol,ul)[data-lf] > li::before { position:absolute; left:calc(-1 * max(var(--lh), .5cm)); width:auto; text-align:left; white-space:nowrap; font-weight:var(--lw, inherit); line-height:1.38; }

@@ -31,7 +31,8 @@ import { SHAPE_LIST, currentShape, shapeMenu, editDocChart, insertControl, inser
 import { shapeSvg } from '../io/word-objects';
 import { editParagraphFrame, editParagraphDirection, editParagraphBackground, editParagraphWidows, editParagraphContextSpacing } from './paragraphCommands';
 import { mountImageResize } from './imgresize';
-import { insertPageBreak, setColumns } from './nodes';
+import { COLUMN_RULE, insertPageBreak, setColumns, toggleColumnLine } from './nodes';
+import { insertOrientedPage, layoutSections, mixedGeometry, sectionAt, sectionElements, sectionPrintCss, setOrientation, type SheetLayout } from './pagesections';
 import { mergeDocument, previewMeta, readData, type MergeData } from './mailmerge';
 import { TITLE_PAGES, insertTitlePage } from './titlepage';
 import { CAPTION_LABELS, addBookmark, bookmarkName, fullText, insertCaption, insertRef, listBookmarks, refTargets, removeBookmark, refreshDocumentFields } from './fields';
@@ -41,7 +42,7 @@ import { TEMPLATES } from './templates';
 import { toggleAutoCorrect } from './autocorrect';
 import { writerFindAdapter } from './find';
 import { CaseMode, EMOJI, changeCase, marksShown, mountFormatPainter, mountOutline, mountRuler, moveBlock, stepFontSize, toggleFormattingMarks } from './everyday';
-import { pageCss, printsMarginBoxes } from './printPage';
+import { marginCss, pageCss, printsMarginBoxes } from './printPage';
 import { hfParts, hfRich, trimHf } from '../io/tabs-lists';
 import { PageSetup, PAPERS, defaultPage, normalizePage, printableArea, paperName, pageW, pageH, cmToPx, PAGE_NUMS, safePageNum, safePageStart, safePageFormat, pageNumPosition, formatPageNumber, customPaper, noteLabel } from '../io/page';
 
@@ -98,7 +99,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       <span class="sep"></span>
       ${btn('task', '☑', 'Lista zadań z polami wyboru (Ctrl+Shift+9)')}${btn('ul', '• —', 'Lista punktowana (Ctrl+Shift+8)')}${btn('ol', '1. —', 'Lista numerowana (Ctrl+Shift+7)')}${btn('quote', '❝', 'Cytat')}
       <span class="sep"></span>
-      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('shape', '⬟', 'Wstaw kształt')}${btn('tbox', '🅰', 'Wstaw pole tekstowe')}${btn('chart', '📊', 'Wstaw wykres')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('cap', 'Podpis', 'Wstaw numerowany podpis (Rysunek, Tabela, Ilustracja)', 'txt')}${btn('lof', 'Spis ilustr.', 'Wstaw spis ilustracji z podpisów', 'txt')}${btn('bm', 'Zakładki', 'Dodaj zakładkę lub przejdź do niej', 'txt')}${btn('xref', 'Odsyłacz', 'Wstaw odsyłacz do nagłówka, podpisu lub zakładki', 'txt')}${btn('bib', 'Bibliografia', 'Wstaw sekcję bibliografii', 'txt')}${btn('secCols', 'Kolumny', 'Ustaw kolumny dla zaznaczonych akapitów', 'txt')}${btn('titlepage', 'Tytułowa', 'Wstaw stronę tytułową', 'txt')}${btn('merge', 'Seryjna', 'Korespondencja seryjna', 'txt')}${btn('eq', 'Równanie', 'Wstaw równanie (np. a/b, x^2, sqrt(x), alpha)', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('en', 'Przyp. końc.', 'Wstaw przypis końcowy (na końcu dokumentu)', 'txt')}${btn('cmt', '💬', 'Dodaj komentarz do zaznaczenia (Ctrl+Alt+M)')}${btn('cmtpanel', 'Komentarze', 'Pokaż/ukryj panel komentarzy i zmian', 'txt')}${btn('author', '👤', 'Ustaw imię autora (komentarze i zmiany)')}${btn('track', 'Śledź zmiany', 'Rejestruj wstawienia i usunięcia (Ctrl+Shift+E)', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
+      ${btn('link', '🔗', 'Wstaw łącze')}${btn('image', '🖼', 'Wstaw obraz')}${btn('table', '▦', 'Wstaw tabelę')}${btn('shape', '⬟', 'Wstaw kształt')}${btn('tbox', '🅰', 'Wstaw pole tekstowe')}${btn('chart', '📊', 'Wstaw wykres')}${btn('hr', '—', 'Linia pozioma')}${btn('toc', 'Spis', 'Wstaw spis treści z nagłówków', 'txt')}${btn('cap', 'Podpis', 'Wstaw numerowany podpis (Rysunek, Tabela, Ilustracja)', 'txt')}${btn('lof', 'Spis ilustr.', 'Wstaw spis ilustracji z podpisów', 'txt')}${btn('bm', 'Zakładki', 'Dodaj zakładkę lub przejdź do niej', 'txt')}${btn('xref', 'Odsyłacz', 'Wstaw odsyłacz do nagłówka, podpisu lub zakładki', 'txt')}${btn('bib', 'Bibliografia', 'Wstaw sekcję bibliografii', 'txt')}${btn('secCols', 'Kolumny', 'Ustaw kolumny dla zaznaczonych akapitów', 'txt')}${btn('orient', 'Pion/poziom', 'Strony pionowe i poziome w jednym dokumencie', 'txt')}${btn('titlepage', 'Tytułowa', 'Wstaw stronę tytułową', 'txt')}${btn('merge', 'Seryjna', 'Korespondencja seryjna', 'txt')}${btn('eq', 'Równanie', 'Wstaw równanie (np. a/b, x^2, sqrt(x), alpha)', 'txt')}${btn('fn', 'Przypis', 'Wstaw przypis dolny', 'txt')}${btn('en', 'Przyp. końc.', 'Wstaw przypis końcowy (na końcu dokumentu)', 'txt')}${btn('cmt', '💬', 'Dodaj komentarz do zaznaczenia (Ctrl+Alt+M)')}${btn('cmtpanel', 'Komentarze', 'Pokaż/ukryj panel komentarzy i zmian', 'txt')}${btn('author', '👤', 'Ustaw imię autora (komentarze i zmiany)')}${btn('track', 'Śledź zmiany', 'Rejestruj wstawienia i usunięcia (Ctrl+Shift+E)', 'txt')}${btn('clear', 'Tx', 'Wyczyść formatowanie')}
       <span class="tablegroup" id="imggroup" hidden>
         <span class="sep"></span><span class="lbl">Obraz:</span>
         ${btn('i-s', '25%', 'Szerokość 25% strony', 'txt')}${btn('i-m', '50%', 'Szerokość 50% strony', 'txt')}${btn('i-l', '100%', 'Pełna szerokość', 'txt')}${btn('i-inl', 'w tekście', 'Obraz w linii tekstu', 'txt')}${btn('i-left', '◧ obtocz', 'Obraz po lewej, tekst opływa', 'txt')}${btn('i-right', 'obtocz ◨', 'Obraz po prawej, tekst opływa', 'txt')}
@@ -151,6 +152,23 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     if (position==='right') return '<span>'+text+'</span><span>'+n+'</span>';
     return '<span class="'+(position==='left'?'left':'mid')+'">'+(position?(t?text+'  ·  ':'')+n:text)+'</span>';
   };
+  const markSize = (text: string, width: number) => Math.min(96, (width * 1.1) / Math.max(4, text.length * 0.62));
+  const markImage = (text: string, w: number, h: number) => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><text x="50%" y="50%" text-anchor="middle" dominant-baseline="middle" transform="rotate(-45 ${w / 2} ${h / 2})" font-family="Calibri,Arial,sans-serif" font-size="${markSize(text, w)}" fill="#808080" fill-opacity="0.22">${esc(text)}</text></svg>`)}")`;
+  const pageEdge = () => (page.border ? `${Math.max(1, page.border.size / 6)}px ${page.border.style === 'single' ? 'solid' : page.border.style} #${page.border.color}` : '');
+  const edgeOffset = () => (page.border ? `-${page.border.space * 96 / 72 + page.border.size / 6}px` : '');
+  /** Kartki o różnym ułożeniu: każda ma własne tło, a nagłówek i stopka stoją na pierwszej i ostatniej. */
+  function showPapers(at: SheetLayout) {
+    const s = $('sheet').style, first = at.papers[0]!, last = at.papers[at.papers.length - 1]!;
+    s.minHeight = at.height + 'px'; s.backgroundImage = ''; s.outline = '';
+    pgPapers.replaceChildren(...at.papers.map((p) => {
+      const el = document.createElement('div'), w = cmToPx(pageW(p.page)), h = cmToPx(pageH(p.page));
+      el.style.cssText = `left:${p.left}px;top:${p.top}px;width:${w}px;${p === last ? 'bottom:0' : `height:${p.bottom - p.top}px`}`;
+      if (page.watermark) { el.style.backgroundImage = markImage(page.watermark, w, h); el.style.backgroundSize = `${w}px ${h}px`; }
+      el.style.outline = pageEdge(); el.style.outlineOffset = edgeOffset();
+      return el;
+    }));
+    for (const [el, p] of [[$('pghd'), first], [$('pgft'), last]] as const) { el.style.left = p.left + cmToPx(p.page.ml) + 'px'; el.style.right = p.left + cmToPx(p.page.mr) + 'px'; }
+  }
   function applyPage() {
     const s = $('sheet').style;
     s.width = cmToPx(pageW(page)) + 'px'; s.setProperty('--paper-width', s.width); s.minHeight = cmToPx(pageH(page)) + 'px';
@@ -163,15 +181,12 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     const at=(n:typeof hdNum,align?:string)=>n==='right'?' r':!n&&align?' at-'+align:'';
     hd.className = 'pg-hd' + at(hdNum,page.headerAlign); ft.className = 'pg-ft' + at(ftNum,page.footerAlign);
     for (const e of [hd, ft]) { if (page.hfSize) e.style.fontSize = page.hfSize + 'pt'; if (page.hfColor) e.style.color = page.hfColor; }
-    const edge = page.border ? `${Math.max(1, page.border.size / 6)}px ${page.border.style === 'single' ? 'solid' : page.border.style} #${page.border.color}` : '';
-    s.outline = edge; s.outlineOffset = page.border ? `-${page.border.space * 96 / 72 + page.border.size / 6}px` : '';
+    s.outline = pageEdge(); s.outlineOffset = edgeOffset();
     const doc = $('sheet').querySelector<HTMLElement>('.doc');
-    if (doc) { doc.style.columnCount = page.cols > 1 ? String(page.cols) : ''; doc.style.columnGap = page.cols > 1 ? cmToPx(page.colGap) + 'px' : ''; }
+    if (doc) { doc.style.columnCount = page.cols > 1 ? String(page.cols) : ''; doc.style.columnGap = page.cols > 1 ? cmToPx(page.colGap) + 'px' : ''; doc.style.columnRule = page.cols > 1 && page.colLine ? COLUMN_RULE : ''; }
     const wm = page.watermark;
-    const pw = cmToPx(pageW(page)), ph = cmToPx(pageH(page));
-    const size = Math.min(96, (pw * 1.1) / Math.max(4, wm.length * 0.62));
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${pw}" height="${ph}"><text x="50%" y="50%" text-anchor="middle" dominant-baseline="middle" transform="rotate(-45 ${pw / 2} ${ph / 2})" font-family="Calibri,Arial,sans-serif" font-size="${size}" fill="#808080" fill-opacity="0.22">${esc(wm)}</text></svg>`;
-    s.backgroundImage = wm ? `url("data:image/svg+xml,${encodeURIComponent(svg)}")` : '';
+    const pw = cmToPx(pageW(page)), ph = cmToPx(pageH(page)), size = markSize(wm, pw);
+    s.backgroundImage = wm ? markImage(wm, pw, ph) : '';
     s.backgroundRepeat = 'repeat-y'; s.backgroundSize = `${pw}px ${ph}px`;
     scheduleMarks(); ruler?.layout(); refreshNotes();
     const wmPrint = wm ? ` #sheet { background-image:none !important; } body::after { content:"${wm.replace(/[\\"]/g, '\\$&')}"; position:fixed; left:0; right:0; top:45%; text-align:center; transform:rotate(-45deg); font:${size}px Calibri,Arial,sans-serif; color:rgba(128,128,128,.25); pointer-events:none; white-space:nowrap; }` : '';
@@ -182,6 +197,9 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     pageStyle.textContent = `@media print {${wmPrint} #sheet { outline:none !important; } ${pageCss(page, boxes)} ${pinned} }`;
   }
   const gapStyle = document.head.appendChild(document.createElement('style'));
+  const sectionStyle = document.head.appendChild(document.createElement('style'));
+  const pgPapers = document.createElement('div'); pgPapers.className = 'pgpapers'; $('sheet').prepend(pgPapers);
+  let mixed = false;
   const pgMarks = $('sheet').appendChild(document.createElement('div')); pgMarks.className = 'pgmarks';
   let pgCount = 1;
   const updateMarks = () => {
@@ -190,8 +208,16 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     const doc = sheetEl.querySelector<HTMLElement>('.doc');
     if (!doc || !doc.isConnected || C <= 0) return;
     gapStyle.textContent = '';
-    let cuts: number[];
-    if (page.cols > 1 && !doc.closest('.draft,.mobile')) {
+    const sections = sectionElements(doc);
+    sectionStyle.textContent = sections.length ? `@media print { ${sectionPrintCss(doc, page, (p) => marginCss(p, printsMarginBoxes()))} }` : '';
+    const papers = sections.length > 0 && page.cols === 1 && !doc.closest('.draft,.mobile');
+    if (mixed && !papers) { mixed = false; pgPapers.replaceChildren(); sheetEl.classList.remove('mixed-pages'); applyPage(); return; }
+    let cuts: number[], turns: boolean[] = [];
+    if (papers) {
+      if (!mixed) { mixed = true; sheetEl.classList.add('mixed-pages'); }
+      const at = layoutSections(doc, sheetEl, gapStyle, page);
+      showPapers(at); cuts = at.cuts.map((c) => c.top - mt); turns = at.cuts.map((c) => c.turn); ruler?.layout();
+    } else if (page.cols > 1 && !doc.closest('.draft,.mobile')) {
       cuts = layoutColumns(doc, gapStyle, C);
     } else {
       const blocks = measureBlocks(doc, sheetEl);
@@ -207,7 +233,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       gapStyle.textContent = doc.closest('.draft,.mobile') ? '' : '@media screen { ' + rules.join('') + ' }';
     }
     pgCount = cuts.length + 1;
-    pgMarks.innerHTML = cuts.map((y,i) => '<div class="pgm" data-page="'+(i+2)+'" style="top:' + Math.round(mt+y) + 'px"><span>strona ' + formatPageNumber(safePageStart(page.numStart)+i+1,safePageFormat(page.numFormat)) + '</span></div>').join('');
+    pgMarks.innerHTML = cuts.map((y,i) => '<div class="pgm'+(turns[i]?' turn':'')+'" data-page="'+(i+2)+'" style="top:' + Math.round(mt+y) + 'px"><span>strona ' + formatPageNumber(safePageStart(page.numStart)+i+1,safePageFormat(page.numFormat)) + '</span></div>').join('');
     for(const total of root.querySelectorAll('.pgtotal'))total.textContent=String(pgCount);
     const st = $('stats');
     if (st) st.textContent = (st.textContent ?? '').replace(/str\. ≈ [0-9]+/, 'str. ≈ ' + pgCount);
@@ -267,7 +293,14 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const RULER_KEY = 'obp.writer.ruler', OUTLINE_KEY = 'obp.writer.outline';
   const pref = (k: string, d: boolean) => { try { const v = localStorage.getItem(k); return v === null ? d : v === '1'; } catch { return d; } };
   const setPref = (k: string, v: boolean) => { try { localStorage.setItem(k, v ? '1' : '0'); } catch { /* bez zapamiętania */ } };
-  ruler = mountRuler(editor, $('sheet'), () => ({ width: cmToPx(pageW(page)), ml: cmToPx(page.ml), mr: cmToPx(page.mr), mt: cmToPx(page.mt), cm: cmToPx(1) }));
+  ruler = mountRuler(editor, $('sheet'), () => {
+    if (mixed) {
+      const here = sectionAt(editor)?.attrs as { land: boolean; dims: string | null } | undefined, at = mixedGeometry(editor.view.dom, page, here ?? null);
+      return { width: at.width, ml: at.own[0], mr: at.own[1], pl: at.pad[0], pr: at.pad[1], mt: parseFloat($('sheet').style.paddingTop) || 0, cm: cmToPx(1) };
+    }
+    return { width: cmToPx(pageW(page)), ml: cmToPx(page.ml), mr: cmToPx(page.mr), mt: cmToPx(page.mt), cm: cmToPx(1) };
+  });
+  editor.on('selectionUpdate', () => { if (mixed) ruler?.layout(); });
   ruler.set(pref(RULER_KEY, true));
   applyPage(); // teraz istnieje już treść (kolumny)
 
@@ -355,7 +388,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
         const { exportOdt } = await import('../io/odt-export');
         if (!(await deliver(`${name}.odt`, (await exportOdt(snapshot.json, name, snapshot.page)) as BlobPart, 'application/vnd.oasis.opendocument.text'))) return;
       } else if (fmt === 'html') {
-        const html = `<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>${esc(name)}</title><style>body{font-family:Calibri,Arial,sans-serif;max-width:800px;margin:2em auto;line-height:1.5}p[data-pstyle=title]{font-size:26pt;font-weight:700}p[data-pstyle=subtitle]{font-size:14pt;color:#555}table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px 8px}img{max-width:100%}</style></head><body>${staticToc(editor.getHTML())}</body></html>`;
+        const html = `<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>${esc(name)}</title><style>body{font-family:Calibri,Arial,sans-serif;max-width:800px;margin:2em auto;line-height:1.5}p[data-pstyle=title]{font-size:26pt;font-weight:700}p[data-pstyle=subtitle]{font-size:14pt;color:#555}table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px 8px}img{max-width:100%}@page obp-l{size:landscape}@page obp-p{size:portrait}.page-sect{page:obp-l}.page-sect[data-orient=portrait]{page:obp-p}</style></head><body>${staticToc(editor.getHTML())}</body></html>`;
         if (!(await deliver(`${name}.html`, html, 'text/html'))) return;
       } else {
         if (!(await deliver(`${name}.txt`, editor.getText({ blockSeparator: '\n' }), 'text/plain'))) return;
@@ -573,10 +606,26 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
 
   on('secCols', () => {
     const current=pasteTarget(), originalGap=page.colGap;
-    return sheet(root, 'Kolumny zaznaczonych akapitów', `<div class="tpls">${[['1', 'Jedna', 'zdejmij kolumny z tego fragmentu'], ['2', 'Dwie', 'fragment w dwóch kolumnach'], ['3', 'Trzy', 'fragment w trzech kolumnach']].map(([v, n, d]) => `<button type="button" data-v="${v}"><b>${n}</b><span>${d}</span></button>`).join('')}</div>`, (v) => {
-    if(!current()||!editor.isEditable||page.colGap!==originalGap||!['1','2','3'].includes(v))return;
+    return sheet(root, 'Kolumny zaznaczonych akapitów', `<div class="tpls">${[['1', 'Jedna', 'zdejmij kolumny z tego fragmentu'], ['2', 'Dwie', 'fragment w dwóch kolumnach'], ['3', 'Trzy', 'fragment w trzech kolumnach'], ['line', 'Linia między kolumnami', 'włącz lub wyłącz linię w tym fragmencie']].map(([v, n, d]) => `<button type="button" data-v="${v}"><b>${n}</b><span>${d}</span></button>`).join('')}</div>`, (v) => {
+    if(!current()||!editor.isEditable||page.colGap!==originalGap)return;
+    if(v==='line'){
+      const now=toggleColumnLine(editor);
+      if(now===null&&page.cols>1){page=normalizePage({...page,colLine:!page.colLine});applyPage();dirty=true;persistDraft();toast(root,page.colLine?'Włączono linię między kolumnami.':'Wyłączono linię między kolumnami.');}
+      else toast(root,now===null?'Najpierw ustaw dwie lub trzy kolumny.':now?'Włączono linię między kolumnami.':'Wyłączono linię między kolumnami.');
+      return;
+    }
+    if(!['1','2','3'].includes(v))return;
     if(setColumns(editor, Number(v), originalGap))toast(root, Number(v) > 1 ? 'Zaznaczone akapity są teraz w kolumnach.' : 'Usunięto kolumny z fragmentu.');
     else toast(root,'Nie zmieniono układu kolumn w tym zaznaczeniu.');
+    });
+  });
+  on('orient', () => {
+    const current = pasteTarget();
+    return sheet(root, 'Strony pionowe i poziome', `<div class="tpls">${[['l', 'Zaznaczenie na stronie poziomej', 'zaznaczone akapity albo tabela z kursorem'], ['p', 'Zaznaczenie na stronie pionowej', 'zaznaczone akapity albo tabela z kursorem'], ['nl', 'Nowa strona pozioma', 'pusta strona za bieżącym akapitem'], ['np', 'Nowa strona pionowa', 'pusta strona za bieżącym akapitem']].map(([v, n, d]) => `<button type="button" data-v="${v}"><b>${n}</b><span>${d}</span></button>`).join('')}</div>`, (v) => {
+      if (!current() || !editor.isEditable) return;
+      const land = v.endsWith('l');
+      if (v.length === 2) { insertOrientedPage(editor, land, page.landscape); return; }
+      if (!setOrientation(editor, land, page.landscape)) toast(root, 'Ten fragment ma już takie ułożenie strony.');
     });
   });
   on('xref', () => pickRef());
@@ -1090,7 +1139,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       item('Układ tabeli…', () => void editTableLayout(editor,root), '', inTable),
     ]],
     ['Narzędzia', [
-      item('Korespondencja seryjna…', press('merge')), item('Kolumny zaznaczenia…', press('secCols')), item('Kolumny i znak wodny…', press('pagesetup')), '-',
+      item('Korespondencja seryjna…', press('merge')), item('Kolumny zaznaczenia…', press('secCols')), item('Strony pionowe i poziome…', press('orient')), item('Kolumny i znak wodny…', press('pagesetup')), '-',
       item('Liczba słów…', press('stats'), 'Ctrl+Shift+C'),
       item('Sprawdzanie pisowni', () => { editor.view.dom.spellcheck = !editor.view.dom.spellcheck; }, '', { checked: () => editor.view.dom.spellcheck }),
       item('Autokorekta', () => toggleAutoCorrect(autoSt()), '', { checked: () => autoSt().enabled }),
@@ -1261,6 +1310,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       <label class="chk"><input id="pg-df" type="checkbox" ${page.diffFirst ? 'checked' : ''}> Inny nagłówek i stopka na pierwszej stronie</label>
       <div class="grid2" id="pg-firstrow" ${page.diffFirst ? '' : 'hidden'}><label>Nagłówek 1. strony<textarea id="pg-hd1" rows="2">${esc(page.headerFirst)}</textarea></label><label>Stopka 1. strony<textarea id="pg-ft1" rows="2">${esc(page.footerFirst)}</textarea></label>${numberSelect('pg-num1','Numer pierwszej strony')}</div>
       <div class="grid2"><label>Kolumny tekstu<select id="pg-cols"><option value="1">Jedna</option><option value="2">Dwie</option><option value="3">Trzy</option></select></label>${num('pg-gap', 'Odstęp kolumn (cm)', page.colGap)}</div>
+      <label class="chk"><input id="pg-line" type="checkbox" ${page.colLine ? 'checked' : ''}> Linia między kolumnami</label>
       <label>Znak wodny<input id="pg-wm" type="text" maxlength="60" list="pg-wmlist" value="${esc(page.watermark)}" placeholder="brak"><datalist id="pg-wmlist"><option value="POUFNE"><option value="PROJEKT"><option value="KOPIA"><option value="WZÓR"></datalist></label>
       <div class="grid2">${edge('pg-hdd','Nagłówek od krawędzi (cm)',page.headerDist)}${edge('pg-ftd','Stopka od krawędzi (cm)',page.footerDist)}</div>
       ${numberSelect('pg-num','Numer strony')}
@@ -1297,7 +1347,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
         numStart:safePageStart(g<HTMLInputElement>('pg-start').value),numFormat:safePageFormat(g<HTMLSelectElement>('pg-format').value),
         numFirst:safePageNum(g<HTMLSelectElement>('pg-num1').value),numEven:safePageNum(g<HTMLSelectElement>('pg-nume').value),numTotal:g<HTMLInputElement>('pg-total').checked,
         headerDist:dist('pg-hdd'),footerDist:dist('pg-ftd'),
-        cols: Number(g<HTMLSelectElement>('pg-cols').value), colGap: v('pg-gap'), watermark: g<HTMLInputElement>('pg-wm').value,
+        cols: Number(g<HTMLSelectElement>('pg-cols').value), colGap: v('pg-gap'), colLine: g<HTMLInputElement>('pg-line').checked, watermark: g<HTMLInputElement>('pg-wm').value,
         diffEven: g<HTMLInputElement>('pg-de').checked, headerEven: trimHf(g<HTMLTextAreaElement>('pg-hde').value), footerEven: trimHf(g<HTMLTextAreaElement>('pg-fte').value),
         diffFirst: g<HTMLInputElement>('pg-df').checked, headerFirst: g<HTMLTextAreaElement>('pg-hd1').value.trim(), footerFirst: g<HTMLTextAreaElement>('pg-ft1').value.trim(),
       });

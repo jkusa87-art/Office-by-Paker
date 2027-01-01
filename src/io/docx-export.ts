@@ -11,15 +11,17 @@ import { PageBreak,
   AlignmentType, BorderStyle, CommentRangeEnd, CommentRangeStart, CommentReference, DeletedTextRun, InsertedTextRun, Document, InternalHyperlink, ExternalHyperlink, FootnoteReferenceRun, EndnoteReferenceRun, Footer, Header, HeadingLevel, HorizontalPositionAlign, HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType, TextWrappingSide, ImageRun, Math as DMath, MathRun, MathFraction, MathSuperScript, MathSubScript, MathSubSuperScript, MathPreSubSuperScript, MathLimitLower, MathLimitUpper, MathRadical, XmlComponent, XmlAttributeComponent, LevelFormat,
   PageNumber, PageOrientation, Packer, PageBorderOffsetFrom, Paragraph, Tab, TabStopType, ShadingType, Table, TableCell, TableRow, TableLayoutType, TextRun, UnderlineType, WidthType,
 } from 'docx';
-import { PageSetup, defaultPage, contentCm, cmToTwip, pageVariant, pageNumPosition, safePageStart, safePageFormat } from './page';
+import { PageSetup, defaultPage, dropEdgeBreaks, sectionPage, contentCm, cmToTwip, pageVariant, pageNumPosition, safePageStart, safePageFormat } from './page';
 import { parseLine } from './para';
 import { defaultLeft, hfParts, hfRich, parseLook, parseTabs, type ListLook } from './tabs-lists';
 import PakerZip from './paker-zip.mjs';
 import { chartRun, controlOpen, finishParts, frameXml, objectXml, safeParaBorder, shapeXml, type ChartNode, type KeptNode, type Parts, type ShapeData } from './word-objects';
 import { bookmarkEdges, commentEdges, esc, expandToc, PMNode, colorToHex, dataUriToBytes, imageSize, sizeToPt } from './util';
 
+/** Styl akapitu w wierszu nagłówka tabeli; po nim poznajemy też pliki zapisane przed 0.65.76. */
+const HEAD_CELL = 'PakerTableHeading';
 type Block = Paragraph | Table;
-let CONTENT_WIDTH_DXA = 9026; // domyślnie A4 przy marginesach 2,54 cm; ustawiane przy eksporcie
+
 
 
 const HEADINGS = [
@@ -33,6 +35,7 @@ interface Ctx {
   numbering: any[];
   inQuote: boolean;
   inCell?: boolean;
+  inHead?: boolean; // komórka wiersza nagłówka: tekst jest pogrubiony, tak jak na ekranie
   styles?: Map<string, Record<string, any>>;
 }
 
@@ -379,6 +382,7 @@ function paragraph(node: PMNode, ctx: Ctx, extra: Record<string, any> = {}): Par
     base.style = id;
     if (!ctx.styles.has(id)) ctx.styles.set(id, { id, name: sn, basedOn: 'Normal', next: id, quickFormat: true, ...(paraProps(node.attrs, true).spacing ? { paragraph: paraProps(node.attrs, true) } : paraProps(node.attrs, true).indent ? { paragraph: paraProps(node.attrs, true) } : {}) });
   }
+  if (ctx.inHead && node.attrs?.nobold !== true && !base.heading && !base.style) base.style = HEAD_CELL;
   return new Paragraph(base as any);
 }
 
@@ -508,9 +512,9 @@ function tableBlock(node: PMNode, ctx: Ctx): Table {
           const outer=ctx.area;
           ctx.area={...outer,w:Math.max(1,Math.min(outer.w,Math.floor((width-padding.left-padding.right)/15)))};
           let children:Block[];
-          const wasCell=ctx.inCell;ctx.inCell=true;
+          const wasCell=ctx.inCell,wasHead=ctx.inHead;ctx.inCell=true;ctx.inHead=tc.type==='tableHeader';
           try{children=spaceTables((tc.content ?? []).flatMap((b) => block(b, ctx)));}
-          finally{ctx.area=outer;ctx.inCell=wasCell;}
+          finally{ctx.area=outer;ctx.inCell=wasCell;ctx.inHead=wasHead;}
           if (!children.length) children = [new Paragraph({})];
           return new TableCell({
             children,
@@ -615,7 +619,7 @@ function hfParagraph(text:string,position:'left'|'center'|'right'|null,width:num
 }
 
 export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = defaultPage()): Document {
-  CONTENT_WIDTH_DXA = cmToTwip(contentCm(page));
+
   FN = {}; FN_N = 0; EN = {}; EN_N = 0;
   json = expandToc(json);
   CM_EDGES = commentEdges(json);
@@ -630,30 +634,47 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
   const all = json.content ?? [];
   const cut = page.cols > 1 ? all.findIndex((n) => n.type === 'pageBreak' && n.attrs?.title) : -1;
   // sekcje: strona tytułowa, zwykły tekst (kolumny strony) i fragmenty z własnymi kolumnami
-  const segs: { cols: number; gap: number; children: Block[]; type: 'nextPage' | 'continuous' }[] = [];
-  const addSeg = (nodes: PMNode[], cols: number, gap: number, type: 'nextPage' | 'continuous') => {
-    ctx.area = printableArea(page, cols, gap);
+  type Start = 'nextPage' | 'continuous';
+  const segs: { cols: number; gap: number; line: boolean; page: PageSetup; children: Block[]; type: Start; filler?: boolean }[] = [];
+  const addSeg = (nodes: PMNode[], cols: number, gap: number, line: boolean, own: PageSetup, type: Start) => {
+    ctx.area = printableArea(own, cols, gap);
     // Podział strony dołączamy do następnego akapitu: osobny pusty akapit na końcu pełnej strony dawałby pustą kartkę.
     const children = spaceTables(nodes.flatMap((n, i) => {
       const next = nodes[i + 1], prev = nodes[i - 1];
       if (n.type === 'pageBreak' && breaksInto(next)) return [];
       return block(n.type !== 'pageBreak' && prev?.type === 'pageBreak' && breaksInto(n) ? { ...n, attrs: { ...n.attrs, pageBreakBefore: true } } : n, ctx);
     }));
-    if (children.length) segs.push({ cols, gap, children, type });
+    if (children.length) segs.push({ cols, gap, line, page: own, children, type, filler: nodes[nodes.length - 1]?.type === 'table' });
   };
-  if (cut > 0) addSeg(all.slice(0, cut), 1, page.colGap, 'nextPage');
-  let run: PMNode[] = [];
-  const flush = (type: 'nextPage' | 'continuous') => { if (run.length) addSeg(run, page.cols, page.colGap, type); run = []; };
-  for (const n of cut > 0 ? all.slice(cut + 1) : all) {
-    if (n.type === 'columns') { flush(segs.length && cut > 0 && segs.length === 1 ? 'nextPage' : 'continuous'); addSeg(n.content ?? [], Number(n.attrs?.count) || 2, Number(n.attrs?.gap ?? page.colGap), cut > 0 && segs.length === 1 ? 'nextPage' : 'continuous'); }
-    else run.push(n);
+  if (cut > 0) addSeg(all.slice(0, cut), 1, page.colGap, false, page, 'nextPage');
+  // Nowa strona po stronie tytułowej i przy każdej zmianie ułożenia kartki; poza tym sekcje idą dalej na tej samej stronie.
+  let fresh = cut > 0;
+  const start = (): Start => { const type = fresh ? 'nextPage' : 'continuous'; fresh = false; return type; };
+  const addRun = (nodes: PMNode[], own: PageSetup) => {
+    let run: PMNode[] = [];
+    const flush = () => { if (run.length) addSeg(run, own.cols, own.colGap, own.colLine === true, own, start()); run = []; };
+    for (const n of nodes) {
+      if (n.type === 'columns') { flush(); addSeg(n.content ?? [], Number(n.attrs?.count) || 2, Number(n.attrs?.gap ?? page.colGap), n.attrs?.line === true, own, start()); }
+      else run.push(n);
+    }
+    flush();
+  };
+  let plain: PMNode[] = [];
+  const addPlain = () => { if (plain.length) addRun(plain, page); plain = []; };
+  for (const n of dropEdgeBreaks(cut > 0 ? all.slice(cut + 1) : all)) {
+    if (n.type !== 'pageSection') { plain.push(n); continue; }
+    addPlain(); fresh = true; addRun(n.content ?? [], sectionPage(page, n.attrs ?? {})); fresh = true;
   }
-  flush(cut > 0 && segs.length === 1 ? 'nextPage' : 'continuous');
+  addPlain();
   // ostatnia sekcja dokumentu wyznacza kolumny strony, więc po fragmencie z własnymi kolumnami dokładamy pusty akapit
-  if (segs.length && (all[all.length - 1] as PMNode).type === 'columns') segs.push({ cols: page.cols, gap: page.colGap, children: [new Paragraph({})], type: 'continuous' });
-  if (!segs.length) segs.push({ cols: page.cols, gap: page.colGap, children: [new Paragraph({})], type: 'nextPage' });
+  if (segs.length && (all[all.length - 1] as PMNode).type === 'columns') segs.push({ cols: page.cols, gap: page.colGap, line: page.colLine === true, page, children: [new Paragraph({})], type: 'continuous' });
+  if (!segs.length) segs.push({ cols: page.cols, gap: page.colGap, line: page.colLine === true, page, children: [new Paragraph({})], type: 'nextPage' });
+  // Akapit po tabeli na końcu kartki tylko trzyma ustawienia strony: bardzo niski nie tworzy pustej strony.
+  segs.forEach((s, i) => {
+    if (segs[i + 1]?.type === 'nextPage' && s.children[s.children.length - 2] instanceof Table && s.children[s.children.length - 1] instanceof Paragraph && s.filler)
+      s.children[s.children.length - 1] = new Paragraph({ spacing: { before: 0, after: 0, line: 20, lineRule: 'exact' } });
+  });
   const children = segs[0]!.children;
-  const titleChildren: Block[] = [];
   const bullets = {
     reference: 'bullets',
     levels: Array.from({ length: 9 }, (_, i) => ({
@@ -686,6 +707,7 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
       paragraphStyles: [
         { id:'PakerCodeBlock', name:'Paker Code Block', basedOn:'Normal', next:'Normal', run:{font:'Courier New',size:20},
           paragraph:{spacing:{after:0}} },
+        { id: HEAD_CELL, name: 'Paker Table Heading', basedOn: 'Normal', next: HEAD_CELL, run: { bold: true } },
         { id: 'Subtitle', name: 'Subtitle', basedOn: 'Normal', next: 'Normal', quickFormat: true, run: { size: 28, color: '555555' }, paragraph: { spacing: { after: 200 } } },
         { id: 'Quote', name: 'Quote', basedOn: 'Normal', next: 'Normal', quickFormat: true,
           paragraph: { indent: { left: 720 }, border: { left: { style: BorderStyle.SINGLE, size: 12, color: 'AAAAAA', space: 8 } } } },
@@ -693,14 +715,17 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
     },
     sections,
   });
+  const column = (x: (typeof segs)[number]) => ({ count: x.cols, space: cmToTwip(x.gap), equalWidth: true, ...(x.line && x.cols > 1 ? { separate: true } : {}) });
+  const layoutOf = (page: PageSetup) => {
+  const width = cmToTwip(contentCm(page));
   const hf=(kind:'header'|'footer',variant:'default'|'first'|'even')=>{
     const text=kind==='header'?(variant==='first'?page.headerFirst:variant==='even'?page.headerEven:page.header):
       (variant==='first'?page.footerFirst:variant==='even'?page.footerEven:page.footer);
-    return hfParagraph(text,pageNumPosition(pageVariant(page,variant),kind),CONTENT_WIDTH_DXA,page.numTotal===true,page,kind);
+    return hfParagraph(text,pageNumPosition(pageVariant(page,variant),kind),width,page.numTotal===true,page,kind);
   };
   const pageNumbers={...(safePageStart(page.numStart)!==1?{start:safePageStart(page.numStart)}:{}),
     ...(safePageFormat(page.numFormat)!=='decimal'?{formatType:safePageFormat(page.numFormat)}:{})};
-  const main: any =
+  const made: any =
       {
         properties: {
           ...(page.diffFirst ? { titlePage: true } : {}),
@@ -710,7 +735,6 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
             ...(page.border?{borders:{pageBorders:{offsetFrom:PageBorderOffsetFrom.PAGE},...Object.fromEntries(['Top','Right','Bottom','Left'].map(k=>['pageBorder'+k,{style:page.border!.style,size:page.border!.size,color:page.border!.color,space:Math.min(31,Math.round(page.border!.space))}]))}}:{}),
             margin: { top: cmToTwip(page.mt), bottom: cmToTwip(page.mb), left: cmToTwip(page.ml), right: cmToTwip(page.mr), header:page.headerDist!=null?cmToTwip(Math.max(0,Math.min(page.mt,page.headerDist))):709, footer:page.footerDist!=null?cmToTwip(Math.max(0,Math.min(page.mb,page.footerDist))):709 },
           },
-          ...(segs[0]!.cols > 1 ? { column: { count: segs[0]!.cols, space: cmToTwip(segs[0]!.gap), equalWidth: true } } : {}),
         },
         ...((page.header || pageNumPosition(page.num,'header') || page.diffFirst || page.diffEven || page.watermark) ? { headers: {
           default: new Header({children:[hf('header','default')]}),
@@ -722,16 +746,25 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
           ...(page.diffEven?{even:new Footer({children:[hf('footer','even')]})}:{}),
           ...(page.diffFirst?{first:new Footer({children:[hf('footer','first')]})}:{}),
         }}:{}),
-        children,
       };
-  if (segs.length === 1) return doc([main]);
-  const { column: _c, titlePage, ...rest } = main.properties;
+  return made;
+  };
+  const main = layoutOf(segs[0]!.page), whole = { ...main, properties: { ...main.properties, ...(segs[0]!.cols > 1 ? { column: column(segs[0]!) } : {}) }, children };
+  if (segs.length === 1) return doc([whole]);
+  const layouts = new Map([[segs[0]!.page, main]]);
+  const following = (own: PageSetup) => {
+  const made = layouts.get(own) ?? layouts.set(own, layoutOf(own)).get(own);
+  const { titlePage: _t, ...rest } = made.properties;
   // Continuous sections must not restart page numbers.
   if(rest.page.pageNumbers){const {start:_start,...following}=rest.page.pageNumbers;rest.page={...rest.page,pageNumbers:Object.keys(following).length?following:undefined};}
   const noFirst = (h?: Record<string, unknown>) => (h ? Object.fromEntries(Object.entries(h).filter(([k]) => k !== 'first')) : undefined);
-  return doc(segs.map((s, i) => i === 0
-    ? { ...main, properties: { ...main.properties, column: undefined, ...(s.cols > 1 ? { column: { count: s.cols, space: cmToTwip(s.gap), equalWidth: true } } : {}) }, children: s.children }
-    : { properties: { ...rest, column: { count: s.cols, space: cmToTwip(s.gap), equalWidth: true }, type: s.type }, headers: noFirst(main.headers), footers: noFirst(main.footers), children: s.children }));
+  return { properties: rest, headers: noFirst(made.headers), footers: noFirst(made.footers) };
+  };
+  return doc(segs.map((s, i) => {
+    if (i === 0) return whole;
+    const own = following(s.page);
+    return { ...own, properties: { ...own.properties, column: column(s), type: s.type }, children: s.children };
+  }));
 }
 
 const watermarkRun = (text: string, i: number) =>

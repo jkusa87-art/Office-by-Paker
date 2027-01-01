@@ -137,7 +137,7 @@ export async function shapeSettings(editor: Editor, root: HTMLElement) {
 function insertBlock(editor: Editor, node: PMNode): boolean {
   if (!editor.isEditable || editor.isDestroyed) return false;
   const { $from } = editor.state.selection; let d = $from.depth;
-  while (d > 1 && !/^(doc|tableCell|tableHeader|columns)$/.test($from.node(d - 1).type.name)) d--;
+  while (d > 1 && !/^(doc|tableCell|tableHeader|columns|pageSection)$/.test($from.node(d - 1).type.name)) d--;
   for (let k = d; k > 0; k--) if ($from.node(k).type.name === 'wordShape') { d = k; break; } // kształtów nie zagnieżdżamy
   const here = d > 0 ? $from.node(d) : null, pos = d > 0 ? $from.after(d) : editor.state.selection.to, tr = editor.state.tr;
   // Pusty akapit zastępujemy, żeby nie zostawiać zbędnej linii.

@@ -1,7 +1,7 @@
 import { lookCss, lookData, lookMulti, parseLook } from '../io/tabs-lists';
 import { Extension, Node, Mark, type Editor } from '@tiptap/core';
 import { NodeSelection, TextSelection } from '@tiptap/pm/state';
-import { Fragment, type Node as PMNode } from '@tiptap/pm/model';
+import { Fragment, type Node as PMNode, type ResolvedPos } from '@tiptap/pm/model';
 import { opaqueCssColor } from './css-color';
 import { colorToHex, esc, sizeToPt } from '../io/util';
 import { CELL_SIDES, cellVAlign, cellDirection, parsePadding, normalPadding, paddingData, parseBorders, normalBorders, bordersData, borderCss, rowHeight, paddingValue, normalBorder, type CellPadding, type CellBorders } from '../io/table-format';
@@ -113,6 +113,10 @@ export const PageBreak = Node.create({
   },
 });
 
+/** Głębokość, na której stoją akapity strony: 0 w dokumencie, 1 we fragmencie pionowym lub poziomym. */
+const pageBase = ($pos: ResolvedPos) => ($pos.depth && $pos.node(1).type.name === 'pageSection' ? 1 : 0);
+export const COLUMN_RULE = '0.5pt solid #000';
+
 /** Dzieli akapit w miejscu kursora i wstawia między części podział strony. */
 export function insertPageBreak(editor: Editor): boolean {
   if (!editor.isEditable || editor.isDestroyed) return false;
@@ -121,7 +125,7 @@ export function insertPageBreak(editor: Editor): boolean {
   // insert after it without deleting the original node or calling splitBlock
   // on a non-text selection.
   if(selection instanceof NodeSelection&&selection.node.isBlock){
-    const {schema,tr}=editor.state,position=selection.$from.depth?selection.$from.after(1):selection.to;
+    const {schema,tr}=editor.state,position=selection.$from.depth>pageBase(selection.$from)?selection.$from.after(pageBase(selection.$from)+1):selection.to;
     const atom=schema.nodes.pageBreak.create(),next=tr.doc.nodeAt(position);
     tr.insert(position,next?.type.name==='paragraph'&&!next.content.size?atom:[atom,schema.nodes.paragraph.create()]);
     tr.setSelection(TextSelection.create(tr.doc,position+atom.nodeSize+1)).scrollIntoView();
@@ -133,12 +137,12 @@ export function insertPageBreak(editor: Editor): boolean {
   // Tiptap's deleteSelection() returns false for a collapsed selection;
   // running it unnecessarily makes the whole chain report failure.
   if (!editor.state.selection.empty) chain.deleteSelection();
-  if (editor.state.selection.$from.depth > 1) {
+  if (editor.state.selection.$from.depth > pageBase(editor.state.selection.$from) + 1) {
     // Lists and blockquotes use a break after their outer block. Do not
     // split the current list/quote paragraph before inserting that break.
     return chain.command(({tr,state})=>{
       const { $from } = tr.selection;
-      const pos = $from.depth ? $from.after(1) : $from.pos;
+      const pos = $from.depth ? $from.after(pageBase($from) + 1) : $from.pos;
       const next = tr.doc.nodeAt(pos);
       const breakNode = state.schema.nodes.pageBreak!.create();
       // StarterKit adds a trailing paragraph after a list/quote. Reuse an
@@ -152,9 +156,10 @@ export function insertPageBreak(editor: Editor): boolean {
   return chain.splitBlock().command(({ tr, state }) => {
     const { pageBreak, paragraph } = state.schema.nodes;
     const { $from } = tr.selection;
-    if ($from.depth === 1) { tr.insert($from.before(1), pageBreak!.create()); return true; }
+    const at = pageBase($from) + 1;
+    if ($from.depth === at) { tr.insert($from.before(at), pageBreak!.create()); return true; }
     // lista lub cytat: podział i nowy akapit za całym blokiem
-    const pos = $from.after(1);
+    const pos = $from.after(at);
     tr.insert(pos, [pageBreak!.create(), paragraph!.create()]);
     tr.setSelection(TextSelection.create(tr.doc, pos + 2));
     return true;
@@ -176,7 +181,7 @@ export const ParaStyle = Extension.create({
 /** Fragment tekstu składany w kolumnach (w Wordzie: sekcja ciągła, w LibreOffice: sekcja z kolumnami). */
 export const Columns = Node.create({
   name: 'columns', group: 'block', content: 'block+', defining: true, isolating: true,
-  addAttributes() { return { count: { default: 2, rendered: false }, gap: { default: 1.25, rendered: false } }; },
+  addAttributes() { return { count: { default: 2, rendered: false }, gap: { default: 1.25, rendered: false }, line: { default: false, rendered: false } }; },
   parseHTML() { return [{ tag: 'div[data-columns]', getAttrs: (el) => {
     const e = el as HTMLElement;
     const number = (name:string, fallback:number) => {
@@ -185,10 +190,22 @@ export const Columns = Node.create({
       const n=Number(raw);return Number.isFinite(n)?n:fallback;
     };
     const count=number('data-count',2), gap=number('data-gap',1.25);
-    return { count:Number.isInteger(count)?Math.min(3,Math.max(1,count)):2, gap:Math.max(0,Math.min(15,gap)) };
+    return { count:Number.isInteger(count)?Math.min(3,Math.max(1,count)):2, gap:Math.max(0,Math.min(15,gap)), line:e.getAttribute('data-line')==='1' };
   } }]; },
-  renderHTML({ node }) { return ['div', { 'data-columns': '', 'data-count': node.attrs.count, 'data-gap': node.attrs.gap, class: 'cols-sec', style: `column-count:${node.attrs.count};column-gap:${node.attrs.gap}cm` }, 0]; },
+  renderHTML({ node }) { return ['div', { 'data-columns': '', 'data-count': node.attrs.count, 'data-gap': node.attrs.gap, ...(node.attrs.line ? { 'data-line': '1' } : {}), class: 'cols-sec', style: `column-count:${node.attrs.count};column-gap:${node.attrs.gap}cm${node.attrs.line ? `;column-rule:${COLUMN_RULE}` : ''}` }, 0]; },
 });
+
+/** Włącza lub wyłącza linię między kolumnami we fragmencie z kursorem; null = kursor stoi poza takim fragmentem. */
+export function toggleColumnLine(editor: Editor): boolean | null {
+  if (!editor.isEditable || editor.isDestroyed) return null;
+  const { $from } = editor.state.selection;
+  for (let d = $from.depth; d > 0; d--) {
+    const n = $from.node(d); if (n.type.name !== 'columns') continue;
+    editor.view.dispatch(editor.state.tr.setNodeMarkup($from.before(d), undefined, { ...n.attrs, line: !n.attrs.line }));
+    return !n.attrs.line;
+  }
+  return null;
+}
 
 /** Ustawia kolumny dla zaznaczonych bloków (1 = zdejmuje sekcję kolumnową). */
 export function setColumns(editor: Editor, count: number, gap = 1.25): boolean {
@@ -209,19 +226,21 @@ export function setColumns(editor: Editor, count: number, gap = 1.25): boolean {
     }
     // Crossing out of an imported nested section has no safe top-level
     // interpretation; leave the document untouched instead of nesting it.
-    if(d>1)return false;
+    if(d>pageBase($from)+1)return false;
     break;
   }
   // Ctrl+A and top-level NodeSelection have depth 0. Their positions
   // already delimit the selected blocks, so calling before(1)/after(1)
   // would throw instead of formatting the selection.
-  const from = $from.depth ? $from.before(1) : $from.pos;
-  const endBeforeNext = $to.depth===1 && $to.parent.isTextblock && $to.parentOffset===0 && $to.before(1)>from;
-  const to = $to.depth ? endBeforeNext ? $to.before(1) : $to.after(1) : $to.pos;
+  // Zaznaczenie w jednym fragmencie pionowym lub poziomym zostaje w tym fragmencie.
+  const inside = pageBase($from), base = inside && $to.depth && $from.before(1) === $to.before(1) ? inside : 0;
+  const from = $from.depth > base ? $from.before(base + 1) : $from.pos;
+  const endBeforeNext = $to.depth===base+1 && $to.parent.isTextblock && $to.parentOffset===0 && $to.before(base+1)>from;
+  const to = $to.depth > base ? endBeforeNext ? $to.before(base + 1) : $to.after(base + 1) : $to.pos;
   if (to<=from) return false;
-  const slice=state.doc.slice(from,to);
-  const input:PMNode[]=[];slice.content.forEach(n=>input.push(n));
-  if(!input.length)return false;
+  const parent=$from.node(base),start=state.doc.resolve(from).index(base),end=state.doc.resolve(to).index(base);
+  const input:PMNode[]=[];for(let i=start;i<end;i++)input.push(parent.child(i));
+  if(!input.length||count>1&&input.some(n=>n.type.name==='pageSection'))return false;
   const output:PMNode[]=[],pending:PMNode[]=[];
   let changed=false,invalid=false;
   const cls=state.schema.nodes.columns!;
@@ -252,8 +271,8 @@ export function setColumns(editor: Editor, count: number, gap = 1.25): boolean {
   }
   flush();
   if(invalid||!changed)return false;
-  const replacement=Fragment.fromArray(output),start=state.doc.resolve(from).index(0),end=state.doc.resolve(to).index(0);
-  if(!state.doc.canReplace(start,end,replacement))return false;
+  const replacement=Fragment.fromArray(output);
+  if(!parent.canReplace(start,end,replacement))return false;
   editor.view.dispatch(state.tr.replaceWith(from,to,replacement));
   return true;
 }

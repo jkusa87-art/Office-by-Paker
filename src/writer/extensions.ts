@@ -1,5 +1,6 @@
 import { TableLayoutFormat } from './tableLayout';
 import StarterKit from '@tiptap/starter-kit';
+import { PageSection, WriterDocument } from './pagesections';
 import { TextStyleKit } from '@tiptap/extension-text-style';
 import TextAlign from '@tiptap/extension-text-align';
 import Highlight from '@tiptap/extension-highlight';
@@ -23,7 +24,10 @@ import { CharacterFormat, DecorationVariants } from './characterFormat';
 
 export function createExtensions() {
   return [
-    StarterKit.configure({ link: { openOnClick: false, autolink: true } }),
+    // Strona pozioma na końcu dokumentu nie dostaje za sobą pustej strony pionowej.
+    StarterKit.configure({ link: { openOnClick: false, autolink: true }, document: false, trailingNode: { notAfter: ['paragraph', 'pageSection'] } }),
+    WriterDocument,
+    PageSection,
     TextStyleKit,
     DecorationVariants,
     CharacterFormat,

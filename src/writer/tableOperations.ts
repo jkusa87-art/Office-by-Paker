@@ -80,18 +80,20 @@ export function convertTableToText(editor:Editor,root:HTMLElement,separator:Tabl
 export function convertTextToTable(editor:Editor,root:HTMLElement,separator:TableSeparator='\t'){
  if(!changingAllowed(editor,root))return false;
  const {selection,doc}=editor.state;
- let first:number,last:number,from:number,to:number;
+ let first:number,last:number,from:number,to:number,base=0,parent=doc;
  if(selection instanceof AllSelection){first=0;last=doc.childCount-1;from=0;to=doc.content.size;}
  else{
-  if(!(selection instanceof TextSelection)||selection.empty||selection.$from.depth!==1||selection.$to.depth!==1){toast(root,'Zaznacz pełne akapity do konwersji.');return false;}
-  const {$from,$to}=selection;first=$from.index(0);last=$to.index(0);
-  if($from.pos!==$from.start(1)||$to.pos!==$to.end(1)){toast(root,'Zaznacz pełne akapity do konwersji.');return false;}
-  from=$from.before(1);to=$to.after(1);
+  // Akapity fragmentu pionowego lub poziomego leżą o poziom głębiej.
+  base=selection.$from.depth===2&&selection.$to.depth===2&&selection.$from.node(1).type.name==='pageSection'&&selection.$from.before(1)===selection.$to.before(1)?1:0;
+  if(!(selection instanceof TextSelection)||selection.empty||selection.$from.depth!==base+1||selection.$to.depth!==base+1){toast(root,'Zaznacz pełne akapity do konwersji.');return false;}
+  const {$from,$to}=selection;first=$from.index(base);last=$to.index(base);parent=$from.node(base);
+  if($from.pos!==$from.start(base+1)||$to.pos!==$to.end(base+1)){toast(root,'Zaznacz pełne akapity do konwersji.');return false;}
+  from=$from.before(base+1);to=$to.after(base+1);
  }
- const source=paragraphsToTable(Array.from({length:last-first+1},(_,i)=>doc.child(first+i).toJSON()),separator);
+ const source=paragraphsToTable(Array.from({length:last-first+1},(_,i)=>parent.child(first+i).toJSON()),separator);
  if(!source){toast(root,'Zaznacz pełne wiersze z jednakową liczbą kolumn rozdzielonych wybranym separatorem.');return false;}
  const table=editor.schema.nodeFromJSON(source);
- if(!doc.canReplace(first,last+1,Fragment.from(table)))return false;
+ if(!parent.canReplace(first,last+1,Fragment.from(table)))return false;
  const tr=editor.state.tr.replaceWith(from,to,table);
  tr.setSelection(Selection.near(tr.doc.resolve(from+1),1)).scrollIntoView();editor.view.dispatch(tr);editor.view.focus();return true;
 }

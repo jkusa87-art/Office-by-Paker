@@ -199,7 +199,7 @@ export function layoutColumns(doc: HTMLElement, style: HTMLStyleElement, height:
   const rules = [
     scope + '{column-height:' + size + 'px;column-wrap:wrap;row-gap:0;min-height:0}',
     scope + ' > .pagebreak{column-span:all;height:0;margin:0;border:0;overflow:visible}',
-    scope + ' > .cols-sec{column-span:all}',
+    scope + ' > :is(.cols-sec,.page-sect){column-span:all}',
     scope + ' :is(h1,h2,h3,h4,h5,h6,[data-keep-next="1"],table[data-table-keep-next="1"]):not([data-keep-next="0"]){break-after:avoid}',
     scope + ' .tableWrapper:has(> table[data-table-keep-next="1"]){break-after:avoid}',
     scope + ' :is(tr:not([data-row-split="1"]),[data-keep-lines="1"],table[data-table-keep-together="1"]){break-inside:avoid}',
@@ -260,7 +260,15 @@ export function printSections(doc: HTMLElement): HTMLElement {
       page = document.createElement('section');
       copy.appendChild(page);
     }
+    // Fragment pionowy lub poziomy drukuje się poza kolumnami, na własnych stronach.
+    if (child.hasAttribute('data-page-sect')) {
+      if (!page.childElementCount) page.appendChild(child.cloneNode(true));
+      else copy.appendChild(document.createElement('section')).appendChild(child.cloneNode(true));
+      columns = page = undefined;
+      continue;
+    }
     if (child.hasAttribute('data-page-break')) {
+      if (children[i-1]?.hasAttribute('data-page-sect')) page.remove();
       columns = page = undefined;
       continue;
     }
@@ -273,6 +281,7 @@ export function printSections(doc: HTMLElement): HTMLElement {
         columns = document.createElement('div');
         columns.style.columnCount = doc.style.columnCount;
         columns.style.columnGap = doc.style.columnGap;
+        columns.style.columnRule = doc.style.columnRule;
         page.appendChild(columns);
       }
       columns.appendChild(node);
@@ -292,7 +301,7 @@ export function mountPrintLayout(doc: HTMLElement) {
   };
   const prepare = () => {
     clear();
-    if (!doc.querySelector('[data-page-break], [data-columns]')) return;
+    if (!doc.querySelector('[data-page-break], [data-columns]') && !(Number(doc.style.columnCount) > 1 && doc.querySelector('[data-page-sect]'))) return;
     copy = printSections(doc);
     doc.after(copy);
     doc.classList.add('printing-source');
@@ -343,7 +352,7 @@ function legacyRules(doc: HTMLElement, size: number, scope: string, rules: strin
   apply();
   const zoom = paperScale(doc);
   const blocks = children.map((el,i) => {
-    const span = i <= title || el.matches('[data-page-break],[data-columns]');
+    const span = i <= title || el.matches('[data-page-break],[data-columns],[data-page-sect]');
     const style = getComputedStyle(el);
     const keep = tableOrBlockFlag(el,layoutTable(el),'data-keep-next','data-table-keep-next',el.matches('h1,h2,h3,h4,h5,h6'));
     return {span, keep, height:el.getBoundingClientRect().height / zoom + (parseFloat(style.marginBottom) || 0)};

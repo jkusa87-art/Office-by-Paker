@@ -29,6 +29,13 @@ export function hfCells(page: PageSetup, kind: 'header' | 'footer', variant: 'de
   return align === 'left' ? [one, '', ''] : align === 'right' ? ['', '', one] : ['', one, ''];
 }
 
+/** Marginesy (i ramka) nazwanej strony pionowej lub poziomej; nagłówek i stopkę daje zwykła reguła @page. */
+export function marginCss(page: PageSetup, boxes: boolean): string {
+  const b = page.border, sides = [page.mt, page.mr, page.mb, page.ml], gap = b ? b.space * 2.54 / 72 : 0;
+  if (!boxes || !b) return `margin:${sides.map((v) => v + 'cm').join(' ')};`;
+  return `margin:${sides.map((v) => Math.min(v, gap) + 'cm').join(' ')}; padding:${sides.map((v) => Math.max(0, v - gap).toFixed(3) + 'cm').join(' ')};`;
+}
+
 /** Reguły @page: rozmiar, marginesy, ramka, nagłówek i stopka. */
 export function pageCss(page: PageSetup, boxes: boolean): string {
   const size = `size:${pageW(page)}cm ${pageH(page)}cm;`, b = page.border;
