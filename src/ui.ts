@@ -16,7 +16,7 @@ export function dialog(root: HTMLElement, title: string, fields: { label: string
     const wrap = document.createElement('div');
     wrap.className = 'modal-bg';
     wrap.innerHTML = `<form class="modal"><h3>${esc(title)}</h3>
-      ${fields.map((f, i) => f.options ? `<label>${esc(f.label)}<select name="f${i}">${[...(f.value && !f.options.includes(f.value)?[f.value]:[]),...f.options].map((o) => `<option${o === f.value ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select></label>` : f.type === 'textarea' ? `<label>${esc(f.label)}<textarea name="f${i}" rows="7" style="width:100%;font-family:monospace">${esc(f.value)}</textarea></label>` : `<label>${esc(f.label)}<input name="f${i}" type="${f.type ?? 'text'}" value="${esc(f.value)}"></label>`).join('')}
+      ${fields.map((f, i) => f.options ? `<label>${esc(f.label)}<select name="f${i}">${[...(f.value && !f.options.includes(f.value)?[f.value]:[]),...f.options].map((o) => `<option value="${esc(o)}"${o === f.value ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select></label>` : f.type === 'textarea' ? `<label>${esc(f.label)}<textarea name="f${i}" rows="7" style="width:100%;font-family:monospace">${esc(f.value)}</textarea></label>` : `<label>${esc(f.label)}<input name="f${i}" type="${f.type ?? 'text'}" value="${esc(f.value)}"></label>`).join('')}
       <div class="row"><button type="button" class="btn" data-x="cancel">Anuluj</button><button class="btn primary">OK</button></div></form>`;
     const previous = document.activeElement;
     root.appendChild(wrap);

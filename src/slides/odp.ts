@@ -1,5 +1,6 @@
 import { evaluateOdfPath, ODF_NATIVE, fromOdf, fromSvgPath, odfPreset, shapePath, toOdf } from './shapes';
-import { connectorOf, connectorPath, cornerShare, gradientOf, makeGradient, ratiosToAdjust, shapeRatios, plainBullet, shadowOf, type Gradient, type Shadow } from './paint';
+import { attachWhereItEnds, connectorFromPath, type LineEnd } from './links';
+import { connectorOf, reverseConnector, connectorPath, cornerShare, gradientOf, makeGradient, ratiosToAdjust, shapeRatios, plainBullet, shadowOf, type Gradient, type Shadow } from './paint';
 import { CHART_MIME, odfChartXml, readOdfObject } from './odp-chart';
 import { parseOfficeXml } from '../io/office-xml';
 // Import i eksport ODP (OpenDocument Presentation, ISO/IEC 26300).
@@ -139,9 +140,22 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
 
   const elsXml = (els: El[]) => {
     let z = 0;
+    const held = (line: El, end?: LineEnd) => { const target = end && els.find((x) => x.id === end.id); return target && target !== line && !isLine(target.type) ? target : undefined; };
+    const anchors = new Set(els.flatMap((l) => (isLine(l.type) && l.ends ? [held(l, l.ends.from), held(l, l.ends.to)] : [])));
+    /** Zaczepienie na środku boku rozumie też LibreOffice; inne miejsca zapisujemy tylko dla siebie. */
+    const ties = (line: El) => {
+      let own = '', native = '', plain = true;
+      for (const [which, tag] of [['from', 'start'], ['to', 'end']] as const) {
+        const end = line.ends?.[which], target = held(line, end); if (!target || !end) continue;
+        const near = (a: number, b: number) => Math.abs(a - b) < 0.003, glue = near(end.x, 0.5) && near(end.y, 0) ? 0 : near(end.x, 1) && near(end.y, 0.5) ? 1 : near(end.x, 0.5) && near(end.y, 1) ? 2 : near(end.x, 0) && near(end.y, 0.5) ? 3 : -1;
+        own += ` obp:${which}="${animId(target)}"`;
+        if (glue < 0 || target.fh || target.fv) plain = false; else native += ` draw:${tag}-shape="${animId(target)}" draw:${tag}-glue-point="${glue}"`;
+      }
+      return { own, native: plain ? native : '' };
+    };
     return els.map((el, i) => {
       const s = one(el);
-      const nativeBody = el.anim && s ? s.replace(/^<(draw:[a-z-]+)/, `<$1 xml:id="${animId(el)}" draw:id="${animId(el)}"`) : s;
+      const nativeBody = (el.anim || anchors.has(el)) && s ? s.replace(/^<(draw:[a-z-]+)/, `<$1 xml:id="${animId(el)}" draw:id="${animId(el)}"`) : s;
       const href=safeSlideHref(el.href);
       const body=href&&nativeBody?`<draw:a xlink:type="simple" xlink:href="${esc(href)}" xlink:show="new">${nativeBody}</draw:a>`:nativeBody;
       if (!el.grp) return body;
@@ -242,10 +256,11 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         if (conn) {
           // Kształt łącznika zapisujemy jako gotową linię, a opis w osobnym atrybucie pozwala nam znów go edytować.
           const k = 2540 / 72, w = Math.max(1, Math.round(el.w * k)), h = Math.max(1, Math.round(el.h * k));
-          return `<draw:path draw:style-name="${ls}" svg:x="${cm(el.x)}" svg:y="${cm(el.y)}" svg:width="${cm(el.w)}" svg:height="${cm(el.h)}" svg:viewBox="0 0 ${w} ${h}" svg:d="${connectorPath(conn, el.w, el.h, el.fh, el.fv, k)}" obp:connector="${[conn.curved ? 'curved' : 'bent', conn.n, conn.vert ? 1 : 0, el.fh ? 1 : 0, el.fv ? 1 : 0, ...conn.adj].join(' ')}" draw:z-index="${z - 1}"${nameAttr}>${description}</draw:path>`;
+          return `<draw:path draw:style-name="${ls}" svg:x="${cm(el.x)}" svg:y="${cm(el.y)}" svg:width="${cm(el.w)}" svg:height="${cm(el.h)}" svg:viewBox="0 0 ${w} ${h}" svg:d="${connectorPath(conn, el.w, el.h, el.fh, el.fv, k)}" obp:connector="${[conn.curved ? 'curved' : 'bent', conn.n, conn.vert ? 1 : 0, el.fh ? 1 : 0, el.fv ? 1 : 0, ...conn.adj].join(' ')}"${ties(el).own} draw:z-index="${z - 1}"${nameAttr}>${description}</draw:path>`;
         }
         const xa = el.fh ? el.x + el.w : el.x, xb = el.fh ? el.x : el.x + el.w, ya = el.fv ? el.y + el.h : el.y, yb = el.fv ? el.y : el.y + el.h;
-        return `<draw:line draw:style-name="${ls}" svg:x1="${cm(xa)}" svg:y1="${cm(ya)}" svg:x2="${cm(xb)}" svg:y2="${cm(yb)}" draw:z-index="${z - 1}"${nameAttr}>${description}</draw:line>`;
+        const tie = ties(el), tag = tie.native ? 'draw:connector' : 'draw:line';
+        return `<${tag} draw:style-name="${ls}"${tie.native ? ' draw:type="line"' + tie.native : tie.own} svg:x1="${cm(xa)}" svg:y1="${cm(ya)}" svg:x2="${cm(xb)}" svg:y2="${cm(yb)}" draw:z-index="${z - 1}"${nameAttr}>${description}</${tag}>`;
       }
       const outline=el.line&&(el.lineW??1)>0;
       const inset=el.insets;
@@ -830,6 +845,12 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
     return nodes.map(node=>rank(node)===null?node:indexed[i++]);
   };
 
+  const tied: { line: El; which: 'from' | 'to'; id: string }[] = [];
+  const noteEnds = (node: Element, line: El, reverse = false) => {
+    for (const [which, tag, far] of [['from', 'start', reverse], ['to', 'end', !reverse]] as const) {
+      const id = A(node, NS.draw, `${tag}-shape`) ?? node.getAttributeNS(NS_OBP, which); if (id) tied.push({ line, which: far ? 'to' : 'from', id });
+    }
+  };
   const handle = async (node: Element, els: El[], remember?: (node:Element, el:El)=>void, dx = 0, dy = 0) => {
       const ln = node.localName;
       if (node.namespaceURI !== NS.draw) return;
@@ -893,6 +914,12 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const arrowStyle=reverse?lst.arrowStartStyle:lst.arrowStyle;
         const lineShade = shadowFrom(lst);
         els.push({ id: newId(), type: lst.arrow || reverse ? 'arrow' : 'line', ...(lineShade ? { shadow: lineShade } : {}), ...namedObject, ...paintProps(lst), ...(lst.dash==='dash'||lst.dash==='dot'?{dash:lst.dash}:{}), doubleArrow:!!lst.arrow&&!!lst.startArrow||undefined, ...(arrowStyle&&arrowStyle!=='triangle'?{arrowStyle}:{}), ...(lst.arrow&&lst.startArrow&&lst.arrowStartStyle&&lst.arrowStartStyle!==(arrowStyle??'triangle')?{arrowStartStyle:lst.arrowStartStyle}:{}), alt: description, x: dx + Math.min(x1, x2), y: dy + Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), line: lst.stroke ?? '#333333', lineW: lst.strokeOn === false ? 0 : lst.strokeW ?? 1, fh: (x2 < x1) !== reverse || undefined, fv: (y2 < y1) !== reverse || undefined });
+        const made = els[els.length - 1], kind = ln === 'connector' ? A(node, NS.draw, 'type') ?? 'standard' : 'line';
+        if (kind === 'standard' || kind === 'curve') {
+          const conn = connectorFromPath(A(node, NS.svg, 'd') ?? '');
+          if (conn) { const shape = { ...conn, ...(kind === 'curve' ? { curved: true } : {}) }; made.conn = reverse ? reverseConnector(shape) : shape; }
+        }
+        noteEnds(node, made, reverse);
         return;
       }
       if (!['frame', 'custom-shape', 'rect', 'ellipse', 'circle', 'path', 'polygon', 'polyline'].includes(ln)) return;
@@ -1094,6 +1121,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         if (connectorOf({ type: 'line', conn })) {
           const start = gst.arrowStartStyle;
           els.push({ id: newId(), type: gst.arrow ? 'arrow' : 'line', conn, ...pos, ...shadowProps, ...namedObject, ...paintProps(gst), ...(gst.dash==='dash'||gst.dash==='dot'?{dash:gst.dash}:{}), ...(gst.arrow&&gst.startArrow?{doubleArrow:true}:{}), ...(gst.arrow&&gst.arrowStyle&&gst.arrowStyle!=='triangle'?{arrowStyle:gst.arrowStyle}:{}), ...(gst.arrow&&gst.startArrow&&start&&start!==(gst.arrowStyle??'triangle')?{arrowStartStyle:start}:{}), alt: description, line: gst.stroke ?? '#333333', lineW: gst.strokeOn === false ? 0 : gst.strokeW ?? 1, fh: described[4] === '1' || undefined, fv: described[5] === '1' || undefined });
+          noteEnds(node, els[els.length - 1]);
           return;
         }
       }
@@ -1216,6 +1244,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       const n0 = slide.els.length; await handle(c, slide.els, remember);
       if (slide.els.length > n0) remember(c, slide.els[slide.els.length - 1]);
     }
+    for (const { line, which, id } of tied.splice(0)) attachWhereItEnds(line, which, byId.get(id));
     const NS_ANIM = 'urn:oasis:names:tc:opendocument:xmlns:animation:1.0', NS_SMIL = 'urn:oasis:names:tc:opendocument:xmlns:smil-compatible:1.0';
     const animationOrder:El[]=[];
     const secs = (raw: string | null | undefined) => { const m = /^(\d+(?:\.\d+)?)(ms|s)$/.exec(raw ?? ''); return m ? Math.round(Number(m[1]) * (m[2] === 's' ? 1000 : 1)) : NaN; };

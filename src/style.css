@@ -424,6 +424,10 @@ body:has(.m-sheet-bg) .imgbox { display:none; }
 .slides.mobile .stage-col { flex:1; min-height:0; } .slides.mobile .stage-wrap { min-height:0; }
 .slides.mobile .stage-frame { touch-action:none; }
 .slides.mobile.m-notes .notes-pane { display:block; }
+.handles .h.tied { background:#38a169; border-color:#276749; border-radius:50%; }
+.sites { position:absolute; inset:0; pointer-events:none; }
+.sites i { position:absolute; width:8px; height:8px; margin:-4px 0 0 -4px; border-radius:50%; background:#fff; border:1.5px solid #4a5568; box-sizing:border-box; }
+.sites i.on { width:14px; height:14px; margin:-7px 0 0 -7px; background:#38a169; border-color:#276749; }
 .slides.mobile .handles .h { width:18px; height:18px; margin:-9px 0 0 -9px; }
 
 /* okno drukowania i udostępniania */

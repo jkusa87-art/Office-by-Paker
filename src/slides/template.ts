@@ -2,6 +2,7 @@
 import type JSZip from 'jszip';
 import { readRels, partType, writeParts, type ForeignPart, type ForeignRel } from '../sheets/xlsx-foreign';
 import { newId, type Deck, type El, type Slide } from './model';
+import { remapEnds } from './links';
 
 export interface Layout { path: string; name: string; type: string; master: string; /** gotowy slajd z polami tego układu */ slide?: Slide }
 export interface Template { parts: ForeignPart[]; masters: { path: string; id: string }[]; layouts: Layout[]; main: string; masterKey: string }
@@ -18,7 +19,7 @@ const has = (r: ForeignRel, kind: string) => r.type.endsWith('/' + kind);
 
 /** Skrót wyglądu obiektu z układu – po nim poznajemy, czy ktoś go zmienił na slajdzie. */
 export function elKey(el: El): string {
-  const { id: _i, lay: _l, grp: _g, sp: _s, ...rest } = el; void _i; void _l; void _g; void _s;
+  const { id: _i, lay: _l, grp: _g, sp: _s, ends: _e, ...rest } = el; void _i; void _e; void _l; void _g; void _s;
   const s = JSON.stringify(rest); let h = 5381;
   for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
   return h.toString(36) + s.length.toString(36);
@@ -65,7 +66,8 @@ export function probeXml(t: Template, layout: Layout, label: (kind: string) => s
 /** Slajd do wstawienia z wybranego układu. */
 export function slideFrom(layout: Layout): Slide {
   const s: Slide = layout.slide ? JSON.parse(JSON.stringify(layout.slide)) : { els: [] };
-  for (const e of s.els) e.id = newId();
+  const ids = new Map<string, string>(); for (const e of s.els) { const id = newId(); ids.set(e.id, id); e.id = id; }
+  remapEnds(s.els, ids);
   s.layout = layout.path; return s;
 }
 const role = (el: El) => { const t = el.ph?.type ?? 'obj'; return t === 'ctrTitle' ? 'title' : t === 'title' || t === 'dt' || t === 'ftr' || t === 'sldNum' ? t : 'body'; };

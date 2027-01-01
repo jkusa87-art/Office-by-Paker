@@ -70,7 +70,7 @@ it('długie menu pokazuje podstawy, a „Więcej opcji” resztę', () => {
   expect(document.querySelector('.menupop')!.classList.contains('short')).toBe(false);
 });
 
-it.each([['Dokumenty', mountWriter, { Wstaw: 16, Format: 15, Tabela: 13 }], ['Prezentacje', mountSlides, { Wstaw: 11, Slajd: 14, Format: 14, Tabela: 10, Animacja: 10 }]] as const)('%s: każda podstawowa pozycja istnieje w swoim menu', async (_n, mount, want) => {
+it.each([['Dokumenty', mountWriter, { Wstaw: 16, Format: 15, Tabela: 13 }], ['Prezentacje', mountSlides, { Wstaw: 12, Slajd: 14, Format: 14, Tabela: 12, Animacja: 10 }]] as const)('%s: każda podstawowa pozycja istnieje w swoim menu', async (_n, mount, want) => {
   const root = document.body.appendChild(document.createElement('main'));
   await (mount as (r: HTMLElement) => Promise<unknown>)(root);
   for (const [name, count] of Object.entries(want)) {

@@ -4,6 +4,7 @@ import JSZip from 'jszip';
 import { slideBackdrop, validMarkSize, tableSpans, tableShares, tableHeaderText, tableCellStyle, compactTableCellStyle, tableCellEdge, TABLE_SIDES, scaleTableCellStyles, TableCellStyle, isLine, isPolygon, animationElements, recordAnimationOrder, tl, safeSlideHref, validImageCrop, ImageCrop, TextInsets, DEFAULT_TEXT_INSETS, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, safeFontFamily, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, isMaskTransition, COVER_DIRECTIONS, validAnimationDirection, validAdvanceAfter, validAnimationDuration, LineCap, LineJoin, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName, imagePoints } from '../io/util';
 import { customPath, pathToCustom, type Geom } from './shapes';
+import { attachWhereItEnds, type LineEnd } from './links';
 import { connectorOf, gradientOf, makeConnector, makeGradient, orientConnector, plainBullet, reverseConnector, shadowOf, type Connector, type Gradient, type Shadow } from './paint';
 import { builtInTableStyle, tableStyler, type TablePaint } from './table-style';
 import { slideChartXml } from '../sheets/xlsx-chart';
@@ -72,6 +73,14 @@ const connectorXml=(el:El,c:Connector)=>{
   const x=el.x+(el.w-w)/2,y=el.y+(el.h-h)/2;
   return `<a:xfrm${c.vert?' rot="5400000"':''}${fh?' flipH="1"':''}${fv?' flipV="1"':''}><a:off x="${emu(x)}" y="${emu(y)}"/><a:ext cx="${emu(w)}" cy="${emu(h)}"/></a:xfrm>`+
     `<a:prstGeom prst="${c.curved?'curved':'bent'}Connector${c.n}"><a:avLst>${c.adj.map((v,i)=>`<a:gd name="adj${i+1}" fmla="val ${Math.round(v*100000)}"/>`).join('')}</a:avLst></a:prstGeom>`;
+};
+/** Miejsca, których numeru w PowerPoincie nie znamy, zapisujemy we własnym rozszerzeniu. */
+const ENDS_URI='{6B3C7A52-1E0D-4C1B-9B7E-5D0F2A9C4E71}',NS_OWN='urn:paker:office';
+const endsXml=(el:El,els:El[])=>{
+  const number=(end:LineEnd|undefined)=>{const i=end?els.findIndex(x=>x.id===end.id):-1;return i<0||els[i]===el?0:i+2;};
+  const {from,to}=el.ends??{},a=number(from),b=number(to);if(!a&&!b)return '<p:cNvCxnSpPr/>';
+  const own=([['from',a,from],['to',b,to]] as const).filter(([,id,end])=>id&&end!.site===undefined).map(([tag,id])=>` ${tag}="${id}"`).join('');
+  return `<p:cNvCxnSpPr>${a&&from!.site!==undefined?`<a:stCxn id="${a}" idx="${from!.site}"/>`:''}${b&&to!.site!==undefined?`<a:endCxn id="${b}" idx="${to!.site}"/>`:''}${own?`<a:extLst><a:ext uri="${ENDS_URI}"><obp:ends xmlns:obp="${NS_OWN}"${own}/></a:ext></a:extLst>`:''}</p:cNvCxnSpPr>`;
 };
 const capXml=(el:El)=>validLineCap(el.lineCap)?` cap="${el.lineCap==='round'?'rnd':el.lineCap==='square'?'sq':'flat'}"`:'';
 const arrowNative=(style:ArrowStyle|undefined)=>validArrowStyle(style)?style==='open'?'arrow':style:'triangle';
@@ -287,7 +296,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
         const fl = `${el.fh ? ' flipH="1"' : ''}${el.fv ? ' flipV="1"' : ''}`;
         const conn = connectorOf(el);
         const xf2 = `<a:xfrm${fl}><a:off x="${emu(el.x)}" y="${emu(el.y)}"/><a:ext cx="${emu(el.w)}" cy="${emu(el.h)}"/></a:xfrm>`;
-        shapes += `<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??(el.type==='arrow'?'Strzałka':'Linia')+' '+id)}" descr="${altAttr(el.alt)}"${linkTail}<p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>` +
+        shapes += `<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="${id}" name="${esc(safeObjectName(el.name)??(el.type==='arrow'?'Strzałka':'Linia')+' '+id)}" descr="${altAttr(el.alt)}"${linkTail}${endsXml(el,els)}<p:nvPr/></p:nvCxnSpPr>` +
           `<p:spPr>${conn?connectorXml(el,conn):`${xf2}<a:prstGeom prst="line"><a:avLst/></a:prstGeom>`}<a:ln w="${emu(el.lineW ?? 3)}"${capXml(el)}>${el.lineW === 0 ? '<a:noFill/>' : fillXml(el.line ?? '#333333',el.lineOpacity)}${el.dash?`<a:prstDash val="${el.dash==='dot'?'sysDot':'dash'}"/>`:''}${el.type === 'arrow' && el.doubleArrow ? `<a:headEnd type="${arrowNative(el.arrowStartStyle??el.arrowStyle)}"/>` : ''}${el.type === 'arrow' ? `<a:tailEnd type="${arrowNative(el.arrowStyle)}"/>` : ''}</a:ln>${shadowXml(el)}</p:spPr></p:cxnSp>`;
         return;
       }
@@ -763,7 +772,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     };
 
     const slide: Slide = { els: [] };
-    const spOf = new Map<string, El>(), slideNo = deck.slides.length + 1;
+    const spOf = new Map<string, El>(), ties: { line: El; which: 'from' | 'to'; id: string; site?: number }[] = [], slideNo = deck.slides.length + 1;
     const approximate = () => { if (nativeEls) approximated.add(slideNo); };
     const partOf = (rels: unknown) => (rels === srels ? rel.target : rels === lrels ? layoutPath! : masterPath!);
     const keepObj = async (node: Element, rels: unknown, label: string) => {
@@ -1174,6 +1183,13 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           if (conn && reverse) conn = reverseConnector(conn);
           const shadow = shadowIn(spc, kid(styleC, 'effectRef'));
           els.push(scaleNew({ id: newId(), type: arrow ? 'arrow' : 'line', ...objectLink(nvLine), ...strokeProps(lnc), ...(dash?{dash}:{}), doubleArrow:marker('headEnd')&&marker('tailEnd')||undefined, ...(arrowStyle&&arrowStyle!=='triangle'?{arrowStyle}:{}), ...(marker('headEnd')&&marker('tailEnd')&&arrowStartStyle&&arrowStartStyle!==(arrowStyle??'triangle')?{arrowStartStyle}:{}), alt, x: tf.ox + xc.x * tf.sx, y: tf.oy + xc.y * tf.sy, w: xc.w * tf.sx, h: xc.h * tf.sy, ...(conn ? { conn } : {}), ...(shadow ? { shadow } : {}), line: lineColor(lnc, lnRefC) ?? '#333333', lineW: kid(lnc, 'noFill') ? 0 : lineWidth(lnc, lnRefC), fh: (xc.fh !== reverse) || undefined, fv: (xc.fv !== reverse) || undefined }));
+          const line = els[els.length - 1], cx = kid(nvLine, 'cNvCxnSpPr');
+          for (const [tag, far] of [['stCxn', reverse], ['endCxn', !reverse]] as const) {
+            const tie = kid(cx, tag), id = tie?.getAttribute('id'), site = Number(tie?.getAttribute('idx') ?? 0);
+            if (id && Number.isInteger(site) && site >= 0) ties.push({ line, which: far ? 'to' : 'from', id, site });
+          }
+          const own = cx?.getElementsByTagNameNS(NS_OWN, 'ends')[0];
+          for (const which of ['from', 'to'] as const) { const id = own?.getAttribute(which); if (id) ties.push({ line, which, id }); }
           continue;
         }
         if (name !== 'sp' && name !== 'pic' && name !== 'graphicFrame') continue;
@@ -1464,6 +1480,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     slide.els.push = (...x: El[]) => { for (const e of x) if (curSpid && !repeatedIds.has(curSpid) && !spOf.has(curSpid)) { spOf.set(curSpid, e); if (nativeEls && spRefs.has(curSpid)) e.sp = curSpid; } return push0(...x); };
     if (tree) await walk(tree, { ox: 0, oy: 0, sx: 1, sy: 1 }, slide.els, srels);
     slide.els.push = push0;
+    for (const { line, which, id, site } of ties) if (slide.els.includes(line) && !repeatedIds.has(id)) { const target = spOf.get(id); if (target && slide.els.includes(target)) attachWhereItEnds(line, which, target, site); }
     const animationOrder:El[]=[];
     for (const ctn of Array.from(sdoc.getElementsByTagNameNS(P, 'cTn'))) {
       const cls = ctn.getAttribute('presetClass'); if (!cls) continue;

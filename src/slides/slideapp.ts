@@ -10,6 +10,7 @@ import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
 import { EXTRA_SHAPES, shapePath, shapeTextBox } from './shapes';
+import { canAttach, followLine, joinShapes, lineEnds, nearestSite, placeLine, remapEnds, reshapeLine, setEnd, settleLines, sitesOf, pointOn, type Point } from './links';
 import { connectorOf, connectorPath, cornerShare, gradientCss, gradientOf, gradientSvg, shadowCss, shadowOf, shapeAdjust, shapeRatios } from './paint';
 import { chartSvg } from '../sheets/chart';
 import { rasterizeChart, ensureChartPreviews } from './chartPreview';
@@ -18,7 +19,7 @@ import { ANIMS, CLASS_LABEL, animDef, animMs, animationSteps, isInstant, keyfram
 import { AV_ACCEPT, avSource, avType, MAX_AV, plate, videoPoster } from './av';
 import { applyLayout, slideFrom } from './template';
 import { parseChartData, chartToText } from '../sheets/chart-text';
-import { slideBackdrop, validMarkSize, tl, tableSpans, makeTable, tableEdit, editTableAtCell, tableEditTracks, validSlideText, tableReorder, tableTrackChange, tableShares, tableCellStyle, tableCellEdge, TABLE_SIDES, validTableRange, formatTableRange, formatTableGeometryRange, TableGeometryUpdate, copyTableCellFormat, clearTableRangeFormat, fillTableRange, tableRangeTsv, tableRangeCsv, tableNumberSeries, tableFillFromEdge, tableRangeBorderPreset, tableTrimRange, tableTransposeSquare, tableTextToColumns, tableSwapTracks, tableReverseTracks, tableRemoveDuplicateRows, pasteTableData, transferTableRange, transferBetweenSlideTables, transposeSlideTable, sortSlideTable, TableRange, TableCellStyle, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, splitClipFrames, isMaskTransition, isPatternTransition, validPatternOrientation, validWheelSpokes, validCoverDirection, coverOffset, maskTransitionFrames, CoverDirection, validAnimationDirection, validAdvanceAfter, validAnimationDuration, transitionDurationMs, moveAnimationStep, TransitionSpeed, TransitionDirection, AnimationDirection, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox, slideDuplicateOffset } from './model';
+import { mergeTableCells, splitTableCells, slideBackdrop, validMarkSize, tl, tableSpans, makeTable, tableEdit, editTableAtCell, tableEditTracks, validSlideText, tableReorder, tableTrackChange, tableShares, tableCellStyle, tableCellEdge, TABLE_SIDES, validTableRange, formatTableRange, formatTableGeometryRange, TableGeometryUpdate, copyTableCellFormat, clearTableRangeFormat, fillTableRange, tableRangeTsv, tableRangeCsv, tableNumberSeries, tableFillFromEdge, tableRangeBorderPreset, tableTrimRange, tableTransposeSquare, tableTextToColumns, tableSwapTracks, tableReverseTracks, tableRemoveDuplicateRows, pasteTableData, transferTableRange, transferBetweenSlideTables, transposeSlideTable, sortSlideTable, TableRange, TableCellStyle, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, splitClipFrames, isMaskTransition, isPatternTransition, validPatternOrientation, validWheelSpokes, validCoverDirection, coverOffset, maskTransitionFrames, CoverDirection, validAnimationDirection, validAdvanceAfter, validAnimationDuration, transitionDurationMs, moveAnimationStep, TransitionSpeed, TransitionDirection, AnimationDirection, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox, slideDuplicateOffset } from './model';
 import { esc, colorToHex } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -651,6 +652,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   const draftSave = () => { drafts.schedule(); drafts.flush(); };
   /** Zatwierdza zmianę do historii; wywołuj po każdej zmianie modelu. */
   function commit(before: Snapshot) {
+    if (slide()?.els.some((e) => e.ends)) {
+      const was = JSON.parse(before.json) as Pick<Deck, 'slides' | 'master'>, old = new Map([...was.slides, ...(was.master ? [was.master] : [])].flatMap((s) => s.els.map((e) => [e.id, e] as const)));
+      settleLines(slide().els, (id) => old.get(id));
+    }
     const after = snap();
     if (before.json === after.json) return;
     deck.media = after.media;
@@ -907,6 +912,12 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     handles.style.transform=canRotate(e.type)&&validRotation(e.rotation)?`rotate(${e.rotation}deg)`:'';
     handles.style.transformOrigin='center center';
     Object.assign(handles.style, { left: e.x * scale + 'px', top: e.y * scale + 'px', width: e.w * scale + 'px', height: e.h * scale + 'px' });
+    if (isLine(e.type)) { // linia ma uchwyty tylko na końcach; przyczepiony koniec jest wypełniony
+      const spot = (h: string, far: boolean) => `<i class="h${e.ends?.[far ? 'to' : 'from'] ? ' tied' : ''}" data-h="${h}" data-end="${far ? 'to' : 'from'}" style="left:${!!e.fh !== far ? 100 : 0}%;top:${!!e.fv !== far ? 100 : 0}%"></i>`;
+      const corner = (far: boolean) => (e.h ? (!!e.fv !== far ? 's' : 'n') : '') + (e.w ? (!!e.fh !== far ? 'e' : 'w') : '');
+      handles.innerHTML = spot(corner(false), false) + spot(corner(true), true);
+      return;
+    }
     handles.innerHTML = HND.map((h) => `<i class="h ${h}" data-h="${h}"></i>`).join('');
   }
 
@@ -1152,7 +1163,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const s = ev.target as HTMLSelectElement; const t = THEMES.find((x) => x.id === s.value); s.value = '';
     if (t) act(() => applyTheme(deck, t));
   });
-  tool('sl-dup', () => act(() => { const c = clone(slide()); c.els.forEach((e) => { e.id = newId(); }); deck.slides.splice(cur + 1, 0, c); cur++; }));
+  tool('sl-dup', () => act(() => { const c = clone(slide()), ids = new Map<string, string>(); c.els.forEach((e) => { const id = newId(); ids.set(e.id, id); e.id = id; }); remapEnds(c.els, ids); deck.slides.splice(cur + 1, 0, c); cur++; }));
   tool('sl-del', () => act(() => { if (deck.slides.length === 1) deck.slides[0] = blankSlide(); else { deck.slides.splice(cur, 1); cur = Math.min(cur, deck.slides.length - 1); } sel = null; }));
   tool('sl-up', () => { if (cur > 0) act(() => { deck.slides[cur].section = deck.slides[cur - 1].section; [deck.slides[cur - 1], deck.slides[cur]] = [deck.slides[cur], deck.slides[cur - 1]]; cur--; }); });
   tool('sl-down', () => { if (cur < deck.slides.length - 1) act(() => { deck.slides[cur].section = deck.slides[cur + 1].section; [deck.slides[cur + 1], deck.slides[cur]] = [deck.slides[cur], deck.slides[cur + 1]]; cur++; }); });
@@ -1383,9 +1394,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const offset=slideDuplicateOffset(copies,deck.w,deck.h);
     if(!offset){toast(root,'Nieprawidłowe wymiary kopiowanych obiektów.');return [];}
     const {dx,dy}=offset;
+    const ids = new Map<string, string>();
     act(() => {
       for (const c of copies) {
-        c.id = newId(); c.x += dx; c.y += dy;delete c.animOrder;
+        const id = newId(); ids.set(c.id, id); c.id = id; c.x += dx; c.y += dy;delete c.animOrder;
         if (c.grp) {
           if (!groups.has(c.grp)) groups.set(c.grp,'g' + newId());
           c.grp = groups.get(c.grp);
@@ -1398,6 +1410,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
         }
         slide().els.push(c);
       }
+      remapEnds(copies, ids);
       recordAnimationOrder(slide().els,[...existingAnimations,...copiedAnimations]);
       sel = copies[copies.length - 1].id;
       multi = new Set(copies.map(c => c.id));
@@ -1434,6 +1447,19 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
 
   // ---------- mysz: zaznaczanie, przesuwanie, zmiana rozmiaru ----------
   let cancelPointerDrag:(()=>void)|undefined;
+  const sitesBox = document.createElement('div'); sitesBox.className = 'sites'; frame.append(sitesBox);
+  const hideSites = () => { sitesBox.innerHTML = ''; };
+  /** Pokazuje miejsca zaczepienia kształtów w pobliżu ciągniętego końca linii. */
+  function showSites(at: Point, on?: Point) {
+    const near = 60 / scale, spots: string[] = [];
+    for (const el of slide().els) {
+      if (!canAttach(el)) continue;
+      const points = sitesOf(el).points.map(([x, y]) => pointOn(el, x, y)), xs = points.map((p) => p[0]), ys = points.map((p) => p[1]);
+      if (at[0] < Math.min(...xs) - near || at[0] > Math.max(...xs) + near || at[1] < Math.min(...ys) - near || at[1] > Math.max(...ys) + near) continue;
+      for (const [x, y] of points) spots.push(`<i${on && Math.hypot(on[0] - x, on[1] - y) < 0.01 ? ' class="on"' : ''} style="left:${x * scale}px;top:${y * scale}px"></i>`);
+    }
+    sitesBox.innerHTML = spots.join('');
+  }
   frame.addEventListener('pointerdown', (ev) => {
     if(ev.button!==0||(ev.pointerType==='touch'&&ev.isPrimary===false))return;
     cancelPointerDrag?.();
@@ -1470,12 +1496,31 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const matching=(m:PointerEvent)=>pointer===undefined||m.pointerId===pointer;
     const current=()=>!disposed&&root.isConnected&&deck===ownerDeck&&slide()===owner;
     let moved = false;
+    const dragged = new Set([e.id, ...mates.map((m) => m.x.id)]), lineNow = clone(e);
+    // Linie przyczepione do przesuwanych kształtów idą za nimi od razu, nie dopiero po puszczeniu.
+    const tied = isLine(e.type) ? [] : slide().els.filter((l) => !dragged.has(l.id) && (dragged.has(l.ends?.from?.id ?? '') || dragged.has(l.ends?.to?.id ?? ''))).map((l) => ({ l, was: clone(l) }));
+    const putBack = (l: El, was: El) => { for (const k of Object.keys(l)) delete (l as unknown as Record<string, unknown>)[k]; Object.assign(l, clone(was)); };
+    const domOf = (id: string) => Array.from(stage.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find((node) => node.dataset.id === id);
+    const redraw = (l: El) => { const box = document.createElement('div'); paintSlide(box, deck, { els: [l], hideMaster: true }); const node = box.querySelector('.sel-el'); if (node) domOf(l.id)?.replaceWith(node); };
+    const endName = hnd?.dataset.end as 'from' | 'to' | undefined;
     const mv = (m: PointerEvent) => {
       if(!matching(m))return;
       if(!current()){cancel();return;}
       const dx = (m.clientX - sx) / scale, dy = (m.clientY - sy) / scale;
       if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
       moved = true;
+      if (endName) {
+        const ends = lineEnds(lineNow), far = endName === 'to' ? 1 : 0, at: Point = [Math.round(ends[far][0] + dx), Math.round(ends[far][1] + dy)];
+        putBack(e, lineNow);
+        // Alt pozwala postawić koniec dokładnie pod kursorem, bez przyciągania.
+        const others = slide().els, hit = m.altKey ? undefined : nearestSite(others, e, at, (m.pointerType === 'touch' ? 26 : 14) / scale);
+        setEnd(e, endName, hit?.end);
+        // Prawie poziomą lub pionową linię prostujemy, żeby drżenie ręki jej nie przekrzywiło.
+        const rest = ends[1 - far], lean = [Math.abs(at[0] - rest[0]), Math.abs(at[1] - rest[1])], axis = lean[0] < lean[1] ? 0 : 1;
+        if (!hit && !m.altKey && (m.shiftKey || lean[axis] < 5 / scale)) at[axis] = rest[axis];
+        placeLine(e, far ? ends[0] : at, far ? at : ends[1]); if (e.ends) followLine(e, others);
+        redraw(e); drawHandles(); showSites(at, hit?.point); return;
+      }
       if (mode === 'move' && mates.length) {
         for (const m2 of mates) { m2.x.x = Math.round(m2.ox + dx); m2.x.y = Math.round(m2.oy + dy); const dd = Array.from(stage.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node => node.dataset.id === m2.x.id); if (dd) Object.assign(dd.style, { left: m2.x.x + 'px', top: m2.x.y + 'px' }); }
       } else if (mode === 'move') { e.x = Math.round(o.x + dx); e.y = Math.round(o.y + dy); }
@@ -1509,6 +1554,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       }
       const d = Array.from(stage.querySelectorAll<HTMLElement>('.sel-el:not(.mst)')).find(node => node.dataset.id === e.id);
       if (d) Object.assign(d.style, { left: e.x + 'px', top: e.y + 'px', width: e.w + 'px', height: e.h + 'px' });
+      for (const { l } of tied) { followLine(l, slide().els); redraw(l); }
       drawHandles();
     };
     const cleanup=()=>{
@@ -1518,9 +1564,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if(cancelPointerDrag===cancel)cancelPointerDrag=undefined;
     };
     const cancel=()=>{
-      cleanup();
+      cleanup();hideSites();
       if(!moved)return;
-      Object.assign(e,o);
+      if(endName)putBack(e,lineNow);else Object.assign(e,o);
+      for(const { l, was } of tied)putBack(l,was);
       for(const mate of mates){mate.x.x=mate.ox;mate.x.y=mate.oy;}
       if(current()){renderStage();renderThumbs();}
     };
@@ -1528,8 +1575,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const up = (m:PointerEvent) => {
       if(!matching(m))return;
       if(!current()){cancel();return;}
-      cleanup();
-      if (moved) { commit(before); if(mode!=='move')renderStage(); renderThumbs(); }
+      cleanup();hideSites();
+      if (moved) { commit(before); if(mode!=='move'||slide().els.some(l=>l.ends))renderStage(); renderThumbs(); }
       else if (wasSel && !hnd && isPhone() && !editing) startEdit(e.id); // drugie dotknięcie = pisanie
     };
     cancelPointerDrag=cancel;
@@ -1809,8 +1856,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       { run: mpress('el-del'), label: '🗑', title: 'Usuń obiekt', when: () => !!selEl() },
     ],
     extra: [{ id: 'play', label: '▶', title: 'Pokaz slajdów' }],
-    insert: [['Wstaw', null], ['Slajd: tytuł i punkty', newSlide('content'), undefined, '☰'], ['Slajd tytułowy', newSlide('title'), undefined, '▭'], ['Pusty slajd', newSlide('blank'), undefined, '□'], ['T Pole tekstowe', mpress('add-text')], ['🖼 Obraz', mpress('add-img')], ['🎬 Film lub dźwięk', mpress('add-av')], ['⬟ Kształt', () => moreShapes()], ['▦ Tabela', mpress('add-table')], ['📊 Wykres', mpress('add-chart')]],
-    more: [['Plik', null], ['📄 Nowa prezentacja', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['Slajd', null], ['Duplikuj slajd', mpress('sl-dup')], ['Usuń slajd', mpress('sl-del')], ['Przesuń w górę', mpress('sl-up')], ['Przesuń w dół', mpress('sl-down')], ['▭ Zmień układ slajdu…', () => void changeLayout(), () => !!deck.tpl && !masterMode], ['Obiekt', null, () => !!selEls().length], ['💫 Ustawienia animacji…', () => void animSettings(), () => !!selEls().length], ['🎬 Ustawienia odtwarzania…', () => void avSettings(), () => !!oneSelected((e) => !!e.av)], ['Prezentacja', null], ['Notatki prelegenta', () => { root.querySelector('.writer')!.classList.toggle('m-notes'); window.dispatchEvent(new Event('resize')); }], ['Narzędzia', null], ['Znajdź w prezentacji…',()=>void searchSlides()],['Znajdź i zamień…',()=>void searchSlides(true)], ['🎙 Polecenia głosowe', mpress('voice')], ['🎞 Kreator prezentacji', mpress('slwiz')], ['✨ Asystent AI', mpress('ai')]],
+    insert: [['Wstaw', null], ['Slajd: tytuł i punkty', newSlide('content'), undefined, '☰'], ['Slajd tytułowy', newSlide('title'), undefined, '▭'], ['Pusty slajd', newSlide('blank'), undefined, '□'], ['T Pole tekstowe', mpress('add-text')], ['🖼 Obraz', mpress('add-img')], ['🎬 Film lub dźwięk', mpress('add-av')], ['⬟ Kształt', () => moreShapes()], ['🔗 Połącz kształty…', () => void connectShapes()], ['▦ Tabela', mpress('add-table')], ['📊 Wykres', mpress('add-chart')]],
+    more: [['Plik', null], ['📄 Nowa prezentacja', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['Slajd', null], ['Duplikuj slajd', mpress('sl-dup')], ['Usuń slajd', mpress('sl-del')], ['Przesuń w górę', mpress('sl-up')], ['Przesuń w dół', mpress('sl-down')], ['▭ Zmień układ slajdu…', () => void changeLayout(), () => !!deck.tpl && !masterMode], ['Obiekt', null, () => !!selEls().length], ['▦ Scal komórki…', () => void mergeCells(), () => !!oneSelected((e) => e.type === 'table')], ['▦ Rozdziel komórki', () => void splitCells(), () => { const e = oneSelected((x) => x.type === 'table'); return !!e && !!tableSpans(e).of.size; }], ['🔗 Kształt łącznika…', () => void lineKind(), () => !!allSelected((e) => isLine(e.type)).length], ['💫 Ustawienia animacji…', () => void animSettings(), () => !!selEls().length], ['🎬 Ustawienia odtwarzania…', () => void avSettings(), () => !!oneSelected((e) => !!e.av)], ['Prezentacja', null], ['Notatki prelegenta', () => { root.querySelector('.writer')!.classList.toggle('m-notes'); window.dispatchEvent(new Event('resize')); }], ['Narzędzia', null], ['Znajdź w prezentacji…',()=>void searchSlides()],['Znajdź i zamień…',()=>void searchSlides(true)], ['🎙 Polecenia głosowe', mpress('voice')], ['🎞 Kreator prezentacji', mpress('slwiz')], ['✨ Asystent AI', mpress('ai')]],
   });
 
   // ---------- notatki i przejścia ----------
@@ -2830,6 +2877,51 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   },'Podaj kolor #RRGGBB lub wpisz domyślny.');
   const arrowModes:Record<string,ArrowStyle>={'Trójkątny':'triangle','Wcięty':'stealth','Romb':'diamond','Owal':'oval','Otwarty':'open'};
   const arrowObject=(e:El)=>e.type==='arrow';
+  const LINE_KINDS = { 'Prosty': 'straight', 'Łamany': 'bent', 'Zaokrąglony': 'curved' } as const, kindNames = Object.keys(LINE_KINDS) as (keyof typeof LINE_KINDS)[];
+  const kindOf = (e: El) => { const c = connectorOf(e); return !c ? 'Prosty' : c.curved ? 'Zaokrąglony' : 'Łamany'; };
+  async function connectShapes() {
+    finishEdit();
+    const owner = slide(), ownerDeck = deck, shapes = owner.els.filter(canAttach);
+    if (shapes.length < 2) { toast(root, 'Na slajdzie muszą być co najmniej dwa kształty.'); return; }
+    const words = (e: El) => (e.paras ?? []).flatMap((p) => p.runs.map((r) => r.t)).join(' ').trim().slice(0, 30) || safeObjectName(e.name)?.slice(0, 30) || T(e.type === 'table' ? 'Tabela' : e.type === 'chart' ? 'Wykres' : e.type === 'image' ? 'Obraz' : e.type === 'text' ? 'Pole tekstowe' : 'Kształt');
+    const labels = shapes.map((e, i) => `${i + 1}. ${words(e)}`), ids = selIds(), picked = ids.map((id) => shapes.findIndex((e) => e.id === id)).filter((i) => i >= 0);
+    const first = picked[0] ?? 0, second = picked.length > 1 ? picked[1] : first ? 0 : 1, heads = ['Na końcu', 'Na obu końcach', 'Bez grotów'];
+    const values = await dialog(root, 'Połącz kształty', [
+      { label: 'Od kształtu', value: labels[first], options: labels }, { label: 'Do kształtu', value: labels[second], options: labels },
+      { label: 'Kształt łącznika', value: kindNames[0], options: [...kindNames] }, { label: 'Groty', value: heads[0], options: heads }]);
+    if (!values || disposed || !root.isConnected || deck !== ownerDeck || slide() !== owner) return;
+    const a = shapes[labels.indexOf(values[0])], b = shapes[labels.indexOf(values[1])], kind = LINE_KINDS[values[2] as keyof typeof LINE_KINDS];
+    if (!a || !b || !kind || !owner.els.includes(a) || !owner.els.includes(b)) return;
+    if (a === b) { toast(root, 'Wybierz dwa różne kształty.'); return; }
+    const line: El = { id: newId(), type: values[3] === heads[2] ? 'line' : 'arrow', x: 0, y: 0, w: 1, h: 1, line: '#333333', lineW: 3, ...(values[3] === heads[1] ? { doubleArrow: true } : {}) };
+    if (kind !== 'straight') reshapeLine(line, kind, owner.els);
+    joinShapes(line, a, b);
+    act(() => { owner.els.push(line); sel = line.id; multi.clear(); });
+  }
+  const lineKind = () => groupSettings((e) => isLine(e.type), 'Kształt łącznika', (els) => [{ label: 'Kształt łącznika', value: sameValue(els.map(kindOf)) ?? kindNames[0], options: [...kindNames] }], (e, [name]) => {
+    const kind = LINE_KINDS[name as keyof typeof LINE_KINDS]; if (!kind) return;
+    if (kindOf(e) === name) return {};
+    const next = clone(e); reshapeLine(next, kind, slide().els);
+    return { conn: next.conn, x: next.x, y: next.y, w: next.w, h: next.h, fh: next.fh, fv: next.fv };
+  }, 'Nieprawidłowy kształt łącznika.');
+  const tiedLines = () => selEls().filter((e) => e.ends);
+  const untieLines = () => act(() => { for (const e of tiedLines()) delete e.ends; });
+  async function mergeCells(at?: { r: number; c: number }, by?: 'row' | 'col') {
+    const session = selectedTableSession(); if (!session) return; const { target, current } = session; at ??= session.at;
+    let range: TableRange | undefined;
+    if (at && by) { const [rs, cs] = tableSpans(target).of.get(`${at.r}:${at.c}`) ?? [1, 1]; range = { r1: at.r, c1: at.c, r2: at.r + rs - 1 + (by === 'row' ? 1 : 0), c2: at.c + cs - 1 + (by === 'col' ? 1 : 0) }; }
+    else range = await chooseTableRange(session, 'Scal komórki', at);
+    if (!range || !current()) return;
+    const patch = mergeTableCells(target, range); if (!patch) { toast(root, 'Wybierz co najmniej dwie komórki.'); return; }
+    act(() => Object.assign(target, patch));
+  }
+  async function splitCells(at?: { r: number; c: number }) {
+    const session = selectedTableSession(); if (!session) return; const { target, current } = session; at ??= session.at;
+    const range = at ? { r1: at.r, c1: at.c, r2: at.r, c2: at.c } : await chooseTableRange(session, 'Rozdziel komórki');
+    if (!range || !current()) return;
+    const patch = splitTableCells(target, range); if (!patch) { toast(root, 'Tu nie ma scalonych komórek.'); return; }
+    act(() => Object.assign(target, patch));
+  }
   const arrowHeads=()=>objectSettings(arrowObject,'Groty strzałki',e=>[{label:'Grot końcowy',value:Object.keys(arrowModes).find(k=>arrowModes[k]===(e.arrowStyle??'triangle'))??'Trójkątny',options:Object.keys(arrowModes)},{label:'Grot początkowy',value:e.doubleArrow?Object.keys(arrowModes).find(k=>arrowModes[k]===(e.arrowStartStyle??e.arrowStyle??'triangle'))??'Trójkątny':'Brak',options:['Brak',...Object.keys(arrowModes)]}],(_e,[tail,head])=>{
     const arrowStyle=Object.prototype.hasOwnProperty.call(arrowModes,tail)?arrowModes[tail]:undefined,start=Object.prototype.hasOwnProperty.call(arrowModes,head)?arrowModes[head]:undefined;
     if(!validArrowStyle(arrowStyle)||(head!=='Brak'&&!validArrowStyle(start)))return;
@@ -3032,6 +3124,9 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(allSelected(fontSizeObject).length)items.push(['Dokładny rozmiar czcionki…',exactFontSize]);
     if(allSelected(e=>e.type!=='chart').length)items.push(['Dokładna grubość obrysu…',preciseOutline]);
     if(oneSelected(arrowObject))items.push(['Groty strzałki…',arrowHeads]);
+    if(allSelected(x=>isLine(x.type)).length)items.push(['Kształt łącznika…',lineKind]);
+    if(tiedLines().length)items.push(['Odczep od kształtów',untieLines]);
+    if(selEls().filter(canAttach).length===2)items.push(['Połącz kształty…',()=>void connectShapes()]);
     if(oneSelected(e=>!!e.av))items.push(['Ustawienia odtwarzania…',avSettings]);
     if(allSelected(animObject).length)items.push(['Ustawienia animacji…',animSettings]);
     if(oneSelected(animObject))items.push(['Kolejność animacji…',animOrderDialog]);
@@ -3044,6 +3139,11 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const tableCell=e.type==='table'&&selEls().length===1?target.closest<HTMLElement>('td[data-r][data-c]'):null;
     const at=tableCell&&hit?.contains(tableCell)?{r:Number(tableCell.dataset.r),c:Number(tableCell.dataset.c)}:undefined;
     if(e.type==='table'&&selEls().length===1){
+      const spans=tableSpans(e),[rs,cs]=at&&spans.of.get(`${at.r}:${at.c}`)||[1,1],rows=e.cells?.length??0,cols=(e.cells??[]).reduce((n,r)=>Math.max(n,r.length),0);
+      if(at&&at.c+cs<cols)items.push(['Scal z komórką po prawej',()=>void mergeCells(at,'col')]);
+      if(at&&at.r+rs<rows)items.push(['Scal z komórką poniżej',()=>void mergeCells(at,'row')]);
+      items.push(['Scal komórki…',()=>void mergeCells(at)]);
+      if(at?rs*cs>1:spans.of.size)items.push(['Rozdziel komórki',()=>void splitCells(at)]);
       items.push(['Formatuj komórkę…',()=>void cellFormatDialog(at)],['Formatuj zakres komórek…',()=>void cellFormatDialog(at,true)],['Krawędzie i marginesy komórek…',()=>void cellGeometryDialog(at)],
         ['Kopiuj format komórki na zakres…',()=>void tableRangeAction('copy-style',at)],['Wyczyść formatowanie zakresu…',()=>void tableRangeAction('clear-style',at)],
         ['Wklej dane CSV/TSV…',()=>void pasteTableDataDialog(false,at)],['Wklej dane z transpozycją…',()=>void pasteTableDataDialog(true,at)],
@@ -3081,7 +3181,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Pole tekstowe', press('add-text')), item('Obraz…', press('add-img')), item('Film lub dźwięk…', press('add-av')), item('Tabela…', press('add-table')), item('Wykres…', press('add-chart')), '-',
       item('Prostokąt', press('add-rect')), item('Zaokrąglony prostokąt', press('add-round')), item('Elipsa', press('add-ellipse')), item('Trójkąt', press('add-tri')), item('Trójkąt prostokątny',()=>addEl('rightTriangle')),item('Sześciokąt',()=>addEl('hexagon')),item('Pięciokąt',()=>addEl('pentagon')),item('Trapez',()=>addEl('trapezoid')),item('Gwiazda pięcioramienna',()=>addEl('star5')),item('Ośmiokąt',()=>addEl('octagon')),item('Szewron',()=>addEl('chevron')),item('Równoległobok',()=>addEl('parallelogram')), item('Romb', press('add-dia')),
       item('Więcej kształtów…', moreShapes),
-      item('Strzałka blokowa', press('add-rarr')), item('Strzałka blokowa w dół',press('add-darr')),item('Strzałka blokowa w górę',press('add-uarr')), item('Linia', press('add-line')), item('Strzałka', press('add-arrow')), '-',
+      item('Strzałka blokowa', press('add-rarr')), item('Strzałka blokowa w dół',press('add-darr')),item('Strzałka blokowa w górę',press('add-uarr')), item('Linia', press('add-line')), item('Strzałka', press('add-arrow')), item('Połącz kształty…', () => void connectShapes()), '-',
       item('Numer slajdu', () => void insertNum()),
     ]],
     ['Slajd', [
@@ -3100,7 +3200,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Pogrubienie', press('bold'), 'Ctrl+B', picked), item('Pochylenie', press('italic'), 'Ctrl+I', picked), item('Podkreślenie', press('underline'), 'Ctrl+U', picked), item('Przekreślenie',press('strike'),'',picked),item('Indeks górny',press('super'),'',picked),item('Indeks dolny',press('sub'),'',picked),item('Hiperłącze',press('link'),'',picked), item('Wyjustuj',press('al-justify'),'',picked), item('Kierunek tekstu od lewej do prawej',press('dir-ltr'),'',picked),item('Kierunek tekstu od prawej do lewej',press('dir-rtl'),'',picked), item('Punktory', press('bullet'), '', picked), '-',
       item('Marginesy pola…',textMargins,'',{disabled:()=>!allSelected(textObject).length}),item('Zawijanie tekstu',toggleWrapping,'',{...textOptions,checked:()=>{const e=oneSelected(textObject);return !!e&&!e.noWrap;}}),
       item('Język tekstu obiektu…',textLanguage,'',{disabled:()=>!allSelected(textObject).length}),item('Odstępy akapitów…',paragraphSpacing,'',textOptions),item('Odstępy między znakami…',characterTracking,'',{disabled:()=>!allSelected(textObject).length}),'-',
-      item('Kadruj obraz…',cropImage,'',{disabled:()=>!allSelected(imageObject).length}),item('Krycie obrazu…',opacityImage,'',{disabled:()=>!allSelected(imageObject).length}),item('Rodzaj obrysu…',outlinePattern,'',outlineOptions),item('Krycie obrysu…',outlineOpacity,'',outlineOptions),item('Krycie wypełnienia…',fillOpacity,'',{disabled:()=>!allSelected(fillObject).length}),item('Zakończenia linii…',lineCap,'',{disabled:()=>!allSelected(lineObject).length}),item('Połączenia narożników…',lineJoin,'',{disabled:()=>!allSelected(polygonOutline).length}),item('Nazwa obiektu…',objectName,'',objectOptions),item('Tekst alternatywny…',altText,'',objectOptions),item('Wyrównanie pionowe tekstu…',textAnchor,'',{disabled:()=>!allSelected(textObject).length}),item('Tekst pionowy',verticalText,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.verticalText}),item('Dokładny rozmiar czcionki…',exactFontSize,'',{disabled:()=>!allSelected(fontSizeObject).length}),item('Własna czcionka…',customFont,'',textOptions),item('Dokładna grubość obrysu…',preciseOutline,'',{disabled:()=>!allSelected(e=>e.type!=='chart').length}),item('Wypełnienie obiektu',toggleFill,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.fill}),item('Kolor podkreślenia…',underlineColor,'',{disabled:()=>!allSelected(textObject).length}),item('Groty strzałki…',arrowHeads,'',{disabled:()=>!oneSelected(arrowObject)}),item('Przesunięcie linii bazowej…',baselineShift,'',{disabled:()=>!allSelected(textObject).length}),item('Odnośnik obiektu…',linkObject,'',{disabled:()=>selEls().length!==1}),'-',
+      item('Kadruj obraz…',cropImage,'',{disabled:()=>!allSelected(imageObject).length}),item('Krycie obrazu…',opacityImage,'',{disabled:()=>!allSelected(imageObject).length}),item('Rodzaj obrysu…',outlinePattern,'',outlineOptions),item('Krycie obrysu…',outlineOpacity,'',outlineOptions),item('Krycie wypełnienia…',fillOpacity,'',{disabled:()=>!allSelected(fillObject).length}),item('Zakończenia linii…',lineCap,'',{disabled:()=>!allSelected(lineObject).length}),item('Połączenia narożników…',lineJoin,'',{disabled:()=>!allSelected(polygonOutline).length}),item('Nazwa obiektu…',objectName,'',objectOptions),item('Tekst alternatywny…',altText,'',objectOptions),item('Wyrównanie pionowe tekstu…',textAnchor,'',{disabled:()=>!allSelected(textObject).length}),item('Tekst pionowy',verticalText,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.verticalText}),item('Dokładny rozmiar czcionki…',exactFontSize,'',{disabled:()=>!allSelected(fontSizeObject).length}),item('Własna czcionka…',customFont,'',textOptions),item('Dokładna grubość obrysu…',preciseOutline,'',{disabled:()=>!allSelected(e=>e.type!=='chart').length}),item('Wypełnienie obiektu',toggleFill,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.fill}),item('Kolor podkreślenia…',underlineColor,'',{disabled:()=>!allSelected(textObject).length}),item('Groty strzałki…',arrowHeads,'',{disabled:()=>!oneSelected(arrowObject)}),item('Kształt łącznika…',lineKind,'',{disabled:()=>!allSelected(e=>isLine(e.type)).length}),item('Odczep od kształtów',untieLines,'',{disabled:()=>!tiedLines().length}),item('Przesunięcie linii bazowej…',baselineShift,'',{disabled:()=>!allSelected(textObject).length}),item('Odnośnik obiektu…',linkObject,'',{disabled:()=>selEls().length!==1}),'-',
       item('Poziom punktorów…',bulletDepth,'',bulletOptions),item('Znak punktora…',bulletSymbol,'',bulletOptions),item('Kolor i rozmiar punktora…',bulletLook,'',bulletOptions),item('Numerowanie akapitów…',numberedList,'',{disabled:()=>!allSelected(textObject).length}),item('Wcięcia akapitów…',paragraphIndent,'',{disabled:()=>!allSelected(textObject).length}),
       item('Wielkość liter…',capitalStyle,'',{disabled:()=>!allSelected(textObject).length}),item('Wyróżnienie tekstu…',textHighlight,'',{disabled:()=>!allSelected(textObject).length}),item('Rodzaj podkreślenia…',underlineVariant,'',{disabled:()=>!allSelected(textObject).length}),item('Rodzaj przekreślenia…',strikeVariant,'',{disabled:()=>!allSelected(textObject).length}),'-',
       item('Na wierzch', press('front'), '', picked), item('Na spód', press('back'), '', picked), item('Odwróć w pionie', press('flip'), '', {disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}),item('Odwróć w poziomie',press('flip-h'),'',{disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}), '-',
@@ -3108,6 +3208,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     ]],
     ['Tabela', [
       item('Tabela…', press('add-table')), '-',
+      item('Scal komórki…',()=>void mergeCells(),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
+      item('Rozdziel komórki',()=>void splitCells(),'',{disabled:()=>{const e=oneSelected(e=>e.type==='table');return !e||!tableSpans(e).of.size;}}),
       item('Formatuj komórkę…',()=>void cellFormatDialog(),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
       item('Formatuj zakres komórek…',()=>void cellFormatDialog(undefined,true),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
       item('Krawędzie i marginesy komórek…',()=>void cellGeometryDialog(),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
@@ -3162,10 +3264,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Asystent AI…', press('ai')), item('Sprawdź nową wersję', openSite),
     ]],
   ], { // podstawy widoczne od razu, reszta pod „Więcej opcji”
-    Wstaw: ['Pole tekstowe', 'Obraz…', 'Film lub dźwięk…', 'Tabela…', 'Wykres…', 'Prostokąt', 'Elipsa', 'Więcej kształtów…', 'Linia', 'Strzałka', 'Numer slajdu'],
+    Wstaw: ['Pole tekstowe', 'Obraz…', 'Film lub dźwięk…', 'Tabela…', 'Wykres…', 'Prostokąt', 'Elipsa', 'Więcej kształtów…', 'Linia', 'Strzałka', 'Połącz kształty…', 'Numer slajdu'],
     Slajd: ['Nowy: tytuł i punkty', 'Nowy: tytułowy', 'Nowy: dwie kolumny', 'Nowy: obraz i opis', 'Nowy: pusty', 'Zmień układ slajdu…', 'Duplikuj slajd', 'Usuń slajd', 'Przesuń w górę', 'Przesuń w dół', 'Rozmiar slajdów: 16:9', 'Rozmiar slajdów: 4:3', 'Slajd wzorcowy', 'Pomiń slajd w pokazie'],
     Format: ['Pogrubienie', 'Pochylenie', 'Podkreślenie', 'Hiperłącze', 'Punktory', 'Kadruj obraz…', 'Na wierzch', 'Na spód', 'Motyw: Jasny', 'Motyw: Ciemny', 'Motyw: Granat', 'Motyw: Zieleń', 'Motyw: Ciepły', 'Motyw: Mono'],
-    Tabela: ['Tabela…', 'Formatuj komórkę…', 'Formatuj zakres komórek…', 'Krawędzie i marginesy komórek…', 'Wstaw wiele wierszy/kolumn…', 'Usuń wiele wierszy/kolumn…', 'Sortuj wiersze tabeli…', 'Rozłóż równomiernie kolumny tabeli', 'Rozłóż równomiernie wiersze tabeli', 'Wiersz nagłówka tabeli'],
+    Tabela: ['Tabela…', 'Scal komórki…', 'Rozdziel komórki', 'Formatuj komórkę…', 'Formatuj zakres komórek…', 'Krawędzie i marginesy komórek…', 'Wstaw wiele wierszy/kolumn…', 'Usuń wiele wierszy/kolumn…', 'Sortuj wiersze tabeli…', 'Rozłóż równomiernie kolumny tabeli', 'Rozłóż równomiernie wiersze tabeli', 'Wiersz nagłówka tabeli'],
     Animacja: ['Animacja: brak', 'Animacja: pojawienie', 'Animacja: zanikanie', 'Animacja: wlot', 'Animacja: powiększenie', 'Ustawienia animacji…', 'Kolejność animacji…', 'Czas trwania animacji…', 'Automatyczne przejście…', 'Przejście tego slajdu do wszystkich'],
   });
 

@@ -144,6 +144,8 @@ export interface El {
   grad?: import('./paint').Gradient; shadow?: import('./paint').Shadow;
   /** łącznik łamany lub zaokrąglony (typ line/arrow) */
   conn?: import('./paint').Connector;
+  /** kształty, do których przyczepiono końce linii – patrz links.ts */
+  ends?: { from?: import('./links').LineEnd; to?: import('./links').LineEnd };
   /** wysokość dopasowana do tekstu; przestaje obowiązywać, gdy ktoś zmieni rozmiar pola */
   fitH?: number;
   id: string; type: ElType; x: number; y: number; w: number; h: number;
@@ -266,6 +268,56 @@ export function tableSpans(el:El):{of:Map<string,[number,number]>;hidden:Map<str
   }
   return {of,hidden};
 }
+/** Po wstawieniu lub usunięciu wierszy/kolumn scalenie rośnie albo maleje, a tekst usuniętej pierwszej komórki przechodzi dalej. */
+function keepTableSpans(old:El,axis:'row'|'col',place:(i:number)=>number|undefined,cells:string[][],styles:Record<string,TableCellStyle>|undefined):Record<string,TableCellStyle>|undefined{
+  const {of}=tableSpans(old);if(!of.size)return styles;
+  const out={...styles};
+  for(const [key,[rs,cs]] of of){
+    const [r,c]=key.split(':').map(Number),first=axis==='row'?r:c,size=axis==='row'?rs:cs;
+    const left=Array.from({length:size},(_,i)=>place(first+i)).filter((i):i is number=>i!==undefined);if(!left.length)continue;
+    const at=Math.min(...left),length=Math.max(...left)-at+1,to=axis==='row'?`${at}:${c}`:`${r}:${at}`;
+    const span:[number,number]=axis==='row'?[length,cs]:[rs,length],style=cleanTableCellStyle(old.cellStyles?.[key]);
+    if(place(first)===undefined){const row=cells[axis==='row'?at:r],col=axis==='row'?c:at;if(row)row[col]=old.cells?.[r]?.[c]??'';}
+    delete style.span;if(span[0]*span[1]>1)style.span=span;
+    if(Object.keys(style).length)out[to]=style;else delete out[to];
+  }
+  return Object.keys(out).length?out:undefined;
+}
+/** Scala zakres w jedną komórkę. Teksty łączą się w kolejnych wierszach, a wcześniejsze scalenia wchodzą w całości. */
+export function mergeTableCells(el:El,range:TableRange):Partial<El>|undefined{
+  if(!validTableRange(el,range))return;
+  const {of}=tableSpans(el),q={...range};
+  for(let grown=true;grown;){
+    grown=false;
+    for(const [key,[rs,cs]] of of){
+      const [r,c]=key.split(':').map(Number),r2=r+rs-1,c2=c+cs-1;
+      if(r>q.r2||c>q.c2||r2<q.r1||c2<q.c1||(r>=q.r1&&c>=q.c1&&r2<=q.r2&&c2<=q.c2))continue;
+      q.r1=Math.min(q.r1,r);q.c1=Math.min(q.c1,c);q.r2=Math.max(q.r2,r2);q.c2=Math.max(q.c2,c2);grown=true;
+    }
+  }
+  if(q.r1===q.r2&&q.c1===q.c2)return;
+  const cells=el.cells!.map(r=>[...r]),styles={...el.cellStyles},texts:string[]=[];
+  for(let r=q.r1;r<=q.r2;r++)for(let c=q.c1;c<=q.c2;c++){
+    const key=r+':'+c,value=cells[r][c]??'';if(value.trim())texts.push(value);
+    while(cells[r].length<=c)cells[r].push('');cells[r][c]='';
+    if(styles[key]?.span){const {span:_span,...rest}=styles[key];void _span;if(Object.keys(rest).length)styles[key]=rest;else delete styles[key];}
+  }
+  cells[q.r1][q.c1]=texts.join('\n');
+  const key=q.r1+':'+q.c1;styles[key]={...cleanTableCellStyle(styles[key]),span:[q.r2-q.r1+1,q.c2-q.c1+1]};
+  return {cells,cellStyles:styles};
+}
+/** Rozdziela wszystkie scalenia, które zachodzą na zakres; tekst zostaje w pierwszej komórce. */
+export function splitTableCells(el:El,range:TableRange):Partial<El>|undefined{
+  if(!validTableRange(el,range))return;
+  const styles={...el.cellStyles};let changed=false;
+  for(const [key,[rs,cs]] of tableSpans(el).of){
+    const [r,c]=key.split(':').map(Number);if(r>range.r2||c>range.c2||r+rs-1<range.r1||c+cs-1<range.c1)continue;
+    const look=cleanTableCellStyle(styles[key]);delete look.span;changed=true;
+    // Odsłonięte pola wyglądają jak scalona komórka, a nie jak przypadkowe resztki.
+    for(let y=r;y<r+rs;y++)for(let x=c;x<c+cs;x++){const next=compactTableCellStyle(el,y,look);if(next)styles[y+':'+x]=next;else delete styles[y+':'+x];}
+  }
+  return changed?{cellStyles:Object.keys(styles).length?styles:undefined}:undefined;
+}
 export interface TableRange {r1:number;c1:number;r2:number;c2:number}
 function tableShape(el:El):{rows:number;cols:number}|undefined{
   const cells=el.cells??[],rows=cells.length,cols=cells.reduce((max,row)=>Math.max(max,row.length),0);
@@ -327,7 +379,7 @@ export function clearTableRangeFormat(el:El,range:TableRange):Partial<El>|undefi
   const styles={...el.cellStyles};
   for(const key of Object.keys(styles)){
     const [r,c]=key.split(':').map(Number);
-    if(r>=range.r1&&r<=range.r2&&c>=range.c1&&c<=range.c2)delete styles[key];
+    if(r>=range.r1&&r<=range.r2&&c>=range.c1&&c<=range.c2){const span=cleanTableCellStyle(styles[key]).span;if(span)styles[key]={span};else delete styles[key];}
   }
   return {cellStyles:Object.keys(styles).length?styles:undefined};
 }
@@ -700,16 +752,19 @@ export function tableEdit(el: El, op: 'addRow' | 'delRow' | 'addCol' | 'delCol',
     if (rows>4096 || cols>4096 || rows*cols>1000000) return false;
     for (const row of c) while(row.length<cols) row.push('');
   }
-  if(el.cellStyles)el.cellStyles=remapTableCellStyles(el,rowOp?'row':'col',i=>adding?[i>=index?i+1:i]:i===index?[]:[i>index?i-1:i]);
+  const old={...el,cells:c.map(row=>[...row])},place=(i:number)=>adding?(i>=index?i+1:i):i===index?undefined:i>index?i-1:i;
+  if(el.cellStyles)el.cellStyles=remapTableCellStyles(el,rowOp?'row':'col',i=>{const to=place(i);return to===undefined?[]:[to];});
   if (rowPlan) {
     if (op === 'addRow') c.splice(index, 0, Array(cols).fill(''));
     else c.splice(index, 1);
     el.h=rowPlan.height;el.rowH=rowPlan.shares;
+    if(old.cellStyles)el.cellStyles=keepTableSpans(old,'row',place,c,el.cellStyles);
     return;
   }
   if (op === 'addCol') c.forEach(row => row.splice(index, 0, ''));
   else c.forEach(row => row.splice(index, 1));
   el.colW=colPlan!;
+  if(old.cellStyles)el.cellStyles=keepTableSpans(old,'col',place,c,el.cellStyles);
 }
 /** Edit at the exact context-menu cell. Insertion before a heading is not
  * offered because it would silently give the new row header semantics. */
@@ -737,7 +792,8 @@ export function tableEditTracks(el:El,axis:'row'|'col',start:number,count:number
   if(axis==='row'){
     if(add)cells.splice(start,0,...Array.from({length:count},()=>Array(cols).fill('')));else cells.splice(start,count);
   }else for(const r of cells){if(add)r.splice(start,0,...Array(count).fill(''));else r.splice(start,count);}
-  const cellStyles=remapTableCellStyles(el,axis,i=>add?[i>=start?i+count:i]:i>=start&&i<start+count?[]:[i>=start+count?i-count:i]);
+  const place=(i:number)=>add?(i>=start?i+count:i):i>=start&&i<start+count?undefined:i>=start+count?i-count:i;
+  const cellStyles=keepTableSpans(el,axis,place,cells,remapTableCellStyles(el,axis,i=>{const to=place(i);return to===undefined?[]:[to];}));
   return axis==='row'?{cells,h:sum,rowH:shares,cellStyles}:{cells,colW:shares,cellStyles};
 }
 /** Plan a table reorder without modifying the source. Keep cell contents and
