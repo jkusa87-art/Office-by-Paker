@@ -104,7 +104,7 @@ Klucz API i zgoda pozostają w pamięci bieżącej aplikacji i po ponownym uruch
 
 ## Licencje
 Formaty ODF (ISO/IEC 26300) i OOXML są otwarte i nie wymagają licencji na implementację.
-Użyte biblioteki: TipTap/ProseMirror (MIT), docx (MIT), JSZip (MIT lub GPL – wybieramy MIT), Vite (MIT).
+[Składniki](NOTICE.md)
 
 ## Plan
 1. Dokumenty ✔  2. Tabele ✔  3. Prezentacje ✔  4. Electron (Windows/Linux), Capacitor (Android), wpis w Menedżerze Paker.
