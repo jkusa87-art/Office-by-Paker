@@ -1,6 +1,6 @@
 // XLSX: elementy arkusza poza komórkami – tabele, hiperłącza, układ strony, dodatkowe reguły, grupowanie,
 // tabele przestawne i nazwy. Czego nie umiemy edytować, wraca do pliku w oryginalnej postaci.
-import type JSZip from 'jszip';
+import type PakerZip from '../io/paker-zip.mjs';
 import type { DataTable, ExtraRule, Merge, PageSetup, RawStyle, Sheet, Style, Workbook } from './model';
 import { addr, colIndex, colName, parseAddr } from './model';
 import { rectsOf } from './rules';
@@ -105,7 +105,7 @@ const span = (s: string): [number, number] | undefined => {
   const m = /^\$?([A-Za-z]+|\d+):\$?([A-Za-z]+|\d+)$/.exec(s.trim()); if (!m) return undefined;
   const v = (x: string) => /\d/.test(x) ? Number(x) - 1 : colIndex(x); return [Math.min(v(m[1]), v(m[2])), Math.max(v(m[1]), v(m[2]))];
 };
-export async function readSheetExtras(zip: JSZip, path: string, root: Element, sh: Sheet, wb: Workbook, contentType: (p: string) => string) {
+export async function readSheetExtras(zip: PakerZip, path: string, root: Element, sh: Sheet, wb: Workbook, contentType: (p: string) => string) {
   const all = kids(root).filter((e) => e.namespaceURI === S_NS), one = (n: string) => all.find((e) => e.localName === n);
   const rels = await readRels(zip, path), rel = (id: string | null) => rels.find((r) => r.id === id);
   // hiperłącza
@@ -174,7 +174,7 @@ export async function readSheetExtras(zip: JSZip, path: string, root: Element, s
 const b64 = (b: Uint8Array) => { let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); };
 const bytes = (p: ForeignPart) => Uint8Array.from(atob(p.data), (c) => c.charCodeAt(0));
 export const partText = (p: ForeignPart) => new TextDecoder().decode(bytes(p));
-export async function keepPart(zip: JSZip, path: string, wb: Workbook, type: (p: string) => string) {
+export async function keepPart(zip: PakerZip, path: string, wb: Workbook, type: (p: string) => string) {
   const queue = [path];
   while (queue.length) {
     const p = queue.shift()!, file = zip.file(p); if (!file || wb.parts?.[p]) continue;
@@ -237,7 +237,7 @@ export function tableXml(t: DataTable, id: number, sh: Sheet): string {
 }
 export const sheetFilterXml = (sh: Sheet) => (sh.af ? filterXml(sh.af.r1, sh.af.c1, sh.af.r2, sh.af.c2, sh.af.cols) : '');
 /** Dopisuje tabele, hiperłącza i tabele przestawne: części archiwum, relacje arkuszy i typy zawartości. */
-export async function writeSheetParts(zip: JSZip, wb: Workbook, linkRels: string[][], sheetXmls: string[], ct: string[]) {
+export async function writeSheetParts(zip: PakerZip, wb: Workbook, linkRels: string[][], sheetXmls: string[], ct: string[]) {
   let id = 0;
   for (const [si, sh] of wb.sheets.entries()) {
     const add = [...linkRels[si]], parts: string[] = [];
@@ -250,7 +250,7 @@ export async function writeSheetParts(zip: JSZip, wb: Workbook, linkRels: string
   }
 }
 /** Pamięć podręczna tabel przestawnych: zwraca relacje i element pivotCaches skoroszytu. */
-export function writePivotParts(zip: JSZip, wb: Workbook, renames: Map<string, string>, ct: string[], more: string[] = []): { rels: string; xml: string; ids: Map<string, string> } {
+export function writePivotParts(zip: PakerZip, wb: Workbook, renames: Map<string, string>, ct: string[], more: string[] = []): { rels: string; xml: string; ids: Map<string, string> } {
   const live = new Set<string>(), queue = [...wb.sheets.flatMap((s) => (s.pivots ?? []).map((p) => p.path)), ...more], at = new Map(wb.sheets.flatMap((s) => (s.pivots ?? []).map((p) => [p.path, p] as const)));
   while (queue.length) { const p = queue.shift()!; if (live.has(p) || !wb.parts?.[p]) continue; live.add(p); queue.push(...wb.parts[p].rels.filter((r) => !r.external).map((r) => r.target)); }
   for (const p of live) {

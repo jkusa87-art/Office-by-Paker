@@ -1,9 +1,9 @@
 import { readAreas, writeAreas } from './printAreas';
-// Import i eksport XLSX (Office Open XML SpreadsheetML) – własna implementacja na JSZip.
+// Import i eksport XLSX (Office Open XML SpreadsheetML) – własna implementacja.
 import { writeSheetCharts, readSheetCharts } from './xlsx-chart';
 import { renameRefs } from './xlsx-foreign';
 import { planSlicers, readBookSlicers, readSheetSlicers } from './xlsx-slicer';
-import JSZip from 'jszip';
+import PakerZip from '../io/paker-zip.mjs';
 import { Cell, Merge, Sheet, Style, Workbook, addr, colIndex, colName, key, newSheet, parseAddr, validTabColor, rowHidden, rowHiddenMap, filterValue, MAX_ROWS, MAX_COLS } from './model';
 import type { Sparkline } from './rules';
 import { ARRAY_FN, Err, Evaluator, isErr, externalErrorCode, internalErrorCode, shiftFormula, xlLet } from './formula';
@@ -118,7 +118,7 @@ function colorReader(styles: Document | null, theme: Document | null) {
 const richXml = (e: Element | null) => (e && kids(e).some((x) => x.namespaceURI === S_NS && kids(x, 'rPr').length)
   ? kids(e).filter((x) => x.namespaceURI === S_NS && (x.localName === 'r' || x.localName === 't')).map((x) => new XMLSerializer().serializeToString(x)).join('') : '');
 export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbook> {
-  const zip = await JSZip.loadAsync(data);
+  const zip = await PakerZip.loadAsync(data);
   const read = (p: string) => zip.file(p)?.async('string') ?? Promise.resolve(null);
   const parse = (s: string) => new DOMParser().parseFromString(s, 'application/xml');
   const wbXml = await read('xl/workbook.xml');
@@ -618,7 +618,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
   const richOf = (x: string) => { const k = '\u0000' + x; let i = sstIdx.get(k); if (i === undefined) { i = sst.length; sst.push(k); sstIdx.set(k, i); } return i; };
   const sstOf = (s: string) => { let i = sstIdx.get(s); if (i === undefined) { i = sst.length; sst.push(s); sstIdx.set(s, i); } return i; };
 
-  const chartCounter = { chart: 0, drawing: 0, media: 0 }; const chartCt: string[] = []; const chartZip = new JSZip(); const hasDrawing: boolean[] = [];
+  const chartCounter = { chart: 0, drawing: 0, media: 0 }; const chartCt: string[] = []; const chartZip = new PakerZip(); const hasDrawing: boolean[] = [];
   const rules = writeRules(wb.sheets, extraRulesXml, extraValidationXml), linkRels: string[][] = wb.sheets.map(() => []);
   const keep = { n: 0 }, slicers = planSlicers(wb);
   const selectedSheet = Math.max(0,wb.sheets.findIndex(s=>!s.visibility));

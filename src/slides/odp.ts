@@ -4,7 +4,7 @@ import { connectorOf, reverseConnector, connectorPath, cornerShare, gradientOf, 
 import { CHART_MIME, odfChartXml, readOdfObject } from './odp-chart';
 import { parseOfficeXml } from '../io/office-xml';
 // Import i eksport ODP (OpenDocument Presentation, ISO/IEC 26300).
-import JSZip from 'jszip';
+import PakerZip from '../io/paker-zip.mjs';
 import { animationSteps, animDef, animMs, isInstant, odpAnim, odpEffect } from './anim';
 import { avType, avUri, MAX_AV, NO_POSTER, safeAvUrl } from './av';
 import { slideBackdrop, validMarkSize, tableSpans, validImageCrop, tableShares, tableCellStyle, compactTableCellStyle, tableCellEdge, TABLE_SIDES, TableCellStyle, TableCellEdge, TableSide, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, TextInsets, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, COVER_ODP, WHEEL_ODP, validAdvanceAfter, validAnimationDuration, validAnimationDirection, TransitionSpeed, TransitionDirection, LineCap, LineJoin, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
@@ -340,7 +340,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     `<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>` +
     pics.map((p) => `<manifest:file-entry manifest:full-path="${p.name}" manifest:media-type="${p.mime}"/>`).join('') +
     objects.map((o) => `<manifest:file-entry manifest:full-path="${o.name}/" manifest:media-type="${CHART_MIME}"/>` + o.files.map((f) => `<manifest:file-entry manifest:full-path="${o.name}/${f.name}" manifest:media-type="text/xml"/>`).join('')).join('') + `</manifest:manifest>`;
-  const zip = new JSZip();
+  const zip = new PakerZip();
   zip.file('mimetype', 'application/vnd.oasis.opendocument.presentation', { compression: 'STORE' });
   zip.file('META-INF/manifest.xml', manifest);
   zip.file('content.xml', content);
@@ -370,7 +370,7 @@ const toPt = (v: string | null): number | null => {
 interface St { grad?: string; clip?: string; shadowOn?: boolean; shadow?: Partial<Shadow>; grow?: boolean; list?: string; cellBorders?:Partial<Record<TableSide,TableCellEdge>>; cellPadding?:Partial<TextInsets>; family: string; parent?: string; run: Partial<Run>; align?: string; dir?: 'rtl'|'ltr'; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; mirror?: string; arrow?: boolean; startArrow?: boolean; arrowStyle?:ArrowStyle; arrowStartStyle?:ArrowStyle; verticalText?:boolean; anchor?: string; insets?:Partial<TextInsets>; noWrap?:boolean; opacity?:number; fillOpacity?:number; lineOpacity?:number; lineCap?:LineCap; lineJoin?:LineJoin; dash?:'dash'|'dot'|'solid'; lineSpacing?:number; lineSpacingPt?:number; indentLeft?:number; indentRight?:number; firstLineIndent?:number; spaceBefore?:number; spaceAfter?:number; bg?: string; /** obraz w tle strony; pusta nazwa = strona ma inne tło */ bgPic?: { name: string; repeat?: string; w?: number; h?: number }; trans?:Slide['transition']; transitionSpeed?:TransitionSpeed; transitionDirection?:TransitionDirection; zoomDirection?:Slide['zoomDirection']; splitOrientation?:Slide['splitOrientation']; splitDirection?:Slide['splitDirection']; patternOrientation?:Slide['patternOrientation']; wheelSpokes?:Slide['wheelSpokes']; coverDirection?:Slide['coverDirection']; advanceAfter?:number; hide?: boolean; hidden?:boolean; rowh?: string; colw?: string }
 
 export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
-  const zip = await JSZip.loadAsync(data);
+  const zip = await PakerZip.loadAsync(data);
   const parse = parseOfficeXml;
   const cx = await zip.file('content.xml')?.async('string');
   if (!cx) throw new Error('To nie jest poprawny plik ODP (brak content.xml).');

@@ -1,5 +1,5 @@
 import { test, expect } from 'vitest';
-import JSZip from 'jszip';
+import PakerZip from '../src/io/paker-zip.mjs';
 import { importDocx } from '../src/io/docx-import';
 import { importOdt } from '../src/io/odt-import';
 import { exportOdt } from '../src/io/odt-export';
@@ -9,7 +9,7 @@ const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwM
 const src = 'data:image/png;base64,' + png;
 
 test('image paths remain inside the archive and literal names take priority', async () => {
-  const zip = new JSZip();
+  const zip = new PakerZip();
   zip.file('a b.png', 'other');
   zip.file('a%20b.png', png, {base64:true});
   expect(await packageImage(zip, '/a%20b.png')).toBe(src);
@@ -19,7 +19,7 @@ test('image paths remain inside the archive and literal names take priority', as
 });
 
 test('DOCX inline breaks, positional tabs, hyphens and encoded image relationship', async () => {
-  const zip = new JSZip();
+  const zip = new PakerZip();
   zip.file('word/document.xml', `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
     xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
@@ -38,7 +38,7 @@ test('ODT image title and description survive export, alternate preview and sing
   const data = await exportOdt({ type:'doc', content:[{type:'paragraph', content:[
     {type:'image', attrs:{src, title:'Rysunek 1', alt:'Mapa & opis'}}
   ]}]});
-  const zip = await JSZip.loadAsync(data);
+  const zip = await PakerZip.loadAsync(data);
   const xml = await zip.file('content.xml')!.async('string');
   const expected = `<img src="${src}" alt="Mapa &amp; opis" title="Rysunek 1"`;
   expect((await importOdt(data)).html).toContain(expected);

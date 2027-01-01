@@ -1,10 +1,10 @@
-import type JSZip from 'jszip';
+import type { PakerZip, ZipPart } from './paker-zip.mjs';
 import { bytesToDataUri, mimeFromName } from './util';
 
-const images = new WeakMap<JSZip.JSZipObject, Promise<string | null>>();
+const images = new WeakMap<ZipPart, Promise<string | null>>();
 
 /** Resolve an image within the document archive without following external links. */
-export async function packageImage(zip: JSZip, target: string, base = ''): Promise<string | null> {
+export async function packageImage(zip: PakerZip, target: string, base = ''): Promise<string | null> {
   if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(target) || /[\\\x00-\x1f]/.test(target)) return null;
   const path = target.split(/[?#]/, 1)[0];
   const parts: string[] = [];

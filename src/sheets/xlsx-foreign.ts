@@ -1,6 +1,6 @@
 // Obiekty rysunku, których nie umiemy wyświetlić (inne typy wykresów, kształty):
 // przy odczycie XLSX zapamiętujemy je w całości, a przy zapisie odkładamy z powrotem.
-import type JSZip from 'jszip';
+import type PakerZip from '../io/paker-zip.mjs';
 import type { Sheet } from './model';
 
 export interface ForeignRel { id: string; type: string; target: string; external?: boolean }
@@ -24,7 +24,7 @@ const resolve = (from: string, target: string) => {
   return parts.join('/');
 };
 
-export async function readRels(zip: JSZip, path: string): Promise<ForeignRel[]> {
+export async function readRels(zip: PakerZip, path: string): Promise<ForeignRel[]> {
   const x = await zip.file(relsPath(path))?.async('string');
   if (!x) return [];
   return Array.from(parse(x).getElementsByTagName('Relationship')).map((r) => {
@@ -34,14 +34,14 @@ export async function readRels(zip: JSZip, path: string): Promise<ForeignRel[]> 
 }
 
 /** Typ zawartości części archiwum według [Content_Types].xml. */
-export async function partType(zip: JSZip): Promise<(p: string) => string> {
+export async function partType(zip: PakerZip): Promise<(p: string) => string> {
   const ctXml = parse((await zip.file('[Content_Types].xml')?.async('string')) ?? '<Types/>');
   const over = new Map(Array.from(ctXml.getElementsByTagName('Override')).map((o) => [o.getAttribute('PartName'), o.getAttribute('ContentType')]));
   const def = new Map(Array.from(ctXml.getElementsByTagName('Default')).map((d) => [d.getAttribute('Extension')?.toLowerCase(), d.getAttribute('ContentType')]));
   return (p) => over.get('/' + p) ?? def.get(p.split('.').pop()?.toLowerCase()) ?? 'application/octet-stream';
 }
 /** Zapisuje części archiwum pod podanymi nazwami razem z ich relacjami. */
-export function writeParts(zip: JSZip, parts: ForeignPart[], name: (p: string) => string, ctParts: string[], extra = new Map<string, string[]>()) {
+export function writeParts(zip: PakerZip, parts: ForeignPart[], name: (p: string) => string, ctParts: string[], extra = new Map<string, string[]>()) {
   const kept = new Map(parts.map((p) => [p.path, name(p.path)]));
   for (const p of parts) {
     const path = kept.get(p.path)!, more = extra.get(p.path) ?? [];
@@ -52,7 +52,7 @@ export function writeParts(zip: JSZip, parts: ForeignPart[], name: (p: string) =
 }
 
 /** Zbiera kotwicę rysunku razem ze wszystkimi częściami archiwum, do których prowadzi. */
-export async function captureAnchor(zip: JSZip, anchor: Element, drawRels: ForeignRel[], label: string, box: { x: number; y: number; w: number; h: number }): Promise<ForeignObj> {
+export async function captureAnchor(zip: PakerZip, anchor: Element, drawRels: ForeignRel[], label: string, box: { x: number; y: number; w: number; h: number }): Promise<ForeignObj> {
   const used = new Set(all(anchor).flatMap((e) => Array.from(e.attributes).filter((a) => a.namespaceURI === R_NS).map((a) => a.value)));
   const wanted = drawRels.filter((r) => used.has(r.id));
   // Odwołania do części, których nie ma w pliku, pomijamy: inaczej Office uznałby zapisany plik za uszkodzony.
@@ -102,7 +102,7 @@ export function renameRefs(xml: string, renames: Map<string, string>): string {
 export interface ForeignCounter { n: number }
 
 /** Dopisuje zachowane obiekty do archiwum; zwraca kotwice, relacje rysunku i potrzebne przestrzenie nazw. */
-export function writeForeign(zip: JSZip, list: ForeignObj[], counter: ForeignCounter, ctParts: string[], renames: Map<string, string>) {
+export function writeForeign(zip: PakerZip, list: ForeignObj[], counter: ForeignCounter, ctParts: string[], renames: Map<string, string>) {
   const anchors: string[] = [], rels: string[] = [], ns: Record<string, string> = {};
   let shapeId = 1000 + counter.n * 100;
   const relXml = (r: ForeignRel, id: string, target: string) => `<Relationship Id="${id}" Type="${esc(r.type)}" Target="${esc(target)}"${r.external ? ' TargetMode="External"' : ''}/>`;

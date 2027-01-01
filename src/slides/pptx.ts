@@ -1,6 +1,6 @@
 import { parseOfficeXml, officeRelationships, internalPartPath } from '../io/office-xml';
-// Import i eksport PPTX (PresentationML) – własna implementacja na JSZip.
-import JSZip from 'jszip';
+// Import i eksport PPTX (PresentationML) – własna implementacja.
+import PakerZip from '../io/paker-zip.mjs';
 import { slideBackdrop, validMarkSize, tableSpans, tableShares, tableHeaderText, tableCellStyle, compactTableCellStyle, tableCellEdge, TABLE_SIDES, scaleTableCellStyles, TableCellStyle, isLine, isPolygon, animationElements, recordAnimationOrder, tl, safeSlideHref, validImageCrop, ImageCrop, TextInsets, DEFAULT_TEXT_INSETS, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, safeFontFamily, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, isMaskTransition, COVER_DIRECTIONS, validAnimationDirection, validAdvanceAfter, validAnimationDuration, LineCap, LineJoin, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName, imagePoints } from '../io/util';
 import { customPath, pathToCustom, type Geom } from './shapes';
@@ -131,7 +131,7 @@ function parasXml(paras: Para[] | undefined, num: number, linkOf:(url:string)=>s
 
 export async function exportPptx(deck: Deck): Promise<Uint8Array> {
   if (![deck.w,deck.h].every(v => Number.isFinite(v) && v > 0 && Number.isSafeInteger(emu(v)) && emu(v)>0)) throw new RangeError('Niepoprawne wymiary slajdu PPTX.');
-  const zip = new JSZip();
+  const zip = new PakerZip();
   const slideCount = deck.slides.length;
   const mediaFiles = new Map<string, { name: string; bytes: Uint8Array; ext: string }>();
   const mediaOf = (id: string): { name: string; ext: string } | null => {
@@ -458,7 +458,7 @@ interface Xf { rotation?:number; fh?: boolean; fv?: boolean; x: number; y: numbe
 /** Numery slajdów, na których coś pokazaliśmy tylko w przybliżeniu albo zastępczo. */
 export const approximatedSlides = new WeakMap<Deck, number[]>();
 export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> {
-  const zip = await JSZip.loadAsync(data);
+  const zip = await PakerZip.loadAsync(data);
   const read = (p: string) => zip.file(p)?.async('string') ?? Promise.resolve(null);
   const parse = parseOfficeXml;
   const presXml = await read('ppt/presentation.xml');

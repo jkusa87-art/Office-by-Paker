@@ -1,6 +1,6 @@
 {
   "name": "office-by-paker",
-  "version": "0.65.74",
+  "version": "0.65.75",
   "description": "",
   "main": "index.js",
   "scripts": {
@@ -20,6 +20,7 @@
     "@capacitor/cli": "^9.2.0",
     "@types/node": "^26.6.12",
     "jsdom": "^31.3.0",
+    "jszip": "^3.10.2",
     "typescript": "^7.0.2",
     "vite": "^8.4.2",
     "vitest": "^5.1.2"
@@ -48,7 +49,6 @@
     "@tiptap/starter-kit": "^3.35.2",
     "core-js": "^3.52.0",
     "docx": "^9.16.2",
-    "jszip": "^3.10.2",
     "lucide": "0.468.0",
     "pdfjs-dist": "^4.10.38"
   }

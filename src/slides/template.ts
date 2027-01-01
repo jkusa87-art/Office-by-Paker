@@ -1,5 +1,5 @@
 // Wzorce i układy slajdów z pliku PPTX: trzymamy je w całości i odkładamy przy zapisie, żeby żaden układ nie zginął.
-import type JSZip from 'jszip';
+import type PakerZip from '../io/paker-zip.mjs';
 import { readRels, partType, writeParts, type ForeignPart, type ForeignRel } from '../sheets/xlsx-foreign';
 import { newId, type Deck, type El, type Slide } from './model';
 import { remapEnds } from './links';
@@ -26,7 +26,7 @@ export function elKey(el: El): string {
 }
 export const masterKey = (deck: Deck) => (deck.master ? deck.master.els.map(elKey).join() + '|' + (deck.master.bg ?? '') : '');
 
-export async function readTemplate(zip: JSZip, masters: { path: string; id: string }[]): Promise<Template | undefined> {
+export async function readTemplate(zip: PakerZip, masters: { path: string; id: string }[]): Promise<Template | undefined> {
   const known = masters.filter((m) => zip.file(m.path)); if (!known.length) return undefined;
   const parts: ForeignPart[] = [], seen = new Set<string>(), queue = known.map((m) => m.path), typeOf = await partType(zip);
   const layouts: Layout[] = [];
@@ -87,7 +87,7 @@ export function applyLayout(slide: Slide, layout: Layout): void {
 
 export interface TemplateOut { layoutOf(slide: Slide): string; masterIds: string; masterRels: { id: string; target: string }[]; ct: string[] }
 /** Odkłada wzorce, układy i motywy do archiwum. `redraw` podaje nowe obiekty wzorca, gdy użytkownik go zmienił. */
-export function writeTemplate(zip: JSZip, deck: Deck, redraw: (rels: string[]) => { shapes: string; bg: string }): TemplateOut {
+export function writeTemplate(zip: PakerZip, deck: Deck, redraw: (rels: string[]) => { shapes: string; bg: string }): TemplateOut {
   const t = deck.tpl!, parts = t.parts.map((p) => ({ ...p, rels: [...p.rels] }));
   const at = (path: string) => parts.find((p) => p.path === path)!;
   const layouts = [...t.layouts], ct: string[] = [];

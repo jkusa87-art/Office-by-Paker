@@ -1,6 +1,6 @@
 // XLSX: fragmentatory i osie czasu. Nie wyświetlamy ich, ale przy zapisie wracają do pliku.
 // Odwołują się do numerów arkuszy, tabel i kolumn, które przy zapisie nadajemy od nowa – tu je poprawiamy.
-import type JSZip from 'jszip';
+import type PakerZip from '../io/paker-zip.mjs';
 import type { Sheet, SlicerExt, Workbook } from './model';
 import { readRels, writeParts, type ForeignObj, type ForeignRel } from './xlsx-foreign';
 import { keepPart, partText } from './xlsx-extra';
@@ -18,7 +18,7 @@ const all = (e: Element | Document, ...names: string[]) => Array.from(e.getEleme
 const text = (d: Document) => HEAD + ser(d.documentElement);
 const isCache = (type: string) => /\/(slicerCache|timelineCache)$/.test(type);
 
-async function readExts(zip: JSZip, root: Element, rels: ForeignRel[], uris: string[], wb: Workbook, type: (p: string) => string): Promise<SlicerExt[]> {
+async function readExts(zip: PakerZip, root: Element, rels: ForeignRel[], uris: string[], wb: Workbook, type: (p: string) => string): Promise<SlicerExt[]> {
   const out: SlicerExt[] = [], list = Array.from(root.children).find((e) => e.localName === 'extLst');
   for (const ext of Array.from(list?.children ?? [])) {
     if (!uris.some((u) => u.toLowerCase() === (ext.getAttribute('uri') ?? '').toLowerCase())) continue;
@@ -32,11 +32,11 @@ async function readExts(zip: JSZip, root: Element, rels: ForeignRel[], uris: str
   }
   return out;
 }
-export async function readBookSlicers(zip: JSZip, root: Element, wb: Workbook, type: (p: string) => string) {
+export async function readBookSlicers(zip: PakerZip, root: Element, wb: Workbook, type: (p: string) => string) {
   const list = await readExts(zip, root, await readRels(zip, 'xl/workbook.xml'), BOOK, wb, type);
   if (list.some((e) => Object.values(e.rels).some((r) => isCache(r.type)))) wb.slicers = list;
 }
-export async function readSheetSlicers(zip: JSZip, path: string, root: Element, sh: Sheet, wb: Workbook, type: (p: string) => string) {
+export async function readSheetSlicers(zip: PakerZip, path: string, root: Element, sh: Sheet, wb: Workbook, type: (p: string) => string) {
   const rels = await readRels(zip, path);
   if (!rels.some((r) => /\/(slicer|timeline)$/.test(r.type))) return;
   const list = wb.slicers ? await readExts(zip, root, rels, SHEET, wb, type) : [];
@@ -54,7 +54,7 @@ export function slicerShape(xml: string): string | undefined {
 
 export interface SlicerPlan {
   shape: (f: ForeignObj) => boolean; deadNames: Set<string>; pivotCaches: string[];
-  sheetExt: (si: number, linkRels: string[]) => string; book: (cacheIds: Map<string, string>) => { rels: string; xml: string }; write: (zip: JSZip, ct: string[]) => void;
+  sheetExt: (si: number, linkRels: string[]) => string; book: (cacheIds: Map<string, string>) => { rels: string; xml: string }; write: (zip: PakerZip, ct: string[]) => void;
 }
 /** Ustala, które fragmentatory mają jeszcze swoją tabelę i rysunek, i przygotowuje je do zapisu. */
 export function planSlicers(wb: Workbook): SlicerPlan | undefined {

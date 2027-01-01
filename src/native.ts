@@ -1,3 +1,4 @@
+import type { ZipPart } from './io/paker-zip.mjs';
 // Otwieranie plików przekazanych przez system: Electron (argument wiersza poleceń / "Otwórz za pomocą") i Android (intent VIEW).
 export type Target = 'dokumenty' | 'tabele' | 'prezentacje';
 const MAP: Record<string, Target> = {
@@ -10,38 +11,16 @@ export const targetForExt = (ext: string): Target | null => {
   return Object.prototype.hasOwnProperty.call(MAP,key) ? MAP[key] : null;
 };
 
-// ODF's mimetype is a short ASCII token. Consume only a bounded stream,
-// rather than accumulating arbitrary decompressed metadata. JSZip 3.10.x
-// exposes this stream helper at runtime but omits it from JSZipObject typings.
-interface MimeStream {
-  on(event:'data',handler:(chunk:Uint8Array)=>void):MimeStream;
-  on(event:'end',handler:()=>void):MimeStream;
-  on(event:'error',handler:()=>void):MimeStream;
-  pause():MimeStream;
-  resume():MimeStream;
-}
-function smallMime(entry:unknown):Promise<string|null>{
-  const source=entry as {internalStream?:(kind:'uint8array')=>MimeStream}|null;
-  if(!source?.internalStream)return Promise.resolve(null);
-  return new Promise(resolve=>{
-    let stream:MimeStream;try{stream=source.internalStream!('uint8array');}catch{resolve(null);return;}
-    const bytes=new Uint8Array(256);let used=0,finished=false;
-    const finish=(v:string|null)=>{if(finished)return;finished=true;resolve(v);};
-    stream.on('data',chunk=>{
-      if(finished)return;
-      if(used+chunk.length>bytes.length){stream.pause();finish(null);return;}
-      bytes.set(chunk,used);used+=chunk.length;
-    }).on('end',()=>finish(new TextDecoder().decode(bytes.subarray(0,used)))).on('error',()=>finish(null)).resume();
-  });
-}
+// ODF's mimetype is a short ASCII token: unpack at most 256 bytes, never arbitrary metadata.
+const smallMime=(entry:ZipPart|null):Promise<string|null>=>entry?entry.async('string',256).catch(()=>null):Promise.resolve(null);
 
 /** ZIP containers can be documents, arbitrary archives or conflicting office packages. */
 type PackageInfo={format:string|null;archive:boolean;ambiguous:boolean;odfContent:boolean};
 const notPackage:PackageInfo={format:null,archive:false,ambiguous:false,odfContent:false};
 async function inspectPackage(data:ArrayBuffer):Promise<PackageInfo>{
   try {
-    const JSZip = (await import('jszip')).default;
-    const z = await JSZip.loadAsync(data);
+    const PakerZip = (await import('./io/paker-zip.mjs')).default;
+    const z = await PakerZip.loadAsync(data);
     const families:string[]=[];
     if (z.file('word/document.xml')) families.push('docx');
     if (z.file('xl/workbook.xml')) families.push('xlsx');

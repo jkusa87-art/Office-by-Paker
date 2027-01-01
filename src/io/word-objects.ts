@@ -1,5 +1,5 @@
 // Kształty, pola tekstowe, wykresy, formanty i pozostałe obiekty dokumentu: odczyt i zapis w DOCX.
-import type JSZip from 'jszip';
+import type PakerZip from './paker-zip.mjs';
 import { slideChartXml } from '../sheets/xlsx-chart';
 import { exportXlsx } from '../sheets/xlsx';
 import { newWorkbook, setCell } from '../sheets/model';
@@ -153,7 +153,7 @@ export function shapeXml(s: ShapeData, content: string, id: number): string {
   return `<w:r><mc:AlternateContent xmlns:mc="${MC}"><mc:Choice Requires="wps" xmlns:wps="${WPS}"><w:drawing xmlns:wp="${WP}" xmlns:a="${A}">${holder}</w:drawing></mc:Choice></mc:AlternateContent></w:r>`;
 }
 
-export interface Parts { zip: JSZip; rels: string[]; ct: string[]; ns: Record<string, string>; count: ForeignCounter; charts: number; id: number }
+export interface Parts { zip: PakerZip; rels: string[]; ct: string[]; ns: Record<string, string>; count: ForeignCounter; charts: number; id: number }
 /** Zachowany obiekt: części archiwum wracają pod nowymi nazwami. */
 function keptXml(o: ForeignObj, p: Parts, w?: number, h?: number): string {
   const out = writeForeign(p.zip, [o], p.count, p.ct, new Map()); p.rels.push(...out.rels); Object.assign(p.ns, out.ns);

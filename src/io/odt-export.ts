@@ -4,11 +4,11 @@ import { characterProps, safeUnderline, safeUnderlineInk } from './writer-run';
 import { CELL_SIDES, cellVAlign, cellDirection, ODT_CELL_PADDING, normalPadding, normalBorders, borderCss, rowHeight } from './table-format';
 import { fitImage, printableArea } from './page';
 import { tableWidths } from './util';
-// Eksport JSON-a ProseMirror -> ODT (OpenDocument Text, ISO/IEC 26300). Własny zapis na JSZip.
+// Eksport JSON-a ProseMirror -> ODT (OpenDocument Text, ISO/IEC 26300). Własny zapis.
 import { eqPlain } from '../writer/equation';
 import { mathmlDocument } from './mathml';
 import { rasterFallback } from './raster-image';
-import JSZip from 'jszip';
+import PakerZip from './paker-zip.mjs';
 import { odfChart, odtControlOpen, odtParaBorder, odtShape } from './odt-objects';
 import type { ChartNode, KeptNode, ShapeData } from './word-objects';
 import { parseLine } from './para';
@@ -723,7 +723,7 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
     `<dc:title>${esc(title)}</dc:title><meta:generator>Office by Paker</meta:generator>` +
     `<meta:creation-date>${now}</meta:creation-date><dc:date>${now}</dc:date></office:meta></office:document-meta>`;
 
-  const zip = new JSZip();
+  const zip = new PakerZip();
   zip.file('mimetype', 'application/vnd.oasis.opendocument.text', { compression: 'STORE' }); // musi być pierwszy i nieskompresowany
   zip.file('META-INF/manifest.xml', manifest);
   zip.file('content.xml', content);

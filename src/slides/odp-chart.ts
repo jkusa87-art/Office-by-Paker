@@ -1,5 +1,5 @@
 // Wykresy w ODP: prawdziwy obiekt wykresu (edytowalny w LibreOffice), a nie obrazek.
-import type JSZip from 'jszip';
+import type PakerZip from '../io/paker-zip.mjs';
 import type { ChartType, SeriesKind } from '../sheets/chart';
 import { lookOf, PALETTE } from '../sheets/chart';
 import { canStack, cleanPaint, type ChartPaint } from '../sheets/chart-paint';
@@ -84,7 +84,7 @@ export function parseOdfPaint(xml: string, type: ChartType): ChartPaint | undefi
   const mark = sers.map((e) => [get(e, CH, 'data-label-number') ?? '', get(e, CH, 'data-label-text') ?? '']).find(([n, t]) => /value|percentage/.test(n) || t === 'true');
   return cleanPaint({ ...(get(plot, CH, 'percentage') === 'true' ? { stack: 'percent' } : get(plot, CH, 'stacked') === 'true' ? { stack: 'stacked' } : {}), colors, points, ...(mark ? { labels: { value: /value/.test(mark[0]), percent: /percentage/.test(mark[0]), name: mark[1] === 'true' } } : {}) });
 }
-export async function readOdfObject(zip: JSZip, dir: string): Promise<{ ch: NonNullable<El['ch']>; paint?: ChartPaint; keep: OdfObject } | undefined> {
+export async function readOdfObject(zip: PakerZip, dir: string): Promise<{ ch: NonNullable<El['ch']>; paint?: ChartPaint; keep: OdfObject } | undefined> {
   const xml = await zip.file(`${dir}/content.xml`)?.async('string'); if (!xml || xml.length > 20000000) return undefined;
   let ch: El['ch']; try { ch = parseOdfChart(xml); } catch { return undefined; }
   if (!ch) return undefined;

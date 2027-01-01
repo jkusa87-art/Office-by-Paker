@@ -1,7 +1,7 @@
 import { canStack, cleanPaint, labelsXml, type ChartPaint } from './chart-paint';
 import { columns, rows } from './axisGeometry';
 // Wykresy w pliku XLSX (DrawingML): zapis i odczyt kolumnowych, liniowych i kołowych.
-import type JSZip from 'jszip';
+import type PakerZip from '../io/paker-zip.mjs';
 import { ChartData, ChartDef, ChartType, PALETTE, readChartData, scatterXValues, chartKey, lookOf, type SeriesKind, type SeriesLook } from './chart';
 import { Sheet, addr, colName, parseAddr } from './model';
 import { captureAnchor, chartLabel, readRels, writeForeign, type ForeignCounter } from './xlsx-foreign';
@@ -88,7 +88,7 @@ function anchorOf(sh: Sheet, d: ChartDef, i: number, rid: string): string {
     return `<xdr:oneCellAnchor><xdr:from><xdr:col>${f.c}</xdr:col><xdr:colOff>${f.co}</xdr:colOff><xdr:row>${f.r}</xdr:row><xdr:rowOff>${f.ro}</xdr:rowOff></xdr:from><xdr:ext cx="${Math.round(d.w * EMU)}" cy="${Math.round(d.h * EMU)}"/><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="${i + 2}" name="Wykres ${i + 1}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="${C_NS}"><c:chart xmlns:c="${C_NS}" r:id="${rid}"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor>`;
 }
 /** Dodaje do archiwum rysunki i wykresy arkusza; zwraca id relacji `drawing` albo null. */
-export function writeSheetCharts(zip: JSZip, sh: Sheet, sheetIdx: number, getVal: (r: number, c: number) => unknown, counter: { chart: number; drawing: number; media: number }, ctParts: string[], keep: ForeignCounter = { n: 0 }, renames: Map<string, string> = new Map()): boolean {
+export function writeSheetCharts(zip: PakerZip, sh: Sheet, sheetIdx: number, getVal: (r: number, c: number) => unknown, counter: { chart: number; drawing: number; media: number }, ctParts: string[], keep: ForeignCounter = { n: 0 }, renames: Map<string, string> = new Map()): boolean {
   const list = sh.charts ?? [];
   const usable = list.map((d) => ({ d, data: readChartData(getVal, d) })).filter((x) => x.data.series.length);
   const pics = (sh.images ?? []).map((im) => ({ im, d: dataUriToBytes(im.src) })).filter((x) => !!x.d) as { im: NonNullable<Sheet['images']>[number]; d: { bytes: Uint8Array; mime: string } }[];
@@ -133,7 +133,7 @@ const refOf = (f: string | null | undefined) => {
 };
 
 /** Wczytuje wykresy i obrazy z rysunku arkusza; czego nie umiemy wyświetlić, zachowuje do zapisu. */
-export async function readSheetCharts(zip: JSZip, sheetPath: string, sheetDoc: Document, sh: Sheet): Promise<void> {
+export async function readSheetCharts(zip: PakerZip, sheetPath: string, sheetDoc: Document, sh: Sheet): Promise<void> {
   const drawEl = byLocal(sheetDoc, 'drawing')[0];
   if (!drawEl) return;
   const rid = drawEl.getAttributeNS(R_NS, 'id') ?? drawEl.getAttribute('r:id');

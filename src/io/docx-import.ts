@@ -7,7 +7,7 @@ import { widthAttr } from './util';
 import { bulletText, defaultLeft, hfRich, isDefaultLook, lookAttr, numberText, PAGE_TOKEN, safeLeader, safePageBorder, tabsData, TOTAL_TOKEN, type ListLook, type PageBorder, type TabKind, type TabStop } from './tabs-lists';
 // Własny import DOCX -> HTML (dla edytora). Zachowuje wyrównanie, kolory, rozmiary, listy,
 // tabele (z scalaniem komórek), hiperłącza i obrazy.
-import JSZip from 'jszip';
+import PakerZip from './paker-zip.mjs';
 import { parseChartXml } from '../sheets/chart-read';
 import { captureAnchor, readRels } from '../sheets/xlsx-foreign';
 import { cleanControl, newControl, readFrame, readParaBorder, readShape, readVml, shapeSvg, themeColors, colorIn, type ChartNode, type KeptNode, type ShapeData } from './word-objects';
@@ -249,7 +249,7 @@ const PB = '\uE000PB\uE000'; // chwilowy znacznik podziału strony
 const SECT_BREAK = '<div data-page-break></div>';
 
 export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxImportResult> {
-  const zip = await JSZip.loadAsync(data);
+  const zip = await PakerZip.loadAsync(data);
   const read = async (p: string) => zip.file(p)?.async('string') ?? null;
   const parse = parseOfficeXml;
 

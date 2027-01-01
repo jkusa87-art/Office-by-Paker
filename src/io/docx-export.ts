@@ -14,7 +14,7 @@ import { PageBreak,
 import { PageSetup, defaultPage, contentCm, cmToTwip, pageVariant, pageNumPosition, safePageStart, safePageFormat } from './page';
 import { parseLine } from './para';
 import { defaultLeft, hfParts, hfRich, parseLook, parseTabs, type ListLook } from './tabs-lists';
-import JSZip from 'jszip';
+import PakerZip from './paker-zip.mjs';
 import { chartRun, controlOpen, finishParts, frameXml, objectXml, safeParaBorder, shapeXml, type ChartNode, type KeptNode, type Parts, type ShapeData } from './word-objects';
 import { bookmarkEdges, commentEdges, esc, expandToc, PMNode, colorToHex, dataUriToBytes, imageSize, sizeToPt } from './util';
 
@@ -740,7 +740,7 @@ const watermarkRun = (text: string, i: number) =>
   `<v:textpath style="font-family:&quot;Calibri&quot;;font-size:1pt" string="${esc(text)}"/></v:shape></w:pict></w:r>`;
 
 /** Znak wodny trafia do każdego nagłówka (tak zapisuje go Word). */
-async function addWatermark(zip: JSZip, text: string) {
+async function addWatermark(zip: PakerZip, text: string) {
   let i = 0;
   for (const name of Object.keys(zip.files).filter((f) => /^word\/header\d*\.xml$/.test(f))) {
     let xml = await zip.file(name)!.async('string');
@@ -760,7 +760,7 @@ export async function exportDocx(json: PMNode, title?: string, page?: PageSetup)
   const buf = await Packer.toArrayBuffer(document);
   const notes=[wordNoteXml(page?.footnoteSettings,'foot'),wordNoteXml(page?.endnoteSettings,'end')].join('');
   if (!marks.length && !page?.watermark && !notes) return new Uint8Array(buf);
-  const zip = await JSZip.loadAsync(buf);
+  const zip = await PakerZip.loadAsync(buf);
   if (marks.length) {
     const parts: Parts = { zip, rels: [], ct: [], ns: {}, count: { n: 0 }, charts: 0, id: 5000 };
     for (const m of marks) if (m.kind === 'chart') m.xml = await chartRun(m.c, parts); else if (m.kind === 'object') m.xml = objectXml(m.o, parts);

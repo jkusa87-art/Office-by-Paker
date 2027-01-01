@@ -5,7 +5,7 @@ import {writerFindAdapter} from '../src/writer/find';
 import {rasterizePng} from '../src/io/raster-image';
 import {parseBorders,bordersData} from '../src/io/table-format';
 import {packageImage} from '../src/io/package-image';
-import JSZip from 'jszip';
+import PakerZip from '../src/io/paker-zip.mjs';
 
 it('P18-034: a manual line break introduced by replace retains marks across the replaced text',()=>{
  const ed=new Editor({extensions:createExtensions(),content:'<p><strong>AxxB</strong></p>'});
@@ -51,7 +51,7 @@ it('P18-036: malformed packed Writer borders cannot be interpreted as valid hidd
  expect(parseBorders(bordersData(normal))).toEqual(normal);
 });
 it('P18-037: ambiguous encoded archive image paths are refused even if a literal matching ZIP entry exists',async()=>{
- const zip=new JSZip();
+ const zip=new PakerZip();
  for(const path of ['%2e%2e/image.png','dir%2fimage.png','bad%00.png','%2e%2e/bad%ZZ.png','good%20name.png','good name.png'])
   zip.file(path,'image bytes');
  for(const path of ['%2e%2e/image.png','dir%2fimage.png','bad%00.png','%2e%2e/bad%ZZ.png','dir\\image.png'])

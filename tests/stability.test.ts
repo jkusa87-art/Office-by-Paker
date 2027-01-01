@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import JSZip from 'jszip';
+import PakerZip from '../src/io/paker-zip.mjs';
 import { packageImage } from '../src/io/package-image';
 import { buildPivot } from '../src/sheets/pivot';
 import { colName, newWorkbook, parseAddr } from '../src/sheets/model';
@@ -7,7 +7,7 @@ import { Evaluator, isErr } from '../src/sheets/formula';
 import { cellsToRects } from '../src/sheets/rules';
 
 it('shares decompression of repeated images and respects replacement', async () => {
-  const zip = new JSZip();
+  const zip = new PakerZip();
   zip.file('a.png',new Uint8Array([1]));
   const spy = vi.spyOn(zip.file('a.png')!, 'async');
   const [a,b] = await Promise.all([packageImage(zip,'a.png'),packageImage(zip,'./a.png')]);

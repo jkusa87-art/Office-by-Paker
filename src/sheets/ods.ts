@@ -1,7 +1,7 @@
 import { columns as columnAxis, rows as rowAxis } from './axisGeometry';
 import { readAreas, writeAreas } from './printAreas';
 // Import i eksport ODS (OpenDocument Spreadsheet, ISO/IEC 26300).
-import JSZip from 'jszip';
+import PakerZip from '../io/paker-zip.mjs';
 import { Cell, Sheet, Style, Workbook, addr, key, newSheet, parseAddr, MAX_ROWS, MAX_COLS, validTabColor, rowHidden, rowHiddenMap } from './model';
 import { ChartDef, ChartType, readChartData, lookOf, PALETTE, type SeriesLook } from './chart';
 import { linked, linkFrom, masterName, pageStyles, readPage } from './ods-page';
@@ -258,7 +258,7 @@ function parseOdsXml(xml:string):Document {
   return d;
 }
 export async function importOds(data: ArrayBuffer | Uint8Array): Promise<Workbook> {
-  const zip = await JSZip.loadAsync(data);
+  const zip = await PakerZip.loadAsync(data);
   const xml = await zip.file('content.xml')?.async('string');
   if (!xml) throw new Error('To nie jest poprawny plik ODS (brak content.xml).');
   const doc = parseOdsXml(xml);
@@ -1166,7 +1166,7 @@ export async function exportOds(wb: Workbook): Promise<Uint8Array> {
   const manifest = `<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">` +
     `<manifest:file-entry manifest:full-path="/" manifest:version="1.3" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/>` +
     `<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>${pictures.map((p) => `<manifest:file-entry manifest:full-path="${p.name}" manifest:media-type="${p.mime}"/>`).join('')}${chartObjs.map((o) => `<manifest:file-entry manifest:full-path="${o.name}/" manifest:media-type="application/vnd.oasis.opendocument.chart"/><manifest:file-entry manifest:full-path="${o.name}/content.xml" manifest:media-type="text/xml"/>`).join('')}<manifest:file-entry manifest:full-path="settings.xml" manifest:media-type="text/xml"/></manifest:manifest>`;
-  const zip = new JSZip();
+  const zip = new PakerZip();
   zip.file('mimetype', 'application/vnd.oasis.opendocument.spreadsheet', { compression: 'STORE' });
   zip.file('META-INF/manifest.xml', manifest);
   zip.file('content.xml', content);
