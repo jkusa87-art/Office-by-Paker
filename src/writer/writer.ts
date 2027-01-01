@@ -161,6 +161,23 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     if (!markPics.has(src)) { const img = new Image(); img.src = src; markPics.set(src, img); }
     return ` @top-left-corner { content:${css}; vertical-align:top; text-align:left; }`;
   };
+  /** Znak wodny na ekranie: osobny na każdej stronie, bo strony w edytorze nie mają równych odstępów. */
+  const markLayer = (tops: number[], w: number, h: number) => {
+    const layer = document.createElement('div'); layer.className = 'pgwm';
+    layer.style.setProperty('--mark', markImage(page.watermark, w, h));
+    layer.append(...tops.map((top) => { const el = document.createElement('b'); el.style.cssText = `top:${top}px;width:${w}px;height:${h}px`; return el; }));
+    return layer;
+  };
+  let marksKey = '';
+  /** Zwykły dokument: znaki leżą pod treścią na jednej długiej kartce, a ostatnia strona ma pełną wysokość. */
+  function showMarks(cuts: number[], paged: boolean) {
+    const s = $('sheet').style, w = cmToPx(pageW(page)), h = cmToPx(pageH(page)), tops = [0, ...cuts], on = paged && !!page.watermark;
+    $('sheet').classList.toggle('marked-pages', on);
+    const key = on ? JSON.stringify([page.watermark, w, h, tops]) : '';
+    if (key !== marksKey) { marksKey = key; pgPapers.replaceChildren(...(on ? [markLayer(tops, w, h)] : [])); }
+    s.minHeight = (on ? tops[tops.length - 1]! : 0) + h + 'px';
+    s.backgroundImage = page.watermark && !on ? markImage(page.watermark, w, h) : '';
+  }
   const pageEdge = () => (page.border ? `${Math.max(1, page.border.size / 6)}px ${page.border.style === 'single' ? 'solid' : page.border.style} #${page.border.color}` : '');
   const edgeOffset = () => (page.border ? `-${page.border.space * 96 / 72 + page.border.size / 6}px` : '');
   /** Kartki o różnym ułożeniu: każda ma własne tło, a nagłówek i stopka stoją na pierwszej i ostatniej. */
@@ -170,7 +187,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     pgPapers.replaceChildren(...at.papers.map((p) => {
       const el = document.createElement('div'), w = cmToPx(pageW(p.page)), h = cmToPx(pageH(p.page));
       el.style.cssText = `left:${p.left}px;top:${p.top}px;width:${w}px;${p === last ? 'bottom:0' : `height:${p.bottom - p.top}px`}`;
-      if (page.watermark) { el.style.backgroundImage = markImage(page.watermark, w, h); el.style.backgroundSize = `${w}px ${h}px`; }
+      if (page.watermark) el.append(markLayer(p.pages, w, h));
       el.style.outline = pageEdge(); el.style.outlineOffset = edgeOffset();
       // Linię między kolumnami rysuje kartka, żeby nie przechodziła przez strony o innym ułożeniu.
       if (page.colLine) for (const [top, bottom] of p.lines) for (let i = 1; i < page.cols; i++) {
@@ -230,6 +247,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     let cuts: number[], turns: boolean[] = [];
     if (papers) {
       if (!mixed) { mixed = true; sheetEl.classList.add('mixed-pages'); }
+      marksKey = ''; sheetEl.classList.remove('marked-pages');
       const at = layoutSections(doc, sheetEl, gapStyle, page);
       showPapers(at); cuts = at.cuts.map((c) => c.top - mt); turns = at.cuts.map((c) => c.turn); ruler?.layout();
     } else if (page.cols > 1 && !doc.closest('.draft,.mobile')) {
@@ -247,6 +265,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       });
       gapStyle.textContent = doc.closest('.draft,.mobile') ? '' : '@media screen { ' + rules.join('') + ' }';
     }
+    if (!papers) showMarks(cuts, !doc.closest('.draft,.mobile'));
     pgCount = cuts.length + 1;
     pgMarks.innerHTML = cuts.map((y,i) => '<div class="pgm'+(turns[i]?' turn':'')+'" data-page="'+(i+2)+'" style="top:' + Math.round(mt+y) + 'px"><span>strona ' + formatPageNumber(safePageStart(page.numStart)+i+1,safePageFormat(page.numFormat)) + '</span></div>').join('');
     for(const total of root.querySelectorAll('.pgtotal'))total.textContent=String(pgCount);

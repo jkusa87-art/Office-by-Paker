@@ -42,7 +42,10 @@ export function paginate(blocks: PageBlock[], height: number) {
       const next = blocks[i+1]?.top ?? b.bottom;
       // A large vertical space is still part of the layout. Account for all
       // intervening physical pages before the explicit break.
-      while(next+shift>end+0.5){
+      // The marker itself takes no room in print, so a break that merely follows the last
+      // line of a full page must not add an empty one.
+      const before=blocks[i-1]?.bottom, from=before!==undefined&&b.top-before<=24?Math.min(before,b.top):b.top;
+      while(from+shift>end+0.5){
         if(cuts.length>=maxCuts)return {cuts:[],gaps:[]};
         advance(end);
       }

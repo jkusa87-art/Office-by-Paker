@@ -305,11 +305,15 @@ table.keys td { padding:3px 14px 3px 0; }
 @media print { .doc .cols-sec { border:none; padding:0; } }
 /* strony pionowe i poziome w jednym dokumencie */
 .pgpapers { position:absolute; inset:0; z-index:-1; pointer-events:none; }
-.pgpapers > div { position:absolute; background-color:#fff; background-repeat:repeat-y; box-shadow:0 2px 14px rgba(0,0,0,.15); }
+.pgpapers > div:not(.pgwm) { position:absolute; background-color:#fff; background-repeat:repeat-y; box-shadow:0 2px 14px rgba(0,0,0,.15); }
 .writer:not(.draft) .sheet.mixed-pages { isolation:isolate; background-color:transparent; box-shadow:none; }
 .doc > .page-sect { display:flow-root; margin-top:0; margin-bottom:0; column-span:all; }
 .sheet:not(.mixed-pages) .page-sect { background-color:#fff; }
 @media screen { .sheet.mixed-pages .doc { column-rule:none !important; } }
+/* znak wodny na środku każdej strony, pod treścią */
+.pgwm { position:absolute; inset:0; overflow:hidden; }
+.pgwm > b { position:absolute; left:0; background:var(--mark) center / 100% 100% no-repeat; }
+@media screen { .writer:not(.draft) .sheet.marked-pages { isolation:isolate; } }
 .pgm.turn { border-top:0; }
 .writer.draft .pgpapers, .mobile .pgpapers { display:none; }
 .writer.draft .page-sect, .mobile .page-sect { border:1px dashed #cbd5e0; border-width:1px 0; padding:4px 0; overflow-x:auto; }

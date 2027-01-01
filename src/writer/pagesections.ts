@@ -105,7 +105,7 @@ export function sectionPrintCss(doc: HTMLElement, page: PageSetup, margins: (p: 
 }
 
 const GAP = 18; // odstęp między kartkami o różnym ułożeniu, w pikselach
-export interface Paper { page: PageSetup; top: number; bottom: number; left: number; lines: [number, number][] }
+export interface Paper { page: PageSetup; top: number; bottom: number; left: number; lines: [number, number][]; /** Początki kolejnych stron tej kartki, licząc od jej góry. */ pages: number[] }
 export interface SheetLayout { width: number; padding: [number, number, number, number]; height: number; cuts: { top: number; turn: boolean }[]; papers: Paper[]; rules: string[] }
 
 const sidePads = (width: number, p: PageSetup): [number, number] => {
@@ -170,7 +170,7 @@ export function layoutSections(doc: HTMLElement, sheet: HTMLElement, style: HTML
     for (const c of got.cuts) cuts.push({ top: mt0 + start + c, turn: false });
     const used = Math.max(0, ...blocks.map((b) => b.bottom));
     const lines = inColumns ? [0, ...inColumns].map((c): [number, number] => [mt0 + start + c, mt0 + start + Math.min(c + H, Math.max(c, used))]) : [];
-    papers.push({ page: r.page, top: mt0 + paperTop, bottom: mt0 + bottom, left: (width - cmToPx(pageW(r.page))) / 2, lines });
+    papers.push({ page: r.page, top: mt0 + paperTop, bottom: mt0 + bottom, left: (width - cmToPx(pageW(r.page))) / 2, lines, pages: [0, ...got.cuts] });
     const shift = start - flow0;
     if (Math.abs(shift) > 0.01) added.push(`${scope} > :nth-child(n+${r.from + 1}):nth-child(-n+${r.to}){position:relative;top:${shift}px}`);
     if (!next) { if (shift < 0) added.push(`${scope}{margin-bottom:${shift}px}`); return; }
