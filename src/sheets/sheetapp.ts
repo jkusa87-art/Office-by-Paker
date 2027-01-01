@@ -28,6 +28,7 @@ import { openTableWizard, tableValue, BUDGET_CATEGORIES, type TableSpec } from '
 import { createVoice, toNum } from '../voicecmd';
 import { buildPivotTable } from './pivot';
 import { mountPivotConfigurator, writePivotTable } from './pivotConfig';
+import { buildInvoice } from './invoice';
 import { Sparkline, sparkSvg, sparkValues, ColorScale, scaleColor, sparseScaleBounds, CondOp, CondRule, OP_LABEL, Validation, condFor, inRect, shiftRect, validateInput, validationAt, replaceValidation, validationBoundKind, validationBounds, conditionalColor } from './rules';
 import { dialog, download, toast } from '../ui';
 import { printJob, type PrintJob } from '../printing';
@@ -342,7 +343,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         const mg = masters.get(k);
         const span = mg ? `${mg.cs > 1 ? ` colspan="${mg.cs}"` : ''}${mg.rs > 1 ? ` rowspan="${mg.rs}"` : ''}` : '';
         const nt = sheet().cells[k]?.note; if (nt) cls.push('hasnote');
-        html += `<td class="${cls.join(' ')}"${nt || dec?.link ? ` title="${esc(nt ?? (dec!.link!.tip ?? dec!.link!.url ?? dec!.link!.loc ?? '') + ' (Ctrl+klik otwiera)')}"` : ''} data-r="${r}" data-c="${c}" style="${esc(st.join(';'))}"${span}>${dec?.filter ? `<button type="button" class="af-b${dec.filter.on ? ' on' : ''}" tabindex="-1" title="Filtr" data-af="${c}">${dec.filter.on ? '▼' : '▾'}</button>` : ''}${iconHtml(dec)}${dec?.look.hide ? '' : esc(formatValue(v, s?.fmt))}</td>`;
+        html += `<td class="${cls.join(' ')}"${nt || dec?.link ? ` title="${esc(nt ?? (dec!.link!.tip ?? dec!.link!.url ?? dec!.link!.loc ?? '') + ' (Ctrl+klik otwiera)')}"` : ''} data-r="${r}" data-c="${c}" style="${esc(st.join(';'))}"${span}>${dec?.filter ? `<button type="button" class="af-b${dec.filter.on ? ' on' : ''}" tabindex="-1" title="Filtr" data-af="${c}">${dec.filter.on ? '▼' : '▾'}</button>` : ''}${r === sel.ar && c === sel.ac && !dec?.filter && !sheet().protect && validationAt(sheet(), r, c)?.kind === 'list' ? '<button type="button" class="af-b dl-b" tabindex="-1" title="Wybierz z listy" data-dl="1">▾</button>' : ''}${iconHtml(dec)}${dec?.look.hide ? '' : esc(formatValue(v, s?.fmt))}</td>`;
       }
       if (colList.length === frozenCols) html += side(padL, 'td');
       html += side(padR, 'td') + '</tr>';
@@ -935,6 +936,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         }
         wb.sheets.push(newSheet(nm)); si = wb.sheets.length - 1;
       }
+      if (sp.invoice) { const r = buildInvoice(sheet(), sp.invoice, sp.emptyRows, sp.header); sel = { ar: r, ac: 1, fr: r, fc: 1 }; return; }
       const sh = sheet(); const top = sp.title ? 2 : 0; const nC = sp.cols.length;
       const FM: Record<string, string | undefined> = { money: '#,##0.00 "zł"', date: 'dd.mm.yyyy', time: 'hh:mm', percent: '0.00%', num: undefined, text: undefined };
       const bd = sp.borders ? 'tblr' : undefined;
@@ -990,7 +992,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       sh.freeze = { rows: top + 1, cols: 0 };
       sel = { ar: top + 1, ac: 0, fr: top + 1, fc: 0 };
     });
-    renderTabs(); toast(root, 'Tabela gotowa. Wpisz dane lub popraw nagłówki ręcznie.');
+    renderTabs(); toast(root, sp.invoice ? 'Faktura gotowa. Wpisz pozycje, a sumy policzą się same.' : 'Tabela gotowa. Wpisz dane lub popraw nagłówki ręcznie.');
   }
 
   // ---------- polecenia głosowe i wpisywanie danych głosem
@@ -1098,6 +1100,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     if (rz) { startResize(e, Number(rz.dataset.rz)); return; }
     const rrz = t.closest<HTMLElement>('[data-rrz]');
     if (rrz) { startRowResize(e, Number(rrz.dataset.rrz)); return; }
+    if (t.closest('[data-dl]')) { e.preventDefault(); e.stopPropagation(); if (editing) commitEdit('none'); openList(); return; }
     const fhTd = t.closest<HTMLElement>('td.c.fh');
     if (fhTd && !editing) { const b = fhTd.getBoundingClientRect(); if (e.clientX >= b.right - 9 && e.clientY >= b.bottom - 9) { startFillDrag(e); return; } }
     const afb = t.closest<HTMLElement>('[data-af]');
@@ -1213,6 +1216,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   wrap.addEventListener('keydown', (e) => {
     if (editing || e.isComposing || e.keyCode === 229) return;
     const mod = e.ctrlKey || e.metaKey;
+    if (e.altKey && !mod && e.key === 'ArrowDown' && validationAt(sheet(), sel.ar, sel.ac)?.kind === 'list') { e.preventDefault(); openList(); return; }
     const move = (dr: number, dc: number) => {
       e.preventDefault();
       if (mod) { // Ctrl+strzałka: skok do krawędzi danych
@@ -1715,9 +1719,21 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   click('cfbtn', condDialog); click('dvbtn', dvDialog);
   // lista rozwijana: podpowiedzi w polu edycji
   const dl = document.createElement('datalist'); dl.id = 'dvlist'; root.appendChild(dl);
+  /** Wartość z listy tak, jak pokazuje ją komórka (np. 23% zamiast 0.23). */
+  const listLabel = (x: string, r: number, c: number) => { const f = getCell(sheet(), r, c)?.s?.fmt; return f && x.trim() && Number.isFinite(Number(x)) ? formatValue(Number(x), f) : x; };
+  function openList() {
+    const { ar: r, ac: c } = sel, owner = sheet(), rule = validationAt(owner, r, c), at = gridEl.querySelector(`td.c[data-r="${r}"][data-c="${c}"]`)?.getBoundingClientRect();
+    if (rule?.kind !== 'list' || owner.protect || !at) return;
+    tools.pickList((rule.items ?? []).map((x) => [x, listLabel(x, r, c)]), at, (x) => {
+      if (leftWorkbook || !root.isConnected || sheet() !== owner || owner.protect) return;
+      // Liczba z listy trafia do komórki jako liczba, a reszta dokładnie tak, jak jest na liście.
+      const prev = getCell(owner, r, c), n = Number(x), numeric = !!x.trim() && Number.isFinite(n) && String(n) === x;
+      applyCellInput(r, c, { s: prev?.s, note: prev?.note, v: numeric ? n : x }, true); render(); wrap.focus();
+    });
+  }
   editor.addEventListener('focus', () => {
     if (!editing) return; const dv = validationAt(sheet(), editing.r, editing.c);
-    if (dv?.kind === 'list') { dl.innerHTML = (dv.items ?? []).map((x) => `<option value="${esc(x)}">`).join(''); editor.setAttribute('list', 'dvlist'); } else editor.removeAttribute('list');
+    if (dv?.kind === 'list') { dl.innerHTML = (dv.items ?? []).map((x) => `<option value="${esc(listLabel(x, editing!.r, editing!.c))}">`).join(''); editor.setAttribute('list', 'dvlist'); } else editor.removeAttribute('list');
   });
 
   // ---------- filtr wg wartości (ukrywanie wierszy)

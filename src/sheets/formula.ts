@@ -753,7 +753,7 @@ export function parseFormula(src: string): Node {
           else {
             for (;;) {
               // Functions with supported optional arguments may use explicit empty slots.
-              const omitAt:Record<string,number>={TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:0,INDEX:1,OFFSET:3,TEXTBEFORE:0,TEXTAFTER:0,TEXTJOIN:0,COMPLEX:0,SUBSTITUTE:3,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,RANDARRAY:0,TREND:1,GROWTH:1,LINEST:1,LOGEST:1,EUROCONVERT:3,DCOUNT:1,DCOUNTA:1,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,COUPDAYBS:3,COUPDAYS:3,COUPDAYSNC:3,COUPNCD:3,COUPPCD:3,COUPNUM:3,PRICE:6,YIELD:6,DURATION:5,MDURATION:5,PRICEMAT:5,YIELDMAT:5,AMORLINC:6,DOLLAR:1,PMT:3,PV:3,FV:3,ATAN2:0,LOG:0,TRIMMEAN:0,RANK:0,'RANK.AVG':0,NUMBERVALUE:1,ADDRESS:2,PERCENTRANK:2,'PERCENTRANK.INC':2,'PERCENTRANK.EXC':2,FIXED:1,UNIQUE:1,DISC:4,INTRATE:4,RECEIVED:4,PRICEDISC:4,YIELDDISC:4,ACCRINTM:3,ACCRINT:4,ODDLPRICE:7,ODDLYIELD:7,VDB:5,DB:4,RATE:3};
+              const omitAt:Record<string,number>={IF:1,IFERROR:1,TAKE:1,DROP:1,EXPAND:1,TOCOL:1,TOROW:1,XMATCH:2,XLOOKUP:0,INDEX:1,OFFSET:3,TEXTBEFORE:0,TEXTAFTER:0,TEXTJOIN:0,COMPLEX:0,SUBSTITUTE:3,TEXTSPLIT:1,SORTBY:2,WEEKDAY:1,SEQUENCE:0,RANDARRAY:0,TREND:1,GROWTH:1,LINEST:1,LOGEST:1,EUROCONVERT:3,DCOUNT:1,DCOUNTA:1,SORT:1,FILTER:2,WRAPROWS:2,WRAPCOLS:2,WORKDAY:2,NETWORKDAYS:2,'WORKDAY.INTL':2,'NETWORKDAYS.INTL':2,COUPDAYBS:3,COUPDAYS:3,COUPDAYSNC:3,COUPNCD:3,COUPPCD:3,COUPNUM:3,PRICE:6,YIELD:6,DURATION:5,MDURATION:5,PRICEMAT:5,YIELDMAT:5,AMORLINC:6,DOLLAR:1,PMT:3,PV:3,FV:3,ATAN2:0,LOG:0,TRIMMEAN:0,RANK:0,'RANK.AVG':0,NUMBERVALUE:1,ADDRESS:2,PERCENTRANK:2,'PERCENTRANK.INC':2,'PERCENTRANK.EXC':2,FIXED:1,UNIQUE:1,DISC:4,INTRATE:4,RECEIVED:4,PRICEDISC:4,YIELDDISC:4,ACCRINTM:3,ACCRINT:4,ODDLPRICE:7,ODDLYIELD:7,VDB:5,DB:4,RATE:3};
               const firstOptional=omitAt[PL[up]??up];
               if ((lambdaNames.has(up.toLowerCase())||(firstOptional!==undefined && args.length>=firstOptional)) && (peek()?.t==='sep'||peek()?.t==='rp')) args.push({t:'omitted'});
               else args.push(expr(1));
@@ -1062,6 +1062,8 @@ export class Evaluator {
       this.scope = savedScope;
       // nieobsługiwana funkcja z pliku: pokaż wartość zapisaną w pliku (cache)
       if (isErr(v) && v.code === '#NAZWA?' && cell.v !== undefined) v = cell.v;
+      // Wzór wskazujący pustą komórkę pokazuje 0; wewnątrz innych wzorów pustka pozostaje pustką.
+      if (v === null) v = 0;
       this.stack.delete(k);
     } else v = cell.error&&typeof cell.v==='string'?new Err(internalErrorCode(cell.v)??'#ARG!'):cell.v??null;
     if (typeof v === 'number') v = finiteResult(v);
@@ -1151,8 +1153,12 @@ export class Evaluator {
         }
         return rows;
       }
-      case 'un': { const a = this.num(this.ev(n.a, si)); return isErr(a) ? a : -a; }
-      case 'pct': { const a = this.num(this.ev(n.a, si)); return isErr(a) ? a : a / 100; }
+      case 'un': case 'pct': {
+        const one = (v: Val): Val => { const a = this.num(v); return isErr(a) ? a : n.t === 'un' ? -a : a / 100; };
+        const raw = this.ev(n.a, si);
+        // Np. --(A1:A6="x") w SUMA.ILOCZYNÓW: działanie na każdym elemencie.
+        return Array.isArray(raw) && (raw.length > 1 || (raw[0]?.length ?? 0) > 1) ? raw.map((row) => row.map(one)) : one(this.scalar(raw));
+      }
       case 'bin': {
         const ra = this.ev(n.a, si), rb = this.ev(n.b, si);
         if ((Array.isArray(ra) && (ra.length > 1 || ra[0].length > 1)) || (Array.isArray(rb) && (rb.length > 1 || rb[0].length > 1))) {
@@ -1192,10 +1198,12 @@ export class Evaluator {
   num(v: Val | Val[][]): number | Err {
     const s = this.scalar(v);
     if (isErr(s)) return s;
-    if (s === null || s === '') return 0;
+    if (s === null) return 0;
     if (typeof s === 'number') return finiteResult(s);
     if (typeof s === 'boolean') return s ? 1 : 0;
-    const n = Number(String(s).replace(',', '.'));
+    // Pusty tekst to nie liczba (jak w Excelu); „5%” to 0,05.
+    const text = String(s).trim().replace(',', '.'), pct = text.endsWith('%');
+    const n = text === '' ? NaN : pct ? decimalPercent(text.slice(0, -1).trim(), 1) : Number(text);
     return Number.isNaN(n) ? new Err('#ARG!') : finiteResult(n);
   }
   str(v: Val): string {
@@ -1724,7 +1732,7 @@ export class Evaluator {
           if(v===null||isErr(v)||typeof v!==typeof wanted)continue;
           if(compare(v,wanted,'<=')&&(best<0||compare(v,keys[best],'>=')))best=i;
         }
-        return best<0?new Err('#N/D!'):results[best]??0;
+        return best<0?new Err('#N/D!'):results[best];
       }
       case 'VLOOKUP': case 'HLOOKUP': {
         if (args.length < 3 || args.length > 4) return new Err('#ARG!');
@@ -1739,7 +1747,7 @@ export class Evaluator {
         if (offset >= (vertical ? grid[0]?.length ?? 0 : grid.length)) return new Err('#ADR!');
         const keys = vertical ? grid.map(row => row[0]) : grid[0] ?? [];
         const exact = !this.truthy(approximate);
-        const matches = typeof key === 'string' && /[*?]|~~/.test(key) ? exactLookup(key) : (v: Val) => compare(v,key,'=');
+        const matches = sameKey(key, true);
         let at = -1;
         for (const [i,v] of keys.entries()) {
           if (isErr(v)) continue;
@@ -1747,7 +1755,7 @@ export class Evaluator {
           else if (typeof v === typeof key && compare(v,key,'<=')) at = i;
         }
         if (at < 0) return new Err('#N/D!');
-        return (vertical ? grid[at][offset] : grid[offset][at]) ?? 0;
+        return vertical ? grid[at][offset] : grid[offset][at];
       }
       default: return this.call2(name, args, si);
     }
@@ -2118,7 +2126,7 @@ export class Evaluator {
       }
       case 'PRODUCT': {
         const values=this.flat(args,si,true),error=values.find(isErr);if(error)return error;
-        return NUM(stableProduct(values as number[]));
+        return values.length ? NUM(stableProduct(values as number[])) : 0;
       }
       case 'GEOMEAN': case 'HARMEAN': case 'AVEDEV': {
         const raw = this.flat(args, si, true);
@@ -3777,7 +3785,7 @@ export class Evaluator {
       }
       case 'VALUE': {
         if (args.length !== 1) return new Err('#ARG!');
-        const v = arg(0); if (isErr(v) || typeof v === 'number') return v;
+        const v = arg(0) ?? 0; if (isErr(v) || typeof v === 'number') return v;
         if(typeof v==='string'){
           const parsed=calendarInput(v.trim());
           if(typeof parsed?.v==='number')return NUM(parsed.v);
@@ -3911,7 +3919,7 @@ export class Evaluator {
         const pad=args[5]&&args[5].t!=='omitted'?arg(5):new Err('#N/D!');
         return rows.map(r=>Array.from({length:width},(_,i)=>i<r.length?r[i]:pad));
       }
-      case 'TEXT': { if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!'); const v = arg(0); if (isErr(v)) return v; const fmt = arg(1); return isErr(fmt) ? fmt : formatValue(v, this.str(fmt)); }
+      case 'TEXT': { if(args.length!==2||args.some(a=>a.t==='omitted'))return new Err('#ARG!'); const v = arg(0); if (isErr(v)) return v; const fmt = arg(1); return isErr(fmt) ? fmt : formatValue(v, polishFormat(this.str(fmt))); }
       // ---- wyszukiwanie
       case 'INDIRECT': case 'OFFSET': {
         const a=this.dynamicReference(name,args,si,0);
@@ -3931,9 +3939,10 @@ export class Evaluator {
         // Zero returns a complete row or column (both zero: entire array).
         if(!r||!c){
           const selected=r?[t[r-1]]:t;
-          return selected.map(row=>(c?[row[c-1]]:row).map(v=>v??0));
+          const part=selected.map(row=>c?[row[c-1]]:row);
+          return part.length===1&&part[0].length===1?part[0][0]:part.map(row=>row.map(v=>v??0));
         }
-        return t[r-1][c-1]??0;
+        return t[r-1][c-1];
       }
       case 'XMATCH': {
         if(args.length<2||args.length>4)return new Err('#ARG!');
@@ -3944,7 +3953,7 @@ export class Evaluator {
         const grid=rng(1);
         if(grid.length>1&&(grid[0]?.length??0)>1)return new Err('#N/D!');
         const values=grid.flat();
-        const matches=mode===2?exactLookup(key):(v:Val)=>!isErr(v)&&compare(v,key,'=');
+        const matches=sameKey(key,mode===2);
         // Binary wildcard matching is not ordered: use a bounded linear scan.
         // For binary modes validate ordering rather than return a wrong position.
         if(Math.abs(search)===2&&mode!==2){
@@ -4296,7 +4305,7 @@ export class Evaluator {
         if (!horizontal && range[0]?.length !== 1) return new Err('#ARG!');
         const look = range.flat();
         if (look.length !== (horizontal ? ret[0]?.length : ret.length)) return new Err('#ARG!');
-        const exact = mode === 2 ? exactLookup(key) : (v: Val) => compare(v, key, '=');
+        const exact = sameKey(key, mode === 2);
         let best = -1;
         if(Math.abs(search)===2&&mode!==2){
           const index=binaryLookupIndex(look,key,mode,search);
@@ -4315,7 +4324,7 @@ export class Evaluator {
         }
         if (best < 0) return args[3] && args[3].t !== 'omitted' ? arg(3) : new Err('#N/D!');
         const result = horizontal ? ret.map(row => [row[best] ?? 0]) : [ret[best].map(v => v ?? 0)];
-        return result.length === 1 && result[0].length === 1 ? result[0][0] : result;
+        return result.length === 1 && result[0].length === 1 ? (horizontal ? ret[0][best] : ret[best][0]) : result;
       }
       case 'ROW': case 'COLUMN': {
         if(!args.length)return this.origin ? (name==='ROW'?this.origin.r:this.origin.c)+1 : new Err('#ARG!');
@@ -5125,15 +5134,23 @@ export class Evaluator {
   }
 }
 
+const polish = new Intl.Collator('pl', { sensitivity: 'accent' });
 function compare(a: Val, b: Val, op: string): boolean {
-  const norm = (v: Val) => (v === null ? '' : v);
-  let x = norm(a), y = norm(b);
-  if (typeof x === 'string' && typeof y === 'string') { x = x.toLowerCase(); y = y.toLowerCase(); }
-  else if (typeof x !== typeof y) { // liczby < tekst < logiczne
+  // Pusta komórka przyjmuje typ drugiej strony (0, "" albo FAŁSZ); pusty tekst to nadal tekst i nie równa się zeru.
+  const blank = (v: Val, other: Val): Val => v !== null ? v : typeof other === 'number' ? 0 : typeof other === 'boolean' ? false : '';
+  let x: unknown = blank(a, b), y: unknown = blank(b, a);
+  if (typeof x === 'string' && typeof y === 'string') {
+    x = x.toLowerCase(); y = y.toLowerCase();
+    // „ą” stoi przed „b”: litery spoza podstawowego alfabetu układamy słownikowo.
+    if (x !== y && /[^\x00-\x7f]/.test((x as string) + y)) { const n = polish.compare(x as string, y as string); if (n) { x = n; y = 0; } }
+  } else if (typeof x !== typeof y) { // liczby < tekst < logiczne
     const rank = (v: unknown) => (typeof v === 'number' ? 0 : typeof v === 'string' ? 1 : 2);
-    if (x === '' && typeof y === 'number') x = 0; else if (y === '' && typeof x === 'number') y = 0;
-    else { x = rank(x); y = rank(y); }
+    x = rank(x); y = rank(y);
   }
+  else if (typeof x === 'number' && x !== y && Math.abs(x - (y as number)) < Math.abs(x) * 1e-15) y = x; // 0,1+0,2 = 0,3 (15 cyfr, jak w Excelu)
+  return ordered(x as number, y as number, op);
+}
+function ordered(x: number, y: number, op: string): boolean {
   switch (op) {
     case '=': return x === y; case '<>': return x !== y;
     case '<': return x < y; case '>': return x > y; case '<=': return x <= y; default: return x >= y;
@@ -5217,9 +5234,15 @@ function searchWildcard(key:string,text:string,start:number):number|Err {
   return offset;
 }
 
+/** Dokładna zgodność szukanej wartości: pusta komórka nie jest zerem ani pustym tekstem, a pusty klucz to 0. */
+function sameKey(key: Val, wildcards: boolean): (v: Val) => boolean {
+  const want = key === null ? 0 : key;
+  if (wildcards && typeof want === 'string' && /[*?]|~~/.test(want)) return exactLookup(want);
+  return (v) => v !== null && !isErr(v) && typeof v === typeof want && compare(v, want, '=');
+}
 // Exact lookup text is not a SUMIF criterion: comparison prefixes are literal.
 function exactLookup(key: Val): (v: Val) => boolean {
-  if (typeof key !== 'string') return v => !isErr(v) && compare(v,key,'=');
+  if (typeof key !== 'string') return sameKey(key, false);
   const pattern=wildcardTokens(key);
   return v => {
     if (typeof v !== 'string') return false;
@@ -5237,20 +5260,52 @@ function exactLookup(key: Val): (v: Val) => boolean {
   };
 }
 
-function criterion(c: Val): (v: Val) => boolean {
-  if (typeof c === 'string') {
-    const m = /^(<>|<=|>=|=|<|>)(.*)$/.exec(c);
-    if (m) {
-      if ((m[1] === '=' || m[1] === '<>') && /[*?]|~~/.test(m[2])) {
-        const match = exactLookup(m[2]);
-        return v => !isErr(v) && (m[1] === '=' ? match(v) : !match(v));
-      }
-      const rhs = m[2] !== '' && !Number.isNaN(Number(m[2])) ? Number(m[2]) : m[2];
-      return (v) => compare(v, rhs, m[1]);
-    }
-    if (/[*?]|~~/.test(c)) return exactLookup(c);
+/** Wzorzec funkcji TEKST zapisany po polsku: „rrrr-mm-dd”, „gg:mm”, „# ##0,00”. Zapis angielski zostaje bez zmian. */
+export function polishFormat(code: string): string {
+  const parts = code.split(/("[^"]*"|\\.|\[[^\]]*\])/), bare = parts.filter((_, i) => i % 2 === 0).join('\u0001');
+  const years = /r{2,4}/i.test(bare) && !/y/i.test(bare), hours = /g{1,2}(?=:)/i.test(bare) && !/h/i.test(bare);
+  // Przecinek dziesiętny poznajemy po jednym lub dwóch zerach za nim albo po spacji między tysiącami; „0,000” i „#,##0” to zapis angielski.
+  const number = !/[0#?]\.[0#?]/.test(bare) && (/[#0][ \u00a0][#0]{3}/.test(bare) || /[#0],0{1,2}(?![0#])/.test(bare));
+  return parts.map((p, i) => {
+    if (i % 2) return p;
+    if (/^standardowe$/i.test(p.trim())) return 'General';
+    if (years) p = p.replace(/r{2,4}/gi, (m) => 'y'.repeat(m.length === 3 ? 4 : m.length));
+    if (hours) p = p.replace(/g{1,2}(?=:)/gi, (m) => 'h'.repeat(m.length));
+    return number ? p.replace(/([#0?]),(?=[#0?])/g, '$1.').replace(/([#0])[ \u00a0](?=[#0]{3})/g, '$1,') : p;
+  }).join('');
+}
+/** Liczba zapisana w warunku tekstem: 10, 0,5, 50% albo data. */
+function criterionNumber(t: string): number | undefined {
+  const text = t.trim(); if (!text) return undefined;
+  if (/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?%?$/.test(text)) {
+    const pct = text.endsWith('%'), raw = (pct ? text.slice(0, -1) : text).replace(',', '.');
+    return pct ? decimalPercent(raw, 1) : Number(raw);
   }
-  return (v) => compare(v, c, '=');
+  if (!/^(?:\d{4}-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}[./]\d{4})/.test(text)) return undefined;
+  const date = calendarInput(text)?.v;
+  return typeof date === 'number' ? date : undefined;
+}
+/** Warunek SUMA.JEŻELI i podobnych: liczby porównujemy z liczbami, teksty z tekstami, a puste komórki pasują tylko do "=", "" i "<>x". */
+function criterion(c: Val): (v: Val) => boolean {
+  if (isErr(c)) return (v) => isErr(v) && v.code === c.code;
+  let op = '', rhs: Val = c === null ? 0 : c;
+  if (typeof rhs === 'string') {
+    const m = /^(<>|<=|>=|=|<|>)([\s\S]*)$/.exec(rhs);
+    if (m) { op = m[1]; rhs = m[2]; }
+    if (rhs === '') return op === '' ? (v) => v === null || v === '' : op === '=' ? (v) => v === null : op === '<>' ? (v) => v !== null : () => false;
+  }
+  const text = typeof rhs === 'string' ? rhs : '', bool = typeof rhs === 'boolean' ? rhs : /^(?:true|prawda)$/i.test(text) ? true : /^(?:false|fałsz)$/i.test(text) ? false : undefined;
+  const num = typeof rhs === 'number' ? rhs : bool === undefined ? criterionNumber(text) : undefined;
+  if (op === '' || op === '=' || op === '<>') {
+    const pattern = num === undefined && bool === undefined ? exactLookup(text) : undefined;
+    const same = (v: Val): boolean => v === null || isErr(v) ? false
+      : num !== undefined ? (typeof v === 'number' ? compare(v, num, '=') : typeof v === 'string' && criterionNumber(v) === num)
+      : bool !== undefined ? v === bool || (typeof v === 'string' && v.toLowerCase() === text.toLowerCase() && text !== '') : pattern!(v);
+    return op === '<>' ? (v) => !same(v) : same;
+  }
+  if (num !== undefined) return (v) => typeof v === 'number' && compare(v, num, op);
+  if (bool !== undefined) return (v) => typeof v === 'boolean' && compare(v, bool, op);
+  return (v) => typeof v === 'string' && compare(v, text, op);
 }
 
 // ---------------- narzędzia: przepisywanie referencji ----------------

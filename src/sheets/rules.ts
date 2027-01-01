@@ -1,6 +1,6 @@
 // Formatowanie warunkowe i sprawdzanie poprawności danych (model, ocena, zapis/odczyt XLSX).
 import type { Sheet } from './model';
-import { addr, parseAddr, MAX_ROWS, MAX_COLS, calendarInput } from './model';
+import { addr, parseAddr, parseInput, MAX_ROWS, MAX_COLS, calendarInput } from './model';
 import { shiftFormula } from './formula';
 import { esc, colorToHex } from '../io/util';
 
@@ -217,7 +217,8 @@ export function validateInput(g: Validation, text: string, allowFormula = true):
   if (text === '' || (allowFormula && text.startsWith('=') && text.length > 1)) return null;
   // List items are exact cell strings, including their leading/trailing
   // spaces. Match case-insensitively without trimming either side.
-  if (g.kind === 'list') return (g.items ?? []).some((x) => x.toLowerCase() === text.toLowerCase()) ? null : `Dozwolone wartości: ${(g.items ?? []).join(', ')}`;
+  // Pozycja „23%” pasuje też do liczby 0,23, którą daje jej wpisanie.
+  if (g.kind === 'list') return (g.items ?? []).some((x) => x.toLowerCase() === text.toLowerCase() || (/^-?\d+(\.\d+)?$/.test(text) && parseInput(x)?.v === Number(text))) ? null : `Dozwolone wartości: ${(g.items ?? []).join(', ')}`;
   if (t === '' && g.kind !== 'textLength') return null;
   const n = g.kind==='textLength' ? Array.from(text).length : parseValidationBound(g.kind,t);
   if (n === null || n === undefined) return g.kind==='date'?'Wpisz poprawną datę.':g.kind==='time'?'Wpisz poprawną godzinę.':'Wpisz liczbę.';

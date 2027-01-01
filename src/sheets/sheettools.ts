@@ -148,6 +148,24 @@ export function sheetTools(x: ToolCtx) {
     const n = Object.keys(sh.filterHidden ?? {}).length; toast(root, n ? `Filtr ukrył wiersze: ${n}.` : 'Widoczne są wszystkie wiersze.');
   }
   const CONDS: [FilterOp, string][] = [['contains', 'zawiera'], ['notcontains', 'nie zawiera'], ['begins', 'zaczyna się od'], ['ends', 'kończy się na'], ['eq', 'jest równe'], ['ne', 'jest różne od'], ['gt', 'większe niż'], ['ge', 'większe lub równe'], ['lt', 'mniejsze niż'], ['le', 'mniejsze lub równe']];
+  /** Wybór z listy rozwijanej komórki: pary [wartość, napis]. */
+  function pickList(items: [string, string][], at: DOMRect, pick: (value: string) => void) {
+    closePop();
+    const box = document.createElement('div'); pop = box; box.className = 'af-pop dl-pop'; box.setAttribute('role', 'listbox'); box.setAttribute('aria-label', 'Wybierz z listy');
+    box.innerHTML = items.length ? items.map(([, l], i) => `<button type="button" role="option" data-notr data-i="${i}">${esc(l)}</button>`).join('') : '<p>Lista jest pusta.</p>';
+    root.appendChild(box);
+    const w = box.offsetWidth, h = box.offsetHeight;
+    box.style.left = Math.max(4, Math.min(at.left, innerWidth - w - 4)) + 'px';
+    box.style.top = (at.bottom + h > innerHeight - 4 ? Math.max(4, at.top - h) : at.bottom) + 'px';
+    box.addEventListener('click', (e) => { const b = (e.target as HTMLElement).closest<HTMLElement>('[data-i]'); if (b) { closePop(); pick(items[Number(b.dataset.i)][0]); } });
+    box.addEventListener('keydown', (e) => {
+      e.stopPropagation(); const all = Array.from(box.querySelectorAll('button')), i = all.indexOf(document.activeElement as HTMLButtonElement);
+      if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); closePop(); x.wrap.focus(); }
+      else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); all[(i + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus(); }
+    });
+    setTimeout(() => { if (pop === box) document.addEventListener('mousedown', away, true); }, 0);
+    box.querySelector('button')?.focus({ preventScroll: true });
+  }
   function openFilter(r: number, c: number, at: DOMRect) {
     closePop(); const sh = x.sheet(); let a = areaAt(sh, r, c);
     if (!a && sh.filter?.r1 === r && sh.filter.c === c) { const copy = { ...sh, tables: undefined } as Sheet; upgrade(copy); a = areaAt(copy, r, c); }
@@ -369,6 +387,6 @@ export function sheetTools(x: ToolCtx) {
     void a;
   }
   let x2norm = (s: string) => s;
-  return { toggleFilter, openFilter, tableDialog, linkDialog, openLink, cellLink, pageDialog, rulesDialog, seekDialog, closePop, setSort: (f: typeof sortRange) => { sortRange = f; }, setNormalize: (f: (s: string) => string) => { x2norm = f; } };
+  return { toggleFilter, openFilter, pickList, tableDialog, linkDialog, openLink, cellLink, pageDialog, rulesDialog, seekDialog, closePop, setSort: (f: typeof sortRange) => { sortRange = f; }, setNormalize: (f: (s: string) => string) => { x2norm = f; } };
 }
 export type { DataTable };

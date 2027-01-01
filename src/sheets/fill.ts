@@ -1,7 +1,7 @@
 import { addr, getCell, key, MAX_COLS, MAX_ROWS, setCell, type Cell, type Merge, type Workbook } from './model';
 import { ARRAY_FN, Evaluator, isErr, shiftFormula } from './formula';
 import { validationAt, validateCellValue } from './rules';
-import { parseFmt } from './format';
+import { formatValue, parseFmt } from './format';
 
 type Write = { r: number; c: number; cell: Cell | undefined };
 type FillPlan = { ok: true; writes: Write[] } | { ok: false; error: string };
@@ -43,7 +43,11 @@ function validatedPlan(wb:Workbook,si:number,writes:Write[]):FillPlan {
       const value=cell?.f===undefined&&!cell?.error?cell?.v:evalCandidate.value(si,r,c);
       if(isErr(value)) return fail(addr(r,c)+': błąd formuły w komórce z walidacją.');
       const error=validateCellValue(rule,value);
-      if(error) return fail(addr(r,c)+': '+error);
+      if(error){
+        // W komunikacie pokazujemy pozycje listy tak, jak widać je w komórce (23%, nie 0.23).
+        const fmt=getCell(sh,r,c)?.s?.fmt;
+        return fail(addr(r,c)+': '+(rule.kind==='list'&&fmt?'Dozwolone wartości: '+(rule.items??[]).map(x=>x.trim()&&Number.isFinite(Number(x))?formatValue(Number(x),fmt):x).join(', '):error));
+      }
     }
   }
   return {ok:true,writes};
