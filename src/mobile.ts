@@ -3,15 +3,18 @@
 const QUERY = '(max-width: 700px), (pointer: coarse) and (max-height: 500px)';
 export const isPhone = (): boolean => typeof matchMedia === 'function' && matchMedia(QUERY).matches;
 
+import { T } from './i18n';
+import { menusOf, plain, searchMenus } from './menubar';
+
 export type MobileItem =
   | { id: string; label: string; title: string; when?: () => boolean } // klika przycisk o tym id
   | { color: string; label: string; title: string } // wybór koloru jak w polu o tym id
   | { select: string; title: string } // kopia listy wyboru
   | { step: string; dir: 1 | -1; label: string; title: string } // większa / mniejsza pozycja listy (rozmiar czcionki)
   | { run: () => void; label: string; title: string; when?: () => boolean };
-export type MobileAction = [label: string, run: (() => void) | null, when?: () => boolean]; // bez akcji = nagłówek działu
+export type MobileAction = [label: string, run: (() => void) | null, when?: () => boolean, icon?: string]; // bez akcji = nagłówek działu
 
-export interface MobileOpts { bar: MobileItem[]; insert: MobileAction[]; more: MobileAction[]; extra?: MobileItem[]; save: () => void }
+export interface MobileOpts { bar: MobileItem[]; insert: MobileAction[]; more: MobileAction[]; extra?: MobileItem[]; save: () => void; find?: () => void }
 
 /** Formaty zapisu i drukowanie z rozwijanego menu pełnego paska. */
 export const saveActions = (root: HTMLElement): MobileAction[] =>
@@ -114,26 +117,81 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
       if(!touchEditor)previous.focus({preventScroll:true});
     }
   };
-  const openSheet = (items: MobileAction[], title: string) => {
+  /** `grid`: duże kafelki z ikoną; `menu`: kafelki najczęstszych poleceń, szukanie i zwinięte działy. */
+  const openSheet = (items: MobileAction[], title: string, look: 'list' | 'grid' | 'menu' = 'list', quick: MobileAction[] = []) => {
     closeSheet(false);
     items = items.filter((it) => !it[2] || it[2]());
     sheetPrevious=document.activeElement;
     const overlay=document.createElement('div');sheet=overlay;overlay.className = 'm-sheet-bg';
     const box = document.createElement('div'); box.className = 'm-sheet';
     box.setAttribute('role','dialog');box.setAttribute('aria-modal','true');box.setAttribute('aria-label',title);
-    const cancel=button('Zamknij','Zamknij',()=>closeSheet(),'m-row');cancel.dataset.action='cancel';
-    box.appendChild(cancel);
-    for (const [label, run] of items) {
-      if (!run) { const h = document.createElement('div'); h.className = 'm-head'; h.textContent = label; box.appendChild(h); continue; }
-      box.appendChild(button(label, label, () => { closeSheet(); run(); }, 'm-row'));
+    const cancel=button('Zamknij','Zamknij',()=>closeSheet(),'m-x');cancel.dataset.action='cancel';
+    const div = (cls: string, text = '') => { const d = document.createElement('div'); d.className = cls; d.textContent = text; return d; };
+    box.append(cancel, div('m-title', title));
+    const row = ([label, run]: MobileAction) => button(label, label, () => { closeSheet(); run!(); }, 'm-row');
+    const tile = ([label, run, , icon]: MobileAction) => {
+      const text = T(label), m = /^([^\p{L}\d]\S*|[Tπ])\s+(.+)$/u.exec(text);
+      const b = button('', text, () => { closeSheet(); run!(); }, 'm-tile');
+      const i = document.createElement('i'), s = document.createElement('span');
+      i.setAttribute('aria-hidden', 'true'); i.textContent = icon ?? m?.[1] ?? ''; s.textContent = icon ? text : m?.[2] ?? text;
+      b.append(i, s);
+      b.title = s.textContent; b.setAttribute('aria-label', b.title);
+      return b;
+    };
+    const tiles = (list: MobileAction[]) => { const g = div('m-tiles'); g.append(...list.map(tile)); return g; };
+    // działy: nagłówek i to, co pod nim
+    const parts: { head: string; rows: MobileAction[] }[] = [];
+    for (const it of items) { if (!it[1]) parts.push({ head: it[0], rows: [] }); else { if (!parts.length) parts.push({ head: '', rows: [] }); parts[parts.length - 1].rows.push(it); } }
+    if (look !== 'menu') {
+      for (const { head, rows } of parts) {
+        if (head && head !== title) box.appendChild(div('m-head', head));
+        if (look === 'grid') box.appendChild(tiles(rows)); else box.append(...rows.map(row));
+      }
+    } else {
+      if (quick.length) box.appendChild(tiles(quick));
+      const find = document.createElement('input'), list = div('m-list');
+      find.type = 'search'; find.className = 'm-find'; find.placeholder = 'Szukaj w menu'; find.setAttribute('aria-label', 'Szukaj w menu'); find.enterKeyHint = 'search';
+      let open = -1;
+      const sections = () => {
+        list.replaceChildren();
+        parts.forEach(({ head, rows }, n) => {
+          if (!head) { list.append(...rows.map(row)); return; }
+          const h = button('', head, () => { open = open === n ? -1 : n; sections(); const now = list.querySelectorAll<HTMLElement>('.m-sec')[n]; now?.focus({ preventScroll: true }); now?.scrollIntoView?.({ block: 'nearest' }); }, 'm-row m-sec');
+          h.textContent = head; h.setAttribute('aria-expanded', String(open === n));
+          list.appendChild(h);
+          if (open === n) { const inner = div('m-in'); inner.append(...rows.map(row)); list.appendChild(inner); }
+        });
+        const all = button('Wszystkie narzędzia', 'Wszystkie narzędzia', () => { closeSheet(); setFull(true); }, 'm-row m-all');
+        list.appendChild(all);
+      };
+      const bare = (t: string) => plain(t).replace(/^[^\p{L}\d]+/u, '').replace(/…$/, '').trim();
+      const results = () => {
+        const words = plain(find.value).split(/\s+/).filter(Boolean);
+        if (!words.length) { sections(); return; }
+        const seen = new Set<string>(), found: MobileAction[] = [];
+        const add = (it: MobileAction) => { const k = bare(it[0]); if (!seen.has(k)) { seen.add(k); found.push(it); } };
+        for (const it of [...quick, ...opts.insert, ...items]) if (it[1] && (!it[2] || it[2]()) && words.every((w) => plain(`${it[0]} ${T(it[0])}`).includes(w))) add(it);
+        // wszystko, co jest w menu na komputerze, da się znaleźć także tutaj
+        for (const { it } of searchMenus(menusOf(app), find.value)) if (!/^(Wszystkie przyciski na pasku|Skróty klawiszowe|Szukaj w menu…)$/.test(it.label)) add([it.label, () => { if (!it.disabled?.()) it.run(); }]);
+        list.replaceChildren(...(found.length ? found.map(row) : [div('m-none', 'Nic nie znaleziono')]));
+      };
+      find.addEventListener('input', (e) => { if (!(e as InputEvent).isComposing) results(); });
+      find.addEventListener('compositionend', results);
+      find.addEventListener('focus', () => overlay.classList.add('m-finding')); // klawiatura zasłania dół ekranu, więc menu przechodzi na górę
+      find.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && find.value.trim()) { e.preventDefault(); list.querySelector<HTMLButtonElement>('button')?.click(); } });
+      box.append(find, list);
+      sections();
     }
     overlay.appendChild(box); app.appendChild(overlay);
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) closeSheet(); });
+    // Dotknięcie pola szukania przesuwa menu na górę, więc puszczenie palca wypada już na tle: to nie jest zamknięcie.
+    let pressed: EventTarget | null = null;
+    overlay.addEventListener('pointerdown', (e) => { pressed = e.target; });
+    overlay.addEventListener('click', (e) => { const outside = !pressed || pressed === overlay; pressed = null; if (e.target === overlay && outside) closeSheet(); });
     overlay.addEventListener('keydown',e=>{
       if(e.isComposing || e.keyCode===229){e.stopPropagation();return;}
       if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeSheet();return;}
       if(e.key==='Tab'){
-        const controls=Array.from(box.querySelectorAll<HTMLButtonElement>('button:not(:disabled):not([hidden])'));
+        const controls=Array.from(box.querySelectorAll<HTMLButtonElement>('button:not(:disabled):not([hidden]),input'));
         if(!controls.length)return;
         const current=controls.indexOf(document.activeElement as HTMLButtonElement);
         if(current<0 || (e.shiftKey?current===0:current===controls.length-1)){
@@ -152,13 +210,16 @@ export function mountMobile(root: HTMLElement, opts: MobileOpts) {
     ['Nazwa pliku', null], ['✏️ Zmień nazwę', () => el<HTMLInputElement>('title')?.select()],
   ], 'Zapisywanie');
 
+  const printer = () => Array.from(root.querySelectorAll<HTMLButtonElement>('#savemenu button')).find((b) => /^(print|pdf)$/.test(b.dataset.fmt ?? '') && !b.disabled && !b.hidden);
+  const print = () => printer()?.click();
+
   const actions = document.createElement('div'); actions.className = 'm-actions';
   for (const it of opts.extra ?? []) actions.appendChild(make(it));
   actions.append(
     make({id:'undo',label:'↶',title:'Cofnij'}), make({id:'redo',label:'↷',title:'Ponów'}),
-    button('＋', 'Wstaw', () => openSheet(opts.insert,'Wstaw')),
+    button('＋', 'Wstaw', () => openSheet(opts.insert,'Wstaw','grid')),
     button('💾', 'Zapisz', saveSheet),
-    button('⋮', 'Więcej', () => openSheet([['Zapisywanie', null], ['💾 Zapisz', opts.save], ['💾 Zapisz jako…', saveSheet], ['📤 Udostępnij…', () => click('share')], ...opts.more, ['Wszystkie narzędzia', () => setFull(true)]],'Więcej')),
+    button('⋮', 'Więcej', () => openSheet(opts.more, 'Więcej', 'menu', [['💾 Zapisz', opts.save], ['📤 Udostępnij…', () => click('share')], ['🖨 Drukuj', print, () => !!printer()], ['🔍 Znajdź', () => opts.find ? opts.find() : click('find'), () => !!opts.find || !!el('find')]].filter((q) => !q[2] || (q[2] as () => boolean)()) as MobileAction[])),
   );
   top.appendChild(actions);
 

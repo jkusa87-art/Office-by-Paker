@@ -2721,15 +2721,15 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   mountMobile(root, {
     save: () => void save(lastFmt, download, true),
     bar: [
+      { id: 'voice', label: '🎤', title: 'Wpisywanie głosem' },
       { id: 'bold', label: '<b>B</b>', title: 'Pogrubienie' }, { id: 'italic', label: '<i>I</i>', title: 'Pochylenie' },
       { color: 'color', label: 'A', title: 'Kolor tekstu' }, { color: 'fill', label: '🪣', title: 'Wypełnienie' },
       { run: () => { const a = getCell(sheet(), sel.ar, sel.ac)?.s?.align; mpress(a === 'center' ? 'al-right' : a === 'right' ? 'al-left' : 'al-center')(); }, label: '≡', title: 'Wyrównanie (kolejne dotknięcia: środek, prawo, lewo)' },
       { id: 'sum', label: 'Σ', title: 'Suma' },
       { select: 'numfmt', title: 'Format liczb' },
     ],
-    extra: [{ id: 'voice', label: '🎤', title: 'Wpisywanie głosem' }],
-    insert: [['Wstaw', null], ['Wiersz', mpress('addrow')], ['Kolumnę', mpress('addcol')], ['📊 Wykres kolumnowy', chart('column')], ['🥧 Wykres kołowy', chart('pie')], ['📈 Wykres liniowy', chart('line')], ['📊 Wykres złożony', chart('combo')], ['🔗 Łącze…', () => tools.linkDialog()]],
-    more: [['Plik', null], ['📄 Nowy skoroszyt', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['Edycja', null], ['🔍 Znajdź i zamień', mpress('find')], ['Dane', null], ['A→Z Sortuj rosnąco', mpress('sortasc')], ['Z→A Sortuj malejąco', mpress('sortdesc')], ['🎯 Szukaj wyniku…', () => tools.seekDialog()], ['Usuń wiersz', mpress('delrow')], ['Usuń kolumnę', mpress('delcol')], ['Arkusz', null], ['📐 Układ strony…', () => tools.pageDialog()], ['Narzędzia', null], ['📋 Kreator tabeli', mpress('tblwiz')], ['✨ Asystent AI', mpress('ai')]],
+    insert: [['Wstaw', null], ['Wiersz', mpress('addrow'), undefined, '▤'], ['Kolumnę', mpress('addcol'), undefined, '▥'], ['Nowy arkusz', mpress('addsheet'), undefined, '📄'], ['📋 Kreator tabeli', mpress('tblwiz')], ['🖼 Obraz', () => insertImage()], ['📊 Wykres kolumnowy', chart('column')], ['🥧 Wykres kołowy', chart('pie')], ['📈 Wykres liniowy', chart('line')], ['📊 Wykres złożony', chart('combo')], ['🔗 Łącze…', () => tools.linkDialog()]],
+    more: [['Plik', null], ['📄 Nowy skoroszyt', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['Edycja', null], ['🔍 Znajdź i zamień', mpress('find')], ['Dane', null], ['A→Z Sortuj rosnąco', mpress('sortasc')], ['Z→A Sortuj malejąco', mpress('sortdesc')], ['Filtr w nagłówku', () => tools.toggleFilter()], ['🎯 Szukaj wyniku…', () => tools.seekDialog()], ['Usuń wiersz', mpress('delrow')], ['Usuń kolumnę', mpress('delcol')], ['Arkusz', null], ['Komórki…', () => formatDialog()], ['Scal / rozdziel komórki', mpress('merge')], ['Zamroź / odmroź okienka', mpress('freeze')], ['📐 Układ strony…', () => tools.pageDialog()], ['Narzędzia', null], ['📋 Kreator tabeli', mpress('tblwiz')], ['✨ Asystent AI', mpress('ai')]],
   });
   window.addEventListener('paker:leave', () => window.removeEventListener('keydown', onFindKey), { once: true });
   return documentGuard(root, {

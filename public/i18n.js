@@ -79,6 +79,8 @@
   RAW += "\nRozrywka|Entertainment|Freizeit|Loisirs|Ocio|Svago|Lazer|Ontspanning|Zábava|Zábava|Розваги|Развлечения|Eğlence|娱乐";
   RAW += "\nWynagrodzenie|Salary|Gehalt|Salaire|Salario|Stipendio|Salário|Salaris|Mzda|Mzda|Зарплата|Зарплата|Maaş|工资";
   RAW += "\nInne|Other|Sonstiges|Autres|Otros|Altro|Outros|Overig|Ostatní|Ostatné|Інше|Прочее|Diğer|其他";
+  RAW += "\nWięcej opcji|More options|Weitere Optionen|Plus d’options|Más opciones|Altre opzioni|Mais opções|Meer opties|Další možnosti|Ďalšie možnosti|Більше параметрів|Дополнительно|Diğer seçenekler|更多选项";
+  RAW += "\nAnimacja|Animation|Animation|Animation|Animación|Animazione|Animação|Animatie|Animace|Animácia|Анімація|Анимация|Animasyon|动画";
   var exact = {}, pats = [], own = Object.prototype.hasOwnProperty;
   RAW.split('\n').forEach(function (line) {
     var f = line.split('|'); if (f.length < 14) return;

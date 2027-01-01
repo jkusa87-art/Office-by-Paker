@@ -1772,6 +1772,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
   };
   mountMobile(root, {
     save: () => void save(lastFmt, download, true),
+    find: () => void searchSlides(),
     bar: [
       { run: newSlide('content'), label: '＋▭', title: 'Nowy slajd' }, { id: 'add-text', label: 'T', title: 'Pole tekstowe' }, { id: 'add-img', label: '🖼', title: 'Obraz' },
       { id: 'bold', label: '<b>B</b>', title: 'Pogrubienie' }, { id: 'italic', label: '<i>I</i>', title: 'Pochylenie' },
@@ -1782,8 +1783,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       { run: mpress('el-del'), label: '🗑', title: 'Usuń obiekt', when: () => !!selEl() },
     ],
     extra: [{ id: 'play', label: '▶', title: 'Pokaz slajdów' }],
-    insert: [['Wstaw', null], ['Slajd: tytuł i punkty', newSlide('content')], ['Slajd tytułowy', newSlide('title')], ['Pusty slajd', newSlide('blank')], ['T Pole tekstowe', mpress('add-text')], ['🖼 Obraz', mpress('add-img')], ['🎬 Film lub dźwięk', mpress('add-av')], ['⬟ Kształt', () => moreShapes()], ['▦ Tabela', mpress('add-table')], ['📊 Wykres', mpress('add-chart')]],
-    more: [['Plik', null], ['📄 Nowa prezentacja', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['Slajd', null], ['Duplikuj slajd', mpress('sl-dup')], ['Usuń slajd', mpress('sl-del')], ['▭ Zmień układ slajdu…', () => void changeLayout(), () => !!deck.tpl && !masterMode], ['Obiekt', null, () => !!selEls().length], ['💫 Ustawienia animacji…', () => void animSettings(), () => !!selEls().length], ['🎬 Ustawienia odtwarzania…', () => void avSettings(), () => !!oneSelected((e) => !!e.av)], ['Prezentacja', null], ['Notatki prelegenta', () => { root.querySelector('.writer')!.classList.toggle('m-notes'); window.dispatchEvent(new Event('resize')); }], ['Narzędzia', null], ['Znajdź w prezentacji…',()=>void searchSlides()],['Znajdź i zamień…',()=>void searchSlides(true)], ['🎙 Polecenia głosowe', mpress('voice')], ['🎞 Kreator prezentacji', mpress('slwiz')], ['✨ Asystent AI', mpress('ai')]],
+    insert: [['Wstaw', null], ['Slajd: tytuł i punkty', newSlide('content'), undefined, '☰'], ['Slajd tytułowy', newSlide('title'), undefined, '▭'], ['Pusty slajd', newSlide('blank'), undefined, '□'], ['T Pole tekstowe', mpress('add-text')], ['🖼 Obraz', mpress('add-img')], ['🎬 Film lub dźwięk', mpress('add-av')], ['⬟ Kształt', () => moreShapes()], ['▦ Tabela', mpress('add-table')], ['📊 Wykres', mpress('add-chart')]],
+    more: [['Plik', null], ['📄 Nowa prezentacja', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['Slajd', null], ['Duplikuj slajd', mpress('sl-dup')], ['Usuń slajd', mpress('sl-del')], ['Przesuń w górę', mpress('sl-up')], ['Przesuń w dół', mpress('sl-down')], ['▭ Zmień układ slajdu…', () => void changeLayout(), () => !!deck.tpl && !masterMode], ['Obiekt', null, () => !!selEls().length], ['💫 Ustawienia animacji…', () => void animSettings(), () => !!selEls().length], ['🎬 Ustawienia odtwarzania…', () => void avSettings(), () => !!oneSelected((e) => !!e.av)], ['Prezentacja', null], ['Notatki prelegenta', () => { root.querySelector('.writer')!.classList.toggle('m-notes'); window.dispatchEvent(new Event('resize')); }], ['Narzędzia', null], ['Znajdź w prezentacji…',()=>void searchSlides()],['Znajdź i zamień…',()=>void searchSlides(true)], ['🎙 Polecenia głosowe', mpress('voice')], ['🎞 Kreator prezentacji', mpress('slwiz')], ['✨ Asystent AI', mpress('ai')]],
   });
 
   // ---------- notatki i przejścia ----------
@@ -3067,6 +3068,10 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Poziom punktorów…',bulletDepth,'',bulletOptions),item('Znak punktora…',bulletSymbol,'',bulletOptions),item('Numerowanie akapitów…',numberedList,'',{disabled:()=>!allSelected(textObject).length}),item('Wcięcia akapitów…',paragraphIndent,'',{disabled:()=>!allSelected(textObject).length}),
       item('Wielkość liter…',capitalStyle,'',{disabled:()=>!allSelected(textObject).length}),item('Wyróżnienie tekstu…',textHighlight,'',{disabled:()=>!allSelected(textObject).length}),item('Rodzaj podkreślenia…',underlineVariant,'',{disabled:()=>!allSelected(textObject).length}),item('Rodzaj przekreślenia…',strikeVariant,'',{disabled:()=>!allSelected(textObject).length}),'-',
       item('Na wierzch', press('front'), '', picked), item('Na spód', press('back'), '', picked), item('Odwróć w pionie', press('flip'), '', {disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}),item('Odwróć w poziomie',press('flip-h'),'',{disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}), '-',
+      ...THEMES.map((t) => item(`Motyw: ${t.name}`, choose('theme', t.id))),
+    ]],
+    ['Tabela', [
+      item('Tabela…', press('add-table')), '-',
       item('Formatuj komórkę…',()=>void cellFormatDialog(),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
       item('Formatuj zakres komórek…',()=>void cellFormatDialog(undefined,true),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
       item('Krawędzie i marginesy komórek…',()=>void cellGeometryDialog(),'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
@@ -3097,14 +3102,15 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Transponuj tabelę…',transposeTable,'',{disabled:()=>!oneSelected(e=>e.type==='table')}),
       item('Rozłóż równomiernie kolumny tabeli', press('tb-even-cols'), '', { disabled: () => selEl()?.type !== 'table' }),
       item('Rozłóż równomiernie wiersze tabeli', press('tb-even-rows'), '', { disabled: () => selEl()?.type !== 'table' }),
-      item('Wiersz nagłówka tabeli', press('tb-header'), '', { disabled: () => selEl()?.type !== 'table', checked: () => !!selEl()?.hdr }), '-',
-      ...THEMES.map((t) => item(`Motyw: ${t.name}`, choose('theme', t.id))),
+      item('Wiersz nagłówka tabeli', press('tb-header'), '', { disabled: () => selEl()?.type !== 'table', checked: () => !!selEl()?.hdr }),
     ]],
     ['Ułóż', [
       item('Obrót obiektu…',rotateObject,'',{disabled:()=>!allSelected(e=>canRotate(e.type)).length}),item('Pozycja obiektu…',objectPosition,'',objectOptions),item('Rozmiar obiektu…',objectSize,'',objectOptions),'-',
       item('Wyrównaj do lewej', press('al-l'), '', picked), item('Wyśrodkuj w poziomie', press('al-c'), '', picked), item('Wyrównaj do prawej', press('al-r'), '', picked),
       item('Wyrównaj do góry', press('al-t'), '', picked), item('Wyśrodkuj w pionie', press('al-m'), '', picked), item('Wyrównaj do dołu', press('al-b'), '', picked), '-',
-      item('Rozmieść poziomo', press('dist-h'), '', picked), item('Rozmieść pionowo', press('dist-v'), '', picked), item('Grupuj', press('grp'), '', picked), item('Rozgrupuj', press('ungrp'), '', picked), '-',
+      item('Rozmieść poziomo', press('dist-h'), '', picked), item('Rozmieść pionowo', press('dist-v'), '', picked), item('Grupuj', press('grp'), '', picked), item('Rozgrupuj', press('ungrp'), '', picked),
+    ]],
+    ['Animacja', [
       item('Animacja: brak', choose('anim', ''), '', picked), item('Animacja: pojawienie', choose('anim', 'appear'), '', picked), item('Animacja: zanikanie', choose('anim', 'fade'), '', picked), item('Animacja: wycieranie', choose('anim', 'wipe'), '', picked), item('Animacja: wlot', choose('anim', 'fly'), '', picked), item('Animacja: powiększenie', choose('anim', 'zoom'), '', picked), item('Animacja: puls', choose('anim', 'pulse'), '', picked), item('Animacja: wyjście (zanikanie)', choose('anim', 'xFade'), '', picked), '-',
       item('Ustawienia animacji…',animSettings,'',{disabled:()=>!allSelected(animObject).length}),
       item('Kolejność animacji…',animOrderDialog,'',{disabled:()=>!oneSelected(animObject)}),item('Czas trwania animacji…',animDurationDialog,'',{disabled:()=>!allSelected(timedAnim).length}),item('Kierunek animacji…',animDirectionDialog,'',{disabled:()=>!allSelected(dirAnim).length}),
@@ -3119,7 +3125,13 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Skróty klawiszowe', () => sheet(root, 'Skróty klawiszowe', shortcutsTable([['F5', 'Pokaz od początku'], ['Shift+F5', 'Pokaz od bieżącego slajdu'], ['Ctrl+M', 'Nowy slajd'], ['B / W', 'Czarny lub biały ekran'], ['Numer + Enter', 'Przejdź do slajdu'], ['Ctrl+D', 'Duplikuj obiekt'], ['Ctrl+F', 'Znajdź w prezentacji'], ['Ctrl+H', 'Znajdź i zamień'], ['Del', 'Usuń obiekt'], ['Enter', 'Edytuj tekst'], ['Strzałki', 'Przesuń obiekt (z Shift szybciej)']]))),
       item('Asystent AI…', press('ai')), item('Sprawdź nową wersję', openSite),
     ]],
-  ]);
+  ], { // podstawy widoczne od razu, reszta pod „Więcej opcji”
+    Wstaw: ['Pole tekstowe', 'Obraz…', 'Film lub dźwięk…', 'Tabela…', 'Wykres…', 'Prostokąt', 'Elipsa', 'Więcej kształtów…', 'Linia', 'Strzałka', 'Numer slajdu'],
+    Slajd: ['Nowy: tytuł i punkty', 'Nowy: tytułowy', 'Nowy: dwie kolumny', 'Nowy: obraz i opis', 'Nowy: pusty', 'Zmień układ slajdu…', 'Duplikuj slajd', 'Usuń slajd', 'Przesuń w górę', 'Przesuń w dół', 'Rozmiar slajdów: 16:9', 'Rozmiar slajdów: 4:3', 'Slajd wzorcowy', 'Pomiń slajd w pokazie'],
+    Format: ['Pogrubienie', 'Pochylenie', 'Podkreślenie', 'Hiperłącze', 'Punktory', 'Kadruj obraz…', 'Na wierzch', 'Na spód', 'Motyw: Jasny', 'Motyw: Ciemny', 'Motyw: Granat', 'Motyw: Zieleń', 'Motyw: Ciepły', 'Motyw: Mono'],
+    Tabela: ['Tabela…', 'Formatuj komórkę…', 'Formatuj zakres komórek…', 'Krawędzie i marginesy komórek…', 'Wstaw wiele wierszy/kolumn…', 'Usuń wiele wierszy/kolumn…', 'Sortuj wiersze tabeli…', 'Rozłóż równomiernie kolumny tabeli', 'Rozłóż równomiernie wiersze tabeli', 'Wiersz nagłówka tabeli'],
+    Animacja: ['Animacja: brak', 'Animacja: pojawienie', 'Animacja: zanikanie', 'Animacja: wlot', 'Animacja: powiększenie', 'Ustawienia animacji…', 'Kolejność animacji…', 'Czas trwania animacji…', 'Automatyczne przejście…', 'Przejście tego slajdu do wszystkich'],
+  });
 
   compactToolbar(root, ['undo', 'redo', 'layout', 'theme', 'bg', 'trans', 'add-text', 'add-img', 'add-rect', 'add-ellipse', 'add-arrow', 'font', 'size', 'bold', 'italic', 'underline', 'color', 'fill', 'line', 'line-width', 'al-left', 'al-center', 'al-right', 'bullet'], ['new', 'open', 'presenter']);
 

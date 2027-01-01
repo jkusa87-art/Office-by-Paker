@@ -1079,7 +1079,11 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       item('Skróty klawiszowe', () => sheet(root, 'Skróty klawiszowe', shortcutsTable([['Ctrl+S', 'Zapisz'], ['Ctrl+O', 'Otwórz'], ['Ctrl+P', 'Drukuj'], ['Alt+/', 'Szukaj w menu'], ['Tab / Shift+Tab', 'Tabulator; w liście – poziom; w tabeli – następna komórka'], ['Ctrl+] / Ctrl+[', 'Wcięcie większe / mniejsze'], ['Shift+Enter', 'Nowy wiersz w tym samym akapicie'], ['Ctrl+Enter', 'Podział strony'], ['Ctrl+Shift+Spacja', 'Spacja nierozdzielająca'], ['Ctrl+B / I / U', 'Pogrubienie / pochylenie / podkreślenie'], ['Ctrl+L / E / R / J', 'Do lewej / środek / do prawej / wyjustuj'], ['Ctrl+Shift+. / ,', 'Większa / mniejsza czcionka'], ['Ctrl+Shift+7 / 8 / 9', 'Lista numerowana / punktowana / zadań'], ['Ctrl+K', 'Łącze'], ['Ctrl+Alt+1–3', 'Nagłówki'], ['Alt+Shift+↑ / ↓', 'Przenieś akapit w górę / w dół'], ['Ctrl+F10', 'Znaki niedrukowane'], ['Ctrl+F / Ctrl+H', 'Znajdź / zamień'], ['Ctrl+Alt+M', 'Komentarz'], ['Ctrl+Shift+E', 'Śledź zmiany'], ['Ctrl+Shift+C', 'Liczba słów'], ['F4 / Shift+F4', 'Następne / poprzednie pole do uzupełnienia']]))),
       item('Sprawdź nową wersję', openSite),
     ]],
-  ]);
+  ], { // podstawy widoczne od razu, reszta pod „Więcej opcji”
+    Wstaw: ['Podział strony', 'Obraz…', 'Tabela…', 'Wykres…', 'Kształt…', 'Pole tekstowe', 'Łącze…', 'Linia pozioma', 'Komentarz', 'Przypis dolny…', 'Podpis…', 'Spis treści', 'Emoji…', 'Znak specjalny…', 'Dzisiejsza data', 'Nagłówek i stopka…'],
+    Format: ['Pogrubienie', 'Pochylenie', 'Podkreślenie', 'Przekreślenie', 'Indeks górny', 'Indeks dolny', 'Wyrównaj do lewej', 'Wyśrodkuj', 'Wyrównaj do prawej', 'Wyjustuj', 'Akapit…', 'Lista punktowana', 'Lista numerowana', 'Lista zadań', 'Wyczyść formatowanie'],
+    Tabela: ['Wstaw tabelę…', 'Wiersz powyżej', 'Wiersz poniżej', 'Kolumna z lewej', 'Kolumna z prawej', 'Usuń wiersz', 'Usuń kolumnę', 'Usuń tabelę', 'Scal komórki', 'Rozdziel komórkę', 'Wiersz nagłówka', 'Obramowanie krawędzi…', 'Układ tabeli…'],
+  });
 
   // kolejność jak w Dokumentach Google: łącze, komentarz, obraz i tabela przed wyrównaniem
   for (const id of ['link', 'cmt', 'image', 'table']) $('al-left').before($(id));
@@ -1386,6 +1390,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     save: () => void save(lastFmt, download, true),
     // Kolejność i działy jak w Dokumentach Google.
     bar: [
+      { id: 'voice', label: '🎤', title: 'Pisanie głosowe' },
       { id: 'bold', label: '<b>B</b>', title: 'Pogrubienie' }, { id: 'italic', label: '<i>I</i>', title: 'Pochylenie' }, { id: 'underline', label: '<u>U</u>', title: 'Podkreślenie' },
       { color: 'color', label: 'A', title: 'Kolor tekstu' }, { color: 'hilite', label: '🖍', title: 'Zakreślenie' },
       { run: () => mpress(editor.isActive({ textAlign: 'center' }) ? 'al-right' : editor.isActive({ textAlign: 'right' }) ? 'al-left' : 'al-center')(), label: '≡', title: 'Wyrównanie (kolejne dotknięcia: środek, prawo, lewo)' },
@@ -1395,13 +1400,12 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       { id: 't-row', label: '+w', title: 'Dodaj wiersz', when: mInTable }, { id: 't-col', label: '+k', title: 'Dodaj kolumnę', when: mInTable },
       { id: 't-delrow', label: '−w', title: 'Usuń wiersz', when: mInTable }, { id: 't-delcol', label: '−k', title: 'Usuń kolumnę', when: mInTable },
     ],
-    extra: [{ id: 'voice', label: '🎤', title: 'Pisanie głosowe' }],
-    insert: [['Wstaw', null], ['🖼 Obraz', mpress('image')], ['▦ Tabela', mpress('table')], ['📊 Wykres', mpress('chart')], ['⬟ Kształt', mpress('shape')], ['🅰 Pole tekstowe', mpress('tbox')], ['🔗 Link', mpress('link')], ['— Linia pozioma', mpress('hr')], ['💬 Komentarz', mpress('cmt')], ['📑 Spis treści', mpress('toc')], ['🔖 Zakładka', mpress('bm')], ['¹ Przypis', mpress('fn')], ['π Równanie', mpress('eq')], ['😀 Emoji', () => pickCharacter(true)], ['Formularz', null], ['🔽 Lista wyboru', () => void insertControl(editor, root, 'dropdown')], ['☑ Pole wyboru', () => void insertControl(editor, root, 'checkbox')], ['📅 Data', () => void insertControl(editor, root, 'date')], ['✎ Pole do wpisania', () => void insertControl(editor, root, 'text')]],
+    insert: [['Wstaw', null], ['🖼 Obraz', mpress('image')], ['▦ Tabela', mpress('table')], ['📊 Wykres', mpress('chart')], ['⬟ Kształt', mpress('shape')], ['🅰 Pole tekstowe', mpress('tbox')], ['🔗 Link', mpress('link')], ['— Linia pozioma', mpress('hr')], ['Podział strony', () => { insertPageBreak(editor); }, () => !editor.isActive('table'), '⤓'], ['💬 Komentarz', mpress('cmt')], ['📑 Spis treści', mpress('toc')], ['🔖 Zakładka', mpress('bm')], ['¹ Przypis', mpress('fn')], ['π Równanie', mpress('eq')], ['😀 Emoji', () => pickCharacter(true)], ['Formularz', null], ['🔽 Lista wyboru', () => void insertControl(editor, root, 'dropdown')], ['☑ Pole wyboru', () => void insertControl(editor, root, 'checkbox')], ['📅 Data', () => void insertControl(editor, root, 'date')], ['✎ Pole do wpisania', () => void insertControl(editor, root, 'text')]],
     more: [
       ['Plik', null], ['📄 Nowy dokument', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['📐 Ustawienia strony', mpress('pagesetup')],
       ['Edycja', null], ['Zaznacz wszystko', () => editor.chain().focus().selectAll().run()], ['🔍 Znajdź i zamień', mpress('find')],
       ['Formatuj', null], ['¶ Akapit: odstępy i wcięcia', mpress('para')], ['▣ Obramowanie akapitu', () => void editParagraphFrame(editor, root)], ['⬟ Ustawienia kształtu', () => shapeMenu(editor, 16, 80), () => !!currentShape(editor)], ['⇥ Zwiększ wcięcie', mpress('indent')], ['⇤ Zmniejsz wcięcie', mpress('outdent')], ['S̶ Przekreślenie', mpress('strike')], ['☑ Lista zadań', mpress('task')], ['AA Wielkie litery', caseTo('upper')], ['aa Małe litery', caseTo('lower')], ['Aa Jak w zdaniu', caseTo('sentence')], ['Tx Wyczyść formatowanie', mpress('clear')],
-      ['Narzędzia', null], ['🔢 Liczba słów', mpress('stats')], ['🎤 Pisanie głosowe', mpress('voice')], ['📝 Kreator dokumentu', mpress('wizard')], ['✨ Asystent AI', mpress('ai')],
+      ['Narzędzia', null], ['🔢 Liczba słów', mpress('stats')], ['📝 Kreator dokumentu', mpress('wizard')], ['✨ Asystent AI', mpress('ai')],
     ],
   });
   window.addEventListener('paker:leave', () => window.removeEventListener('keydown', onFindKey), { once: true });

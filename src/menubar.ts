@@ -1,5 +1,6 @@
 // Pasek menu wspólny dla Dokumentów, Tabel i Prezentacji.
 import { esc } from './io/util';
+import { T } from './i18n';
 
 export interface MenuItem { label: string; run: () => void; key?: string; checked?: () => boolean; disabled?: () => boolean }
 export type Menu = [string, (MenuItem | '-')[]];
@@ -13,12 +14,42 @@ function menuState(it:MenuItem):{attrs:string;mark:string}{
   return {attrs:'role="menuitemcheckbox" aria-checked="'+String(checked)+'"',mark:checked?'✓':''};
 }
 
-/** Wstawia pasek menu przed podanym elementem (zwykle paskiem narzędzi). */
-export function mountMenuBar(before: Element, menus: Menu[]) {
+// Menu zamontowane w danym edytorze: korzysta z nich wyszukiwarka na telefonie.
+const mounted = new WeakMap<Element, Menu[]>();
+export const menusOf = (root: Element): Menu[] => mounted.get(root.querySelector('.menubar') ?? root) ?? [];
+
+/** Tekst do porównywania: małe litery bez znaków diakrytycznych. */
+export const plain = (t: string) => t.toLocaleLowerCase('pl').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l');
+/** Pozycje pasujące do wpisanych słów, po polsku i w języku programu; niedostępne pomijamy. */
+export function searchMenus(menus: Menu[], query: string): { it: MenuItem; menu: string }[] {
+  const words = plain(query).split(/\s+/).filter(Boolean), hits: { it: MenuItem; menu: string }[] = [];
+  if (!words.length) return hits;
+  for (const [menu, items] of menus) for (const it of items) {
+    if (it === '-' || it.disabled?.()) continue;
+    const text = plain(`${it.label} ${menu} ${it.key ?? ''} ${T(it.label)} ${T(menu)}`);
+    if (words.every((w) => text.includes(w))) hits.push({ it, menu });
+  }
+  return hits;
+}
+
+/** Które pozycje długiego menu chować pod „Więcej opcji”: wszystko spoza listy podstaw i zbędne kreski. */
+export function foldedItems(items: (MenuItem | '-')[], basic?: string[]): boolean[] {
+  if (!basic) return items.map(() => false);
+  const set = new Set(basic), shown = items.map((it) => it !== '-' && set.has(it.label));
+  return items.map((it, i) => {
+    if (it !== '-') return !shown[i];
+    const next = items.indexOf('-', i + 1); // kreska ma sens tylko między widocznymi grupami
+    return !shown.slice(0, i).includes(true) || !shown.slice(i + 1, next < 0 ? undefined : next).includes(true);
+  });
+}
+
+/** Wstawia pasek menu przed podanym elementem (zwykle paskiem narzędzi). `basics`: pozycje długich menu widoczne od razu. */
+export function mountMenuBar(before: Element, menus: Menu[], basics: Record<string, string[]> = {}) {
   const bar = document.createElement('nav');
   bar.className = 'menubar';
   bar.innerHTML = menus.map(([name], i) => `<button type="button" data-m="${i}" aria-haspopup="true" aria-expanded="false">${esc(name)}</button>`).join('');
   before.parentElement!.insertBefore(bar, before);
+  mounted.set(bar, menus);
   let pop: HTMLElement | null = null, open = -1;
   const close = () => {
     bar.children[open]?.setAttribute('aria-expanded', 'false');pop?.remove();pop=null;open=-1;
@@ -64,7 +95,8 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       show((open + menus.length + (e.key === 'ArrowLeft' ? -1 : 1)) % menus.length);
     }
-    const items = Array.from(pop.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
+    const short = pop.classList.contains('short');
+    const items = Array.from(pop.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')).filter((b) => !short || !b.classList.contains('adv'));
     const current = items.findIndex(b => b === document.activeElement);
     const last = items.length - 1;
     const next = e.key === 'End' ? last : e.key === 'ArrowUp' ? (current <= 0 ? last : current - 1)
@@ -76,15 +108,24 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
     const btn = bar.children[i] as HTMLElement; btn.classList.add('on'); btn.setAttribute('aria-expanded', 'true');
     const items = menus[i]![1];
     pop = document.createElement('div'); pop.className = 'menupop'; pop.setAttribute('role', 'menu');
+    const folded = foldedItems(items, bar.closest('.writer.all-tools') ? undefined : basics[menus[i]![0]]), short = folded.includes(true);
+    pop.classList.toggle('short', short);
     pop.innerHTML = items.map((it, k) => {
-      if(it==='-')return '<hr>';
+      const adv = folded[k] ? ' class="adv"' : '';
+      if(it==='-')return `<hr${adv}>`;
       const state=menuState(it);
-      return `<button type="button" ${state.attrs} data-i="${k}"${it.disabled?.() ? ' disabled' : ''}><i aria-hidden="true">${state.mark}</i><span>${esc(it.label)}</span><kbd>${esc(it.key ?? '')}</kbd></button>`;
-    }).join('');
+      return `<button type="button"${adv} ${state.attrs} data-i="${k}"${it.disabled?.() ? ' disabled' : ''}><i aria-hidden="true">${state.mark}</i><span>${esc(it.label)}</span><kbd>${esc(it.key ?? '')}</kbd></button>`;
+    }).join('') + (short ? '<button type="button" class="menu-more" role="menuitem"><i aria-hidden="true">▾</i><span>Więcej opcji</span><kbd></kbd></button>' : '');
     pop.addEventListener('mousedown', (e) => e.preventDefault()); // nie gubimy zaznaczenia w edytorze
     pop.addEventListener('click', (e) => {
       e.stopPropagation();
       const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button'); if (!b || b.disabled) return;
+      if (b.classList.contains('menu-more')) {
+        const full = pop!, focused = b === document.activeElement;
+        full.classList.remove('short'); b.remove(); position(full, btn);
+        if (focused) full.querySelector<HTMLButtonElement>('button.adv:not(:disabled)')?.focus();
+        return;
+      }
       const it = items[Number(b.dataset.i)]!;
       // A command may become unavailable while the popup is open (e.g.
       // after a protection or selection change). Re-check at activation.
@@ -125,16 +166,13 @@ export function mountMenuBar(before: Element, menus: Menu[]) {
   const q = document.createElement('input');
   q.type = 'search'; q.className = 'menusearch'; q.placeholder = '🔍 Szukaj w menu (Alt+/)'; q.title = 'Wpisz, co chcesz zrobić, np. „tabulator”, „wielkie litery”, „linijka”';q.setAttribute('aria-label','Szukaj w menu');
   bar.appendChild(q);
-  const norm = (t: string) => t.toLocaleLowerCase('pl').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l');
   let hits: { it: MenuItem; menu: string }[] = [], hi = 0, focusBack: Element | null = null;
   const closeSearch = () => { if (pop?.classList.contains('menu-hits')) close(); };
   const runHit = (k: number) => { const h = hits[k]; if (!h || !pop?.classList.contains('menu-hits') || h.it.disabled?.()) return; q.value = ''; closeSearch(); q.blur(); (focusBack as HTMLElement | null)?.focus?.(); h.it.run(); };
   const showHits = () => {
     close();
-    const words = norm(q.value).split(/\s+/).filter(Boolean);
-    hits = [];
-    if (!words.length) return;
-    for (const [menu, items] of menus) for (const it of items) if (it !== '-' && !it.disabled?.() && words.every((w) => norm(`${it.label} ${menu} ${it.key ?? ""}`).includes(w))) hits.push({ it, menu });
+    hits = searchMenus(menus, q.value);
+    if (!q.value.trim()) return;
     hi = 0;
     pop = document.createElement('div'); pop.className = 'menupop menu-hits'; pop.setAttribute('role', 'menu');
     pop.innerHTML = hits.length ? hits.map((h, k) => {
