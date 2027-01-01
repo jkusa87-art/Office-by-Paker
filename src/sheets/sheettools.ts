@@ -1,6 +1,6 @@
 // Narzędzia arkusza na komputerze: autofiltr z listą, tabele Excela, łącza, układ strony i dodatkowe reguły formatowania.
 import type { DataTable, FilterCol, FilterOp, Link, PageSetup, Sheet, Style, Workbook } from './model';
-import { addr, filterValue, getCell, key, MAX_COLS, MAX_ROWS, parseAddr } from './model';
+import { addr, filterValue, getCell, key, MAX_COLS, MAX_ROWS, parseAddr, parseInput, setCell } from './model';
 import { esc } from '../io/util';
 import { toast } from '../ui';
 import type { Evaluator } from './formula';
@@ -10,6 +10,7 @@ import { dataBottom, dataTop, nextTableName, renameTable, renameTableColumn, syn
 import { extraLabel, extraLook, makeRule, type CellLook, type NewRule } from './extraRules';
 import { inRect, shiftRect, type Rect } from './rules';
 import { adjustExtraFormulas } from './xlsx-extra';
+import { goalSeek, suggestInput } from './goalseek';
 
 export interface ToolCtx {
   root: HTMLElement; wrap: HTMLElement; wb: () => Workbook; si: () => number; sheet: () => Sheet; ev: () => Evaluator;
@@ -74,7 +75,7 @@ export function shiftExtras(wb: Workbook, sh: Sheet, axis: 'row' | 'col', index:
       if (delta < 0) for (let c = Math.min(t.c2, index - delta - 1); c >= Math.max(t.c1, index); c--) {
         const i = c - t.c1; renameTableColumn(wb, sh, t, i, null); t.cols.splice(i, 1);
       }
-      if (t.filter) t.filter = shiftCols(t.filter, t.c1, index, delta); if (t.colx) t.colx = shiftCols(t.colx, t.c1, index, delta);
+      if (t.filter) t.filter = shiftCols(t.filter, t.c1, index, delta); if (t.colx) t.colx = shiftCols(t.colx, t.c1, index, delta); if (t.colId) t.colId = shiftCols(t.colId, t.c1, index, delta);
       if (delta > 0 && index > t.c1 && index <= t.c2) for (let k = 0; k < delta; k++) {
         const name = uniqueColumn('Kolumna', t.cols); t.cols.splice(index - t.c1 + k, 0, name); if (!t.noHeader) sh.cells[key(n.r1, index + k)] = { v: name };
       }
@@ -228,7 +229,7 @@ export function sheetTools(x: ToolCtx) {
         if (name !== t.name) renameTable(wb, t, name);
         t.style = m.g<HTMLSelectElement>('tb-s').value || undefined; if (m.g<HTMLInputElement>('tb-z').checked) t.stripes = true; else delete t.stripes;
         if (m.g<HTMLInputElement>('tb-f').checked) t.filter ??= {}; else delete t.filter;
-        while (t.cols.length > b1.c - t.c1 + 1) t.cols.pop();
+        while (t.cols.length > b1.c - t.c1 + 1) { t.cols.pop(); delete t.colId?.[t.cols.length]; }
         for (let c = t.c1 + t.cols.length; c <= b1.c; c++) t.cols.push(uniqueColumn(filterValue(val(t.r1, c)).trim() || 'Kolumna', t.cols));
         t.r2 = b1.r; t.c2 = b1.c;
         if (totals && !t.totals) {
@@ -308,6 +309,42 @@ export function sheetTools(x: ToolCtx) {
     });
   }
 
+  // ---------- szukaj wyniku
+  function seekDialog() {
+    const sh = x.sheet(), si = x.si(), a = x.active(); if (sh.protect) { toast(root, 'Arkusz jest chroniony.'); return; }
+    const isF = getCell(sh, a.r, a.c)?.f !== undefined, hint = isF ? suggestInput(sh, a.r, a.c) : undefined, show = (v: number) => String(v).replace('.', ',');
+    const m = modal(`<h3>Szukaj wyniku</h3><p class="cmt-e">Program dobierze liczbę w jednej komórce tak, aby formuła w drugiej dała podany wynik.</p>
+      <label>Komórka z formułą<input id="gs-t" type="text" autocomplete="off" autocapitalize="characters" value="${isF ? addr(a.r, a.c) : ''}"></label>
+      <label>Jaki ma być wynik<input id="gs-v" type="text" autocomplete="off"></label>
+      <label>Komórka, którą można zmienić<input id="gs-c" type="text" autocomplete="off" autocapitalize="characters" value="${hint ? addr(hint.r, hint.c) : isF ? '' : addr(a.r, a.c)}"></label>
+      <p id="gs-r" role="status" aria-live="polite" hidden></p>
+      <div class="row"><span class="spacer"></span><button type="button" class="btn" data-x="cancel">Anuluj</button><button type="button" class="btn" id="gs-ok" hidden>Wstaw do arkusza</button><button class="btn primary" id="gs-go">Szukaj</button></div>`);
+    const t = m.g<HTMLInputElement>('gs-t'), v = m.g<HTMLInputElement>('gs-v'), c = m.g<HTMLInputElement>('gs-c'), info = m.g('gs-r'), ok = m.g<HTMLButtonElement>('gs-ok');
+    let found: { r: number; c: number; x: number } | undefined;
+    const say = (s: string) => { info.textContent = s; info.hidden = !s; };
+    const reset = () => { found = undefined; ok.hidden = true; say(''); };
+    for (const e of [t, v, c]) e.addEventListener('input', reset);
+    (isF ? v : t).focus();
+    m.bg.querySelector('form')!.addEventListener('submit', (e) => {
+      e.preventDefault(); reset(); if (x.sheet() !== sh || !x.alive()) { m.close(); return; }
+      const target = parseAddr(t.value), input = parseAddr(c.value), goal = parseInput(v.value.trim())?.v;
+      if (!target || getCell(sh, target.r, target.c)?.f === undefined) { say('Podaj komórkę, w której jest formuła, np. B5.'); t.focus(); return; }
+      if (typeof goal !== 'number') { say('Wynik musi być liczbą.'); v.focus(); return; }
+      const cell = input && getCell(sh, input.r, input.c);
+      if (!input || input.r >= MAX_ROWS || cell?.f !== undefined || (cell?.v !== undefined && typeof cell.v !== 'number')) { say('Podaj komórkę z liczbą, a nie z formułą lub tekstem, np. B3.'); c.focus(); return; }
+      const r = goalSeek(x.wb(), si, target, input, goal), at = addr(input.r, input.c), to = addr(target.r, target.c);
+      if (!r) { say('Nie udało się policzyć tej formuły.'); return; }
+      if (!r.depends) { say(`Wynik w ${to} nie zależy od komórki ${at}.`); return; }
+      found = { ...input, x: r.x }; ok.hidden = false;
+      say(r.ok ? `Znaleziono: ${at} = ${show(r.x)}.` : `Nie da się uzyskać dokładnie takiego wyniku. Najbliżej: ${at} = ${show(r.x)}, wtedy ${to} = ${show(r.value)}.`);
+      ok.focus();
+    });
+    ok.addEventListener('click', () => {
+      const f = found; if (!f || x.sheet() !== sh || !x.alive()) { m.close(); return; }
+      x.change(() => setCell(sh, f.r, f.c, { ...getCell(sh, f.r, f.c), v: f.x })); m.close();
+    });
+  }
+
   // ---------- dodatkowe reguły formatowania
   function rulesDialog() {
     const sh = x.sheet(), g = x.range(), a = x.active();
@@ -332,6 +369,6 @@ export function sheetTools(x: ToolCtx) {
     void a;
   }
   let x2norm = (s: string) => s;
-  return { toggleFilter, openFilter, tableDialog, linkDialog, openLink, cellLink, pageDialog, rulesDialog, closePop, setSort: (f: typeof sortRange) => { sortRange = f; }, setNormalize: (f: (s: string) => string) => { x2norm = f; } };
+  return { toggleFilter, openFilter, tableDialog, linkDialog, openLink, cellLink, pageDialog, rulesDialog, seekDialog, closePop, setSort: (f: typeof sortRange) => { sortRange = f; }, setNormalize: (f: (s: string) => string) => { x2norm = f; } };
 }
 export type { DataTable };

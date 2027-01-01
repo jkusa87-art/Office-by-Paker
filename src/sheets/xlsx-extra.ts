@@ -155,6 +155,7 @@ export async function readSheetExtras(zip: JSZip, path: string, root: Element, s
     if (e.getAttribute('headerRowCount') === '0') t.noHeader = true; if (Number(e.getAttribute('totalsRowCount')) > 0) t.totals = true;
     const af = kids(e, 'autoFilter')[0]; if (af) t.filter = readFilterCols(af);
     cols.forEach((c, i) => { const a = attrs(c, /^(id|name|.*DxfId|.*CellStyle|uniqueName|queryTableFieldId|.*:.*)$/), xml = kids(c).filter((x) => /^(calculatedColumnFormula|totalsRowFormula)$/.test(x.localName)).map(ser).join(''); if (Object.keys(a).length || xml) (t.colx ??= {})[i] = { attrs: a, xml }; });
+    if (wb.slicers) { t.srcId = Number(e.getAttribute('id')); t.colId = Object.fromEntries(cols.map((c, i) => [i, Number(c.getAttribute('id'))])); }
     (sh.tables ??= []).push(t);
   }
   const af = one('autoFilter'), fr = af && readFilterRange(af);
@@ -167,14 +168,13 @@ export async function readSheetExtras(zip: JSZip, path: string, root: Element, s
     if (g) (sh.pivots ??= []).push({ ...g, path: r.target, cache: cache.target });
   }
   const lost = (what: string) => { wb.lost ??= []; if (!wb.lost.includes(what)) wb.lost.push(what); };
-  if (rels.some((r) => r.type.endsWith('/slicer') || r.type.endsWith('/timeline'))) lost('fragmentatory');
   if (rels.some((r) => r.type.endsWith('/threadedComment'))) lost('wątki komentarzy (zostają jako notatki)');
   if (rels.some((r) => r.type.endsWith('/ctrlProp'))) lost('formanty formularza');
 }
 const b64 = (b: Uint8Array) => { let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); };
 const bytes = (p: ForeignPart) => Uint8Array.from(atob(p.data), (c) => c.charCodeAt(0));
-const partText = (p: ForeignPart) => new TextDecoder().decode(bytes(p));
-async function keepPart(zip: JSZip, path: string, wb: Workbook, type: (p: string) => string) {
+export const partText = (p: ForeignPart) => new TextDecoder().decode(bytes(p));
+export async function keepPart(zip: JSZip, path: string, wb: Workbook, type: (p: string) => string) {
   const queue = [path];
   while (queue.length) {
     const p = queue.shift()!, file = zip.file(p); if (!file || wb.parts?.[p]) continue;
@@ -250,8 +250,8 @@ export async function writeSheetParts(zip: JSZip, wb: Workbook, linkRels: string
   }
 }
 /** Pamięć podręczna tabel przestawnych: zwraca relacje i element pivotCaches skoroszytu. */
-export function writePivotParts(zip: JSZip, wb: Workbook, renames: Map<string, string>, ct: string[]): { rels: string; xml: string } {
-  const live = new Set<string>(), queue = wb.sheets.flatMap((s) => (s.pivots ?? []).map((p) => p.path)), at = new Map(wb.sheets.flatMap((s) => (s.pivots ?? []).map((p) => [p.path, p] as const)));
+export function writePivotParts(zip: JSZip, wb: Workbook, renames: Map<string, string>, ct: string[], more: string[] = []): { rels: string; xml: string; ids: Map<string, string> } {
+  const live = new Set<string>(), queue = [...wb.sheets.flatMap((s) => (s.pivots ?? []).map((p) => p.path)), ...more], at = new Map(wb.sheets.flatMap((s) => (s.pivots ?? []).map((p) => [p.path, p] as const)));
   while (queue.length) { const p = queue.shift()!; if (live.has(p) || !wb.parts?.[p]) continue; live.add(p); queue.push(...wb.parts[p].rels.filter((r) => !r.external).map((r) => r.target)); }
   for (const p of live) {
     const part = wb.parts![p], pivot = at.get(p); let data: Uint8Array | string = bytes(part);
@@ -261,10 +261,10 @@ export function writePivotParts(zip: JSZip, wb: Workbook, renames: Map<string, s
     if (part.rels.length) zip.file(p.replace(/([^/]+)$/, '_rels/$1.rels'), `${HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${part.rels.map((r: ForeignRel) => `<Relationship Id="${esc(r.id)}" Type="${esc(r.type)}" Target="${esc(r.external ? r.target : '/' + r.target)}"${r.external ? ' TargetMode="External"' : ''}/>`).join('')}</Relationships>`);
   }
   const caches = (wb.caches ?? []).filter((c) => live.has(c.path));
-  return { rels: caches.map((c, i) => `<Relationship Id="rIdC${i + 1}" Type="${R_NS}/pivotCacheDefinition" Target="/${esc(c.path)}"/>`).join(''), xml: caches.length ? `<pivotCaches>${caches.map((c, i) => `<pivotCache cacheId="${esc(c.id)}" r:id="rIdC${i + 1}"/>`).join('')}</pivotCaches>` : '' };
+  return { rels: caches.map((c, i) => `<Relationship Id="rIdC${i + 1}" Type="${R_NS}/pivotCacheDefinition" Target="/${esc(c.path)}"/>`).join(''), xml: caches.length ? `<pivotCaches>${caches.map((c, i) => `<pivotCache cacheId="${esc(c.id)}" r:id="rIdC${i + 1}"/>`).join('')}</pivotCaches>` : '', ids: new Map(caches.map((c, i) => [c.path, `rIdC${i + 1}`])) };
 }
 const q = (n: string) => "'" + n.replace(/'/g, "''") + "'!";
-export function keptNamesXml(wb: Workbook, renames: Map<string, string>, clean: (n: string) => string): string {
+export function keptNamesXml(wb: Workbook, renames: Map<string, string>, clean: (n: string) => string, dead?: Set<string>): string {
   let x = '';
   wb.sheets.forEach((sh, i) => {
     const p = sh.page, parts = [p?.titleCols ? `${q(clean(sh.name))}$${colName(p.titleCols[0])}:$${colName(p.titleCols[1])}` : '', p?.titleRows ? `${q(clean(sh.name))}$${p.titleRows[0] + 1}:$${p.titleRows[1] + 1}` : ''].filter(Boolean);
@@ -272,6 +272,7 @@ export function keptNamesXml(wb: Workbook, renames: Map<string, string>, clean: 
     if (sh.af) x += `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">${esc(`${q(clean(sh.name))}$${colName(sh.af.c1)}$${sh.af.r1 + 1}:$${colName(sh.af.c2)}$${sh.af.r2 + 1}`)}</definedName>`;
   });
   for (const n of wb.kept ?? []) {
+    if (dead?.has(n.name)) continue;
     const i = n.sheet === undefined ? -1 : wb.sheets.findIndex((s) => s.name === n.sheet); if (n.sheet !== undefined && i < 0) continue;
     x += `<definedName name="${esc(n.name)}"${i >= 0 ? ` localSheetId="${i}"` : ''}${n.hidden ? ' hidden="1"' : ''}>${renameRefs(`<f>${esc(n.ref)}</f>`, renames).slice(3, -4)}</definedName>`;
   }

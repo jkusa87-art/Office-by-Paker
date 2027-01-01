@@ -154,8 +154,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
 
   // ---------- zmiany z historią
   // Duże, niezmienne części pliku (motyw, pamięć tabel przestawnych) nie trafiają do każdego kroku historii.
-  const FIXED = ['raws', 'theme', 'accents', 'parts', 'caches', 'lost'] as const;
-  const snapshot = () => JSON.stringify({ ...wb, raws: undefined, theme: undefined, accents: undefined, parts: undefined, caches: undefined, lost: undefined });
+  const FIXED = ['raws', 'theme', 'accents', 'parts', 'caches', 'slicers', 'lost'] as const;
+  const snapshot = () => JSON.stringify({ ...wb, raws: undefined, theme: undefined, accents: undefined, parts: undefined, caches: undefined, slicers: undefined, lost: undefined });
   function change(fn: () => void, force = false) {
     if (!force && sheet().protect) { toast(root, 'Arkusz jest chroniony. Wybierz Dane → Chroń / odblokuj arkusz.'); render(); return; }
     undoStack.push(snapshot());
@@ -2171,7 +2171,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     copy.name=uniqueSheetName(owner.name);
     // Nazwa tabeli musi być jedna w skoroszycie, a pamięć tabeli przestawnej należy do oryginału.
     for(const [k,cell] of Object.entries(copy.cells))if(cell.f?.includes('[')){const [r,c]=k.split(',').map(Number);cell.f=resolveStruct(cell.f,wb,wb.sheets.indexOf(owner),r,c,undefined,true);}
-    delete copy.tables;delete copy.pivots;for(const ch of copy.charts??[]){delete ch.src;delete ch.srcKey;}
+    delete copy.tables;delete copy.pivots;delete copy.slicers;delete copy.tabId;for(const ch of copy.charts??[]){delete ch.src;delete ch.srcKey;}
     change(()=>{
       views.set(sheet(),currentView());
       const at=wb.sheets.indexOf(owner)+1;wb.sheets.splice(at,0,copy);si=at;restoreView();
@@ -2513,7 +2513,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       item('Usuń wiersz', press('delrow')), item('Usuń kolumnę', press('delcol')), item('Opcje arkusza', press('sheetmenu')), item('Usuń arkusz', press('delsheet'), '', { disabled: () => !canDeleteTab(sheet()) }),
     ]],
     ['Dane', [
-      item('Sortuj A → Z', press('sortasc')), item('Sortuj Z → A', press('sortdesc')), item('Filtr w nagłówku', () => tools.toggleFilter(), 'Ctrl+Shift+L', { checked: () => !!sheet().af || !!sheet().filter }), item('Filtruj wg wartości komórki', () => filterByCell()), item('Wyczyść filtr',clearDataFilter), item('Poprawność danych…', () => dvDialog()), item('Chroń / odblokuj arkusz', () => { change(() => { sheet().protect = !sheet().protect; }, true); toast(root, sheet().protect ? 'Arkusz chroniony przed edycją.' : 'Ochrona zdjęta.'); }), item('Nazwane zakresy…', () => void namesDialog()), '-', item('Usuń duplikaty (zaznaczenie)', removeDuplicates), item('Podświetl powtórzenia', highlightDuplicates), item('Oczyść tekst…', () => void cleanText()), item('Tabela ze zdjęcia (AI)…', photoToSheet),
+      item('Sortuj A → Z', press('sortasc')), item('Sortuj Z → A', press('sortdesc')), item('Filtr w nagłówku', () => tools.toggleFilter(), 'Ctrl+Shift+L', { checked: () => !!sheet().af || !!sheet().filter }), item('Filtruj wg wartości komórki', () => filterByCell()), item('Wyczyść filtr',clearDataFilter), item('Poprawność danych…', () => dvDialog()), item('Chroń / odblokuj arkusz', () => { change(() => { sheet().protect = !sheet().protect; }, true); toast(root, sheet().protect ? 'Arkusz chroniony przed edycją.' : 'Ochrona zdjęta.'); }), item('Nazwane zakresy…', () => void namesDialog()), item('Szukaj wyniku…', () => tools.seekDialog()), '-', item('Usuń duplikaty (zaznaczenie)', removeDuplicates), item('Podświetl powtórzenia', highlightDuplicates), item('Oczyść tekst…', () => void cleanText()), item('Tabela ze zdjęcia (AI)…', photoToSheet),
     ]],
     ['Pomoc', [
       item('Asystent AI…', press('ai')),
@@ -2703,7 +2703,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
     ],
     extra: [{ id: 'voice', label: '🎤', title: 'Wpisywanie głosem' }],
     insert: [['Wstaw', null], ['Wiersz', mpress('addrow')], ['Kolumnę', mpress('addcol')], ['📊 Wykres kolumnowy', chart('column')], ['🥧 Wykres kołowy', chart('pie')], ['📈 Wykres liniowy', chart('line')], ['📊 Wykres złożony', chart('combo')], ['🔗 Łącze…', () => tools.linkDialog()]],
-    more: [['Plik', null], ['📄 Nowy skoroszyt', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['Edycja', null], ['🔍 Znajdź i zamień', mpress('find')], ['Dane', null], ['A→Z Sortuj rosnąco', mpress('sortasc')], ['Z→A Sortuj malejąco', mpress('sortdesc')], ['Usuń wiersz', mpress('delrow')], ['Usuń kolumnę', mpress('delcol')], ['Arkusz', null], ['📐 Układ strony…', () => tools.pageDialog()], ['Narzędzia', null], ['📋 Kreator tabeli', mpress('tblwiz')], ['✨ Asystent AI', mpress('ai')]],
+    more: [['Plik', null], ['📄 Nowy skoroszyt', mpress('new')], ['📂 Otwórz…', mpress('open')], ['✏️ Zmień nazwę', () => $<HTMLInputElement>('title').select()], ['Edycja', null], ['🔍 Znajdź i zamień', mpress('find')], ['Dane', null], ['A→Z Sortuj rosnąco', mpress('sortasc')], ['Z→A Sortuj malejąco', mpress('sortdesc')], ['🎯 Szukaj wyniku…', () => tools.seekDialog()], ['Usuń wiersz', mpress('delrow')], ['Usuń kolumnę', mpress('delcol')], ['Arkusz', null], ['📐 Układ strony…', () => tools.pageDialog()], ['Narzędzia', null], ['📋 Kreator tabeli', mpress('tblwiz')], ['✨ Asystent AI', mpress('ai')]],
   });
   window.addEventListener('paker:leave', () => window.removeEventListener('keydown', onFindKey), { once: true });
   return documentGuard(root, {

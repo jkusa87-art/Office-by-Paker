@@ -80,7 +80,7 @@ export function copyWorkbookSheets(source:Workbook,target:Workbook,selected?:rea
     cloned.name=names.get(s.name.toLowerCase())!;
     delete cloned.origName;
     // Zapis z pliku źródłowego odwołuje się do jego stylów, tabel i motywu – kopia zostaje przy zwykłych danych.
-    delete cloned.pivots;delete cloned.cf14;for(const ch of cloned.charts??[]){delete ch.src;delete ch.srcKey;}
+    delete cloned.pivots;delete cloned.slicers;delete cloned.tabId;delete cloned.cf14;for(const ch of cloned.charts??[]){delete ch.src;delete ch.srcKey;}
     for(const c of Object.values(cloned.cells))if(c.s)delete c.s.raw;
     for(const cell of Object.values(cloned.cells))if(cell.f!==undefined){
       try{check(parseFormula(cell.f));}catch{return fail();}

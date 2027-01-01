@@ -23,6 +23,7 @@ export interface FilterRange extends Merge { cols: Record<number, FilterCol> }
 export interface DataTable extends Merge {
   name: string; cols: string[]; style?: string; stripes?: boolean; colStripes?: boolean; firstCol?: boolean; lastCol?: boolean;
   noHeader?: boolean; totals?: boolean; filter?: Record<number, FilterCol>; colx?: Record<number, { attrs: Record<string, string>; xml: string }>;
+  srcId?: number; colId?: Record<number, number>; // numery z pliku, do których odwołują się fragmentatory
 }
 export interface Link extends Merge { url?: string; loc?: string; tip?: string }
 /** Dodatkowa reguła formatowania warunkowego (paski danych, ikony, formuła, duplikaty…) z zapisem XLSX. */
@@ -33,6 +34,8 @@ export interface PageSetup {
   header?: string; footer?: string; hf?: string; grid?: boolean; headings?: boolean; centerH?: boolean; centerV?: boolean;
   titleRows?: [number, number]; titleCols?: [number, number]; rowBreaks?: number[]; colBreaks?: number[]; attrs?: Record<string, string>;
 }
+/** Rozszerzenie pliku z odwołaniami do fragmentatorów lub osi czasu. */
+export interface SlicerExt { xml: string; rels: Record<string, { path: string; type: string }> }
 export interface PivotKeep { r1: number; c1: number; r2: number; c2: number; path: string; cache: string }
 export interface Sheet {
   visibility?: 'hidden' | 'veryHidden';
@@ -68,11 +71,12 @@ export interface Sheet {
   rowO?: Record<number, number>; colO?: Record<number, number>; // poziomy grupowania
   fmtA?: Record<string, string>;   // domyślne wymiary z pliku
   pivots?: PivotKeep[];            // tabele przestawne z pliku
+  slicers?: SlicerExt[]; tabId?: string; // fragmentatory i numer arkusza w pliku
   images?: SheetImage[];           // obrazy zakotwiczone w komórce (px)
 }
 export interface Workbook { sheets: Sheet[]; chartNames?: { name: string; ref: string }[]; names?: { name: string; ref: string }[];
   kept?: { name: string; ref: string; sheet?: string; hidden?: boolean }[]; // nazwy z pliku, których nie edytujemy
-  raws?: RawStyle[]; theme?: string; accents?: string[]; parts?: Record<string, import('./xlsx-foreign').ForeignPart>; caches?: { id: string; path: string }[]; lost?: string[] }
+  raws?: RawStyle[]; theme?: string; accents?: string[]; parts?: Record<string, import('./xlsx-foreign').ForeignPart>; caches?: { id: string; path: string }[]; slicers?: SlicerExt[]; lost?: string[] }
 
 export const key = (r: number, c: number) => `${r},${c}`;
 export const validTabColor = (value: unknown): value is string => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);

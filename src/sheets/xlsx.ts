@@ -2,6 +2,7 @@ import { readAreas, writeAreas } from './printAreas';
 // Import i eksport XLSX (Office Open XML SpreadsheetML) – własna implementacja na JSZip.
 import { writeSheetCharts, readSheetCharts } from './xlsx-chart';
 import { renameRefs } from './xlsx-foreign';
+import { planSlicers, readBookSlicers, readSheetSlicers } from './xlsx-slicer';
 import JSZip from 'jszip';
 import { Cell, Merge, Sheet, Style, Workbook, addr, colIndex, colName, key, newSheet, parseAddr, validTabColor, rowHidden, rowHiddenMap, filterValue, MAX_ROWS, MAX_COLS } from './model';
 import type { Sparkline } from './rules';
@@ -250,6 +251,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     if (/^\d+$/.test(id)) areas.set(Number(id),d.textContent ?? '');
   }
   if (userNames.length) wb.names = userNames;
+  try { await readBookSlicers(zip, root, wb, contentType); } catch { /* fragmentatory opcjonalne */ }
   const seenSheetParts = new Set<string>();
   for (const sEl of sheetEntries) {
     const name = sEl.getAttribute('name') ?? `Arkusz${wb.sheets.length + 1}`;
@@ -269,6 +271,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
     const ranges = areas.get(wb.sheets.length);
     if (ranges !== undefined) sh.printAreas = readAreas(ranges,name);
     sh.origName = name;
+    if (wb.slicers) sh.tabId = sEl.getAttribute('sheetId') ?? undefined;
     wb.sheets.push(sh);
     const doc = parseOfficeXml(xml);
     const sheetRoot = doc.documentElement;
@@ -476,7 +479,7 @@ export async function importXlsx(data: ArrayBuffer | Uint8Array): Promise<Workbo
         }
       }
     }
-    try { await readSheetExtras(zip, target, sheetRoot, sh, wb, contentType); } catch (e) { if ((wb.lost ??= []).indexOf('niektóre ustawienia arkusza') < 0) wb.lost.push('niektóre ustawienia arkusza'); void e; }
+    try { await readSheetExtras(zip, target, sheetRoot, sh, wb, contentType); await readSheetSlicers(zip, target, sheetRoot, sh, wb, contentType); } catch (e) { if ((wb.lost ??= []).indexOf('niektóre ustawienia arkusza') < 0) wb.lost.push('niektóre ustawienia arkusza'); void e; }
     for (const [ref, txt] of cmts) { const a = parseAddr(ref); if (!a) continue; const k = key(a.r, a.c); (sh.cells[k] ??= {}).note = txt; }
     // zbuforowane wartości rozlanej tablicy usuwamy – silnik rozleje je sam
     // Only explicitly declared, correctly anchored array ranges may discard caches.
@@ -617,11 +620,11 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
 
   const chartCounter = { chart: 0, drawing: 0, media: 0 }; const chartCt: string[] = []; const chartZip = new JSZip(); const hasDrawing: boolean[] = [];
   const rules = writeRules(wb.sheets, extraRulesXml, extraValidationXml), linkRels: string[][] = wb.sheets.map(() => []);
-  const keep = { n: 0 };
+  const keep = { n: 0 }, slicers = planSlicers(wb);
   const selectedSheet = Math.max(0,wb.sheets.findIndex(s=>!s.visibility));
   const renames = new Map(wb.sheets.filter((s) => s.origName && s.origName !== s.name).map((s) => [s.origName!, s.name]));
   const sheetXmls = wb.sheets.map((sh, si) => {
-    hasDrawing[si] = writeSheetCharts(chartZip, sh, si, (r, c) => ev.value(si, r, c), chartCounter, chartCt, keep, renames);
+    hasDrawing[si] = writeSheetCharts(chartZip, slicers ? { ...sh, foreign: sh.foreign?.filter(slicers.shape) } : sh, si, (r, c) => ev.value(si, r, c), chartCounter, chartCt, keep, renames);
     const byRow = new Map<number, [number, Cell][]>();
     const arrRef = new Map<string, string>();
     const allCells: [string, Cell][] = Object.entries(sh.cells);
@@ -676,7 +679,7 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
       sheetPrXml(sh, validTabColor(sh.tabColor) ? '<tabColor rgb="FF' + sh.tabColor.slice(1).toUpperCase() + '"/>' : '') +
       `<sheetViews><sheetView workbookViewId="0"${sh.showGridLines===false?' showGridLines="0"':''}${si === selectedSheet ? ' tabSelected="1"' : ''}>${freeze.rows || freeze.cols ? `<pane${freeze.cols ? ` xSplit="${freeze.cols}"` : ''}${freeze.rows ? ` ySplit="${freeze.rows}"` : ''} topLeftCell="${addr(freeze.rows, freeze.cols)}" activePane="${freeze.rows && freeze.cols ? 'bottomRight' : freeze.rows ? 'bottomLeft' : 'topRight'}" state="frozen"/>` : ''}</sheetView></sheetViews>${formatPr(sh)}` +
       (cols ? `<cols>${cols}</cols>` : '') + `<sheetData>${rows.join('')}</sheetData>` + (sh.protect ? (sh.protA ? `<sheetProtection${Object.entries(sh.protA).map(([k, v]) => ` ${k}="${esc(v)}"`).join('')}/>` : '<sheetProtection sheet="1" objects="1" scenarios="1"/>') : '') + (sheetFilterXml(sh) || filterXml) +
-      (merges ? `<mergeCells count="${sh.merges.length}">${merges}</mergeCells>` : '') + rules.sheetXml[si] + pageXml(sh, linkRels[si]) + (hasDrawing[si] ? '<drawing r:id="rId1"/>' : '') + '<!--legacy--><!--tables-->' + extLst(sparkXml(sh) + ext14Xml(sh)) + `</worksheet>`;
+      (merges ? `<mergeCells count="${sh.merges.length}">${merges}</mergeCells>` : '') + rules.sheetXml[si] + pageXml(sh, linkRels[si]) + (hasDrawing[si] ? '<drawing r:id="rId1"/>' : '') + '<!--legacy--><!--tables-->' + extLst(sparkXml(sh) + ext14Xml(sh) + (slicers?.sheetExt(si, linkRels[si]) ?? '')) + `</worksheet>`;
   });
 
   const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="${S_NS}">` +
@@ -690,12 +693,13 @@ export async function exportXlsx(wb: Workbook): Promise<Uint8Array> {
   const safeName = (n:string) => esc(cleanName(n));
   const printNames = wb.sheets.map((sh,i) => sh.printAreas?.length
     ? '<definedName name="_xlnm.Print_Area" localSheetId="' + i + '">' + esc(writeAreas(cleanName(sh.name),sh.printAreas,false)) + '</definedName>' : '').join('');
-  const keptNames = keptNamesXml(wb, renames, cleanName), pivotCt: string[] = [], pivots = writePivotParts(chartZip, wb, renames, pivotCt);
-  const wbXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="${S_NS}" xmlns:r="${R_NS}"><bookViews><workbookView${selectedSheet ? ` activeTab="${selectedSheet}"` : ''}/></bookViews><sheets>${wb.sheets.map((s, i) => `<sheet name="${safeName(s.name)}"${s.visibility === "hidden" || s.visibility === "veryHidden" ? ` state="${s.visibility}"` : ""} sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>${printNames || keptNames || wb.chartNames?.length || wb.names?.length ? `<definedNames>${printNames}${keptNames}${(wb.names ?? []).map((d) => `<definedName name="${esc(d.name)}">${esc(d.ref)}</definedName>`).join('')}${(wb.chartNames ?? []).map((d) => `<definedName name="${esc(d.name)}" hidden="1">${renameRefs(`<f>${esc(d.ref)}</f>`, renames).slice(3, -4)}</definedName>`).join('')}</definedNames>` : ''}${pivots.xml}</workbook>`;
+  const keptNames = keptNamesXml(wb, renames, cleanName, slicers?.deadNames), pivotCt: string[] = [], pivots = writePivotParts(chartZip, wb, renames, pivotCt, slicers?.pivotCaches);
+  const bookSlicers = slicers?.book(pivots.ids); slicers?.write(chartZip, pivotCt);
+  const wbXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="${S_NS}" xmlns:r="${R_NS}"><bookViews><workbookView${selectedSheet ? ` activeTab="${selectedSheet}"` : ''}/></bookViews><sheets>${wb.sheets.map((s, i) => `<sheet name="${safeName(s.name)}"${s.visibility === "hidden" || s.visibility === "veryHidden" ? ` state="${s.visibility}"` : ""} sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>${printNames || keptNames || wb.chartNames?.length || wb.names?.length ? `<definedNames>${printNames}${keptNames}${(wb.names ?? []).map((d) => `<definedName name="${esc(d.name)}">${esc(d.ref)}</definedName>`).join('')}${(wb.chartNames ?? []).map((d) => `<definedName name="${esc(d.name)}" hidden="1">${renameRefs(`<f>${esc(d.ref)}</f>`, renames).slice(3, -4)}</definedName>`).join('')}</definedNames>` : ''}${pivots.xml}${extLst(bookSlicers?.xml ?? '')}</workbook>`;
   const n = wb.sheets.length;
   const wbRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
     wb.sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${R_NS}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('') +
-    `<Relationship Id="rId${n + 1}" Type="${R_NS}/styles" Target="styles.xml"/><Relationship Id="rId${n + 2}" Type="${R_NS}/sharedStrings" Target="sharedStrings.xml"/>${wb.theme ? `<Relationship Id="rId${n + 3}" Type="${R_NS}/theme" Target="theme/theme1.xml"/>` : ''}${pivots.rels}</Relationships>`;
+    `<Relationship Id="rId${n + 1}" Type="${R_NS}/styles" Target="styles.xml"/><Relationship Id="rId${n + 2}" Type="${R_NS}/sharedStrings" Target="sharedStrings.xml"/>${wb.theme ? `<Relationship Id="rId${n + 3}" Type="${R_NS}/theme" Target="theme/theme1.xml"/>` : ''}${pivots.rels}${bookSlicers?.rels ?? ''}</Relationships>`;
   const ct = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>` +
     `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>` +
     wb.sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('') +

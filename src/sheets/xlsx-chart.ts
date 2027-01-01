@@ -121,6 +121,7 @@ export function writeSheetCharts(zip: JSZip, sh: Sheet, sheetIdx: number, getVal
   return true;
 }
 
+const shapeLabel = (anc: Element) => { const s = byLocal(anc, 'slicer').concat(byLocal(anc, 'timeslicer'))[0], n = s?.getAttribute('name'); return !n ? 'Kształt lub pole tekstowe' : `${s.localName === 'slicer' ? 'Fragmentator' : 'Oś czasu'}: ${n}`; };
 const byLocal = (el: Element | Document, name: string) => Array.from(el.getElementsByTagName('*')).filter((e) => e.localName === name);
 const refOf = (f: string | null | undefined) => {
   const m = /^(?:'((?:[^']|'')+)'|([^!]+))!\$?([A-Z]+)\$?(\d+)(?::\$?([A-Z]+)\$?(\d+))?$/.exec((f ?? '').trim());
@@ -166,7 +167,7 @@ export async function readSheetCharts(zip: JSZip, sheetPath: string, sheetDoc: D
       continue;
     }
     const ch = byLocal(anc, 'chart')[0];
-    if (!ch) { await keep('Kształt lub pole tekstowe'); continue; }
+    if (!ch) { await keep(shapeLabel(anc)); continue; }
     const cpath = drels.get(ch.getAttributeNS(R_NS, 'id') ?? ch.getAttribute('r:id') ?? ''); if (!cpath) continue;
     const cxml = await zip.file(cpath)?.async('string'); if (!cxml) continue;
     const cd = parse(cxml);
