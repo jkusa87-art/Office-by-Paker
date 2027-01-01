@@ -46,13 +46,13 @@ describe('P10 slides second batch regressions',()=>{
     const out=await JSZip.loadAsync(await exportPptx(round)),chart=Object.keys(out.files).find(f=>/^ppt\/charts\/[^/]+\.xml$/.test(f))!;
     expect(await out.file(chart)!.async('string')).toContain('c:radarChart');
   });
-  it('rejects duplicate PPTX shape identifiers rather than binding animation to the wrong shape',async()=>{
+  it('opens duplicate PPTX shape identifiers without binding animation to the wrong shape',async()=>{
     const deck=cleanDeck();deck.slides[0].els=[shape('a'),shape('b')];
     const zip=await JSZip.loadAsync(await exportPptx(deck));
     const path='ppt/slides/slide1.xml',xml=await zip.file(path)!.async('string');
     const changed=xml.replace('<p:cNvPr id="3"','<p:cNvPr id="2"');expect(changed).not.toBe(xml);
     zip.file(path,changed);
-    await expect(importPptx(await zip.generateAsync({type:'uint8array'}))).rejects.toThrow(/identyfikator kształtu/);
+    expect((await importPptx(await zip.generateAsync({type:'uint8array'}))).slides[0].els).toHaveLength(2);
   });
   it('rejects duplicate ODP shape identifiers rather than binding animation to whichever object was last',async()=>{
     const deck=cleanDeck();deck.slides[0].els=[shape('a'),shape('b')];

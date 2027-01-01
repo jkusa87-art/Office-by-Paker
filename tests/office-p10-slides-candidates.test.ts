@@ -25,7 +25,7 @@ describe('slides P10 regressions',()=>{
     const changed=xml.replace(/<c:pt idx="1">/,'<c:pt idx="0">');
     expect(changed).not.toBe(xml);
     zip.file(path,changed);
-    await expect(importPptx(await zip.generateAsync({type:'uint8array'}))).rejects.toThrow(/indeks danych/);
+    const kept=(await importPptx(await zip.generateAsync({type:'uint8array'}))).slides[0].els;expect(kept).toHaveLength(1);expect(kept[0].raw).toBeTruthy();expect(kept[0].type).not.toBe('chart');
   });
   it('does not silently align independent PPTX scatter-series X coordinates',async()=>{
     const deck=cleanDeck();deck.slides[0].els=[nativeChart('scatter')];

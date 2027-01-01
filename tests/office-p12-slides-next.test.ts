@@ -73,7 +73,7 @@ describe('P12 slides changes 021–028',()=>{
     const imported=await importPptx(await bytes(zip));
     expect(imported.media[imported.slides[0].els[0].img!]).toBe(deck.media.img);
     zip.file(replacement,'not a raster image');
-    await expect(importPptx(await bytes(zip))).rejects.toThrow(/obrazu PPTX/);
+    const kept=(await importPptx(await bytes(zip))).slides[0].els;expect(kept).toHaveLength(1);expect(kept[0].raw).toBeTruthy();expect(kept[0].type).not.toBe('image');
   });
   it('P12-027 substitutes slide-number fields only in rendered visible text',()=>{
     const deck=clean(),href='https://example.org/'+NUM_FIELD;

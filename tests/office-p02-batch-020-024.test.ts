@@ -1,3 +1,4 @@
+import { expectKept } from './keptObject';
 import {afterEach,expect,it,vi} from 'vitest';
 import JSZip from 'jszip';
 import {newDeck,blankSlide,makeTable,type Deck} from '../src/slides/model';
@@ -18,17 +19,17 @@ it('P02-020 reads charts independently of the XML namespace prefix',async()=>{
  const deck=await importPptx(await z.generateAsync({type:'uint8array'}));
  expect(deck.slides[0].els[0].ch?.series).toEqual([{name:'Series',vals:[1,2]}]);
 });
-it('P02-021 rejects excessive and malformed chart cache indices before expanding arrays',async()=>{
+it('P02-021 isolates excessive and malformed chart cache indices before expanding arrays',async()=>{
  const path='ppt/charts/chart1.xml';
  for(const index of ['100000','4294967294','1abc','-1']){
    const z=await chartZip(),xml=await z.file(path)!.async('string');
    expect(xml).toContain('idx="0"');
    z.file(path,xml.replace(/idx="0"/g,'idx="'+index+'"'));
-   await expect(importPptx(await z.generateAsync({type:'uint8array'}))).rejects.toThrow(/indeks/);
+   await expectKept(await z.generateAsync({type:'uint8array'}));
  }
  const z=await chartZip(),xml=await z.file(path)!.async('string');
  z.file(path,xml.replace(/<c:v>2<\/c:v>/g,'<c:v>Infinity</c:v>'));
- await expect(importPptx(await z.generateAsync({type:'uint8array'}))).rejects.toThrow(/liczbowa/);
+ await expectKept(await z.generateAsync({type:'uint8array'}));
 });
 async function setup(deck=newDeck()){
  vi.stubGlobal('matchMedia',()=>({matches:false,addEventListener(){},removeEventListener(){}}));

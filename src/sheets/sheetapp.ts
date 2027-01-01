@@ -17,14 +17,14 @@ import { mountSaveMenu, compactToolbar, allToolsItem, mountMenuBar, item, sheet 
 import { addRecent } from '../recent';
 import { readMaybeEncrypted } from '../io/unlock';
 import { fileImportGate } from '../io/importGate';
-import { MAX_ROWS, MAX_COLS, Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, setCell, usedRange, validTabColor, rowHiddenMap, filterValue } from './model';
+import { MAX_ROWS, MAX_COLS, Cell, Sheet, Style, Workbook, addr, colName, getCell, key, newSheet, newWorkbook, parseAddr, parseInput, typedPercent, setCell, usedRange, validTabColor, rowHiddenMap, filterValue } from './model';
 import { Evaluator, adjustFormula, shiftFormula, invalidateSheet, renameReferences, isErr, normalizeFormula } from './formula';
 import { formatValue, parseFmt } from './format';
 import { adjacentVisibleSheetIndex, nearestVisibleSheetIndex } from './sheetTabs';
 import { NUMBER_FORMATS as FORMATS, isEditableNumberFormat } from './numberFormats';
 import { esc } from '../io/util';
 import { showCtxMenu, closeCtxMenu as closeCtx } from '../ctxpopup';
-import { openTableWizard, tableValue, type TableSpec } from './wizard';
+import { openTableWizard, tableValue, BUDGET_CATEGORIES, type TableSpec } from './wizard';
 import { createVoice, toNum } from '../voicecmd';
 import { buildPivotTable } from './pivot';
 import { mountPivotConfigurator, writePivotTable } from './pivotConfig';
@@ -554,11 +554,11 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
   function commitEdit(move?: 'down' | 'right' | 'none' | 'up' | 'left') {
     if (!editing) return;
     const { r, c } = editing;
-    const text = editor.value;
+    const text = editor.value, percents = !editing.orig || /%\s*$/.test(editing.orig);
     if (text !== editing.orig) persistSoon();
     editing = null; editor.hidden = true;
     if (text !== editTextOf(r,c)) {
-      if(!applyCellInput(r,c,parseUser(text,getCell(sheet(),r,c)),!move||move==='none')) {
+      if(!applyCellInput(r,c,percents?typedPercent(parseUser(text,getCell(sheet(),r,c)),text):parseUser(text,getCell(sheet(),r,c)),!move||move==='none')) {
         render();wrap.focus();return;
       }
     } else render();
@@ -950,7 +950,8 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
         if (c.kind === 'date' || c.kind === 'time') s.align = 'center';
         const cell: Cell = { s: Object.keys(s).length ? s : undefined };
         if (v !== undefined && v !== '') cell.v = tableValue(v,c.kind);
-        if (cell.v !== undefined || cell.s) setCell(sh, top + 1 + i, j, cell);
+        else if (sp.calc?.[j]) cell.f = sp.calc[j]!.replace(/#/g, String(top + 2 + i)).replace(/@/g, String(top + 1));
+        if (cell.v !== undefined || cell.f || cell.s) setCell(sh, top + 1 + i, j, cell);
       }
       if (nRows && sp.cols.some((c) => c.sum)) {
         const r = top + 1 + nRows;
@@ -960,6 +961,31 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
           const cl = colName(j);
           setCell(sh, r, j, c.sum && nRows ? { f: `SUM(${cl}${top + 2}:${cl}${top + 1 + nRows})`, s: { b: true, bg: '#edf2f7', fmt: FM[c.kind], align: 'right', ...(bd ? { bd } : {}) } } : { s: { b: true, bg: '#edf2f7', ...(bd ? { bd } : {}) } });
         });
+      }
+      if (sp.budget && nRows) {
+        const { category, expense, income } = sp.budget, x = nC + 1, first = top + 2, last = top + 1 + nRows;
+        const area = (c: number) => `$${colName(c)}$${first}:$${colName(c)}$${last}`;
+        const money = (f: string, bold = false): Cell => ({ f, s: { fmt: FM.money, align: 'right', ...(bold ? { b: true, bg: '#edf2f7' } : {}), ...(bd ? { bd } : {}) } });
+        const label = (v: string, bold = false): Cell => ({ v: T(v), s: { ...(bold ? { b: true, bg: '#edf2f7' } : {}), ...(bd ? { bd } : {}) } });
+        ['Kategoria', 'Wydatek', 'Przychód'].forEach((n, k) => setCell(sh, top, x + k, { v: T(n), s: { b: true, color: '#ffffff', bg: sp.header, align: 'center', va: 'middle', bd } }));
+        sh.colW[x] = 150; sh.colW[x + 1] = 120; sh.colW[x + 2] = 120;
+        const rest = top + 1 + BUDGET_CATEGORIES.length, total = rest + 1;
+        BUDGET_CATEGORIES.forEach((n, k) => {
+          const r = top + 1 + k, key = `$${colName(x)}${r + 1}`;
+          setCell(sh, r, x, label(n));
+          [expense, income].forEach((c, m) => setCell(sh, r, x + 1 + m, money(`SUMIF(${area(category)},${key},${area(c)})`)));
+        });
+        setCell(sh, rest, x, label('Inne')); setCell(sh, total, x, label('Razem', true)); setCell(sh, total + 1, x, label('Saldo', true));
+        [expense, income].forEach((c, m) => {
+          const cl = colName(x + 1 + m);
+          setCell(sh, rest, x + 1 + m, money(`${cl}${total + 1}-SUM(${cl}${top + 2}:${cl}${rest})`));
+          setCell(sh, total, x + 1 + m, money(`SUM(${area(c)})`, true));
+        });
+        setCell(sh, total + 1, x + 1, { s: { b: true, bg: '#edf2f7', ...(bd ? { bd } : {}) } });
+        setCell(sh, total + 1, x + 2, money(`${colName(x + 2)}${total + 1}-${colName(x + 1)}${total + 1}`, true));
+        // Lista rozwijana w kolumnie kategorii; nazwy na liście można zmieniać.
+        (sh.dv ??= []).push({ r1: top + 1, c1: category, r2: top + nRows, c2: category, kind: 'list', items: [], src: `$${colName(x)}$${top + 2}:$${colName(x)}$${rest + 1}` });
+        sh.colW[category] = 150;
       }
       sh.freeze = { rows: top + 1, cols: 0 };
       sel = { ar: top + 1, ac: 0, fr: top + 1, fc: 0 };
@@ -1057,7 +1083,7 @@ export async function mountSheets(root: HTMLElement, initial: File | null) {
       if (sheet().protect) { toast(root, 'Arkusz jest chroniony.'); return; }
       const {ar,ac}=sel,prev=getCell(sheet(),ar,ac);
       const t = said.trim().replace(/[.!?]$/, ''); const num = /^-?\d+([ ,.]\d+)*$/.test(t) ? t.replace(/\s/g, '') : t;
-      const cell=literal?{s:prev?.s,note:prev?.note,v:said}:parseUser(num,prev);
+      const cell=literal?{s:prev?.s,note:prev?.note,v:said}:typedPercent(parseUser(num,prev),num);
       if(applyCellInput(ar,ac,cell))select(ar+1,ac);
     },
   });

@@ -50,7 +50,7 @@ describe('P12 slides changes 049–056',()=>{
     const deck=imageDeck(),zip=await JSZip.loadAsync(await exportPptx(deck));
     expect((await importPptx(await bytes(zip))).slides[0].els[0].type).toBe('image');
     await edit(zip,'ppt/slides/_rels/slide1.xml.rels',s=>s.replace('/relationships/image"', '/relationships/audio"'));
-    await expect(importPptx(await bytes(zip))).rejects.toThrow(/obrazu PPTX/);
+    const kept=(await importPptx(await bytes(zip))).slides[0].els;expect(kept).toHaveLength(1);expect(kept[0].raw).toBeTruthy();expect(kept[0].type).not.toBe('image');
   });
   it('P12-053 ODP use-window-font-color explicitly clears inherited text color and does not change neighbouring runs',async()=>{
     const deck=clean();

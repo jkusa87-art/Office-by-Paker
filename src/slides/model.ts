@@ -96,9 +96,10 @@ export const customTextInsets=(partial:Partial<TextInsets>):TextInsets|undefined
   const value={...DEFAULT_TEXT_INSETS,...partial};
   return validTextInsets(value)&&Object.entries(value).some(([key,n])=>Math.abs(n-DEFAULT_TEXT_INSETS[key as keyof TextInsets])>1e-8)?value:undefined;
 };
+/** Ujemny margines oznacza puste miejsce wokół obrazu (tak PowerPoint zapisuje „Dopasuj”). */
 export const validImageCrop = (crop:ImageCrop):boolean => {
   const values=[crop.left,crop.top,crop.right,crop.bottom];
-  return values.every(n=>Number.isFinite(n)&&n>=0&&n<1)&&crop.left+crop.right<1&&crop.top+crop.bottom<1;
+  return values.every(n=>Number.isFinite(n)&&n>=-100&&n<1)&&crop.left+crop.right<1&&crop.top+crop.bottom<1;
 };
 export type LineCap='flat'|'round'|'square';
 export type LineJoin='miter'|'round'|'bevel';

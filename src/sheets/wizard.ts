@@ -1,6 +1,6 @@
 import { wizardRequest, wizardJson } from '../ai/wizardRequest';
 // Kreator tabeli: pytania (tekstowo lub głosowo) → gotowy arkusz z nagłówkiem, formatami, obramowaniem i wierszem sumy.
-import { MAX_ROWS, MAX_COLS, parseInput } from './model';
+import { MAX_ROWS, MAX_COLS, parseInput, colName } from './model';
 import { esc } from '../io/util';
 import { toast } from '../ui';
 import { T } from '../i18n';
@@ -10,7 +10,33 @@ import { guidedVoice } from '../guidedVoice';
 
 export type Kind = 'text' | 'num' | 'money' | 'date' | 'time' | 'percent';
 export interface ColSpec { name: string; kind: Kind; sum?: boolean }
-export interface TableSpec { title: string; cols: ColSpec[]; rows: (string | number)[][]; emptyRows: number; header: string; borders: boolean }
+export interface TableSpec { title: string; cols: ColSpec[]; rows: (string | number)[][]; emptyRows: number; header: string; borders: boolean;
+  /** Wzory kolumn; „#” zastępuje numer wiersza. Puste wiersze pozostają puste. */
+  calc?: (string | undefined)[];
+  /** Podsumowanie budżetu obok tabeli: numery kolumn kategorii, wydatków i przychodów. */
+  budget?: { category: number; expense: number; income: number } }
+
+/** Kategorie budżetu; wszystko, czego nie ma na liście, trafia do wiersza „Inne”. */
+export const BUDGET_CATEGORIES = ['Mieszkanie', 'Jedzenie', 'Rachunki', 'Transport', 'Zdrowie', 'Rozrywka', 'Wynagrodzenie'];
+
+/** Wzory dla znanych kolumn kosztorysu. `names` to polskie pierwowzory nazw. */
+export function calcColumns(names: string[]): (string | undefined)[] | undefined {
+  const at = (re: RegExp) => { const i = names.findIndex((n) => re.test(norm(n).trim())); return i < 0 ? undefined : i; };
+  const qty = at(/^ilosc( szt)?$/), price = at(/^cena( jednostkowa)?( netto)?$/);
+  if (qty === undefined || price === undefined) return undefined;
+  const ref = (i: number) => colName(i) + '#';
+  const out: (string | undefined)[] = names.map(() => undefined);
+  const net = at(/^wartosc( netto)?$/), vat = at(/^(stawka )?vat$/), tax = at(/^kwota vat$/), gross = at(/^(wartosc|kwota|razem) brutto$/), no = at(/^lp$/), name = at(/^nazwa/);
+  const unless = (f: string) => `IF(OR(${ref(qty)}="",${ref(price)}=""),"",${f})`;
+  const netValue = net === undefined ? `ROUND(${ref(qty)}*${ref(price)},2)` : ref(net);
+  const taxValue = tax !== undefined ? ref(tax) : vat !== undefined ? `ROUND(${netValue}*N(${ref(vat)}),2)` : '0';
+  if (net !== undefined) out[net] = unless(`ROUND(${ref(qty)}*${ref(price)},2)`);
+  // Stawka wpisana słownie („zw.”) daje zerowy podatek.
+  if (tax !== undefined && vat !== undefined) out[tax] = unless(`ROUND(${netValue}*N(${ref(vat)}),2)`);
+  if (gross !== undefined && (vat !== undefined || tax !== undefined)) out[gross] = unless(`${netValue}+${taxValue}`);
+  if (no !== undefined && name !== undefined) out[no] = `IF(${ref(name)}="","",ROW()-ROW(${colName(no)}$@))`;
+  return out.some(Boolean) ? out : undefined;
+}
 
 export const guessKind = (n: string): Kind => {
   const t = norm(n);
@@ -44,7 +70,7 @@ export function tableValue(value: string | number, kind: Kind): string | number 
 const PRESETS: { id: string; label: string; keys: string; cols: string }[] = [
   { id: 'own', label: 'Własna tabela (podam kolumny)', keys: 'wlasna inna wlasne', cols: '' },
   { id: 'clients', label: 'Lista klientów', keys: 'klient klienci kontrahent', cols: 'Imię i nazwisko, Telefon, E-mail, Adres, Uwagi' },
-  { id: 'quote', label: 'Kosztorys / faktura', keys: 'kosztorys faktura oferta wycena rachunek', cols: 'Lp., Nazwa, Ilość, Cena netto, VAT, Wartość brutto' },
+  { id: 'quote', label: 'Kosztorys / faktura', keys: 'kosztorys faktura oferta wycena rachunek', cols: 'Lp., Nazwa, Ilość, Cena netto, Wartość netto, VAT, Kwota VAT, Wartość brutto' },
   { id: 'budget', label: 'Budżet domowy', keys: 'budzet wydatki domowy domowy', cols: 'Data, Kategoria, Opis, Wydatek, Przychód' },
   { id: 'schedule', label: 'Harmonogram', keys: 'harmonogram plan grafik terminarz', cols: 'Data, Godzina, Zadanie, Osoba, Status' },
   { id: 'tasks', label: 'Lista zadań', keys: 'zadania zadan lista todo', cols: 'Zadanie, Termin, Osoba, Priorytet, Status' },
@@ -140,6 +166,12 @@ export function openTableWizard(root: HTMLElement, apply: (s: TableSpec) => void
     if (spec.cols.length > MAX_COLS || height + (spec.title ? 3 : 1) + total > MAX_ROWS) {
       toast(root, 'Tabela wykracza poza granice arkusza. Zmniejsz liczbę kolumn lub wierszy.');
       return null;
+    }
+    if (pre !== 'ai' && emptyRows) {
+      const names = spec.cols.map((c) => polishName(c.name));
+      spec.calc = calcColumns(names);
+      const category = names.indexOf('Kategoria'), expense = names.indexOf('Wydatek'), income = names.indexOf('Przychód');
+      if (pre === 'budget' && category >= 0 && expense >= 0 && income >= 0 && spec.cols.length + 4 <= MAX_COLS) spec.budget = { category, expense, income };
     }
     return spec;
   }

@@ -83,6 +83,6 @@ it('uses a visible table edge when the first edge is transparent',async()=>{
   const t=await changedTable(s=>s.replace(/<a:lnL [^>]+>.*?<\/a:lnL>/g,'<a:lnL w="0"><a:noFill/></a:lnL>'));
   expect(t.lineW).toBe(3);
 });
-it('rejects excessive grid padding before building a dense matrix',async()=>{
-  await expect(changedTable(s=>s.replace('<a:tblGrid>','<a:tblGrid>'+'<a:gridCol/>'.repeat(1100)).replace('</a:tbl>','<a:tr/>'.repeat(1000)+'</a:tbl>'))).rejects.toThrow('Zbyt duża tabela');
+it('keeps an excessive table as an untouched object instead of building a dense matrix',async()=>{
+  const kept=await changedTable(s=>s.replace('<a:tblGrid>','<a:tblGrid>'+'<a:gridCol/>'.repeat(1100)).replace('</a:tbl>','<a:tr/>'.repeat(1000)+'</a:tbl>'));expect(kept.raw).toBeTruthy();expect(kept.cells).toBeUndefined();
 });

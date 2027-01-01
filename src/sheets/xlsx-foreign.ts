@@ -54,7 +54,9 @@ export function writeParts(zip: JSZip, parts: ForeignPart[], name: (p: string) =
 /** Zbiera kotwicę rysunku razem ze wszystkimi częściami archiwum, do których prowadzi. */
 export async function captureAnchor(zip: JSZip, anchor: Element, drawRels: ForeignRel[], label: string, box: { x: number; y: number; w: number; h: number }): Promise<ForeignObj> {
   const used = new Set(all(anchor).flatMap((e) => Array.from(e.attributes).filter((a) => a.namespaceURI === R_NS).map((a) => a.value)));
-  const rels = drawRels.filter((r) => used.has(r.id));
+  const wanted = drawRels.filter((r) => used.has(r.id));
+  // Odwołania do części, których nie ma w pliku, pomijamy: inaczej Office uznałby zapisany plik za uszkodzony.
+  const rels = wanted.filter((r) => r.external || zip.file(r.target));
   const typeOf = await partType(zip);
   const parts: ForeignPart[] = [], seen = new Set<string>();
   const queue = rels.filter((r) => !r.external).map((r) => r.target);
@@ -69,7 +71,9 @@ export async function captureAnchor(zip: JSZip, anchor: Element, drawRels: Forei
   }
   const ns: Record<string, string> = {};
   for (const a of Array.from(anchor.ownerDocument.documentElement.attributes)) if (a.name.startsWith('xmlns:') || a.name === 'mc:Ignorable') ns[a.name] = a.value;
-  return { label, xml: new XMLSerializer().serializeToString(anchor), ns, rels, parts, ...box };
+  const kept = new Set(rels.map((r) => r.id)), copy = anchor.cloneNode(true) as Element;
+  for (const e of all(copy)) for (const a of Array.from(e.attributes)) if (a.namespaceURI === R_NS && a.value && !kept.has(a.value)) e.removeAttributeNode(a);
+  return { label, xml: new XMLSerializer().serializeToString(copy), ns, rels, parts, ...box };
 }
 
 /** Po zmianie nazwy arkusza poprawia odwołania w formułach zachowanych wykresów. */

@@ -2299,6 +2299,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       deck = d; cur = 0; sel = null; masterMode = false; collapsed.clear(); undo.length = 0; redo.length = 0;
       title.value = f.name.replace(/\.[^.]+$/, '');
       saves.reset(); render(); baseline = state(); draftSave(); void addRecent(f, 'prezentacje'); toast(root, `Otwarto: ${f.name}`);
+      const unsure = ext === 'odp' ? undefined : (await import('./pptx')).approximatedSlides.get(d);
+      if (unsure) { const list = unsure.slice(0, 10).join(', ') + (unsure.length > 10 ? '…' : ''); setTimeout(() => { if (root.isConnected && deck === d) toast(root, `Część obiektów pokazano w przybliżeniu. Sprawdź slajdy: ${list}`); }, 3600); }
     } catch (e) { if (current()) { console.error(e); toast(root, 'Nie udało się otworzyć pliku: ' + (e as Error).message); } }
   }
   function slidesJob(): PrintJob {
@@ -2676,6 +2678,8 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(left===undefined||top===undefined||right===undefined||bottom===undefined)return;
     const crop={left:left/100,top:top/100,right:right/100,bottom:bottom/100};
     if(!validImageCrop(crop))return;
+    // Ujemny margines z pliku może zostać, ale nowego nie przyjmujemy.
+    if(sides.some(([key])=>crop[key]<0&&Math.abs(crop[key]-(e.crop?.[key]??0))>1e-5))return;
     return {crop:Object.values(crop).some(Boolean)?crop:undefined};
   },'Podaj nieujemne marginesy; suma przeciwległych marginesów musi być mniejsza niż 100%.');
   const opacityImage=opacityGroup('opacity',imageObject,'Krycie obrazu (%)');

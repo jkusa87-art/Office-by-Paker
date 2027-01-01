@@ -221,6 +221,13 @@ export function parseInput(text: string, prev?: Cell): Cell | undefined {
   return { v: text, s };
 }
 
+/** Komórka z formatem procentowym (znak % poza cudzysłowem). */
+export const percentFormat = (fmt?: string): boolean => !!fmt && /%/.test(fmt.replace(/"[^"]*"|\\./g, ''));
+/** Jak w Excelu: 23 wpisane w komórkę procentową to 23%, a nie 2300%. */
+export function typedPercent(cell: Cell | undefined, text: string): Cell | undefined {
+  return cell && typeof cell.v === 'number' && cell.f === undefined && Math.abs(cell.v) >= 1 && percentFormat(cell.s?.fmt) && /^[+-]?[\d\s.,]+$/.test(text.trim())
+    ? { ...cell, v: Number((cell.v / 100).toPrecision(15)) } : cell;
+}
 /** Preserve the text type when an imported or quoted value is reopened for editing. */
 export function literalEditText(cell:Cell):string {
   const v=cell.v;

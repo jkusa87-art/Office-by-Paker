@@ -58,7 +58,7 @@ describe('P12 slides changes 068–075',()=>{
     const zip=await JSZip.loadAsync(await exportPptx(deck));
     expect((await importPptx(await bytes(zip))).slides[0].els[0].ch?.cats).toEqual(['A','B']);
     await edit(zip,'ppt/slides/_rels/slide1.xml.rels',s=>s.replace('/relationships/chart"','/relationships/audio"'));
-    await expect(importPptx(await bytes(zip))).rejects.toThrow(/wykres PPTX/);
+    const kept=(await importPptx(await bytes(zip))).slides[0].els;expect(kept).toHaveLength(1);expect(kept[0].raw).toBeTruthy();expect(kept[0].type).not.toBe('chart');
   });
   it('P12-073 preserves native right triangle shape and its geometry on both presentation formats',async()=>{
     const deck=clean();deck.slides[0].els=[shape('Right triangle',{type:'rightTriangle',fill:'#123456',paras:undefined})];

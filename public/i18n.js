@@ -67,6 +67,18 @@
   RAW += "\nFragmentator: {0}|Slicer: {0}|Datenschnitt: {0}|Segment : {0}|Segmentación: {0}|Filtro dati: {0}|Segmentação: {0}|Slicer: {0}|Průřez: {0}|Rýchly filter: {0}|Роздільник: {0}|Срез: {0}|Dilimleyici: {0}|切片器：{0}";
   RAW += "\nOś czasu: {0}|Timeline: {0}|Zeitachse: {0}|Chronologie : {0}|Escala de tiempo: {0}|Sequenza temporale: {0}|Linha cronológica: {0}|Tijdlijn: {0}|Časová osa: {0}|Časová os: {0}|Часова шкала: {0}|Временная шкала: {0}|Zaman çizelgesi: {0}|日程表：{0}";
   RAW += "\nSzukaj|Find|Suchen|Chercher|Buscar|Trova|Procurar|Zoeken|Hledat|Hľadať|Шукати|Найти|Bul|查找";
+  RAW += "\nCzęść obiektów pokazano w przybliżeniu. Sprawdź slajdy: {0}|Some objects are shown approximately. Check slides: {0}|Einige Objekte werden nur annähernd dargestellt. Prüfen Sie die Folien: {0}|Certains objets sont affichés de façon approximative. Vérifiez les diapositives : {0}|Algunos objetos se muestran de forma aproximada. Revise las diapositivas: {0}|Alcuni oggetti sono mostrati in modo approssimativo. Controlla le diapositive: {0}|Alguns objetos são mostrados de forma aproximada. Verifique os diapositivos: {0}|Sommige objecten worden bij benadering getoond. Controleer de dia's: {0}|Některé objekty jsou zobrazeny přibližně. Zkontrolujte snímky: {0}|Niektoré objekty sú zobrazené približne. Skontrolujte snímky: {0}|Деякі об’єкти показано приблизно. Перевірте слайди: {0}|Некоторые объекты показаны приблизительно. Проверьте слайды: {0}|Bazı nesneler yaklaşık olarak gösteriliyor. Slaytları kontrol edin: {0}|部分对象为近似显示。请检查幻灯片：{0}";
+  RAW += "\nWartość netto|Net value|Nettowert|Montant HT|Importe neto|Importo netto|Valor líquido|Nettobedrag|Hodnota bez DPH|Hodnota bez DPH|Сума без ПДВ|Сумма без НДС|Net tutar|不含税金额";
+  RAW += "\nKwota VAT|VAT amount|MwSt.-Betrag|Montant de la TVA|Importe del IVA|Importo IVA|Valor do IVA|Btw-bedrag|Částka DPH|Suma DPH|Сума ПДВ|Сумма НДС|KDV tutarı|增值税额";
+  RAW += "\nSaldo|Balance|Saldo|Solde|Saldo|Saldo|Saldo|Saldo|Zůstatek|Zostatok|Сальдо|Сальдо|Bakiye|余额";
+  RAW += "\nMieszkanie|Housing|Wohnen|Logement|Vivienda|Casa|Habitação|Wonen|Bydlení|Bývanie|Житло|Жильё|Konut|住房";
+  RAW += "\nJedzenie|Food|Lebensmittel|Alimentation|Comida|Cibo|Alimentação|Eten|Jídlo|Jedlo|Їжа|Еда|Yiyecek|餐饮";
+  RAW += "\nRachunki|Bills|Rechnungen|Factures|Recibos|Bollette|Contas|Rekeningen|Účty|Účty|Рахунки|Счета|Faturalar|账单";
+  RAW += "\nTransport|Transport|Verkehr|Transport|Transporte|Trasporti|Transportes|Vervoer|Doprava|Doprava|Транспорт|Транспорт|Ulaşım|交通";
+  RAW += "\nZdrowie|Health|Gesundheit|Santé|Salud|Salute|Saúde|Gezondheid|Zdraví|Zdravie|Здоров’я|Здоровье|Sağlık|健康";
+  RAW += "\nRozrywka|Entertainment|Freizeit|Loisirs|Ocio|Svago|Lazer|Ontspanning|Zábava|Zábava|Розваги|Развлечения|Eğlence|娱乐";
+  RAW += "\nWynagrodzenie|Salary|Gehalt|Salaire|Salario|Stipendio|Salário|Salaris|Mzda|Mzda|Зарплата|Зарплата|Maaş|工资";
+  RAW += "\nInne|Other|Sonstiges|Autres|Otros|Altro|Outros|Overig|Ostatní|Ostatné|Інше|Прочее|Diğer|其他";
   var exact = {}, pats = [], own = Object.prototype.hasOwnProperty;
   RAW.split('\n').forEach(function (line) {
     var f = line.split('|'); if (f.length < 14) return;

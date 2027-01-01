@@ -1,3 +1,4 @@
+import { expectKept } from './keptObject';
 import { it, expect } from 'vitest';
 import JSZip from 'jszip';
 import { importPptx, exportPptx } from '../src/slides/pptx';
@@ -23,14 +24,14 @@ it('P03-073: separate slide relationships cannot alias the same slide part', asy
   await expect(importPptx(modified)).rejects.toThrow(/powielony plik slajdu/);
   expect((await importPptx(source)).slides).toHaveLength(1);
 });
-it('P03-074: malformed shape coordinates fail explicitly, signed offsets and zero extents remain readable',async()=>{
+it('P03-074: malformed shape coordinates are kept and reported, signed offsets and zero extents remain readable',async()=>{
   const deck = newDeck();
   deck.slides[0].els = [{id:'line',type:'line',x:-10,y:20,w:0,h:30}];
   const source = await exportPptx(deck);
   expect((await importPptx(source)).slides[0].els[0]).toMatchObject({type:'line',x:-10,y:20,w:0,h:30});
   for (const bad of ['-1','1x','NaN','1.5','99999999999999999999999']) {
     const malformed=await edited(source,{[slidePath]:s=>s.replace('<a:ext cx="0" cy="381000"/>','<a:ext cx="'+bad+'" cy="381000"/>')});
-    await expect(importPptx(malformed)).rejects.toThrow(/geometria obiektu/);
+    await expectKept(malformed);
   }
 });
 it('P03-075: foreign shapes in a slide tree do not create phantom editable objects',async()=>{

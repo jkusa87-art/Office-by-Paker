@@ -1,3 +1,4 @@
+import { expectKept } from './keptObject';
 import {afterEach,it,expect} from 'vitest';
 import {Editor} from '@tiptap/core';
 import {createExtensions} from '../src/writer/extensions';
@@ -23,9 +24,9 @@ it('P05-047 PPTX missing embedded picture is reported rather than silently dropp
  expect((await importPptx(await bytes(zip))).slides[0].els[0].type).toBe('image');
  const media=Object.keys(zip.files).find(x=>x.startsWith('ppt/media/')&&!zip.files[x].dir);
  expect(media).toBeTruthy();zip.remove(media!);
- await expect(importPptx(await bytes(zip))).rejects.toThrow(/obrazu PPTX/);
+ await expectKept(await bytes(zip));
 });
-it('P05-048 PPTX declared chart without its part is rejected instead of placeholder',async()=>{
+it('P05-048 PPTX declared chart without its part is kept and reported',async()=>{
  const deck=newDeck(),t=makeTable(1,1);t.cells=[['X']];deck.slides[0].els=[t];
  const zip=await JSZip.loadAsync(await exportPptx(deck));
  const path='ppt/slides/slide1.xml';
@@ -33,14 +34,14 @@ it('P05-048 PPTX declared chart without its part is rejected instead of placehol
  expect(xml).toContain('<a:tbl>');
  const changed=xml.replace(/<a:tbl>[\s\S]*?<\/a:tbl>/,'<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rIdMissingChart"/>');
  expect(changed).not.toBe(xml);zip.file(path,changed);
- await expect(importPptx(await bytes(zip))).rejects.toThrow(/brak osadzonego pliku wykresu/);
+ await expectKept(await bytes(zip));
 });
-it('P05-049 imported tables with missing rows fail explicitly in both presentation formats',async()=>{
+it('P05-049 imported tables with missing rows are reported in PPTX and rejected in ODP',async()=>{
  const deck=newDeck(),t=makeTable(1,1);t.cells=[['X']];deck.slides[0].els=[t];
  const p=await JSZip.loadAsync(await exportPptx(deck));
  const pp='ppt/slides/slide1.xml',px=await p.file(pp)!.async('string');
  const pn=px.replace(/<a:tr\b[\s\S]*?<\/a:tr>/g,'');expect(pn).not.toBe(px);p.file(pp,pn);
- await expect(importPptx(await bytes(p))).rejects.toThrow(/brak wierszy/);
+ await expectKept(await bytes(p));
  const o=await JSZip.loadAsync(await exportOdp(deck));
  const ox=await o.file('content.xml')!.async('string');
  const on=ox.replace(/<table:table-row\b[\s\S]*?<\/table:table-row>/g,'');expect(on).not.toBe(ox);o.file('content.xml',on);

@@ -410,6 +410,8 @@ const attrOf = (el: Element | null | undefined, n: string, ns: string | null = n
 
 interface Xf { rotation?:number; fh?: boolean; fv?: boolean; x: number; y: number; w: number; h: number }
 
+/** Numery slajdów, na których coś pokazaliśmy tylko w przybliżeniu albo zastępczo. */
+export const approximatedSlides = new WeakMap<Deck, number[]>();
 export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
   const read = (p: string) => zip.file(p)?.async('string') ?? Promise.resolve(null);
@@ -579,6 +581,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
   let deckMasterPath: string | undefined;
   const seenSlideParts = new Set<string>();
   let nativeEls = true;
+  const approximated = new Set<number>();
   const readSlide = async (sid: Element) => {
     const rel = presRels.get(sid.getAttributeNS(R, 'id') ?? sid.getAttribute('r:id') ?? '');
     if (!rel || !rel.type.endsWith('/slide')) throw new Error('Uszkodzony plik PPTX (brak relacji slajdu).');
@@ -673,6 +676,8 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     };
 
     const slide: Slide = { els: [] };
+    const spOf = new Map<string, El>(), slideNo = deck.slides.length + 1;
+    const approximate = () => { if (nativeEls) approximated.add(slideNo); };
     const partOf = (rels: unknown) => (rels === srels ? rel.target : rels === lrels ? layoutPath! : masterPath!);
     const keepObj = async (node: Element, rels: unknown, label: string) => {
       const key = 'k' + newId(); (deck.keep ??= {})[key] = await captureAnchor(zip, node, await readRels(zip, partOf(rels)), label, { x: 0, y: 0, w: 0, h: 0 }); return key;
@@ -956,7 +961,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     /** `master` – czytamy wzorzec: bez symboli zastępczych. */
     let curSpid = '';
     const groupOf: Record<string, string> = {};
-    const walk = async (tree: Element, tf: Tf, els: El[], rels: Map<string, { target: string; type: string; external?:boolean }>, master = false) => {
+    const readNode = async (node: Element, tf: Tf, els: El[], rels: Map<string, { target: string; type: string; external?:boolean }>, master = false) => {
       const objectLink=(nv:Element|null)=>{
         const id=kid(kid(nv,'cNvPr'),'hlinkClick')?.getAttributeNS(R,'id');
         const rel=id?rels.get(id):undefined;
@@ -982,7 +987,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         for(const p of el.paras??[]){for(const key of ['indentLeft','indentRight','firstLineIndent'] as const)if(p[key]!==undefined){const val=p[key]!*visualScale;if(!validIndent(val))throw new Error('Niepoprawne wcięcie grupy PPTX.');p[key]=val;}if(p.lineSpacingPt!==undefined)p.lineSpacingPt=scaled(p.lineSpacingPt);if(p.spaceBefore!==undefined)p.spaceBefore=scaled(p.spaceBefore);if(p.spaceAfter!==undefined)p.spaceAfter=scaled(p.spaceAfter);for(const r of p.runs){r.size=scaled(r.size??18);if(r.tracking!==undefined){const n=r.tracking*visualScale;if(!validTracking(n))throw new Error('Niepoprawny odstęp znaków grupy PPTX.');r.tracking=n;}}}
         return el;
       };
-      for (const node of kids(tree)) {
+      for (const _once of [0]) {
         if (node.namespaceURI === 'http://schemas.openxmlformats.org/markup-compatibility/2006' && node.localName === 'AlternateContent') {
           const pick = (n: string) => kids(kid(node, n) ?? node).find((e) => e.namespaceURI === P), shown = pick('Fallback') ?? pick('Choice'); if (!shown) continue;
           const box = xfOf(kid(kid(shown, 'spPr') ?? kid(shown, 'grpSpPr') ?? shown, 'xfrm')) ?? xfOf(kid(kid(pick('Choice') ?? shown, 'spPr') ?? pick('Choice') ?? shown, 'xfrm')); if (!box) continue;
@@ -1066,9 +1071,17 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         let xf = xfOf(name === 'graphicFrame' ? kid(node, 'xfrm') : kid(spPr, 'xfrm'));
         if (!xf && ph) xf = phXf(layoutDoc, phType, phIdx) ?? phXf(masterDoc, phType ?? (phIdx === '1' ? 'body' : null), null);
         if (!xf) continue;
-        const pos = { x: tf.ox + xf.x * tf.sx, y: tf.oy + xf.y * tf.sy, w: xf.w * tf.sx, h: xf.h * tf.sy };
         const rotation=validRotation(xf.rotation)?xf.rotation:undefined;
-        if(rotation!==undefined&&name!=='graphicFrame'&&Math.abs(tf.sx-tf.sy)>1e-8*Math.max(tf.sx,tf.sy))throw new Error('Nieobsługiwane zniekształcenie obróconego obiektu PPTX.');
+        const pos = { x: tf.ox + xf.x * tf.sx, y: tf.oy + xf.y * tf.sy, w: xf.w * tf.sx, h: xf.h * tf.sy };
+        // Grupa rozciągnięta nierówno: PowerPoint skaluje obrócony obiekt względem jego środka,
+        // a przy obrocie bliższym pionu zamienia skale szerokości i wysokości.
+        if(rotation!==undefined&&name!=='graphicFrame'&&Math.abs(tf.sx-tf.sy)>1e-8*Math.max(tf.sx,tf.sy)){
+          const upright=Math.abs(Math.sin(rotation*Math.PI/180))>Math.SQRT1_2;
+          const cx=pos.x+pos.w/2,cy=pos.y+pos.h/2;
+          pos.w=xf.w*(upright?tf.sy:tf.sx);pos.h=xf.h*(upright?tf.sx:tf.sy);
+          pos.x=cx-pos.w/2;pos.y=cy-pos.h/2;
+          approximate();
+        }
         if (name === 'pic') {
           const rid = kid(kid(node, 'blipFill'), 'blip')?.getAttributeNS(R, 'embed');
           const relation=rid?rels.get(rid):undefined;
@@ -1088,8 +1101,8 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           if (!id) throw new Error('Nie można odczytać obrazu PPTX: brak obsługiwanego osadzonego pliku.');
           const alpha=kid(kid(kid(node,'blipFill'),'blip'),'alphaModFix');
           const rawAlpha=alpha?.getAttribute('amt');
-          const opacity=rawAlpha!==undefined&&rawAlpha!==null?(/^\d+$/.test(rawAlpha)?Number(rawAlpha)/100000:/^\d+(?:\.\d+)?%$/.test(rawAlpha)?Number(rawAlpha.slice(0,-1))/100:NaN):alpha?1:undefined;
-          if(opacity!==undefined&&!validImageOpacity(opacity))throw new Error('Niepoprawna przezroczystość obrazu PPTX.');
+          let opacity=rawAlpha!==undefined&&rawAlpha!==null?(/^\d+$/.test(rawAlpha)?Number(rawAlpha)/100000:/^\d+(?:\.\d+)?%$/.test(rawAlpha)?Number(rawAlpha.slice(0,-1))/100:NaN):alpha?1:undefined;
+          if(opacity!==undefined&&!validImageOpacity(opacity)){approximate();opacity=undefined;}
           const src=kid(kid(node,'blipFill'),'srcRect');
           let crop:ImageCrop|undefined;
           if(src){
@@ -1249,7 +1262,8 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
           for(const [side,key] of [['left','lIns'],['top','tIns'],['right','rIns'],['bottom','bIns']] as const){
             const raw=bodyPr?.getAttribute(key)??inherited.find(props=>props.hasAttribute(key))?.getAttribute(key)??null;if(raw===null)continue;
             const value=Number(raw);
-            if(!/^\d+$/.test(raw)||!Number.isSafeInteger(value)||value>2147483647)throw new Error('Niepoprawne marginesy pola tekstowego PPTX.');
+            if(/^-\d+$/.test(raw)){partial[side]=0;approximate();continue;} // ujemny margines: tekst zostaje edytowalny
+            if(!/^\d+$/.test(raw)||!Number.isSafeInteger(value)||value>2147483647){approximate();continue;}
             partial[side]=value/EMU;
           }
           insets=customTextInsets(partial);
@@ -1267,8 +1281,29 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         }));
       }
     };
+    /** Jeden nietypowy obiekt nie może zablokować całej prezentacji: zostaje w pliku w oryginale, a na slajdzie widać jego miejsce. */
+    const walk = async (tree: Element, tf: Tf, els: El[], rels: Map<string, { target: string; type: string; external?:boolean }>, master = false) => {
+      for (const node of kids(tree)) {
+        const before = els.length;
+        try { await readNode(node, tf, els, rels, master); } catch (e) {
+          if (!(e instanceof Error)) throw e;
+          console.warn('PPTX:', e.message);
+          for (const lost of els.slice(before)) for (const [id, el] of spOf) if (el === lost) spOf.delete(id);
+          els.length = before;
+          const nv = kids(node).find((c) => /^nv/.test(c.localName)), ph = kid(kid(nv ?? null, 'nvPr'), 'ph');
+          const type = ph?.getAttribute('type') ?? null, idx = ph?.getAttribute('idx') ?? null;
+          let box: Xf | null = null;
+          try { box = xfOf(kid(kid(node, 'spPr') ?? kid(node, 'grpSpPr') ?? node, 'xfrm')) ?? (ph ? phXf(layoutDoc, type, idx) ?? phXf(masterDoc, type, null) : null); } catch { /* uszkodzone położenie */ }
+          const pos = box ? { x: tf.ox + box.x * tf.sx, y: tf.oy + box.y * tf.sy, w: box.w * tf.sx, h: box.h * tf.sy } : { x: 0, y: 0, w: deck.w / 4, h: deck.h / 4 };
+          const label = node.localName === 'pic' ? 'Obraz' : node.getElementsByTagNameNS(C, 'chart').length ? 'Wykres' : 'Obiekt z PowerPointa';
+          els.push(await keptEl(node, rels, label, pos, node));
+          approximate();
+        }
+      }
+    };
     const tree = shapeTrees[0];
-    const ids=new Set<string>();
+    // Powielone identyfikatory nie przeszkadzają w otwarciu; nie wiążemy z nimi tylko animacji, bo nie wiadomo, którego obiektu dotyczy.
+    const ids=new Set<string>(),repeatedIds=new Set<string>();
     // Only native nonvisual properties in the actual native shape tree
     // participate in OOXML shape-ID uniqueness. A foreign wrapper may
     // contain native-looking nodes; it is ignored by walk() as well.
@@ -1276,7 +1311,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       for(const pr of kids(nv,'cNvPr').filter(e=>e.namespaceURI===P)){
         const id=pr.getAttribute('id');
         if(!id)continue;
-        if(ids.has(id))throw new Error('Uszkodzony plik PPTX (powielony identyfikator kształtu).');
+        if(ids.has(id))repeatedIds.add(id);
         ids.add(id);
       }
     };
@@ -1292,10 +1327,11 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
       }
     };
     if(tree)registerShapeIds(tree);
-    const spOf = new Map<string, El>(), timingEl = kid(slideRoot, 'timing');
+    const timingEl = kid(slideRoot, 'timing');
     const spRefs = new Set(timingEl ? Array.from(timingEl.getElementsByTagName('*')).flatMap((e) => e.getAttribute('spid') ?? []) : []);
     const push0 = slide.els.push.bind(slide.els);
-    slide.els.push = (...x: El[]) => { for (const e of x) if (curSpid && !spOf.has(curSpid)) { spOf.set(curSpid, e); if (nativeEls && spRefs.has(curSpid)) e.sp = curSpid; } return push0(...x); };
+    if ([...repeatedIds].some((id) => spRefs.has(id))) approximate();
+    slide.els.push = (...x: El[]) => { for (const e of x) if (curSpid && !repeatedIds.has(curSpid) && !spOf.has(curSpid)) { spOf.set(curSpid, e); if (nativeEls && spRefs.has(curSpid)) e.sp = curSpid; } return push0(...x); };
     if (tree) await walk(tree, { ox: 0, oy: 0, sx: 1, sy: 1 }, slide.els, srels);
     slide.els.push = push0;
     const animationOrder:El[]=[];
@@ -1388,6 +1424,7 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
     }
   }
   if (!deck.slides.length) deck.slides.push({ els: [] });
+  if (approximated.size) approximatedSlides.set(deck, [...approximated]);
   return deck;
 }
 

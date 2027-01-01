@@ -1,3 +1,4 @@
+import { expectKept } from './keptObject';
 import { it, expect } from 'vitest';
 import JSZip from 'jszip';
 import { importPptx, exportPptx } from '../src/slides/pptx';
@@ -30,7 +31,7 @@ it('P03-077: grouped PPTX geometry validates integer coordinates and ignores for
   expect(a[0].grp).toBeTruthy();expect(a[0].grp).toBe(a[1].grp);
   for(const attr of ['12x','-1','1.5','99999999999999999999999']){
     const bad=await edited(source,{[slide]:s=>s.replace(/(<a:chExt cx=")\d+(" cy=")/g,(m,l,r)=>m.includes('cx="0"')?m:l+attr+r)});
-    await expect(importPptx(bad)).rejects.toThrow(/geometria obiektu/);
+    await expectKept(bad);
   }
   const foreign=await edited(source,{[slide]:s=>s.replace(/(<p:grpSp>.*?<p:grpSpPr>)/s,'$1<x:xfrm xmlns:x="urn:foreign"><x:off x="0" y="0"/><x:ext cx="1" cy="1"/><x:chOff x="0" y="0"/><x:chExt cx="1" cy="1"/></x:xfrm>')});
   expect((await importPptx(foreign)).slides[0].els.map(e=>[e.x,e.y,e.w,e.h])).toEqual(a.map(e=>[e.x,e.y,e.w,e.h]));
