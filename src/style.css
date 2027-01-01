@@ -117,7 +117,7 @@ td.c.hasnote { position:relative; } td.c.hasnote::after { content:''; position:a
 .sel-el .txt.editing { cursor:text; display:block; overflow:auto; outline:2px solid #dd6b20; }
 .sel-el .txt p { margin:0; line-height:1.2; white-space:pre-wrap; word-break:break-word; }
 .sel-el .txt p.bul:not(.bul-hang) { padding-left:1.1em; position:relative; } .sel-el .txt p.bul:not(.bul-hang)::before { content:'•'; position:absolute; left:.2em; font-size:1.5em; line-height:1; }
-.sel-el .txt p.bul-hang::before { content:attr(data-mark); position:static; display:inline-block; box-sizing:border-box; min-width:var(--hang); text-indent:0; font-size:var(--mark,18px); font-weight:400; font-style:normal; line-height:1; color:var(--mark-ink,inherit); white-space:pre; }
+.sel-el .txt p.bul-hang::before { content:attr(data-mark); position:static; display:inline-block; box-sizing:border-box; min-width:var(--hang); text-indent:0; font-size:var(--mark,18px); font-weight:400; font-style:normal; line-height:0; color:var(--mark-ink,inherit); white-space:pre; }
 .handles { position:absolute; border:1.5px solid #dd6b20; pointer-events:none; }
 .handles .h { position:absolute; width:10px; height:10px; background:#fff; border:1.5px solid #dd6b20; margin:-5px 0 0 -5px; pointer-events:auto; }
 .h.nw{left:0;top:0;cursor:nwse-resize}.h.n{left:50%;top:0;cursor:ns-resize}.h.ne{left:100%;top:0;cursor:nesw-resize}.h.e{left:100%;top:50%;cursor:ew-resize}

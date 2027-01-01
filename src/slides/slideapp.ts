@@ -18,7 +18,7 @@ import { ANIMS, CLASS_LABEL, animDef, animMs, animationSteps, isInstant, keyfram
 import { AV_ACCEPT, avSource, avType, MAX_AV, plate, videoPoster } from './av';
 import { applyLayout, slideFrom } from './template';
 import { parseChartData, chartToText } from '../sheets/chart-text';
-import { tl, tableSpans, makeTable, tableEdit, editTableAtCell, tableEditTracks, validSlideText, tableReorder, tableTrackChange, tableShares, tableCellStyle, tableCellEdge, TABLE_SIDES, validTableRange, formatTableRange, formatTableGeometryRange, TableGeometryUpdate, copyTableCellFormat, clearTableRangeFormat, fillTableRange, tableRangeTsv, tableRangeCsv, tableNumberSeries, tableFillFromEdge, tableRangeBorderPreset, tableTrimRange, tableTransposeSquare, tableTextToColumns, tableSwapTracks, tableReverseTracks, tableRemoveDuplicateRows, pasteTableData, transferTableRange, transferBetweenSlideTables, transposeSlideTable, sortSlideTable, TableRange, TableCellStyle, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, splitClipFrames, isMaskTransition, isPatternTransition, validPatternOrientation, validWheelSpokes, validCoverDirection, coverOffset, maskTransitionFrames, CoverDirection, validAnimationDirection, validAdvanceAfter, validAnimationDuration, transitionDurationMs, moveAnimationStep, TransitionSpeed, TransitionDirection, AnimationDirection, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox, slideDuplicateOffset } from './model';
+import { slideBackdrop, validMarkSize, tl, tableSpans, makeTable, tableEdit, editTableAtCell, tableEditTracks, validSlideText, tableReorder, tableTrackChange, tableShares, tableCellStyle, tableCellEdge, TABLE_SIDES, validTableRange, formatTableRange, formatTableGeometryRange, TableGeometryUpdate, copyTableCellFormat, clearTableRangeFormat, fillTableRange, tableRangeTsv, tableRangeCsv, tableNumberSeries, tableFillFromEdge, tableRangeBorderPreset, tableTrimRange, tableTransposeSquare, tableTextToColumns, tableSwapTracks, tableReverseTracks, tableRemoveDuplicateRows, pasteTableData, transferTableRange, transferBetweenSlideTables, transposeSlideTable, sortSlideTable, TableRange, TableCellStyle, distributeTable, parseTableSize, tableForSlide, MAX_NEW_TABLE_ROWS, MAX_NEW_TABLE_COLS, isLine, isPolygon, canFlip, flipSlideElements, animationElements, recordAnimationOrder, safeSlideHref, validImageCrop, validTextInsets, customTextInsets, DEFAULT_TEXT_INSETS, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validIndent, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validFontSize, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, splitClipFrames, isMaskTransition, isPatternTransition, validPatternOrientation, validWheelSpokes, validCoverDirection, coverOffset, maskTransitionFrames, CoverDirection, validAnimationDirection, validAdvanceAfter, validAnimationDuration, transitionDurationMs, moveAnimationStep, TransitionSpeed, TransitionDirection, AnimationDirection, LineCap, LineJoin, Deck, El, ElType, Para, Run, Slide, THEMES, applyTheme, blankSlide, contentSlide, newDeck, newId, NUM_FIELD, addSection, moveSection, removeSection, renameSection, slideBg, sectionRuns, pictureSlide, sectionSlide, titleSlide, twoColSlide, fitSlideTemplate, alignSlideElements, slideLayoutUnits, distributeSlideElements, groupSlideElements, moveSlideLayer, resizeDeckCanvas, resizeImageBox, slideDuplicateOffset } from './model';
 import { esc, colorToHex } from '../io/util';
 import { showCtxMenu, type CtxEntry } from '../ctxpopup';
 import { mountAiPanel } from '../ai/panel';
@@ -98,8 +98,8 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
   box.style.height = deck.h + 'px';
   box.style.background = slideBg(deck, slide);
   // Obraz w tle z pliku, dopóki ktoś nie zmieni koloru tła.
-  const backdrop = slide.bgImg && slide.bg === slide.src?.bg ? deck.media[slide.bgImg] : undefined;
-  if (backdrop) { box.style.backgroundImage = `url("${backdrop}")`; box.style.backgroundSize = '100% 100%'; }
+  const backdrop = slideBackdrop(deck, slide);
+  if (backdrop) { box.style.backgroundImage = `url("${backdrop}")`; box.style.backgroundSize = slide.bgTile ? `${slide.bgTile[0]}px ${slide.bgTile[1]}px` : '100% 100%'; }
   const num = deck.slides.indexOf(slide) + 1;
   const under = slide !== deck.master && !slide.hideMaster ? deck.master?.els ?? [] : [];
   for (const el of [...under, ...slide.els]) {
@@ -200,7 +200,7 @@ export function paintSlide(box: HTMLElement, deck: Deck, slide: Slide, skip?: st
         d.appendChild(img);
       }
     } else if (el.type === 'chart' && el.ch) {
-      d.innerHTML = chartSvg({ type: el.ch.type, title: el.ch.title, hole: el.ch.hole }, { cats: el.ch.cats, series: el.ch.series }, el.w, el.h).replace('<svg ', '<svg preserveAspectRatio="none" style="width:100%;height:100%;display:block" ');
+      d.innerHTML = chartSvg({ type: el.ch.type, title: el.ch.title, hole: el.ch.hole, paint: el.chLook }, { cats: el.ch.cats, series: el.ch.series }, el.w, el.h).replace('<svg ', '<svg preserveAspectRatio="none" style="width:100%;height:100%;display:block" ');
       const graphic = d.querySelector('svg');
       if (graphic) {
         graphic.setAttribute('role','img');
@@ -377,13 +377,14 @@ export function parasToHtml(paras: Para[],interactiveLinks=false): string {
     const level=p.bullet&&validBulletLevel(p.bulletLevel)?p.bulletLevel:0;
     const numbered=validNumberFormat(p.numberFormat)&&numbers[index]!==undefined;
     const glyph=numbered?numberingLabel(p.numberFormat!,numbers[index]!):p.bullet?safeBulletChar(p.bulletChar):undefined,custom=glyph&&glyph!=='•';
+    const markInk=p.bullet&&p.markColor&&/^#[0-9a-f]{6}$/i.test(p.markColor)?p.markColor:undefined,markSize=p.bullet&&validMarkSize(p.markSize)?p.markSize:undefined;
     const explicitLeft=validIndent(p.indentLeft)?p.indentLeft:undefined,explicitRight=validIndent(p.indentRight)?p.indentRight:undefined,first=validIndent(p.firstLineIndent)?p.firstLineIndent:undefined;
     const left=explicitLeft??(p.bullet&&p.dir!=='rtl'?(level+1)*27:undefined),right=explicitRight??(level&&p.dir==='rtl'?level*27:undefined);
     const physical=(left!==undefined?';margin-left:'+left+'px':'')+(right!==undefined?';margin-right:'+right+'px':'')+(first!==undefined?';text-indent:'+first+'px':'');
-    const data=(level?` data-bullet-level="${level}"`:'')+(custom&&!numbered?` data-bullet-char="${esc(glyph)}"`:'')+(numbered?` data-number-format="${p.numberFormat}"`:'')+(numbered&&validNumberStart(p.numberStart)?` data-number-start="${p.numberStart}"`:'')+(explicitLeft!==undefined?` data-indent-left="${explicitLeft}"`:'')+(explicitRight!==undefined?` data-indent-right="${explicitRight}"`:'')+(first!==undefined?` data-first-line-indent="${first}"`:'');
+    const data=(level?` data-bullet-level="${level}"`:'')+(custom&&!numbered?` data-bullet-char="${esc(glyph)}"`:'')+(markInk?` data-mark-color="${markInk}"`:'')+(markSize?` data-mark-size="${markSize}"`:'')+(numbered?` data-number-format="${p.numberFormat}"`:'')+(numbered&&validNumberStart(p.numberStart)?` data-number-start="${p.numberStart}"`:'')+(explicitLeft!==undefined?` data-indent-left="${explicitLeft}"`:'')+(explicitRight!==undefined?` data-indent-right="${explicitRight}"`:'')+(first!==undefined?` data-first-line-indent="${first}"`:'');
     // Wcięcie z pliku: znak stoi na początku wiersza, a tekst równo za nim.
     const hang=p.bullet&&p.dir!=='rtl'&&(first??-27)<0?-(first??-27):undefined;
-    const lead=p.runs.find(r=>r.t)??p.runs[0],list=hang!==undefined?`;text-indent:${-hang}px;--hang:${hang}px;--mark:${lead?.size??18}px${lead?.color&&/^#[0-9a-f]{6}$/i.test(lead.color)?';--mark-ink:'+lead.color:''}`:custom?';display:list-item;list-style-position:inside;list-style-type:'+JSON.stringify(glyph+' '):'';
+    const lead=p.runs.find(r=>r.t)??p.runs[0],list=hang!==undefined?`;text-indent:${-hang}px;--hang:${hang}px;--mark:${Math.round((lead?.size??18)*(markSize??1)*100)/100}px${markInk?';--mark-ink:'+markInk:lead?.color&&/^#[0-9a-f]{6}$/i.test(lead.color)?';--mark-ink:'+lead.color:''}`:custom?';display:list-item;list-style-position:inside;list-style-type:'+JSON.stringify(glyph+' '):'';
     const styles='text-align:'+String(p.align??'left')+spacing+physical+list;
     return `<p class="${p.bullet?(custom?'bul-custom':'bul')+(hang!==undefined?' bul-hang':''):''}"${hang!==undefined?` data-mark="${esc(glyph??'•')}"`:''}${p.dir?` dir="${p.dir}"`:''}${data} style="${esc(styles)}">${inner || '<span data-paker-empty-run="1">&#8203;</span>'}</p>`;
   }).join('');
@@ -484,6 +485,8 @@ export function htmlToParas(root: HTMLElement): Para[] {
       p.bullet=true;const level=Number(b.dataset.bulletLevel??0),glyph=safeBulletChar(b.dataset.bulletChar);
       if(validBulletLevel(level)&&level>0)p.bulletLevel=level;
       if(glyph&&glyph!=='•')p.bulletChar=glyph;
+      if(/^#[0-9a-f]{6}$/i.test(b.dataset.markColor??''))p.markColor=b.dataset.markColor;
+      if(validMarkSize(Number(b.dataset.markSize)))p.markSize=Number(b.dataset.markSize);
       const format=b.dataset.numberFormat,start=Number(b.dataset.numberStart);
       if(validNumberFormat(format)){p.numberFormat=format;if(validNumberStart(start))p.numberStart=start;}
     }
@@ -1112,7 +1115,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       if (!p || !d.contains(p)) p = d.querySelector('p');
       if(p){
         const was=p.classList.contains('bul')||p.classList.contains('bul-custom');
-        if(was){if(p.classList.contains('bul-hang')){delete p.dataset.indentLeft;delete p.dataset.firstLineIndent;p.style.removeProperty('text-indent');}p.classList.remove('bul','bul-custom','bul-hang');delete p.dataset.bulletLevel;delete p.dataset.bulletChar;delete p.dataset.numberFormat;delete p.dataset.numberStart;
+        if(was){if(p.classList.contains('bul-hang')){delete p.dataset.indentLeft;delete p.dataset.firstLineIndent;p.style.removeProperty('text-indent');}p.classList.remove('bul','bul-custom','bul-hang');delete p.dataset.bulletLevel;delete p.dataset.bulletChar;delete p.dataset.markColor;delete p.dataset.markSize;delete p.dataset.numberFormat;delete p.dataset.numberStart;
           p.style.removeProperty('display');p.style.removeProperty('list-style-position');p.style.removeProperty('list-style-type');
           if(p.dataset.indentLeft===undefined)p.style.removeProperty('margin-left');
           if(p.dataset.indentRight===undefined)p.style.removeProperty('margin-right');
@@ -1123,7 +1126,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const paras=selEls().flatMap(e=>e.paras??[]);
     if(!paras.length)return;
     const on = paras.every(p=>!!p.bullet);
-    styleAll(() => undefined, (p) => { p.bullet = on ? undefined : true;if(on){if((p.firstLineIndent??-1)<0){delete p.indentLeft;delete p.firstLineIndent;}delete p.bulletLevel;delete p.bulletChar;delete p.numberFormat;delete p.numberStart;} });
+    styleAll(() => undefined, (p) => { p.bullet = on ? undefined : true;if(on){if((p.firstLineIndent??-1)<0){delete p.indentLeft;delete p.firstLineIndent;}delete p.bulletLevel;delete p.bulletChar;delete p.markColor;delete p.markSize;delete p.numberFormat;delete p.numberStart;} });
   });
   $<HTMLInputElement>('fill').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected)e.fill=value;}); });
   $<HTMLInputElement>('line').addEventListener('input', (ev) => { const selected=selEls(); const value=(ev.target as HTMLInputElement).value; if(selected.length)act(()=>{for(const e of selected){e.line=value;if (!(e.lineW!==undefined&&e.lineW>0))e.lineW=isLine(e.type)?3:2;}}); });
@@ -2892,6 +2895,16 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     const char=safeBulletChar(raw.trim());if(!char)return;
     return {paras:e.paras?.map(p=>p.bullet?{...p,bulletChar:char==='•'?undefined:char,numberFormat:undefined,numberStart:undefined}:p)};
   },'Podaj jeden widoczny znak punktora.');
+  let mixedInk=false; // różne kolory w zaznaczeniu: puste pole niczego nie zmienia
+  const bulletLook=()=>groupSettings(bulletObject,'Kolor i rozmiar punktora',els=>{
+    const ps=els.flatMap(e=>(e.paras??[]).filter(p=>p.bullet));
+    const ink=sameValue(ps.map(p=>p.markColor??''));mixedInk=ink===undefined;
+    return [{label:'Kolor, np. #c00000 (puste = kolor tekstu)',value:ink??''},{label:'Rozmiar w % tekstu (25–400)',value:sameValue(ps.map(p=>String(Math.round((p.markSize??1)*100))))??''}];
+  },(e,[ink,raw])=>{
+    const hex=ink.trim()?/^#?([0-9a-f]{6})$/i.exec(ink.trim()):null,size=raw.trim()?decimal(raw):undefined;
+    if(ink.trim()&&!hex||raw.trim()&&!validMarkSize((size??0)/100))return;
+    return {paras:e.paras?.map(p=>p.bullet?{...p,...(hex||!mixedInk?{markColor:hex?'#'+hex[1].toLowerCase():undefined}:{}),...(size!==undefined?{markSize:size===100?undefined:size/100}:{})}:p)};
+  },'Podaj kolor w postaci #rrggbb i rozmiar od 25 do 400.');
   const numberModes:Record<string,NumberFormat>={'1. 2. 3.':'arabicPeriod','1) 2) 3)':'arabicParenR','a. b. c.':'alphaLcPeriod','a) b) c)':'alphaLcParenR','A. B. C.':'alphaUcPeriod','A) B) C)':'alphaUcParenR','i. ii. iii.':'romanLcPeriod','i) ii) iii)':'romanLcParenR','I. II. III.':'romanUcPeriod','I) II) III)':'romanUcParenR'};
   const numberedList=()=>groupSettings(textObject,'Numerowanie akapitów obiektu',els=>{
     const ps=els.flatMap(editableParas),mode=sameValue(ps.map(p=>Object.keys(numberModes).find(k=>numberModes[k]===p.numberFormat)??'Brak numerowania'));
@@ -3025,7 +3038,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
     if(allSelected(timedAnim).length)items.push(['Czas trwania animacji…',animDurationDialog]);
     if(allSelected(dirAnim).length)items.push(['Kierunek animacji…',animDirectionDialog]);
     if(selEls().length===1)items.push(['Odnośnik obiektu…',linkObject]);
-    if(allSelected(bulletObject).length)items.push(['Poziom punktorów…',bulletDepth],['Znak punktora…',bulletSymbol]);
+    if(allSelected(bulletObject).length)items.push(['Poziom punktorów…',bulletDepth],['Znak punktora…',bulletSymbol],['Kolor i rozmiar punktora…',bulletLook]);
     if(allSelected(textObject).length)items.push(['Numerowanie akapitów…',numberedList],['Wcięcia akapitów…',paragraphIndent],['Wielkość liter…',capitalStyle],['Wyróżnienie tekstu…',textHighlight],['Rodzaj podkreślenia…',underlineVariant],['Rodzaj przekreślenia…',strikeVariant]);
     if(selEls().length===1)items.push(['Pozycja obiektu…',objectPosition],['Rozmiar obiektu…',objectSize]);
     const tableCell=e.type==='table'&&selEls().length===1?target.closest<HTMLElement>('td[data-r][data-c]'):null;
@@ -3088,7 +3101,7 @@ export async function mountSlides(root: HTMLElement, initial: File | null) {
       item('Marginesy pola…',textMargins,'',{disabled:()=>!allSelected(textObject).length}),item('Zawijanie tekstu',toggleWrapping,'',{...textOptions,checked:()=>{const e=oneSelected(textObject);return !!e&&!e.noWrap;}}),
       item('Język tekstu obiektu…',textLanguage,'',{disabled:()=>!allSelected(textObject).length}),item('Odstępy akapitów…',paragraphSpacing,'',textOptions),item('Odstępy między znakami…',characterTracking,'',{disabled:()=>!allSelected(textObject).length}),'-',
       item('Kadruj obraz…',cropImage,'',{disabled:()=>!allSelected(imageObject).length}),item('Krycie obrazu…',opacityImage,'',{disabled:()=>!allSelected(imageObject).length}),item('Rodzaj obrysu…',outlinePattern,'',outlineOptions),item('Krycie obrysu…',outlineOpacity,'',outlineOptions),item('Krycie wypełnienia…',fillOpacity,'',{disabled:()=>!allSelected(fillObject).length}),item('Zakończenia linii…',lineCap,'',{disabled:()=>!allSelected(lineObject).length}),item('Połączenia narożników…',lineJoin,'',{disabled:()=>!allSelected(polygonOutline).length}),item('Nazwa obiektu…',objectName,'',objectOptions),item('Tekst alternatywny…',altText,'',objectOptions),item('Wyrównanie pionowe tekstu…',textAnchor,'',{disabled:()=>!allSelected(textObject).length}),item('Tekst pionowy',verticalText,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.verticalText}),item('Dokładny rozmiar czcionki…',exactFontSize,'',{disabled:()=>!allSelected(fontSizeObject).length}),item('Własna czcionka…',customFont,'',textOptions),item('Dokładna grubość obrysu…',preciseOutline,'',{disabled:()=>!allSelected(e=>e.type!=='chart').length}),item('Wypełnienie obiektu',toggleFill,'',{...textOptions,checked:()=>!!oneSelected(textObject)?.fill}),item('Kolor podkreślenia…',underlineColor,'',{disabled:()=>!allSelected(textObject).length}),item('Groty strzałki…',arrowHeads,'',{disabled:()=>!oneSelected(arrowObject)}),item('Przesunięcie linii bazowej…',baselineShift,'',{disabled:()=>!allSelected(textObject).length}),item('Odnośnik obiektu…',linkObject,'',{disabled:()=>selEls().length!==1}),'-',
-      item('Poziom punktorów…',bulletDepth,'',bulletOptions),item('Znak punktora…',bulletSymbol,'',bulletOptions),item('Numerowanie akapitów…',numberedList,'',{disabled:()=>!allSelected(textObject).length}),item('Wcięcia akapitów…',paragraphIndent,'',{disabled:()=>!allSelected(textObject).length}),
+      item('Poziom punktorów…',bulletDepth,'',bulletOptions),item('Znak punktora…',bulletSymbol,'',bulletOptions),item('Kolor i rozmiar punktora…',bulletLook,'',bulletOptions),item('Numerowanie akapitów…',numberedList,'',{disabled:()=>!allSelected(textObject).length}),item('Wcięcia akapitów…',paragraphIndent,'',{disabled:()=>!allSelected(textObject).length}),
       item('Wielkość liter…',capitalStyle,'',{disabled:()=>!allSelected(textObject).length}),item('Wyróżnienie tekstu…',textHighlight,'',{disabled:()=>!allSelected(textObject).length}),item('Rodzaj podkreślenia…',underlineVariant,'',{disabled:()=>!allSelected(textObject).length}),item('Rodzaj przekreślenia…',strikeVariant,'',{disabled:()=>!allSelected(textObject).length}),'-',
       item('Na wierzch', press('front'), '', picked), item('Na spód', press('back'), '', picked), item('Odwróć w pionie', press('flip'), '', {disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}),item('Odwróć w poziomie',press('flip-h'),'',{disabled:()=>{const e=selEl();return selEls().length<2&&(!e||!canFlip(e.type));}}), '-',
       ...THEMES.map((t) => item(`Motyw: ${t.name}`, choose('theme', t.id))),

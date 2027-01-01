@@ -1326,7 +1326,8 @@ export class Evaluator {
       for(const v of values){
         if(isErr(v))return v;
         if(v===null||v===''||((ref||Array.isArray(value))&&typeof v==='string'))continue;
-        result.push(this.truthy(v));
+        const b=this.condition(v);if(isErr(b))return b;
+        result.push(b);
       }
     }
     return result.length?result:new Err('#ARG!');
@@ -1595,18 +1596,20 @@ export class Evaluator {
         const raw=this.ev(args[0],si);
         if(!Array.isArray(raw)){
           if(isErr(raw))return raw;
-          const b=this.truthy(raw),pick=b?args[1]:args[2];
+          const b=this.condition(raw);if(isErr(b))return b;
+          const pick=b?args[1]:args[2];
           return pick?this.ev(pick,si):b;
         }
         // Only evaluate branches actually selected somewhere, including scalar conditions.
         let yes=false,no=false;
-        for(const row of raw)for(const v of row)if(!isErr(v)){
-          if(this.truthy(v))yes=true;else no=true;
+        const tests=raw.map(row=>row.map(v=>this.condition(v)));
+        for(const row of tests)for(const v of row)if(!isErr(v)){
+          if(v)yes=true;else no=true;
         }
         const t=matrix(yes?this.ev(args[1],si):true);
         const f=matrix(no&&args[2]?this.ev(args[2],si):false);
-        return broadcast([raw,t,f],(r,c)=>{
-          const v=at(raw,r,c);return isErr(v)?v:at(this.truthy(v)?t:f,r,c);
+        return broadcast([tests,t,f],(r,c)=>{
+          const v=at(tests,r,c);return isErr(v)?v:at(v?t:f,r,c);
         });
       }
       case 'IFERROR': case 'IFNA': {
@@ -1623,7 +1626,7 @@ export class Evaluator {
         const bs=this.logicalArguments(args,si);
         return isErr(bs)?bs:name==='AND'?bs.every(Boolean):bs.some(Boolean);
       }
-      case 'NOT': { if(args.length!==1||args[0].t==='omitted')return new Err('#ARG!'); const v = arg(0); return isErr(v) ? v : !this.truthy(v); }
+      case 'NOT': { if(args.length!==1||args[0].t==='omitted')return new Err('#ARG!'); const v = this.condition(arg(0)); return isErr(v) ? v : !v; }
       case 'ROUND': case 'ROUNDUP': case 'ROUNDDOWN': {
         // Keep Calc-compatible omitted precision, but never silently ignore extras.
         if(!args.length||args.length>2||args[0].t==='omitted')return new Err('#ARG!');
@@ -3235,7 +3238,7 @@ export class Evaluator {
         return xs.length ? (name === 'MAXIFS' ? xs.reduce((a,b) => Math.max(a,b)) : xs.reduce((a,b) => Math.min(a,b))) : 0;
       }
       // ---- logika i informacja
-      case 'IFS': { if (args.length < 2 || args.length % 2 !== 0 || args.length > 254) return new Err('#ARG!'); for (let i = 0; i + 1 < args.length; i += 2) { const c = arg(i); if (isErr(c)) return c; if (this.truthy(c)) return arg(i + 1); } return new Err('#N/D!'); }
+      case 'IFS': { if (args.length < 2 || args.length % 2 !== 0 || args.length > 254) return new Err('#ARG!'); for (let i = 0; i + 1 < args.length; i += 2) { const c = this.condition(arg(i)); if (isErr(c)) return c; if (c) return arg(i + 1); } return new Err('#N/D!'); }
       case 'SWITCH': {
         if (args.length < 3 || args.length > 254) return new Err('#ARG!');
         const v = arg(0); if (isErr(v)) return v;
@@ -5128,6 +5131,12 @@ export class Evaluator {
     }
   }
 
+  /** Warunek funkcji logicznej: tekst inny niż PRAWDA/FAŁSZ i liczba to błąd, jak w Excelu. */
+  private condition(v: Val): boolean|Err {
+    if (isErr(v)) return v;
+    if (typeof v === 'string' && !/^(true|prawda|false|fałsz)$/i.test(v) && (v.trim() === '' || Number.isNaN(Number(v)))) return new Err('#ARG!');
+    return this.truthy(v);
+  }
   truthy(v: Val): boolean {
     if (typeof v === 'string') return /^(true|prawda)$/i.test(v) || (v !== '' && !/^(false|fałsz)$/i.test(v) && Number(v) !== 0 && !Number.isNaN(Number(v)));
     return !!v;

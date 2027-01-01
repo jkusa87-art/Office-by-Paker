@@ -16,7 +16,7 @@ export function rasterizeChart(el: El): Promise<string | null> {
     }
     try {
       if (!el.ch || !Number.isFinite(el.w) || !Number.isFinite(el.h) || el.w <= 0 || el.h <= 0) return res(null);
-      const svg = chartSvg({ type: el.ch.type, title: el.ch.title, hole: el.ch.hole }, { cats: el.ch.cats, series: el.ch.series }, el.w, el.h);
+      const svg = chartSvg({ type: el.ch.type, title: el.ch.title, hole: el.ch.hole, paint: el.chLook }, { cats: el.ch.cats, series: el.ch.series }, el.w, el.h);
       const im = new Image();
       im.onload = () => {
         if(settled)return;

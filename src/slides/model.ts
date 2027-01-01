@@ -4,7 +4,7 @@ import { colorToHex } from '../io/util';
 
 // Model prezentacji. Współrzędne w punktach (1 pt = 12700 EMU); slajd 16:9 to 960 x 540.
 export interface Run { t: string; b?: boolean; i?: boolean; u?: boolean; underlineStyle?:'double'|'wave'; underlineColor?:string; strike?: boolean; strikeStyle?:'double'; script?: 'super' | 'sub'; baseline?:number; color?: string; size?: number; font?: string; href?: string; lang?:string; tracking?:number; caps?:'all'|'small'; highlight?:string }
-export interface Para { runs: Run[]; dir?: 'rtl' | 'ltr'; align?: 'left' | 'center' | 'right' | 'justify'; bullet?: boolean; bulletLevel?:number; bulletChar?:string; numberFormat?:NumberFormat; numberStart?:number; indentLeft?:number; indentRight?:number; firstLineIndent?:number; lineSpacing?:number; lineSpacingPt?:number; spaceBefore?:number; spaceAfter?:number }
+export interface Para { runs: Run[]; dir?: 'rtl' | 'ltr'; align?: 'left' | 'center' | 'right' | 'justify'; bullet?: boolean; bulletLevel?:number; bulletChar?:string; /** kolor i rozmiar znaku względem tekstu; brak = jak tekst */ markColor?:string; markSize?:number; numberFormat?:NumberFormat; numberStart?:number; indentLeft?:number; indentRight?:number; firstLineIndent?:number; lineSpacing?:number; lineSpacingPt?:number; spaceBefore?:number; spaceAfter?:number }
 /** Only deliberate external web/mail links, never script/file or relative
  * targets. Retain the supplied URL text after validating its protocol. */
 export function safeSlideHref(value:unknown):string|undefined {
@@ -83,6 +83,7 @@ export function numberingLabel(format:NumberFormat,n:number):string{
   }
   return text+(format.endsWith('ParenR')?')':'.');
 }
+export const validMarkSize=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&n>=0.25&&n<=4;
 export const validBulletLevel=(n:unknown):n is number=>typeof n==='number'&&Number.isInteger(n)&&n>=0&&n<=8;
 export function safeBulletChar(value:unknown):string|undefined{
   if(!validSlideText(value)||Array.from(value).length!==1||/[\s\u0000-\u001f\u007f]/u.test(value))return;
@@ -165,6 +166,7 @@ export interface El {
   animDuration?:number; animDirection?:AnimationDirection;
   animOrder?: number;
   /** wykres: dane i typ (obraz PNG w `img` służy do eksportu) */
+  chLook?: import('../sheets/chart-paint').ChartPaint;
   ch?: { type: import('../sheets/chart').ChartType; title: string; hole?: boolean; cats: string[]; series: { name: string; vals: number[]; missing?: boolean[]; kind?: import('../sheets/chart').SeriesKind; sec?: boolean }[] };
 }
 
@@ -947,7 +949,7 @@ export function moveAnimationStep(els:El[],target:El,index:number):boolean{
 }
 /** Sekcja: kolejne slajdy z tym samym `id`. */
 export interface Section { id: string; name: string }
-export interface Slide { layout?: string; src?: import('./template').SlideSource; bgImg?: string; /** oryginalna oś czasu i stan, przy którym nadal jest aktualna */ timing?: { xml: string; key: string; groups: Record<string, string> };
+export interface Slide { layout?: string; src?: import('./template').SlideSource; bgImg?: string; /** obraz tła powtarzany jak kafelki: szerokość i wysokość jednego */ bgTile?: [number, number]; /** oryginalna oś czasu i stan, przy którym nadal jest aktualna */ timing?: { xml: string; key: string; groups: Record<string, string> };
   name?: string; bg?: string; els: El[]; notes?: string; transition?: Transition; transitionSpeed?:TransitionSpeed; transitionDirection?:TransitionDirection; zoomDirection?:'in'|'out'; splitOrientation?:SplitOrientation; splitDirection?:SplitDirection; patternOrientation?:PatternOrientation; wheelSpokes?:WheelSpokes; coverDirection?:CoverDirection; advanceAfter?:number; section?: Section; hideMaster?: boolean; hidden?: boolean }
 /** `master` – slajd wzorcowy: tło i obiekty widoczne na wszystkich slajdach. */
 export interface Deck { w: number; h: number; slides: Slide[]; media: Record<string, string>; master?: Slide; tpl?: import('./template').Template; keep?: Record<string, import('../sheets/xlsx-foreign').ForeignObj>; /** wykresy z pliku ODP w oryginale */ odf?: Record<string, import('./odp-chart').OdfObject> }
@@ -1054,6 +1056,8 @@ export function resizeImageBox(original:{x:number;y:number;w:number;h:number}, h
   return result;
 }
 
+/** Obraz w tle z pliku, dopóki ktoś nie zmieni koloru tła. */
+export const slideBackdrop = (deck: Deck, s: Slide): string | undefined => (s.bgImg && s.bg === s.src?.bg ? deck.media[s.bgImg] : undefined);
 export const slideBg = (deck: Deck, s: Slide): string => s.bg || deck.master?.bg || '#ffffff';
 
 /** Zakłada nową sekcję od slajdu `at` do końca dotychczasowej. */

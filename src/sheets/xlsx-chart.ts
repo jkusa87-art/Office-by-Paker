@@ -1,3 +1,4 @@
+import { canStack, cleanPaint, labelsXml, type ChartPaint } from './chart-paint';
 import { columns, rows } from './axisGeometry';
 // Wykresy w pliku XLSX (DrawingML): zapis i odczyt kolumnowych, liniowych i kołowych.
 import type JSZip from 'jszip';
@@ -21,7 +22,8 @@ function cellToPx(sh: Sheet, c: number, r: number, co: number, ro: number) {
   return {x:ROWHEAD_W+columns(sh).offset(c)+co/EMU,y:HEAD_H+rows(sh).offset(r)+ro/EMU};
 }
 
-export function chartXml(d: ChartDef, data: ChartData, sheetName: string): string {
+export function chartXml(d: ChartDef, data: ChartData, sheetName: string, look?: ChartPaint): string {
+  const paint = cleanPaint(look), rgb = (c: string) => c.slice(1).toUpperCase(), stack = paint?.stack && canStack(d.type) ? (paint.stack === 'percent' ? 'percentStacked' : 'stacked') : undefined;
   const sn = esc(qs(sheetName)), meta = data.meta!;
   const first = meta.firstData, last = d.r2;
   const catRef = meta.catCol !== null ? `${sn}!${abs(first, meta.catCol)}:${abs(last, meta.catCol)}` : null;
@@ -40,13 +42,13 @@ export function chartXml(d: ChartDef, data: ChartData, sheetName: string): strin
     const t = d.type === 'combo' ? looks[i].kind : d.type;
     const col = s.col ?? d.c1 + i;
     const tx = meta.headerRow ? `<c:tx><c:strRef><c:f>${sn}!${abs(first - 1, col)}</c:f>${strCache([s.name])}</c:strRef></c:tx>` : `<c:tx><c:v>${esc(s.name)}</c:v></c:tx>`;
-    const color = PALETTE[i % PALETTE.length].slice(1).toUpperCase();
+    const color = rgb(paint?.colors?.[i] ?? PALETTE[i % PALETTE.length]);
     const sp = t === 'scatter' ? `<c:spPr><a:ln w="19050"><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val="circle"/><c:size val="7"/><c:spPr><a:solidFill><a:srgbClr val="${color}"/></a:solidFill></c:spPr></c:marker>` : t === 'line' ? `<c:spPr><a:ln w="28575"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill></a:ln></c:spPr><c:marker><c:symbol val="circle"/><c:size val="5"/></c:marker>` : t === 'pie' ? '' : `<c:spPr><a:solidFill><a:srgbClr val="${color}"/></a:solidFill></c:spPr>${t === 'area' ? '' : '<c:invertIfNegative val="0"/>'}`;
-    const dpt = t === 'pie' ? data.cats.map((_, k) => `<c:dPt><c:idx val="${k}"/><c:bubble3D val="0"/><c:spPr><a:solidFill><a:srgbClr val="${PALETTE[k % PALETTE.length].slice(1).toUpperCase()}"/></a:solidFill></c:spPr></c:dPt>`).join('') : '';
+    const dpt = t === 'pie' ? data.cats.map((_, k) => `<c:dPt><c:idx val="${k}"/><c:bubble3D val="0"/><c:spPr><a:solidFill><a:srgbClr val="${rgb(paint?.points?.[k] ?? PALETTE[k % PALETTE.length])}"/></a:solidFill></c:spPr></c:dPt>`).join('') : data.series.length === 1 && (t === 'column' || t === 'bar') ? (paint?.points ?? []).slice(0, data.cats.length).map((c, k) => (c ? `<c:dPt><c:idx val="${k}"/><c:invertIfNegative val="0"/><c:bubble3D val="0"/><c:spPr><a:solidFill><a:srgbClr val="${rgb(c)}"/></a:solidFill></c:spPr></c:dPt>` : '')).join('') : '';
     const cat = catRef ? `<c:cat><c:strRef><c:f>${catRef}</c:f>${strCache(data.cats)}</c:strRef></c:cat>` : `<c:cat><c:strLit><c:ptCount val="${data.cats.length}"/>${data.cats.map((v, k) => `<c:pt idx="${k}"><c:v>${esc(v)}</c:v></c:pt>`).join('')}</c:strLit></c:cat>`;
     const val = `<c:val><c:numRef><c:f>${sn}!${abs(first, col)}:${abs(last, col)}</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="${s.vals.length}"/>${s.vals.map((v, k) => ((t==='line'||t==='area'||t==='scatter')&&s.missing?.[k])||(x&&!Number.isFinite(x.values[k]))?'':`<c:pt idx="${k}"><c:v>${v}</c:v></c:pt>`).join('')}</c:numCache></c:numRef></c:val>`;
-    if (t === 'scatter') return `<c:ser><c:idx val="${i}"/><c:order val="${i}"/>${tx}${sp}${xVal}${val.replace(/c:val>/g, 'c:yVal>')}<c:smooth val="0"/></c:ser>`;
-    return `<c:ser><c:idx val="${i}"/><c:order val="${i}"/>${tx}${sp}${dpt}${cat}${val}${t === 'line' ? '<c:smooth val="0"/>' : ''}</c:ser>`;
+    if (t === 'scatter') return `<c:ser><c:idx val="${i}"/><c:order val="${i}"/>${tx}${sp}${labelsXml(paint)}${xVal}${val.replace(/c:val>/g, 'c:yVal>')}<c:smooth val="0"/></c:ser>`;
+    return `<c:ser><c:idx val="${i}"/><c:order val="${i}"/>${tx}${sp}${dpt}${labelsXml(paint)}${cat}${val}${t === 'line' ? '<c:smooth val="0"/>' : ''}</c:ser>`;
   });
   const ser = sers.join('');
   const valAx2 = (id: string, cross: string, pos: string) => `<c:valAx><c:axId val="${id}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="${pos}"/><c:majorGridlines/><c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="out"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="${cross}"/><c:crosses val="autoZero"/><c:crossBetween val="midCat"/></c:valAx>`;
@@ -62,10 +64,10 @@ export function chartXml(d: ChartDef, data: ChartData, sheetName: string): strin
   const both = (sec: boolean) => group('area', sec) + group('column', sec) + group('line', sec);
   // Osie pomocnicze: ukryta oś kategorii i oś wartości po prawej stronie.
   const auxAxes = d.type === 'combo' && looks.some((l) => l.sec) ? `<c:valAx><c:axId val="444"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="r"/><c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="out"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="333"/><c:crosses val="max"/><c:crossBetween val="between"/></c:valAx><c:catAx><c:axId val="333"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="1"/><c:axPos val="b"/><c:majorTickMark val="out"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="444"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>` : '';
-  const plot = d.type === 'combo' ? both(false) + both(true) : d.type === 'bar' ? `<c:barChart><c:barDir val="bar"/><c:grouping val="clustered"/><c:varyColors val="0"/>${ser}<c:gapWidth val="100"/>${ax}</c:barChart>`
-    : d.type === 'area' ? `<c:areaChart><c:grouping val="standard"/><c:varyColors val="0"/>${ser}${ax}</c:areaChart>`
+  const plot = d.type === 'combo' ? both(false) + both(true) : d.type === 'bar' ? `<c:barChart><c:barDir val="bar"/><c:grouping val="${stack ?? 'clustered'}"/><c:varyColors val="0"/>${ser}<c:gapWidth val="100"/>${stack ? '<c:overlap val="100"/>' : ''}${ax}</c:barChart>`
+    : d.type === 'area' ? `<c:areaChart><c:grouping val="${stack ?? 'standard'}"/><c:varyColors val="0"/>${ser}${ax}</c:areaChart>`
       : d.type === 'scatter' ? `<c:scatterChart><c:scatterStyle val="lineMarker"/><c:varyColors val="0"/>${ser}${ax}</c:scatterChart>`
-        : d.type === 'column' ? `<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:varyColors val="0"/>${ser}<c:gapWidth val="100"/>${ax}</c:barChart>`
+        : d.type === 'column' ? `<c:barChart><c:barDir val="col"/><c:grouping val="${stack ?? 'clustered'}"/><c:varyColors val="0"/>${ser}<c:gapWidth val="100"/>${stack ? '<c:overlap val="100"/>' : ''}${ax}</c:barChart>`
     : d.type === 'line' ? `<c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>${ser}<c:marker val="1"/>${ax}</c:lineChart>`
       : `<c:pieChart><c:varyColors val="1"/>${ser}<c:firstSliceAng val="0"/></c:pieChart>`;
   const title = d.title ? `<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:rPr lang="pl-PL" sz="1400" b="1"/><a:t>${esc(d.title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>` : '';
@@ -73,11 +75,11 @@ export function chartXml(d: ChartDef, data: ChartData, sheetName: string): strin
 }
 
 /** Wykres prezentacji (dane własne) -> XML wykresu z odwołaniami do osadzonego arkusza „Sheet1”. */
-export function slideChartXml(ch: { type: ChartDef['type']; title: string; hole?: boolean; cats: string[]; series: { name: string; vals: number[]; missing?: boolean[]; kind?: SeriesKind; sec?: boolean }[] }): string {
+export function slideChartXml(ch: { type: ChartDef['type']; title: string; hole?: boolean; cats: string[]; series: { name: string; vals: number[]; missing?: boolean[]; kind?: SeriesKind; sec?: boolean }[] }, look?: ChartPaint): string {
   const n = ch.cats.length;
   const d = { id: 'x', type: ch.type, title: ch.title, r1: 0, c1: 0, r2: n, c2: ch.series.length, x: 0, y: 0, w: 0, h: 0 } as ChartDef;
   const data: ChartData = { cats: ch.cats, series: ch.series.map((s, i) => ({ ...s, col: i + 1 })), meta: { catCol: 0, headerRow: true, firstData: 1 } };
-  const xml = chartXml(d, data, 'Sheet1');
+  const xml = chartXml(d, data, 'Sheet1', look);
   return (ch.hole && ch.type === 'pie' ? xml.replace('<c:pieChart>', '<c:doughnutChart>').replace('</c:pieChart>', '<c:holeSize val="50"/></c:doughnutChart>') : xml).replace('</c:chartSpace>', '<c:externalData r:id="rId1"><c:autoUpdate val="0"/></c:externalData></c:chartSpace>');
 }
 

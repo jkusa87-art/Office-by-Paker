@@ -1,12 +1,13 @@
 import { parseOfficeXml, officeRelationships, internalPartPath } from '../io/office-xml';
 // Import i eksport PPTX (PresentationML) – własna implementacja na JSZip.
 import JSZip from 'jszip';
-import { tableSpans, tableShares, tableHeaderText, tableCellStyle, compactTableCellStyle, tableCellEdge, TABLE_SIDES, scaleTableCellStyles, TableCellStyle, isLine, isPolygon, animationElements, recordAnimationOrder, tl, safeSlideHref, validImageCrop, ImageCrop, TextInsets, DEFAULT_TEXT_INSETS, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, safeFontFamily, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, isMaskTransition, COVER_DIRECTIONS, validAnimationDirection, validAdvanceAfter, validAnimationDuration, LineCap, LineJoin, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
-import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName } from '../io/util';
+import { slideBackdrop, validMarkSize, tableSpans, tableShares, tableHeaderText, tableCellStyle, compactTableCellStyle, tableCellEdge, TABLE_SIDES, scaleTableCellStyles, TableCellStyle, isLine, isPolygon, animationElements, recordAnimationOrder, tl, safeSlideHref, validImageCrop, ImageCrop, TextInsets, DEFAULT_TEXT_INSETS, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, safeFontFamily, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, isMaskTransition, COVER_DIRECTIONS, validAnimationDirection, validAdvanceAfter, validAnimationDuration, LineCap, LineJoin, Deck, El, ElType, EMU, NUM_FIELD, Para, Run, Section, Slide, newId, sectionRuns } from './model';
+import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName, imagePoints } from '../io/util';
 import { customPath, pathToCustom, type Geom } from './shapes';
 import { connectorOf, gradientOf, makeConnector, makeGradient, orientConnector, plainBullet, reverseConnector, shadowOf, type Connector, type Gradient, type Shadow } from './paint';
 import { builtInTableStyle, tableStyler, type TablePaint } from './table-style';
 import { slideChartXml } from '../sheets/xlsx-chart';
+import { readChartPaint } from '../sheets/chart-paint';
 import { exportXlsx } from '../sheets/xlsx';
 import { newWorkbook, setCell } from '../sheets/model';
 
@@ -100,7 +101,7 @@ function parasXml(paras: Para[] | undefined, num: number, linkOf:(url:string)=>s
     const bulletChar=safeBulletChar(p.bulletChar)??'•';
     const bulletXml=validNumberFormat(p.numberFormat)&&numbers[index]!==undefined?`<a:buAutoNum type="${p.numberFormat}" startAt="${numbers[index]}"/>`:`<a:buChar char="${esc(bulletChar)}"/>`;
     const ppr = p.bullet
-      ? `<a:pPr${indent} algn="${algn}"${dirAttr}>${spacing}<a:buFont typeface="Arial"/>${bulletXml}</a:pPr>`
+      ? `<a:pPr${indent} algn="${algn}"${dirAttr}>${spacing}${p.markColor&&hex(p.markColor)?`<a:buClr><a:srgbClr val="${hex(p.markColor)}"/></a:buClr>`:''}${validMarkSize(p.markSize)?`<a:buSzPct val="${Math.round(p.markSize*100000)}"/>`:''}<a:buFont typeface="Arial"/>${bulletXml}</a:pPr>`
       : `<a:pPr${indent} algn="${algn}"${dirAttr}>${spacing}<a:buNone/></a:pPr>`;
     const runs = p.runs.map((r) => {
       if(r.tracking!==undefined&&!validTracking(r.tracking))throw new Error('Niepoprawny odstęp znaków PPTX.');
@@ -201,7 +202,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
       if (el.type === 'chart' && chartBin.has(el)) {
         const k = ++chartN; chartParts.push(k);
         let seriesIndex=0;
-        const chartXml=slideChartXml(el.ch!).replace(/<c:ser>[\s\S]*?<\/c:ser>/g,ser=>{
+        const chartXml=slideChartXml(el.ch!,el.chLook).replace(/<c:ser>[\s\S]*?<\/c:ser>/g,ser=>{
           const missing=el.ch!.series[seriesIndex++]?.missing;
           if(!missing?.some(Boolean))return ser;
           return ser.replace(/<c:(?:val|yVal)>[\s\S]*?<\/c:(?:val|yVal)>/g,values=>
@@ -303,6 +304,15 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
   };
   const bgXml = (c?: string) => (c ? `<p:bg><p:bgPr>${fillXml(c)}<a:effectLst/></p:bgPr></p:bg>` : '');
 
+  /** Obraz w tle slajdu (np. z pliku ODP). */
+  const backdropXml = (slide: Slide, rels: string[]) => {
+    const m = slideBackdrop(deck, slide) ? mediaOf(slide.bgImg!) : null; if (!m) return '';
+    rels.push(`<Relationship Id="rIdTlo" Type="${R}/image" Target="../media/${m.name}"/>`);
+    const d = slide.bgTile && dataUriToBytes(deck.media[slide.bgImg!]), own = d ? imagePoints(d.bytes) : null;
+    const fill = slide.bgTile && own ? `<a:tile tx="0" ty="0" sx="${Math.round(slide.bgTile[0] / own.w * 100000)}" sy="${Math.round(slide.bgTile[1] / own.h * 100000)}" flip="none" algn="tl"/>` : '<a:stretch><a:fillRect/></a:stretch>';
+    return `<p:bg><p:bgPr><a:blipFill dpi="0" rotWithShape="1"><a:blip r:embed="rIdTlo"/><a:srcRect/>${fill}</a:blipFill><a:effectLst/></p:bgPr></p:bg>`;
+  };
+
   let tplOut: TemplateOut | undefined;
   if (deck.tpl) tplOut = writeTemplate(zip, deck, (rels) => {
     // Relacje wzorca mają własne numery, więc nowe dostają osobny przedrostek.
@@ -323,7 +333,7 @@ export async function exportPptx(deck: Deck): Promise<Uint8Array> {
     const els = tplOut && onLayout ? slide.els.filter((e) => !e.lay) : detached && !slide.hideMaster ? [...(deck.master?.els ?? []), ...slide.els] : slide.els;
     const hideMaster = !tplOut ? !!slide.hideMaster : detached ? true : from && slide.hideMaster === from.hide ? !!from.hideXml : !!slide.hideMaster;
     const shapes = shapesOf(els, rels, si + 1);
-    const bg = tplOut && from && slide.bg === from.bg ? keptXml(from.bgXml, rels) ?? '' : bgXml(slide.bg) ?? (tplOut && from?.bg ? bgXml('#ffffff')! : '');
+    const bg = tplOut && from && slide.bg === from.bg ? keptXml(from.bgXml, rels) ?? '' : backdropXml(slide, rels) || bgXml(slide.bg) || (tplOut && from?.bg ? bgXml('#ffffff')! : '');
     const direction=validTransitionDirection(slide.transitionDirection)?({left:'l',right:'r',up:'u',down:'d'}[slide.transitionDirection]):'l';
     const speed=validTransitionSpeed(slide.transitionSpeed)?slide.transitionSpeed:'med';
     const advance=validAdvanceAfter(slide.advanceAfter)?` advTm="${Math.round(slide.advanceAfter*1000)}"`:'';
@@ -969,6 +979,9 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         const bulletProperty=chain.find(q=>bullets(q)!==undefined);
         const bulletFont=chain.find(q=>kid(q,'buFont')||kid(q,'buFontTx'));
         const bulletChar=bullet?safeBulletChar(plainBullet(kid(bulletProperty,'buChar')?.getAttribute('char'),kid(bulletFont,'buFont')?.getAttribute('typeface'))):undefined;
+        const markRule=(names:string[])=>bullet?chain.map(q=>names.map(n=>drawingKid(q,n)).find(Boolean)).find(Boolean):undefined;
+        const markColor=(e=>e?.localName==='buClr'?resolveColor(e,mapping):undefined)(markRule(['buClr','buClrTx']));
+        const sizeRule=markRule(['buSzPct','buSzPts','buSzTx']),sizeRaw=sizeRule?.getAttribute('val')??'';
         const auto=bullet?kid(bulletProperty,'buAutoNum'):null,numberFormat=auto?.getAttribute('type')?.replace(/ParenBoth$/,'ParenR').replace(/Plain$/,'Period');
         const startRaw=auto?.getAttribute('startAt');
         const numberStart=startRaw!==undefined&&startRaw!==null&&/^\d+$/.test(startRaw)?Number(startRaw):undefined;
@@ -1038,7 +1051,9 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
         // Odstęp w procentach liczy się od rozmiaru tekstu.
         const spaceOf=(tag:string)=>{const share=spacingOf(tag,'spcPct',100000);return spacingOf(tag,'spcPts',100)??(share!==undefined?Math.round(share*(runs[0]?.size??inh?.(level).size??defSize??18)*100)/100:undefined);};
         const before=spaceOf('spcBef'),after=spaceOf('spcAft'),single=fit?.less?Math.max(0.1,(lineSpacing??1)-fit.less):lineSpacing;
-        out.push({ runs, ...(dir?{dir}:{}), ...(bulletLevel?{bulletLevel}:{}),...(bulletChar&&bulletChar!=='•'?{bulletChar}:{}),...(validNumberFormat(numberFormat)?{numberFormat,...(validNumberStart(numberStart)?{numberStart}:{})}:{}),...(indentLeft!==undefined?{indentLeft}:{}),...(indentRight!==undefined?{indentRight}:{}),...(firstLineIndent!==undefined?{firstLineIndent}:{}), ...(validFixedLineSpacing(lineSpacingPt)?{lineSpacingPt}:validLineSpacing(single)?{lineSpacing:single}:{}),...(validParagraphSpace(before)?{spaceBefore:before}:{}),...(validParagraphSpace(after)?{spaceAfter:after}:{}), align: al === 'ctr' ? 'center' : al === 'r' ? 'right' : al === 'just' || al === 'justLow' || al === 'dist' ? 'justify' : undefined, bullet: bullet || undefined });
+        const lead=runs.find(r=>r.t)??runs[0];
+        const markSize=sizeRule?.localName==='buSzPct'?(sizeRaw.endsWith('%')?parseFloat(sizeRaw)/100:Number(sizeRaw)/100000):sizeRule?.localName==='buSzPts'?Math.round(Number(sizeRaw)/100*(fit?.scale??1)/(lead?.size??18)*1000)/1000:undefined;
+        out.push({ runs, ...(dir?{dir}:{}), ...(bulletLevel?{bulletLevel}:{}),...(bulletChar&&bulletChar!=='•'?{bulletChar}:{}),...(markColor&&markColor!==(lead?.color??'#000000')?{markColor}:{}),...(validMarkSize(markSize)&&markSize!==1?{markSize}:{}),...(validNumberFormat(numberFormat)?{numberFormat,...(validNumberStart(numberStart)?{numberStart}:{})}:{}),...(indentLeft!==undefined?{indentLeft}:{}),...(indentRight!==undefined?{indentRight}:{}),...(firstLineIndent!==undefined?{firstLineIndent}:{}), ...(validFixedLineSpacing(lineSpacingPt)?{lineSpacingPt}:validLineSpacing(single)?{lineSpacing:single}:{}),...(validParagraphSpace(before)?{spaceBefore:before}:{}),...(validParagraphSpace(after)?{spaceAfter:after}:{}), align: al === 'ctr' ? 'center' : al === 'r' ? 'right' : al === 'just' || al === 'justLow' || al === 'dist' ? 'justify' : undefined, bullet: bullet || undefined });
       }
       return out;
     };
@@ -1238,7 +1253,8 @@ export async function importPptx(data: ArrayBuffer | Uint8Array): Promise<Deck> 
             let ch: ReturnType<typeof parseChartXml> = null;
             try { ch = cx ? parseChartXml(parse(cx)) : null; } catch (e) { if (!(e instanceof Error) || !e.message.startsWith('Nieobsługiwan')) throw e; }
             // Wykres z pliku zachowuje pełny wygląd, dopóki nie zmienią się jego dane.
-            if (ch) { els.push({ id: newId(), type: 'chart', ...pos, ...phInfo, ...objectLink(nv), ch, alt, raw: await keepObj(node, rels, 'Wykres'), rawKey: JSON.stringify(ch) }); continue; }
+            const chLook = ch && cx ? readChartPaint(parse(cx), ch.type, (fill) => resolveColor(fill, mapping), (i) => scheme.get('accent' + (i % 6 + 1))) : undefined;
+            if (ch) { els.push({ id: newId(), type: 'chart', ...pos, ...phInfo, ...objectLink(nv), ch, ...(chLook ? { chLook } : {}), alt, raw: await keepObj(node, rels, 'Wykres'), rawKey: JSON.stringify(ch) }); continue; }
             els.push(await keptEl(node, rels, chart ? 'Wykres' : /diagram$/.test(node.getElementsByTagNameNS(A, 'graphicData')[0]?.getAttribute('uri') ?? '') ? 'Schemat SmartArt' : 'Obiekt z PowerPointa', pos, node.getElementsByTagNameNS(P, 'pic')[0])); continue;
           }
           const tableExtent = (el: Element, attr: string, scale: number) => {

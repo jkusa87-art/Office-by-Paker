@@ -6,7 +6,7 @@ import { parseOfficeXml } from '../io/office-xml';
 import JSZip from 'jszip';
 import { animationSteps, animDef, animMs, isInstant, odpAnim, odpEffect } from './anim';
 import { avType, avUri, MAX_AV, NO_POSTER, safeAvUrl } from './av';
-import { tableSpans, validImageCrop, tableShares, tableCellStyle, compactTableCellStyle, tableCellEdge, TABLE_SIDES, TableCellStyle, TableCellEdge, TableSide, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, TextInsets, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, COVER_ODP, WHEEL_ODP, validAdvanceAfter, validAnimationDuration, validAnimationDirection, TransitionSpeed, TransitionDirection, LineCap, LineJoin, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
+import { slideBackdrop, validMarkSize, tableSpans, validImageCrop, tableShares, tableCellStyle, compactTableCellStyle, tableCellEdge, TABLE_SIDES, TableCellStyle, TableCellEdge, TableSide, isLine, isPolygon, animationElements, recordAnimationOrder, safeSlideHref, TextInsets, customTextInsets, validTextInsets, validLineSpacing, validFixedLineSpacing, validTracking, safeTextLanguage, validBulletLevel, safeBulletChar, validIndent, validNumberFormat, validNumberStart, paragraphNumbers, numberingLabel, NumberFormat, validParagraphSpace, validImageOpacity, validLineCap, validLineJoin, safeObjectName, validRotation, normalizeRotation, canRotate, validArrowStyle, ArrowStyle, validScriptBaseline, safeFontFamily, validTransitionSpeed, validTransitionDirection, validSplitOrientation, validSplitDirection, validPatternOrientation, validWheelSpokes, validCoverDirection, isPatternTransition, COVER_ODP, WHEEL_ODP, validAdvanceAfter, validAnimationDuration, validAnimationDirection, TransitionSpeed, TransitionDirection, LineCap, LineJoin, Deck, El, ElType, NUM_FIELD, Para, Run, Section, Slide, newId } from './model';
 import { bytesToDataUri, colorToHex, dataUriToBytes, escapeXml as esc, extFromMime, mimeFromName, imagePoints, imageSize } from '../io/util';
 
 const NS = {
@@ -79,10 +79,10 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
   const auto: string[] = [];
   // Styl listy na każde wcięcie, znak i wygląd znaku. Odległości jak w LibreOffice: miejsce przed znakiem i szerokość na znak.
   const lists=new Map<string,string>();
-  const listStyle=(mark:string,format:NumberFormat|undefined,left:number,hang:number,run:Run|undefined)=>{
-    const key=JSON.stringify([mark,format??'',left,hang,run?.color??'']);let name=lists.get(key);if(name)return name;
+  const listStyle=(mark:string,format:NumberFormat|undefined,left:number,hang:number,run:Run|undefined,ink?:string,size?:number)=>{
+    const color=ink??run?.color,key=JSON.stringify([mark,format??'',left,hang,color??'',size??1]);let name=lists.get(key);if(name)return name;
     name=prefix+'L'+(lists.size+1);lists.set(key,name);
-    const level=`<style:list-level-properties text:space-before="${Math.max(0,left-hang)}pt" text:min-label-width="${hang}pt"/><style:text-properties${format?'':' fo:font-family="Arial"'}${run?.color?` fo:color="${hexc(run.color)}"`:' style:use-window-font-color="true"'} fo:font-size="100%"/></text:list-level-style-${format?'number':'bullet'}>`;
+    const level=`<style:list-level-properties text:space-before="${Math.max(0,left-hang)}pt" text:min-label-width="${hang}pt"/><style:text-properties${format?'':' fo:font-family="Arial"'}${color?` fo:color="${hexc(color)}"`:' style:use-window-font-color="true"'} fo:font-size="${Math.round((size??1)*100)}%"/></text:list-level-style-${format?'number':'bullet'}>`;
     const glyph=format?(format.startsWith('alphaLc')?'a':format.startsWith('alphaUc')?'A':format.startsWith('romanLc')?'i':format.startsWith('romanUc')?'I':'1'):'';
     auto.push(`<text:list-style style:name="${name}">${Array.from({length:10},(_,i)=>(format?`<text:list-level-style-number text:level="${i+1}" style:num-format="${glyph}" style:num-suffix="${format.endsWith('ParenR')?')':'.'}" text:start-value="1">`:`<text:list-level-style-bullet text:level="${i+1}" text:bullet-char="${esc(mark)}">`)+level).join('')}</text:list-style>`);
     return name;
@@ -131,7 +131,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     if(!p.bullet)return para;
     const level=bulletLevel;
     const numbered=validNumberFormat(p.numberFormat)&&numbers[index]!==undefined;
-    const name=listStyle(numbered?'':safeBulletChar(p.bulletChar)??'•',numbered?p.numberFormat:undefined,markLeft,hang,lead);
+    const name=listStyle(numbered?'':safeBulletChar(p.bulletChar)??'•',numbered?p.numberFormat:undefined,markLeft,hang,lead,p.markColor,validMarkSize(p.markSize)?p.markSize:undefined);
     const start=`<text:list text:style-name="${name}"><text:list-item>`;
     const itemStart=numbered?`<text:list text:style-name="${name}"><text:list-item text:start-value="${numbers[index]}">`:start;
     return start.repeat(level)+itemStart+para+'</text:list-item></text:list>'.repeat(level+1);
@@ -173,7 +173,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
         if (el.type === 'chart' && (el.ch?.series.length || el.odf)) {
           const kept = el.odf ? deck.odf?.[el.odf] : undefined;
           chartName = objectOf.get(el) ?? `Object ${objects.length + 1}`;
-          if (!objectOf.has(el)) { objectOf.set(el, chartName); objects.push({ name: chartName, files: kept && kept.key === JSON.stringify(el.ch) ? kept.files.map((f) => ({ ...f, base64: true })) : [{ name: 'content.xml', data: odfChartXml(el.ch!, cm(el.w), cm(el.h)) }] }); }
+          if (!objectOf.has(el)) { objectOf.set(el, chartName); objects.push({ name: chartName, files: kept && kept.key === JSON.stringify(el.ch) ? kept.files.map((f) => ({ ...f, base64: true })) : [{ name: 'content.xml', data: odfChartXml(el.ch!, cm(el.w), cm(el.h), el.chLook) }] }); }
         }
         if ((!d || !ext || !d.bytes.length) && !chartName) {
           if (el.type === 'chart') throw new Error('Nie można zapisać wykresu w ODP: brak danych i obrazu podglądu.');
@@ -261,7 +261,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       return `<draw:custom-shape draw:style-name="${gs}" ${pos}>${body}<draw:enhanced-geometry draw:type="${native??(extra?'non-primitive':geo)}" svg:viewBox="0 0 21600 21600"${el.type==='roundRect'&&el.geom?.av?` draw:modifiers="${Math.round(cornerShare(el)*21600)}"`:ratios?` draw:modifiers="${ratios.map(v=>Math.round(v*21600)).join(' ')}"`:''}${el.geom?.prst&&(extra||native)?` obp:prst="${esc(el.geom.prst)}"${el.geom.av?` obp:av="${[...el.geom.av.matchAll(/fmla="val (-?\d+)"/g)].map(m=>m[1]).join(' ')}"`:''}`:''}${extra?` draw:enhanced-path="${toOdf(extra)}"`:''}${(isPolygon(el.type)||extra)&&el.fh?' draw:mirror-horizontal="true"':''}${(isPolygon(el.type)||extra)&&el.fv?' draw:mirror-vertical="true"':''}/>${description}</draw:custom-shape>`;
     }
   };
-  const pageStyle=(bg?:string,transition?:Slide['transition'],hide?:boolean,hidden?:boolean,speed?:TransitionSpeed,direction?:TransitionDirection,zoom?:Slide['zoomDirection'],advance?:number,splitOrientation?:Slide['splitOrientation'],splitDirection?:Slide['splitDirection'],patternOrientation?:Slide['patternOrientation'],wheelSpokes?:Slide['wheelSpokes'],coverDirection?:Slide['coverDirection']):string=>{
+  const pageStyle=(bg?:string,transition?:Slide['transition'],hide?:boolean,hidden?:boolean,speed?:TransitionSpeed,direction?:TransitionDirection,zoom?:Slide['zoomDirection'],advance?:number,splitOrientation?:Slide['splitOrientation'],splitDirection?:Slide['splitDirection'],patternOrientation?:Slide['patternOrientation'],wheelSpokes?:Slide['wheelSpokes'],coverDirection?:Slide['coverDirection'],picture?:string):string=>{
     const d=validTransitionDirection(direction)?direction:'left';
     const bar=d==='up'||d==='down'?'topToBottom':'leftToRight';
     const reverse=d==='up'||d==='left'?' smil:direction="reverse"':'';
@@ -277,9 +277,9 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
       transition==='cover'?`smil:type="slideWipe" smil:subtype="${COVER_ODP[validCoverDirection(coverDirection)?coverDirection:'left']}"`:'';
     const timing=validAdvanceAfter(advance)?` presentation:transition-type="automatic" presentation:duration="PT${advance}S"`:effect?' presentation:transition-type="manual"':'';
     const speedAttr=effect?` presentation:transition-speed="${speed==='fast'?'fast':speed==='slow'?'slow':'medium'}" ${effect}`:'';
-    if(!bg&&!effect&&!timing&&!hide&&!hidden)return'';
-    const key=JSON.stringify([bg,effect,timing,speedAttr,hide,hidden]);
-    return ` draw:style-name="${reg(pageStyles,'dp',key,n=>`<style:style style:name="${n}" style:family="drawing-page"><style:drawing-page-properties${bg?` draw:background-size="border" draw:fill="solid" draw:fill-color="${hexc(bg)}"`:''}${timing}${speedAttr}${hide?' presentation:background-objects-visible="false"':''}${hidden?' presentation:visibility="hidden"':''}/></style:style>`)}"`;
+    if(!bg&&!picture&&!effect&&!timing&&!hide&&!hidden)return'';
+    const key=JSON.stringify([bg,picture,effect,timing,speedAttr,hide,hidden]);
+    return ` draw:style-name="${reg(pageStyles,'dp',key,n=>`<style:style style:name="${n}" style:family="drawing-page"><style:drawing-page-properties${picture?` draw:background-size="border" draw:fill="bitmap" ${picture}`:bg?` draw:background-size="border" draw:fill="solid" draw:fill-color="${hexc(bg)}"`:''}${timing}${speedAttr}${hide?' presentation:background-objects-visible="false"':''}${hidden?' presentation:visibility="hidden"':''}/></style:style>`)}"`;
   };
   return { elsXml, pageStyle, paragraphs, auto: () => auto.join('') };
   };
@@ -288,9 +288,16 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
   const { paragraphs } = main;
   const masterXml = mst.elsXml(deck.master?.els ?? []);
   const masterStyle = mst.pageStyle(deck.master?.bg);
+  const backdrops = new Map<string, string>();
+  const backdropAttrs = (slide: Slide): string | undefined => {
+    const uri = slideBackdrop(deck, slide), d = uri ? dataUriToBytes(uri) : null, ext = d && extFromMime(d.mime); if (!d || !ext) return undefined;
+    let file = picOf.get(slide.bgImg!); if (!file) { file = `Pictures/img${pics.length + 1}.${ext}`; picOf.set(slide.bgImg!, file); pics.push({ name: file, bytes: d.bytes, mime: d.mime }); }
+    let name = backdrops.get(file); if (!name) { name = 'OBPTlo' + (backdrops.size + 1); backdrops.set(file, name); }
+    return `draw:fill-image-name="${name}"${slide.bgTile ? ` style:repeat="repeat" draw:fill-image-width="${cm(slide.bgTile[0])}" draw:fill-image-height="${cm(slide.bgTile[1])}" draw:fill-image-ref-point="top-left"` : ' style:repeat="stretch"'}`;
+  };
   const id0 = (slide: Slide) => 'strona' + (deck.slides.indexOf(slide) + 1);
   const pages = deck.slides.map((slide, si) => {
-    const ds = main.pageStyle(slide.bg,slide.transition,slide.hideMaster,slide.hidden,slide.transitionSpeed,slide.transitionDirection,slide.zoomDirection,slide.advanceAfter,slide.splitOrientation,slide.splitDirection,slide.patternOrientation,slide.wheelSpokes,slide.coverDirection);
+    const ds = main.pageStyle(slide.bg,slide.transition,slide.hideMaster,slide.hidden,slide.transitionSpeed,slide.transitionDirection,slide.zoomDirection,slide.advanceAfter,slide.splitOrientation,slide.splitDirection,slide.patternOrientation,slide.wheelSpokes,slide.coverDirection,backdropAttrs(slide));
     const sec = slide.section ? ` obp:section="${esc(slide.section.name)}" obp:section-id="${esc(slide.section.id)}"` : '';
     const els = main.elsXml(slide.els);
     const steps = animationSteps(slide.els);
@@ -310,7 +317,7 @@ export async function exportOdp(deck: Deck): Promise<Uint8Array> {
     `<office:body><office:presentation>${pages.join('')}</office:presentation></office:body></office:document-content>`;
   const styles = `<?xml version="1.0" encoding="UTF-8"?><office:document-styles ${DECL} office:version="1.3"><office:styles>` +
     `<style:default-style style:family="graphic"><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="18pt"/></style:default-style>` +
-    `<draw:stroke-dash draw:name="OBPDash" draw:style="rect" draw:dots1="1" draw:dots1-length="400%" draw:distance="300%"/><draw:stroke-dash draw:name="OBPDot" draw:style="round" draw:dots1="1" draw:dots1-length="0cm" draw:distance="0.12cm"/><draw:marker draw:name="Arrow" svg:viewBox="0 0 20 30" svg:d="m10 0-10 30h20z"/><draw:marker draw:name="OBPstealth" svg:viewBox="0 0 20 30" svg:d="M10 0 L0 30 L10 23 L20 30 Z"/><draw:marker draw:name="OBPdiamond" svg:viewBox="0 0 20 30" svg:d="M10 0 L20 15 L10 30 L0 15 Z"/><draw:marker draw:name="OBPoval" svg:viewBox="0 0 20 30" svg:d="M10 0 C23 0 23 30 10 30 C-3 30 -3 0 10 0 Z"/><draw:marker draw:name="OBPopen" svg:viewBox="0 0 20 30" svg:d="M10 0 L0 24 L3 27 L10 9 L17 27 L20 24 Z"/>${gradientDefs()}<style:style style:name="standard" style:family="graphic"/></office:styles>` +
+    `<draw:stroke-dash draw:name="OBPDash" draw:style="rect" draw:dots1="1" draw:dots1-length="400%" draw:distance="300%"/><draw:stroke-dash draw:name="OBPDot" draw:style="round" draw:dots1="1" draw:dots1-length="0cm" draw:distance="0.12cm"/><draw:marker draw:name="Arrow" svg:viewBox="0 0 20 30" svg:d="m10 0-10 30h20z"/><draw:marker draw:name="OBPstealth" svg:viewBox="0 0 20 30" svg:d="M10 0 L0 30 L10 23 L20 30 Z"/><draw:marker draw:name="OBPdiamond" svg:viewBox="0 0 20 30" svg:d="M10 0 L20 15 L10 30 L0 15 Z"/><draw:marker draw:name="OBPoval" svg:viewBox="0 0 20 30" svg:d="M10 0 C23 0 23 30 10 30 C-3 30 -3 0 10 0 Z"/><draw:marker draw:name="OBPopen" svg:viewBox="0 0 20 30" svg:d="M10 0 L0 24 L3 27 L10 9 L17 27 L20 24 Z"/>${gradientDefs()}${Array.from(backdrops, ([file, name]) => `<draw:fill-image draw:name="${name}" xlink:href="${file}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/>`).join('')}<style:style style:name="standard" style:family="graphic"/></office:styles>` +
     `<office:automatic-styles><style:page-layout style:name="PM1"><style:page-layout-properties fo:margin-top="0cm" fo:margin-bottom="0cm" fo:margin-left="0cm" fo:margin-right="0cm" fo:page-width="${pageDimension(deck.w)}" fo:page-height="${pageDimension(deck.h)}" style:print-orientation="${deck.h > deck.w ? 'portrait' : 'landscape'}"/></style:page-layout>${mst.auto()}</office:automatic-styles>` +
     `<office:master-styles><style:master-page style:name="Default" style:page-layout-name="PM1"${masterStyle}>${masterXml}</style:master-page></office:master-styles></office:document-styles>`;
   const manifest = `<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">` +
@@ -345,7 +352,7 @@ const toPt = (v: string | null): number | null => {
   return Number.isFinite(points) ? points : null;
 };
 
-interface St { grad?: string; clip?: string; shadowOn?: boolean; shadow?: Partial<Shadow>; grow?: boolean; list?: string; cellBorders?:Partial<Record<TableSide,TableCellEdge>>; cellPadding?:Partial<TextInsets>; family: string; parent?: string; run: Partial<Run>; align?: string; dir?: 'rtl'|'ltr'; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; mirror?: string; arrow?: boolean; startArrow?: boolean; arrowStyle?:ArrowStyle; arrowStartStyle?:ArrowStyle; verticalText?:boolean; anchor?: string; insets?:Partial<TextInsets>; noWrap?:boolean; opacity?:number; fillOpacity?:number; lineOpacity?:number; lineCap?:LineCap; lineJoin?:LineJoin; dash?:'dash'|'dot'|'solid'; lineSpacing?:number; lineSpacingPt?:number; indentLeft?:number; indentRight?:number; firstLineIndent?:number; spaceBefore?:number; spaceAfter?:number; bg?: string; trans?:Slide['transition']; transitionSpeed?:TransitionSpeed; transitionDirection?:TransitionDirection; zoomDirection?:Slide['zoomDirection']; splitOrientation?:Slide['splitOrientation']; splitDirection?:Slide['splitDirection']; patternOrientation?:Slide['patternOrientation']; wheelSpokes?:Slide['wheelSpokes']; coverDirection?:Slide['coverDirection']; advanceAfter?:number; hide?: boolean; hidden?:boolean; rowh?: string; colw?: string }
+interface St { grad?: string; clip?: string; shadowOn?: boolean; shadow?: Partial<Shadow>; grow?: boolean; list?: string; cellBorders?:Partial<Record<TableSide,TableCellEdge>>; cellPadding?:Partial<TextInsets>; family: string; parent?: string; run: Partial<Run>; align?: string; dir?: 'rtl'|'ltr'; fill?: string; fillOn?: boolean; stroke?: string; strokeOn?: boolean; strokeW?: number; mirror?: string; arrow?: boolean; startArrow?: boolean; arrowStyle?:ArrowStyle; arrowStartStyle?:ArrowStyle; verticalText?:boolean; anchor?: string; insets?:Partial<TextInsets>; noWrap?:boolean; opacity?:number; fillOpacity?:number; lineOpacity?:number; lineCap?:LineCap; lineJoin?:LineJoin; dash?:'dash'|'dot'|'solid'; lineSpacing?:number; lineSpacingPt?:number; indentLeft?:number; indentRight?:number; firstLineIndent?:number; spaceBefore?:number; spaceAfter?:number; bg?: string; /** obraz w tle strony; pusta nazwa = strona ma inne tło */ bgPic?: { name: string; repeat?: string; w?: number; h?: number }; trans?:Slide['transition']; transitionSpeed?:TransitionSpeed; transitionDirection?:TransitionDirection; zoomDirection?:Slide['zoomDirection']; splitOrientation?:Slide['splitOrientation']; splitDirection?:Slide['splitDirection']; patternOrientation?:Slide['patternOrientation']; wheelSpokes?:Slide['wheelSpokes']; coverDirection?:Slide['coverDirection']; advanceAfter?:number; hide?: boolean; hidden?:boolean; rowh?: string; colw?: string }
 
 export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   const zip = await JSZip.loadAsync(data);
@@ -542,6 +549,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         if(visibility==='hidden'||visibility==='visible')s.hidden=visibility==='hidden';
         const f = A(p, NS.draw, 'fill'); const fc = A(p, NS.draw, 'fill-color');
         if (f === 'solid' && fc && /^#[0-9a-f]{6}$/i.test(fc)) s.bg = fc.toLowerCase();
+        if (f && f !== 'none') s.bgPic = f === 'bitmap' ? { name: A(p, NS.draw, 'fill-image-name') ?? '', repeat: A(p, NS.style, 'repeat') ?? 'repeat', w: toPt(A(p, NS.draw, 'fill-image-width')) ?? 0, h: toPt(A(p, NS.draw, 'fill-image-height')) ?? 0 } : { name: '' };
         const smil='urn:oasis:names:tc:opendocument:xmlns:smil-compatible:1.0';
         const sm=p.getAttributeNS(smil,'type')??'',sub=p.getAttributeNS(smil,'subtype')??'',reverse=p.getAttributeNS(smil,'direction')==='reverse',ts=A(p,NS.presentation,'transition-style')??'';
         const speed=A(p,NS.presentation,'transition-speed');if(speed==='fast'||speed==='slow')s.transitionSpeed=speed;else if(speed==='medium')s.transitionSpeed='med';
@@ -602,7 +610,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
   };
   const merged = (name: string | null, family: string): St => {
     const r: St = { family: '', run: {} };
-    for (const s of chain(name, family)) { Object.assign(r.run, s.run); if(s.cellBorders)r.cellBorders={...r.cellBorders,...s.cellBorders};if(s.cellPadding)r.cellPadding={...r.cellPadding,...s.cellPadding}; if(s.insets)r.insets={...r.insets,...s.insets}; if(s.shadow)r.shadow={...r.shadow,...s.shadow}; if(s.lineSpacing!==undefined)r.lineSpacingPt=undefined;if(s.lineSpacingPt!==undefined)r.lineSpacing=undefined; for (const k of ['grad','clip','shadowOn','grow','list','align', 'dir', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'mirror', 'arrow', 'startArrow', 'arrowStyle','arrowStartStyle','verticalText','anchor', 'bg', 'trans', 'transitionSpeed','transitionDirection','zoomDirection','splitOrientation','splitDirection','patternOrientation','wheelSpokes','coverDirection','advanceAfter','hide', 'hidden', 'rowh', 'colw','noWrap','opacity','fillOpacity','lineOpacity','lineCap','lineJoin','dash','lineSpacing','lineSpacingPt','indentLeft','indentRight','firstLineIndent','spaceBefore','spaceAfter'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
+    for (const s of chain(name, family)) { Object.assign(r.run, s.run); if(s.cellBorders)r.cellBorders={...r.cellBorders,...s.cellBorders};if(s.cellPadding)r.cellPadding={...r.cellPadding,...s.cellPadding}; if(s.insets)r.insets={...r.insets,...s.insets}; if(s.shadow)r.shadow={...r.shadow,...s.shadow}; if(s.lineSpacing!==undefined)r.lineSpacingPt=undefined;if(s.lineSpacingPt!==undefined)r.lineSpacing=undefined; for (const k of ['grad','clip','shadowOn','grow','list','align', 'dir', 'fill', 'fillOn', 'stroke', 'strokeOn', 'strokeW', 'mirror', 'arrow', 'startArrow', 'arrowStyle','arrowStartStyle','verticalText','anchor', 'bg', 'bgPic', 'trans', 'transitionSpeed','transitionDirection','zoomDirection','splitOrientation','splitDirection','patternOrientation','wheelSpokes','coverDirection','advanceAfter','hide', 'hidden', 'rowh', 'colw','noWrap','opacity','fillOpacity','lineOpacity','lineCap','lineJoin','dash','lineSpacing','lineSpacingPt','indentLeft','indentRight','firstLineIndent','spaceBefore','spaceAfter'] as const) if (s[k] !== undefined) (r as any)[k] = s[k]; }
     return r;
   };
 
@@ -725,7 +733,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         }
       }
     };
-    const listAt=(name:string|null,level:number):{none?:boolean;left?:number;hang?:number;char?:string;format?:NumberFormat;start?:number}|undefined=>{
+    const listAt=(name:string|null,level:number):{ink?:string;size?:number;none?:boolean;left?:number;hang?:number;char?:string;format?:NumberFormat;start?:number}|undefined=>{
       if(!name)return;
       const source=inMasterStyles?[stylesDoc,content]:[content,stylesDoc];
       for(const doc of source){
@@ -736,12 +744,15 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         if(!lvl)return;
         const box=kids(lvl).find(e=>e.localName==='list-level-properties'),align=box&&kids(box).find(e=>e.localName==='list-level-label-alignment');
         const length=(e:Element|undefined,ns:string,k:string)=>{const raw=e&&A(e,ns,k);return raw==='0'?0:toPt(raw??null)??undefined;};
-        let place:{left?:number;hang?:number}={};
+        let place:{left?:number;hang?:number;ink?:string;size?:number}={};
         if(align){const left=length(align,NS.fo,'margin-left'),first=length(align,NS.fo,'text-indent');
           // Starsze wersje programu zapisywały tu stałe wartości, niezależne od wcięcia akapitu.
           if(left!==undefined&&first!==undefined&&!(A(align,NS.fo,'text-indent')==='-0.6cm'&&A(align,NS.fo,'margin-left')===(0.9*(level+1)).toFixed(2)+'cm'))place={left,hang:-first};
         }else if(box){const before=length(box,NS.text,'space-before')??0,width=length(box,NS.text,'min-label-width');if(width!==undefined)place={left:before+width,hang:width};}
         const markFont=kids(lvl).find(e=>e.localName==='text-properties');
+        const ink=markFont&&A(markFont,NS.style,'use-window-font-color')!=='true'?A(markFont,NS.fo,'color'):null,size=/^(\d+(?:\.\d+)?)%$/.exec(markFont&&A(markFont,NS.fo,'font-size')||'');
+        if(ink&&/^#[0-9a-f]{6}$/i.test(ink))place.ink=ink.toLowerCase();
+        if(size&&Number(size[1])!==100)place.size=Number(size[1])/100;
         if(lvl.localName==='list-level-style-bullet')return {...place,char:safeBulletChar(plainBullet(A(lvl,NS.text,'bullet-char'),markFont&&(A(markFont,NS.fo,'font-family')??A(markFont,NS.style,'font-name'))))};
         if(!A(lvl,NS.style,'num-format'))return {none:true};
         const glyph=A(lvl,NS.style,'num-format'),suffix=A(lvl,NS.style,'num-suffix')??'.';
@@ -773,7 +784,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const usual=(n:number,d:number)=>Math.abs(n-d)<0.06?undefined:Math.round(n*100)/100,at=usual(info.left,27*(level+1)),hang=usual(-(info.hang??0),-27);
         first=hang;if(dir==='rtl'){right=at;left=undefined;}else{left=at;right=right||undefined;}
       }
-      out.push({ runs,...(dir?{dir}:{}),...(bullet&&validBulletLevel(level)&&level>0?{bulletLevel:level}:{}),...(bulletChar&&bulletChar!=='•'?{bulletChar}:{}),...(info?.format?{numberFormat:info.format,...(validNumberStart(itemStart)?{numberStart:itemStart}:{})}:{}),...(validIndent(left)?{indentLeft:left}:{}),...(validIndent(right)?{indentRight:right}:{}),...(validIndent(first)?{firstLineIndent:first}:{}),...(validFixedLineSpacing(lineSpacingPt)?{lineSpacingPt}:validLineSpacing(lineSpacing)?{lineSpacing}:{}),...(validParagraphSpace(before)?{spaceBefore:before}:{}),...(validParagraphSpace(after)?{spaceAfter:after}:{}), align: al==='center'?'center':al==='justify'?'justify':al==='right'||(al==='end'&&dir!=='rtl')||((al==='start'||!al)&&dir==='rtl')?'right':undefined, bullet: bullet || undefined });
+      out.push({ runs,...(dir?{dir}:{}),...(bullet&&validBulletLevel(level)&&level>0?{bulletLevel:level}:{}),...(bulletChar&&bulletChar!=='•'?{bulletChar}:{}),...(bullet&&info?.ink&&info.ink!==((runs.find(r=>r.t)??runs[0])?.color??'#000000')?{markColor:info.ink}:{}),...(bullet&&validMarkSize(info?.size)?{markSize:info.size}:{}),...(info?.format?{numberFormat:info.format,...(validNumberStart(itemStart)?{numberStart:itemStart}:{})}:{}),...(validIndent(left)?{indentLeft:left}:{}),...(validIndent(right)?{indentRight:right}:{}),...(validIndent(first)?{firstLineIndent:first}:{}),...(validFixedLineSpacing(lineSpacingPt)?{lineSpacingPt}:validLineSpacing(lineSpacing)?{lineSpacing}:{}),...(validParagraphSpace(before)?{spaceBefore:before}:{}),...(validParagraphSpace(after)?{spaceAfter:after}:{}), align: al==='center'?'center':al==='justify'?'justify':al==='right'||(al==='end'&&dir!=='rtl')||((al==='start'||!al)&&dir==='rtl')?'right':undefined, bullet: bullet || undefined });
     };
     const walk = (el: Element, bullet: boolean,level=-1,style:string|null=null,itemStart?:number) => {
       for (const c of kids(el)) {
@@ -946,7 +957,7 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
         const charted = objectPath && !hasText && !hasTable ? await readOdfObject(zip, objectPath) : undefined;
         if (charted) {
           const key = 'o' + newId(); (deck.odf ??= {})[key] = charted.keep;
-          els.push({ id: newId(), type: 'chart', ...pos, ...namedObject, ch: charted.ch, alt: description ?? '', odf: key }); return;
+          els.push({ id: newId(), type: 'chart', ...pos, ...namedObject, ch: charted.ch, ...(charted.paint ? { chLook: charted.paint } : {}), alt: description ?? '', odf: key }); return;
         }
         const look = shadowFrom(gst), effects = look ? { shadow: look } : {};
         let emptyEmbeddedImage=false;
@@ -1111,6 +1122,16 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
       const grad = gst.fillOn ? gradientNamed(gst.grad) : undefined;
       els.push({ id: newId(), type, ...pos, ...shadowProps, ...(grad ? { grad } : {}), ...(ownAv ? { geom: { av: ownAv } } : {}), ...(gst.grow && ln === 'custom-shape' && graphic.grow ? { fitH: pos.h } : {}), ...(freeform || extraGeom ? { geom: freeform ? { path: freeform } : extraGeom!, ...(flipX ? { fh: true } : {}), ...(flipY ? { fv: true } : {}) } : {}), ...rotationProps, ...(gst.verticalText?{verticalText:true}:{}), ...namedObject, ...paintProps(gst), ...(insets?{insets}:{}), ...(gst.noWrap?{noWrap:true}:{}), ...(gst.dash==='dash'||gst.dash==='dot'?{dash:gst.dash}:{}), ...(isPolygon(type)?{fh:((!!flipX!==(geo==='left-arrow'))!==reversed)||undefined,fv:((!!flipY!==(geo==='up-arrow'))!==reversed)||undefined}:{}), alt: description, paras: parasOf(node, base, false), fill: gst.fillOn && ln !== 'polyline' ? grad?.base ?? gst.fill ?? '#729fcf' : undefined, line: gst.strokeOn ? gst.stroke ?? '#3465a4' : undefined, lineW: gst.strokeW, anchor: anchor ?? 'middle' });
     };
+  /** Obraz w tle: własny slajdu, a gdy slajd nie ma tła, to z jego wzorca. */
+  const applyBackdrop = async (slide: Slide, pic: St['bgPic']) => {
+    if (!pic?.name) return;
+    const rule = docs.flatMap((d) => Array.from(d.getElementsByTagNameNS(NS.draw, 'fill-image'))).find((e) => A(e, NS.draw, 'name') === pic.name);
+    const href = rule && A(rule, NS.xlink, 'href'), id = rule ? (href ? await addMedia(href) : null) ?? addInlineMedia(rule) : null; if (!id) return;
+    slide.bgImg = id; slide.bg = undefined;
+    const d = pic.repeat === 'repeat' ? dataUriToBytes(deck.media[id]) : null, own = d ? imagePoints(d.bytes) : null, w = pic.w || own?.w || 0, h = pic.h || own?.h || 0;
+    // Kafelek większy od slajdu i tak pokazuje się raz; wtedy wystarcza zwykłe rozciągnięcie.
+    if (w > 0 && h > 0 && (w < deck.w * 0.98 || h < deck.h * 0.98)) slide.bgTile = [w, h];
+  };
   const sections = new Map<string, Section>();
   // wzorzec: obiekty strony głównej pierwszego slajdu (bez symboli zastępczych)
   if (mp) await withMasterStyles(async()=>{
@@ -1144,6 +1165,9 @@ export async function importOdp(data: ArrayBuffer | Uint8Array): Promise<Deck> {
        }
        slide.hideMaster = true;
      }); else if (ps.bg && (!/^#f{6}$/i.test(ps.bg) || deck.master?.bg)) slide.bg = ps.bg;
+    let pic = ps.bgPic;
+    if (!pic && pageMaster) await withMasterStyles(async () => { pic = merged(A(pageMaster, NS.draw, 'style-name'), 'drawing-page').bgPic; });
+    await applyBackdrop(slide, pic);
     if(ps.trans)slide.transition=ps.trans;
     if(validTransitionSpeed(ps.transitionSpeed)&&ps.transitionSpeed!=='med')slide.transitionSpeed=ps.transitionSpeed;
     if(validTransitionDirection(ps.transitionDirection)&&ps.transitionDirection!=='left')slide.transitionDirection=ps.transitionDirection;
