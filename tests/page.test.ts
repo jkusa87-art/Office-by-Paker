@@ -102,9 +102,10 @@ it('reserves ODT header and footer space inside the supplied margins', async () 
     const margin = parseFloat(layout.getAttributeNS(fo,'margin-'+edge)!);
     const height = parseFloat(bands[i].getAttributeNS(fo,'min-height')!);
     const spacing = parseFloat(bands[i].getAttributeNS(fo,'margin-'+gap)!);
-    expect(height).toBe(1);
+    // LibreOffice wlicza odstęp od tekstu w wysokość pasma (sprawdzone na wydruku).
+    expect(height).toBeCloseTo(1.3,8);
     expect(spacing).toBe(0.3);
-    expect(margin+height+spacing).toBeCloseTo(expected,8);
+    expect(margin+height).toBeCloseTo(expected,8);
   }
   expect((await importOdt(bytes)).page).toMatchObject({mt:2.54,mb:3});
 });

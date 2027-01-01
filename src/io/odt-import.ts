@@ -51,7 +51,8 @@ const NS_DRAW = 'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0';
 const NS_SVG = 'urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0';
 const NS_XLINK = 'http://www.w3.org/1999/xlink';
 
-interface StyleDef { para: ParaFmt & Flow & {pbg?:string|null;pbd?:string|null}; breakBefore?: boolean; breakAfter?: boolean; name: string; family: string; display?: string; auto?: boolean; parent?: string; align?: string; rtl?: boolean; run: RunProps; sizePercent?: number }
+type OdtPara = ParaFmt & Flow & {pbg?:string|null;pbd?:string|null;tabs?:TabStop[]};
+interface StyleDef { para: OdtPara; breakBefore?: boolean; breakAfter?: boolean; name: string; family: string; display?: string; auto?: boolean; parent?: string; align?: string; rtl?: boolean; run: RunProps; sizePercent?: number }
 
 function kids(el: Element): Element[] {
   const out: Element[] = [];
@@ -79,11 +80,12 @@ function toPx(v: string | null): number | null {
   return n != null && n >= 0 ? Math.round(n * 96 / 2.54) : null;
 }
 
+import { bulletText, defaultLeft, hfRich, isDefaultLook, lookAttr, PAGE_TOKEN, safeLeader, safePageBorder, tabsData, TOTAL_TOKEN, type ListLook, type PageBorder, type TabStop } from './tabs-lists';
 import { PageSetup, defaultPage, normalizePage, safePageNum, safePageStart, pageFormatFromOdf, type PageNumFormat } from './page';
 
 /** Odstępy (pt), interlinia i wcięcia (cm) zapisane w style:paragraph-properties. */
-function odtPara(pp: Element | undefined): ParaFmt & Flow & {pbg?:string|null;pbd?:string|null} {
-  const f: ParaFmt & Flow & {pbg?:string|null;pbd?:string|null} = {};
+function odtPara(pp: Element | undefined): OdtPara {
+  const f: OdtPara = {};
   if (!pp) return f;
   const next = pp.getAttributeNS(NS_FO, 'keep-with-next'), lines = pp.getAttributeNS(NS_FO, 'keep-together');
   if (next) f.keepNext = next === 'always';
@@ -92,6 +94,13 @@ function odtPara(pp: Element | undefined): ParaFmt & Flow & {pbg?:string|null;pb
   if(w!=null||o!=null)f.widowControl=(w==null||Number(w)>1)||(o==null||Number(o)>1);
   const contextual=pp.getAttributeNS(NS_STYLE,'contextual-spacing')??pp.getAttributeNS('urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0','contextual-spacing');
   if(contextual!=null)f.contextualSpacing=contextual==='true'||contextual==='1';
+  const stops=kids(pp).find(c=>is(c,NS_STYLE,'tab-stops'));
+  if(stops)f.tabs=kids(stops).filter(c=>is(c,NS_STYLE,'tab-stop')).flatMap((t):TabStop[]=>{
+    const pos=cm(t.getAttributeNS(NS_STYLE,'position')),type=t.getAttributeNS(NS_STYLE,'type')??'left';if(pos==null)return [];
+    const style=t.getAttributeNS(NS_STYLE,'leader-style'),mark=t.getAttributeNS(NS_STYLE,'leader-text')??'';
+    const leader=safeLeader(style&&style!=='none'?(mark==='-'?'hyphen':mark==='_'||mark===' '?'underscore':'dot'):undefined);
+    return [{pos,kind:type==='center'||type==='right'?type:type==='char'?'decimal':'left',...(leader?{leader}:{})}];
+  });
   const bg=pp.getAttributeNS(NS_FO,'background-color');
   if(bg==='transparent')f.pbg=null;else if(bg&&/^#[0-9a-f]{6}$/i.test(bg))f.pbg=bg.toLowerCase();
   const border=paraBorderFrom(pp);if(border!==undefined)f.pbd=border;
@@ -448,10 +457,13 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   // Automatic styles may refer to shared faces or a separate local declaration.
   collect(content,new Map([...sharedFaces,...fontFaces(content)]));
 
+  let blockNo = 0;
   function hasBreak(name: string | null, side: 'breakBefore' | 'breakAfter') {
     const seen = new Set<string>();
     while (name && !seen.has(name)) {
       seen.add(name);
+      // Zmiana wzorca strony w środku dokumentu też zaczyna nową stronę.
+      if (side === 'breakBefore' && blockNo > 1 && masterNames.get(name)) return true;
       const style = styles.get(name);
       if (style?.[side] !== undefined) return style[side];
       name = style?.parent ?? null;
@@ -479,28 +491,48 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
     }
     return p;
   };
+  // W plikach ODT pozycja tabulatora liczy się od wcięcia akapitu, chyba że ustawienia mówią inaczej (np. po konwersji z Worda).
+  const settingsStr = await zip.file('settings.xml')?.async('string');
+  const tabsFromIndent = !/config:name="TabsRelativeToIndent"[^>]*>\s*false/.test(settingsStr ?? '');
   const defPara = [...(shared ? [shared] : []), content]
     .flatMap((d) => Array.from(d.getElementsByTagNameNS(NS_STYLE, 'default-style')))
     .filter((s) => s.getAttributeNS(NS_STYLE, 'family') === 'paragraph')
     .map((s) => odtPara(kids(s).find((c) => is(c, NS_STYLE, 'paragraph-properties'))))
-    .reduce((a, b) => ({ ...a, ...b }), {} as ParaFmt);
+    .reduce((a, b) => ({ ...a, ...b }), {} as OdtPara);
   /** Atrybuty data-* z formatowaniem akapitu; w listach liczy się tylko styl nadany wprost. */
   const paraAttr = (name: string | null, kind: ParaKind, inItem: boolean, quote = false): string => {
-    let f: ParaFmt & Flow & {pbg?:string|null;pbd?:string|null} = {};
+    let f: OdtPara = {};
     const seen = new Set<string>();
     let cur = name;
     while (cur && styles.has(cur) && !seen.has(cur)) {
       seen.add(cur);
       f = { ...styles.get(cur)!.para, ...f };
-      if (inItem) break;
       cur = styles.get(cur)!.parent ?? null;
     }
+    f = { spaceBefore: 0, spaceAfter: 0, lineHeight: '1', indentLeft: 0, indentRight: 0, indentFirst: 0, ...defPara, ...f };
+    const tabs = (f.tabs ?? []).map((t) => ({ ...t, pos: t.pos + (tabsFromIndent && !inItem ? f.indentLeft ?? 0 : 0) }));
     if (inItem) { delete f.indentLeft; delete f.indentRight; delete f.indentFirst; }
-    else f = { spaceBefore: 0, spaceAfter: 0, lineHeight: '1', indentLeft: 0, indentRight: 0, indentFirst: 0, ...defPara, ...f };
     const def = paraDefaults(kind);
     if (quote) def.indentLeft = 1;
-    return flowData(f) + paraData(diffPara(f, def))+(f.pbg?' data-p-bg="'+f.pbg+'"':'')+(f.pbd&&!quote?' data-pbd="'+esc(f.pbd)+'"':'')+
+    if (inItem) def.spaceAfter = 2; else if (inCell && kind === 'p') def.spaceAfter = 0;
+    return flowData(f) + paraData(diffPara(f, def))+(tabs.length?' data-tabs="'+tabsData(tabs)+'"':'')+(f.pbg?' data-p-bg="'+f.pbg+'"':'')+(f.pbd&&!quote?' data-pbd="'+esc(f.pbd)+'"':'')+
       (resolveDirection(name)==='rtl'?' dir="rtl"':resolveDirection(name)==='ltr'?' dir="ltr"':'');
+  };
+  let inCell = false;
+  /** Wygląd nagłówka inny niż nasz domyślny: rozmiar zostaje w tekście, a brak pogrubienia w akapicie. */
+  const headLook = (name: string | null, run: RunProps, usual: string): string => {
+    const look = resolveStyleRun(name);
+    if (!look.size || look.size === usual) delete run.size;
+    const plain = look.b === false || (look.b === undefined && !!look.size); delete run.b;
+    return plain ? ' data-nb="1"' : '';
+  };
+  /** Cechy tekstu zapisane w samych stylach akapitu, bez ustawień domyślnych dokumentu. */
+  const resolveStyleRun = (name: string | null): RunProps => {
+    const chain: StyleDef[] = [], seen = new Set<string>();
+    while (name && styles.has(name) && !seen.has(name)) { seen.add(name); const s = styles.get(name)!; chain.push(s); name = s.parent ?? null; }
+    let p: RunProps = {};
+    for (const s of chain.reverse()) { p = { ...p, ...s.run }; if (s.sizePercent !== undefined) { const size = relativeFontSize(p.size ?? defaultRun.size, s.sizePercent); if (size) p.size = size; } }
+    return p;
   };
   const snameAttr = (name: string | null, named: unknown, inItem: boolean, quote: boolean): string => {
     if (!name || named || inItem || quote) return '';
@@ -813,6 +845,25 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
 
   const tc: { v: { count: number; gap: number } | null } = { v: null };
 
+  /** Wygląd poziomu listy (wzór numeru, punktor, wcięcie), jeśli różni się od naszego. */
+  const lookOf = (level: Element, no: number, ordered: boolean, ls?: string): string => {
+    const props = kids(level).find((c) => is(c, NS_STYLE, 'list-level-properties')), pos = props && kids(props).find((c) => is(c, NS_STYLE, 'list-level-label-alignment'));
+    let left = cm(pos?.getAttributeNS(NS_FO, 'margin-left') ?? null), hang = -(cm(pos?.getAttributeNS(NS_FO, 'text-indent') ?? null) ?? 0);
+    if (!pos && props) { const before = cm(props.getAttributeNS(NS_TEXT, 'space-before')) ?? 0, width = cm(props.getAttributeNS(NS_TEXT, 'min-label-width')) ?? 0; if (before || width) { left = before + width; hang = width; } }
+    const L = no - 1; let text: string;
+    if (ordered) {
+      const shown = Math.min(no, Math.max(1, Number(level.getAttributeNS(NS_TEXT, 'display-levels')) || 1)), pattern = level.getAttributeNS('urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0', 'num-list-format');
+      text = pattern ? pattern.replace(/%([1-9])%/g, '%$1') : (level.getAttributeNS(NS_STYLE, 'num-prefix') ?? '') + Array.from({ length: shown }, (_, k) => '%' + (no - shown + k + 1)).join('.') + (level.getAttributeNS(NS_STYLE, 'num-suffix') ?? '');
+      if (!/%[1-9]/.test(text)) text = `%${no}.`;
+    } else {
+      const own = level.localName === 'list-level-style-bullet' ? level.getAttributeNS(NS_TEXT, 'bullet-char') : null, tp = kids(level).find((c) => is(c, NS_STYLE, 'text-properties'));
+      text = own ? bulletText(own, tp?.getAttributeNS(NS_FO, 'font-family') ?? tp?.getAttributeNS(NS_STYLE, 'font-name') ?? null) : '•';
+    }
+    if (left == null && level.getAttributeNS(NS_STYLE, 'num-suffix') == null) return '';
+    const look: ListLook = { text, left: left ?? defaultLeft(L), hang: left == null ? 0.635 : Math.max(0, hang) };
+    return isDefaultLook(look, L, ordered, ls ?? null) ? '' : lookAttr(look);
+  };
+
   // ---------- bloki
   async function blocks(container: Element, listKind: 'ul' | 'ol' = 'ul', inItem = false, parentStyle = '', depth = 1): Promise<string> {
     let out = '';
@@ -833,6 +884,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             break;
           }
           case 'p': {
+            blockNo++;
             const sn = el.getAttributeNS(NS_TEXT, 'style-name');
             if(!inItem&&codeStyle(sn)&&!openBm.size&&!openIns.size&&!rangeComments.size){
               const code=codeText(el);
@@ -846,7 +898,8 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             let after = '';
             const named = namedStyle(sn);
             const pr = resolveRun(sn);
-            if (named) { delete pr.b; delete pr.size; delete pr.color; }
+            const nb = named ? headLook(sn, pr, named === 'title' ? '26pt' : '14pt') : '';
+            if (named === 'subtitle' && pr.color === '#555555') delete pr.color;
             const before = boxes; boxes = [];
             const body = await inline(el, pr), mine = boxes; boxes = before;
             const quote = isQuote(sn) && !inItem;
@@ -860,23 +913,24 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
               if(hasBreak(sn,'breakAfter'))out += '<div data-page-break></div>';
               break;
             }
-            const ph = `<p${named ? ` data-pstyle="${named}"` : ''}${snameAttr(sn, named, inItem, quote)}${alignAttr(resolveAlign(sn))}${paraAttr(sn, named ?? 'p', inItem, quote)}>${body}</p>`;
+            const ph = `<p${named ? ` data-pstyle="${named}"` : ''}${named === 'title' ? nb : ''}${snameAttr(sn, named, inItem, quote)}${alignAttr(resolveAlign(sn))}${paraAttr(sn, named ?? 'p', inItem, quote)}>${body}</p>`;
             if (!inItem && hasBreak(sn, 'breakBefore')) { out += '<div data-page-break></div>'; if (!body) break; }
             out += (quote ? `<blockquote>${ph}</blockquote>` : ph) + after;
             if (!inItem && hasBreak(sn, 'breakAfter')) out += '<div data-page-break></div>';
             break;
           }
           case 'h': {
+            blockNo++;
             const sn = el.getAttributeNS(NS_TEXT, 'style-name');
             const lvl = Math.min(Math.max(parseInt(el.getAttributeNS(NS_TEXT, 'outline-level') ?? '1', 10) || 1, 1), 6);
             const run = resolveRun(sn);
             if (!inItem && hasBreak(sn, 'breakBefore')) out += '<div data-page-break></div>';
-            delete run.b; delete run.size;
+            const nb = headLook(sn, run, ['20pt', '16pt', '14pt', '12pt', '11pt', '11pt'][lvl - 1]!);
             const before = boxes; boxes = [];
             const text = await inline(el, inItem ? { ...run, b: true } : run), mine = boxes.map((b) => b.html).join(''); boxes = before;
             out += inItem
               ? `<p${alignAttr(resolveAlign(sn))}${paraAttr(sn, 'p', true)}>${text}</p>${mine}`
-              : `${mine}<h${lvl}${alignAttr(resolveAlign(sn))}${paraAttr(sn, `h${lvl}` as ParaKind, false)}>${text}</h${lvl}>`;
+              : `${mine}<h${lvl}${nb}${alignAttr(resolveAlign(sn))}${paraAttr(sn, `h${lvl}` as ParaKind, false)}>${text}</h${lvl}>`;
             if (!inItem && hasBreak(sn, 'breakAfter')) out += '<div data-page-break></div>';
             break;
           }
@@ -892,14 +946,15 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             const kind = level ? (level.localName === 'list-level-style-number' ? 'ol' : 'ul') : numbered ? 'ol' : listKind;
             const fmt = level?.getAttributeNS(NS_STYLE,'num-format') ?? '';
             const ls = listLsMap.get(sn);
-            const attrs = kind === 'ul' ? '' : ls ? ' data-ls="' + ls + '"' :
+            const attrs = kind === 'ul' ? '' : ls && !(ls === 'legal' && levelNo > 1 && /^[aAiI]$/.test(fmt)) ? ' data-ls="' + ls + '"' :
               /^[aAiI]$/.test(fmt) ? ' type="' + fmt + '"' : '';
+            const lf = level ? lookOf(level, levelNo, kind === 'ol', ls) : '';
             if (numbered) {
               const key = levelNo + ':' + (el.getAttributeNS(NS_TEXT,'list-id') || sn);
               const number = startOf(el) ?? numberedEnds.get(key) ?? startOf(level) ?? 1;
               const start = kind === 'ol' && number !== 1 ? ' start="' + number + '"' : '';
               const content = await blocks(el,kind,true,sn,levelNo+1);
-              out += '<' + kind + attrs + start + '><li>' + (content || '<p></p>') + '</li></' + kind + '>';
+              out += '<' + kind + attrs + lf + start + '><li>' + (content || '<p></p>') + '</li></' + kind + '>';
               numberedEnds.set(key,number+1);
               break;
             }
@@ -922,7 +977,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
               }
               if (!open) {
                 const start = kind === 'ol' && next !== 1 ? ' start="' + next + '"' : '';
-                out += '<' + kind + attrs + start + '>';
+                out += '<' + kind + attrs + lf + start + '>';
                 open = true;
               }
               let inner = await blocks(li,kind,true,sn,depth+1);
@@ -962,6 +1017,7 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
   }
 
   async function table(tbl: Element): Promise<string> {
+    blockNo++;
     const grid: number[] = [], defaults: string[] = [], weights:number[]=[];
     const count = (el: Element, attr: string, limit: number) => {
       const raw = el.getAttributeNS(NS_TABLE, attr) ?? '1';
@@ -1022,7 +1078,8 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
             const rs = count(cell, 'number-rows-spanned', 100000);
             const rep = count(cell, 'number-columns-repeated', Math.min(16384 - col, Math.floor(remaining / reps)));
             remaining -= reps * rep;
-            let inner = await blocks(cell);
+            const wasCell = inCell; inCell = true;
+            let inner = await blocks(cell); inCell = wasCell;
             if (!inner) {
               const office = 'urn:oasis:names:tc:opendocument:xmlns:office:1.0';
               const value = ['string-value','value','date-value','time-value','boolean-value']
@@ -1112,33 +1169,41 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
           // Writer's page margin ends at the header/footer, not at the body text.
           const height = cm(props.getAttributeNS(NS_SVG, 'height')) ?? cm(props.getAttributeNS(NS_FO, 'min-height'));
           const spacing=cm(props.getAttributeNS(NS_FO,kind==='header'?'margin-bottom':'margin-top'))??cm(props.getAttributeNS(NS_FO,'margin'))??0;
-          // The body starts after both the band and its separation from text.
-          return margin + Math.max(0, height ?? 0)+Math.max(0,spacing);
+          // LibreOffice wlicza odstęp od tekstu w wysokość pasma nagłówka.
+          return margin + Math.max(0, height ?? 0, spacing);
         };
         const hfText = (kind: string) => {
           const el = visiblePart(kind);
-          let text='',num=false,total=false,tab=false,inParagraph=false;
+          let text='',num=false,total=false,tab=false,inParagraph=false,tabStep='\t',rich='',firstAlign:string|null=null,look:RunProps|undefined,paraRun:RunProps={};
           let align:string|null=null,position:'left'|'center'|'right'|undefined,format:PageNumFormat|undefined;
           function read(node:Node){
-            if(node.nodeType===3){const t=node.nodeValue??'';if(t.trim())tab=false;text+=t.replace(/[ \t\r\n]+/g,' ');return;}
+            if(node.nodeType===3){const t=node.nodeValue??'';if(t.trim())tab=false;text+=t.replace(/[ \t\r\n]+/g,' ');rich+=t.replace(/[ \t\r\n]+/g,' ');
+              if(!look&&t.trim()){const sp=node.parentElement;look={...paraRun,...(sp&&is(sp,NS_TEXT,'span')?resolveRun(sp.getAttributeNS(NS_TEXT,'style-name'),textStyles,paraRun):{})};}return;}
             if(node.nodeType!==1)return;
             const e=node as Element;
             if(e.localName==='custom-shape'||e.localName==='annotation')return;
-            if(is(e,NS_TEXT,'p')){text+=' ';align=resolveAlign(e.getAttributeNS(NS_TEXT,'style-name'));tab=false;inParagraph=false;}
+            if(is(e,NS_TEXT,'p')){text+=' ';rich+=rich?'\n':'';paraRun=resolveRun(e.getAttributeNS(NS_TEXT,'style-name'));align=resolveAlign(e.getAttributeNS(NS_TEXT,'style-name'));firstAlign??=align??'left';{const stops=styles.get(e.getAttributeNS(NS_TEXT,'style-name')??'')?.para.tabs??[];tabStep=stops.length===1&&stops[0]!.kind==='right'?'\t\t':'\t';}tab=false;inParagraph=false;}
             if(is(e,NS_TEXT,'page-number')){
-              num=true;inParagraph=true;
+              num=true;inParagraph=true;rich+=PAGE_TOKEN;
               position=tab||align==='right'||align==='end'?'right':align==='left'||align==='start'?'left':align==='center'?'center':undefined;
               const f=e.getAttributeNS(NS_STYLE,'num-format');if(f)format=pageFormatFromOdf(f);
               text=text.replace(/\s*·\s*$/,'');return;
             }
+            if(is(e,NS_TEXT,'page-count')){rich+=TOTAL_TOKEN;
+              if(!(inParagraph&&/\/\s*$/.test(text))){text+=e.textContent??'';return;}}
             if(is(e,NS_TEXT,'page-count')&&inParagraph&&/\/\s*$/.test(text)){total=true;text=text.replace(/\s*\/\s*$/,'');return;}
-            if(is(e,NS_TEXT,'tab')){tab=true;text+=' ';return;}
-            if(is(e,NS_TEXT,'s')){text+=' ';return;}
-            if(is(e,NS_TEXT,'line-break')){text+='\n';tab=false;return;}
+            if(is(e,NS_TEXT,'tab')){tab=true;text+=' ';rich+=tabStep;return;}
+            if(is(e,NS_TEXT,'s')){text+=' ';rich+=' ';return;}
+            if(is(e,NS_TEXT,'line-break')){text+='\n';rich+='\n';tab=false;return;}
             for(const child of Array.from(e.childNodes))read(child);
           }
           if(el)read(el);
-          return {text:text.replace(/[^\S\n]+/g,' ').replace(/ *\n */g,'\n').trim(),num,total,position,format};
+          const plain=text.replace(/[^\S\n]+/g,' ').replace(/ *\n */g,'\n').trim();
+          rich=rich.replace(/[^\S\n\t]+/g,' ').replace(/ *([\n\t]) */g,'$1').replace(/\t+(?=\n|$)/g,'').replace(/^[ \n]+|[ \n]+$/g,'');
+          const simple=!rich.includes(TOTAL_TOKEN)&&!/\{#\}[\s\S]*\S/.test(rich)||total;
+          const columns=rich.replace(/\t+\{#\}(?: ?\/ ?\{##\})?$/,'').includes('\t')&&!!rich.replace(/[\t{}#\s]/g,'');
+          const full=(num||hfRich(rich))&&!simple||columns?rich:null;
+          return {text:full??plain,num:full===null&&num,total:full===null&&total,position,format,align:firstAlign as string|null,look};
         };
         const hd = hfText('header'), ft = hfText('footer');
         const hL = hfText('header-left'), fL = hfText('footer-left');
@@ -1150,18 +1215,28 @@ export async function importOdt(data: ArrayBuffer | Uint8Array): Promise<{ html:
         const colEl = Array.from(pp.children).find((c) => c.localName === 'columns');
         const wmEl = mp && Array.from(mp.getElementsByTagName('*')).find((e) => e.localName === 'custom-shape' && /WaterMark/i.test(e.getAttribute('draw:name') ?? ''));
         const gap = colEl?.getAttributeNS(NS_FO, 'column-gap') ?? '';
+        const hfLook=(r:RunProps)=>{const size=parseFloat(r.size??'11'),color=r.color??'#000000';return size===10&&color==='#555555'?{}:{hfSize:/px$/.test(r.size??'')?size*.75:size,hfColor:color};};
+        // Ramka strony: w ODF margines kończy się na ramce, a dalej jest odstęp do tekstu.
+        const inset=(side:string)=>cm(pp.getAttributeNS(NS_FO,'padding-'+side)??pp.getAttributeNS(NS_FO,'padding'))??0;
+        const edge=parseCellBorder(pp.getAttributeNS(NS_FO,'border')??pp.getAttributeNS(NS_FO,'border-top'));
+        const border:PageBorder|undefined=edge&&edge.style!=='none'?safePageBorder({style:edge.style,size:edge.size,color:edge.color==='auto'?'000000':edge.color,space:(len('margin-top')??1)/2.54*72}):undefined;
+        const plus=(v:number|undefined,add:number)=>v===undefined?v:v+add;
         if (w && h) page = normalizePage({
           cols: parseInt(colEl?.getAttributeNS(NS_FO, 'column-count') ?? '1', 10) || 1,
           colGap: cm(gap) ?? undefined,
           watermark: wmEl?.textContent ?? '',
           w, h, landscape: pp.getAttributeNS(NS_STYLE, 'print-orientation') === 'landscape',
-          mt: bodyMargin('header'), mb: bodyMargin('footer'), ml: len('margin-left'), mr: len('margin-right'),
+          mt: plus(bodyMargin('header'),inset('top')), mb: plus(bodyMargin('footer'),inset('bottom')), ml: plus(len('margin-left'),inset('left')), mr: plus(len('margin-right'),inset('right')),
+          ...(hd.text&&!/\t/.test(hd.text)&&!hd.num&&(hd.align==='left'||hd.align==='right')?{headerAlign:hd.align}:{}),
+          ...(ft.text&&!/\t/.test(ft.text)&&!ft.num&&(ft.align==='left'||ft.align==='right')?{footerAlign:ft.align}:{}),
+          ...(hd.look||ft.look?hfLook(hd.look??ft.look!):{}),
+          ...(border?{border}:{}),
           header: hd.text, footer: ft.text, diffEven, headerEven: hL.text, footerEven: fL.text, diffFirst, headerFirst: h1.text, footerFirst: f1.text,
           num:position(hd,ft),...(numStart!==undefined?{numStart}:{}),
           ...(format!=='decimal'?{numFormat:format}:{}),
           ...(diffFirst?{numFirst:position(h1,f1)}:{}),...(diffEven?{numEven:position(hL,fL)}:{}),
           ...(hd.total||ft.total||h1.total||f1.total||hL.total||fL.total?{numTotal:true}:{}),
-          ...(visiblePart('header')?{headerDist:len('margin-top')}:{}),...(visiblePart('footer')?{footerDist:len('margin-bottom')}:{}),
+          ...(visiblePart('header')?{headerDist:plus(len('margin-top'),inset('top'))}:{}),...(visiblePart('footer')?{footerDist:plus(len('margin-bottom'),inset('bottom'))}:{}),
         });
       }
     }

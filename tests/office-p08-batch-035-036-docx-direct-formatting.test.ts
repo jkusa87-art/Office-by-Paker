@@ -10,7 +10,7 @@ async function docx(body:string, styles:string='') {
   const result = await importDocx(await zip.generateAsync({type:'uint8array'}));
   return new DOMParser().parseFromString(result.html,'text/html');
 }
-it('retains explicit heading run fonts and sizes while normalizing inherited heading style', async () => {
+it('retains explicit heading run fonts and sizes and keeps the look of the heading style', async () => {
   const html = await docx('<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>'+
     '<w:r><w:t>Heading</w:t></w:r>'+
     '<w:r><w:rPr><w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/></w:rPr><w:t>Small</w:t></w:r>'+
@@ -20,10 +20,9 @@ it('retains explicit heading run fonts and sizes while normalizing inherited hea
     '<w:style w:type="character" w:styleId="Custom"><w:name w:val="Custom"/><w:rPr><w:rFonts w:ascii="Courier New"/><w:sz w:val="32"/></w:rPr></w:style>');
   const heading = html.querySelector('h1')!;
   expect(heading.textContent).toBe('HeadingSmallStyled');
-  expect(heading.firstChild?.nodeType).toBe(3);
   const runs = Array.from(heading.querySelectorAll<HTMLSpanElement>('span[style]'));
   expect(runs.map(r=>[r.textContent,r.style.fontFamily.replace(/['"]/g,''),r.style.fontSize])).toEqual([
-    ['Small','Calibri','11pt'], ['Styled','Courier New','16pt']
+    ['Heading','Arial','22pt'], ['Small','Calibri','11pt'], ['Styled','Courier New','16pt']
   ]);
 });
 it('preserves direct hyperlink font color but retains default presentation for ordinary links', async () => {

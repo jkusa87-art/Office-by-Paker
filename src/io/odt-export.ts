@@ -12,6 +12,7 @@ import JSZip from 'jszip';
 import { odfChart, odtControlOpen, odtParaBorder, odtShape } from './odt-objects';
 import type { ChartNode, KeptNode, ShapeData } from './word-objects';
 import { parseLine } from './para';
+import { defaultLeft, hfParts, hfRich, parseLook, parseTabs, type ListLook } from './tabs-lists';
 import { bookmarkEdges, commentEdges, expandToc, PMNode, PMMark, colorToHex, dataUriToBytes, esc, extFromMime, firstFontFamily, quoteFontFamily, imageSize, sizeToPt } from './util';
 import { PageSetup, defaultPage, contentCm, pageW, pageH, pageVariant, pageNumPosition, safePageStart, safePageFormat, odfPageFormat, formatPageNumber, noteLabel } from './page';
 
@@ -33,8 +34,16 @@ const PX_TO_CM = 2.54 / 96;
 const cm = (px: number) => `${(px * PX_TO_CM).toFixed(3)}cm`;
 
 
+/** W `extraPara` po znaku \u0001 mogą stać gotowe elementy potomne (tabulatory), a po \u0002 cechy tekstu. */
+function paraXml(extra: string): string {
+  const [head, text = ''] = extra.split('\u0002'), [attrs, children = ''] = head!.split('\u0001');
+  return `<style:paragraph-properties ${attrs!.trim()}${children ? `>${children}</style:paragraph-properties>` : '/>'}${text ? `<style:text-properties ${text}/>` : ''}`;
+}
+
 class Ctx {
   listFormats = new Set<string>();
+  listStyles = new Map<string, string>(); // definicja poziomów -> nazwa
+  inCell = false;
   area: ReturnType<typeof printableArea>;
   constructor(public page: PageSetup) { this.area = printableArea(page); }
   textStyles = new Map<string, string>(); // klucz -> nazwa
@@ -48,7 +57,7 @@ class Ctx {
     if (!id) {
       id = `PakerNamed${this.namedIds.size + 1}`;
       this.namedIds.set(sname, id);
-      this.namedStyles.set(id, `<style:style style:name="${id}" style:display-name="${esc(sname)}" style:family="paragraph" style:parent-style-name="Standard" style:class="text">${props ? `<style:paragraph-properties ${props}/>` : ''}</style:style>`);
+      this.namedStyles.set(id, `<style:style style:name="${id}" style:display-name="${esc(sname)}" style:family="paragraph" style:parent-style-name="Standard" style:class="text">${props ? paraXml(props) : ''}</style:style>`);
     }
     return id;
   }
@@ -136,7 +145,7 @@ class Ctx {
       const props = `${a ? `fo:text-align="${a}" ` : ''}${extraPara}`.trim();
       this.paraStyleXml.push(
         `<style:style style:name="${name}" style:family="paragraph" style:parent-style-name="${parent}">` +
-          `<style:paragraph-properties ${props}/></style:style>`,
+          paraXml(props) + `</style:style>`,
       );
     }
     return name;
@@ -332,13 +341,18 @@ function paraProps(a: Record<string, any> | undefined, withIndent: boolean): str
     if (a?.indentRight != null) out.push(`fo:margin-right="${a.indentRight}cm"`);
     if (a?.indentFirst != null) out.push(`fo:text-indent="${a.indentFirst}cm"`);
   }
-  return out.join(' ');
+  const tabs = parseTabs(a?.tabs), base = withIndent ? Number(a?.indentLeft ?? 0) : 0;
+  const stops = tabs.length ? '\u0001<style:tab-stops>' + tabs.map((t) => `<style:tab-stop style:position="${Number((t.pos - base).toFixed(3))}cm"${t.kind === 'left' ? '' : ` style:type="${t.kind === 'decimal' ? 'char' : t.kind}"${t.kind === 'decimal' ? ' style:char=","' : ''}`}${t.leader ? ` style:leader-style="${t.leader === 'dot' ? 'dotted' : 'solid'}" style:leader-text="${{ dot: '.', hyphen: '-', underscore: '_' }[t.leader]}"` : ''}/>`).join('') + '</style:tab-stops>' : '';
+  return out.join(' ') + stops + (a?.nobold === true ? '\u0002fo:font-weight="normal"' : '');
 }
 
 function para(n: PMNode, ctx: Ctx, parent: string, inList = false): string {
   let named = n.attrs?.pstyle === 'title' ? 'Title' : n.attrs?.pstyle === 'subtitle' ? 'Subtitle' : parent;
   if (typeof n.attrs?.sname === 'string' && n.attrs.sname && named === parent && parent === 'Standard' && !inList) named = ctx.namedStyle(n.attrs.sname, paraProps(n.attrs, true));
-  const style = ctx.paraStyle(named, n.attrs?.textAlign, paraProps(n.attrs, !inList));
+  // Odstępy takie same jak na ekranie: w komórkach 0, w punktach listy 2 pt.
+  const attrs = n.attrs?.spaceAfter == null && (inList || (ctx.inCell && parent !== 'Quotations')) && named === parent ? { ...n.attrs, spaceAfter: inList ? 2 : 0 } : n.attrs;
+  // „Bez odstępu między akapitami tego samego stylu” działa tylko wtedy, gdy lista ma styl inny niż tekst za nią.
+  const style = ctx.paraStyle(inList && named === 'Standard' && n.attrs?.contextualSpacing === true ? 'List' : named, n.attrs?.textAlign, paraProps(attrs, !inList));
   return `<text:p text:style-name="${style}">${ctx.takeFloating()}${inline(n.content, ctx)}</text:p>`;
 }
 
@@ -346,7 +360,28 @@ function inheritLs(n: PMNode, ls: string) {
   for (const c of n.content ?? []) { if (c.type === 'orderedList' && !c.attrs?.ls) c.attrs = { ...(c.attrs ?? {}), ls }; inheritLs(c, ls); }
 }
 
-function list(n: PMNode, ctx: Ctx): string {
+/** Definicja poziomów, gdy którykolwiek ma własny wzór numeru, punktor albo wcięcie. */
+function listLook(root: PMNode, depth: number): string | null {
+  const at = new Map<number, PMNode>(); let custom = false;
+  const walk = (n: PMNode, level: number) => {
+    if (level > 9) return;
+    if (!at.has(level)) at.set(level, n);
+    if (parseLook(n.attrs?.lf, n.type === 'orderedList')) custom = true;
+    for (const item of n.content ?? []) for (const c of item.content ?? []) if (c.type === 'orderedList' || c.type === 'bulletList') walk(c, level + 1);
+  };
+  walk(root, depth); if (!custom) return null;
+  return Array.from({ length: 10 }, (_, i) => {
+    const n = at.get(i), ordered = n ? n.type === 'orderedList' : root.type === 'orderedList', l: ListLook | null = n ? parseLook(n.attrs?.lf, ordered) : null, left = l?.left ?? defaultLeft(i), hang = l?.hang ?? 0.635, no = i + 1;
+    const props = `<style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="${left}cm" fo:text-indent="${-hang}cm" fo:margin-left="${left}cm"/></style:list-level-properties>` + (l?.bold ? '<style:text-properties fo:font-weight="bold"/>' : '');
+    if (!ordered) return `<text:list-level-style-bullet text:level="${no}" text:bullet-char="${esc(l?.text || ['•', '◦', '▪'][i % 3]!)}">${props}</text:list-level-style-bullet>`;
+    const legal = n?.attrs?.ls === 'legal' || root.attrs?.ls === 'legal', fmt = /^[aAiI]$/.test(String(n?.attrs?.type)) ? n!.attrs!.type : n || legal ? '1' : ['1', 'a', 'i'][i % 3];
+    const text = l?.text ?? (legal ? Array.from({ length: no }, (_v, k) => `%${k + 1}`).join('.') + '.' : `%${no}.`), first = text.search(/%[1-9]/), last = text.search(/%[1-9](?![\s\S]*%[1-9])/), shown = text.match(/%[1-9]/g)!.length;
+    return `<text:list-level-style-number text:level="${no}"${bold(l)}${first ? ` style:num-prefix="${esc(text.slice(0, first))}"` : ''} style:num-suffix="${esc(text.slice(last + 2))}" loext:num-list-format="${esc(text.replace(/%([1-9])/g, '%$1%'))}" style:num-format="${fmt}"${shown > 1 ? ` text:display-levels="${Math.min(no, shown)}"` : ''}>${props}</text:list-level-style-number>`;
+  }).join('');
+}
+const bold = (l: ListLook | null) => (l?.bold ? ' text:style-name="ListBold"' : '');
+
+function list(n: PMNode, ctx: Ctx, depth = 0): string {
   if (n.type === 'orderedList' && n.attrs?.ls) inheritLs(n, n.attrs.ls);
   let style = n.type === 'orderedList' ? (n.attrs?.ls === 'legal' ? 'L3' : n.attrs?.ls === 'outline' ? 'L4' : 'L2') : 'L1';
   const type = n.attrs?.type;
@@ -354,6 +389,8 @@ function list(n: PMNode, ctx: Ctx): string {
     style = 'List' + type.charCodeAt(0);
     ctx.listFormats.add(type);
   }
+  const look = listLook(n, depth);
+  if (look) { const key = look; style = ctx.listStyles.get(key) ?? 'LF' + (ctx.listStyles.size + 1); ctx.listStyles.set(key, style); }
   const start = Number(n.attrs?.start ?? 1);
   let first = true;
   let h = `<text:list text:style-name="${style}">`;
@@ -361,7 +398,7 @@ function list(n: PMNode, ctx: Ctx): string {
     const restart = first && n.type === 'orderedList' && Number.isSafeInteger(start) && start >= 0 && start !== 1;
     h += restart ? '<text:list-item text:start-value="' + start + '">' : '<text:list-item>';
     first = false;
-    for (const c of item.content ?? []) h += c.type === 'paragraph' ? para(c, ctx, 'Standard', true) : block(c, ctx, 'Standard');
+    for (const c of item.content ?? []) h += c.type === 'paragraph' ? para(c, ctx, 'Standard', true) : c.type === 'bulletList' || c.type === 'orderedList' ? list(c, ctx, depth + 1) : block(c, ctx, 'Standard');
     h += '</text:list-item>';
   }
   return h + '</text:list>';
@@ -376,7 +413,7 @@ function table(n: PMNode, ctx: Ctx): string {
   const widths=layoutColumnWidths(layout,tableWidths(rows[0]?.content??[],target,rows),ctx.area.w).map(w=>w*PX_TO_CM);
   const cols=widths.length;
   ctx.tableStyleXml.push(
-    `<style:style style:name="${tname}" style:family="table"><style:table-properties style:width="${widths.reduce((a,b)=>a+b,0).toFixed(4)}cm" table:align="${layout.tableAlign??'left'}"${layout.tableWidthMode==='percent'&&layout.tableWidth!=null?' style:rel-width="'+layout.tableWidth/50+'%"':''}${layout.tableIndent!=null?' fo:margin-left="'+layout.tableIndent/20+'pt"':''}${layout.tableRTL?' style:writing-mode="rl-tb"':''}${layout.tableKeepNext?' fo:keep-with-next="always"':''}${layout.tableKeepTogether?' style:may-break-between-rows="false"':''}${layout.tableBefore!=null?' fo:margin-top="'+layout.tableBefore/20+'pt"':''}${layout.tableAfter!=null?' fo:margin-bottom="'+layout.tableAfter/20+'pt"':''}/></style:style>`,
+    `<style:style style:name="${tname}" style:family="table"><style:table-properties style:width="${widths.reduce((a,b)=>a+b,0).toFixed(4)}cm" table:border-model="collapsing" table:align="${layout.tableAlign??'left'}"${layout.tableWidthMode==='percent'&&layout.tableWidth!=null?' style:rel-width="'+layout.tableWidth/50+'%"':''}${layout.tableIndent!=null?' fo:margin-left="'+layout.tableIndent/20+'pt"':''}${layout.tableRTL?' style:writing-mode="rl-tb"':''}${layout.tableKeepNext?' fo:keep-with-next="always"':''}${layout.tableKeepTogether?' style:may-break-between-rows="false"':''}${layout.tableBefore!=null?' fo:margin-top="'+layout.tableBefore/20+'pt"':''}${layout.tableAfter!=null?' fo:margin-bottom="'+layout.tableAfter/20+'pt"':''}/></style:style>`,
     ...widths.map((w,i) => `<style:style style:name="${tname}.C${i}" style:family="table-column"><style:table-column-properties style:column-width="${w.toFixed(4)}cm"/></style:style>`),
   );
   let h = `<table:table table:name="${tname}" table:style-name="${tname}">`;
@@ -420,8 +457,9 @@ function table(n: PMNode, ctx: Ctx): string {
       let inner = '';
       const outer=ctx.area,cellWidth=widths.slice(col,col+cs).reduce((a,b)=>a+b,0);
       ctx.area={...outer,w:Math.max(1,Math.min(outer.w,Math.floor((cellWidth-(padding.left+padding.right)*2.54/1440)/PX_TO_CM)))};
+      const wasCell=ctx.inCell;ctx.inCell=true;
       try{for (const c of tc.content ?? []) inner += block(c, ctx, tc.type === 'tableHeader' ? 'Table_20_Heading' : 'Standard');}
-      finally{ctx.area=outer;}
+      finally{ctx.area=outer;ctx.inCell=wasCell;}
       inner += ctx.restFloating();
       if (!inner) inner = '<text:p text:style-name="Standard"/>';
       h += `<table:table-cell table:style-name="${cstyle}" office:value-type="string"${attrs}>${inner}</table:table-cell>`;
@@ -516,15 +554,21 @@ function odtHf(pg: PageSetup, kind: 'header' | 'footer', variant:'default'|'firs
   const number= '<text:page-number text:select-page="current"'+(fmt==='decimal'?'':' style:num-format="'+odfPageFormat(fmt)+'"')+'>'+formatPageNumber(safePageStart(pg.numStart),fmt)+'</text:page-number>';
   const num=number+(pg.numTotal?' / <text:page-count>1</text:page-count>':'');
   let inner: string, style: string;
+  const align=kind==='header'?pg.headerAlign:pg.footerAlign;
+  if(!position&&hfRich(text)){
+    const all='<text:page-count>1</text:page-count>';
+    inner=text.split('\n').map(line=>hfParts(line).map(p=>p.field==='page'?number:p.field==='total'?all:spaces(p.text!,false,false)).join('')).join('<text:line-break/>');
+    style=text.includes('\t')?'HFTabs':align==='left'?'HFLeft':align==='right'?'HFEnd':'HFCenter';
+  } else
   if (position==='right') { inner = spaces(text)+'<text:tab/>'+num; style = 'HFRight'; }
-  else { inner = position ? (text ? spaces(text)+'  ·  ' : '')+num : spaces(text); style = position==='left'?'HFLeft':'HFCenter'; }
+  else { inner = position ? (text ? spaces(text)+'  ·  ' : '')+num : spaces(text); style = position==='left'||!position&&align==='left'?'HFLeft':!position&&align==='right'?'HFEnd':'HFCenter'; }
   const tag=kind+(variant==='even'?'-left':variant==='first'?'-first':'');
   return '<style:'+tag+'><text:p text:style-name="'+style+'">'+inner+'</text:p></style:'+tag+'>';
 }
 
 const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
   // ODF reserves the header and footer inside the text area, unlike PageSetup.
-  function band(kind: 'header' | 'footer', margin: number) {
+  function makeBand(kind: 'header' | 'footer', margin: number) {
     const ordinary = odtHf(pg, kind);
     const even = pg.diffEven ? odtHf(pg, kind, 'even') : '';
     const first = pg.diffFirst ? odtHf(pg,kind,'first') : '';
@@ -545,7 +589,13 @@ const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
         (pg.diffFirst ? wrap(kind + '-first', first) : ''),
     };
   }
-  const header = band('header', pg.mt), footer = band('footer', pg.mb);
+  const header = makeBand('header', pg.mt), footer = makeBand('footer', pg.mb);
+  const band = (b: { height: number; gap: number }) => Number((b.height + b.gap).toFixed(6)); // wysokość pasma zawiera odstęp od tekstu
+  const hfText=`fo:font-size="${pg.hfSize??10}pt" fo:color="${pg.hfColor??'#555555'}"`;
+  // Ramka strony: margines sięga do ramki, a reszta dotychczasowego marginesu staje się odstępem od tekstu.
+  const gapCm=pg.border?pg.border.space*2.54/72:0;
+  const edge=(v:number)=>pg.border?Math.min(v,gapCm):v,pad=(v:number)=>Number(Math.max(0,v-edge(v)).toFixed(4));
+  const borderXml=pg.border?` fo:border="${borderCss(pg.border)}" fo:padding-top="${pad(header.margin)}cm" fo:padding-bottom="${pad(footer.margin)}cm" fo:padding-left="${pad(pg.ml)}cm" fo:padding-right="${pad(pg.mr)}cm"`:'';
   const head = (n: number, size: number) =>
     `<style:style style:name="Heading_20_${n}" style:display-name="Heading ${n}" style:family="paragraph" style:parent-style-name="Heading" style:next-style-name="Standard" style:default-outline-level="${n}" style:class="text">` +
     (n === 1 ? '<style:paragraph-properties fo:margin-top="0.635cm"/>' : '') +
@@ -554,11 +604,15 @@ const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
     `<?xml version="1.0" encoding="UTF-8"?><office:document-styles ${NS} office:version="1.3">` +
     `<office:font-face-decls/>` +
     `<office:styles>` +
-    `<style:style style:name="HFCenter" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/><style:text-properties fo:font-size="10pt" fo:color="#555555"/></style:style>` +
-    `<style:style style:name="HFLeft" style:family="paragraph"><style:paragraph-properties fo:text-align="left"/><style:text-properties fo:font-size="10pt" fo:color="#555555"/></style:style>` +
-    `<style:style style:name="HFRight" style:family="paragraph"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="${contentCm(pg).toFixed(2)}cm" style:type="right"/></style:tab-stops></style:paragraph-properties><style:text-properties fo:font-size="10pt" fo:color="#555555"/></style:style>` +
+    `<style:style style:name="ListBold" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>` +
+    `<style:style style:name="HFCenter" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/><style:text-properties ${hfText}/></style:style>` +
+    `<style:style style:name="HFLeft" style:family="paragraph"><style:paragraph-properties fo:text-align="left"/><style:text-properties ${hfText}/></style:style>` +
+    `<style:style style:name="HFRight" style:family="paragraph"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="${contentCm(pg).toFixed(2)}cm" style:type="right"/></style:tab-stops></style:paragraph-properties><style:text-properties ${hfText}/></style:style>` +
+    `<style:style style:name="HFEnd" style:family="paragraph"><style:paragraph-properties fo:text-align="end"/><style:text-properties ${hfText}/></style:style>` +
+    `<style:style style:name="HFTabs" style:family="paragraph"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="${(contentCm(pg)/2).toFixed(2)}cm" style:type="center"/><style:tab-stop style:position="${contentCm(pg).toFixed(2)}cm" style:type="right"/></style:tab-stops></style:paragraph-properties><style:text-properties ${hfText}/></style:style>` +
     `<style:default-style style:family="paragraph"><style:paragraph-properties fo:margin-bottom="0.212cm" fo:widows="2" fo:orphans="2" fo:line-height="115%"/><style:text-properties style:font-name="Calibri" fo:font-family="Calibri" fo:font-size="11pt" fo:language="pl" fo:country="PL"/></style:default-style>` +
     `<style:style style:name="Standard" style:family="paragraph" style:class="text"/>` +
+    `<style:style style:name="List" style:family="paragraph" style:parent-style-name="Standard" style:class="list"/>` +
     `<style:style style:name="Frame" style:family="graphic"/>` +
     `<style:style style:name="Heading" style:family="paragraph" style:parent-style-name="Standard" style:next-style-name="Standard" style:class="text"><style:paragraph-properties fo:margin-top="0.423cm" fo:margin-bottom="0.212cm" fo:keep-with-next="always"/></style:style>` +
     head(1, 20) + head(2, 16) + head(3, 14) + head(4, 12) + head(5, 11) + head(6, 11) +
@@ -571,12 +625,17 @@ const STYLES_XML = (pg: PageSetup, named: string[] = []): string => {
     named.join('') + odfNoteXml(pg.footnoteSettings,'foot') + odfNoteXml(pg.endnoteSettings,'end') + `</office:styles>` +
     `<office:automatic-styles>` +
     (pg.watermark ? `<style:style style:name="obpWM" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="solid" draw:fill-color="#c0c0c0" draw:opacity="50%" draw:auto-grow-height="false" draw:auto-grow-width="false" fo:min-width="16cm" fo:min-height="4cm" style:wrap="run-through" style:run-through="background" style:number-wrapped-paragraphs="no-limit" style:vertical-pos="middle" style:vertical-rel="page-content" style:horizontal-pos="center" style:horizontal-rel="page-content"/></style:style>` : '') +
-    `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="${pageW(pg)}cm" fo:page-height="${pageH(pg)}cm" style:num-format="${odfPageFormat(pg.numFormat)}" style:print-orientation="${pg.landscape ? 'landscape' : 'portrait'}" fo:margin-top="${header.margin}cm" fo:margin-bottom="${footer.margin}cm" fo:margin-left="${pg.ml}cm" fo:margin-right="${pg.mr}cm">${pg.cols > 1 ? `<style:columns fo:column-count="${pg.cols}" fo:column-gap="${pg.colGap}cm"/>` : ''}</style:page-layout-properties>` +
-    `<style:header-style><style:header-footer-properties fo:min-height="${header.height}cm" fo:margin-bottom="${header.gap}cm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="${footer.height}cm" fo:margin-top="${footer.gap}cm"/></style:footer-style></style:page-layout></office:automatic-styles>` +
+    `<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="${pageW(pg)}cm" fo:page-height="${pageH(pg)}cm" style:num-format="${odfPageFormat(pg.numFormat)}" style:print-orientation="${pg.landscape ? 'landscape' : 'portrait'}" fo:margin-top="${edge(header.margin)}cm" fo:margin-bottom="${edge(footer.margin)}cm" fo:margin-left="${edge(pg.ml)}cm" fo:margin-right="${edge(pg.mr)}cm"${borderXml}>${pg.cols > 1 ? `<style:columns fo:column-count="${pg.cols}" fo:column-gap="${pg.colGap}cm"/>` : ''}</style:page-layout-properties>` +
+    `<style:header-style><style:header-footer-properties fo:min-height="${band(header)}cm" fo:margin-bottom="${header.gap}cm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="${band(footer)}cm" fo:margin-top="${footer.gap}cm"/></style:footer-style></style:page-layout></office:automatic-styles>` +
     `<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1">${header.xml}${footer.xml}</style:master-page></office:master-styles>` +
     `</office:document-styles>`
   );
 };
+
+/** Odstęp między akapitami to większa z dwóch wartości, tak jak na ekranie i w Wordzie (LibreOffice domyślnie je dodaje). */
+const SETTINGS_XML = '<?xml version="1.0" encoding="UTF-8"?><office:document-settings xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0" xmlns:ooo="http://openoffice.org/2004/office" office:version="1.3"><office:settings><config:config-item-set config:name="ooo:configuration-settings">' +
+  Object.entries({ AddParaTableSpacing: false, AddParaTableSpacingAtStart: true, AddExternalLeading: true, UseFormerLineSpacing: false, UseFormerObjectPositioning: false, UseFormerTextWrapping: false, UseOldNumbering: false, UseOldPrinterMetrics: false, AddFrameOffsets: false, ConsiderTextWrapOnObjPos: false, IgnoreFirstLineIndentInNumbering: false, DoNotResetParaAttrsForNumFont: false, DoNotJustifyLinesWithManualBreak: false, TableRowKeep: false, IgnoreTabsAndBlanksForLineCalculation: false, TabsRelativeToIndent: true })
+    .map(([k, v]) => `<config:config-item config:name="${k}" config:type="boolean">${v}</config:config-item>`).join('') + '</config:config-item-set></office:settings></office:document-settings>';
 
 export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetup = defaultPage()): Promise<Uint8Array> {
   FN_N = 0; EN_N = 0; json = expandToc(json);
@@ -636,6 +695,7 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
     `<style:style style:name="frL" style:family="graphic"><style:graphic-properties style:wrap="parallel" style:run-through="foreground" style:number-wrapped-paragraphs="no-limit" style:vertical-pos="top" style:vertical-rel="paragraph" style:horizontal-pos="left" style:horizontal-rel="paragraph" fo:margin-right="0.25cm" fo:margin-top="0.1cm" fo:margin-bottom="0.1cm" fo:padding="0cm" fo:border="none"/></style:style>` +
     `<style:style style:name="frR" style:family="graphic"><style:graphic-properties style:wrap="parallel" style:run-through="foreground" style:number-wrapped-paragraphs="no-limit" style:vertical-pos="top" style:vertical-rel="paragraph" style:horizontal-pos="right" style:horizontal-rel="paragraph" fo:margin-left="0.25cm" fo:margin-top="0.1cm" fo:margin-bottom="0.1cm" fo:padding="0cm" fo:border="none"/></style:style>` +
     `<style:style style:name="fr1" style:family="graphic"><style:graphic-properties style:vertical-pos="top" style:vertical-rel="baseline" style:horizontal-pos="center" style:horizontal-rel="paragraph" fo:padding="0cm" fo:border="none"/></style:style>` +
+    Array.from(ctx.listStyles, ([xml, name]) => `<text:list-style style:name="${name}">${xml}</text:list-style>`).join('') +
     `<text:list-style style:name="L1">${listLevels('bullet')}</text:list-style>` +
     `<text:list-style style:name="L2">${listLevels('number')}</text:list-style>` +
     `<text:list-style style:name="L3">${listLevels('number', 'legal')}</text:list-style>` +
@@ -651,6 +711,7 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
     `<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>` +
     `<manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>` +
     `<manifest:file-entry manifest:full-path="meta.xml" manifest:media-type="text/xml"/>` +
+    `<manifest:file-entry manifest:full-path="settings.xml" manifest:media-type="text/xml"/>` +
     ctx.pictures.map((p) => `<manifest:file-entry manifest:full-path="${p.name}" manifest:media-type="${p.mime}"/>`).join('') +
     ctx.charts.map((f) => `<manifest:file-entry manifest:full-path="${f.name}/" manifest:media-type="application/vnd.oasis.opendocument.chart" manifest:version="1.3"/><manifest:file-entry manifest:full-path="${f.name}/content.xml" manifest:media-type="text/xml"/>`).join('') +
     ctx.formulas.map(f=>`<manifest:file-entry manifest:full-path="${f.name}/" manifest:media-type="application/vnd.oasis.opendocument.formula" manifest:version="1.3"/><manifest:file-entry manifest:full-path="${f.name}/content.xml" manifest:media-type="text/xml"/>`).join('')+
@@ -668,6 +729,7 @@ export async function exportOdt(json: PMNode, title = 'Dokument', page: PageSetu
   zip.file('content.xml', content);
   zip.file('styles.xml', STYLES_XML(cut > 0 ? { ...page, cols: 1 } : page, [...ctx.namedStyles.values()]));
   zip.file('meta.xml', meta);
+  zip.file('settings.xml', SETTINGS_XML);
   for (const p of ctx.pictures) zip.file(p.name, p.bytes);
   for (const f of ctx.charts) zip.file(f.name + '/content.xml', f.xml);
   for(const f of ctx.formulas)zip.file(f.name+'/content.xml',f.xml);

@@ -41,6 +41,8 @@ import { TEMPLATES } from './templates';
 import { toggleAutoCorrect } from './autocorrect';
 import { writerFindAdapter } from './find';
 import { CaseMode, EMOJI, changeCase, marksShown, mountFormatPainter, mountOutline, mountRuler, moveBlock, stepFontSize, toggleFormattingMarks } from './everyday';
+import { pageCss, printsMarginBoxes } from './printPage';
+import { hfParts, hfRich, trimHf } from '../io/tabs-lists';
 import { PageSetup, PAPERS, defaultPage, normalizePage, printableArea, paperName, pageW, pageH, cmToPx, PAGE_NUMS, safePageNum, safePageStart, safePageFormat, pageNumPosition, formatPageNumber, customPaper, noteLabel } from '../io/page';
 
 type Fmt = 'docx' | 'odt' | 'html' | 'txt';
@@ -138,6 +140,14 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
   const hfHtml = (t: string, position:'left'|'center'|'right'|null) => {
     const n = '<span class="pgn">'+formatPageNumber(safePageStart(page.numStart),safePageFormat(page.numFormat))+'</span>'+(page.numTotal?' / <span class="pgtotal">1</span>':'');
     const text=esc(t).replace(/\r\n?|\n/g,'<br>');
+    if (!position && hfRich(t)) {
+      const num='<span class="pgn">'+formatPageNumber(safePageStart(page.numStart),safePageFormat(page.numFormat))+'</span>',all='<span class="pgtotal">1</span>';
+      const html=(s:string)=>hfParts(s).map(p=>p.field==='page'?num:p.field==='total'?all:esc(p.text!)).join('');
+      return '<span class="hf-rows">'+t.split(/\r\n?|\n/).map(line=>{
+        const cells=line.split('\t');if(cells.length===1)return '<span class="hf-one">'+html(line)+'</span>';
+        return '<span class="hf-row">'+[cells[0]!,cells[1]!,cells.slice(2).join(' ')].map((c)=>'<span>'+html(c)+'</span>').join('')+'</span>';
+      }).join('')+'</span>';
+    }
     if (position==='right') return '<span>'+text+'</span><span>'+n+'</span>';
     return '<span class="'+(position==='left'?'left':'mid')+'">'+(position?(t?text+'  ·  ':'')+n:text)+'</span>';
   };
@@ -150,7 +160,11 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     hd.innerHTML = page.header || hdNum ? hfHtml(page.header, hdNum) : ''; ft.innerHTML = page.footer || ftNum ? hfHtml(page.footer, ftNum) : '';
     hd.style.cssText = `top:${page.headerDist===undefined?Math.max(4,cmToPx(page.mt)-30):cmToPx(page.headerDist)}px;left:${cmToPx(page.ml)}px;right:${cmToPx(page.mr)}px`;
     ft.style.cssText = `bottom:${page.footerDist===undefined?Math.max(4,cmToPx(page.mb)-30):cmToPx(page.footerDist)}px;left:${cmToPx(page.ml)}px;right:${cmToPx(page.mr)}px`;
-    hd.className = 'pg-hd' + (hdNum==='right' ? ' r' : ''); ft.className = 'pg-ft' + (ftNum==='right' ? ' r' : '');
+    const at=(n:typeof hdNum,align?:string)=>n==='right'?' r':!n&&align?' at-'+align:'';
+    hd.className = 'pg-hd' + at(hdNum,page.headerAlign); ft.className = 'pg-ft' + at(ftNum,page.footerAlign);
+    for (const e of [hd, ft]) { if (page.hfSize) e.style.fontSize = page.hfSize + 'pt'; if (page.hfColor) e.style.color = page.hfColor; }
+    const edge = page.border ? `${Math.max(1, page.border.size / 6)}px ${page.border.style === 'single' ? 'solid' : page.border.style} #${page.border.color}` : '';
+    s.outline = edge; s.outlineOffset = page.border ? `-${page.border.space * 96 / 72 + page.border.size / 6}px` : '';
     const doc = $('sheet').querySelector<HTMLElement>('.doc');
     if (doc) { doc.style.columnCount = page.cols > 1 ? String(page.cols) : ''; doc.style.columnGap = page.cols > 1 ? cmToPx(page.colGap) + 'px' : ''; }
     const wm = page.watermark;
@@ -162,7 +176,10 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     scheduleMarks(); ruler?.layout(); refreshNotes();
     const wmPrint = wm ? ` #sheet { background-image:none !important; } body::after { content:"${wm.replace(/[\\"]/g, '\\$&')}"; position:fixed; left:0; right:0; top:45%; text-align:center; transform:rotate(-45deg); font:${size}px Calibri,Arial,sans-serif; color:rgba(128,128,128,.25); pointer-events:none; white-space:nowrap; }` : '';
     const numberingCss={decimal:'decimal',upperRoman:'upper-roman',lowerRoman:'lower-roman',upperLetter:'upper-alpha',lowerLetter:'lower-alpha'}[safePageFormat(page.numFormat)];
-    pageStyle.textContent = `@media print {${wmPrint} @page { size:${pageW(page)}cm ${pageH(page)}cm; margin:${page.mt}cm ${page.mr}cm ${page.mb}cm ${page.ml}cm; } .pg-hd,.pg-ft { position:fixed !important; left:0 !important; right:0 !important; } .pg-hd { top:0 !important; } .pg-ft { bottom:0 !important; } .pgn::after { content:counter(page, ${numberingCss}); } .pgtotal::after { content:counter(pages); } .pgn,.pgtotal { font-size:0; } .pgn::after,.pgtotal::after { font-size:9pt; } }`;
+    const boxes = printsMarginBoxes();
+    // Starsze przeglądarki nie znają pól na marginesie, więc zostaje w nich nagłówek przypięty do strony.
+    const pinned = boxes ? '.pg-hd,.pg-ft { display:none !important; }' : `.pg-hd,.pg-ft { position:fixed !important; left:0 !important; right:0 !important; } .pg-hd { top:0 !important; } .pg-ft { bottom:0 !important; } .pgn::after { content:counter(page, ${numberingCss}); } .pgtotal::after { content:counter(pages); } .pgn,.pgtotal { font-size:0; } .pgn::after,.pgtotal::after { font-size:9pt; }`;
+    pageStyle.textContent = `@media print {${wmPrint} #sheet { outline:none !important; } ${pageCss(page, boxes)} ${pinned} }`;
   }
   const gapStyle = document.head.appendChild(document.createElement('style'));
   const pgMarks = $('sheet').appendChild(document.createElement('div')); pgMarks.className = 'pgmarks';
@@ -278,6 +295,11 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     resetMerge();
     editor.commands.setContent(tasksFromHtml(html), { emitUpdate: true, parseOptions: { preserveWhitespace: 'full' } });
   }
+  /** Cofanie zaczyna się od otwartego pliku: bez tego Ctrl+Z kasowało całą wczytaną treść. */
+  function forgetHistory() {
+    const plugins = editor.state.plugins, rest = plugins.filter((p) => !/^history\$/.test((p as unknown as { key: string }).key));
+    if (rest.length !== plugins.length) editor.view.updateState(editor.state.reconfigure({ plugins: rest }).reconfigure({ plugins }));
+  }
   const textToHtml = (t: string) =>
     t.replace(/\r\n?/g, '\n').split('\n').map((l) => `<p>${esc(l)}</p>`).join('');
 
@@ -298,7 +320,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       else { toast(root, `Nieobsługiwany format: .${ext}`); return; }
       if (!current()) return;
       if (ext === 'docm' || ext === 'dotx' || ext === 'dotm') { toast(root, ext === 'docm' || ext === 'dotm' ? 'Plik z makrami: makra są pomijane, a zapis będzie zwykłym DOCX.' : 'Szablon otwarty jako dokument.'); }
-      setHtml(html); page = importedPage; applyPage(); lastFmt = format;
+      setHtml(html); forgetHistory(); page = importedPage; applyPage(); lastFmt = format;
       title.value = file.name.replace(/\.[^.]+$/, '');
       editor.commands.setTextSelection(0);
       drafts.cancel();
@@ -369,7 +391,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     try {
       const d = JSON.parse(localStorage.getItem(DRAFT_KEY) ?? 'null');
       if (d?.json?.type === 'doc') {
-        editor.commands.setContent(d.json);
+        editor.commands.setContent(d.json); forgetHistory();
         if (typeof d.title === 'string') title.value = d.title;
         lastFmt = ['docx','odt','txt','html'].includes(d.fmt) ? d.fmt : 'docx';
         if (d.page) { page = normalizePage(d.page); applyPage(); }
@@ -1098,7 +1120,7 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
     if ((dirty || state() !== baseline) && !confirm('Są niezapisane zmiany. Utworzyć nowy dokument?')) return;
     fileOpens.invalidate();
     resetMerge();
-    editor.commands.setContent('<p></p>'); title.value = T('Dokument bez nazwy'); dirty = false; page = defaultPage(); applyPage();
+    editor.commands.setContent('<p></p>'); forgetHistory(); title.value = T('Dokument bez nazwy'); dirty = false; page = defaultPage(); applyPage();
     saves.reset(); drafts.cancel(); lastFmt = 'docx'; baseline = state();
     try { localStorage.removeItem(DRAFT_KEY); } catch { /* */ }
   });
@@ -1270,13 +1292,13 @@ ${btn('fsdown', 'A−', 'Zmniejsz czcionkę (Ctrl+Shift+,)', 'txt')}<select id="
       page = normalizePage({
         ...page, w: dims.w, h: dims.h, landscape: g<HTMLSelectElement>('pg-orient').value === 'l',
         mt: v('pg-mt'), mb: v('pg-mb'), ml: v('pg-ml'), mr: v('pg-mr'),
-        header: g<HTMLTextAreaElement>('pg-hd').value.trim(), footer: g<HTMLTextAreaElement>('pg-ft').value.trim(),
+        header: trimHf(g<HTMLTextAreaElement>('pg-hd').value), footer: trimHf(g<HTMLTextAreaElement>('pg-ft').value),
         num: safePageNum(g<HTMLSelectElement>('pg-num').value),
         numStart:safePageStart(g<HTMLInputElement>('pg-start').value),numFormat:safePageFormat(g<HTMLSelectElement>('pg-format').value),
         numFirst:safePageNum(g<HTMLSelectElement>('pg-num1').value),numEven:safePageNum(g<HTMLSelectElement>('pg-nume').value),numTotal:g<HTMLInputElement>('pg-total').checked,
         headerDist:dist('pg-hdd'),footerDist:dist('pg-ftd'),
         cols: Number(g<HTMLSelectElement>('pg-cols').value), colGap: v('pg-gap'), watermark: g<HTMLInputElement>('pg-wm').value,
-        diffEven: g<HTMLInputElement>('pg-de').checked, headerEven: g<HTMLTextAreaElement>('pg-hde').value.trim(), footerEven: g<HTMLTextAreaElement>('pg-fte').value.trim(),
+        diffEven: g<HTMLInputElement>('pg-de').checked, headerEven: trimHf(g<HTMLTextAreaElement>('pg-hde').value), footerEven: trimHf(g<HTMLTextAreaElement>('pg-fte').value),
         diffFirst: g<HTMLInputElement>('pg-df').checked, headerFirst: g<HTMLTextAreaElement>('pg-hd1').value.trim(), footerFirst: g<HTMLTextAreaElement>('pg-ft1').value.trim(),
       });
       applyPage(); dirty = true; persistDraft(); close();

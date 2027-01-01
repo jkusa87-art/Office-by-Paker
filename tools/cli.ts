@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { pretendToBeVisual: true });
-for (const k of ['window', 'document', 'DOMParser', 'XMLSerializer', 'Node', 'Element', 'HTMLElement', 'Text', 'Range', 'getSelection', 'MutationObserver', 'DocumentFragment', 'navigator'] as const) {
+for (const k of ['window', 'document', 'DOMParser', 'XMLSerializer', 'Node', 'Element', 'HTMLElement', 'HTMLTableElement', 'HTMLTableRowElement', 'HTMLTableCellElement', 'HTMLImageElement', 'HTMLInputElement', 'Text', 'Range', 'getSelection', 'MutationObserver', 'DocumentFragment', 'navigator'] as const) {
   try { Object.defineProperty(globalThis, k, { value: (dom.window as any)[k], configurable: true, writable: true }); } catch { /* już zdefiniowane */ }
 }
 const GROUPS: Record<string, string[]> = { doc: ['docx', 'odt', 'html', 'htm', 'txt'], sheet: ['xlsx', 'ods', 'csv'], slides: ['pptx', 'odp'] };

@@ -26,14 +26,14 @@ test('inherit independent references, ignore deleted fragments and preserve lite
   const header = run('Firma') + '<x:del>' + run('stare') + '</x:del><x:r><x:br/></x:r>' + run('Dział') +
     '<x:r><x:noBreakHyphen/></x:r>' + run('B -');
   expect(await fixture(header, run('Razem ') + field('NUMPAGES','23'))).toMatchObject({
-    header: 'Firma\nDział‑B -', footer: 'Razem 23', num: 'none', diffEven: true, footerEven: 'parzysta',
+    header: 'Firma\nDział‑B -', footer: 'Razem {##}', num: 'none', diffEven: true, footerEven: 'parzysta',
   });
 });
 
 test('simple PAGE field excludes cached value but preserves other fields', async () => {
   expect(await fixture('', '<x:pPr><x:jc x:val="end"/></x:pPr>' + run('Tom 1 · ') +
     field(' page ','7') + run(' z ') + field('NUMPAGES','14'), 'off')).toMatchObject({
-    footer:'Tom 1 z 14', num:'footer-right', diffEven:false,
+    footer:'Tom 1 · {#} z {##}', num:'none', footerAlign:'right', diffEven:false,
   });
 });
 
@@ -44,7 +44,7 @@ test('split field instructions, tab content and unrelated tab stops', async () =
   expect(await fixture('', '<x:pPr><x:tabs><x:tab x:val="left"/></x:tabs></x:pPr>' + run('Nr') + complex))
     .toMatchObject({footer:'Nr',num:'footer-center'});
   expect(await fixture('', run('A') + '<x:r><x:tab/></x:r>' + run('B') + complex))
-    .toMatchObject({footer:'A B',num:'footer-right'});
+    .toMatchObject({footer:'A\tB{#}',num:'none'});
   expect(await fixture('', run('A') + '<x:r><x:tab/><x:br/></x:r>' + run('B') + complex))
     .toMatchObject({footer:'A\nB',num:'footer-center'});
 });

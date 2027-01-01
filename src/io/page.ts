@@ -1,3 +1,4 @@
+import { safePageBorder, type PageBorder } from './tabs-lists';
 import { normalizeNoteSettings, safeNoteStart, noteAffix, type NoteSettings } from './note-format';
 // Ustawienia strony dokumentu (wspólne dla edytora, DOCX i ODT). Wymiary w centymetrach.
 export type PageNum = 'none' | 'footer-left' | 'footer-center' | 'footer-right' | 'header-left' | 'header-center' | 'header-right';
@@ -55,6 +56,9 @@ export interface PageSetup {
   footnoteSettings?:NoteSettings; endnoteSettings?:NoteSettings;
   cols: number; colGap: number;   // kolumny tekstu (1–3) i odstęp między nimi (cm)
   watermark: string;               // napis znaku wodnego (pusty = brak)
+  headerAlign?: 'left' | 'right'; footerAlign?: 'left' | 'right'; // położenie jednoczęściowego wiersza; brak = środek
+  hfSize?: number; hfColor?: string; // czcionka nagłówka i stopki, gdy plik ma inną niż nasza (10 pt, szara)
+  border?: PageBorder;             // ramka wokół strony
 }
 
 export const PAPERS: Record<string, { w: number; h: number; label: string }> = {
@@ -108,6 +112,10 @@ export function normalizePage(p: Partial<PageSetup> & { w: number; h: number }):
     diffFirst: p.diffFirst === true, headerFirst: str(p.headerFirst), footerFirst: str(p.footerFirst),
     cols: Math.min(3, Math.max(1, Math.round(cols))), colGap: m(p.colGap, d.colGap), watermark: str(p.watermark).trim().slice(0, 60).replace(/[\uD800-\uDBFF]$/,''),
   };
+  for(const k of ['headerAlign','footerAlign'] as const)if(out[k]!=='left'&&out[k]!=='right')delete out[k];
+  if(typeof out.hfSize!=='number'||!(out.hfSize>=4&&out.hfSize<=72))delete out.hfSize;
+  if(typeof out.hfColor!=='string'||!/^#[0-9a-f]{6}$/i.test(out.hfColor))delete out.hfColor;
+  const border=safePageBorder(out.border);if(border)out.border=border;else delete out.border;
   const foot=normalizeNoteSettings(p.footnoteSettings,'foot'),end=normalizeNoteSettings(p.endnoteSettings,'end');
   if(foot)out.footnoteSettings=foot;else delete out.footnoteSettings;
   if(end)out.endnoteSettings=end;else delete out.endnoteSettings;

@@ -9,10 +9,11 @@ import { firstFontFamily, tableWidths } from './util';
 import { parseEq, type Eq } from '../writer/equation';
 import { PageBreak,
   AlignmentType, BorderStyle, CommentRangeEnd, CommentRangeStart, CommentReference, DeletedTextRun, InsertedTextRun, Document, InternalHyperlink, ExternalHyperlink, FootnoteReferenceRun, EndnoteReferenceRun, Footer, Header, HeadingLevel, HorizontalPositionAlign, HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType, TextWrappingSide, ImageRun, Math as DMath, MathRun, MathFraction, MathSuperScript, MathSubScript, MathSubSuperScript, MathPreSubSuperScript, MathLimitLower, MathLimitUpper, MathRadical, XmlComponent, XmlAttributeComponent, LevelFormat,
-  PageNumber, PageOrientation, Packer, Paragraph, Tab, TabStopType, ShadingType, Table, TableCell, TableRow, TableLayoutType, TextRun, UnderlineType, WidthType,
+  PageNumber, PageOrientation, Packer, PageBorderOffsetFrom, Paragraph, Tab, TabStopType, ShadingType, Table, TableCell, TableRow, TableLayoutType, TextRun, UnderlineType, WidthType,
 } from 'docx';
 import { PageSetup, defaultPage, contentCm, cmToTwip, pageVariant, pageNumPosition, safePageStart, safePageFormat } from './page';
 import { parseLine } from './para';
+import { defaultLeft, hfParts, hfRich, parseLook, parseTabs, type ListLook } from './tabs-lists';
 import JSZip from 'jszip';
 import { chartRun, controlOpen, finishParts, frameXml, objectXml, safeParaBorder, shapeXml, type ChartNode, type KeptNode, type Parts, type ShapeData } from './word-objects';
 import { bookmarkEdges, commentEdges, esc, expandToc, PMNode, colorToHex, dataUriToBytes, imageSize, sizeToPt } from './util';
@@ -31,6 +32,7 @@ interface Ctx {
   olCount: number;
   numbering: any[];
   inQuote: boolean;
+  inCell?: boolean;
   styles?: Map<string, Record<string, any>>;
 }
 
@@ -49,6 +51,7 @@ function runOpts(node: PMNode, extra: Record<string, any> = {}) {
   for (const m of node.marks ?? []) {
     switch (m.type) {
       case 'bold': o.bold = true; break;
+      case 'notBold': o.bold = false; break;
       case 'italic': o.italics = true; break;
       case 'underline': {
         const color=safeUnderlineInk(m.attrs?.ink);
@@ -329,7 +332,21 @@ function imageRun(n: PMNode, ctx: Ctx): ImageRun | null {
   return new ImageRun({ type, data: d.bytes, ...(fallback?{fallback}:{}), transformation: { width: w, height: h }, ...(floating ? { floating } : {}), altText: { name: 'obraz', description: n.attrs?.alt ?? '', title: n.attrs?.title ?? '' } } as any);
 }
 
+const breaksInto = (n: PMNode | undefined) => !!n && (n.type === 'paragraph' || n.type === 'heading') && !!n.content?.length;
+
+/** Kopia węzła musi zachować granice zakładek i komentarzy przypisane do oryginału. */
+function remap(from: PMNode, to: PMNode) {
+  if (from === to) return;
+  for (const map of [CM_EDGES.start, CM_EDGES.end, BM.start, BM.end] as Map<PMNode, any>[]) if (map.has(from)) map.set(to, map.get(from));
+}
+
 function paragraph(node: PMNode, ctx: Ctx, extra: Record<string, any> = {}): Paragraph {
+  // Styl nagłówka w naszym pliku jest pogrubiony; nagłówek bez pogrubienia zaznaczamy w tekście.
+  if (node.attrs?.nobold === true && node.content && (node.type === 'heading' || node.attrs?.pstyle === 'title'))
+    node = { ...node, content: node.content.map((n) => {
+      if (n.type !== 'text' || n.marks?.some((m) => m.type === 'bold')) return n;
+      const copy = { ...n, marks: [...(n.marks ?? []), { type: 'notBold' }] }; remap(n, copy); return copy;
+    }) };
   const base: Record<string, any> = { widowControl: true, children: inline(ctx, node.content), alignment: alignOf(node.attrs), ...extra };
   if(node.attrs?.direction==='rtl'||node.attrs?.direction==='ltr')base.bidirectional=node.attrs.direction==='rtl';
   if(node.attrs?.widowControl!=null)base.widowControl=node.attrs.widowControl===true;
@@ -338,12 +355,19 @@ function paragraph(node: PMNode, ctx: Ctx, extra: Record<string, any> = {}): Par
   const border = safeParaBorder(node.attrs?.pbd);
   if (border) base.border = Object.fromEntries(Object.entries(border).map(([k, e]) => [k, { style: e!.style, size: e!.size, color: e!.color, space: e!.space }]));
   if (typeof node.attrs?.pframe === 'string') base.children = [holder({ kind: 'frame', v: node.attrs.pframe }), ...base.children];
+  if (node.attrs?.pageBreakBefore === true) base.pageBreakBefore = true;
   if (node.attrs?.keepNext != null) base.keepNext = node.attrs.keepNext;
   if (node.attrs?.keepLines != null) base.keepLines = node.attrs.keepLines;
   if (ctx.inQuote && !base.style) base.style = 'Quote';
   if (node.attrs?.pstyle === 'title') base.style = 'Title';
   if (node.attrs?.pstyle === 'subtitle') base.style = 'Subtitle';
-  Object.assign(base, paraProps(node.attrs, !base.numbering));
+  const tabs = parseTabs(node.attrs?.tabs);
+  if (tabs.length) base.tabStops = tabs.map((t) => ({ type: t.kind === 'decimal' ? 'decimal' : t.kind, position: cmToTwip(t.pos), ...(t.leader ? { leader: t.leader } : {}) }));
+  Object.assign(base, paraProps({ ...(base.numbering || ctx.inCell ? { spaceAfter: base.numbering ? 2 : 0 } : {}), ...Object.fromEntries(Object.entries(node.attrs ?? {}).filter(([, v]) => v != null)) }, !base.numbering));
+  if (base.numbering) {
+    // Word rysuje numer czcionką końca akapitu, więc nadajemy mu czcionkę tekstu.
+    const first = node.content?.find((n) => n.type === 'text'); if (first) { const o = runOpts({ ...first, text: '' }); const run = Object.fromEntries(['font', 'size', 'color'].filter((k) => o[k] !== undefined).map((k) => [k, o[k]])); if (Object.keys(run).length) base.run = run; }
+  }
   const sn = typeof node.attrs?.sname === 'string' ? node.attrs.sname : '';
   if (sn && node.type === 'paragraph' && !base.style && !base.numbering) {
     const stem = 'S_' + (sn.replace(/[^\p{L}\p{N}]/gu, '') || 'Style');
@@ -383,14 +407,43 @@ function listContinuation(ctx: Ctx, level: number): string {
   return id;
 }
 
+const listKey = (n: PMNode) => `${n.attrs?.type ?? '1'}|${n.attrs?.lf ?? ''}`;
+const hasLook = (n: PMNode): boolean => (n.type === 'orderedList' && !!parseLook(n.attrs?.lf, true)) || (n.content ?? []).some((c) => /^(orderedList|bulletList|listItem)$/.test(c.type) && hasLook(c));
+function collectLevels(n: PMNode, level: number, at: Map<number, PMNode>) {
+  if (level > 8) return;
+  if (n.type === 'orderedList' && !at.has(level)) at.set(level, n);
+  for (const item of n.content ?? []) for (const c of item.content ?? []) if (c.type === 'orderedList') collectLevels(c, level + 1, at);
+}
+const lookStyle = (l: ListLook | null, i: number) => ({ ...(l?.bold ? { run: { bold: true } } : {}), paragraph: { indent: { left: cmToTwip(l?.left ?? defaultLeft(i)), hanging: cmToTwip(l?.hang ?? 0.635) } } });
+
 function listBlocks(node: PMNode, ctx: Ctx, level: number, ref: string | null): Block[] {
   const ordered = node.type === 'orderedList';
   const start = Number(node.attrs?.start ?? 1);
   const explicit = new Map([['a',LevelFormat.LOWER_LETTER],['A',LevelFormat.UPPER_LETTER],
     ['i',LevelFormat.LOWER_ROMAN],['I',LevelFormat.UPPER_ROMAN],['1',LevelFormat.DECIMAL]]).get(node.attrs?.type);
-  if (explicit || start !== 1) ref = null;
-  const reference = ordered ? (ref ?? `ol-${++ctx.olCount}`) : 'bullets';
-  if (ordered && !ref) {
+  const own = parseLook(node.attrs?.lf, ordered);
+  const shared = ref ? ctx.numbering.find((n) => n.reference === ref)?.look?.[level] : undefined;
+  if (shared !== undefined ? shared !== listKey(node) || start !== 1 : explicit || start !== 1) ref = null;
+  let reference = ordered ? (ref ?? `ol-${++ctx.olCount}`) : 'bullets';
+  if (!ordered && own) {
+    reference = 'bl-' + level + '-' + JSON.stringify(own);
+    const at = ctx.numbering.findIndex((n) => n.key === reference);
+    if (at < 0) ctx.numbering.push({ key: reference, reference: reference = `bl-${ctx.numbering.length + 1}`, levels: Array.from({ length: 9 }, (_, i) => ({ level: i, format: LevelFormat.BULLET, text: i === level ? own.text : ['•', '◦', '▪'][i % 3], alignment: AlignmentType.LEFT, style: lookStyle(i === level ? own : null, i) })) });
+    else reference = ctx.numbering[at].reference;
+  }
+  if (ordered && !ref && hasLook(node)) {
+    // Cała wielopoziomowa lista w jednej definicji, żeby „%1.%2.” znało numer z wyższego poziomu.
+    const at = new Map<number, PMNode>(); collectLevels(node, level, at);
+    ctx.numbering.push({
+      reference, look: Object.fromEntries([...at].map(([i, n]) => [i, listKey(n)])),
+      levels: Array.from({ length: 9 }, (_, i) => {
+        const n = at.get(i), l = n ? parseLook(n.attrs?.lf, true) : null, legal = (n ?? node).attrs?.ls === 'legal' || node.attrs?.ls === 'legal';
+        const fmt = new Map([['a', LevelFormat.LOWER_LETTER], ['A', LevelFormat.UPPER_LETTER], ['i', LevelFormat.LOWER_ROMAN], ['I', LevelFormat.UPPER_ROMAN]]).get(n?.attrs?.type);
+        return { level: i, start: i === level && Number.isSafeInteger(start) && start >= 0 ? start : 1, format: fmt ?? (n || legal ? LevelFormat.DECIMAL : [LevelFormat.DECIMAL, LevelFormat.LOWER_LETTER, LevelFormat.LOWER_ROMAN][i % 3]),
+          text: l?.text ?? (legal ? Array.from({ length: i + 1 }, (_, k) => `%${k + 1}`).join('.') + '.' : `%${i + 1}.`), alignment: AlignmentType.LEFT, style: lookStyle(l, i) };
+      }),
+    });
+  } else if (ordered && !ref) {
     ctx.numbering.push({
       reference,
       levels: Array.from({ length: 9 }, (_, i) => ({
@@ -410,7 +463,7 @@ function listBlocks(node: PMNode, ctx: Ctx, level: number, ref: string | null): 
       if (child.type === 'bulletList' || child.type === 'orderedList') {
         out.push(...listBlocks(child, ctx, Math.min(level + 1, 8), ordered && child.type === 'orderedList' ? reference : null));
       } else if (child.type === 'paragraph') {
-        out.push(paragraph(child, ctx, numbered ? { style: listContinuation(ctx, level) } : { numbering: { reference, level } }));
+        out.push(paragraph(child, ctx, numbered ? { style: listContinuation(ctx, level), ...(own ? { indent: { left: cmToTwip(own.left) } } : {}) } : { numbering: { reference, level } }));
         numbered = true;
       } else {
         out.push(...block(child, ctx));
@@ -455,8 +508,9 @@ function tableBlock(node: PMNode, ctx: Ctx): Table {
           const outer=ctx.area;
           ctx.area={...outer,w:Math.max(1,Math.min(outer.w,Math.floor((width-padding.left-padding.right)/15)))};
           let children:Block[];
+          const wasCell=ctx.inCell;ctx.inCell=true;
           try{children=spaceTables((tc.content ?? []).flatMap((b) => block(b, ctx)));}
-          finally{ctx.area=outer;}
+          finally{ctx.area=outer;ctx.inCell=wasCell;}
           if (!children.length) children = [new Paragraph({})];
           return new TableCell({
             children,
@@ -535,19 +589,29 @@ function block(node: PMNode, ctx: Ctx): Block[] {
   }
 }
 
-function hfParagraph(text:string,position:'left'|'center'|'right'|null,width:number,total=false):Paragraph {
+function hfParagraph(text:string,position:'left'|'center'|'right'|null,width:number,total=false,page:PageSetup,kind:'header'|'footer'):Paragraph {
   const kids:TextRun[]=[];
-  const run=(t:string,br=0)=>new TextRun({text:t,size:20,color:'555555',...(br?{break:br}:{})});
-  const num=()=>new TextRun({children:[PageNumber.CURRENT],size:20,color:'555555'});
-  const numbers=()=>{kids.push(num());if(total)kids.push(run(' / '),new TextRun({children:[PageNumber.TOTAL_PAGES],size:20,color:'555555'}));};
+  const size=Math.round((page.hfSize??10)*2),color=(page.hfColor??'#555555').slice(1).toUpperCase();
+  const run=(t:string,br=0)=>new TextRun({text:t,size,color,...(br?{break:br}:{})});
+  const num=()=>new TextRun({children:[PageNumber.CURRENT],size,color});
+  const align=kind==='header'?page.headerAlign:page.footerAlign;
+  if(!position&&hfRich(text)){
+    text.split('\n').forEach((line,i)=>hfParts(line).forEach((p,k)=>{
+      const br=i&&!k?{break:1}:{};
+      if(p.field)kids.push(new TextRun({children:[p.field==='page'?PageNumber.CURRENT:PageNumber.TOTAL_PAGES],size,color,...br}));
+      else kids.push(new TextRun({...tabbed({text:p.text}),size,color,...br} as any));
+    }));
+    return new Paragraph({spacing:{after:0},...(text.includes('\t')?{alignment:AlignmentType.LEFT,tabStops:[{type:TabStopType.CENTER,position:Math.round(width/2)},{type:TabStopType.RIGHT,position:width}]}:{alignment:align??AlignmentType.CENTER}),children:kids});
+  }
+  const numbers=()=>{kids.push(num());if(total)kids.push(run(' / '),new TextRun({children:[PageNumber.TOTAL_PAGES],size,color}));};
   if(text)text.replace(/\r\n?/g,'\n').split('\n').forEach((line,i)=>kids.push(run(line,i?1:0)));
   if(position==='right'){
-    kids.push(new TextRun({children:[new Tab()],size:20}),num());
-    if(total)kids.push(run(' / '),new TextRun({children:[PageNumber.TOTAL_PAGES],size:20,color:'555555'}));
+    kids.push(new TextRun({children:[new Tab()],size}),num());
+    if(total)kids.push(run(' / '),new TextRun({children:[PageNumber.TOTAL_PAGES],size,color}));
     return new Paragraph({tabStops:[{type:TabStopType.RIGHT,position:width}],children:kids});
   }
   if(position){if(text)kids.push(run('  ·  '));numbers();}
-  return new Paragraph({alignment:position==='left'?AlignmentType.LEFT:AlignmentType.CENTER,children:kids});
+  return new Paragraph({alignment:position==='left'?AlignmentType.LEFT:position?AlignmentType.CENTER:align??AlignmentType.CENTER,children:kids});
 }
 
 export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = defaultPage()): Document {
@@ -569,7 +633,12 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
   const segs: { cols: number; gap: number; children: Block[]; type: 'nextPage' | 'continuous' }[] = [];
   const addSeg = (nodes: PMNode[], cols: number, gap: number, type: 'nextPage' | 'continuous') => {
     ctx.area = printableArea(page, cols, gap);
-    const children = spaceTables(nodes.flatMap((n) => block(n, ctx)));
+    // Podział strony dołączamy do następnego akapitu: osobny pusty akapit na końcu pełnej strony dawałby pustą kartkę.
+    const children = spaceTables(nodes.flatMap((n, i) => {
+      const next = nodes[i + 1], prev = nodes[i - 1];
+      if (n.type === 'pageBreak' && breaksInto(next)) return [];
+      return block(n.type !== 'pageBreak' && prev?.type === 'pageBreak' && breaksInto(n) ? { ...n, attrs: { ...n.attrs, pageBreakBefore: true } } : n, ctx);
+    }));
     if (children.length) segs.push({ cols, gap, children, type });
   };
   if (cut > 0) addSeg(all.slice(0, cut), 1, page.colGap, 'nextPage');
@@ -604,7 +673,7 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
     ...(() => { return Object.keys(FN).length ? { footnotes: FN } : {}; })(),
     ...(() => { return Object.keys(EN).length ? { endnotes: EN } : {}; })(),
     ...(CM.length ? { comments: { children: CM } } : {}),
-    numbering: { config: [bullets, ...ctx.numbering] },
+    numbering: { config: [bullets, ...ctx.numbering.map(({ reference, levels }) => ({ reference, levels }))] },
     styles: {
       default: {
         document: { run: { font: 'Calibri', size: 22 }, paragraph: { spacing: { after: 120, line: 276, lineRule: 'auto' } } },
@@ -627,7 +696,7 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
   const hf=(kind:'header'|'footer',variant:'default'|'first'|'even')=>{
     const text=kind==='header'?(variant==='first'?page.headerFirst:variant==='even'?page.headerEven:page.header):
       (variant==='first'?page.footerFirst:variant==='even'?page.footerEven:page.footer);
-    return hfParagraph(text,pageNumPosition(pageVariant(page,variant),kind),CONTENT_WIDTH_DXA,page.numTotal===true);
+    return hfParagraph(text,pageNumPosition(pageVariant(page,variant),kind),CONTENT_WIDTH_DXA,page.numTotal===true,page,kind);
   };
   const pageNumbers={...(safePageStart(page.numStart)!==1?{start:safePageStart(page.numStart)}:{}),
     ...(safePageFormat(page.numFormat)!=='decimal'?{formatType:safePageFormat(page.numFormat)}:{})};
@@ -638,6 +707,7 @@ export function buildDocx(json: PMNode, title = 'Dokument', page: PageSetup = de
           page: {
             size: { width: cmToTwip(page.w), height: cmToTwip(page.h), orientation: page.landscape ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT },
             ...(Object.keys(pageNumbers).length?{pageNumbers}:{}),
+            ...(page.border?{borders:{pageBorders:{offsetFrom:PageBorderOffsetFrom.PAGE},...Object.fromEntries(['Top','Right','Bottom','Left'].map(k=>['pageBorder'+k,{style:page.border!.style,size:page.border!.size,color:page.border!.color,space:Math.min(31,Math.round(page.border!.space))}]))}}:{}),
             margin: { top: cmToTwip(page.mt), bottom: cmToTwip(page.mb), left: cmToTwip(page.ml), right: cmToTwip(page.mr), header:page.headerDist!=null?cmToTwip(Math.max(0,Math.min(page.mt,page.headerDist))):709, footer:page.footerDist!=null?cmToTwip(Math.max(0,Math.min(page.mb,page.footerDist))):709 },
           },
           ...(segs[0]!.cols > 1 ? { column: { count: segs[0]!.cols, space: cmToTwip(segs[0]!.gap), equalWidth: true } } : {}),

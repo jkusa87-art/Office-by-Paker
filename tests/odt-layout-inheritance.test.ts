@@ -34,7 +34,7 @@ test('ODT page dimensions, margin overrides, columns, fields and header whitespa
       <style:footer><text:p>Tom 11 · <text:page-number>42</text:page-number></text:p></style:footer>
       <style:footer-left><text:p><text:page-number>2</text:page-number> Wersja 1</text:p></style:footer-left>
     </style:master-page></office:master-styles>`);
-  expect(page).toMatchObject({header:'Raport 2026 Dział\nA B',footer:'Tom 11',footerEven:'Wersja 1',num:'footer-center',cols:2});
+  expect(page).toMatchObject({header:'Raport 2026\nDział\nA\tB',footer:'Tom 11',footerEven:'{#} Wersja 1',num:'footer-center',cols:2});
   expect(page?.w).toBeCloseTo(20.32);
   expect(page?.h).toBeCloseTo(27.94);
   expect(page?.mt).toBeCloseTo(2.54);
@@ -93,5 +93,5 @@ test('uses paragraph alignment for page numbers without a tab',async()=>{
 test('ignores unrelated tabs and removes separators split across spans',async()=>{
   const {page}=await read('','<text:p>A</text:p>',pageStyles('',
     '<style:footer><text:p>A<text:tab/>B</text:p><text:p><text:span>Tom 2 · </text:span><text:span><text:page-number>3</text:page-number></text:span></text:p></style:footer>'));
-  expect(page).toMatchObject({footer:'A B Tom 2',num:'footer-center'});
+  expect(page).toMatchObject({footer:'A\tB\nTom 2 · {#}',num:'none'});
 });

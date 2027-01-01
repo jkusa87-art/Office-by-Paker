@@ -1,5 +1,6 @@
 import { Extension, type Editor } from '@tiptap/core';
 import { opaqueCssColor } from './css-color';
+import { parseTabs, tabsData } from '../io/tabs-lists';
 import { FLOW, PARA_DATA, PARA_KEYS, ParaFmt, ParaKind, paraCss, paraDefaults, parseLine } from '../io/para';
 
 const INDENT_STEP = 1.25; // cm
@@ -58,6 +59,10 @@ export const ParaFormat = Extension.create({
         renderHTML: (a: Record<string, unknown>) => a[key] == null ? {} : { [attr]: a[key] ? '1' : '0', ...(key==='widowControl'?{style:a[key]?'widows:2;orphans:2':'widows:1;orphans:1'}:{}) },
       };
     }
+    attributes.tabs={default:null,keepOnSplit:true,parseHTML:(el:HTMLElement)=>{const t=parseTabs(el.getAttribute('data-tabs'));return t.length?tabsData(t):null;},
+      renderHTML:(a:Record<string,unknown>)=>a.tabs?{'data-tabs':String(a.tabs)}:{}};
+    attributes.nobold={default:null,keepOnSplit:true,parseHTML:(el:HTMLElement)=>el.getAttribute('data-nb')==='1'||null,
+      renderHTML:(a:Record<string,unknown>)=>a.nobold===true?{'data-nb':'1'}:{}};
     attributes.direction={default:null,keepOnSplit:true,parseHTML:(el:HTMLElement)=>{
       const attr=el.getAttribute('dir')?.trim().toLowerCase();
       const css=el.style.direction.trim().toLowerCase();

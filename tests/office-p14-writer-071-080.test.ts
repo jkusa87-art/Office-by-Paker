@@ -82,11 +82,11 @@ it('P14-075 a leading table selects its inherited master page instead of Standar
  const result=await odf(OTable.replace('<table:table>','<table:table table:style-name="TableAuto">'),tableStyle,shared);
  expect(result.page?.landscape).toBe(true);expect(result.page?.w).toBeCloseTo(21);expect(result.page?.h).toBeCloseTo(29.7);
 });
-it('P14-076 ODF distinguishes band height and separation from main text on import and export',async()=>{
+it('P14-076 ODF band height includes its separation from main text on import and export',async()=>{
  const bands='<style:header-style><style:header-footer-properties fo:min-height="1cm" fo:margin-bottom="0.5cm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="0.8cm" fo:margin-top="0.4cm"/></style:footer-style>';
  const shared='<office:automatic-styles>'+pageLayout('P','21cm','29.7cm',bands)+'</office:automatic-styles><office:master-styles>'+master('Standard','P','<style:header><text:p>Header</text:p></style:header><style:footer><text:p>Footer</text:p></style:footer>')+'</office:master-styles>';
  const result=await odf('<text:p>Text</text:p>','',shared);
- expect(result.page?.mt).toBeCloseTo(3.5);expect(result.page?.mb).toBeCloseTo(3.2);
+ expect(result.page?.mt).toBeCloseTo(3);expect(result.page?.mb).toBeCloseTo(2.8); // wysokość pasma zawiera odstęp
  const round=await importOdt(await exportOdt(body(para('Text')),'Document',{...defaultPage(),mt:3.5,mb:3.2,header:'Header',footer:'Footer'}));
  expect(round.page?.mt).toBeCloseTo(3.5);expect(round.page?.mb).toBeCloseTo(3.2);
 });

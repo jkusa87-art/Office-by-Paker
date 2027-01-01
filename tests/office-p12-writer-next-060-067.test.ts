@@ -45,7 +45,7 @@ it('P12-063 applies explicitly borderless native DOCX tables with cell-level exc
  const el=await docx('<w:tbl><w:tblPr><w:tblBorders>'+none+'</w:tblBorders></w:tblPr>'+
  tr(cell()+cell('<w:tcBorders><w:top w:val="single"/></w:tcBorders>')+cell('<w:tcBorders><w:start w:val="none"/></w:tcBorders>'))+'</w:tbl>'+
  '<w:tbl>'+tr(cell())+'</w:tbl>');
- expect(Array.from(el.querySelectorAll('td'),n=>n.getAttribute('data-bd'))).toEqual(['none',null,'none',null]);
+ expect(Array.from(el.querySelectorAll('td'),n=>n.getAttribute('data-bd'))).toEqual(['none',null,'none','none']); // bez linii w pliku = bez linii w Wordzie
 });
 it('P12-064 roundtrips quoted font families with comma and apostrophe in ODT, and exports the exact family in DOCX',async()=>{
  const json={type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'Font',marks:[{type:'textStyle',attrs:{fontFamily:'"O\'Font, Serif", sans-serif'}}]}]}]};

@@ -762,3 +762,31 @@ html[data-theme="dark"] .af-pop { background:#1c2430; color:#e6ebf2; } html[data
 .ctl { border:1px solid #b5c7dd; border-radius:3px; background:#eef4fb; padding:0 2px; } .ctl[data-kind=dropdown], .ctl[data-kind=combo], .ctl[data-kind=date], .ctl[data-kind=checkbox] { cursor:pointer; } .ctl[data-kind=dropdown]::after, .ctl[data-kind=combo]::after { content:' ▾'; color:#2b6cb0; } 
 @media print { .ctl { border:0; background:none; padding:0; } .ctl::after { content:none !important; } .ws-tools, .ws-grip { display:none !important; } }
 @media (pointer: coarse) { .ws-tools { top:-40px; } .ws-tools button { width:38px; height:34px; font-size:16px; } .ws-grip { width:22px; height:22px; right:-11px; bottom:-11px; } }
+
+/* ---------- układ zgodny z plikami Worda i LibreOffice: tabulatory, numeracja, nagłówek strony */
+.doc .tabx { display:inline-block; white-space:pre; tab-size:0; -moz-tab-size:0; text-indent:0; }
+.doc .tabx-dot { background:radial-gradient(circle, currentColor .55px, transparent .9px) 0 calc(100% - .32em) / 3.4px 2px repeat-x; }
+.doc .tabx-hyphen { background:linear-gradient(90deg, currentColor 55%, transparent 0) 0 62% / 6px 1px repeat-x; }
+.doc .tabx-underscore { background:linear-gradient(currentColor, currentColor) 0 calc(100% - .2em) / 100% 1px no-repeat; }
+.doc :is(h1,h2,h3,h4,h5,h6,p[data-pstyle=title])[data-nb="1"] { font-weight:400; }
+.doc :is(ol,ul)[data-lf] { list-style:none; padding-left:calc(var(--ll) - var(--pl, 0cm)); counter-reset:none; }
+.doc :is(ol,ul)[data-lf] > li { --pl:var(--ll); position:relative; }
+.doc :is(ol,ul)[data-lf] > li::before { position:absolute; left:calc(-1 * max(var(--lh), .5cm)); width:auto; text-align:left; white-space:nowrap; font-weight:var(--lw, inherit); line-height:1.38; }
+.doc ul[data-lf] > li::before { content:var(--lb); }
+.doc ol[data-lf] > li::before { content:var(--lb) counter(list-item) var(--la); }
+.doc ol[data-lf][data-lt=la] > li::before { content:var(--lb) counter(list-item, lower-alpha) var(--la); }
+.doc ol[data-lf][data-lt=ua] > li::before { content:var(--lb) counter(list-item, upper-alpha) var(--la); }
+.doc ol[data-lf][data-lt=lr] > li::before { content:var(--lb) counter(list-item, lower-roman) var(--la); }
+.doc ol[data-lf][data-lt=ur] > li::before { content:var(--lb) counter(list-item, upper-roman) var(--la); }
+.doc ol[data-lf][data-lm] > li::before { content:var(--lb) counters(list-item, ".") var(--la); }
+.doc li:not(:last-child) > p[data-contextual-spacing="1"]:last-child { margin-bottom:0 !important; }
+.doc li + li > p[data-contextual-spacing="1"]:first-child { margin-top:0 !important; }
+.doc p[data-contextual-spacing="1"]:has(+ p[data-contextual-spacing="1"]) { margin-bottom:0 !important; }
+.pg-hd.at-left .mid, .pg-ft.at-left .mid, .pg-hd.at-left .hf-one, .pg-ft.at-left .hf-one { text-align:left; } .pg-hd.at-right .mid, .pg-ft.at-right .mid, .pg-hd.at-right .hf-one, .pg-ft.at-right .hf-one { text-align:right; }
+.hf-rows { flex:1; display:block; } .hf-one { display:block; text-align:center; } .hf-row { display:flex; } .hf-row > span { flex:1 1 0; white-space:pre; } .hf-row > span:nth-child(2) { text-align:center; } .hf-row > span:nth-child(3) { text-align:right; }
+/* wydruk ma odrobinę inne szerokości liter niż ekran, więc wiersz, który się mieści, nie może się tam zawinąć */
+.doc .tab-fit { white-space:pre; }
+/* pusty akapit dodany przez edytor na końcu nie może sam zająć nowej kartki */
+@media print { .doc > p:last-child:not(:first-child):has(> br:only-child), .print-sections > section > div > p:last-child:not(:first-child):has(> br:only-child) { display:none; } }
+/* na telefonie i w widoku roboczym kartka nie ma marginesów, więc ramka strony przecinałaby tekst */
+.mobile .sheet, .writer.draft .sheet { outline:none !important; }

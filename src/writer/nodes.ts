@@ -1,3 +1,4 @@
+import { lookCss, lookData, lookMulti, parseLook } from '../io/tabs-lists';
 import { Extension, Node, Mark, type Editor } from '@tiptap/core';
 import { NodeSelection, TextSelection } from '@tiptap/pm/state';
 import { Fragment, type Node as PMNode } from '@tiptap/pm/model';
@@ -407,7 +408,14 @@ export const ImageWrap = Extension.create({
 export const ListStyle = Extension.create({
   name: 'listStyle',
   addGlobalAttributes() {
-    return [{
+    const lf = (ordered: boolean) => ({
+      default: null,
+      parseHTML: (el: HTMLElement) => { const l = parseLook(el.getAttribute('data-lf'), ordered); return l ? lookData(l) : null; },
+      renderHTML: (a: Record<string, any>) => { const l = parseLook(a.lf, ordered); return l ? { 'data-lf': a.lf, style: lookCss(l, ordered), ...({ a: { 'data-lt': 'la' }, A: { 'data-lt': 'ua' }, i: { 'data-lt': 'lr' }, I: { 'data-lt': 'ur' } } as Record<string, object>)[a.type] ?? {}, ...(lookMulti(l) ? { 'data-lm': '1' } : {}) } : {}; },
+    });
+    return [{ types: ['bulletList'], attributes: { lf: lf(false) } }, {
+      types: ['orderedList'], attributes: { lf: lf(true) },
+    }, {
       types: ['orderedList'],
       attributes: {
         ls: {

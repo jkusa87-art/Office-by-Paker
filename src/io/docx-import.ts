@@ -4,6 +4,7 @@ import { CELL_SIDES, cellVAlign, paddingValue, paddingData, DOCX_CELL_PADDING, n
 import { parseOfficeXml, officeRelationships, internalPartPath } from './office-xml';
 import { packageImage } from './package-image';
 import { widthAttr } from './util';
+import { bulletText, defaultLeft, hfRich, isDefaultLook, lookAttr, numberText, PAGE_TOKEN, safeLeader, safePageBorder, tabsData, TOTAL_TOKEN, type ListLook, type PageBorder, type TabKind, type TabStop } from './tabs-lists';
 // Własny import DOCX -> HTML (dla edytora). Zachowuje wyrównanie, kolory, rozmiary, listy,
 // tabele (z scalaniem komórek), hiperłącza i obrazy.
 import JSZip from 'jszip';
@@ -87,14 +88,17 @@ function onOff(el: Element | null): boolean | undefined {
 function readHeaderFooter(d: Document) {
   const pageField = (code: string) => /^\s*PAGE(?:\s|\\|$)/i.test(code);
   const totalField=(code:string)=>/^\s*NUMPAGES(?:\s|\\|$)/i.test(code);
-  const fields: { code: string; hidden: boolean }[] = [];
+  const fields: { code: string; hidden: boolean; seen?: boolean }[] = [];
   let text='',num=false,total=false,hidden=0,tabBefore=false,pageInParagraph=false;
+  let tabStep='\t',rich='',firstAlign:'left'|'center'|'right'|null=null,look:{size?:number;color?:string}|undefined; // wiersz z częściami i polami, w zapisie z tabulatorami
   let paragraphAlign:'left'|'center'|'right'|undefined,position:typeof paragraphAlign;
   const mark=(code:string):boolean=>{
     if(pageField(code)){
+      rich+=PAGE_TOKEN;
       num=true;pageInParagraph=true;position=tabBefore?'right':paragraphAlign;
       text=text.replace(/\s*·\s*$/,'');return true;
     }
+    if(totalField(code))rich+=TOTAL_TOKEN;
     if(totalField(code)&&pageInParagraph&&/\/\s*$/.test(text)){
       total=true;text=text.replace(/\s*\/\s*$/,'');return true;
     }
@@ -109,44 +113,57 @@ function readHeaderFooter(d: Document) {
         case 'p':{
           const align=wattr(kid(kid(el,'pPr'),'jc'),'val');
           paragraphAlign=align==='right'||align==='end'?'right':align==='left'||align==='start'?'left':align==='center'?'center':undefined;
-          tabBefore=false;pageInParagraph=false;if(!hidden)text+=' ';break;
+          // Jeden tabulator do prawej krawędzi: w naszym zapisie prawa część stoi za dwoma tabulatorami.
+          {const stops=kids(kid(kid(el,'pPr'),'tabs')??el,'tab').filter(t=>wattr(t,'val')!=='clear');tabStep=stops.length===1&&/^(right|end)$/.test(wattr(stops[0],'val')??'')?'\t\t':'\t';}
+          if(firstAlign===null)firstAlign=paragraphAlign??'left';
+          tabBefore=false;pageInParagraph=false;if(!hidden){text+=' ';rich+=rich?'\n':'';}break;
         }
         case 'pPr':continue;
-        case 'fldSimple':if(mark(wattr(el,'instr')??''))continue;break;
+        case 'fldSimple':if(mark(wattr(el,'instr')??''))continue;if(totalField(wattr(el,'instr')??'')){if(!hidden)text+=el.textContent??'';continue;}break;
         case 'instrText':if(fields.length)fields[fields.length-1].code+=el.textContent??'';continue;
         case 'fldChar':{
           const type=wattr(el,'fldCharType');
           if(type==='begin')fields.push({code:'',hidden:false});
           else if(type==='separate'||type==='end'){
             const field=fields[fields.length-1];
-            if(field&&!field.hidden&&mark(field.code)){field.hidden=true;hidden++;}
+            if(field&&!field.hidden&&!field.seen){field.seen=true;if(mark(field.code)){field.hidden=true;hidden++;}}
             if(type==='end'&&fields.pop()?.hidden)hidden--;
           }continue;
         }
         // A content tab earlier on this line still positions a later PAGE field.
-        case 't':if(!hidden)text+=el.textContent??'';continue;
-        case 'tab':case 'ptab':if(!hidden){text+=' ';tabBefore=true;}continue;
-        case 'br':case 'cr':if(!hidden){text+='\n';tabBefore=false;}continue;
-        case 'noBreakHyphen':if(!hidden)text+='‑';continue;
-        case 'softHyphen':if(!hidden)text+='\u00ad';continue;
-        case 'sym':if(!hidden)text+=symbolText(el);continue;
+        case 't':if(!hidden){text+=el.textContent??'';if(!fields.length||fields.every(f=>!totalField(f.code)))rich+=el.textContent??'';if(!look&&el.textContent?.trim()){
+          const rp=wordKid(el.parentElement,'rPr'),sz=Number(wattr(wordKid(rp,'sz'),'val')),color=wattr(wordKid(rp,'color'),'val');
+          look={...(sz>0?{size:sz/2}:{}),...(color&&/^[0-9a-f]{6}$/i.test(color)?{color:'#'+color.toLowerCase()}:{})};
+        }}continue;
+        case 'tab':case 'ptab':if(!hidden){text+=' ';rich+=tabStep;tabBefore=true;}continue;
+        case 'br':case 'cr':if(!hidden){text+='\n';rich+='\n';tabBefore=false;}continue;
+        case 'noBreakHyphen':if(!hidden){text+='‑';rich+='‑';}continue;
+        case 'softHyphen':if(!hidden){text+='\u00ad';rich+='\u00ad';}continue;
+        case 'sym':if(!hidden){text+=symbolText(el);rich+=symbolText(el);}continue;
       }
     }
     for(let child=el.lastElementChild;child;child=child.previousElementSibling)pending.push(child);
   }
   const wm=Array.from(d.getElementsByTagNameNS('urn:schemas-microsoft-com:vml','textpath')).find(t=>t.hasAttribute('string'))?.getAttribute('string')??'';
-  return {text:text.split('\n').map(line=>line.replace(/[^\S\n]+/g,' ').trim()).join('\n').trim(),num,position,total,wm};
+  const plain=text.split('\n').map(line=>line.replace(/[^\S\n]+/g,' ').trim()).join('\n').trim();
+  rich=rich.replace(/[^\S\n\t]+/g,' ').replace(/ *([\n\t]) */g,'$1').replace(/\t+(?=\n|$)/g,'').replace(/^[ \n]+|[ \n]+$/g,'');
+  // Zwykły numer z boku lub na środku mają już własne ustawienie; pełny zapis jest dla pozostałych układów.
+  const simple=!rich.includes(TOTAL_TOKEN)&&!/\{#\}[\s\S]*\S/.test(rich)||total;
+  const columns=rich.replace(/\t+\{#\}(?: ?\/ ?\{##\})?$/,'').includes('\t')&&!!rich.replace(/[\t{}#\s]/g,'');
+  const full=(num||hfRich(rich))&&!simple||columns?rich:null;
+  return {text:full??plain,num:full===null&&num,position,total:full===null&&total,wm,align:firstAlign??'left',look};
 }
 
 interface StyleDef {
   ppr: RawPara; isDefault: boolean;
   id: string; name: string; basedOn?: string; type: string;
-  jc?: string; bidi?: boolean; numId?: string; ilvl?: string; outline?: number; rpr: RunProps;
+  jc?: string; bidi?: boolean; numId?: string; ilvl?: string; outline?: number; rpr: RunProps; hasRun: boolean;
 }
-interface LevelDef { fmt: string; text?: string; start: number }
+const HEAD_SIZES = ['20pt', '16pt', '14pt', '12pt', '11pt', '11pt'];
+interface LevelDef { fmt: string; text?: string; start: number; left?: number; first?: number; bold?: boolean; font?: string | null; suffix?: string }
 
 /** Surowe wartości w:spacing i w:ind (twipy), łączone po kolei: domyślne → style → akapit. */
-interface RawPara extends Flow { pbd?: string | null; breakBefore?: boolean; pbg?:string|null; before?: number; after?: number; beforeLines?: number; afterLines?: number; line?: number; lineRule?: string; left?: number; right?: number; start?: number; end?: number; first?: number }
+interface RawPara extends Flow { tabs?: (TabStop | { pos: number; clear: true })[]; pbd?: string | null; breakBefore?: boolean; pbg?:string|null; before?: number; after?: number; beforeLines?: number; afterLines?: number; line?: number; lineRule?: string; left?: number; right?: number; start?: number; end?: number; first?: number }
 
 function rawPara(pPr: Element | null): RawPara {
   const r: RawPara = {};
@@ -156,6 +173,14 @@ function rawPara(pPr: Element | null): RawPara {
   };
   const sp = kid(pPr, 'spacing'), ind = kid(pPr, 'ind');
   const set = <K extends keyof RawPara>(k: K, v: RawPara[K] | undefined) => { if (v !== undefined) r[k] = v; };
+  const tabs = kids(pPr ? kid(pPr, 'tabs') ?? pPr : document.createElement('i'), 'tab').flatMap((t): NonNullable<RawPara['tabs']> => {
+    const pos = num(t, 'pos'), val = wattr(t, 'val') ?? 'left'; if (pos === undefined) return [];
+    if (val === 'clear') return [{ pos: twipToCm(pos), clear: true }];
+    const kind: TabKind | null = val === 'left' || val === 'start' || val === 'num' ? 'left' : val === 'center' ? 'center' : val === 'right' || val === 'end' ? 'right' : val === 'decimal' ? 'decimal' : null;
+    const lead = wattr(t, 'leader'), leader = safeLeader(lead === 'middleDot' ? 'dot' : lead === 'heavy' ? 'underscore' : lead);
+    return kind ? [{ pos: twipToCm(pos), kind, ...(leader ? { leader } : {}) }] : [];
+  });
+  if (tabs.length) r.tabs = tabs;
   set('breakBefore', onOff(kid(pPr, 'pageBreakBefore')));
   set('keepNext', onOff(kid(pPr, 'keepNext')));
   set('keepLines', onOff(kid(pPr, 'keepLines')));
@@ -192,6 +217,13 @@ function physicalPara(r:RawPara, rtl:boolean):RawPara {
   return out;
 }
 
+/** Tabulatory zbieramy z kolejnych warstw; „clear” usuwa odziedziczony. */
+function mergeTabs(layers: (RawPara['tabs'] | undefined)[]): TabStop[] {
+  const at = new Map<number, TabStop>();
+  for (const layer of layers) for (const t of layer ?? []) { const k = Math.round(t.pos * 100); if ('clear' in t) { for (const near of [k - 1, k, k + 1]) at.delete(near); } else at.set(k, t); }
+  return [...at.values()];
+}
+
 /** `full` = wartości skuteczne (braki to zera Worda); inaczej tylko to, co zapisane wprost. */
 function paraFmtOf(r: RawPara, full: boolean): ParaFmt {
   const pt = (v: number | undefined) => (v === undefined ? (full ? 0 : null) : v / 20);
@@ -214,6 +246,7 @@ export interface DocxImportResult { html: string; page?: PageSetup; }
 import { PageSetup, normalizePage, twipToCm, defaultPage, safePageNum, safePageStart, safePageFormat } from './page';
 
 const PB = '\uE000PB\uE000'; // chwilowy znacznik podziału strony
+const SECT_BREAK = '<div data-page-break></div>';
 
 export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxImportResult> {
   const zip = await JSZip.loadAsync(data);
@@ -286,6 +319,13 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     }
   }
 
+  // --- czcionki motywu (Word zapisuje w stylach samo odwołanie, np. „minorHAnsi”)
+  const themeXml = await read('word/theme/theme1.xml');
+  const themeFont = new Map<string, string>();
+  if (themeXml) try {
+    const fonts = parse(themeXml).getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/main', 'fontScheme')[0];
+    for (const k of ['major', 'minor']) { const face = kid(kid(fonts, k + 'Font'), 'latin')?.getAttribute('typeface')?.trim(); if (face) themeFont.set(k, face); }
+  } catch { /* uszkodzony motyw nie blokuje treści */ }
   // --- style
   const styles = new Map<string, StyleDef>();
   const styleRoot = stylesXml ? parse(stylesXml).documentElement : null;
@@ -307,10 +347,23 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         numId: wattr(kid(numPr, 'numId'), 'val') ?? undefined,
         ilvl: wattr(kid(numPr, 'ilvl'), 'val') ?? undefined,
         outline: kid(pPr, 'outlineLvl') ? parseInt(wattr(kid(pPr, 'outlineLvl'), 'val') ?? '9', 10) : undefined,
-        rpr: parseRPr(kid(s, 'rPr')),
+        rpr: parseRPr(kid(s, 'rPr')), hasRun: !!kid(s, 'rPr'),
       });
     }
   }
+  // Style tabel: trzymamy same elementy, a cechy komórki liczymy przy jej odczycie.
+  const tableStyleEls = new Map<string, Element>();
+  let defaultTableStyle: string | undefined;
+  for (const s of wordChildren(styleRoot, 'style')) if (wattr(s, 'type') === 'table') {
+    const id = wattr(s, 'styleId')!; tableStyleEls.set(id, s);
+    if (['1', 'true', 'on'].includes(wattr(s, 'default') ?? '')) defaultTableStyle = id;
+  }
+  /** Łańcuch stylów tabeli od ogólnego do szczegółowego. */
+  const tableChain = (id: string | null | undefined): Element[] => {
+    const out: Element[] = [], seen = new Set<string>();
+    while (id && tableStyleEls.has(id) && !seen.has(id)) { seen.add(id); const el = tableStyleEls.get(id)!; out.unshift(el); id = wattr(kid(el, 'basedOn'), 'val'); }
+    return out;
+  };
   // Domyślna czcionka/rozmiar dokumentu – nie zapisujemy ich w każdym przebiegu.
   const defaults: RunProps = {};
   const defaultGroups = wordChildren(styleRoot, 'docDefaults');
@@ -324,6 +377,9 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   }
   const docParaDefaults = wordChildren(paragraphDefaults[0] ?? null, 'pPr')[0] ?? null;
   const paraBase: RawPara = rawPara(docParaDefaults);
+  const hasDefaults = !!docParaDefaults || paragraphDefaults.length > 0;
+  /** Cechy ze stylu tabeli dla akapitów bieżącej komórki. */
+  let inCell: { ppr: RawPara; rpr: RunProps } | null = null;
   const defaultJc = wattr(wordKid(docParaDefaults, 'jc'), 'val');
   const defaultBidi=onOff(wordKid(docParaDefaults,'bidi'))??false;
   const defaultStyle = Array.from(styles.values()).find((s) => s.type === 'paragraph' && s.isDefault)?.id;
@@ -345,11 +401,15 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   const concreteLevels = new Map<string,Map<number,LevelDef>>();
   const overrideStarts = new Map<string,Set<number>>();
   function levelDef(l: Element | null, base?: LevelDef, override?: Element | null): LevelDef {
+    const ind = rawPara(kid(l,'pPr'));
     const start = Number(wattr(override ?? null,'val') ?? wattr(kid(l,'start'),'val') ?? base?.start ?? 1);
     return {
       start: Number.isSafeInteger(start) && start >= 0 ? start : 1,
       fmt: wattr(kid(l,'numFmt'),'val') ?? base?.fmt ?? 'decimal',
-      text: wattr(kid(l,'lvlText'),'val') ?? base?.text ?? ''
+      text: wattr(kid(l,'lvlText'),'val') ?? base?.text ?? '',
+      left: ind.left ?? ind.start ?? base?.left, first: ind.first ?? base?.first,
+      bold: onOff(wordKid(kid(l,'rPr'),'b')) ?? base?.bold, font: wattr(wordKid(kid(l,'rPr'),'rFonts'),'ascii') ?? base?.font,
+      suffix: wattr(kid(l,'suff'),'val') ?? base?.suffix
     };
   }
   if (numXml) {
@@ -455,7 +515,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     const f = wordKid(rpr, 'rFonts');
     const eastAsian = wattr(f, 'eastAsia');
     const preferred = complex ? wattr(f, 'cs') : wattr(f, 'hint') === 'eastAsia' ? eastAsian : null;
-    const font = preferred ?? wattr(f, 'ascii') ?? wattr(f, 'hAnsi') ?? eastAsian;
+    const themed = wattr(f, 'asciiTheme') ?? wattr(f, 'hAnsiTheme'), fromTheme = themed ? themeFont.get(themed.startsWith('major') ? 'major' : 'minor') : undefined;
+    const font = preferred ?? fromTheme ?? wattr(f, 'ascii') ?? wattr(f, 'hAnsi') ?? eastAsian;
     if (font) p.font = font;
     return p;
   }
@@ -467,7 +528,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   }
 
   // ---------- kształty, wykresy, formanty i obiekty zachowywane w całości
-  const theme = themeColors(await read('word/theme/theme1.xml')), docRels = await readRels(zip, 'word/document.xml');
+  const theme = themeColors(themeXml), docRels = await readRels(zip, 'word/document.xml');
   let boxes: { html: string; own: boolean }[] = [], controlN = 0;
   let blockSdt: string | null = null;
   const cellSdt = new Map<Element, string>();
@@ -745,14 +806,8 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     for (const s of chain(rstyle).reverse()) override = { ...override, ...s.rpr };
     override = { ...override, ...direct };
     const props: RunProps = { ...base, ...override };
-    if (headLevel) {
-      // Normalize inherited heading typography, not formatting applied to a
-      // particular run. A heading can explicitly use the body's default size.
-      if (override.b === undefined) delete props.b;
-      if (override.size === undefined) delete props.size;
-      if (override.font === undefined) delete props.font;
-    }
-    if (props.size === '11pt' && !(headLevel && override.size !== undefined)) delete props.size;
+    // Wygląd nagłówka różny od naszego domyślnego zostaje w `base` (zob. paraInfo).
+    if (props.size === '11pt' && !headLevel) delete props.size;
     if (props.font === 'Calibri' && !(headLevel && override.font !== undefined)) delete props.font;
     if (_link) {
       // Paker's link styling supplies the ordinary hyperlink color, but a
@@ -916,26 +971,40 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     const isList = continuation !== null || !!numId && numId !== '0' && !heading;
     const rtl=bidi??defaultBidi;
     const direct = physicalPara(rawPara(pPr),rtl);
-    // w listach bierzemy tylko odstępy zapisane wprost (układ list daje edytor)
-    let raw: RawPara = { ...direct, left: undefined, right: undefined, first: undefined };
-    if (!isList) {
-      raw = physicalPara(paraBase,rtl);
-      for (const s of (sid ? [...ch] : chain(defaultStyle)).reverse()) raw = { ...raw, ...physicalPara(s.ppr,rtl) };
-      raw = { ...raw, ...direct };
-    }
+    // wcięcie elementu listy opisuje sama lista (zob. ListLook)
+    const layers = [paraBase, ...(inCell ? [inCell.ppr] : []), ...(sid ? [...ch] : chain(defaultStyle)).reverse().map((s) => s.ppr)].map((p) => physicalPara(p,rtl));
+    const inherited: RawPara = Object.assign({}, ...layers);
+    let raw: RawPara = { ...inherited, ...direct };
+    const tabs = mergeTabs([...layers, direct].map((l) => l.tabs));
+    // Numeracja nadana w stylu ustępuje wcięciom stylu, a nadana wprost – ma przed nimi pierwszeństwo.
+    const ownNum = !!wattr(kid(kid(pPr, 'numPr'), 'numId'), 'val');
+    const fromStyle = ownNum ? {} : Object.assign({}, ...[...ch].reverse().map((s) => physicalPara(s.ppr,rtl))) as RawPara;
+    const numInd = { left: direct.left ?? fromStyle.left, first: direct.first ?? fromStyle.first };
+    if (isList) raw = { ...raw, left: undefined, right: undefined, first: undefined };
     const quoteStyle = ch.some((s) => /^(quote|quotations|block text|block quotation|intense quote)$/i.test(s.name));
     const kind: ParaKind = heading ? (`h${Math.min(heading, 6)}` as ParaKind) : pstyle ?? 'p';
     const def = paraDefaults(kind);
     if (quoteStyle) def.indentLeft = 1.27;
-    let fmt = flowData(raw) + paraData(diffPara(paraFmtOf(raw, !isList), def))+
+    if (isList) def.spaceAfter = 2; else if (inCell && kind === 'p') def.spaceAfter = 0;
+    const full = !isList || hasDefaults, values = paraFmtOf(raw, full);
+    if (isList) values.indentLeft = values.indentRight = values.indentFirst = null;
+    let fmt = flowData(raw) + paraData(diffPara(values, def))+(tabs.length ? ` data-tabs="${tabsData(tabs)}"` : '')+
       (rtl?' dir="rtl"':bidi===false?' dir="ltr"':'')+(raw.pbg?' data-p-bg="'+raw.pbg+'"':'');
-    const border=quoteStyle?direct.pbd:raw.pbd,frame=readFrame(wordKid(pPr,'framePr'));
+    // Naszą własną kreskę cytatu rysuje edytor; inne obramowania stylu przenosimy.
+    const border=quoteStyle&&/AAAAAA/.test(raw.pbd??'')?direct.pbd:raw.pbd,frame=readFrame(wordKid(pPr,'framePr'));
     if(border)fmt+=` data-pbd="${esc(border)}"`;
     if(frame)fmt+=` data-frame="${esc(frame)}"`;
     const own = sid ? ch[0] : undefined;
     if (continuation === null && own && !heading && !pstyle && !quoteStyle && own.name && !/^(normal|default paragraph font|list paragraph|body text|standardowy|akapit z listą)$/i.test(own.name)) fmt += ` data-sname="${esc(own.name)}"`;
-    let base: RunProps = { ...defaults };
+    let base: RunProps = { ...defaults, ...(inCell?.rpr ?? {}) };
     for (const s of [...ch].reverse()) base = { ...base, ...s.rpr };
+    if (heading || pstyle) {
+      const look: RunProps = Object.assign({}, ...[...ch].reverse().map((s) => s.rpr));
+      const usual = pstyle === 'title' ? '26pt' : pstyle === 'subtitle' ? '14pt' : HEAD_SIZES[Math.min(heading, 6) - 1];
+      if (!look.size || look.size === usual) delete base.size;
+      if (pstyle !== 'subtitle') { const own = Array.from(p.getElementsByTagNameNS(W, 'r')).filter((r) => wordKid(r, 't')).map((r) => onOff(wordKid(wordKid(r, 'rPr'), 'b')));
+        if (look.b === true ? own.length > 0 && own.every((b) => b === false) : ch.some((s) => s.hasRun)) fmt += ' data-nb="1"'; delete base.b; }
+    }
     jc ??= defaultJc;
     // The editor stores physical alignment. Map the source's logical
     // start/end using inherited w:bidi rather than assuming LTR.
@@ -943,7 +1012,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       jc==='center'?'center':jc==='right'?'right':jc==='left'?'left':
       jc==='both'||jc==='distribute'?'justify':rtl?'right':null;
     return {
-      continuation, breakBefore:raw.breakBefore, heading: Math.min(heading, 6), pstyle, align, base, quote: quoteStyle, fmt,
+      continuation, breakBefore:raw.breakBefore, heading: Math.min(heading, 6), pstyle, align, base, quote: quoteStyle, fmt, numInd,
       numId: numId && numId !== '0' ? numId : null, ilvl: parseInt(ilvl ?? '0', 10) || 0,
     };
   }
@@ -985,10 +1054,12 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   /** Sekcje o innej liczbie kolumn niż reszta dokumentu stają się węzłami „columns”. */
   function wrapSections(h: string, pageCols: number): string {
     if (!h.includes('\u0001')) return h;
+    // podział strony między sekcjami stoi przed fragmentem z kolumnami, nie w nim
     const parts = h.split('\u0001'); // [html, marker, html, marker, ..., html]
     let out = '';
     for (let i = 0; i < parts.length; i += 2) {
-      const seg = parts[i] ?? '';
+      let seg = parts[i] ?? '';
+      if (i && seg.startsWith(SECT_BREAK)) { out += SECT_BREAK; seg = seg.slice(SECT_BREAK.length); }
       const m = i + 1 < parts.length ? /^(\d+):([\d.]+)$/.exec(parts[i + 1]!) : null;
       const cols = m ? Number(m[1]) : pageCols;
       if (!m && seg === '<p></p>' && out.endsWith('</div>')) continue; // pusty akapit dodany przy zapisie
@@ -1021,9 +1092,19 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     return text;
   };
 
+  /** Numer nagłówka („1.2. ”) wstawiamy jako tekst, bo nagłówki w edytorze nie są elementami listy. */
+  function headingNumber(numId: string, L: number): string {
+    const defs = concreteLevels.get(numId), level = defs?.get(L);
+    if (!defs || !level || level.fmt === 'none' || level.fmt === 'bullet' || !/%[1-9]/.test(level.text ?? '')) return '';
+    const key = 'h' + (numToAbstract.get(numId) ?? numId), levels = counters.get(key) ?? new Map<number, number>(); counters.set(key, levels);
+    for (const deeper of levels.keys()) if (deeper > L) levels.delete(deeper);
+    levels.set(L, (levels.get(L) ?? level.start) + 1);
+    return esc(level.text!.replace(/%([1-9])/g, (_m, k) => { const i = Number(k) - 1, d = defs.get(i); return d ? numberText((levels.get(i) ?? d.start + 1) - 1, d.fmt) : ''; })) + (level.suffix === 'nothing' ? '' : ' ');
+  }
+
   async function blocks(container: Element): Promise<string> {
     let out = '';
-    const stack: { level: number; tag: string; numId: string }[] = [];
+    const stack: { level: number; tag: string; numId: string; ls: string }[] = [];
     const closeTop = () => { const t = stack.pop()!; out += `</li></${t.tag}>`; };
     const closeAll = () => { while (stack.length) closeTop(); };
 
@@ -1031,7 +1112,12 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     for (const el of kids(container)) {
       if (el.namespaceURI !== W && !(el.namespaceURI === 'http://schemas.openxmlformats.org/markup-compatibility/2006' && el.localName === 'AlternateContent')) continue;
       const name = el.localName;
-      if (pendingSect) { closeAll(); out += marker(pendingSect); pendingSect = null; }
+      if (pendingSect) {
+        closeAll(); out += marker(pendingSect);
+        const following = allSects[allSects.indexOf(pendingSect) + 1], type = wattr(kid(following ?? null, 'type'), 'val') ?? 'nextPage';
+        if (following && /Page$/.test(type) && !titleSect) out += SECT_BREAK;
+        pendingSect = null;
+      }
       if (name === 'p') {
         const sect = container.localName === 'body' ? kid(kid(el, 'pPr'), 'sectPr') : null;
         if (sect && sect !== titleSect) pendingSect = sect;
@@ -1077,6 +1163,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           continue;
         }
         inner = inner.split(PB).join('');
+        if (info.heading && info.numId && inner) inner = headingNumber(info.numId, info.ilvl) + inner;
         const pPr=wordKid(el,'pPr'), borders=wordKid(pPr,'pBdr'), bottom=wordKid(borders,'bottom');
         const borderType=wattr(bottom,'val');
         // A textless paragraph containing just a visible bottom rule is a
@@ -1118,10 +1205,14 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           const top2 = stack[stack.length - 1];
           if (!top2 || top2.level < L) {
             const style = tag === 'ol' && L === 0 ? listLs(info.numId) : '';
+            const left = info.numInd.left ?? level?.left, first = info.numInd.first ?? level?.first;
+            const text = tag === 'ul' ? bulletText(level?.text ?? '', level?.font ?? null) : level?.text ?? '';
+            const look: ListLook = { text: tag === 'ul' || /%[1-9]/.test(text) ? text : `%${L + 1}.`, left: left === undefined ? defaultLeft(L) : twipToCm(left), hang: left === undefined && first === undefined ? 0.635 : Math.max(0, -twipToCm(first ?? 0)), ...(level?.bold ? { bold: true } : {}) };
+            const lf = level && (level.text || left !== undefined) && !isDefaultLook(look, L, tag === 'ol', /legal/.test(style) || stack.some((t) => t.ls === 'legal') ? 'legal' : null) ? lookAttr(look) : '';
             const type = level && listTypes.get(level.fmt);
             const start = tag === 'ol' && number !== 1 ? ' start="' + number + '"' : '';
-            out += '<' + tag + style + (type && !style ? ' type="' + type + '"' : '') + start + '>';
-            stack.push({ level: L, tag, numId: info.numId });
+            out += '<' + tag + style + (type && !style ? ' type="' + type + '"' : '') + lf + start + '>';
+            stack.push({ level: L, tag, numId: info.numId, ls: /legal/.test(style) ? 'legal' : '' });
           } else {
             out += '</li>';
           }
@@ -1152,6 +1243,13 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     }
     closeAll();
     return out.replace(/<\/blockquote><blockquote>/g, '');
+  }
+
+  /** Szerokość tekstu (px) na stronie, której układ dostaje cały dokument. */
+  function pageRoom(): number {
+    const wide = (s: Element | undefined) => { const z = kid(s ?? null, 'pgSz'); return Number(wattr(z, 'w')) > Number(wattr(z, 'h')); };
+    const s = wide(lastSect) !== wide(allSects[0]) ? allSects[0] : lastSect, size = kid(s ?? null, 'pgSz'), mar = kid(s ?? null, 'pgMar');
+    const w = Number(wattr(size, 'w')); return w > 0 && mar ? (w - (Number(wattr(mar, 'left')) || 0) - (Number(wattr(mar, 'right')) || 0)) / 15 : 0;
   }
 
   async function tableHtml(tbl: Element): Promise<string> {
@@ -1250,12 +1348,33 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
     const tableWidth=Number(wattr(preferred,'w'))/15;
     if(gridSize<=16384 && wattr(preferred,'type')==='dxa' && validWidth(tableWidth))
       fillWidths(0,gridSize,tableWidth);
+    // Tabela z poziomej strony wklejona na pionową musi się zmieścić, bo inaczej wydruk całego dokumentu się pomniejsza.
+    if(!inCell&&grid.length&&grid.every(validWidth)){
+      const total=grid.reduce((a,b)=>a+b,0),room=pageRoom();
+      if(room>0&&total>room*1.06)for(let i=0;i<grid.length;i++)grid[i]=grid[i]!*room/total;
+    }
     const tb=wordKid(tblPr,'tblBorders');
+    const tchain=tableChain(wattr(wordKid(tblPr,'tblStyle'),'val')??defaultTableStyle);
+    const look=wordKid(tblPr,'tblLook'),lookBits=parseInt(wattr(look,'val')??'04A0',16)||0;
+    const flag=(name:string,bit:number)=>{const v=wattr(look,name);return v===null?!!(lookBits&bit):['1','true','on'].includes(v);};
+    const on={firstRow:flag('firstRow',0x20),lastRow:flag('lastRow',0x40),firstCol:flag('firstColumn',0x80),lastCol:flag('lastColumn',0x100),hBand:!flag('noHBand',0x200),vBand:!flag('noVBand',0x400)};
+    const bandSize=(name:string)=>Math.max(1,Number(tchain.map(s=>wattr(wordKid(wordKid(s,'tblPr'),name),'val')).filter(Boolean).pop())||1);
+    const rowBand=bandSize('tblStyleRowBandSize'),colBand=bandSize('tblStyleColBandSize');
+    /** Części stylu tabeli dotyczące komórki, od najogólniejszej do najważniejszej. */
+    const cellParts=(row:number,c:Cell):{type:string;el:Element}[]=>{
+      if(!tchain.length)return [];
+      const last=row+c.rowspan>=rows.length,end=c.col+c.span>=gridSize,types:string[]=[];
+      const first=on.firstRow&&row===0,tail=on.lastRow&&last,head=on.firstCol&&c.col===0,side=on.lastCol&&end;
+      if(on.vBand&&!head&&!side)types.push(Math.floor((c.col-(on.firstCol?1:0))/colBand)%2?'band2Vert':'band1Vert');
+      if(on.hBand&&!first&&!tail)types.push(Math.floor((row-(on.firstRow?1:0))/rowBand)%2?'band2Horz':'band1Horz');
+      if(head)types.push('firstCol');if(side)types.push('lastCol');if(first)types.push('firstRow');if(tail)types.push('lastRow');
+      if(first&&side)types.push('neCell');if(first&&head)types.push('nwCell');if(tail&&side)types.push('seCell');if(tail&&head)types.push('swCell');
+      return [...tchain.map(el=>({type:'wholeTable',el})),
+        ...['wholeTable',...types].flatMap(type=>tchain.flatMap(s=>kids(s,'tblStylePr').filter(e=>wattr(e,'type')===type).map(el=>({type,el}))))];
+    };
     const side=(parent:Element|null,k:string)=>wordKid(parent,k)??(k==='left'?wordKid(parent,'start'):k==='right'?wordKid(parent,'end'):null);
-    const absent=(el:Element|null)=>['nil','none'].includes(wattr(el,'val')??'');
-    // A fully borderless table is representable by the cell's borderless
-    // flag, but mixed borders are not. Respect a cell's explicit border.
-    const tableBorderless=!!tb && ['top','bottom','left','right','insideH','insideV'].every(k=>absent(side(tb,k)));
+    // Brak obramowania w pliku i w stylu tabeli oznacza tabelę bez linii.
+    const absent=(el:Element|null)=>!el||['nil','none'].includes(wattr(el,'val')??'');
     const align=tableAlign(wattr(wordKid(tblPr,'jc'),'val'));
     const indent=wordKid(tblPr,'tblInd'), spacing=wordKid(tblPr,'tblCellSpacing');
     const preferredType=wattr(preferred,'type');
@@ -1278,26 +1397,37 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         const tag = c.header ? 'th' : 'td';
         const tcp = kid(c.el, 'tcPr');
         const cellShade=wordKid(tcp,'shd'), tableShade=wordKid(wordKid(tbl,'tblPr'),'shd');
-        const shade=cellShade??tableShade;
+        const parts=cellParts(index,c);
+        const styled=<T>(get:(e:Element)=>T|null|undefined):T|null=>{for(let i=parts.length-1;i>=0;i--){const v=get(parts[i]!.el);if(v)return v;}return null;};
+        const shade=cellShade??tableShade??styled(e=>{const s=wordKid(wordKid(e,'tcPr'),'shd');return s&&(wattr(s,'fill')!==null)?s:null;});
         const fillV = wattr(shade,'val')==='nil' ? null : wattr(shade,'fill');
         const bdr = wordKid(tcp, 'tcBorders');
-        const noBd = ['top','left','bottom','right'].every(k => {
-          const own=side(bdr,k); return own ? absent(own) : tableBorderless;
-        });
-        const va=cellVAlign(wattr(wordKid(tcp,'vAlign'),'val'));
+        const outerEdge=(k:string)=>k==='top'?index===0:k==='bottom'?index+c.rowspan>=rows.length:k==='left'?c.col===0:c.col+c.span>=gridSize;
+        const edgeKey=(k:string,outer:boolean)=>outer?k:k==='top'||k==='bottom'?'insideH':'insideV';
+        const edgeOf=(k:string):Element|null=>{
+          const own=side(bdr,k)??side(tb,edgeKey(k,outerEdge(k)));if(own)return own;
+          for(let i=parts.length-1;i>=0;i--){
+            const {type,el}=parts[i]!,vertical=k==='top'||k==='bottom';
+            // Wiersz nagłówka ma własną górę i dół na całej długości, a kolumna – lewą i prawą stronę.
+            const outer=outerEdge(k)||(vertical?/Row$|Horz$|Cell$/.test(type):/Col$|Vert$|Cell$/.test(type));
+            const found=side(wordKid(wordKid(el,'tcPr'),'tcBorders'),edgeKey(k,outer))??side(wordKid(wordKid(el,'tblPr'),'tblBorders'),edgeKey(k,outer));
+            if(found)return found;
+          }
+          return null;
+        };
+        const noBd = CELL_SIDES.every(k => absent(edgeOf(k)));
+        const va=cellVAlign(wattr(wordKid(tcp,'vAlign')??styled(e=>wordKid(wordKid(e,'tcPr'),'vAlign')),'val'));
         const direction=wattr(wordKid(tcp,'textDirection'),'val');
         const cpad:CellPadding={};
         const pad=wordKid(tcp,'tcMar'),tblPad=wordKid(tblPr,'tblCellMar');
         const edges:CellBorders={};
         for(const k of CELL_SIDES){
-          const m=side(pad,k)??side(tblPad,k);
+          const m=side(pad,k)??side(tblPad,k)??styled(e=>side(wordKid(wordKid(e,'tblPr'),'tblCellMar'),k));
           const n=m&&(wattr(m,'type')??'dxa')==='dxa'?paddingValue(wattr(m,'w')):null;
           if(n!=null)cpad[k]=n;
-          const key=k==='top'?(index===0?'top':'insideH'):k==='bottom'?(index+c.rowspan>=rows.length?'bottom':'insideH'):
-            k==='left'?(c.col===0?'left':'insideV'):(c.col+c.span>=gridSize?'right':'insideV');
-          const own=side(bdr,k)??side(tb,key);if(!own)continue;
+          const own=edgeOf(k);
           const style=wattr(own,'val');
-          const val=style==='nil'||style==='none'?'none':style==='dashSmallGap'?'dashed':style;
+          const val=absent(own)?'none':style==='dashSmallGap'?'dashed':style==='thick'?'single':style;
           const edge=normalBorder({style:val,size:Number(wattr(own,'sz')??4),color:wattr(own,'color')??'auto'});
           if(edge)edges[k]=edge;
         }
@@ -1308,7 +1438,9 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
         const attrs = widthAttr(grid, c.col, c.span) + (c.span > 1 ? ` colspan="${c.span}"` : '') + (c.rowspan > 1 ? ` rowspan="${c.rowspan}"` : '')
           + (fillV && /^[0-9a-f]{6}$/i.test(fillV) && !(c.header && fillV.toUpperCase() === 'EEEEEE') ? ` data-bg="#${fillV.toLowerCase()}"` : '') + (noBd ? ' data-bd="none"' : '')+extra;
         const before = blockSdt; blockSdt = c.el && kids(c.el, 'p').length === 1 ? cellSdt.get(c.el) ?? null : null;
-        let inner = c.el ? await blocks(c.el) : ''; blockSdt = before;
+        const outerCell=inCell;
+        inCell={ppr:Object.assign({},...parts.map(p=>rawPara(kid(p.el,'pPr')))) as RawPara,rpr:Object.assign({},...parts.map(p=>parseRPr(kid(p.el,'rPr')))) as RunProps};
+        let inner = c.el ? await blocks(c.el) : ''; blockSdt = before; inCell=outerCell;
         if (!inner) inner = '<p></p>';
         h += `<${tag}${attrs}>${inner}</${tag}>`;
       }
@@ -1324,6 +1456,16 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
   let page: PageSetup | undefined;
   try {
     const sects = allSects;
+    const hfBase=():RunProps=>{const st=Array.from(styles.values()).find(s=>/^(header|footer)$/i.test(s.name));return Object.assign({},...chain(st?.id).reverse().map(s=>s.rpr)) as RunProps;};
+    const pageBorderOf=(e:Element):PageBorder|undefined=>{
+      const all=kid(e,'pgBorders');if(!all)return undefined;
+      const edges=['top','left','bottom','right'].map(k=>kid(all,k)),first=edges[0];
+      if(!first||edges.some(x=>!x||['nil','none'].includes(wattr(x,'val')??'')))return undefined;
+      const v=wattr(first,'val')??'single',style=/double|thick|thin|triple/i.test(v)?'double':/dash/i.test(v)?'dashed':/dot/i.test(v)?'dotted':'single';
+      const c=wattr(first,'color'),gap=Number(wattr(first,'space')??24);
+      const edge=wattr(all,'offsetFrom')==='page'?gap:Math.max(0,Number(wattr(kid(e,'pgMar'),'top')??1440)/20-gap);
+      return safePageBorder({style,size:Number(wattr(first,'sz')??4),color:c&&/^[0-9a-f]{6}$/i.test(c)?c:'000000',space:edge});
+    };
     // sekcje bez własnych nagłówków dziedziczą je po poprzednich; układ strony bierzemy z ostatniej sekcji,
     // chyba że ma inną orientację niż pierwsza (np. pojedyncza strona pozioma na końcu) – wtedy z pierwszej
     const lastS = sects[sects.length - 1], firstS = sects[0];
@@ -1342,6 +1484,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
       const n = (e: Element | null, a: string) => { const v = wattr(e, a); return v == null ? undefined : twipToCm(parseInt(v, 10)); };
       const d=defaultPage(),w = n(sz, 'w')||n(priorSize??null,'w')||d.w, h = n(sz, 'h')||n(priorSize??null,'h')||d.h;
       if (w && h) {
+        const nothing:ReturnType<typeof readHeaderFooter>={text:'',num:false,position:undefined,total:false,wm:'',align:'center',look:undefined};
         const textOf = async (kind: 'header' | 'footer', which = 'default', from: Element = lastS) => {
           // Each reference type inherits independently from the nearest previous section.
           let ref: Element | undefined;
@@ -1351,14 +1494,14 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           const rid = wattr(ref, 'id', R) ?? '';
           const rel = rels.get(rid);
           const target = rel && rel.mode !== 'External' ? internalPartPath('word/document.xml', rel.target) : null;
-          if (!target) return {text:'',num:false,position:undefined,total:false,wm:''};
+          if (!target) return nothing;
           let x = await read(target);
           if (!x) {
             // OPC part names may encode spaces; internalPartPath already
             // rejected encoded separators and encoded dot segments.
             try { x = await read(decodeURIComponent(target)); } catch { /* literal percent */ }
           }
-          if (!x) return {text:'',num:false,position:undefined,total:false,wm:''};
+          if (!x) return nothing;
           return readHeaderFooter(parse(x));
         };
         const hd = await textOf('header'), ft = await textOf('footer');
@@ -1396,6 +1539,11 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<DocxIm
           diffFirst, headerFirst: hf1.text, footerFirst: ff1.text,
           cols:colsOf(sp),colGap:columnGap(sp),
           watermark: hd.wm,
+          // Wiersz bez tabulatorów ma jedno położenie; „do środka” jest naszym domyślnym.
+          ...(hd.text&&!/\t/.test(hd.text)&&!hd.num&&hd.align!=='center'?{headerAlign:hd.align}:{}),
+          ...(ft.text&&!/\t/.test(ft.text)&&!ft.num&&ft.align!=='center'?{footerAlign:ft.align}:{}),
+          ...((hd.text||ft.text||hd.num||ft.num)&&hasDefaults?{hfSize:hd.look?.size??ft.look?.size??(parseFloat((hfBase().size??defaults.size??'10pt'))||10),hfColor:hd.look?.color??ft.look?.color??hfBase().color??'#000000'}:{}),
+          ...(pageBorderOf(sp)?{border:pageBorderOf(sp)}:{}),
         });
       }
     }

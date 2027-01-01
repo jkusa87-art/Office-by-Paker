@@ -12,6 +12,7 @@ import { Equation, Footnote, Toc, Lof, Columns, CellFormat, ImageWrap, ListStyle
 import { Bookmark, Fields, SeqField, XRef } from './fields';
 import { MergeField } from './mailmerge';
 import { ParaFormat } from './paragraph';
+import { TabStops } from './tabstops';
 import { AutoCorrect } from './autocorrect';
 import { FormFields } from './formfields';
 import { Deletion, Insertion, TrackChanges } from './track';
@@ -41,6 +42,7 @@ export function createExtensions() {
     PageBreak,
     ParaStyle,
     ParaFormat,
+    TabStops,
     SeqField,
     XRef,
     Bookmark,
